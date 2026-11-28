@@ -31,14 +31,7 @@ pub fn usage_limit(provider: &str, rows: &str) -> Option<UsageLimit> {
                 .strip_prefix("You've hit your limit · resets ")?;
             claude_label(reset)
         }
-        "codex" => {
-            let detail = super::failure_detail(provider, rows)?;
-            let suffix = detail.strip_prefix("You’ve hit your usage limit.")?;
-            match suffix {
-                "" | " Try again later." => None,
-                _ => codex_label(suffix.strip_prefix(" Try again at ")?.strip_suffix('.')?),
-            }
-        }
+        "codex" => codex_reset(rows)?,
         _ => return None,
     };
     Some(UsageLimit { reset_label })
@@ -83,6 +76,48 @@ fn clock_label(clock: &str) -> Option<String> {
         .then(|| format!("{:02}:{minutes:02}", hours % 12 + if pm { 12 } else { 0 }))
 }
 
+fn codex_reset(rows: &str) -> Option<Option<String>> {
+    // Keep the existing current-failure boundary. Codex pre-wraps the plain error cell
+    // for scrollback with no new prefix on the continuation rows.
+    super::failure_detail("codex", rows)?;
+    let lines: Vec<_> = rows.trim_end().lines().rev().take(super::ROWS).collect();
+    let composer = lines
+        .iter()
+        .position(|line| line.trim_start().starts_with('›'))?;
+    let error = lines
+        .iter()
+        .position(|line| line.trim_start().starts_with("■ "))?;
+    let first = lines[error].trim().strip_prefix("■ ")?;
+    let mut detail = first.to_string();
+    for line in lines.get(composer + 1..error)?.iter().rev() {
+        if line.trim().is_empty() {
+            break;
+        }
+        detail.push(' ');
+        detail.push_str(line.trim());
+    }
+
+    let suffix = detail.strip_prefix("You’ve hit your usage limit")?;
+    let ending = if let Some(rest) = suffix.strip_prefix(" for ") {
+        let (name, ending) = rest.split_once(". Switch to another model now,")?;
+        if name.trim().is_empty() {
+            return None;
+        }
+        ending
+    } else {
+        suffix.strip_prefix('.')?
+    };
+    if ending == " Try again later." || ending.ends_with(" or try again later.") {
+        return Some(None);
+    }
+    let reset = ending
+        .rsplit_once(" or try again at ")
+        .map(|(_, reset)| reset)
+        .or_else(|| ending.strip_prefix(" Try again at "))?
+        .strip_suffix('.')?;
+    Some(codex_label(reset))
+}
+
 fn codex_label(reset: &str) -> Option<String> {
     if let Some(clock) = clock_label(reset) {
         return Some(clock);
@@ -119,18 +154,23 @@ mod tests {
             (
                 "claude",
                 include_str!("../../tests/fixtures/screens/claude-usage-limit.txt"),
-                "18:00 (Asia/Bangkok)",
+                Some("18:00 (Asia/Bangkok)"),
             ),
             (
                 "codex",
                 include_str!("../../tests/fixtures/screens/codex-usage-limit.txt"),
-                "16:00",
+                Some("16:00"),
+            ),
+            (
+                "codex",
+                "■ You’ve hit your usage limit for example model. Switch to another model now, or try again later.\n\n› Ask Codex to do anything",
+                None,
             ),
         ] {
             assert_eq!(
                 usage_limit(provider, screen)
-                    .and_then(|limit| limit.reset_label)
-                    .as_deref(),
+                    .as_ref()
+                    .map(|limit| limit.reset_label.as_deref()),
                 Some(reset),
                 "{provider}"
             );
