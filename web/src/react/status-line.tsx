@@ -55,11 +55,11 @@ export function StatusLine({ app, composer }: { app: App; composer: Composer }) 
 
   if (agent.unreachable) return null;
   if (limit) return (
-    <div data-testid="chat-status-line" className="flex h-7 items-center gap-2 text-sm text-muted-foreground">
+    <div data-testid="chat-status-line" className="flex h-7 min-w-0 items-center gap-2 text-sm text-muted-foreground max-[359px]:gap-0.5">
       <span className="mx-0.5 size-2 shrink-0 rounded-full bg-waiting" aria-hidden />
       <span role="status" className="min-w-0 flex-1 truncate">Waiting for the limit{limit.reset_label && ` · resets ${limit.reset_label}`}</span>
-      <Button type="button" variant="ghost" size="sm" className="h-6 shrink-0 px-2" onClick={() => app.life.openSwitchModel(id, "account")}>Switch account</Button>
-      <Button type="button" variant="ghost" size="sm" className="h-6 shrink-0 px-2" onClick={() => app.life.openSwitchModel(id, "model")}>Switch model</Button>
+      <button type="button" className="t-link underline h-6 min-w-[104px] shrink-0 justify-center rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground" onClick={() => app.life.openSwitchModel(id, "account")}>Switch account</button>
+      <button type="button" className="t-link underline h-6 min-w-[96px] shrink-0 justify-center rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground" onClick={() => app.life.openSwitchModel(id, "model")}>Switch model</button>
     </div>
   );
   if (!agent.waiting && !work) return <div className="h-7" aria-hidden />;

@@ -11,7 +11,7 @@ const pane = "fixture-limit";
 const warning = readFileSync(resolve(import.meta.dirname, "../../tests/fixtures/screens/claude-usage-limit.txt"), "utf8");
 const sql = (value: string) => `'${value.replaceAll("'", "''")}'`;
 
-function quotaChat(screen: string) {
+function quotaChat(screen: string, provider = "claude") {
   const home = process.env.SWARM_E2E_HOME!;
   const cwd = join(process.env.SWARM_E2E_DIR!, "ws-live");
   const path = join(home, `screen-${pane}`);
@@ -19,7 +19,7 @@ function quotaChat(screen: string) {
   const oldAdapter = readFileSync(adapter, "utf8");
   const oldSidebar = saveSidebarState();
   const chair = randomUUID();
-  const session = execFileSync(process.env.SWARM_E2E_SWARM!, ["session", "new", "lane", "--chair", `claude:${chair}`], {
+  const session = execFileSync(process.env.SWARM_E2E_SWARM!, ["session", "new", "lane", "--chair", `${provider}:${chair}`], {
     cwd, encoding: "utf8", env: { PATH: process.env.PATH, HOME: home, SWARM_HOME: home, SWARM_ADAPTER: "tmux-swarm" },
   }).trim().split("\n").at(-1)!;
   const log = join(cwd, `${chair}.jsonl`);
@@ -30,7 +30,7 @@ function quotaChat(screen: string) {
   ].map((line) => JSON.stringify(line)).join("\n") + "\n");
   fixtureSql(`UPDATE session SET chair_log = ${sql(log)} WHERE id = ${sql(session)};
     INSERT INTO agent (id, session_id, role, provider, pane_id, model, account, log, created_at)
-    VALUES ('orchestrator', ${sql(session)}, 'orchestrator', 'claude', '${pane}', 'sonnet', 'old', ${sql(log)}, unixepoch());`);
+    VALUES ('orchestrator', ${sql(session)}, 'orchestrator', ${sql(provider)}, '${pane}', 'sonnet', 'old', ${sql(log)}, unixepoch());`);
   writeFileSync(path, screen);
   writeFileSync(adapter, oldAdapter.replace(/^list = /m, `list = [ -e "$HOME/closed-${pane}" ] || printf '${pane} sh\\n'; `));
   return { session, showScreen: (rows: string) => writeFileSync(path, rows), restore: () => {
@@ -68,14 +68,39 @@ test("a proved limit offers the existing picker and can switch a screen-working 
     await expect(page.getByTestId("transcript").getByText("Show the report")).toBeVisible();
     await expect(page.getByTestId("transcript").getByText("Waiting for the limit")).toHaveCount(0);
     expect((await api<Snapshot>("/api/snapshot")).agents[session][0]).toMatchObject({ state: "working", usage_limit: { reset_label: "18:00 (Asia/Bangkok)" } });
-    const shots = resolve(import.meta.dirname, "../../tmp/shots/5");
-    await shootThemes(page, join(shots, "usage-limit"));
+    const shots = resolve(import.meta.dirname, "../../tmp/shots/fix1");
+    const size = page.viewportSize()!;
+    const actions = [line.getByRole("button", { name: "Switch account" }), line.getByRole("button", { name: "Switch model" })];
+    const composer = page.getByTestId("composer-box");
+    const measured = [];
+    for (const width of [580, 320, 1280]) {
+      await page.setViewportSize({ width, height: 800 });
+      const boxes = [];
+      for (const item of [composer, ...actions]) {
+        await item.scrollIntoViewIfNeeded();
+        const box = (await item.boundingBox())!;
+        expect(box.x).toBeGreaterThanOrEqual(0);
+        expect(box.x + box.width).toBeLessThanOrEqual(width);
+        boxes.push(box);
+      }
+      measured.push({ width, composerRight: boxes[0].x + boxes[0].width, actions: boxes.slice(1) });
+      if (width !== 320) await shootThemes(page, join(shots, `usage-limit-${width}`));
+    }
+    await page.setViewportSize(size);
+    await expect(row.locator(".chat-mark .needs-dot")).toBeVisible();
+    const style = await actions[0].evaluate((el) => {
+      const css = getComputedStyle(el);
+      return { font: css.fontSize, color: css.color, muted: getComputedStyle(el.parentElement!).color, weight: css.fontWeight };
+    });
+    expect(style).toMatchObject({ font: "12px", weight: "400", color: style.muted });
     if (process.env.E2E_SHOTS) {
-      const size = page.viewportSize()!;
-      await page.setViewportSize({ width: 580, height: 760 });
-      await expect(line.getByRole("button", { name: "Switch model" })).toBeInViewport();
-      await shootThemes(page, join(shots, "usage-limit-narrow"));
-      await page.setViewportSize(size);
+      const dark = await actions[0].evaluate((el) => {
+        document.documentElement.dataset.theme = "dark";
+        const color = getComputedStyle(el).color;
+        delete document.documentElement.dataset.theme;
+        return color;
+      });
+      console.log("Quota measurements:", JSON.stringify({ style, dark, widths: measured }));
     }
 
     const bodies: Record<string, unknown>[] = [];
@@ -107,6 +132,20 @@ test("a proved limit offers the existing picker and can switch a screen-working 
     expect(await res.json()).toMatchObject({ session });
   } finally {
     await page.unrouteAll({ behavior: "ignoreErrors" });
+    restore();
+  }
+});
+
+test("a Codex limit without a reset still shows both actions", async ({ page }) => {
+  const { session, restore } = quotaChat("■ You’ve hit your usage limit. Try again later.\n\n› Ask Codex to do anything", "codex");
+  try {
+    await open(page);
+    await page.getByTestId("tree-row").and(page.locator(`[data-session="${session}"]`)).click();
+    const line = page.getByTestId("chat-status-line");
+    await expect(line.getByRole("status")).toHaveText("Waiting for the limit");
+    for (const name of ["Switch account", "Switch model"]) await expect(line.getByRole("button", { name })).toBeVisible();
+    await shootThemes(page, resolve(import.meta.dirname, "../../tmp/shots/fix1/usage-limit-no-reset"));
+  } finally {
     restore();
   }
 });
