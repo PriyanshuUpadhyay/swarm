@@ -1,4 +1,4 @@
-use super::fields::{FieldValue, LineTotals, PrFact, WorkspaceFields};
+use super::fields::{FieldValue, LineTotals, PrChoice, PrFact, WorkspaceFields};
 use serde::Serialize;
 
 use super::{
@@ -198,6 +198,8 @@ pub struct WorkspaceNav {
     pub branch: Option<String>,
     pub diff: Option<LineTotals>,
     pub pr: Option<PrFact>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pr_choices: Option<Vec<PrChoice>>,
 }
 
 pub fn navigation_catalog(
@@ -231,6 +233,9 @@ pub fn navigation_catalog(
                     diff: facts.and_then(|f| f.diff).filter(|_| w.branch.is_some()),
                     pr: facts
                         .and_then(|f| f.pr_fact.clone())
+                        .filter(|_| w.branch.is_some()),
+                    pr_choices: facts
+                        .and_then(|f| f.pr_choices.clone())
                         .filter(|_| w.branch.is_some()),
                 },
             );

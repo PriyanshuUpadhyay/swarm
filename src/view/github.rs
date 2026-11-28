@@ -1,5 +1,8 @@
 //! PR identity checks from the Swift GitHubInspection boundary.
-use super::discovery::{DeadlineExpired, run_before};
+use super::{
+    discovery::{DeadlineExpired, run_before},
+    fields::MAX_SAFE_JSON_INTEGER,
+};
 use serde_json::Value;
 use std::{
     cell::RefCell,
@@ -42,6 +45,11 @@ pub fn lookup(path: &str) -> Option<Value> {
     lookup_until(path, Instant::now() + LOOKUP_TIMEOUT)
 }
 pub fn lookup_until(path: &str, deadline: Instant) -> Option<Value> {
+    let mut matches = lookup_open_until(path, deadline)?;
+    (matches.len() <= 1).then(|| matches.pop().unwrap_or(Value::Null))
+}
+
+pub(super) fn lookup_open_until(path: &str, deadline: Instant) -> Option<Vec<Value>> {
     lookup_bounded(path, deadline, false, None).ok().flatten()
 }
 
@@ -49,7 +57,7 @@ pub(super) fn lookup_for_chip(
     path: &str,
     branch: Option<&str>,
     deadline: Instant,
-) -> Result<Option<Value>, LookupError> {
+) -> Result<Option<Vec<Value>>, LookupError> {
     lookup_bounded(path, deadline, true, branch)
 }
 
@@ -58,7 +66,7 @@ fn lookup_bounded(
     deadline: Instant,
     include_merged: bool,
     expected_branch: Option<&str>,
-) -> Result<Option<Value>, LookupError> {
+) -> Result<Option<Vec<Value>>, LookupError> {
     let failure = RefCell::new(None);
     let command = |program: &str, args: &[&str], gh_head: Option<&str>| {
         if failure.borrow().is_some() {
@@ -87,7 +95,7 @@ fn lookup_matching(
     include_merged: bool,
     expected_branch: Option<&str>,
     command: impl Fn(&str, &[&str], Option<&str>) -> Option<Vec<u8>>,
-) -> Option<Value> {
+) -> Option<Vec<Value>> {
     let git = |args: &[&str]| {
         let mut flags = vec!["-C", path];
         flags.extend(args);
@@ -158,8 +166,9 @@ fn lookup_matching(
         ))?);
     }
 
-    let matching = |state: &str| -> Option<Vec<Value>> {
+    let matching = |state: &str| {
         let mut matches = Vec::new();
+        let mut identities = BTreeSet::new();
         for target in &targets {
             let requests = gh(&[
                 "pr",
@@ -173,7 +182,7 @@ fn lookup_matching(
                 "--limit",
                 "100",
                 "--json",
-                "number,title,state,isDraft,baseRefName,baseRefOid,headRefName,headRefOid,headRepository,reviewDecision,statusCheckRollup,url",
+                "number,title,updatedAt,state,isDraft,baseRefName,baseRefOid,headRefName,headRefOid,headRepository,reviewDecision,statusCheckRollup,url",
             ])?;
             let requests = requests.as_array()?;
             if requests.len() >= 100 {
@@ -187,8 +196,8 @@ fn lookup_matching(
                     continue;
                 }
                 let number = request["number"].as_u64()?;
-                if number == 0
-                    || (include_merged && request["state"] != state.to_ascii_uppercase())
+                if !(1..=MAX_SAFE_JSON_INTEGER).contains(&number)
+                    || request["state"] != state.to_ascii_uppercase()
                     || request["baseRefOid"].as_str()?.is_empty()
                     || request["headRefOid"].as_str()?.is_empty()
                 {
@@ -198,10 +207,10 @@ fn lookup_matching(
                     .as_str()?
                     .strip_prefix("https://github.com/")?
                     .strip_suffix(&format!("/pull/{number}"))?;
-                if name(url_repo).as_ref() != Some(target) {
+                if name(url_repo).as_ref() != Some(target) || !identities.insert((target, number)) {
                     return None;
                 }
-                matches.push(request.clone());
+                matches.push((target, number, request.clone()));
             }
         }
         Some(matches)
@@ -210,15 +219,68 @@ fn lookup_matching(
     let mut matches = matching("open")?;
     if matches.is_empty() && include_merged {
         matches = matching("merged")?;
-        if matches.len() == 1 && matches[0]["headRefOid"] != head {
-            matches.clear();
+        if matches.len() > 1 {
+            return None;
         }
+        matches.retain(|(_, _, request)| request["headRefOid"] == head);
+    } else if matches.len() > 1 {
+        if matches.iter().any(|(_, _, pr)| {
+            updated_at(pr).is_none() || pr["title"].as_str().is_none_or(|s| s.trim().is_empty())
+        }) {
+            return None;
+        }
+        matches.sort_by(|(repo_a, n_a, a), (repo_b, n_b, b)| {
+            updated_at(b)
+                .cmp(&updated_at(a))
+                .then_with(|| repo_a.cmp(repo_b))
+                .then_with(|| n_a.cmp(n_b))
+        });
     }
-    if matches.len() > 1
-        || git(&["symbolic-ref", "--quiet", "--short", "HEAD"])? != branch
+    if git(&["symbolic-ref", "--quiet", "--short", "HEAD"])? != branch
         || git(&["rev-parse", "HEAD"])? != head
     {
         return None;
     }
-    Some(matches.pop().unwrap_or(Value::Null))
+    Some(matches.into_iter().map(|(_, _, request)| request).collect())
+}
+
+/// GitHub prints UTC RFC 3339. The fixed-width part and an optional decimal fraction sort separately.
+fn updated_at(pr: &Value) -> Option<(&str, &str)> {
+    let time = pr["updatedAt"].as_str()?.strip_suffix('Z')?;
+    let (seconds, fraction) = time.split_once('.').unwrap_or((time, ""));
+    if time.ends_with('.') || !fraction.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if seconds.len() != 19
+        || seconds.get(4..5) != Some("-")
+        || seconds.get(7..8) != Some("-")
+        || seconds.get(10..11) != Some("T")
+        || seconds.get(13..14) != Some(":")
+        || seconds.get(16..17) != Some(":")
+    {
+        return None;
+    }
+    let digits = |range: std::ops::Range<usize>| {
+        let part = seconds.get(range)?;
+        if !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        part.parse::<u32>().ok()
+    };
+    let year = digits(0..4)?;
+    let days = match digits(5..7)? {
+        2 if year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400)) => {
+            29
+        }
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        _ => return None,
+    };
+    (year > 0
+        && (1..=days).contains(&digits(8..10)?)
+        && digits(11..13)? < 24
+        && digits(14..16)? < 60
+        && digits(17..19)? <= 60)
+        .then_some((seconds, fraction.trim_end_matches('0')))
 }

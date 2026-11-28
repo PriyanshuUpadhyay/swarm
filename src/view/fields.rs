@@ -95,6 +95,8 @@ pub struct WorkspaceFields {
     pub pr: Option<String>,
     pub ci: Option<String>,
     pub pr_fact: Option<PrFact>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pr_choices: Option<Vec<PrChoice>>,
     pub diff: Option<LineTotals>,
 }
 
@@ -106,6 +108,15 @@ pub struct PrFact {
     pub url: String,
     pub state: PrState,
     pub ci: CiState,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrChoice {
+    #[serde(flatten)]
+    pub fact: PrFact,
+    pub title: String,
+    pub updated_at: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

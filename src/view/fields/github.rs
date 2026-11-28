@@ -1,5 +1,29 @@
-use super::{CiState, MAX_SAFE_JSON_INTEGER, PrFact, PrState, WorkspaceFields};
+use super::{CiState, MAX_SAFE_JSON_INTEGER, PrChoice, PrFact, PrState, WorkspaceFields};
 use serde_json::Value;
+
+pub(super) fn github_batch(requests: &[Value]) -> WorkspaceFields {
+    let Some(primary) = requests.first() else {
+        return WorkspaceFields::default();
+    };
+    let mut fields = github_fields(primary);
+    if requests.len() > 1 {
+        fields.pr_choices = requests
+            .iter()
+            .map(|request| {
+                let fact = github_fields(request).pr_fact?;
+                Some(PrChoice {
+                    fact,
+                    title: request["title"].as_str()?.into(),
+                    updated_at: request["updatedAt"].as_str()?.into(),
+                })
+            })
+            .collect();
+        if fields.pr_choices.is_none() {
+            return WorkspaceFields::default();
+        }
+    }
+    fields
+}
 
 pub fn github_fields(request: &Value) -> WorkspaceFields {
     let Some(number) = request["number"].as_u64() else {

@@ -217,6 +217,109 @@ esac
 }
 
 #[test]
+fn an_open_pr_set_publishes_the_newest_first_and_keeps_cross_repo_identity() {
+    use std::os::unix::fs::PermissionsExt;
+    if std::env::var_os("SWARM_PR_SET_FIXTURE").is_none() {
+        let home = ChoicesHome::new();
+        fs::create_dir(home.root.join("bin")).unwrap();
+        fs::create_dir(home.root.join("repo")).unwrap();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "an_open_pr_set_publishes_the_newest_first_and_keeps_cross_repo_identity",
+                "--nocapture",
+            ])
+            .env_clear()
+            .env("HOME", &home.root)
+            .env("PATH", home.root.join("bin"))
+            .env("SWARM_PR_SET_FIXTURE", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+    let git = r#"#!/bin/sh
+shift 2
+case "$*" in
+'rev-parse --path-format=absolute --git-common-dir') printf '%s\n' "$HOME/repo/.git" ;;
+'worktree list --porcelain -z') printf 'worktree %s\000branch refs/heads/feature\000\000' "$HOME/repo" ;;
+'symbolic-ref --quiet --short HEAD') printf 'feature\n' ;;
+'rev-parse HEAD') printf 'abc\n' ;;
+'remote') printf 'origin\n' ;;
+'remote get-url --push --all -- origin'|'remote get-url -- origin') printf 'git@github.com:owner/repo.git\n' ;;
+*) exit 1 ;;
+esac
+"#;
+    let gh = r#"#!/bin/sh
+case "$1 $2 $4" in
+'repo view --json') printf '{"nameWithOwner":"owner/repo","parent":{"owner":{"login":"upstream"},"name":"repo"}}\n' ;;
+'pr list github.com/owner/repo') /bin/cat "$HOME/origin.json" ;;
+'pr list github.com/upstream/repo') /bin/cat "$HOME/upstream.json" ;;
+*) exit 1 ;;
+esac
+"#;
+    for (name, body) in [("git", git), ("gh", gh)] {
+        let file = home.join("bin").join(name);
+        fs::write(&file, body).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let pr = |repo, number, title, updated: &str| {
+        json!({
+            "number":number, "title":title, "updatedAt":updated, "state":"OPEN", "isDraft":false,
+            "baseRefOid":"def", "headRefOid":"abc", "headRefName":"feature",
+            "headRepository":{"nameWithOwner":"owner/repo"},
+            "url":format!("https://github.com/{repo}/pull/{number}"),
+            "statusCheckRollup":[{"state":"SUCCESS"}]
+        })
+    };
+    let newest = "2026-11-24T12:00:00Z";
+    fs::write(
+        home.join("origin.json"),
+        json!([
+            pr("owner/repo", 9, "Earlier", "2026-11-22T12:00:00Z"),
+            pr("owner/repo", 7, "Primary", newest)
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        home.join("upstream.json"),
+        json!([pr("upstream/repo", 7, "Upstream", newest)]).to_string(),
+    )
+    .unwrap();
+    let cwd = home.join("repo");
+    let mut snapshot = chat_snapshot(&cwd, &home.join("chair.jsonl"));
+    let mut owner = OwnerChoices::default();
+    owner.project_paths.push(cwd.to_string_lossy().into_owned());
+    Discovery::default().augment(&mut snapshot, &owner, 100);
+    let tree = tree::build(&snapshot, &owner);
+    let mut cache = FieldReader::default();
+    cache.refresh_fields(&tree, &owner, 100);
+    let (_, navigation) = swarm::view::navigation::navigation_catalog(&tree, &owner, &cache.fields);
+    let cwd = cwd.to_str().unwrap();
+    let facts = serde_json::to_value(&cache.fields[cwd]).unwrap();
+    let nav = serde_json::to_value(&navigation[cwd]).unwrap();
+    assert_eq!(
+        nav["prChoices"],
+        json!([
+            {"number":7,"url":"https://github.com/owner/repo/pull/7","state":"open","ci":"passed","title":"Primary","updatedAt":newest},
+            {"number":7,"url":"https://github.com/upstream/repo/pull/7","state":"open","ci":"passed","title":"Upstream","updatedAt":newest},
+            {"number":9,"url":"https://github.com/owner/repo/pull/9","state":"open","ci":"passed","title":"Earlier","updatedAt":"2026-11-22T12:00:00Z"}
+        ])
+    );
+    assert_eq!(facts["prChoices"], nav["prChoices"]);
+    assert_eq!(facts["pr"], "PR #7");
+    assert_eq!(facts["ci"], "CI passed");
+    assert_eq!(nav["pr"], facts["prFact"]);
+}
+
+#[test]
 fn branch_totals_count_only_committed_changes_from_the_merge_base() {
     let home = ChoicesHome::new();
     let repo = home.root.join("repo");

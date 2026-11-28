@@ -1,6 +1,6 @@
 //! Refresh and retain the sidebar's workspace facts.
 
-use super::{LineTotals, PrState, WorkspaceFields, github_fields, requested_paths};
+use super::{LineTotals, PrState, WorkspaceFields, github::github_batch, requested_paths};
 use crate::view::{
     changes,
     choices::OwnerChoices,
@@ -54,7 +54,7 @@ impl FieldReader {
         owner: &OwnerChoices,
         at: i64,
         mut inspect: impl FnMut(&str, Instant) -> Option<usize>,
-        mut lookup: impl FnMut(&str, Option<&str>, Instant) -> Result<Option<Value>, LookupError>,
+        mut lookup: impl FnMut(&str, Option<&str>, Instant) -> Result<Option<Vec<Value>>, LookupError>,
         mut totals: impl FnMut(&str, &str, Instant) -> Option<LineTotals>,
     ) -> bool {
         let branches: BTreeMap<_, _> = tree
@@ -90,6 +90,7 @@ impl FieldReader {
                 fields.pr = None;
                 fields.ci = None;
                 fields.pr_fact = None;
+                fields.pr_choices = None;
             }
             keep
         });
@@ -181,10 +182,11 @@ impl FieldReader {
                         }
                     }
 
-                    Ok(request) => {
-                        let fields = request.as_ref().map(github_fields).unwrap_or_default();
-                        let head = request
-                            .as_ref()
+                    Ok(requests) => {
+                        let requests = requests.as_deref().unwrap_or_default();
+                        let fields = github_batch(requests);
+                        let head = requests
+                            .first()
                             .filter(|_| {
                                 fields
                                     .pr_fact
@@ -198,6 +200,7 @@ impl FieldReader {
                         current.pr = fields.pr;
                         current.ci = fields.ci;
                         current.pr_fact = fields.pr_fact;
+                        current.pr_choices = fields.pr_choices;
                         head
                     }
                 };
