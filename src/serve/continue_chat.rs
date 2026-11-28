@@ -361,14 +361,10 @@ pub(super) async fn execute_continue_timed(
 
 async fn require_idle(app: &App, old: &str, chair: &Value) -> Result<(), ApiError> {
     // Only a chat with no log yet can skip the transcript check.
-    // `chair_agent` makes a fresh listing; only a current limit can disprove screen work.
-    let screen_limited = chair["alive"] == true
-        && chair["state_source"] == "screen"
-        && chair["usage_limit"].is_object();
-    let active = if !chair["prompt"].is_null()
-        || chair["state"] == "blocked"
-        || (chair["state"] == "working" && !screen_limited)
-    {
+    // The fresh listing omits the limit for a prompt, held send, or fresh hook work.
+    let limited =
+        chair["alive"] == true && chair["prompt"].is_null() && chair["usage_limit"].is_object();
+    let active = if chair["state"] == "working" && !limited {
         true
     } else if let Some(log) = resolve_log_if_present(&app.root, old, "chair")? {
         view::is_active(&read_handoff_log(app, old, &log).await?)
@@ -459,6 +455,41 @@ async fn chat_file(app: &App, old: &str, text: String) -> Result<std::path::Path
         )
     })?;
     Ok(path)
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn only_current_limits_pass_the_switch_working_check() {
+    let fixture = super::test_support::Fixture::new();
+    std::fs::write(
+        &fixture.log,
+        concat!(
+            "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"Check this\"}}\n",
+            "{\"type\":\"system\",\"subtype\":\"turn_duration\",\"durationMs\":1000}\n",
+        ),
+    )
+    .unwrap();
+
+    for source in ["screen", "hook"] {
+        let chair = json!({"alive":true,"state":"working","state_source":source,"usage_limit":{}});
+        require_idle(&fixture.app, &fixture.session, &chair)
+            .await
+            .unwrap();
+    }
+    let working = json!({"alive":true,"state":"working","state_source":"screen"});
+    let err = require_idle(&fixture.app, &fixture.session, &working)
+        .await
+        .unwrap_err();
+    assert_eq!(err.0, StatusCode::CONFLICT);
+
+    // A non-working chair goes to the log check, even when it has a prompt.
+    std::fs::remove_file(&fixture.log).unwrap();
+    let blocked = json!({"alive":true,"state":"blocked","prompt":{"question":"Continue?"}});
+    let err = require_idle(&fixture.app, &fixture.session, &blocked)
+        .await
+        .unwrap_err();
+    assert_eq!(err.0, StatusCode::NOT_FOUND);
+    assert_eq!(err.1.0["error"], "transcript log unavailable");
 }
 
 #[cfg(test)]
