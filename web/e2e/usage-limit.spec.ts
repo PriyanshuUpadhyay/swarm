@@ -33,7 +33,7 @@ function quotaChat(screen: string) {
     VALUES ('orchestrator', ${sql(session)}, 'orchestrator', 'claude', '${pane}', 'sonnet', 'old', ${sql(log)}, unixepoch());`);
   writeFileSync(path, screen);
   writeFileSync(adapter, oldAdapter.replace(/^list = /m, `list = [ -e "$HOME/closed-${pane}" ] || printf '${pane} sh\\n'; `));
-  return { session, restore: () => {
+  return { session, showScreen: (rows: string) => writeFileSync(path, rows), restore: () => {
     fixtureSql(`DELETE FROM agent WHERE session_id = ${sql(session)}; DELETE FROM session WHERE id = ${sql(session)};`);
     rmSync(join(home, `closed-${pane}`), { force: true });
     rmSync(join(home, ".swarm", "runs", session), { recursive: true, force: true });
@@ -107,6 +107,22 @@ test("a proved limit offers the existing picker and can switch a screen-working 
     expect(await res.json()).toMatchObject({ session });
   } finally {
     await page.unrouteAll({ behavior: "ignoreErrors" });
+    restore();
+  }
+});
+
+test("an idle chair does not get a Stop action when its limit clears with the picker open", async ({ page }) => {
+  const { session, showScreen, restore } = quotaChat(warning);
+  try {
+    await open(page);
+    await page.getByTestId("tree-row").and(page.locator(`[data-session="${session}"]`)).click();
+    await page.getByRole("button", { name: "Switch model" }).click();
+    const picker = page.getByTestId("run-popover");
+    await expect(picker).toBeVisible();
+    showScreen(readFileSync(resolve(import.meta.dirname, "../../tests/fixtures/screens/claude-idle.txt"), "utf8"));
+    await expect(picker.getByTestId("run-outcome")).toHaveText("This limit no longer allows a switch.");
+    await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
+  } finally {
     restore();
   }
 });

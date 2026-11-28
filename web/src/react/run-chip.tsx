@@ -118,8 +118,12 @@ export function useRunState(app: App) {
 function RunSwitchStatus({ app, sessionId, chair }: { app: App; sessionId: string; chair: AgentInput }) {
   const state = useRunState(app);
   const open = state.switchModel === sessionId;
-  if (chair.who || chair.unreachable || !open || !app.life.runBusy(sessionId, !!state.limitPicker)) return null;
+  if (chair.who || chair.unreachable || !open || !canStopRun(chair, !!state.limitPicker)) return null;
   return <StopRun app={app} sessionId={sessionId} variant="ghost" />;
+}
+
+function canStopRun(chair: AgentInput, limit: boolean) {
+  return chair.running && (!limit || !chair.usageLimit);
 }
 
 function StopRun({ app, sessionId, variant }: { app: App; sessionId: string; variant: "ghost" | "outline" }) {
@@ -193,7 +197,7 @@ function RunBody({ app, sessionId, chair, ended }: { app: App; sessionId: string
         <div className="flex items-center justify-between gap-2">
           <span role="status" className="sr-only">{help(draft)}</span>
           <span aria-hidden data-testid="run-outcome" className="min-h-[3lh] min-w-0 break-words">{help(preview ?? draft)}</span>
-          {busy && !limit && <StopRun app={app} sessionId={sessionId} variant="outline" />}
+          {!ended && canStopRun(chair, limit) && <StopRun app={app} sessionId={sessionId} variant="outline" />}
         </div>
         {/* cancelSwitch posts a refusal as an app notice. */}
         {switching && <Button className="justify-self-end" type="button" size="sm" variant="outline" data-testid="run-cancel" disabled={!handoff?.canCancel} onClick={() => void app.life.cancelSwitch(sessionId)}>Cancel switch</Button>}
