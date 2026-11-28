@@ -55,6 +55,8 @@ export type ImportableChat = { id: string; workspace: string; title: string; pro
 
 export type { Profile } from "./settings-types";
 
+export type LimitPicker = "account" | "model";
+
 export type LifeState = {
   project: "create" | "import" | null;
   /** The plain folder that Import asks about: Git or a plain folder. */
@@ -66,6 +68,7 @@ export type LifeState = {
   setupScript: { project: string; title: string } | null;
   /** The chat that Switch model continues. */
   switchModel: string | null;
+  limitPicker?: LimitPicker | null;
   favoritePick?: { session: string; label: string };
   pendingSwitch?: Readonly<Record<string, Run>>;
   endedRun?: Readonly<Record<string, Run>>;

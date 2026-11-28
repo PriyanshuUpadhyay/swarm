@@ -1,7 +1,7 @@
 // Composer rules ported from the SwiftUI app (ComposerState, ComposerQueue, QueuedMessages,
 // SwarmSessionInteraction, ChatUsage). Pure, so vitest covers them.
 
-import type { Agent, Display, Session } from "./api";
+import type { Agent, Display, Session, UsageLimit } from "./api";
 import type { Meter } from "./settings";
 import type { Profile } from "./settings-types";
 
@@ -56,6 +56,7 @@ export type AgentInput = {
   resumable: boolean;
   running: boolean;
   waiting: boolean;
+  usageLimit?: UsageLimit;
   turnStartTimeS?: number;
   turnClockTimeS?: number;
   prompt: Prompt | null;
@@ -107,6 +108,7 @@ export function agentInput(session: Session | undefined, agents: readonly Agent[
     resumable: unreachable && !child && provider !== null && typeof session?.chair_id === "string",
     running: agent?.state === "working",
     waiting,
+    usageLimit: !child && !waiting && agent?.alive === true && !unreachable ? agent.usage_limit ?? undefined : undefined,
     turnStartTimeS: agent?.turn_start_time_s,
     turnClockTimeS: agent?.turn_clock_time_s,
     prompt: unreachable ? null : prompt,

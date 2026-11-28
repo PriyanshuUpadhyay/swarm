@@ -21,7 +21,8 @@ function clockSince(startS: number | undefined, serverS: number | undefined, sam
 export function StatusLine({ app, composer }: { app: App; composer: Composer }) {
   const { id, agent, state, workLabel = "Working" } = composer;
   const offline = useContext(Offline);
-  const running = agent.running && !agent.waiting && !agent.unreachable;
+  const limit = offline ? undefined : agent.usageLimit;
+  const running = agent.running && !agent.waiting && !agent.unreachable && !limit;
   const [work, setWork] = useState<Work | null>(null);
   const shownAt = work?.shownAt ?? null;
   const { turnStartTimeS, turnClockTimeS } = agent;
@@ -53,6 +54,14 @@ export function StatusLine({ app, composer }: { app: App; composer: Composer }) 
   }, [running, shownAt, offline, workLabel, turnStartTimeS, turnClockTimeS, sampleAt]);
 
   if (agent.unreachable) return null;
+  if (limit) return (
+    <div data-testid="chat-status-line" className="flex h-7 items-center gap-2 text-sm text-muted-foreground">
+      <span className="mx-0.5 size-2 shrink-0 rounded-full bg-waiting" aria-hidden />
+      <span role="status" className="min-w-0 flex-1 truncate">Waiting for the limit{limit.reset_label && ` · resets ${limit.reset_label}`}</span>
+      <Button type="button" variant="ghost" size="sm" className="h-6 shrink-0 px-2" onClick={() => app.life.openSwitchModel(id, "account")}>Switch account</Button>
+      <Button type="button" variant="ghost" size="sm" className="h-6 shrink-0 px-2" onClick={() => app.life.openSwitchModel(id, "model")}>Switch model</Button>
+    </div>
+  );
   if (!agent.waiting && !work) return <div className="h-7" aria-hidden />;
   const label = agent.waiting ? "Waiting for your answer" : running ? workLabel : work?.label;
   const clock = agent.waiting ? null : work?.clock;

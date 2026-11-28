@@ -76,6 +76,7 @@ export const RowView = memo(function RowView({ row, selected, marked, current, o
 
   if (r.kind === "chat" && !archive) {
     const needsYou = row.section.kind === "needs-you";
+    const status = r.fields.find((f) => f.field === "status")?.status ?? r.status;
     const other = r.fields.filter((f) => !["title", "unread", "status", "children", "age", "branch", "pr", "ci", "state"].includes(f.field));
 
     return (
@@ -83,7 +84,7 @@ export const RowView = memo(function RowView({ row, selected, marked, current, o
         style={{ paddingLeft: 9 + (row.level - 2) * 11 }}>
         <div className="tline chat-title">
           <span className="chat-mark">
-            {needsYou ? <span className="needs-dot" aria-hidden /> : r.status && <StatusGlyph status={r.status} />}
+            {needsYou ? <span className="needs-dot" aria-hidden /> : status && <StatusGlyph status={status} />}
           </span>
           <span className="label" title={r.title}>{r.title}</span>
           {r.fields.some((f) => f.field === "unread") && <span className="unread" role="img" aria-label="Unread" data-tip="Unread" />}
@@ -94,7 +95,7 @@ export const RowView = memo(function RowView({ row, selected, marked, current, o
           )}
         </div>
         <div className="tline chat-sub">
-          {!needsYou && r.status && <span className="fld">{shownStatus(r.status)}</span>}
+          {!needsYou && status && <span className="fld">{shownStatus(status)}</span>}
           {needsYou && r.detail && <span className="label" title={r.detail}>{r.detail}</span>}
           {other.map((f, i) => <FieldView key={i} f={f} row={r} />)}
           <span className="flex-1" />

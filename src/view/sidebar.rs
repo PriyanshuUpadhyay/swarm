@@ -551,9 +551,11 @@ impl<'a> Projection<'a> {
                 .unwrap_or_default()
         };
 
-        let fields = context
-            .with_status(c.status)
-            .values(&self.owner.fields.chat);
+        let fields = c.sidebar_fields(
+            context
+                .with_status(c.status)
+                .values(&self.owner.fields.chat),
+        );
 
         SidebarRow {
             expanded: !self.state.is_collapsed(&id),

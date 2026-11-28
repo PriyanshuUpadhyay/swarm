@@ -361,7 +361,14 @@ pub(super) async fn execute_continue_timed(
 
 async fn require_idle(app: &App, old: &str, chair: &Value) -> Result<(), ApiError> {
     // Only a chat with no log yet can skip the transcript check.
-    let active = if chair["state"] == "working" {
+    // `chair_agent` makes a fresh listing; only a current limit can disprove screen work.
+    let screen_limited = chair["alive"] == true
+        && chair["state_source"] == "screen"
+        && chair["usage_limit"].is_object();
+    let active = if !chair["prompt"].is_null()
+        || chair["state"] == "blocked"
+        || (chair["state"] == "working" && !screen_limited)
+    {
         true
     } else if let Some(log) = resolve_log_if_present(&app.root, old, "chair")? {
         view::is_active(&read_handoff_log(app, old, &log).await?)

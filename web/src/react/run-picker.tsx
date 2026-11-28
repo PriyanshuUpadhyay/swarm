@@ -212,7 +212,7 @@ export function RunPicker({ app, catalog, current, draft, setDraft, disabled = f
             <p className="text-xs text-muted-foreground">This model sets its own thinking.</p>
           )}
         </div>
-        <div className="grid gap-1" role="group" aria-label="Account" data-testid="run-account">
+        <div className="grid gap-1" role="group" aria-label="Account" tabIndex={-1} data-testid="run-account">
           <div className="flex gap-2 text-xs text-muted-foreground">
             <span className="flex-1 font-medium">Account</span>
             {accountInfo?.accounts && <span>limit left</span>}

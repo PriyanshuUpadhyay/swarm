@@ -14,6 +14,7 @@ import { RunPicker, runModel, useRunCatalog } from "./run-picker";
 export function RunChip({ app, sessionId, chair, ended = false }: { app: App; sessionId: string; chair: AgentInput; ended?: boolean }) {
   const state = useRunState(app);
   const chosen = state.switchModel;
+  const focus = state.limitPicker === "account" ? "run-account" : "run-query";
   const handoff = state.handoffs[sessionId];
   const next = state.endedRun?.[sessionId];
   const resuming = state.resuming?.[sessionId] === true;
@@ -45,13 +46,11 @@ export function RunChip({ app, sessionId, chair, ended = false }: { app: App; se
   useEffect(() => {
     const el = pop.current;
     if (!el) return;
-    if (open && !el.matches(":popover-open")) {
-      el.showPopover();
-      // A popover takes focus only from an `autofocus` child at the moment it opens.
-      el.querySelector<HTMLInputElement>("[data-testid=run-query]")?.focus();
-    }
-    if (!open && el.matches(":popover-open")) el.hidePopover();
-  }, [open]);
+    if (open) {
+      if (!el.matches(":popover-open")) el.showPopover();
+      el.querySelector<HTMLElement>(`[data-testid=${focus}]`)?.focus();
+    } else if (el.matches(":popover-open")) el.hidePopover();
+  }, [open, focus]);
   // A child's chip never opens. Leaving a chair's chip closes its popover.
   const own = chair.who === null;
   useEffect(() => () => void (own && app.life.state.switchModel === sessionId && app.life.close("switchModel")), [app, sessionId, own]);
@@ -119,7 +118,7 @@ export function useRunState(app: App) {
 function RunSwitchStatus({ app, sessionId, chair }: { app: App; sessionId: string; chair: AgentInput }) {
   const state = useRunState(app);
   const open = state.switchModel === sessionId;
-  if (chair.who || chair.unreachable || !open || !app.life.runBusy(sessionId)) return null;
+  if (chair.who || chair.unreachable || !open || !app.life.runBusy(sessionId, !!state.limitPicker)) return null;
   return <StopRun app={app} sessionId={sessionId} variant="ghost" />;
 }
 
@@ -154,14 +153,15 @@ function RunBody({ app, sessionId, chair, ended }: { app: App; sessionId: string
   const saved = useSyncExternalStore(app.subscribe, () => savedCarry(app.view.tree?.prefs), () => savedCarry(app.view.tree?.prefs));
   const current: Run = { provider: chair.provider ?? "claude", model: chair.model, effort: chair.effort, account: chair.account };
   const selected = state.endedRun?.[sessionId];
-  const pending = state.pendingSwitch?.[sessionId];
+  const limit = !ended && !!state.limitPicker;
+  const pending = limit ? undefined : state.pendingSwitch?.[sessionId];
   const [local, setDraft] = useState<Run>(current);
   const switching = handoff !== undefined && !isSettled(handoff.phase);
   const draft = (ended ? selected : pending) ?? (switching ? local : current);
   const [preview, setPreview] = useState<Run | null>(null);
   const catalog = useRunCatalog(app, ended ? draft.provider : current.provider);
 
-  const readBusy = () => !ended && app.life.runBusy(sessionId);
+  const readBusy = () => !ended && app.life.runBusy(sessionId, limit);
   const busy = useSyncExternalStore(app.subscribe, readBusy, readBusy);
   const wasBusy = useRef(busy);
   useEffect(() => {
@@ -172,27 +172,28 @@ function RunBody({ app, sessionId, chair, ended }: { app: App; sessionId: string
   const pick = (run: Run) => {
     setPreview(null);
     setDraft(run);
-    app.life.pickRun(sessionId, run);
+    app.life.pickRun(sessionId, run, limit);
   };
 
   const help = (proposed: Run) => {
     const { label } = runModel(catalog, proposed);
     const outcome = switchOutcome(current, proposed);
-    return busy ? (pending ? `The agent is working. ${pending.model} does not apply until you confirm after the turn.` : "The agent is working. A pick does not apply now.")
+    return busy && limit ? "This limit no longer allows a switch."
+      : busy ? (pending ? `The agent is working. ${pending.model} does not apply until you confirm after the turn.` : "The agent is working. A pick does not apply now.")
       : ended ? (outcome === "handoff" ? `Resume: ${outcomeText(outcome, current, proposed, app.life.endedRunCarry(sessionId, proposed.provider), label)}` : "A pick sets the run. Resume opens the same chat.")
-      : outcome !== "none" ? outcomeText(outcome, current, proposed, saved, label)
+      : outcome !== "none" ? outcomeText(outcome, current, proposed, limit ? "file" : saved, label)
       : "A pick applies now. The next reply may read the whole chat once, so it costs more.";
   };
 
   return (
-    <RunPicker app={app} catalog={catalog} current={current} draft={draft} setDraft={pick} disabled={switching} preview={setPreview} foot={
+    <RunPicker app={app} catalog={catalog} current={current} draft={draft} setDraft={pick} disabled={switching || (limit && busy)} preview={setPreview} foot={
       <div className="grid gap-2 p-2">
         {handoff && <SwitchProgress handoff={handoff} />}
         <ErrorLine text={handoff?.error ?? catalog.error} />
         <div className="flex items-center justify-between gap-2">
           <span role="status" className="sr-only">{help(draft)}</span>
           <span aria-hidden data-testid="run-outcome" className="min-h-[3lh] min-w-0 break-words">{help(preview ?? draft)}</span>
-          {busy && <StopRun app={app} sessionId={sessionId} variant="outline" />}
+          {busy && !limit && <StopRun app={app} sessionId={sessionId} variant="outline" />}
         </div>
         {/* cancelSwitch posts a refusal as an app notice. */}
         {switching && <Button className="justify-self-end" type="button" size="sm" variant="outline" data-testid="run-cancel" disabled={!handoff?.canCancel} onClick={() => void app.life.cancelSwitch(sessionId)}>Cancel switch</Button>}
