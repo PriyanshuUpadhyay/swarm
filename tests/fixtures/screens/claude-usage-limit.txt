@@ -2,6 +2,8 @@
 ❯ Run the tests
   ⎿  You've hit your limit · resets 6pm (Asia/Bangkok)
 
+❯ Unknown skill: rate-limit-options
+
 ────────────────────────────────────────────────────
 ❯
 ────────────────────────────────────────────────────

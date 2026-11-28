@@ -20,10 +20,12 @@ pub fn usage_limit(provider: &str, rows: &str) -> Option<UsageLimit> {
             let top = lines.windows(2).position(|pair| {
                 pair[0].trim_start().starts_with('❯') && pair[1].trim_start().starts_with('─')
             })? + 1;
-            // The warning must be the last nonempty history row above the input box.
-            let warning = lines[top + 1..]
-                .iter()
-                .find(|line| !line.trim().is_empty())?;
+            // Claude 2.1.19 can put this one command error between the limit and the input box.
+            let mut history = lines[top + 1..].iter().map(|line| line.trim());
+            let mut warning = history.find(|line| !line.is_empty())?;
+            if warning == "❯ Unknown skill: rate-limit-options" {
+                warning = history.find(|line| !line.is_empty())?;
+            }
             let reset = warning
                 .trim()
                 .strip_prefix('⎿')?
@@ -175,6 +177,12 @@ mod tests {
                 "{provider}"
             );
         }
+        let newer_turn = include_str!("../../tests/fixtures/screens/claude-usage-limit.txt")
+            .replace(
+                "❯ Unknown skill: rate-limit-options",
+                "❯ Show another report",
+            );
+        assert!(usage_limit("claude", &newer_turn).is_none());
         let generic = include_str!("../../tests/fixtures/screens/codex-failed.txt");
         assert!(usage_limit("codex", generic).is_none());
     }
