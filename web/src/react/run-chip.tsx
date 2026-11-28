@@ -9,12 +9,12 @@ import { Button } from "../components/ui/button";
 import { CliMark } from "./cli-mark";
 import { ErrorLine } from "./lifecycle-shared";
 import { SwitchProgress } from "./lifecycle-switch-model";
-import { RunPicker, runModel, useRunCatalog } from "./run-picker";
+import { RunPicker, focusRunPicker, runModel, useRunCatalog } from "./run-picker";
 
 export function RunChip({ app, sessionId, chair, ended = false }: { app: App; sessionId: string; chair: AgentInput; ended?: boolean }) {
   const state = useRunState(app);
   const chosen = state.switchModel;
-  const focus = state.limitPicker === "account" ? "run-account" : "run-query";
+  const focus = state.limitPicker === "account" ? "account" : "query";
   const handoff = state.handoffs[sessionId];
   const next = state.endedRun?.[sessionId];
   const resuming = state.resuming?.[sessionId] === true;
@@ -48,7 +48,7 @@ export function RunChip({ app, sessionId, chair, ended = false }: { app: App; se
     if (!el) return;
     if (open) {
       if (!el.matches(":popover-open")) el.showPopover();
-      el.querySelector<HTMLElement>(`[data-testid=${focus}]`)?.focus();
+      focusRunPicker(el, focus);
     } else if (el.matches(":popover-open")) el.hidePopover();
   }, [open, focus]);
   // A child's chip never opens. Leaving a chair's chip closes its popover.

@@ -18,21 +18,25 @@ function quotaChat(screen: string, provider = "claude") {
   const adapter = join(home, ".swarm", "adapters", "tmux-swarm.conf");
   const oldAdapter = readFileSync(adapter, "utf8");
   const oldSidebar = saveSidebarState();
+
   const chair = randomUUID();
   const session = execFileSync(process.env.SWARM_E2E_SWARM!, ["session", "new", "lane", "--chair", `${provider}:${chair}`], {
     cwd, encoding: "utf8", env: { PATH: process.env.PATH, HOME: home, SWARM_HOME: home, SWARM_ADAPTER: "tmux-swarm" },
   }).trim().split("\n").at(-1)!;
+
   const log = join(cwd, `${chair}.jsonl`);
   const at = new Date().toISOString();
   writeFileSync(log, [
     { type: "user", uuid: "request", sessionId: chair, timestamp: at, message: { role: "user", content: "Show the report" } },
     { type: "system", subtype: "turn_duration", durationMs: 2000, uuid: "end", sessionId: chair, timestamp: at },
   ].map((line) => JSON.stringify(line)).join("\n") + "\n");
+
   fixtureSql(`UPDATE session SET chair_log = ${sql(log)} WHERE id = ${sql(session)};
     INSERT INTO agent (id, session_id, role, provider, pane_id, model, account, log, created_at)
     VALUES ('orchestrator', ${sql(session)}, 'orchestrator', ${sql(provider)}, '${pane}', 'sonnet', 'old', ${sql(log)}, unixepoch());`);
   writeFileSync(path, screen);
   writeFileSync(adapter, oldAdapter.replace(/^list = /m, `list = [ -e "$HOME/closed-${pane}" ] || printf '${pane} sh\\n'; `));
+
   return { session, showScreen: (rows: string) => writeFileSync(path, rows), restore: () => {
     fixtureSql(`DELETE FROM agent WHERE session_id = ${sql(session)}; DELETE FROM session WHERE id = ${sql(session)};`);
     rmSync(join(home, `closed-${pane}`), { force: true });
@@ -61,13 +65,16 @@ test("a proved limit offers the existing picker and can switch a screen-working 
     const line = page.getByTestId("chat-status-line");
     await expect(line.getByRole("status")).toHaveText("Waiting for the limit · resets 18:00 (Asia/Bangkok)");
     await expect(row.getByText("waiting", { exact: true })).toBeVisible();
+
     const tree = await readTree();
     expect(tree.sections.filter((section) => section.kind === "needs-you").flatMap((section) => section.rows).some((r) => r.selection?.chat === session)).toBe(false);
     expect(tree.sections.flatMap((section) => section.rows).find((r) => r.selection?.chat === session)?.status).toBe("working");
     await expect(page.getByTestId("tab").and(page.locator(`[data-session="${session}"]`)).getByRole("img", { name: "working", exact: true })).toBeVisible();
+
     await expect(page.getByTestId("transcript").getByText("Show the report")).toBeVisible();
     await expect(page.getByTestId("transcript").getByText("Waiting for the limit")).toHaveCount(0);
     expect((await api<Snapshot>("/api/snapshot")).agents[session][0]).toMatchObject({ state: "working", usage_limit: { reset_label: "18:00 (Asia/Bangkok)" } });
+
     const shots = resolve(import.meta.dirname, "../../tmp/shots/fix1");
     const size = page.viewportSize()!;
     const actions = [line.getByRole("button", { name: "Switch account" }), line.getByRole("button", { name: "Switch model" })];

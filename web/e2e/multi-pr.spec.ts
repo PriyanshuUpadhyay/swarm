@@ -25,6 +25,7 @@ test("Changes reads detail and checks for the newest open pull request", async (
     writeFileSync(view, JSON.stringify({ ...newest, statusCheckRollup: [
       { __typename: "CheckRun", name: "newest-check", status: "COMPLETED", conclusion: "SUCCESS" },
     ] }));
+
     await open(page);
     await page.getByTestId("tree-row").and(page.locator(`[data-session="${session}"]`)).locator(".chat-title").click();
     const fetched = page.waitForResponse((res) => new URL(res.url()).pathname === "/api/pr");
@@ -152,6 +153,7 @@ test("both PR chips open the same complete link list without selecting a chat", 
     await expect(list.getByRole("link").first()).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(row).toBeFocused();
+
     await row.locator(".chat-title").click();
     const bar = page.getByTestId("branch-bar");
     const chip = bar.getByTestId("pr-chip");
@@ -170,6 +172,7 @@ test("both PR chips open the same complete link list without selecting a chat", 
     await expect(list.getByRole("link").first()).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(chip).toBeFocused();
+
     const shots = resolve(import.meta.dirname, "../../tmp/shots/fix1");
     for (const width of [1280, 580]) {
       await page.setViewportSize({ width, height: 800 });

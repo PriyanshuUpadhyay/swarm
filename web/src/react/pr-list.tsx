@@ -47,6 +47,7 @@ export function PrList({ rows, branch, children, tabIndex }: { rows: Rows | null
 
   const clear = () => window.clearTimeout(timer.current);
   useEffect(() => clear, []);
+
   const visible = () => !!list.current?.matches(":popover-open");
   const show = (trigger: HTMLElement | null) => {
     clear();
@@ -60,14 +61,17 @@ export function PrList({ rows, branch, children, tabIndex }: { rows: Rows | null
     }
     if (trigger) pop.querySelector("a")?.focus();
   };
+
   const enter = () => {
     clear();
     if (rows && !visible()) timer.current = window.setTimeout(() => show(null), 300);
   };
+
   const leave = () => {
     clear();
     if (preview.current) timer.current = window.setTimeout(() => list.current?.hidePopover(), 160);
   };
+
   const key = (e: KeyboardEvent<HTMLElement>) => {
     if (rows && e.key === "ArrowDown" && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.target as Element).closest("a.pr-chip")) {
       e.preventDefault();
@@ -81,11 +85,13 @@ export function PrList({ rows, branch, children, tabIndex }: { rows: Rows | null
       origin.current?.focus();
     }
   };
+
   const click = (e: MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation();
     if (visible() && !preview.current) list.current?.hidePopover();
     else show(e.detail === 0 && document.activeElement instanceof HTMLElement ? document.activeElement : e.currentTarget);
   };
+
   const n = rows?.length ?? 0;
 
   return <div className="pr-group" data-multiple={!!rows} style={{ anchorName: anchor } as CSSProperties} onKeyDown={key} onMouseEnter={enter} onMouseLeave={leave}>
