@@ -46,12 +46,20 @@ fn standin_git_and_gh_refresh_titles_catalog_and_requested_fields() {
         "{\"type\":\"user\",\"message\":{\"content\":\"# AGENTS.md instructions\"}}\n",
     )
     .unwrap();
+    run_in_clean_child(
+        &home.root,
+        "discovery_standin_child",
+        "SWARM_DISCOVERY_FIXTURE",
+    );
+}
+
+fn run_in_clean_child(home: &Path, name: &str, marker: &str) {
     let output = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "discovery_standin_child", "--nocapture"])
+        .args(["--exact", name, "--nocapture"])
         .env_clear()
-        .env("HOME", &home.root)
-        .env("PATH", &bin)
-        .env("SWARM_DISCOVERY_FIXTURE", "1")
+        .env("HOME", home)
+        .env("PATH", home.join("bin"))
+        .env(marker, "1")
         .output()
         .unwrap();
     assert!(
@@ -100,15 +108,7 @@ esac ;;
 *) exit 1 ;;
 esac
 "#;
-    use std::os::unix::fs::PermissionsExt;
-    for (name, body) in [("git", git), ("gh", gh)] {
-        fs::write(format!("{home}/bin/{name}"), body).unwrap();
-        fs::set_permissions(
-            format!("{home}/bin/{name}"),
-            fs::Permissions::from_mode(0o755),
-        )
-        .unwrap();
-    }
+    write_standins(Path::new(&home), git, gh);
     let cwd = format!("{home}/repo");
     let log = format!("{home}/chair.jsonl");
     let mut snapshot = chat_snapshot(Path::new(&cwd), Path::new(&log));
@@ -218,31 +218,18 @@ esac
 
 #[test]
 fn an_open_pr_set_publishes_the_newest_first_and_keeps_cross_repo_identity() {
-    use std::os::unix::fs::PermissionsExt;
     if std::env::var_os("SWARM_PR_SET_FIXTURE").is_none() {
         let home = ChoicesHome::new();
         fs::create_dir(home.root.join("bin")).unwrap();
         fs::create_dir(home.root.join("repo")).unwrap();
-        let output = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "an_open_pr_set_publishes_the_newest_first_and_keeps_cross_repo_identity",
-                "--nocapture",
-            ])
-            .env_clear()
-            .env("HOME", &home.root)
-            .env("PATH", home.root.join("bin"))
-            .env("SWARM_PR_SET_FIXTURE", "1")
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
+        run_in_clean_child(
+            &home.root,
+            "an_open_pr_set_publishes_the_newest_first_and_keeps_cross_repo_identity",
+            "SWARM_PR_SET_FIXTURE",
         );
         return;
     }
+
     let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
     let git = r#"#!/bin/sh
 shift 2
@@ -264,11 +251,8 @@ case "$1 $2 $4" in
 *) exit 1 ;;
 esac
 "#;
-    for (name, body) in [("git", git), ("gh", gh)] {
-        let file = home.join("bin").join(name);
-        fs::write(&file, body).unwrap();
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    write_standins(&home, git, gh);
+
     let pr = |repo, number, title, updated: &str| {
         json!({
             "number":number, "title":title, "updatedAt":updated, "state":"OPEN", "isDraft":false,
@@ -293,6 +277,7 @@ esac
         json!([pr("upstream/repo", 7, "Upstream", newest)]).to_string(),
     )
     .unwrap();
+
     let cwd = home.join("repo");
     let mut snapshot = chat_snapshot(&cwd, &home.join("chair.jsonl"));
     let mut owner = OwnerChoices::default();
@@ -302,6 +287,7 @@ esac
     let mut cache = FieldReader::default();
     cache.refresh_fields(&tree, &owner, 100);
     let (_, navigation) = swarm::view::navigation::navigation_catalog(&tree, &owner, &cache.fields);
+
     let cwd = cwd.to_str().unwrap();
     let facts = serde_json::to_value(&cache.fields[cwd]).unwrap();
     let nav = serde_json::to_value(&navigation[cwd]).unwrap();
@@ -317,6 +303,15 @@ esac
     assert_eq!(facts["pr"], "PR #7");
     assert_eq!(facts["ci"], "CI passed");
     assert_eq!(nav["pr"], facts["prFact"]);
+}
+
+fn write_standins(home: &Path, git: &str, gh: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    for (name, body) in [("git", git), ("gh", gh)] {
+        let file = home.join("bin").join(name);
+        fs::write(&file, body).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+    }
 }
 
 #[test]

@@ -100,24 +100,6 @@ impl Chat {
             .iter()
             .find(|a| a["id"] == "orchestrator" || (chair.is_some() && a["id"].as_str() == chair))
     }
-    /// A quota wait is amber in the sidebar, not a question or a new chat state.
-    pub(super) fn sidebar_fields(
-        &self,
-        mut fields: Vec<super::fields::FieldValue>,
-    ) -> Vec<super::fields::FieldValue> {
-        if self
-            .chair(&self.agents)
-            .is_some_and(|chair| chair["alive"] == true && chair["usage_limit"].is_object())
-        {
-            fields.retain(|field| field.field != "status");
-            fields.push(super::fields::FieldValue {
-                field: "status".into(),
-                text: "Waiting".into(),
-                status: Some(AgentStatus::Blocked),
-            });
-        }
-        fields
-    }
 
     /// The chat's child agents whose pane is alive. An ended child shows nowhere (ADR 0083).
     pub fn children(&self) -> Vec<&Value> {

@@ -100,7 +100,18 @@ pub struct WorkspaceFields {
     pub diff: Option<LineTotals>,
 }
 
+impl WorkspaceFields {
+    fn set_github(&mut self, fields: Self) {
+        (self.pr, self.ci, self.pr_fact, self.pr_choices) =
+            (fields.pr, fields.ci, fields.pr_fact, fields.pr_choices);
+    }
+}
+
 pub(super) const MAX_SAFE_JSON_INTEGER: u64 = (1 << 53) - 1;
+
+pub(super) fn valid_pr_number(number: u64) -> bool {
+    (1..=MAX_SAFE_JSON_INTEGER).contains(&number)
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PrFact {
@@ -161,6 +172,20 @@ impl Context {
         self.status = status;
         self
     }
+    /// A quota wait is amber in the sidebar, not a question or a new chat state.
+    pub(super) fn sidebar_values(&self, fields: &[String], limited: bool) -> Vec<FieldValue> {
+        let mut values = self.values(fields);
+        if limited {
+            values.retain(|field| field.field != "status");
+            values.push(FieldValue {
+                field: "status".into(),
+                text: "Waiting".into(),
+                status: Some(AgentStatus::Blocked),
+            });
+        }
+        values
+    }
+
     pub fn values(&self, fields: &[String]) -> Vec<FieldValue> {
         fields
             .iter()

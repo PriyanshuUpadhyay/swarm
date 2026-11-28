@@ -216,6 +216,7 @@ pub fn navigation_catalog(
             title: project_title(p, owner),
             folder: is_folder(p),
         });
+
         for w in &p.workspaces {
             let facts = cache.get(&w.path);
             let archived = owner.archived.contains(&w.path);

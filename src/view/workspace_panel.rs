@@ -103,12 +103,14 @@ pub fn pr(root: &str) -> Result<Value> {
     let Some(before) = open.first() else {
         return Ok(json!({"pullRequest":null,"checks":[]}));
     };
+
     let repo = before["url"]
         .as_str()
         .and_then(|s| s.strip_prefix("https://github.com/"))
         .and_then(|s| s.split_once("/pull/"))
         .map(|(repo, _)| repo)
         .ok_or_else(|| Error::Failed("GitHub returned an invalid PR URL".into()))?;
+
     let request = gh(
         root,
         &[
@@ -122,6 +124,7 @@ pub fn pr(root: &str) -> Result<Value> {
         ],
         deadline,
     )?;
+
     for field in [
         "number",
         "url",
@@ -136,6 +139,7 @@ pub fn pr(root: &str) -> Result<Value> {
             ));
         }
     }
+
     let local_head = git(root, &["rev-parse", "HEAD"], deadline)?;
     let branch = git(
         root,

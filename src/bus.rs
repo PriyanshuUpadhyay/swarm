@@ -48,6 +48,10 @@ pub struct Agent {
     pub tokens: Option<i64>,
 }
 
+pub fn has_live_usage_limit(agent: &serde_json::Value) -> bool {
+    agent["alive"] == true && agent["usage_limit"].is_object()
+}
+
 #[derive(Debug, Serialize)]
 pub struct AgentList {
     pub agents: Vec<Agent>,

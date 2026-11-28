@@ -1,7 +1,7 @@
 //! PR identity checks from the Swift GitHubInspection boundary.
 use super::{
     discovery::{DeadlineExpired, run_before},
-    fields::MAX_SAFE_JSON_INTEGER,
+    fields::valid_pr_number,
 };
 use serde_json::Value;
 use std::{
@@ -196,7 +196,7 @@ fn lookup_matching(
                     continue;
                 }
                 let number = request["number"].as_u64()?;
-                if !(1..=MAX_SAFE_JSON_INTEGER).contains(&number)
+                if !valid_pr_number(number)
                     || request["state"] != state.to_ascii_uppercase()
                     || request["baseRefOid"].as_str()?.is_empty()
                     || request["headRefOid"].as_str()?.is_empty()
@@ -217,6 +217,7 @@ fn lookup_matching(
     };
 
     let mut matches = matching("open")?;
+
     if matches.is_empty() && include_merged {
         matches = matching("merged")?;
         if matches.len() > 1 {
@@ -236,11 +237,13 @@ fn lookup_matching(
                 .then_with(|| n_a.cmp(n_b))
         });
     }
+
     if git(&["symbolic-ref", "--quiet", "--short", "HEAD"])? != branch
         || git(&["rev-parse", "HEAD"])? != head
     {
         return None;
     }
+
     Some(matches.into_iter().map(|(_, _, request)| request).collect())
 }
 
@@ -251,6 +254,7 @@ fn updated_at(pr: &Value) -> Option<(&str, &str)> {
     if time.ends_with('.') || !fraction.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
+
     if seconds.len() != 19
         || seconds.get(4..5) != Some("-")
         || seconds.get(7..8) != Some("-")
@@ -260,6 +264,7 @@ fn updated_at(pr: &Value) -> Option<(&str, &str)> {
     {
         return None;
     }
+
     let digits = |range: std::ops::Range<usize>| {
         let part = seconds.get(range)?;
         if !part.bytes().all(|b| b.is_ascii_digit()) {
@@ -267,6 +272,7 @@ fn updated_at(pr: &Value) -> Option<(&str, &str)> {
         }
         part.parse::<u32>().ok()
     };
+
     let year = digits(0..4)?;
     let days = match digits(5..7)? {
         2 if year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400)) => {

@@ -551,11 +551,12 @@ impl<'a> Projection<'a> {
                 .unwrap_or_default()
         };
 
-        let fields = c.sidebar_fields(
-            context
-                .with_status(c.status)
-                .values(&self.owner.fields.chat),
-        );
+        let limited = c
+            .chair(&c.agents)
+            .is_some_and(crate::bus::has_live_usage_limit);
+        let fields = context
+            .with_status(c.status)
+            .sidebar_values(&self.owner.fields.chat, limited);
 
         SidebarRow {
             expanded: !self.state.is_collapsed(&id),

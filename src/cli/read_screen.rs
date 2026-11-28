@@ -62,6 +62,7 @@ fn read_screen_inner(
         }
         None => return None,
     };
+
     let queue = provider.and_then(|provider| swarm::screen::queue(provider, &output));
     let usage_limit = provider.and_then(|provider| {
         if !read_limit || prompt.is_some() || state == swarm::screen::ScreenState::Blocked {

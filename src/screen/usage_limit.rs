@@ -17,9 +17,11 @@ pub fn usage_limit(provider: &str, rows: &str) -> Option<UsageLimit> {
             }) {
                 return None;
             }
+
             let top = lines.windows(2).position(|pair| {
                 pair[0].trim_start().starts_with('❯') && pair[1].trim_start().starts_with('─')
             })? + 1;
+
             // Claude 2.1.19 can put this one command error between the limit and the input box.
             let mut history = lines[top + 1..].iter().map(|line| line.trim());
             let mut warning = history.find(|line| !line.is_empty())?;
@@ -33,6 +35,7 @@ pub fn usage_limit(provider: &str, rows: &str) -> Option<UsageLimit> {
                 .strip_prefix("You've hit your limit · resets ")?;
             claude_label(reset)
         }
+
         "codex" => codex_reset(rows)?,
         _ => return None,
     };
@@ -62,6 +65,7 @@ fn clock_label(clock: &str) -> Option<String> {
         "pm" | "PM" => true,
         _ => return None,
     };
+
     let clock = clock.trim_end();
     let (hours, minutes) = clock.split_once(':').unwrap_or((clock, "00"));
     if !(1..=2).contains(&hours.len())
@@ -73,6 +77,7 @@ fn clock_label(clock: &str) -> Option<String> {
     {
         return None;
     }
+
     let (hours, minutes): (u8, u8) = (hours.parse().ok()?, minutes.parse().ok()?);
     ((1..=12).contains(&hours) && minutes < 60)
         .then(|| format!("{:02}:{minutes:02}", hours % 12 + if pm { 12 } else { 0 }))
@@ -124,9 +129,11 @@ fn codex_label(reset: &str) -> Option<String> {
     if let Some(clock) = clock_label(reset) {
         return Some(clock);
     }
+
     let (date, clock) = reset.rsplit_once(' ')?;
     let (date, time) = date.rsplit_once(' ')?;
     let clock = clock_label(&format!("{time} {clock}"))?;
+
     let [month, day, year] = date.split(' ').collect::<Vec<_>>().try_into().ok()?;
     let day = day.strip_suffix(',')?;
     let day_number = day
@@ -136,6 +143,7 @@ fn codex_label(reset: &str) -> Option<String> {
         .or_else(|| day.strip_suffix("th"))?
         .parse::<u8>()
         .ok()?;
+
     ([
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ]
@@ -177,6 +185,7 @@ mod tests {
                 "{provider}"
             );
         }
+
         let newer_turn = include_str!("../../tests/fixtures/screens/claude-usage-limit.txt")
             .replace(
                 "❯ Unknown skill: rate-limit-options",

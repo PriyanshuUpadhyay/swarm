@@ -177,6 +177,7 @@ fn requested_paths_and_independent_cache_intervals() {
         },
         |_, _, _| {
             github += 1;
+
             Ok(Some(vec![
                 json!({"number":1,"statusCheckRollup":[{"state":"SUCCESS"}]}),
             ]))

@@ -87,10 +87,7 @@ impl FieldReader {
         self.github_at.retain(|path, stamp| {
             let keep = github.contains(path) && stamp.branch.as_ref() == branch_of(path);
             if !keep && let Some(fields) = self.fields.get_mut(path) {
-                fields.pr = None;
-                fields.ci = None;
-                fields.pr_fact = None;
-                fields.pr_choices = None;
+                fields.set_github(WorkspaceFields::default());
             }
             keep
         });
@@ -197,10 +194,7 @@ impl FieldReader {
                             .map(str::to_owned);
 
                         let current = self.fields.entry(path.clone()).or_default();
-                        current.pr = fields.pr;
-                        current.ci = fields.ci;
-                        current.pr_fact = fields.pr_fact;
-                        current.pr_choices = fields.pr_choices;
+                        current.set_github(fields);
                         head
                     }
                 };

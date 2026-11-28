@@ -362,8 +362,7 @@ pub(super) async fn execute_continue_timed(
 async fn require_idle(app: &App, old: &str, chair: &Value) -> Result<(), ApiError> {
     // Only a chat with no log yet can skip the transcript check.
     // The fresh listing omits the limit for a prompt, held send, or fresh hook work.
-    let limited =
-        chair["alive"] == true && chair["prompt"].is_null() && chair["usage_limit"].is_object();
+    let limited = swarm::bus::has_live_usage_limit(chair) && chair["prompt"].is_null();
     let active = if chair["state"] == "working" && !limited {
         true
     } else if let Some(log) = resolve_log_if_present(&app.root, old, "chair")? {
