@@ -245,12 +245,13 @@ pub(crate) fn list_agents_from(
         }
         // The old warning may still be visible while a newer send or hook starts a turn.
         let usage_limit = usage_limit.filter(|_| {
-            !swarm::screen::held_by_send(row.sent_at, row.state_at, None, now)
-                && !(row.state.as_deref() == Some("working")
-                    && matches!(row.state_source.as_deref(), Some("hook" | "host"))
-                    && row
-                        .state_at
-                        .is_some_and(|at| now - at < swarm::screen::HOOK_AUTHORITY_S))
+            let sent = swarm::screen::held_by_send(row.sent_at, row.state_at, None, now);
+            let working = row.state.as_deref() == Some("working")
+                && matches!(row.state_source.as_deref(), Some("hook" | "host"))
+                && row
+                    .state_at
+                    .is_some_and(|at| now - at < swarm::screen::HOOK_AUTHORITY_S);
+            !(sent || working)
         });
         let (state, write) = if swarm::screen::held_by_send(row.sent_at, row.state_at, screen, now)
         {

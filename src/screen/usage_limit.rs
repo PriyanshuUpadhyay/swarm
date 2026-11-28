@@ -79,7 +79,7 @@ fn clock_label(clock: &str) -> Option<String> {
         return None;
     }
     let (hours, minutes): (u8, u8) = (hours.parse().ok()?, minutes.parse().ok()?);
-    (hours >= 1 && hours <= 12 && minutes < 60)
+    ((1..=12).contains(&hours) && minutes < 60)
         .then(|| format!("{:02}:{minutes:02}", hours % 12 + if pm { 12 } else { 0 }))
 }
 
