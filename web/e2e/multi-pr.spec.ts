@@ -1,6 +1,47 @@
 import { expect, test } from "@playwright/test";
-import { resolve } from "node:path";
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { open, saveSidebarState, shootThemes } from "./lifecycle-helpers";
+
+test("Changes reads detail and checks for the newest open pull request", async ({ page }) => {
+  const restore = saveSidebarState();
+  const home = process.env.SWARM_E2E_HOME!;
+  const dir = process.env.SWARM_E2E_GIT_DIR!;
+  const session = process.env.SWARM_E2E_GIT!;
+  const list = join(home, "pr-list");
+  const view = join(home, "pr-view");
+  const before = [list, view].map((path) => [path, existsSync(path) ? readFileSync(path) : null] as const);
+  const rev = (name: string) => execFileSync("git", ["-C", dir, "rev-parse", name], { encoding: "utf8" }).trim();
+  const pr = (number: number, title: string, updatedAt: string) => ({
+    number, title, updatedAt, body: "", state: "OPEN", isDraft: false, baseRefName: "main", baseRefOid: rev("origin/main"),
+    headRefName: "feature", headRefOid: rev("HEAD"), headRepository: { nameWithOwner: "example/project" },
+    url: `https://github.com/example/project/pull/${number}`, statusCheckRollup: [],
+  });
+  const newest = pr(221, "Newest branch change", "2026-11-27T12:00:00Z");
+  try {
+    writeFileSync(list, JSON.stringify([pr(195, "Older branch change", "2026-11-24T12:00:00Z"), newest]));
+    writeFileSync(view, JSON.stringify({ ...newest, statusCheckRollup: [
+      { __typename: "CheckRun", name: "newest-check", status: "COMPLETED", conclusion: "SUCCESS" },
+    ] }));
+    await open(page);
+    await page.getByTestId("tree-row").and(page.locator(`[data-session="${session}"]`)).locator(".chat-title").click();
+    const fetched = page.waitForResponse((res) => new URL(res.url()).pathname === "/api/pr");
+    await page.getByTestId("show-pr").click();
+    const response = await fetched;
+    expect(response.status(), await response.text()).toBe(200);
+    const panel = page.getByTestId("pr-panel");
+    await expect(panel.getByTestId("pr-title")).toHaveText("Newest branch change #221");
+    await expect(panel.getByRole("link", { name: "#221" })).toHaveAttribute("href", newest.url);
+    await expect(panel.getByTestId("checks-summary")).toHaveText("1 passed");
+    await expect(panel.getByTestId("check")).toContainText("newest-check");
+  } finally {
+    for (const [path, contents] of before) {
+      if (contents) writeFileSync(path, contents); else rmSync(path, { force: true });
+    }
+    restore();
+  }
+});
 
 const choices = Array.from({ length: 10 }, (_, i) => ({
   number: 221 - i,

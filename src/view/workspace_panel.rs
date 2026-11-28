@@ -97,11 +97,12 @@ pub fn issue(root: &str, number: u64) -> Result<Value> {
 }
 pub fn pr(root: &str) -> Result<Value> {
     let deadline = Instant::now() + Duration::from_secs(30);
-    let before = github::lookup_until(root, deadline)
-        .ok_or_else(|| Error::Failed("GitHub could not identify one PR for this branch".into()))?;
-    if before.is_null() {
+    let open = github::lookup_open_until(root, deadline).ok_or_else(|| {
+        Error::Failed("GitHub could not identify the open PRs for this branch".into())
+    })?;
+    let Some(before) = open.first() else {
         return Ok(json!({"pullRequest":null,"checks":[]}));
-    }
+    };
     let repo = before["url"]
         .as_str()
         .and_then(|s| s.strip_prefix("https://github.com/"))
