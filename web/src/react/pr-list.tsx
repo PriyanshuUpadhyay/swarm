@@ -30,7 +30,7 @@ export function openPrChoices(primary: URL, choices: PrChoice[] | null | undefin
 type Rows = NonNullable<ReturnType<typeof openPrChoices>>;
 
 /** One top-layer list for both anchors. Pointer preview does not move keyboard focus. */
-export function PrList({ rows, children, tabIndex }: { rows: Rows; children: ReactNode; tabIndex?: number }) {
+export function PrList({ rows, children, tabIndex }: { rows: Rows | null; children: ReactNode; tabIndex?: number }) {
   const group = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const origin = useRef<HTMLElement | null>(null);
@@ -46,7 +46,7 @@ export function PrList({ rows, children, tabIndex }: { rows: Rows; children: Rea
     clear();
     const pop = list.current;
     const anchor = group.current;
-    if (!pop || !anchor) return;
+    if (!pop || !anchor || (!trigger && document.querySelector(":popover-open"))) return;
     origin.current = trigger;
     preview.current = !trigger;
     if (!visible()) {
@@ -65,14 +65,14 @@ export function PrList({ rows, children, tabIndex }: { rows: Rows; children: Rea
   };
   const enter = () => {
     clear();
-    if (!visible()) timer.current = window.setTimeout(() => show(null), 300);
+    if (rows && !visible()) timer.current = window.setTimeout(() => show(null), 300);
   };
   const leave = () => {
     clear();
     if (preview.current) timer.current = window.setTimeout(() => list.current?.hidePopover(), 160);
   };
   const key = (e: KeyboardEvent<HTMLElement>) => {
-    if (e.key === "ArrowDown" && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.target as Element).closest("a.pr-chip")) {
+    if (rows && e.key === "ArrowDown" && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.target as Element).closest("a.pr-chip")) {
       e.preventDefault();
       e.stopPropagation();
       show(e.target as HTMLElement);
@@ -89,10 +89,11 @@ export function PrList({ rows, children, tabIndex }: { rows: Rows; children: Rea
     if (visible() && !preview.current) list.current?.hidePopover();
     else show(e.detail === 0 && document.activeElement instanceof HTMLElement ? document.activeElement : e.currentTarget);
   };
-  const n = rows.length;
+  const n = rows?.length ?? 0;
 
-  return <div className="pr-group" ref={group} onKeyDown={key} onMouseEnter={enter} onMouseLeave={leave}>
+  return <div className="pr-group" data-multiple={!!rows} ref={group} onKeyDown={key} onMouseEnter={enter} onMouseLeave={leave}>
     {children}
+    {rows && <>
     <button type="button" className="pr-more" tabIndex={tabIndex} aria-controls={id} aria-expanded={open} aria-label={`Show ${n} open pull requests`} onClick={click}>+{n - 1}</button>
     <div id={id} className="pr-list" data-testid="pr-list" aria-label={`${n} open pull requests`} role="region" ref={list}
       popover="auto" onToggle={(e) => setOpen(e.newState === "open")} onClick={(e) => e.stopPropagation()} onContextMenuCapture={(e) => e.stopPropagation()}
@@ -114,5 +115,6 @@ export function PrList({ rows, children, tabIndex }: { rows: Rows; children: Rea
         })}
       </ul>
     </div>
+    </>}
   </div>;
 }

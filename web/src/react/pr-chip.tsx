@@ -21,7 +21,7 @@ export function PrChip({ pr, choices, tabIndex }: { pr: PrFact | null | undefine
       <span>#{pr.number}{pr.state === "merged" ? " merged" : ""}</span>
     </a>
   );
-  return rows ? <PrList rows={rows} tabIndex={tabIndex}>{link}</PrList> : link;
+  return <PrList rows={rows} tabIndex={tabIndex}>{link}</PrList>;
 }
 
 /** Null means there was no stable comparison; a real zero has its own display. */

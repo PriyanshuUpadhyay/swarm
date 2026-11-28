@@ -358,11 +358,14 @@ button.sidebar-count {
   border-radius: 50%;
 }
 .pr-group {
+  display: contents;
+}
+.pr-group[data-multiple="true"] {
   display: inline-flex;
   flex: none;
   align-items: stretch;
 }
-.pr-group .pr-chip {
+.pr-group[data-multiple="true"] .pr-chip {
   border-start-end-radius: 0;
   border-end-end-radius: 0;
 }

@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { open, saveSidebarState, shootThemes } from "./lifecycle-helpers";
+import type { PrChoice, TreeView } from "../src/core/nav";
 
 test("Changes reads detail and checks for the newest open pull request", async ({ page }) => {
   const restore = saveSidebarState();
@@ -43,7 +44,7 @@ test("Changes reads detail and checks for the newest open pull request", async (
   }
 });
 
-const choices = Array.from({ length: 10 }, (_, i) => ({
+const choices: PrChoice[] = Array.from({ length: 10 }, (_, i) => ({
   number: 221 - i,
   url: `https://github.com/example/project/pull/${221 - i}`,
   state: i % 2 ? "draft" : "open",
@@ -52,17 +53,69 @@ const choices = Array.from({ length: 10 }, (_, i) => ({
   updatedAt: new Date(Date.now() - i * 3600_000).toISOString(),
 }));
 
+async function stubPrFacts(page: import("@playwright/test").Page, multiple: () => boolean) {
+  const session = process.env.SWARM_E2E_GIT!;
+  await page.route("**/api/tree?*", async (route) => {
+    const res = await route.fetch();
+    const tree: TreeView = await res.json();
+    const workspace = tree.chats.find((row) => row.selection?.chat === session)?.selection?.workspace;
+    if (workspace) Object.assign(tree.workspaces[workspace], { pr: choices[0], prChoices: multiple() ? choices : null });
+    await route.fulfill({ response: res, json: tree });
+  });
+}
+
+test("PR hover does not dismiss an open run picker", async ({ page }) => {
+  const restore = saveSidebarState();
+  try {
+    await stubPrFacts(page, () => true);
+    await open(page);
+    await page.getByTestId("tree-row").and(page.locator(`[data-session="${process.env.SWARM_E2E_GIT}"]`)).locator(".chat-title").click();
+    const chip = page.getByTestId("branch-bar").getByTestId("pr-chip");
+    await chip.scrollIntoViewIfNeeded();
+    await page.getByTestId("model-chip").click();
+    const picker = page.getByTestId("run-popover");
+    await expect(picker).toBeVisible();
+    await chip.hover();
+    // Observe past the 300 ms preview delay before asserting that it did not open.
+    await page.waitForTimeout(360);
+    await expect(picker).toBeVisible();
+    await expect(page.getByTestId("pr-list").filter({ visible: true })).toHaveCount(0);
+  } finally {
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    restore();
+  }
+});
+
+test("the branch PR link retains focus when a second PR arrives", async ({ page }) => {
+  const restore = saveSidebarState();
+  const path = join(process.env.SWARM_E2E_HOME!, "screen-fixture-git");
+  const original = existsSync(path) ? readFileSync(path) : null;
+  let multiple = false;
+  try {
+    await stubPrFacts(page, () => multiple);
+    await open(page);
+    await page.getByTestId("tree-row").and(page.locator(`[data-session="${process.env.SWARM_E2E_GIT}"]`)).locator(".chat-title").click();
+    const bar = page.getByTestId("branch-bar");
+    const chip = bar.getByTestId("pr-chip");
+    await chip.scrollIntoViewIfNeeded();
+    await chip.focus();
+    await expect(chip).toBeFocused();
+    multiple = true;
+    writeFileSync(path, readFileSync(resolve(import.meta.dirname, "../../tests/fixtures/screens/claude-usage-limit.txt")));
+    await expect(bar.getByRole("button", { name: "Show 10 open pull requests" })).toBeVisible();
+    await expect(chip).toBeFocused();
+  } finally {
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    if (original) writeFileSync(path, original); else rmSync(path, { force: true });
+    restore();
+  }
+});
+
 test("both PR chips open the same complete link list without selecting a chat", async ({ page }) => {
   const restore = saveSidebarState();
   const session = process.env.SWARM_E2E_GIT!;
   try {
-    await page.route("**/api/tree?*", async (route) => {
-      const res = await route.fetch();
-      const tree = await res.json();
-      const workspace = tree.chats.find((row: { selection?: { chat: string; workspace: string } }) => row.selection?.chat === session)?.selection?.workspace;
-      if (workspace) Object.assign(tree.workspaces[workspace], { pr: choices[0], prChoices: choices });
-      await route.fulfill({ response: res, json: tree });
-    });
+    await stubPrFacts(page, () => true);
     await open(page);
     const row = page.getByTestId("tree-row").and(page.locator(`[data-session="${session}"]`));
     const height = (await row.boundingBox())!.height;
