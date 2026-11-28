@@ -430,6 +430,52 @@ mod all;
 pub(crate) use all::*;
 
 #[cfg(test)]
+#[test]
+fn a_new_send_or_fresh_hook_hides_an_old_limit() {
+    use super::test_support::{CODER, ring_session};
+    let (root, mut db, session) = ring_session(
+        "listed-limit",
+        Some("claude"),
+        "ring = true\nscreen = cat '{screen}'",
+        include_str!("../../tests/fixtures/screens/claude-usage-limit.txt"),
+    );
+    let adapter = swarm::adapter::load(&root, "fake").unwrap();
+    let now = unix_now().unwrap();
+
+    for (state_at, sent_at, expected) in [
+        (now - 20, Some(now), false),
+        (now, None, false),
+        (now - 20, None, true),
+    ] {
+        swarm::store::set_state(
+            &db, &session, CODER, "working", "hook", None, None, state_at,
+        )
+        .unwrap();
+        swarm::store::mark_sent(&db, &session, CODER, sent_at).unwrap();
+        let row = list_agents_from(
+            &mut db,
+            &root,
+            &session,
+            &adapter,
+            Some("%2 claude".into()),
+            &mut ListingCache::default(),
+        )
+        .unwrap()
+        .agents
+        .into_iter()
+        .find(|a| a.id == CODER)
+        .unwrap();
+        assert_eq!(row.state.as_deref(), Some("working"));
+        assert_eq!(
+            row.usage_limit.is_some(),
+            expected,
+            "{state_at} {sent_at:?}"
+        );
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(test)]
 #[path = "listing/tests_1.rs"]
 mod tests_1;
 
