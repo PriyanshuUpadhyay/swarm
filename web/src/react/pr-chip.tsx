@@ -1,9 +1,8 @@
-import { CheckIcon, XIcon } from "lucide-react";
 import { plural } from "../core/lifecycle-state";
 import type { LineTotals, PrChoice, PrFact } from "../core/nav";
-import { openPrChoices, PrList, prUrl } from "./pr-list";
+import { openPrChoices, PrCiMark, PrList, prUrl } from "./pr-list";
 
-export function PrChip({ pr, choices, tabIndex }: { pr: PrFact | null | undefined; choices?: PrChoice[] | null; tabIndex?: number }) {
+export function PrChip({ pr, choices, branch, tabIndex }: { pr: PrFact | null | undefined; choices?: PrChoice[] | null; branch?: string | null; tabIndex?: number }) {
   if (!pr) return null;
   const url = prUrl(pr);
   if (!url) return null;
@@ -15,13 +14,11 @@ export function PrChip({ pr, choices, tabIndex }: { pr: PrFact | null | undefine
   const link = (
     <a className="pr-chip" data-state={pr.state} data-testid="pr-chip" href={url.href} target="_blank" rel="noopener noreferrer" tabIndex={tabIndex}
       aria-label={`PR #${pr.number}, ${stateLabel}`} title={`PR #${pr.number}, ${stateLabel}`} onClick={(e) => e.stopPropagation()}>
-      {ci === "passed" ? <CheckIcon className="pr-ci text-done" aria-hidden /> :
-        ci === "failed" ? <XIcon className="pr-ci text-failed" aria-hidden /> :
-        ci === "pending" ? <span className="pr-ci pr-pending" aria-hidden /> : null}
+      <PrCiMark ci={ci} />
       <span>#{pr.number}{pr.state === "merged" ? " merged" : ""}</span>
     </a>
   );
-  return <PrList rows={rows} tabIndex={tabIndex}>{link}</PrList>;
+  return <PrList rows={rows} branch={branch} tabIndex={tabIndex}>{link}</PrList>;
 }
 
 /** Null means there was no stable comparison; a real zero has its own display. */

@@ -110,7 +110,7 @@ export const RowView = memo(function RowView({ row, selected, marked, current, o
           {needsYou && r.detail && <span className="label" title={r.detail}>{r.detail}</span>}
           {other.map((f, i) => <FieldView key={i} f={f} row={r} />)}
           <span className="flex-1" />
-          <PrChip pr={facts?.pr} choices={facts?.prChoices} tabIndex={-1} />
+          <PrChip pr={facts?.pr} choices={facts?.prChoices} branch={facts?.branch} tabIndex={-1} />
           {r.age && <FieldView f={{ field: "age", text: r.age }} row={r} />}
         </div>
         {open && (

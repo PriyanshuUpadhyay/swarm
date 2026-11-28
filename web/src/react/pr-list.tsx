@@ -1,4 +1,4 @@
-import { GitPullRequestDraftIcon, GitPullRequestIcon } from "lucide-react";
+import { CheckIcon, XIcon } from "lucide-react";
 import { type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import type { PrChoice, PrFact } from "../core/nav";
 
@@ -13,8 +13,8 @@ export function prUrl(pr: PrFact): URL | null {
 
 function age(stamp: number) {
   const seconds = Math.floor(Math.max(0, Date.now() - stamp) / 1000);
-  if (seconds < 60) return `${seconds}s`;
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}m`;
+  if (seconds < 60) return `${seconds} sec`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} min`;
   if (seconds < 86400) return `${Math.floor(seconds / 3600)}h`;
   return `${Math.floor(seconds / 86400)}d`;
 }
@@ -29,15 +29,21 @@ export function openPrChoices(primary: URL, choices: PrChoice[] | null | undefin
 
 type Rows = NonNullable<ReturnType<typeof openPrChoices>>;
 
+export function PrCiMark({ ci }: { ci?: PrFact["ci"] }) {
+  if (ci === "passed") return <CheckIcon className="pr-ci text-done" aria-hidden />;
+  if (ci === "failed") return <XIcon className="pr-ci text-failed" aria-hidden />;
+  return ci === "pending" ? <span className="pr-ci pr-pending" aria-hidden /> : null;
+}
+
 /** One top-layer list for both anchors. Pointer preview does not move keyboard focus. */
-export function PrList({ rows, children, tabIndex }: { rows: Rows | null; children: ReactNode; tabIndex?: number }) {
-  const group = useRef<HTMLDivElement>(null);
+export function PrList({ rows, branch, children, tabIndex }: { rows: Rows | null; branch?: string | null; children: ReactNode; tabIndex?: number }) {
   const list = useRef<HTMLDivElement>(null);
   const origin = useRef<HTMLElement | null>(null);
   const preview = useRef(false);
   const timer = useRef<number | undefined>(undefined);
   const [open, setOpen] = useState(false);
   const id = useId();
+  const anchor = `--pr-${id.replace(/[^a-zA-Z0-9_-]/g, "")}`;
 
   const clear = () => window.clearTimeout(timer.current);
   useEffect(() => clear, []);
@@ -45,19 +51,10 @@ export function PrList({ rows, children, tabIndex }: { rows: Rows | null; childr
   const show = (trigger: HTMLElement | null) => {
     clear();
     const pop = list.current;
-    const anchor = group.current;
-    if (!pop || !anchor || (!trigger && document.querySelector(":popover-open"))) return;
+    if (!pop || (!trigger && document.querySelector(":popover-open"))) return;
     origin.current = trigger;
     preview.current = !trigger;
     if (!visible()) {
-      const box = anchor.getBoundingClientRect();
-      const width = Math.min(460, window.innerWidth - 16);
-      const below = box.bottom + 290 <= window.innerHeight || box.top < 290;
-      Object.assign(pop.style, {
-        width: `${width}px`, left: `${Math.max(8, Math.min(box.right - width, window.innerWidth - width - 8))}px`,
-        top: below ? `${box.bottom}px` : "auto", bottom: below ? "auto" : `${window.innerHeight - box.top}px`,
-        maxHeight: `${Math.max(64, (below ? window.innerHeight - box.bottom : box.top) - 8)}px`,
-      });
       pop.showPopover();
       setOpen(true);
     }
@@ -91,25 +88,24 @@ export function PrList({ rows, children, tabIndex }: { rows: Rows | null; childr
   };
   const n = rows?.length ?? 0;
 
-  return <div className="pr-group" data-multiple={!!rows} ref={group} onKeyDown={key} onMouseEnter={enter} onMouseLeave={leave}>
+  return <div className="pr-group" data-multiple={!!rows} style={{ anchorName: anchor } as CSSProperties} onKeyDown={key} onMouseEnter={enter} onMouseLeave={leave}>
     {children}
     {rows && <>
     <button type="button" className="pr-more" tabIndex={tabIndex} aria-controls={id} aria-expanded={open} aria-label={`Show ${n} open pull requests`} onClick={click}>+{n - 1}</button>
     <div id={id} className="pr-list" data-testid="pr-list" aria-label={`${n} open pull requests`} role="region" ref={list}
       popover="auto" onToggle={(e) => setOpen(e.newState === "open")} onClick={(e) => e.stopPropagation()} onContextMenuCapture={(e) => e.stopPropagation()}
-      style={{ "--pr-rows": Math.min(n, 8) } as CSSProperties}>
-      <p>{n} open pull requests</p>
+      style={{ positionAnchor: anchor } as CSSProperties}>
+      <p>{n} open pull requests{branch && <> · <span className="font-mono">{branch}</span></>}</p>
       <ul>
         {rows.map(({ pr, url, stamp }) => {
-          const Mark = pr.state === "draft" ? GitPullRequestDraftIcon : GitPullRequestIcon;
+          const draft = pr.state === "draft";
           const ci = ["passed", "failed", "pending"].includes(pr.ci) ? pr.ci : "unknown";
           return <li key={url!.href}>
             <a href={url!.href} target="_blank" rel="noopener noreferrer" title={pr.title}>
-              <Mark className="pr-list-mark" aria-label={pr.state} />
-              <span className="pr-list-number">#{pr.number}</span>
+              <span className="pr-list-mark"><PrCiMark ci={ci} /></span>
+              <span className="pr-list-number" data-draft={draft || undefined}>#{pr.number}{draft && " draft"}</span>
               <span className="pr-list-title">{pr.title}</span>
-              <span className="pr-list-ci" data-ci={ci}>CI {ci}</span>
-              <time dateTime={pr.updatedAt}>{age(stamp)}</time>
+              <span className="pr-list-detail">CI {ci} · <time dateTime={pr.updatedAt}>{age(stamp)}</time></span>
             </a>
           </li>;
         })}

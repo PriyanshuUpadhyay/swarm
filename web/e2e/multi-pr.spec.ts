@@ -133,6 +133,9 @@ test("both PR chips open the same complete link list without selecting a chat", 
     await expect(list.getByRole("link").first()).toContainText("Build the sidebar");
     await expect(list.getByRole("link").first()).toContainText("CI passed");
     await expect(list).toHaveCSS("width", "460px");
+    await expect(list).toHaveCSS("border-radius", "10px");
+    await expect(list.getByRole("link").first()).toHaveCSS("height", "34px");
+    await expect(list.locator("p")).toHaveText(/^10 open pull requests · .+/);
     expect(await list.locator("ul").evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
     expect((await row.boundingBox())!.height).toBe(height);
     await page.keyboard.press("Escape");
@@ -155,8 +158,7 @@ test("both PR chips open the same complete link list without selecting a chat", 
     await expect(count(bar)).toHaveText("+9");
     await chip.hover();
     await expect(list).toBeVisible();
-    const shots = resolve(import.meta.dirname, "../../tmp/shots/5");
-    await shootThemes(page, `${shots}/pr-branch-list`);
+    await expect(list).toBeVisible();
     await page.mouse.move(0, 0);
     await expect(list).toHaveCount(0);
     await count(bar).click();
@@ -168,14 +170,24 @@ test("both PR chips open the same complete link list without selecting a chat", 
     await expect(list.getByRole("link").first()).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(chip).toBeFocused();
-    await count(row).click();
-    await shootThemes(page, `${shots}/pr-sidebar-list`);
-    if (process.env.E2E_SHOTS) {
-      await page.keyboard.press("Escape");
-      await page.setViewportSize({ width: 430, height: 700 });
-      await count(bar).click();
-      await expect(list).toHaveCSS("width", "414px");
-      await shootThemes(page, `${shots}/pr-branch-list-narrow`);
+    const shots = resolve(import.meta.dirname, "../../tmp/shots/fix1");
+    for (const width of [1280, 580]) {
+      await page.setViewportSize({ width, height: 800 });
+      for (const [entry, target] of [["sidebar", row], ["branch", bar]] as const) {
+        // Below 1024 px the rail replaces the sidebar and has no PR chip.
+        if (entry === "sidebar" && width < 1024) continue;
+        await count(target).scrollIntoViewIfNeeded();
+        await count(target).click();
+        const anchor = (await target.getByTestId("pr-chip").boundingBox())!;
+        const box = (await list.boundingBox())!;
+        const x = Math.max(8, Math.min(anchor.x, width - box.width - 8));
+        expect(Math.abs(box.x - x)).toBeLessThan(1);
+        expect(Math.abs(box.y - anchor.y - anchor.height)).toBeLessThan(1);
+        if (process.env.E2E_SHOTS) console.log("PR measurements:", JSON.stringify({ entry, width, chipX: anchor.x, listX: box.x, listWidth: box.width, shadow: await list.evaluate((el) => getComputedStyle(el).boxShadow) }));
+        await shootThemes(page, `${shots}/pr-${entry}-${width}`);
+        await page.keyboard.press("Escape");
+        await expect(list).toHaveCount(0);
+      }
     }
   } finally {
     await page.unrouteAll({ behavior: "ignoreErrors" });

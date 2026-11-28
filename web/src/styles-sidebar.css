@@ -394,14 +394,19 @@ button.sidebar-count {
 }
 .pr-list {
   position: fixed;
-  inset: auto;
+  --pr-width: min(460px, calc(100dvw - 16px));
+  position-area: bottom span-all;
+  position-try-fallbacks: flip-block;
+  inset: 0 auto auto clamp(8px, anchor(left), calc(100dvw - var(--pr-width) - 8px));
+  width: var(--pr-width);
+  max-height: calc(100% - 8px);
   margin: 0;
   border: 1px solid var(--menu-border);
-  border-radius: 8px;
+  border-radius: var(--radius-xl);
   padding: 4px;
   background: var(--popover);
   color: var(--foreground);
-  box-shadow: var(--shadow-xl);
+  box-shadow: var(--shadow-2);
   font: var(--text-xs)/var(--text-xs--line-height) var(--font-sans);
 }
 .pr-list:popover-open {
@@ -409,18 +414,22 @@ button.sidebar-count {
   flex-direction: column;
 }
 .pr-list p {
+  overflow: hidden;
+  flex: none;
   padding: 6px 8px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--muted-foreground);
 }
 .pr-list ul {
   min-height: 0;
-  max-height: calc(28px * var(--pr-rows));
+  max-height: calc(34px * 8);
   overflow-y: auto;
 }
 .pr-list a {
   display: grid;
-  height: 28px;
-  grid-template-columns: auto auto minmax(0, 1fr) auto auto;
+  height: 34px;
+  grid-template-columns: 10px auto minmax(0, 1fr) auto;
   align-items: center;
   gap: 8px;
   border-radius: 4px;
@@ -430,9 +439,10 @@ button.sidebar-count {
 .pr-list a:focus-visible {
   background: var(--menu-hover);
 }
-.pr-list-mark {
-  width: 13px;
-  height: 13px;
+.pr-list-mark .pr-ci {
+  display: block;
+  width: 10px;
+  height: 10px;
 }
 .pr-list-title {
   overflow: hidden;
@@ -440,17 +450,21 @@ button.sidebar-count {
   white-space: nowrap;
 }
 .pr-list-number,
-.pr-list time {
+.pr-list-detail {
   font-family: var(--font-mono);
 }
-.pr-list time {
-  min-width: 4ch;
-  text-align: end;
+.pr-list-number {
+  font-weight: 600;
+}
+.pr-list-number[data-draft] {
+  border: 1px dashed var(--pr-draft-border);
+  border-radius: var(--radius-sm);
+  padding-inline: 3px;
+  color: var(--pr-quiet);
+}
+.pr-list-detail {
   color: var(--muted-foreground);
 }
-.pr-list-ci[data-ci="failed"] { color: var(--status-failed); }
-.pr-list-ci[data-ci="passed"] { color: var(--status-done); }
-.pr-list-ci[data-ci="pending"] { color: var(--status-waiting); }
 
 /* The rail changes the drawn width, not the desktop layout registered with the group. */
 [data-rail] > [id="side-panel"] {
