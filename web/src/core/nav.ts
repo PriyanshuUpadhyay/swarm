@@ -55,6 +55,7 @@ export type Section = {
 };
 
 export type PrFact = { number: number; url: string; state: "open" | "draft" | "merged"; ci: "passed" | "failed" | "pending" | "unknown" };
+export type PrChoice = PrFact & { title: string; updatedAt: string };
 export type LineTotals = { addedLines: number; removedLines: number };
 export type ProjectFacts = { path: string; title: string; folder: boolean };
 export type WorkspaceFacts = {
@@ -68,6 +69,7 @@ export type WorkspaceFacts = {
   branch: string | null;
   diff: LineTotals | null;
   pr: PrFact | null;
+  prChoices?: PrChoice[] | null;
 };
 
 export type TreeName = "workspaces" | "archived";

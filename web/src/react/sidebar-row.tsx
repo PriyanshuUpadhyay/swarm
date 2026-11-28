@@ -81,6 +81,15 @@ export const RowView = memo(function RowView({ row, selected, marked, current, o
 
     return (
       <div {...common} className="trow chat-row" data-session={r.selection?.chat ?? undefined} data-marked={marked || undefined}
+        aria-keyshortcuts={(facts?.prChoices?.length ?? 0) > 1 ? "Alt+ArrowDown" : undefined}
+        onKeyDown={(e) => {
+          if (e.target !== e.currentTarget || e.key !== "ArrowDown" || !e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
+          const more = e.currentTarget.querySelector<HTMLButtonElement>(".pr-more");
+          if (!more) return;
+          e.preventDefault();
+          e.stopPropagation();
+          more.click();
+        }}
         style={{ paddingLeft: 9 + (row.level - 2) * 11 }}>
         <div className="tline chat-title">
           <span className="chat-mark">
@@ -99,7 +108,7 @@ export const RowView = memo(function RowView({ row, selected, marked, current, o
           {needsYou && r.detail && <span className="label" title={r.detail}>{r.detail}</span>}
           {other.map((f, i) => <FieldView key={i} f={f} row={r} />)}
           <span className="flex-1" />
-          <PrChip pr={facts?.pr} tabIndex={-1} />
+          <PrChip pr={facts?.pr} choices={facts?.prChoices} tabIndex={-1} />
           {r.age && <FieldView f={{ field: "age", text: r.age }} row={r} />}
         </div>
         {open && (

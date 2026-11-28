@@ -357,6 +357,97 @@ button.sidebar-count {
   background: var(--status-waiting);
   border-radius: 50%;
 }
+.pr-group {
+  display: inline-flex;
+  flex: none;
+  align-items: stretch;
+}
+.pr-group .pr-chip {
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+.pr-more {
+  position: relative;
+  flex: none;
+  min-width: 24px;
+  border: 1px solid var(--border);
+  border-inline-start: 0;
+  border-start-end-radius: var(--radius-sm);
+  border-end-end-radius: var(--radius-sm);
+  padding-inline: 5px;
+  cursor: pointer;
+  color: var(--muted-foreground);
+  font: 600 var(--text-xs)/var(--text-xs--line-height) var(--font-mono);
+}
+.pr-more::after {
+  position: absolute;
+  inset: -4px 0;
+  content: "";
+}
+.pr-more:hover,
+.pr-more[aria-expanded="true"] {
+  background: var(--menu-hover);
+  color: var(--foreground);
+}
+.pr-list {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  border: 1px solid var(--menu-border);
+  border-radius: 8px;
+  padding: 4px;
+  background: var(--popover);
+  color: var(--foreground);
+  box-shadow: var(--shadow-xl);
+  font: var(--text-xs)/var(--text-xs--line-height) var(--font-sans);
+}
+.pr-list:popover-open {
+  display: flex;
+  flex-direction: column;
+}
+.pr-list p {
+  padding: 6px 8px;
+  color: var(--muted-foreground);
+}
+.pr-list ul {
+  min-height: 0;
+  max-height: calc(28px * var(--pr-rows));
+  overflow-y: auto;
+}
+.pr-list a {
+  display: grid;
+  height: 28px;
+  grid-template-columns: auto auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 8px;
+  border-radius: 4px;
+  padding-inline: 8px;
+}
+.pr-list a:hover,
+.pr-list a:focus-visible {
+  background: var(--menu-hover);
+}
+.pr-list-mark {
+  width: 13px;
+  height: 13px;
+}
+.pr-list-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pr-list-number,
+.pr-list time {
+  font-family: var(--font-mono);
+}
+.pr-list time {
+  min-width: 4ch;
+  text-align: end;
+  color: var(--muted-foreground);
+}
+.pr-list-ci[data-ci="failed"] { color: var(--status-failed); }
+.pr-list-ci[data-ci="passed"] { color: var(--status-done); }
+.pr-list-ci[data-ci="pending"] { color: var(--status-waiting); }
 
 /* The rail changes the drawn width, not the desktop layout registered with the group. */
 [data-rail] > [id="side-panel"] {
@@ -497,10 +588,13 @@ button.sidebar-count {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
 }
-.pr-chip:focus-visible {
-  outline: 2px solid var(--ring);
+.pr-chip:focus-visible,
+.pr-more:focus-visible,
+.pr-list a:focus-visible {
+  outline: 2px solid var(--foreground);
   outline-offset: 2px;
 }
+.pr-list a:focus-visible { outline-offset: -2px; }
 /* The app's ring, not the browser's, on the header and tab controls a Tab walk reaches. */
 .search-box:focus-visible,
 .tab:focus-visible,
