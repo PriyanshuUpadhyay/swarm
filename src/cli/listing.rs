@@ -42,7 +42,7 @@ pub(crate) fn list_agents(
 pub(crate) struct ListingCache {
     /// Each pane's last screen read, by (adapter, pane, provider): the unix second before the
     /// read started, and what it read.
-    screens: std::collections::HashMap<(String, String, Option<String>), (i64, ScreenRead)>,
+    screens: std::collections::HashMap<(String, String, Option<String>), (i64, ListingScreen)>,
     /// When each adapter's `list` last failed. It runs again after LIST_RETRY.
     failed_lists: std::collections::HashMap<String, std::time::Instant>,
 }
@@ -152,7 +152,7 @@ pub(crate) fn list_agents_from(
     // A pane whose window printed nothing since its last read keeps that read for up to
     // SCREEN_REUSE_S, so the app's 1 s listing starts no process for an idle pane.
     type HostRead = Option<(swarm::host::HookState, i64)>;
-    let screens: Vec<(Option<ScreenRead>, HostRead, bool)> = std::thread::scope(|scope| {
+    let screens: Vec<(Option<ListingScreen>, HostRead, bool)> = std::thread::scope(|scope| {
         let reads: Vec<_> = rows
             .iter()
             .zip(&alive)
@@ -182,7 +182,7 @@ pub(crate) fn list_agents_from(
                     let host = host_record_of(adapter, provider, pane, seen_work);
                     let fresh = kept.is_none();
                     let screen = kept.or_else(|| {
-                        read_screen(
+                        read_listing_screen(
                             adapter,
                             pane,
                             provider,
@@ -217,9 +217,11 @@ pub(crate) fn list_agents_from(
     for (((mut row, alive), (screen, host, _)), provider) in
         rows.into_iter().zip(alive).zip(screens).zip(providers)
     {
-        let (screen, detail, mut prompt, queue) = match screen {
-            Some((screen, detail, prompt, queue)) => (Some(screen), detail, prompt, queue),
-            None => (None, None, None, None),
+        let (screen, detail, mut prompt, queue, usage_limit) = match screen {
+            Some(((screen, detail, prompt, queue), limit)) => {
+                (Some(screen), detail, prompt, queue, limit)
+            }
+            None => (None, None, None, None, None),
         };
         // A host record is stored with its own time when it differs from the row, so a record
         // read again keeps the time its turn began.
@@ -358,6 +360,7 @@ pub(crate) fn list_agents_from(
             state_kind,
             log: row.log.map(resolved_agent_log),
             prompt,
+            usage_limit,
             queue,
             profile: row.profile,
             runner: row.runner,

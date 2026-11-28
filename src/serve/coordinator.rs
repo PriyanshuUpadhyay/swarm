@@ -221,6 +221,7 @@ pub(super) fn stored_agents(
             state_kind: row.state_kind,
             log: row.log,
             prompt: None,
+            usage_limit: None,
             queue: None,
             profile: row.profile,
             runner: row.runner,

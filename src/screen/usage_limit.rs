@@ -1,0 +1,141 @@
+//! Read a quota warning from the current CLI pane.
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct UsageLimit {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reset_label: Option<String>,
+}
+
+pub fn usage_limit(provider: &str, rows: &str) -> Option<UsageLimit> {
+    let reset_label = match provider {
+        "claude" => {
+            let lines: Vec<_> = rows.trim_end().lines().rev().take(super::ROWS).collect();
+            if lines.iter().any(|line| {
+                let line = line.trim_start();
+                (line.starts_with(super::classify::CLAUDE_SPINNERS) && line.contains('…'))
+                    || line.to_ascii_lowercase().contains("esc to interrupt")
+            }) {
+                return None;
+            }
+            let top = lines.windows(2).position(|pair| {
+                pair[0].trim_start().starts_with('❯') && pair[1].trim_start().starts_with('─')
+            })? + 1;
+            // The warning must be the last nonempty history row above the input box.
+            let warning = lines[top + 1..]
+                .iter()
+                .find(|line| !line.trim().is_empty())?;
+            let reset = warning
+                .trim()
+                .strip_prefix('⎿')?
+                .trim_start()
+                .strip_prefix("You've hit your limit · resets ")?;
+            claude_label(reset)
+        }
+        "codex" => {
+            let detail = super::failure_detail(provider, rows)?;
+            let suffix = detail.strip_prefix("You’ve hit your usage limit.")?;
+            match suffix {
+                "" | " Try again later." => None,
+                _ => codex_label(suffix.strip_prefix(" Try again at ")?.strip_suffix('.')?),
+            }
+        }
+        _ => return None,
+    };
+    Some(UsageLimit { reset_label })
+}
+
+fn claude_label(reset: &str) -> Option<String> {
+    let Some((clock, zone)) = reset.split_once(" (") else {
+        return clock_label(reset);
+    };
+    let zone = zone.strip_suffix(')')?;
+    if zone.is_empty()
+        || zone.len() > 64
+        || !zone
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"/_+-".contains(&b))
+    {
+        return None;
+    }
+    Some(format!("{} ({zone})", clock_label(clock)?))
+}
+
+fn clock_label(clock: &str) -> Option<String> {
+    let (clock, period) = clock.split_at_checked(clock.len().checked_sub(2)?)?;
+    let pm = match period {
+        "am" | "AM" => false,
+        "pm" | "PM" => true,
+        _ => return None,
+    };
+    let clock = clock.trim_end();
+    let (hours, minutes) = clock.split_once(':').unwrap_or((clock, "00"));
+    if !(1..=2).contains(&hours.len())
+        || minutes.len() != 2
+        || !hours
+            .bytes()
+            .chain(minutes.bytes())
+            .all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let (hours, minutes): (u8, u8) = (hours.parse().ok()?, minutes.parse().ok()?);
+    (hours >= 1 && hours <= 12 && minutes < 60)
+        .then(|| format!("{:02}:{minutes:02}", hours % 12 + if pm { 12 } else { 0 }))
+}
+
+fn codex_label(reset: &str) -> Option<String> {
+    if let Some(clock) = clock_label(reset) {
+        return Some(clock);
+    }
+    let (date, clock) = reset.rsplit_once(' ')?;
+    let (date, time) = date.rsplit_once(' ')?;
+    let clock = clock_label(&format!("{time} {clock}"))?;
+    let [month, day, year] = date.split(' ').collect::<Vec<_>>().try_into().ok()?;
+    let day = day.strip_suffix(',')?;
+    let day_number = day
+        .strip_suffix("st")
+        .or_else(|| day.strip_suffix("nd"))
+        .or_else(|| day.strip_suffix("rd"))
+        .or_else(|| day.strip_suffix("th"))?
+        .parse::<u8>()
+        .ok()?;
+    ([
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ]
+    .contains(&month)
+        && (1..=31).contains(&day_number)
+        && year.len() == 4
+        && year.bytes().all(|b| b.is_ascii_digit()))
+    .then(|| format!("{date} {clock}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_a_current_quota_warning() {
+        for (provider, screen, reset) in [
+            (
+                "claude",
+                include_str!("../../tests/fixtures/screens/claude-usage-limit.txt"),
+                "18:00 (Asia/Bangkok)",
+            ),
+            (
+                "codex",
+                include_str!("../../tests/fixtures/screens/codex-usage-limit.txt"),
+                "16:00",
+            ),
+        ] {
+            assert_eq!(
+                usage_limit(provider, screen)
+                    .and_then(|limit| limit.reset_label)
+                    .as_deref(),
+                Some(reset),
+                "{provider}"
+            );
+        }
+        let generic = include_str!("../../tests/fixtures/screens/codex-failed.txt");
+        assert!(usage_limit("codex", generic).is_none());
+    }
+}

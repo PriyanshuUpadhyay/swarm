@@ -41,6 +41,9 @@ mod log_prompt;
 mod pi_prompt;
 mod prompt;
 mod screen_prompt;
+mod usage_limit;
+
+pub use usage_limit::{UsageLimit, usage_limit};
 
 pub use classify::{failure_detail, herdr_state, read_pane, screen_state};
 pub use codex_question::codex_reply;

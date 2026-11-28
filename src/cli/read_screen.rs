@@ -1,13 +1,13 @@
 //! CLI read screen.
 
-/// A pane's state, its detail, the question on it, and the messages its CLI holds, read from
-/// the screen (ADR 0021, ADR 0130).
+/// A pane's state, detail, question and queue, read from the screen (ADR 0021, ADR 0130).
 pub(crate) type ScreenRead = (
     swarm::screen::ScreenState,
     Option<String>,
     Option<swarm::screen::Prompt>,
     Option<Vec<swarm::screen::QueuedMessage>>,
 );
+pub(crate) type ListingScreen = (ScreenRead, Option<swarm::screen::UsageLimit>);
 
 /// How long one screen or capture read may take. A test's stand-in shell starts slowly on a
 /// loaded Mac; the listing's own deadline still caps the read.
@@ -24,7 +24,30 @@ pub(crate) fn read_screen(
     log: Option<&str>,
     state: Option<&str>,
 ) -> Option<ScreenRead> {
-    let capture = || adapter.capture_within(&[("pane", pane)], SCREEN_READ);
+    read_screen_inner(adapter, pane, provider, log, state, false).map(|(read, _)| read)
+}
+
+pub(crate) fn read_listing_screen(
+    adapter: &swarm::adapter::Adapter,
+    pane: &str,
+    provider: Option<&str>,
+    log: Option<&str>,
+    state: Option<&str>,
+) -> Option<ListingScreen> {
+    read_screen_inner(adapter, pane, provider, log, state, true)
+}
+
+fn read_screen_inner(
+    adapter: &swarm::adapter::Adapter,
+    pane: &str,
+    provider: Option<&str>,
+    log: Option<&str>,
+    state: Option<&str>,
+    read_limit: bool,
+) -> Option<ListingScreen> {
+    let captured = std::cell::OnceCell::new();
+    let rows = || captured.get_or_init(|| adapter.capture_within(&[("pane", pane)], SCREEN_READ));
+    let capture = || rows().clone();
     let output = adapter.screen(&[("pane", pane)], SCREEN_READ)?;
     let seen = swarm::screen::read_pane(provider, &output, capture);
     let prompt = owner_prompt(provider, state, &output, capture, log);
@@ -40,7 +63,20 @@ pub(crate) fn read_screen(
         None => return None,
     };
     let queue = provider.and_then(|provider| swarm::screen::queue(provider, &output));
-    Some((state, detail, prompt, queue))
+    let usage_limit = provider.and_then(|provider| {
+        if !read_limit || prompt.is_some() || state == swarm::screen::ScreenState::Blocked {
+            return None;
+        }
+        let screen = match swarm::screen::herdr_state(&output) {
+            Some(swarm::screen::ScreenState::Idle) if matches!(provider, "claude" | "codex") => {
+                rows().as_deref()?
+            }
+            Some(_) => return None,
+            None => &output,
+        };
+        swarm::screen::usage_limit(provider, screen)
+    });
+    Some(((state, detail, prompt, queue), usage_limit))
 }
 
 /// The question an agent shows the owner: read as choices, or else a screen card when the agent

@@ -1,0 +1,6 @@
+# Source: openai/codex@065e18b04021008e2e7d504db8dc50275f589f73, codex-rs/protocol/src/error.rs:975–1013, with example time and stand-in screen rows.
+› Run the tests
+
+■ You’ve hit your usage limit. Try again at 4:00 PM.
+
+› Ask Codex to do anything
