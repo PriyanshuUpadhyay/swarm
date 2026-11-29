@@ -211,6 +211,22 @@ test("both PR chips open the same complete link list without selecting a chat", 
     await expect(list).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(count(bar)).toBeFocused();
+
+    const button = count(bar);
+    await button.click();
+    await expect(list).toBeVisible();
+    await button.click();
+    await expect(list).toHaveCount(0);
+    await expect(button).toHaveAttribute("aria-expanded", "false");
+
+    for (const key of ["Enter", "Space"]) {
+      await button.press(key);
+      await expect(list).toBeVisible();
+      await button.press(key);
+      await expect(list).toHaveCount(0);
+      await expect(button).toHaveAttribute("aria-expanded", "false");
+    }
+
     await chip.focus();
     await chip.press("ArrowDown");
     await expect(list.getByRole("link").first()).toBeFocused();

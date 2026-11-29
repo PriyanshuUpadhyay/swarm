@@ -87,6 +87,8 @@ export function PrList({ rows, branch, children, tabIndex }: { rows: Rows | null
   };
 
   const click = (e: MouseEvent<HTMLButtonElement>) => {
+    // The native target keeps light dismiss from closing the list before this click.
+    e.preventDefault();
     e.stopPropagation();
     if (visible() && !preview.current) list.current?.hidePopover();
     else show(e.detail === 0 && document.activeElement instanceof HTMLElement ? document.activeElement : e.currentTarget);
@@ -97,7 +99,9 @@ export function PrList({ rows, branch, children, tabIndex }: { rows: Rows | null
   return <div className="pr-group" data-multiple={!!rows} style={{ anchorName: anchor } as CSSProperties} onKeyDown={key} onMouseEnter={enter} onMouseLeave={leave}>
     {children}
     {rows && <>
-    <button type="button" className="pr-more" tabIndex={tabIndex} aria-controls={id} aria-expanded={open} aria-label={`Show ${n} open pull requests`} onClick={click}>+{n - 1}</button>
+    <button type="button" className="pr-more" tabIndex={tabIndex} popoverTarget={id} aria-controls={id}
+      aria-expanded={open} aria-label={`Show ${n} open pull requests`} onClick={click}>+{n - 1}</button>
+
     <div id={id} className="pr-list" data-testid="pr-list" aria-label={`${n} open pull requests`} role="region" ref={list}
       popover="auto" onToggle={(e) => setOpen(e.newState === "open")} onClick={(e) => e.stopPropagation()} onContextMenuCapture={(e) => e.stopPropagation()}
       style={{ positionAnchor: anchor } as CSSProperties}>
