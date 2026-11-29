@@ -4,6 +4,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { open, saveSidebarState, shootThemes } from "./lifecycle-helpers";
 import type { PrChoice, TreeView } from "../src/core/nav";
+import { mockStream, streamFrame } from "./ux-helpers";
 
 test("Changes reads detail and checks for the newest open pull request", async ({ page }) => {
   const restore = saveSidebarState();
@@ -89,10 +90,14 @@ test("PR hover does not dismiss an open run picker", async ({ page }) => {
 
 test("the branch PR link retains focus when a second PR arrives", async ({ page }) => {
   const restore = saveSidebarState();
-  const path = join(process.env.SWARM_E2E_HOME!, "screen-fixture-git");
-  const original = existsSync(path) ? readFileSync(path) : null;
   let size = 1;
+  const refresh = async (count: number) => {
+    size = count;
+    await streamFrame(page, "snapshot", { version: -1 });
+  };
+
   try {
+    await mockStream(page, "multi-pr");
     await stubPrFacts(page, () => size);
     await open(page);
     await page.getByTestId("tree-row").and(page.locator(`[data-session="${process.env.SWARM_E2E_GIT}"]`)).locator(".chat-title").click();
@@ -101,13 +106,22 @@ test("the branch PR link retains focus when a second PR arrives", async ({ page 
     await chip.scrollIntoViewIfNeeded();
     await chip.focus();
     await expect(chip).toBeFocused();
-    size = choices.length;
-    writeFileSync(path, readFileSync(resolve(import.meta.dirname, "../../tests/fixtures/screens/claude-usage-limit.txt")));
-    await expect(bar.getByRole("button", { name: "Show 10 open pull requests" })).toBeVisible();
+
+    await refresh(2);
+    const button = bar.getByRole("button", { name: "Show 2 open pull requests" });
+    await expect(button).toBeVisible();
     await expect(chip).toBeFocused();
+    await button.click();
+    await expect(button).toHaveAttribute("aria-expanded", "true");
+
+    await refresh(1);
+    await expect(button).toHaveCount(0);
+
+    await refresh(2);
+    await expect(button).toHaveAttribute("aria-expanded", "false");
+    await expect(bar.getByTestId("pr-list")).toBeHidden();
   } finally {
     await page.unrouteAll({ behavior: "ignoreErrors" });
-    if (original) writeFileSync(path, original); else rmSync(path, { force: true });
     restore();
   }
 });
@@ -137,7 +151,7 @@ test("the PR list fits all of its first eight rows on the side with room", async
         row.style.top = `${332 - el.getBoundingClientRect().top}px`;
       });
 
-      await button.evaluate((el) => el.click());
+      await button.evaluate((el: HTMLButtonElement) => el.click());
       await expect(list).toBeVisible();
       const chip = (await row.getByTestId("pr-chip").boundingBox())!;
       const box = (await list.boundingBox())!;

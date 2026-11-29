@@ -1,5 +1,5 @@
 import { CheckIcon, XIcon } from "lucide-react";
-import { type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode, useCallback, useId, useRef, useState } from "react";
 import type { PrChoice, PrFact } from "../core/nav";
 
 export function prUrl(pr: PrFact): URL | null {
@@ -45,8 +45,20 @@ export function PrList({ rows, branch, children, tabIndex }: { rows: Rows | null
   const id = useId();
   const anchor = `--pr-${id.replace(/[^a-zA-Z0-9_-]/g, "")}`;
 
-  const clear = () => window.clearTimeout(timer.current);
-  useEffect(() => clear, []);
+  const clear = useCallback(() => window.clearTimeout(timer.current), []);
+  const attach = useCallback((el: HTMLDivElement | null) => {
+    list.current = el;
+    if (!el) return;
+
+    // Removing an open popover does not send a toggle event.
+    return () => {
+      clear();
+      list.current = null;
+      origin.current = null;
+      preview.current = false;
+      setOpen(false);
+    };
+  }, [clear]);
 
   const visible = () => !!list.current?.matches(":popover-open");
   const show = (trigger: HTMLElement | null) => {
@@ -55,10 +67,7 @@ export function PrList({ rows, branch, children, tabIndex }: { rows: Rows | null
     if (!pop || (!trigger && document.querySelector(":popover-open"))) return;
     origin.current = trigger;
     preview.current = !trigger;
-    if (!visible()) {
-      pop.showPopover();
-      setOpen(true);
-    }
+    if (!visible()) pop.showPopover();
     if (trigger) pop.querySelector("a")?.focus();
   };
 
@@ -102,7 +111,7 @@ export function PrList({ rows, branch, children, tabIndex }: { rows: Rows | null
     <button type="button" className="pr-more" tabIndex={tabIndex} popoverTarget={id} aria-controls={id}
       aria-expanded={open} aria-label={`Show ${n} open pull requests`} onClick={click}>+{n - 1}</button>
 
-    <div id={id} className="pr-list" data-testid="pr-list" aria-label={`${n} open pull requests`} role="region" ref={list}
+    <div id={id} className="pr-list" data-testid="pr-list" aria-label={`${n} open pull requests`} role="region" ref={attach}
       popover="auto" onToggle={(e) => setOpen(e.newState === "open")} onClick={(e) => e.stopPropagation()} onContextMenuCapture={(e) => e.stopPropagation()}
       style={{ positionAnchor: anchor } as CSSProperties}>
       <p>{n} open pull requests{branch && <> · <span className="font-mono">{branch}</span></>}</p>
