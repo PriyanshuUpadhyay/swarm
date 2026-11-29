@@ -68,7 +68,7 @@ export function StatusLine({ app, composer }: { app: App; composer: Composer }) 
   const clock = agent.waiting ? null : work?.clock;
   const target = inputTarget(agent);
   return (
-    <div data-testid="chat-status-line" className="flex h-7 items-center gap-2 text-sm text-muted-foreground">
+    <div data-testid="chat-status-line" className="flex h-7 min-w-0 items-center gap-2 text-sm text-muted-foreground">
       {agent.waiting && !offline ? <span className="mx-0.5 size-2 shrink-0 rounded-full bg-waiting" aria-hidden /> : <Glyph form={offline ? "unlit" : "working"} size={12} className="shrink-0" aria-hidden />}
       <span role="status" className="min-w-0 truncate">{label}</span>
       {clock && <>

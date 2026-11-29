@@ -139,7 +139,7 @@ function Main({ app, changes }: { app: App; changes: Changes }) {
         <div className="flex min-w-0">
           <div className="min-w-0 flex-1">{workspace && <TabStrip app={app} />}</div>
           {openId && <ChatId id={openId} short={shortId(openId, app.chatIds())} />}
-          {openId && <button type="button" className="icon-btn" aria-label="Terminal and background tasks" title="Terminal and background tasks (⌘J)" onClick={() => backgroundPanel.toggle()}><TerminalIcon /></button>}
+          {openId && <button type="button" className="icon-btn self-center" aria-label="Terminal and background tasks" title="Terminal and background tasks (⌘J)" onClick={() => backgroundPanel.toggle()}><TerminalIcon /></button>}
           <PanelToggles changes={changes} />
         </div>
       )}

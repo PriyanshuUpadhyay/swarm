@@ -322,14 +322,15 @@ function NewChatComposer({ app, initial, place: firstPlace, text: firstText, run
               {profile ? `${profile.name} · ` : ""}
               {runText}
             </Chip>
-            <span className="flex-1" />
-            <span className="text-xs text-muted-foreground">
-              <Kbd>⌘↵</Kbd> start · <Kbd>↵</Kbd> new line · <Kbd>⌘↑↓</Kbd> project{overlay ? <> · <Kbd>Esc</Kbd> close</> : null}
-            </span>
-            <Button type="button" size="sm" data-testid="new-chat-start" disabled={!ready} onClick={() => void send()}>
-              {sending && <LoaderCircleIcon className="animate-spin motion-reduce:animate-none" />}
-              Start chat
-            </Button>
+            <div className="ml-auto flex items-center gap-1.5">
+              <span className="whitespace-nowrap text-xs text-muted-foreground">
+                <Kbd>⌘↵</Kbd> start · <Kbd>↵</Kbd> new line · <Kbd>⌘↑↓</Kbd> project{overlay ? <> · <Kbd>Esc</Kbd> close</> : null}
+              </span>
+              <Button type="button" size="sm" data-testid="new-chat-start" disabled={!ready} onClick={() => void send()}>
+                {sending && <LoaderCircleIcon className="animate-spin motion-reduce:animate-none" />}
+                Start chat
+              </Button>
+            </div>
           </div>
           {menu === "project" && (
             <div ref={projects} role="listbox" aria-label="Project" data-testid="project-menu" className="grid max-h-[240px] overflow-y-auto rounded-md border border-border" onKeyDown={moveOption}>
