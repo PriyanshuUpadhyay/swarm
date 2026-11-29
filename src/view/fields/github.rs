@@ -1,5 +1,28 @@
-use super::{CiState, MAX_SAFE_JSON_INTEGER, PrFact, PrState, WorkspaceFields};
+use super::{CiState, PrChoice, PrFact, PrState, WorkspaceFields, valid_pr_number};
 use serde_json::Value;
+
+pub(super) fn github_batch(requests: &[Value]) -> WorkspaceFields {
+    let Some(primary) = requests.first() else {
+        return WorkspaceFields::default();
+    };
+
+    let mut fields = github_fields(primary);
+    if requests.len() > 1 {
+        fields.pr_choices = requests
+            .iter()
+            .map(|request| {
+                let fact = github_fields(request).pr_fact?;
+                Some(PrChoice {
+                    fact,
+                    title: request["title"].as_str()?.into(),
+                    updated_at: request["updatedAt"].as_str()?.into(),
+                })
+            })
+            .collect();
+    }
+
+    fields
+}
 
 pub fn github_fields(request: &Value) -> WorkspaceFields {
     let Some(number) = request["number"].as_u64() else {
@@ -63,7 +86,7 @@ pub fn github_fields(request: &Value) -> WorkspaceFields {
             "MERGED" => PrState::Merged,
             _ => return None,
         };
-        (number > 0 && number <= MAX_SAFE_JSON_INTEGER).then_some(PrFact {
+        valid_pr_number(number).then_some(PrFact {
             number,
             url: request["url"].as_str()?.into(),
             state,

@@ -20,6 +20,12 @@ const ROW_ACTION = "opacity-0 group-hover:opacity-100 focus-visible:opacity-100 
 /** A one-of-N pill that shows its pick with `aria-pressed`. */
 export const PRESSED_PILL = "rounded-md border border-menu-border px-2 py-1 text-xs hover:bg-menu-hover aria-pressed:bg-menu-selected aria-pressed:text-foreground";
 
+const RUN_FOCUS = { query: "run-query", account: "run-account" } as const;
+
+export function focusRunPicker(picker: HTMLElement, target: keyof typeof RUN_FOCUS) {
+  picker.querySelector<HTMLElement>(`[data-testid=${RUN_FOCUS[target]}]`)?.focus();
+}
+
 export type Catalog = { providers: ProviderInfo[]; models: Record<string, ModelInfo[] | string>; error: string | null };
 
 /** The CLIs and their models. A failed CLI read still lists `provider`'s models. */
@@ -160,7 +166,7 @@ export function RunPicker({ app, catalog, current, draft, setDraft, disabled = f
         <div className="grid min-w-0 gap-1 p-2" onKeyDown={(e) => modelPickerKey(e, query)}>
           <div className="relative">
             <SearchIcon aria-hidden className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-            <Input className={`w-full pl-7 [@media(pointer:coarse)]:text-[16px] ${current ? "pr-14" : ""}`} data-testid="run-query" placeholder="Search or type a model id" aria-label="Model" spellCheck={false} autoComplete="off" value={query} onChange={(e) => setQuery(e.target.value)} />
+            <Input className={`w-full pl-7 [@media(pointer:coarse)]:text-[16px] ${current ? "pr-14" : ""}`} data-testid={RUN_FOCUS.query} placeholder="Search or type a model id" aria-label="Model" spellCheck={false} autoComplete="off" value={query} onChange={(e) => setQuery(e.target.value)} />
             {current && <kbd aria-hidden className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 rounded-sm border border-border px-1 font-mono text-xs text-muted-foreground">⇧⌘M</kbd>}
           </div>
 
@@ -212,7 +218,7 @@ export function RunPicker({ app, catalog, current, draft, setDraft, disabled = f
             <p className="text-xs text-muted-foreground">This model sets its own thinking.</p>
           )}
         </div>
-        <div className="grid gap-1" role="group" aria-label="Account" data-testid="run-account">
+        <div className="grid gap-1" role="group" aria-label="Account" tabIndex={-1} data-testid={RUN_FOCUS.account}>
           <div className="flex gap-2 text-xs text-muted-foreground">
             <span className="flex-1 font-medium">Account</span>
             {accountInfo?.accounts && <span>limit left</span>}

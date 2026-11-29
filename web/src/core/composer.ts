@@ -1,7 +1,7 @@
 // Composer rules ported from the SwiftUI app (ComposerState, ComposerQueue, QueuedMessages,
 // SwarmSessionInteraction, ChatUsage). Pure, so vitest covers them.
 
-import type { Agent, Display, Session } from "./api";
+import type { Agent, Display, Session, UsageLimit } from "./api";
 import type { Meter } from "./settings";
 import type { Profile } from "./settings-types";
 
@@ -56,6 +56,7 @@ export type AgentInput = {
   resumable: boolean;
   running: boolean;
   waiting: boolean;
+  usageLimit?: UsageLimit;
   turnStartTimeS?: number;
   turnClockTimeS?: number;
   prompt: Prompt | null;
@@ -79,11 +80,14 @@ export const canBranch = (agent: AgentInput) => agent.who === null && !agent.run
 export const canPullQueued = (agent: AgentInput, queued: number, draftEmpty: boolean) =>
   agent.pullBack && !agent.disabled && queued > 0 && draftEmpty;
 
+export const canStopRun = (agent: AgentInput, limit: boolean) => agent.running && (!limit || !agent.usageLimit);
+
 /** The chair's input, or the input of the child agent `child` (ChildColumnView). */
 export function agentInput(session: Session | undefined, agents: readonly Agent[] | undefined, child: string | null = null): AgentInput {
   const agent = agents?.find((a) => a.id === (child ?? "orchestrator"));
   const provider = (agent?.provider as string | null | undefined) ?? (child ? null : session?.chair_provider) ?? null;
   const prompt = (agent?.prompt as Prompt | null | undefined) ?? null;
+
   const adapter = session?.adapter?.trim() || null;
   let disabled: string | null = null;
   // A child with no live pane has no column (ADR 0083), so only the chair's pane is checked here.
@@ -91,11 +95,13 @@ export function agentInput(session: Session | undefined, agents: readonly Agent[
   else if (!child && !agent?.pane) disabled = "The chair has no pane to receive input.";
   else if (!child && agent?.alive === false) disabled = "This chat's pane has closed. Start a new chat or switch model.";
   const unreachable = disabled !== null;
+
   // A blocked agent has a dialog open, where Enter means yes, so typed text could approve a tool.
   // A picker that waits on the owner shows as a card too. The card is above the box, or comes with
   // the next listing.
   const waiting = !unreachable && (agent?.state === "blocked" || prompt !== null);
   if (waiting) disabled = "The agent is asking a question. Answer it above first.";
+
   return {
     who: child,
     provider,
@@ -107,6 +113,7 @@ export function agentInput(session: Session | undefined, agents: readonly Agent[
     resumable: unreachable && !child && provider !== null && typeof session?.chair_id === "string",
     running: agent?.state === "working",
     waiting,
+    usageLimit: !child && !waiting && agent?.alive === true && !unreachable ? agent.usage_limit ?? undefined : undefined,
     turnStartTimeS: agent?.turn_start_time_s,
     turnClockTimeS: agent?.turn_clock_time_s,
     prompt: unreachable ? null : prompt,

@@ -15,6 +15,7 @@ import {
   type ImportableChat,
   type Profile,
   type LifeState,
+  type LimitPicker,
   type Handoff,
   isSettled,
   endConfirm,
@@ -48,6 +49,7 @@ export class Lifecycle {
 
   private set(change: Partial<LifeState>) {
     this.state = { ...this.state, ...change };
+    if (!this.state.switchModel) this.state.limitPicker = null;
     for (const fn of this.listeners) fn();
   }
 
@@ -195,12 +197,12 @@ export class Lifecycle {
     return this.ask({ ...endConfirm(sessions.length, this.app.chatTitle(sessions[0]), archive, agents, busy), run });
   }
 
-  openSwitchModel(session: string) {
+  openSwitchModel(session: string, limitPicker?: LimitPicker) {
     // The run chip's popover lives in the open chat's composer.
     if (this.app.openId !== session) this.app.openChat(session);
     // A settled switch's result stays only until its chat's popover opens again.
     const { [session]: h, ...rest } = this.state.handoffs;
-    this.set({ switchModel: session, handoffs: h && !isSettled(h.phase) ? this.state.handoffs : rest });
+    this.set({ switchModel: session, limitPicker, handoffs: h && !isSettled(h.phase) ? this.state.handoffs : rest });
   }
 
   private isCurrentSource(session: string, snapshot = this.app.snapshot) {
@@ -223,15 +225,16 @@ export class Lifecycle {
     this.set({ [field]: rest });
   }
 
-  runBusy(session: string) {
+  runBusy(session: string, limit = false) {
     const chair = this.app.composing.chair(session);
-    return chair.running || (!chair.unreachable && !!chair.disabled) || this.app.composing.input(session).stopping;
+    return (limit ? !chair.usageLimit : chair.running) || (!chair.unreachable && !!chair.disabled) || this.app.composing.input(session).stopping;
   }
 
-  pickRun(session: string, run: Run) {
+  pickRun(session: string, run: Run, limit = false) {
     const chair = this.app.composing.chair(session);
     if (!chair.provider || !run.model || !this.isCurrentSource(session) || this.state.resuming?.[session]) return;
     if (chair.unreachable) {
+      if (limit) return;
       this.set({ endedRun: { ...this.state.endedRun, [session]: run } });
       return;
     }
@@ -239,13 +242,14 @@ export class Lifecycle {
     const current = { provider: chair.provider, model: chair.model, effort: chair.effort, account: chair.account };
     const outcome = switchOutcome(current, run);
     if (outcome === "none") return this.clearRunPick("pendingSwitch", session);
-    if (this.runBusy(session)) {
+    if (this.runBusy(session, limit)) {
+      if (limit) return;
       this.set({ pendingSwitch: { ...this.state.pendingSwitch, [session]: run } });
       return;
     }
     this.clearRunPick("pendingSwitch", session);
     // switchModel records the failure on the handoff or posts a notice.
-    void this.switchModel(session, run.provider, run.model, run.account, run.effort, outcome === "resume" ? "resume" : savedCarry(this.app.tree?.prefs));
+    void this.switchModel(session, run.provider, run.model, run.account, run.effort, outcome === "resume" ? "resume" : limit ? "file" : savedCarry(this.app.tree?.prefs));
   }
 
   dismissSwitch(session: string) {

@@ -1,0 +1,7 @@
+# Source: openai/codex@065e18b04021008e2e7d504db8dc50275f589f73, codex-rs/protocol/src/error.rs:968,997–1015; codex-rs/tui/src/history_cell/notices.rs:363–369 and insert_history.rs:255–278 (no added indent on wrapped error rows). Stand-in pane and example time.
+› Run the tests
+
+■ You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to
+purchase more credits or try again at 4:00 PM.
+
+› Ask Codex to do anything

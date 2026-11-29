@@ -8,6 +8,7 @@ import { Offline } from "./status";
 
 const SHOW_AFTER_MS = 200;
 const HOLD_MS = 400;
+const LIMIT_ACTION = "t-link underline h-6 shrink-0 justify-center rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground";
 
 type Work = { shownAt: number; label: string; clock: string | null };
 
@@ -21,7 +22,8 @@ function clockSince(startS: number | undefined, serverS: number | undefined, sam
 export function StatusLine({ app, composer }: { app: App; composer: Composer }) {
   const { id, agent, state, workLabel = "Working" } = composer;
   const offline = useContext(Offline);
-  const running = agent.running && !agent.waiting && !agent.unreachable;
+  const limit = offline ? undefined : agent.usageLimit;
+  const running = agent.running && !agent.waiting && !agent.unreachable && !limit;
   const [work, setWork] = useState<Work | null>(null);
   const shownAt = work?.shownAt ?? null;
   const { turnStartTimeS, turnClockTimeS } = agent;
@@ -53,6 +55,14 @@ export function StatusLine({ app, composer }: { app: App; composer: Composer }) 
   }, [running, shownAt, offline, workLabel, turnStartTimeS, turnClockTimeS, sampleAt]);
 
   if (agent.unreachable) return null;
+  if (limit) return (
+    <div data-testid="chat-status-line" className="flex h-7 min-w-0 items-center gap-2 text-sm text-muted-foreground max-[359px]:gap-0.5">
+      <span className="mx-0.5 size-2 shrink-0 rounded-full bg-waiting" aria-hidden />
+      <span role="status" className="min-w-0 flex-1 truncate">Waiting for the limit{limit.reset_label && ` · resets ${limit.reset_label}`}</span>
+      <button type="button" className={`${LIMIT_ACTION} min-w-[104px]`} onClick={() => app.life.openSwitchModel(id, "account")}>Switch account</button>
+      <button type="button" className={`${LIMIT_ACTION} min-w-[96px]`} onClick={() => app.life.openSwitchModel(id, "model")}>Switch model</button>
+    </div>
+  );
   if (!agent.waiting && !work) return <div className="h-7" aria-hidden />;
   const label = agent.waiting ? "Waiting for your answer" : running ? workLabel : work?.label;
   const clock = agent.waiting ? null : work?.clock;

@@ -1,0 +1,9 @@
+# Source: Claude Code 2.1.19, https://github.com/anthropics/claude-code/issues/20936, with a stand-in composer.
+❯ Run the tests
+  ⎿  You've hit your limit · resets 6pm (Asia/Bangkok)
+
+❯ Unknown skill: rate-limit-options
+
+────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────

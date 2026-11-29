@@ -41,6 +41,7 @@ mod log_prompt;
 mod pi_prompt;
 mod prompt;
 mod screen_prompt;
+mod usage_limit;
 
 pub use classify::{failure_detail, herdr_state, read_pane, screen_state};
 pub use codex_question::codex_reply;
@@ -54,6 +55,7 @@ pub use log_prompt::{agent_prompt, question_open};
 pub use pi_prompt::pi_input_text;
 pub use prompt::{Prompt, prompt, whole_prompt};
 pub use screen_prompt::{screen_prompt, waits_on_owner};
+pub use usage_limit::{UsageLimit, usage_limit};
 
 /// The states a provider's hooks cannot send. Only these may let a screen read overturn a hook
 /// report younger than `STALE_S`, after the `HOOK_AUTHORITY_S` window.
@@ -82,6 +84,15 @@ pub fn held_by_send(
     })
 }
 
+// A host report has the same authority as a hook (ADR 0070).
+fn is_own_report(source: Option<&str>) -> bool {
+    matches!(source, Some("hook" | "host"))
+}
+
+pub fn fresh_own_report(source: Option<&str>, state_at: Option<i64>, now: i64) -> bool {
+    is_own_report(source) && state_at.is_some_and(|at| now - at < HOOK_AUTHORITY_S)
+}
+
 /// What the listing shows for one agent, and the state to write, if any.
 ///
 /// A hook report younger than `HOOK_AUTHORITY_S` wins, except over a Codex approval box. Until `STALE_S`, only a state in
@@ -98,16 +109,14 @@ pub fn resolve(
     now: i64,
 ) -> (Option<String>, Option<&'static str>) {
     let age = state_at.map(|at| now - at);
-    // A stored host record reaches here only when its read failed, and an agent's own report
-    // stands over the screen the same way, whether a hook or its host gave it (ADR 0070).
-    let own = matches!(source, Some("hook" | "host"));
+    // A stored host record reaches resolve only when its read failed.
     // No Codex hook reports its approval box, since its PermissionRequest fires before the
     // auto-reviewer, so the box on screen wins at once (ADR 0021).
     let codex_approval = provider == Some("codex") && screen == Some(ScreenState::Blocked);
-    if own && age.is_some_and(|age| age < HOOK_AUTHORITY_S) && !codex_approval {
+    if fresh_own_report(source, state_at, now) && !codex_approval {
         return (state.map(str::to_string), None);
     }
-    if own
+    if is_own_report(source)
         && age.is_some_and(|age| age <= STALE_S)
         && screen.is_some_and(|screen| !screen_gap(provider, screen))
     {

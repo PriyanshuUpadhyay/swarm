@@ -76,14 +76,26 @@ export const RowView = memo(function RowView({ row, selected, marked, current, o
 
   if (r.kind === "chat" && !archive) {
     const needsYou = row.section.kind === "needs-you";
+    const statusField = r.fields.find((f) => f.field === "status");
+    const status = statusField?.status ?? r.status;
+    const limited = statusField?.status === "blocked" && statusField.text === "Waiting";
     const other = r.fields.filter((f) => !["title", "unread", "status", "children", "age", "branch", "pr", "ci", "state"].includes(f.field));
 
     return (
       <div {...common} className="trow chat-row" data-session={r.selection?.chat ?? undefined} data-marked={marked || undefined}
+        aria-keyshortcuts={(facts?.prChoices?.length ?? 0) > 1 ? "Alt+ArrowDown" : undefined}
+        onKeyDown={(e) => {
+          if (e.target !== e.currentTarget || e.key !== "ArrowDown" || !e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
+          const more = e.currentTarget.querySelector<HTMLButtonElement>(".pr-more");
+          if (!more) return;
+          e.preventDefault();
+          e.stopPropagation();
+          more.click();
+        }}
         style={{ paddingLeft: 9 + (row.level - 2) * 11 }}>
         <div className="tline chat-title">
           <span className="chat-mark">
-            {needsYou ? <span className="needs-dot" aria-hidden /> : r.status && <StatusGlyph status={r.status} />}
+            {needsYou || limited ? <span className="needs-dot" aria-hidden /> : status && <StatusGlyph status={status} />}
           </span>
           <span className="label" title={r.title}>{r.title}</span>
           {r.fields.some((f) => f.field === "unread") && <span className="unread" role="img" aria-label="Unread" data-tip="Unread" />}
@@ -94,11 +106,11 @@ export const RowView = memo(function RowView({ row, selected, marked, current, o
           )}
         </div>
         <div className="tline chat-sub">
-          {!needsYou && r.status && <span className="fld">{shownStatus(r.status)}</span>}
+          {!needsYou && status && <span className="fld">{shownStatus(status)}</span>}
           {needsYou && r.detail && <span className="label" title={r.detail}>{r.detail}</span>}
           {other.map((f, i) => <FieldView key={i} f={f} row={r} />)}
           <span className="flex-1" />
-          <PrChip pr={facts?.pr} tabIndex={-1} />
+          <PrChip pr={facts?.pr} choices={facts?.prChoices} branch={facts?.branch} tabIndex={-1} />
           {r.age && <FieldView f={{ field: "age", text: r.age }} row={r} />}
         </div>
         {open && (

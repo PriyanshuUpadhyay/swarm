@@ -357,6 +357,119 @@ button.sidebar-count {
   background: var(--status-waiting);
   border-radius: 50%;
 }
+.pr-group {
+  display: contents;
+}
+.pr-group[data-multiple="true"] {
+  display: inline-flex;
+  flex: none;
+  align-items: stretch;
+}
+.pr-group[data-multiple="true"] .pr-chip {
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+.pr-more {
+  position: relative;
+  flex: none;
+  min-width: 24px;
+  border: 1px solid var(--border);
+  border-inline-start: 0;
+  border-start-end-radius: var(--radius-sm);
+  border-end-end-radius: var(--radius-sm);
+  padding-inline: 5px;
+  cursor: pointer;
+  color: var(--muted-foreground);
+  font: 600 var(--text-xs)/var(--text-xs--line-height) var(--font-mono);
+}
+.pr-more::after {
+  position: absolute;
+  inset: -4px 0;
+  content: "";
+}
+.pr-more:hover,
+.pr-more[aria-expanded="true"] {
+  background: var(--menu-hover);
+  color: var(--foreground);
+}
+.pr-list {
+  position: fixed;
+  --pr-width: min(460px, calc(100dvw - 16px));
+  position-try-fallbacks: flip-block, --pr-scroll;
+  inset: anchor(bottom) auto auto clamp(8px, anchor(left), calc(100dvw - var(--pr-width) - 8px));
+  width: var(--pr-width);
+  margin: 0 0 8px;
+  border: 1px solid var(--menu-border);
+  border-radius: var(--radius-xl);
+  padding: 4px;
+  background: var(--popover);
+  color: var(--foreground);
+  box-shadow: var(--shadow-2);
+  font: var(--text-xs)/var(--text-xs--line-height) var(--font-sans);
+}
+@position-try --pr-scroll {
+  /* If neither side fits, replace the popover's intrinsic height with the larger space. */
+  height: auto;
+  top: calc(8px + (1 - max(0, sign(anchor(center) - 50dvh))) * max(0px, anchor(bottom) - 8px));
+  bottom: calc(8px + max(0, sign(50dvh - anchor(center))) * max(0px, anchor(top) - 8px));
+  margin: 0;
+}
+.pr-list:popover-open {
+  display: flex;
+  flex-direction: column;
+}
+.pr-list p {
+  overflow: hidden;
+  flex: none;
+  padding: 6px 8px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted-foreground);
+}
+.pr-list ul {
+  min-height: 0;
+  max-height: calc(34px * 8);
+  overflow-y: auto;
+}
+.pr-list a {
+  display: grid;
+  height: 34px;
+  grid-template-columns: 10px auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  border-radius: 4px;
+  padding-inline: 8px;
+}
+.pr-list a:hover,
+.pr-list a:focus-visible {
+  background: var(--menu-hover);
+}
+.pr-list-mark .pr-ci {
+  display: block;
+  width: 10px;
+  height: 10px;
+}
+.pr-list-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pr-list-number,
+.pr-list-detail {
+  font-family: var(--font-mono);
+}
+.pr-list-number {
+  font-weight: 600;
+}
+.pr-list-number[data-draft] {
+  border: 1px dashed var(--pr-draft-border);
+  border-radius: var(--radius-sm);
+  padding-inline: 3px;
+  color: var(--pr-quiet);
+}
+.pr-list-detail {
+  color: var(--muted-foreground);
+}
 
 /* The rail changes the drawn width, not the desktop layout registered with the group. */
 [data-rail] > [id="side-panel"] {
@@ -497,10 +610,13 @@ button.sidebar-count {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
 }
-.pr-chip:focus-visible {
-  outline: 2px solid var(--ring);
+.pr-chip:focus-visible,
+.pr-more:focus-visible,
+.pr-list a:focus-visible {
+  outline: 2px solid var(--foreground);
   outline-offset: 2px;
 }
+.pr-list a:focus-visible { outline-offset: -2px; }
 /* The app's ring, not the browser's, on the header and tab controls a Tab walk reaches. */
 .search-box:focus-visible,
 .tab:focus-visible,

@@ -25,6 +25,9 @@ pub struct Agent {
     pub log: Option<String>,
     /// The question the agent's screen shows now, if any; `swarm answer` picks a choice.
     pub prompt: Option<crate::screen::Prompt>,
+    /// A quota warning on the current pane, separate from the agent's raw state.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage_limit: Option<crate::screen::UsageLimit>,
     /// The messages the agent's CLI holds for a later turn, as its screen lists them; absent when
     /// swarm does not read that CLI's queue from the screen (ADR 0130).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -43,6 +46,10 @@ pub struct Agent {
     pub cost_usd: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tokens: Option<i64>,
+}
+
+pub fn has_live_usage_limit(agent: &serde_json::Value) -> bool {
+    agent["usage_limit"].is_object()
 }
 
 #[derive(Debug, Serialize)]

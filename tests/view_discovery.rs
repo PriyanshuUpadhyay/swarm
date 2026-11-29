@@ -46,12 +46,20 @@ fn standin_git_and_gh_refresh_titles_catalog_and_requested_fields() {
         "{\"type\":\"user\",\"message\":{\"content\":\"# AGENTS.md instructions\"}}\n",
     )
     .unwrap();
+    run_in_clean_child(
+        &home.root,
+        "discovery_standin_child",
+        "SWARM_DISCOVERY_FIXTURE",
+    );
+}
+
+fn run_in_clean_child(home: &Path, name: &str, marker: &str) {
     let output = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "discovery_standin_child", "--nocapture"])
+        .args(["--exact", name, "--nocapture"])
         .env_clear()
-        .env("HOME", &home.root)
-        .env("PATH", &bin)
-        .env("SWARM_DISCOVERY_FIXTURE", "1")
+        .env("HOME", home)
+        .env("PATH", home.join("bin"))
+        .env(marker, "1")
         .output()
         .unwrap();
     assert!(
@@ -61,6 +69,37 @@ fn standin_git_and_gh_refresh_titles_catalog_and_requested_fields() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+fn write_standins(home: &Path, git: &str, gh: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    for (name, body) in [("git", git), ("gh", gh)] {
+        let file = home.join("bin").join(name);
+        fs::write(&file, body).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+/// Full mode logs calls and supports a changed HEAD and dirty status; minimal mode does not.
+fn git_standin(full: bool) -> String {
+    format!(
+        r#"#!/bin/sh
+if {full}; then printf '%s\n' "$*" >> "$HOME/git-calls"; fi
+
+shift 2
+case "$*" in
+'rev-parse --path-format=absolute --git-common-dir') printf '%s\n' "$HOME/repo/.git" ;;
+'worktree list --porcelain -z') printf 'worktree %s\000branch refs/heads/feature\000\000' "$HOME/repo" ;;
+'symbolic-ref --quiet --short HEAD') printf 'feature\n' ;;
+'rev-parse HEAD') if {full} && [ -f "$HOME/new-head" ]; then printf 'new\n'; else printf 'abc\n'; fi ;;
+'remote') printf 'origin\n' ;;
+'remote get-url --push --all -- origin'|'remote get-url -- origin') printf 'git@github.com:owner/repo.git\n' ;;
+'status --porcelain=v1 -z') {full} && printf ' M changed\000' ;;
+*) exit 1 ;;
+esac
+"#
+    )
+}
+
 #[test]
 fn discovery_standin_child() {
     if std::env::var("SWARM_DISCOVERY_FIXTURE").is_err() {
@@ -69,20 +108,8 @@ fn discovery_standin_child() {
     let home = std::env::var("HOME").unwrap();
     // The stand-ins are written here, in a process with no other test thread. A parallel test that
     // forks while the parent holds a script open for writing makes Linux exec fail with ETXTBSY.
-    let git = r#"#!/bin/sh
-printf '%s\n' "$*" >> "$HOME/git-calls"
-shift 2
-case "$*" in
-'rev-parse --path-format=absolute --git-common-dir') printf '%s\n' "$HOME/repo/.git" ;;
-'worktree list --porcelain -z') printf 'worktree %s\000branch refs/heads/feature\000\000' "$HOME/repo" ;;
-'symbolic-ref --quiet --short HEAD') printf 'feature\n' ;;
-'rev-parse HEAD') if [ -f "$HOME/new-head" ]; then printf 'new\n'; else printf 'abc\n'; fi ;;
-'remote') printf 'origin\n' ;;
-'remote get-url --push --all -- origin'|'remote get-url -- origin') printf 'git@github.com:owner/repo.git\n' ;;
-'status --porcelain=v1 -z') printf ' M changed\000' ;;
-*) exit 1 ;;
-esac
-"#;
+    let git = git_standin(true);
+
     let gh = r#"#!/bin/sh
 printf '%s\n' "$*" >> "$HOME/gh-calls"
 case "$1 $2" in
@@ -100,15 +127,9 @@ esac ;;
 *) exit 1 ;;
 esac
 "#;
-    use std::os::unix::fs::PermissionsExt;
-    for (name, body) in [("git", git), ("gh", gh)] {
-        fs::write(format!("{home}/bin/{name}"), body).unwrap();
-        fs::set_permissions(
-            format!("{home}/bin/{name}"),
-            fs::Permissions::from_mode(0o755),
-        )
-        .unwrap();
-    }
+
+    write_standins(Path::new(&home), &git, gh);
+
     let cwd = format!("{home}/repo");
     let log = format!("{home}/chair.jsonl");
     let mut snapshot = chat_snapshot(Path::new(&cwd), Path::new(&log));
@@ -214,6 +235,84 @@ esac
     fs::write(&new_head, "").unwrap();
     assert!(d.refresh_fields(&t, &owner, 1090));
     assert!(d.fields[&cwd].pr_fact.is_none());
+}
+
+#[test]
+fn an_open_pr_set_publishes_the_newest_first_and_keeps_cross_repo_identity() {
+    if std::env::var_os("SWARM_PR_SET_FIXTURE").is_none() {
+        let home = ChoicesHome::new();
+        fs::create_dir(home.root.join("bin")).unwrap();
+        fs::create_dir(home.root.join("repo")).unwrap();
+        run_in_clean_child(
+            &home.root,
+            "an_open_pr_set_publishes_the_newest_first_and_keeps_cross_repo_identity",
+            "SWARM_PR_SET_FIXTURE",
+        );
+        return;
+    }
+
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+    let git = git_standin(false);
+    let gh = r#"#!/bin/sh
+case "$1 $2 $4" in
+'repo view --json') printf '{"nameWithOwner":"owner/repo","parent":{"owner":{"login":"upstream"},"name":"repo"}}\n' ;;
+'pr list github.com/owner/repo') /bin/cat "$HOME/origin.json" ;;
+'pr list github.com/upstream/repo') /bin/cat "$HOME/upstream.json" ;;
+*) exit 1 ;;
+esac
+"#;
+    write_standins(&home, &git, gh);
+
+    let pr = |repo, number, title, updated: &str| {
+        json!({
+            "number":number, "title":title, "updatedAt":updated, "state":"OPEN", "isDraft":false,
+            "baseRefOid":"def", "headRefOid":"abc", "headRefName":"feature",
+            "headRepository":{"nameWithOwner":"owner/repo"},
+            "url":format!("https://github.com/{repo}/pull/{number}"),
+            "statusCheckRollup":[{"state":"SUCCESS"}]
+        })
+    };
+    let newest = "2026-11-24T12:00:00Z";
+    fs::write(
+        home.join("origin.json"),
+        json!([
+            pr("owner/repo", 9, "Earlier", "2026-11-22T12:00:00Z"),
+            pr("owner/repo", 7, "Primary", newest)
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        home.join("upstream.json"),
+        json!([pr("upstream/repo", 7, "Upstream", newest)]).to_string(),
+    )
+    .unwrap();
+
+    let cwd = home.join("repo");
+    let mut snapshot = chat_snapshot(&cwd, &home.join("chair.jsonl"));
+    let mut owner = OwnerChoices::default();
+    owner.project_paths.push(cwd.to_string_lossy().into_owned());
+    Discovery::default().augment(&mut snapshot, &owner, 100);
+    let tree = tree::build(&snapshot, &owner);
+    let mut cache = FieldReader::default();
+    cache.refresh_fields(&tree, &owner, 100);
+    let (_, navigation) = swarm::view::navigation::navigation_catalog(&tree, &owner, &cache.fields);
+
+    let cwd = cwd.to_str().unwrap();
+    let facts = serde_json::to_value(&cache.fields[cwd]).unwrap();
+    let nav = serde_json::to_value(&navigation[cwd]).unwrap();
+    assert_eq!(
+        nav["prChoices"],
+        json!([
+            {"number":7,"url":"https://github.com/owner/repo/pull/7","state":"open","ci":"passed","title":"Primary","updatedAt":newest},
+            {"number":7,"url":"https://github.com/upstream/repo/pull/7","state":"open","ci":"passed","title":"Upstream","updatedAt":newest},
+            {"number":9,"url":"https://github.com/owner/repo/pull/9","state":"open","ci":"passed","title":"Earlier","updatedAt":"2026-11-22T12:00:00Z"}
+        ])
+    );
+    assert_eq!(facts["prChoices"], nav["prChoices"]);
+    assert_eq!(facts["pr"], "PR #7");
+    assert_eq!(facts["ci"], "CI passed");
+    assert_eq!(nav["pr"], facts["prFact"]);
 }
 
 #[test]

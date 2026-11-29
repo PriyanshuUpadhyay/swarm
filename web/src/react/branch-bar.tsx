@@ -13,7 +13,7 @@ export function BranchBar({ app, workspace }: { app: App; workspace: string }) {
         <GitBranchIcon aria-hidden />
         <span>{facts.branch}</span>
       </span>
-      <PrChip pr={facts.pr} />
+      <PrChip pr={facts.pr} choices={facts.prChoices} branch={facts.branch} />
       <BranchDiff diff={facts.diff} />
     </div>
   );

@@ -177,9 +177,10 @@ fn requested_paths_and_independent_cache_intervals() {
         },
         |_, _, _| {
             github += 1;
-            Ok(Some(
+
+            Ok(Some(vec![
                 json!({"number":1,"statusCheckRollup":[{"state":"SUCCESS"}]}),
-            ))
+            ]))
         },
         |_, _, _| None,
     ));
@@ -259,7 +260,7 @@ fn a_timed_out_pr_read_keeps_the_facts_and_retries_first() {
         &owner,
         1,
         |_, _| None,
-        |_, _, _| Ok(Some(pr.clone())),
+        |_, _, _| Ok(Some(vec![pr.clone()])),
         |_, _, _| None,
     );
     let facts = cache.fields[slow].clone();
