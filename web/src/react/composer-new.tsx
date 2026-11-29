@@ -15,7 +15,7 @@ import { Kbd } from "../components/ui/kbd";
 import { hasPendingImage, imagePaths } from "../core/images";
 import { pick, toSend, type MenuRow } from "../core/slash";
 import { dragOverFiles, dropImage, pasteImage, type Draft } from "./composer-image";
-import { Chip, RunMenu, moveOption } from "./composer-new-parts";
+import { Chip, ProjectMenu, RunMenu } from "./composer-new-parts";
 import { CliMark } from "./cli-mark";
 import { PreviewCard, usePreview } from "./composer-new-preview";
 import { ImageThumbs } from "./images";
@@ -310,6 +310,7 @@ function NewChatComposer({ app, initial, place: firstPlace, text: firstText, run
             {/* Under the box, because the overlay sits near the window's top. */}
             {slash.open && slash.menu && <SlashMenu id={slash.listId} menu={slash.menu} rows={slash.rows} current={slash.current} list={slash.shownList} below select={slash.setSelected} choose={insert} />}
           </div>
+          <div className="relative">
           <div className="flex flex-wrap items-center gap-1.5 text-sm">
             <Chip testid="chip-project" on={menu === "project"} title="Project (⌘↑ ⌘↓ change it, ⌘P lists)" onClick={() => setMenu((m) => (m === "project" ? null : "project"))}>
               {target.title}
@@ -322,51 +323,50 @@ function NewChatComposer({ app, initial, place: firstPlace, text: firstText, run
               {profile ? `${profile.name} · ` : ""}
               {runText}
             </Chip>
-            <span className="flex-1" />
-            <span className="text-xs text-muted-foreground">
-              <Kbd>⌘↵</Kbd> start · <Kbd>↵</Kbd> new line · <Kbd>⌘↑↓</Kbd> project{overlay ? <> · <Kbd>Esc</Kbd> close</> : null}
-            </span>
-            <Button type="button" size="sm" data-testid="new-chat-start" disabled={!ready} onClick={() => void send()}>
-              {sending && <LoaderCircleIcon className="animate-spin motion-reduce:animate-none" />}
-              Start chat
-            </Button>
-          </div>
-          {menu === "project" && (
-            <div ref={projects} role="listbox" aria-label="Project" data-testid="project-menu" className="grid max-h-[240px] overflow-y-auto rounded-md border border-border" onKeyDown={moveOption}>
-              {list.map((t) => (
-                <button key={t.cwd} type="button" role="option" aria-selected={t.cwd === target.cwd} className="flex gap-2 px-2 py-1.5 text-left hover:bg-hover focus-visible:bg-hover aria-selected:bg-selected" onClick={() => pickTarget(t)}>
-                  <span className="flex-1 truncate">{t.title}</span>
-                  <span className="text-xs text-muted-foreground">{t.git ? "git" : "folder"}</span>
-                </button>
-              ))}
+            <div className="ml-auto flex items-center gap-1.5">
+              <span className="whitespace-nowrap text-xs text-muted-foreground">
+                <Kbd>⌘↵</Kbd> start · <Kbd>↵</Kbd> new line · <Kbd>⌘↑↓</Kbd> project{overlay ? <> · <Kbd>Esc</Kbd> close</> : null}
+              </span>
+              <Button type="button" size="sm" data-testid="new-chat-start" disabled={!ready} onClick={() => void send()}>
+                {sending && <LoaderCircleIcon className="animate-spin motion-reduce:animate-none" />}
+                Start chat
+              </Button>
             </div>
-          )}
-          {menu === "place" && target.git && <PlacePanel app={app} target={target} place={place} onPlace={setPlace} />}
-          {menu === "run" && (
-            <div className="grid gap-3" data-testid="new-chat-run">
-              {Array.isArray(profiles) && profiles.length > 1 && (
-                <div className="flex flex-wrap gap-1" role="group" aria-label="Profile">
-                  {profiles.map((p) => (
-                    <button
-                      key={p.name}
-                      type="button"
-                      data-testid="profile-item"
-                      aria-pressed={p.name === profile?.name}
-                      className={PRESSED_PILL}
-                      onClick={() => {
-                        setRole(p.name);
-                        setExplicitProfile(true);
-                        setRun(null);
-                      }}
-                    >
-                      {p.name}
-                    </button>
-                  ))}
+          </div>
+          {(menu === "project" || menu === "run" || (menu === "place" && target.git)) && (
+            <div className={menu === "run" ? "absolute top-full right-0 left-0 z-20 mt-1" : "absolute top-full right-0 left-0 z-20 mt-1 rounded-xl border border-menu-border bg-popover p-2 text-popover-foreground shadow-2"}>
+              {menu === "project" && (
+                <ProjectMenu ref={projects} list={list} current={target.cwd} pick={pickTarget} />
+              )}
+              {menu === "place" && target.git && <PlacePanel app={app} target={target} place={place} onPlace={setPlace} />}
+              {menu === "run" && (
+                <div className="grid gap-3 rounded-xl border border-menu-border bg-popover p-2 text-popover-foreground shadow-2" data-testid="new-chat-run">
+                  {Array.isArray(profiles) && profiles.length > 1 && (
+                    <div className="flex flex-wrap gap-1" role="group" aria-label="Profile">
+                      {profiles.map((p) => (
+                        <button
+                          key={p.name}
+                          type="button"
+                          data-testid="profile-item"
+                          aria-pressed={p.name === profile?.name}
+                          className={PRESSED_PILL}
+                          onClick={() => {
+                            setRole(p.name);
+                            setExplicitProfile(true);
+                            setRun(null);
+                          }}
+                        >
+                          {p.name}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {shown && <RunMenu app={app} draft={shown} setDraft={setRun} />}
                 </div>
               )}
-              {shown && <RunMenu app={app} draft={shown} setDraft={setRun} />}
             </div>
           )}
+          </div>
         </div>
         <PreviewCard target={target} place={place} worktree={worktree} preview={preview} />
       </div>

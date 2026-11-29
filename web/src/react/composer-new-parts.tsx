@@ -1,8 +1,9 @@
 // The small parts of the new chat composer's chip row and menus (ADR 0149).
 
-import type { KeyboardEvent } from "react";
+import type { KeyboardEvent, Ref } from "react";
 import type { App } from "../core/app";
 import type { Run } from "../core/composer";
+import type { Target } from "../core/new-chat";
 import { ErrorLine } from "./lifecycle-shared";
 import { RunPicker, useRunCatalog } from "./run-picker";
 
@@ -35,5 +36,18 @@ export function Chip({ testid, on, title, disabled, onClick, children }: { testi
     <button type="button" data-testid={testid} aria-expanded={on} title={title} disabled={disabled} className="max-w-[320px] truncate rounded-md border border-border px-2 py-1 hover:bg-hover aria-expanded:bg-selected disabled:pointer-events-none" onClick={onClick}>
       {children}
     </button>
+  );
+}
+
+export function ProjectMenu({ ref, list, current, pick }: { ref: Ref<HTMLDivElement>; list: Target[]; current: string; pick: (target: Target) => void }) {
+  return (
+    <div ref={ref} role="listbox" aria-label="Project" data-testid="project-menu" className="grid max-h-[240px] overflow-y-auto rounded-md" onKeyDown={moveOption}>
+      {list.map((t) => (
+        <button key={t.cwd} type="button" role="option" aria-selected={t.cwd === current} className="flex gap-2 px-2 py-1.5 text-left hover:bg-hover focus-visible:bg-hover aria-selected:bg-selected" onClick={() => pick(t)}>
+          <span className="flex-1 truncate">{t.title}</span>
+          <span className="text-xs text-muted-foreground">{t.git ? "git" : "folder"}</span>
+        </button>
+      ))}
+    </div>
   );
 }

@@ -186,7 +186,7 @@
   flex: none;
   align-items: center;
   gap: 2px;
-  height: 36px;
+  height: 40px;
   padding: 0 8px 0 4px;
   border-bottom: 1px solid var(--border);
 }

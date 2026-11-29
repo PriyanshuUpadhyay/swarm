@@ -73,7 +73,7 @@ export function BackgroundLine({ session }: { session: string }) {
   const label = ["In background", line.agents ? plural(line.agents, "agent") : "", line.shells ? plural(line.shells, "shell") : ""].filter(Boolean).join(" · ");
 
   return (
-    <div className="flex h-7 items-center gap-2 text-sm text-muted-foreground" data-testid="background-line">
+    <div className="flex h-7 min-w-0 items-center gap-2 text-sm text-muted-foreground" data-testid="background-line">
       <Glyph form={!offline && (line.agents || line.shells) ? "working" : "unlit"} size={12} className="shrink-0" aria-hidden />
       <span role="status" className="min-w-0 truncate">{label}</span>
       {line.failed > 0 && <span className="flex shrink-0 items-center gap-1 text-failed"><XIcon className="size-3" aria-hidden />{line.failed} failed</span>}

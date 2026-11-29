@@ -34,7 +34,12 @@ export function PreviewCard({ target, place, worktree, preview }: { target: Targ
   ];
 
   const elsewhere: [string, string][] = place.kind === "here" || !target.git ? [["Folder", target.cwd]] : [["Starts on", placeLabel(place, target)]];
-  const waiting: [string, string][] = [["Branch", preview === "failed" ? "Not known yet; the send names it" : "Reading…"]];
+  const waiting: [string, string][] = [
+    ["Branch", preview === "failed" ? "Not known yet; the send names it" : "Reading…"],
+    ["Folder", "named from the branch"],
+    ["Base", "…"],
+    ["Fetched", "…"],
+  ];
   const rows = !worktree ? elsewhere : preview && preview !== "failed" ? read(preview) : waiting;
 
   return (
