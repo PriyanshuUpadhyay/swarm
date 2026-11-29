@@ -54,13 +54,13 @@ const choices: PrChoice[] = Array.from({ length: 10 }, (_, i) => ({
   updatedAt: new Date(Date.now() - i * 3600_000).toISOString(),
 }));
 
-async function stubPrFacts(page: import("@playwright/test").Page, multiple: () => boolean) {
+async function stubPrFacts(page: import("@playwright/test").Page, count: () => number) {
   const session = process.env.SWARM_E2E_GIT!;
   await page.route("**/api/tree?*", async (route) => {
     const res = await route.fetch();
     const tree: TreeView = await res.json();
     const workspace = tree.chats.find((row) => row.selection?.chat === session)?.selection?.workspace;
-    if (workspace) Object.assign(tree.workspaces[workspace], { pr: choices[0], prChoices: multiple() ? choices : null });
+    if (workspace) Object.assign(tree.workspaces[workspace], { pr: choices[0], prChoices: count() > 1 ? choices.slice(0, count()) : null });
     await route.fulfill({ response: res, json: tree });
   });
 }
@@ -68,7 +68,7 @@ async function stubPrFacts(page: import("@playwright/test").Page, multiple: () =
 test("PR hover does not dismiss an open run picker", async ({ page }) => {
   const restore = saveSidebarState();
   try {
-    await stubPrFacts(page, () => true);
+    await stubPrFacts(page, () => choices.length);
     await open(page);
     await page.getByTestId("tree-row").and(page.locator(`[data-session="${process.env.SWARM_E2E_GIT}"]`)).locator(".chat-title").click();
     const chip = page.getByTestId("branch-bar").getByTestId("pr-chip");
@@ -91,9 +91,9 @@ test("the branch PR link retains focus when a second PR arrives", async ({ page 
   const restore = saveSidebarState();
   const path = join(process.env.SWARM_E2E_HOME!, "screen-fixture-git");
   const original = existsSync(path) ? readFileSync(path) : null;
-  let multiple = false;
+  let size = 1;
   try {
-    await stubPrFacts(page, () => multiple);
+    await stubPrFacts(page, () => size);
     await open(page);
     await page.getByTestId("tree-row").and(page.locator(`[data-session="${process.env.SWARM_E2E_GIT}"]`)).locator(".chat-title").click();
     const bar = page.getByTestId("branch-bar");
@@ -101,7 +101,7 @@ test("the branch PR link retains focus when a second PR arrives", async ({ page 
     await chip.scrollIntoViewIfNeeded();
     await chip.focus();
     await expect(chip).toBeFocused();
-    multiple = true;
+    size = choices.length;
     writeFileSync(path, readFileSync(resolve(import.meta.dirname, "../../tests/fixtures/screens/claude-usage-limit.txt")));
     await expect(bar.getByRole("button", { name: "Show 10 open pull requests" })).toBeVisible();
     await expect(chip).toBeFocused();
@@ -112,11 +112,55 @@ test("the branch PR link retains focus when a second PR arrives", async ({ page 
   }
 });
 
+test("the PR list fits all of its first eight rows on the side with room", async ({ page }) => {
+  const restore = saveSidebarState();
+  let count = 4;
+  try {
+    await page.setViewportSize({ width: 1280, height: 420 });
+    await stubPrFacts(page, () => count);
+    await open(page);
+    const row = page.getByTestId("tree-row").and(page.locator(`[data-session="${process.env.SWARM_E2E_GIT}"]`));
+    await row.locator(".chat-title").click();
+    const list = page.getByTestId("pr-list").filter({ visible: true });
+    const links = list.locator("ul");
+
+    for (count of [4, 10]) {
+      if (count === 10) {
+        await page.reload();
+        await page.waitForFunction(() => window.__swarmReady === true);
+      }
+      const button = row.getByRole("button", { name: `Show ${count} open pull requests` });
+      await button.scrollIntoViewIfNeeded();
+      // Leave enough space above the chip for eight links, but not below it.
+      await row.getByTestId("pr-chip").evaluate((el) => {
+        const row = el.closest<HTMLElement>(".chat-row")!;
+        row.style.top = `${332 - el.getBoundingClientRect().top}px`;
+      });
+
+      await button.evaluate((el) => el.click());
+      await expect(list).toBeVisible();
+      const chip = (await row.getByTestId("pr-chip").boundingBox())!;
+      const box = (await list.boundingBox())!;
+
+      expect(box.y).toBeGreaterThanOrEqual(8);
+      expect(box.y + box.height).toBeLessThanOrEqual(chip.y + 1);
+      expect(box.x).toBeGreaterThanOrEqual(8);
+      expect(box.x + box.width).toBeLessThanOrEqual(1272);
+      expect(await links.evaluate((el) => [el.clientHeight, el.scrollHeight]))
+        .toEqual([34 * Math.min(count, 8), 34 * count]);
+      await page.keyboard.press("Escape");
+    }
+  } finally {
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    restore();
+  }
+});
+
 test("both PR chips open the same complete link list without selecting a chat", async ({ page }) => {
   const restore = saveSidebarState();
   const session = process.env.SWARM_E2E_GIT!;
   try {
-    await stubPrFacts(page, () => true);
+    await stubPrFacts(page, () => choices.length);
     await open(page);
     const row = page.getByTestId("tree-row").and(page.locator(`[data-session="${session}"]`));
     const height = (await row.boundingBox())!.height;
@@ -174,18 +218,22 @@ test("both PR chips open the same complete link list without selecting a chat", 
     await expect(chip).toBeFocused();
 
     const shots = resolve(import.meta.dirname, "../../tmp/shots/fix1");
-    for (const width of [1280, 580]) {
+    for (const width of [1280, 580, 430]) {
       await page.setViewportSize({ width, height: 800 });
       for (const [entry, target] of [["sidebar", row], ["branch", bar]] as const) {
         // Below 1024 px the rail replaces the sidebar and has no PR chip.
         if (entry === "sidebar" && width < 1024) continue;
         await count(target).scrollIntoViewIfNeeded();
         await count(target).click();
+
         const anchor = (await target.getByTestId("pr-chip").boundingBox())!;
         const box = (await list.boundingBox())!;
         const x = Math.max(8, Math.min(anchor.x, width - box.width - 8));
+        expect(box.width).toBe(Math.min(460, width - 16));
         expect(Math.abs(box.x - x)).toBeLessThan(1);
-        expect(Math.abs(box.y - anchor.y - anchor.height)).toBeLessThan(1);
+        const gap = box.y < anchor.y ? anchor.y - box.y - box.height : box.y - anchor.y - anchor.height;
+        expect(Math.abs(gap)).toBeLessThan(1);
+
         if (process.env.E2E_SHOTS) console.log("PR measurements:", JSON.stringify({ entry, width, chipX: anchor.x, listX: box.x, listWidth: box.width, shadow: await list.evaluate((el) => getComputedStyle(el).boxShadow) }));
         await shootThemes(page, `${shots}/pr-${entry}-${width}`);
         await page.keyboard.press("Escape");

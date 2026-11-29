@@ -395,12 +395,10 @@ button.sidebar-count {
 .pr-list {
   position: fixed;
   --pr-width: min(460px, calc(100dvw - 16px));
-  position-area: bottom span-all;
-  position-try-fallbacks: flip-block;
-  inset: 0 auto auto clamp(8px, anchor(left), calc(100dvw - var(--pr-width) - 8px));
+  position-try-fallbacks: flip-block, --pr-scroll;
+  inset: anchor(bottom) auto auto clamp(8px, anchor(left), calc(100dvw - var(--pr-width) - 8px));
   width: var(--pr-width);
-  max-height: calc(100% - 8px);
-  margin: 0;
+  margin: 0 0 8px;
   border: 1px solid var(--menu-border);
   border-radius: var(--radius-xl);
   padding: 4px;
@@ -408,6 +406,13 @@ button.sidebar-count {
   color: var(--foreground);
   box-shadow: var(--shadow-2);
   font: var(--text-xs)/var(--text-xs--line-height) var(--font-sans);
+}
+@position-try --pr-scroll {
+  /* If neither side fits, replace the popover's intrinsic height with the larger space. */
+  height: auto;
+  top: calc(8px + (1 - max(0, sign(anchor(center) - 50dvh))) * max(0px, anchor(bottom) - 8px));
+  bottom: calc(8px + max(0, sign(50dvh - anchor(center))) * max(0px, anchor(top) - 8px));
+  margin: 0;
 }
 .pr-list:popover-open {
   display: flex;
