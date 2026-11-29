@@ -2,6 +2,11 @@ import { CheckIcon, XIcon } from "lucide-react";
 import { type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode, useCallback, useId, useRef, useState } from "react";
 import type { PrChoice, PrFact } from "../core/nav";
 
+export function popoverAnchorName(kind: string, id: string): string {
+  // React IDs can contain characters that are not part of a CSS identifier.
+  return `--${kind}-${id.replace(/[^a-zA-Z0-9_-]/g, "")}`;
+}
+
 export function prUrl(pr: PrFact): URL | null {
   if (!pr || !Number.isSafeInteger(pr.number) || pr.number < 1) return null;
   if (!["open", "draft", "merged"].includes(pr.state)) return null;
@@ -43,7 +48,7 @@ export function PrList({ rows, branch, children, tabIndex }: { rows: Rows | null
   const timer = useRef<number | undefined>(undefined);
   const [open, setOpen] = useState(false);
   const id = useId();
-  const anchor = `--pr-${id.replace(/[^a-zA-Z0-9_-]/g, "")}`;
+  const anchor = popoverAnchorName("pr", id);
 
   const clear = useCallback(() => window.clearTimeout(timer.current), []);
   const attach = useCallback((el: HTMLDivElement | null) => {

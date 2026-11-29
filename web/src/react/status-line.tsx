@@ -8,6 +8,7 @@ import { Offline } from "./status";
 
 const SHOW_AFTER_MS = 200;
 const HOLD_MS = 400;
+const LIMIT_ACTION = "t-link underline h-6 shrink-0 justify-center rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground";
 
 type Work = { shownAt: number; label: string; clock: string | null };
 
@@ -58,8 +59,8 @@ export function StatusLine({ app, composer }: { app: App; composer: Composer }) 
     <div data-testid="chat-status-line" className="flex h-7 min-w-0 items-center gap-2 text-sm text-muted-foreground max-[359px]:gap-0.5">
       <span className="mx-0.5 size-2 shrink-0 rounded-full bg-waiting" aria-hidden />
       <span role="status" className="min-w-0 flex-1 truncate">Waiting for the limit{limit.reset_label && ` · resets ${limit.reset_label}`}</span>
-      <button type="button" className="t-link underline h-6 min-w-[104px] shrink-0 justify-center rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground" onClick={() => app.life.openSwitchModel(id, "account")}>Switch account</button>
-      <button type="button" className="t-link underline h-6 min-w-[96px] shrink-0 justify-center rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground" onClick={() => app.life.openSwitchModel(id, "model")}>Switch model</button>
+      <button type="button" className={`${LIMIT_ACTION} min-w-[104px]`} onClick={() => app.life.openSwitchModel(id, "account")}>Switch account</button>
+      <button type="button" className={`${LIMIT_ACTION} min-w-[96px]`} onClick={() => app.life.openSwitchModel(id, "model")}>Switch model</button>
     </div>
   );
   if (!agent.waiting && !work) return <div className="h-7" aria-hidden />;

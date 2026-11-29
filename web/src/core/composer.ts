@@ -80,6 +80,8 @@ export const canBranch = (agent: AgentInput) => agent.who === null && !agent.run
 export const canPullQueued = (agent: AgentInput, queued: number, draftEmpty: boolean) =>
   agent.pullBack && !agent.disabled && queued > 0 && draftEmpty;
 
+export const canStopRun = (agent: AgentInput, limit: boolean) => agent.running && (!limit || !agent.usageLimit);
+
 /** The chair's input, or the input of the child agent `child` (ChildColumnView). */
 export function agentInput(session: Session | undefined, agents: readonly Agent[] | undefined, child: string | null = null): AgentInput {
   const agent = agents?.find((a) => a.id === (child ?? "orchestrator"));

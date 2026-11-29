@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -6,11 +6,17 @@ import { open, saveSidebarState, shootThemes } from "./lifecycle-helpers";
 import type { PrChoice, TreeView } from "../src/core/nav";
 import { mockStream, streamFrame } from "./ux-helpers";
 
+const SHOTS = resolve(import.meta.dirname, "../../tmp/shots/multi-pr");
+
+async function openGitChat(page: Page) {
+  const row = page.getByTestId("tree-row").and(page.locator(`[data-session="${process.env.SWARM_E2E_GIT}"]`));
+  await row.locator(".chat-title").click();
+}
+
 test("Changes reads detail and checks for the newest open pull request", async ({ page }) => {
   const restore = saveSidebarState();
   const home = process.env.SWARM_E2E_HOME!;
   const dir = process.env.SWARM_E2E_GIT_DIR!;
-  const session = process.env.SWARM_E2E_GIT!;
   const list = join(home, "pr-list");
   const view = join(home, "pr-view");
   const before = [list, view].map((path) => [path, existsSync(path) ? readFileSync(path) : null] as const);
@@ -28,7 +34,7 @@ test("Changes reads detail and checks for the newest open pull request", async (
     ] }));
 
     await open(page);
-    await page.getByTestId("tree-row").and(page.locator(`[data-session="${session}"]`)).locator(".chat-title").click();
+    await openGitChat(page);
     const fetched = page.waitForResponse((res) => new URL(res.url()).pathname === "/api/pr");
     await page.getByTestId("show-pr").click();
     const response = await fetched;
@@ -55,7 +61,7 @@ const choices: PrChoice[] = Array.from({ length: 10 }, (_, i) => ({
   updatedAt: new Date(Date.now() - i * 3600_000).toISOString(),
 }));
 
-async function stubPrFacts(page: import("@playwright/test").Page, count: () => number) {
+async function stubPrFacts(page: Page, count: () => number) {
   const session = process.env.SWARM_E2E_GIT!;
   await page.route("**/api/tree?*", async (route) => {
     const res = await route.fetch();
@@ -71,12 +77,14 @@ test("PR hover does not dismiss an open run picker", async ({ page }) => {
   try {
     await stubPrFacts(page, () => choices.length);
     await open(page);
-    await page.getByTestId("tree-row").and(page.locator(`[data-session="${process.env.SWARM_E2E_GIT}"]`)).locator(".chat-title").click();
+    await openGitChat(page);
+
     const chip = page.getByTestId("branch-bar").getByTestId("pr-chip");
     await chip.scrollIntoViewIfNeeded();
     await page.getByTestId("model-chip").click();
     const picker = page.getByTestId("run-popover");
     await expect(picker).toBeVisible();
+
     await chip.hover();
     // Observe past the 300 ms preview delay before asserting that it did not open.
     await page.waitForTimeout(360);
@@ -100,7 +108,8 @@ test("the branch PR link retains focus when a second PR arrives", async ({ page 
     await mockStream(page, "multi-pr");
     await stubPrFacts(page, () => size);
     await open(page);
-    await page.getByTestId("tree-row").and(page.locator(`[data-session="${process.env.SWARM_E2E_GIT}"]`)).locator(".chat-title").click();
+    await openGitChat(page);
+
     const bar = page.getByTestId("branch-bar");
     const chip = bar.getByTestId("pr-chip");
     await chip.scrollIntoViewIfNeeded();
@@ -218,7 +227,6 @@ test("both PR chips open the same complete link list without selecting a chat", 
     await expect(count(bar)).toHaveText("+9");
     await chip.hover();
     await expect(list).toBeVisible();
-    await expect(list).toBeVisible();
     await page.mouse.move(0, 0);
     await expect(list).toHaveCount(0);
     await count(bar).click();
@@ -247,7 +255,6 @@ test("both PR chips open the same complete link list without selecting a chat", 
     await page.keyboard.press("Escape");
     await expect(chip).toBeFocused();
 
-    const shots = resolve(import.meta.dirname, "../../tmp/shots/fix1");
     for (const width of [1280, 580, 430]) {
       await page.setViewportSize({ width, height: 800 });
       for (const [entry, target] of [["sidebar", row], ["branch", bar]] as const) {
@@ -264,8 +271,7 @@ test("both PR chips open the same complete link list without selecting a chat", 
         const gap = box.y < anchor.y ? anchor.y - box.y - box.height : box.y - anchor.y - anchor.height;
         expect(Math.abs(gap)).toBeLessThan(1);
 
-        if (process.env.E2E_SHOTS) console.log("PR measurements:", JSON.stringify({ entry, width, chipX: anchor.x, listX: box.x, listWidth: box.width, shadow: await list.evaluate((el) => getComputedStyle(el).boxShadow) }));
-        await shootThemes(page, `${shots}/pr-${entry}-${width}`);
+        await shootThemes(page, join(SHOTS, `pr-${entry}-${width}`));
         await page.keyboard.press("Escape");
         await expect(list).toHaveCount(0);
       }

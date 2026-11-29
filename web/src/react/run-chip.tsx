@@ -3,11 +3,12 @@
 import { ChevronDownIcon } from "lucide-react";
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import type { App } from "../core/app";
-import { accountCli, accountColor, cliName, outcomeText, runLabel, runTip, savedCarry, switchOutcome, type AgentInput, type Run } from "../core/composer";
+import { accountCli, accountColor, canStopRun, cliName, outcomeText, runLabel, runTip, savedCarry, switchOutcome, type AgentInput, type Run } from "../core/composer";
 import { isSettled } from "../core/lifecycle";
 import { Button } from "../components/ui/button";
 import { CliMark } from "./cli-mark";
 import { ErrorLine } from "./lifecycle-shared";
+import { popoverAnchorName } from "./pr-list";
 import { SwitchProgress } from "./lifecycle-switch-model";
 import { RunPicker, focusRunPicker, runModel, useRunCatalog } from "./run-picker";
 
@@ -33,8 +34,7 @@ export function RunChip({ app, sessionId, chair, ended = false }: { app: App; se
 
   const multipleAccounts = !login || single !== login;
   const pop = useRef<HTMLDivElement>(null);
-  // An anchor name must be a CSS ident; useId gives characters outside one.
-  const anchor = `--run-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
+  const anchor = popoverAnchorName("run", useId());
 
   const switching = handoff && !isSettled(handoff.phase) ? (handoff.carry === "resume" ? "Restarting…" : "Switching…") : null;
   const run: Run = { provider: shown.provider ?? "claude", model: shown.model, effort: shown.effort, account: shown.account };
@@ -120,10 +120,6 @@ function RunSwitchStatus({ app, sessionId, chair }: { app: App; sessionId: strin
   const open = state.switchModel === sessionId;
   if (chair.who || chair.unreachable || !open || !canStopRun(chair, !!state.limitPicker)) return null;
   return <StopRun app={app} sessionId={sessionId} variant="ghost" />;
-}
-
-function canStopRun(chair: AgentInput, limit: boolean) {
-  return chair.running && (!limit || !chair.usageLimit);
 }
 
 function StopRun({ app, sessionId, variant }: { app: App; sessionId: string; variant: "ghost" | "outline" }) {

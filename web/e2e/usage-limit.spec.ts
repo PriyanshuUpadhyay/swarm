@@ -8,6 +8,7 @@ import { api, fixtureSql, mockRunCatalog, open, patchTreePrefs, readTree, saveSi
 
 const refusal = "Wait for the current reply to finish, or stop it before switching model.";
 const pane = "fixture-limit";
+const SHOTS = resolve(import.meta.dirname, "../../tmp/shots/usage-limit");
 const warning = readFileSync(resolve(import.meta.dirname, "../../tests/fixtures/screens/claude-usage-limit.txt"), "utf8");
 const sql = (value: string) => `'${value.replaceAll("'", "''")}'`;
 
@@ -75,24 +76,21 @@ test("a proved limit offers the existing picker and can switch a screen-working 
     await expect(page.getByTestId("transcript").getByText("Waiting for the limit")).toHaveCount(0);
     expect((await api<Snapshot>("/api/snapshot")).agents[session][0]).toMatchObject({ state: "working", usage_limit: { reset_label: "18:00 (Asia/Bangkok)" } });
 
-    const shots = resolve(import.meta.dirname, "../../tmp/shots/fix1");
     const size = page.viewportSize()!;
     const actions = [line.getByRole("button", { name: "Switch account" }), line.getByRole("button", { name: "Switch model" })];
     const composer = page.getByTestId("composer-box");
-    const measured = [];
+
     for (const width of [580, 320, 1280]) {
       await page.setViewportSize({ width, height: 800 });
-      const boxes = [];
       for (const item of [composer, ...actions]) {
         await item.scrollIntoViewIfNeeded();
         const box = (await item.boundingBox())!;
         expect(box.x).toBeGreaterThanOrEqual(0);
         expect(box.x + box.width).toBeLessThanOrEqual(width);
-        boxes.push(box);
       }
-      measured.push({ width, composerRight: boxes[0].x + boxes[0].width, actions: boxes.slice(1) });
-      if (width !== 320) await shootThemes(page, join(shots, `usage-limit-${width}`));
+      if (width !== 320) await shootThemes(page, join(SHOTS, `usage-limit-${width}`));
     }
+
     await page.setViewportSize(size);
     await expect(row.locator(".chat-mark .needs-dot")).toBeVisible();
     const style = await actions[0].evaluate((el) => {
@@ -100,15 +98,6 @@ test("a proved limit offers the existing picker and can switch a screen-working 
       return { font: css.fontSize, color: css.color, muted: getComputedStyle(el.parentElement!).color, weight: css.fontWeight };
     });
     expect(style).toMatchObject({ font: "12px", weight: "400", color: style.muted });
-    if (process.env.E2E_SHOTS) {
-      const dark = await actions[0].evaluate((el) => {
-        document.documentElement.dataset.theme = "dark";
-        const color = getComputedStyle(el).color;
-        delete document.documentElement.dataset.theme;
-        return color;
-      });
-      console.log("Quota measurements:", JSON.stringify({ style, dark, widths: measured }));
-    }
 
     const bodies: Record<string, unknown>[] = [];
     await page.route("**/api/chat/continue", async (route) => {
@@ -151,7 +140,7 @@ test("a Codex limit without a reset still shows both actions", async ({ page }) 
     const line = page.getByTestId("chat-status-line");
     await expect(line.getByRole("status")).toHaveText("Waiting for the limit");
     for (const name of ["Switch account", "Switch model"]) await expect(line.getByRole("button", { name })).toBeVisible();
-    await shootThemes(page, resolve(import.meta.dirname, "../../tmp/shots/fix1/usage-limit-no-reset"));
+    await shootThemes(page, join(SHOTS, "usage-limit-no-reset"));
   } finally {
     restore();
   }
