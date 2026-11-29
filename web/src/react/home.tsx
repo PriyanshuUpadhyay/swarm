@@ -43,6 +43,7 @@ export function Home({ app }: { app: App }) {
       <div className="flex justify-center pt-8">
         <ComposerPage app={app} />
       </div>
+      {(view.loaded || view.error) && (
       <div className="mx-auto grid max-w-[760px] gap-8 px-8 py-8">
         <div className="flex gap-2">
           <Button variant="outline" size="sm" onClick={() => app.life.openProject("import")}>
@@ -108,6 +109,7 @@ export function Home({ app }: { app: App }) {
           ))}
         </section>
       </div>
+      )}
     </div>
   );
 }
