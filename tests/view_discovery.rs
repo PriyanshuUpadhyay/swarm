@@ -70,20 +70,30 @@ fn run_in_clean_child(home: &Path, name: &str, marker: &str) {
     );
 }
 
-fn git_standin(track: bool) -> String {
+fn write_standins(home: &Path, git: &str, gh: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    for (name, body) in [("git", git), ("gh", gh)] {
+        let file = home.join("bin").join(name);
+        fs::write(&file, body).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+/// Full mode logs calls and supports a changed HEAD and dirty status; minimal mode does not.
+fn git_standin(full: bool) -> String {
     format!(
         r#"#!/bin/sh
-if {track}; then printf '%s\n' "$*" >> "$HOME/git-calls"; fi
+if {full}; then printf '%s\n' "$*" >> "$HOME/git-calls"; fi
 
 shift 2
 case "$*" in
 'rev-parse --path-format=absolute --git-common-dir') printf '%s\n' "$HOME/repo/.git" ;;
 'worktree list --porcelain -z') printf 'worktree %s\000branch refs/heads/feature\000\000' "$HOME/repo" ;;
 'symbolic-ref --quiet --short HEAD') printf 'feature\n' ;;
-'rev-parse HEAD') if {track} && [ -f "$HOME/new-head" ]; then printf 'new\n'; else printf 'abc\n'; fi ;;
+'rev-parse HEAD') if {full} && [ -f "$HOME/new-head" ]; then printf 'new\n'; else printf 'abc\n'; fi ;;
 'remote') printf 'origin\n' ;;
 'remote get-url --push --all -- origin'|'remote get-url -- origin') printf 'git@github.com:owner/repo.git\n' ;;
-'status --porcelain=v1 -z') {track} && printf ' M changed\000' ;;
+'status --porcelain=v1 -z') {full} && printf ' M changed\000' ;;
 *) exit 1 ;;
 esac
 "#
@@ -303,15 +313,6 @@ esac
     assert_eq!(facts["pr"], "PR #7");
     assert_eq!(facts["ci"], "CI passed");
     assert_eq!(nav["pr"], facts["prFact"]);
-}
-
-fn write_standins(home: &Path, git: &str, gh: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    for (name, body) in [("git", git), ("gh", gh)] {
-        let file = home.join("bin").join(name);
-        fs::write(&file, body).unwrap();
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
-    }
 }
 
 #[test]
