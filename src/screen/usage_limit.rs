@@ -160,22 +160,17 @@ mod tests {
 
     #[test]
     fn reads_a_current_quota_warning() {
+        let claude = include_str!("../../tests/fixtures/screens/claude-usage-limit.txt");
+        let wrapped = include_str!("../../tests/fixtures/screens/codex-usage-limit.txt");
+        let plain =
+            "■ You’ve hit your usage limit. Try again at 4:00 PM.\n\n› Ask Codex to do anything";
+        let no_reset = "■ You’ve hit your usage limit for example model. Switch to another model now, or try again later.\n\n› Ask Codex to do anything";
+
         for (provider, screen, reset) in [
-            (
-                "claude",
-                include_str!("../../tests/fixtures/screens/claude-usage-limit.txt"),
-                Some("18:00 (Asia/Bangkok)"),
-            ),
-            (
-                "codex",
-                include_str!("../../tests/fixtures/screens/codex-usage-limit.txt"),
-                Some("16:00"),
-            ),
-            (
-                "codex",
-                "■ You’ve hit your usage limit for example model. Switch to another model now, or try again later.\n\n› Ask Codex to do anything",
-                None,
-            ),
+            ("claude", claude, Some("18:00 (Asia/Bangkok)")),
+            ("codex", plain, Some("16:00")),
+            ("codex", wrapped, Some("16:00")),
+            ("codex", no_reset, None),
         ] {
             assert_eq!(
                 usage_limit(provider, screen)
@@ -186,11 +181,10 @@ mod tests {
             );
         }
 
-        let newer_turn = include_str!("../../tests/fixtures/screens/claude-usage-limit.txt")
-            .replace(
-                "❯ Unknown skill: rate-limit-options",
-                "❯ Show another report",
-            );
+        let newer_turn = claude.replace(
+            "❯ Unknown skill: rate-limit-options",
+            "❯ Show another report",
+        );
         assert!(usage_limit("claude", &newer_turn).is_none());
         let generic = include_str!("../../tests/fixtures/screens/codex-failed.txt");
         assert!(usage_limit("codex", generic).is_none());

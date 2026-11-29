@@ -475,11 +475,16 @@ async fn only_current_limits_pass_the_switch_working_check() {
             .await
             .unwrap();
     }
-    let working = json!({"alive":true,"state":"working","state_source":"screen"});
-    let err = require_idle(&fixture.app, &fixture.session, &working)
-        .await
-        .unwrap_err();
-    assert_eq!(err.0, StatusCode::CONFLICT);
+
+    for chair in [
+        json!({"alive":true,"state":"working","state_source":"screen"}),
+        json!({"alive":true,"state":"working","usage_limit":{},"prompt":{"question":"Continue?"}}),
+    ] {
+        let err = require_idle(&fixture.app, &fixture.session, &chair)
+            .await
+            .unwrap_err();
+        assert_eq!(err.0, StatusCode::CONFLICT);
+    }
 
     // A non-working chair goes to the log check, even when it has a prompt.
     std::fs::remove_file(&fixture.log).unwrap();
