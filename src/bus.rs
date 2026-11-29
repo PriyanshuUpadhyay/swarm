@@ -49,7 +49,7 @@ pub struct Agent {
 }
 
 pub fn has_live_usage_limit(agent: &serde_json::Value) -> bool {
-    agent["alive"] == true && agent["usage_limit"].is_object()
+    agent["usage_limit"].is_object()
 }
 
 #[derive(Debug, Serialize)]

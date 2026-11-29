@@ -7,7 +7,7 @@ pub struct UsageLimit {
 }
 
 pub fn usage_limit(provider: &str, rows: &str) -> Option<UsageLimit> {
-    let reset_label = match provider {
+    match provider {
         "claude" => {
             let lines: Vec<_> = rows.trim_end().lines().rev().take(super::ROWS).collect();
             if lines.iter().any(|line| {
@@ -33,13 +33,14 @@ pub fn usage_limit(provider: &str, rows: &str) -> Option<UsageLimit> {
                 .strip_prefix('⎿')?
                 .trim_start()
                 .strip_prefix("You've hit your limit · resets ")?;
-            claude_label(reset)
+            Some(UsageLimit {
+                reset_label: claude_label(reset),
+            })
         }
 
-        "codex" => codex_reset(rows)?,
-        _ => return None,
-    };
-    Some(UsageLimit { reset_label })
+        "codex" => codex_limit(rows),
+        _ => None,
+    }
 }
 
 fn claude_label(reset: &str) -> Option<String> {
@@ -83,10 +84,11 @@ fn clock_label(clock: &str) -> Option<String> {
         .then(|| format!("{:02}:{minutes:02}", hours % 12 + if pm { 12 } else { 0 }))
 }
 
-fn codex_reset(rows: &str) -> Option<Option<String>> {
+fn codex_limit(rows: &str) -> Option<UsageLimit> {
     // Keep the existing current-failure boundary. Codex pre-wraps the plain error cell
     // for scrollback with no new prefix on the continuation rows.
     super::failure_detail("codex", rows)?;
+
     let lines: Vec<_> = rows.trim_end().lines().rev().take(super::ROWS).collect();
     let composer = lines
         .iter()
@@ -95,6 +97,7 @@ fn codex_reset(rows: &str) -> Option<Option<String>> {
         .iter()
         .position(|line| line.trim_start().starts_with("■ "))?;
     let first = lines[error].trim().strip_prefix("■ ")?;
+
     let mut detail = first.to_string();
     for line in lines.get(composer + 1..error)?.iter().rev() {
         if line.trim().is_empty() {
@@ -114,15 +117,18 @@ fn codex_reset(rows: &str) -> Option<Option<String>> {
     } else {
         suffix.strip_prefix('.')?
     };
-    if ending == " Try again later." || ending.ends_with(" or try again later.") {
-        return Some(None);
-    }
-    let reset = ending
-        .rsplit_once(" or try again at ")
-        .map(|(_, reset)| reset)
-        .or_else(|| ending.strip_prefix(" Try again at "))?
-        .strip_suffix('.')?;
-    Some(codex_label(reset))
+
+    let reset_label = if ending == " Try again later." || ending.ends_with(" or try again later.") {
+        None
+    } else {
+        let reset = ending
+            .rsplit_once(" or try again at ")
+            .map(|(_, reset)| reset)
+            .or_else(|| ending.strip_prefix(" Try again at "))?
+            .strip_suffix('.')?;
+        codex_label(reset)
+    };
+    Some(UsageLimit { reset_label })
 }
 
 fn codex_label(reset: &str) -> Option<String> {

@@ -283,6 +283,7 @@ fn updated_at(pr: &Value) -> Option<(&str, &str)> {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         _ => return None,
     };
+
     (year > 0
         && (1..=days).contains(&digits(8..10)?)
         && digits(11..13)? < 24

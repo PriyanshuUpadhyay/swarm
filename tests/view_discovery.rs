@@ -69,6 +69,27 @@ fn run_in_clean_child(home: &Path, name: &str, marker: &str) {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+fn git_standin(track: bool) -> String {
+    format!(
+        r#"#!/bin/sh
+if {track}; then printf '%s\n' "$*" >> "$HOME/git-calls"; fi
+
+shift 2
+case "$*" in
+'rev-parse --path-format=absolute --git-common-dir') printf '%s\n' "$HOME/repo/.git" ;;
+'worktree list --porcelain -z') printf 'worktree %s\000branch refs/heads/feature\000\000' "$HOME/repo" ;;
+'symbolic-ref --quiet --short HEAD') printf 'feature\n' ;;
+'rev-parse HEAD') if {track} && [ -f "$HOME/new-head" ]; then printf 'new\n'; else printf 'abc\n'; fi ;;
+'remote') printf 'origin\n' ;;
+'remote get-url --push --all -- origin'|'remote get-url -- origin') printf 'git@github.com:owner/repo.git\n' ;;
+'status --porcelain=v1 -z') {track} && printf ' M changed\000' ;;
+*) exit 1 ;;
+esac
+"#
+    )
+}
+
 #[test]
 fn discovery_standin_child() {
     if std::env::var("SWARM_DISCOVERY_FIXTURE").is_err() {
@@ -77,20 +98,8 @@ fn discovery_standin_child() {
     let home = std::env::var("HOME").unwrap();
     // The stand-ins are written here, in a process with no other test thread. A parallel test that
     // forks while the parent holds a script open for writing makes Linux exec fail with ETXTBSY.
-    let git = r#"#!/bin/sh
-printf '%s\n' "$*" >> "$HOME/git-calls"
-shift 2
-case "$*" in
-'rev-parse --path-format=absolute --git-common-dir') printf '%s\n' "$HOME/repo/.git" ;;
-'worktree list --porcelain -z') printf 'worktree %s\000branch refs/heads/feature\000\000' "$HOME/repo" ;;
-'symbolic-ref --quiet --short HEAD') printf 'feature\n' ;;
-'rev-parse HEAD') if [ -f "$HOME/new-head" ]; then printf 'new\n'; else printf 'abc\n'; fi ;;
-'remote') printf 'origin\n' ;;
-'remote get-url --push --all -- origin'|'remote get-url -- origin') printf 'git@github.com:owner/repo.git\n' ;;
-'status --porcelain=v1 -z') printf ' M changed\000' ;;
-*) exit 1 ;;
-esac
-"#;
+    let git = git_standin(true);
+
     let gh = r#"#!/bin/sh
 printf '%s\n' "$*" >> "$HOME/gh-calls"
 case "$1 $2" in
@@ -108,7 +117,9 @@ esac ;;
 *) exit 1 ;;
 esac
 "#;
-    write_standins(Path::new(&home), git, gh);
+
+    write_standins(Path::new(&home), &git, gh);
+
     let cwd = format!("{home}/repo");
     let log = format!("{home}/chair.jsonl");
     let mut snapshot = chat_snapshot(Path::new(&cwd), Path::new(&log));
@@ -231,18 +242,7 @@ fn an_open_pr_set_publishes_the_newest_first_and_keeps_cross_repo_identity() {
     }
 
     let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
-    let git = r#"#!/bin/sh
-shift 2
-case "$*" in
-'rev-parse --path-format=absolute --git-common-dir') printf '%s\n' "$HOME/repo/.git" ;;
-'worktree list --porcelain -z') printf 'worktree %s\000branch refs/heads/feature\000\000' "$HOME/repo" ;;
-'symbolic-ref --quiet --short HEAD') printf 'feature\n' ;;
-'rev-parse HEAD') printf 'abc\n' ;;
-'remote') printf 'origin\n' ;;
-'remote get-url --push --all -- origin'|'remote get-url -- origin') printf 'git@github.com:owner/repo.git\n' ;;
-*) exit 1 ;;
-esac
-"#;
+    let git = git_standin(false);
     let gh = r#"#!/bin/sh
 case "$1 $2 $4" in
 'repo view --json') printf '{"nameWithOwner":"owner/repo","parent":{"owner":{"login":"upstream"},"name":"repo"}}\n' ;;
@@ -251,7 +251,7 @@ case "$1 $2 $4" in
 *) exit 1 ;;
 esac
 "#;
-    write_standins(&home, git, gh);
+    write_standins(&home, &git, gh);
 
     let pr = |repo, number, title, updated: &str| {
         json!({

@@ -451,6 +451,7 @@ fn a_new_send_or_fresh_hook_hides_an_old_limit() {
         )
         .unwrap();
         swarm::store::mark_sent(&db, &session, CODER, sent_at).unwrap();
+
         let row = list_agents_from(
             &mut db,
             &root,
@@ -464,6 +465,7 @@ fn a_new_send_or_fresh_hook_hides_an_old_limit() {
         .into_iter()
         .find(|a| a.id == CODER)
         .unwrap();
+
         assert_eq!(row.state.as_deref(), Some("working"));
         assert_eq!(
             row.usage_limit.is_some(),
