@@ -8,9 +8,14 @@ import { mockStream, streamFrame } from "./ux-helpers";
 
 const SHOTS = resolve(import.meta.dirname, "../../tmp/shots/multi-pr");
 
+function gitChatRow(page: Page) {
+  return page.getByTestId("tree-row").and(page.locator(`[data-session="${process.env.SWARM_E2E_GIT}"]`));
+}
+
 async function openGitChat(page: Page) {
-  const row = page.getByTestId("tree-row").and(page.locator(`[data-session="${process.env.SWARM_E2E_GIT}"]`));
+  const row = gitChatRow(page);
   await row.locator(".chat-title").click();
+  return row;
 }
 
 test("Changes reads detail and checks for the newest open pull request", async ({ page }) => {
@@ -135,42 +140,62 @@ test("the branch PR link retains focus when a second PR arrives", async ({ page 
   }
 });
 
-test("the PR list fits all of its first eight rows on the side with room", async ({ page }) => {
+test("the PR list fits its first eight rows above the chip or scrolls when neither side has room", async ({ page }) => {
   const restore = saveSidebarState();
-  let count = 4;
+  const viewport = { width: 1280, height: 420 };
+  const edge = 8;
+  const rowHeight = 34;
+  const rowLimit = 8;
+  const fitTop = 332;
+  const cases = [
+    { size: 4, chipTop: fitTop, fits: true },
+    { size: 10, chipTop: fitTop, fits: true },
+    { size: 10, chipTop: 287, fits: false },
+  ];
+  let count = cases[0].size;
+
   try {
-    await page.setViewportSize({ width: 1280, height: 420 });
+    await page.setViewportSize(viewport);
     await stubPrFacts(page, () => count);
     await open(page);
-    const row = page.getByTestId("tree-row").and(page.locator(`[data-session="${process.env.SWARM_E2E_GIT}"]`));
-    await row.locator(".chat-title").click();
+    const row = await openGitChat(page);
+    const chip = row.getByTestId("pr-chip");
     const list = page.getByTestId("pr-list").filter({ visible: true });
     const links = list.locator("ul");
 
-    for (count of [4, 10]) {
-      if (count === 10) {
+    for (const { size, chipTop, fits } of cases) {
+      if (size !== count) {
+        count = size;
         await page.reload();
         await page.waitForFunction(() => window.__swarmReady === true);
       }
-      const button = row.getByRole("button", { name: `Show ${count} open pull requests` });
+      const button = row.getByRole("button", { name: `Show ${size} open pull requests` });
       await button.scrollIntoViewIfNeeded();
-      // Leave enough space above the chip for eight links, but not below it.
-      await row.getByTestId("pr-chip").evaluate((el) => {
+      await chip.evaluate((el, top) => {
         const row = el.closest<HTMLElement>(".chat-row")!;
-        row.style.top = `${332 - el.getBoundingClientRect().top}px`;
-      });
+        row.style.top = "";
+        row.style.top = `${top - el.getBoundingClientRect().top}px`;
+      }, chipTop);
 
       await button.evaluate((el: HTMLButtonElement) => el.click());
       await expect(list).toBeVisible();
-      const chip = (await row.getByTestId("pr-chip").boundingBox())!;
+      const anchor = (await chip.boundingBox())!;
       const box = (await list.boundingBox())!;
 
-      expect(box.y).toBeGreaterThanOrEqual(8);
-      expect(box.y + box.height).toBeLessThanOrEqual(chip.y + 1);
-      expect(box.x).toBeGreaterThanOrEqual(8);
-      expect(box.x + box.width).toBeLessThanOrEqual(1272);
-      expect(await links.evaluate((el) => [el.clientHeight, el.scrollHeight]))
-        .toEqual([34 * Math.min(count, 8), 34 * count]);
+      expect(box.y).toBeGreaterThanOrEqual(edge);
+      expect(box.y + box.height).toBeLessThanOrEqual(anchor.y);
+      expect(box.y + box.height).toBeLessThanOrEqual(viewport.height - edge);
+      expect(box.x).toBeGreaterThanOrEqual(edge);
+      expect(box.x + box.width).toBeLessThanOrEqual(viewport.width - edge);
+
+      const [client, scroll] = await links.evaluate((el) => [el.clientHeight, el.scrollHeight]);
+      expect(scroll).toBe(rowHeight * size);
+      if (fits) {
+        expect(client).toBe(rowHeight * Math.min(size, rowLimit));
+      } else {
+        expect(Math.abs(box.y - edge)).toBeLessThan(1);
+        expect(client).toBeLessThan(rowHeight * rowLimit);
+      }
       await page.keyboard.press("Escape");
     }
   } finally {
@@ -181,19 +206,20 @@ test("the PR list fits all of its first eight rows on the side with room", async
 
 test("both PR chips open the same complete link list without selecting a chat", async ({ page }) => {
   const restore = saveSidebarState();
-  const session = process.env.SWARM_E2E_GIT!;
   try {
     await stubPrFacts(page, () => choices.length);
     await open(page);
-    const row = page.getByTestId("tree-row").and(page.locator(`[data-session="${session}"]`));
+    const row = gitChatRow(page);
     const height = (await row.boundingBox())!.height;
     const list = page.getByTestId("pr-list").filter({ visible: true });
     const count = (target: typeof row) => target.getByRole("button", { name: "Show 10 open pull requests" });
+
     await expect(count(row)).toHaveText("+9");
     const current = await row.getAttribute("aria-current");
     await count(row).click();
     await expect(list).toBeVisible();
     expect(await row.getAttribute("aria-current")).toBe(current);
+
     await expect(list.getByRole("link")).toHaveCount(10);
     for (const [i, choice] of choices.entries()) {
       await expect(list.getByRole("link").nth(i)).toHaveAttribute("href", choice.url);
@@ -268,8 +294,7 @@ test("both PR chips open the same complete link list without selecting a chat", 
         const x = Math.max(8, Math.min(anchor.x, width - box.width - 8));
         expect(box.width).toBe(Math.min(460, width - 16));
         expect(Math.abs(box.x - x)).toBeLessThan(1);
-        const gap = box.y < anchor.y ? anchor.y - box.y - box.height : box.y - anchor.y - anchor.height;
-        expect(Math.abs(gap)).toBeLessThan(1);
+        expect(Math.abs(box.y - anchor.y - anchor.height), JSON.stringify({ entry, width, anchor, box })).toBeLessThan(1);
 
         await shootThemes(page, join(SHOTS, `pr-${entry}-${width}`));
         await page.keyboard.press("Escape");
