@@ -1,12 +1,19 @@
 (version 1)
 (allow default)
 (deny network*)
+; Keep these addresses in sync with paperclip-config.json, run.sh and
+; src/bin/stage0/main.rs.
+(define paperclip "localhost:33561")
+(define postgres "localhost:33562")
+(define fake-mcp "localhost:33563")
+(define telemetry "localhost:33564")
+(define spare "localhost:33565")
 (allow network-bind network-inbound
-    (local ip "localhost:33561") (local ip "localhost:33562")
-    (local ip "localhost:33563") (local ip "localhost:33564") (local ip "localhost:33565"))
+    (local ip paperclip) (local ip postgres) (local ip fake-mcp)
+    (local ip telemetry) (local ip spare))
 (allow network-outbound
-    (remote ip "localhost:33561") (remote ip "localhost:33562")
-    (remote ip "localhost:33563") (remote ip "localhost:33564") (remote ip "localhost:33565"))
+    (remote ip paperclip) (remote ip postgres) (remote ip fake-mcp)
+    (remote ip telemetry) (remote ip spare))
 (deny file-write*)
 (allow file-write* (subpath (param "STAGE0_ROOT")) (literal "/dev/null"))
 (deny file-read* (subpath (param "LIVE_PAPERCLIP")) (subpath (param "LIVE_CONFIG")))

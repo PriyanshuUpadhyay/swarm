@@ -12,6 +12,24 @@ PC="$ROOT/install/node_modules/paperclipai/dist/index.js"
 CONFIG="$ROOT/data/instances/default/config.json"
 PIDFILE="$ROOT/run/paperclip.pid"
 LIVE_HOME="$HOME"
+STAGE0="$REPO/paperclip-flow/target/debug/stage0"
+
+# Keep the telemetry sink in sync with loopback.sb and the scheduler tick with
+# src/bin/stage0/main.rs. paperclip-config.json owns the server and database ports.
+TELEMETRY_PORT=33564
+SCHEDULER_INTERVAL_MS=15000
+
+usage() {
+    echo 'Usage: checks/run.sh install|start|stop|all|<check>'
+    if [[ -x "$STAGE0" ]]; then
+        "$STAGE0" --list-checks 2>/dev/null || true
+    fi
+}
+
+case "${1:-}" in
+    --help|-h) usage; exit 0 ;;
+    ''|-*) usage >&2; exit 2 ;;
+esac
 
 mkdir -p "$ROOT"/{home,config,cache,share,state,run,tmp,npm-cache,out,work,data/instances/default}
 ROOT="$(realpath "$ROOT")"
@@ -22,17 +40,19 @@ isol=(/usr/bin/env -i PATH="$SYS" HOME="$ROOT/home" XDG_CONFIG_HOME="$ROOT/confi
     npm_config_cache="$ROOT/npm-cache" npm_config_userconfig="$ROOT/npmrc"
     npm_config_globalconfig="$ROOT/npmrc-global" npm_config_update_notifier=false
     LANG=en_US.UTF-8 DO_NOT_TRACK=1 PAPERCLIP_TELEMETRY_DISABLED=1
-    PAPERCLIP_TELEMETRY_ENDPOINT=http://127.0.0.1:33564 PAPERCLIP_UPDATE_CHECK=0
+    PAPERCLIP_TELEMETRY_ENDPOINT="http://127.0.0.1:$TELEMETRY_PORT" PAPERCLIP_UPDATE_CHECK=0
     PAPERCLIP_HOME="$ROOT/data" HEARTBEAT_SCHEDULER_ENABLED=true
-    HEARTBEAT_SCHEDULER_INTERVAL_MS=15000)
+    HEARTBEAT_SCHEDULER_INTERVAL_MS="$SCHEDULER_INTERVAL_MS")
 loop=("${isol[@]}" /usr/bin/sandbox-exec -D "STAGE0_ROOT=$ROOT"
     -D "LIVE_PAPERCLIP=$LIVE_HOME/.paperclip" -D "LIVE_CONFIG=$LIVE_HOME/.config"
     -f "$CHECKS/loopback.sb")
 
 install() {
     if [[ ! -f "$PC" ]]; then
+        local version
+        version="$(<"$CHECKS/paperclip-version")"
         "${isol[@]}" "$NODE_HOME/npm" install --prefix "$ROOT/install" --no-audit --no-fund \
-            paperclipai@2026.1117.0 >"$ROOT/out/install.log" 2>&1
+            "paperclipai@$version" >"$ROOT/out/install.log" 2>&1
     fi
 }
 
@@ -51,6 +71,8 @@ case "${1:-}" in
     start)
         [[ -f "$PC" ]] || { echo 'Run checks/run.sh install first.' >&2; exit 1; }
         if server_pid >/dev/null; then echo 'Scratch Paperclip is already running.' >&2; exit 1; fi
+        # Keep the ports in paperclip-config.json in sync with loopback.sb and
+        # src/bin/stage0/main.rs.
         "${loop[@]}" "$NODE" -e '
           const fs = require("node:fs");
           const [template, root, config] = process.argv.slice(1);
@@ -86,13 +108,8 @@ case "${1:-}" in
         fi
         rm -f "$PIDFILE"
         ;;
-    kill|hang|restart|free|exit0|gateway|all)
-        install
-        export STAGE0_NODE_HOME="$NODE_HOME"
-        exec "$REPO/paperclip-flow/target/debug/stage0" "$1" "$ROOT"
-        ;;
     *)
-        echo 'Usage: checks/run.sh install|start|stop|kill|hang|restart|free|exit0|gateway|all' >&2
-        exit 2
+        export STAGE0_NODE_HOME="$NODE_HOME"
+        exec "$STAGE0" "$1" "$ROOT"
         ;;
 esac

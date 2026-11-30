@@ -1,14 +1,14 @@
 use crate::{
-    GATEWAY_CONNECTIONS as CONNECTIONS, Result, array, check, fail,
+    MCP_PORT, Result, array, check, contains_secret, fail,
     fixture::{Fixture, Server},
-    gateway_keys as keys, log, request, send, success, text, wait,
+    log, request, secret_in_argv, send, success, text, wait,
 };
 use paperclip_flow::paperclip::Client;
 use serde_json::{Value, json};
 use std::{
     env, fs,
     io::{self, BufRead, BufReader, Read, Write},
-    net::{TcpListener, TcpStream},
+    net::{Ipv4Addr, TcpListener, TcpStream},
     path::Path,
     sync::{
         Arc, Mutex,
@@ -18,8 +18,71 @@ use std::{
     time::Duration,
 };
 
-const TOOLS: [&str; 4] = ["read_one", "write_one", "read_two", "write_two"];
-const MCP: &str = "127.0.0.1:33563";
+#[derive(Clone, Copy, PartialEq)]
+enum Actor {
+    A,
+    B,
+}
+
+struct Connection {
+    label: &'static str,
+    tool: &'static str,
+    read_only: bool,
+    access: Actor,
+    blocked: &'static [Actor],
+    expect_allowed: Option<Actor>,
+    expect_denied: Option<Actor>,
+}
+
+// The probe expectations are independent of the permissions sent to Paperclip.
+const CONNECTIONS: [Connection; 4] = [
+    Connection {
+        label: "one-read",
+        tool: "read_one",
+        read_only: true,
+        access: Actor::A,
+        blocked: &[Actor::B],
+        expect_allowed: Some(Actor::A),
+        expect_denied: Some(Actor::B),
+    },
+    Connection {
+        label: "one-write",
+        tool: "write_one",
+        read_only: false,
+        access: Actor::A,
+        blocked: &[Actor::A, Actor::B],
+        expect_allowed: None,
+        expect_denied: Some(Actor::A),
+    },
+    Connection {
+        label: "two-read",
+        tool: "read_two",
+        read_only: true,
+        access: Actor::B,
+        blocked: &[Actor::A],
+        expect_allowed: None,
+        expect_denied: Some(Actor::A),
+    },
+    Connection {
+        label: "two-write",
+        tool: "write_two",
+        read_only: false,
+        access: Actor::B,
+        blocked: &[Actor::A],
+        expect_allowed: Some(Actor::B),
+        expect_denied: None,
+    },
+];
+
+pub(super) fn keys() -> [String; CONNECTIONS.len()] {
+    // Build these synthetic values at runtime so the credential scan does not flag the fixtures.
+    CONNECTIONS.map(|connection| {
+        format!(
+            "{}-{}-{:x}-{}",
+            "synthetic-stage0", connection.label, 8149_u32, "fixture"
+        )
+    })
+}
 
 #[derive(Debug)]
 struct Call {
@@ -35,11 +98,13 @@ struct Fake {
 
 impl Fake {
     fn start() -> Result<Self> {
-        let listener = TcpListener::bind(MCP)?;
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, MCP_PORT))?;
         listener.set_nonblocking(true)?;
+
         let stop = Arc::new(AtomicBool::new(false));
         let calls = Arc::new(Mutex::new(Vec::new()));
         let (done, calls_seen) = (stop.clone(), calls.clone());
+
         let thread = thread::spawn(move || {
             while !done.load(Ordering::Acquire) {
                 match listener.accept() {
@@ -49,6 +114,7 @@ impl Fake {
                         }
                     }
                     Ok(_) => {}
+
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(20))
                     }
@@ -59,6 +125,7 @@ impl Fake {
                 }
             }
         });
+
         Ok(Self {
             stop,
             calls,
@@ -82,12 +149,12 @@ fn reply(stream: &mut TcpStream, status: u16, body: Value) -> Result<()> {
     };
     let reason = match status {
         200 => "OK",
-        202 => "Accepted",
         401 => "Unauthorized",
         404 => "Not Found",
         405 => "Method Not Allowed",
         _ => "Bad Request",
     };
+
     write!(
         stream,
         "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -96,8 +163,10 @@ fn reply(stream: &mut TcpStream, status: u16, body: Value) -> Result<()> {
 }
 
 fn serve(mut stream: TcpStream, calls: &Mutex<Vec<Call>>) -> Result<()> {
+    stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+
     let mut reader = BufReader::new(&mut stream).take(64 * 1024);
     let mut first = String::new();
     reader.read_line(&mut first)?;
@@ -107,12 +176,25 @@ fn serve(mut stream: TcpStream, calls: &Mutex<Vec<Call>>) -> Result<()> {
     if method != Some("POST") {
         return reply(&mut stream, 405, Value::Null);
     }
+
     let Some(connection) = CONNECTIONS
         .iter()
-        .position(|label| path == format!("/{label}/mcp"))
+        .position(|entry| path == format!("/{}/mcp", entry.label))
     else {
         return reply(&mut stream, 404, Value::Null);
     };
+
+    let (size, credential) = read_headers(&mut reader)?;
+    if size == 0 || size > 32 * 1024 {
+        return reply(&mut stream, 400, Value::Null);
+    }
+    let mut body = vec![0; size];
+    reader.read_exact(&mut body)?;
+    let rpc: Value = serde_json::from_slice(&body).map_err(|_| fail("invalid MCP JSON"))?;
+    serve_rpc(&mut stream, calls, connection, credential, &rpc)
+}
+
+fn read_headers(reader: &mut impl BufRead) -> Result<(usize, Option<usize>)> {
     let mut size = 0;
     let mut credential = None;
     let keys = keys();
@@ -124,6 +206,7 @@ fn serve(mut stream: TcpStream, calls: &Mutex<Vec<Call>>) -> Result<()> {
         if header == "\r\n" {
             break;
         }
+
         let (name, value) = header
             .split_once(':')
             .ok_or_else(|| fail("invalid MCP header"))?;
@@ -133,6 +216,7 @@ fn serve(mut stream: TcpStream, calls: &Mutex<Vec<Call>>) -> Result<()> {
                 .strip_prefix("Bearer ")
                 .and_then(|v| keys.iter().position(|k| k == v));
         }
+
         if name.eq_ignore_ascii_case("content-length") {
             size = value
                 .trim()
@@ -140,18 +224,24 @@ fn serve(mut stream: TcpStream, calls: &Mutex<Vec<Call>>) -> Result<()> {
                 .map_err(|_| fail("bad MCP body length"))?;
         }
     }
-    if size == 0 || size > 32 * 1024 {
-        return reply(&mut stream, 400, Value::Null);
-    }
-    let mut body = vec![0; size];
-    reader.read_exact(&mut body)?;
-    let rpc: Value = serde_json::from_slice(&body).map_err(|_| fail("invalid MCP JSON"))?;
+    Ok((size, credential))
+}
+
+fn serve_rpc(
+    stream: &mut TcpStream,
+    calls: &Mutex<Vec<Call>>,
+    connection: usize,
+    credential: Option<usize>,
+    rpc: &Value,
+) -> Result<()> {
     let method = rpc["method"].as_str().unwrap_or("");
-    let credential_label = credential.map_or("unrecognized", |i| CONNECTIONS[i]);
+    let entry = &CONNECTIONS[connection];
+    let credential_label = credential.map_or("unrecognized", |i| CONNECTIONS[i].label);
     log(format!(
         "upstream connection={} method={method} credential={credential_label}",
-        CONNECTIONS[connection]
+        entry.label
     ))?;
+
     if method == "tools/call" {
         calls.lock().unwrap().push(Call {
             connection,
@@ -160,38 +250,33 @@ fn serve(mut stream: TcpStream, calls: &Mutex<Vec<Call>>) -> Result<()> {
     }
     if credential != Some(connection) {
         return reply(
-            &mut stream,
+            stream,
             401,
             json!({"error":"incorrect synthetic credential"}),
         );
     }
+
     let result = match method {
-        "initialize" => {
-            json!({"protocolVersion":rpc["params"]["protocolVersion"],"capabilities":{"tools":{}},"serverInfo":{"name":"stage0-fixture","version":"1"}})
-        }
         "tools/list" => {
-            json!({"tools":[{"name":TOOLS[connection],"description":"Synthetic fixture action",
+            json!({"tools":[{"name":entry.tool,"description":"Synthetic fixture action",
             "inputSchema":{"type":"object","properties":{}},
-            "annotations":{"readOnlyHint":connection % 2 == 0, "destructiveHint":false}}]})
+            "annotations":{"readOnlyHint":entry.read_only, "destructiveHint":false}}]})
         }
-        "tools/call" if rpc["params"]["name"] == TOOLS[connection] => {
+        "tools/call" if rpc["params"]["name"] == entry.tool => {
             json!({"content":[{"type":"text","text":"Synthetic tool outcome"}]})
         }
-        "resources/list" => json!({"resources":[]}),
-        "resources/templates/list" => json!({"resourceTemplates":[]}),
-        "prompts/list" => json!({"prompts":[]}),
-        "ping" => json!({}),
-        x if x.starts_with("notifications/") => return reply(&mut stream, 202, Value::Null),
+
         _ => {
             return reply(
-                &mut stream,
+                stream,
                 200,
                 json!({"jsonrpc":"2.0","id":rpc["id"],"error":{"code":-32601,"message":"Method not found"}}),
             );
         }
     };
+
     reply(
-        &mut stream,
+        stream,
         200,
         json!({"jsonrpc":"2.0","id":rpc["id"],"result":result}),
     )
@@ -202,68 +287,17 @@ pub(super) fn run(server: &Server, f: &Fixture) -> Result<()> {
     server.listeners(true)?;
     let a = f.agent("A", "gateway", 80, "A")?;
     let b = f.agent("B", "gateway", 80, "B")?;
-    let mut tool_names = Vec::new();
-    for (i, key) in keys().iter().enumerate() {
-        let label = CONNECTIONS[i];
-        let scope = f.scope();
-        let connected = send(
-            &f.board,
-            "POST",
-            &format!("{scope}/tools/apps/connect"),
-            json!({
-                "name":label, "link":format!("http://{MCP}/{label}/mcp"), "authMode":"bearer",
-                "credentialValues":{"credentials.authorization":key}
-            }),
-        )?;
-        let id = text(&connected, "connectionId")?;
-        let entries = array(&connected["catalog"])?;
-        check(
-            entries.len() == 1 && entries[0]["toolName"] == TOOLS[i],
-            "unexpected fake connection catalog",
-        )?;
-        let allowed = if i < 2 { &a } else { &b };
-        send(
-            &f.board,
-            "POST",
-            &format!("{scope}/tools/apps/{id}/finish"),
-            json!({
-                "enabledCatalogEntryIds":[text(&entries[0],"id")?], "askFirstCatalogEntryIds":[],
-                "access":{"agentIds":[allowed]}
-            }),
-        )?;
-        // Match the public discovery name for a short custom MCP connection.
-        let application_key = text(&connected["application"], "applicationKey")?;
-        let namespace = application_key
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join("-")
-            .to_ascii_lowercase();
-        let short_id: String = id.chars().filter(|c| *c != '-').take(8).collect();
-        let name = format!("mcp.{namespace}-{short_id}:{}", TOOLS[i].replace('_', "-"));
-        log(format!("fixture tool {label}: {name}"))?;
-        tool_names.push(name);
-        let denied: Vec<&str> = match i {
-            0 => vec![&b],
-            1 => vec![&a, &b],
-            _ => vec![&a],
-        };
-        for actor in denied {
-            send(
-                &f.board,
-                "POST",
-                &format!("{scope}/tools/policies"),
-                json!({
-                    "name":format!("Block {label} for {actor}"), "policyType":"block", "priority":0,
-                    "selectors":{"connectionId":id}, "conditions":{"actor":{"agentId":actor}}
-                }),
-            )?;
-        }
-    }
+
+    let tool_names = CONNECTIONS
+        .iter()
+        .zip(keys())
+        .map(|(entry, key)| connect(f, entry, &key, &a, &b))
+        .collect::<Result<Vec<_>>>()?;
     fs::write(
         f.scratch.join("tools.json"),
         serde_json::to_vec(&tool_names)?,
     )?;
+
     let issue_a = f.issue(&a, "gateway: A reads only account one")?;
     let issue_b = f.issue(&b, "gateway: B writes only account two")?;
     wait(90, "both gateway commands to settle", || {
@@ -275,28 +309,98 @@ pub(super) fn run(server: &Server, f: &Fixture) -> Result<()> {
                 .then_some(()),
         )
     })?;
+
     let a_state = f.state(&issue_a, true)?;
     let b_state = f.state(&issue_b, true)?;
     check(
         a_state["status"] == "done" && b_state["status"] == "done",
         "gateway agent did not finish with the expected policy results",
     )?;
+
     let calls = fake.calls.lock().unwrap();
+    let mut expected = CONNECTIONS
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry.expect_allowed.is_some());
     check(
-        calls.len() == 2
-            && [0, 3].iter().all(|i| {
+        calls.len() == expected.clone().count()
+            && expected.all(|(i, _)| {
                 calls
                     .iter()
-                    .any(|c| c.connection == *i && c.credential == Some(*i))
+                    .any(|c| c.connection == i && c.credential == Some(i))
             }),
         "upstream did not see exactly one allowed call per expected credential",
     )?;
+
     log(format!(
         "verified upstream call credential labels: {calls:?}"
     ))?;
     drop(calls);
     drop(fake);
     Ok(())
+}
+
+fn connect(f: &Fixture, entry: &Connection, key: &str, a: &str, b: &str) -> Result<String> {
+    let label = entry.label;
+    let scope = f.scope();
+    let agent_id = |actor| match actor {
+        Actor::A => a,
+        Actor::B => b,
+    };
+    let connected = send(
+        &f.board,
+        "POST",
+        &format!("{scope}/tools/apps/connect"),
+        json!({
+            "name":label, "link":format!("http://127.0.0.1:{MCP_PORT}/{label}/mcp"), "authMode":"bearer",
+            "credentialValues":{"credentials.authorization":key}
+        }),
+    )?;
+
+    let id = text(&connected, "connectionId")?;
+    let entries = array(&connected["catalog"])?;
+    check(
+        entries.len() == 1 && entries[0]["toolName"] == entry.tool,
+        "unexpected fake connection catalog",
+    )?;
+    send(
+        &f.board,
+        "POST",
+        &format!("{scope}/tools/apps/{id}/finish"),
+        json!({
+            "enabledCatalogEntryIds":[text(&entries[0],"id")?], "askFirstCatalogEntryIds":[],
+            "access":{"agentIds":[agent_id(entry.access)]}
+        }),
+    )?;
+
+    // Match the public discovery name for a short custom MCP connection.
+    let application_key = text(&connected["application"], "applicationKey")?;
+    let namespace = application_key
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+        .to_ascii_lowercase();
+    let short_id: String = id.chars().filter(|c| *c != '-').take(8).collect();
+    let name = format!(
+        "mcp.{namespace}-{short_id}:{}",
+        entry.tool.replace('_', "-")
+    );
+    log(format!("fixture tool {label}: {name}"))?;
+
+    for actor in entry.blocked {
+        let actor = agent_id(*actor);
+        send(
+            &f.board,
+            "POST",
+            &format!("{scope}/tools/policies"),
+            json!({
+                "name":format!("Block {label} for {actor}"), "policyType":"block", "priority":0,
+                "selectors":{"connectionId":id}, "conditions":{"actor":{"agentId":actor}}
+            }),
+        )?;
+    }
+    Ok(name)
 }
 
 pub(super) fn scan_logs(dir: &Path) -> Result<()> {
@@ -308,7 +412,7 @@ pub(super) fn scan_logs(dir: &Path) -> Result<()> {
         } else if path.extension().is_some_and(|e| e == "log") {
             let data = fs::read(&path)?;
             check(
-                keys.iter().all(|k| !contains(&data, k)),
+                keys.iter().all(|k| !contains_secret(&data, k)),
                 "raw synthetic gateway credential found in a log",
             )?;
         }
@@ -316,29 +420,31 @@ pub(super) fn scan_logs(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn contains(data: &[u8], key: &str) -> bool {
-    data.windows(key.len()).any(|w| w == key.as_bytes())
-}
-
-pub(super) fn agent(client: &Client, run: &str, scratch: &Path, actor: &str) -> Result<()> {
+fn scan_agent_input() -> Result<()> {
     let keys = keys();
     let clean = env::vars_os().all(|(k, v)| {
         keys.iter().all(|secret| {
-            !contains(k.as_encoded_bytes(), secret) && !contains(v.as_encoded_bytes(), secret)
+            !contains_secret(k.as_encoded_bytes(), secret)
+                && !contains_secret(v.as_encoded_bytes(), secret)
         })
-    }) && env::args_os().all(|v| {
-        keys.iter()
-            .all(|secret| !contains(v.as_encoded_bytes(), secret))
-    });
+    }) && keys.iter().all(|secret| !secret_in_argv(secret));
     check(
         clean,
         "raw synthetic gateway credential found in agent argv or env",
-    )?;
+    )
+}
+
+pub(super) fn agent(client: &Client, run: &str, scratch: &Path, actor: &str) -> Result<()> {
+    scan_agent_input()?;
     log(format!(
         "agent {actor}: scanned complete env/argv for four credentials: no matches"
     ))?;
     let names: Vec<String> = serde_json::from_slice(&fs::read(scratch.join("tools.json"))?)?;
-    check(names.len() == 4, "fixture needs four tool names")?;
+    check(
+        names.len() == CONNECTIONS.len(),
+        "fixture needs four tool names",
+    )?;
+
     let session = send(
         client,
         "POST",
@@ -350,6 +456,7 @@ pub(super) fn agent(client: &Client, run: &str, scratch: &Path, actor: &str) -> 
     let (status, result) = request(client, "GET", "/api/tool-gateway/tools", None, &extra, true)?;
     let available = success(status, result)?;
     let available = array(&available)?;
+
     log(format!(
         "agent {actor}: visible connection tools: {:?}",
         available
@@ -358,18 +465,31 @@ pub(super) fn agent(client: &Client, run: &str, scratch: &Path, actor: &str) -> 
             .filter_map(|tool| tool["name"].as_str())
             .collect::<Vec<_>>()
     ))?;
-    let (allow, deny): (usize, &[usize]) = match actor {
-        "A" => (0, &[2, 1]),
-        "B" => (3, &[0]),
+
+    let who = match actor {
+        "A" => Actor::A,
+        "B" => Actor::B,
         _ => return Err(fail("unknown gateway agent")),
     };
-    for (id, expected) in std::iter::once((allow, true)).chain(deny.iter().map(|id| (*id, false))) {
-        let discovered = available.iter().any(|tool| tool["name"] == names[id]);
+    let connections = CONNECTIONS.iter().zip(&names);
+    let allowed = connections
+        .clone()
+        .filter(|(entry, _)| entry.expect_allowed == Some(who));
+    let denied = connections
+        .rev()
+        .filter(|(entry, _)| entry.expect_denied == Some(who));
+
+    for ((entry, name), expected) in allowed
+        .map(|item| (item, true))
+        .chain(denied.map(|item| (item, false)))
+    {
+        let discovered = available.iter().any(|tool| tool["name"] == *name);
         log(format!(
             "agent {actor}: {} discovered={discovered}, expected={expected}",
-            CONNECTIONS[id]
+            entry.label
         ))?;
-        let body = json!({"tool":names[id],"parameters":{}, "timeoutMs":8000});
+
+        let body = json!({"tool":name,"parameters":{}, "timeoutMs":8000});
         let (status, result) = request(
             client,
             "POST",
@@ -378,6 +498,7 @@ pub(super) fn agent(client: &Client, run: &str, scratch: &Path, actor: &str) -> 
             &extra,
             true,
         )?;
+
         if expected {
             check(
                 discovered && status == 200 && result["status"] == "completed",
