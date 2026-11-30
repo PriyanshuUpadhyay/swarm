@@ -8,11 +8,12 @@ description: "Write code with the user one approved diff at a time. Use when the
 Example. The user says "pair with me: reject an empty phone number in the parser". The branch is 2
 commits behind `origin/develop`, and one of them adds `isBlank()` in `src/text.ts`. The first reply
 says so and asks to rebase. After the rebase, the reply asks one align round: "1. A phone of only
-spaces: reject too? (default: yes) 2. Max length? (default: none)". That reply also shows the playback block (goal, built, not built, acceptance), and `1 yes, 2 yes` confirms it.
-The user types `1 yes, 2 yes`. The next reply shows one behavior and one
-`diff -u` chunk that calls `isBlank()`. The user types `approve`. The chunk is applied, one test
-runs, and the behavior is committed as `parse: reject empty phone number`. After the last behavior,
-the reply says `Verify: a1b2c3d, parse " " -> error "phone required"`, and asks for one review seat.
+spaces: reject too? (default: yes) 2. Max length? (default: none)". That reply also shows the
+playback block (goal, built, not built, acceptance). The user types `1 yes, 2 yes`, which also
+confirms the block. The next reply shows one behavior and one `diff -u` chunk that calls
+`isBlank()`. The user types `approve`. The chunk is applied, one test runs, and the behavior is
+committed as `parse: reject empty phone number`. After the last behavior, the reply says
+`Verify: a1b2c3d, parse " " -> error "phone required"`, and asks for one review seat.
 
 Write the code together, one small chunk at a time. The user approves every chunk before it touches
 a file, and every finished behavior is committed at once. The user keeps the mental model; the agent
@@ -114,10 +115,11 @@ the owner's `yes` message as its source.
 Do not ask the user to write an example or a boundary. When the user gives one, use their words
 in the block and mark the line `typed`.
 
-For a plan, save the answers and the confirmed block in one short `## Align` section in `plan.md`.
-Use the required-answer table shown in the docstring of
-`blocks/plan-review/scripts/start_plan.py`. Its `Playback` row holds the `Goal` line, or a pointer
-to the block in `plan.md`, and the message in which the owner confirmed or corrected the block.
+For a plan, write the confirmed block under a `## Playback` heading in `plan.md`, directly before
+`## Align`. Save the answers in one short `## Align` section. Use the required-answer table shown in
+the docstring of `blocks/plan-review/scripts/start_plan.py`. Its `Playback` row holds the `Goal`
+line, a pointer to `## Playback`, and the message in which the owner confirmed or corrected the
+block.
 `start_plan.py` refuses an Align table with no `Playback` row. The `Owner message` cells point to
 chat message ids or saved owner messages. Keep open choices in that table until the owner answers.
 Then show that version for approval through `blocks/plan-review/SKILL.md`. Run
@@ -147,9 +149,9 @@ task file is a record, not the reply. No design essay, no option survey.
 
 When an `implement` run calls this skill for its build step, take the behaviors from the done-when
 of its `01-frame.md` and the contracts in its `03-contracts.md`, and hold its build step. Before the
-first chunk, apply the rules and the todo list in its `05-build.md`. Reuse Align and the acceptance
-example from its approved `plan.md`, without a second exchange. Also skip
-Verify, review, ship, because the run's review steps own them.
+first chunk, apply the rules and the todo list in its `05-build.md`. Reuse Align and the confirmed
+playback block from its approved `plan.md`, without a second exchange. Also skip Verify, review,
+ship, because the run's review steps own them.
 
 Every behavior ends with `Standards: <row ids>` or `Standards: none`. Select them using
 the kit's `blocks/engineering-standards/SKILL.md`. The agent checks this selection against the

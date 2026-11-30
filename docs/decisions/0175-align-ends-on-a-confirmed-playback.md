@@ -34,9 +34,11 @@ or an exclusion.
 
 An agent-written block can lead to a passive `yes`. The `assumption` mark and the eval case
 `hidden-choices` are the guards. No measurement yet shows a better result.
+A plan approved before this change has no `Playback` row, so `start_plan.py` refuses it until the
+plan gets the row and a new approval.
 
 ## Confirmation
 
 `python3 -I skills/kit/blocks/plan-review/scripts/test_start_plan.py` prints `ok`, and
-`rg -n -i 'exclusion|acceptance example' skills/kit/skills/pair-programming/SKILL.md` prints
+`rg -n -i -U 'exclusion|acceptance\s+example' skills/kit/skills/pair-programming/SKILL.md` prints
 nothing.
