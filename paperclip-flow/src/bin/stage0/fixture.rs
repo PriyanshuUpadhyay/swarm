@@ -1,6 +1,6 @@
 use crate::{
-    API_PORT, MCP_PORT, POSTGRES_PORT, Result, TICK, api_url, array, check, checks_script, fail,
-    get, log, log_path, send, text, wait,
+    API_PORT_ENV, Result, Settings, api_url, array, check, checks_script, fail, get, log, log_path,
+    send, text, wait,
 };
 use paperclip_flow::{group, paperclip::Client, runfile::RunFile};
 use serde_json::{Value, json};
@@ -14,6 +14,11 @@ use std::{
 };
 
 const PAPERCLIP_VERSION: &str = include_str!("../../../checks/paperclip-version");
+pub(super) const STARTS_FILE: &str = "starts";
+
+pub(super) fn claim_path(scratch: &Path, run: &str) -> PathBuf {
+    scratch.join(format!("claimed-{run}"))
+}
 
 pub(super) fn terminate(pid: i32, signal: i32) -> Result<()> {
     check(pid > 1, "refusing to signal an invalid pid")?;
@@ -48,16 +53,18 @@ impl Drop for Process {
 
 pub(super) struct Server<'a> {
     root: &'a Path,
+    settings: Settings,
     child: Option<Process>,
     client: Client,
 }
 
 impl<'a> Server<'a> {
-    pub(super) fn new(root: &'a Path) -> Result<Self> {
+    pub(super) fn new(root: &'a Path, settings: Settings) -> Result<Self> {
         Ok(Self {
             root,
+            settings,
             child: None,
-            client: Client::new(&api_url(), None, None)?,
+            client: Client::new(&api_url(settings.api_port), None, None)?,
         })
     }
 
@@ -122,16 +129,13 @@ impl<'a> Server<'a> {
             .ok_or_else(|| fail("missing scratch postgres pid"))?;
 
         let me = std::process::id().to_string();
-        let listeners = [
-            (server.as_str(), API_PORT),
-            (pg, POSTGRES_PORT),
-            (&me, MCP_PORT),
+        let mut expected = vec![
+            (server.as_str(), self.settings.api_port),
+            (pg, self.settings.postgres_port),
         ];
-        let expected = if fake {
-            &listeners[..]
-        } else {
-            &listeners[..2]
-        };
+        if fake {
+            expected.push((&me, self.settings.mcp_port));
+        }
 
         let output = Command::new("/usr/sbin/lsof")
             .args(["-nP", "-iTCP", "-sTCP:LISTEN"])
@@ -143,7 +147,7 @@ impl<'a> Server<'a> {
             .append(true)
             .create(true)
             .open(self.root.join("out/listeners.log"))?;
-        let mut seen = [false; 3];
+        let mut seen = vec![false; expected.len()];
 
         for line in output.lines() {
             let cells: Vec<_> = line.split_whitespace().collect();
@@ -170,7 +174,7 @@ impl<'a> Server<'a> {
         }
 
         check(
-            seen[..expected.len()].iter().all(|found| *found),
+            seen.into_iter().all(|found| found),
             "missing scratch listener evidence",
         )
     }
@@ -178,13 +182,14 @@ impl<'a> Server<'a> {
 
 pub(super) struct Fixture {
     pub(super) scratch: PathBuf,
+    pub(super) settings: Settings,
     bin: PathBuf,
     company: String,
     pub(super) board: Client,
 }
 
 impl Fixture {
-    pub(super) fn new(root: &Path, name: &str) -> Result<Self> {
+    pub(super) fn new(root: &Path, name: &str, settings: Settings) -> Result<Self> {
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|_| fail("invalid clock"))?
@@ -192,7 +197,7 @@ impl Fixture {
         let scratch = root.join("work").join(format!("{name}-{nonce}"));
         fs::create_dir(&scratch)?;
 
-        let board = Client::new(&api_url(), None, None)?;
+        let board = Client::new(&api_url(settings.api_port), None, None)?;
         let company = send(
             &board,
             "POST",
@@ -202,6 +207,7 @@ impl Fixture {
 
         Ok(Self {
             scratch,
+            settings,
             bin: env::current_exe()?
                 .parent()
                 .ok_or_else(|| fail("missing bin directory"))?
@@ -227,7 +233,7 @@ impl Fixture {
                         Path::new(env!("CARGO_MANIFEST_DIR")).join("checks/agent.sh").to_str().unwrap(),mode,
                         self.scratch.to_str().unwrap(), self.bin.join("stage0").to_str().unwrap(), config],
                     "cwd":self.scratch,"timeoutSec":660,"graceSec":1,
-                    "env":{"STAGE0_LOG":log_path()?}
+                    "env":{"STAGE0_LOG":log_path()?,(API_PORT_ENV):self.settings.api_port.to_string()}
                 }
             }),
         )?;
@@ -272,7 +278,7 @@ impl Fixture {
                     self.scratch.to_str().unwrap(),
                     "run",
                     "--tick-secs",
-                    &TICK.to_string(),
+                    &self.settings.tick_secs.to_string(),
                 ])
                 .stdout(out.try_clone()?)
                 .stderr(out)
@@ -297,7 +303,7 @@ impl Fixture {
     }
 
     pub(super) fn starts(&self, run: &str) -> Result<usize> {
-        match fs::read_to_string(self.scratch.join("starts")) {
+        match fs::read_to_string(self.scratch.join(STARTS_FILE)) {
             Ok(rows) => Ok(rows
                 .lines()
                 .filter(|l| l.split_whitespace().next() == Some(run))
@@ -308,10 +314,12 @@ impl Fixture {
     }
 
     pub(super) fn observe_starts(&self, issue: &str) -> Result<(usize, usize)> {
+        let tick = self.settings.tick_secs;
         log(format!(
-            "observing three {TICK}s scheduler ticks after settlement"
+            "observing three {tick}s scheduler ticks after settlement"
         ))?;
-        thread::sleep(Duration::from_secs(3 * TICK));
+        thread::sleep(Duration::from_secs(3 * tick));
+
         let rows = self.runs(issue, true)?;
         let mut starts = 0;
         for row in &rows {
@@ -325,7 +333,7 @@ impl Fixture {
     }
 
     pub(super) fn active(&self, issue: &str) -> Result<RunFile> {
-        let api = api_url();
+        let api = api_url(self.settings.api_port);
         wait(30, "wrapper process and checked-out agent", || {
             let rows = self.runs(issue, false)?;
             for row in &rows {
@@ -333,7 +341,7 @@ impl Fixture {
                 let path = self.scratch.join(format!("runs/{run}.json"));
 
                 if row["status"] == "running"
-                    && self.scratch.join(format!("claimed-{run}")).is_file()
+                    && claim_path(&self.scratch, &run).is_file()
                     && path.is_file()
                 {
                     let file = RunFile::read(&path)?;
