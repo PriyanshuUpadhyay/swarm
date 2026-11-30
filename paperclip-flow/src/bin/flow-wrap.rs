@@ -1,6 +1,7 @@
 use paperclip_flow::{
+    cli::{COMMAND_START, PUBLISH, STATE_DIR, TIME_LIMIT_SECS, is_help},
     group, lock, needs,
-    paperclip::{Client, path_id},
+    paperclip::{BOARD_KEY_ENV, Client, adapter_env, issue, path_id},
     runfile::{RunFile, unix_secs},
 };
 use std::{
@@ -20,10 +21,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+const EXEC_GATED: &str = "--exec-gated";
 const GATE_FD: i32 = 3;
+const GATE_OPEN: u8 = b'1';
+const CANNOT_EXECUTE: u8 = 127;
 const STEP: Duration = Duration::from_millis(100);
-const USAGE: &str =
-    "usage: flow-wrap --state-dir DIR --time-limit-secs N [--publish COMMAND] -- CMD [ARGS...]";
 const GROUP_NOT_STOPPED: &str = "wrapper could not stop the process group; processes may remain";
 
 struct Args {
@@ -34,27 +36,24 @@ struct Args {
 }
 
 fn main() -> ExitCode {
-    if env::var_os("FLOW_BOARD_KEY").is_some() {
-        eprintln!("flow-wrap: unset FLOW_BOARD_KEY before starting the wrapper");
+    let mut args = env::args_os().skip(1).peekable();
+    if args.peek().is_some_and(|arg| is_help(arg)) {
+        println!("{}", usage());
+        return ExitCode::SUCCESS;
+    }
+
+    if env::var_os(BOARD_KEY_ENV).is_some() {
+        eprintln!("flow-wrap: unset {BOARD_KEY_ENV} before starting the wrapper");
         return ExitCode::from(2);
     }
 
-    let mut args = env::args_os().skip(1).peekable();
-    if args.peek().is_some_and(|arg| arg == "--exec-gated") {
+    if args.peek().is_some_and(|arg| arg == EXEC_GATED) {
         args.next();
         return exec_gated(args.collect());
     }
 
-    if args
-        .peek()
-        .is_some_and(|arg| arg == "--help" || arg == "-h")
-    {
-        println!("{USAGE}");
-        return ExitCode::SUCCESS;
-    }
-
     let Some(args) = parse(args) else {
-        eprintln!("{USAGE}");
+        eprintln!("{}", usage());
         return ExitCode::from(2);
     };
 
@@ -68,17 +67,23 @@ fn main() -> ExitCode {
     }
 }
 
+fn usage() -> String {
+    format!(
+        "usage: flow-wrap {STATE_DIR} DIR {TIME_LIMIT_SECS} N [{PUBLISH} COMMAND] {COMMAND_START} CMD [ARGS...]"
+    )
+}
+
 fn parse(mut args: impl Iterator<Item = OsString>) -> Option<Args> {
     let (mut state, mut limit, mut publish) = (None, None, None);
 
     while let Some(arg) = args.next() {
         match arg.to_str()? {
-            "--state-dir" if state.is_none() => state = Some(PathBuf::from(args.next()?)),
-            "--time-limit-secs" if limit.is_none() => {
+            STATE_DIR if state.is_none() => state = Some(PathBuf::from(args.next()?)),
+            TIME_LIMIT_SECS if limit.is_none() => {
                 limit = Some(args.next()?.to_str()?.parse().ok()?)
             }
-            "--publish" if publish.is_none() => publish = Some(args.next()?),
-            "--" => {
+            PUBLISH if publish.is_none() => publish = Some(args.next()?),
+            COMMAND_START => {
                 let command: Vec<_> = args.collect();
                 if command.is_empty() {
                     return None;
@@ -114,15 +119,15 @@ struct Run {
 
 impl Run {
     fn connect(state: &Path) -> io::Result<Self> {
-        let api_url = required("PAPERCLIP_API_URL")?;
-        let key = required("PAPERCLIP_API_KEY")?;
-        let run_id = required("PAPERCLIP_RUN_ID")?;
-        let agent_id = required("PAPERCLIP_AGENT_ID")?;
+        let api_url = required(adapter_env::API_URL)?;
+        let key = required(adapter_env::API_KEY)?;
+        let run_id = required(adapter_env::RUN_ID)?;
+        let agent_id = required(adapter_env::AGENT_ID)?;
         path_id(&run_id)?;
         path_id(&agent_id)?;
         let api = Client::new(&api_url, Some(&key), Some(&run_id))?;
 
-        let issue_id = match env::var("PAPERCLIP_TASK_ID") {
+        let issue_id = match env::var(adapter_env::TASK_ID) {
             Ok(value) => path_id(&value)?.to_owned(),
             Err(env::VarError::NotPresent) => api.issue_for_run(&run_id).map_err(|_| {
                 needs::append_or_report(
@@ -136,7 +141,10 @@ impl Run {
             })?,
 
             Err(env::VarError::NotUnicode(_)) => {
-                return Err(io::Error::other("PAPERCLIP_TASK_ID is invalid"));
+                return Err(io::Error::other(format!(
+                    "{} is invalid",
+                    adapter_env::TASK_ID
+                )));
             }
         };
 
@@ -167,7 +175,7 @@ impl Run {
         let group_members = group::members(pgid)
             .map_err(|_| "command could not start: group listing failed")?
             .known;
-        if !group_members.iter().any(|member| member.pid == pgid) {
+        if find_member(&group_members, pgid).is_none() {
             return Err("command could not start: leader is not in its group");
         }
 
@@ -198,7 +206,7 @@ impl Run {
     fn settle(&self, state: &Path, reason: Option<&str>, path: Option<&Path>) -> io::Result<bool> {
         let patched = match reason {
             Some(cause) => self.api.block(&self.issue_id, &self.agent_id, cause),
-            None => self.api.set_status(&self.issue_id, "done"),
+            None => self.api.set_status(&self.issue_id, issue::DONE),
         }
         .is_ok();
         let commented = self
@@ -256,7 +264,7 @@ fn run(args: Args) -> io::Result<bool> {
 
     let (child, gate) = match spawn_gated(&args.command) {
         Ok(spawned) => spawned,
-        Err(_) => return run.settle(&args.state, Some("command could not start"), None),
+        Err(reason) => return run.settle(&args.state, Some(reason), None),
     };
 
     run_gated_command(&run, &args, &timing, child, gate)
@@ -312,7 +320,7 @@ fn run_commands(
     deadline: Instant,
     publisher: &mut Option<Publisher>,
 ) -> Result<(), String> {
-    let started = gate.write_all(b"1");
+    let started = gate.write_all(&[GATE_OPEN]);
     drop(gate);
     started.map_err(|_| "command could not start: startup gate failed")?;
     wait_for_command(record, record.pgid, &args.state, deadline, "command")?;
@@ -362,7 +370,7 @@ impl Publisher {
             .arg("-c")
             .arg(script)
             .process_group(pgid)
-            .env_remove("PAPERCLIP_API_KEY");
+            .env_remove(adapter_env::API_KEY);
         // SAFETY: the child only runs fcntl on the lock descriptor held through spawn.
         unsafe {
             shell.pre_exec(move || inherit_fd(lock_fd));
@@ -399,6 +407,10 @@ fn wait_for_command(
     }
 }
 
+fn find_member(members: &[group::Member], pid: i32) -> Option<group::Member> {
+    members.iter().copied().find(|member| member.pid == pid)
+}
+
 fn wait_recorded(
     record: &mut RunFile,
     pid: i32,
@@ -411,13 +423,10 @@ fn wait_recorded(
             .known;
 
         // Keep the original leader identity even while it is an unreaped zombie.
-        if let Some(leader) = record
-            .group_members
-            .iter()
-            .find(|member| member.pid == record.pgid)
-            && !live.iter().any(|member| member.pid == record.pgid)
+        if let Some(leader) = find_member(&record.group_members, record.pgid)
+            && find_member(&live, record.pgid).is_none()
         {
-            live.push(*leader);
+            live.push(leader);
             live.sort_unstable_by_key(|member| member.pid);
         }
 
@@ -436,15 +445,29 @@ fn wait_recorded(
     }
 }
 
-fn spawn_gated(command: &[OsString]) -> io::Result<(Child, UnixStream)> {
-    let (gate, receiver) = UnixStream::pair()?;
+fn report_start_error(reason: &'static str, error: io::Error) -> &'static str {
+    eprintln!("flow-wrap: {reason} ({})", error.kind());
+    reason
+}
+
+fn spawn_gated(command: &[OsString]) -> Result<(Child, UnixStream), &'static str> {
+    let (gate, receiver) = UnixStream::pair().map_err(|error| {
+        report_start_error("command could not start: socket pair failed", error)
+    })?;
+    let program = env::current_exe().map_err(|error| {
+        report_start_error(
+            "command could not start: wrapper executable unavailable",
+            error,
+        )
+    })?;
+
     let fd = receiver.as_raw_fd();
-    let mut child = Command::new(env::current_exe()?);
+    let mut child = Command::new(program);
     child
-        .arg("--exec-gated")
+        .arg(EXEC_GATED)
         .args(command)
         .process_group(0)
-        .env_remove("FLOW_BOARD_KEY");
+        .env_remove(BOARD_KEY_ENV);
 
     // SAFETY: the child only duplicates a live descriptor with async-signal-safe syscalls.
     unsafe {
@@ -459,7 +482,11 @@ fn spawn_gated(command: &[OsString]) -> io::Result<(Child, UnixStream)> {
             Ok(())
         })
     };
-    Ok((child.spawn()?, gate))
+
+    let child = child
+        .spawn()
+        .map_err(|error| report_start_error("command could not start: spawn failed", error))?;
+    Ok((child, gate))
 }
 
 fn inherit_fd(fd: i32) -> io::Result<()> {
@@ -473,15 +500,15 @@ fn inherit_fd(fd: i32) -> io::Result<()> {
 fn exec_gated(command: Vec<OsString>) -> ExitCode {
     let Some((program, args)) = command.split_first() else {
         eprintln!("flow-wrap: gated command is missing");
-        return ExitCode::from(127);
+        return ExitCode::from(CANNOT_EXECUTE);
     };
 
     let mut ready = 0_u8;
     // SAFETY: read accepts an invalid descriptor and the buffer holds one writable byte.
     let count = unsafe { libc::read(GATE_FD, (&mut ready as *mut u8).cast(), 1) };
-    if count != 1 || ready != b'1' {
+    if count != 1 || ready != GATE_OPEN {
         eprintln!("flow-wrap: command startup gate failed");
-        return ExitCode::from(127);
+        return ExitCode::from(CANNOT_EXECUTE);
     }
 
     // SAFETY: this internal child owns the startup descriptor and no longer needs it.
@@ -497,5 +524,5 @@ fn exec_gated(command: Vec<OsString>) -> ExitCode {
         }
         kind => eprintln!("flow-wrap: could not execute command ({kind})"),
     }
-    ExitCode::from(127)
+    ExitCode::from(CANNOT_EXECUTE)
 }

@@ -9,6 +9,25 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+const ACTIVE_EXTENSION: &str = "json";
+const SETTLED_EXTENSION: &str = "settled";
+
+mod field {
+    pub(super) const RUN_ID: &str = "run_id";
+    pub(super) const ISSUE_ID: &str = "issue_id";
+    pub(super) const AGENT_ID: &str = "agent_id";
+    pub(super) const API_URL: &str = "api_url";
+    pub(super) const WRAPPER_PID: &str = "wrapper_pid";
+    pub(super) const PGID: &str = "pgid";
+    pub(super) const LEADER_START: &str = "leader_start_unix_secs";
+    pub(super) const START: &str = "start_unix_secs";
+    pub(super) const DEADLINE: &str = "deadline_unix_secs";
+    pub(super) const WRAPPER_MARKER: &str = "wrapper_start_marker";
+    pub(super) const GROUP_MEMBERS: &str = "group_members";
+    pub(super) const MEMBER_PID: &str = "pid";
+    pub(super) const MEMBER_MARKER: &str = "start_marker";
+}
+
 #[derive(Debug)]
 pub struct RunFile {
     pub run_id: String,
@@ -37,7 +56,20 @@ pub fn dir(state: &Path) -> PathBuf {
 
 pub fn path(state: &Path, run_id: &str) -> io::Result<PathBuf> {
     let run_id = path_id(run_id)?;
-    Ok(dir(state).join(format!("{run_id}.json")))
+    Ok(dir(state).join(format!("{run_id}.{ACTIVE_EXTENSION}")))
+}
+
+pub fn is_active(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == ACTIVE_EXTENSION)
+}
+
+pub fn is_settled(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == SETTLED_EXTENSION)
+        && is_active(Path::new(path.file_stem().unwrap_or_default()))
+}
+
+pub fn settled(path: &Path) -> PathBuf {
+    path.with_extension(format!("{ACTIVE_EXTENSION}.{SETTLED_EXTENSION}"))
 }
 
 impl RunFile {
@@ -50,23 +82,24 @@ impl RunFile {
             .iter()
             .map(|member| {
                 json!({
-                    "pid": member.pid, "start_marker": member.start_marker,
+                    (field::MEMBER_PID): member.pid,
+                    (field::MEMBER_MARKER): member.start_marker,
                 })
             })
             .collect();
 
         let data = json!({
-            "run_id": self.run_id,
-            "issue_id": self.issue_id,
-            "agent_id": self.agent_id,
-            "api_url": self.api_url,
-            "wrapper_pid": self.wrapper_pid,
-            "pgid": self.pgid,
-            "leader_start_unix_secs": self.leader_start_unix_secs,
-            "start_unix_secs": self.start_unix_secs,
-            "deadline_unix_secs": self.deadline_unix_secs,
-            "wrapper_start_marker": self.wrapper_start_marker,
-            "group_members": group_members,
+            (field::RUN_ID): self.run_id,
+            (field::ISSUE_ID): self.issue_id,
+            (field::AGENT_ID): self.agent_id,
+            (field::API_URL): self.api_url,
+            (field::WRAPPER_PID): self.wrapper_pid,
+            (field::PGID): self.pgid,
+            (field::LEADER_START): self.leader_start_unix_secs,
+            (field::START): self.start_unix_secs,
+            (field::DEADLINE): self.deadline_unix_secs,
+            (field::WRAPPER_MARKER): self.wrapper_start_marker,
+            (field::GROUP_MEMBERS): group_members,
         });
 
         write_json(&path, &data)?;
@@ -77,42 +110,39 @@ impl RunFile {
         let data = read_json(path)?;
         let string = |name| data[name].as_str().map(str::to_owned).ok_or_else(invalid);
         let integer = |name| data[name].as_u64().ok_or_else(invalid);
-        let pid = |name| {
-            data[name]
-                .as_i64()
-                .and_then(|pid| i32::try_from(pid).ok())
-                .ok_or_else(invalid)
-        };
-
         let mut group_members = Vec::new();
-        if let Some(members) = data.get("group_members") {
+        if let Some(members) = data.get(field::GROUP_MEMBERS) {
             for member in members.as_array().ok_or_else(invalid)? {
-                let pid = member["pid"]
-                    .as_i64()
-                    .and_then(|pid| i32::try_from(pid).ok())
-                    .ok_or_else(invalid)?;
-                let start_marker = member["start_marker"].as_u64().ok_or_else(invalid)?;
+                let pid = read_pid(&member[field::MEMBER_PID])?;
+                let start_marker = member[field::MEMBER_MARKER].as_u64().ok_or_else(invalid)?;
                 group_members.push(Member { pid, start_marker });
             }
         }
 
-        let run_id = string("run_id")?;
+        let run_id = string(field::RUN_ID)?;
         path_id(&run_id)?;
 
         Ok(Self {
             run_id,
-            issue_id: string("issue_id")?,
-            agent_id: string("agent_id")?,
-            api_url: string("api_url")?,
-            wrapper_pid: pid("wrapper_pid")?,
-            pgid: pid("pgid")?,
-            leader_start_unix_secs: integer("leader_start_unix_secs")?,
-            start_unix_secs: integer("start_unix_secs")?,
-            deadline_unix_secs: integer("deadline_unix_secs")?,
-            wrapper_start_marker: data["wrapper_start_marker"].as_u64(),
+            issue_id: string(field::ISSUE_ID)?,
+            agent_id: string(field::AGENT_ID)?,
+            api_url: string(field::API_URL)?,
+            wrapper_pid: read_pid(&data[field::WRAPPER_PID])?,
+            pgid: read_pid(&data[field::PGID])?,
+            leader_start_unix_secs: integer(field::LEADER_START)?,
+            start_unix_secs: integer(field::START)?,
+            deadline_unix_secs: integer(field::DEADLINE)?,
+            wrapper_start_marker: data[field::WRAPPER_MARKER].as_u64(),
             group_members,
         })
     }
+}
+
+fn read_pid(value: &Value) -> io::Result<i32> {
+    value
+        .as_i64()
+        .and_then(|pid| i32::try_from(pid).ok())
+        .ok_or_else(invalid)
 }
 
 fn invalid() -> io::Error {
