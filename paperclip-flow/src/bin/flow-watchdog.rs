@@ -1,6 +1,8 @@
 use paperclip_flow::{
-    group, needs,
-    paperclip::{Client, path_id},
+    cli::{AGENT_ID, API_URL, FREE, LIST, ONCE, RUN, STATE_DIR, TICK_SECS, is_help},
+    group::{self, StopError},
+    needs,
+    paperclip::{BOARD_KEY_ENV, Client, path_id},
     runfile::{self, RunFile, unix_secs},
 };
 use std::{
@@ -15,7 +17,7 @@ use std::{
 
 const GRACE_SECS: u64 = 30;
 const UNPROVEN: &str = "group identity not proven; processes may remain";
-const USAGE: &str = "usage: flow-watchdog --state-dir DIR <run [--tick-secs N] | once | list | free ISSUE_ID --api-url URL --agent-id ID>";
+const TICK_DEFAULT_SECS: u64 = 15;
 
 enum Action {
     Run(Duration),
@@ -30,15 +32,12 @@ enum Action {
 
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1).peekable();
-    if args
-        .peek()
-        .is_some_and(|arg| arg == "--help" || arg == "-h")
-    {
-        println!("{USAGE}");
+    if args.peek().is_some_and(|arg| is_help(arg)) {
+        println!("{}", usage());
         return ExitCode::SUCCESS;
     }
     let Some((state, action)) = parse(args) else {
-        eprintln!("{USAGE}");
+        eprintln!("{}", usage());
         return ExitCode::from(2);
     };
 
@@ -51,17 +50,23 @@ fn main() -> ExitCode {
     }
 }
 
+fn usage() -> String {
+    format!(
+        "usage: flow-watchdog {STATE_DIR} DIR <{RUN} [{TICK_SECS} N] | {ONCE} | {LIST} | {FREE} ISSUE_ID {API_URL} URL {AGENT_ID} ID>"
+    )
+}
+
 fn parse(mut args: impl Iterator<Item = OsString>) -> Option<(PathBuf, Action)> {
-    if args.next()? != "--state-dir" {
+    if args.next()? != STATE_DIR {
         return None;
     }
     let state = PathBuf::from(args.next()?);
 
     let action = match args.next()?.to_str()? {
-        "run" => {
+        RUN => {
             let seconds = match args.next() {
-                None => 15,
-                Some(flag) if flag == "--tick-secs" => args.next()?.to_str()?.parse().ok()?,
+                None => TICK_DEFAULT_SECS,
+                Some(flag) if flag == TICK_SECS => args.next()?.to_str()?.parse().ok()?,
                 _ => return None,
             };
 
@@ -70,20 +75,18 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Option<(PathBuf, Action)> 
             }
             Action::Run(Duration::from_secs(seconds))
         }
-        "once" => Action::Once,
-        "list" => Action::List,
-        "free" => {
+        ONCE => Action::Once,
+        LIST => Action::List,
+        FREE => {
             let issue = args.next()?.into_string().ok()?;
             let (mut api_url, mut agent) = (None, None);
 
             while let Some(flag) = args.next() {
                 match flag.to_str()? {
-                    "--api-url" if api_url.is_none() => {
+                    API_URL if api_url.is_none() => {
                         api_url = Some(args.next()?.into_string().ok()?)
                     }
-                    "--agent-id" if agent.is_none() => {
-                        agent = Some(args.next()?.into_string().ok()?)
-                    }
+                    AGENT_ID if agent.is_none() => agent = Some(args.next()?.into_string().ok()?),
                     _ => return None,
                 }
             }
@@ -124,11 +127,11 @@ fn run(state: &Path, action: Action) -> io::Result<()> {
             path_id(&issue)?;
             path_id(&agent)?;
 
-            let key = match env::var("FLOW_BOARD_KEY") {
+            let key = match env::var(BOARD_KEY_ENV) {
                 Ok(value) if !value.is_empty() => Some(value),
                 Ok(_) | Err(env::VarError::NotPresent) => None,
                 Err(env::VarError::NotUnicode(_)) => {
-                    return Err(io::Error::other("FLOW_BOARD_KEY is invalid"));
+                    return Err(io::Error::other(format!("{BOARD_KEY_ENV} is invalid")));
                 }
             };
             Client::new(&api_url, key.as_deref(), None)?.free(&issue, &agent)
@@ -149,11 +152,7 @@ fn once(state: &Path) -> io::Result<()> {
             let entry = entry?;
             let path = entry.path();
 
-            if entry.file_type()?.is_file()
-                && path
-                    .extension()
-                    .is_some_and(|extension| extension == "json")
-            {
+            if entry.file_type()?.is_file() && runfile::is_active(&path) {
                 inspect(state, &path)?;
             }
             Ok(())
@@ -171,7 +170,7 @@ fn inspect(state: &Path, path: &Path) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
     };
-    if path.file_stem().and_then(|name| name.to_str()) != Some(run.run_id.as_str()) {
+    if runfile::path(state, &run.run_id)? != path {
         return Err(io::Error::other("flow run file ID does not match its name"));
     }
 
@@ -199,15 +198,27 @@ fn inspect(state: &Path, path: &Path) -> io::Result<()> {
         match group::stop_verified(run.pgid, &run.group_members) {
             Ok(true) => trigger,
             Ok(false) => UNPROVEN,
-            Err(_) => "watchdog could not stop the process group; processes may remain",
+            Err(error) => report_stop_error(error),
         }
     };
 
     needs::append_or_report("flow-watchdog", state, &run.issue_id, &run.run_id, reason);
 
-    match fs::rename(path, path.with_extension("json.settled")) {
+    match fs::rename(path, runfile::settled(path)) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
     }
+}
+
+fn report_stop_error(error: StopError) -> &'static str {
+    let reason = match error {
+        StopError::Listing(_) => "watchdog could not list group members; processes may remain",
+        StopError::Signal(_) => "watchdog could not signal the process group; processes may remain",
+        StopError::NotStopped => {
+            "watchdog could not confirm the group stopped; processes may remain"
+        }
+    };
+    eprintln!("flow-watchdog: {reason} ({})", error.kind());
+    reason
 }

@@ -8,6 +8,33 @@ use std::{
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_RESPONSE: usize = 4 * 1024 * 1024;
+const RUN_ID_HEADER: &str = "X-Paperclip-Run-Id";
+const ISSUE_ID: &str = "issueId";
+const CONTENT_LENGTH: &str = "Content-Length";
+const HTTP_PORT: u16 = 80;
+
+pub const BOARD_KEY_ENV: &str = "FLOW_BOARD_KEY";
+
+pub mod adapter_env {
+    pub const API_URL: &str = "PAPERCLIP_API_URL";
+    pub const API_KEY: &str = "PAPERCLIP_API_KEY";
+    pub const RUN_ID: &str = "PAPERCLIP_RUN_ID";
+    pub const AGENT_ID: &str = "PAPERCLIP_AGENT_ID";
+    pub const TASK_ID: &str = "PAPERCLIP_TASK_ID";
+}
+
+pub mod issue {
+    pub const STATUS: &str = "status";
+    pub const DONE: &str = "done";
+    pub const BLOCKED: &str = "blocked";
+    pub const TODO: &str = "todo";
+
+    pub const UNBLOCK_DESCRIPTOR: &str = "unblockDescriptor";
+    pub const OWNER: &str = "owner";
+    pub const AGENT_ID: &str = "agentId";
+    pub const ACTION: &str = "action";
+    pub const COMMENT_BODY: &str = "body";
+}
 
 pub struct Client {
     address: SocketAddr,
@@ -74,7 +101,7 @@ impl Client {
 
         let body = body.map_or_else(Vec::new, |body| body.to_string().into_bytes());
         let mut request = format!(
-            "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Type: application/json\r\n{CONTENT_LENGTH}: {}\r\n",
             self.address,
             body.len()
         );
@@ -82,12 +109,12 @@ impl Client {
             request.push_str(&format!("Authorization: Bearer {key}\r\n"));
         }
         if let Some(run_id) = &self.run_id {
-            request.push_str(&format!("X-Paperclip-Run-Id: {run_id}\r\n"));
+            request.push_str(&format!("{RUN_ID_HEADER}: {run_id}\r\n"));
         }
 
         for (name, value) in headers {
             if !name.to_ascii_lowercase().starts_with("x-paperclip-")
-                || name.eq_ignore_ascii_case("x-paperclip-run-id")
+                || name.eq_ignore_ascii_case(RUN_ID_HEADER)
                 || !name
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
@@ -123,14 +150,14 @@ impl Client {
                 &[],
             )?
             .require_success()?;
-        let id = run["issueId"]
+        let id = run[ISSUE_ID]
             .as_str()
-            .or_else(|| run["contextSnapshot"]["issueId"].as_str());
+            .or_else(|| run["contextSnapshot"][ISSUE_ID].as_str());
         path_id(id.ok_or_else(|| invalid("Paperclip run has no issue ID"))?).map(str::to_owned)
     }
 
     pub fn set_status(&self, issue_id: &str, status: &str) -> io::Result<()> {
-        self.patch_issue(issue_id, &json!({"status": status}))
+        self.patch_issue(issue_id, &json!({(issue::STATUS): status}))
     }
 
     pub fn block(&self, issue_id: &str, agent_id: &str, cause: &str) -> io::Result<()> {
@@ -138,10 +165,10 @@ impl Client {
         self.patch_issue(
             issue_id,
             &json!({
-                "status": "blocked",
-                "unblockDescriptor": {
-                    "owner": { "agentId": path_id(agent_id)? },
-                    "action": format!("{cause}. The board owner must review and free this issue"),
+                (issue::STATUS): issue::BLOCKED,
+                (issue::UNBLOCK_DESCRIPTOR): {
+                    (issue::OWNER): { (issue::AGENT_ID): path_id(agent_id)? },
+                    (issue::ACTION): format!("{cause}. The board owner must review and free this issue"),
                 },
             }),
         )
@@ -162,7 +189,7 @@ impl Client {
         self.request(
             "POST",
             &format!("/api/issues/{}/comments", path_id(issue_id)?),
-            Some(&json!({"body": body})),
+            Some(&json!({(issue::COMMENT_BODY): body})),
             &[],
         )?
         .require_success()
@@ -170,7 +197,7 @@ impl Client {
     }
 
     pub fn free(&self, issue_id: &str, _agent_id: &str) -> io::Result<()> {
-        self.set_status(issue_id, "todo")
+        self.set_status(issue_id, issue::TODO)
     }
 }
 
@@ -196,11 +223,13 @@ fn loopback_address(authority: &str) -> Option<SocketAddr> {
         .trim_end_matches(']')
         .parse::<IpAddr>()
     {
-        return address.is_loopback().then(|| SocketAddr::new(address, 80));
+        return address
+            .is_loopback()
+            .then(|| SocketAddr::new(address, HTTP_PORT));
     }
 
     let port = if authority == "localhost" {
-        80
+        HTTP_PORT
     } else {
         authority.strip_prefix("localhost:")?.parse().ok()?
     };
@@ -284,7 +313,7 @@ fn response_headers(reader: &mut impl BufRead) -> io::Result<(Option<usize>, boo
             .split_once(':')
             .ok_or_else(|| invalid("invalid Paperclip response header"))?;
 
-        if name.eq_ignore_ascii_case("content-length") {
+        if name.eq_ignore_ascii_case(CONTENT_LENGTH) {
             if length.is_some() {
                 return Err(invalid("duplicate Paperclip Content-Length"));
             }

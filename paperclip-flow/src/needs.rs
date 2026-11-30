@@ -10,6 +10,11 @@ use std::{
 };
 
 const LOCK_WAIT: Duration = Duration::from_secs(10);
+const LOCK_FILE: &str = "needs-you.lock";
+const ENTRY_FILE: &str = "needs-you.json";
+const ISSUE_ID: &str = "issue_id";
+pub const RUN_ID: &str = "run_id";
+pub const REASON: &str = "reason";
 
 pub fn append(state: &Path, issue_id: &str, run_id: &str, reason: &str) -> io::Result<()> {
     append_started(state, issue_id, run_id, reason, Instant::now())
@@ -32,25 +37,25 @@ fn append_started(
     started: Instant,
 ) -> io::Result<()> {
     fs::create_dir_all(state)?;
-    let _lock = lock::exclusive(&state.join("needs-you.lock"), started + LOCK_WAIT)?;
+    let _lock = lock::exclusive(&state.join(LOCK_FILE), started + LOCK_WAIT)?;
 
     let mut entries = list(state)?;
     if !entries.iter().any(|entry| {
-        entry["issue_id"] == issue_id && entry["run_id"] == run_id && entry["reason"] == reason
+        entry[ISSUE_ID] == issue_id && entry[RUN_ID] == run_id && entry[REASON] == reason
     }) {
         entries.push(json!({
-            "issue_id": issue_id,
-            "run_id": run_id,
-            "reason": reason,
+            ISSUE_ID: issue_id,
+            RUN_ID: run_id,
+            REASON: reason,
             "at_unix_secs": unix_secs(),
         }));
-        write_json(&state.join("needs-you.json"), &Value::Array(entries))?;
+        write_json(&state.join(ENTRY_FILE), &Value::Array(entries))?;
     }
     Ok(())
 }
 
 pub fn list(state: &Path) -> io::Result<Vec<Value>> {
-    match read_json(&state.join("needs-you.json")) {
+    match read_json(&state.join(ENTRY_FILE)) {
         Ok(Value::Array(entries)) => Ok(entries),
         Ok(_) => Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -70,7 +75,7 @@ mod tests {
     fn needs_append_times_out_with_lock_held() {
         let state = std::env::temp_dir().join(format!("pcflow-needs-{}", std::process::id()));
         fs::create_dir(&state).unwrap();
-        let held = fs::File::create(state.join("needs-you.lock")).unwrap();
+        let held = fs::File::create(state.join(LOCK_FILE)).unwrap();
         held.lock().unwrap();
 
         let result = thread::scope(|scope| {
@@ -86,7 +91,7 @@ mod tests {
             result
         });
 
-        let wrote_entry = state.join("needs-you.json").exists();
+        let wrote_entry = state.join(ENTRY_FILE).exists();
         fs::remove_dir_all(state).unwrap();
         assert_eq!(result.unwrap().unwrap_err().kind(), io::ErrorKind::TimedOut);
         assert!(!wrote_entry);

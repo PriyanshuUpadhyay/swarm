@@ -124,28 +124,55 @@ pub fn stop(leader: &Child) -> io::Result<()> {
         return Ok(());
     }
     signal(pgid, libc::SIGTERM)?;
-    if wait_empty(pgid, TERM_GRACE) {
+    if wait_empty(pgid, TERM_GRACE).unwrap_or(false) {
         return Ok(());
     }
 
     signal(pgid, libc::SIGKILL)?;
-    confirm_stopped(pgid)
+    confirm_stopped(pgid).map_err(Into::into)
+}
+
+#[derive(Debug)]
+pub enum StopError {
+    Listing(io::Error),
+    Signal(io::Error),
+    NotStopped,
+}
+
+impl StopError {
+    pub fn kind(&self) -> io::ErrorKind {
+        match self {
+            Self::Listing(error) | Self::Signal(error) => error.kind(),
+            Self::NotStopped => io::ErrorKind::TimedOut,
+        }
+    }
+}
+
+impl From<StopError> for io::Error {
+    fn from(error: StopError) -> Self {
+        match error {
+            StopError::Listing(error) | StopError::Signal(error) => error,
+            StopError::NotStopped => {
+                io::Error::new(error.kind(), "process group could not be confirmed stopped")
+            }
+        }
+    }
 }
 
 /// Stops a group only while a recorded live member proves its identity.
 /// Returns false if the identity cannot be proved before a required signal.
-pub fn stop_verified(pgid: i32, expected: &[Member]) -> io::Result<bool> {
+pub fn stop_verified(pgid: i32, expected: &[Member]) -> Result<bool, StopError> {
     if safe_group(pgid).is_err() {
         return Ok(false);
     }
-    if !verified_signal(pgid, expected, libc::SIGTERM)? {
+    if !verified_signal(pgid, expected, libc::SIGTERM).map_err(StopError::Signal)? {
         return Ok(false);
     }
-    if wait_empty(pgid, TERM_GRACE) {
+    if wait_empty(pgid, TERM_GRACE).unwrap_or(false) {
         return Ok(true);
     }
 
-    if !verified_signal(pgid, expected, libc::SIGKILL)? {
+    if !verified_signal(pgid, expected, libc::SIGKILL).map_err(StopError::Signal)? {
         return Ok(false);
     }
     confirm_stopped(pgid)?;
@@ -196,25 +223,24 @@ fn signal(pgid: i32, sig: i32) -> io::Result<()> {
     Ok(())
 }
 
-fn confirm_stopped(pgid: i32) -> io::Result<()> {
-    if wait_empty(pgid, KILL_GRACE) {
+fn confirm_stopped(pgid: i32) -> Result<(), StopError> {
+    if wait_empty(pgid, KILL_GRACE).map_err(StopError::Listing)? {
         Ok(())
     } else {
-        Err(io::Error::other(
-            "process group could not be confirmed stopped",
-        ))
+        Err(StopError::NotStopped)
     }
 }
 
-fn wait_empty(pgid: i32, grace: Duration) -> bool {
+fn wait_empty(pgid: i32, grace: Duration) -> io::Result<bool> {
     let deadline = Instant::now() + grace;
     loop {
-        if members(pgid).is_ok_and(|members| members.is_empty()) {
-            return true;
+        let listing = members(pgid);
+        if listing.as_ref().is_ok_and(|members| members.is_empty()) {
+            return Ok(true);
         }
 
         let Ok(remaining) = time_left(deadline) else {
-            return false;
+            return listing.map(|_| false);
         };
         thread::sleep(remaining.min(POLL));
     }
@@ -367,5 +393,6 @@ fn candidate_pids(pgid: i32) -> io::Result<Vec<i32>> {
             }
         }
     }
+
     Ok(pids)
 }
