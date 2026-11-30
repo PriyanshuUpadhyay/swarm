@@ -313,20 +313,37 @@ fn wrap_exit_zero_stops_background_member() {
 }
 
 #[test]
-fn wrap_hides_board_key_from_command() {
+fn wrap_refuses_board_key() {
     let state = State::new();
     let api = Api::new();
-    let requests = api.serve(2);
+    let key = format!("fixture-board-{}", std::process::id());
     let mut wrapper = Running(
         wrap(&state, &api, "board-key", "5")
-            .env("FLOW_BOARD_KEY", "fixture-board-key")
-            .args(["--", "/bin/sh", "-c", "test -z \"${FLOW_BOARD_KEY+x}\""])
+            .env("FLOW_BOARD_KEY", &key)
+            .args(["--", "/bin/sh", "-c", "touch started"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()
             .unwrap(),
     );
 
-    assert!(wrapper.wait().success());
-    assert_settlement(requests.join().unwrap(), "done");
+    let status = until(Instant::now() + Duration::from_secs(1), || {
+        let status = wrapper.0.try_wait().unwrap();
+        assert!(
+            matches!(api.listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
+            "wrapper contacted Paperclip with FLOW_BOARD_KEY set"
+        );
+        status
+    });
+    assert_eq!(status.code(), Some(2));
+    assert!(!state.path().join("started").exists());
+
+    let stdout = std::io::read_to_string(wrapper.0.stdout.take().unwrap()).unwrap();
+    let stderr = std::io::read_to_string(wrapper.0.stderr.take().unwrap()).unwrap();
+
+    assert!(stdout.is_empty());
+    assert!(stderr.contains("FLOW_BOARD_KEY"));
+    assert!(!stderr.contains(&key));
 }
 
 #[cfg(target_os = "macos")]
@@ -384,7 +401,7 @@ fn publish_lock() {
     let state = State::new();
     let api = Api::new();
     let requests = api.serve(4);
-    let publish = "test -z \"${PAPERCLIP_API_KEY+x}\" && set -- $(ps -o pgid= -p $$) && test \"$1\" -eq \"$(cat leader-$PAPERCLIP_RUN_ID)\" && mkdir publishing && trap 'rmdir publishing' EXIT && echo start >> order && /bin/sleep 0.1 && echo end >> order";
+    let publish = "test -z \"${PAPERCLIP_API_KEY+x}${FLOW_BOARD_KEY+x}\" && set -- $(ps -o pgid= -p $$) && test \"$1\" -eq \"$(cat leader-$PAPERCLIP_RUN_ID)\" && mkdir publishing && trap 'rmdir publishing' EXIT && echo start >> order && /bin/sleep 0.1 && echo end >> order";
 
     let mut wrappers: Vec<_> = ["first", "second"]
         .into_iter()

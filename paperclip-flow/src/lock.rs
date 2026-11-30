@@ -1,3 +1,4 @@
+use crate::time_left;
 use std::{
     fs::{File, OpenOptions, TryLockError},
     io,
@@ -15,12 +16,9 @@ pub fn exclusive(path: &Path, deadline: Instant) -> io::Result<File> {
         .write(true)
         .mode(0o600)
         .open(path)?;
-    loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(io::ErrorKind::TimedOut.into());
-        }
 
+    loop {
+        let remaining = time_left(deadline)?;
         match file.try_lock() {
             Ok(()) => return Ok(file),
             Err(TryLockError::WouldBlock) => {
