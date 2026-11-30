@@ -24,9 +24,9 @@ An optional `## Align` section records required answers in one Markdown table:
 | Required answer | Answer | Owner message |
 |---|---|---|
 | A1: empty input | Reject it (typed, from the request). | chat message 12 |
-| Acceptance | Start empty; submit; see a required-name error. | chat message 13 |
-| Not built | Do not change saved names. | chat message 13 |
+| Playback | Reject an empty name; see a required-name error. | chat message 13 |
 
+The table needs a `Playback` row: the agent's playback block, or a pointer to it, and the message that confirmed it.
 Every row requires an answer and a reference to the owner's message (a chat message id or a saved
 message path). Empty cells and unresolved markers such as `skipped`, `pending`, or `-` refuse,
 even after approval. Escape a pipe inside a cell as `\\|`. A small, clear task may omit this section.
@@ -74,6 +74,8 @@ def align_answers(run):
             len(cells[1]) != 3 or not all(re.fullmatch(r":?-{3,}:?", cell) for cell in cells[1]) or \
             any(len(row) != 3 for row in cells[2:]):
         raise SystemExit("plan.md Align needs one table: | Required answer | Answer | Owner message |; see start_plan.py")
+    if not any(step_run.plain(row[0]).casefold() == "playback" for row in cells[2:]):
+        raise SystemExit("plan.md Align has no Playback row; show the playback block, record the owner's confirmation and message reference, then approve the updated plan")
     unresolved = {"", "-", "skip", "skipped", "pending", "unanswered", "tbd"}
     for row in cells[2:]:
         label = step_run.plain(row[0]) or "unnamed answer"

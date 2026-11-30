@@ -12,6 +12,7 @@ ALIGN = """## Align
 | A2: maximum length | none | chat message 12 |
 | Acceptance | Start with an empty name; submit it; see a required-name error. | chat message 13 |
 | Not built | Do not change saved names. | chat message 13 |
+| Playback | Reject an empty name; the user sees a required-name error. | chat message 13 |
 
 """
 
@@ -47,3 +48,22 @@ def test_unanswered_align_refuses_before_writing(plan, approve):
                 assert list((run / "plan-review").iterdir()) == rounds
 
 
+def test_align_without_playback_refuses_before_writing(plan, approve):
+    for in_words in (False, True):
+        with tempfile.TemporaryDirectory() as folder:
+            run = Path(folder)
+            align = "".join(line for line in ALIGN.splitlines(True) if not line.startswith("| Playback"))
+            words = "Approve this plan now"
+            text = plan + "\n" + align
+            if in_words:
+                text = text.replace("Done when:", f'Auto approval: "{words}"\n\nDone when:')
+                (run / "owner.txt").write_text(words, encoding="utf-8")
+            (run / "plan.md").write_text(text, encoding="utf-8")
+            approve(run)
+            rounds = list((run / "plan-review").iterdir())
+            args = ["--auto", run / "owner.txt"] if in_words else []
+            out = subprocess.run([sys.executable, "-I", SCRIPT, run, *args], capture_output=True, text=True)
+            assert out.returncode == 1, (in_words, out.stdout, out.stderr)
+            assert "plan.md Align has no Playback row" in out.stderr, out.stderr
+            assert not (run / "01-reply.md").exists()
+            assert list((run / "plan-review").iterdir()) == rounds
