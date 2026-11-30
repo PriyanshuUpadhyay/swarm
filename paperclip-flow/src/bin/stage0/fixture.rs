@@ -1,0 +1,399 @@
+use crate::{API, Result, TICK, array, check, fail, get, log, log_path, send, text, wait};
+use paperclip_flow::{group, paperclip::Client, runfile::RunFile};
+use serde_json::{Value, json};
+use std::{
+    env, fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    process::{Child, Command},
+    thread,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+pub(super) fn terminate(pid: i32, signal: i32) -> Result<()> {
+    check(pid > 1, "refusing to signal an invalid pid")?;
+    // SAFETY: These PIDs belong to children of this driver or to its scratch run file.
+    if unsafe { libc::kill(pid, signal) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+pub(super) struct Process(Child);
+
+impl Process {
+    pub(super) fn stop(&mut self) -> Result<()> {
+        if self.0.try_wait()?.is_some() {
+            return Ok(());
+        }
+        terminate(self.0.id() as i32, libc::SIGTERM)?;
+        wait(45, "scratch process stop", || self.0.try_wait()).map(|_| ())
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        if self.stop().is_err() {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+}
+
+pub(super) struct Server<'a> {
+    root: &'a Path,
+    script: PathBuf,
+    child: Option<Process>,
+    client: Client,
+}
+
+impl<'a> Server<'a> {
+    pub(super) fn new(root: &'a Path) -> Result<Self> {
+        Ok(Self {
+            root,
+            script: Path::new(env!("CARGO_MANIFEST_DIR")).join("checks/run.sh"),
+            child: None,
+            client: Client::new(API, None, None)?,
+        })
+    }
+
+    pub(super) fn start(&mut self) -> Result<()> {
+        check(
+            self.child.is_none(),
+            "scratch Paperclip is already owned by this check",
+        )?;
+        let out = fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(self.root.join("out/server.log"))?;
+        self.child = Some(Process(
+            Command::new(&self.script)
+                .arg("start")
+                .stdout(out.try_clone()?)
+                .stderr(out)
+                .spawn()?,
+        ));
+        wait(60, "Paperclip startup", || {
+            if self.child.as_mut().unwrap().0.try_wait()?.is_some() {
+                return Err(fail("Paperclip exited during startup; see server.log"));
+            }
+            Ok(get(&self.client, "/api/health", false)
+                .ok()
+                .filter(|v| v["status"] == "ok" && v["startupRecovery"]["phase"] == "ready"))
+        })?;
+        check(
+            get(&self.client, "/api/health", true)?["version"] == "2026.1117.0",
+            "unexpected Paperclip version",
+        )?;
+        self.listeners(false)
+    }
+
+    pub(super) fn stop(&mut self) -> Result<()> {
+        if let Some(mut child) = self.child.take() {
+            child.stop()?;
+            let pid_path = self.root.join("run/paperclip.pid");
+            if fs::read_to_string(&pid_path).is_ok_and(|pid| pid.trim() == child.0.id().to_string())
+            {
+                fs::remove_file(pid_path)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn listeners(&self, fake: bool) -> Result<()> {
+        let server = self
+            .child
+            .as_ref()
+            .ok_or_else(|| fail("missing server process"))?
+            .0
+            .id()
+            .to_string();
+        let pg = fs::read_to_string(self.root.join("data/instances/default/db/postmaster.pid"))?;
+        let pg = pg
+            .lines()
+            .next()
+            .ok_or_else(|| fail("missing scratch postgres pid"))?;
+        let me = std::process::id().to_string();
+        let output = Command::new("/usr/sbin/lsof")
+            .args(["-nP", "-iTCP", "-sTCP:LISTEN"])
+            .output()?;
+        check(output.status.success(), "lsof could not inspect listeners")?;
+        let output = String::from_utf8_lossy(&output.stdout);
+        let mut out = fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(self.root.join("out/listeners.log"))?;
+        let mut seen = [false; 3];
+        for line in output.lines() {
+            let cells: Vec<_> = line.split_whitespace().collect();
+            let Some(pid) = cells.get(1) else { continue };
+            let index = if pid == &server {
+                0
+            } else if pid == &pg {
+                1
+            } else if fake && pid == &me {
+                2
+            } else {
+                continue;
+            };
+            writeln!(out, "{line}")?;
+            let port = 33561 + index;
+            let address = cells
+                .iter()
+                .rev()
+                .nth(1)
+                .ok_or_else(|| fail("invalid lsof row"))?;
+            check(
+                *address == format!("127.0.0.1:{port}") || *address == format!("[::1]:{port}"),
+                "scratch listener is not on its assigned loopback address",
+            )?;
+            seen[index] = true;
+        }
+        check(
+            seen[0] && seen[1] && (!fake || seen[2]),
+            "missing scratch listener evidence",
+        )
+    }
+}
+
+pub(super) struct Fixture {
+    pub(super) scratch: PathBuf,
+    bin: PathBuf,
+    company: String,
+    pub(super) board: Client,
+}
+
+impl Fixture {
+    pub(super) fn new(root: &Path, name: &str) -> Result<Self> {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| fail("invalid clock"))?
+            .as_nanos();
+        let scratch = root.join("work").join(format!("{name}-{nonce}"));
+        fs::create_dir(&scratch)?;
+        let board = Client::new(API, None, None)?;
+        let company = send(
+            &board,
+            "POST",
+            "/api/companies",
+            json!({"name":format!("stage0 {name} {nonce}")}),
+        )?;
+        Ok(Self {
+            scratch,
+            bin: env::current_exe()?
+                .parent()
+                .ok_or_else(|| fail("missing bin directory"))?
+                .to_path_buf(),
+            company: text(&company, "id")?,
+            board,
+        })
+    }
+
+    pub(super) fn scope(&self) -> String {
+        format!("/api/companies/{}", self.company)
+    }
+
+    pub(super) fn agent(&self, name: &str, mode: &str, limit: u64, config: &str) -> Result<String> {
+        let agent = send(
+            &self.board,
+            "POST",
+            &format!("{}/agents", self.scope()),
+            json!({
+                "name":name,"adapterType":"process","adapterConfig":{
+                    "command":self.bin.join("flow-wrap"),
+                    "args":["--state-dir",self.scratch.to_str().unwrap(),"--time-limit-secs",&limit.to_string(),"--",
+                        Path::new(env!("CARGO_MANIFEST_DIR")).join("checks/agent.sh").to_str().unwrap(),mode,
+                        self.scratch.to_str().unwrap(), self.bin.join("stage0").to_str().unwrap(), config],
+                    "cwd":self.scratch,"timeoutSec":660,"graceSec":1,
+                    "env":{"STAGE0_LOG":log_path()?}
+                }
+            }),
+        )?;
+        text(&agent, "id")
+    }
+
+    pub(super) fn issue(&self, agent: &str, title: &str) -> Result<String> {
+        let issue = send(
+            &self.board,
+            "POST",
+            &format!("{}/issues", self.scope()),
+            json!({"title":title,"status":"todo","assigneeAgentId":agent}),
+        )?;
+        text(&issue, "id")
+    }
+
+    pub(super) fn runs(&self, issue: &str, record: bool) -> Result<Vec<Value>> {
+        let rows = get(
+            &self.board,
+            &format!("{}/heartbeat-runs?issueId={issue}", self.scope()),
+            record,
+        )?;
+        Ok(array(&rows)?
+            .iter()
+            .filter(|v| {
+                v["issueId"] == issue
+                    || v["contextSnapshot"]["issueId"] == issue
+                    || v["contextSnapshot"]["taskId"] == issue
+            })
+            .cloned()
+            .collect())
+    }
+
+    pub(super) fn watchdog(&self) -> Result<Process> {
+        let out = fs::OpenOptions::new().append(true).open(log_path()?)?;
+        Ok(Process(
+            Command::new(self.bin.join("flow-watchdog"))
+                .env_clear()
+                .args([
+                    "--state-dir",
+                    self.scratch.to_str().unwrap(),
+                    "run",
+                    "--tick-secs",
+                    &TICK.to_string(),
+                ])
+                .stdout(out.try_clone()?)
+                .stderr(out)
+                .spawn()?,
+        ))
+    }
+
+    pub(super) fn needs(&self, issue: &str, run: &str) -> Result<bool> {
+        let output = Command::new(self.bin.join("flow-watchdog"))
+            .env_clear()
+            .args(["--state-dir", self.scratch.to_str().unwrap(), "list"])
+            .output()?;
+        check(output.status.success(), "flow-watchdog list failed")?;
+        let rows = String::from_utf8_lossy(&output.stdout);
+        let found = rows
+            .lines()
+            .any(|row| row.contains(issue) && row.contains(run));
+        if found {
+            log(format!("flow-watchdog list: {rows}"))?;
+        }
+        Ok(found)
+    }
+
+    pub(super) fn starts(&self, run: &str) -> Result<usize> {
+        match fs::read_to_string(self.scratch.join("starts")) {
+            Ok(rows) => Ok(rows
+                .lines()
+                .filter(|l| l.split_whitespace().next() == Some(run))
+                .count()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub(super) fn observe_starts(&self, issue: &str) -> Result<(usize, usize)> {
+        log("observing three 15s scheduler ticks after settlement")?;
+        thread::sleep(Duration::from_secs(3 * TICK));
+        let rows = self.runs(issue, true)?;
+        let mut starts = 0;
+        for row in &rows {
+            starts += self.starts(&text(row, "id")?)?;
+        }
+        log(format!(
+            "issue {issue}: command starts={starts}, run rows={}",
+            rows.len()
+        ))?;
+        Ok((starts, rows.len()))
+    }
+
+    pub(super) fn active(&self, issue: &str) -> Result<RunFile> {
+        wait(30, "wrapper process and checked-out agent", || {
+            let rows = self.runs(issue, false)?;
+            for row in &rows {
+                let run = text(row, "id")?;
+                let path = self.scratch.join(format!("runs/{run}.json"));
+                if row["status"] == "running"
+                    && self.scratch.join(format!("claimed-{run}")).is_file()
+                    && path.is_file()
+                {
+                    let file = RunFile::read(&path)?;
+                    check(
+                        file.issue_id == issue
+                            && file.run_id == run
+                            && file.api_url.starts_with(API),
+                        "unexpected run record identity",
+                    )?;
+                    log(format!(
+                        "active {run} wrapper_pid={} pgid={} issue={issue}",
+                        file.wrapper_pid, file.pgid
+                    ))?;
+                    return Ok(Some(file));
+                }
+            }
+            if !rows.is_empty()
+                && rows
+                    .iter()
+                    .all(|r| r["status"] != "running" && r["status"] != "queued")
+            {
+                self.runs(issue, true)?;
+                return Err(fail(
+                    "adapter run ended before the command checked out the issue",
+                ));
+            }
+            Ok(None)
+        })
+    }
+
+    pub(super) fn cleanup(&self) -> Result<()> {
+        let dir = self.scratch.join("runs");
+        if !dir.exists() {
+            return Ok(());
+        }
+        for entry in fs::read_dir(dir)? {
+            let path = entry?.path();
+            if !path
+                .extension()
+                .is_some_and(|ext| ext == "json" || ext == "settled")
+            {
+                continue;
+            }
+            let run = RunFile::read(&path)?;
+            if wrapper_proven(&run)? {
+                terminate(run.wrapper_pid, libc::SIGKILL)?;
+            }
+            if !group_gone(run.pgid)? {
+                let _ = group::stop_verified(run.pgid, &run.group_members)?;
+                wait(10, "scratch agent group cleanup", || {
+                    Ok(group_gone(run.pgid)?.then_some(()))
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn state(&self, issue: &str, record: bool) -> Result<Value> {
+        get(&self.board, &format!("/api/issues/{issue}"), record)
+    }
+
+    pub(super) fn comments(&self, issue: &str, record: bool) -> Result<Value> {
+        get(
+            &self.board,
+            &format!("/api/issues/{issue}/comments"),
+            record,
+        )
+    }
+}
+
+pub(super) fn group_gone(pgid: i32) -> Result<bool> {
+    check(pgid > 1, "invalid scratch group")?;
+    // SAFETY: Signal 0 only probes for a process group.
+    let r = unsafe { libc::kill(-pgid, 0) };
+    if r == 0 {
+        return Ok(false);
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() == Some(libc::ESRCH) {
+        Ok(true)
+    } else {
+        Err(error)
+    }
+}
+
+pub(super) fn wrapper_proven(file: &RunFile) -> Result<bool> {
+    Ok(group::identity(file.wrapper_pid)?
+        .is_some_and(|m| Some(m.start_marker) == file.wrapper_start_marker))
+}
