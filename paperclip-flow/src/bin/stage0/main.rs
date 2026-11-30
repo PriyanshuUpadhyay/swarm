@@ -3,6 +3,7 @@ mod gateway;
 mod lifecycle;
 
 use fixture::{Fixture, Server};
+use lifecycle::Check;
 use paperclip_flow::paperclip::Client;
 use serde_json::{Value, json};
 use std::{
@@ -10,33 +11,42 @@ use std::{
     io::{self, Write},
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
+    process::Command,
     sync::Mutex,
     thread,
     time::{Duration, Instant},
 };
 
-const GATEWAY_CONNECTIONS: [&str; 4] = ["one-read", "one-write", "two-read", "two-write"];
-
-fn gateway_keys() -> [String; 4] {
-    GATEWAY_CONNECTIONS.map(|label| {
-        format!(
-            "{}-{}-{:x}-{}",
-            "synthetic-stage0", label, 8149_u32, "fixture"
-        )
-    })
-}
-
-fn redact(line: &str) -> String {
-    gateway_keys()
-        .iter()
-        .fold(line.to_owned(), |line, key| line.replace(key, "[withheld]"))
-}
-
-const API: &str = "http://127.0.0.1:33561";
-const CHECKS: &[&str] = &["kill", "hang", "restart", "free", "exit0", "gateway"];
+// Keep these ports in sync with checks/loopback.sb and checks/paperclip-config.json.
+const API_PORT: u16 = 33561;
+const POSTGRES_PORT: u16 = 33562;
+const MCP_PORT: u16 = 33563;
+// Keep this tick in sync with SCHEDULER_INTERVAL_MS in checks/run.sh.
 const TICK: u64 = 15;
 const WINDOW: u64 = 300;
 type Result<T> = io::Result<T>;
+
+fn api_url() -> String {
+    format!("http://127.0.0.1:{API_PORT}")
+}
+
+fn checks_script() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("checks/run.sh")
+}
+
+fn contains_secret(data: &[u8], key: &str) -> bool {
+    !key.is_empty() && data.windows(key.len()).any(|w| w == key.as_bytes())
+}
+
+fn secret_in_argv(key: &str) -> bool {
+    env::args_os().any(|arg| contains_secret(arg.as_encoded_bytes(), key))
+}
+
+fn redact(line: &str) -> String {
+    gateway::keys()
+        .iter()
+        .fold(line.to_owned(), |line, key| line.replace(key, "[withheld]"))
+}
 
 fn fail(reason: impl Into<String>) -> io::Error {
     io::Error::other(reason.into())
@@ -88,41 +98,44 @@ fn log(line: impl AsRef<str>) -> Result<()> {
     out.write_all(line.as_bytes())
 }
 
+const RESPONSE_LOG_FIELDS: &[&str] = &[
+    "id",
+    "identifier",
+    "status",
+    "code",
+    "reasonCode",
+    "error",
+    "version",
+    "issueId",
+    "assigneeAgentId",
+    "checkoutRunId",
+    "executionRunId",
+    "exitCode",
+    "signal",
+    "errorCode",
+    "retryOfRunId",
+    "finishedAt",
+    "body",
+    "action",
+    "accepted",
+    "observedRunId",
+    "requestId",
+    "stale",
+    "diagnosis",
+];
+
 fn response_summary(body: &Value) -> Value {
     if let Some(rows) = body.as_array() {
         return json!(rows.iter().map(response_summary).collect::<Vec<_>>());
     }
-    let fields = [
-        "id",
-        "identifier",
-        "status",
-        "code",
-        "reasonCode",
-        "error",
-        "version",
-        "issueId",
-        "assigneeAgentId",
-        "checkoutRunId",
-        "executionRunId",
-        "exitCode",
-        "signal",
-        "errorCode",
-        "retryOfRunId",
-        "finishedAt",
-        "body",
-        "action",
-        "accepted",
-        "observedRunId",
-        "requestId",
-        "stale",
-        "diagnosis",
-    ];
+
     let mut summary = serde_json::Map::new();
-    for name in fields {
+    for &name in RESPONSE_LOG_FIELDS {
         if let Some(value) = body.get(name).filter(|v| !v.is_object() && !v.is_array()) {
             summary.insert(name.into(), value.clone());
         }
     }
+
     if let Some(reason) = body["contextSnapshot"].get("wakeReason") {
         summary.insert("wakeReason".into(), reason.clone());
     }
@@ -145,6 +158,7 @@ fn request(
         };
         log(format!("{method} {path} {shown}"))?;
     }
+
     let response = client.request(method, path, body, headers)?;
     if record {
         log(format!(
@@ -174,53 +188,86 @@ fn get(client: &Client, path: &str, record: bool) -> Result<Value> {
     success(status, val)
 }
 
+fn run_one(root: &Path, name: &str, kind: Check) -> Result<()> {
+    let mut server = Server::new(root)?;
+    let mut fixture = None;
+    let result = (|| {
+        server.start()?;
+        let fixture = fixture.insert(Fixture::new(root, name)?);
+        kind.run(&mut server, fixture, name)
+    })();
+
+    let stop = server.stop();
+    let cleanup = fixture.as_ref().map(Fixture::cleanup).unwrap_or(Ok(()));
+    let scan = if matches!(kind, Check::Gateway) {
+        gateway::scan_logs(&root.join("out"))
+            .and_then(|()| log("scanned out/*.log: no raw synthetic gateway credential found"))
+    } else {
+        Ok(())
+    };
+
+    let mut first_error = None;
+    for (step, outcome) in [
+        ("check", result),
+        ("stop", stop),
+        ("cleanup", cleanup),
+        ("scan", scan),
+    ] {
+        if let Err(error) = outcome {
+            eprintln!("{}", redact(&format!("{name}: {step}: {error}")));
+            first_error.get_or_insert(error);
+        }
+    }
+    first_error.map_or(Ok(()), Err)
+}
+
 fn main_impl() -> Result<()> {
     let args: Vec<_> = env::args().collect();
+    if let [_, option] = args.as_slice()
+        && option == "--list-checks"
+    {
+        let names: Vec<_> = Check::ALL.iter().map(|(name, _)| *name).collect();
+        println!("Available checks: {}", names.join(" "));
+        return Ok(());
+    }
     if let [_, action, mode, scratch, config] = args.as_slice()
         && action == "agent"
     {
         return lifecycle::agent(mode, Path::new(scratch), config);
     }
+
     let [_, mode, root] = args.as_slice() else {
         return Err(fail("use checks/run.sh"));
     };
+    let selected = if mode == "all" {
+        Check::ALL
+    } else if let Some(selected) = Check::ALL.iter().find(|(name, _)| name == mode) {
+        std::slice::from_ref(selected)
+    } else {
+        eprintln!("unknown stage-0 check; see checks/run.sh --help");
+        std::process::exit(2);
+    };
+
     let root = fs::canonicalize(root)?;
     let expected = fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../tmp/stage0"))?;
     check(root == expected, "refusing non-stage-0 state path")?;
-    let names: Vec<&str> = if mode == "all" {
-        CHECKS.to_vec()
-    } else if CHECKS.contains(&mode.as_str()) {
-        vec![mode]
-    } else {
-        return Err(fail("unknown stage-0 check"));
-    };
+    check(
+        Command::new(checks_script())
+            .arg("install")
+            .status()?
+            .success(),
+        "Paperclip install failed; see out/install.log",
+    )?;
     fs::create_dir_all(root.join("out"))?;
+
     let mut failed = false;
-    for name in names {
+    for &(name, kind) in selected {
         let path = root.join(format!("out/{name}.log"));
         let file = fs::File::create(&path)?;
         file.set_permissions(fs::Permissions::from_mode(0o600))?;
         *LOG.lock().unwrap() = Some(path);
-        let verdict = (|| {
-            let mut server = Server::new(&root)?;
-            let mut fixture = None;
-            let result = (|| {
-                server.start()?;
-                fixture = Some(Fixture::new(&root, name)?);
-                lifecycle::run_check(&mut server, fixture.as_ref().unwrap(), name)
-            })();
-            let stop = server.stop();
-            let cleanup = fixture.as_ref().map(Fixture::cleanup).unwrap_or(Ok(()));
-            let scan = if name == "gateway" {
-                gateway::scan_logs(&root.join("out")).and_then(|()| {
-                    log("scanned out/*.log: no raw synthetic gateway credential found")
-                })
-            } else {
-                Ok(())
-            };
-            stop.and(cleanup).and(scan).and(result)
-        })();
-        let verdict = match verdict {
+
+        let verdict = match run_one(&root, name, kind) {
             Ok(()) => format!("PASS {name}"),
             Err(e) => {
                 failed = true;
