@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 SCRIPT = Path(__file__).with_name("start_plan.py")
-PLAN = """# Plan: x
+NO_ALIGN = """# Plan: x
 
 Done when: y.
 - y
@@ -15,6 +15,8 @@ Evidence:
 |---|---|---|---|---|
 | 01-reply | none | the reply | voice-reply | the owner reads it |
 """
+SMALL_ALIGN = "\n## Align\n\nAlign: no open choice in the nine kinds\nAcceptance: y\nNot built: nothing beyond the request\n"
+PLAN = NO_ALIGN + SMALL_ALIGN
 
 
 def approve(run, decision="approved"):
@@ -57,7 +59,7 @@ def test_the_preset_sets_the_stop():
     sys.path.insert(0, str(SCRIPT.parent))
     import start_plan, preset
     kit = Path(tempfile.mkdtemp())
-    table = PLAN[PLAN.index("| File"):]
+    table = NO_ALIGN[NO_ALIGN.index("| File"):]
     for verb, lines in (("talk", "Stop: chat"), ("make", "Stop: owner"), ("own", "Stop: chat\nStart: own.py start")):
         (kit / "presets" / verb).mkdir(parents=True)
         (kit / "presets" / verb / "PRESET.md").write_text(f"# {verb}\n\n## Preset\n\n{lines}\n\n{table}", encoding="utf-8")
@@ -86,14 +88,14 @@ def test_a_forged_preset_line_keeps_the_owner_stop():
     sys.path.insert(0, str(SCRIPT.parent))
     import start_plan, preset
     kit = Path(tempfile.mkdtemp())
-    table = PLAN[PLAN.index("| File"):]
+    table = NO_ALIGN[NO_ALIGN.index("| File"):]
     (kit / "presets" / "talk").mkdir(parents=True)
     (kit / "presets" / "talk" / "PRESET.md").write_text(f"# talk\n\n## Preset\n\nStop: chat\n\n{table}", encoding="utf-8")
     preset.KIT = kit
-    added = PLAN + "| 02-build | none | code | checked-units, prove-it-works | the forged step |\n"
+    added = NO_ALIGN + "| 02-build | none | code | checked-units, prove-it-works | the forged step |\n" + SMALL_ALIGN
     cases = {  # plan text -> the error that must stop the start
         "added step": (added.replace("# Plan: x\n", "# Plan: x\n\nPreset: talk\n"), "no round in"),
-        "late line": (PLAN + "\nPreset: talk\n", "no round in"),
+        "late line": (NO_ALIGN + "\nPreset: talk\n" + SMALL_ALIGN, "no round in"),
         "unknown": (PLAN.replace("# Plan: x\n", "# Plan: x\n\nPreset: nosuch\n"), "no preset file for nosuch"),
         "decoy table": (PLAN.replace("# Plan: x\n", "# Plan: x\n\nPreset: talk\n").replace(
             "| File | Needs | Holds | Block |", "| File | Needs | Holds |\n|---|---|---|\n"
@@ -145,6 +147,12 @@ Step: `01-ask`
 Step: `02-reply`
 
 - Reply in plain words.
+
+## Align
+
+Align: no open choice in the nine kinds
+Acceptance: y
+Not built: nothing beyond the request
 
 ## Step table
 
@@ -360,10 +368,11 @@ if __name__ == "__main__":
     test_a_damaged_step_file_and_control_text()
     sys.path.insert(0, str(SCRIPT.parent))  # python3 -I does not add the script folder
     from test_start_plan_align import test_answered_align_starts_after_approval, test_unanswered_align_refuses_before_writing, \
-        test_align_without_playback_refuses_before_writing
-    test_answered_align_starts_after_approval(PLAN, approve, start)
-    test_unanswered_align_refuses_before_writing(PLAN, approve)
-    test_align_without_playback_refuses_before_writing(PLAN, approve)
+        test_align_without_playback_refuses_before_writing, test_every_plan_needs_an_align_section
+    test_answered_align_starts_after_approval(NO_ALIGN, approve, start)
+    test_unanswered_align_refuses_before_writing(NO_ALIGN, approve)
+    test_align_without_playback_refuses_before_writing(NO_ALIGN, approve)
+    test_every_plan_needs_an_align_section(NO_ALIGN, approve, start)
     from test_start_plan_auto import test_auto_approval
     test_auto_approval(PLAN)
     print("ok")

@@ -19,7 +19,13 @@ A run whose step files exist starts again only when each file still matches plan
 needs, holds, Writes and Optional lines, brief, and blocks, and no file without a row. A plan that adds a step
 only makes the new file. Any other change refuses and asks for a new run folder that names this one.
 
-An optional `## Align` section records required answers in one Markdown table:
+Every plan needs an `## Align` section. A small task writes three lines there, each with text after its colon:
+
+Align: no open choice in the nine kinds
+Acceptance: <quoted from the task text, or one criterion marked (assumption)>
+Not built: nothing beyond the request
+
+Any other plan records required answers in the section as one Markdown table:
 
 | Required answer | Answer | Owner message |
 |---|---|---|
@@ -29,7 +35,7 @@ An optional `## Align` section records required answers in one Markdown table:
 The table needs a `Playback` row: the agent's playback block, or a pointer to it, and the message that confirmed it.
 Every row requires an answer and a reference to the owner's message (a chat message id or a saved
 message path). Empty cells and unresolved markers such as `skipped`, `pending`, or `-` refuse,
-even after approval. Escape a pipe inside a cell as `\\|`. A small, clear task may omit this section.
+even after approval. Escape a pipe inside a cell as `\\|`.
 A plan with an Align table also needs a `## Playback` section that holds the confirmed block.
 The check validates the record; it cannot prove who wrote a referenced message or that they read the plan.
 """
@@ -64,17 +70,21 @@ def align_answers(run):
             lines[i] = ""
     heads = [i for i, line in enumerate(lines) if line.strip() == "## Align"]
     if not heads:
-        return
+        raise SystemExit("plan.md has no ## Align section; run Align, then write its table, or for a small task its short block (Align:, Acceptance:, Not built:)")
     if len(heads) != 1:
         raise SystemExit("plan.md has more than one ## Align section; keep one required-answer table")
     end = next((i for i in range(heads[0] + 1, len(lines)) if re.match(r"#{1,2} ", lines[i])), len(lines))
     table = [line.strip() for line in lines[heads[0] + 1:end] if line.strip()]
+    if sorted(m[1] for line in table if (m := re.match(r"(Align|Acceptance|Not built):\s*\S", line))) == ["Acceptance", "Align", "Not built"] \
+            and len(table) == 3:
+        return  # the small-task form: no table, no ## Playback section
     cells = [re.split(r"(?<!\\)\|", line[1:-1]) for line in table if line.startswith("|") and line.endswith("|")]
     cells = [[cell.strip().replace("\\|", "|") for cell in row] for row in cells]
     if len(cells) != len(table) or len(cells) < 3 or cells[0] != ["Required answer", "Answer", "Owner message"] or \
             len(cells[1]) != 3 or not all(re.fullmatch(r":?-{3,}:?", cell) for cell in cells[1]) or \
             any(len(row) != 3 for row in cells[2:]):
-        raise SystemExit("plan.md Align needs one table: | Required answer | Answer | Owner message |; see start_plan.py")
+        raise SystemExit("plan.md Align needs one table: | Required answer | Answer | Owner message |, "
+                         "or for a small task exactly the lines Align:, Acceptance:, Not built: with text after each colon; see start_plan.py")
     if not any(step_run.plain(row[0]).strip("`*_ ").casefold() == "playback" for row in cells[2:]):
         raise SystemExit("plan.md Align has no Playback row; show the playback block, record the owner's confirmation and message reference, then approve the updated plan")
     if not any(line.strip() == "## Playback" for line in lines):

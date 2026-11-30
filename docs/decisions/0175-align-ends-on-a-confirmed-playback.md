@@ -6,6 +6,7 @@ informed-by:
   - 'owner, 2026-11-30: chose option "b" (playback as the gate, plus a visible checklist)'
   - 'owner, 2026-11-30: "wtf is one accpetence and one exculsion. that does not help with alignment at all"'
   - 'owner, 2026-11-30: "Each assumption line becomes a numbered question with its default, so a yes answers it by number"'
+  - 'owner, 2026-11-30: "Every plan needs an `## Align` section; a small task writes its one short block there"'
   - 'report ~/.swarm/reports/2026-11-30-align-step-gap.md'
   - 'council ~/dotfiles/docs/council/2026-11-11-daily-workflow.md, lines 16 and 29: "Both are unproven."'
   - 'APIV source (kem_glitch reel DgAgLrRAbga, 2026-11-21): alignment ends when "the model can tell you your goal and what you expect in its own words"'
@@ -29,7 +30,9 @@ Align ends on the owner's confirmation of a playback block that the agent writes
 numbered question with its default (owner, 2026-11-30). On a
 code task with an open choice, the nine kinds of choice show as settled (with a source) or as a
 question. `start_plan.py` refuses an `## Align` table with no `Playback` row, and refuses it when `plan.md`
-has no `## Playback` section. A small task, and a
+has no `## Playback` section. Every plan has an `## Align` section, and a small task writes its
+short block there (`Align:`, `Acceptance:`, `Not built:`); `start_plan.py` refuses a plan with no
+`## Align` section. A small task, and a
 research, review, or explain run, show no list of kinds. No rule asks the owner to write an example
 or an exclusion.
 
@@ -37,8 +40,8 @@ or an exclusion.
 
 An agent-written block can lead to a passive `yes`. The `assumption` mark and the eval case
 `hidden-choices` are the guards. No measurement yet shows a better result.
-A plan with an `## Align` table that was approved before this change has no `Playback` row, so `start_plan.py` refuses it until the
-plan gets the row and a new approval.
+A plan that was approved before this change, with no `## Align` section or no `Playback` row, is
+refused by `start_plan.py` until the plan gets them and a new approval.
 
 ## Confirmation
 

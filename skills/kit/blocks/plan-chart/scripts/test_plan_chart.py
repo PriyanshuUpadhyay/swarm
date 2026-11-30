@@ -42,6 +42,12 @@ Evidence:
 | 03-tokens | frame | DESIGN.md tokens | `DESIGN.md` | design-tokens | the dark colors need tokens |
 | 04-build | read, tokens | the page | `web/src/`, `DESIGN.md` | build-site, web-ui-basics | make the change |
 | 05-reply | build | the reply | none | change-review, voice-reply | the owner reads the result |
+
+## Align
+
+Align: no open choice in the nine kinds
+Acceptance: y
+Not built: nothing beyond the request
 """ + ledger()
 
 

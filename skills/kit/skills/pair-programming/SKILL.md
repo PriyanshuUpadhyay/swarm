@@ -132,7 +132,8 @@ For a standalone pair, keep the A-lines and the confirmed block in its task file
 
 Small task. When, after reading the code, no direction-changing choice is open, Align is one short
 block in the same reply as the behavior list, with no question round and no line per kind. A plan
-for such a task omits the `## Align` section and keeps its existing acceptance result and scope:
+for such a task writes this block as its `## Align` section, with no table and no `## Playback`
+section. `start_plan.py` refuses a plan with no `## Align` section:
 
 ```
 Align: no open choice in the nine kinds

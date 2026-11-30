@@ -23,6 +23,8 @@ Acceptance: submit an empty name; see a required-name error.
 
 """
 
+SMALL = "## Align\n\nAlign: no open choice in the nine kinds\nAcceptance: submit an empty name; see an error.\nNot built: nothing beyond the request\n"
+
 
 def test_answered_align_starts_after_approval(plan, approve, start):
     with tempfile.TemporaryDirectory() as folder:
@@ -96,4 +98,41 @@ def test_align_without_playback_refuses_before_writing(plan, approve):
 
         assert out.returncode == 1, (out.stdout, out.stderr)
         assert "plan.md has no ## Playback section" in out.stderr, out.stderr
+        assert not (run / "01-reply.md").exists()
+
+
+def test_every_plan_needs_an_align_section(plan, approve, start):
+    with tempfile.TemporaryDirectory() as folder:
+        run = Path(folder)
+        (run / "plan.md").write_text(plan, encoding="utf-8")
+
+        approve(run)
+
+        out = subprocess.run([sys.executable, "-I", SCRIPT, run], capture_output=True, text=True)
+
+        assert out.returncode == 1, (out.stdout, out.stderr)
+        assert "plan.md has no ## Align section" in out.stderr, out.stderr
+        assert not (run / "01-reply.md").exists()
+
+    with tempfile.TemporaryDirectory() as folder:
+        run = Path(folder)
+        (run / "plan.md").write_text(plan + "\n" + SMALL, encoding="utf-8")
+
+        approve(run)
+
+        out = start(run)
+
+        assert out.returncode == 0, out.stderr
+        assert (run / "01-reply.md").exists()
+
+    with tempfile.TemporaryDirectory() as folder:
+        run = Path(folder)
+        (run / "plan.md").write_text(plan + "\n" + SMALL.replace("Acceptance:", "Result:"), encoding="utf-8")
+
+        approve(run)
+
+        out = subprocess.run([sys.executable, "-I", SCRIPT, run], capture_output=True, text=True)
+
+        assert out.returncode == 1, (out.stdout, out.stderr)
+        assert "needs one table" in out.stderr and "Acceptance:" in out.stderr, out.stderr
         assert not (run / "01-reply.md").exists()
