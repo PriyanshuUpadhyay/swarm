@@ -31,12 +31,19 @@ pub fn unix_secs() -> u64 {
         .as_secs()
 }
 
+pub fn dir(state: &Path) -> PathBuf {
+    state.join("runs")
+}
+
+pub fn path(state: &Path, run_id: &str) -> io::Result<PathBuf> {
+    let run_id = path_id(run_id)?;
+    Ok(dir(state).join(format!("{run_id}.json")))
+}
+
 impl RunFile {
     pub fn write(&self, state: &Path) -> io::Result<PathBuf> {
-        path_id(&self.run_id)?;
-        let runs = state.join("runs");
-        fs::create_dir_all(&runs)?;
-        let path = runs.join(format!("{}.json", self.run_id));
+        let path = path(state, &self.run_id)?;
+        fs::create_dir_all(dir(state))?;
 
         let group_members: Vec<_> = self
             .group_members
