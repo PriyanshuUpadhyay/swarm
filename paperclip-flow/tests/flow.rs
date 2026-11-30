@@ -99,9 +99,9 @@ fn serve_request(stream: &mut TcpStream) -> Request {
     let status = if line.starts_with("PATCH ")
         && body["status"] == "blocked"
         && (body["unblockDescriptor"]["owner"] != json!({ "agentId": "agent-A" })
-            || !body["unblockDescriptor"]["action"]
+            || body["unblockDescriptor"]["action"]
                 .as_str()
-                .is_some_and(|text| !text.is_empty()))
+                .is_none_or(str::is_empty))
     {
         "422 Unprocessable Content"
     } else {
