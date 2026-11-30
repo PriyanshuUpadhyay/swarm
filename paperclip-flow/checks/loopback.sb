@@ -1,13 +1,11 @@
 (version 1)
 (allow default)
 (deny network*)
-; Keep these addresses in sync with paperclip-config.json, run.sh and
-; src/bin/stage0/main.rs.
-(define paperclip "localhost:33561")
-(define postgres "localhost:33562")
-(define fake-mcp "localhost:33563")
-(define telemetry "localhost:33564")
-(define spare "localhost:33565")
+(define paperclip (param "API_ADDRESS"))
+(define postgres (param "POSTGRES_ADDRESS"))
+(define fake-mcp (param "MCP_ADDRESS"))
+(define telemetry (param "TELEMETRY_ADDRESS"))
+(define spare (param "SPARE_ADDRESS"))
 (allow network-bind network-inbound
     (local ip paperclip) (local ip postgres) (local ip fake-mcp)
     (local ip telemetry) (local ip spare))

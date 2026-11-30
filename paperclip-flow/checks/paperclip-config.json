@@ -7,7 +7,7 @@
   "database": {
     "mode": "embedded-postgres",
     "embeddedPostgresDataDir": "@ROOT@/data/instances/default/db",
-    "embeddedPostgresPort": 33562,
+    "embeddedPostgresPort": "@POSTGRES_PORT@",
     "backup": {
       "enabled": false,
       "dir": "@ROOT@/data/instances/default/backup"
@@ -15,13 +15,13 @@
   },
   "logging": {
     "mode": "file",
-    "logDir": "@ROOT@/data/instances/default/logs"
+    "logDir": "@LOG_DIR@"
   },
   "server": {
     "deploymentMode": "local_trusted",
     "exposure": "private",
     "bind": "loopback",
-    "port": 33561,
+    "port": "@API_PORT@",
     "serveUi": false
   },
   "storage": {

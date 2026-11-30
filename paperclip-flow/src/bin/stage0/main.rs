@@ -9,25 +9,58 @@ use serde_json::{Value, json};
 use std::{
     env, fs,
     io::{self, Write},
+    num::NonZeroU16,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
+    str::FromStr,
     sync::Mutex,
     thread,
     time::{Duration, Instant},
 };
 
-// Keep these ports in sync with checks/loopback.sb and checks/paperclip-config.json.
-const API_PORT: u16 = 33561;
-const POSTGRES_PORT: u16 = 33562;
-const MCP_PORT: u16 = 33563;
-// Keep this tick in sync with SCHEDULER_INTERVAL_MS in checks/run.sh.
-const TICK: u64 = 15;
+const API_PORT_ENV: &str = "STAGE0_API_PORT";
 const WINDOW: u64 = 300;
 type Result<T> = io::Result<T>;
 
-fn api_url() -> String {
-    format!("http://127.0.0.1:{API_PORT}")
+#[derive(Clone, Copy)]
+struct Settings {
+    api_port: u16,
+    postgres_port: u16,
+    mcp_port: u16,
+    tick_secs: u64,
+}
+
+impl Settings {
+    fn load() -> Result<Self> {
+        let tick_ms: u32 = setting("STAGE0_SCHEDULER_INTERVAL_MS")?;
+        check(
+            tick_ms > 0 && tick_ms.is_multiple_of(1000),
+            "scheduler interval must be a positive number of whole seconds for flow-watchdog",
+        )?;
+
+        Ok(Self {
+            api_port: port(API_PORT_ENV)?,
+            postgres_port: port("STAGE0_POSTGRES_PORT")?,
+            mcp_port: port("STAGE0_MCP_PORT")?,
+            tick_secs: u64::from(tick_ms / 1000),
+        })
+    }
+}
+
+fn setting<T: FromStr>(name: &str) -> Result<T> {
+    env::var(name)
+        .map_err(|_| fail(format!("missing {name}; use checks/run.sh")))?
+        .parse()
+        .map_err(|_| fail(format!("invalid {name}; use checks/run.sh")))
+}
+
+fn port(name: &str) -> Result<u16> {
+    setting::<NonZeroU16>(name).map(NonZeroU16::get)
+}
+
+fn api_url(port: u16) -> String {
+    format!("http://127.0.0.1:{port}")
 }
 
 fn checks_script() -> PathBuf {
@@ -78,7 +111,10 @@ fn wait<T>(seconds: u64, what: &str, mut until: impl FnMut() -> Result<Option<T>
         }
         thread::sleep(Duration::from_millis(250));
     }
-    Err(fail(format!("timed out waiting for {what} ({seconds}s)")))
+    Err(io::Error::new(
+        io::ErrorKind::TimedOut,
+        format!("timed out waiting for {what} ({seconds}s)"),
+    ))
 }
 
 static LOG: Mutex<Option<PathBuf>> = Mutex::new(None);
@@ -188,20 +224,26 @@ fn get(client: &Client, path: &str, record: bool) -> Result<Value> {
     success(status, val)
 }
 
-fn run_one(root: &Path, name: &str, kind: Check) -> Result<()> {
-    let mut server = Server::new(root)?;
+fn run_one(root: &Path, name: &str, kind: Check, settings: Settings) -> Result<()> {
+    let mut server = Server::new(root, settings)?;
     let mut fixture = None;
     let result = (|| {
         server.start()?;
-        let fixture = fixture.insert(Fixture::new(root, name)?);
+        let fixture = fixture.insert(Fixture::new(root, name, settings)?);
         kind.run(&mut server, fixture, name)
     })();
 
     let stop = server.stop();
     let cleanup = fixture.as_ref().map(Fixture::cleanup).unwrap_or(Ok(()));
     let scan = if matches!(kind, Check::Gateway) {
-        gateway::scan_logs(&root.join("out"))
-            .and_then(|()| log("scanned out/*.log: no raw synthetic gateway credential found"))
+        let server_logs = env::var_os("STAGE0_SERVER_LOG_DIR")
+            .map(PathBuf::from)
+            .ok_or_else(|| fail("missing STAGE0_SERVER_LOG_DIR; use checks/run.sh"));
+        server_logs
+            .and_then(|dir| gateway::scan_logs(&root.join("out"), &dir))
+            .and_then(|()| {
+                log("scanned out/*.log and Paperclip's log directory: no raw synthetic gateway credential found")
+            })
     } else {
         Ok(())
     };
@@ -221,15 +263,34 @@ fn run_one(root: &Path, name: &str, kind: Check) -> Result<()> {
     first_error.map_or(Ok(()), Err)
 }
 
+fn list_checks() {
+    let names: Vec<_> = Check::ALL.iter().map(|(name, _)| *name).collect();
+    println!("Available checks: {}", names.join(" "));
+}
+
+fn usage() {
+    println!("Usage: stage0 all|<check> SCRATCH_ROOT");
+    println!("Run checks/run.sh to set up the scratch environment.");
+    list_checks();
+}
+
 fn main_impl() -> Result<()> {
     let args: Vec<_> = env::args().collect();
-    if let [_, option] = args.as_slice()
-        && option == "--list-checks"
-    {
-        let names: Vec<_> = Check::ALL.iter().map(|(name, _)| *name).collect();
-        println!("Available checks: {}", names.join(" "));
-        return Ok(());
+
+    if let [_, option] = args.as_slice() {
+        match option.as_str() {
+            "--help" | "-h" => {
+                usage();
+                return Ok(());
+            }
+            "--list-checks" => {
+                list_checks();
+                return Ok(());
+            }
+            _ => {}
+        }
     }
+
     if let [_, action, mode, scratch, config] = args.as_slice()
         && action == "agent"
     {
@@ -251,6 +312,8 @@ fn main_impl() -> Result<()> {
     let root = fs::canonicalize(root)?;
     let expected = fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../tmp/stage0"))?;
     check(root == expected, "refusing non-stage-0 state path")?;
+    let settings = Settings::load()?;
+
     check(
         Command::new(checks_script())
             .arg("install")
@@ -267,7 +330,7 @@ fn main_impl() -> Result<()> {
         file.set_permissions(fs::Permissions::from_mode(0o600))?;
         *LOG.lock().unwrap() = Some(path);
 
-        let verdict = match run_one(&root, name, kind) {
+        let verdict = match run_one(&root, name, kind, settings) {
             Ok(()) => format!("PASS {name}"),
             Err(e) => {
                 failed = true;

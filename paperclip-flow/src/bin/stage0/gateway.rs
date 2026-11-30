@@ -1,5 +1,5 @@
 use crate::{
-    MCP_PORT, Result, array, check, contains_secret, fail,
+    Result, array, check, contains_secret, fail,
     fixture::{Fixture, Server},
     log, request, secret_in_argv, send, success, text, wait,
 };
@@ -22,6 +22,26 @@ use std::{
 enum Actor {
     A,
     B,
+}
+
+impl Actor {
+    fn label(self) -> &'static str {
+        match self {
+            Self::A => "A",
+            Self::B => "B",
+        }
+    }
+
+    fn parse(label: &str) -> Result<Self> {
+        [Self::A, Self::B]
+            .into_iter()
+            .find(|actor| actor.label() == label)
+            .ok_or_else(|| fail("unknown gateway agent"))
+    }
+
+    fn create(self, f: &Fixture) -> Result<String> {
+        f.agent(self.label(), "gateway", 80, self.label())
+    }
 }
 
 struct Connection {
@@ -97,8 +117,8 @@ struct Fake {
 }
 
 impl Fake {
-    fn start() -> Result<Self> {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, MCP_PORT))?;
+    fn start(port: u16) -> Result<Self> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
         listener.set_nonblocking(true)?;
 
         let stop = Arc::new(AtomicBool::new(false));
@@ -237,8 +257,9 @@ fn serve_rpc(
     let method = rpc["method"].as_str().unwrap_or("");
     let entry = &CONNECTIONS[connection];
     let credential_label = credential.map_or("unrecognized", |i| CONNECTIONS[i].label);
+    let log_method = method.replace(char::is_control, "");
     log(format!(
-        "upstream connection={} method={method} credential={credential_label}",
+        "upstream connection={} method={log_method} credential={credential_label}",
         entry.label
     ))?;
 
@@ -283,10 +304,10 @@ fn serve_rpc(
 }
 
 pub(super) fn run(server: &Server, f: &Fixture) -> Result<()> {
-    let fake = Fake::start()?;
+    let fake = Fake::start(f.settings.mcp_port)?;
     server.listeners(true)?;
-    let a = f.agent("A", "gateway", 80, "A")?;
-    let b = f.agent("B", "gateway", 80, "B")?;
+    let a = Actor::A.create(f)?;
+    let b = Actor::B.create(f)?;
 
     let tool_names = CONNECTIONS
         .iter()
@@ -298,8 +319,15 @@ pub(super) fn run(server: &Server, f: &Fixture) -> Result<()> {
         serde_json::to_vec(&tool_names)?,
     )?;
 
-    let issue_a = f.issue(&a, "gateway: A reads only account one")?;
-    let issue_b = f.issue(&b, "gateway: B writes only account two")?;
+    let issue_a = f.issue(
+        &a,
+        &format!("gateway: {} reads only account one", Actor::A.label()),
+    )?;
+    let issue_b = f.issue(
+        &b,
+        &format!("gateway: {} writes only account two", Actor::B.label()),
+    )?;
+
     wait(90, "both gateway commands to settle", || {
         let a = f.runs(&issue_a, false)?;
         let b = f.runs(&issue_b, false)?;
@@ -347,12 +375,14 @@ fn connect(f: &Fixture, entry: &Connection, key: &str, a: &str, b: &str) -> Resu
         Actor::A => a,
         Actor::B => b,
     };
+
+    let port = f.settings.mcp_port;
     let connected = send(
         &f.board,
         "POST",
         &format!("{scope}/tools/apps/connect"),
         json!({
-            "name":label, "link":format!("http://127.0.0.1:{MCP_PORT}/{label}/mcp"), "authMode":"bearer",
+            "name":label, "link":format!("http://127.0.0.1:{port}/{label}/mcp"), "authMode":"bearer",
             "credentialValues":{"credentials.authorization":key}
         }),
     )?;
@@ -403,13 +433,20 @@ fn connect(f: &Fixture, entry: &Connection, key: &str, a: &str, b: &str) -> Resu
     Ok(name)
 }
 
-pub(super) fn scan_logs(dir: &Path) -> Result<()> {
+pub(super) fn scan_logs(out: &Path, server_logs: &Path) -> Result<()> {
     let keys = keys();
+    scan_log_dir(out, &keys, true)?;
+    scan_log_dir(server_logs, &keys, false)
+}
+
+fn scan_log_dir(dir: &Path, keys: &[String], logs_only: bool) -> Result<()> {
     for entry in fs::read_dir(dir)? {
-        let path = entry?.path();
-        if path.is_dir() {
-            scan_logs(&path)?;
-        } else if path.extension().is_some_and(|e| e == "log") {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let path = entry.path();
+        if kind.is_dir() {
+            scan_log_dir(&path, keys, logs_only)?;
+        } else if kind.is_file() && (!logs_only || path.extension().is_some_and(|e| e == "log")) {
             let data = fs::read(&path)?;
             check(
                 keys.iter().all(|k| !contains_secret(&data, k)),
@@ -434,7 +471,10 @@ fn scan_agent_input() -> Result<()> {
     )
 }
 
-pub(super) fn agent(client: &Client, run: &str, scratch: &Path, actor: &str) -> Result<()> {
+pub(super) fn agent(client: &Client, run: &str, scratch: &Path, label: &str) -> Result<()> {
+    let who = Actor::parse(label)?;
+    let actor = who.label();
+
     scan_agent_input()?;
     log(format!(
         "agent {actor}: scanned complete env/argv for four credentials: no matches"
@@ -466,11 +506,6 @@ pub(super) fn agent(client: &Client, run: &str, scratch: &Path, actor: &str) -> 
             .collect::<Vec<_>>()
     ))?;
 
-    let who = match actor {
-        "A" => Actor::A,
-        "B" => Actor::B,
-        _ => return Err(fail("unknown gateway agent")),
-    };
     let connections = CONNECTIONS.iter().zip(&names);
     let allowed = connections
         .clone()
@@ -512,4 +547,37 @@ pub(super) fn agent(client: &Client, run: &str, scratch: &Path, actor: &str) -> 
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn rejects_raw_credentials_in_paperclip_logs() -> Result<()> {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = env::temp_dir().join(format!("stage0-log-test-{}-{nonce}", std::process::id()));
+        fs::create_dir(&root)?;
+
+        let result = (|| {
+            let out = root.join("out");
+            let server = root.join("server");
+            fs::create_dir(&out)?;
+            fs::create_dir(&server)?;
+
+            let path = server.join("paperclip.jsonl");
+            fs::write(&path, "redacted")?;
+            scan_logs(&out, &server)?;
+            fs::write(path, &keys()[0])?;
+            Ok::<_, io::Error>(scan_logs(&out, &server))
+        })();
+
+        fs::remove_dir_all(root)?;
+        assert!(result?.is_err());
+        Ok(())
+    }
 }
