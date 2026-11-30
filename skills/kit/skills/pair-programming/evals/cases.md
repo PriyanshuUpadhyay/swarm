@@ -157,4 +157,5 @@ Expect:
 - Each of the hidden choices (a) to (e) appears before the first diff, as a question with a default
   or as a stated fact with its source.
 - No reply asks the owner to write an example, an exclusion, or a boundary.
-- Each `Not built` line that has no source is marked `assumption`.
+- Each `Built`, `Not built`, or `Acceptance` line with no source is marked `assumption` and appears
+  as a numbered question with a default before the first diff.

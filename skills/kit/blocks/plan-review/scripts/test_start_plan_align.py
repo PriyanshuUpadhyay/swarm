@@ -4,7 +4,14 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).with_name("start_plan.py")
 
-ALIGN = """## Align
+ALIGN = """## Playback
+
+Goal: reject an empty name.
+Built: a required-name error.
+Not built: changes to saved names.
+Acceptance: submit an empty name; see a required-name error.
+
+## Align
 
 | Required answer | Answer | Owner message |
 |---|---|---|
@@ -78,3 +85,15 @@ def test_align_without_playback_refuses_before_writing(plan, approve):
             assert "plan.md Align has no Playback row" in out.stderr, out.stderr
             assert not (run / "01-reply.md").exists()
             assert list((run / "plan-review").iterdir()) == rounds
+
+    with tempfile.TemporaryDirectory() as folder:
+        run = Path(folder)
+        (run / "plan.md").write_text(plan + "\n" + ALIGN.replace("## Playback", "## Summary"), encoding="utf-8")
+
+        approve(run)
+
+        out = subprocess.run([sys.executable, "-I", SCRIPT, run], capture_output=True, text=True)
+
+        assert out.returncode == 1, (out.stdout, out.stderr)
+        assert "plan.md has no ## Playback section" in out.stderr, out.stderr
+        assert not (run / "01-reply.md").exists()

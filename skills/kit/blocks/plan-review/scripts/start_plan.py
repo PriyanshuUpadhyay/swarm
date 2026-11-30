@@ -30,6 +30,7 @@ The table needs a `Playback` row: the agent's playback block, or a pointer to it
 Every row requires an answer and a reference to the owner's message (a chat message id or a saved
 message path). Empty cells and unresolved markers such as `skipped`, `pending`, or `-` refuse,
 even after approval. Escape a pipe inside a cell as `\\|`. A small, clear task may omit this section.
+A plan with an Align table also needs a `## Playback` section that holds the confirmed block.
 The check validates the record; it cannot prove who wrote a referenced message or that they read the plan.
 """
 
@@ -74,8 +75,10 @@ def align_answers(run):
             len(cells[1]) != 3 or not all(re.fullmatch(r":?-{3,}:?", cell) for cell in cells[1]) or \
             any(len(row) != 3 for row in cells[2:]):
         raise SystemExit("plan.md Align needs one table: | Required answer | Answer | Owner message |; see start_plan.py")
-    if not any(step_run.plain(row[0]).strip("`* ").casefold() == "playback" for row in cells[2:]):
+    if not any(step_run.plain(row[0]).strip("`*_ ").casefold() == "playback" for row in cells[2:]):
         raise SystemExit("plan.md Align has no Playback row; show the playback block, record the owner's confirmation and message reference, then approve the updated plan")
+    if not any(line.strip() == "## Playback" for line in lines):
+        raise SystemExit("plan.md has no ## Playback section; write the confirmed playback block under that heading, then approve the updated plan")
     unresolved = {"", "-", "skip", "skipped", "pending", "unanswered", "tbd"}
     for row in cells[2:]:
         label = step_run.plain(row[0]) or "unnamed answer"

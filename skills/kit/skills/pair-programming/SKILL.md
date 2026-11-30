@@ -72,13 +72,16 @@ Not built: <one line per boundary, each with its source, or marked `assumption`>
 Acceptance: <a short list of criteria, each a start state, an action, and an expected result>
 ```
 
-- A `Not built` line names the request text, an A-line, or the code that sets the boundary. A
-  boundary that the agent infers is marked `assumption`, so the user sees what to correct.
-- Quote an acceptance criterion from the task text when it states one. Each criterion is a result
-  that Verify can run.
+- Each `Built`, `Not built`, and `Acceptance` line names its source (the request text, an A-line, or
+  the code), or is marked `assumption` when the agent infers it.
+- Each `assumption` line is also a numbered question in the round, with the line as its default, so
+  a `yes` answers it by number and the user sees what they accept.
+- Quote an acceptance criterion from the task text when it states one. A criterion that the agent
+  writes is marked `assumption`. Each criterion is a result that Verify can run.
 - The user confirms or corrects the block in the same reply as the answers; it needs no turn of
-  its own. A `yes` to the round confirms it. When an answer changes the block, show the changed
-  block with the behavior list or in the plan, and the approval of that covers it.
+  its own. A `yes` to the round confirms it and takes the default of each numbered question. When
+  an answer changes the block, show the changed block with the behavior list or in the plan, and
+  the approval of that covers it.
 - A research, review, or explain run has no behavior list, so its block is `Goal:`, `Answers:`
   (the questions the result answers), and `Not covered:`.
 
@@ -120,14 +123,15 @@ For a plan, write the confirmed block under a `## Playback` heading in `plan.md`
 the docstring of `blocks/plan-review/scripts/start_plan.py`. Its `Playback` row holds the `Goal`
 line, a pointer to `## Playback`, and the message in which the owner confirmed or corrected the
 block.
-`start_plan.py` refuses an Align table with no `Playback` row. The `Owner message` cells point to
+`start_plan.py` refuses an Align table with no `Playback` row, and also when `plan.md` has no
+`## Playback` heading. The `Owner message` cells point to
 chat message ids or saved owner messages. Keep open choices in that table until the owner answers.
 Then show that version for approval through `blocks/plan-review/SKILL.md`. Run
 `python3 -I <kit root>/blocks/plan-review/scripts/start_plan.py <run>` to start it.
 For a standalone pair, keep the A-lines and the confirmed block in its task file.
 
 Small task. When, after reading the code, no direction-changing choice is open, Align is one short
-block in the same reply as the behavior list, with no question round and no list of kinds. A plan
+block in the same reply as the behavior list, with no question round and no line per kind. A plan
 for such a task omits the `## Align` section and keeps its existing acceptance result and scope:
 
 ```
@@ -137,7 +141,7 @@ Not built: nothing beyond the request
 ```
 
 Quote `Acceptance:` from the task text when it states a result; write one criterion in your own
-words when it states none. The owner's approval of the behavior list accepts the block.
+words, marked `(assumption)`, when it states none. The owner's approval of the behavior list accepts the block.
 
 ## Plan first, short
 

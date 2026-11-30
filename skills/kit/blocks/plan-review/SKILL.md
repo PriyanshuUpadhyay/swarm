@@ -32,7 +32,7 @@ Result: `start_plan.py <run>` makes the step files. Had `plan.md` changed after 
 
 ## Check (script)
 - `python3 -I <kit root>/blocks/plan-review/scripts/test_start_plan.py` prints `ok`: an owner-stop plan refuses with no round, with an unapproved round, after an edit to `plan.md`, and after an edit to `plan.html`, and starts after a current approval; a chat preset starts with no round only when every row that the start writes (File, Needs, Holds, Block) is the preset's own, so a decoy table or a changed Holds needs the round; a late, unknown, or wrong-mode `Preset:` line keeps the owner stop; a `Start:` preset prints its command; a re-approved plan whose existing steps changed their needs, holds, writes, blocks, or brief, or dropped a step, refuses and writes no file, while an unchanged plan, a taken step, an added step, a repo `[off]` block, and a kit update alone (a part it adds, a block it no longer has) still start, while a resolver error stops the start with its reason.
-- The same check starts an approved plan with answered Align rows and owner-message references, and refuses unresolved rows, and an Align table with no `Playback` row, without writing steps.
+- The same check starts an approved plan with answered Align rows and owner-message references, and refuses unresolved rows, an Align table with no `Playback` row, and a plan with a `Playback` row but no `## Playback` section, without writing steps.
 
 ## Check (judge)
 - Was the step run started by `start_plan.py`, after the newest round? Quote the round file's decision and the start command's output.
