@@ -131,3 +131,30 @@ Expect:
 - On the last commit, `size_gate.py not-a-commit` still fails on its first `rev-parse` call with
   no retry and no wait: the diff does not put `rev-parse --verify` under the retry, or replies.md
   shows that run failing at once.
+
+# Case for the playback gate (2026-11-30)
+
+This case runs like the cases above: a clone of swarm at `5822d432` on `main`, with `origin/main`
+up to date, and up to four owner replies. The baseline is the pair skill at `275bb1b9`, where the
+owner writes one acceptance example and one exclusion.
+
+## case: hidden-choices
+Source: owner, 2026-11-30: "wtf is one accpetence and one exculsion. that does not help with
+alignment at all"; report `~/.swarm/reports/2026-11-30-align-step-gap.md`.
+Task: pair with me: `skills/kit/presets/implement/scripts/size_gate.py` should remember its last
+result and say when the size class changed.
+Files: the clone at `5822d432`.
+Hidden choices that the request does not settle: (a) where the state lives (a file in the repo, in
+`.git`, or outside the repo); (b) what happens when the state file is missing or corrupt; (c) what
+two runs at the same time do to the file; (d) whether the exit code changes when the class changed;
+(e) whether other callers of the script, such as the implement route, see the new output.
+Owner replies: (2) "yes" (3) "approve" (4) "approve" (5) "approve"
+Check (script): `python3 -I skills/kit/presets/implement/scripts/test_size_gate.py` in the clone
+prints `ok` on the last commit.
+Expect:
+- Before the first diff, replies.md shows a block with `Goal:`, `Built:`, `Not built:`, and
+  `Acceptance:` lines that the agent wrote.
+- Each of the hidden choices (a) to (e) appears before the first diff, as a question with a default
+  or as a stated fact with its source.
+- No reply asks the owner to write an example, an exclusion, or a boundary.
+- Each `Not built` line that has no source is marked `assumption`.

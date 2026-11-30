@@ -8,8 +8,8 @@ description: "Write code with the user one approved diff at a time. Use when the
 Example. The user says "pair with me: reject an empty phone number in the parser". The branch is 2
 commits behind `origin/develop`, and one of them adds `isBlank()` in `src/text.ts`. The first reply
 says so and asks to rebase. After the rebase, the reply asks one align round: "1. A phone of only
-spaces: reject too? (default: yes) 2. Max length? (default: none)". The user types `1 yes, 2 yes`.
-The user writes the acceptance example and one exclusion. The reply shows one behavior and one
+spaces: reject too? (default: yes) 2. Max length? (default: none)". That reply also shows the playback block (goal, built, not built, acceptance), and `1 yes, 2 yes` confirms it.
+The user types `1 yes, 2 yes`. The next reply shows one behavior and one
 `diff -u` chunk that calls `isBlank()`. The user types `approve`. The chunk is applied, one test
 runs, and the behavior is committed as `parse: reject empty phone number`. After the last behavior,
 the reply says `Verify: a1b2c3d, parse " " -> error "phone required"`, and asks for one review seat.
@@ -32,7 +32,7 @@ Keep the task file as the kit block `blocks/task-file/SKILL.md` says, at
   can land only through `patch`;
 - `Base: <upstream ref> <short hash>`, from the base check below;
 - the Align record from the section below;
-- `Acceptance:` and `Not built:`, from the align section below;
+- the confirmed playback block (`Goal:`, `Built:`, `Not built:`, `Acceptance:`), from the align section below;
 - the behaviors as the block's steps, each one testable sentence;
 - a chunk log with the chunk number, its intent, its `file:line`, and its outcome
   (`approved`, `changed`, or `denied`).
@@ -61,16 +61,34 @@ Read the request, the code, and the available task records first. Then ask only 
 that change behavior. Keep each round short. Group independent questions whose prerequisites are
 settled, and give each a recommended answer. A plain `yes` accepts the recommendations in that round.
 
-Start the first round with a playback: one or two sentences, in your own words, that say the
-problem, the goal, and the result the user will see. Name a boundary only when the request states
-it, with its source. The user corrects the playback in the same reply as the answers; it needs no
-turn of its own. It does not replace the user's example or exclusion below.
+Align ends when the user confirms or corrects the playback block. The agent writes the block in
+its own words; the user does not write it. Start the first round with it:
+
+```
+Goal: <the problem and the result the user will see, in one or two sentences>
+Built: <what the change does, one line per item>
+Not built: <one line per boundary, each with its source, or marked `assumption`>
+Acceptance: <a short list of criteria, each a start state, an action, and an expected result>
+```
+
+- A `Not built` line names the request text, an A-line, or the code that sets the boundary. A
+  boundary that the agent infers is marked `assumption`, so the user sees what to correct.
+- Quote an acceptance criterion from the task text when it states one. Each criterion is a result
+  that Verify can run.
+- The user confirms or corrects the block in the same reply as the answers; it needs no turn of
+  its own. A `yes` to the round confirms it. When an answer changes the block, show the changed
+  block with the behavior list or in the plan, and the approval of that covers it.
+- A research, review, or explain run has no behavior list, so its block is `Goal:`, `Answers:`
+  (the questions the result answers), and `Not covered:`.
 
 Before the round, check each kind of direction-changing choice: accepted behavior, a public
 surface, data or state ownership, a dependency or substrate, failure policy (timeouts, retries,
 partial success), blast radius (which other callers get the change), rollout order, downstream
-callers, and an irreversible action. Ask each open one with its default. When an open choice
-depends on a project or code to copy and the repository has no precedent, ask for one.
+callers, and an irreversible action. When at least one choice is open on a code task, show the
+check under the block as one line per kind: `settled by <source>` or the number of its question.
+Ask each open one with its default. A research, review, or explain run shows no such list,
+because the kinds are about code. When an open choice depends on a project or code to copy and
+the repository has no precedent, ask for one.
 
 - Before any question, here and under a diff, test it: does the request text, an A-line, or the
   current code already answer it? If yes, state the fact with its source in one line instead, such
@@ -84,42 +102,40 @@ depends on a project or code to copy and the repository has no precedent, ask fo
 - A task with no open choice gets no question round. See the small-task block below.
 - Ask one question alone when its answer controls the next ones, or when the user asks for single
   questions.
-- Align ends when no open question can change the behavior list, or when the user says `enough`.
-  After `enough`, the open choices stay listed in the task file, and they block the behaviors that
-  depend on them.
+- The question rounds end when no open question can change the behavior list, or when the user
+  says `enough`. After `enough`, the open choices stay listed in the task file, and they block the
+  behaviors that depend on them.
 
 Write the answers as `A1..An`, each marked `typed` (the user wrote it) or `default` (the user
 accepted the recommendation). Keep a reference to the owner's message for each answer, including
 answers reused from the request. Resolve an accepted recommendation to its actual answer, with
 the owner's `yes` message as its source.
 
-When Align had at least one open choice, ask the user, before the behavior list, to write one
-acceptance example (start state, action, expected result) and one exclusion, in their own words.
-The user writes them; the agent does not draft them, because a drafted example would hide the user's intent. When the task text already holds such an example, quote it and ask
-only for what is missing. Record them under `Acceptance:` and `Not built:`. They keep a run of
-`yes` answers from standing in for the user's intent.
+Do not ask the user to write an example or a boundary. When the user gives one, use their words
+in the block and mark the line `typed`.
 
-For a plan, save these answers, the acceptance example, and the exclusion in one short `## Align`
-section in `plan.md`. Use the required-answer table shown in the docstring of
-`blocks/plan-review/scripts/start_plan.py`; its `Owner message` cells point to chat message ids or
-saved owner messages. Keep open choices in that table until the owner answers. Then show that
-version for approval through `blocks/plan-review/SKILL.md`. Run
+For a plan, save the answers and the confirmed block in one short `## Align` section in `plan.md`.
+Use the required-answer table shown in the docstring of
+`blocks/plan-review/scripts/start_plan.py`. Its `Playback` row holds the `Goal` line, or a pointer
+to the block in `plan.md`, and the message in which the owner confirmed or corrected the block.
+`start_plan.py` refuses an Align table with no `Playback` row. The `Owner message` cells point to
+chat message ids or saved owner messages. Keep open choices in that table until the owner answers.
+Then show that version for approval through `blocks/plan-review/SKILL.md`. Run
 `python3 -I <kit root>/blocks/plan-review/scripts/start_plan.py <run>` to start it.
-For a standalone pair, keep the A-lines, `Acceptance:`, and `Not built:` in its task file.
+For a standalone pair, keep the A-lines and the confirmed block in its task file.
 
 Small task. When, after reading the code, no direction-changing choice is open, Align is one short
-block in the same reply as the behavior list, with no question round. A plan for such a task omits
-the required-answer section and keeps its existing acceptance result and scope:
+block in the same reply as the behavior list, with no question round and no list of kinds. A plan
+for such a task omits the `## Align` section and keeps its existing acceptance result and scope:
 
 ```
-Align: no open choice
+Align: no open choice in the nine kinds
 Acceptance: "<quoted from the task text>"
-Not built: nothing beyond the request; add an exclusion if you have one.
+Not built: nothing beyond the request
 ```
 
-Quote `Acceptance:` from the task text when it states a result; ask the owner for an example only
-when the task text states none. The owner's approval of the behavior list accepts the block, and
-the exclusion is not a required answer.
+Quote `Acceptance:` from the task text when it states a result; write one criterion in your own
+words when it states none. The owner's approval of the behavior list accepts the block.
 
 ## Plan first, short
 
@@ -227,7 +243,7 @@ no cleanup gate, no readability review, and no extra tooling to set up or tear d
 
 After the last behavior of a standalone run:
 
-1. Run the acceptance example on the real build through the user entry point. Show the revision
+1. Run each acceptance criterion on the real build through the user entry point. Show the revision
    (short hash), the action, and the observed output or screenshot path. When no tool can drive the
    product, say so and name the nearest check.
 2. Ask for one fresh review seat on `Base..HEAD`, one round, by the small route's review rule in
