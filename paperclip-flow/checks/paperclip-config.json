@@ -1,0 +1,43 @@
+{
+  "$meta": {
+    "version": 1,
+    "updatedAt": "2026-12-01T00:00:00Z",
+    "source": "configure"
+  },
+  "database": {
+    "mode": "embedded-postgres",
+    "embeddedPostgresDataDir": "@ROOT@/data/instances/default/db",
+    "embeddedPostgresPort": 33562,
+    "backup": {
+      "enabled": false,
+      "dir": "@ROOT@/data/instances/default/backup"
+    }
+  },
+  "logging": {
+    "mode": "file",
+    "logDir": "@ROOT@/data/instances/default/logs"
+  },
+  "server": {
+    "deploymentMode": "local_trusted",
+    "exposure": "private",
+    "bind": "loopback",
+    "port": 33561,
+    "serveUi": false
+  },
+  "storage": {
+    "localDisk": {
+      "baseDir": "@ROOT@/data/instances/default/storage"
+    }
+  },
+  "secrets": {
+    "localEncrypted": {
+      "keyFilePath": "@ROOT@/data/instances/default/secrets/master.key"
+    }
+  },
+  "telemetry": {
+    "enabled": false
+  },
+  "updates": {
+    "checkEnabled": false
+  }
+}

@@ -1,0 +1,13 @@
+(version 1)
+(allow default)
+(deny network*)
+(allow network-bind network-inbound
+    (local ip "localhost:33561") (local ip "localhost:33562")
+    (local ip "localhost:33563") (local ip "localhost:33564") (local ip "localhost:33565"))
+(allow network-outbound
+    (remote ip "localhost:33561") (remote ip "localhost:33562")
+    (remote ip "localhost:33563") (remote ip "localhost:33564") (remote ip "localhost:33565"))
+(deny file-write*)
+(allow file-write* (subpath (param "STAGE0_ROOT")) (literal "/dev/null"))
+(deny file-read* (subpath (param "LIVE_PAPERCLIP")) (subpath (param "LIVE_CONFIG")))
+(deny mach-lookup (global-name "com.apple.securityd") (global-name "com.apple.securityd.xpc") (global-name "com.apple.trustd"))
