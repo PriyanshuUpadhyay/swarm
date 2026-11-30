@@ -39,6 +39,7 @@ impl Client {
             .map(|authority| authority.strip_suffix('/').unwrap_or(authority))
             .and_then(loopback_address)
             .ok_or_else(|| invalid("Paperclip URL must be a plain loopback HTTP origin"))?;
+
         let key = key.filter(|key| !key.is_empty());
         if key
             .into_iter()
@@ -47,6 +48,7 @@ impl Client {
         {
             return Err(invalid("invalid Paperclip credential or run header"));
         }
+
         Ok(Self {
             address,
             key: key.map(str::to_owned),
@@ -68,6 +70,7 @@ impl Client {
         {
             return Err(invalid("invalid Paperclip method or path"));
         }
+
         let body = body.map_or_else(Vec::new, |body| body.to_string().into_bytes());
         let mut request = format!(
             "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
@@ -80,6 +83,7 @@ impl Client {
         if let Some(run_id) = &self.run_id {
             request.push_str(&format!("X-Paperclip-Run-Id: {run_id}\r\n"));
         }
+
         for (name, value) in headers {
             if !name.to_ascii_lowercase().starts_with("x-paperclip-")
                 || name.eq_ignore_ascii_case("x-paperclip-run-id")
@@ -93,6 +97,7 @@ impl Client {
             request.push_str(&format!("{name}: {value}\r\n"));
         }
         request.push_str("\r\n");
+
         let deadline = Instant::now() + TIMEOUT;
         let mut stream = TcpStream::connect_timeout(&self.address, remaining(deadline)?)?;
         for mut part in [request.as_bytes(), body.as_slice()] {
@@ -192,6 +197,7 @@ fn loopback_address(authority: &str) -> Option<SocketAddr> {
     {
         return address.is_loopback().then(|| SocketAddr::new(address, 80));
     }
+
     let port = if authority == "localhost" {
         80
     } else {
@@ -242,16 +248,50 @@ fn read_response(stream: impl Read) -> io::Result<Response> {
         .and_then(|part| part.parse::<u16>().ok())
         .filter(|status| (200..600).contains(status))
         .ok_or_else(|| invalid("invalid Paperclip HTTP status"))?;
+    let (length, chunked) = response_headers(&mut reader)?;
+
+    let mut body = Vec::new();
+    if status != 204 && status != 304 {
+        if chunked {
+            if length.is_some() {
+                return Err(invalid("ambiguous Paperclip response length"));
+            }
+            read_chunks(&mut reader, &mut body)?;
+        } else if let Some(length) = length {
+            read_bytes(&mut reader, &mut body, length)?;
+        } else {
+            reader.read_to_end(&mut body)?;
+
+            if reader.into_inner().limit() == 0 {
+                return Err(invalid("Paperclip response too large"));
+            }
+        }
+    }
+
+    let body = if body.is_empty() {
+        Value::Null
+    } else if let Ok(body) = serde_json::from_slice(&body) {
+        body
+    } else if (200..300).contains(&status) {
+        return Err(invalid("Paperclip success response is not JSON"));
+    } else {
+        Value::Null
+    };
+    Ok(Response { status, body })
+}
+
+fn response_headers(reader: &mut impl BufRead) -> io::Result<(Option<usize>, bool)> {
     let mut length = None;
     let mut chunked = false;
     loop {
-        let line = line(&mut reader)?;
+        let line = line(reader)?;
         if line.is_empty() {
-            break;
+            return Ok((length, chunked));
         }
         let (name, value) = line
             .split_once(':')
             .ok_or_else(|| invalid("invalid Paperclip response header"))?;
+
         if name.eq_ignore_ascii_case("content-length") {
             if length.is_some() {
                 return Err(invalid("duplicate Paperclip Content-Length"));
@@ -263,6 +303,7 @@ fn read_response(stream: impl Read) -> io::Result<Response> {
                     .map_err(|_| invalid("invalid Paperclip Content-Length"))?,
             );
         }
+
         if name.eq_ignore_ascii_case("transfer-encoding") {
             if chunked || !value.trim().eq_ignore_ascii_case("chunked") {
                 return Err(invalid("unsupported Paperclip transfer encoding"));
@@ -270,44 +311,22 @@ fn read_response(stream: impl Read) -> io::Result<Response> {
             chunked = true;
         }
     }
-    let mut body = Vec::new();
-    if status != 204 && status != 304 {
-        if chunked {
-            if length.is_some() {
-                return Err(invalid("ambiguous Paperclip response length"));
-            }
-            loop {
-                let chunk = line(&mut reader)?;
-                let size =
-                    usize::from_str_radix(chunk.split(';').next().unwrap_or_default().trim(), 16)
-                        .map_err(|_| invalid("invalid Paperclip chunk size"))?;
-                if size == 0 {
-                    break;
-                }
-                read_bytes(&mut reader, &mut body, size)?;
-                if !line(&mut reader)?.is_empty() {
-                    return Err(invalid("invalid Paperclip chunk ending"));
-                }
-            }
-        } else if let Some(length) = length {
-            read_bytes(&mut reader, &mut body, length)?;
-        } else {
-            reader.read_to_end(&mut body)?;
-            if reader.into_inner().limit() == 0 {
-                return Err(invalid("Paperclip response too large"));
-            }
+}
+
+fn read_chunks(reader: &mut impl BufRead, body: &mut Vec<u8>) -> io::Result<()> {
+    loop {
+        let chunk = line(reader)?;
+        let size = usize::from_str_radix(chunk.split(';').next().unwrap_or_default().trim(), 16)
+            .map_err(|_| invalid("invalid Paperclip chunk size"))?;
+        if size == 0 {
+            return Ok(());
+        }
+
+        read_bytes(reader, body, size)?;
+        if !line(reader)?.is_empty() {
+            return Err(invalid("invalid Paperclip chunk ending"));
         }
     }
-    let body = if body.is_empty() {
-        Value::Null
-    } else if let Ok(body) = serde_json::from_slice(&body) {
-        body
-    } else if (200..300).contains(&status) {
-        return Err(invalid("Paperclip success response is not JSON"));
-    } else {
-        Value::Null
-    };
-    Ok(Response { status, body })
 }
 
 fn line(reader: &mut impl BufRead) -> io::Result<String> {

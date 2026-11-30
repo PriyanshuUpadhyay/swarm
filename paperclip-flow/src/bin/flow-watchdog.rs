@@ -15,6 +15,7 @@ use std::{
 
 const GRACE_SECS: u64 = 30;
 const UNPROVEN: &str = "group identity not proven; processes may remain";
+const USAGE: &str = "usage: flow-watchdog --state-dir DIR <run [--tick-secs N] | once | list | free ISSUE_ID --api-url URL --agent-id ID>";
 
 enum Action {
     Run(Duration),
@@ -28,12 +29,19 @@ enum Action {
 }
 
 fn main() -> ExitCode {
-    let Some((state, action)) = parse(env::args_os().skip(1)) else {
-        eprintln!(
-            "usage: flow-watchdog --state-dir DIR <run [--tick-secs N] | once | list | free ISSUE_ID --api-url URL --agent-id ID>"
-        );
+    let mut args = env::args_os().skip(1).peekable();
+    if args
+        .peek()
+        .is_some_and(|arg| arg == "--help" || arg == "-h")
+    {
+        println!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    let Some((state, action)) = parse(args) else {
+        eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
+
     match run(&state, action) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -48,6 +56,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Option<(PathBuf, Action)> 
         return None;
     }
     let state = PathBuf::from(args.next()?);
+
     let action = match args.next()?.to_str()? {
         "run" => {
             let seconds = match args.next() {
@@ -55,6 +64,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Option<(PathBuf, Action)> 
                 Some(flag) if flag == "--tick-secs" => args.next()?.to_str()?.parse().ok()?,
                 _ => return None,
             };
+
             if seconds == 0 {
                 return None;
             }
@@ -65,6 +75,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Option<(PathBuf, Action)> 
         "free" => {
             let issue = args.next()?.into_string().ok()?;
             let (mut api_url, mut agent) = (None, None);
+
             while let Some(flag) = args.next() {
                 match flag.to_str()? {
                     "--api-url" if api_url.is_none() => {
@@ -76,6 +87,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Option<(PathBuf, Action)> 
                     _ => return None,
                 }
             }
+
             Action::Free {
                 issue,
                 api_url: api_url?,
@@ -95,6 +107,7 @@ fn run(state: &Path, action: Action) -> io::Result<()> {
             }
             thread::sleep(tick);
         },
+
         Action::Once => once(state),
         Action::List => {
             for entry in needs::list(state)? {
@@ -102,6 +115,7 @@ fn run(state: &Path, action: Action) -> io::Result<()> {
             }
             Ok(())
         }
+
         Action::Free {
             issue,
             api_url,
@@ -109,6 +123,7 @@ fn run(state: &Path, action: Action) -> io::Result<()> {
         } => {
             path_id(&issue)?;
             path_id(&agent)?;
+
             let key = match env::var("FLOW_BOARD_KEY") {
                 Ok(value) if !value.is_empty() => Some(value),
                 Ok(_) | Err(env::VarError::NotPresent) => None,
@@ -127,11 +142,13 @@ fn once(state: &Path) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
     };
+
     let mut result = Ok(());
     for entry in entries {
         let outcome = (|| {
             let entry = entry?;
             let path = entry.path();
+
             if entry.file_type()?.is_file()
                 && path
                     .extension()
@@ -157,11 +174,15 @@ fn inspect(state: &Path, path: &Path) -> io::Result<()> {
     if path.file_stem().and_then(|name| name.to_str()) != Some(run.run_id.as_str()) {
         return Err(io::Error::other("flow run file ID does not match its name"));
     }
+
     let expired = unix_secs() > run.deadline_unix_secs.saturating_add(GRACE_SECS);
-    let wrapper_alive = group::identity(run.wrapper_pid)?.is_some_and(|wrapper| {
-        run.wrapper_start_marker
-            .is_none_or(|marker| wrapper.start_marker == marker)
-    });
+    let wrapper_alive = group::identity(run.wrapper_pid)
+        .ok()
+        .flatten()
+        .is_some_and(|wrapper| {
+            run.wrapper_start_marker
+                .is_none_or(|marker| wrapper.start_marker == marker)
+        });
     let trigger = if !wrapper_alive {
         "wrapper process is gone"
     } else if expired {
@@ -169,9 +190,10 @@ fn inspect(state: &Path, path: &Path) -> io::Result<()> {
     } else {
         return Ok(());
     };
-    let leader_matches = group::process_start(run.pgid)
-        .is_ok_and(|start| start.is_none_or(|start| start == run.leader_start_unix_secs));
-    let reason = if !leader_matches {
+
+    let leader_mismatch = group::process_start(run.pgid)
+        .is_ok_and(|start| start.is_some_and(|start| start != run.leader_start_unix_secs));
+    let reason = if leader_mismatch {
         UNPROVEN
     } else {
         match group::stop_verified(run.pgid, &run.group_members) {
@@ -180,7 +202,13 @@ fn inspect(state: &Path, path: &Path) -> io::Result<()> {
             Err(_) => "watchdog could not stop the process group; processes may remain",
         }
     };
-    needs::append(state, &run.issue_id, &run.run_id, reason)?;
+
+    if let Err(error) = needs::append(state, &run.issue_id, &run.run_id, reason) {
+        eprintln!(
+            "flow-watchdog: could not write needs-you entry ({})",
+            error.kind()
+        );
+    }
     match fs::rename(path, path.with_extension("json.settled")) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
