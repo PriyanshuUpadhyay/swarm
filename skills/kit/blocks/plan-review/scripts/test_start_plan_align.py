@@ -49,6 +49,13 @@ def test_answered_align_starts_after_approval(plan, approve, start):
             out = start(run)
             assert out.returncode == 0, (label, out.stderr)
 
+    with tempfile.TemporaryDirectory() as folder:
+        run = Path(folder)
+        (run / "plan.md").write_text(plan + "\n" + ALIGN.replace("Acceptance:", "Answers:"), encoding="utf-8")
+        approve(run)
+        out = start(run)
+        assert out.returncode == 0, out.stderr
+
 
 def test_unanswered_align_refuses_before_writing(plan, approve, start):
     for answer, source in (("", "chat message 12"), ("skipped", "chat message 12"), ("Reject it.", ""), ("Reject it.", "none")):
@@ -106,6 +113,8 @@ def test_align_without_playback_refuses_before_writing(plan, approve, start):
 
     for label, text, message in (
         ("tbd goal", ALIGN.replace("Goal: reject an empty name.", "Goal: tbd"), "## Playback Goal: is blank or unresolved"),
+        ("placeholder goal", ALIGN.replace("Goal: reject an empty name.", "Goal: <the problem and the result>"),
+         "## Playback Goal: is blank or unresolved"),
         ("no acceptance", ALIGN.replace("Acceptance: submit an empty name; see a required-name error.\n", ""),
          "plan.md ## Playback has no Acceptance: line"),
     ):
