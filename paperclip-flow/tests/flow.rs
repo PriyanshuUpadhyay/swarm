@@ -157,7 +157,10 @@ fn wrap(state: &State, api: &Api, run: &str, limit: &str) -> Command {
         .args(["--state-dir", ".", "--time-limit-secs", limit])
         .env_clear()
         .env("PAPERCLIP_API_URL", &api.url)
-        .env("PAPERCLIP_API_KEY", "synthetic-test-value")
+        .env(
+            "PAPERCLIP_API_KEY",
+            format!("test-{}-{run}", std::process::id()),
+        )
         .env("PAPERCLIP_RUN_ID", run)
         .env("PAPERCLIP_AGENT_ID", "agent-A")
         .env("PAPERCLIP_TASK_ID", "issue-A")
