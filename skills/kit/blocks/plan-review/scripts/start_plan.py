@@ -36,7 +36,9 @@ The table needs a `Playback` row: the agent's playback block, or a pointer to it
 Every row requires an answer and a reference to the owner's message (a chat message id or a saved
 message path). Empty cells and unresolved markers such as `skipped`, `pending`, or `-` refuse,
 even after approval. Escape a pipe inside a cell as `\\|`.
-A plan with an Align table also needs a `## Playback` section with a `Goal:` line that holds the confirmed block.
+A plan with an Align table also needs a `## Playback` section that holds the confirmed block. It needs a `Goal:` line
+with real text (not `tbd` or a `<...>` placeholder) and an `Acceptance:` line (`Answers:` for a research, review, or
+explain plan); the criteria may follow on the lines below.
 A small-task line whose text is unresolved (`tbd`, `pending`, `-`) refuses too.
 The check validates the record; it cannot prove who wrote a referenced message or that they read the plan.
 """
@@ -101,8 +103,15 @@ def align_answers(run):
         raise SystemExit("plan.md has no ## Playback section; write the confirmed playback block under that heading, then approve the updated plan")
     start = next(i for i, line in enumerate(lines) if line.strip() == "## Playback")
     stop = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
-    if not any(re.match(r"Goal:\s*\S", line) for line in lines[start + 1:stop]):
+    body = [line.strip() for line in lines[start + 1:stop]]
+    goals = [m[1] for line in body if (m := re.match(r"Goal:\s*(\S.*)", line))]
+    if not goals:
         raise SystemExit("plan.md ## Playback has no Goal: line; write the confirmed playback block under that heading, then approve the updated plan")
+    if all(g.strip("`*_ ").casefold() in unresolved or re.fullmatch(r"<[^>]*>", g.strip("`*_ ")) for g in goals):
+        raise SystemExit("plan.md ## Playback Goal: is blank or unresolved; write the goal, then approve the updated plan")
+    if not any(re.match(r"(Acceptance|Answers):", line) for line in body):
+        raise SystemExit("plan.md ## Playback has no Acceptance: line (or Answers: for a research, review, or explain plan); "
+                         "write the confirmed playback block under that heading, then approve the updated plan")
 
     for row in cells[2:]:
         label = step_run.plain(row[0]) or "unnamed answer"

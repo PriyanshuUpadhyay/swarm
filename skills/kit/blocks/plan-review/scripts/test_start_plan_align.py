@@ -104,6 +104,20 @@ def test_align_without_playback_refuses_before_writing(plan, approve, start):
         assert "plan.md ## Playback has no Goal: line" in out.stderr, out.stderr
         assert not (run / "01-reply.md").exists()
 
+    for label, text, message in (
+        ("tbd goal", ALIGN.replace("Goal: reject an empty name.", "Goal: tbd"), "## Playback Goal: is blank or unresolved"),
+        ("no acceptance", ALIGN.replace("Acceptance: submit an empty name; see a required-name error.\n", ""),
+         "plan.md ## Playback has no Acceptance: line"),
+    ):
+        with tempfile.TemporaryDirectory() as folder:
+            run = Path(folder)
+            (run / "plan.md").write_text(plan + "\n" + text, encoding="utf-8")
+            approve(run)
+            out = start(run)
+            assert out.returncode == 1, (label, out.stdout, out.stderr)
+            assert message in out.stderr, (label, out.stderr)
+            assert not (run / "01-reply.md").exists()
+
 
 def test_every_plan_needs_an_align_section(plan, approve, start, small):
     with tempfile.TemporaryDirectory() as folder:

@@ -30,7 +30,8 @@ Align ends on the owner's confirmation of a playback block that the agent writes
 numbered question with its default (owner, 2026-11-30). On a
 code task with an open choice, the nine kinds of choice show as settled (with a source) or as a
 question. `start_plan.py` refuses an `## Align` table with no `Playback` row, and refuses it when `plan.md`
-has no `## Playback` section, or when that section has no `Goal:` line. Every plan has an `## Align` section, and a small task writes its
+has no `## Playback` section, or when that section has no `Goal:` line with real text, or no `Acceptance:` line
+(`Answers:` for a research, review, or explain plan). Every plan has an `## Align` section, and a small task writes its
 short block there (`Align:`, `Acceptance:`, `Not built:`); `start_plan.py` refuses a plan with no
 `## Align` section. A small task, and a
 research, review, or explain run, show no list of kinds. No rule asks the owner to write an example
