@@ -1,7 +1,18 @@
-use serde_json::Value;
-use std::io;
+use serde_json::{Value, json};
+use std::{
+    io::{self, BufRead, BufReader, Read, Write},
+    net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream},
+    time::{Duration, Instant},
+};
 
-pub struct Client;
+const TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_RESPONSE: usize = 4 * 1024 * 1024;
+
+pub struct Client {
+    address: SocketAddr,
+    key: Option<String>,
+    run_id: Option<String>,
+}
 
 pub struct Response {
     pub status: u16,
@@ -13,43 +24,293 @@ impl Response {
         if (200..300).contains(&self.status) {
             Ok(self.body)
         } else {
-            Err(io::Error::other(format!("Paperclip returned HTTP {}", self.status)))
+            Err(io::Error::other(format!(
+                "Paperclip returned HTTP {}",
+                self.status
+            )))
         }
     }
 }
 
 impl Client {
-    pub fn new(_api_url: &str, _key: Option<&str>, _run_id: Option<&str>) -> io::Result<Self> {
-        Ok(Self)
+    pub fn new(api_url: &str, key: Option<&str>, run_id: Option<&str>) -> io::Result<Self> {
+        let address = api_url
+            .strip_prefix("http://")
+            .map(|authority| authority.strip_suffix('/').unwrap_or(authority))
+            .and_then(loopback_address)
+            .ok_or_else(|| invalid("Paperclip URL must be a plain loopback HTTP origin"))?;
+        let key = key.filter(|key| !key.is_empty());
+        if key
+            .into_iter()
+            .chain(run_id)
+            .any(|value| !header_value(value))
+        {
+            return Err(invalid("invalid Paperclip credential or run header"));
+        }
+        Ok(Self {
+            address,
+            key: key.map(str::to_owned),
+            run_id: run_id.map(str::to_owned),
+        })
     }
 
     pub fn request(
         &self,
-        _method: &str,
-        _path: &str,
-        _body: Option<&Value>,
-        _headers: &[(&str, &str)],
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+        headers: &[(&str, &str)],
     ) -> io::Result<Response> {
-        Err(io::Error::other("not implemented"))
+        if !method.bytes().all(|byte| byte.is_ascii_uppercase())
+            || method.is_empty()
+            || !path.starts_with("/api/")
+            || path.bytes().any(|byte| !(33..127).contains(&byte))
+        {
+            return Err(invalid("invalid Paperclip method or path"));
+        }
+        let body = body.map_or_else(Vec::new, |body| body.to_string().into_bytes());
+        let mut request = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
+            self.address,
+            body.len()
+        );
+        if let Some(key) = &self.key {
+            request.push_str(&format!("Authorization: Bearer {key}\r\n"));
+        }
+        if let Some(run_id) = &self.run_id {
+            request.push_str(&format!("X-Paperclip-Run-Id: {run_id}\r\n"));
+        }
+        for (name, value) in headers {
+            if !name.to_ascii_lowercase().starts_with("x-paperclip-")
+                || name.eq_ignore_ascii_case("x-paperclip-run-id")
+                || !name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                || !header_value(value)
+            {
+                return Err(invalid("invalid additional Paperclip header"));
+            }
+            request.push_str(&format!("{name}: {value}\r\n"));
+        }
+        request.push_str("\r\n");
+        let deadline = Instant::now() + TIMEOUT;
+        let mut stream = TcpStream::connect_timeout(&self.address, remaining(deadline)?)?;
+        for mut part in [request.as_bytes(), body.as_slice()] {
+            while !part.is_empty() {
+                stream.set_write_timeout(Some(remaining(deadline)?))?;
+                let size = stream.write(part)?;
+                if size == 0 {
+                    return Err(io::ErrorKind::WriteZero.into());
+                }
+                part = &part[size..];
+            }
+        }
+        read_response(DeadlineReader { stream, deadline })
     }
 
-    pub fn issue_for_run(&self, _run_id: &str) -> io::Result<String> {
-        Err(io::Error::other("not implemented"))
+    pub fn issue_for_run(&self, run_id: &str) -> io::Result<String> {
+        let run = self
+            .request(
+                "GET",
+                &format!("/api/heartbeat-runs/{}", path_id(run_id)?),
+                None,
+                &[],
+            )?
+            .require_success()?;
+        let id = run["issueId"]
+            .as_str()
+            .or_else(|| run["contextSnapshot"]["issueId"].as_str());
+        path_id(id.ok_or_else(|| invalid("Paperclip run has no issue ID"))?).map(str::to_owned)
     }
 
-    pub fn set_status(&self, _issue_id: &str, _status: &str) -> io::Result<()> {
-        Err(io::Error::other("not implemented"))
+    pub fn set_status(&self, issue_id: &str, status: &str) -> io::Result<()> {
+        self.request(
+            "PATCH",
+            &format!("/api/issues/{}", path_id(issue_id)?),
+            Some(&json!({"status": status})),
+            &[],
+        )?
+        .require_success()
+        .map(|_| ())
     }
 
-    pub fn comment(&self, _issue_id: &str, _body: &str) -> io::Result<()> {
-        Err(io::Error::other("not implemented"))
+    pub fn comment(&self, issue_id: &str, body: &str) -> io::Result<()> {
+        self.request(
+            "POST",
+            &format!("/api/issues/{}/comments", path_id(issue_id)?),
+            Some(&json!({"body": body})),
+            &[],
+        )?
+        .require_success()
+        .map(|_| ())
     }
 
-    pub fn free(&self, _issue_id: &str, _agent_id: &str) -> io::Result<()> {
-        Err(io::Error::other("not implemented"))
+    pub fn free(&self, issue_id: &str, _agent_id: &str) -> io::Result<()> {
+        self.set_status(issue_id, "todo")
     }
 }
 
-pub fn path_id(_id: &str) -> io::Result<&str> {
-    Err(io::Error::other("not implemented"))
+pub fn path_id(id: &str) -> io::Result<&str> {
+    if !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        Ok(id)
+    } else {
+        Err(invalid("invalid Paperclip ID"))
+    }
+}
+
+fn loopback_address(authority: &str) -> Option<SocketAddr> {
+    if let Ok(address) = authority.parse::<SocketAddr>() {
+        return address.ip().is_loopback().then_some(address);
+    }
+    if let Ok(address) = authority
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse::<IpAddr>()
+    {
+        return address.is_loopback().then(|| SocketAddr::new(address, 80));
+    }
+    let port = if authority == "localhost" {
+        80
+    } else {
+        authority.strip_prefix("localhost:")?.parse().ok()?
+    };
+    Some(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
+}
+
+fn header_value(value: &str) -> bool {
+    value.bytes().all(|byte| (32..127).contains(&byte))
+}
+
+fn invalid(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+fn remaining(deadline: Instant) -> io::Result<Duration> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        Err(io::ErrorKind::TimedOut.into())
+    } else {
+        Ok(remaining)
+    }
+}
+
+struct DeadlineReader {
+    stream: TcpStream,
+    deadline: Instant,
+}
+
+impl Read for DeadlineReader {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.stream
+            .set_read_timeout(Some(remaining(self.deadline)?))?;
+        self.stream.read(buffer)
+    }
+}
+
+fn read_response(stream: impl Read) -> io::Result<Response> {
+    let mut reader = BufReader::new(stream.take((MAX_RESPONSE + 1) as u64));
+    let status_line = line(&mut reader)?;
+    let mut fields = status_line.split_ascii_whitespace();
+    if !matches!(fields.next(), Some("HTTP/1.1" | "HTTP/1.0")) {
+        return Err(invalid("invalid Paperclip HTTP response"));
+    }
+    let status = fields
+        .next()
+        .and_then(|part| part.parse::<u16>().ok())
+        .filter(|status| (200..600).contains(status))
+        .ok_or_else(|| invalid("invalid Paperclip HTTP status"))?;
+    let mut length = None;
+    let mut chunked = false;
+    loop {
+        let line = line(&mut reader)?;
+        if line.is_empty() {
+            break;
+        }
+        let (name, value) = line
+            .split_once(':')
+            .ok_or_else(|| invalid("invalid Paperclip response header"))?;
+        if name.eq_ignore_ascii_case("content-length") {
+            if length.is_some() {
+                return Err(invalid("duplicate Paperclip Content-Length"));
+            }
+            length = Some(
+                value
+                    .trim()
+                    .parse::<usize>()
+                    .map_err(|_| invalid("invalid Paperclip Content-Length"))?,
+            );
+        }
+        if name.eq_ignore_ascii_case("transfer-encoding") {
+            if chunked || !value.trim().eq_ignore_ascii_case("chunked") {
+                return Err(invalid("unsupported Paperclip transfer encoding"));
+            }
+            chunked = true;
+        }
+    }
+    let mut body = Vec::new();
+    if status != 204 && status != 304 {
+        if chunked {
+            if length.is_some() {
+                return Err(invalid("ambiguous Paperclip response length"));
+            }
+            loop {
+                let chunk = line(&mut reader)?;
+                let size =
+                    usize::from_str_radix(chunk.split(';').next().unwrap_or_default().trim(), 16)
+                        .map_err(|_| invalid("invalid Paperclip chunk size"))?;
+                if size == 0 {
+                    break;
+                }
+                read_bytes(&mut reader, &mut body, size)?;
+                if !line(&mut reader)?.is_empty() {
+                    return Err(invalid("invalid Paperclip chunk ending"));
+                }
+            }
+        } else if let Some(length) = length {
+            read_bytes(&mut reader, &mut body, length)?;
+        } else {
+            reader.read_to_end(&mut body)?;
+            if reader.into_inner().limit() == 0 {
+                return Err(invalid("Paperclip response too large"));
+            }
+        }
+    }
+    let body = if body.is_empty() {
+        Value::Null
+    } else if let Ok(body) = serde_json::from_slice(&body) {
+        body
+    } else if (200..300).contains(&status) {
+        return Err(invalid("Paperclip success response is not JSON"));
+    } else {
+        Value::Null
+    };
+    Ok(Response { status, body })
+}
+
+fn line(reader: &mut impl BufRead) -> io::Result<String> {
+    let mut line = String::new();
+    reader
+        .take(8192)
+        .read_line(&mut line)
+        .map_err(|_| invalid("could not read Paperclip response header"))?;
+    line.truncate(
+        line.strip_suffix("\r\n")
+            .ok_or_else(|| invalid("invalid Paperclip response line"))?
+            .len(),
+    );
+    Ok(line)
+}
+
+fn read_bytes(reader: &mut impl Read, buffer: &mut Vec<u8>, size: usize) -> io::Result<()> {
+    let offset = buffer.len();
+    if size > MAX_RESPONSE - offset {
+        return Err(invalid("Paperclip response too large"));
+    }
+    buffer.resize(offset + size, 0);
+    reader.read_exact(&mut buffer[offset..])
 }
