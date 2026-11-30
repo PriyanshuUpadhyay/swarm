@@ -1,8 +1,13 @@
 use crate::{
-    API_PORT_ENV, Result, Settings, api_url, array, check, checks_script, fail, get, log, log_path,
+    AGENT_ACTION, API_PORT_ENV, LOG_ENV, RUNNING_STATUS, Result, Settings, api_url, array, check,
+    checks_script, env_path, fail, get, lifecycle::AgentMode, log, log_path, out_log, run_is_live,
     send, text, wait,
 };
-use paperclip_flow::{group, paperclip::Client, runfile::RunFile};
+use paperclip_flow::{
+    cli, group,
+    paperclip::{Client, issue, path_id},
+    runfile::{self, RunFile},
+};
 use serde_json::{Value, json};
 use std::{
     env, fs,
@@ -77,7 +82,7 @@ impl<'a> Server<'a> {
         let out = fs::OpenOptions::new()
             .append(true)
             .create(true)
-            .open(self.root.join("out/server.log"))?;
+            .open(out_log(self.root, "server"))?;
         self.child = Some(Process(
             Command::new(checks_script())
                 .arg("start")
@@ -104,7 +109,7 @@ impl<'a> Server<'a> {
     pub(super) fn stop(&mut self) -> Result<()> {
         if let Some(mut child) = self.child.take() {
             child.stop()?;
-            let pid_path = self.root.join("run/paperclip.pid");
+            let pid_path = env_path("STAGE0_PIDFILE")?;
             if fs::read_to_string(&pid_path).is_ok_and(|pid| pid.trim() == child.0.id().to_string())
             {
                 fs::remove_file(pid_path)?;
@@ -122,7 +127,7 @@ impl<'a> Server<'a> {
             .id()
             .to_string();
 
-        let pg = fs::read_to_string(self.root.join("data/instances/default/db/postmaster.pid"))?;
+        let pg = fs::read_to_string(env_path("STAGE0_POSTGRES_PIDFILE")?)?;
         let pg = pg
             .lines()
             .next()
@@ -146,7 +151,7 @@ impl<'a> Server<'a> {
         let mut out = fs::OpenOptions::new()
             .append(true)
             .create(true)
-            .open(self.root.join("out/listeners.log"))?;
+            .open(out_log(self.root, "listeners"))?;
         let mut seen = vec![false; expected.len()];
 
         for line in output.lines() {
@@ -184,6 +189,7 @@ pub(super) struct Fixture {
     pub(super) scratch: PathBuf,
     pub(super) settings: Settings,
     bin: PathBuf,
+    agent_bin: PathBuf,
     company: String,
     pub(super) board: Client,
 }
@@ -205,23 +211,39 @@ impl Fixture {
             json!({"name":format!("stage0 {name} {nonce}")}),
         )?;
 
+        let company = text(&company, "id")?;
+        path_id(&company)?;
+        let agent_bin = env::current_exe()?;
+        let bin = agent_bin
+            .parent()
+            .ok_or_else(|| fail("missing bin directory"))?
+            .to_path_buf();
+
         Ok(Self {
             scratch,
             settings,
-            bin: env::current_exe()?
-                .parent()
-                .ok_or_else(|| fail("missing bin directory"))?
-                .to_path_buf(),
-            company: text(&company, "id")?,
+            bin,
+            agent_bin,
+            company,
             board,
         })
+    }
+
+    pub(super) fn company_id(&self) -> &str {
+        &self.company
     }
 
     pub(super) fn scope(&self) -> String {
         format!("/api/companies/{}", self.company)
     }
 
-    pub(super) fn agent(&self, name: &str, mode: &str, limit: u64, config: &str) -> Result<String> {
+    pub(super) fn agent(
+        &self,
+        name: &str,
+        mode: AgentMode,
+        limit: u64,
+        config: &str,
+    ) -> Result<String> {
         let agent = send(
             &self.board,
             "POST",
@@ -229,11 +251,10 @@ impl Fixture {
             json!({
                 "name":name,"adapterType":"process","adapterConfig":{
                     "command":self.bin.join("flow-wrap"),
-                    "args":["--state-dir",self.scratch.to_str().unwrap(),"--time-limit-secs",&limit.to_string(),"--",
-                        Path::new(env!("CARGO_MANIFEST_DIR")).join("checks/agent.sh").to_str().unwrap(),mode,
-                        self.scratch.to_str().unwrap(), self.bin.join("stage0").to_str().unwrap(), config],
+                    "args":[cli::STATE_DIR, self.scratch, cli::TIME_LIMIT_SECS, limit.to_string(), cli::COMMAND_START,
+                        self.agent_bin, AGENT_ACTION, mode.label(), self.scratch, config],
                     "cwd":self.scratch,"timeoutSec":660,"graceSec":1,
-                    "env":{"STAGE0_LOG":log_path()?,(API_PORT_ENV):self.settings.api_port.to_string()}
+                    "env":{(LOG_ENV):log_path()?,(API_PORT_ENV):self.settings.api_port.to_string()}
                 }
             }),
         )?;
@@ -246,7 +267,7 @@ impl Fixture {
             &self.board,
             "POST",
             &format!("{}/issues", self.scope()),
-            json!({"title":title,"status":"todo","assigneeAgentId":agent}),
+            json!({"title":title,(issue::STATUS):issue::TODO,"assigneeAgentId":agent}),
         )?;
         text(&issue, "id")
     }
@@ -257,6 +278,7 @@ impl Fixture {
             &format!("{}/heartbeat-runs?issueId={issue}", self.scope()),
             record,
         )?;
+
         Ok(array(&rows)?
             .iter()
             .filter(|v| {
@@ -270,14 +292,15 @@ impl Fixture {
 
     pub(super) fn watchdog(&self) -> Result<Process> {
         let out = fs::OpenOptions::new().append(true).open(log_path()?)?;
+
         Ok(Process(
             Command::new(self.bin.join("flow-watchdog"))
                 .env_clear()
                 .args([
-                    "--state-dir",
+                    cli::STATE_DIR,
                     self.scratch.to_str().unwrap(),
-                    "run",
-                    "--tick-secs",
+                    cli::RUN,
+                    cli::TICK_SECS,
                     &self.settings.tick_secs.to_string(),
                 ])
                 .stdout(out.try_clone()?)
@@ -289,7 +312,9 @@ impl Fixture {
     pub(super) fn needs(&self, issue: &str, run: &str) -> Result<bool> {
         let output = Command::new(self.bin.join("flow-watchdog"))
             .env_clear()
-            .args(["--state-dir", self.scratch.to_str().unwrap(), "list"])
+            .arg(cli::STATE_DIR)
+            .arg(&self.scratch)
+            .arg(cli::LIST)
             .output()?;
         check(output.status.success(), "flow-watchdog list failed")?;
         let rows = String::from_utf8_lossy(&output.stdout);
@@ -338,9 +363,9 @@ impl Fixture {
             let rows = self.runs(issue, false)?;
             for row in &rows {
                 let run = text(row, "id")?;
-                let path = self.scratch.join(format!("runs/{run}.json"));
+                let path = runfile::path(&self.scratch, &run)?;
 
-                if row["status"] == "running"
+                if row["status"] == RUNNING_STATUS
                     && claim_path(&self.scratch, &run).is_file()
                     && path.is_file()
                 {
@@ -360,11 +385,7 @@ impl Fixture {
                 }
             }
 
-            if !rows.is_empty()
-                && rows
-                    .iter()
-                    .all(|r| r["status"] != "running" && r["status"] != "queued")
-            {
+            if !rows.is_empty() && !rows.iter().any(run_is_live) {
                 self.runs(issue, true)?;
                 return Err(fail(
                     "adapter run ended before the command checked out the issue",
@@ -375,7 +396,7 @@ impl Fixture {
     }
 
     pub(super) fn cleanup(&self) -> Result<()> {
-        let entries = match fs::read_dir(self.scratch.join("runs")) {
+        let entries = match fs::read_dir(runfile::dir(&self.scratch)) {
             Ok(entries) => entries,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(e),
@@ -385,9 +406,10 @@ impl Fixture {
         for entry in entries {
             let run = entry.and_then(|entry| {
                 let path = entry.path();
-                match path.extension().and_then(|ext| ext.to_str()) {
-                    Some("json" | "settled") => RunFile::read(&path).map(Some),
-                    _ => Ok(None),
+                if runfile::is_active(&path) || runfile::is_settled(&path) {
+                    RunFile::read(&path).map(Some)
+                } else {
+                    Ok(None)
                 }
             });
 

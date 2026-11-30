@@ -1,18 +1,23 @@
 (version 1)
 (allow default)
-(deny network*)
-(define paperclip (param "API_ADDRESS"))
-(define postgres (param "POSTGRES_ADDRESS"))
-(define fake-mcp (param "MCP_ADDRESS"))
-(define telemetry (param "TELEMETRY_ADDRESS"))
-(define spare (param "SPARE_ADDRESS"))
-(allow network-bind network-inbound
-    (local ip paperclip) (local ip postgres) (local ip fake-mcp)
-    (local ip telemetry) (local ip spare))
-(allow network-outbound
-    (remote ip paperclip) (remote ip postgres) (remote ip fake-mcp)
-    (remote ip telemetry) (remote ip spare))
+(if (not (equal? (param "MODE") "install"))
+    (begin
+        (deny network*)
+        (define paperclip (param "API_ADDRESS"))
+        (define postgres (param "POSTGRES_ADDRESS"))
+        (define fake-mcp (param "MCP_ADDRESS"))
+        (define telemetry (param "TELEMETRY_ADDRESS"))
+        (define spare (param "SPARE_ADDRESS"))
+
+        (allow network-bind network-inbound
+            (local ip paperclip) (local ip postgres) (local ip fake-mcp)
+            (local ip telemetry) (local ip spare))
+        (allow network-outbound
+            (remote ip paperclip) (remote ip postgres) (remote ip fake-mcp)
+            (remote ip telemetry) (remote ip spare))
+        (deny mach-lookup (global-name "com.apple.securityd")
+            (global-name "com.apple.securityd.xpc") (global-name "com.apple.trustd"))))
+
 (deny file-write*)
 (allow file-write* (subpath (param "STAGE0_ROOT")) (literal "/dev/null"))
 (deny file-read* (subpath (param "LIVE_PAPERCLIP")) (subpath (param "LIVE_CONFIG")))
-(deny mach-lookup (global-name "com.apple.securityd") (global-name "com.apple.securityd.xpc") (global-name "com.apple.trustd"))
