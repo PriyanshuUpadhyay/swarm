@@ -1,3 +1,4 @@
+use crate::time_left;
 use serde_json::{Value, json};
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
@@ -99,10 +100,10 @@ impl Client {
         request.push_str("\r\n");
 
         let deadline = Instant::now() + TIMEOUT;
-        let mut stream = TcpStream::connect_timeout(&self.address, remaining(deadline)?)?;
+        let mut stream = TcpStream::connect_timeout(&self.address, time_left(deadline)?)?;
         for mut part in [request.as_bytes(), body.as_slice()] {
             while !part.is_empty() {
-                stream.set_write_timeout(Some(remaining(deadline)?))?;
+                stream.set_write_timeout(Some(time_left(deadline)?))?;
                 let size = stream.write(part)?;
                 if size == 0 {
                     return Err(io::ErrorKind::WriteZero.into());
@@ -214,15 +215,6 @@ fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-fn remaining(deadline: Instant) -> io::Result<Duration> {
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    if remaining.is_zero() {
-        Err(io::ErrorKind::TimedOut.into())
-    } else {
-        Ok(remaining)
-    }
-}
-
 struct DeadlineReader {
     stream: TcpStream,
     deadline: Instant,
@@ -231,7 +223,7 @@ struct DeadlineReader {
 impl Read for DeadlineReader {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         self.stream
-            .set_read_timeout(Some(remaining(self.deadline)?))?;
+            .set_read_timeout(Some(time_left(self.deadline)?))?;
         self.stream.read(buffer)
     }
 }

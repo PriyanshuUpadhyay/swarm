@@ -34,6 +34,11 @@ struct Args {
 }
 
 fn main() -> ExitCode {
+    if env::var_os("FLOW_BOARD_KEY").is_some() {
+        eprintln!("flow-wrap: unset FLOW_BOARD_KEY before starting the wrapper");
+        return ExitCode::from(2);
+    }
+
     let mut args = env::args_os().skip(1).peekable();
     if args.peek().is_some_and(|arg| arg == "--exec-gated") {
         args.next();
@@ -47,6 +52,7 @@ fn main() -> ExitCode {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
     }
+
     let Some(args) = parse(args) else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
@@ -119,7 +125,8 @@ impl Run {
         let issue_id = match env::var("PAPERCLIP_TASK_ID") {
             Ok(value) => path_id(&value)?.to_owned(),
             Err(env::VarError::NotPresent) => api.issue_for_run(&run_id).map_err(|_| {
-                note_need(
+                needs::append_or_report(
+                    "flow-wrap",
                     state,
                     "",
                     &run_id,
@@ -127,6 +134,7 @@ impl Run {
                 );
                 io::Error::other("Paperclip run lookup failed")
             })?,
+
             Err(env::VarError::NotUnicode(_)) => {
                 return Err(io::Error::other("PAPERCLIP_TASK_ID is invalid"));
             }
@@ -184,7 +192,7 @@ impl Run {
     }
 
     fn need(&self, state: &Path, reason: &str) {
-        note_need(state, &self.issue_id, &self.run_id, reason);
+        needs::append_or_report("flow-wrap", state, &self.issue_id, &self.run_id, reason);
     }
 
     fn settle(&self, state: &Path, reason: Option<&str>, path: Option<&Path>) -> io::Result<bool> {
@@ -245,15 +253,27 @@ fn run(args: Args) -> io::Result<bool> {
     let run = Run::connect(&args.state)?;
     fs::create_dir_all(&args.state)?;
     let timing = Timing::new(args.limit)?;
+
     let (child, gate) = match spawn_gated(&args.command) {
         Ok(spawned) => spawned,
         Err(_) => return run.settle(&args.state, Some("command could not start"), None),
     };
 
-    let (mut record, path) = match run.record(&args.state, child.id() as i32, &timing) {
+    run_gated_command(&run, &args, &timing, child, gate)
+}
+
+fn run_gated_command(
+    run: &Run,
+    args: &Args,
+    timing: &Timing,
+    child: Child,
+    gate: UnixStream,
+) -> io::Result<bool> {
+    let (mut record, path) = match run.record(&args.state, child.id() as i32, timing) {
         Ok(record) => record,
         Err(reason) => {
             drop(gate);
+
             if stop_and_reap(child, None).is_err() {
                 run.need(&args.state, GROUP_NOT_STOPPED);
             }
@@ -262,7 +282,8 @@ fn run(args: Args) -> io::Result<bool> {
     };
 
     let mut publisher = None;
-    let reason = run_commands(&args, gate, &mut record, timing.deadline, &mut publisher).err();
+    let reason = run_commands(args, gate, &mut record, timing.deadline, &mut publisher).err();
+
     let stopped = stop_and_reap(child, publisher).is_ok();
     if !stopped {
         run.need(&args.state, GROUP_NOT_STOPPED);
@@ -273,15 +294,6 @@ fn run(args: Args) -> io::Result<bool> {
         stopped.then_some(path.as_path()),
     )?;
     Ok(settled && stopped)
-}
-
-fn note_need(state: &Path, issue_id: &str, run_id: &str, reason: &str) {
-    if let Err(error) = needs::append(state, issue_id, run_id, reason) {
-        eprintln!(
-            "flow-wrap: could not write needs-you entry ({})",
-            error.kind()
-        );
-    }
 }
 
 fn stop_and_reap(mut child: Child, publisher: Option<Publisher>) -> io::Result<()> {
@@ -350,8 +362,7 @@ impl Publisher {
             .arg("-c")
             .arg(script)
             .process_group(pgid)
-            .env_remove("PAPERCLIP_API_KEY")
-            .env_remove("FLOW_BOARD_KEY");
+            .env_remove("PAPERCLIP_API_KEY");
         // SAFETY: the child only runs fcntl on the lock descriptor held through spawn.
         unsafe {
             shell.pre_exec(move || inherit_fd(lock_fd));
@@ -460,20 +471,31 @@ fn inherit_fd(fd: i32) -> io::Result<()> {
 }
 
 fn exec_gated(command: Vec<OsString>) -> ExitCode {
-    if command.is_empty() {
+    let Some((program, args)) = command.split_first() else {
+        eprintln!("flow-wrap: gated command is missing");
         return ExitCode::from(127);
-    }
+    };
 
     let mut ready = 0_u8;
     // SAFETY: read accepts an invalid descriptor and the buffer holds one writable byte.
     let count = unsafe { libc::read(GATE_FD, (&mut ready as *mut u8).cast(), 1) };
     if count != 1 || ready != b'1' {
+        eprintln!("flow-wrap: command startup gate failed");
         return ExitCode::from(127);
     }
+
     // SAFETY: this internal child owns the startup descriptor and no longer needs it.
     unsafe {
         libc::close(GATE_FD);
     }
-    let _ = Command::new(&command[0]).args(&command[1..]).exec();
+
+    let error = Command::new(program).args(args).exec();
+    match error.kind() {
+        io::ErrorKind::NotFound => eprintln!("flow-wrap: command not found"),
+        io::ErrorKind::PermissionDenied => {
+            eprintln!("flow-wrap: command is not executable or permission was denied");
+        }
+        kind => eprintln!("flow-wrap: could not execute command ({kind})"),
+    }
     ExitCode::from(127)
 }

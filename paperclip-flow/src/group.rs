@@ -1,3 +1,4 @@
+use crate::time_left;
 use std::{
     io,
     os::unix::process::ExitStatusExt,
@@ -67,10 +68,10 @@ pub fn wait(pid: i32, deadline: Instant) -> io::Result<Option<ExitStatus>> {
         if let Some(status) = child_status(pid)? {
             return Ok(Some(status));
         }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
+
+        let Ok(remaining) = time_left(deadline) else {
             return Ok(None);
-        }
+        };
         thread::sleep(remaining.min(POLL));
     }
 }
@@ -211,10 +212,10 @@ fn wait_empty(pgid: i32, grace: Duration) -> bool {
         if members(pgid).is_ok_and(|members| members.is_empty()) {
             return true;
         }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
+
+        let Ok(remaining) = time_left(deadline) else {
             return false;
-        }
+        };
         thread::sleep(remaining.min(POLL));
     }
 }
@@ -298,7 +299,12 @@ fn process(pid: i32) -> io::Result<Option<Process>> {
 
     let stat = match std::fs::read(format!("/proc/{pid}/stat")) {
         Ok(stat) => stat,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error)
+            if error.kind() == io::ErrorKind::NotFound
+                || error.raw_os_error() == Some(libc::ESRCH) =>
+        {
+            return Ok(None);
+        }
         Err(error) => return Err(error),
     };
 

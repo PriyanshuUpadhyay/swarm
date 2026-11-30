@@ -203,12 +203,8 @@ fn inspect(state: &Path, path: &Path) -> io::Result<()> {
         }
     };
 
-    if let Err(error) = needs::append(state, &run.issue_id, &run.run_id, reason) {
-        eprintln!(
-            "flow-watchdog: could not write needs-you entry ({})",
-            error.kind()
-        );
-    }
+    needs::append_or_report("flow-watchdog", state, &run.issue_id, &run.run_id, reason);
+
     match fs::rename(path, path.with_extension("json.settled")) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),

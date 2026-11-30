@@ -15,6 +15,15 @@ pub fn append(state: &Path, issue_id: &str, run_id: &str, reason: &str) -> io::R
     append_started(state, issue_id, run_id, reason, Instant::now())
 }
 
+pub fn append_or_report(program: &str, state: &Path, issue_id: &str, run_id: &str, reason: &str) {
+    if let Err(error) = append(state, issue_id, run_id, reason) {
+        eprintln!(
+            "{program}: could not write needs-you entry ({})",
+            error.kind()
+        );
+    }
+}
+
 fn append_started(
     state: &Path,
     issue_id: &str,
