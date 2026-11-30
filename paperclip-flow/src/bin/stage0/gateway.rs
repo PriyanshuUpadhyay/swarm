@@ -1,9 +1,10 @@
 use crate::{
     Result, array, check, contains_secret, fail,
     fixture::{Fixture, Server},
-    log, request, secret_in_argv, send, success, text, wait,
+    lifecycle::AgentMode,
+    log, request, run_is_live, secret_in_argv, send, text, wait,
 };
-use paperclip_flow::paperclip::Client;
+use paperclip_flow::paperclip::{Client, issue};
 use serde_json::{Value, json};
 use std::{
     env, fs,
@@ -17,6 +18,10 @@ use std::{
     thread,
     time::Duration,
 };
+
+pub(super) const CREDENTIAL_VALUES_FIELD: &str = "credentialValues";
+const TOOLS_FILE: &str = "tools.json";
+const MCP_CALL: &str = "tools/call";
 
 #[derive(Clone, Copy, PartialEq)]
 enum Actor {
@@ -40,7 +45,7 @@ impl Actor {
     }
 
     fn create(self, f: &Fixture) -> Result<String> {
-        f.agent(self.label(), "gateway", 80, self.label())
+        f.agent(self.label(), AgentMode::Gateway, 80, self.label())
     }
 }
 
@@ -52,6 +57,12 @@ struct Connection {
     blocked: &'static [Actor],
     expect_allowed: Option<Actor>,
     expect_denied: Option<Actor>,
+}
+
+impl Connection {
+    fn path(&self) -> String {
+        format!("/{}/mcp", self.label)
+    }
 }
 
 // The probe expectations are independent of the permissions sent to Paperclip.
@@ -197,10 +208,7 @@ fn serve(mut stream: TcpStream, calls: &Mutex<Vec<Call>>) -> Result<()> {
         return reply(&mut stream, 405, Value::Null);
     }
 
-    let Some(connection) = CONNECTIONS
-        .iter()
-        .position(|entry| path == format!("/{}/mcp", entry.label))
-    else {
+    let Some(connection) = CONNECTIONS.iter().position(|entry| path == entry.path()) else {
         return reply(&mut stream, 404, Value::Null);
     };
 
@@ -263,7 +271,7 @@ fn serve_rpc(
         entry.label
     ))?;
 
-    if method == "tools/call" {
+    if method == MCP_CALL {
         calls.lock().unwrap().push(Call {
             connection,
             credential,
@@ -283,7 +291,7 @@ fn serve_rpc(
             "inputSchema":{"type":"object","properties":{}},
             "annotations":{"readOnlyHint":entry.read_only, "destructiveHint":false}}]})
         }
-        "tools/call" if rpc["params"]["name"] == entry.tool => {
+        MCP_CALL if rpc["params"]["name"] == entry.tool => {
             json!({"content":[{"type":"text","text":"Synthetic tool outcome"}]})
         }
 
@@ -314,10 +322,7 @@ pub(super) fn run(server: &Server, f: &Fixture) -> Result<()> {
         .zip(keys())
         .map(|(entry, key)| connect(f, entry, &key, &a, &b))
         .collect::<Result<Vec<_>>>()?;
-    fs::write(
-        f.scratch.join("tools.json"),
-        serde_json::to_vec(&tool_names)?,
-    )?;
+    fs::write(f.scratch.join(TOOLS_FILE), serde_json::to_vec(&tool_names)?)?;
 
     let issue_a = f.issue(
         &a,
@@ -331,17 +336,17 @@ pub(super) fn run(server: &Server, f: &Fixture) -> Result<()> {
     wait(90, "both gateway commands to settle", || {
         let a = f.runs(&issue_a, false)?;
         let b = f.runs(&issue_b, false)?;
-        let live = |r: &Value| r["status"] == "running" || r["status"] == "queued";
-        Ok(
-            (!a.is_empty() && !b.is_empty() && !a.iter().any(live) && !b.iter().any(live))
-                .then_some(()),
-        )
+        Ok((!a.is_empty()
+            && !b.is_empty()
+            && !a.iter().any(run_is_live)
+            && !b.iter().any(run_is_live))
+        .then_some(()))
     })?;
 
     let a_state = f.state(&issue_a, true)?;
     let b_state = f.state(&issue_b, true)?;
     check(
-        a_state["status"] == "done" && b_state["status"] == "done",
+        a_state[issue::STATUS] == issue::DONE && b_state[issue::STATUS] == issue::DONE,
         "gateway agent did not finish with the expected policy results",
     )?;
 
@@ -382,8 +387,8 @@ fn connect(f: &Fixture, entry: &Connection, key: &str, a: &str, b: &str) -> Resu
         "POST",
         &format!("{scope}/tools/apps/connect"),
         json!({
-            "name":label, "link":format!("http://127.0.0.1:{port}/{label}/mcp"), "authMode":"bearer",
-            "credentialValues":{"credentials.authorization":key}
+            "name":label, "link":format!("{}{}", crate::api_url(port), entry.path()), "authMode":"bearer",
+            (CREDENTIAL_VALUES_FIELD):{"credentials.authorization":key}
         }),
     )?;
 
@@ -433,30 +438,6 @@ fn connect(f: &Fixture, entry: &Connection, key: &str, a: &str, b: &str) -> Resu
     Ok(name)
 }
 
-pub(super) fn scan_logs(out: &Path, server_logs: &Path) -> Result<()> {
-    let keys = keys();
-    scan_log_dir(out, &keys, true)?;
-    scan_log_dir(server_logs, &keys, false)
-}
-
-fn scan_log_dir(dir: &Path, keys: &[String], logs_only: bool) -> Result<()> {
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let kind = entry.file_type()?;
-        let path = entry.path();
-        if kind.is_dir() {
-            scan_log_dir(&path, keys, logs_only)?;
-        } else if kind.is_file() && (!logs_only || path.extension().is_some_and(|e| e == "log")) {
-            let data = fs::read(&path)?;
-            check(
-                keys.iter().all(|k| !contains_secret(&data, k)),
-                "raw synthetic gateway credential found in a log",
-            )?;
-        }
-    }
-    Ok(())
-}
-
 fn scan_agent_input() -> Result<()> {
     let keys = keys();
     let clean = env::vars_os().all(|(k, v)| {
@@ -477,12 +458,13 @@ pub(super) fn agent(client: &Client, run: &str, scratch: &Path, label: &str) -> 
 
     scan_agent_input()?;
     log(format!(
-        "agent {actor}: scanned complete env/argv for four credentials: no matches"
+        "agent {actor}: scanned complete env/argv for {} credentials: no matches",
+        CONNECTIONS.len()
     ))?;
-    let names: Vec<String> = serde_json::from_slice(&fs::read(scratch.join("tools.json"))?)?;
+    let names: Vec<String> = serde_json::from_slice(&fs::read(scratch.join(TOOLS_FILE))?)?;
     check(
         names.len() == CONNECTIONS.len(),
-        "fixture needs four tool names",
+        "fixture tool names do not match the configured connection count",
     )?;
 
     let session = send(
@@ -493,8 +475,8 @@ pub(super) fn agent(client: &Client, run: &str, scratch: &Path, label: &str) -> 
     )?;
     let token = text(&session, "token")?;
     let extra = [("x-paperclip-tool-gateway-token", token.as_str())];
-    let (status, result) = request(client, "GET", "/api/tool-gateway/tools", None, &extra, true)?;
-    let available = success(status, result)?;
+    let available =
+        request(client, "GET", "/api/tool-gateway/tools", None, &extra, true)?.require_success()?;
     let available = array(&available)?;
 
     log(format!(
@@ -525,7 +507,7 @@ pub(super) fn agent(client: &Client, run: &str, scratch: &Path, label: &str) -> 
         ))?;
 
         let body = json!({"tool":name,"parameters":{}, "timeoutMs":8000});
-        let (status, result) = request(
+        let response = request(
             client,
             "POST",
             "/api/tool-gateway/tools/call",
@@ -536,48 +518,15 @@ pub(super) fn agent(client: &Client, run: &str, scratch: &Path, label: &str) -> 
 
         if expected {
             check(
-                discovered && status == 200 && result["status"] == "completed",
+                discovered && response.status == 200 && response.body["status"] == "completed",
                 "allowed call did not complete through gateway",
             )?;
         } else {
             check(
-                !discovered && status == 403,
+                !discovered && response.status == 403,
                 "gateway did not explicitly refuse unauthorized tool",
             )?;
         }
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    #[test]
-    fn rejects_raw_credentials_in_paperclip_logs() -> Result<()> {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = env::temp_dir().join(format!("stage0-log-test-{}-{nonce}", std::process::id()));
-        fs::create_dir(&root)?;
-
-        let result = (|| {
-            let out = root.join("out");
-            let server = root.join("server");
-            fs::create_dir(&out)?;
-            fs::create_dir(&server)?;
-
-            let path = server.join("paperclip.jsonl");
-            fs::write(&path, "redacted")?;
-            scan_logs(&out, &server)?;
-            fs::write(path, &keys()[0])?;
-            Ok::<_, io::Error>(scan_logs(&out, &server))
-        })();
-
-        fs::remove_dir_all(root)?;
-        assert!(result?.is_err());
-        Ok(())
-    }
 }

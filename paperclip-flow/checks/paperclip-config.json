@@ -6,11 +6,11 @@
   },
   "database": {
     "mode": "embedded-postgres",
-    "embeddedPostgresDataDir": "@ROOT@/data/instances/default/db",
+    "embeddedPostgresDataDir": "@DB@",
     "embeddedPostgresPort": "@POSTGRES_PORT@",
     "backup": {
       "enabled": false,
-      "dir": "@ROOT@/data/instances/default/backup"
+      "dir": "@INSTANCE@/backup"
     }
   },
   "logging": {
@@ -26,12 +26,12 @@
   },
   "storage": {
     "localDisk": {
-      "baseDir": "@ROOT@/data/instances/default/storage"
+      "baseDir": "@INSTANCE@/storage"
     }
   },
   "secrets": {
     "localEncrypted": {
-      "keyFilePath": "@ROOT@/data/instances/default/secrets/master.key"
+      "keyFilePath": "@INSTANCE@/secrets/master.key"
     }
   },
   "telemetry": {

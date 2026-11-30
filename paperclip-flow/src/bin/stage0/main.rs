@@ -1,10 +1,14 @@
 mod fixture;
 mod gateway;
 mod lifecycle;
+mod scan;
 
 use fixture::{Fixture, Server};
 use lifecycle::Check;
-use paperclip_flow::paperclip::Client;
+use paperclip_flow::{
+    cli,
+    paperclip::{Client, Response},
+};
 use serde_json::{Value, json};
 use std::{
     env, fs,
@@ -20,6 +24,10 @@ use std::{
 };
 
 const API_PORT_ENV: &str = "STAGE0_API_PORT";
+const AGENT_ACTION: &str = "agent";
+const LOG_ENV: &str = "STAGE0_LOG";
+const LOG_EXTENSION: &str = "log";
+const RUNNING_STATUS: &str = "running";
 const WINDOW: u64 = 300;
 type Result<T> = io::Result<T>;
 
@@ -53,6 +61,20 @@ fn setting<T: FromStr>(name: &str) -> Result<T> {
         .map_err(|_| fail(format!("missing {name}; use checks/run.sh")))?
         .parse()
         .map_err(|_| fail(format!("invalid {name}; use checks/run.sh")))
+}
+
+fn env_path(name: &str) -> Result<PathBuf> {
+    env::var_os(name)
+        .map(PathBuf::from)
+        .ok_or_else(|| fail(format!("missing {name}; use checks/run.sh")))
+}
+
+fn out_dir(root: &Path) -> PathBuf {
+    root.join("out")
+}
+
+fn out_log(root: &Path, stem: &str) -> PathBuf {
+    out_dir(root).join(stem).with_extension(LOG_EXTENSION)
 }
 
 fn port(name: &str) -> Result<u16> {
@@ -123,8 +145,7 @@ fn log_path() -> Result<PathBuf> {
     LOG.lock()
         .unwrap()
         .clone()
-        .or_else(|| env::var_os("STAGE0_LOG").map(PathBuf::from))
-        .ok_or_else(|| fail("missing STAGE0_LOG"))
+        .map_or_else(|| env_path(LOG_ENV), Ok)
 }
 
 fn log(line: impl AsRef<str>) -> Result<()> {
@@ -185,10 +206,11 @@ fn request(
     body: Option<&Value>,
     headers: &[(&str, &str)],
     record: bool,
-) -> Result<(u16, Value)> {
+) -> Result<Response> {
     if record {
-        let shown = if body.is_some_and(|b| b.get("credentialValues").is_some()) {
-            json!({"credentialValues":"[withheld]"})
+        let fields = gateway::CREDENTIAL_VALUES_FIELD;
+        let shown = if body.is_some_and(|b| b.get(fields).is_some()) {
+            json!({(fields):"[withheld]"})
         } else {
             body.cloned().unwrap_or(Value::Null)
         };
@@ -203,28 +225,22 @@ fn request(
             response_summary(&response.body)
         ))?;
     }
-    Ok((response.status, response.body))
+    Ok(response)
 }
 
-fn success(status: u16, value: Value) -> Result<Value> {
-    check(
-        (200..300).contains(&status),
-        &format!("unexpected HTTP {status}"),
-    )?;
-    Ok(value)
+fn run_is_live(row: &Value) -> bool {
+    matches!(row["status"].as_str(), Some(RUNNING_STATUS | "queued"))
 }
 
 fn send(client: &Client, method: &str, path: &str, body: Value) -> Result<Value> {
-    let (status, val) = request(client, method, path, Some(&body), &[], true)?;
-    success(status, val)
+    request(client, method, path, Some(&body), &[], true)?.require_success()
 }
 
 fn get(client: &Client, path: &str, record: bool) -> Result<Value> {
-    let (status, val) = request(client, "GET", path, None, &[], record)?;
-    success(status, val)
+    request(client, "GET", path, None, &[], record)?.require_success()
 }
 
-fn run_one(root: &Path, name: &str, kind: Check, settings: Settings) -> Result<()> {
+fn run_one(root: &Path, name: &str, kind: Check, settings: Settings) -> Result<Option<String>> {
     let mut server = Server::new(root, settings)?;
     let mut fixture = None;
     let result = (|| {
@@ -235,15 +251,9 @@ fn run_one(root: &Path, name: &str, kind: Check, settings: Settings) -> Result<(
 
     let stop = server.stop();
     let cleanup = fixture.as_ref().map(Fixture::cleanup).unwrap_or(Ok(()));
+    let mut detail = None;
     let scan = if matches!(kind, Check::Gateway) {
-        let server_logs = env::var_os("STAGE0_SERVER_LOG_DIR")
-            .map(PathBuf::from)
-            .ok_or_else(|| fail("missing STAGE0_SERVER_LOG_DIR; use checks/run.sh"));
-        server_logs
-            .and_then(|dir| gateway::scan_logs(&root.join("out"), &dir))
-            .and_then(|()| {
-                log("scanned out/*.log and Paperclip's log directory: no raw synthetic gateway credential found")
-            })
+        scan::gateway_logs(root, fixture.as_ref()).map(|note| detail = Some(note))
     } else {
         Ok(())
     };
@@ -260,7 +270,7 @@ fn run_one(root: &Path, name: &str, kind: Check, settings: Settings) -> Result<(
             first_error.get_or_insert(error);
         }
     }
-    first_error.map_or(Ok(()), Err)
+    first_error.map_or(Ok(detail), Err)
 }
 
 fn list_checks() {
@@ -278,23 +288,24 @@ fn main_impl() -> Result<()> {
     let args: Vec<_> = env::args().collect();
 
     if let [_, option] = args.as_slice() {
-        match option.as_str() {
-            "--help" | "-h" => {
-                usage();
-                return Ok(());
-            }
-            "--list-checks" => {
-                list_checks();
-                return Ok(());
-            }
-            _ => {}
+        if cli::is_help(option.as_ref()) {
+            usage();
+            return Ok(());
+        }
+        if option == "--list-checks" {
+            list_checks();
+            return Ok(());
         }
     }
 
     if let [_, action, mode, scratch, config] = args.as_slice()
-        && action == "agent"
+        && action == AGENT_ACTION
     {
-        return lifecycle::agent(mode, Path::new(scratch), config);
+        return lifecycle::agent(
+            lifecycle::AgentMode::parse(mode)?,
+            Path::new(scratch),
+            config,
+        );
     }
 
     let [_, mode, root] = args.as_slice() else {
@@ -305,7 +316,7 @@ fn main_impl() -> Result<()> {
     } else if let Some(selected) = Check::ALL.iter().find(|(name, _)| name == mode) {
         std::slice::from_ref(selected)
     } else {
-        eprintln!("unknown stage-0 check; see checks/run.sh --help");
+        eprintln!("unknown stage-0 check; see checks/run.sh {}", cli::HELP);
         std::process::exit(2);
     };
 
@@ -321,22 +332,24 @@ fn main_impl() -> Result<()> {
             .success(),
         "Paperclip install failed; see out/install.log",
     )?;
-    fs::create_dir_all(root.join("out"))?;
+    fs::create_dir_all(out_dir(&root))?;
 
     let mut failed = false;
     for &(name, kind) in selected {
-        let path = root.join(format!("out/{name}.log"));
+        let path = out_log(&root, name);
         let file = fs::File::create(&path)?;
         file.set_permissions(fs::Permissions::from_mode(0o600))?;
         *LOG.lock().unwrap() = Some(path);
 
         let verdict = match run_one(&root, name, kind, settings) {
-            Ok(()) => format!("PASS {name}"),
+            Ok(Some(detail)) => format!("PASS {name}: {detail}"),
+            Ok(None) => format!("PASS {name}"),
             Err(e) => {
                 failed = true;
                 format!("FAIL {name}: {e}").replace(['\r', '\n'], " ")
             }
         };
+
         log(&verdict)?;
         println!("{}", redact(&verdict));
     }

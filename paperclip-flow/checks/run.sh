@@ -30,13 +30,18 @@ case "${1:-}" in
     ''|-*) usage >&2; exit 2 ;;
 esac
 
-mkdir -p "$ROOT"/{home,config,cache,share,state,run,tmp,npm-cache,out,work,data/instances/default}
+mkdir -p "$ROOT"/{home,config,cache,share,state,run,tmp,npm-cache,out,work}
 ROOT="$(realpath "$ROOT")"
+DATA="$ROOT/data"
+INSTANCE="$DATA/instances/default"
+DB="$INSTANCE/db"
+mkdir -p "$INSTANCE"
 PC="$ROOT/install/node_modules/paperclipai/dist/index.js"
-CONFIG="$ROOT/data/instances/default/config.json"
-LOG_DIR="$ROOT/data/instances/default/logs"
+CONFIG="$INSTANCE/config.json"
+LOG_DIR="$INSTANCE/logs"
+RUN_LOG_BASE_PATH="$INSTANCE/data/run-logs"
 PIDFILE="$ROOT/run/paperclip.pid"
-server=("$NODE" "$PC" run -d "$ROOT/data" -c "$CONFIG")
+server=("$NODE" "$PC" run -d "$DATA" -c "$CONFIG")
 
 isol=(/usr/bin/env -i PATH="$SYS" HOME="$ROOT/home" XDG_CONFIG_HOME="$ROOT/config"
     XDG_CACHE_HOME="$ROOT/cache" XDG_DATA_HOME="$ROOT/share"
@@ -45,19 +50,22 @@ isol=(/usr/bin/env -i PATH="$SYS" HOME="$ROOT/home" XDG_CONFIG_HOME="$ROOT/confi
     npm_config_globalconfig="$ROOT/npmrc-global" npm_config_update_notifier=false
     LANG=en_US.UTF-8 DO_NOT_TRACK=1 PAPERCLIP_TELEMETRY_DISABLED=1
     PAPERCLIP_TELEMETRY_ENDPOINT="http://127.0.0.1:$TELEMETRY_PORT" PAPERCLIP_UPDATE_CHECK=0
-    PAPERCLIP_HOME="$ROOT/data" HEARTBEAT_SCHEDULER_ENABLED=true
-    HEARTBEAT_SCHEDULER_INTERVAL_MS="$SCHEDULER_INTERVAL_MS")
-loop=("${isol[@]}" /usr/bin/sandbox-exec -D "STAGE0_ROOT=$ROOT"
-    -D "LIVE_PAPERCLIP=$LIVE_HOME/.paperclip" -D "LIVE_CONFIG=$LIVE_HOME/.config"
-    -D "API_ADDRESS=localhost:$API_PORT" -D "POSTGRES_ADDRESS=localhost:$POSTGRES_PORT"
+    PAPERCLIP_HOME="$DATA" RUN_LOG_BASE_PATH="$RUN_LOG_BASE_PATH"
+    HEARTBEAT_SCHEDULER_ENABLED=true HEARTBEAT_SCHEDULER_INTERVAL_MS="$SCHEDULER_INTERVAL_MS")
+
+sandbox=("${isol[@]}" /usr/bin/sandbox-exec -D "STAGE0_ROOT=$ROOT"
+    -D "LIVE_PAPERCLIP=$LIVE_HOME/.paperclip" -D "LIVE_CONFIG=$LIVE_HOME/.config")
+PROFILE="$CHECKS/loopback.sb"
+npm_sandbox=("${sandbox[@]}" -D "MODE=install" -f "$PROFILE")
+loop=("${sandbox[@]}" -D "MODE=run" -D "API_ADDRESS=localhost:$API_PORT" -D "POSTGRES_ADDRESS=localhost:$POSTGRES_PORT"
     -D "MCP_ADDRESS=localhost:$MCP_PORT" -D "TELEMETRY_ADDRESS=localhost:$TELEMETRY_PORT"
-    -D "SPARE_ADDRESS=localhost:$SPARE_PORT" -f "$CHECKS/loopback.sb")
+    -D "SPARE_ADDRESS=localhost:$SPARE_PORT" -f "$PROFILE")
 
 install() {
     if [[ ! -f "$PC" ]]; then
         local version
         version="$(<"$CHECKS/paperclip-version")"
-        "${isol[@]}" "$NODE_HOME/npm" install --prefix "$ROOT/install" --no-audit --no-fund \
+        "${npm_sandbox[@]}" "$NODE_HOME/npm" install --prefix "$ROOT/install" --no-audit --no-fund \
             "paperclipai@$version" >"$ROOT/out/install.log" 2>&1
     fi
 }
@@ -81,20 +89,20 @@ case "${1:-}" in
 
         "${loop[@]}" "$NODE" -e '
           const fs = require("node:fs");
-          const [template, config, root, logDir, apiPort, postgresPort] = process.argv.slice(1);
-          fs.writeFileSync(config, fs.readFileSync(template, "utf8")
+          const [template, config, instance, db, logDir, apiPort, postgresPort] = process.argv.slice(1);
+          const markers = {"@INSTANCE@": instance, "@DB@": db, "@LOG_DIR@": logDir};
+          const text = fs.readFileSync(template, "utf8")
             .replaceAll(JSON.stringify("@API_PORT@"), apiPort)
-            .replaceAll(JSON.stringify("@POSTGRES_PORT@"), postgresPort)
-            .replaceAll("@LOG_DIR@", () => JSON.stringify(logDir).slice(1, -1))
-            .replaceAll("@ROOT@", () => JSON.stringify(root).slice(1, -1)));
-        ' "$CHECKS/paperclip-config.json" "$CONFIG" "$ROOT" "$LOG_DIR" "$API_PORT" "$POSTGRES_PORT"
+            .replaceAll(JSON.stringify("@POSTGRES_PORT@"), postgresPort);
+          fs.writeFileSync(config, text.replace(new RegExp(Object.keys(markers).join("|"), "g"),
+            marker => JSON.stringify(markers[marker]).slice(1, -1)));
+        ' "$CHECKS/paperclip-config.json" "$CONFIG" "$INSTANCE" "$DB" "$LOG_DIR" "$API_PORT" "$POSTGRES_PORT"
 
         # Disable the package's default /tmp Unix socket before its first start.
         "${loop[@]}" "$NODE" --input-type=module -e '
           import fs from "node:fs";
           import {pathToFileURL} from "node:url";
-          const root = process.argv[1];
-          const db = root + "/data/instances/default/db";
+          const [root, db] = process.argv.slice(1);
           if (!fs.existsSync(db + "/PG_VERSION")) {
             const {default: EmbeddedPostgres} = await import(pathToFileURL(
               root + "/install/node_modules/embedded-postgres/dist/index.js"));
@@ -102,7 +110,8 @@ case "${1:-}" in
               initdbFlags: ["--encoding=UTF8", "--locale=C", "--lc-messages=C"]}).initialise();
           }
           fs.writeFileSync(db + "/postgresql.auto.conf", "unix_socket_directories = \x27\x27\n");
-        ' "$ROOT"
+        ' "$ROOT" "$DB"
+
         printf '%s\n' "$$" > "$PIDFILE"
         exec "${loop[@]}" "${server[@]}"
         ;;
@@ -113,6 +122,7 @@ case "${1:-}" in
                 if ! server_pid >/dev/null; then rm -f "$PIDFILE"; exit 0; fi
                 /bin/sleep 0.1
             done
+
             echo 'Scratch Paperclip did not stop within 15 seconds.' >&2
             exit 1
         fi
@@ -122,6 +132,9 @@ case "${1:-}" in
         export STAGE0_NODE_HOME="$NODE_HOME" STAGE0_API_PORT="$API_PORT"
         export STAGE0_POSTGRES_PORT="$POSTGRES_PORT" STAGE0_MCP_PORT="$MCP_PORT"
         export STAGE0_SCHEDULER_INTERVAL_MS="$SCHEDULER_INTERVAL_MS" STAGE0_SERVER_LOG_DIR="$LOG_DIR"
+        export STAGE0_POSTGRES_PIDFILE="$DB/postmaster.pid" STAGE0_PIDFILE="$PIDFILE"
+        export RUN_LOG_BASE_PATH
+
         exec "$STAGE0" "$1" "$ROOT"
         ;;
 esac

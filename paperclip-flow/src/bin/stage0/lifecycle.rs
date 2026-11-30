@@ -1,9 +1,12 @@
 use crate::{
     API_PORT_ENV, Result, WINDOW, api_url, array, check, fail,
     fixture::{Fixture, STARTS_FILE, Server, claim_path, group_gone, terminate, wrapper_proven},
-    gateway, get, log, port, request, secret_in_argv, send, text, wait,
+    gateway, get, log, port, request, run_is_live, secret_in_argv, text, wait,
 };
-use paperclip_flow::{paperclip::Client, runfile::RunFile};
+use paperclip_flow::{
+    paperclip::{Client, Response, adapter_env, issue},
+    runfile::RunFile,
+};
 use serde_json::{Value, json};
 use std::{
     env, fs,
@@ -19,6 +22,10 @@ fn kill_wrapper(file: &RunFile) -> Result<()> {
         "run record does not identify a live flow-wrap",
     )?;
     terminate(file.wrapper_pid, libc::SIGKILL)
+}
+
+fn log_group_gone(pgid: i32) -> Result<()> {
+    log(format!("pgid {pgid} has no members"))
 }
 
 fn recover_kill(f: &Fixture, active: &RunFile) -> Result<()> {
@@ -38,7 +45,31 @@ fn recover_kill(f: &Fixture, active: &RunFile) -> Result<()> {
             )
         },
     )?;
-    log(format!("pgid {} has no members", active.pgid))
+    log_group_gone(active.pgid)
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum AgentMode {
+    Exit0,
+    Hang,
+    Gateway,
+}
+
+impl AgentMode {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Exit0 => "exit0",
+            Self::Hang => "hang",
+            Self::Gateway => "gateway",
+        }
+    }
+
+    pub(super) fn parse(label: &str) -> Result<Self> {
+        [Self::Exit0, Self::Hang, Self::Gateway]
+            .into_iter()
+            .find(|mode| mode.label() == label)
+            .ok_or_else(|| fail("unknown agent mode"))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -71,7 +102,7 @@ impl FreeCall {
             Self::Todo => (
                 "PATCH",
                 format!("/api/issues/{issue}"),
-                json!({"status":"todo"}),
+                json!({(issue::STATUS):issue::TODO}),
             ),
             Self::Release => ("POST", format!("/api/issues/{issue}/release"), json!({})),
 
@@ -87,13 +118,13 @@ impl FreeCall {
 fn free(f: &Fixture) -> Result<()> {
     for candidate in FreeCall::ALL {
         let label = candidate.label();
-        let agent = f.agent(label, "hang", 90, "")?;
+        let agent = f.agent(label, AgentMode::Hang, 90, "")?;
         let issue = f.issue(&agent, label)?;
         let active = f.active(&issue)?;
         recover_kill(f, &active)?;
 
         wait(60, "Paperclip to block killed issue", || {
-            Ok((f.state(&issue, false)?["status"] == "blocked").then_some(()))
+            Ok((f.state(&issue, false)?[issue::STATUS] == issue::BLOCKED).then_some(()))
         })?;
         f.state(&issue, true)?;
         get(
@@ -103,8 +134,8 @@ fn free(f: &Fixture) -> Result<()> {
         )?;
 
         let (method, path, body) = candidate.request(&issue, &agent, &active.run_id);
-        let (status, _) = request(&f.board, method, &path, Some(&body), &[], true)?;
-        if !(200..300).contains(&status) {
+        let response = request(&f.board, method, &path, Some(&body), &[], true)?;
+        if response.require_success().is_err() {
             continue;
         }
 
@@ -184,17 +215,17 @@ impl Check {
     pub(super) fn run(self, server: &mut Server, f: &Fixture, name: &str) -> Result<()> {
         let _watchdog = f.watchdog()?;
         match self {
-            Self::Kill => kill(f, &start(f, name, "hang", 120)?),
-            Self::Hang => hang(f, &start(f, name, "hang", 4)?),
-            Self::Restart => restart(server, f, &start(f, name, "hang", 120)?),
-            Self::Exit0 => exit0(f, &start(f, name, "exit0", 120)?),
+            Self::Kill => kill(f, &start(f, name, AgentMode::Hang, 120)?),
+            Self::Hang => hang(f, &start(f, name, AgentMode::Hang, 4)?),
+            Self::Restart => restart(server, f, &start(f, name, AgentMode::Hang, 120)?),
+            Self::Exit0 => exit0(f, &start(f, name, AgentMode::Exit0, 120)?),
             Self::Free => free(f),
             Self::Gateway => gateway::run(server, f),
         }
     }
 }
 
-fn start(f: &Fixture, name: &str, mode: &str, limit: u64) -> Result<String> {
+fn start(f: &Fixture, name: &str, mode: AgentMode, limit: u64) -> Result<String> {
     let agent = f.agent(name, mode, limit, "")?;
     f.issue(&agent, name)
 }
@@ -211,13 +242,13 @@ fn exit0(f: &Fixture, issue: &str) -> Result<()> {
         let rows = f.runs(issue, false)?;
         check(rows.len() <= 1, "Paperclip began a repair run")?;
         Ok((rows.first().is_some_and(|r| r["status"] == "succeeded")
-            && f.state(issue, false)?["status"] == "done")
+            && f.state(issue, false)?[issue::STATUS] == issue::DONE)
             .then_some(()))
     })?;
 
     no_repeat(f, issue)?;
     check(
-        f.state(issue, true)?["status"] == "done",
+        f.state(issue, true)?[issue::STATUS] == issue::DONE,
         "issue is no longer done",
     )?;
     check(
@@ -226,19 +257,22 @@ fn exit0(f: &Fixture, issue: &str) -> Result<()> {
     )
 }
 
-fn kill(f: &Fixture, issue: &str) -> Result<()> {
-    let active = f.active(issue)?;
-    let contender = f.agent("checkout contender", "exit0", 30, "")?;
-    let (status, _) = request(
-        &f.board,
+fn checkout(client: &Client, issue: &str, agent: &str) -> Result<Response> {
+    request(
+        client,
         "POST",
         &format!("/api/issues/{issue}/checkout"),
-        Some(&json!({"agentId":contender,"expectedStatuses":["todo","in_progress"]})),
+        Some(&json!({"agentId":agent,"expectedStatuses":[issue::TODO,"in_progress"]})),
         &[],
         true,
-    )?;
+    )
+}
+
+fn kill(f: &Fixture, issue: &str) -> Result<()> {
+    let active = f.active(issue)?;
+    let contender = f.agent("checkout contender", AgentMode::Exit0, 30, "")?;
     check(
-        status == 409,
+        checkout(&f.board, issue, &contender)?.status == 409,
         "another agent did not receive a checkout conflict on a held issue",
     )?;
 
@@ -254,7 +288,7 @@ fn hang(f: &Fixture, issue: &str) -> Result<()> {
         WINDOW,
         "wrapper timeout, blocked issue and empty process group",
         || {
-            Ok((f.state(issue, false)?["status"] == "blocked"
+            Ok((f.state(issue, false)?[issue::STATUS] == issue::BLOCKED
                 && group_gone(active.pgid)?
                 && !array(&f.comments(issue, false)?)?.is_empty())
             .then_some(()))
@@ -263,12 +297,12 @@ fn hang(f: &Fixture, issue: &str) -> Result<()> {
 
     no_repeat(f, issue)?;
     f.state(issue, true)?;
-    log(format!("pgid {} has no members", active.pgid))?;
+    log_group_gone(active.pgid)?;
     let comments = f.comments(issue, true)?;
     let comments = array(&comments)?;
     check(
         comments.len() == 1
-            && comments[0]["body"]
+            && comments[0][issue::COMMENT_BODY]
                 .as_str()
                 .is_some_and(|s| s.contains("time limit")),
         "expected one comment that names the time limit",
@@ -293,11 +327,7 @@ fn restart(server: &mut Server, f: &Fixture, issue: &str) -> Result<()> {
         "run to stop reporting running after Paperclip restart",
         || {
             let row = get(&f.board, &path, false)?;
-            Ok((row
-                .get("status")
-                .and_then(Value::as_str)
-                .is_some_and(|status| status != "running" && status != "queued"))
-            .then_some(()))
+            Ok((row["status"].is_string() && !run_is_live(&row)).then_some(()))
         },
     )?;
 
@@ -320,9 +350,9 @@ fn restart(server: &mut Server, f: &Fixture, issue: &str) -> Result<()> {
     ))
 }
 
-pub(super) fn agent(mode: &str, scratch: &Path, config: &str) -> Result<()> {
-    let base = env::var("PAPERCLIP_API_URL").map_err(|_| fail("missing Paperclip API URL"))?;
-    let run = env::var("PAPERCLIP_RUN_ID").map_err(|_| fail("missing run id"))?;
+pub(super) fn agent(mode: AgentMode, scratch: &Path, config: &str) -> Result<()> {
+    let base = env::var(adapter_env::API_URL).map_err(|_| fail("missing Paperclip API URL"))?;
+    let run = env::var(adapter_env::RUN_ID).map_err(|_| fail("missing run id"))?;
     paperclip_flow::paperclip::path_id(&run)?;
     let api = api_url(port(API_PORT_ENV)?);
     check(
@@ -336,30 +366,24 @@ pub(super) fn agent(mode: &str, scratch: &Path, config: &str) -> Result<()> {
         .open(scratch.join(STARTS_FILE))?;
     out.write_all(format!("{run}\n").as_bytes())?;
 
-    let key = env::var("PAPERCLIP_API_KEY").map_err(|_| fail("missing Paperclip API key"))?;
+    let key = env::var(adapter_env::API_KEY).map_err(|_| fail("missing Paperclip API key"))?;
     check(
         !key.is_empty() && !secret_in_argv(&key),
         "Paperclip API key is empty or present in argv",
     )?;
-    let agent = env::var("PAPERCLIP_AGENT_ID").map_err(|_| fail("missing agent ID"))?;
+    let agent = env::var(adapter_env::AGENT_ID).map_err(|_| fail("missing agent ID"))?;
     let client = Client::new(&api, Some(&key), Some(&run))?;
     let issue = client.issue_for_run(&run)?;
 
-    send(
-        &client,
-        "POST",
-        &format!("/api/issues/{issue}/checkout"),
-        json!({"agentId":agent,"expectedStatuses":["todo","in_progress"]}),
-    )?;
+    checkout(&client, &issue, &agent)?.require_success()?;
     fs::File::create(claim_path(scratch, &run))?;
 
     match mode {
-        "exit0" => Ok(()),
-        "hang" => {
+        AgentMode::Exit0 => Ok(()),
+        AgentMode::Hang => {
             thread::sleep(Duration::from_secs(600));
             Ok(())
         }
-        "gateway" => gateway::agent(&client, &run, scratch, config),
-        _ => Err(fail("unknown agent mode")),
+        AgentMode::Gateway => gateway::agent(&client, &run, scratch, config),
     }
 }
