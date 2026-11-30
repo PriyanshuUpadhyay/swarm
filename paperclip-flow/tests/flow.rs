@@ -91,17 +91,30 @@ fn serve_request(stream: &mut TcpStream) -> Request {
     }
     let mut body = vec![0; size];
     reader.read_exact(&mut body).unwrap();
-    reader
-        .get_mut()
-        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
-        .unwrap();
+    let body = if body.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&body).unwrap()
+    };
+    let status = if line.starts_with("PATCH ")
+        && body["status"] == "blocked"
+        && (body["unblockDescriptor"]["owner"] != json!({ "agentId": "agent-A" })
+            || !body["unblockDescriptor"]["action"]
+                .as_str()
+                .is_some_and(|text| !text.is_empty()))
+    {
+        "422 Unprocessable Content"
+    } else {
+        "200 OK"
+    };
+    write!(
+        reader.get_mut(),
+        "HTTP/1.1 {status}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+    )
+    .unwrap();
     Request {
         line: line.trim_end().into(),
-        body: if body.is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_slice(&body).unwrap()
-        },
+        body,
     }
 }
 
@@ -164,16 +177,22 @@ fn watchdog(state: &State) -> Command {
 fn assert_settlement(requests: Vec<Request>, status: &str) {
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[0].line, "PATCH /api/issues/issue-A HTTP/1.1");
-    assert_eq!(requests[0].body, json!({"status": status}));
+    assert_eq!(requests[0].body["status"], status);
     assert_eq!(
         requests[1].line,
         "POST /api/issues/issue-A/comments HTTP/1.1"
     );
-    assert!(
-        requests[1].body["body"]
-            .as_str()
-            .is_some_and(|body| !body.is_empty())
-    );
+    let comment = requests[1].body["body"].as_str().unwrap();
+    assert!(!comment.is_empty());
+    if status == "blocked" {
+        let descriptor = &requests[0].body["unblockDescriptor"];
+        assert_eq!(descriptor["owner"], json!({ "agentId": "agent-A" }));
+        assert!(
+            descriptor["action"]
+                .as_str()
+                .is_some_and(|action| action.contains(comment))
+        );
+    }
 }
 
 // These processes exit on TERM and the shell reaps its child before exiting.
@@ -217,6 +236,7 @@ fn wrap_time_limit() {
     assert_eq!(wrapper.wait().code(), Some(1));
     assert_stopped(&pids);
     assert_settlement(requests.join().unwrap(), "blocked");
+    assert!(!state.path().join("needs-you.json").exists());
 }
 
 #[test]
@@ -230,7 +250,7 @@ fn wrap_exit_zero() {
                 "--",
                 "/bin/sh",
                 "-c",
-                "test -z \"${PAPERCLIP_API_KEY+x}\" && echo started >> starts",
+                "test -n \"$PAPERCLIP_API_KEY\" && echo started >> starts",
             ])
             .spawn()
             .unwrap(),

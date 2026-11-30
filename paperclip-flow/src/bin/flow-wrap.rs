@@ -129,6 +129,7 @@ fn run(args: Args) -> io::Result<bool> {
                 &api,
                 &args,
                 &issue_id,
+                &agent_id,
                 &run_id,
                 Some("command could not start"),
                 None,
@@ -227,6 +228,7 @@ fn run(args: Args) -> io::Result<bool> {
         &api,
         &args,
         &record.issue_id,
+        &record.agent_id,
         &record.run_id,
         reason.as_deref(),
         cleanup.as_ref().ok().map(|_| &path),
@@ -246,12 +248,16 @@ fn settle(
     api: &Client,
     args: &Args,
     issue_id: &str,
+    agent_id: &str,
     run_id: &str,
     reason: Option<&str>,
     path: Option<&PathBuf>,
 ) -> io::Result<bool> {
-    let status = if reason.is_none() { "done" } else { "blocked" };
-    let patched = api.set_status(issue_id, status).is_ok();
+    let patched = match reason {
+        Some(cause) => api.block(issue_id, agent_id, cause),
+        None => api.set_status(issue_id, "done"),
+    }
+    .is_ok();
     let commented = api
         .comment(
             issue_id,
@@ -334,12 +340,7 @@ fn spawn_gated(command: &[OsString]) -> io::Result<(Child, UnixStream)> {
     let (gate, receiver) = UnixStream::pair()?;
     let fd = receiver.as_raw_fd();
     let mut child = Command::new(env::current_exe()?);
-    child
-        .arg("--exec-gated")
-        .args(command)
-        .process_group(0)
-        .env_remove("PAPERCLIP_API_KEY")
-        .env_remove("FLOW_BOARD_KEY");
+    child.arg("--exec-gated").args(command).process_group(0);
     // SAFETY: the child only duplicates a live descriptor with async-signal-safe syscalls.
     unsafe {
         child.pre_exec(move || {

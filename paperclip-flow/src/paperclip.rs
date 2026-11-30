@@ -124,10 +124,28 @@ impl Client {
     }
 
     pub fn set_status(&self, issue_id: &str, status: &str) -> io::Result<()> {
+        self.patch_issue(issue_id, &json!({"status": status}))
+    }
+
+    pub fn block(&self, issue_id: &str, agent_id: &str, cause: &str) -> io::Result<()> {
+        // The run credential can name only its own agent as the unblock owner.
+        self.patch_issue(
+            issue_id,
+            &json!({
+                "status": "blocked",
+                "unblockDescriptor": {
+                    "owner": { "agentId": path_id(agent_id)? },
+                    "action": format!("{cause}. The board owner must review and free this issue"),
+                },
+            }),
+        )
+    }
+
+    fn patch_issue(&self, issue_id: &str, body: &Value) -> io::Result<()> {
         self.request(
             "PATCH",
             &format!("/api/issues/{}", path_id(issue_id)?),
-            Some(&json!({"status": status})),
+            Some(body),
             &[],
         )?
         .require_success()
