@@ -1,18 +1,30 @@
 use std::{
     io,
     os::unix::process::ExitStatusExt,
-    process::ExitStatus,
+    process::{Child, ExitStatus},
     thread,
     time::{Duration, Instant},
 };
 
 const POLL: Duration = Duration::from_millis(20);
 const TERM_GRACE: Duration = Duration::from_secs(5);
+const KILL_GRACE: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Member {
     pub pid: i32,
     pub start_marker: u64,
+}
+
+pub struct GroupMembers {
+    pub known: Vec<Member>,
+    unreadable: Vec<i32>,
+}
+
+impl GroupMembers {
+    fn is_empty(&self) -> bool {
+        self.known.is_empty() && self.unreadable.is_empty()
+    }
 }
 
 struct Process {
@@ -32,20 +44,22 @@ pub fn identity(pid: i32) -> io::Result<Option<Member>> {
     }))
 }
 
-pub fn members(pgid: i32) -> io::Result<Vec<Member>> {
-    let mut members = Vec::new();
+pub fn members(pgid: i32) -> io::Result<GroupMembers> {
+    let (mut known, mut unreadable) = (Vec::new(), Vec::new());
     for pid in candidate_pids(pgid)? {
-        if let Some(info) = process(pid)?
-            && info.pgid == pgid
-        {
-            members.push(Member {
+        match process(pid) {
+            Ok(Some(info)) if info.pgid == pgid => known.push(Member {
                 pid,
                 start_marker: info.start_marker,
-            });
+            }),
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => unreadable.push(pid),
+            Err(error) => return Err(error),
         }
     }
-    members.sort_unstable_by_key(|member| member.pid);
-    Ok(members)
+
+    known.sort_unstable_by_key(|member| member.pid);
+    Ok(GroupMembers { known, unreadable })
 }
 
 pub fn wait(pid: i32, deadline: Instant) -> io::Result<Option<ExitStatus>> {
@@ -75,6 +89,7 @@ pub fn child_status(pid: i32) -> io::Result<Option<ExitStatus>> {
                 libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
             )
         };
+
         if result == 0 {
             // SAFETY: initialized by waitid when an exit was observed, and otherwise zero.
             if unsafe { status.si_pid() } == 0 {
@@ -89,6 +104,7 @@ pub fn child_status(pid: i32) -> io::Result<Option<ExitStatus>> {
             };
             return Ok(Some(ExitStatus::from_raw(raw)));
         }
+
         let error = io::Error::last_os_error();
         if error.kind() != io::ErrorKind::Interrupted {
             return Err(error);
@@ -96,26 +112,23 @@ pub fn child_status(pid: i32) -> io::Result<Option<ExitStatus>> {
     }
 }
 
-/// Stops a group whose leader is an unreaped child of this process.
-pub fn stop(pgid: i32, leader_start: u64) -> io::Result<()> {
+/// Stops a group started with `process_group(0)` whose leader has not been reaped.
+pub fn stop(leader: &Child) -> io::Result<()> {
+    let pgid = leader.id() as i32;
     safe_group(pgid)?;
+    // waitid confirms this is our unreaped child, so the kernel cannot recycle its PGID.
     child_status(pgid)?;
-    if let Some(info) = process(pgid)?
-        && (info.pgid != pgid || info.start_unix_secs != leader_start)
-    {
-        return Err(io::Error::other(
-            "owned process group identity does not match",
-        ));
-    }
-    // The caller owns the unreaped leader, so the kernel cannot recycle this PGID.
+
     if members(pgid).is_ok_and(|members| members.is_empty()) {
         return Ok(());
     }
     signal(pgid, libc::SIGTERM)?;
-    if !wait_empty(pgid) {
-        signal(pgid, libc::SIGKILL)?;
+    if wait_empty(pgid, TERM_GRACE) {
+        return Ok(());
     }
-    Ok(())
+
+    signal(pgid, libc::SIGKILL)?;
+    confirm_stopped(pgid)
 }
 
 /// Stops a group only while a recorded live member proves its identity.
@@ -127,14 +140,19 @@ pub fn stop_verified(pgid: i32, expected: &[Member]) -> io::Result<bool> {
     if !verified_signal(pgid, expected, libc::SIGTERM)? {
         return Ok(false);
     }
-    if wait_empty(pgid) {
+    if wait_empty(pgid, TERM_GRACE) {
         return Ok(true);
     }
-    verified_signal(pgid, expected, libc::SIGKILL)
+
+    if !verified_signal(pgid, expected, libc::SIGKILL)? {
+        return Ok(false);
+    }
+    confirm_stopped(pgid)?;
+    Ok(true)
 }
 
 fn verified_signal(pgid: i32, expected: &[Member], sig: i32) -> io::Result<bool> {
-    if let Some(leader) = process(pgid)?
+    if let Ok(Some(leader)) = process(pgid)
         && !expected.contains(&Member {
             pid: pgid,
             start_marker: leader.start_marker,
@@ -142,8 +160,9 @@ fn verified_signal(pgid: i32, expected: &[Member], sig: i32) -> io::Result<bool>
     {
         return Ok(false);
     }
+
     for member in expected {
-        if let Some(info) = process(member.pid)?
+        if let Ok(Some(info)) = process(member.pid)
             && info.pgid == pgid
             && info.start_marker == member.start_marker
         {
@@ -176,8 +195,18 @@ fn signal(pgid: i32, sig: i32) -> io::Result<()> {
     Ok(())
 }
 
-fn wait_empty(pgid: i32) -> bool {
-    let deadline = Instant::now() + TERM_GRACE;
+fn confirm_stopped(pgid: i32) -> io::Result<()> {
+    if wait_empty(pgid, KILL_GRACE) {
+        Ok(())
+    } else {
+        Err(io::Error::other(
+            "process group could not be confirmed stopped",
+        ))
+    }
+}
+
+fn wait_empty(pgid: i32, grace: Duration) -> bool {
+    let deadline = Instant::now() + grace;
     loop {
         if members(pgid).is_ok_and(|members| members.is_empty()) {
             return true;
@@ -195,6 +224,7 @@ fn process(pid: i32) -> io::Result<Option<Process>> {
     if pid <= 1 {
         return Ok(None);
     }
+
     let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
     // SAFETY: the kernel receives a writable buffer of the declared flavor's exact size.
@@ -207,6 +237,7 @@ fn process(pid: i32) -> io::Result<Option<Process>> {
             size,
         )
     };
+
     if written != size {
         let error = io::Error::last_os_error();
         return if error.raw_os_error() == Some(libc::ESRCH) {
@@ -215,6 +246,7 @@ fn process(pid: i32) -> io::Result<Option<Process>> {
             Err(error)
         };
     }
+
     // SAFETY: proc_pidinfo returned the full size of the selected structure.
     let info = unsafe { info.assume_init() };
     if info.pbi_status == libc::SZOMB {
@@ -234,13 +266,17 @@ fn candidate_pids(pgid: i32) -> io::Result<Vec<i32>> {
     let mut pids = vec![0_i32; 32];
     loop {
         let size = (pids.len() * std::mem::size_of::<i32>()) as i32;
-        // SAFETY: the buffer has the declared capacity and stores native pid_t integers.
+        // SAFETY: __error points to thread-local errno. The PID buffer has the declared size.
         let written = unsafe {
+            *libc::__error() = 0;
             libc::proc_listpids(PROC_PGRP_ONLY, pgid as u32, pids.as_mut_ptr().cast(), size)
         };
-        if written < 0 {
-            return Err(io::Error::last_os_error());
+
+        let error = io::Error::last_os_error();
+        if written < 0 || written == 0 && error.raw_os_error() != Some(0) {
+            return Err(error);
         }
+
         if written < size {
             pids.truncate(written as usize / std::mem::size_of::<i32>());
             return Ok(pids);
@@ -259,11 +295,13 @@ fn process(pid: i32) -> io::Result<Option<Process>> {
     }
     use std::sync::OnceLock;
     static BOOT: OnceLock<(u64, u64)> = OnceLock::new();
+
     let stat = match std::fs::read(format!("/proc/{pid}/stat")) {
         Ok(stat) => stat,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
+
     let invalid = || io::Error::other("could not read process identity");
     let end = stat
         .iter()
@@ -274,6 +312,7 @@ fn process(pid: i32) -> io::Result<Option<Process>> {
     if matches!(fields.next(), Some("Z" | "X")) {
         return Ok(None);
     }
+
     let pgid = fields
         .nth(1)
         .and_then(|value| value.parse().ok())
@@ -282,6 +321,7 @@ fn process(pid: i32) -> io::Result<Option<Process>> {
         .nth(16)
         .and_then(|value| value.parse().ok())
         .ok_or_else(invalid)?;
+
     if BOOT.get().is_none() {
         let boot = std::fs::read_to_string("/proc/stat")?
             .lines()
@@ -295,6 +335,7 @@ fn process(pid: i32) -> io::Result<Option<Process>> {
         }
         let _ = BOOT.set((boot, ticks as u64));
     }
+
     let (boot, ticks) = BOOT.get().copied().ok_or_else(invalid)?;
     let start_unix_secs = boot + start_marker / ticks;
     let start_marker = start_unix_secs * 1_000_000 + start_marker % ticks * 1_000_000 / ticks;

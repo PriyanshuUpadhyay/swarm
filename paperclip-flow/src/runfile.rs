@@ -37,6 +37,7 @@ impl RunFile {
         let runs = state.join("runs");
         fs::create_dir_all(&runs)?;
         let path = runs.join(format!("{}.json", self.run_id));
+
         let group_members: Vec<_> = self
             .group_members
             .iter()
@@ -46,22 +47,22 @@ impl RunFile {
                 })
             })
             .collect();
-        write_json(
-            &path,
-            &json!({
-                "run_id": self.run_id,
-                "issue_id": self.issue_id,
-                "agent_id": self.agent_id,
-                "api_url": self.api_url,
-                "wrapper_pid": self.wrapper_pid,
-                "pgid": self.pgid,
-                "leader_start_unix_secs": self.leader_start_unix_secs,
-                "start_unix_secs": self.start_unix_secs,
-                "deadline_unix_secs": self.deadline_unix_secs,
-                "wrapper_start_marker": self.wrapper_start_marker,
-                "group_members": group_members,
-            }),
-        )?;
+
+        let data = json!({
+            "run_id": self.run_id,
+            "issue_id": self.issue_id,
+            "agent_id": self.agent_id,
+            "api_url": self.api_url,
+            "wrapper_pid": self.wrapper_pid,
+            "pgid": self.pgid,
+            "leader_start_unix_secs": self.leader_start_unix_secs,
+            "start_unix_secs": self.start_unix_secs,
+            "deadline_unix_secs": self.deadline_unix_secs,
+            "wrapper_start_marker": self.wrapper_start_marker,
+            "group_members": group_members,
+        });
+
+        write_json(&path, &data)?;
         Ok(path)
     }
 
@@ -75,6 +76,7 @@ impl RunFile {
                 .and_then(|pid| i32::try_from(pid).ok())
                 .ok_or_else(invalid)
         };
+
         let mut group_members = Vec::new();
         if let Some(members) = data.get("group_members") {
             for member in members.as_array().ok_or_else(invalid)? {
@@ -86,8 +88,10 @@ impl RunFile {
                 group_members.push(Member { pid, start_marker });
             }
         }
+
         let run_id = string("run_id")?;
         path_id(&run_id)?;
+
         Ok(Self {
             run_id,
             issue_id: string("issue_id")?,
@@ -121,6 +125,7 @@ pub(crate) fn write_json(path: &Path, value: &Value) -> io::Result<()> {
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or_else(invalid)?;
+
     let (temp, mut file) = loop {
         let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
         let temp = path.with_file_name(format!(".{name}.{}.{serial}.tmp", std::process::id()));
@@ -135,6 +140,7 @@ pub(crate) fn write_json(path: &Path, value: &Value) -> io::Result<()> {
             Err(error) => return Err(error),
         }
     };
+
     let result = (|| {
         serde_json::to_writer(&mut file, value).map_err(io::Error::other)?;
         file.write_all(b"\n")?;

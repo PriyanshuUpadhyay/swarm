@@ -1,13 +1,13 @@
 use std::{
-    fs::{File, OpenOptions},
+    fs::{File, OpenOptions, TryLockError},
     io,
-    os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
+    os::unix::fs::OpenOptionsExt,
     path::Path,
     thread,
     time::{Duration, Instant},
 };
 
-pub fn exclusive(path: &Path, deadline: Option<Instant>) -> io::Result<File> {
+pub fn exclusive(path: &Path, deadline: Instant) -> io::Result<File> {
     let file = OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -16,24 +16,17 @@ pub fn exclusive(path: &Path, deadline: Option<Instant>) -> io::Result<File> {
         .mode(0o600)
         .open(path)?;
     loop {
-        if deadline.is_some_and(|end| Instant::now() >= end) {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        if try_exclusive(&file)? {
-            return Ok(file);
-        }
-        thread::sleep(Duration::from_millis(20));
-    }
-}
 
-pub(crate) fn try_exclusive(file: &File) -> io::Result<bool> {
-    // SAFETY: the descriptor is held by this File; closing it releases the lock.
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-        return Ok(true);
-    }
-    let error = io::Error::last_os_error();
-    match error.kind() {
-        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted => Ok(false),
-        _ => Err(error),
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) => {
+                thread::sleep(remaining.min(Duration::from_millis(20)))
+            }
+            Err(TryLockError::Error(error)) => return Err(error),
+        }
     }
 }
