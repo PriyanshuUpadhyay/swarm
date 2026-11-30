@@ -129,11 +129,15 @@ chat message ids or saved owner messages. Keep open choices in that table until 
 Then show that version for approval through `blocks/plan-review/SKILL.md`. Run
 `python3 -I <kit root>/blocks/plan-review/scripts/start_plan.py <run>` to start it.
 For a standalone pair, keep the A-lines and the confirmed block in its task file.
+A research, review, or explain plan with a table writes its `Goal:`, `Answers:`, `Not covered:` block under
+`## Playback` like any other plan with a table.
 
 Small task. When, after reading the code, no direction-changing choice is open, Align is one short
 block in the same reply as the behavior list, with no question round and no line per kind. A plan
 for such a task writes this block as its `## Align` section, with no table and no `## Playback`
-section. `start_plan.py` refuses a plan with no `## Align` section:
+section. `start_plan.py` refuses a plan with no `## Align` section. A plan for a research, review, or
+explain run with no open question writes `Align: no open question` as its first line, because the nine
+kinds are about code. This is the template for code tasks:
 
 ```
 Align: no open choice in the nine kinds

@@ -30,8 +30,8 @@ def approve(run, decision="approved"):
     (run / "plan-review" / "1.json").write_text(json.dumps({"files": files, "result": result}))
 
 
-def start(run):
-    return subprocess.run([sys.executable, "-I", SCRIPT, run], capture_output=True, text=True)
+def start(run, *args):
+    return subprocess.run([sys.executable, "-I", SCRIPT, run, *args], capture_output=True, text=True)
 
 
 def test_start_needs_the_current_approval():
@@ -147,13 +147,7 @@ Step: `01-ask`
 Step: `02-reply`
 
 - Reply in plain words.
-
-## Align
-
-Align: no open choice in the nine kinds
-Acceptance: y
-Not built: nothing beyond the request
-
+""" + SMALL_ALIGN + """
 ## Step table
 
 | File | Needs | Holds | Writes | Block | Why |
@@ -370,9 +364,9 @@ if __name__ == "__main__":
     from test_start_plan_align import test_answered_align_starts_after_approval, test_unanswered_align_refuses_before_writing, \
         test_align_without_playback_refuses_before_writing, test_every_plan_needs_an_align_section
     test_answered_align_starts_after_approval(NO_ALIGN, approve, start)
-    test_unanswered_align_refuses_before_writing(NO_ALIGN, approve)
-    test_align_without_playback_refuses_before_writing(NO_ALIGN, approve)
-    test_every_plan_needs_an_align_section(NO_ALIGN, approve, start)
+    test_unanswered_align_refuses_before_writing(NO_ALIGN, approve, start)
+    test_align_without_playback_refuses_before_writing(NO_ALIGN, approve, start)
+    test_every_plan_needs_an_align_section(NO_ALIGN, approve, start, SMALL_ALIGN)
     from test_start_plan_auto import test_auto_approval
     test_auto_approval(PLAN)
     print("ok")

@@ -24,7 +24,8 @@ def test_installed_kit_paths(tmp):
     with patch.object(implement_run.step_run.Path, "home", return_value=local):
         assert implement_run.step_run.kit_path(SCRIPT) == str(SCRIPT)
 
-SMALL_ALIGN = "\n## Align\n\nAlign: no open choice in the nine kinds\nAcceptance: y\nNot built: nothing beyond the request\n"
+sys.path.insert(0, str(SCRIPT.parents[3] / "blocks" / "plan-review" / "scripts"))
+from test_start_plan import SMALL_ALIGN  # noqa: E402
 
 
 def test_start_plan_needs_approval(tmp):
