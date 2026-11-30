@@ -1,7 +1,7 @@
 use paperclip_flow::{
     group, needs,
     paperclip::{Client, path_id},
-    runfile::{RunFile, unix_secs},
+    runfile::{self, RunFile, unix_secs},
 };
 use std::{
     env,
@@ -137,7 +137,7 @@ fn run(state: &Path, action: Action) -> io::Result<()> {
 }
 
 fn once(state: &Path) -> io::Result<()> {
-    let entries = match fs::read_dir(state.join("runs")) {
+    let entries = match fs::read_dir(runfile::dir(state)) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
