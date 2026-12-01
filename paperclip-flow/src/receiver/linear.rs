@@ -8,7 +8,7 @@ use axum::{
 use ring::hmac;
 use serde_json::Value;
 use std::time::Duration;
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout_at};
 
 const WEBHOOK_BUDGET: Duration = Duration::from_secs(4);
 const MAX_BYTES: usize = 1024 * 1024;
@@ -26,7 +26,8 @@ pub(super) async fn receive(State(receiver): State<Receiver>, request: Request) 
     else {
         return StatusCode::SERVICE_UNAVAILABLE;
     };
-    timeout(WEBHOOK_BUDGET, async {
+    let deadline = Instant::now() + WEBHOOK_BUDGET;
+    timeout_at(deadline, async {
         let (parts, body) = request.into_parts();
         let Ok(body) = to_bytes(body, MAX_BYTES).await else {
             return StatusCode::PAYLOAD_TOO_LARGE;
@@ -40,7 +41,7 @@ pub(super) async fn receive(State(receiver): State<Receiver>, request: Request) 
                 StatusCode::UNAUTHORIZED,
             ),
         };
-        match receiver.submit(event).await {
+        match receiver.submit(event, deadline).await {
             Ok(()) => status,
             Err(_) if status == StatusCode::UNAUTHORIZED => status,
             Err(_) => StatusCode::SERVICE_UNAVAILABLE,

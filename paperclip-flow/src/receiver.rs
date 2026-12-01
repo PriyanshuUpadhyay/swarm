@@ -1,19 +1,26 @@
 //! Stage-1 ingress. The binary binds one loopback listener; both sources share one writer.
 
+mod journal;
 mod linear;
+mod trigger;
 
 use crate::{invalid, paperclip, read_json};
 use axum::{Router, routing::post};
+use journal::{Binding, Journal};
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use std::{
-    fs::{self, File, OpenOptions},
-    io::{self, Write},
-    os::unix::fs::OpenOptionsExt,
-    path::{Path, PathBuf},
+    fs, io,
+    path::Path,
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
-use tokio::sync::{mpsc, oneshot};
+use tokio::{
+    runtime::Handle,
+    sync::{mpsc, oneshot},
+    time::Instant,
+};
+use trigger::Trigger;
 
 #[derive(Default)]
 pub struct Credentials {
@@ -77,7 +84,7 @@ impl Config {
     }
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Copy, Eq, Hash, Ord, PartialEq, PartialOrd, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Source {
     Linear,
@@ -96,14 +103,14 @@ enum Action {
     Reply,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Filter {
     Pass,
     Deny,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum EventResult {
     RunStarted,
@@ -131,7 +138,9 @@ struct Event {
     result: EventResult,
     routine_run_id: Option<String>,
     issue_id: Option<String>,
-    error: Option<&'static str>,
+    error: Option<String>,
+    #[serde(flatten)]
+    extra: Map<String, Value>,
 }
 
 impl Event {
@@ -155,6 +164,7 @@ impl Event {
             routine_run_id: None,
             issue_id: None,
             error: None,
+            extra: Map::new(),
         }
     }
 }
@@ -169,27 +179,49 @@ fn now_ms() -> u64 {
     .unwrap_or(u64::MAX)
 }
 
-fn append(state: &Path, event: &Event) -> io::Result<()> {
-    let path = state.join("events.jsonl");
-    let missing = !path.try_exists()?;
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(path)?;
-    let mut line = serde_json::to_vec(event).map_err(io::Error::other)?;
-    line.push(b'\n');
-    if file.write(&line)? != line.len() {
-        return Err(io::ErrorKind::WriteZero.into());
+fn process_record(
+    journal: &mut Journal,
+    mut event: Event,
+    trigger: Option<&Trigger>,
+    runtime: &Handle,
+    deadline: Instant,
+) -> io::Result<()> {
+    if journal.has_delivery(&event) {
+        event.duplicate = true;
+        event.result = EventResult::Duplicate;
+    } else if event.filter == Some(Filter::Pass) {
+        match journal.binding(&event) {
+            Some(Binding::Run { routine, issue }) => {
+                event.result = EventResult::AddedToRun;
+                event.routine_run_id = Some(routine);
+                event.issue_id = Some(issue);
+            }
+            Some(Binding::Uncertain(_)) => {
+                event.result = EventResult::WakeUnknown;
+                event.error = Some("previous wake outcome is unknown for this item".into());
+            }
+            None if matches!(event.action, Some(Action::Created | Action::LabelAdded)) => {
+                if let Some(trigger) = trigger {
+                    event.result = EventResult::Waking;
+                    journal.append(&event)?;
+                    if Instant::now() >= deadline {
+                        event.result = EventResult::WakeFailed;
+                        event.error = Some("delivery deadline elapsed before wake".into());
+                    } else {
+                        runtime.block_on(trigger.fire(&mut event, deadline));
+                    }
+                } else {
+                    event.result = EventResult::WakeFailed;
+                    event.error = Some("Paperclip routine credential missing".into());
+                }
+            }
+            None => (),
+        }
     }
-    file.sync_all()?;
-    if missing {
-        File::open(state)?.sync_all()?;
-    }
-    Ok(())
+    journal.append(&event)
 }
 
-type Record = (Event, oneshot::Sender<io::Result<()>>);
+type Record = (Event, Instant, oneshot::Sender<io::Result<()>>);
 
 #[derive(Clone)]
 pub struct Receiver {
@@ -207,11 +239,33 @@ impl Receiver {
         fs::create_dir_all(state)?;
         let config = Arc::new(Config::load(state).unwrap_or_default());
         let secrets = Arc::new(credentials()?);
+        let trigger = secrets
+            .trigger_bearer
+            .as_deref()
+            .filter(|secret| {
+                !config.routine_trigger_id.is_empty()
+                    && !secret.is_empty()
+                    && secret.bytes().all(|byte| byte.is_ascii_graphic())
+            })
+            .map(|bearer| Trigger::new(&config, bearer))
+            .transpose()?;
+        let mut journal = Journal::open(state)?;
         let (events, mut records) = mpsc::channel::<Record>(32);
-        let path: PathBuf = state.into();
+        let runtime = Handle::current();
         tokio::task::spawn_blocking(move || {
-            while let Some((event, reply)) = records.blocking_recv() {
-                let _ = reply.send(append(&path, &event));
+            while let Some((event, deadline, reply)) = records.blocking_recv() {
+                if Instant::now() >= deadline {
+                    let _ = reply.send(Err(io::ErrorKind::TimedOut.into()));
+                    continue;
+                }
+                let result =
+                    process_record(&mut journal, event, trigger.as_ref(), &runtime, deadline);
+                let failed = result.is_err();
+                let _ = reply.send(result);
+                if failed {
+                    eprintln!("flow-receiver: event journal unavailable; wake disabled");
+                    break;
+                }
             }
         });
         Ok(Self {
@@ -227,10 +281,10 @@ impl Receiver {
             .with_state(self)
     }
 
-    async fn submit(&self, event: Event) -> io::Result<()> {
+    async fn submit(&self, event: Event, deadline: Instant) -> io::Result<()> {
         let (send, reply) = oneshot::channel();
         self.events
-            .try_send((event, send))
+            .try_send((event, deadline, send))
             .map_err(|_| io::Error::other("receiver writer is unavailable or full"))?;
         reply
             .await

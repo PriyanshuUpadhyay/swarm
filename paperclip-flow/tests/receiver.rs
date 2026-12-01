@@ -11,6 +11,9 @@ use std::{
 };
 use tokio::{net::TcpListener, task::JoinHandle};
 
+#[path = "receiver/wake.rs"]
+mod wake;
+
 const SECRET: &str = "made-up-linear-secret";
 const DELIVERY: &str = "451ed945-4515-48c0-8a00-19e1fee79211";
 const OTHER_DELIVERY: &str = "54042145-0436-4527-8a28-7965dd4475b1";
@@ -50,9 +53,14 @@ impl Drop for State {
 }
 
 async fn receiver(state: &State) -> (String, JoinHandle<()>) {
+    receiver_with_bearer(state, None).await
+}
+
+async fn receiver_with_bearer(state: &State, bearer: Option<&str>) -> (String, JoinHandle<()>) {
     let receiver = Receiver::open(&state.0, || {
         Ok(Credentials {
             linear_secret: Some(SECRET.into()),
+            trigger_bearer: bearer.map(str::to_owned),
             ..Default::default()
         })
     })
