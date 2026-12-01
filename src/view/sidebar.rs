@@ -257,7 +257,7 @@ impl<'a> Projection<'a> {
     }
 
     /// A working, waiting, failed, unread or open chat stays above a five-row cut (ADR 0175).
-    /// Only the cut sees the open chat, so opening a chat moves no project or workspace row.
+    /// Being open counts only here, not in `active`, so opening a chat moves no other row.
     fn never_folds(&self, chat: &Chat) -> bool {
         self.needs_look(chat) || self.is_open(chat)
     }
