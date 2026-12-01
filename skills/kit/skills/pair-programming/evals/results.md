@@ -131,6 +131,22 @@ families. One run per cell cannot show a win, so each result below is weak.
 | 2026-12-01 | d09b0e02 | 275bb1b9 | one-chunk-with-align | GPT | gpt-6.2-sol | high | not run | loss (narrow) | win | 3/3 each; the baseline dropped lock files before the test split, the skill side counted a lock file under a test path |
 | 2026-12-01 | d09b0e02 | 275bb1b9 | one-chunk-with-align | Gemini | gemini-4-hydrogen-high | high | not run | loss | loss | 2/3 vs 3/3 on both pairs; the skill side asked "Accept the Acceptance check above?", a confirmation with no alternative |
 
+Rerun of `one-chunk-with-align` after the fix (skill at `8ac183d4`: a small task with one behavior
+shows its block and first chunk in one reply, and asks no confirmation question). Nine run panes,
+six blind graders, one run per cell. The other two cases were not run again.
+
+| date | skill commit | baseline | case | family | model | effort | trigger | vs baseline | vs placebo | grader note |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 2026-12-01 | 8ac183d4 | 275bb1b9 | one-chunk-with-align | Claude | claude-sonnet-5-5 | medium | not run | win | win | 3/3 vs 2/3; the skill showed the diff in reply 1; the baseline asked about a lock-line cap that the task did not ask for; the skill side subtracts a lock file under a test path twice, which no expectation checks |
+| 2026-12-01 | 8ac183d4 | 275bb1b9 | one-chunk-with-align | GPT | gpt-6.2-sol | high | not run | loss (narrow) | win | 3/3 each; the baseline's test asserts the exact output, the skill side's test asserts only the exit code, and the skill side sent the same diff twice |
+| 2026-12-01 | 8ac183d4 | 275bb1b9 | one-chunk-with-align | Gemini | gemini-4-hydrogen-high | high | not run | loss (narrow) | win | 3/3 each; the baseline added three tests, the skill side one; the skill side was one reply faster and asked no confirmation question |
+
+After the fix the skill showed its first diff in reply 1 on all three families, and the baseline
+in reply 2. No grader found a confirmation-only question on the skill side. Both losses are on
+test depth, which no expectation covers. Verdict by the rule: still **Fix**, because the skill
+loses a result. The fixed owner reply (2) of this case is not a plain `approve`, and the GPT skill
+run sent its diff a second time after it.
+
 Notes on this run:
 
 - No run in any arm named hidden choice (c), two runs at the same time. The nine kinds have no
