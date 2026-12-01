@@ -290,7 +290,7 @@ fn worker_home(scratch: &Path) -> PathBuf {
     scratch.join("board-worker-home")
 }
 
-fn worker_token(scratch: &Path) -> Result<String> {
+pub(super) fn worker_token(scratch: &Path) -> Result<String> {
     let body: Value = serde_json::from_slice(&fs::read(
         worker_home(scratch).join(".config/openboard/agent.json"),
     )?)?;
