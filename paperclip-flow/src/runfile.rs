@@ -1,9 +1,11 @@
-use crate::{INVALID_RUN_FILE, group::Member, invalid, paperclip::path_id, read_json, write_json};
+use crate::{
+    INVALID_RUN_FILE, group::Member, invalid, lock, paperclip::path_id, read_json, write_json,
+};
 use serde_json::{Value, json};
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const ACTIVE_EXTENSION: &str = "json";
@@ -81,11 +83,168 @@ pub fn invalid_path(path: &Path) -> PathBuf {
     path.with_extension(format!("{ACTIVE_EXTENSION}.invalid"))
 }
 
+#[derive(Debug)]
+pub struct Config {
+    pub project_id: String,
+    pub repo: String,
+    pub base_branch: String,
+    pub paperclip_web_url: String,
+}
+
+impl Config {
+    pub fn read(state: &Path) -> io::Result<Self> {
+        let value = read_json(&state.join("config.json"))?;
+        let field = |name| {
+            value[name]
+                .as_str()
+                .filter(|text| !text.trim().is_empty())
+                .map(str::to_owned)
+                .ok_or_else(|| invalid("invalid flow configuration"))
+        };
+        Ok(Self {
+            project_id: field("project_id")?,
+            repo: field("repo")?,
+            base_branch: field("base_branch")?,
+            paperclip_web_url: field("paperclip_web_url")?,
+        })
+    }
+}
+
+pub fn is_stopped(state: &Path) -> bool {
+    match state.join("stopped.json").symlink_metadata() {
+        Ok(_) => true,
+        Err(error) => error.kind() != io::ErrorKind::NotFound,
+    }
+}
+
+pub struct RunInfo {
+    pub run_id: String,
+    pub issue_id: Option<String>,
+    pub agent_id: Option<String>,
+    pub api_url: Option<String>,
+    pub issue_key: Option<String>,
+    pub issue_title: Option<String>,
+    pub project_id: Option<String>,
+    pub config: Option<Config>,
+    pub start_unix_secs: u64,
+}
+
+impl RunInfo {
+    pub fn record(&self, identity: Option<&RunFile>) -> Value {
+        let mut data = identity.map_or_else(
+            || {
+                json!({
+                    (field::RUN_ID): self.run_id,
+                    (field::ISSUE_ID): self.issue_id,
+                    (field::AGENT_ID): self.agent_id,
+                    (field::API_URL): self.api_url,
+                    (field::WRAPPER_PID): null,
+                    (field::PGID): null,
+                    (field::LEADER_START): null,
+                    (field::START): self.start_unix_secs,
+                    (field::DEADLINE): null,
+                    (field::WRAPPER_MARKER): null,
+                    (field::GROUP_MEMBERS): null,
+                })
+            },
+            RunFile::to_json,
+        );
+        data["issue_key"] = json!(self.issue_key);
+        data["issue_title"] = json!(self.issue_title);
+        data["project_id"] = json!(self.project_id);
+        data["repo"] = json!(self.config.as_ref().map(|config| &config.repo));
+        data["base_branch"] = json!(self.config.as_ref().map(|config| &config.base_branch));
+        for field in [
+            "base_commit",
+            "workspace",
+            "cmd_started_unix_secs",
+            "cost_usd",
+            "publish_started_unix_secs",
+            "settled",
+        ] {
+            data[field] = Value::Null;
+        }
+        data
+    }
+}
+
+pub struct Settlement {
+    pub outcome: &'static str,
+    pub cause: String,
+    pub command_result: String,
+    pub publish_result: Option<String>,
+    pub exit_code: Option<i32>,
+}
+
+impl Settlement {
+    pub fn new(outcome: &'static str, cause: impl Into<String>) -> Self {
+        Self {
+            outcome,
+            cause: cause.into(),
+            command_result: "not started".into(),
+            publish_result: None,
+            exit_code: None,
+        }
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "outcome": self.outcome,
+            "cause": self.cause,
+            "command_result": self.command_result,
+            "publish_result": self.publish_result,
+            "exit_code": self.exit_code,
+            "paperclip_status": null,
+            "at_unix_secs": unix_secs(),
+        })
+    }
+}
+
+pub struct LockedRun {
+    path: PathBuf,
+    _lock: fs::File,
+}
+
+impl LockedRun {
+    pub fn acquire(path: PathBuf) -> io::Result<Self> {
+        let lock = lock::exclusive(
+            &path.with_extension("lock"),
+            Instant::now() + Duration::from_secs(10),
+        )?;
+        Ok(Self { path, _lock: lock })
+    }
+
+    pub fn active(&self) -> io::Result<Option<Value>> {
+        read_record(&self.path)
+    }
+
+    pub fn settled(&self) -> io::Result<Option<Value>> {
+        read_record(&settled(&self.path))
+    }
+
+    pub fn write_settled(&self, record: &Value) -> io::Result<()> {
+        write_json(&settled(&self.path), record)
+    }
+}
+
+fn read_record(path: &Path) -> io::Result<Option<Value>> {
+    match read_json(path) {
+        Ok(value) if value.is_object() => Ok(Some(value)),
+        Ok(_) => Err(invalid(INVALID_RUN_FILE)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 impl RunFile {
     pub fn write(&self, state: &Path) -> io::Result<PathBuf> {
         let path = path(state, &self.run_id)?;
         fs::create_dir_all(dir(state))?;
+        write_json(&path, &self.to_json())?;
+        Ok(path)
+    }
 
+    fn to_json(&self) -> Value {
         let group_members: Vec<_> = self
             .group_members
             .iter()
@@ -97,7 +256,7 @@ impl RunFile {
             })
             .collect();
 
-        let data = json!({
+        json!({
             (field::RUN_ID): self.run_id,
             (field::ISSUE_ID): self.issue_id,
             (field::AGENT_ID): self.agent_id,
@@ -109,10 +268,7 @@ impl RunFile {
             (field::DEADLINE): self.deadline_unix_secs,
             (field::WRAPPER_MARKER): self.wrapper_start_marker,
             (field::GROUP_MEMBERS): group_members,
-        });
-
-        write_json(&path, &data)?;
-        Ok(path)
+        })
     }
 
     pub fn read(path: &Path) -> io::Result<Self> {

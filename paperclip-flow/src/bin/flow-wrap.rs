@@ -1,8 +1,8 @@
 use paperclip_flow::{
     cli::{COMMAND_START, PUBLISH, STATE_DIR, TIME_LIMIT_SECS, is_help},
     group, lock, needs,
-    paperclip::{BOARD_KEY_ENV, Client, adapter_env, issue, path_id},
-    runfile::{RunFile, unix_secs},
+    paperclip::{BOARD_KEY_ENV, Client, adapter_env, admission_deadline, issue, path_id},
+    runfile::{self, Config, LockedRun, RunFile, RunInfo, Settlement, unix_secs},
 };
 use std::{
     env,
@@ -118,44 +118,82 @@ struct Run {
 }
 
 impl Run {
-    fn connect(state: &Path) -> io::Result<Self> {
-        let api_url = required(adapter_env::API_URL)?;
-        let key = required(adapter_env::API_KEY)?;
+    fn connect(state: &Path) -> io::Result<Option<Self>> {
         let run_id = required(adapter_env::RUN_ID)?;
-        let agent_id = required(adapter_env::AGENT_ID)?;
         path_id(&run_id)?;
-        path_id(&agent_id)?;
-        let api = Client::new(&api_url, Some(&key), Some(&run_id))?;
+        let mut info = RunInfo {
+            run_id,
+            issue_id: None,
+            agent_id: required(adapter_env::AGENT_ID)
+                .ok()
+                .filter(|id| path_id(id).is_ok()),
+            api_url: None,
+            issue_key: None,
+            issue_title: None,
+            project_id: None,
+            config: Config::read(state).ok(),
+            start_unix_secs: unix_secs(),
+        };
+        let url = required(adapter_env::API_URL).ok();
+        info.api_url = url.filter(|url| Client::new(url, None, None).is_ok());
+        let api = info.api_url.as_deref().and_then(|url| {
+            let key = required(adapter_env::API_KEY).ok()?;
+            Client::new(url, Some(&key), Some(&info.run_id)).ok()
+        });
+        let Some(api) = api else {
+            return refuse(
+                state,
+                &info,
+                "api_failed",
+                "Paperclip run connection is invalid",
+            );
+        };
+        let deadline = admission_deadline();
+        let Ok(issue_id) = api.issue_for_run_until(&info.run_id, deadline) else {
+            return refuse(state, &info, "api_failed", "Paperclip run lookup failed");
+        };
+        info.issue_id = Some(issue_id.clone());
+        let Ok(issue) = api.read_issue_until(&issue_id, deadline) else {
+            return refuse(state, &info, "api_failed", "Paperclip issue lookup failed");
+        };
+        info.issue_key = issue["identifier"].as_str().map(str::to_owned);
+        info.issue_title = issue["title"].as_str().map(str::to_owned);
+        info.project_id = issue["projectId"].as_str().map(str::to_owned);
 
-        let issue_id = match env::var(adapter_env::TASK_ID) {
-            Ok(value) => path_id(&value)?.to_owned(),
-            Err(env::VarError::NotPresent) => api.issue_for_run(&run_id).map_err(|_| {
-                needs::append_or_report(
-                    "flow-wrap",
+        let Some(config) = &info.config else {
+            return refuse(
+                state,
+                &info,
+                "no_project",
+                "Flow configuration is missing or invalid",
+            );
+        };
+        match info.project_id.as_deref() {
+            None | Some("") => return refuse(state, &info, "no_project", "issue has no project"),
+            Some(id) if id != config.project_id => {
+                return refuse(
                     state,
-                    "",
-                    &run_id,
-                    "api_failed",
-                    "Paperclip run lookup failed; the issue ID is unknown",
+                    &info,
+                    "no_project",
+                    "issue belongs to another project",
                 );
-                io::Error::other("Paperclip run lookup failed")
-            })?,
-
-            Err(env::VarError::NotUnicode(_)) => {
-                return Err(io::Error::other(format!(
-                    "{} is invalid",
-                    adapter_env::TASK_ID
-                )));
             }
+            Some(_) => {}
+        }
+        if runfile::is_stopped(state) {
+            return refuse(state, &info, "not_started", "Flow is stopped");
+        }
+        let Some(agent_id) = info.agent_id else {
+            return refuse(state, &info, "api_failed", "Paperclip agent ID is invalid");
         };
 
-        Ok(Self {
+        Ok(Some(Self {
             api,
-            api_url,
+            api_url: info.api_url.unwrap(),
             issue_id,
             agent_id,
-            run_id,
-        })
+            run_id: info.run_id,
+        }))
     }
 
     fn record(
@@ -247,6 +285,36 @@ impl Run {
     }
 }
 
+fn refuse(state: &Path, info: &RunInfo, kind: &str, cause: &str) -> io::Result<Option<Run>> {
+    fs::create_dir_all(runfile::dir(state))?;
+    let locked = LockedRun::acquire(runfile::path(state, &info.run_id)?)?;
+    if locked.settled()?.is_some() || locked.active()?.is_some() {
+        return Ok(None);
+    }
+    let mut record = info.record(None);
+    record["settled"] = Settlement::new("not_started", cause).to_json();
+    locked.write_settled(&record)?;
+    drop(locked);
+
+    let mut entry = needs::Entry::new(
+        info.issue_id.as_deref().unwrap_or_default(),
+        &info.run_id,
+        kind,
+        cause,
+        unix_secs(),
+    );
+    entry.issue_key.clone_from(&info.issue_key);
+    entry.command_result = Some("not started".into());
+    if let Err(error) = needs::upsert(state, entry) {
+        eprintln!(
+            "flow-wrap: could not write needs-you entry ({})",
+            error.kind()
+        );
+    }
+    eprintln!("flow-wrap: {cause}");
+    Ok(None)
+}
+
 struct Timing {
     start_unix_secs: u64,
     deadline_unix_secs: u64,
@@ -270,11 +338,14 @@ impl Timing {
 }
 
 fn run(args: Args) -> io::Result<bool> {
-    let run = Run::connect(&args.state)?;
+    let Some(run) = Run::connect(&args.state)? else {
+        return Ok(false);
+    };
     fs::create_dir_all(&args.state)?;
     let timing = Timing::new(args.limit)?;
+    let cwd = env::current_dir()?;
 
-    let (child, gate) = match spawn_gated(&args.command) {
+    let (child, gate) = match spawn_gated(&args.command, &cwd) {
         Ok(spawned) => spawned,
         Err(reason) => return run.settle(&args.state, Some(reason), None),
     };
@@ -462,7 +533,7 @@ fn report_start_error(reason: &'static str, error: io::Error) -> &'static str {
     reason
 }
 
-fn spawn_gated(command: &[OsString]) -> Result<(Child, UnixStream), &'static str> {
+fn spawn_gated(command: &[OsString], cwd: &Path) -> Result<(Child, UnixStream), &'static str> {
     let (gate, receiver) = UnixStream::pair().map_err(|error| {
         report_start_error("command could not start: socket pair failed", error)
     })?;
@@ -478,6 +549,7 @@ fn spawn_gated(command: &[OsString]) -> Result<(Child, UnixStream), &'static str
     child
         .arg(EXEC_GATED)
         .args(command)
+        .current_dir(cwd)
         .process_group(0)
         .env_remove(BOARD_KEY_ENV);
 

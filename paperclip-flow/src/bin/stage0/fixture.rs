@@ -193,6 +193,7 @@ pub(super) struct Fixture {
     bin: PathBuf,
     agent_bin: PathBuf,
     company: String,
+    project: String,
     pub(super) board: Client,
 }
 
@@ -212,6 +213,24 @@ impl Fixture {
 
         let company = text(&company, "id")?;
         path_id(&company)?;
+        let project = send(
+            &board,
+            "POST",
+            &format!("/api/companies/{company}/projects"),
+            json!({"name": "Stage 0 scratch", "workspace": {
+                "name": "Stage 0 local workspace", "cwd": scratch, "isPrimary": true,
+            }}),
+        )?;
+        let project = text(&project, "id")?;
+        path_id(&project)?;
+        fs::write(
+            scratch.join("config.json"),
+            json!({
+                "project_id": project, "repo": "example/stage0-scratch", "base_branch": "main",
+                "paperclip_web_url": api_url(settings.api_port),
+            })
+            .to_string(),
+        )?;
         let agent_bin = env::current_exe()?;
         let bin = agent_bin
             .parent()
@@ -224,6 +243,7 @@ impl Fixture {
             bin,
             agent_bin,
             company,
+            project,
             board,
         })
     }
@@ -266,7 +286,7 @@ impl Fixture {
             &self.board,
             "POST",
             &format!("{}/issues", self.scope()),
-            json!({"title":title,(issue::STATUS):issue::TODO,"assigneeAgentId":agent}),
+            json!({"title":title,(issue::STATUS):issue::TODO,"assigneeAgentId":agent,"projectId":self.project}),
         )?;
         text(&issue, "id")
     }
