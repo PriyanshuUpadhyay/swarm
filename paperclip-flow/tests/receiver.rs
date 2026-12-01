@@ -1,3 +1,5 @@
+#![cfg(feature = "receiver")]
+
 use paperclip_flow::receiver::{Credentials, Receiver};
 use ring::hmac;
 use serde_json::{Value, json};

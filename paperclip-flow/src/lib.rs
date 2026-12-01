@@ -43,6 +43,7 @@ pub mod lock;
 pub mod needs;
 pub mod page;
 pub mod paperclip;
+#[cfg(feature = "receiver")]
 pub mod receiver;
 pub mod runfile;
 
