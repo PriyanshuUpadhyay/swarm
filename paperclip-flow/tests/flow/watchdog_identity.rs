@@ -136,6 +136,27 @@ fn concurrent_watchdogs_quarantine_the_same_run() {
 }
 
 #[test]
+fn watchdog_keeps_the_wrappers_result_when_finishing_cleanup() {
+    let state = State::new();
+    let mut leader = sleep_in_group(0);
+    let run = run_file(&leader, &leader, std::process::id() as i32);
+    let path = run.write(state.path()).unwrap();
+    let mut active: serde_json::Value =
+        serde_json::from_reader(fs::File::open(&path).unwrap()).unwrap();
+    active["settled"] = serde_json::json!({
+        "outcome": "blocked", "cause": "command failed", "command_result": "exit 101",
+        "publish_result": null, "exit_code": 101, "paperclip_status": "blocked", "at_unix_secs": 1,
+    });
+    active["future_field"] = serde_json::json!({"must_keep": true});
+    fs::write(&path, active.to_string()).unwrap();
+
+    watchdog_once(&state);
+    assert!(leader.0.try_wait().unwrap().is_some());
+    assert_eq!(super::settled_run(&state, &run.run_id), active);
+    assert!(needs::list(state.path()).unwrap().is_empty());
+}
+
+#[test]
 fn watchdog_rejects_stale_member_marker() {
     let state = State::new();
     let mut leader = sleep_in_group(0);
