@@ -225,10 +225,6 @@ impl Check {
     ];
 
     pub(super) fn run(self, server: &mut Server, f: &mut Fixture, name: &str) -> Result<()> {
-        check(
-            f.queue.is_none() || !matches!(self, Self::Exit0),
-            "this check does not yet verify the Board outcome",
-        )?;
         let _watchdog = f.watchdog()?;
         match self {
             Self::Candidate => board::candidate(f),
@@ -275,7 +271,11 @@ fn exit0(f: &Fixture, issue: &str) -> Result<()> {
     check(
         array(&f.comments(issue, true)?)?.len() == 1,
         "expected exactly one issue comment",
-    )
+    )?;
+    if let Some(queue) = &f.queue {
+        board_checks::exit0(f, queue, issue)?;
+    }
+    Ok(())
 }
 
 fn checkout(client: &Client, issue: &str, agent: &str) -> Result<Response> {

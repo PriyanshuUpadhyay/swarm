@@ -13,6 +13,30 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(super) fn exit0(f: &Fixture, queue: &board::Queue, issue: &str) -> Result<()> {
+    let task_id = board::task_id(&f.scratch, issue)?;
+    let task = queue.task(issue)?;
+    let runs = f.runs(issue, true)?;
+    let run = runs
+        .first()
+        .ok_or_else(|| io::Error::other("missing Paperclip success run"))?;
+    let run_id = text(run, "id")?;
+    let starts = f.starts(&run_id)?;
+    log(format!(
+        "QUEUE_EXIT0 issue={issue} run={run_id} task={task_id} state={} claim_epoch={} command_starts={starts}",
+        task["state"], task["epoch"]
+    ))?;
+    check(
+        task["state"] == "completed"
+            && task["epoch"] == 1
+            && task["claim"].is_null()
+            && runs.len() == 1
+            && run["status"] == "succeeded"
+            && starts == 1,
+        "exit 0 did not leave one completed Board task and one succeeded command",
+    )
+}
+
 pub(super) fn observe_killed(
     f: &Fixture,
     active: &RunFile,
