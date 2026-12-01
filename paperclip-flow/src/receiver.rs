@@ -3,6 +3,7 @@
 mod close;
 mod journal;
 mod linear;
+mod slack;
 mod trigger;
 
 use crate::{invalid, paperclip, read_json};
@@ -320,6 +321,10 @@ impl Receiver {
         Router::new()
             .route("/linear", post(linear::receive))
             .with_state(self)
+    }
+
+    pub async fn serve_slack(&self) -> io::Result<()> {
+        slack::serve(self).await
     }
 
     async fn submit(&self, event: Event, deadline: Instant) -> io::Result<()> {
