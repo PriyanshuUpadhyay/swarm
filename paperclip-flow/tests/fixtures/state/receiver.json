@@ -1,0 +1,10 @@
+{
+  "_note": "Example keys only; the receiver contract does not yet specify its keys.",
+  "linear_team_id": "example-team",
+  "linear_trigger_label_id": "example-label",
+  "slack_workspace_id": "example-workspace",
+  "slack_channel_ids": [
+    "example-channel"
+  ],
+  "routine_trigger_id": "example-trigger"
+}

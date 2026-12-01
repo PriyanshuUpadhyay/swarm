@@ -1,0 +1,14 @@
+{
+  "linear": {
+    "state": "listening",
+    "since_unix_secs": 1796149825,
+    "last_event_unix_secs": 1796150280,
+    "last_error": null
+  },
+  "slack": {
+    "state": "down",
+    "since_unix_secs": 1796150305,
+    "last_event_unix_secs": null,
+    "last_error": "Socket Mode connection closed"
+  }
+}

@@ -135,6 +135,7 @@ impl Run {
                     state,
                     "",
                     &run_id,
+                    "api_failed",
                     "Paperclip run lookup failed; the issue ID is unknown",
                 );
                 io::Error::other("Paperclip run lookup failed")
@@ -199,8 +200,15 @@ impl Run {
         Ok((record, path))
     }
 
-    fn need(&self, state: &Path, reason: &str) {
-        needs::append_or_report("flow-wrap", state, &self.issue_id, &self.run_id, reason);
+    fn need(&self, state: &Path, kind: &str, cause: &str) {
+        needs::append_or_report(
+            "flow-wrap",
+            state,
+            &self.issue_id,
+            &self.run_id,
+            kind,
+            cause,
+        );
     }
 
     fn settle(&self, state: &Path, reason: Option<&str>, path: Option<&Path>) -> io::Result<bool> {
@@ -218,9 +226,13 @@ impl Run {
             .is_ok();
 
         match (patched, commented) {
-            (false, false) => self.need(state, "Paperclip status and comment requests failed"),
-            (false, true) => self.need(state, "Paperclip status request failed"),
-            (true, false) => self.need(state, "Paperclip comment request failed"),
+            (false, false) => self.need(
+                state,
+                "api_failed",
+                "Paperclip status and comment requests failed",
+            ),
+            (false, true) => self.need(state, "api_failed", "Paperclip status request failed"),
+            (true, false) => self.need(state, "api_failed", "Paperclip comment request failed"),
             (true, true) => {}
         }
 
@@ -283,7 +295,7 @@ fn run_gated_command(
             drop(gate);
 
             if stop_and_reap(child, None).is_err() {
-                run.need(&args.state, GROUP_NOT_STOPPED);
+                run.need(&args.state, "processes_may_remain", GROUP_NOT_STOPPED);
             }
             return run.settle(&args.state, Some(reason), None);
         }
@@ -294,7 +306,7 @@ fn run_gated_command(
 
     let stopped = stop_and_reap(child, publisher).is_ok();
     if !stopped {
-        run.need(&args.state, GROUP_NOT_STOPPED);
+        run.need(&args.state, "processes_may_remain", GROUP_NOT_STOPPED);
     }
     let settled = run.settle(
         &args.state,

@@ -1,0 +1,54 @@
+[
+  {
+    "id": "run-failed:failed",
+    "kind": "failed",
+    "issue_id": "issue-failed",
+    "run_id": "run-failed",
+    "issue_key": "EX-12",
+    "cause": "command failed",
+    "command_result": "exit 101",
+    "exit_code": 101,
+    "at_unix_secs": 1796150025,
+    "handled_unix_secs": null,
+    "newer_run_id": null
+  },
+  {
+    "id": "run-older:failed",
+    "kind": "failed",
+    "issue_id": "issue-older",
+    "run_id": "run-older",
+    "issue_key": "EX-13",
+    "cause": "command failed",
+    "command_result": "exit 2",
+    "exit_code": 2,
+    "at_unix_secs": 1796050325,
+    "handled_unix_secs": null,
+    "newer_run_id": null
+  },
+  {
+    "id": "run-superseded:failed",
+    "kind": "failed",
+    "issue_id": "issue-working",
+    "run_id": "run-superseded",
+    "issue_key": "EX-11",
+    "cause": "command failed",
+    "command_result": "exit 1",
+    "exit_code": 1,
+    "at_unix_secs": 1796150225,
+    "handled_unix_secs": null,
+    "newer_run_id": "run-working"
+  },
+  {
+    "id": "run-refused:no_project",
+    "kind": "no_project",
+    "issue_id": "issue-refused",
+    "run_id": "run-refused",
+    "issue_key": "EX-15",
+    "cause": "issue belongs to another project",
+    "command_result": "not started",
+    "exit_code": null,
+    "at_unix_secs": 1796150291,
+    "handled_unix_secs": null,
+    "newer_run_id": null
+  }
+]

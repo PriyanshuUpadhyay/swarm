@@ -25,6 +25,16 @@ jobs:
       # The HUD unit tests run here, because the Swift build first runs in release.yml otherwise.
       - run: swift test --package-path ui
 
+  # These integration tests wait for process groups to stop within fixed deadlines.
+  flow-tests:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo fmt --manifest-path paperclip-flow/Cargo.toml --check
+      - run: cargo clippy --manifest-path paperclip-flow/Cargo.toml --all-targets -- -D warnings
+      - run: cargo test --manifest-path paperclip-flow/Cargo.toml
+
   e2e:
     runs-on: macos-26
     timeout-minutes: 30

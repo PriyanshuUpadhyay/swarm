@@ -196,17 +196,24 @@ fn inspect(state: &Path, path: &Path) -> io::Result<()> {
 
     let leader_mismatch = group::process_start(run.pgid)
         .is_ok_and(|start| start.is_some_and(|start| start != run.leader_start_unix_secs));
-    let reason = if leader_mismatch {
-        UNPROVEN
+    let (kind, cause) = if leader_mismatch {
+        ("processes_may_remain", UNPROVEN)
     } else {
         match group::stop_verified(run.pgid, &run.group_members) {
-            Ok(true) => trigger,
-            Ok(false) => UNPROVEN,
-            Err(error) => report_stop_error(error),
+            Ok(true) => ("wrapper_gone", trigger),
+            Ok(false) => ("processes_may_remain", UNPROVEN),
+            Err(error) => ("processes_may_remain", report_stop_error(error)),
         }
     };
 
-    needs::append_or_report("flow-watchdog", state, &run.issue_id, &run.run_id, reason);
+    needs::append_or_report(
+        "flow-watchdog",
+        state,
+        &run.issue_id,
+        &run.run_id,
+        kind,
+        cause,
+    );
 
     match fs::rename(path, runfile::settled(path)) {
         Ok(()) => Ok(()),
@@ -221,7 +228,14 @@ fn quarantine(state: &Path, path: &Path) -> io::Result<()> {
         io::ErrorKind::InvalidData
     );
     let run_id = path.file_stem().unwrap_or_default().to_string_lossy();
-    needs::append_or_report("flow-watchdog", state, "", &run_id, UNREADABLE);
+    needs::append_or_report(
+        "flow-watchdog",
+        state,
+        "",
+        &run_id,
+        "run_file_unreadable",
+        UNREADABLE,
+    );
 
     match fs::rename(path, runfile::invalid_path(path)) {
         Ok(()) => Ok(()),

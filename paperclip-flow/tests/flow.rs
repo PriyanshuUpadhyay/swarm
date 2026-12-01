@@ -240,14 +240,91 @@ fn watchdog_once(state: &State) {
     assert!(watchdog.wait().success());
 }
 
-fn assert_watchdog_settled(state: &State, path: &Path, run_id: &str, reason: &str) {
+fn assert_watchdog_settled(state: &State, path: &Path, run_id: &str, kind: &str, cause: &str) {
     assert!(!path.exists());
     assert!(runfile::settled(path).is_file());
 
     let entries = needs::list(state.path()).unwrap();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0][needs::RUN_ID], run_id);
-    assert_eq!(entries[0][needs::REASON], reason);
+    assert_eq!(entries[0]["kind"], kind);
+    assert_eq!(entries[0]["cause"], cause);
+}
+
+#[test]
+fn mark_needs_handled_then_undo() {
+    let state = State::new();
+    let state = state.path();
+    fs::write(
+        state.join("needs-you.json"),
+        r#"[{"id":"old:failed","kind":"failed","issue_id":"issue","run_id":"old","issue_key":null,"cause":"command failed","command_result":null,"exit_code":null,"at_unix_secs":1,"handled_unix_secs":null,"newer_run_id":null,"future":{"detail":"keep"}}]"#,
+    )
+    .unwrap();
+
+    needs::set_handled(state, "old:failed", true, 2).unwrap();
+    needs::set_handled(state, "old:failed", true, 3).unwrap();
+    let entries = needs::list(state).unwrap();
+    assert_eq!(entries[0]["handled_unix_secs"], 2);
+    assert_eq!(entries[0]["future"], json!({"detail": "keep"}));
+
+    needs::set_handled(state, "old:failed", false, 4).unwrap();
+    assert_eq!(
+        needs::list(state).unwrap()[0]["handled_unix_secs"],
+        Value::Null
+    );
+}
+
+#[test]
+fn undo_leaves_superseded_entry_unchanged() {
+    let state = State::new();
+    let state = state.path();
+    let mut entry = needs::Entry::new("issue", "old", "failed", "command failed", 1);
+    entry.newer_run_id = Some("new".into());
+    needs::upsert(state, entry).unwrap();
+    let path = state.join("needs-you.json");
+    let before = fs::read(&path).unwrap();
+    assert!(matches!(
+        needs::set_handled(state, "old:failed", false, 2),
+        Err(needs::HandledError::Superseded)
+    ));
+    assert_eq!(fs::read(path).unwrap(), before);
+}
+
+#[test]
+fn link_newer_run_to_previous_entries_on_same_issue() {
+    let state = State::new();
+    let state = state.path();
+    for (issue, run) in [
+        ("issue", "old"),
+        ("issue", "new"),
+        ("other", "other"),
+        ("", "unknown"),
+    ] {
+        assert!(
+            needs::upsert(
+                state,
+                needs::Entry::new(issue, run, "failed", "command failed", 1)
+            )
+            .unwrap()
+        );
+    }
+    assert!(
+        !needs::upsert(
+            state,
+            needs::Entry::new("issue", "old", "failed", "repeat", 2)
+        )
+        .unwrap()
+    );
+    assert_eq!(needs::link_newer(state, "issue", "new").unwrap(), 1);
+    assert_eq!(needs::link_newer(state, "issue", "new").unwrap(), 0);
+    let entries = needs::list(state).unwrap();
+    assert_eq!(entries[0]["newer_run_id"], "new");
+    assert_eq!(entries[0]["cause"], "command failed");
+    assert!(
+        entries[1..]
+            .iter()
+            .all(|entry| entry["newer_run_id"].is_null())
+    );
 }
 
 // These processes exit on TERM and the shell reaps its child before exiting.
@@ -521,7 +598,7 @@ fn watchdog_dead_wrapper() {
     wrapper.wait();
     watchdog_once(&state);
     assert_stopped(&pids);
-    assert_watchdog_settled(&state, &path, run, WRAPPER_GONE);
+    assert_watchdog_settled(&state, &path, run, "wrapper_gone", WRAPPER_GONE);
 }
 
 #[test]

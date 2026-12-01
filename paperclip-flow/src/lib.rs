@@ -9,7 +9,7 @@
 //!   `paperclip::path_id` validates identifiers used in paths.
 //!
 //! - `runfile` works with atomic run records.
-//! - `needs::{append_or_report, list}` work with locked needs-you state.
+//! - `needs::{upsert, set_handled, link_newer, list}` work with version-1 needs-you state.
 //!
 //! Run records supplement the leader's whole-second time with `wrapper_start_marker`
 //! and `group_members` (`{pid, start_marker}` pairs). Markers record process start

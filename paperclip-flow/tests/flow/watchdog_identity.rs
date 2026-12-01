@@ -103,17 +103,17 @@ fn watchdog_sets_aside_broken_run_and_settles_healthy_run() {
         let entries = needs::list(state.path()).unwrap();
         assert_eq!(entries.len(), 2);
         assert!(entries.iter().any(|entry| {
-            entry[needs::RUN_ID] == healthy.run_id && entry[needs::REASON] == WRAPPER_GONE
+            entry[needs::RUN_ID] == healthy.run_id
+                && entry["kind"] == "wrapper_gone"
+                && entry["cause"] == WRAPPER_GONE
         }));
         let entry = entries
             .iter()
             .find(|entry| entry[needs::RUN_ID] == "broken")
             .unwrap();
         assert_eq!(entry["issue_id"], "");
-        assert_eq!(
-            entry[needs::REASON],
-            "run file unreadable; processes may remain"
-        );
+        assert_eq!(entry["kind"], "run_file_unreadable");
+        assert_eq!(entry["cause"], "run file unreadable; processes may remain");
     }
 }
 
@@ -173,7 +173,7 @@ fn watchdog_rejects_stale_member_marker() {
     let path = run.write(state.path()).unwrap();
     watchdog_once(&state);
     assert_not_signalled(&mut member);
-    assert_watchdog_settled(&state, &path, &run.run_id, UNPROVEN);
+    assert_watchdog_settled(&state, &path, &run.run_id, "processes_may_remain", UNPROVEN);
 }
 
 #[test]
@@ -199,7 +199,7 @@ fn assert_refuses_to_stop(run: &RunFile, leader: &mut Running, member: &mut Runn
     watchdog_once(&state);
     assert_not_signalled(leader);
     assert_not_signalled(member);
-    assert_watchdog_settled(&state, &path, &run.run_id, UNPROVEN);
+    assert_watchdog_settled(&state, &path, &run.run_id, "processes_may_remain", UNPROVEN);
 }
 
 #[test]
@@ -219,5 +219,5 @@ fn watchdog_leaves_only_the_recorded_live_wrapper_alone() {
     run.wrapper_start_marker = Some(run.wrapper_start_marker.unwrap() ^ 1);
     run.write(state.path()).unwrap();
     watchdog_once(&state);
-    assert_watchdog_settled(&state, &path, &run.run_id, WRAPPER_GONE);
+    assert_watchdog_settled(&state, &path, &run.run_id, "wrapper_gone", WRAPPER_GONE);
 }

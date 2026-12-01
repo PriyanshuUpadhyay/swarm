@@ -63,15 +63,20 @@ step() {
         clippy-serve) run "$1" cargo clippy --all-targets --features serve -- -D warnings ;;
         test) run "$1" cargo test ;;
         test-serve) run "$1" cargo test --features serve -- --include-ignored --skip serve::live_delta::performance_tests:: ;;
+        test-flow) run "$1" sh -c '
+            cargo fmt --manifest-path paperclip-flow/Cargo.toml --check &&
+            cargo clippy --manifest-path paperclip-flow/Cargo.toml --all-targets -- -D warnings &&
+            cargo test --manifest-path paperclip-flow/Cargo.toml
+        ' ;;
         kit) run "$1" sh scripts/kit-checks.sh ;;
         web-typecheck) run "$1" pnpm --dir web typecheck ;;
         web-test) run "$1" pnpm --dir web test ;;
         e2e) run "$1" pnpm --dir web e2e:required ;;
-        *) die "unknown step $1; steps: web-install web-build cargo-build fmt clippy clippy-serve test test-serve kit web-typecheck web-test e2e" ;;
+        *) die "unknown step $1; steps: web-install web-build cargo-build fmt clippy clippy-serve test test-serve test-flow kit web-typecheck web-test e2e" ;;
     esac
 }
 build_steps='web-install web-build cargo-build'
-check_steps='fmt clippy clippy-serve test test-serve kit web-typecheck web-test'
+check_steps='fmt clippy clippy-serve test test-serve test-flow kit web-typecheck web-test'
 
 doctor() {
     ok() { printf 'ok    %s\n' "$*"; }

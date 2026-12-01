@@ -1,0 +1,37 @@
+{
+  "run_id": "run-older",
+  "issue_id": "issue-older",
+  "agent_id": "example-agent",
+  "api_url": "http://127.0.0.1:3100",
+  "wrapper_pid": 41013,
+  "pgid": 42013,
+  "leader_start_unix_secs": 1796050225,
+  "start_unix_secs": 1796050225,
+  "deadline_unix_secs": 1796052025,
+  "wrapper_start_marker": 1796050225000000,
+  "group_members": [
+    {
+      "pid": 42013,
+      "start_marker": 1796050225000000
+    }
+  ],
+  "issue_key": "EX-13",
+  "issue_title": "Check the sample report",
+  "project_id": "example-project",
+  "repo": "example-org/example-repo",
+  "base_branch": "main",
+  "base_commit": null,
+  "workspace": "/example/work/run-older",
+  "cmd_started_unix_secs": 1796050226,
+  "cost_usd": null,
+  "publish_started_unix_secs": null,
+  "settled": {
+    "outcome": "blocked",
+    "cause": "command failed",
+    "command_result": "exit 2",
+    "publish_result": null,
+    "exit_code": 2,
+    "paperclip_status": "blocked",
+    "at_unix_secs": 1796050325
+  }
+}

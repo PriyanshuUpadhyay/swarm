@@ -1,7 +1,7 @@
 use crate::{invalid, lock, read_json, runfile::unix_secs, write_json};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::{
-    fs, io,
+    fmt, fs, io,
     path::Path,
     time::{Duration, Instant},
 };
@@ -9,16 +9,224 @@ use std::{
 const LOCK_WAIT: Duration = Duration::from_secs(10);
 const LOCK_FILE: &str = "needs-you.lock";
 const ENTRY_FILE: &str = "needs-you.json";
-const ISSUE_ID: &str = "issue_id";
 pub const RUN_ID: &str = "run_id";
-pub const REASON: &str = "reason";
 
-fn append(state: &Path, issue_id: &str, run_id: &str, reason: &str) -> io::Result<()> {
-    append_started(state, issue_id, run_id, reason, Instant::now())
+#[derive(Debug)]
+pub struct Entry {
+    pub id: String,
+    pub kind: String,
+    pub issue_id: String,
+    pub run_id: String,
+    pub issue_key: Option<String>,
+    pub cause: String,
+    pub command_result: Option<String>,
+    pub exit_code: Option<i64>,
+    pub at_unix_secs: u64,
+    pub handled_unix_secs: Option<u64>,
+    pub newer_run_id: Option<String>,
+    extra: Map<String, Value>,
 }
 
-pub fn append_or_report(program: &str, state: &Path, issue_id: &str, run_id: &str, reason: &str) {
-    if let Err(error) = append(state, issue_id, run_id, reason) {
+impl Entry {
+    pub fn new(issue_id: &str, run_id: &str, kind: &str, cause: &str, at_unix_secs: u64) -> Self {
+        Self {
+            id: format!("{run_id}:{kind}"),
+            kind: kind.into(),
+            issue_id: issue_id.into(),
+            run_id: run_id.into(),
+            issue_key: None,
+            cause: cause.into(),
+            command_result: None,
+            exit_code: None,
+            at_unix_secs,
+            handled_unix_secs: None,
+            newer_run_id: None,
+            extra: Map::new(),
+        }
+    }
+
+    fn validate(&self) -> io::Result<()> {
+        if self.id != format!("{}:{}", self.run_id, self.kind) {
+            return Err(invalid("invalid needs-you entry ID"));
+        }
+        Ok(())
+    }
+}
+
+fn take<T>(
+    fields: &mut Map<String, Value>,
+    key: &str,
+    parse: impl FnOnce(Value) -> Option<T>,
+) -> io::Result<T> {
+    fields.remove(key).and_then(parse).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("invalid needs-you field: {key}"),
+        )
+    })
+}
+
+fn nullable<T>(parse: impl FnOnce(Value) -> Option<T>) -> impl FnOnce(Value) -> Option<Option<T>> {
+    move |value| {
+        if value.is_null() {
+            Some(None)
+        } else {
+            parse(value).map(Some)
+        }
+    }
+}
+
+fn string(value: Value) -> Option<String> {
+    match value {
+        Value::String(value) => Some(value),
+        _ => None,
+    }
+}
+
+impl TryFrom<Value> for Entry {
+    type Error = io::Error;
+
+    fn try_from(value: Value) -> io::Result<Self> {
+        let Value::Object(mut fields) = value else {
+            return Err(invalid("needs-you entry is not a JSON object"));
+        };
+        let entry = Self {
+            id: take(&mut fields, "id", string)?,
+            kind: take(&mut fields, "kind", string)?,
+            issue_id: take(&mut fields, "issue_id", string)?,
+            run_id: take(&mut fields, RUN_ID, string)?,
+            issue_key: take(&mut fields, "issue_key", nullable(string))?,
+            cause: take(&mut fields, "cause", string)?,
+            command_result: take(&mut fields, "command_result", nullable(string))?,
+            exit_code: take(&mut fields, "exit_code", nullable(|v| v.as_i64()))?,
+            at_unix_secs: take(&mut fields, "at_unix_secs", |v| v.as_u64())?,
+            handled_unix_secs: take(&mut fields, "handled_unix_secs", nullable(|v| v.as_u64()))?,
+            newer_run_id: take(&mut fields, "newer_run_id", nullable(string))?,
+            extra: fields,
+        };
+        entry.validate()?;
+        Ok(entry)
+    }
+}
+
+impl From<Entry> for Value {
+    fn from(entry: Entry) -> Self {
+        let mut fields = entry.extra;
+        fields.extend([
+            ("id".into(), json!(entry.id)),
+            ("kind".into(), json!(entry.kind)),
+            ("issue_id".into(), json!(entry.issue_id)),
+            (RUN_ID.into(), json!(entry.run_id)),
+            ("issue_key".into(), json!(entry.issue_key)),
+            ("cause".into(), json!(entry.cause)),
+            ("command_result".into(), json!(entry.command_result)),
+            ("exit_code".into(), json!(entry.exit_code)),
+            ("at_unix_secs".into(), json!(entry.at_unix_secs)),
+            ("handled_unix_secs".into(), json!(entry.handled_unix_secs)),
+            ("newer_run_id".into(), json!(entry.newer_run_id)),
+        ]);
+        Value::Object(fields)
+    }
+}
+
+pub fn upsert(state: &Path, entry: Entry) -> io::Result<bool> {
+    upsert_until(state, entry, Instant::now() + LOCK_WAIT)
+}
+
+fn upsert_until(state: &Path, entry: Entry, deadline: Instant) -> io::Result<bool> {
+    entry.validate()?;
+    let _lock = lock_state(state, deadline)?;
+    let mut entries = read_entries(state)?;
+    if entries.iter().any(|old| old.id == entry.id) {
+        return Ok(false);
+    }
+    entries.push(entry);
+    write_entries(state, entries)?;
+    Ok(true)
+}
+
+#[derive(Debug)]
+pub enum HandledError {
+    NotFound,
+    Superseded,
+    LockTimeout,
+    Io(io::Error),
+}
+
+impl fmt::Display for HandledError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotFound => f.write_str("needs-you entry not found"),
+            Self::Superseded => f.write_str("a newer run supersedes this entry"),
+            Self::LockTimeout => f.write_str("needs-you lock timed out"),
+            Self::Io(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for HandledError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+pub fn set_handled(state: &Path, id: &str, handled: bool, now: u64) -> Result<(), HandledError> {
+    let _lock = lock_state(state, Instant::now() + LOCK_WAIT).map_err(|error| {
+        if error.kind() == io::ErrorKind::TimedOut {
+            HandledError::LockTimeout
+        } else {
+            HandledError::Io(error)
+        }
+    })?;
+    let mut entries = read_entries(state).map_err(HandledError::Io)?;
+    let entry = entries
+        .iter_mut()
+        .find(|entry| entry.id == id)
+        .ok_or(HandledError::NotFound)?;
+    if !handled && entry.newer_run_id.is_some() {
+        return Err(HandledError::Superseded);
+    }
+    if handled != entry.handled_unix_secs.is_some() {
+        entry.handled_unix_secs = handled.then_some(now);
+        write_entries(state, entries).map_err(HandledError::Io)?;
+    }
+    Ok(())
+}
+
+pub fn link_newer(state: &Path, issue_id: &str, run_id: &str) -> io::Result<usize> {
+    if issue_id.is_empty() {
+        return Ok(0);
+    }
+    let _lock = lock_state(state, Instant::now() + LOCK_WAIT)?;
+    let mut entries = read_entries(state)?;
+    let mut linked = 0;
+    for entry in &mut entries {
+        if entry.issue_id == issue_id && entry.run_id != run_id && entry.newer_run_id.is_none() {
+            entry.newer_run_id = Some(run_id.to_owned());
+            linked += 1;
+        }
+    }
+    if linked != 0 {
+        write_entries(state, entries)?;
+    }
+    Ok(linked)
+}
+
+pub fn append_or_report(
+    program: &str,
+    state: &Path,
+    issue_id: &str,
+    run_id: &str,
+    kind: &str,
+    cause: &str,
+) {
+    if let Err(error) = upsert(
+        state,
+        Entry::new(issue_id, run_id, kind, cause, unix_secs()),
+    ) {
         eprintln!(
             "{program}: could not write needs-you entry ({})",
             error.kind()
@@ -26,29 +234,20 @@ pub fn append_or_report(program: &str, state: &Path, issue_id: &str, run_id: &st
     }
 }
 
-fn append_started(
-    state: &Path,
-    issue_id: &str,
-    run_id: &str,
-    reason: &str,
-    started: Instant,
-) -> io::Result<()> {
+fn lock_state(state: &Path, deadline: Instant) -> io::Result<fs::File> {
     fs::create_dir_all(state)?;
-    let _lock = lock::exclusive(&state.join(LOCK_FILE), started + LOCK_WAIT)?;
+    lock::exclusive(&state.join(LOCK_FILE), deadline)
+}
 
-    let mut entries = list(state)?;
-    if !entries.iter().any(|entry| {
-        entry[ISSUE_ID] == issue_id && entry[RUN_ID] == run_id && entry[REASON] == reason
-    }) {
-        entries.push(json!({
-            ISSUE_ID: issue_id,
-            RUN_ID: run_id,
-            REASON: reason,
-            "at_unix_secs": unix_secs(),
-        }));
-        write_json(&state.join(ENTRY_FILE), &Value::Array(entries))?;
-    }
-    Ok(())
+fn read_entries(state: &Path) -> io::Result<Vec<Entry>> {
+    list(state)?.into_iter().map(Entry::try_from).collect()
+}
+
+fn write_entries(state: &Path, entries: Vec<Entry>) -> io::Result<()> {
+    write_json(
+        &state.join(ENTRY_FILE),
+        &Value::Array(entries.into_iter().map(Value::from).collect()),
+    )
 }
 
 pub fn list(state: &Path) -> io::Result<Vec<Value>> {
@@ -66,7 +265,7 @@ mod tests {
     use std::{sync::mpsc, thread};
 
     #[test]
-    fn needs_append_times_out_with_lock_held() {
+    fn needs_upsert_times_out_with_lock_held() {
         let state = std::env::temp_dir().join(format!("pcflow-needs-{}", std::process::id()));
         fs::create_dir(&state).unwrap();
         let held = fs::File::create(state.join(LOCK_FILE)).unwrap();
@@ -76,9 +275,9 @@ mod tests {
             let (tx, rx) = mpsc::channel();
             let state = &state;
             scope.spawn(move || {
-                let started = Instant::now() - (LOCK_WAIT - Duration::from_millis(200));
-                tx.send(append_started(state, "issue", "run", "needs help", started))
-                    .ok();
+                let deadline = Instant::now() + Duration::from_millis(200);
+                let entry = Entry::new("issue", "run", "failed", "needs help", 1);
+                tx.send(upsert_until(state, entry, deadline)).ok();
             });
             let result = rx.recv_timeout(Duration::from_millis(800));
             drop(held);
