@@ -202,7 +202,10 @@ fn chat_cut_and_order() {
     let mut owner = OwnerChoices::default();
     owner.project_paths.push("/repo".into());
     let mut state = ViewState::default();
+
     let rows = sections(&snap, &owner, &state, false).remove(0).rows;
+    // The workspace row's age is its newest activity (s3 at 100), not its first row's.
+    assert_eq!(rows[0].age.as_deref(), Some("0s"));
     assert_eq!(
         rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
         [
@@ -225,10 +228,20 @@ fn chat_cut_and_order() {
             .iter()
             .all(|r| r.parent_id.as_deref() == Some("/repo"))
     );
+
     state.expanded_lists.insert("project:/repo".into());
     assert_eq!(sections(&snap, &owner, &state, false)[0].rows.len(), 8);
     state.expanded_lists = ["/other".into()].into();
     assert_eq!(sections(&snap, &owner, &state, false)[0].rows.len(), 7);
+
+    // An unread chat stays above the cut, in its start-order place (ADR 0175).
+    state.last_seen.insert("s1".into(), 0);
+    let rows = sections(&snap, &owner, &state, false).remove(0).rows;
+    assert_eq!(
+        rows[5..].iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+        ["chat:s3", "chat:s1", "more:project:/repo"]
+    );
+    assert_eq!(rows.last().unwrap().title, "… 1 more");
 }
 #[test]
 fn child_folds_and_hides_ended_children() {

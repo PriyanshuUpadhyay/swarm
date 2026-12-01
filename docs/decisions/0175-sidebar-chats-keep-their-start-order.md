@@ -8,6 +8,7 @@ informed-by:
   - 'owner: "there is an unnecessary reordering in the sidebar of items that are present inside a workspace whenever they change. They change based on the recency of the item that is done there, which is annoying when there are multiple chats ongoing and they update every few seconds."'
   - 'chair: "A: sort by start time, newest first. A new chat goes to the top, and after that a row never moves."'
   - 'owner: "A: start time, newest first (recommended)"'
+  - 'owner: "A: unread chats never fold (recommended)"'
 ---
 
 # 0175. Sidebar chats keep their start order
@@ -16,9 +17,10 @@ This replaces "Each active chat is one row, newest first" in ADR 0166, where new
 last message.
 
 The chats of a project sort by the time the chat started, newest first. A new message does not
-move a row, so a list with several working chats stays still. The chats in "Needs you" use the same order. A new chat goes to the top. A chat
-that continues another keeps the start time of the first one. Ties sort by the chat key.
+move a row, so a list with several working chats stays still. The chats in "Needs you" use the
+same order. A new chat goes to the top. A chat that continues another keeps the start time of the
+first one. Ties sort by the chat key.
 
-"Needs you", "Pinned", the fold after five rows, and the rule that a working, waiting or failed
-chat is never folded stay as ADR 0166 says. Home "Recent work" and the ⌘K palette keep their order
-by last activity.
+"Needs you", "Pinned", and the fold after five rows stay as ADR 0166 says. A working, waiting,
+failed or unread chat is never folded, so a chat that started early stays in view while it needs
+a look. Home "Recent work" and the ⌘K palette keep their order by last activity.
