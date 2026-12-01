@@ -1,7 +1,7 @@
 use crate::{
     AGENT_ACTION, API_PORT_ENV, LOG_ENV, RUNNING_STATUS, Result, Settings, api_url, array, check,
-    checks_script, env_path, fail, get, lifecycle::AgentMode, log, log_path, out_log, run_is_live,
-    send, text, wait,
+    checks_script, env_path, get, lifecycle::AgentMode, log, log_path, out_log, run_is_live,
+    scratch_nonce, send, text, wait,
 };
 use paperclip_flow::{
     cli, group,
@@ -15,7 +15,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command},
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 const PAPERCLIP_VERSION: &str = include_str!("../../../checks/paperclip-version");
@@ -93,7 +93,9 @@ impl<'a> Server<'a> {
 
         wait(60, "Paperclip startup", || {
             if self.child.as_mut().unwrap().0.try_wait()?.is_some() {
-                return Err(fail("Paperclip exited during startup; see server.log"));
+                return Err(io::Error::other(
+                    "Paperclip exited during startup; see server.log",
+                ));
             }
             Ok(get(&self.client, "/api/health", false)
                 .ok()
@@ -122,7 +124,7 @@ impl<'a> Server<'a> {
         let server = self
             .child
             .as_ref()
-            .ok_or_else(|| fail("missing server process"))?
+            .ok_or_else(|| io::Error::other("missing server process"))?
             .0
             .id()
             .to_string();
@@ -131,7 +133,7 @@ impl<'a> Server<'a> {
         let pg = pg
             .lines()
             .next()
-            .ok_or_else(|| fail("missing scratch postgres pid"))?;
+            .ok_or_else(|| io::Error::other("missing scratch postgres pid"))?;
 
         let me = std::process::id().to_string();
         let mut expected = vec![
@@ -170,7 +172,7 @@ impl<'a> Server<'a> {
                 .iter()
                 .rev()
                 .nth(1)
-                .ok_or_else(|| fail("invalid lsof row"))?;
+                .ok_or_else(|| io::Error::other("invalid lsof row"))?;
             check(
                 *address == format!("127.0.0.1:{port}") || *address == format!("[::1]:{port}"),
                 "scratch listener is not on its assigned loopback address",
@@ -196,10 +198,7 @@ pub(super) struct Fixture {
 
 impl Fixture {
     pub(super) fn new(root: &Path, name: &str, settings: Settings) -> Result<Self> {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| fail("invalid clock"))?
-            .as_nanos();
+        let nonce = scratch_nonce().map_err(|_| io::Error::other("invalid clock"))?;
         let scratch = root.join("work").join(format!("{name}-{nonce}"));
         fs::create_dir(&scratch)?;
 
@@ -216,7 +215,7 @@ impl Fixture {
         let agent_bin = env::current_exe()?;
         let bin = agent_bin
             .parent()
-            .ok_or_else(|| fail("missing bin directory"))?
+            .ok_or_else(|| io::Error::other("missing bin directory"))?
             .to_path_buf();
 
         Ok(Self {
@@ -387,7 +386,7 @@ impl Fixture {
 
             if !rows.is_empty() && !rows.iter().any(run_is_live) {
                 self.runs(issue, true)?;
-                return Err(fail(
+                return Err(io::Error::other(
                     "adapter run ended before the command checked out the issue",
                 ));
             }

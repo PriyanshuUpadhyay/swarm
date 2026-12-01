@@ -1,5 +1,5 @@
 use crate::{
-    Result, array, check, contains_secret, fail,
+    Result, array, check, contains_secret,
     fixture::{Fixture, Server},
     lifecycle::AgentMode,
     log, request, run_is_live, secret_in_argv, send, text, wait,
@@ -30,6 +30,8 @@ enum Actor {
 }
 
 impl Actor {
+    const ALL: [Self; 2] = [Self::A, Self::B];
+
     fn label(self) -> &'static str {
         match self {
             Self::A => "A",
@@ -38,10 +40,10 @@ impl Actor {
     }
 
     fn parse(label: &str) -> Result<Self> {
-        [Self::A, Self::B]
+        Self::ALL
             .into_iter()
             .find(|actor| actor.label() == label)
-            .ok_or_else(|| fail("unknown gateway agent"))
+            .ok_or_else(|| io::Error::other("unknown gateway agent"))
     }
 
     fn create(self, f: &Fixture) -> Result<String> {
@@ -139,6 +141,7 @@ impl Fake {
         let thread = thread::spawn(move || {
             while !done.load(Ordering::Acquire) {
                 match listener.accept() {
+                    // The bind fixes the destination address, not the peer address.
                     Ok((stream, peer)) if peer.ip().is_loopback() => {
                         if let Err(e) = serve(stream, &calls_seen) {
                             let _ = log(format!("fake MCP: {e}"));
@@ -218,7 +221,8 @@ fn serve(mut stream: TcpStream, calls: &Mutex<Vec<Call>>) -> Result<()> {
     }
     let mut body = vec![0; size];
     reader.read_exact(&mut body)?;
-    let rpc: Value = serde_json::from_slice(&body).map_err(|_| fail("invalid MCP JSON"))?;
+    let rpc: Value =
+        serde_json::from_slice(&body).map_err(|_| io::Error::other("invalid MCP JSON"))?;
     serve_rpc(&mut stream, calls, connection, credential, &rpc)
 }
 
@@ -229,7 +233,7 @@ fn read_headers(reader: &mut impl BufRead) -> Result<(usize, Option<usize>)> {
     loop {
         let mut header = String::new();
         if reader.read_line(&mut header)? == 0 {
-            return Err(fail("incomplete MCP headers"));
+            return Err(io::Error::other("incomplete MCP headers"));
         }
         if header == "\r\n" {
             break;
@@ -237,7 +241,7 @@ fn read_headers(reader: &mut impl BufRead) -> Result<(usize, Option<usize>)> {
 
         let (name, value) = header
             .split_once(':')
-            .ok_or_else(|| fail("invalid MCP header"))?;
+            .ok_or_else(|| io::Error::other("invalid MCP header"))?;
         if name.eq_ignore_ascii_case("authorization") {
             credential = value
                 .trim()
@@ -249,7 +253,7 @@ fn read_headers(reader: &mut impl BufRead) -> Result<(usize, Option<usize>)> {
             size = value
                 .trim()
                 .parse::<usize>()
-                .map_err(|_| fail("bad MCP body length"))?;
+                .map_err(|_| io::Error::other("bad MCP body length"))?;
         }
     }
     Ok((size, credential))

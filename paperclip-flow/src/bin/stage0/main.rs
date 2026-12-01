@@ -20,7 +20,7 @@ use std::{
     str::FromStr,
     sync::Mutex,
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, SystemTimeError, UNIX_EPOCH},
 };
 
 const API_PORT_ENV: &str = "STAGE0_API_PORT";
@@ -58,15 +58,15 @@ impl Settings {
 
 fn setting<T: FromStr>(name: &str) -> Result<T> {
     env::var(name)
-        .map_err(|_| fail(format!("missing {name}; use checks/run.sh")))?
+        .map_err(|_| io::Error::other(format!("missing {name}; use checks/run.sh")))?
         .parse()
-        .map_err(|_| fail(format!("invalid {name}; use checks/run.sh")))
+        .map_err(|_| io::Error::other(format!("invalid {name}; use checks/run.sh")))
 }
 
 fn env_path(name: &str) -> Result<PathBuf> {
     env::var_os(name)
         .map(PathBuf::from)
-        .ok_or_else(|| fail(format!("missing {name}; use checks/run.sh")))
+        .ok_or_else(|| io::Error::other(format!("missing {name}; use checks/run.sh")))
 }
 
 fn out_dir(root: &Path) -> PathBuf {
@@ -103,26 +103,32 @@ fn redact(line: &str) -> String {
         .fold(line.to_owned(), |line, key| line.replace(key, "[withheld]"))
 }
 
-fn fail(reason: impl Into<String>) -> io::Error {
-    io::Error::other(reason.into())
+fn scratch_nonce() -> std::result::Result<u128, SystemTimeError> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
 }
 
 fn check(ok: bool, reason: &str) -> Result<()> {
-    if ok { Ok(()) } else { Err(fail(reason)) }
+    if ok {
+        Ok(())
+    } else {
+        Err(io::Error::other(reason))
+    }
 }
 
 fn text(value: &Value, key: &str) -> Result<String> {
     value[key]
         .as_str()
         .map(str::to_owned)
-        .ok_or_else(|| fail(format!("missing {key}")))
+        .ok_or_else(|| io::Error::other(format!("missing {key}")))
 }
 
 fn array(value: &Value) -> Result<&[Value]> {
     value
         .as_array()
         .map(Vec::as_slice)
-        .ok_or_else(|| fail("response is not an array"))
+        .ok_or_else(|| io::Error::other("response is not an array"))
 }
 
 fn wait<T>(seconds: u64, what: &str, mut until: impl FnMut() -> Result<Option<T>>) -> Result<T> {
@@ -309,7 +315,7 @@ fn main_impl() -> Result<()> {
     }
 
     let [_, mode, root] = args.as_slice() else {
-        return Err(fail("use checks/run.sh"));
+        return Err(io::Error::other("use checks/run.sh"));
     };
     let selected = if mode == "all" {
         Check::ALL
