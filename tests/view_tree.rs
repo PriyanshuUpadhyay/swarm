@@ -193,16 +193,19 @@ fn cycle_in_continuations_is_bounded() {
 }
 #[test]
 fn chat_cut_and_order() {
-    let snap = folder_snapshot(
-        (1..=7)
-            .map(|i| session(&format!("s{i}"), "/repo", i))
-            .collect(),
-        json!({}),
-    );
+    let mut sessions: Vec<_> = (1..=7)
+        .map(|i| session(&format!("s{i}"), "/repo", i))
+        .collect();
+    // A new message in an older chat does not move its row: chats keep their start order (ADR 0176).
+    sessions[2]["last_message_at"] = json!(100);
+    let snap = folder_snapshot(sessions, json!({}));
     let mut owner = OwnerChoices::default();
     owner.project_paths.push("/repo".into());
     let mut state = ViewState::default();
+
     let rows = sections(&snap, &owner, &state, false).remove(0).rows;
+    // The workspace row's age is its newest activity (s3 at 100), not its first row's.
+    assert_eq!(rows[0].age.as_deref(), Some("0s"));
     assert_eq!(
         rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
         [
@@ -225,10 +228,27 @@ fn chat_cut_and_order() {
             .iter()
             .all(|r| r.parent_id.as_deref() == Some("/repo"))
     );
+
     state.expanded_lists.insert("project:/repo".into());
     assert_eq!(sections(&snap, &owner, &state, false)[0].rows.len(), 8);
     state.expanded_lists = ["/other".into()].into();
     assert_eq!(sections(&snap, &owner, &state, false)[0].rows.len(), 7);
+
+    // An unread chat stays above the cut, in its start-order place (ADR 0176).
+    state.last_seen.insert("s1".into(), 0);
+    let rows = sections(&snap, &owner, &state, false).remove(0).rows;
+    assert_eq!(
+        rows[5..].iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+        ["chat:s3", "chat:s1", "more:project:/repo"]
+    );
+    assert_eq!(rows.last().unwrap().title, "… 1 more");
+
+    // Opening it marks it read, and the open chat still stays in view.
+    state.last_seen.insert("s1".into(), 100);
+    state.selected_workspace = Some("/repo".into());
+    state.selected_chats.insert("/repo".into(), "s1".into());
+    let rows = sections(&snap, &owner, &state, false).remove(0).rows;
+    assert_eq!(rows[6].id, "chat:s1");
 }
 #[test]
 fn child_folds_and_hides_ended_children() {

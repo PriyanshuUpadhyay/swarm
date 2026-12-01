@@ -242,6 +242,18 @@ fn pinned_cuts_only_the_chats_it_can_reveal() {
     assert_eq!(cut[0].rows.iter().filter(|r| r.kind == "chat").count(), 5);
     assert_eq!(cut[0].rows.last().unwrap().title, "… 2 more");
 
+    // An unread chat past the cut stays in view (ADR 0176).
+    let mut unread = state.clone();
+    unread.last_seen.insert(format!("{open}-1"), 0);
+    let kept = tree::sections(&tree, &owner, &unread, false, 100, &BTreeMap::new());
+    assert!(
+        kept[0]
+            .rows
+            .iter()
+            .any(|r| r.id == format!("chat:{open}-1"))
+    );
+    assert_eq!(kept[0].rows.last().unwrap().title, "… 1 more");
+
     let op = serde_json::from_value(json!({"op":"expand_list","id":"pinned"})).unwrap();
     choices::apply(&mut owner, &mut state, &tree, op, 100).unwrap();
     let all = tree::sections(&tree, &owner, &state, false, 100, &BTreeMap::new());
@@ -278,4 +290,175 @@ fn every_chat_shows_in_the_sidebar_whether_or_not_its_tab_is_open() {
     };
     choices::apply(&mut owner, &mut state, &tree, op, 1).unwrap();
     assert_eq!(rows(&owner, &state), before);
+}
+
+#[test]
+fn an_open_old_chat_shows_and_moves_no_other_row() {
+    use swarm::view::tree;
+    // At this time "active" had a message just now and "old" is older than seven days. "old"
+    // started later, so it sits above "active" in start order.
+    let now = 1_000_000;
+    let mut active = session("active", "/repo", 1);
+    active["last_message_at"] = json!(now - 10);
+    let snap = folder_snapshot(vec![active, session("old", "/repo", 5)], json!({}));
+
+    let mut owner = OwnerChoices::default();
+    owner.project_paths.push("/repo".into());
+    let tree = tree::build(&snap, &owner);
+    let state = ViewState {
+        selected_workspace: Some("/repo".into()),
+        selected_chats: [("/repo".into(), "old".into())].into(),
+        ..Default::default()
+    };
+
+    // The open chat takes its start-order place, no workspace row comes in, and the worktree
+    // marks stay on the active row (owner, ADR 0176).
+    let rows = tree::sections(&tree, &owner, &state, false, now, &BTreeMap::new())
+        .remove(0)
+        .rows;
+    assert_eq!(
+        rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+        ["chat:old", "chat:active"]
+    );
+    assert!(!rows[0].stands_for_workspace && rows[1].stands_for_workspace);
+
+    // With "Show all" on, "old" shows anyway, so it stands for the worktree as before.
+    let mut all = state.clone();
+    all.expanded_lists.insert("project:/repo".into());
+    let rows = tree::sections(&tree, &owner, &all, false, now, &BTreeMap::new())
+        .remove(0)
+        .rows;
+    assert!(rows[0].stands_for_workspace && !rows[1].stands_for_workspace);
+}
+
+#[test]
+fn an_open_chat_joins_its_worktree_below_the_workspace_row() {
+    use swarm::view::tree;
+    // "x" is old and starts last. "b" on main and "a1", "a2" on feature are active.
+    let now = 1_000_000;
+    let mut sessions = vec![session("x", "/repo/wt/feature", 300)];
+    for (id, path, at) in [
+        ("b", "/repo/wt/main", 200),
+        ("a1", "/repo/wt/feature", 100),
+        ("a2", "/repo/wt/feature", 50),
+    ] {
+        let mut chat = session(id, path, at);
+        chat["last_message_at"] = json!(now - 10);
+        sessions.push(chat);
+    }
+
+    let tree = tree::build(&snapshot(sessions, json!({})), &owner());
+    let state = ViewState {
+        selected_workspace: Some("/repo/wt/feature".into()),
+        selected_chats: [("/repo/wt/feature".into(), "x".into())].into(),
+        ..Default::default()
+    };
+
+    // The feature row stays where its active chats put it, and "x" joins it (ADR 0176).
+    let rows = tree::sections(&tree, &owner(), &state, false, now, &BTreeMap::new());
+    let ids: Vec<_> = rows[0].rows.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        ["chat:b", "/repo/wt/feature", "chat:x", "chat:a1", "chat:a2"]
+    );
+}
+
+#[test]
+fn an_open_chat_carries_the_marks_of_a_worktree_with_no_other_row() {
+    use swarm::view::tree;
+    // "b" on main is active; "x" is the only chat on feature, and it is old.
+    let now = 1_000_000;
+    let mut b = session("b", "/repo/wt/main", 200);
+    b["last_message_at"] = json!(now - 10);
+    let snap = snapshot(vec![session("x", "/repo/wt/feature", 300), b], json!({}));
+    let tree = tree::build(&snap, &owner());
+    let state = ViewState {
+        selected_workspace: Some("/repo/wt/feature".into()),
+        selected_chats: [("/repo/wt/feature".into(), "x".into())].into(),
+        ..Default::default()
+    };
+
+    // No other row stands for feature, so the open chat does (owner, ADR 0176).
+    let rows = tree::sections(&tree, &owner(), &state, false, now, &BTreeMap::new());
+    let x = rows[0].rows.iter().find(|r| r.id == "chat:x").unwrap();
+    assert!(x.stands_for_workspace);
+}
+
+#[test]
+fn a_chat_opened_while_unread_keeps_its_project_in_view() {
+    use swarm::view::tree;
+    // The project shows only because its old chat is unread.
+    let now = 1_000_000;
+    let snap = folder_snapshot(vec![session("old", "/repo", 5)], json!({}));
+    let mut owner = OwnerChoices::default();
+    owner.project_paths.push("/repo".into());
+    let tree = tree::build(&snap, &owner);
+    let mut state = ViewState::default();
+    state.last_seen.insert("old".into(), 0);
+
+    // Opening marks it read, and it stays active until another chat opens, also after its
+    // tab closes and when it opens again (owner, ADR 0176).
+    let (workspace, chat) = ("/repo", "old");
+
+    let open = ChoiceOp::OpenTab {
+        workspace: workspace.into(),
+        chat: chat.into(),
+    };
+    let select = ChoiceOp::SelectedChat {
+        workspace: workspace.into(),
+        chat: Some(chat.into()),
+        recording_history: true,
+    };
+    let close = ChoiceOp::CloseTab {
+        workspace: workspace.into(),
+        chat: chat.into(),
+    };
+
+    for op in [open.clone(), select.clone(), close, open, select] {
+        choices::apply(&mut owner, &mut state, &tree, op, now).unwrap();
+        let sections = tree::sections(&tree, &owner, &state, false, now, &BTreeMap::new());
+        assert_eq!(sections[0].id, "project:folder:/repo");
+    }
+}
+
+#[test]
+fn an_open_chat_alone_in_view_of_its_worktree_gets_no_workspace_row() {
+    use swarm::view::tree;
+    // Five new chats on main fill the cut, so the active "a1" and "a2" on feature fold.
+    let now = 1_000_000;
+    let mut sessions: Vec<_> = (1..=5)
+        .map(|i| session(&format!("b{i}"), "/repo/wt/main", now - 100 + i))
+        .collect();
+    sessions.push(session("x", "/repo/wt/feature", 300));
+    for (id, at) in [("a1", 100), ("a2", 50)] {
+        let mut chat = session(id, "/repo/wt/feature", at);
+        chat["last_message_at"] = json!(now - 10);
+        sessions.push(chat);
+    }
+
+    let tree = tree::build(&snapshot(sessions, json!({})), &owner());
+    let state = ViewState {
+        selected_workspace: Some("/repo/wt/feature".into()),
+        selected_chats: [("/repo/wt/feature".into(), "x".into())].into(),
+        ..Default::default()
+    };
+
+    // "x" is a plain row with the worktree marks, and no feature row comes in (ADR 0176).
+    let rows = tree::sections(&tree, &owner(), &state, false, now, &BTreeMap::new());
+    let rows = &rows[0].rows;
+
+    assert_eq!(
+        rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+        [
+            "/repo/wt/main",
+            "chat:b5",
+            "chat:b4",
+            "chat:b3",
+            "chat:b2",
+            "chat:b1",
+            "chat:x",
+            "more:project:/repo"
+        ]
+    );
+    assert!(rows[6].stands_for_workspace && rows[6].depth == 0);
 }

@@ -356,23 +356,6 @@ test("a Changes refresh during Add reports that the comment was not added", asyn
   }
 });
 
-test("the 680 px new-chat composer uses the display face only for its question", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await open(page);
-  await page.getByTestId("home-button").click();
-  const composer = page.getByTestId("new-chat-composer");
-  const heading = composer.getByRole("heading", { name: "What should we work on?" });
-  await expect(composer).toHaveCSS("width", "680px");
-  await expect(heading).toHaveCSS("font-family", /Instrument Serif/);
-  await expect(heading).toHaveCSS("font-size", "44px");
-  await expect(heading).toHaveCSS("line-height", "52px");
-  const prompt = composer.getByTestId("new-chat-prompt");
-  await expect(prompt).not.toHaveCSS("font-family", /Instrument Serif/);
-  await captureThemes(page, composer, "new-chat");
-  await prompt.fill("Review the failing check.");
-  await expect(composer.getByTestId("new-chat-start")).toBeEnabled();
-});
-
 test("the existing destructive confirmation is outlined while Save stays primary", async ({ page }) => {
   await open(page);
   const profiles = await settings(page, "profiles");

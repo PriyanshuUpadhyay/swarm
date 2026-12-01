@@ -11,6 +11,7 @@ use std::{
 };
 
 mod lists;
+mod rows;
 
 pub(super) const NEEDS_YOU: &str = "needs-you";
 pub(super) const PINNED: &str = "pinned";
@@ -26,6 +27,8 @@ struct Projection<'a> {
     state: &'a ViewState,
     now: i64,
     cache: &'a BTreeMap<String, WorkspaceFields>,
+    /// The key of the chat open in the selected workspace, which stays above a cut (ADR 0176).
+    open_chat: Option<&'a str>,
 }
 
 pub fn sections(
@@ -36,12 +39,25 @@ pub fn sections(
     now: i64,
     cache: &BTreeMap<String, WorkspaceFields>,
 ) -> Vec<Section> {
+    let open = state.selected_workspace.as_deref().and_then(|path| {
+        let (p, w) = tree.workspace(path)?;
+        let chat = super::navigation::selected_chat(tree, owner, state, path)?;
+        Some((p, w, chat))
+    });
+
     let view = Projection {
         owner,
         state,
         now,
         cache,
+        open_chat: open.map(|(_, _, chat)| chat.key.as_str()),
     };
+
+    // A chat shown only because it is open stands for its worktree last (owner, ADR 0176).
+    let open_only = open
+        .filter(|&(p, w, chat)| view.shows_only_because_open(p, w, chat))
+        .map(|(_, _, chat)| chat.row_id());
+
     let mut sections = Vec::new();
     let promoted = if archive {
         BTreeSet::new()
@@ -92,11 +108,11 @@ pub fn sections(
         }
     }
 
-    mark_standalone_chats(tree, &mut sections);
+    mark_standalone_chats(tree, &mut sections, open_only.as_deref());
     sections
 }
 
-fn mark_standalone_chats(tree: &Tree, sections: &mut [Section]) {
+fn mark_standalone_chats(tree: &Tree, sections: &mut [Section], open_only: Option<&str>) {
     let shown: Vec<_> = sections
         .iter_mut()
         .filter(|s| s.expanded || s.folder)
@@ -115,11 +131,14 @@ fn mark_standalone_chats(tree: &Tree, sections: &mut [Section]) {
         .map(|workspace| (workspace.path.as_str(), workspace))
         .collect();
 
-    for row in shown
+    let mut rows: Vec<_> = shown
         .into_iter()
         .flat_map(|s| &mut s.rows)
         .filter(|row| row.kind == "chat")
-    {
+        .collect();
+    rows.sort_by_key(|row| Some(row.id.as_str()) == open_only);
+
+    for row in rows {
         let Some(selection) = &row.selection else {
             continue;
         };
@@ -159,6 +178,7 @@ pub fn chat_catalog(
         state,
         now,
         cache,
+        open_chat: None,
     };
     view.live_workspaces(tree)
         .flat_map(|w| {
@@ -173,12 +193,9 @@ fn has_workspace_row(chats: usize) -> bool {
     chats >= 2
 }
 
+/// Newest start first, so a new message does not move a row (ADR 0176).
 fn sort_chats(chats: &mut [Item<'_>]) {
-    chats.sort_by(|(_, a), (_, b)| {
-        b.last_activity
-            .cmp(&a.last_activity)
-            .then(a.key.cmp(&b.key))
-    });
+    chats.sort_by(|(_, a), (_, b)| b.started_at.cmp(&a.started_at).then(a.key.cmp(&b.key)));
 }
 
 fn prompt(chat: &Chat) -> Option<&str> {
@@ -236,9 +253,31 @@ impl<'a> Projection<'a> {
             .filter(|w| !self.owner.archived.contains(&w.path))
     }
 
+    fn needs_look(&self, chat: &Chat) -> bool {
+        urgent(chat) || self.state.is_unread(&chat.key, chat.last_activity)
+    }
+
+    /// A working, waiting, failed, unread or open chat stays above a five-row cut (ADR 0176).
+    /// Being open alone does not count in `active`, so opening a chat moves no other row.
+    fn never_folds(&self, chat: &Chat) -> bool {
+        self.needs_look(chat) || self.is_open(chat)
+    }
+
+    fn is_open(&self, chat: &Chat) -> bool {
+        self.open_chat == Some(chat.key.as_str())
+    }
+
+    /// The open chat is past the project's cut and shows only because it is open.
+    fn shows_only_because_open(&self, p: &Project, w: &Workspace, chat: &Chat) -> bool {
+        self.is_open(chat)
+            && !self.active(w, chat)
+            && !self.state.expanded_lists.contains(&p.list_id())
+    }
+
+    /// A chat that was unread when it was opened stays active until another chat opens.
     fn active(&self, w: &Workspace, chat: &Chat) -> bool {
-        urgent(chat)
-            || self.state.is_unread(&chat.key, chat.last_activity)
+        self.needs_look(chat)
+            || self.state.opened_unread.as_ref() == Some(&chat.key)
             || self.owner.pinned.contains(&w.path)
             || self.now.saturating_sub(chat.last_activity) <= RECENT_SECONDS
     }
@@ -273,7 +312,7 @@ impl<'a> Projection<'a> {
         archive: bool,
         names: &BTreeMap<String, usize>,
     ) -> Section {
-        let collapse_id = format!("project:{}", p.path);
+        let collapse_id = p.list_id();
         let mut rows = Vec::new();
         let mut folder = false;
 
@@ -294,6 +333,7 @@ impl<'a> Projection<'a> {
             }
 
             archived.sort_by_key(|(chat, _)| Reverse(chat.archived_at));
+
             rows.extend(archived_fold(
                 format!("archived:project:{}", p.path),
                 &archived,
@@ -301,20 +341,7 @@ impl<'a> Projection<'a> {
                 self.now,
             ));
         } else {
-            let mut all: Vec<_> = p
-                .workspaces
-                .iter()
-                .filter(|w| {
-                    !self.owner.archived.contains(&w.path) && !self.owner.pinned.contains(&w.path)
-                })
-                .flat_map(|w| {
-                    w.chats
-                        .iter()
-                        .filter(|c| !promoted.contains(c.id.as_str()))
-                        .map(move |chat| (w, chat))
-                })
-                .collect();
-            sort_chats(&mut all);
+            let all = self.project_chats(p, promoted);
             let active: Vec<_> = all
                 .iter()
                 .copied()
@@ -325,11 +352,19 @@ impl<'a> Projection<'a> {
             let shown: Vec<_> = if open {
                 all.clone()
             } else {
-                active
-                    .iter()
+                // The open chat shows even when it is not active; the rest keeps the cut of
+                // the active list.
+                let mut seen = 0;
+                all.iter()
                     .copied()
-                    .enumerate()
-                    .filter_map(|(i, entry)| (i < CHAT_LIMIT || urgent(entry.1)).then_some(entry))
+                    .filter(|&(w, chat)| {
+                        if !self.active(w, chat) {
+                            return self.is_open(chat);
+                        }
+
+                        seen += 1;
+                        seen <= CHAT_LIMIT || self.never_folds(chat)
+                    })
                     .collect()
             };
 
@@ -355,9 +390,11 @@ impl<'a> Projection<'a> {
         } else {
             name
         };
+
         let status = AgentStatus::aggregate(rows.iter().filter_map(|r| r.status));
         let context =
             fields::workspace_context(&p.workspaces, &title, self.state, self.now, self.cache);
+
         Section {
             id: format!("project:{}", p.id),
             kind: "project",
@@ -374,6 +411,26 @@ impl<'a> Projection<'a> {
             parent_id: None,
             count: None,
         }
+    }
+
+    /// The project's chats outside "Needs you", "Pinned" and the archive, in start order.
+    fn project_chats(&self, p: &'a Project, promoted: &BTreeSet<&str>) -> Vec<Item<'a>> {
+        let mut all: Vec<_> = p
+            .workspaces
+            .iter()
+            .filter(|w| {
+                !self.owner.archived.contains(&w.path) && !self.owner.pinned.contains(&w.path)
+            })
+            .flat_map(|w| {
+                w.chats
+                    .iter()
+                    .filter(|c| !promoted.contains(c.id.as_str()))
+                    .map(move |chat| (w, chat))
+            })
+            .collect();
+
+        sort_chats(&mut all);
+        all
     }
 
     fn grouped_rows(
@@ -394,7 +451,20 @@ impl<'a> Projection<'a> {
                 .get(w.path.as_str())
                 .is_some_and(|chats| has_workspace_row(chats.len()))
             {
-                shown_groups.entry(&w.path).or_default().push(chat);
+                shown_groups.entry(&w.path).or_default().push((w, chat));
+            }
+        }
+
+        // A chat that shows only because it is open joins its worktree's group in start order,
+        // but the workspace row stays where its active chats put it (ADR 0176).
+        // A group with only that chat in view gets no workspace row, so the chat is a plain row.
+        let mut anchors: BTreeMap<&str, &str> = BTreeMap::new();
+        for (&path, chats) in &shown_groups {
+            if let Some((_, anchor)) = chats
+                .iter()
+                .find(|(w, c)| !self.shows_only_because_open(project, w, c))
+            {
+                anchors.insert(path, &anchor.key);
             }
         }
 
@@ -402,236 +472,25 @@ impl<'a> Projection<'a> {
             let Some(group) = groups
                 .get(w.path.as_str())
                 .filter(|group| has_workspace_row(group.len()))
+                .filter(|_| anchors.contains_key(w.path.as_str()))
             else {
                 self.chat_rows(w, chat, None, out);
                 continue;
             };
 
+            if anchors.get(w.path.as_str()) != Some(&chat.key.as_str()) {
+                continue;
+            }
             if let Some(shown) = shown_groups.remove(w.path.as_str()) {
                 let row = self.workspace_row(project, w, group);
                 let expanded = row.expanded;
                 out.push(row);
                 if expanded {
-                    for chat in shown {
+                    for (_, chat) in shown {
                         self.chat_rows(w, chat, Some(w.path.as_str()), out);
                     }
                 }
             }
-        }
-    }
-
-    fn workspace_row(&self, p: &Project, w: &Workspace, chats: &[Item<'_>]) -> SidebarRow {
-        let owner = self.owner;
-        let pinned = owner.pinned.contains(&w.path);
-        let archived = owner.archived.contains(&w.path);
-        let in_project = !pinned || archived;
-
-        let title = workspace_heading(p, w, owner, in_project);
-        let mut ids: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for item in &p.workspaces {
-            ids.entry(super::navigation::title_key(&workspace_heading(
-                p, item, owner, in_project,
-            )))
-            .or_default()
-            .push(item.path.clone());
-        }
-        let mut detail = super::navigation::workspace_detail(p, w, owner, in_project, &ids);
-        if w.missing {
-            detail.push_str(" · folder missing");
-        }
-        if let Some(mark) = &w.mark {
-            detail.push_str(&format!(" · {mark}"));
-        }
-
-        let status = AgentStatus::aggregate(chats.iter().filter_map(|(_, c)| c.status));
-        let mut context = fields::workspace_context(
-            std::slice::from_ref(w),
-            &title,
-            self.state,
-            self.now,
-            self.cache,
-        );
-        if owner.fields.workspace.iter().any(|f| f == "title") {
-            let suffix = fields::count_text(w.chats.len(), "chat");
-            let branch = detail
-                .split(" · ")
-                .filter(|p| *p != suffix)
-                .collect::<Vec<_>>()
-                .join(" · ");
-            context.text.insert("branch".into(), branch);
-        }
-
-        SidebarRow {
-            id: w.path.clone(),
-            kind: "workspace",
-            expanded: !self.state.is_collapsed(&w.path),
-            has_children: !chats.is_empty(),
-            title,
-            detail,
-            status,
-            counts: status_counts(
-                chats
-                    .iter()
-                    .flat_map(|(_, c)| c.agents.iter().map(AgentStatus::agent)),
-            ),
-            age: chats.first().map(|(_, c)| age(c.last_activity, self.now)),
-            help: format!(
-                "{} · {}\n{}",
-                super::navigation::project_title(p, owner),
-                w.name,
-                w.path
-            ),
-            pinned,
-            archived,
-            missing: w.missing,
-            new_chat_enabled: w.can_start_chat(archived),
-            starts_chat_worktree: w.hub_main,
-            fields: context.with_status(status).values(&owner.fields.workspace),
-            selection: Some(Selection {
-                workspace: w.path.clone(),
-                chat: None,
-                agent_session: None,
-                agent: None,
-            }),
-            ..Default::default()
-        }
-    }
-
-    fn chat_row(
-        &self,
-        w: &Workspace,
-        c: &Chat,
-        parent: Option<&str>,
-        show_prompt: bool,
-    ) -> SidebarRow {
-        let id = c.row_id();
-        let children = c.children();
-        let waiting = children
-            .iter()
-            .filter(|a| AgentStatus::agent(a) == AgentStatus::Blocked)
-            .count();
-        let summary = (!children.is_empty()).then(|| {
-            let count = children.len();
-            if waiting > 0 {
-                format!("{count} · {waiting} waiting")
-            } else {
-                count.to_string()
-            }
-        });
-
-        let mut context = fields::chat_context(
-            c,
-            self.state,
-            self.now,
-            w.branch.as_deref(),
-            self.cache.get(&w.path),
-        );
-        if let Some(text) = &summary {
-            context.text.insert("children".into(), text.clone());
-        }
-
-        let branch_parent = c
-            .sessions
-            .iter()
-            .find_map(|s| s["branch_of"].as_str())
-            .and_then(|parent| w.chats.iter().find(|c| c.contains(parent)));
-
-        let detail = if let Some(question) = prompt(c) {
-            context.text.remove("question");
-            if show_prompt {
-                shorten(&one_line(question), 80)
-            } else {
-                String::new()
-            }
-        } else {
-            c.agents
-                .iter()
-                .find_map(|a| a["state_detail"].as_str())
-                .map(one_line)
-                .unwrap_or_default()
-        };
-
-        let limited = c
-            .chair(&c.agents)
-            .is_some_and(crate::bus::has_live_usage_limit);
-        let fields = context
-            .with_status(c.status)
-            .sidebar_values(&self.owner.fields.chat, limited);
-
-        SidebarRow {
-            expanded: !self.state.is_collapsed(&id),
-            id,
-            kind: "chat",
-            depth: u8::from(parent.is_some()),
-            parent_id: parent.map(str::to_owned),
-            has_children: !children.is_empty(),
-            children_summary: summary,
-
-            title: c.title.clone(),
-            detail,
-            status: c.status,
-            counts: c.counts.clone(),
-            age: Some(age(c.last_activity, self.now)),
-            help: branch_parent.map_or_else(
-                || format!("{}\n{}", c.title, w.path),
-                |parent| format!("{}\nBranched from {}\n{}", c.title, parent.title, w.path),
-            ),
-
-            pinned: self.owner.pinned.contains(&w.path),
-            archived: self.owner.archived.contains(&w.path),
-            missing: w.missing,
-            fields,
-            selection: Some(Selection {
-                workspace: w.path.clone(),
-                chat: Some(c.id.clone()),
-                agent_session: None,
-                agent: None,
-            }),
-            ..Default::default()
-        }
-    }
-
-    fn chat_rows(&self, w: &Workspace, c: &Chat, parent: Option<&str>, out: &mut Vec<SidebarRow>) {
-        let row = self.chat_row(w, c, parent, true);
-        let expanded = row.expanded;
-        let depth = row.depth + 1;
-        let id = row.id.clone();
-        out.push(row);
-        if !expanded {
-            return;
-        }
-
-        for agent in c.children() {
-            let status = AgentStatus::agent(agent);
-            let name = agent["id"].as_str().unwrap_or_default();
-            let role = agent["role"].as_str().unwrap_or_default();
-            let mut context = fields::agent_context(agent, &format!("{name} · {role}"));
-            context.add_workspace(self.cache.get(&w.path));
-            if let Some(branch) = &w.branch {
-                context.text.insert("branch".into(), branch.clone());
-            }
-
-            out.push(SidebarRow {
-                id: c.child_id(agent),
-                kind: "child",
-                depth,
-                parent_id: Some(id.clone()),
-                title: name.into(),
-                detail: format!("· {role}"),
-                status: Some(status),
-                help: format!("{name} · {role}"),
-                pinned: self.owner.pinned.contains(&w.path),
-                archived: self.owner.archived.contains(&w.path),
-                dimmed: matches!(status, AgentStatus::Done | AgentStatus::Ended),
-                fields: context.values(&self.owner.fields.chat),
-                selection: Some(Selection {
-                    workspace: w.path.clone(),
-                    chat: Some(c.id.clone()),
-                    agent_session: Some(c.id.clone()),
-                    agent: Some(name.into()),
-                }),
-                ..Default::default()
-            });
         }
     }
 }

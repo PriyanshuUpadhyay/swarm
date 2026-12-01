@@ -33,7 +33,7 @@ export function RunMenu({ app, draft, setDraft }: { app: App; draft: Run; setDra
 
 export function Chip({ testid, on, title, disabled, onClick, children }: { testid: string; on: boolean; title: string; disabled?: boolean; onClick: () => void; children: React.ReactNode }) {
   return (
-    <button type="button" data-testid={testid} aria-expanded={on} title={title} disabled={disabled} className="max-w-[320px] truncate rounded-md border border-border px-2 py-1 hover:bg-hover aria-expanded:bg-selected disabled:pointer-events-none" onClick={onClick}>
+    <button type="button" data-testid={testid} aria-expanded={on} title={title} disabled={disabled} className="h-8 max-w-[320px] truncate rounded-md border border-border px-2 leading-[30px] hover:bg-hover aria-expanded:bg-selected disabled:pointer-events-none" onClick={onClick}>
       {children}
     </button>
   );

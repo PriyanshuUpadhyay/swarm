@@ -82,6 +82,8 @@ pub struct Chat {
     pub agents: Vec<Value>,
     pub all_chairs: Vec<Value>,
     pub last_activity: i64,
+    /// The start of the oldest session, so a continued chat keeps its place in the sidebar (ADR 0176).
+    pub started_at: i64,
     pub title: String,
     pub provider: Option<String>,
     pub is_running: Option<bool>,
@@ -198,6 +200,12 @@ pub struct Project {
     pub main_path: Option<String>,
     pub launch_directory: String,
     pub workspaces: Vec<Workspace>,
+}
+impl Project {
+    /// The id of the project's chat list, for its fold and its "Show all".
+    pub fn list_id(&self) -> String {
+        format!("project:{}", self.path)
+    }
 }
 #[derive(Clone, Debug, Default)]
 pub struct Tree {
@@ -358,6 +366,7 @@ fn chats(sessions: Vec<Value>, snapshot: &Value, owner: &OwnerChoices) -> (Vec<C
         .iter()
         .filter_map(|s| s["id"].as_str().map(|id| (id, s)))
         .collect();
+
     let mut groups: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     for session in &sessions {
         let mut root = session;
@@ -371,6 +380,7 @@ fn chats(sessions: Vec<Value>, snapshot: &Value, owner: &OwnerChoices) -> (Vec<C
             }
             root = parent;
         }
+
         let group = if let (Some(provider), Some(id)) =
             (root["chair_provider"].as_str(), root["chair_id"].as_str())
         {
@@ -382,6 +392,7 @@ fn chats(sessions: Vec<Value>, snapshot: &Value, owner: &OwnerChoices) -> (Vec<C
         };
         groups.entry(group).or_default().push(session.clone());
     }
+
     let mut result = Vec::new();
     let mut unlisted = Vec::new();
     for mut sessions in groups.into_values() {
@@ -391,6 +402,7 @@ fn chats(sessions: Vec<Value>, snapshot: &Value, owner: &OwnerChoices) -> (Vec<C
                 .cmp(&a["created_at"].as_i64())
                 .then_with(|| b["id"].as_str().cmp(&a["id"].as_str()))
         });
+
         let current = &sessions[0];
         let id = current["id"].as_str().unwrap_or_default().to_owned();
         let oldest = sessions
@@ -403,6 +415,8 @@ fn chats(sessions: Vec<Value>, snapshot: &Value, owner: &OwnerChoices) -> (Vec<C
             })
             .unwrap();
         let key = oldest["id"].as_str().unwrap_or_default().to_owned();
+        let started_at = oldest["created_at"].as_i64().unwrap_or_default();
+
         let known = sessions
             .iter()
             .all(|s| snapshot["agents"][s["id"].as_str().unwrap_or_default()].is_array());
@@ -416,6 +430,7 @@ fn chats(sessions: Vec<Value>, snapshot: &Value, owner: &OwnerChoices) -> (Vec<C
                     .cloned()
             })
             .collect();
+
         if (known && all.is_empty())
             || (!known
                 && sessions
@@ -426,10 +441,12 @@ fn chats(sessions: Vec<Value>, snapshot: &Value, owner: &OwnerChoices) -> (Vec<C
         {
             continue;
         }
+
         let agents = snapshot["agents"][&id]
             .as_array()
             .cloned()
             .unwrap_or_default();
+
         // The app lists only the chats it started, which run on its own adapter (ADR 0084).
         let started_by_app = current["adapter"] == "tmux-swarm";
         // The rows route reads a chair log only in these formats, and a closed chat with no log
@@ -442,8 +459,9 @@ fn chats(sessions: Vec<Value>, snapshot: &Value, owner: &OwnerChoices) -> (Vec<C
             && agents
                 .iter()
                 .all(|a| AgentStatus::agent(a) == AgentStatus::Ended);
+
         let provider = nonblank(current["chair_provider"].as_str());
-        let title = nonblank(owner.chat_names.get(&key).map(String::as_str))
+        let named = nonblank(owner.chat_names.get(&key).map(String::as_str))
             .or_else(|| {
                 sessions
                     .iter()
@@ -454,14 +472,16 @@ fn chats(sessions: Vec<Value>, snapshot: &Value, owner: &OwnerChoices) -> (Vec<C
                     .iter()
                     .rev()
                     .find_map(|s| nonblank(s["title"].as_str()))
-            })
-            .unwrap_or_else(|| {
-                format!(
-                    "{} {}",
-                    provider.as_deref().unwrap_or("Chat"),
-                    short_id(&id, snapshot)
-                )
             });
+
+        let title = named.unwrap_or_else(|| {
+            format!(
+                "{} {}",
+                provider.as_deref().unwrap_or("Chat"),
+                short_id(&id, snapshot)
+            )
+        });
+
         let last_activity = sessions
             .iter()
             .map(|s| {
@@ -472,12 +492,14 @@ fn chats(sessions: Vec<Value>, snapshot: &Value, owner: &OwnerChoices) -> (Vec<C
             })
             .max()
             .unwrap_or_default();
+
         let is_running = known.then(|| agents.iter().any(|a| a["alive"] == true));
         let status = snapshot["agents"][&id]
             .is_array()
             .then(|| AgentStatus::aggregate(agents.iter().map(AgentStatus::agent)))
             .flatten();
         let counts = status_counts(agents.iter().map(AgentStatus::agent));
+
         let all_chairs = sessions
             .iter()
             .filter_map(|s| {
@@ -492,8 +514,10 @@ fn chats(sessions: Vec<Value>, snapshot: &Value, owner: &OwnerChoices) -> (Vec<C
             })
             .cloned()
             .collect();
+
         let openable = readable && !closed_without_log;
         let listed = openable && (started_by_app || owner.imported.contains(&key));
+
         let chat = Chat {
             importable: openable && !listed,
             id,
@@ -503,17 +527,20 @@ fn chats(sessions: Vec<Value>, snapshot: &Value, owner: &OwnerChoices) -> (Vec<C
             all_chairs,
             title,
             last_activity,
+            started_at,
             provider,
             is_running,
             status,
             counts,
         };
+
         if listed {
             result.push(chat);
         } else {
             unlisted.push(chat);
         }
     }
+
     result.sort_by(|a, b| {
         a.state_order()
             .cmp(&b.state_order())
