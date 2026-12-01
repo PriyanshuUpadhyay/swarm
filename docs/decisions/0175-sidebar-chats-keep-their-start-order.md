@@ -9,6 +9,7 @@ informed-by:
   - 'chair: "A: sort by start time, newest first. A new chat goes to the top, and after that a row never moves."'
   - 'owner: "A: start time, newest first (recommended)"'
   - 'owner: "A: unread chats never fold (recommended)"'
+  - 'owner: "A: the open chat never folds (recommended)"'
 ---
 
 # 0175. Sidebar chats keep their start order
@@ -22,5 +23,6 @@ same order. A new chat goes to the top. A chat that continues another keeps the 
 first one. Ties sort by the chat key.
 
 "Needs you", "Pinned", and the fold after five rows stay as ADR 0166 says. In a project or
-"Pinned" list, a working, waiting, failed or unread chat is never folded, so a chat that started
-early stays in view while it needs a look. "Needs you" still folds after five. Home "Recent work" and the ⌘K palette keep their order by last activity.
+"Pinned" list, a working, waiting, failed, unread or open chat is never folded, so a chat that
+started early stays in view while it needs a look and while it is open. "Needs you" still folds
+after five. Home "Recent work" and the ⌘K palette keep their order by last activity.

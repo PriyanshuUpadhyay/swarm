@@ -242,6 +242,13 @@ fn chat_cut_and_order() {
         ["chat:s3", "chat:s1", "more:project:/repo"]
     );
     assert_eq!(rows.last().unwrap().title, "… 1 more");
+
+    // Opening it marks it read, and the open chat still stays in view.
+    state.last_seen.insert("s1".into(), 100);
+    state.selected_workspace = Some("/repo".into());
+    state.selected_chats.insert("/repo".into(), "s1".into());
+    let rows = sections(&snap, &owner, &state, false).remove(0).rows;
+    assert_eq!(rows[6].id, "chat:s1");
 }
 #[test]
 fn child_folds_and_hides_ended_children() {

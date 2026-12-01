@@ -234,13 +234,19 @@ impl<'a> Projection<'a> {
             .filter(|w| !self.owner.archived.contains(&w.path))
     }
 
-    /// A working, waiting, failed or unread chat stays above a five-row cut (ADR 0175).
-    fn never_folds(&self, chat: &Chat) -> bool {
-        urgent(chat) || self.state.is_unread(&chat.key, chat.last_activity)
+    /// A working, waiting, failed, unread or open chat stays above a five-row cut (ADR 0175).
+    fn never_folds(&self, w: &Workspace, chat: &Chat) -> bool {
+        let open = self.state.selected_workspace.as_deref() == Some(w.path.as_str())
+            && self
+                .state
+                .selected_chats
+                .get(&w.path)
+                .is_some_and(|id| chat.contains(id));
+        urgent(chat) || self.state.is_unread(&chat.key, chat.last_activity) || open
     }
 
     fn active(&self, w: &Workspace, chat: &Chat) -> bool {
-        self.never_folds(chat)
+        self.never_folds(w, chat)
             || self.owner.pinned.contains(&w.path)
             || self.now.saturating_sub(chat.last_activity) <= RECENT_SECONDS
     }
@@ -332,7 +338,7 @@ impl<'a> Projection<'a> {
                     .copied()
                     .enumerate()
                     .filter_map(|(i, entry)| {
-                        (i < CHAT_LIMIT || self.never_folds(entry.1)).then_some(entry)
+                        (i < CHAT_LIMIT || self.never_folds(entry.0, entry.1)).then_some(entry)
                     })
                     .collect()
             };

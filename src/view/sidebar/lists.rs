@@ -68,7 +68,7 @@ pub(super) fn append<'a>(
                             return true;
                         }
                         seen += 1;
-                        let beyond_cut = seen > CHAT_LIMIT && !view.never_folds(chat);
+                        let beyond_cut = seen > CHAT_LIMIT && !view.never_folds(w, chat);
                         hidden += usize::from(beyond_cut);
                         expanded || !beyond_cut
                     })
