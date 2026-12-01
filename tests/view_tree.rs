@@ -193,12 +193,12 @@ fn cycle_in_continuations_is_bounded() {
 }
 #[test]
 fn chat_cut_and_order() {
-    let snap = folder_snapshot(
-        (1..=7)
-            .map(|i| session(&format!("s{i}"), "/repo", i))
-            .collect(),
-        json!({}),
-    );
+    let mut sessions: Vec<_> = (1..=7)
+        .map(|i| session(&format!("s{i}"), "/repo", i))
+        .collect();
+    // A new message in an older chat does not move its row: chats keep their start order (ADR 0175).
+    sessions[2]["last_message_at"] = json!(100);
+    let snap = folder_snapshot(sessions, json!({}));
     let mut owner = OwnerChoices::default();
     owner.project_paths.push("/repo".into());
     let mut state = ViewState::default();
