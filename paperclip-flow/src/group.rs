@@ -23,7 +23,7 @@ pub struct GroupMembers {
 }
 
 impl GroupMembers {
-    fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.known.is_empty() && self.unreadable.is_empty()
     }
 }

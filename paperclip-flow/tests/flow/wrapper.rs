@@ -16,7 +16,17 @@ fn wrap_time_limit() {
     assert_eq!(wrapper.wait().code(), Some(1));
     assert_stopped(&pids);
     assert_settlement(requests.join().unwrap(), issue::BLOCKED);
-    assert!(needs::list(state.path()).unwrap().is_empty());
+    let file = settled_run(&state, "timed");
+    let outcome = &file["settled"];
+    assert_eq!(outcome["outcome"], "blocked");
+    assert!(outcome["cause"].as_str().unwrap().contains("time limit"));
+    assert_eq!(outcome["command_result"], "exit 0");
+    assert_eq!(outcome["exit_code"], 0);
+    assert_eq!(outcome["paperclip_status"], "blocked");
+    let entries = needs::list(state.path()).unwrap();
+    assert_eq!(entries[0]["kind"], "failed");
+    assert_eq!(entries[0]["command_result"], outcome["command_result"]);
+    assert_eq!(entries[0]["exit_code"], outcome["exit_code"]);
 }
 
 #[test]
@@ -48,7 +58,8 @@ fn wrap_admission_fails_closed() {
             fs::write(state.path().join("stopped.json"), "unreadable JSON").unwrap();
         }
         let api = Api::new();
-        let requests = api.serve(if issue_get.is_some() { 2 } else { 1 });
+        let read_count = if issue_get.is_some() { 2 } else { 1 };
+        let requests = api.serve(read_count + if stopped { 2 } else { 0 });
         let mut wrapper = Running(
             wrap(&state, &api, run_id, "5")
                 .env("PAPERCLIP_TASK_ID", "not-the-run-issue")
@@ -71,7 +82,18 @@ fn wrap_admission_fails_closed() {
             api.listener.accept().unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock
         );
+        if stopped {
+            assert_settlement(requests, issue::BLOCKED);
+        }
         let run = settled_run(&state, run_id);
+        assert_eq!(
+            run["settled"]["paperclip_status"],
+            if stopped {
+                json!("blocked")
+            } else {
+                Value::Null
+            }
+        );
         assert_eq!(run["issue_id"], json!(issue_get));
         assert_eq!(
             run["project_id"],
@@ -94,7 +116,7 @@ fn wrap_exit_zero() {
     let mut wrapper = Running(
         wrap(&state, &api, "success", "5")
             .args(shell(&format!(
-                "test -n \"${}\" && echo started >> {STARTS_FILE}",
+                "test -n \"${}\" && pwd > workspace && echo started >> {STARTS_FILE}",
                 adapter_env::API_KEY
             )))
             .spawn()
@@ -107,6 +129,47 @@ fn wrap_exit_zero() {
         "started\n"
     );
     assert_settlement(requests.join().unwrap(), issue::DONE);
+    let file = settled_run(&state, "success");
+    let cwd = fs::read_to_string(state.path().join("workspace")).unwrap();
+    assert_eq!(file["workspace"], cwd.trim_end());
+    assert_eq!(file["project_id"], PROJECT);
+    assert_eq!(file["issue_key"], "PC-1");
+    assert!(file["cmd_started_unix_secs"].is_u64());
+    assert_eq!(file["settled"]["outcome"], "done");
+    assert_eq!(file["settled"]["command_result"], "exit 0");
+    assert_eq!(file["settled"]["paperclip_status"], "done");
+    let sample: Value = serde_json::from_str(include_str!(
+        "../fixtures/state/runs/run-failed.json.settled"
+    ))
+    .unwrap();
+    assert_eq!(
+        file.as_object().unwrap().keys().collect::<Vec<_>>(),
+        sample.as_object().unwrap().keys().collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn wrap_keeps_command_success_when_paperclip_write_fails() {
+    let state = State::configured();
+    let api = Api::new();
+    let requests = api.serve_with_patch_rejected(4, true);
+    let mut wrapper = Running(
+        wrap(&state, &api, "patch-rejected", "5")
+            .args(shell("exit 0"))
+            .spawn()
+            .unwrap(),
+    );
+    assert_eq!(wrapper.wait().code(), Some(1));
+    assert_settlement(requests.join().unwrap(), issue::DONE);
+
+    let run = settled_run(&state, "patch-rejected");
+    assert_eq!(run["settled"]["outcome"], "done");
+    assert_eq!(run["settled"]["command_result"], "exit 0");
+    assert!(run["settled"]["paperclip_status"].is_null());
+    let entries = needs::list(state.path()).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["kind"], "api_failed");
+    assert_eq!(entries[0]["exit_code"], 0);
 }
 
 #[test]
@@ -226,10 +289,63 @@ fn wrap_settles_when_run_file_cannot_be_written() {
 }
 
 #[test]
+fn owner_stop_during_publish_keeps_the_command_result() {
+    let state = State::configured();
+    let api = Api::new();
+    let requests = api.serve(4);
+    let run_id = "owner-stopped";
+    let path = runfile::path(state.path(), run_id).unwrap();
+    let marker = state.path().join("publishing-pid");
+    let mut wrap = Running(
+        wrap(&state, &api, run_id, "5")
+            .args([cli::PUBLISH, "echo $$ > publishing-pid; read -r stop"])
+            .args(shell("exit 0"))
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let (run, member) = until(deadline, || {
+        let pid = fs::read_to_string(&marker).ok()?.trim().parse().ok()?;
+        Some((
+            runfile::RunFile::read(&path).ok()?,
+            group::identity(pid).ok()??,
+        ))
+    });
+    let held = paperclip_flow::lock::exclusive(&path.with_extension("lock"), deadline).unwrap();
+    let claims = state.path().join("stop-claims");
+    fs::create_dir(&claims).unwrap();
+    fs::write(
+        claims.join(format!("{run_id}.json")),
+        r#"{"at_unix_secs":1}"#,
+    )
+    .unwrap();
+    let mut members = run.group_members;
+    if !members.contains(&member) {
+        members.push(member);
+    }
+    assert!(group::stop_verified(run.pgid, &members).unwrap());
+    drop(held);
+
+    assert_eq!(wrap.wait().code(), Some(1));
+    assert_settlement(requests.join().unwrap(), issue::BLOCKED);
+    let file = settled_run(&state, run_id);
+    assert!(file["publish_started_unix_secs"].is_u64());
+    assert_eq!(file["settled"]["outcome"], "stopped");
+    assert_eq!(file["settled"]["command_result"], "exit 0");
+    assert_eq!(file["settled"]["publish_result"], "stopped during publish");
+    assert_eq!(needs::list(state.path()).unwrap()[0]["kind"], "stopped");
+}
+
+#[test]
 fn publish_lock() {
     let state = State::configured();
     let api = Api::new();
     let requests = api.serve(8);
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let held =
+        paperclip_flow::lock::exclusive(&state.path().join("publish.lock"), deadline).unwrap();
     let leader = format!("leader-${}", adapter_env::RUN_ID);
     let record_leader = format!("echo $$ > {leader}");
     let publish = format!(
@@ -250,7 +366,28 @@ fn publish_lock() {
         })
         .collect();
 
+    for id in ["first", "second"] {
+        until(deadline, || {
+            state
+                .path()
+                .join(format!("leader-{id}"))
+                .is_file()
+                .then_some(())
+        });
+        let active: Value = serde_json::from_reader(
+            fs::File::open(runfile::path(state.path(), id).unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert!(active.get("publish_started_unix_secs").unwrap().is_null());
+    }
+    drop(held);
     assert!(wrappers.iter_mut().all(|wrapper| wrapper.wait().success()));
+    for id in ["first", "second"] {
+        let run = settled_run(&state, id);
+        let saved = run["publish_started_unix_secs"].as_u64().unwrap();
+        assert!(saved >= run["cmd_started_unix_secs"].as_u64().unwrap());
+        assert_eq!(run["settled"]["publish_result"], "exit 0");
+    }
     assert_eq!(
         fs::read_to_string(state.path().join(ORDER_FILE)).unwrap(),
         "start\nend\nstart\nend\n"

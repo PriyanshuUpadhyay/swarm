@@ -92,6 +92,14 @@ impl Api {
     }
 
     fn serve(&self, count: usize) -> thread::JoinHandle<Vec<Request>> {
+        self.serve_with_patch_rejected(count, false)
+    }
+
+    fn serve_with_patch_rejected(
+        &self,
+        count: usize,
+        reject: bool,
+    ) -> thread::JoinHandle<Vec<Request>> {
         let listener = self.listener.try_clone().unwrap();
         thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(10);
@@ -99,14 +107,14 @@ impl Api {
                 .map(|_| {
                     let (mut stream, _) = until(deadline, || listener.accept().ok());
                     stream.set_nonblocking(false).unwrap();
-                    serve_request(&mut stream)
+                    serve_request(&mut stream, reject)
                 })
                 .collect()
         })
     }
 }
 
-fn serve_request(stream: &mut TcpStream) -> Request {
+fn serve_request(stream: &mut TcpStream, reject_patch: bool) -> Request {
     stream
         .set_read_timeout(Some(Duration::from_secs(1)))
         .unwrap();
@@ -135,7 +143,10 @@ fn serve_request(stream: &mut TcpStream) -> Request {
     };
 
     let descriptor = &body[issue::UNBLOCK_DESCRIPTOR];
-    let status = if line.contains("/run-read-fails ") || line.contains("/unreadable-issue ") {
+    let status = if (reject_patch && line.starts_with("PATCH "))
+        || line.contains("/run-read-fails ")
+        || line.contains("/unreadable-issue ")
+    {
         "403 Forbidden"
     } else if line.starts_with("PATCH ")
         && body[issue::STATUS] == issue::BLOCKED
@@ -459,12 +470,23 @@ fn watchdog_dead_wrapper() {
         path.is_file().then_some(())
     });
 
+    let active = fs::read(&path).unwrap();
+    fs::write(state.path().join("stopped.json"), r#"{"at_unix_secs":1}"#).unwrap();
     wrapper.0.kill().unwrap();
     wrapper.wait();
     requests.join().unwrap();
     watchdog_once(&state);
     assert_stopped(&pids);
     assert_watchdog_settled(&state, &path, run, "wrapper_gone", WRAPPER_GONE);
+    let outcome = settled_run(&state, run);
+    assert_eq!(outcome["settled"]["outcome"], "blocked");
+    assert!(outcome["settled"]["paperclip_status"].is_null());
+
+    // A crash after writing the result and before removing the active file leaves both.
+    fs::write(&path, active).unwrap();
+    watchdog_once(&state);
+    assert_eq!(settled_run(&state, run), outcome);
+    assert_eq!(needs::list(state.path()).unwrap().len(), 1);
 }
 
 #[test]

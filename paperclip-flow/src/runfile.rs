@@ -187,6 +187,18 @@ impl Settlement {
         }
     }
 
+    pub fn apply_owner_stop(&mut self) {
+        self.outcome = "stopped";
+        self.cause = "stopped by you".into();
+        if self
+            .publish_result
+            .as_deref()
+            .is_some_and(|result| result != "exit 0")
+        {
+            self.publish_result = Some("stopped during publish".into());
+        }
+    }
+
     pub fn to_json(&self) -> Value {
         json!({
             "outcome": self.outcome,
@@ -219,11 +231,45 @@ impl LockedRun {
     }
 
     pub fn settled(&self) -> io::Result<Option<Value>> {
-        read_record(&settled(&self.path))
+        let record = read_record(&settled(&self.path))?;
+        if record
+            .as_ref()
+            .is_some_and(|value| !value["settled"].is_object())
+        {
+            return Err(invalid(INVALID_RUN_FILE));
+        }
+        Ok(record)
+    }
+
+    pub fn stop_claimed(&self, state: &Path, run_id: &str) -> io::Result<bool> {
+        let path = state
+            .join("stop-claims")
+            .join(format!("{}.json", path_id(run_id)?));
+        match read_record(&path)? {
+            None => Ok(false),
+            Some(value) if value["at_unix_secs"].is_u64() => Ok(true),
+            Some(_) => Err(invalid("invalid Flow stop claim")),
+        }
+    }
+
+    pub fn write_active(&self, record: &Value) -> io::Result<()> {
+        write_json(&self.path, record)
     }
 
     pub fn write_settled(&self, record: &Value) -> io::Result<()> {
         write_json(&settled(&self.path), record)
+    }
+
+    pub fn move_to_settled(&self, record: &Value) -> io::Result<()> {
+        self.write_settled(record)?;
+        self.remove_active()
+    }
+
+    pub fn remove_active(&self) -> io::Result<()> {
+        match fs::remove_file(&self.path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
     }
 }
 
@@ -231,7 +277,11 @@ fn read_record(path: &Path) -> io::Result<Option<Value>> {
     match read_json(path) {
         Ok(value) if value.is_object() => Ok(Some(value)),
         Ok(_) => Err(invalid(INVALID_RUN_FILE)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => match fs::symlink_metadata(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+            Ok(_) => Err(invalid(INVALID_RUN_FILE)),
+        },
         Err(error) => Err(error),
     }
 }
@@ -245,17 +295,6 @@ impl RunFile {
     }
 
     fn to_json(&self) -> Value {
-        let group_members: Vec<_> = self
-            .group_members
-            .iter()
-            .map(|member| {
-                json!({
-                    (field::MEMBER_PID): member.pid,
-                    (field::MEMBER_MARKER): member.start_marker,
-                })
-            })
-            .collect();
-
         json!({
             (field::RUN_ID): self.run_id,
             (field::ISSUE_ID): self.issue_id,
@@ -267,12 +306,21 @@ impl RunFile {
             (field::START): self.start_unix_secs,
             (field::DEADLINE): self.deadline_unix_secs,
             (field::WRAPPER_MARKER): self.wrapper_start_marker,
-            (field::GROUP_MEMBERS): group_members,
+            (field::GROUP_MEMBERS): self.members_json(),
         })
     }
 
+    pub fn members_json(&self) -> Value {
+        Value::Array(self.group_members.iter().map(|member| {
+            json!({(field::MEMBER_PID): member.pid, (field::MEMBER_MARKER): member.start_marker})
+        }).collect())
+    }
+
     pub fn read(path: &Path) -> io::Result<Self> {
-        let data = read_json(path)?;
+        Self::from_json(&read_json(path)?)
+    }
+
+    pub fn from_json(data: &Value) -> io::Result<Self> {
         let invalid_field = || invalid(INVALID_RUN_FILE);
         let string = |name| {
             data[name]
