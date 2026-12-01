@@ -19,17 +19,27 @@ A run whose step files exist starts again only when each file still matches plan
 needs, holds, Writes and Optional lines, brief, and blocks, and no file without a row. A plan that adds a step
 only makes the new file. Any other change refuses and asks for a new run folder that names this one.
 
-An optional `## Align` section records required answers in one Markdown table:
+Every plan needs an `## Align` section. A small task writes three lines there, each with text after its colon:
+
+Align: no open choice in the nine kinds
+Acceptance: <quoted from the task text, or one criterion marked (assumption)>
+Not built: nothing beyond the request
+
+Any other plan records required answers in the section as one Markdown table:
 
 | Required answer | Answer | Owner message |
 |---|---|---|
 | A1: empty input | Reject it (typed, from the request). | chat message 12 |
-| Acceptance | Start empty; submit; see a required-name error. | chat message 13 |
-| Not built | Do not change saved names. | chat message 13 |
+| Playback | Goal: reject an empty name; block under ## Playback. | chat message 13 |
 
+The table needs a `Playback` row: the agent's playback block, or a pointer to it, and the message that confirmed it.
 Every row requires an answer and a reference to the owner's message (a chat message id or a saved
 message path). Empty cells and unresolved markers such as `skipped`, `pending`, or `-` refuse,
-even after approval. Escape a pipe inside a cell as `\\|`. A small, clear task may omit this section.
+even after approval. Escape a pipe inside a cell as `\\|`.
+A plan with an Align table also needs a `## Playback` section that holds the confirmed block. It needs a `Goal:` line
+with real text (not `tbd` or a `<...>` placeholder) and an `Acceptance:` line (`Answers:` for a research, review, or
+explain plan); the criteria may follow on the lines below.
+A small-task line whose text is unresolved (`tbd`, `pending`, `-`) refuses too.
 The check validates the record; it cannot prove who wrote a referenced message or that they read the plan.
 """
 
@@ -51,7 +61,9 @@ import step_run  # noqa: E402
 
 def align_answers(run):
     """Check the required-answer record before approval can start work or write an auto round."""
+    unresolved = {"", "-", "skip", "skipped", "pending", "unanswered", "tbd"}
     lines = read_utf8(Path(run) / "plan.md").splitlines()
+
     fence = 0
     for i, line in enumerate(lines):
         if fence:
@@ -61,20 +73,47 @@ def align_answers(run):
         elif opening := re.match(r"`{3,}", line):
             fence = len(opening[0])
             lines[i] = ""
+
+    names = ("Align", "Acceptance", "Not built")  # the small-task form: three lines, no table, no ## Playback section
+    labels = ", ".join(f"{n}:" for n in names)
     heads = [i for i, line in enumerate(lines) if line.strip() == "## Align"]
     if not heads:
-        return
+        raise SystemExit(f"plan.md has no ## Align section; run Align, then write its table, or for a small task its short block ({labels})")
     if len(heads) != 1:
         raise SystemExit("plan.md has more than one ## Align section; keep one required-answer table")
     end = next((i for i in range(heads[0] + 1, len(lines)) if re.match(r"#{1,2} ", lines[i])), len(lines))
     table = [line.strip() for line in lines[heads[0] + 1:end] if line.strip()]
+
+    small = [m for line in table if (m := re.match(rf"({'|'.join(names)}):\s*(\S.*)", line))]
+    if len(table) == 3 and sorted(m[1] for m in small) == sorted(names):
+        if open_line := next((m[1] for m in small if m[2].strip("`*_ ").casefold() in unresolved), None):
+            raise SystemExit(f"plan.md Align {open_line}: is blank or unresolved; write the answer after the colon, then approve the updated plan")
+        return
+
     cells = [re.split(r"(?<!\\)\|", line[1:-1]) for line in table if line.startswith("|") and line.endswith("|")]
     cells = [[cell.strip().replace("\\|", "|") for cell in row] for row in cells]
     if len(cells) != len(table) or len(cells) < 3 or cells[0] != ["Required answer", "Answer", "Owner message"] or \
             len(cells[1]) != 3 or not all(re.fullmatch(r":?-{3,}:?", cell) for cell in cells[1]) or \
             any(len(row) != 3 for row in cells[2:]):
-        raise SystemExit("plan.md Align needs one table: | Required answer | Answer | Owner message |; see start_plan.py")
-    unresolved = {"", "-", "skip", "skipped", "pending", "unanswered", "tbd"}
+        raise SystemExit("plan.md Align needs one table: | Required answer | Answer | Owner message |, "
+                         f"or for a small task exactly the lines {labels} with text after each colon; see start_plan.py")
+
+    if not any(step_run.plain(row[0]).strip("`*_ ").casefold() == "playback" for row in cells[2:]):
+        raise SystemExit("plan.md Align has no Playback row; show the playback block, record the owner's confirmation and message reference, then approve the updated plan")
+    if not any(line.strip() == "## Playback" for line in lines):
+        raise SystemExit("plan.md has no ## Playback section; write the confirmed playback block under that heading, then approve the updated plan")
+    start = next(i for i, line in enumerate(lines) if line.strip() == "## Playback")
+    stop = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+    body = [line.strip() for line in lines[start + 1:stop]]
+    goals = [m[1] for line in body if (m := re.match(r"Goal:\s*(\S.*)", line))]
+    if not goals:
+        raise SystemExit("plan.md ## Playback has no Goal: line; write the confirmed playback block under that heading, then approve the updated plan")
+    if all(g.strip("`*_ ").casefold() in unresolved or re.fullmatch(r"<[^>]*>", g.strip("`*_ ")) for g in goals):
+        raise SystemExit("plan.md ## Playback Goal: is blank or unresolved; write the goal, then approve the updated plan")
+    if not any(re.match(r"(Acceptance|Answers):", line) for line in body):
+        raise SystemExit("plan.md ## Playback has no Acceptance: line (or Answers: for a research, review, or explain plan); "
+                         "write the confirmed playback block under that heading, then approve the updated plan")
+
     for row in cells[2:]:
         label = step_run.plain(row[0]) or "unnamed answer"
         for field, value in zip(("required answer name", "answer", "owner-message reference"), row):

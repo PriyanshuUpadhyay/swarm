@@ -16,7 +16,7 @@ informed-by:
   - 'owner: "A: carry the marks only when no other row does (recommended)"'
 ---
 
-# 0175. Sidebar chats keep their start order
+# 0176. Sidebar chats keep their start order
 
 This replaces "Each active chat is one row, newest first" in ADR 0166, where newest meant the
 last message.

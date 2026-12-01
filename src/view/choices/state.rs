@@ -119,7 +119,7 @@ pub struct ViewState {
     pub pending: Vec<PendingTab>,
     pub closing: BTreeSet<String>,
     /// The key of the chat that was unread when the owner opened it. It stays active until
-    /// another chat opens, so reading it moves no other row (ADR 0175).
+    /// another chat opens, so reading it moves no other row (ADR 0176).
     pub opened_unread: Option<String>,
 }
 

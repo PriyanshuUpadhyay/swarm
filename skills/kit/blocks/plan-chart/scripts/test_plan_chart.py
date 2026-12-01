@@ -13,6 +13,8 @@ sys.path.insert(0, str(KIT / "skills" / "implement" / "scripts"))
 import implement_run
 import block_resolver
 import plan_chart
+sys.path.insert(0, str(KIT / "blocks" / "plan-review" / "scripts"))
+from test_start_plan import SMALL_ALIGN
 
 CHOSEN = ["requirements", "local-research", "web-ui", "design-tokens", "voice", "build-site", "web-ui-basics", "change-review",
           "voice-reply"]
@@ -42,7 +44,7 @@ Evidence:
 | 03-tokens | frame | DESIGN.md tokens | `DESIGN.md` | design-tokens | the dark colors need tokens |
 | 04-build | read, tokens | the page | `web/src/`, `DESIGN.md` | build-site, web-ui-basics | make the change |
 | 05-reply | build | the reply | none | change-review, voice-reply | the owner reads the result |
-""" + ledger()
+""" + SMALL_ALIGN + ledger()
 
 
 def chart(text):

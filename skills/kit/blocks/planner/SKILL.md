@@ -27,10 +27,11 @@ metadata:
   4. `## Steps`: one brief for each step between the first and the last, as `### N · <plain name>` and then a `Step: \`NN-word\`` line. A brief is bullets with the real work. A research brief has `Look in` (paths, sites) and `Result:`, and a `deep-search` step's brief also has `- Seed searches:` with two or more `  - ` lines. A build brief names each `file:line` it changes, each test with what the test asserts, and `Result:`. Its last bullet is `Skill blocks:` with the step's blocks. `step_run.py start` copies each brief into its step file, so the worker gets the text the owner approved. A `mermaid` or `html` diagram in a brief reaches the worker as a pointer to `plan.html`, because it can hold text the page does not show.
   5. `## Why this way, not another`: a table `| Choice | We do | Not this | Why |`, one row per real choice.
   6. `## Not doing`: bullets.
-  7. `## Done when`: the line `Done when: <the result in one short line>`, one bullet per claim, then a line `Evidence:` and one bullet per proof. Choose that evidence by `blocks/requirements/SKILL.md`, and map results by `blocks/done-when-evidence/SKILL.md`. Write each claim and each proof as one short line, with no `(1) ... (2) ...` list inside a line.
-  8. `<details>`, `<summary>How it runs (for the agent)</summary>`, the step table, the blocks table, then `</details>`.
+  7. `## Align`: the table or the small-task block that `Align in rounds` in `skills/pair-programming/SKILL.md` owns. Every plan has this section, and `start_plan.py` refuses a plan without it. A plan with an Align table also has a `## Playback` section directly before it.
+  8. `## Done when`: the line `Done when: <the result in one short line>`, one bullet per claim, then a line `Evidence:` and one bullet per proof. Choose that evidence by `blocks/requirements/SKILL.md`, and map results by `blocks/done-when-evidence/SKILL.md`. Write each claim and each proof as one short line, with no `(1) ... (2) ...` list inside a line.
+  9. `<details>`, `<summary>How it runs (for the agent)</summary>`, the step table, the blocks table, then `</details>`.
 - Each diagram has a line `*Answers: <the question it answers>*` right over it and at most 10 nodes. Use Mermaid; when Mermaid draws it badly, draw it in an `html` fence by `blocks/html-diagram/SKILL.md`.
-- An implement or review plan keeps the older layout for now: `Done when:` under the title, the step table, and `## Blocks considered` with the blocks table. `skills/implement/SKILL.md` reads that layout. An implement plan also has `## Steps`, with a brief for each step that is not optional, that needs a step, and that a later step needs.
+- An implement or review plan keeps the older layout for now: `Done when:` under the title, the step table, and `## Blocks considered` with the blocks table. It also has `## Align` (and `## Playback` with a table). `skills/implement/SKILL.md` reads that layout. An implement plan also has `## Steps`, with a brief for each step that is not optional, that needs a step, and that a later step needs.
 - The step table has the header `| File | Needs | Holds | Writes | Block | Why |`. A plan that copies a `Stop: chat` preset with no change may keep the preset's header with no Writes.
   - File: `NN-<word>`, numbered in the order a reader follows. The word is what other steps write in Needs. Add ` (optional)` after the name of a step that `skip` may skip; `skip` refuses any other step.
   - Needs: the words of the steps whose output this step uses, or `none`. Steps with all needs done run in parallel, so add a need only for a real input.
@@ -111,6 +112,12 @@ Step: `04-report`
 ## Not doing
 
 - No code change.
+
+## Align
+
+Align: no open question
+Acceptance: the report answers both questions with links (assumption)
+Not built: nothing beyond the request
 
 ## Done when
 

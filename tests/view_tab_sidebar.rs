@@ -242,7 +242,7 @@ fn pinned_cuts_only_the_chats_it_can_reveal() {
     assert_eq!(cut[0].rows.iter().filter(|r| r.kind == "chat").count(), 5);
     assert_eq!(cut[0].rows.last().unwrap().title, "… 2 more");
 
-    // An unread chat past the cut stays in view (ADR 0175).
+    // An unread chat past the cut stays in view (ADR 0176).
     let mut unread = state.clone();
     unread.last_seen.insert(format!("{open}-1"), 0);
     let kept = tree::sections(&tree, &owner, &unread, false, 100, &BTreeMap::new());
@@ -312,7 +312,7 @@ fn an_open_old_chat_shows_and_moves_no_other_row() {
     };
 
     // The open chat takes its start-order place, no workspace row comes in, and the worktree
-    // marks stay on the active row (owner, ADR 0175).
+    // marks stay on the active row (owner, ADR 0176).
     let rows = tree::sections(&tree, &owner, &state, false, now, &BTreeMap::new())
         .remove(0)
         .rows;
@@ -354,7 +354,7 @@ fn an_open_chat_joins_its_worktree_below_the_workspace_row() {
         ..Default::default()
     };
 
-    // The feature row stays where its active chats put it, and "x" joins it (ADR 0175).
+    // The feature row stays where its active chats put it, and "x" joins it (ADR 0176).
     let rows = tree::sections(&tree, &owner(), &state, false, now, &BTreeMap::new());
     let ids: Vec<_> = rows[0].rows.iter().map(|r| r.id.as_str()).collect();
     assert_eq!(
@@ -378,7 +378,7 @@ fn an_open_chat_carries_the_marks_of_a_worktree_with_no_other_row() {
         ..Default::default()
     };
 
-    // No other row stands for feature, so the open chat does (owner, ADR 0175).
+    // No other row stands for feature, so the open chat does (owner, ADR 0176).
     let rows = tree::sections(&tree, &owner(), &state, false, now, &BTreeMap::new());
     let x = rows[0].rows.iter().find(|r| r.id == "chat:x").unwrap();
     assert!(x.stands_for_workspace);
@@ -397,7 +397,7 @@ fn a_chat_opened_while_unread_keeps_its_project_in_view() {
     state.last_seen.insert("old".into(), 0);
 
     // Opening marks it read, and it stays active until another chat opens, also after its
-    // tab closes and when it opens again (owner, ADR 0175).
+    // tab closes and when it opens again (owner, ADR 0176).
     let (workspace, chat) = ("/repo", "old");
 
     let open = ChoiceOp::OpenTab {
@@ -443,7 +443,7 @@ fn an_open_chat_alone_in_view_of_its_worktree_gets_no_workspace_row() {
         ..Default::default()
     };
 
-    // "x" is a plain row with the worktree marks, and no feature row comes in (ADR 0175).
+    // "x" is a plain row with the worktree marks, and no feature row comes in (ADR 0176).
     let rows = tree::sections(&tree, &owner(), &state, false, now, &BTreeMap::new());
     let rows = &rows[0].rows;
 

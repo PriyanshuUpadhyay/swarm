@@ -82,7 +82,7 @@ pub struct Chat {
     pub agents: Vec<Value>,
     pub all_chairs: Vec<Value>,
     pub last_activity: i64,
-    /// The start of the oldest session, so a continued chat keeps its place in the sidebar (ADR 0175).
+    /// The start of the oldest session, so a continued chat keeps its place in the sidebar (ADR 0176).
     pub started_at: i64,
     pub title: String,
     pub provider: Option<String>,

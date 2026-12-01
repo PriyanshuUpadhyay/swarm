@@ -196,7 +196,7 @@ fn chat_cut_and_order() {
     let mut sessions: Vec<_> = (1..=7)
         .map(|i| session(&format!("s{i}"), "/repo", i))
         .collect();
-    // A new message in an older chat does not move its row: chats keep their start order (ADR 0175).
+    // A new message in an older chat does not move its row: chats keep their start order (ADR 0176).
     sessions[2]["last_message_at"] = json!(100);
     let snap = folder_snapshot(sessions, json!({}));
     let mut owner = OwnerChoices::default();
@@ -234,7 +234,7 @@ fn chat_cut_and_order() {
     state.expanded_lists = ["/other".into()].into();
     assert_eq!(sections(&snap, &owner, &state, false)[0].rows.len(), 7);
 
-    // An unread chat stays above the cut, in its start-order place (ADR 0175).
+    // An unread chat stays above the cut, in its start-order place (ADR 0176).
     state.last_seen.insert("s1".into(), 0);
     let rows = sections(&snap, &owner, &state, false).remove(0).rows;
     assert_eq!(

@@ -27,7 +27,7 @@ struct Projection<'a> {
     state: &'a ViewState,
     now: i64,
     cache: &'a BTreeMap<String, WorkspaceFields>,
-    /// The key of the chat open in the selected workspace, which stays above a cut (ADR 0175).
+    /// The key of the chat open in the selected workspace, which stays above a cut (ADR 0176).
     open_chat: Option<&'a str>,
 }
 
@@ -53,7 +53,7 @@ pub fn sections(
         open_chat: open.map(|(_, _, chat)| chat.key.as_str()),
     };
 
-    // A chat shown only because it is open stands for its worktree last (owner, ADR 0175).
+    // A chat shown only because it is open stands for its worktree last (owner, ADR 0176).
     let open_only = open
         .filter(|&(p, w, chat)| view.shows_only_because_open(p, w, chat))
         .map(|(_, _, chat)| chat.row_id());
@@ -193,7 +193,7 @@ fn has_workspace_row(chats: usize) -> bool {
     chats >= 2
 }
 
-/// Newest start first, so a new message does not move a row (ADR 0175).
+/// Newest start first, so a new message does not move a row (ADR 0176).
 fn sort_chats(chats: &mut [Item<'_>]) {
     chats.sort_by(|(_, a), (_, b)| b.started_at.cmp(&a.started_at).then(a.key.cmp(&b.key)));
 }
@@ -257,7 +257,7 @@ impl<'a> Projection<'a> {
         urgent(chat) || self.state.is_unread(&chat.key, chat.last_activity)
     }
 
-    /// A working, waiting, failed, unread or open chat stays above a five-row cut (ADR 0175).
+    /// A working, waiting, failed, unread or open chat stays above a five-row cut (ADR 0176).
     /// Being open alone does not count in `active`, so opening a chat moves no other row.
     fn never_folds(&self, chat: &Chat) -> bool {
         self.needs_look(chat) || self.is_open(chat)
@@ -456,7 +456,7 @@ impl<'a> Projection<'a> {
         }
 
         // A chat that shows only because it is open joins its worktree's group in start order,
-        // but the workspace row stays where its active chats put it (ADR 0175).
+        // but the workspace row stays where its active chats put it (ADR 0176).
         // A group with only that chat in view gets no workspace row, so the chat is a plain row.
         let mut anchors: BTreeMap<&str, &str> = BTreeMap::new();
         for (&path, chats) in &shown_groups {
