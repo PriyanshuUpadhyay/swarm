@@ -25,6 +25,9 @@ const AGENT: &str = "agent-A";
 const ISSUE: &str = "issue-A";
 const WRAPPER_GONE: &str = "wrapper process is gone";
 const STARTED: &str = "started";
+const PIDS_FILE: &str = "pids";
+const STARTS_FILE: &str = "starts";
+const ORDER_FILE: &str = "order";
 
 struct State(PathBuf);
 
@@ -248,11 +251,13 @@ fn assert_watchdog_settled(state: &State, path: &Path, run_id: &str, reason: &st
 }
 
 // These processes exit on TERM and the shell reaps its child before exiting.
-const LIVE_TREE: &str = "trap 'wait; exit 0' TERM; /bin/sleep 60 & echo \"$$ $!\" > pids; wait";
+fn live_tree() -> String {
+    format!("trap 'wait; exit 0' TERM; /bin/sleep 60 & echo \"$$ $!\" > {PIDS_FILE}; wait")
+}
 
 fn pids(state: &State) -> Vec<i32> {
     until(Instant::now() + Duration::from_secs(1), || {
-        let data = fs::read_to_string(state.path().join("pids")).ok()?;
+        let data = fs::read_to_string(state.path().join(PIDS_FILE)).ok()?;
         let pids = data
             .split_whitespace()
             .map(str::parse)
@@ -280,7 +285,7 @@ fn wrap_time_limit() {
     let requests = api.serve(2);
     let mut wrapper = Running(
         wrap(&state, &api, "timed", "1")
-            .args(shell(LIVE_TREE))
+            .args(shell(&live_tree()))
             .spawn()
             .unwrap(),
     );
@@ -301,7 +306,7 @@ fn wrap_exit_zero() {
     let mut wrapper = Running(
         wrap(&state, &api, "success", "5")
             .args(shell(&format!(
-                "test -n \"${}\" && echo started >> starts",
+                "test -n \"${}\" && echo started >> {STARTS_FILE}",
                 adapter_env::API_KEY
             )))
             .spawn()
@@ -310,7 +315,7 @@ fn wrap_exit_zero() {
 
     assert!(wrapper.wait().success());
     assert_eq!(
-        fs::read_to_string(state.path().join("starts")).unwrap(),
+        fs::read_to_string(state.path().join(STARTS_FILE)).unwrap(),
         "started\n"
     );
     assert_settlement(requests.join().unwrap(), issue::DONE);
@@ -461,7 +466,7 @@ fn publish_lock() {
     let leader = format!("leader-${}", adapter_env::RUN_ID);
     let record_leader = format!("echo $$ > {leader}");
     let publish = format!(
-        "test -z \"${{{run_key}+x}}${{{BOARD_KEY_ENV}+x}}\" && set -- $(ps -o pgid= -p $$) && test \"$1\" -eq \"$(cat {leader})\" && mkdir publishing && trap 'rmdir publishing' EXIT && echo start >> order && /bin/sleep 0.1 && echo end >> order",
+        "test -z \"${{{run_key}+x}}${{{BOARD_KEY_ENV}+x}}\" && set -- $(ps -o pgid= -p $$) && test \"$1\" -eq \"$(cat {leader})\" && mkdir publishing && trap 'rmdir publishing' EXIT && echo start >> {ORDER_FILE} && /bin/sleep 0.1 && echo end >> {ORDER_FILE}",
         run_key = adapter_env::API_KEY,
     );
 
@@ -480,7 +485,7 @@ fn publish_lock() {
 
     assert!(wrappers.iter_mut().all(|wrapper| wrapper.wait().success()));
     assert_eq!(
-        fs::read_to_string(state.path().join("order")).unwrap(),
+        fs::read_to_string(state.path().join(ORDER_FILE)).unwrap(),
         "start\nend\nstart\nend\n"
     );
     assert_eq!(
@@ -501,7 +506,7 @@ fn watchdog_dead_wrapper() {
     let run = "abandoned";
     let mut wrapper = Running(
         wrap(&state, &api, run, "15")
-            .args(shell(LIVE_TREE))
+            .args(shell(&live_tree()))
             .spawn()
             .unwrap(),
     );

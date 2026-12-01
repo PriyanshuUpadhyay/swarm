@@ -1,7 +1,4 @@
-use crate::{
-    lock,
-    runfile::{read_json, unix_secs, write_json},
-};
+use crate::{invalid, lock, read_json, runfile::unix_secs, write_json};
 use serde_json::{Value, json};
 use std::{
     fs, io,
@@ -16,7 +13,7 @@ const ISSUE_ID: &str = "issue_id";
 pub const RUN_ID: &str = "run_id";
 pub const REASON: &str = "reason";
 
-pub fn append(state: &Path, issue_id: &str, run_id: &str, reason: &str) -> io::Result<()> {
+fn append(state: &Path, issue_id: &str, run_id: &str, reason: &str) -> io::Result<()> {
     append_started(state, issue_id, run_id, reason, Instant::now())
 }
 
@@ -57,10 +54,7 @@ fn append_started(
 pub fn list(state: &Path) -> io::Result<Vec<Value>> {
     match read_json(&state.join(ENTRY_FILE)) {
         Ok(Value::Array(entries)) => Ok(entries),
-        Ok(_) => Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "needs-you state is not a JSON array",
-        )),
+        Ok(_) => Err(invalid("needs-you state is not a JSON array")),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(error) => Err(error),
     }
