@@ -281,8 +281,9 @@ test("both PR chips open the same complete link list without selecting a chat", 
     await page.keyboard.press("Escape");
     await expect(chip).toBeFocused();
 
+    // Leave room below the sidebar chip. The compact-viewport case above checks the flip.
     for (const width of [1280, 580, 430]) {
-      await page.setViewportSize({ width, height: 800 });
+      await page.setViewportSize({ width, height: 900 });
       for (const [entry, target] of [["sidebar", row], ["branch", bar]] as const) {
         // Below 1024 px the rail replaces the sidebar and has no PR chip.
         if (entry === "sidebar" && width < 1024) continue;
