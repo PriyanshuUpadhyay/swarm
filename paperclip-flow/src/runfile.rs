@@ -190,11 +190,8 @@ impl Settlement {
     pub fn apply_owner_stop(&mut self) {
         self.outcome = "stopped";
         self.cause = "stopped by you".into();
-        if self
-            .publish_result
-            .as_deref()
-            .is_some_and(|result| result != "exit 0")
-        {
+        // A publisher can handle the stop signal and return exit 0.
+        if self.publish_result.is_some() {
             self.publish_result = Some("stopped during publish".into());
         }
     }

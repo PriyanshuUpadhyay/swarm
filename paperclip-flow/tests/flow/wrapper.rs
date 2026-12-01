@@ -357,7 +357,10 @@ fn owner_stop_during_publish_keeps_the_command_result() {
     let marker = state.path().join("publishing-pid");
     let mut wrap = Running(
         wrap(&state, &api, run_id, "5")
-            .args([cli::PUBLISH, "echo $$ > publishing-pid; read -r stop"])
+            .args([
+                cli::PUBLISH,
+                "trap 'echo stopped > publisher-term; exit 0' TERM; echo $$ > publishing-pid; read -r stop",
+            ])
             .args(shell("exit 0"))
             .stdin(Stdio::piped())
             .spawn()
@@ -388,6 +391,10 @@ fn owner_stop_during_publish_keeps_the_command_result() {
     drop(held);
 
     assert_eq!(wrap.wait().code(), Some(1));
+    assert_eq!(
+        fs::read_to_string(state.path().join("publisher-term")).unwrap(),
+        "stopped\n"
+    );
     assert_settlement(requests.join().unwrap(), issue::BLOCKED);
     let file = settled_run(&state, run_id);
     assert!(file["publish_started_unix_secs"].is_u64());
