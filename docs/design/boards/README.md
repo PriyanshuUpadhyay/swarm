@@ -19,3 +19,4 @@ Final `.fig` boards of the design run for direction B. OpenPencil opens them. `D
 | `swarm-b-model-switch-2.fig` | 20 | Model picker and model switch |
 | `swarm-b-small-values.fig` | 21 | Small values |
 | `swarm-b-flow.fig` | 23 | Flow page of the Paperclip flow; a proposal, with 6 decisions drawn as A and B |
+| `swarm-b-flow-edge-cases.fig` | 24 | Flow page edge cases: 14 frames and 6 decisions; a proposal |
