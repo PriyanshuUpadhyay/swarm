@@ -14,10 +14,10 @@ import { Offline, StatusGlyph } from "./status";
 import { RowView } from "./sidebar-row";
 import { SidebarHeader } from "./sidebar-header";
 
-export function Sidebar({ app }: { app: App }) {
+export function Sidebar({ app, flowCount }: { app: App; flowCount: number | null }) {
   return (
     <div className="flex h-full min-w-0 flex-col bg-sidebar">
-      <SidebarHeader app={app} />
+      <SidebarHeader app={app} flowCount={flowCount} />
       <WorkspaceList app={app} />
     </div>
   );

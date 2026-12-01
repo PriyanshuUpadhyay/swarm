@@ -9,7 +9,7 @@ import { FlowLink } from "./sidebar-header";
 
 const CHAT_LIMIT = 8; // Same first-list limit as Home's recent chats.
 
-export function SidebarRail({ app }: { app: App }) {
+export function SidebarRail({ app, flowCount }: { app: App; flowCount: number | null }) {
   const tree = useSyncExternalStore(app.subscribe, () => app.view.tree);
   const rows = useSyncExternalStore(app.subscribe, () => app.view.rows);
   const loaded = useSyncExternalStore(app.subscribe, () => app.view.loaded);
@@ -36,7 +36,7 @@ export function SidebarRail({ app }: { app: App }) {
     <nav aria-label="Chat rail" className="sidebar-rail" data-testid="sidebar-rail" data-loaded={String(loaded)}>
       <button type="button" aria-label="Home" title="Home" onClick={() => app.showHome()}><Glyph aria-hidden /></button>
       <button type="button" aria-label="New chat" title="New chat (⌘N)" onClick={() => app.newChat.open()}><PlusIcon aria-hidden /></button>
-      <FlowLink app={app} iconOnly />
+      <FlowLink app={app} count={flowCount} iconOnly />
       {notice && <div className="mt-1 text-muted-foreground" role="status" title={notice}>
         {error || tree?.choicesError ? <TriangleAlertIcon className="text-failed" aria-hidden /> :
           !loaded ? <LoaderCircleIcon className="motion-safe:animate-spin" aria-hidden /> : <MessageSquareIcon aria-hidden />}

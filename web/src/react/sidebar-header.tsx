@@ -1,6 +1,7 @@
 import { PlusIcon, SearchIcon, SettingsIcon, WorkflowIcon } from "lucide-react";
 import { type MouseEvent, useSyncExternalStore } from "react";
 import { type App } from "../core/app";
+import { flowCount } from "../core/flow";
 import { FLOW_PATH } from "../core/route";
 import { Button } from "../components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../components/ui/dropdown-menu";
@@ -8,7 +9,7 @@ import { Kbd } from "../components/ui/kbd";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../components/ui/tooltip";
 import { Glyph } from "./glyph";
 
-export function SidebarHeader({ app }: { app: App }) {
+export function SidebarHeader({ app, flowCount }: { app: App; flowCount: number | null }) {
   return (
     <div className="flex shrink-0 flex-col gap-3 px-3 pt-[9px] pb-3" data-testid="sidebar-head">
       <div className="flex items-center gap-0.5">
@@ -49,13 +50,13 @@ export function SidebarHeader({ app }: { app: App }) {
         <Kbd>⌘K</Kbd>
       </button>
       <Button asChild variant="ghost" size="sm" className="justify-start aria-[current=page]:bg-selected">
-        <FlowLink app={app} />
+        <FlowLink app={app} count={flowCount} />
       </Button>
     </div>
   );
 }
 
-export function FlowLink({ app, iconOnly = false, ...props }: React.ComponentProps<"a"> & { app: App; iconOnly?: boolean }) {
+export function FlowLink({ app, count, iconOnly = false, ...props }: React.ComponentProps<"a"> & { app: App; count: number | null; iconOnly?: boolean }) {
   const active = useSyncExternalStore(app.subscribe, () => app.view.surface === "flow");
   const open = (event: MouseEvent<HTMLAnchorElement>) => {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -63,10 +64,13 @@ export function FlowLink({ app, iconOnly = false, ...props }: React.ComponentPro
     app.navigation.showFlow();
   };
   return (
-    <a {...props} href={FLOW_PATH} aria-label={iconOnly ? "Flow" : undefined} aria-current={active ? "page" : undefined}
-      title={iconOnly ? "Flow" : undefined} onClick={open}>
+    <a {...props} href={FLOW_PATH} aria-label="Flow" aria-current={active ? "page" : undefined}
+      aria-description={count === null ? undefined : `${flowCount(count)} need you`} title={iconOnly ? "Flow" : undefined} onClick={open}>
       <WorkflowIcon aria-hidden />
       {!iconOnly && "Flow"}
+      {count !== null && count > 0 && <span aria-hidden className={iconOnly
+        ? "max-w-full [overflow-wrap:anywhere] text-xs leading-none tabular-nums text-waiting"
+        : "sidebar-count ml-auto"}>{flowCount(count)}</span>}
     </a>
   );
 }

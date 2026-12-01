@@ -1,0 +1,90 @@
+// The version-1 page projection in paperclip-flow/STATE.md, not the state-file types.
+export type FlowSnapshot = {
+  version: 1;
+  now_unix_secs: number;
+  day_start_unix_secs: number;
+  config: { repo: string; base_branch: string; paperclip_web_url: string } | null;
+  stopped: { at_unix_secs: number } | null;
+  ignored_while_stopped: number;
+  watchdog: {
+    last_check_unix_secs: number | null;
+    tick_secs: number | null;
+    state: "ok" | "stale" | "missing" | "no_data";
+  } | null;
+  sources: FlowSource[] | null;
+  runs: FlowRun[];
+  needs: FlowNeed[] | null;
+  events: FlowEvent[] | null;
+  unavailable: string[];
+};
+
+export type FlowSource = {
+  name: string;
+  state: string;
+  since_unix_secs: number | null;
+  last_event_unix_secs: number | null;
+  last_error: string | null;
+};
+
+export type FlowRun = {
+  run_id: string;
+  issue_id: string | null;
+  issue_key: string | null;
+  issue_title: string | null;
+  project_id: string | null;
+  repo: string | null;
+  base_branch: string | null;
+  base_commit: null;
+  workspace: string | null;
+  start_unix_secs: number;
+  cmd_started_unix_secs: number | null;
+  deadline_unix_secs: number | null;
+  cost_usd: null;
+  publish_started_unix_secs: number | null;
+  settled: {
+    outcome: string;
+    cause: string;
+    command_result: string;
+    publish_result: string | null;
+    exit_code: number | null;
+    paperclip_status: string | null;
+    at_unix_secs: number;
+  } | null;
+  state: string;
+  paperclip_url: string | null;
+};
+
+export type FlowNeed = {
+  id: string;
+  kind: string;
+  issue_id: string;
+  run_id: string;
+  issue_key: string | null;
+  cause: string;
+  command_result: string | null;
+  exit_code: number | null;
+  at_unix_secs: number;
+  handled_unix_secs: number | null;
+  newer_run_id: string | null;
+};
+
+export type FlowEvent = {
+  at_unix_secs: number;
+  source: string;
+  delivery_id: string | null;
+  verified: boolean;
+  filter: string | null;
+  duplicate: boolean;
+  item_key: string | null;
+  sender: string | null;
+  action: string | null;
+  result: string;
+  routine_run_id: string | null;
+  issue_id: string | null;
+  error: string | null;
+};
+
+export type HandledRequest = { id: string; handled: boolean };
+
+export const isOpenNeed = (need: FlowNeed) => need.handled_unix_secs === null && need.newer_run_id === null;
+export const flowCount = (count: number) => count.toLocaleString("en-US");

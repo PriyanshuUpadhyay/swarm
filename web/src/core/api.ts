@@ -1,6 +1,7 @@
 // HTTP client for `swarm serve`. The page saves the token in local storage (ADR 0088).
 
 import { imagePaths } from "./images";
+import type { FlowSnapshot, HandledRequest } from "./flow";
 import type { ChoiceOp, TreeName, TreeView, TabsView } from "./nav";
 
 export type Session = {
@@ -288,6 +289,14 @@ export class Api {
   /** One owner choice. A stale revision is a 409 `ApiError`. */
   choice(revision: string, op: ChoiceOp): Promise<{ revision: string; version: number }> {
     return this.post("/api/choices", { revision, ...op });
+  }
+
+  flow(signal: AbortSignal): Promise<FlowSnapshot> {
+    return this.json("/api/flow", { signal });
+  }
+
+  setFlowHandled(body: HandledRequest): Promise<FlowSnapshot> {
+    return this.post("/api/flow/handled", body);
   }
 
   /** A GET with query values. A failure throws the server's `error` text as the message. */

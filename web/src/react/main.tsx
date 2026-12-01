@@ -26,6 +26,7 @@ import { BranchPicker, Palette } from "./palette";
 import { PaneStrip } from "./panes";
 import { Sidebar } from "./sidebar";
 import { SidebarRail } from "./sidebar-rail";
+import { Flow } from "./flow";
 import { BranchBar } from "./branch-bar";
 import { store } from "./store";
 import { TabStrip } from "./tabs";
@@ -59,6 +60,8 @@ function Root({ app, changes }: { app: App; changes: Changes }) {
   useEffect(() => watchUpdates(app), [app]);
   const theme = useTheme();
   const offline = useSyncExternalStore(app.subscribe, () => app.view.reconnecting);
+  const flow = useSyncExternalStore(app.subscribe, () => app.view.surface === "flow");
+  const [flowCount, setFlowCount] = useState<number | null>(null);
   const sidebar = usePanelRef();
   const narrow = useSyncExternalStore(subscribeRail, showRail);
   const [side, setSide] = useState(() => store.getItem(SIDE_KEY) === "right" ? "right" : "left");
@@ -89,17 +92,19 @@ function Root({ app, changes }: { app: App; changes: Changes }) {
       collapsible
       groupResizeBehavior="preserve-pixel-size"
     >
-      {narrow ? <SidebarRail app={app} /> : <Sidebar app={app} />}
+      {narrow ? <SidebarRail app={app} flowCount={flowCount} /> : <Sidebar app={app} flowCount={flowCount} />}
     </ResizablePanel>
   );
   const main = (
     <ResizablePanel key="main" id="main-panel" minSize="360px">
-      <Main app={app} changes={changes} />
+      <Main app={app} changes={changes} onFlowCount={setFlowCount} />
     </ResizablePanel>
   );
   return (
     <TooltipProvider>
       <Offline.Provider value={offline}>
+        {flow && <a href="#flow-main" className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:rounded-md focus:border focus:border-border focus:bg-surface focus:px-3 focus:py-2 focus:outline-2 focus:outline-ring"
+          onClick={(event) => { event.preventDefault(); document.getElementById("flow-main")?.focus(); }}>Skip to Flow</a>}
         {/* Keep both panels registered so their pixel sizes survive the breakpoint. */}
         <ResizablePanelGroup key={side} orientation="horizontal" data-side={side} data-rail={narrow || undefined}
           defaultLayout={layout.defaultLayout} onLayoutChanged={narrow ? undefined : layout.onLayoutChanged}>
@@ -122,7 +127,7 @@ function Root({ app, changes }: { app: App; changes: Changes }) {
 }
 
 /** The open chat, else the selected workspace's landing, else Home; the workspace panel beside it. */
-function Main({ app, changes }: { app: App; changes: Changes }) {
+function Main({ app, changes, onFlowCount }: { app: App; changes: Changes; onFlowCount: (count: number | null) => void }) {
   const surface = useSyncExternalStore(app.subscribe, () => app.view.surface);
   const openId = useSyncExternalStore(app.subscribe, () => app.view.openId);
   // A starting chat shows its steps until the owner moves away (ADR 0149).
@@ -137,8 +142,8 @@ function Main({ app, changes }: { app: App; changes: Changes }) {
     <div className="flex h-full min-w-0 flex-col">
       {reconnecting && <ReconnectBanner lastUpdate={lastUpdate} />}
       {surface === "flow" ? (
-        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-          {start ? <StartingView app={app} start={start} /> : <main className="p-4"><h1 className="text-md font-semibold">Flow</h1></main>}
+        <div id="flow-main" tabIndex={-1} className="relative flex min-h-0 min-w-0 flex-1 flex-col outline-none">
+          {start ? <StartingView app={app} start={start} /> : <Flow app={app} onCount={onFlowCount} />}
           {!start && <ComposerOverlay app={app} />}
         </div>
       ) : <ChatMain app={app} changes={changes} openId={openId} workspace={workspace} start={start} inPage={inPage} />}
