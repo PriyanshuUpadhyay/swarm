@@ -1,5 +1,7 @@
-import { PlusIcon, SearchIcon, SettingsIcon } from "lucide-react";
+import { PlusIcon, SearchIcon, SettingsIcon, WorkflowIcon } from "lucide-react";
+import { type MouseEvent, useSyncExternalStore } from "react";
 import { type App } from "../core/app";
+import { FLOW_PATH } from "../core/route";
 import { Button } from "../components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../components/ui/dropdown-menu";
 import { Kbd } from "../components/ui/kbd";
@@ -46,6 +48,25 @@ export function SidebarHeader({ app }: { app: App }) {
         <span className="flex-1 text-left">Search…</span>
         <Kbd>⌘K</Kbd>
       </button>
+      <Button asChild variant="ghost" size="sm" className="justify-start aria-[current=page]:bg-selected">
+        <FlowLink app={app} />
+      </Button>
     </div>
+  );
+}
+
+export function FlowLink({ app, iconOnly = false, ...props }: React.ComponentProps<"a"> & { app: App; iconOnly?: boolean }) {
+  const active = useSyncExternalStore(app.subscribe, () => app.view.surface === "flow");
+  const open = (event: MouseEvent<HTMLAnchorElement>) => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    app.navigation.showFlow();
+  };
+  return (
+    <a {...props} href={FLOW_PATH} aria-label={iconOnly ? "Flow" : undefined} aria-current={active ? "page" : undefined}
+      title={iconOnly ? "Flow" : undefined} onClick={open}>
+      <WorkflowIcon aria-hidden />
+      {!iconOnly && "Flow"}
+    </a>
   );
 }

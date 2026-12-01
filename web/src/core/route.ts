@@ -1,4 +1,6 @@
-// The page URL names the open chat (ADR 0088): `/chat/<id>`, else `/`.
+// The page URL names Flow, the open chat (ADR 0088), or Home.
+
+export const FLOW_PATH = "/flow";
 
 /** The chat id in `/chat/<id>`, or null for any other path. */
 export function chatFromPath(path: string): string | null {

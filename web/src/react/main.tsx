@@ -123,6 +123,7 @@ function Root({ app, changes }: { app: App; changes: Changes }) {
 
 /** The open chat, else the selected workspace's landing, else Home; the workspace panel beside it. */
 function Main({ app, changes }: { app: App; changes: Changes }) {
+  const surface = useSyncExternalStore(app.subscribe, () => app.view.surface);
   const openId = useSyncExternalStore(app.subscribe, () => app.view.openId);
   // A starting chat shows its steps until the owner moves away (ADR 0149).
   const start = useNewChat(app, () => app.newChat.shown());
@@ -135,6 +136,22 @@ function Main({ app, changes }: { app: App; changes: Changes }) {
   return (
     <div className="flex h-full min-w-0 flex-col">
       {reconnecting && <ReconnectBanner lastUpdate={lastUpdate} />}
+      {surface === "flow" ? (
+        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+          {start ? <StartingView app={app} start={start} /> : <main className="p-4"><h1 className="text-md font-semibold">Flow</h1></main>}
+          {!start && <ComposerOverlay app={app} />}
+        </div>
+      ) : <ChatMain app={app} changes={changes} openId={openId} workspace={workspace} start={start} inPage={inPage} />}
+    </div>
+  );
+}
+
+function ChatMain({ app, changes, openId, workspace, start, inPage }: {
+  app: App; changes: Changes; openId: string | null; workspace: string | null;
+  start: ReturnType<App["newChat"]["shown"]>; inPage: boolean;
+}) {
+  return (
+    <>
       {(workspace || openId) && (
         <div className="flex min-w-0">
           <div className="min-w-0 flex-1">{workspace && <TabStrip app={app} />}</div>
@@ -151,7 +168,7 @@ function Main({ app, changes }: { app: App; changes: Changes }) {
         </div>
         <WorkspacePanel app={app} changes={changes} />
       </div>
-    </div>
+    </>
   );
 }
 
@@ -254,7 +271,7 @@ if (typeof app !== "string") {
   app.registry.add(
     { id: "sidebar.toggle", title: "Toggle Sidebar", chord: "Meta+B", run: () => frame.toggle() },
     { id: "sidebar.move", title: "Move Sidebar to Other Side", chord: "Shift+Meta+B", run: () => frame.move() },
-    { id: "panel.background", title: "Toggle Agents and Background Tasks", chord: "Meta+J", when: () => app.openId !== null, run: () => backgroundPanel.toggle() },
+    { id: "panel.background", title: "Toggle Agents and Background Tasks", chord: "Meta+J", when: () => app.surface === "chats" && app.openId !== null, run: () => backgroundPanel.toggle() },
   );
   for (const t of ["system", "light", "dark"] as const)
     app.registry.add({ id: `theme.${t}`, title: `Theme: ${t[0].toUpperCase()}${t.slice(1)}`, run: () => chooseTheme(app, t) });

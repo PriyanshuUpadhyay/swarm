@@ -37,6 +37,7 @@ export class AppPanes {
     this.app.reading.refind(this.app.chats.get(this.app.findId ?? this.app.openId ?? ""));
     return {
       ...(chat ? this.paneView(chat, this.chairHasLog(chat.sessionId)) : NO_PANE),
+      surface: this.app.surface,
       loaded: this.app.tree !== null,
       tree: this.app.tree,
       treeName: this.app.treeName,

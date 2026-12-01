@@ -5,7 +5,7 @@ import { installKeys, Registry } from "./commands";
 import { canBranch, type AgentInput, type Answer, type Prompt } from "./composer";
 import { whenPainted } from "./perf";
 import { focusOpenedChat, keepFocus } from "./focus";
-import { chatFromPath, resolveChat } from "./route";
+import { chatFromPath, FLOW_PATH } from "./route";
 import { type Direction, type PaneCell } from "./panes";
 import { type HistoryEntry } from "./history";
 import { scopedRowId, type Line } from "./transcript";
@@ -73,7 +73,8 @@ export class App {
   restored = false;
   /** The chat that the page's URL named when it opened (ADR 0088), and whether the URL has
    *  followed the open chat yet; the first follow replaces the URL and later ones push. */
-  readonly urlChat = typeof location === "undefined" ? null : chatFromPath(location.pathname);
+  urlChat = typeof location === "undefined" ? null : chatFromPath(location.pathname);
+  surface: View["surface"] = typeof location !== "undefined" && location.pathname === FLOW_PATH ? "flow" : "chats";
   urlFollowed = false;
   /** Bumped by each move between chats, so a slow workspace step does not undo a newer one. */
   navSeq = 0;
@@ -140,17 +141,7 @@ export class App {
     const unkeep = keepFocus();
     this.navigation.focusOpened = focusOpenedChat;
     const abort = new AbortController();
-    // Back and forward open the chat that the URL names, or leave the open one.
-    addEventListener(
-      "popstate",
-      () => {
-        const id = chatFromPath(location.pathname);
-        const chat = id && resolveChat(id, this.chatIds());
-        if (chat) this.navigation.openChat(chat, undefined, { history: false });
-        else if (this.openId) this.navigation.leaveChat(this.openId);
-      },
-      { signal: abort.signal },
-    );
+    addEventListener("popstate", () => this.navigation.followHistory(location.pathname), { signal: abort.signal });
     if (location.pathname === "/setup") this.settings.show("setup");
     // Closing Setup & doctor gives the URL back to the open chat.
     abort.signal.addEventListener("abort", this.settings.subscribe(() => this.navigation.followUrl()));

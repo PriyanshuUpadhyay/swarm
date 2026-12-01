@@ -51,6 +51,39 @@ test("the URL follows the open chat, a reload keeps the token and the chat, and 
   expect(errors).toEqual([]);
 });
 
+test("Flow opens from both navigation surfaces and history returns to the same chat", async ({ page: tab }) => {
+  await tab.setViewportSize({ width: 1440, height: 900 });
+  await tab.goto(`${server().origin}/${server().hash}`);
+  await ready(tab);
+  const chat = workspaceRow(tab, "ws-tabs").locator("xpath=following-sibling::*[@data-kind='chat']").first();
+  const session = (await chat.getAttribute("data-session"))!;
+  await openChat(tab, session);
+  const priorTab = tab.locator(`[data-testid="tab"][data-session="${session}"]`);
+  const flow = tab.getByRole("heading", { name: "Flow", exact: true });
+
+  await tab.getByRole("link", { name: "Flow", exact: true }).click();
+  await expect(tab).toHaveURL(`${server().origin}/flow`);
+  await expect(flow).toBeVisible();
+  await expect(priorTab).toHaveCount(0);
+  const response = await tab.reload();
+  expect(response?.ok()).toBe(true);
+  await ready(tab);
+  await expect(tab).toHaveURL(`${server().origin}/flow`);
+  await expect(flow).toBeVisible();
+
+  await tab.goBack();
+  await expect(tab).toHaveURL(`${server().origin}/chat/${session}`);
+  await expect(priorTab).toHaveAttribute("aria-selected", "true");
+  await tab.goForward();
+  await expect(flow).toBeVisible();
+
+  await tab.setViewportSize({ width: 900, height: 900 });
+  await tab.getByRole("button", { name: "Home", exact: true }).click();
+  await tab.getByTestId("sidebar-rail").getByRole("link", { name: "Flow", exact: true }).click();
+  await expect(tab).toHaveURL(`${server().origin}/flow`);
+  await expect(flow).toBeVisible();
+});
+
 test("a token that the server refuses is forgotten", async ({ page: tab }) => {
   await tab.goto(`${server().origin}/#token=${"0".repeat(64)}`);
   await expect(tab.getByText("Open the link that swarm ui printed.")).toBeVisible();

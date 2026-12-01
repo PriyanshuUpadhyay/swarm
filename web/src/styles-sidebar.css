@@ -497,7 +497,7 @@ button.sidebar-count {
   border-right: 0;
   border-left: 1px solid var(--border);
 }
-.sidebar-rail button {
+.sidebar-rail :is(button, a) {
   display: grid;
   flex: none;
   place-items: center;
@@ -509,14 +509,15 @@ button.sidebar-count {
 .sidebar-rail > button:nth-child(2) {
   border: 1px solid var(--border);
 }
-.sidebar-rail button:hover {
+.sidebar-rail :is(button, a):hover {
   background: var(--hover);
   color: var(--foreground);
 }
-.sidebar-rail button[aria-current="true"] {
+.sidebar-rail [aria-current] {
   background: var(--selected);
+  color: var(--foreground);
 }
-.sidebar-rail button:focus-visible {
+.sidebar-rail :is(button, a):focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: -2px;
 }

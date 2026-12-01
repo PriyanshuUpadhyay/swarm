@@ -1,6 +1,6 @@
 import { ApiError } from "./api";
 import { measure, type PerfKind } from "./perf";
-import { chatPath, resolveChat, shortId } from "./route";
+import { chatFromPath, chatPath, FLOW_PATH, resolveChat, shortId } from "./route";
 import { chatRows, currentRow, navRows, shareTree, workspaceOf, workspaceRow, workspaceSection, type ChoiceOp, type Tab, type Tabs } from "./nav";
 import { message, markable } from "./app-types";
 import type { App } from "./app";
@@ -24,17 +24,39 @@ export class AppNavigation {
     this.keyboardFollow = null;
   }
 
-  /** Points the URL at the open chat once the first tree has restored one. */
+  /** Points the URL at the visible surface, after restore for the chat view. */
   followUrl() {
-    if (typeof location === "undefined" || !this.app.restored) return;
+    if (typeof location === "undefined" || (!this.app.restored && this.app.surface !== "flow")) return;
     // `/setup` names the Setup & doctor page while it is open.
     if (location.pathname === "/setup" && this.app.settings.state.open && this.app.settings.state.page === "setup") return;
-    const path = chatPath(this.app.openId);
+    const path = this.app.surface === "flow" ? FLOW_PATH : chatPath(this.app.openId);
     if (location.pathname !== path) {
       if (this.app.urlFollowed) history.pushState(null, "", path + location.search);
       else history.replaceState(history.state, "", path + location.search);
     }
     this.app.urlFollowed = true;
+  }
+
+  followHistory(path: string) {
+    const id = chatFromPath(path);
+    if (!this.app.restored) this.app.urlChat = id;
+    if (path === FLOW_PATH) return this.showFlow();
+
+    const wasFlow = this.app.surface === "flow";
+    this.app.surface = "chats";
+    if (wasFlow && !id) return this.showHome();
+    const chat = id && resolveChat(id, this.app.chatIds());
+    if (chat) this.openChat(chat, undefined, { history: false, write: !wasFlow || chat !== this.app.openId });
+    else if (this.app.openId) this.leaveChat(this.app.openId);
+    else this.app.notify();
+  }
+
+  /** Flow is not a tab or a saved sidebar selection. */
+  showFlow() {
+    this.app.navSeq++;
+    this.app.surface = "flow";
+    this.app.urlFollowed = true;
+    this.app.notify();
   }
 
   refreshSnapshot(): Promise<void> {
@@ -113,17 +135,17 @@ export class AppNavigation {
       const row = chatRows(tree).find((r) => r.id === tree.selectedRow) ??
         tree.sections.flatMap((s) => s.rows).find((r) => r.id === tree.selectedRow);
       if (asked && !this.app.openId) {
-        this.openChat(asked);
+        this.openChat(asked, undefined, { keepSurface: true, write: this.app.surface !== "flow" });
         void this.refreshSnapshot();
       } else if (!this.app.openId && !this.app.workspace) {
-        if (row?.selection?.chat) this.openChat(row.selection.chat, undefined, { write: false });
+        if (row?.selection?.chat) this.openChat(row.selection.chat, undefined, { write: false, keepSurface: true });
         else if (tree.selectedRow && workspaceRow(tree, tree.selectedRow)) this.app.workspace = tree.selectedRow;
         if (this.app.workspace) void this.refreshSnapshot();
       }
     }
     const tabs = this.app.tabs;
     // The snapshot can finish after the strip, so freshness is checked after both reads.
-    if (read && this.app.writing === 0 && read.writeSeq === this.app.writeSeq && read.navSeq === this.app.navSeq
+    if (this.app.surface !== "flow" && read && this.app.writing === 0 && read.writeSeq === this.app.writeSeq && read.navSeq === this.app.navSeq
       && tree.view === "workspaces" && this.app.workspace && read.workspace === this.app.workspace
       && tabs?.workspace === this.app.workspace && tabs.selectedChat && tabs.selectedChat !== this.app.openId
       && tabs.selectedChat !== this.leftChat
@@ -163,7 +185,8 @@ export class AppNavigation {
   }
 
   /** Home: no workspace and no chat. It is not saved; a reload opens the last chat. */
-  showHome() {
+  showHome(keepSurface = false) {
+    if (!keepSurface) this.app.surface = "chats";
     this.app.navSeq++;
     this.app.panes.leavePanes("");
     this.app.openId = null;
@@ -185,6 +208,7 @@ export class AppNavigation {
     if (seq !== this.app.navSeq) return;
     if (tabs) this.app.tabs = tabs;
     if (tabs?.selectedChat) return this.openChat(tabs.selectedChat, e);
+    this.app.surface = "chats";
     this.app.panes.leavePanes("");
     this.app.openId = null;
     this.app.workspace = path;
@@ -204,7 +228,7 @@ export class AppNavigation {
 
   /** An archived or deleted workspace leaves the page; Home shows. */
   leaveWorkspace(workspace: string) {
-    if (this.app.workspace === workspace) this.showHome();
+    if (this.app.workspace === workspace) this.showHome(true);
   }
 
   /** A chat's title as the tree lists it. */
@@ -314,7 +338,8 @@ export class AppNavigation {
 
   /** Opens a chat: its tab, the owner's selected chat, and its transcript. `write: false` only
    *  shows it (a restore at start); `history: false` keeps the tab history order (⌃Tab). */
-  openChat(sessionId: string, e?: KeyboardEvent, opts: { write?: boolean; history?: boolean } = {}) {
+  openChat(sessionId: string, e?: KeyboardEvent, opts: { write?: boolean; history?: boolean; keepSurface?: boolean } = {}) {
+    if (!opts.keepSurface) this.app.surface = "chats";
     if (this.leftChat === sessionId) this.leftChat = null;
     const seq = ++this.app.navSeq;
     const kind: PerfKind = this.app.lru.includes(sessionId) ? "switch" : "open";
@@ -349,7 +374,7 @@ export class AppNavigation {
       this.app.panes.loadChair(chat);
     } else if (!this.app.liveAll) this.app.streaming.syncSubscriptions();
     this.app.notify();
-    if (opts.write !== false || typeof document === "undefined" || document.activeElement === document.body) this.focusOpened(sessionId, e !== undefined && e.key !== "Enter", () => this.app.navSeq === seq && this.app.openId === sessionId);
+    if (this.app.surface === "chats" && (opts.write !== false || typeof document === "undefined" || document.activeElement === document.body)) this.focusOpened(sessionId, e !== undefined && e.key !== "Enter", () => this.app.navSeq === seq && this.app.openId === sessionId);
     if (e) measure(kind, sessionId, e.timeStamp, () => this.app.reading.transcriptPainted(sessionId));
   }
 
