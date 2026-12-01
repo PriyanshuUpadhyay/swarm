@@ -1,3 +1,5 @@
+mod board_checks;
+
 use crate::{
     API_PORT_ENV, Result, api_url, array, board, check,
     fixture::{Fixture, STARTS_FILE, Server, claim_path, group_gone, terminate, wrapper_proven},
@@ -222,12 +224,12 @@ impl Check {
         ("gateway", Self::Gateway),
     ];
 
-    pub(super) fn run(self, server: &mut Server, f: &Fixture, name: &str) -> Result<()> {
+    pub(super) fn run(self, server: &mut Server, f: &mut Fixture, name: &str) -> Result<()> {
         check(
             f.queue.is_none()
                 || matches!(
                     self,
-                    Self::Candidate | Self::Kill | Self::Hang | Self::Gateway
+                    Self::Candidate | Self::Kill | Self::Hang | Self::Restart | Self::Gateway
                 ),
             "this check does not yet verify the Board outcome",
         )?;
@@ -236,7 +238,10 @@ impl Check {
             Self::Candidate => board::candidate(f),
             Self::Kill => kill(f, &start(f, name, AgentMode::Hang, 120)?),
             Self::Hang => hang(f, &start(f, name, AgentMode::Hang, 4)?),
-            Self::Restart => restart(server, f, &start(f, name, AgentMode::Hang, 120)?),
+            Self::Restart => {
+                let issue = start(f, name, AgentMode::Hang, 120)?;
+                restart(server, f, &issue)
+            }
             Self::Exit0 => exit0(f, &start(f, name, AgentMode::Exit0, 120)?),
             Self::Free => free(f),
             Self::Gateway => gateway::run(server, f),
@@ -303,71 +308,12 @@ fn kill(f: &Fixture, issue: &str) -> Result<()> {
     };
     recover_kill(f, &active)?;
     if let Some(observer) = observer {
-        observe_killed(f, &active, &observer)?;
+        board_checks::observe_killed(f, &active, &observer)?;
     } else {
         no_repeat(f, issue)?;
     }
     f.state(issue, true)?;
     Ok(())
-}
-
-fn observe_killed(f: &Fixture, active: &RunFile, observer: &board::Observer) -> Result<()> {
-    let issue = &active.issue_id;
-    let no_start = |record| -> Result<()> {
-        let (starts, runs) = f.start_counts(issue, record)?;
-        check(
-            (starts, runs) == (1, 1),
-            &format!("work replayed: {starts} command starts and {runs} runs"),
-        )
-    };
-    wait(60, "Board lease expiry and blocked Paperclip issue", || {
-        no_start(false)?;
-        let row = observer.task()?;
-        check(
-            row["epoch"] == 1,
-            "another Board worker already claimed the task",
-        )?;
-        let blocked = f.state(issue, false)?[issue::STATUS] == issue::BLOCKED;
-        Ok((row["state"] == "ready" && blocked).then_some(()))
-    })?;
-    log("QUEUE_LEASE_EXPIRED state=ready epoch=1; Paperclip issue is blocked")?;
-
-    let observation = 3 * f.settings.tick_secs;
-    let deadline = Instant::now() + Duration::from_secs(observation);
-    let held = observer.claim(observation + 30)?.require_success()?;
-    let epoch = &held["claim"]["epoch"];
-    log(format!("QUEUE_OBSERVER_CLAIM issue={issue} epoch={epoch}"))?;
-    check(epoch == 2, "expected the observer to take the second claim")?;
-    let agent = text(&f.state(issue, false)?, "assigneeAgentId")?;
-    let response = checkout(&f.board, issue, &agent)?;
-    check(
-        response.status == 409 && f.state(issue, true)?[issue::STATUS] == issue::BLOCKED,
-        "the Paperclip checkout guard did not refuse the observer on the blocked issue",
-    )?;
-    log("QUEUE_OBSERVER_DENIED by Paperclip checkout; no fixture command started")?;
-
-    let mut reads = 0;
-    while Instant::now() < deadline {
-        no_start(false)?;
-        let snapshot = observer.task()?;
-        check(
-            snapshot["epoch"] == 2,
-            &format!(
-                "unexpected Board claim epoch during observation: {}",
-                snapshot["epoch"]
-            ),
-        )?;
-        check(
-            f.state(issue, false)?[issue::STATUS] == issue::BLOCKED,
-            "Paperclip issue no longer blocked during observation",
-        )?;
-        reads += 1;
-        thread::sleep(Duration::from_secs(1));
-    }
-    log(format!(
-        "QUEUE_OBSERVER_WINDOW {observation}s reads={reads} epoch=2; no new command"
-    ))?;
-    no_start(true)
 }
 
 fn hang(f: &Fixture, issue: &str) -> Result<()> {
@@ -400,38 +346,39 @@ fn hang(f: &Fixture, issue: &str) -> Result<()> {
         "expected one comment that names the time limit",
     )?;
 
-    let mut entry = f.needs(issue, &active.run_id)?;
+    let entry = f.needs(issue, &active.run_id)?;
     if let Some(queue) = &f.queue {
-        log("strict Board hang check: Needs you entry is required even after wrapper settlement")?;
-        while !entry && Instant::now() < deadline {
-            thread::sleep(Duration::from_secs(1));
-            entry = f.needs(issue, &active.run_id)?;
-        }
-        let row = queue.task(issue)?;
-        log(format!(
-            "QUEUE_AFTER_HANG state={} epoch={}",
-            row["state"], row["epoch"]
-        ))?;
-        check(
-            row["epoch"] == 1 && f.start_counts(issue, true)? == (1, 1),
-            "Board hang repeated the claim or command",
-        )?;
-        check(
-            f.state(issue, true)?[issue::STATUS] == issue::BLOCKED,
-            "Paperclip hang did not stay blocked",
-        )?;
-        log(format!(
-            "Needs you entry: {entry} (strict; up to {RECOVERY_WAIT_SECS}s)"
-        ))?;
-        return check(entry, "hang did not show in Needs you within 300s");
+        return board_checks::finish_hang(f, queue, &active, deadline, entry);
     }
     log(format!(
         "Needs you entry: {entry} (required when an API call fails; not required when the wrapper settles successfully)"
     ))
 }
 
-fn restart(server: &mut Server, f: &Fixture, issue: &str) -> Result<()> {
+fn restart(server: &mut Server, f: &mut Fixture, issue: &str) -> Result<()> {
+    let paperclip = restart_paperclip(server, f, issue);
+    if f.queue.is_none() {
+        return paperclip;
+    }
+    log_restart_result("Paperclip", &paperclip)?;
+    let board = board_checks::restart_board(server, f);
+    log_restart_result("OpenBoard", &board)?;
+    paperclip.and(board)
+}
+
+fn log_restart_result(component: &str, result: &Result<()>) -> Result<()> {
+    let outcome = match result {
+        Ok(()) => "PASS".to_owned(),
+        Err(error) => format!("FAIL: {error}"),
+    };
+    log(format!("RESTART_PHASE {component}: {outcome}"))
+}
+
+fn restart_paperclip(server: &mut Server, f: &Fixture, issue: &str) -> Result<()> {
     let active = f.active(issue)?;
+    if let Some(queue) = &f.queue {
+        board::held_claim(f, queue, &active)?;
+    }
     let path = format!("/api/heartbeat-runs/{}", active.run_id);
     get(&f.board, &path, true)?;
     log("stopping Paperclip with SIGTERM while its run is running")?;
@@ -463,7 +410,11 @@ fn restart(server: &mut Server, f: &Fixture, issue: &str) -> Result<()> {
     log(format!(
         "RESTART_TERMINATOR {terminator} status={} errorCode={} comments={comments} watchdog_entry={watchdog}",
         run["status"], run["errorCode"]
-    ))
+    ))?;
+    if let Some(queue) = &f.queue {
+        board_checks::after_paperclip_restart(f, queue, &active)?;
+    }
+    Ok(())
 }
 
 pub(super) fn agent(

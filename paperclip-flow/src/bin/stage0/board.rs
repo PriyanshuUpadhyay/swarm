@@ -87,33 +87,37 @@ fn invoke(scratch: &Path, label: &str, command: &mut Command) -> Result<String> 
     fs::read_to_string(path)
 }
 
+fn start_process(root: &Path, port: u16) -> Result<Process> {
+    let out = fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(out_log(root, "board-server"))?;
+    let mut process = Process::spawn(
+        Command::new(checks_script())
+            .arg("start-board")
+            .stdout(out.try_clone()?)
+            .stderr(out),
+    )?;
+    let addr = ([127, 0, 0, 1], port).into();
+    wait(20, "OpenBoard startup", || {
+        check(
+            process.try_wait()?.is_none(),
+            "OpenBoard exited; see board-server.log",
+        )?;
+        Ok(
+            TcpStream::connect_timeout(&addr, Duration::from_millis(250))
+                .is_ok()
+                .then_some(()),
+        )
+    })?;
+    verify_listeners(root, &[(&process.pid().to_string(), port)])?;
+    Ok(process)
+}
+
 impl Queue {
     pub(super) fn new(root: &Path, scratch: &Path, port: u16) -> Result<Self> {
-        let out = fs::OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(out_log(root, "board-server"))?;
-        let mut process = Process::spawn(
-            Command::new(checks_script())
-                .arg("start-board")
-                .stdout(out.try_clone()?)
-                .stderr(out),
-        )?;
-        let addr = ([127, 0, 0, 1], port).into();
-        wait(20, "OpenBoard startup", || {
-            check(
-                process.try_wait()?.is_none(),
-                "OpenBoard exited; see board-server.log",
-            )?;
-            Ok(
-                TcpStream::connect_timeout(&addr, Duration::from_millis(250))
-                    .is_ok()
-                    .then_some(()),
-            )
-        })?;
-        verify_listeners(root, &[(&process.pid().to_string(), port)])?;
         let queue = Self {
-            process,
+            process: start_process(root, port)?,
             scratch: scratch.to_path_buf(),
         };
         let ob = queue.admin(&["--version"])?;
@@ -202,6 +206,31 @@ impl Queue {
         self.process.stop()
     }
 
+    pub(super) fn pid(&self) -> u32 {
+        self.process.pid()
+    }
+
+    pub(super) fn restart(&mut self) -> Result<()> {
+        let old = self.pid();
+        self.stop()?;
+        self.process = start_process(fixture_root(&self.scratch)?, port(BOARD_PORT)?)?;
+        log(format!(
+            "OPENBOARD_RESTART old_pid={old} new_pid={} (same data directory)",
+            self.pid()
+        ))
+    }
+
+    pub(super) fn scoped_worker(&self, issue: &str) -> Result<Observer> {
+        Ok(Observer {
+            client: Client::new(
+                &api_url(port(BOARD_PORT)?),
+                Some(&worker_token(&self.scratch)?),
+                None,
+            )?,
+            task: task_id(&self.scratch, issue)?,
+        })
+    }
+
     pub(super) fn enqueue(&self, issue: &str) -> Result<()> {
         let batch = self.scratch.join("queue-batch.json");
         fs::write(
@@ -280,12 +309,16 @@ pub(super) fn task_id(scratch: &Path, issue: &str) -> Result<String> {
     Ok(task)
 }
 
-pub(super) fn run(scratch: &Path, issue: &str, mode: AgentMode, config: &str) -> Result<()> {
-    let task = task_id(scratch, issue)?;
-    let root = scratch
+fn fixture_root(scratch: &Path) -> Result<&Path> {
+    scratch
         .ancestors()
         .nth(2)
-        .ok_or_else(|| io::Error::other("invalid scratch path"))?;
+        .ok_or_else(|| io::Error::other("invalid scratch path"))
+}
+
+pub(super) fn run(scratch: &Path, issue: &str, mode: AgentMode, config: &str) -> Result<()> {
+    let task = task_id(scratch, issue)?;
+    let root = fixture_root(scratch)?;
     let node = env_path(NODE_HOME)?.join("node");
     let out = fs::OpenOptions::new()
         .create(true)
