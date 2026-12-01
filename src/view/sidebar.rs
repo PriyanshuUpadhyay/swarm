@@ -302,6 +302,7 @@ impl<'a> Projection<'a> {
             }
 
             archived.sort_by_key(|(chat, _)| Reverse(chat.archived_at));
+
             rows.extend(archived_fold(
                 format!("archived:project:{}", p.path),
                 &archived,
@@ -309,20 +310,7 @@ impl<'a> Projection<'a> {
                 self.now,
             ));
         } else {
-            let mut all: Vec<_> = p
-                .workspaces
-                .iter()
-                .filter(|w| {
-                    !self.owner.archived.contains(&w.path) && !self.owner.pinned.contains(&w.path)
-                })
-                .flat_map(|w| {
-                    w.chats
-                        .iter()
-                        .filter(|c| !promoted.contains(c.id.as_str()))
-                        .map(move |chat| (w, chat))
-                })
-                .collect();
-            sort_chats(&mut all);
+            let all = self.listed_chats(p, promoted);
             let active: Vec<_> = all
                 .iter()
                 .copied()
@@ -365,9 +353,11 @@ impl<'a> Projection<'a> {
         } else {
             name
         };
+
         let status = AgentStatus::aggregate(rows.iter().filter_map(|r| r.status));
         let context =
             fields::workspace_context(&p.workspaces, &title, self.state, self.now, self.cache);
+
         Section {
             id: format!("project:{}", p.id),
             kind: "project",
@@ -384,6 +374,26 @@ impl<'a> Projection<'a> {
             parent_id: None,
             count: None,
         }
+    }
+
+    /// The project's chats outside "Needs you", "Pinned" and the archive, in start order.
+    fn listed_chats(&self, p: &'a Project, promoted: &BTreeSet<&str>) -> Vec<Item<'a>> {
+        let mut all: Vec<_> = p
+            .workspaces
+            .iter()
+            .filter(|w| {
+                !self.owner.archived.contains(&w.path) && !self.owner.pinned.contains(&w.path)
+            })
+            .flat_map(|w| {
+                w.chats
+                    .iter()
+                    .filter(|c| !promoted.contains(c.id.as_str()))
+                    .map(move |chat| (w, chat))
+            })
+            .collect();
+
+        sort_chats(&mut all);
+        all
     }
 
     fn grouped_rows(

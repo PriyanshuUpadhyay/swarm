@@ -67,7 +67,6 @@ impl Projection<'_> {
                     .flat_map(|(_, c)| c.agents.iter().map(AgentStatus::agent)),
             ),
             age: newest_age,
-
             help: format!(
                 "{} · {}\n{}",
                 super::super::navigation::project_title(p, owner),
@@ -80,7 +79,6 @@ impl Projection<'_> {
             new_chat_enabled: w.can_start_chat(archived),
             starts_chat_worktree: w.hub_main,
             fields: context.with_status(status).values(&owner.fields.workspace),
-
             selection: Some(Selection {
                 workspace: w.path.clone(),
                 chat: None,
