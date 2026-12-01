@@ -1,8 +1,8 @@
 use crate::{
-    Fixture, LOG_EXTENSION, Result, check, contains_secret, env_path, fail, gateway::keys, out_dir,
+    Fixture, LOG_EXTENSION, Result, check, contains_secret, env_path, gateway::keys, out_dir,
 };
 use paperclip_flow::paperclip::adapter_env;
-use std::{fs, path::Path};
+use std::{fs, io, path::Path};
 
 const RUN_LOG_EXTENSION: &str = "ndjson";
 
@@ -29,7 +29,7 @@ fn scan_logs(
     let mut scan = |path: &Path| {
         let data = fs::read(path)?;
         if keys.iter().any(|key| contains_secret(&data, key)) {
-            return Err(fail(format!(
+            return Err(io::Error::other(format!(
                 "raw synthetic gateway credential found in {}",
                 path.display()
             )));
@@ -84,17 +84,12 @@ fn scan_dir(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{
-        env, io,
-        time::{SystemTime, UNIX_EPOCH},
-    };
+    use crate::scratch_nonce;
+    use std::env;
 
     #[test]
     fn rejects_raw_credentials_in_paperclip_logs() -> Result<()> {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
+        let nonce = scratch_nonce().unwrap();
         let root = env::temp_dir().join(format!("stage0-log-test-{}-{nonce}", std::process::id()));
         fs::create_dir(&root)?;
 

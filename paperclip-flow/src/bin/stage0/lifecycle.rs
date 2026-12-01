@@ -1,5 +1,5 @@
 use crate::{
-    API_PORT_ENV, Result, WINDOW, api_url, array, check, fail,
+    API_PORT_ENV, Result, WINDOW, api_url, array, check,
     fixture::{Fixture, STARTS_FILE, Server, claim_path, group_gone, terminate, wrapper_proven},
     gateway, get, log, port, request, run_is_live, secret_in_argv, text, wait,
 };
@@ -56,6 +56,8 @@ pub(super) enum AgentMode {
 }
 
 impl AgentMode {
+    const ALL: [Self; 3] = [Self::Exit0, Self::Hang, Self::Gateway];
+
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Exit0 => "exit0",
@@ -65,10 +67,10 @@ impl AgentMode {
     }
 
     pub(super) fn parse(label: &str) -> Result<Self> {
-        [Self::Exit0, Self::Hang, Self::Gateway]
+        Self::ALL
             .into_iter()
             .find(|mode| mode.label() == label)
-            .ok_or_else(|| fail("unknown agent mode"))
+            .ok_or_else(|| io::Error::other("unknown agent mode"))
     }
 }
 
@@ -152,7 +154,9 @@ fn free(f: &Fixture) -> Result<()> {
             Err(e) => return Err(e),
         }
     }
-    Err(fail("none of the single-call candidates started a new run"))
+    Err(io::Error::other(
+        "none of the single-call candidates started a new run",
+    ))
 }
 
 fn log_wake(f: &Fixture, issue: &str) -> Result<()> {
@@ -351,8 +355,9 @@ fn restart(server: &mut Server, f: &Fixture, issue: &str) -> Result<()> {
 }
 
 pub(super) fn agent(mode: AgentMode, scratch: &Path, config: &str) -> Result<()> {
-    let base = env::var(adapter_env::API_URL).map_err(|_| fail("missing Paperclip API URL"))?;
-    let run = env::var(adapter_env::RUN_ID).map_err(|_| fail("missing run id"))?;
+    let base = env::var(adapter_env::API_URL)
+        .map_err(|_| io::Error::other("missing Paperclip API URL"))?;
+    let run = env::var(adapter_env::RUN_ID).map_err(|_| io::Error::other("missing run id"))?;
     paperclip_flow::paperclip::path_id(&run)?;
     let api = api_url(port(API_PORT_ENV)?);
     check(
@@ -366,12 +371,14 @@ pub(super) fn agent(mode: AgentMode, scratch: &Path, config: &str) -> Result<()>
         .open(scratch.join(STARTS_FILE))?;
     out.write_all(format!("{run}\n").as_bytes())?;
 
-    let key = env::var(adapter_env::API_KEY).map_err(|_| fail("missing Paperclip API key"))?;
+    let key = env::var(adapter_env::API_KEY)
+        .map_err(|_| io::Error::other("missing Paperclip API key"))?;
     check(
         !key.is_empty() && !secret_in_argv(&key),
         "Paperclip API key is empty or present in argv",
     )?;
-    let agent = env::var(adapter_env::AGENT_ID).map_err(|_| fail("missing agent ID"))?;
+    let agent =
+        env::var(adapter_env::AGENT_ID).map_err(|_| io::Error::other("missing agent ID"))?;
     let client = Client::new(&api, Some(&key), Some(&run))?;
     let issue = client.issue_for_run(&run)?;
 
