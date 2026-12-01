@@ -1,9 +1,17 @@
-use super::{AGENT, ISSUE, Running, State, WRAPPER_GONE, assert_watchdog_settled, watchdog_once};
-use paperclip_flow::{
-    group, needs,
-    runfile::{RunFile, unix_secs},
+use super::{
+    AGENT, ISSUE, Running, State, WRAPPER_GONE, assert_watchdog_settled, until, watchdog,
+    watchdog_once,
 };
-use std::{os::unix::process::CommandExt, process::Command};
+use paperclip_flow::{
+    cli, group, needs,
+    runfile::{self, RunFile, unix_secs},
+};
+use std::{
+    fs,
+    os::unix::process::CommandExt,
+    process::Command,
+    time::{Duration, Instant},
+};
 
 const UNPROVEN: &str = "group identity not proven; processes may remain";
 
@@ -49,6 +57,60 @@ fn assert_not_signalled(child: &mut Running) {
         child.0.try_wait().unwrap().is_none(),
         "watchdog signalled an unproven group"
     );
+}
+
+#[test]
+fn watchdog_sets_aside_broken_run_and_settles_healthy_run() {
+    for mismatched_id in [false, true] {
+        let state = State::new();
+        let mut healthy_leader = sleep_in_group(0);
+        let mut broken_leader = sleep_in_group(0);
+        let mut dead_wrapper = sleep_in_group(0);
+        let wrapper_pid = dead_wrapper.0.id() as i32;
+        let mut broken = run_file(&broken_leader, &broken_leader, wrapper_pid);
+        let healthy = run_file(&healthy_leader, &healthy_leader, wrapper_pid);
+        kill_and_reap(&mut dead_wrapper);
+        let healthy_path = healthy.write(state.path()).unwrap();
+        let broken_path = runfile::path(state.path(), "broken").unwrap();
+
+        if mismatched_id {
+            broken.run_id = "content-run".into();
+            broken.issue_id = "content-issue".into();
+            fs::rename(broken.write(state.path()).unwrap(), &broken_path).unwrap();
+        } else {
+            fs::write(
+                &broken_path,
+                r#"{"run_id":"content-run","issue_id":"content-issue"}"#,
+            )
+            .unwrap();
+        }
+
+        let mut tick = Running(watchdog(&state).arg(cli::ONCE).spawn().unwrap());
+        let status = until(Instant::now() + Duration::from_secs(1), || {
+            tick.0.try_wait().unwrap()
+        });
+        assert_eq!(status.code(), Some(0));
+        assert!(healthy_leader.0.try_wait().unwrap().is_some());
+        assert_not_signalled(&mut broken_leader);
+        assert!(runfile::settled(&healthy_path).is_file());
+        assert!(!broken_path.exists());
+        assert!(broken_path.with_extension("json.invalid").is_file());
+
+        let entries = needs::list(state.path()).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert!(entries.iter().any(|entry| {
+            entry[needs::RUN_ID] == healthy.run_id && entry[needs::REASON] == WRAPPER_GONE
+        }));
+        let entry = entries
+            .iter()
+            .find(|entry| entry[needs::RUN_ID] == "broken")
+            .unwrap();
+        assert_eq!(entry["issue_id"], "");
+        assert_eq!(
+            entry[needs::REASON],
+            "run file unreadable; processes may remain"
+        );
+    }
 }
 
 #[test]

@@ -17,6 +17,7 @@ use std::{
 
 const GRACE_SECS: u64 = 30;
 const UNPROVEN: &str = "group identity not proven; processes may remain";
+const UNREADABLE: &str = "run file unreadable; processes may remain";
 const TICK_DEFAULT_SECS: u64 = 15;
 
 enum Action {
@@ -168,10 +169,13 @@ fn inspect(state: &Path, path: &Path) -> io::Result<()> {
     let run = match RunFile::read(path) {
         Ok(run) => run,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+            return quarantine(state, path);
+        }
         Err(error) => return Err(error),
     };
     if runfile::path(state, &run.run_id)? != path {
-        return Err(io::Error::other("flow run file ID does not match its name"));
+        return quarantine(state, path);
     }
 
     let expired = unix_secs() > run.deadline_unix_secs.saturating_add(GRACE_SECS);
@@ -209,6 +213,16 @@ fn inspect(state: &Path, path: &Path) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
     }
+}
+
+fn quarantine(state: &Path, path: &Path) -> io::Result<()> {
+    eprintln!(
+        "flow-watchdog: {UNREADABLE} ({})",
+        io::ErrorKind::InvalidData
+    );
+    let run_id = path.file_stem().unwrap_or_default().to_string_lossy();
+    needs::append_or_report("flow-watchdog", state, "", &run_id, UNREADABLE);
+    fs::rename(path, runfile::invalid_path(path))
 }
 
 fn report_stop_error(error: StopError) -> &'static str {

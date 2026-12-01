@@ -372,3 +372,27 @@ fn read_bytes(reader: &mut impl Read, buffer: &mut Vec<u8>, size: usize) -> io::
     buffer.resize(offset + size, 0);
     reader.read_exact(&mut buffer[offset..])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    #[test]
+    fn client_requires_loopback_api_origin() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let local = listener.local_addr().unwrap();
+        let remote = format!("http://203.0.113.5:{}", local.port());
+
+        let Err(error) = Client::new(&remote, None, None) else {
+            panic!("accepted a non-loopback API origin");
+        };
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(Client::new(&format!("http://{local}"), None, None).is_ok());
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+    }
+}

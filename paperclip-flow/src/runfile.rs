@@ -72,6 +72,10 @@ pub fn settled(path: &Path) -> PathBuf {
     path.with_extension(format!("{ACTIVE_EXTENSION}.{SETTLED_EXTENSION}"))
 }
 
+pub fn invalid_path(path: &Path) -> PathBuf {
+    path.with_extension(format!("{ACTIVE_EXTENSION}.invalid"))
+}
+
 impl RunFile {
     pub fn write(&self, state: &Path) -> io::Result<PathBuf> {
         let path = path(state, &self.run_id)?;
@@ -151,9 +155,10 @@ fn invalid() -> io::Error {
 
 pub(crate) fn read_json(path: &Path) -> io::Result<Value> {
     let file = fs::File::open(path)?;
-    let value = serde_json::from_reader(file)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid flow state JSON"))?;
-    Ok(value)
+    serde_json::from_reader(file).map_err(|error| match error.io_error_kind() {
+        Some(kind) => kind.into(),
+        None => io::Error::new(io::ErrorKind::InvalidData, "invalid flow state JSON"),
+    })
 }
 
 pub(crate) fn write_json(path: &Path, value: &Value) -> io::Result<()> {
