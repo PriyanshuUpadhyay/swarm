@@ -1,4 +1,7 @@
-use super::{Action, Event, Filter, Receiver, SlackConfig, Source, health, now_ms, token, trigger};
+use super::{
+    Action, Event, EventResult, Filter, Receiver, SlackConfig, Source, health, now_ms, token,
+    trigger,
+};
 use crate::paperclip::path_id;
 use futures_util::{SinkExt, StreamExt};
 use reqwest::{Client, StatusCode, Url};
@@ -140,8 +143,14 @@ async fn session(
         };
         let deadline = Instant::now() + ACK_LIMIT;
         if value["type"].as_str() == Some("events_api") {
-            let event =
-                normalize(config, &value["payload"], now_ms()).ok_or(SessionError::Connection)?;
+            let now = now_ms();
+            let event = normalize(config, &value["payload"], now).unwrap_or_else(|| {
+                // A retry cannot fix a missing event ID. ACK after recording the rejection.
+                let mut dropped = Event::new(Source::Slack, None, now);
+                dropped.result = EventResult::Filtered;
+                dropped.error = Some("Socket Mode event has no valid delivery ID".into());
+                dropped
+            });
             match timeout_at(deadline, receiver.submit(event, deadline)).await {
                 Ok(Ok(())) => (),
                 _ => return Err(SessionError::Record),

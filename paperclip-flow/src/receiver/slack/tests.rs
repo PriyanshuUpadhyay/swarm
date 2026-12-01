@@ -5,6 +5,8 @@ use std::{fs, path::PathBuf};
 use tokio::net::TcpListener;
 use tokio_tungstenite::accept_async;
 
+mod invalid;
+
 const TOKEN: &str = "made-up-app-token";
 const ROUTINE_TOKEN: &str = "made-up-slack-test-trigger";
 const ROOT_TS: &str = "1718200000.000100";
