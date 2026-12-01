@@ -57,13 +57,14 @@ When the fetch fails, say so in one line and go on.
 ## Align in rounds
 
 This section owns Align for standalone pairs and for plans, including `implement` in either mode.
-Run it before plan approval or, for a standalone pair, before approval of the behavior list.
+Run it before plan approval or, for a standalone pair, before approval of the behavior list (except
+the small task below).
 Read the request, the code, and the available task records first. Then ask only unresolved choices
 that change behavior. Keep each round short. Group independent questions whose prerequisites are
 settled, and give each a recommended answer. A plain `yes` accepts the recommendations in that round.
 
-Align ends when the user confirms or corrects the playback block. The agent writes the block in
-its own words; the user does not write it. Start the first round with it:
+Align ends when the user confirms or corrects the playback block (except the small task below). The
+agent writes the block in its own words; the user does not write it. Start the first round with it:
 
 ```
 Goal: <the problem and the result the user will see, in one or two sentences>
@@ -75,7 +76,7 @@ Acceptance: <a short list of criteria, each a start state, an action, and an exp
 - Each `Built`, `Not built`, and `Acceptance` line names its source (the request text, an A-line, or
   the code), or is marked `assumption` when the agent infers it.
 - Each `assumption` line is also a numbered question in the round, with the line as its default, so
-  a `yes` answers it by number and the user sees what they accept.
+  a `yes` answers it by number and the user sees what they accept (except the small task below).
 - Quote an acceptance criterion from the task text when it states one. A criterion that the agent
   writes is marked `assumption`. Each criterion is a result that Verify can run.
 - The user confirms or corrects the block in the same reply as the answers; it needs no turn of
@@ -90,9 +91,9 @@ surface, data or state ownership (who writes it, and what two runs at the same t
 dependency or substrate, failure policy (timeouts, retries, partial success), blast radius (which
 other callers get the change), rollout order, downstream callers, and an irreversible action. When
 at least one choice is open on a code task, show the check under the block as one line per kind:
-`settled by <source>` or the number of its question. Ask each open one with its default. A research, review, or explain run shows no such list,
-because the kinds are about code. When an open choice depends on a project or code to copy and
-the repository has no precedent, ask for one.
+`settled by <source>` or the number of its question. Ask each open one with its default. A research,
+review, or explain run shows no such list, because the kinds are about code. When an open choice
+depends on a project or code to copy and the repository has no precedent, ask for one.
 
 - Before any question, here and under a diff, test it: does the request text, an A-line, or the
   current code already answer it? If yes, state the fact with its source in one line instead, such
@@ -146,20 +147,27 @@ Not built: nothing beyond the request
 ```
 
 Quote `Acceptance:` from the task text when it states a result; write one criterion in your own
-words, marked `(assumption)`, when it states none. The `(assumption)` mark on this block is a
-statement. It gets no number and no question, and the reply does not ask the owner to confirm or
-accept the block. When the small task has one behavior, the same reply shows the block, that
-behavior, and its first chunk. The owner's `approve` of the chunk accepts all three. With more than
-one behavior, the owner's approval of the behavior list accepts the block.
+words, marked `(assumption)`, when it states none. The `(assumption)` mark here is only a label. Do
+not number it, and do not ask the owner to confirm the block. Here "small task" means no open
+choice; it is not the small route of `implement`.
+
+- In a standalone pair, when the small task has one behavior, the same reply shows the block, that
+  behavior, and its first chunk. The owner's `approve` of the chunk accepts all three.
+  `change: <text>` can correct the block or the behavior as well as the chunk. `deny` accepts
+  nothing.
+- When the `Base:` check shows the branch behind, the first reply asks for the rebase or merge
+  only. The block and the chunk come in the next reply.
+- In a plan, the plan approval accepts the block, as the lines above say.
+- With more than one behavior, the owner's approval of the behavior list accepts the block.
 
 ## Plan first, short
 
 Write 1-7 behaviors, each one testable sentence in dependency order. Each behavior names the
 A-numbers it comes from (or `request`) and the command or click that proves it. Show the `default`
-answers in one block above the list. A behavior is one thing the user can see work, so its usage text, help line, and test go
-with it, not into a later behavior. Show the list inline in the chat and wait for the user's approval or edits (a small task with one
-behavior does not wait here; see "Small task"); the copy in the
-task file is a record, not the reply. No design essay, no option survey.
+answers in one block above the list. A behavior is one thing the user can see work, so its usage text, help line, and test
+go with it, not into a later behavior. Show the list inline in the chat and wait for the user's
+approval or edits (a small task with one behavior does not wait here; see "Small task"). The copy
+in the task file is a record, not the reply. No design essay, no option survey.
 
 When an `implement` run calls this skill for its build step, take the behaviors from the done-when
 of its `01-frame.md` and the contracts in its `03-contracts.md`, and hold its build step. Before the

@@ -43,10 +43,15 @@ An agent-written block can lead to a passive `yes`. The `assumption` mark and th
 `hidden-choices` are the guards. No measurement yet shows a better result.
 A plan that was approved before this change, with no `## Align` section or no `Playback` row, is
 refused by `start_plan.py` until the plan gets them and a new approval.
-The small form needs no owner confirmation, so the plan page is the guard for it (owner accepted, 2026-12-01).
+The small form needs no owner confirmation. In a plan, the plan page guards it. In a standalone
+pair, the chunk `approve` guards it (owner accepted, 2026-12-01).
 The 2026-12-01 eval showed that the new rule won `hidden-choices` on three families. It lost
 `one-chunk-with-align` to the baseline on three families (`skills/kit/skills/pair-programming/evals/results.md`).
-Two changes came from it. A small task with one behavior shows the block, the behavior, and its first chunk in one reply, and the `approve` of the chunk accepts all three. The state-ownership kind now asks what two runs at the same time do to a shared file.
+Two changes came from it. A small task with one behavior shows the block, the behavior, and its
+first chunk in one reply, and the `approve` of the chunk accepts all three. The state-ownership kind
+now asks who writes the data or state, and what two runs at the same time do to it. The rerun of the
+small case after the fix won on one family and lost narrowly on two, on test depth. `hidden-choices`
+did not run again after the fix.
 
 ## Confirmation
 
