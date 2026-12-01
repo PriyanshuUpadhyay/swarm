@@ -47,6 +47,14 @@ pub fn unix_secs() -> u64 {
         .as_secs()
 }
 
+pub fn write_watchdog_check(state: &Path, tick_secs: u64) -> io::Result<()> {
+    fs::create_dir_all(state)?;
+    write_json(
+        &state.join("watchdog.json"),
+        &json!({"last_check_unix_secs": unix_secs(), "tick_secs": tick_secs}),
+    )
+}
+
 pub fn dir(state: &Path) -> PathBuf {
     state.join("runs")
 }

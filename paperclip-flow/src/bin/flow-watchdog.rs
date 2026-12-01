@@ -106,13 +106,13 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Option<(PathBuf, Action)> 
 fn run(state: &Path, action: Action) -> io::Result<()> {
     match action {
         Action::Run(tick) => loop {
-            if let Err(error) = once(state) {
+            if let Err(error) = once(state, tick.as_secs()) {
                 eprintln!("flow-watchdog: {error}");
             }
             thread::sleep(tick);
         },
 
-        Action::Once => once(state),
+        Action::Once => once(state, TICK_DEFAULT_SECS),
         Action::List => {
             for entry in needs::list(state)? {
                 println!("{entry}");
@@ -140,7 +140,12 @@ fn run(state: &Path, action: Action) -> io::Result<()> {
     }
 }
 
-fn once(state: &Path) -> io::Result<()> {
+fn once(state: &Path, tick_secs: u64) -> io::Result<()> {
+    scan(state)?;
+    runfile::write_watchdog_check(state, tick_secs)
+}
+
+fn scan(state: &Path) -> io::Result<()> {
     let entries = match fs::read_dir(runfile::dir(state)) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),

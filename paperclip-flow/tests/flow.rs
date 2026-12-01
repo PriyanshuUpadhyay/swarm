@@ -240,6 +240,27 @@ fn watchdog_once(state: &State) {
     assert!(watchdog.wait().success());
 }
 
+#[test]
+fn watchdog_once_records_completed_empty_scan() {
+    let state = State::new();
+    let before = runfile::unix_secs();
+    watchdog_once(&state);
+
+    let path = state.path().join("watchdog.json");
+    let heartbeat: Value = serde_json::from_reader(fs::File::open(&path).unwrap()).unwrap();
+    let checked = heartbeat["last_check_unix_secs"].as_u64().unwrap();
+    assert!((before..=runfile::unix_secs()).contains(&checked));
+    assert_eq!(heartbeat["tick_secs"], 15);
+
+    fs::write(runfile::dir(state.path()), "not a directory").unwrap();
+    let mut tick = Running(watchdog(&state).arg(cli::ONCE).spawn().unwrap());
+    assert!(!tick.wait().success());
+    assert_eq!(
+        serde_json::from_reader::<_, Value>(fs::File::open(&path).unwrap()).unwrap(),
+        heartbeat
+    );
+}
+
 fn assert_watchdog_settled(state: &State, path: &Path, run_id: &str, kind: &str, cause: &str) {
     assert!(!path.exists());
     assert!(runfile::settled(path).is_file());
