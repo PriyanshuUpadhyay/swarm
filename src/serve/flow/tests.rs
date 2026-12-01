@@ -46,13 +46,15 @@ async fn serve_fixture(fixture: &mut Fixture) -> JoinHandle<()> {
     tokio::spawn(async move { axum::serve(listener, router(app)).await.unwrap() })
 }
 
-async fn request(app: &App, path: &str) -> (u16, Value) {
+async fn request(app: &App, path: &str, body: Option<Value>) -> (u16, Value) {
     tokio::time::timeout(Duration::from_secs(1), async {
         let addr = format!("127.0.0.1:{}", app.port);
         let mut stream = TcpStream::connect(&addr).await.unwrap();
+        let method = if body.is_some() { "POST" } else { "GET" };
+        let body = body.map_or_else(String::new, |body| body.to_string());
         let request = format!(
-            "GET {path} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {}\r\nConnection: close\r\n\r\n",
-            app.token
+            "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            app.token, body.len()
         );
         stream.write_all(request.as_bytes()).await.unwrap();
         let mut reply = String::new();
@@ -93,7 +95,7 @@ async fn flow_snapshot_filters_runs_and_projects_only_page_fields() {
     fs::write(events_path, format!("{events}{later}\n")).unwrap();
 
     let server = serve_fixture(&mut fixture).await;
-    let (status, snapshot) = request(&fixture.app, "/api/flow").await;
+    let (status, snapshot) = request(&fixture.app, "/api/flow", None).await;
     assert_eq!(status, 200, "{snapshot}");
     assert_eq!(snapshot["version"], 1);
     assert_eq!(snapshot["now_unix_secs"], NOW);
@@ -126,8 +128,57 @@ async fn flow_snapshot_filters_runs_and_projects_only_page_fields() {
     change_json(&path.join("config.json"), |config| {
         config["paperclip_web_url"] = json!("javascript:invalid");
     });
-    let (status, snapshot) = request(&fixture.app, "/api/flow").await;
+    let (status, snapshot) = request(&fixture.app, "/api/flow", None).await;
     assert_eq!(status, 200);
     assert!(snapshot["runs"][2]["paperclip_url"].is_null());
+    server.abort();
+}
+
+async fn handle(app: &App, id: &str, handled: bool) -> (u16, Value) {
+    request(
+        app,
+        "/api/flow/handled",
+        Some(json!({"id": id, "handled": handled})),
+    )
+    .await
+}
+
+fn handled_at<'a>(entries: &'a Value, id: &str) -> &'a Value {
+    entries
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == id)
+        .unwrap()
+        .get("handled_unix_secs")
+        .unwrap()
+}
+
+#[tokio::test]
+async fn flow_handled_posts_mark_and_undo_in_the_file_and_snapshot() {
+    let (mut fixture, path) = flow_fixture();
+    let server = serve_fixture(&mut fixture).await;
+    let id = "run-failed:failed";
+    let needs_path = path.join("needs-you.json");
+    for (handled, expected) in [(true, json!(NOW)), (false, Value::Null)] {
+        let (status, snapshot) = handle(&fixture.app, id, handled).await;
+        assert_eq!(status, 200, "{snapshot}");
+        assert_eq!(snapshot["version"], 1);
+        assert_eq!(handled_at(&snapshot["needs"], id), &expected);
+        let entries: Value = serde_json::from_slice(&fs::read(&needs_path).unwrap()).unwrap();
+        assert_eq!(handled_at(&entries, id), &expected);
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn flow_handled_refuses_superseded_undo_without_changing_file_bytes() {
+    let (mut fixture, path) = flow_fixture();
+    let server = serve_fixture(&mut fixture).await;
+    let needs_path = path.join("needs-you.json");
+    let before = fs::read(&needs_path).unwrap();
+    let (status, reply) = handle(&fixture.app, "run-superseded:failed", false).await;
+    assert_eq!(status, 409, "{reply}");
+    assert_eq!(fs::read(&needs_path).unwrap(), before);
     server.abort();
 }
