@@ -118,6 +118,9 @@ pub struct ViewState {
     pub selected_child: Option<String>,
     pub pending: Vec<PendingTab>,
     pub closing: BTreeSet<String>,
+    /// The key of the chat that was unread when the owner opened it. It stays active while it
+    /// is open, so opening it moves no other row (ADR 0175).
+    pub opened_unread: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

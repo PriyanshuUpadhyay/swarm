@@ -28,7 +28,7 @@ struct Projection<'a> {
     now: i64,
     cache: &'a BTreeMap<String, WorkspaceFields>,
     /// The key of the chat open in the selected workspace, which stays above a cut (ADR 0175).
-    open: Option<&'a str>,
+    open_chat: Option<&'a str>,
 }
 
 pub fn sections(
@@ -39,18 +39,27 @@ pub fn sections(
     now: i64,
     cache: &BTreeMap<String, WorkspaceFields>,
 ) -> Vec<Section> {
-    let open = state
-        .selected_workspace
-        .as_deref()
-        .and_then(|w| super::navigation::selected_chat(tree, owner, state, w))
-        .map(|chat| chat.key.as_str());
+    let open = state.selected_workspace.as_deref().and_then(|path| {
+        let (_, w) = tree.workspace(path)?;
+        Some((
+            w,
+            super::navigation::selected_chat(tree, owner, state, path)?,
+        ))
+    });
+
     let view = Projection {
         owner,
         state,
         now,
         cache,
-        open,
+        open_chat: open.map(|(_, chat)| chat.key.as_str()),
     };
+
+    // A chat shown only because it is open does not stand for its worktree (owner, ADR 0175).
+    let open_only = open
+        .filter(|(w, chat)| !view.active(w, chat))
+        .map(|(_, chat)| chat.row_id());
+
     let mut sections = Vec::new();
     let promoted = if archive {
         BTreeSet::new()
@@ -101,11 +110,11 @@ pub fn sections(
         }
     }
 
-    mark_standalone_chats(tree, &mut sections);
+    mark_standalone_chats(tree, &mut sections, open_only.as_deref());
     sections
 }
 
-fn mark_standalone_chats(tree: &Tree, sections: &mut [Section]) {
+fn mark_standalone_chats(tree: &Tree, sections: &mut [Section], open_only: Option<&str>) {
     let shown: Vec<_> = sections
         .iter_mut()
         .filter(|s| s.expanded || s.folder)
@@ -127,7 +136,7 @@ fn mark_standalone_chats(tree: &Tree, sections: &mut [Section]) {
     for row in shown
         .into_iter()
         .flat_map(|s| &mut s.rows)
-        .filter(|row| row.kind == "chat")
+        .filter(|row| row.kind == "chat" && Some(row.id.as_str()) != open_only)
     {
         let Some(selection) = &row.selection else {
             continue;
@@ -168,7 +177,7 @@ pub fn chat_catalog(
         state,
         now,
         cache,
-        open: None,
+        open_chat: None,
     };
     view.live_workspaces(tree)
         .flat_map(|w| {
@@ -250,11 +259,17 @@ impl<'a> Projection<'a> {
     /// A working, waiting, failed, unread or open chat stays above a five-row cut (ADR 0175).
     /// Only the cut sees the open chat, so opening a chat moves no project or workspace row.
     fn never_folds(&self, chat: &Chat) -> bool {
-        self.needs_look(chat) || self.open == Some(chat.key.as_str())
+        self.needs_look(chat) || self.is_open(chat)
     }
 
+    fn is_open(&self, chat: &Chat) -> bool {
+        self.open_chat == Some(chat.key.as_str())
+    }
+
+    /// An open chat that was unread when it was opened stays active until another chat opens.
     fn active(&self, w: &Workspace, chat: &Chat) -> bool {
         self.needs_look(chat)
+            || (self.is_open(chat) && self.state.opened_unread.as_ref() == Some(&chat.key))
             || self.owner.pinned.contains(&w.path)
             || self.now.saturating_sub(chat.last_activity) <= RECENT_SECONDS
     }
@@ -336,8 +351,9 @@ impl<'a> Projection<'a> {
                     .copied()
                     .filter(|&(w, chat)| {
                         if !self.active(w, chat) {
-                            return self.open == Some(chat.key.as_str());
+                            return self.is_open(chat);
                         }
+
                         seen += 1;
                         seen <= CHAT_LIMIT || self.never_folds(chat)
                     })

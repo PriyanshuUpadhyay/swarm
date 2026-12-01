@@ -11,6 +11,8 @@ informed-by:
   - 'owner: "A: unread chats never fold (recommended)"'
   - 'owner: "A: the open chat never folds (recommended)"'
   - 'owner: "A: only the open chat stays in view, nothing else moves (recommended)"'
+  - 'owner: "A: it stays active until you open another chat (recommended)"'
+  - 'owner: "A: marks stay on the active chat''s row (recommended)"'
 ---
 
 # 0175. Sidebar chats keep their start order
@@ -27,4 +29,6 @@ first one. Ties sort by the chat key.
 "Pinned" list, a working, waiting, failed, unread or open chat is never folded, so a chat that
 started early stays in view while it needs a look and while it is open. The open chat shows even when it is
 not active, but it does not count as active: opening a chat moves no project and adds no
-workspace row. "Needs you" still folds after five. Home "Recent work" and the ⌘K palette keep their order by last activity.
+workspace row. A chat that was unread when it was opened stays active until another chat opens,
+so reading it moves nothing either. The worktree marks stay on the active row, not on a chat that
+shows only because it is open. "Needs you" still folds after five. Home "Recent work" and the ⌘K palette keep their order by last activity.

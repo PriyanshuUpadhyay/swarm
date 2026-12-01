@@ -295,15 +295,12 @@ fn every_chat_shows_in_the_sidebar_whether_or_not_its_tab_is_open() {
 #[test]
 fn an_open_old_chat_shows_and_moves_no_other_row() {
     use swarm::view::tree;
-    // At this time "new" is recent and "old" is older than seven days, so only "new" is active.
+    // At this time "active" had a message just now and "old" is older than seven days. "old"
+    // started later, so it sits above "active" in start order.
     let now = 1_000_000;
-    let snap = folder_snapshot(
-        vec![
-            session("new", "/repo", now - 10),
-            session("old", "/repo", 1),
-        ],
-        json!({}),
-    );
+    let mut active = session("active", "/repo", 1);
+    active["last_message_at"] = json!(now - 10);
+    let snap = folder_snapshot(vec![active, session("old", "/repo", 5)], json!({}));
 
     let mut owner = OwnerChoices::default();
     owner.project_paths.push("/repo".into());
@@ -314,12 +311,38 @@ fn an_open_old_chat_shows_and_moves_no_other_row() {
         ..Default::default()
     };
 
-    // The open chat takes its start-order place, and no workspace row comes in (ADR 0175).
+    // The open chat takes its start-order place, no workspace row comes in, and the worktree
+    // marks stay on the active row (owner, ADR 0175).
     let rows = tree::sections(&tree, &owner, &state, false, now, &BTreeMap::new())
         .remove(0)
         .rows;
     assert_eq!(
         rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
-        ["chat:new", "chat:old"]
+        ["chat:old", "chat:active"]
     );
+    assert!(!rows[0].stands_for_workspace && rows[1].stands_for_workspace);
+}
+
+#[test]
+fn a_chat_opened_while_unread_keeps_its_project_in_view() {
+    use swarm::view::tree;
+    // The project shows only because its old chat is unread.
+    let now = 1_000_000;
+    let snap = folder_snapshot(vec![session("old", "/repo", 5)], json!({}));
+    let mut owner = OwnerChoices::default();
+    owner.project_paths.push("/repo".into());
+    let tree = tree::build(&snap, &owner);
+    let mut state = ViewState::default();
+    state.last_seen.insert("old".into(), 0);
+
+    // Opening marks it read, and it stays active while it is open (owner, ADR 0175).
+    let op = ChoiceOp::SelectedChat {
+        workspace: "/repo".into(),
+        chat: Some("old".into()),
+        recording_history: true,
+    };
+    choices::apply(&mut owner, &mut state, &tree, op, now).unwrap();
+    let sections = tree::sections(&tree, &owner, &state, false, now, &BTreeMap::new());
+    assert_eq!(sections[0].id, "project:folder:/repo");
+    assert_eq!(sections[0].rows[0].id, "chat:old");
 }

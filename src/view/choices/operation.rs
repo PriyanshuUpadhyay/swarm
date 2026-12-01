@@ -318,6 +318,11 @@ pub fn apply(
                 state
                     .selected_chats
                     .insert(workspace.clone(), chat.id.clone());
+                if state.opened_unread.as_deref() != Some(chat.key.as_str()) {
+                    state.opened_unread = state
+                        .is_unread(&chat.key, chat.last_activity)
+                        .then(|| chat.key.clone());
+                }
                 state.mark_seen(&chat.key, now, chat.last_activity);
                 if recording_history {
                     state.record_selection(&workspace, &chat.key);
