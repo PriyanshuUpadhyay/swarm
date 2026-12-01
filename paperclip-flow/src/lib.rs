@@ -11,7 +11,7 @@
 //! - `runfile::RunFile::{read, write}` work with atomic run records.
 //!   `runfile::{dir, path, settled}` name the records on disk.
 //!   `runfile::unix_secs` supplies wall-clock timestamps.
-//! - `needs::{append, append_or_report, list}` work with locked needs-you state.
+//! - `needs::{append_or_report, list}` work with locked needs-you state.
 //!
 //! Run records supplement the leader's whole-second time with `wrapper_start_marker`
 //! and `group_members` (`{pid, start_marker}` pairs). Markers record process start
@@ -46,10 +46,17 @@ pub mod needs;
 pub mod paperclip;
 pub mod runfile;
 
+use serde_json::Value;
 use std::{
-    io,
+    fs::{self, OpenOptions},
+    io::{self, Write},
+    os::unix::fs::OpenOptionsExt,
+    path::Path,
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
+
+const INVALID_RUN_FILE: &str = "invalid flow run file";
 
 pub(crate) fn time_left(deadline: Instant) -> io::Result<Duration> {
     let remaining = deadline.saturating_duration_since(Instant::now());
@@ -58,4 +65,49 @@ pub(crate) fn time_left(deadline: Instant) -> io::Result<Duration> {
     } else {
         Ok(remaining)
     }
+}
+
+pub(crate) fn invalid(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+pub(crate) fn read_json(path: &Path) -> io::Result<Value> {
+    let file = fs::File::open(path)?;
+    serde_json::from_reader(file).map_err(|error| match error.io_error_kind() {
+        Some(kind) => kind.into(),
+        None => invalid("invalid flow state JSON"),
+    })
+}
+
+pub(crate) fn write_json(path: &Path, value: &Value) -> io::Result<()> {
+    static SERIAL: AtomicU64 = AtomicU64::new(0);
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| invalid(INVALID_RUN_FILE))?;
+
+    let (temp, mut file) = loop {
+        let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
+        let temp = path.with_file_name(format!(".{name}.{}.{serial}.tmp", std::process::id()));
+        match OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&temp)
+        {
+            Ok(file) => break (temp, file),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    };
+
+    let result = (|| {
+        serde_json::to_writer(&mut file, value).map_err(io::Error::other)?;
+        file.write_all(b"\n")?;
+        fs::rename(&temp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
 }

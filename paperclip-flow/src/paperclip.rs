@@ -1,4 +1,4 @@
-use crate::time_left;
+use crate::{invalid, time_left};
 use serde_json::{Value, json};
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
@@ -238,10 +238,6 @@ fn loopback_address(authority: &str) -> Option<SocketAddr> {
 
 fn header_value(value: &str) -> bool {
     value.bytes().all(|byte| (32..127).contains(&byte))
-}
-
-fn invalid(message: &'static str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
 struct DeadlineReader {
