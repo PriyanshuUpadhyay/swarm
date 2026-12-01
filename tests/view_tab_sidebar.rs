@@ -399,6 +399,7 @@ fn a_chat_opened_while_unread_keeps_its_project_in_view() {
     // Opening marks it read, and it stays active until another chat opens, also after its
     // tab closes and when it opens again (owner, ADR 0175).
     let (workspace, chat) = ("/repo", "old");
+
     let open = ChoiceOp::OpenTab {
         workspace: workspace.into(),
         chat: chat.into(),
@@ -445,6 +446,7 @@ fn an_open_chat_alone_in_view_of_its_worktree_gets_no_workspace_row() {
     // "x" is a plain row with the worktree marks, and no feature row comes in (ADR 0175).
     let rows = tree::sections(&tree, &owner(), &state, false, now, &BTreeMap::new());
     let rows = &rows[0].rows;
+
     assert_eq!(
         rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
         [
