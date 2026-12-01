@@ -226,11 +226,7 @@ impl Check {
 
     pub(super) fn run(self, server: &mut Server, f: &mut Fixture, name: &str) -> Result<()> {
         check(
-            f.queue.is_none()
-                || matches!(
-                    self,
-                    Self::Candidate | Self::Kill | Self::Hang | Self::Restart | Self::Gateway
-                ),
+            f.queue.is_none() || !matches!(self, Self::Exit0),
             "this check does not yet verify the Board outcome",
         )?;
         let _watchdog = f.watchdog()?;
@@ -243,6 +239,7 @@ impl Check {
                 restart(server, f, &issue)
             }
             Self::Exit0 => exit0(f, &start(f, name, AgentMode::Exit0, 120)?),
+            Self::Free if f.queue.is_some() => board_checks::free(f),
             Self::Free => free(f),
             Self::Gateway => gateway::run(server, f),
         }

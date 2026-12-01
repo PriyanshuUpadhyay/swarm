@@ -1,8 +1,11 @@
-use super::{AgentMode, RECOVERY_WAIT_SECS, checkout, log_group_gone, no_repeat, start};
+use super::{
+    AgentMode, FreeCall, RECOVERY_WAIT_SECS, checkout, find_new_run, log_group_gone, log_wake,
+    no_repeat, recover_kill, start,
+};
 use crate::{
     RUNNING_STATUS, Result, board, check,
     fixture::{Fixture, Server, group_gone},
-    get, log, text, wait,
+    get, log, request, text, wait,
 };
 use paperclip_flow::{paperclip::issue, runfile::RunFile};
 use std::{
@@ -14,7 +17,7 @@ pub(super) fn observe_killed(
     f: &Fixture,
     active: &RunFile,
     observer: &board::Observer,
-) -> Result<()> {
+) -> Result<u64> {
     let issue = &active.issue_id;
     let no_start = |record| -> Result<()> {
         let (starts, runs) = f.start_counts(issue, record)?;
@@ -23,38 +26,65 @@ pub(super) fn observe_killed(
             &format!("work replayed: {starts} command starts and {runs} runs"),
         )
     };
-    wait(60, "Board lease expiry and blocked Paperclip issue", || {
-        no_start(false)?;
-        let row = observer.task()?;
-        check(
-            row["epoch"] == 1,
-            "another Board worker already claimed the task",
-        )?;
-        let blocked = f.state(issue, false)?[issue::STATUS] == issue::BLOCKED;
-        Ok((row["state"] == "ready" && blocked).then_some(()))
-    })?;
-    log("QUEUE_LEASE_EXPIRED state=ready epoch=1; Paperclip issue is blocked")?;
+    let state = wait(
+        60,
+        "Board claim to end and Paperclip issue to block",
+        || {
+            no_start(false)?;
+            let row = observer.task()?;
+            check(
+                row["epoch"] == 1,
+                "another Board worker already claimed the task",
+            )?;
+            let blocked = f.state(issue, false)?[issue::STATUS] == issue::BLOCKED;
+            let state = text(&row, "state")?;
+            Ok((matches!(state.as_str(), "ready" | "failed") && blocked).then_some(state))
+        },
+    )?;
+    log(format!(
+        "QUEUE_CLAIM_ENDED state={state} epoch=1; Paperclip issue is blocked"
+    ))?;
 
     let observation = 3 * f.settings.tick_secs;
     let deadline = Instant::now() + Duration::from_secs(observation);
-    let held = observer.claim(observation + 30)?.require_success()?;
-    let epoch = &held["claim"]["epoch"];
-    log(format!("QUEUE_OBSERVER_CLAIM issue={issue} epoch={epoch}"))?;
-    check(epoch == 2, "expected the observer to take the second claim")?;
-    let agent = text(&f.state(issue, false)?, "assigneeAgentId")?;
-    let response = checkout(&f.board, issue, &agent)?;
-    check(
-        response.status == 409 && f.state(issue, true)?[issue::STATUS] == issue::BLOCKED,
-        "the Paperclip checkout guard did not refuse the observer on the blocked issue",
-    )?;
-    log("QUEUE_OBSERVER_DENIED by Paperclip checkout; no fixture command started")?;
+    let response = observer.claim(observation + 30)?;
+    let epoch = if state == "ready" {
+        let claimed = response.require_success()?;
+        log(format!(
+            "QUEUE_OBSERVER_CLAIM issue={issue} epoch={}",
+            claimed["claim"]["epoch"]
+        ))?;
+        check(
+            claimed["claim"]["epoch"] == 2,
+            "expected the observer to take the second claim",
+        )?;
+        let agent = text(&f.state(issue, false)?, "assigneeAgentId")?;
+        let response = checkout(&f.board, issue, &agent)?;
+        check(
+            response.status == 409 && f.state(issue, true)?[issue::STATUS] == issue::BLOCKED,
+            "the Paperclip checkout guard did not refuse the observer on the blocked issue",
+        )?;
+        log("QUEUE_OBSERVER_DENIED by Paperclip checkout; no fixture command started")?;
+        2
+    } else {
+        let code = text(&response.body["error"], "code")?;
+        log(format!(
+            "QUEUE_OBSERVER_DENIED by OpenBoard HTTP {} code={code}; epoch=1",
+            response.status
+        ))?;
+        check(
+            response.status == 409 && code == "task_finished",
+            "OpenBoard did not refuse a claim of a failed task",
+        )?;
+        1
+    };
 
     let mut reads = 0;
     while Instant::now() < deadline {
         no_start(false)?;
         let snapshot = observer.task()?;
         check(
-            snapshot["epoch"] == 2,
+            snapshot["epoch"] == epoch,
             &format!(
                 "unexpected Board claim epoch during observation: {}",
                 snapshot["epoch"]
@@ -68,9 +98,78 @@ pub(super) fn observe_killed(
         thread::sleep(Duration::from_secs(1));
     }
     log(format!(
-        "QUEUE_OBSERVER_WINDOW {observation}s reads={reads} epoch=2; no new command"
+        "QUEUE_OBSERVER_WINDOW {observation}s reads={reads} epoch={epoch}; no new command"
     ))?;
-    no_start(true)
+    no_start(true)?;
+    Ok(epoch)
+}
+
+pub(super) fn free(f: &Fixture) -> Result<()> {
+    let queue = f
+        .queue
+        .as_ref()
+        .ok_or_else(|| io::Error::other("missing OpenBoard queue"))?;
+    let issue = start(f, "retry-once", AgentMode::Hang, 90)?;
+    let active = f.active(&issue)?;
+    board::held_claim(f, queue, &active)?;
+    let observer = queue.contend(&issue)?;
+    recover_kill(f, &active)?;
+    let old_epoch = observe_killed(f, &active, &observer)?;
+
+    let before = wait(60, "Board task to settle without starting work", || {
+        let row = observer.task()?;
+        check(
+            row["epoch"] == old_epoch && f.start_counts(&issue, false)? == (1, 1),
+            "the task replayed before the explicit free call",
+        )?;
+        Ok((matches!(row["state"].as_str(), Some("ready" | "failed"))
+            && f.state(&issue, false)?[issue::STATUS] == issue::BLOCKED)
+            .then_some(row))
+    })?;
+    let task = board::task_id(&f.scratch, &issue)?;
+    log(format!(
+        "FREE_BEFORE issue={issue} run={} task={task} state={} epoch={old_epoch}; no replay",
+        active.run_id, before["state"]
+    ))?;
+    let (method, path, body) = FreeCall::Retry.request(&issue, "", &active.run_id);
+    let end = Instant::now() + Duration::from_secs(40);
+    request(&f.board, method, &path, Some(&body), &[], true)?.require_success()?;
+
+    let mut next = None;
+    while Instant::now() < end {
+        if next.is_none() {
+            next = find_new_run(f, &issue, &active.run_id)?;
+        }
+        thread::sleep(Duration::from_secs(1));
+    }
+    let row = observer.task()?;
+    let (starts, runs) = f.start_counts(&issue, true)?;
+    log(format!(
+        "FREE_AFTER issue={issue} task={task} state={} epoch={} runs={runs} starts={starts}",
+        row["state"], row["epoch"]
+    ))?;
+    let Some(next) = next else {
+        log_wake(f, &issue)?;
+        let reason = if before["state"] == "failed" && row["state"] == "failed" {
+            "one free call did not reopen the terminal Board task or start its command within 40s"
+        } else if runs == 1 && row["epoch"] == old_epoch {
+            "one free call did not wake a new Paperclip run within 40s"
+        } else {
+            "one free call did not start the Board command within 40s"
+        };
+        return Err(io::Error::other(reason));
+    };
+    let new_epoch = old_epoch + 1;
+    check(
+        (starts, runs) == (2, 2)
+            && row["state"] == "claimed"
+            && row["epoch"] == new_epoch
+            && text(&row["claim"], "actor")?.ends_with("+stage0-worker"),
+        "one free call did not produce exactly one new claim and command start",
+    )?;
+    log(format!(
+        "FREE_CALL {method} {path}; task={task} claim_epoch={new_epoch} started run={next}"
+    ))
 }
 
 pub(super) fn finish_hang(
