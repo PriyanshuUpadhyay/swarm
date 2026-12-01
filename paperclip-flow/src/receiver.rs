@@ -1,5 +1,6 @@
 //! Stage-1 ingress. The binary binds one loopback listener; both sources share one writer.
 
+mod close;
 mod journal;
 mod linear;
 mod trigger;
@@ -139,6 +140,8 @@ struct Event {
     routine_run_id: Option<String>,
     issue_id: Option<String>,
     error: Option<String>,
+    #[serde(skip)]
+    in_scope: bool,
     #[serde(flatten)]
     extra: Map<String, Value>,
 }
@@ -164,6 +167,7 @@ impl Event {
             routine_run_id: None,
             issue_id: None,
             error: None,
+            in_scope: false,
             extra: Map::new(),
         }
     }
@@ -190,28 +194,33 @@ fn process_record(
     trigger: Option<&Trigger>,
     runtime: &Handle,
     deadline: Instant,
-) -> io::Result<()> {
+) -> Result<(), RecordError> {
     if journal.has_delivery(&event) {
         event.duplicate = true;
         event.result = EventResult::Duplicate;
     } else if event.verified && is_stopped(state) {
         event.filter = None;
         event.result = EventResult::IgnoredStopped;
-    } else if event.filter == Some(Filter::Pass) {
+    } else if event.in_scope {
         match journal.binding(&event) {
             Some(Binding::Run { routine, issue }) => {
+                close::note(state, &issue, &event, deadline).map_err(RecordError::Needs)?;
+                event.filter = Some(Filter::Pass);
                 event.result = EventResult::AddedToRun;
                 event.routine_run_id = Some(routine);
                 event.issue_id = Some(issue);
             }
             Some(Binding::Uncertain(_)) => {
+                event.filter = Some(Filter::Pass);
                 event.result = EventResult::WakeUnknown;
                 event.error = Some("previous wake outcome is unknown for this item".into());
             }
-            None if matches!(event.action, Some(Action::Created | Action::LabelAdded)) => {
+            None if event.filter == Some(Filter::Pass)
+                && matches!(event.action, Some(Action::Created | Action::LabelAdded)) =>
+            {
                 if let Some(trigger) = trigger {
                     event.result = EventResult::Waking;
-                    journal.append(&event)?;
+                    journal.append(&event).map_err(RecordError::Journal)?;
                     if is_stopped(state) {
                         event.result = EventResult::IgnoredStopped;
                     } else if Instant::now() >= deadline {
@@ -228,7 +237,12 @@ fn process_record(
             None => (),
         }
     }
-    journal.append(&event)
+    journal.append(&event).map_err(RecordError::Journal)
+}
+
+enum RecordError {
+    Journal(io::Error),
+    Needs(io::Error),
 }
 
 type Record = (Event, Instant, oneshot::Sender<io::Result<()>>);
@@ -277,12 +291,22 @@ impl Receiver {
                     &runtime,
                     deadline,
                 );
-                let failed = result.is_err();
+                let result = match result {
+                    Ok(()) => Ok(()),
+                    Err(RecordError::Needs(error)) => {
+                        eprintln!(
+                            "flow-receiver: could not record source closure ({})",
+                            error.kind()
+                        );
+                        Err(error)
+                    }
+                    Err(RecordError::Journal(error)) => {
+                        eprintln!("flow-receiver: event journal unavailable; wake disabled");
+                        let _ = reply.send(Err(error));
+                        break;
+                    }
+                };
                 let _ = reply.send(result);
-                if failed {
-                    eprintln!("flow-receiver: event journal unavailable; wake disabled");
-                    break;
-                }
             }
         });
         Ok(Self {

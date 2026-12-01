@@ -134,11 +134,10 @@ fn normalize(config: &LinearConfig, delivery: &str, body: &Value, now: u64) -> E
         }),
         _ => None,
     };
-    if event.action.is_some()
+    event.in_scope = event.action.is_some()
         && body["organizationId"].as_str() == Some(&config.organization_id)
-        && data["teamId"].as_str() == Some(&config.team_id)
-        && labels == Some(true)
-    {
+        && data["teamId"].as_str() == Some(&config.team_id);
+    if event.in_scope && labels == Some(true) {
         event.filter = Some(Filter::Pass);
     }
     event
