@@ -74,15 +74,16 @@ def align_answers(run):
             fence = len(opening[0])
             lines[i] = ""
 
+    names = ("Align", "Acceptance", "Not built")  # the small-task form: three lines, no table, no ## Playback section
+    labels = ", ".join(f"{n}:" for n in names)
     heads = [i for i, line in enumerate(lines) if line.strip() == "## Align"]
     if not heads:
-        raise SystemExit("plan.md has no ## Align section; run Align, then write its table, or for a small task its short block (Align:, Acceptance:, Not built:)")
+        raise SystemExit(f"plan.md has no ## Align section; run Align, then write its table, or for a small task its short block ({labels})")
     if len(heads) != 1:
         raise SystemExit("plan.md has more than one ## Align section; keep one required-answer table")
     end = next((i for i in range(heads[0] + 1, len(lines)) if re.match(r"#{1,2} ", lines[i])), len(lines))
     table = [line.strip() for line in lines[heads[0] + 1:end] if line.strip()]
 
-    names = ("Align", "Acceptance", "Not built")  # the small-task form: three lines, no table, no ## Playback section
     small = [m for line in table if (m := re.match(rf"({'|'.join(names)}):\s*(\S.*)", line))]
     if len(table) == 3 and sorted(m[1] for m in small) == sorted(names):
         if open_line := next((m[1] for m in small if m[2].strip("`*_ ").casefold() in unresolved), None):
@@ -95,7 +96,7 @@ def align_answers(run):
             len(cells[1]) != 3 or not all(re.fullmatch(r":?-{3,}:?", cell) for cell in cells[1]) or \
             any(len(row) != 3 for row in cells[2:]):
         raise SystemExit("plan.md Align needs one table: | Required answer | Answer | Owner message |, "
-                         "or for a small task exactly the lines Align:, Acceptance:, Not built: with text after each colon; see start_plan.py")
+                         f"or for a small task exactly the lines {labels} with text after each colon; see start_plan.py")
 
     if not any(step_run.plain(row[0]).strip("`*_ ").casefold() == "playback" for row in cells[2:]):
         raise SystemExit("plan.md Align has no Playback row; show the playback block, record the owner's confirmation and message reference, then approve the updated plan")

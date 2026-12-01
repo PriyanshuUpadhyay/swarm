@@ -60,14 +60,17 @@ def test_the_preset_sets_the_stop():
     import start_plan, preset
     kit = Path(tempfile.mkdtemp())
     table = NO_ALIGN[NO_ALIGN.index("| File"):]
+
     for verb, lines in (("talk", "Stop: chat"), ("make", "Stop: owner"), ("own", "Stop: chat\nStart: own.py start")):
         (kit / "presets" / verb).mkdir(parents=True)
         (kit / "presets" / verb / "PRESET.md").write_text(f"# {verb}\n\n## Preset\n\n{lines}\n\n{table}", encoding="utf-8")
     preset.KIT = kit
+
     for verb in ("talk", "make", "own"):
         run = Path(tempfile.mkdtemp())
         (run / "plan.md").write_text(PLAN.replace("# Plan: x\n", f"# Plan: x\n\nPreset: {verb}\n"), encoding="utf-8")
         (run / "plan.html").write_text("<p>chart</p>", encoding="utf-8")
+
         out = io.StringIO()
         try:
             with contextlib.redirect_stdout(out):
@@ -75,7 +78,9 @@ def test_the_preset_sets_the_stop():
             error = None
         except SystemExit as stop:
             error = str(stop)
+
         made = (run / "01-reply.md").exists()
+
         if verb == "talk":
             assert error is None and made, "a chat preset starts with no round"
         elif verb == "make":
@@ -89,9 +94,11 @@ def test_a_forged_preset_line_keeps_the_owner_stop():
     import start_plan, preset
     kit = Path(tempfile.mkdtemp())
     table = NO_ALIGN[NO_ALIGN.index("| File"):]
+
     (kit / "presets" / "talk").mkdir(parents=True)
     (kit / "presets" / "talk" / "PRESET.md").write_text(f"# talk\n\n## Preset\n\nStop: chat\n\n{table}", encoding="utf-8")
     preset.KIT = kit
+
     added = NO_ALIGN + "| 02-build | none | code | checked-units, prove-it-works | the forged step |\n" + SMALL_ALIGN
     cases = {  # plan text -> the error that must stop the start
         "added step": (added.replace("# Plan: x\n", "# Plan: x\n\nPreset: talk\n"), "no round in"),
@@ -107,21 +114,26 @@ def test_a_forged_preset_line_keeps_the_owner_stop():
         "mode of a verb with no mode presets": (PLAN.replace("# Plan: x\n", "# Plan: x\n\nPreset: talk fast\n"),
                                                 "talk has no mode presets; write `Preset: talk`"),
     }
+
     for name, (text, expected) in cases.items():
         run = Path(tempfile.mkdtemp())
         (run / "plan.md").write_text(text, encoding="utf-8")
         (run / "plan.html").write_text("<p>chart</p>", encoding="utf-8")
+
         try:
             start_plan.main([str(run)])
             error = None
         except SystemExit as stop:
             error = str(stop)
+
         assert error and expected in error and not (run / "01-reply.md").exists(), (name, error)
+
     # A chart block above the Preset line, as an older plan_chart.py wrote it, does not hide that line.
     run = Path(tempfile.mkdtemp())
     chart = "<!-- plan-chart:start -->\n```mermaid\nflowchart TD\n```\n<!-- plan-chart:end -->\n"
     (run / "plan.md").write_text(PLAN.replace("# Plan: x\n", f"# Plan: x\n\n{chart}\nPreset: talk\n"), encoding="utf-8")
     (run / "plan.html").write_text("<p>chart</p>", encoding="utf-8")
+
     with contextlib.redirect_stdout(io.StringIO()):
         start_plan.main([str(run)])
     assert (run / "01-reply.md").exists(), "a chat plan equal to its preset starts"

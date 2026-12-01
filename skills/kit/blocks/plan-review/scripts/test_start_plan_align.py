@@ -33,6 +33,18 @@ def write_plan(run, text, in_words):
     return ["--auto", run / "owner.txt"] if in_words else []
 
 
+def refuses(text, approve, start, message, label=None):
+    """Write the plan, approve it, start it; the start must exit 1 with the message and make no 01-reply.md."""
+    with tempfile.TemporaryDirectory() as folder:
+        run = Path(folder)
+        (run / "plan.md").write_text(text, encoding="utf-8")
+        approve(run)
+        out = start(run)
+        assert out.returncode == 1, (label, out.stdout, out.stderr)
+        assert message in out.stderr, (label, out.stderr)
+        assert not (run / "01-reply.md").exists()
+
+
 def test_answered_align_starts_after_approval(plan, approve, start):
     with tempfile.TemporaryDirectory() as folder:
         run = Path(folder)
@@ -87,30 +99,10 @@ def test_align_without_playback_refuses_before_writing(plan, approve, start):
             assert not (run / "01-reply.md").exists()
             assert list((run / "plan-review").iterdir()) == rounds
 
-    with tempfile.TemporaryDirectory() as folder:
-        run = Path(folder)
-        (run / "plan.md").write_text(plan + "\n" + ALIGN.replace("## Playback", "## Summary"), encoding="utf-8")
-
-        approve(run)
-
-        out = start(run)
-
-        assert out.returncode == 1, (out.stdout, out.stderr)
-        assert "plan.md has no ## Playback section" in out.stderr, out.stderr
-        assert not (run / "01-reply.md").exists()
-
-    with tempfile.TemporaryDirectory() as folder:
-        run = Path(folder)
-        (run / "plan.md").write_text(plan + "\n" + ALIGN.replace("Goal: reject an empty name.\n", ""), encoding="utf-8")
-
-        approve(run)
-
-        out = start(run)
-
-        assert out.returncode == 1, (out.stdout, out.stderr)
-        assert "plan.md ## Playback has no Goal: line" in out.stderr, out.stderr
-        assert not (run / "01-reply.md").exists()
-
+    refuses(plan + "\n" + ALIGN.replace("## Playback", "## Summary"), approve, start,
+            "plan.md has no ## Playback section")
+    refuses(plan + "\n" + ALIGN.replace("Goal: reject an empty name.\n", ""), approve, start,
+            "plan.md ## Playback has no Goal: line")
     for label, text, message in (
         ("tbd goal", ALIGN.replace("Goal: reject an empty name.", "Goal: tbd"), "## Playback Goal: is blank or unresolved"),
         ("placeholder goal", ALIGN.replace("Goal: reject an empty name.", "Goal: <the problem and the result>"),
@@ -118,37 +110,17 @@ def test_align_without_playback_refuses_before_writing(plan, approve, start):
         ("no acceptance", ALIGN.replace("Acceptance: submit an empty name; see a required-name error.\n", ""),
          "plan.md ## Playback has no Acceptance: line"),
     ):
-        with tempfile.TemporaryDirectory() as folder:
-            run = Path(folder)
-            (run / "plan.md").write_text(plan + "\n" + text, encoding="utf-8")
-            approve(run)
-            out = start(run)
-            assert out.returncode == 1, (label, out.stdout, out.stderr)
-            assert message in out.stderr, (label, out.stderr)
-            assert not (run / "01-reply.md").exists()
+        refuses(plan + "\n" + text, approve, start, message, label)
 
 
 def test_every_plan_needs_an_align_section(plan, approve, start, small):
-    with tempfile.TemporaryDirectory() as folder:
-        run = Path(folder)
-        (run / "plan.md").write_text(plan, encoding="utf-8")
-
-        approve(run)
-
-        out = start(run)
-
-        assert out.returncode == 1, (out.stdout, out.stderr)
-        assert "plan.md has no ## Align section" in out.stderr, out.stderr
-        assert not (run / "01-reply.md").exists()
+    refuses(plan, approve, start, "plan.md has no ## Align section")
 
     with tempfile.TemporaryDirectory() as folder:
         run = Path(folder)
         (run / "plan.md").write_text(plan + small, encoding="utf-8")
-
         approve(run)
-
         out = start(run)
-
         assert out.returncode == 0, out.stderr
         assert (run / "01-reply.md").exists()
 
@@ -158,14 +130,5 @@ def test_every_plan_needs_an_align_section(plan, approve, start, small):
         "tbd": small.replace("Acceptance: y", "Acceptance: tbd"),
     }
     for label, text in refused.items():
-        with tempfile.TemporaryDirectory() as folder:
-            run = Path(folder)
-            (run / "plan.md").write_text(plan + text, encoding="utf-8")
-
-            approve(run)
-
-            out = start(run)
-
-            assert out.returncode == 1, (label, out.stdout, out.stderr)
-            assert ("Acceptance: is blank or unresolved" if label == "tbd" else "needs one table") in out.stderr, (label, out.stderr)
-            assert not (run / "01-reply.md").exists()
+        message = "Acceptance: is blank or unresolved" if label == "tbd" else "needs one table"
+        refuses(plan + text, approve, start, message, label)
