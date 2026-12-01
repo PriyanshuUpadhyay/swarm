@@ -8,9 +8,7 @@
 //!   send loopback JSON requests. `Response::require_success` checks the HTTP status;
 //!   `paperclip::path_id` validates identifiers used in paths.
 //!
-//! - `runfile::RunFile::{read, write}` work with atomic run records.
-//!   `runfile::{dir, path, settled}` name the records on disk.
-//!   `runfile::unix_secs` supplies wall-clock timestamps.
+//! - `runfile` works with atomic run records.
 //! - `needs::{append_or_report, list}` work with locked needs-you state.
 //!
 //! Run records supplement the leader's whole-second time with `wrapper_start_marker`

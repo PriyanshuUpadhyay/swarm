@@ -222,7 +222,12 @@ fn quarantine(state: &Path, path: &Path) -> io::Result<()> {
     );
     let run_id = path.file_stem().unwrap_or_default().to_string_lossy();
     needs::append_or_report("flow-watchdog", state, "", &run_id, UNREADABLE);
-    fs::rename(path, runfile::invalid_path(path))
+
+    match fs::rename(path, runfile::invalid_path(path)) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 fn report_stop_error(error: StopError) -> &'static str {

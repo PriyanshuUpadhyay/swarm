@@ -8,8 +8,12 @@ use paperclip_flow::{
 };
 use std::{
     fs,
-    os::unix::process::CommandExt,
-    process::Command,
+    io::Read,
+    os::{
+        fd::OwnedFd,
+        unix::{net::UnixStream, process::CommandExt},
+    },
+    process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
@@ -111,6 +115,46 @@ fn watchdog_sets_aside_broken_run_and_settles_healthy_run() {
             "run file unreadable; processes may remain"
         );
     }
+}
+
+#[test]
+fn concurrent_watchdogs_quarantine_the_same_run() {
+    let state = State::new();
+    let path = runfile::path(state.path(), "broken").unwrap();
+    fs::create_dir(runfile::dir(state.path())).unwrap();
+    fs::write(&path, "{").unwrap();
+    let held = fs::File::create(state.path().join("needs-you.lock")).unwrap();
+    held.try_lock().unwrap();
+
+    // Both watchdogs report the parse error before they can take the lock and rename.
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let mut ticks = [(); 2].map(|()| {
+        let (mut received, sent) = UnixStream::pair().unwrap();
+        let tick = Running(
+            watchdog(&state)
+                .arg(cli::ONCE)
+                .stderr(Stdio::from(OwnedFd::from(sent)))
+                .spawn()
+                .unwrap(),
+        );
+
+        received
+            .set_read_timeout(Some(deadline.duration_since(Instant::now())))
+            .unwrap();
+        received.read_exact(&mut [0]).unwrap();
+        (tick, received)
+    });
+    drop(held);
+
+    let statuses = ticks
+        .each_mut()
+        .map(|(tick, _)| until(deadline, || tick.0.try_wait().unwrap()));
+    assert_eq!(statuses.map(|status| status.code()), [Some(0); 2]);
+    assert!(!path.exists());
+    assert!(path.with_extension("json.invalid").is_file());
+    let entries = needs::list(state.path()).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0][needs::RUN_ID], "broken");
 }
 
 #[test]
