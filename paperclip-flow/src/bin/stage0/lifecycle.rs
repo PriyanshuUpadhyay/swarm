@@ -13,7 +13,7 @@ use std::{
     io::{self, Write},
     path::Path,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const RECOVERY_WAIT_SECS: u64 = 300;
@@ -224,7 +224,7 @@ impl Check {
 
     pub(super) fn run(self, server: &mut Server, f: &Fixture, name: &str) -> Result<()> {
         check(
-            f.queue.is_none() || matches!(self, Self::Candidate | Self::Gateway),
+            f.queue.is_none() || matches!(self, Self::Candidate | Self::Kill | Self::Gateway),
             "this check does not yet verify the Board outcome",
         )?;
         let _watchdog = f.watchdog()?;
@@ -291,10 +291,79 @@ fn kill(f: &Fixture, issue: &str) -> Result<()> {
         "another agent did not receive a checkout conflict on a held issue",
     )?;
 
+    let observer = if let Some(queue) = &f.queue {
+        board::held_claim(f, queue, &active)?;
+        Some(queue.contend(issue)?)
+    } else {
+        None
+    };
     recover_kill(f, &active)?;
-    no_repeat(f, issue)?;
+    if let Some(observer) = observer {
+        observe_killed(f, &active, &observer)?;
+    } else {
+        no_repeat(f, issue)?;
+    }
     f.state(issue, true)?;
     Ok(())
+}
+
+fn observe_killed(f: &Fixture, active: &RunFile, observer: &board::Observer) -> Result<()> {
+    let issue = &active.issue_id;
+    let no_start = |record| -> Result<()> {
+        let (starts, runs) = f.start_counts(issue, record)?;
+        check(
+            (starts, runs) == (1, 1),
+            &format!("work replayed: {starts} command starts and {runs} runs"),
+        )
+    };
+    wait(60, "Board lease expiry and blocked Paperclip issue", || {
+        no_start(false)?;
+        let row = observer.task()?;
+        check(
+            row["epoch"] == 1,
+            "another Board worker already claimed the task",
+        )?;
+        let blocked = f.state(issue, false)?[issue::STATUS] == issue::BLOCKED;
+        Ok((row["state"] == "ready" && blocked).then_some(()))
+    })?;
+    log("QUEUE_LEASE_EXPIRED state=ready epoch=1; Paperclip issue is blocked")?;
+
+    let observation = 3 * f.settings.tick_secs;
+    let deadline = Instant::now() + Duration::from_secs(observation);
+    let held = observer.claim(observation + 30)?.require_success()?;
+    let epoch = &held["claim"]["epoch"];
+    log(format!("QUEUE_OBSERVER_CLAIM issue={issue} epoch={epoch}"))?;
+    check(epoch == 2, "expected the observer to take the second claim")?;
+    let agent = text(&f.state(issue, false)?, "assigneeAgentId")?;
+    let response = checkout(&f.board, issue, &agent)?;
+    check(
+        response.status == 409 && f.state(issue, true)?[issue::STATUS] == issue::BLOCKED,
+        "the Paperclip checkout guard did not refuse the observer on the blocked issue",
+    )?;
+    log("QUEUE_OBSERVER_DENIED by Paperclip checkout; no fixture command started")?;
+
+    let mut reads = 0;
+    while Instant::now() < deadline {
+        no_start(false)?;
+        let snapshot = observer.task()?;
+        check(
+            snapshot["epoch"] == 2,
+            &format!(
+                "unexpected Board claim epoch during observation: {}",
+                snapshot["epoch"]
+            ),
+        )?;
+        check(
+            f.state(issue, false)?[issue::STATUS] == issue::BLOCKED,
+            "Paperclip issue no longer blocked during observation",
+        )?;
+        reads += 1;
+        thread::sleep(Duration::from_secs(1));
+    }
+    log(format!(
+        "QUEUE_OBSERVER_WINDOW {observation}s reads={reads} epoch=2; no new command"
+    ))?;
+    no_start(true)
 }
 
 fn hang(f: &Fixture, issue: &str) -> Result<()> {

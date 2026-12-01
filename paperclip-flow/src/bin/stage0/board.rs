@@ -4,7 +4,10 @@ use crate::{
     lifecycle::AgentMode,
     log, out_log, port, text, wait,
 };
-use paperclip_flow::paperclip::{adapter_env, path_id};
+use paperclip_flow::{
+    paperclip::{Client, Response, adapter_env, path_id},
+    runfile::RunFile,
+};
 use serde_json::{Value, json};
 use std::{
     env, fs, io,
@@ -29,6 +32,39 @@ const CLI_WAIT: u64 = 10;
 pub(super) struct Queue {
     process: Process,
     scratch: PathBuf,
+}
+
+pub(super) struct Observer {
+    client: Client,
+    task: String,
+}
+
+impl Observer {
+    pub(super) fn claim(&self, lease: u64) -> Result<Response> {
+        self.client.request(
+            "POST",
+            &format!("/api/local/main/tasks/{}/claim", self.task),
+            Some(&json!({"lease": lease})),
+            &[],
+        )
+    }
+
+    pub(super) fn task(&self) -> Result<Value> {
+        let message = self
+            .client
+            .request(
+                "GET",
+                &format!("/api/local/main/messages/{}", self.task),
+                None,
+                &[],
+            )?
+            .require_success()?;
+        check(
+            message["message"]["id"] == self.task,
+            "wrong OpenBoard task",
+        )?;
+        Ok(message["message"]["task"].clone())
+    }
 }
 
 fn board_url(port: u16) -> String {
@@ -82,15 +118,13 @@ impl Queue {
         };
         let ob = queue.admin(&["--version"])?;
         check(ob.trim() == "ob 0.9.0", "unexpected OpenBoard version")?;
-        let home = worker_home(scratch);
-        fs::create_dir(&home)?;
         let node = env_path(NODE_HOME)?.join("node");
         let version = invoke(
             scratch,
             "vb version",
             Command::new(node)
                 .env_clear()
-                .env("HOME", &home)
+                .env("HOME", scratch)
                 .current_dir(scratch)
                 .arg(vb(root))
                 .arg("--version"),
@@ -101,7 +135,6 @@ impl Queue {
             board_url(port)
         ))?;
 
-        let secret = scratch.join("worker.secret");
         let name = text(
             &serde_json::from_str(&queue.admin(&["whoami", "--json"])?)?,
             "kind",
@@ -110,21 +143,31 @@ impl Queue {
             name == "person",
             "OpenBoard local owner authorization failed",
         )?;
+        queue.provision(scratch, port, WORKER)?;
+        Ok(queue)
+    }
+
+    fn provision(&self, scratch: &Path, port: u16, profile: &str) -> Result<String> {
+        let home = worker_home(scratch);
+        fs::create_dir(&home)?;
+        let secret = scratch.join(format!("{profile}.secret"));
         let secret_arg = secret
             .to_str()
             .ok_or_else(|| io::Error::other("invalid scratch path"))?;
-        let connection_name = scratch
+        let name = self
+            .scratch
             .file_name()
             .and_then(|p| p.to_str())
             .ok_or_else(|| io::Error::other("invalid scratch name"))?;
-        queue.admin(&[
+        let connection_name = format!("{name}-{profile}");
+        self.admin(&[
             "connections",
             "create",
-            connection_name,
+            &connection_name,
             "--can",
             "dev=read,post,label",
             "--profiles",
-            WORKER,
+            profile,
             "--secret-file",
             secret_arg,
         ])?;
@@ -138,14 +181,13 @@ impl Queue {
                     "connect",
                     &board_url(port),
                     "--as",
-                    WORKER,
+                    profile,
                     "--secret-file",
                     secret_arg,
                 ]),
         )?;
         fs::remove_file(&secret)?;
-        worker_token(scratch)?;
-        Ok(queue)
+        worker_token(scratch)
     }
 
     fn admin(&self, args: &[&str]) -> Result<String> {
@@ -183,6 +225,28 @@ impl Queue {
         path_id(&task)?;
         fs::write(link_path(&self.scratch, issue)?, &task)?;
         log(format!("QUEUE_LINK issue={issue} task={task}"))
+    }
+
+    pub(super) fn contend(&self, issue: &str) -> Result<Observer> {
+        let port = port(BOARD_PORT)?;
+        let scratch = self.scratch.join("contender");
+        fs::create_dir(&scratch)?;
+        let token = self.provision(&scratch, port, "stage0-contender")?;
+        let observer = Observer {
+            client: Client::new(&api_url(port), Some(&token), None)?,
+            task: task_id(&self.scratch, issue)?,
+        };
+        let response = observer.claim(30)?;
+        let code = response.body["error"]["code"].as_str().unwrap_or("none");
+        log(format!(
+            "QUEUE_CONTENDER task={} HTTP {} code={code}",
+            observer.task, response.status
+        ))?;
+        check(
+            response.status == 409 && code == "task_claimed",
+            "the second Board worker was not refused a held claim",
+        )?;
+        Ok(observer)
     }
 
     pub(super) fn task(&self, issue: &str) -> Result<Value> {
@@ -279,16 +343,10 @@ pub(super) fn finish_path(scratch: &Path, run: &str) -> PathBuf {
     scratch.join(format!("finish-{run}"))
 }
 
-pub(super) fn candidate(fixture: &Fixture) -> Result<()> {
-    let queue = fixture
-        .queue
-        .as_ref()
-        .ok_or_else(|| io::Error::other("candidate requires STAGE0_BOARD=1"))?;
-    let agent = fixture.agent("candidate", AgentMode::HeldExit0, 45, "")?;
-    let issue = fixture.issue(&agent, "candidate")?;
-    let active = fixture.active(&issue)?;
-    let task = task_id(&fixture.scratch, &issue)?;
-    let held = queue.task(&issue)?;
+pub(super) fn held_claim(fixture: &Fixture, queue: &Queue, active: &RunFile) -> Result<()> {
+    let issue = &active.issue_id;
+    let task = task_id(&fixture.scratch, issue)?;
+    let held = queue.task(issue)?;
     let actor = text(&held["claim"], "actor")?;
     check(
         held["state"] == "claimed" && held["epoch"] == 1 && actor.ends_with("+stage0-worker"),
@@ -302,7 +360,18 @@ pub(super) fn candidate(fixture: &Fixture) -> Result<()> {
     log(format!(
         "QUEUE_CLAIM issue={issue} run={} task={task} claim_epoch=1 actor={actor} command_starts={starts}",
         active.run_id
-    ))?;
+    ))
+}
+
+pub(super) fn candidate(fixture: &Fixture) -> Result<()> {
+    let queue = fixture
+        .queue
+        .as_ref()
+        .ok_or_else(|| io::Error::other("candidate requires STAGE0_BOARD=1"))?;
+    let agent = fixture.agent("candidate", AgentMode::HeldExit0, 45, "")?;
+    let issue = fixture.issue(&agent, "candidate")?;
+    let active = fixture.active(&issue)?;
+    held_claim(fixture, queue, &active)?;
     fs::File::create(finish_path(&fixture.scratch, &active.run_id))?;
     wait(20, "vb to settle the claim", || {
         Ok((queue.task(&issue)?["state"] == "completed").then_some(()))

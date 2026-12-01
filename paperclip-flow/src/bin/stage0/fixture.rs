@@ -387,15 +387,21 @@ impl Fixture {
         ))?;
         thread::sleep(Duration::from_secs(3 * tick));
 
-        let rows = self.runs(issue, true)?;
+        self.start_counts(issue, true)
+    }
+
+    pub(super) fn start_counts(&self, issue: &str, record: bool) -> Result<(usize, usize)> {
+        let rows = self.runs(issue, record)?;
         let mut starts = 0;
         for row in &rows {
             starts += self.starts(&text(row, "id")?)?;
         }
-        log(format!(
-            "issue {issue}: command starts={starts}, run rows={}",
-            rows.len()
-        ))?;
+        if record {
+            log(format!(
+                "issue {issue}: command starts={starts}, run rows={}",
+                rows.len()
+            ))?;
+        }
         Ok((starts, rows.len()))
     }
 
