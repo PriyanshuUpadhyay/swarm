@@ -13,6 +13,8 @@ use tokio::{net::TcpListener, task::JoinHandle};
 
 #[path = "receiver/close.rs"]
 mod close;
+#[path = "receiver/health.rs"]
+mod health;
 #[path = "receiver/stop.rs"]
 mod stop;
 #[path = "receiver/wake.rs"]
@@ -72,9 +74,7 @@ async fn receiver_with_bearer(state: &State, bearer: Option<&str>) -> (String, J
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/linear", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
-        axum::serve(listener, receiver.linear_router())
-            .await
-            .unwrap();
+        receiver.serve_linear(listener).await.unwrap();
     });
     (url, server)
 }

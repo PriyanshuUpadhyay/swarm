@@ -35,9 +35,6 @@ async fn run(dir: PathBuf) -> io::Result<()> {
     // Wave 2 replaces this empty provider with the service user's Keychain reader.
     let receiver = Receiver::open(&dir, || Ok(Credentials::default()))?;
     let slack = receiver.clone();
-    tokio::try_join!(
-        async { axum::serve(listener, receiver.linear_router()).await },
-        slack.serve_slack()
-    )?;
+    tokio::try_join!(receiver.serve_linear(listener), slack.serve_slack())?;
     Ok(())
 }

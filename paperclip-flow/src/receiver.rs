@@ -1,6 +1,7 @@
 //! Stage-1 ingress. The binary binds one loopback listener; both sources share one writer.
 
 mod close;
+mod health;
 mod journal;
 mod linear;
 mod slack;
@@ -8,16 +9,18 @@ mod trigger;
 
 use crate::{invalid, paperclip, read_json};
 use axum::{Router, routing::post};
+use health::Health;
 use journal::{Binding, Journal};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{
     fs, io,
     path::Path,
-    sync::Arc,
+    sync::{Arc, Mutex, MutexGuard},
     time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::{
+    net::TcpListener,
     runtime::Handle,
     sync::{mpsc, oneshot},
     time::Instant,
@@ -58,9 +61,14 @@ struct SlackConfig {
 }
 
 impl Config {
-    fn load(state: &Path) -> Option<Self> {
+    fn load(state: &Path) -> io::Result<Option<Self>> {
+        let value = match read_json(&state.join("receiver.json")) {
+            Ok(value) => value,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
         let config: Self =
-            serde_json::from_value(read_json(&state.join("receiver.json")).ok()?).ok()?;
+            serde_json::from_value(value).map_err(|_| invalid("invalid receiver configuration"))?;
         let is_id = |id: &str| paperclip::path_id(id).is_ok();
         if !is_id(&config.routine_trigger_id)
             || paperclip::Client::new(&config.paperclip_api_url, None, None).is_err()
@@ -80,9 +88,9 @@ impl Config {
                     || slack.channel_ids.iter().any(|id| !is_id(id))
             })
         {
-            return None;
+            return Err(invalid("invalid receiver configuration"));
         }
-        Some(config)
+        Ok(Some(config))
     }
 }
 
@@ -91,6 +99,15 @@ impl Config {
 enum Source {
     Linear,
     Slack,
+}
+
+impl Source {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Linear => "linear",
+            Self::Slack => "slack",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -248,11 +265,22 @@ enum RecordError {
 
 type Record = (Event, Instant, oneshot::Sender<io::Result<()>>);
 
+fn health_lock(health: &Mutex<Health>) -> io::Result<MutexGuard<'_, Health>> {
+    health
+        .lock()
+        .map_err(|_| invalid("receiver source state unavailable"))
+}
+
+fn token(token: Option<&str>) -> Option<&str> {
+    token.filter(|token| !token.is_empty() && token.bytes().all(|byte| byte.is_ascii_graphic()))
+}
+
 #[derive(Clone)]
 pub struct Receiver {
     config: Arc<Config>,
     secrets: Arc<Credentials>,
     events: mpsc::Sender<Record>,
+    health: Arc<Mutex<Health>>,
 }
 
 impl Receiver {
@@ -262,27 +290,48 @@ impl Receiver {
         credentials: impl FnOnce() -> io::Result<Credentials>,
     ) -> io::Result<Self> {
         fs::create_dir_all(state)?;
-        let config = Arc::new(Config::load(state).unwrap_or_default());
+        let (config, setup_error) = match Config::load(state) {
+            Ok(config) => (config.unwrap_or_default(), None),
+            Err(_) => (
+                Config::default(),
+                Some("Receiver configuration is unavailable or invalid"),
+            ),
+        };
+        let config = Arc::new(config);
         let secrets = Arc::new(credentials()?);
-        let trigger = secrets
-            .trigger_bearer
-            .as_deref()
-            .filter(|secret| {
-                !config.routine_trigger_id.is_empty()
-                    && !secret.is_empty()
-                    && secret.bytes().all(|byte| byte.is_ascii_graphic())
-            })
+        let now = now_ms() / 1000;
+        let mut health = Health::open(state.join("sources.json"), now)?;
+        if config.linear.is_none() || secrets.linear_secret.as_ref().is_none_or(String::is_empty) {
+            health.transition(Source::Linear, health::NOT_SET_UP, setup_error, now)?;
+        }
+        if config.slack.is_none() || token(secrets.slack_app_token.as_deref()).is_none() {
+            health.transition(Source::Slack, health::NOT_SET_UP, setup_error, now)?;
+        } else {
+            health.disconnected_on_restart(Source::Slack, now)?;
+        }
+        let health = Arc::new(Mutex::new(health));
+        let trigger = token(secrets.trigger_bearer.as_deref())
+            .filter(|_| !config.routine_trigger_id.is_empty())
             .map(|bearer| Trigger::new(&config, bearer))
             .transpose()?;
         let mut journal = Journal::open(state)?;
         let (events, mut records) = mpsc::channel::<Record>(32);
         let runtime = Handle::current();
         let state = state.to_path_buf();
+        let writer_health = Arc::clone(&health);
         tokio::task::spawn_blocking(move || {
             while let Some((event, deadline, reply)) = records.blocking_recv() {
                 if Instant::now() >= deadline {
                     let _ = reply.send(Err(io::ErrorKind::TimedOut.into()));
                     continue;
+                }
+                if event.verified
+                    && let Err(error) = health_lock(&writer_health)
+                        .and_then(|mut health| health.verified(event.source, event.at_unix_secs))
+                {
+                    eprintln!("flow-receiver: source state unavailable; wake disabled");
+                    let _ = reply.send(Err(error));
+                    break;
                 }
                 let result = process_record(
                     &state,
@@ -314,10 +363,52 @@ impl Receiver {
             config,
             secrets,
             events,
+            health,
         })
     }
 
-    pub fn linear_router(self) -> Router {
+    pub async fn serve_linear(self, listener: TcpListener) -> io::Result<()> {
+        if !listener.local_addr()?.ip().is_loopback() {
+            return Err(invalid("Linear listener must use a loopback address"));
+        }
+        let configured = self.config.linear.is_some()
+            && self
+                .secrets
+                .linear_secret
+                .as_ref()
+                .is_some_and(|secret| !secret.is_empty());
+        if configured {
+            self.report(Source::Linear, health::LISTENING, None).await?;
+        }
+        let source = self.clone();
+        let result = axum::serve(listener, self.linear_router()).await;
+        if configured {
+            source
+                .report(
+                    Source::Linear,
+                    health::DOWN,
+                    Some("Linear listener stopped"),
+                )
+                .await?;
+        }
+        result
+    }
+
+    async fn report(
+        &self,
+        source: Source,
+        state: &'static str,
+        error: Option<&'static str>,
+    ) -> io::Result<()> {
+        let health = Arc::clone(&self.health);
+        tokio::task::spawn_blocking(move || {
+            health_lock(&health)?.transition(source, state, error, now_ms() / 1000)
+        })
+        .await
+        .map_err(|_| invalid("source state writer stopped"))?
+    }
+
+    fn linear_router(self) -> Router {
         Router::new()
             .route("/linear", post(linear::receive))
             .with_state(self)

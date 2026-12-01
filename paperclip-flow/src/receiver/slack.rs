@@ -1,4 +1,4 @@
-use super::{Action, Event, Filter, Receiver, SlackConfig, Source, now_ms, trigger};
+use super::{Action, Event, Filter, Receiver, SlackConfig, Source, health, now_ms, token, trigger};
 use crate::paperclip::path_id;
 use futures_util::{SinkExt, StreamExt};
 use reqwest::{Client, StatusCode, Url};
@@ -35,17 +35,14 @@ enum SessionError {
     TokenRefused,
     Connection,
     Record,
+    State(io::Error),
 }
 
 pub(super) async fn serve(receiver: &Receiver) -> io::Result<()> {
-    let (Some(config), Some(token)) =
-        (
-            receiver.config.slack.as_ref(),
-            receiver.secrets.slack_app_token.as_deref().filter(|token| {
-                !token.is_empty() && token.bytes().all(|byte| byte.is_ascii_graphic())
-            }),
-        )
-    else {
+    let (Some(config), Some(token)) = (
+        receiver.config.slack.as_ref(),
+        token(receiver.secrets.slack_app_token.as_deref()),
+    ) else {
         return Ok(());
     };
     let client = trigger::http_client()?;
@@ -56,8 +53,9 @@ pub(super) async fn serve(receiver: &Receiver) -> io::Result<()> {
     let mut backoff = 1_000u64;
     loop {
         let started = Instant::now();
-        match session(receiver, config, token, &client, &peer).await {
+        match run_once(receiver, config, token, &client, &peer).await {
             Err(SessionError::TokenRefused) => return Ok(()),
+            Err(SessionError::State(error)) => return Err(error),
             Ok(()) | Err(SessionError::Connection | SessionError::Record) => (),
         }
         if started.elapsed() >= Duration::from_secs(30) {
@@ -85,6 +83,28 @@ fn reconnect_delay(max_ms: u64) -> Duration {
     Duration::from_millis(max_ms / 2 + u64::from(u16::from_ne_bytes(bytes)) % (max_ms / 2))
 }
 
+async fn run_once(
+    receiver: &Receiver,
+    config: &SlackConfig,
+    token: &str,
+    client: &Client,
+    peer: &Peer<'_>,
+) -> Result<(), SessionError> {
+    let result = session(receiver, config, token, client, peer).await;
+    let (state, error) = match &result {
+        Err(SessionError::State(_)) => return result,
+        Err(SessionError::TokenRefused) => (health::TOKEN_REFUSED, "Slack refused the app token"),
+        Err(SessionError::Record) => (health::DOWN, "Slack event could not be recorded"),
+        Err(SessionError::Connection) => (health::DOWN, "Socket Mode connection failed"),
+        Ok(()) => (health::DOWN, "Socket Mode connection closed"),
+    };
+    receiver
+        .report(Source::Slack, state, Some(error))
+        .await
+        .map_err(SessionError::State)?;
+    result
+}
+
 async fn session(
     receiver: &Receiver,
     config: &SlackConfig,
@@ -101,6 +121,10 @@ async fn session(
     if hello.is_none_or(|value| value["type"].as_str() != Some("hello")) {
         return Err(SessionError::Connection);
     }
+    receiver
+        .report(Source::Slack, health::LISTENING, None)
+        .await
+        .map_err(SessionError::State)?;
     while let Some(value) = next_json(&mut socket).await? {
         if value["type"].as_str() == Some("disconnect") {
             if value["reason"].as_str() == Some("warning") {
@@ -153,6 +177,8 @@ async fn connect(client: &Client, token: &str, peer: &Peer<'_>) -> Result<Socket
                 "invalid_auth"
                 | "not_authed"
                 | "token_revoked"
+                | "token_expired"
+                | "account_inactive"
                 | "missing_scope"
                 | "not_allowed_token_type",
             ) => SessionError::TokenRefused,
