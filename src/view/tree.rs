@@ -82,6 +82,8 @@ pub struct Chat {
     pub agents: Vec<Value>,
     pub all_chairs: Vec<Value>,
     pub last_activity: i64,
+    /// The start of the oldest session, so a continued chat keeps its place in the sidebar (ADR 0175).
+    pub started_at: i64,
     pub title: String,
     pub provider: Option<String>,
     pub is_running: Option<bool>,
@@ -403,6 +405,7 @@ fn chats(sessions: Vec<Value>, snapshot: &Value, owner: &OwnerChoices) -> (Vec<C
             })
             .unwrap();
         let key = oldest["id"].as_str().unwrap_or_default().to_owned();
+        let started_at = oldest["created_at"].as_i64().unwrap_or_default();
         let known = sessions
             .iter()
             .all(|s| snapshot["agents"][s["id"].as_str().unwrap_or_default()].is_array());
@@ -503,6 +506,7 @@ fn chats(sessions: Vec<Value>, snapshot: &Value, owner: &OwnerChoices) -> (Vec<C
             all_chairs,
             title,
             last_activity,
+            started_at,
             provider,
             is_running,
             status,

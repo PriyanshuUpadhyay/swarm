@@ -176,16 +176,7 @@ fn has_workspace_row(chats: usize) -> bool {
 
 /// Newest start first, so a new message does not move a row (ADR 0175).
 fn sort_chats(chats: &mut [Item<'_>]) {
-    chats.sort_by_cached_key(|(_, c)| (Reverse(started_at(c)), c.key.clone()));
-}
-
-/// The start of the chat's first session, so a continued chat keeps its place.
-fn started_at(chat: &Chat) -> i64 {
-    chat.sessions
-        .iter()
-        .filter_map(|s| s["created_at"].as_i64())
-        .min()
-        .unwrap_or_default()
+    chats.sort_by(|(_, a), (_, b)| b.started_at.cmp(&a.started_at).then(a.key.cmp(&b.key)));
 }
 
 fn prompt(chat: &Chat) -> Option<&str> {

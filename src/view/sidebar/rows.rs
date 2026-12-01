@@ -23,6 +23,7 @@ impl Projection<'_> {
             .or_default()
             .push(item.path.clone());
         }
+
         let mut detail = super::super::navigation::workspace_detail(p, w, owner, in_project, &ids);
         if w.missing {
             detail.push_str(" · folder missing");
@@ -39,6 +40,9 @@ impl Projection<'_> {
             self.now,
             self.cache,
         );
+        // The workspace's newest activity, which fields.rs already folds for the age field.
+        let newest = context.text.get("age").cloned();
+
         if owner.fields.workspace.iter().any(|f| f == "title") {
             let suffix = fields::count_text(w.chats.len(), "chat");
             let branch = detail
@@ -62,11 +66,8 @@ impl Projection<'_> {
                     .iter()
                     .flat_map(|(_, c)| c.agents.iter().map(AgentStatus::agent)),
             ),
-            age: chats
-                .iter()
-                .map(|(_, c)| c.last_activity)
-                .max()
-                .map(|at| age(at, self.now)),
+            age: newest,
+
             help: format!(
                 "{} · {}\n{}",
                 super::super::navigation::project_title(p, owner),
@@ -79,6 +80,7 @@ impl Projection<'_> {
             new_chat_enabled: w.can_start_chat(archived),
             starts_chat_worktree: w.hub_main,
             fields: context.with_status(status).values(&owner.fields.workspace),
+
             selection: Some(Selection {
                 workspace: w.path.clone(),
                 chat: None,
@@ -218,6 +220,7 @@ impl Projection<'_> {
                 detail: format!("· {role}"),
                 status: Some(status),
                 help: format!("{name} · {role}"),
+
                 pinned: self.owner.pinned.contains(&w.path),
                 archived: self.owner.archived.contains(&w.path),
                 dimmed: matches!(status, AgentStatus::Done | AgentStatus::Ended),
