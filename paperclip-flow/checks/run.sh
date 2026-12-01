@@ -7,8 +7,7 @@ REPO="$(realpath "$CHECKS/../..")"
 ROOT="$REPO/tmp/stage0"
 NODE_HOME="${STAGE0_NODE_HOME:-$HOME/.local/share/mise/installs/node/24/bin}"
 NODE="$NODE_HOME/node"
-SYS="$NODE_HOME:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-LIVE_HOME="$HOME"
+SYS="/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 STAGE0="$REPO/paperclip-flow/target/debug/stage0"
 
 API_PORT=33561
@@ -30,6 +29,7 @@ case "${1:-}" in
     ''|-*) usage >&2; exit 2 ;;
 esac
 
+LIVE_HOME="$(realpath "$HOME")"
 mkdir -p "$ROOT"/{home,config,cache,share,state,run,tmp,npm-cache,out,work}
 ROOT="$(realpath "$ROOT")"
 DATA="$ROOT/data"
@@ -43,7 +43,7 @@ RUN_LOG_BASE_PATH="$INSTANCE/data/run-logs"
 PIDFILE="$ROOT/run/paperclip.pid"
 server=("$NODE" "$PC" run -d "$DATA" -c "$CONFIG")
 
-isol=(/usr/bin/env -i PATH="$SYS" HOME="$ROOT/home" XDG_CONFIG_HOME="$ROOT/config"
+isol=(/usr/bin/env -i HOME="$ROOT/home" XDG_CONFIG_HOME="$ROOT/config"
     XDG_CACHE_HOME="$ROOT/cache" XDG_DATA_HOME="$ROOT/share"
     XDG_STATE_HOME="$ROOT/state" XDG_RUNTIME_DIR="$ROOT/run" TMPDIR="$ROOT/tmp"
     npm_config_cache="$ROOT/npm-cache" npm_config_userconfig="$ROOT/npmrc"
@@ -53,26 +53,28 @@ isol=(/usr/bin/env -i PATH="$SYS" HOME="$ROOT/home" XDG_CONFIG_HOME="$ROOT/confi
     PAPERCLIP_HOME="$DATA" RUN_LOG_BASE_PATH="$RUN_LOG_BASE_PATH"
     HEARTBEAT_SCHEDULER_ENABLED=true HEARTBEAT_SCHEDULER_INTERVAL_MS="$SCHEDULER_INTERVAL_MS")
 
-sandbox=("${isol[@]}" /usr/bin/sandbox-exec -D "STAGE0_ROOT=$ROOT"
+sandbox=(/usr/bin/sandbox-exec -D "STAGE0_ROOT=$ROOT"
     -D "LIVE_PAPERCLIP=$LIVE_HOME/.paperclip" -D "LIVE_CONFIG=$LIVE_HOME/.config")
 PROFILE="$CHECKS/loopback.sb"
-loop=("${sandbox[@]}" -D "MODE=run" -D "API_ADDRESS=localhost:$API_PORT" -D "POSTGRES_ADDRESS=localhost:$POSTGRES_PORT"
+loop=("${isol[@]}" PATH="$NODE_HOME:$SYS" "${sandbox[@]}" -D "MODE=run"
+    -D "API_ADDRESS=localhost:$API_PORT" -D "POSTGRES_ADDRESS=localhost:$POSTGRES_PORT"
     -D "MCP_ADDRESS=localhost:$MCP_PORT" -D "TELEMETRY_ADDRESS=localhost:$TELEMETRY_PORT"
     -D "SPARE_ADDRESS=localhost:$SPARE_PORT" -f "$PROFILE")
 
 install() (
     if [[ ! -f "$PC" ]]; then
-        local version live_home node_bin node_tree
+        local version node_bin node_tree
         version="$(<"$CHECKS/paperclip-version")"
-        live_home="$(realpath "$LIVE_HOME")"
         node_bin="$(realpath "$NODE_HOME")"
         node_tree="$(dirname "$node_bin")"
-        if [[ "$live_home/" == "${node_tree%/}/"* ]]; then
+
+        if [[ "$LIVE_HOME/" == "${node_tree%/}/"* ]]; then
             echo 'The Node install tree must not contain the live home.' >&2
             exit 1
         fi
-        local npm_sandbox=("${sandbox[@]}" -D "MODE=install" -D "LIVE_HOME=$live_home"
-            -D "NODE_TREE=$node_tree" -f "$PROFILE")
+
+        local npm_sandbox=("${isol[@]}" PATH="$node_bin:$SYS" "${sandbox[@]}"
+            -D "MODE=install" -D "LIVE_HOME=$LIVE_HOME" -D "NODE_TREE=$node_tree" -f "$PROFILE")
         cd "$ROOT"
         "${npm_sandbox[@]}" "$node_bin/npm" install --prefix "$ROOT/install" --no-audit --no-fund \
             "paperclipai@$version" >"$ROOT/out/install.log" 2>&1
