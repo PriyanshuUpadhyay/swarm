@@ -86,11 +86,11 @@ Acceptance: <a short list of criteria, each a start state, an action, and an exp
   (the questions the result answers), and `Not covered:`.
 
 Before the round, check each kind of direction-changing choice: accepted behavior, a public
-surface, data or state ownership, a dependency or substrate, failure policy (timeouts, retries,
-partial success), blast radius (which other callers get the change), rollout order, downstream
-callers, and an irreversible action. When at least one choice is open on a code task, show the
-check under the block as one line per kind: `settled by <source>` or the number of its question.
-Ask each open one with its default. A research, review, or explain run shows no such list,
+surface, data or state ownership (who writes it, and what two runs at the same time do to it), a
+dependency or substrate, failure policy (timeouts, retries, partial success), blast radius (which
+other callers get the change), rollout order, downstream callers, and an irreversible action. When
+at least one choice is open on a code task, show the check under the block as one line per kind:
+`settled by <source>` or the number of its question. Ask each open one with its default. A research, review, or explain run shows no such list,
 because the kinds are about code. When an open choice depends on a project or code to copy and
 the repository has no precedent, ask for one.
 
@@ -146,14 +146,19 @@ Not built: nothing beyond the request
 ```
 
 Quote `Acceptance:` from the task text when it states a result; write one criterion in your own
-words, marked `(assumption)`, when it states none. The owner's approval of the behavior list accepts the block.
+words, marked `(assumption)`, when it states none. The `(assumption)` mark on this block is a
+statement. It gets no number and no question, and the reply does not ask the owner to confirm or
+accept the block. When the small task has one behavior, the same reply shows the block, that
+behavior, and its first chunk. The owner's `approve` of the chunk accepts all three. With more than
+one behavior, the owner's approval of the behavior list accepts the block.
 
 ## Plan first, short
 
 Write 1-7 behaviors, each one testable sentence in dependency order. Each behavior names the
 A-numbers it comes from (or `request`) and the command or click that proves it. Show the `default`
 answers in one block above the list. A behavior is one thing the user can see work, so its usage text, help line, and test go
-with it, not into a later behavior. Show the list inline in the chat and wait for the user's approval or edits; the copy in the
+with it, not into a later behavior. Show the list inline in the chat and wait for the user's approval or edits (a small task with one
+behavior does not wait here; see "Small task"); the copy in the
 task file is a record, not the reply. No design essay, no option survey.
 
 When an `implement` run calls this skill for its build step, take the behaviors from the done-when

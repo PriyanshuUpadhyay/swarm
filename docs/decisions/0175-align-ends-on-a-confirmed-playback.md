@@ -44,6 +44,9 @@ An agent-written block can lead to a passive `yes`. The `assumption` mark and th
 A plan that was approved before this change, with no `## Align` section or no `Playback` row, is
 refused by `start_plan.py` until the plan gets them and a new approval.
 The small form needs no owner confirmation, so the plan page is the guard for it (owner accepted, 2026-12-01).
+The 2026-12-01 eval showed that the new rule won `hidden-choices` on three families. It lost
+`one-chunk-with-align` to the baseline on three families (`skills/kit/skills/pair-programming/evals/results.md`).
+Two changes came from it. A small task with one behavior shows the block, the behavior, and its first chunk in one reply, and the `approve` of the chunk accepts all three. The state-ownership kind now asks what two runs at the same time do to a shared file.
 
 ## Confirmation
 
