@@ -100,7 +100,11 @@ mod tests {
 
         let result = guard_outcomes(&root);
         fs::remove_dir_all(root)?;
-        let (rejects_server, rejects_empty, rejects_run_log) = result?;
+        let (rejects_driver, rejects_server, rejects_empty, rejects_run_log) = result?;
+        assert!(
+            rejects_driver,
+            "missed a raw credential in a nested driver log"
+        );
         assert!(rejects_server);
         assert!(
             rejects_run_log,
@@ -110,14 +114,15 @@ mod tests {
         Ok(())
     }
 
-    fn guard_outcomes(root: &Path) -> io::Result<(bool, bool, bool)> {
+    fn guard_outcomes(root: &Path) -> io::Result<(bool, bool, bool, bool)> {
         let out = out_dir(root);
+        let driver = out.join("driver");
         let server = root.join("server");
         let run_logs = root.join("run-logs");
         let company = "company";
         let agent = run_logs.join(company).join("agent");
         let old_agent = run_logs.join("previous-company/agent");
-        for dir in [&out, &server, &agent, &old_agent] {
+        for dir in [&driver, &server, &agent, &old_agent] {
             fs::create_dir_all(dir)?;
         }
         let scan = || scan_logs(&out, &server, &run_logs, Some(company));
@@ -130,10 +135,20 @@ mod tests {
         fs::write(&run_file, "redacted")?;
         assert_eq!(scan()?, (0, 1, 2, 1));
 
+        let driver_file = driver.join("agent.log");
+        fs::write(&driver_file, &keys()[0])?;
+        let rejects_driver = scan().is_err();
+        fs::remove_file(driver_file)?;
+
         fs::write(&server_file, &keys()[0])?;
         let rejects_server = scan().is_err();
         fs::write(&server_file, "redacted")?;
         fs::write(run_file, &keys()[0])?;
-        Ok((rejects_server, rejects_empty, scan().is_err()))
+        Ok((
+            rejects_driver,
+            rejects_server,
+            rejects_empty,
+            scan().is_err(),
+        ))
     }
 }
