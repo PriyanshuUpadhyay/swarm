@@ -56,19 +56,28 @@ isol=(/usr/bin/env -i PATH="$SYS" HOME="$ROOT/home" XDG_CONFIG_HOME="$ROOT/confi
 sandbox=("${isol[@]}" /usr/bin/sandbox-exec -D "STAGE0_ROOT=$ROOT"
     -D "LIVE_PAPERCLIP=$LIVE_HOME/.paperclip" -D "LIVE_CONFIG=$LIVE_HOME/.config")
 PROFILE="$CHECKS/loopback.sb"
-npm_sandbox=("${sandbox[@]}" -D "MODE=install" -f "$PROFILE")
 loop=("${sandbox[@]}" -D "MODE=run" -D "API_ADDRESS=localhost:$API_PORT" -D "POSTGRES_ADDRESS=localhost:$POSTGRES_PORT"
     -D "MCP_ADDRESS=localhost:$MCP_PORT" -D "TELEMETRY_ADDRESS=localhost:$TELEMETRY_PORT"
     -D "SPARE_ADDRESS=localhost:$SPARE_PORT" -f "$PROFILE")
 
-install() {
+install() (
     if [[ ! -f "$PC" ]]; then
-        local version
+        local version live_home node_bin node_tree
         version="$(<"$CHECKS/paperclip-version")"
-        "${npm_sandbox[@]}" "$NODE_HOME/npm" install --prefix "$ROOT/install" --no-audit --no-fund \
+        live_home="$(realpath "$LIVE_HOME")"
+        node_bin="$(realpath "$NODE_HOME")"
+        node_tree="$(dirname "$node_bin")"
+        if [[ "$live_home/" == "${node_tree%/}/"* ]]; then
+            echo 'The Node install tree must not contain the live home.' >&2
+            exit 1
+        fi
+        local npm_sandbox=("${sandbox[@]}" -D "MODE=install" -D "LIVE_HOME=$live_home"
+            -D "NODE_TREE=$node_tree" -f "$PROFILE")
+        cd "$ROOT"
+        "${npm_sandbox[@]}" "$node_bin/npm" install --prefix "$ROOT/install" --no-audit --no-fund \
             "paperclipai@$version" >"$ROOT/out/install.log" 2>&1
     fi
-}
+)
 
 server_pid() {
     local pid cmd

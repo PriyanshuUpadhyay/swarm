@@ -18,6 +18,14 @@
         (deny mach-lookup (global-name "com.apple.securityd")
             (global-name "com.apple.securityd.xpc") (global-name "com.apple.trustd"))))
 
+(if (equal? (param "MODE") "install")
+    (begin
+        (deny file-read* (subpath (param "LIVE_HOME")))
+        (allow file-read* (subpath (param "STAGE0_ROOT")) (subpath (param "NODE_TREE")))
+        ;; Node stats parent directories to resolve npm's entry path.
+        (allow file-read-metadata
+            (path-ancestors (param "STAGE0_ROOT")) (path-ancestors (param "NODE_TREE")))))
+
 (deny file-write*)
 (allow file-write* (subpath (param "STAGE0_ROOT")) (literal "/dev/null"))
 (deny file-read* (subpath (param "LIVE_PAPERCLIP")) (subpath (param "LIVE_CONFIG")))
