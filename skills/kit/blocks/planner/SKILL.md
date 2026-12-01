@@ -115,7 +115,7 @@ Step: `04-report`
 
 ## Align
 
-Align: no open choice in the nine kinds
+Align: no open question
 Acceptance: the report answers both questions with links (assumption)
 Not built: nothing beyond the request
 
