@@ -311,7 +311,7 @@ function NewChatComposer({ app, initial, place: firstPlace, text: firstText, run
             {slash.open && slash.menu && <SlashMenu id={slash.listId} menu={slash.menu} rows={slash.rows} current={slash.current} list={slash.shownList} below select={slash.setSelected} choose={insert} />}
           </div>
           <div className="relative">
-          <div className="flex flex-wrap items-center gap-1.5 text-sm">
+          <div className="flex items-center gap-1.5 text-sm">
             <Chip testid="chip-project" on={menu === "project"} title="Project (⌘↑ ⌘↓ change it, ⌘P lists)" onClick={() => setMenu((m) => (m === "project" ? null : "project"))}>
               {target.title}
             </Chip>
@@ -323,15 +323,10 @@ function NewChatComposer({ app, initial, place: firstPlace, text: firstText, run
               {profile ? `${profile.name} · ` : ""}
               {runText}
             </Chip>
-            <div className="ml-auto flex items-center gap-1.5">
-              <span className="whitespace-nowrap text-xs text-muted-foreground">
-                <Kbd>⌘↵</Kbd> start · <Kbd>↵</Kbd> new line · <Kbd>⌘↑↓</Kbd> project{overlay ? <> · <Kbd>Esc</Kbd> close</> : null}
-              </span>
-              <Button type="button" size="sm" data-testid="new-chat-start" disabled={!ready} onClick={() => void send()}>
-                {sending && <LoaderCircleIcon className="animate-spin motion-reduce:animate-none" />}
-                Start chat
-              </Button>
-            </div>
+            <Button type="button" size="sm" className="ml-auto shrink-0" data-testid="new-chat-start" disabled={!ready} onClick={() => void send()}>
+              {sending && <LoaderCircleIcon className="animate-spin motion-reduce:animate-none" />}
+              Start chat
+            </Button>
           </div>
           {(menu === "project" || menu === "run" || (menu === "place" && target.git)) && (
             <div className={menu === "run" ? "absolute top-full right-0 left-0 z-20 mt-1" : "absolute top-full right-0 left-0 z-20 mt-1 rounded-xl border border-menu-border bg-popover p-2 text-popover-foreground shadow-2"}>
@@ -368,6 +363,9 @@ function NewChatComposer({ app, initial, place: firstPlace, text: firstText, run
           )}
           </div>
         </div>
+        <p data-testid="new-chat-keys" className="px-3 text-xs text-muted-foreground">
+          <Kbd>⌘↵</Kbd> start · <Kbd>↵</Kbd> new line · <Kbd>⌘↑↓</Kbd> project{overlay ? <> · <Kbd>Esc</Kbd> close</> : null}
+        </p>
         <PreviewCard target={target} place={place} worktree={worktree} preview={preview} />
       </div>
     </div>
