@@ -239,7 +239,7 @@ fn lock_state(state: &Path, deadline: Instant) -> io::Result<fs::File> {
     lock::exclusive(&state.join(LOCK_FILE), deadline)
 }
 
-fn read_entries(state: &Path) -> io::Result<Vec<Entry>> {
+pub(crate) fn read_entries(state: &Path) -> io::Result<Vec<Entry>> {
     list(state)?.into_iter().map(Entry::try_from).collect()
 }
 

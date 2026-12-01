@@ -66,6 +66,8 @@ pub(super) fn start(
     let app = Arc::new(Server {
         sources: source_backend::Sources::default(),
         root,
+        #[cfg(test)]
+        flow_clock: None,
         port,
         ui: record.is_some(),
         token,
@@ -171,6 +173,7 @@ pub(super) fn router(app: App) -> Router {
         .route("/api/changes/file", get(panel_read))
         .route("/api/pr", get(panel_read))
         .route("/api/issues", get(panel_read))
+        .route("/api/flow", get(flow::read))
         .route("/api/usage", get(usage_read))
         .route("/api/usage/refresh", post(usage_refresh))
         .route("/api/hud", get(hud_read).post(hud_write))

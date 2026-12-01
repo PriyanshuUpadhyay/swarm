@@ -47,6 +47,8 @@ fn error(status: StatusCode, message: &str) -> ApiError {
 
 struct Server {
     root: PathBuf,
+    #[cfg(test)]
+    flow_clock: Option<(u64, u64)>,
     sources: source_backend::Sources,
     port: u16,
     /// A `swarm ui` server, which writes its record; only it can restart on a new build.
@@ -282,6 +284,8 @@ use coordinator::*;
 
 mod events;
 use events::*;
+
+mod flow;
 
 mod follow;
 use follow::*;

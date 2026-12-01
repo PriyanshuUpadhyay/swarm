@@ -158,6 +158,7 @@ impl Fixture {
         let app = Arc::new(Server {
             sources,
             root,
+            flow_clock: None,
             port: 1,
             ui: true,
             token: "test".into(),

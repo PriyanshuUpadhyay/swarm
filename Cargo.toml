@@ -7,6 +7,7 @@ description = "Message bus and pane control for a tree of agent CLIs"
 repository = "https://github.com/PriyanshuUpadhyay/swarm"
 
 [dependencies]
+paperclip-flow = { path = "paperclip-flow", optional = true }
 markdown = { version = "=1.0.0", path = "vendor/markdown-1.0.0" }
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
@@ -25,4 +26,4 @@ vt100 = "0.16"
 
 [features]
 # `swarm serve`, the local HTTP server for the web UI. Off by default, so hook calls keep a small CLI.
-serve = ["dep:axum", "dep:tokio", "dep:tokio-stream", "dep:portable-pty"]
+serve = ["dep:axum", "dep:tokio", "dep:tokio-stream", "dep:portable-pty", "dep:paperclip-flow"]
