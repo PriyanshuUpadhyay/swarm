@@ -328,7 +328,7 @@ impl Fixture {
         ))
     }
 
-    pub(super) fn needs(&self, issue: &str, run: &str) -> Result<bool> {
+    pub(super) fn needs(&self, issue: &str, run: &str, kind: Option<&str>) -> Result<bool> {
         let output = Command::new(self.bin.join("flow-watchdog"))
             .env_clear()
             .arg(cli::STATE_DIR)
@@ -336,14 +336,22 @@ impl Fixture {
             .arg(cli::LIST)
             .output()?;
         check(output.status.success(), "flow-watchdog list failed")?;
-        let rows = String::from_utf8_lossy(&output.stdout);
-        let found = rows
-            .lines()
-            .any(|row| row.contains(issue) && row.contains(run));
-        if found {
-            log(format!("flow-watchdog list: {rows}"))?;
+        let rows = std::str::from_utf8(&output.stdout).map_err(io::Error::other)?;
+        for line in rows.lines() {
+            let row: Value = serde_json::from_str(line).map_err(io::Error::other)?;
+            if row["issue_id"] == issue
+                && row["run_id"] == run
+                && kind.is_none_or(|kind| row["kind"] == kind)
+            {
+                log(format!("flow-watchdog list: {row}"))?;
+                return Ok(true);
+            }
         }
-        Ok(found)
+        Ok(false)
+    }
+
+    pub(super) fn settled(&self, run: &str) -> Result<Option<Value>> {
+        runfile::read_settled(&runfile::path(&self.scratch, run)?)
     }
 
     pub(super) fn starts(&self, run: &str) -> Result<usize> {
@@ -425,14 +433,25 @@ impl Fixture {
         for entry in entries {
             let run = entry.and_then(|entry| {
                 let path = entry.path();
-                if runfile::is_active(&path) || runfile::is_settled(&path) {
-                    RunFile::read(&path).map(Some)
-                } else {
-                    Ok(None)
+                if !runfile::is_active(&path) {
+                    return Ok(None);
                 }
+                let guard = runfile::LockedRun::acquire(path.clone())?;
+                if guard.settled()?.is_some() {
+                    return Ok(None);
+                }
+                let Some(record) = guard.active()? else {
+                    return Ok(None);
+                };
+                let run = RunFile::from_json(&record)?;
+                check(
+                    runfile::path(&self.scratch, &run.run_id)? == path,
+                    "unexpected run record identity",
+                )?;
+                Ok(Some((run, guard)))
             });
 
-            let run = match run {
+            let (run, _guard) = match run {
                 Ok(Some(run)) => run,
                 Ok(None) => continue,
                 Err(e) => {

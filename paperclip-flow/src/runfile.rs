@@ -231,14 +231,7 @@ impl LockedRun {
     }
 
     pub fn settled(&self) -> io::Result<Option<Value>> {
-        let record = read_record(&settled(&self.path))?;
-        if record
-            .as_ref()
-            .is_some_and(|value| !value["settled"].is_object())
-        {
-            return Err(invalid(INVALID_RUN_FILE));
-        }
-        Ok(record)
+        read_settled(&self.path)
     }
 
     pub fn stop_claimed(&self, state: &Path, run_id: &str) -> io::Result<bool> {
@@ -325,10 +318,20 @@ pub(crate) fn later_cmd_start(state: &Path, issue_id: &str, older_run_id: &str) 
         .map(|(_, run_id)| run_id)
 }
 
+pub fn read_settled(active: &Path) -> io::Result<Option<Value>> {
+    let record = read_record(&settled(active))?;
+    if record
+        .as_ref()
+        .is_some_and(|value| !value["settled"].is_object())
+    {
+        return Err(invalid(INVALID_RUN_FILE));
+    }
+    Ok(record)
+}
+
 fn canonical_record(active: &Path) -> Option<Value> {
-    match read_record(&settled(active)).ok()? {
-        Some(record) if record["settled"].is_object() => Some(record),
-        Some(_) => None,
+    match read_settled(active).ok()? {
+        Some(record) => Some(record),
         None => read_record(active).ok()?,
     }
 }

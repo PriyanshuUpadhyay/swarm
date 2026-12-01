@@ -42,7 +42,7 @@ fn recover_kill(f: &Fixture, active: &RunFile) -> Result<()> {
         "Needs you entry and empty agent process group",
         || {
             Ok(
-                (group_gone(active.pgid)? && f.needs(&active.issue_id, &active.run_id)?)
+                (group_gone(active.pgid)? && f.needs(&active.issue_id, &active.run_id, None)?)
                     .then_some(()),
             )
         },
@@ -245,13 +245,28 @@ fn no_repeat(f: &Fixture, issue: &str) -> Result<()> {
 }
 
 fn exit0(f: &Fixture, issue: &str) -> Result<()> {
-    wait(30, "successful wrapper run and done issue", || {
+    let run = wait(30, "successful wrapper run and done issue", || {
         let rows = f.runs(issue, false)?;
         check(rows.len() <= 1, "Paperclip began a repair run")?;
-        Ok((rows.first().is_some_and(|r| r["status"] == "succeeded")
-            && f.state(issue, false)?[issue::STATUS] == issue::DONE)
-            .then_some(()))
+        if let Some(row) = rows.first()
+            && row["status"] == "succeeded"
+            && f.state(issue, false)?[issue::STATUS] == issue::DONE
+        {
+            return text(row, "id").map(Some);
+        }
+        Ok(None)
     })?;
+    let record = f
+        .settled(&run)?
+        .ok_or_else(|| io::Error::other("missing settled run"))?;
+    check(
+        record["issue_id"] == issue
+            && record["workspace"] == json!(fs::canonicalize(&f.scratch)?)
+            && record["settled"]["outcome"] == "done"
+            && record["settled"]["command_result"] == "exit 0"
+            && record["settled"]["paperclip_status"] == "done",
+        "unexpected success result in retained run record",
+    )?;
 
     no_repeat(f, issue)?;
     check(
@@ -293,10 +308,12 @@ fn hang(f: &Fixture, issue: &str) -> Result<()> {
     let active = f.active(issue)?;
     wait(
         RECOVERY_WAIT_SECS,
-        "wrapper timeout, blocked issue and empty process group",
+        "wrapper timeout, blocked issue, Needs you entry and empty process group",
         || {
             Ok((f.state(issue, false)?[issue::STATUS] == issue::BLOCKED
                 && group_gone(active.pgid)?
+                && f.needs(issue, &active.run_id, Some("failed"))?
+                && f.settled(&active.run_id)?.is_some()
                 && !array(&f.comments(issue, false)?)?.is_empty())
             .then_some(()))
         },
@@ -315,10 +332,14 @@ fn hang(f: &Fixture, issue: &str) -> Result<()> {
         "expected one comment that names the time limit",
     )?;
 
-    let entry = f.needs(issue, &active.run_id)?;
-    log(format!(
-        "Needs you entry: {entry} (required when an API call fails; not required when the wrapper settles successfully)"
-    ))
+    let record = f
+        .settled(&active.run_id)?
+        .ok_or_else(|| io::Error::other("missing settled run"))?;
+    check(
+        record["settled"]["outcome"] == "blocked"
+            && record["settled"]["paperclip_status"] == "blocked",
+        "timed-out run did not retain a blocked result",
+    )
 }
 
 fn restart(server: &mut Server, f: &Fixture, issue: &str) -> Result<()> {
@@ -339,7 +360,7 @@ fn restart(server: &mut Server, f: &Fixture, issue: &str) -> Result<()> {
     )?;
 
     let run = get(&f.board, &path, true)?;
-    let watchdog = f.needs(issue, &active.run_id)?;
+    let watchdog = f.needs(issue, &active.run_id, None)?;
     let comments = array(&f.comments(issue, true)?)?.len();
 
     let terminator = if run["errorCode"] == "server_shutdown_interrupted" {
