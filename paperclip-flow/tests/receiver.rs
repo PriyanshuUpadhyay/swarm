@@ -11,6 +11,8 @@ use std::{
 };
 use tokio::{net::TcpListener, task::JoinHandle};
 
+#[path = "receiver/stop.rs"]
+mod stop;
 #[path = "receiver/wake.rs"]
 mod wake;
 

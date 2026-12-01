@@ -179,7 +179,12 @@ fn now_ms() -> u64 {
     .unwrap_or(u64::MAX)
 }
 
+fn is_stopped(state: &Path) -> bool {
+    !matches!(fs::symlink_metadata(state.join("stopped.json")), Err(error) if error.kind() == io::ErrorKind::NotFound)
+}
+
 fn process_record(
+    state: &Path,
     journal: &mut Journal,
     mut event: Event,
     trigger: Option<&Trigger>,
@@ -189,6 +194,9 @@ fn process_record(
     if journal.has_delivery(&event) {
         event.duplicate = true;
         event.result = EventResult::Duplicate;
+    } else if event.verified && is_stopped(state) {
+        event.filter = None;
+        event.result = EventResult::IgnoredStopped;
     } else if event.filter == Some(Filter::Pass) {
         match journal.binding(&event) {
             Some(Binding::Run { routine, issue }) => {
@@ -204,7 +212,9 @@ fn process_record(
                 if let Some(trigger) = trigger {
                     event.result = EventResult::Waking;
                     journal.append(&event)?;
-                    if Instant::now() >= deadline {
+                    if is_stopped(state) {
+                        event.result = EventResult::IgnoredStopped;
+                    } else if Instant::now() >= deadline {
                         event.result = EventResult::WakeFailed;
                         event.error = Some("delivery deadline elapsed before wake".into());
                     } else {
@@ -252,14 +262,21 @@ impl Receiver {
         let mut journal = Journal::open(state)?;
         let (events, mut records) = mpsc::channel::<Record>(32);
         let runtime = Handle::current();
+        let state = state.to_path_buf();
         tokio::task::spawn_blocking(move || {
             while let Some((event, deadline, reply)) = records.blocking_recv() {
                 if Instant::now() >= deadline {
                     let _ = reply.send(Err(io::ErrorKind::TimedOut.into()));
                     continue;
                 }
-                let result =
-                    process_record(&mut journal, event, trigger.as_ref(), &runtime, deadline);
+                let result = process_record(
+                    &state,
+                    &mut journal,
+                    event,
+                    trigger.as_ref(),
+                    &runtime,
+                    deadline,
+                );
                 let failed = result.is_err();
                 let _ = reply.send(result);
                 if failed {
