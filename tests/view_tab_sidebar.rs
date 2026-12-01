@@ -291,3 +291,35 @@ fn every_chat_shows_in_the_sidebar_whether_or_not_its_tab_is_open() {
     choices::apply(&mut owner, &mut state, &tree, op, 1).unwrap();
     assert_eq!(rows(&owner, &state), before);
 }
+
+#[test]
+fn an_open_old_chat_shows_and_moves_no_other_row() {
+    use swarm::view::tree;
+    // At this time "new" is recent and "old" is older than seven days, so only "new" is active.
+    let now = 1_000_000;
+    let snap = folder_snapshot(
+        vec![
+            session("new", "/repo", now - 10),
+            session("old", "/repo", 1),
+        ],
+        json!({}),
+    );
+
+    let mut owner = OwnerChoices::default();
+    owner.project_paths.push("/repo".into());
+    let tree = tree::build(&snap, &owner);
+    let state = ViewState {
+        selected_workspace: Some("/repo".into()),
+        selected_chats: [("/repo".into(), "old".into())].into(),
+        ..Default::default()
+    };
+
+    // The open chat takes its start-order place, and no workspace row comes in (ADR 0175).
+    let rows = tree::sections(&tree, &owner, &state, false, now, &BTreeMap::new())
+        .remove(0)
+        .rows;
+    assert_eq!(
+        rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+        ["chat:new", "chat:old"]
+    );
+}
