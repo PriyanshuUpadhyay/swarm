@@ -82,11 +82,11 @@ mod tests {
             let (tx, rx) = mpsc::channel();
             let state = &state;
             scope.spawn(move || {
-                let started = Instant::now() - Duration::from_secs(10);
+                let started = Instant::now() - (LOCK_WAIT - Duration::from_millis(200));
                 tx.send(append_started(state, "issue", "run", "needs help", started))
                     .ok();
             });
-            let result = rx.recv_timeout(Duration::from_millis(500));
+            let result = rx.recv_timeout(Duration::from_millis(800));
             drop(held);
             result
         });
