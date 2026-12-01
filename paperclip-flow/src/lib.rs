@@ -43,6 +43,7 @@ pub mod lock;
 pub mod needs;
 pub mod page;
 pub mod paperclip;
+pub mod receiver;
 pub mod runfile;
 
 use serde_json::Value;

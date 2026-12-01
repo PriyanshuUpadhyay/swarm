@@ -1,0 +1,15 @@
+{
+  "routine_trigger_id": "example-trigger",
+  "paperclip_api_url": "http://127.0.0.1:1",
+  "linear": {
+    "organization_id": "example-org",
+    "team_id": "example-team",
+    "trigger_label_id": "example-label",
+    "closed_state_ids": ["example-done"],
+    "canceled_state_ids": ["example-canceled"]
+  },
+  "slack": {
+    "workspace_id": "TEXAMPLE",
+    "channel_ids": ["CEXAMPLE"]
+  }
+}
