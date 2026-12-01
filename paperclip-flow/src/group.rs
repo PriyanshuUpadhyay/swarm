@@ -354,21 +354,26 @@ fn process(pid: i32) -> io::Result<Option<Process>> {
         .and_then(|value| value.parse().ok())
         .ok_or_else(invalid)?;
 
-    if BOOT.get().is_none() {
-        let boot = std::fs::read_to_string("/proc/stat")?
-            .lines()
-            .find_map(|line| line.strip_prefix("btime "))
-            .and_then(|value| value.parse().ok())
-            .ok_or_else(invalid)?;
-        // SAFETY: _SC_CLK_TCK is a valid sysconf selector, with no pointers involved.
-        let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
-        if ticks <= 0 {
-            return Err(invalid());
-        }
-        let _ = BOOT.set((boot, ticks as u64));
-    }
+    let (boot, ticks) = match BOOT.get() {
+        Some(&pair) => pair,
+        None => {
+            let boot = std::fs::read_to_string("/proc/stat")?
+                .lines()
+                .find_map(|line| line.strip_prefix("btime "))
+                .and_then(|value| value.parse().ok())
+                .ok_or_else(invalid)?;
+            // SAFETY: _SC_CLK_TCK is a valid sysconf selector, with no pointers involved.
+            let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+            if ticks <= 0 {
+                return Err(invalid());
+            }
 
-    let (boot, ticks) = BOOT.get().copied().ok_or_else(invalid)?;
+            let pair = (boot, ticks as u64);
+            let _ = BOOT.set(pair);
+            pair
+        }
+    };
+
     let start_unix_secs = boot + start_marker / ticks;
     let start_marker = start_unix_secs * 1_000_000 + start_marker % ticks * 1_000_000 / ticks;
     Ok(Some(Process {

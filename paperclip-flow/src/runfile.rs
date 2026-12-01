@@ -117,6 +117,7 @@ impl RunFile {
                 .ok_or_else(invalid_field)
         };
         let integer = |name| data[name].as_u64().ok_or_else(invalid_field);
+
         let mut group_members = Vec::new();
         if let Some(members) = data.get(field::GROUP_MEMBERS) {
             for member in members.as_array().ok_or_else(invalid_field)? {
