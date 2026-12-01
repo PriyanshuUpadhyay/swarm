@@ -346,6 +346,7 @@ fn an_open_chat_joins_its_worktree_below_the_workspace_row() {
         chat["last_message_at"] = json!(now - 10);
         sessions.push(chat);
     }
+
     let tree = tree::build(&snapshot(sessions, json!({})), &owner());
     let state = ViewState {
         selected_workspace: Some("/repo/wt/feature".into()),
@@ -411,9 +412,51 @@ fn a_chat_opened_while_unread_keeps_its_project_in_view() {
         workspace: workspace.into(),
         chat: chat.into(),
     };
+
     for op in [open.clone(), select.clone(), close, open, select] {
         choices::apply(&mut owner, &mut state, &tree, op, now).unwrap();
         let sections = tree::sections(&tree, &owner, &state, false, now, &BTreeMap::new());
         assert_eq!(sections[0].id, "project:folder:/repo");
     }
+}
+
+#[test]
+fn an_open_chat_alone_in_view_of_its_worktree_gets_no_workspace_row() {
+    use swarm::view::tree;
+    // Five new chats on main fill the cut, so the active "a1" and "a2" on feature fold.
+    let now = 1_000_000;
+    let mut sessions: Vec<_> = (1..=5)
+        .map(|i| session(&format!("b{i}"), "/repo/wt/main", now - 100 + i))
+        .collect();
+    sessions.push(session("x", "/repo/wt/feature", 300));
+    for (id, at) in [("a1", 100), ("a2", 50)] {
+        let mut chat = session(id, "/repo/wt/feature", at);
+        chat["last_message_at"] = json!(now - 10);
+        sessions.push(chat);
+    }
+
+    let tree = tree::build(&snapshot(sessions, json!({})), &owner());
+    let state = ViewState {
+        selected_workspace: Some("/repo/wt/feature".into()),
+        selected_chats: [("/repo/wt/feature".into(), "x".into())].into(),
+        ..Default::default()
+    };
+
+    // "x" is a plain row with the worktree marks, and no feature row comes in (ADR 0175).
+    let rows = tree::sections(&tree, &owner(), &state, false, now, &BTreeMap::new());
+    let rows = &rows[0].rows;
+    assert_eq!(
+        rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+        [
+            "/repo/wt/main",
+            "chat:b5",
+            "chat:b4",
+            "chat:b3",
+            "chat:b2",
+            "chat:b1",
+            "chat:x",
+            "more:project:/repo"
+        ]
+    );
+    assert!(rows[6].stands_for_workspace && rows[6].depth == 0);
 }

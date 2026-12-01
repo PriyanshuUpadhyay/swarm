@@ -201,6 +201,12 @@ pub struct Project {
     pub launch_directory: String,
     pub workspaces: Vec<Workspace>,
 }
+impl Project {
+    /// The id of the project's chat list, for its fold and its "Show all".
+    pub fn list_id(&self) -> String {
+        format!("project:{}", self.path)
+    }
+}
 #[derive(Clone, Debug, Default)]
 pub struct Tree {
     pub projects: Vec<Project>,

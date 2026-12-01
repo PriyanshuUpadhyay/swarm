@@ -34,8 +34,10 @@ after five.
 The open chat shows even when it is not active, but it does not count as active: opening a chat
 moves no project and adds no workspace row. It joins its worktree's rows in start order, under the
 workspace row that the active chats place. A chat that was unread when it was opened stays active
-until another chat opens, also after its tab closes. When another chat opens, it can fold. The
-worktree marks stay on an active row of the worktree; the open chat carries them only when no other
-row stands for its worktree.
+until another chat opens, also after its tab closes. When another chat opens, it can fold. While
+"Show all" is off, the worktree marks stay on an active row of the worktree, and the open chat
+carries them only when no other row stands for its worktree. A worktree whose only row in view is
+the open chat gets no workspace row. With "Show all" on, the first row of the worktree carries the
+marks, as before.
 
 Home "Recent work" and the ⌘K palette keep their order by last activity.

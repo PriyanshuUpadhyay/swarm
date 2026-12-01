@@ -217,7 +217,7 @@ pub fn apply(
                     let Some((project, _)) = tree.workspace(&workspace) else {
                         return Ok(());
                     };
-                    format!("project:{}", project.path)
+                    project.list_id()
                 }
                 _ => return Err("unknown list id".into()),
             };
@@ -497,10 +497,7 @@ fn rename(names: &mut BTreeMap<String, String>, key: String, name: String) {
 fn validate_fold(tree: &Tree, id: &str) -> Result<(), String> {
     if matches!(id, PINNED | MORE_PROJECTS)
         || tree.workspace(id).is_some()
-        || tree
-            .projects
-            .iter()
-            .any(|p| format!("project:{}", p.path) == id)
+        || tree.projects.iter().any(|p| p.list_id() == id)
         || tree.chats().any(|c| c.row_id() == id)
         || id
             .strip_prefix("archived:")

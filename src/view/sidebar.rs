@@ -271,10 +271,7 @@ impl<'a> Projection<'a> {
     fn shows_only_because_open(&self, p: &Project, w: &Workspace, chat: &Chat) -> bool {
         self.is_open(chat)
             && !self.active(w, chat)
-            && !self
-                .state
-                .expanded_lists
-                .contains(&format!("project:{}", p.path))
+            && !self.state.expanded_lists.contains(&p.list_id())
     }
 
     /// A chat that was unread when it was opened stays active until another chat opens.
@@ -315,7 +312,7 @@ impl<'a> Projection<'a> {
         archive: bool,
         names: &BTreeMap<String, usize>,
     ) -> Section {
-        let collapse_id = format!("project:{}", p.path);
+        let collapse_id = p.list_id();
         let mut rows = Vec::new();
         let mut folder = false;
 
@@ -460,19 +457,22 @@ impl<'a> Projection<'a> {
 
         // A chat that shows only because it is open joins its worktree's group in start order,
         // but the workspace row stays where its active chats put it (ADR 0175).
+        // A group with only that chat in view gets no workspace row, so the chat is a plain row.
         let mut anchors: BTreeMap<&str, &str> = BTreeMap::new();
         for (&path, chats) in &shown_groups {
-            let (_, anchor) = chats
+            if let Some((_, anchor)) = chats
                 .iter()
                 .find(|(w, c)| !self.shows_only_because_open(project, w, c))
-                .unwrap_or(&chats[0]);
-            anchors.insert(path, &anchor.key);
+            {
+                anchors.insert(path, &anchor.key);
+            }
         }
 
         for &(w, chat) in shown {
             let Some(group) = groups
                 .get(w.path.as_str())
                 .filter(|group| has_workspace_row(group.len()))
+                .filter(|_| anchors.contains_key(w.path.as_str()))
             else {
                 self.chat_rows(w, chat, None, out);
                 continue;
