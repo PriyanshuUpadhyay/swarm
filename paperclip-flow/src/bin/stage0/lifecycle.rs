@@ -224,7 +224,11 @@ impl Check {
 
     pub(super) fn run(self, server: &mut Server, f: &Fixture, name: &str) -> Result<()> {
         check(
-            f.queue.is_none() || matches!(self, Self::Candidate | Self::Kill | Self::Gateway),
+            f.queue.is_none()
+                || matches!(
+                    self,
+                    Self::Candidate | Self::Kill | Self::Hang | Self::Gateway
+                ),
             "this check does not yet verify the Board outcome",
         )?;
         let _watchdog = f.watchdog()?;
@@ -368,6 +372,10 @@ fn observe_killed(f: &Fixture, active: &RunFile, observer: &board::Observer) -> 
 
 fn hang(f: &Fixture, issue: &str) -> Result<()> {
     let active = f.active(issue)?;
+    let deadline = Instant::now() + Duration::from_secs(RECOVERY_WAIT_SECS);
+    if let Some(queue) = &f.queue {
+        board::held_claim(f, queue, &active)?;
+    }
     wait(
         RECOVERY_WAIT_SECS,
         "wrapper timeout, blocked issue and empty process group",
@@ -392,7 +400,31 @@ fn hang(f: &Fixture, issue: &str) -> Result<()> {
         "expected one comment that names the time limit",
     )?;
 
-    let entry = f.needs(issue, &active.run_id)?;
+    let mut entry = f.needs(issue, &active.run_id)?;
+    if let Some(queue) = &f.queue {
+        log("strict Board hang check: Needs you entry is required even after wrapper settlement")?;
+        while !entry && Instant::now() < deadline {
+            thread::sleep(Duration::from_secs(1));
+            entry = f.needs(issue, &active.run_id)?;
+        }
+        let row = queue.task(issue)?;
+        log(format!(
+            "QUEUE_AFTER_HANG state={} epoch={}",
+            row["state"], row["epoch"]
+        ))?;
+        check(
+            row["epoch"] == 1 && f.start_counts(issue, true)? == (1, 1),
+            "Board hang repeated the claim or command",
+        )?;
+        check(
+            f.state(issue, true)?[issue::STATUS] == issue::BLOCKED,
+            "Paperclip hang did not stay blocked",
+        )?;
+        log(format!(
+            "Needs you entry: {entry} (strict; up to {RECOVERY_WAIT_SECS}s)"
+        ))?;
+        return check(entry, "hang did not show in Needs you within 300s");
+    }
     log(format!(
         "Needs you entry: {entry} (required when an API call fails; not required when the wrapper settles successfully)"
     ))
