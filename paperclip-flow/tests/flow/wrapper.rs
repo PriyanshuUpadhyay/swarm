@@ -149,6 +149,65 @@ fn wrap_exit_zero() {
 }
 
 #[test]
+fn wrap_links_existing_and_late_entries_for_older_runs() {
+    let state = State::configured();
+    let api = Api::new();
+    let requests = api.serve(4);
+    let mut old = needs::Entry::new(ISSUE, "older", "failed", "command failed", 1);
+    old.handled_unix_secs = Some(2);
+    needs::upsert(state.path(), old).unwrap();
+    needs::upsert(
+        state.path(),
+        needs::Entry::new("other-issue", "other", "failed", "command failed", 1),
+    )
+    .unwrap();
+
+    let path = runfile::path(state.path(), "older").unwrap();
+    fs::create_dir(runfile::dir(state.path())).unwrap();
+    let mut history: Value = serde_json::from_str(include_str!(
+        "../fixtures/state/runs/run-older.json.settled"
+    ))
+    .unwrap();
+    history["run_id"] = json!("older");
+    history["issue_id"] = json!(ISSUE);
+    history["cmd_started_unix_secs"] = json!(1);
+    fs::write(runfile::settled(&path), history.to_string()).unwrap();
+
+    let held = paperclip_flow::lock::exclusive(
+        &state.path().join("needs-you.lock"),
+        Instant::now() + Duration::from_secs(1),
+    )
+    .unwrap();
+    let mut wrapper = Running(
+        wrap(&state, &api, "later", "5")
+            .args(shell("exit 0"))
+            .spawn()
+            .unwrap(),
+    );
+    let path = runfile::settled(&runfile::path(state.path(), "later").unwrap());
+    until(Instant::now() + Duration::from_secs(1), || {
+        path.is_file().then_some(())
+    });
+    drop(held);
+    assert!(wrapper.wait().success());
+    assert_settlement(requests.join().unwrap(), issue::DONE);
+
+    let late = needs::Entry::new(
+        ISSUE,
+        "older",
+        "source_closed",
+        "closed",
+        runfile::unix_secs(),
+    );
+    needs::upsert(state.path(), late).unwrap();
+    let entries = needs::list(state.path()).unwrap();
+    assert_eq!(entries[0]["newer_run_id"], "later");
+    assert_eq!(entries[0]["handled_unix_secs"], 2);
+    assert!(entries[1]["newer_run_id"].is_null());
+    assert_eq!(entries[2]["newer_run_id"], "later");
+}
+
+#[test]
 fn wrap_keeps_command_success_when_paperclip_write_fails() {
     let state = State::configured();
     let api = Api::new();

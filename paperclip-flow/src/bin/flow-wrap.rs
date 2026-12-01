@@ -18,7 +18,8 @@ use std::{
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
-    process::ExitCode,
+    process::{Child, ExitCode},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -401,7 +402,7 @@ fn run(args: Args) -> io::Result<bool> {
         Ok(spawned) => spawned,
         Err(cause) => return failed_start(guard, cause),
     };
-    let mut identity = match run.identity(child.id() as i32, &timing) {
+    let identity = match run.identity(child.id() as i32, &timing) {
         Ok(identity) => identity,
         Err(cause) => {
             drop(gate);
@@ -460,13 +461,41 @@ fn run(args: Args) -> io::Result<bool> {
     }
     drop(guard);
 
+    thread::scope(|scope| {
+        let link = thread::Builder::new().spawn_scoped(scope, || {
+            if let Err(error) = needs::link_newer(state, &run.issue_id, &run.info.run_id) {
+                eprintln!(
+                    "flow-wrap: could not link needs-you entries ({})",
+                    error.kind()
+                );
+            }
+        });
+        if let Err(error) = link {
+            eprintln!(
+                "flow-wrap: could not start needs-you link update ({})",
+                error.kind()
+            );
+        }
+        supervise(&run, &args, path, identity, timing.deadline, child)
+    })
+}
+
+fn supervise(
+    run: &Run,
+    args: &Args,
+    path: PathBuf,
+    mut identity: RunFile,
+    deadline: Instant,
+    child: Child,
+) -> io::Result<bool> {
+    let state = &args.state;
     let mut result = Settlement::new("done", "command and publish step completed");
     let mut publisher = None;
     if let Err(cause) = run_commands(
-        &args,
+        args,
         &path,
         &mut identity,
-        timing.deadline,
+        deadline,
         &mut publisher,
         &mut result,
     ) {

@@ -286,6 +286,53 @@ fn read_record(path: &Path) -> io::Result<Option<Value>> {
     }
 }
 
+pub(crate) fn later_cmd_start(state: &Path, issue_id: &str, older_run_id: &str) -> Option<String> {
+    if issue_id.is_empty() {
+        return None;
+    }
+    let older_path = path(state, older_run_id).ok()?;
+    let older = canonical_record(&older_path)?;
+    if older["run_id"] != older_run_id || older["issue_id"] != issue_id {
+        return None;
+    }
+    let older_started = older["cmd_started_unix_secs"]
+        .as_u64()
+        .or_else(|| older["start_unix_secs"].as_u64())?;
+
+    // Only a strictly later saved CMD start proves the order. Equal seconds are ambiguous.
+    fs::read_dir(dir(state))
+        .ok()?
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let file = entry.path();
+            let active = if is_active(&file) {
+                file
+            } else if is_settled(&file) {
+                file.with_extension("")
+            } else {
+                return None;
+            };
+            let record = canonical_record(&active)?;
+            let candidate = record["run_id"].as_str()?;
+            let start = record["cmd_started_unix_secs"].as_u64()?;
+            (candidate != older_run_id
+                && start > older_started
+                && record["issue_id"] == issue_id
+                && path(state, candidate).ok()? == active)
+                .then(|| (start, candidate.to_owned()))
+        })
+        .min()
+        .map(|(_, run_id)| run_id)
+}
+
+fn canonical_record(active: &Path) -> Option<Value> {
+    match read_record(&settled(active)).ok()? {
+        Some(record) if record["settled"].is_object() => Some(record),
+        Some(_) => None,
+        None => read_record(active).ok()?,
+    }
+}
+
 impl RunFile {
     pub fn write(&self, state: &Path) -> io::Result<PathBuf> {
         let path = path(state, &self.run_id)?;

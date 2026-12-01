@@ -1,4 +1,8 @@
-use crate::{invalid, lock, read_json, runfile::unix_secs, write_json};
+use crate::{
+    invalid, lock, read_json,
+    runfile::{later_cmd_start, unix_secs},
+    write_json,
+};
 use serde_json::{Map, Value, json};
 use std::{
     fmt, fs, io,
@@ -133,12 +137,15 @@ pub fn upsert(state: &Path, entry: Entry) -> io::Result<bool> {
     upsert_until(state, entry, Instant::now() + LOCK_WAIT)
 }
 
-fn upsert_until(state: &Path, entry: Entry, deadline: Instant) -> io::Result<bool> {
+fn upsert_until(state: &Path, mut entry: Entry, deadline: Instant) -> io::Result<bool> {
     entry.validate()?;
     let _lock = lock_state(state, deadline)?;
     let mut entries = read_entries(state)?;
     if entries.iter().any(|old| old.id == entry.id) {
         return Ok(false);
+    }
+    if entry.newer_run_id.is_none() {
+        entry.newer_run_id = later_cmd_start(state, &entry.issue_id, &entry.run_id);
     }
     entries.push(entry);
     write_entries(state, entries)?;
