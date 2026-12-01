@@ -1,6 +1,9 @@
 # Implement test start cases and helpers.
 from test_implement_run_support import *
 
+sys.path.insert(0, str(SCRIPT.parents[3] / "blocks" / "plan-review" / "scripts"))
+from test_start_plan import SMALL_ALIGN  # noqa: E402
+
 
 def test_installed_kit_paths(tmp):
     out, folder, repo, run = blocks_start(tmp, "stable-paths", "", None)
@@ -29,34 +32,41 @@ def test_start_plan_needs_approval(tmp):
     """`start --plan <run>` refuses a plan that the plan skill's stop rule does not pass, and names it in 01-frame."""
     plan = Path(tmp, "plan-run")
     plan.mkdir()
+
     table = implement_table().replace("| checked-units, prove-it-works, task-file |", "| checked-units, ui-motion |")
-    (plan / "plan.md").write_text(f"# Plan: x\n\nPreset: implement\n\n{table}", encoding="utf-8")
+    (plan / "plan.md").write_text(f"# Plan: x\n\nPreset: implement\n\n{table}{SMALL_ALIGN}", encoding="utf-8")
     (plan / "plan.html").write_text("<p>chart</p>", encoding="utf-8")
+
     out, folder, repo, run = blocks_start(tmp, "with-plan", "", None, "--plan", plan)
     assert out.returncode == 1 and "no round in" in out.stderr and not Path(repo, "tmp", "flow").exists(), out
+
     approve(plan)
     out = run("start", "--plan", plan)
     assert out.returncode == 0, out.stderr
     assert f"Plan: {plan.resolve()}\n" in step_text(Path(out.stdout.splitlines()[0]), "01-frame")
     assert "Plan blocks: checked-units, ui-motion\n" in step_text(Path(out.stdout.splitlines()[0]), "05-build"), \
         "the step file carries the blocks that the approved plan gives the step"
+
     # A plan with Writes gives each step file its Writes and optional mark, which step_run's rules read.
     rows = [r.split("|") for r in table.splitlines()]
     rows = [r[:4] + [" Writes " if i == 0 else "---" if i == 1 else " `src/` " if "05-build" in r[1] else " none "] + r[4:]
             for i, r in enumerate(rows)]
-    (plan / "plan.md").write_text(f"# Plan: x\n\nPreset: implement\n\n" + "\n".join("|".join(r) for r in rows) + "\n",
+    (plan / "plan.md").write_text(f"# Plan: x\n\nPreset: implement\n\n" + "\n".join("|".join(r) for r in rows) + "\n" + SMALL_ALIGN,
                                   encoding="utf-8")
+
     approve(plan)
     shutil.rmtree(Path(out.stdout.splitlines()[0]))
     out = run("start", "--plan", plan)
     assert out.returncode == 0, out.stderr
     assert "Writes: src/\n" in step_text(Path(out.stdout.splitlines()[0]), "05-build")
     assert "Writes: none\nOptional: yes\n" in step_text(Path(out.stdout.splitlines()[0]), "02-design")
+
     # A second start of the same plan goes on; one whose blocks or writes changed refuses and writes nothing.
     made = Path(out.stdout.splitlines()[0])
     assert run("start", "--plan", plan).returncode == 0
     before = {f.name: f.read_text(encoding="utf-8") for f in made.glob("0*.md")}
     key = json.loads((made / "loop.json").read_text(encoding="utf-8"))["parent_loop"]
+
     text = (plan / "plan.md").read_text(encoding="utf-8")
     for change, words in ((("| checked-units, ui-motion |", "| checked-units |"), "05-build (blocks: was checked-units, ui-motion, now checked-units)"),
                           (("| `src/` |", "| `web/` |"), "05-build (writes: was src/, now web/)")):
@@ -66,21 +76,25 @@ def test_start_plan_needs_approval(tmp):
         assert out.returncode == 1 and f"the step files in {made} differ from plan.md: {words}" in out.stderr, out
         assert f"Move the old run aside with `mkdir -p {made.parent / '_replaced'} && mv {made} {made.parent / '_replaced'}/` (or another free name there), then start again with --parent-loop {key}" in out.stderr, out.stderr
         assert {f.name: f.read_text(encoding="utf-8") for f in made.glob("0*.md")} == before
+
     (plan / "plan.md").write_text(text, encoding="utf-8")
     approve(plan)
     out = run("start", "--plan", plan)
     assert out.returncode == 0, out.stderr
+
     # Another plan file with the same blocks and writes is still another plan, so it refuses too.
     other = Path(tmp, "plan-other")
     shutil.copytree(plan, other)
     refused = run("start", "--plan", other)
     assert refused.returncode == 1 and f"01-frame (plan: was {plan.resolve()}, now {other.resolve()})" in refused.stderr, refused
+
     # A chat preset passes the stop rule with no round, but it is not an implement plan.
     explain = SCRIPT.parents[3] / "presets" / "explain" / "PRESET.md"
     chat = Path(tmp, "chat-run")
     chat.mkdir()
+
     table = explain.read_text(encoding="utf-8").split("## Preset\n", 1)[1].split("\n\n", 2)[1]
-    (chat / "plan.md").write_text(f"# Plan: x\n\nPreset: explain\n\n{table}", encoding="utf-8")
+    (chat / "plan.md").write_text(f"# Plan: x\n\nPreset: explain\n\n{table}{SMALL_ALIGN}", encoding="utf-8")
     (chat / "plan.html").write_text("<p>chart</p>", encoding="utf-8")
     shutil.rmtree(Path(out.stdout.splitlines()[0]))
     out = run("start", "--plan", chat)
@@ -119,7 +133,6 @@ def implement_table():
 
 def approve(plan):
     """Draw plan.html from plan.md, as plan_chart.py does, and record a round on the page alone."""
-    sys.path.insert(0, str(SCRIPT.parents[3] / "blocks" / "plan-review" / "scripts"))
     import start_plan
     (plan / "plan.html").write_text(start_plan.preset.plan_chart.page(plan / "plan.md"), encoding="utf-8")
     files = {"../plan.html": hashlib.sha256((plan / "plan.html").read_bytes()).hexdigest()}
@@ -131,6 +144,7 @@ def approve(plan):
 def test_start_plan_must_match_the_graph(tmp):
     """An approved plan whose steps or Needs differ from implement's graph is refused, so no approved step is dropped."""
     full = implement_table()
+
     probe = "| `04-probe.md` | frame | CI logs | local-research | find the cause |\n"
     cases = {
         "added": (full.replace("| `05-build.md` |", probe + "| `05-build.md` |", 1), ["added 04-probe"]),
@@ -145,16 +159,20 @@ def test_start_plan_must_match_the_graph(tmp):
         "escape": (full.replace("| `07-close.md` |", "| `07-\x1b[2Jclose.md` |", 1), ["added 07-[2Jclose"]),
     }
     run = None
+
     for name, (table, words) in cases.items():
         plan = Path(tmp, f"plan-{name}")
         plan.mkdir()
-        (plan / "plan.md").write_text(f"# Plan: x\n\nPreset: implement\n\n{table}", encoding="utf-8")
+
+        (plan / "plan.md").write_text(f"# Plan: x\n\nPreset: implement\n\n{table}{SMALL_ALIGN}", encoding="utf-8")
         (plan / "plan.html").write_text("<p>chart</p>", encoding="utf-8")
         approve(plan)
+
         if run is None:
             out, folder, repo, run = blocks_start(tmp, "graph-match", "", None, "--plan", plan)
         else:
             out = run("start", "--plan", plan)
+
         assert out.returncode == 1, (name, out)
         assert "differ from implement's graph" in out.stderr and all(w in out.stderr for w in words), (name, out.stderr)
         assert not Path(repo, "tmp", "flow").exists(), f"{name}: a refused plan makes no run folder"
@@ -163,7 +181,7 @@ def test_start_plan_must_match_the_graph(tmp):
     plan.mkdir()
     table = full.replace("| impact, and design unless skipped |", "| design unless skipped, and impact |", 1)
     assert table != full
-    (plan / "plan.md").write_text(f"# Plan: x\n\nPreset: implement\n\n{table}", encoding="utf-8")
+    (plan / "plan.md").write_text(f"# Plan: x\n\nPreset: implement\n\n{table}{SMALL_ALIGN}", encoding="utf-8")
     (plan / "plan.html").write_text("<p>chart</p>", encoding="utf-8")
     approve(plan)
     out = run("start", "--plan", plan)

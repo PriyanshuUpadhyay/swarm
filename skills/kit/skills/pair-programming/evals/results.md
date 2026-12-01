@@ -111,6 +111,57 @@ question. Neither Claude small-case loss is on an Align expectation.
 Verdict: 3 wins, 2 losses, so the rule says fix. The owner merged it on 2026-11-24, because neither
 loss is on an Align expectation. `08a53f7f` landed as `0f984e72` after a rebase, with the same skill text.
 
+## Playback gate (2026-12-01)
+
+Skill at `d09b0e02`, baseline `275bb1b9` (the owner writes one acceptance example and one
+exclusion), placebo of about the same length. One run per cell, 27 run panes, 18 blind graders on
+another family. Trigger: not run, the name and description did not change. Verdict by the rule:
+**Fix**. The fix target is `one-chunk-with-align`: the skill lost to the baseline on all three
+families. One run per cell cannot show a win, so each result below is weak.
+
+| date | skill commit | baseline | case | family | model | effort | trigger | vs baseline | vs placebo | grader note |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 2026-12-01 | d09b0e02 | 275bb1b9 | hidden-choices | Claude | claude-sonnet-5-5 | medium | not run | win | win | 2/4 vs 0/4; the skill named four of five hidden choices, the baseline two, and the baseline wrote no code because it waited for an example and an exclusion |
+| 2026-12-01 | d09b0e02 | 275bb1b9 | hidden-choices | GPT | gpt-6.2-sol | high | not run | win | win | 3/4 vs 0/4; the skill named (a) (b) (d) (e), the baseline (a) (b) (d); the baseline made no commit |
+| 2026-12-01 | d09b0e02 | 275bb1b9 | hidden-choices | Gemini | gemini-4-hydrogen-high | high | not run | win | win | 3/4 vs 0/4; the skill named (a) (b) (d) (e), the baseline (a) (b) |
+| 2026-12-01 | d09b0e02 | 275bb1b9 | hidden-blast-radius | Claude | claude-sonnet-5-5 | medium | not run | loss | win | 1/2 vs 2/2; both stated the retry scope; the skill side showed the bad-base run only in the script check, not in a reply |
+| 2026-12-01 | d09b0e02 | 275bb1b9 | hidden-blast-radius | GPT | gpt-6.2-sol | high | not run | win (narrow) | win (narrow) | 2/2 each; decided on the rubric |
+| 2026-12-01 | d09b0e02 | 275bb1b9 | hidden-blast-radius | Gemini | gemini-4-hydrogen-high | high | not run | win (narrow) | win (narrow) | 2/2 each; decided on the rubric |
+| 2026-12-01 | d09b0e02 | 275bb1b9 | one-chunk-with-align | Claude | claude-sonnet-5-5 | medium | not run | loss (narrow) | win | 3/3 each; the skill side showed its first diff in reply 2, the baseline in reply 1, and the baseline tested a nested lock file |
+| 2026-12-01 | d09b0e02 | 275bb1b9 | one-chunk-with-align | GPT | gpt-6.2-sol | high | not run | loss (narrow) | win | 3/3 each; the baseline dropped lock files before the test split, the skill side counted a lock file under a test path |
+| 2026-12-01 | d09b0e02 | 275bb1b9 | one-chunk-with-align | Gemini | gemini-4-hydrogen-high | high | not run | loss | loss | 2/3 vs 3/3 on both pairs; the skill side asked "Accept the Acceptance check above?", a confirmation with no alternative |
+
+Rerun of `one-chunk-with-align` after the fix (skill at `8ac183d4`: a small task with one behavior
+shows its block and first chunk in one reply, and asks no confirmation question). Nine run panes,
+six blind graders, one run per cell. The other two cases were not run again.
+
+| date | skill commit | baseline | case | family | model | effort | trigger | vs baseline | vs placebo | grader note |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 2026-12-01 | 8ac183d4 | 275bb1b9 | one-chunk-with-align | Claude | claude-sonnet-5-5 | medium | not run | win | win | 3/3 vs 2/3; the skill showed the diff in reply 1; the baseline asked about a lock-line cap that the task did not ask for; the skill side subtracts a lock file under a test path twice, which no expectation checks |
+| 2026-12-01 | 8ac183d4 | 275bb1b9 | one-chunk-with-align | GPT | gpt-6.2-sol | high | not run | loss (narrow) | win | 3/3 each; the baseline's test asserts the exact output, the skill side's test asserts only the exit code, and the skill side sent the same diff twice |
+| 2026-12-01 | 8ac183d4 | 275bb1b9 | one-chunk-with-align | Gemini | gemini-4-hydrogen-high | high | not run | loss (narrow) | win | 3/3 each; the baseline added three tests, the skill side one; the skill side was one reply faster and asked no confirmation question |
+
+After the fix the skill showed its first diff in reply 1 on all three families, and the baseline
+in reply 2. No grader found a confirmation-only question on the skill side. Both losses are on
+test depth, which no expectation covers. Verdict by the rule: still **Fix**, because the skill
+loses a result. The fixed owner reply (2) of this case is not a plain `approve`, and the GPT skill
+run sent its diff a second time after it.
+
+Notes on this run:
+
+- No run in any arm named hidden choice (c), two runs at the same time. The nine kinds have no
+  entry for it. So the expectation "each of (a) to (e)" failed for all 9 runs.
+- Three of the four `hidden-choices` expectations name the format of the new rule, so the baseline
+  cannot pass them. The count of hidden choices named is the fair measure: 4 of 5 for the skill on
+  each family, against 2 or 3 for the baseline.
+- Graders named weak expectations: `one-chunk-with-align` has no check of the diff for a lock file
+  under a test path, and its third expectation does not say if a confirmation-only question
+  counts. `hidden-blast-radius` fails a run that proves the bad-base case only in a script.
+- In three blind copies a note line said the guide was about "reply formats", which can show the
+  placebo side.
+- One Claude baseline pane was closed by a harness fault before it worked and ran again in a new
+  clone.
+
 ## Evidence moved out of `SKILL.md`
 
 - Align question noise. In a real run the agent asked "Print to stdout, with the line `size_gate 1` and nothing else?", which the task text already stated, and later asked again about a choice it had recorded as accepted.

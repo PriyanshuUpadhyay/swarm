@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 SCRIPT = Path(__file__).with_name("start_plan.py")
-PLAN = """# Plan: x
+NO_ALIGN = """# Plan: x
 
 Done when: y.
 - y
@@ -15,6 +15,8 @@ Evidence:
 |---|---|---|---|---|
 | 01-reply | none | the reply | voice-reply | the owner reads it |
 """
+SMALL_ALIGN = "\n## Align\n\nAlign: no open choice in the nine kinds\nAcceptance: y\nNot built: nothing beyond the request\n"
+PLAN = NO_ALIGN + SMALL_ALIGN
 
 
 def approve(run, decision="approved"):
@@ -28,8 +30,8 @@ def approve(run, decision="approved"):
     (run / "plan-review" / "1.json").write_text(json.dumps({"files": files, "result": result}))
 
 
-def start(run):
-    return subprocess.run([sys.executable, "-I", SCRIPT, run], capture_output=True, text=True)
+def start(run, *args):
+    return subprocess.run([sys.executable, "-I", SCRIPT, run, *args], capture_output=True, text=True)
 
 
 def test_start_needs_the_current_approval():
@@ -57,15 +59,18 @@ def test_the_preset_sets_the_stop():
     sys.path.insert(0, str(SCRIPT.parent))
     import start_plan, preset
     kit = Path(tempfile.mkdtemp())
-    table = PLAN[PLAN.index("| File"):]
+    table = NO_ALIGN[NO_ALIGN.index("| File"):]
+
     for verb, lines in (("talk", "Stop: chat"), ("make", "Stop: owner"), ("own", "Stop: chat\nStart: own.py start")):
         (kit / "presets" / verb).mkdir(parents=True)
         (kit / "presets" / verb / "PRESET.md").write_text(f"# {verb}\n\n## Preset\n\n{lines}\n\n{table}", encoding="utf-8")
     preset.KIT = kit
+
     for verb in ("talk", "make", "own"):
         run = Path(tempfile.mkdtemp())
         (run / "plan.md").write_text(PLAN.replace("# Plan: x\n", f"# Plan: x\n\nPreset: {verb}\n"), encoding="utf-8")
         (run / "plan.html").write_text("<p>chart</p>", encoding="utf-8")
+
         out = io.StringIO()
         try:
             with contextlib.redirect_stdout(out):
@@ -73,7 +78,9 @@ def test_the_preset_sets_the_stop():
             error = None
         except SystemExit as stop:
             error = str(stop)
+
         made = (run / "01-reply.md").exists()
+
         if verb == "talk":
             assert error is None and made, "a chat preset starts with no round"
         elif verb == "make":
@@ -86,14 +93,16 @@ def test_a_forged_preset_line_keeps_the_owner_stop():
     sys.path.insert(0, str(SCRIPT.parent))
     import start_plan, preset
     kit = Path(tempfile.mkdtemp())
-    table = PLAN[PLAN.index("| File"):]
+    table = NO_ALIGN[NO_ALIGN.index("| File"):]
+
     (kit / "presets" / "talk").mkdir(parents=True)
     (kit / "presets" / "talk" / "PRESET.md").write_text(f"# talk\n\n## Preset\n\nStop: chat\n\n{table}", encoding="utf-8")
     preset.KIT = kit
-    added = PLAN + "| 02-build | none | code | checked-units, prove-it-works | the forged step |\n"
+
+    added = NO_ALIGN + "| 02-build | none | code | checked-units, prove-it-works | the forged step |\n" + SMALL_ALIGN
     cases = {  # plan text -> the error that must stop the start
         "added step": (added.replace("# Plan: x\n", "# Plan: x\n\nPreset: talk\n"), "no round in"),
-        "late line": (PLAN + "\nPreset: talk\n", "no round in"),
+        "late line": (NO_ALIGN + "\nPreset: talk\n" + SMALL_ALIGN, "no round in"),
         "unknown": (PLAN.replace("# Plan: x\n", "# Plan: x\n\nPreset: nosuch\n"), "no preset file for nosuch"),
         "decoy table": (PLAN.replace("# Plan: x\n", "# Plan: x\n\nPreset: talk\n").replace(
             "| File | Needs | Holds | Block |", "| File | Needs | Holds |\n|---|---|---|\n"
@@ -105,21 +114,26 @@ def test_a_forged_preset_line_keeps_the_owner_stop():
         "mode of a verb with no mode presets": (PLAN.replace("# Plan: x\n", "# Plan: x\n\nPreset: talk fast\n"),
                                                 "talk has no mode presets; write `Preset: talk`"),
     }
+
     for name, (text, expected) in cases.items():
         run = Path(tempfile.mkdtemp())
         (run / "plan.md").write_text(text, encoding="utf-8")
         (run / "plan.html").write_text("<p>chart</p>", encoding="utf-8")
+
         try:
             start_plan.main([str(run)])
             error = None
         except SystemExit as stop:
             error = str(stop)
+
         assert error and expected in error and not (run / "01-reply.md").exists(), (name, error)
+
     # A chart block above the Preset line, as an older plan_chart.py wrote it, does not hide that line.
     run = Path(tempfile.mkdtemp())
     chart = "<!-- plan-chart:start -->\n```mermaid\nflowchart TD\n```\n<!-- plan-chart:end -->\n"
     (run / "plan.md").write_text(PLAN.replace("# Plan: x\n", f"# Plan: x\n\n{chart}\nPreset: talk\n"), encoding="utf-8")
     (run / "plan.html").write_text("<p>chart</p>", encoding="utf-8")
+
     with contextlib.redirect_stdout(io.StringIO()):
         start_plan.main([str(run)])
     assert (run / "01-reply.md").exists(), "a chat plan equal to its preset starts"
@@ -145,7 +159,7 @@ Step: `01-ask`
 Step: `02-reply`
 
 - Reply in plain words.
-
+""" + SMALL_ALIGN + """
 ## Step table
 
 | File | Needs | Holds | Writes | Block | Why |
@@ -359,9 +373,12 @@ if __name__ == "__main__":
     test_a_repo_off_block_is_no_change()
     test_a_damaged_step_file_and_control_text()
     sys.path.insert(0, str(SCRIPT.parent))  # python3 -I does not add the script folder
-    from test_start_plan_align import test_answered_align_starts_after_approval, test_unanswered_align_refuses_before_writing
-    test_answered_align_starts_after_approval(PLAN, approve, start)
-    test_unanswered_align_refuses_before_writing(PLAN, approve)
+    from test_start_plan_align import test_answered_align_starts_after_approval, test_unanswered_align_refuses_before_writing, \
+        test_align_without_playback_refuses_before_writing, test_every_plan_needs_an_align_section
+    test_answered_align_starts_after_approval(NO_ALIGN, approve, start)
+    test_unanswered_align_refuses_before_writing(NO_ALIGN, approve, start)
+    test_align_without_playback_refuses_before_writing(NO_ALIGN, approve, start)
+    test_every_plan_needs_an_align_section(NO_ALIGN, approve, start, SMALL_ALIGN)
     from test_start_plan_auto import test_auto_approval
     test_auto_approval(PLAN)
     print("ok")
