@@ -14,9 +14,10 @@
             (local ip telemetry) (local ip spare))
         (allow network-outbound
             (remote ip paperclip) (remote ip postgres) (remote ip fake-mcp)
-            (remote ip telemetry) (remote ip spare))
-        (deny mach-lookup (global-name "com.apple.securityd")
-            (global-name "com.apple.securityd.xpc") (global-name "com.apple.trustd"))))
+            (remote ip telemetry) (remote ip spare))))
+
+(deny mach-lookup (global-name "com.apple.securityd")
+    (global-name "com.apple.securityd.xpc") (global-name "com.apple.trustd"))
 
 (if (equal? (param "MODE") "install")
     (begin

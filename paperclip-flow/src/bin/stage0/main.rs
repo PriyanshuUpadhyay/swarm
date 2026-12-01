@@ -28,7 +28,6 @@ const AGENT_ACTION: &str = "agent";
 const LOG_ENV: &str = "STAGE0_LOG";
 const LOG_EXTENSION: &str = "log";
 const RUNNING_STATUS: &str = "running";
-const WINDOW: u64 = 300;
 type Result<T> = io::Result<T>;
 
 #[derive(Clone, Copy)]

@@ -1,5 +1,5 @@
 use crate::{
-    API_PORT_ENV, Result, WINDOW, api_url, array, check,
+    API_PORT_ENV, Result, api_url, array, check,
     fixture::{Fixture, STARTS_FILE, Server, claim_path, group_gone, terminate, wrapper_proven},
     gateway, get, log, port, request, run_is_live, secret_in_argv, text, wait,
 };
@@ -15,6 +15,8 @@ use std::{
     thread,
     time::Duration,
 };
+
+const RECOVERY_WAIT_SECS: u64 = 300;
 
 fn kill_wrapper(file: &RunFile) -> Result<()> {
     check(
@@ -36,7 +38,7 @@ fn recover_kill(f: &Fixture, active: &RunFile) -> Result<()> {
     ))?;
 
     wait(
-        WINDOW,
+        RECOVERY_WAIT_SECS,
         "Needs you entry and empty agent process group",
         || {
             Ok(
@@ -154,6 +156,7 @@ fn free(f: &Fixture) -> Result<()> {
             Err(e) => return Err(e),
         }
     }
+
     Err(io::Error::other(
         "none of the single-call candidates started a new run",
     ))
@@ -289,7 +292,7 @@ fn kill(f: &Fixture, issue: &str) -> Result<()> {
 fn hang(f: &Fixture, issue: &str) -> Result<()> {
     let active = f.active(issue)?;
     wait(
-        WINDOW,
+        RECOVERY_WAIT_SECS,
         "wrapper timeout, blocked issue and empty process group",
         || {
             Ok((f.state(issue, false)?[issue::STATUS] == issue::BLOCKED
@@ -327,7 +330,7 @@ fn restart(server: &mut Server, f: &Fixture, issue: &str) -> Result<()> {
     server.start()?;
 
     wait(
-        WINDOW,
+        RECOVERY_WAIT_SECS,
         "run to stop reporting running after Paperclip restart",
         || {
             let row = get(&f.board, &path, false)?;
