@@ -1,6 +1,6 @@
 use crate::{
-    AGENT_ACTION, API_PORT_ENV, LOG_ENV, RUNNING_STATUS, Result, Settings, api_url, array, check,
-    checks_script, env_path, get, lifecycle::AgentMode, log, log_path, out_log, run_is_live,
+    AGENT_ACTION, API_PORT_ENV, LOG_ENV, RUNNING_STATUS, Result, Settings, api_url, array, board,
+    check, checks_script, env_path, get, lifecycle::AgentMode, log, log_path, out_log, run_is_live,
     scratch_nonce, send, text, wait,
 };
 use paperclip_flow::{
@@ -13,7 +13,7 @@ use std::{
     env, fs,
     io::{self, Write},
     path::{Path, PathBuf},
-    process::{Child, Command},
+    process::{Child, Command, ExitStatus},
     thread,
     time::Duration,
 };
@@ -38,6 +38,18 @@ pub(super) fn terminate(pid: i32, signal: i32) -> Result<()> {
 pub(super) struct Process(Child);
 
 impl Process {
+    pub(super) fn spawn(command: &mut Command) -> Result<Self> {
+        command.spawn().map(Self)
+    }
+
+    pub(super) fn pid(&self) -> u32 {
+        self.0.id()
+    }
+
+    pub(super) fn try_wait(&mut self) -> Result<Option<ExitStatus>> {
+        self.0.try_wait()
+    }
+
     pub(super) fn stop(&mut self) -> Result<()> {
         if self.0.try_wait()?.is_some() {
             return Ok(());
@@ -144,47 +156,51 @@ impl<'a> Server<'a> {
             expected.push((&me, self.settings.mcp_port));
         }
 
-        let output = Command::new("/usr/sbin/lsof")
-            .args(["-nP", "-iTCP", "-sTCP:LISTEN"])
-            .output()?;
-        check(output.status.success(), "lsof could not inspect listeners")?;
-        let output = String::from_utf8_lossy(&output.stdout);
-
-        let mut out = fs::OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(out_log(self.root, "listeners"))?;
-        let mut seen = vec![false; expected.len()];
-
-        for line in output.lines() {
-            let cells: Vec<_> = line.split_whitespace().collect();
-            let Some(pid) = cells.get(1) else { continue };
-            let Some(index) = expected
-                .iter()
-                .position(|(expected_pid, _)| pid == expected_pid)
-            else {
-                continue;
-            };
-            let port = expected[index].1;
-            writeln!(out, "{line}")?;
-
-            let address = cells
-                .iter()
-                .rev()
-                .nth(1)
-                .ok_or_else(|| io::Error::other("invalid lsof row"))?;
-            check(
-                *address == format!("127.0.0.1:{port}") || *address == format!("[::1]:{port}"),
-                "scratch listener is not on its assigned loopback address",
-            )?;
-            seen[index] = true;
-        }
-
-        check(
-            seen.into_iter().all(|found| found),
-            "missing scratch listener evidence",
-        )
+        verify_listeners(self.root, &expected)
     }
+}
+
+pub(super) fn verify_listeners(root: &Path, expected: &[(&str, u16)]) -> Result<()> {
+    let output = Command::new("/usr/sbin/lsof")
+        .args(["-nP", "-iTCP", "-sTCP:LISTEN"])
+        .output()?;
+    check(output.status.success(), "lsof could not inspect listeners")?;
+    let output = String::from_utf8_lossy(&output.stdout);
+
+    let mut out = fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(out_log(root, "listeners"))?;
+    let mut seen = vec![false; expected.len()];
+
+    for line in output.lines() {
+        let cells: Vec<_> = line.split_whitespace().collect();
+        let Some(pid) = cells.get(1) else { continue };
+        let Some(index) = expected
+            .iter()
+            .position(|(expected_pid, _)| pid == expected_pid)
+        else {
+            continue;
+        };
+        let port = expected[index].1;
+        writeln!(out, "{line}")?;
+
+        let address = cells
+            .iter()
+            .rev()
+            .nth(1)
+            .ok_or_else(|| io::Error::other("invalid lsof row"))?;
+        check(
+            *address == format!("127.0.0.1:{port}") || *address == format!("[::1]:{port}"),
+            "scratch listener is not on its assigned loopback address",
+        )?;
+        seen[index] = true;
+    }
+
+    check(
+        seen.into_iter().all(|found| found),
+        "missing scratch listener evidence",
+    )
 }
 
 pub(super) struct Fixture {
@@ -194,6 +210,7 @@ pub(super) struct Fixture {
     agent_bin: PathBuf,
     company: String,
     pub(super) board: Client,
+    pub(super) queue: Option<board::Queue>,
 }
 
 impl Fixture {
@@ -218,6 +235,10 @@ impl Fixture {
             .ok_or_else(|| io::Error::other("missing bin directory"))?
             .to_path_buf();
 
+        let queue = settings
+            .board_port
+            .map(|port| board::Queue::new(root, &scratch, port))
+            .transpose()?;
         Ok(Self {
             scratch,
             settings,
@@ -225,6 +246,7 @@ impl Fixture {
             agent_bin,
             company,
             board,
+            queue,
         })
     }
 
@@ -243,6 +265,12 @@ impl Fixture {
         limit: u64,
         config: &str,
     ) -> Result<String> {
+        let mut env =
+            json!({(LOG_ENV):log_path()?,(API_PORT_ENV):self.settings.api_port.to_string()});
+        if let Some(port) = self.settings.board_port {
+            env[board::BOARD_PORT] = json!(port.to_string());
+            env[board::NODE_HOME] = json!(env_path(board::NODE_HOME)?);
+        }
         let agent = send(
             &self.board,
             "POST",
@@ -253,7 +281,7 @@ impl Fixture {
                     "args":[cli::STATE_DIR, self.scratch, cli::TIME_LIMIT_SECS, limit.to_string(), cli::COMMAND_START,
                         self.agent_bin, AGENT_ACTION, mode.label(), self.scratch, config],
                     "cwd":self.scratch,"timeoutSec":660,"graceSec":1,
-                    "env":{(LOG_ENV):log_path()?,(API_PORT_ENV):self.settings.api_port.to_string()}
+                    "env":env
                 }
             }),
         )?;
@@ -262,13 +290,28 @@ impl Fixture {
     }
 
     pub(super) fn issue(&self, agent: &str, title: &str) -> Result<String> {
+        let mut body = json!({"title":title,(issue::STATUS):issue::TODO,"assigneeAgentId":agent});
+        if self.queue.is_some() {
+            // Do not wake the adapter until the Board task and issue link are ready.
+            body = json!({"title":title,(issue::STATUS):"backlog"});
+        }
         let issue = send(
             &self.board,
             "POST",
             &format!("{}/issues", self.scope()),
-            json!({"title":title,(issue::STATUS):issue::TODO,"assigneeAgentId":agent}),
+            body,
         )?;
-        text(&issue, "id")
+        let id = text(&issue, "id")?;
+        if let Some(queue) = &self.queue {
+            queue.enqueue(&id)?;
+            send(
+                &self.board,
+                "PATCH",
+                &format!("/api/issues/{}", path_id(&id)?),
+                json!({(issue::STATUS):issue::TODO,"assigneeAgentId":agent}),
+            )?;
+        }
+        Ok(id)
     }
 
     pub(super) fn runs(&self, issue: &str, record: bool) -> Result<Vec<Value>> {

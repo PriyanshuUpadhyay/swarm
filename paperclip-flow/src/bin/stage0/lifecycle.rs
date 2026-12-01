@@ -1,5 +1,5 @@
 use crate::{
-    API_PORT_ENV, Result, api_url, array, check,
+    API_PORT_ENV, Result, api_url, array, board, check,
     fixture::{Fixture, STARTS_FILE, Server, claim_path, group_gone, terminate, wrapper_proven},
     gateway, get, log, port, request, run_is_live, secret_in_argv, text, wait,
 };
@@ -53,16 +53,18 @@ fn recover_kill(f: &Fixture, active: &RunFile) -> Result<()> {
 #[derive(Clone, Copy)]
 pub(super) enum AgentMode {
     Exit0,
+    HeldExit0,
     Hang,
     Gateway,
 }
 
 impl AgentMode {
-    const ALL: [Self; 3] = [Self::Exit0, Self::Hang, Self::Gateway];
+    const ALL: [Self; 4] = [Self::Exit0, Self::HeldExit0, Self::Hang, Self::Gateway];
 
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Exit0 => "exit0",
+            Self::HeldExit0 => "held-exit0",
             Self::Hang => "hang",
             Self::Gateway => "gateway",
         }
@@ -201,6 +203,7 @@ fn wait_for_new_run(f: &Fixture, issue: &str, old_run: &str) -> Result<String> {
 
 #[derive(Clone, Copy)]
 pub(super) enum Check {
+    Candidate,
     Kill,
     Hang,
     Restart,
@@ -220,8 +223,13 @@ impl Check {
     ];
 
     pub(super) fn run(self, server: &mut Server, f: &Fixture, name: &str) -> Result<()> {
+        check(
+            f.queue.is_none() || matches!(self, Self::Candidate | Self::Gateway),
+            "this check does not yet verify the Board outcome",
+        )?;
         let _watchdog = f.watchdog()?;
         match self {
+            Self::Candidate => board::candidate(f),
             Self::Kill => kill(f, &start(f, name, AgentMode::Hang, 120)?),
             Self::Hang => hang(f, &start(f, name, AgentMode::Hang, 4)?),
             Self::Restart => restart(server, f, &start(f, name, AgentMode::Hang, 120)?),
@@ -357,7 +365,12 @@ fn restart(server: &mut Server, f: &Fixture, issue: &str) -> Result<()> {
     ))
 }
 
-pub(super) fn agent(mode: AgentMode, scratch: &Path, config: &str) -> Result<()> {
+pub(super) fn agent(
+    mode: AgentMode,
+    scratch: &Path,
+    config: &str,
+    board_payload: bool,
+) -> Result<()> {
     let base = env::var(adapter_env::API_URL)
         .map_err(|_| io::Error::other("missing Paperclip API URL"))?;
     let run = env::var(adapter_env::RUN_ID).map_err(|_| io::Error::other("missing run id"))?;
@@ -368,11 +381,14 @@ pub(super) fn agent(mode: AgentMode, scratch: &Path, config: &str) -> Result<()>
         "agent is not attached to scratch Paperclip",
     )?;
 
-    let mut out = fs::OpenOptions::new()
-        .append(true)
-        .create(true)
-        .open(scratch.join(STARTS_FILE))?;
-    out.write_all(format!("{run}\n").as_bytes())?;
+    let queue_worker = !board_payload && env::var_os(board::BOARD_PORT).is_some();
+    if !queue_worker {
+        let mut out = fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(scratch.join(STARTS_FILE))?;
+        out.write_all(format!("{run}\n").as_bytes())?;
+    }
 
     let key = env::var(adapter_env::API_KEY)
         .map_err(|_| io::Error::other("missing Paperclip API key"))?;
@@ -380,16 +396,23 @@ pub(super) fn agent(mode: AgentMode, scratch: &Path, config: &str) -> Result<()>
         !key.is_empty() && !secret_in_argv(&key),
         "Paperclip API key is empty or present in argv",
     )?;
-    let agent =
-        env::var(adapter_env::AGENT_ID).map_err(|_| io::Error::other("missing agent ID"))?;
     let client = Client::new(&api, Some(&key), Some(&run))?;
-    let issue = client.issue_for_run(&run)?;
-
-    checkout(&client, &issue, &agent)?.require_success()?;
+    if !board_payload {
+        let agent =
+            env::var(adapter_env::AGENT_ID).map_err(|_| io::Error::other("missing agent ID"))?;
+        let issue = client.issue_for_run(&run)?;
+        checkout(&client, &issue, &agent)?.require_success()?;
+        if queue_worker {
+            return board::run(scratch, &issue, mode, config);
+        }
+    }
     fs::File::create(claim_path(scratch, &run))?;
 
     match mode {
         AgentMode::Exit0 => Ok(()),
+        AgentMode::HeldExit0 => wait(20, "release of held fixture command", || {
+            Ok(board::finish_path(scratch, &run).is_file().then_some(()))
+        }),
         AgentMode::Hang => {
             thread::sleep(Duration::from_secs(600));
             Ok(())

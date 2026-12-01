@@ -1,0 +1,314 @@
+use crate::{
+    API_PORT_ENV, LOG_ENV, Result, api_url, check, checks_script, env_path,
+    fixture::{Fixture, Process, verify_listeners},
+    lifecycle::AgentMode,
+    log, out_log, port, text, wait,
+};
+use paperclip_flow::paperclip::{adapter_env, path_id};
+use serde_json::{Value, json};
+use std::{
+    env, fs, io,
+    net::TcpStream,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::Duration,
+};
+
+pub(super) const BOARD_ACTION: &str = "board-payload";
+pub(super) const NODE_HOME: &str = "STAGE0_NODE_HOME";
+pub(super) const BOARD_PORT: &str = "STAGE0_SPARE_PORT";
+pub(super) const WORKER: &str = "stage0-worker";
+const TOKEN: &str = "BOARD_TOKEN";
+const URL: &str = "BOARD_URL";
+const PROFILE: &str = "BOARD_PROFILE";
+const BIN: &str = "board-bin";
+const CHANNEL: &str = "dev";
+const LEASE: &str = "30s";
+const CLI_WAIT: u64 = 10;
+
+pub(super) struct Queue {
+    process: Process,
+    scratch: PathBuf,
+}
+
+fn board_url(port: u16) -> String {
+    format!("{}/api/local/main", api_url(port))
+}
+
+fn vb(root: &Path) -> PathBuf {
+    root.join(BIN).join("node_modules/.bin/vb")
+}
+
+fn invoke(scratch: &Path, label: &str, command: &mut Command) -> Result<String> {
+    let path = scratch.join("queue-cli.out");
+    let mut child = Process::spawn(
+        command
+            .stdout(fs::File::create(&path)?)
+            .stderr(Stdio::null()),
+    )?;
+    let status = wait(CLI_WAIT, label, || child.try_wait())?;
+    check(status.success(), &format!("{label} failed ({status})"))?;
+    fs::read_to_string(path)
+}
+
+impl Queue {
+    pub(super) fn new(root: &Path, scratch: &Path, port: u16) -> Result<Self> {
+        let out = fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(out_log(root, "board-server"))?;
+        let mut process = Process::spawn(
+            Command::new(checks_script())
+                .arg("start-board")
+                .stdout(out.try_clone()?)
+                .stderr(out),
+        )?;
+        let addr = ([127, 0, 0, 1], port).into();
+        wait(20, "OpenBoard startup", || {
+            check(
+                process.try_wait()?.is_none(),
+                "OpenBoard exited; see board-server.log",
+            )?;
+            Ok(
+                TcpStream::connect_timeout(&addr, Duration::from_millis(250))
+                    .is_ok()
+                    .then_some(()),
+            )
+        })?;
+        verify_listeners(root, &[(&process.pid().to_string(), port)])?;
+        let queue = Self {
+            process,
+            scratch: scratch.to_path_buf(),
+        };
+        let ob = queue.admin(&["--version"])?;
+        check(ob.trim() == "ob 0.9.0", "unexpected OpenBoard version")?;
+        let home = worker_home(scratch);
+        fs::create_dir(&home)?;
+        let node = env_path(NODE_HOME)?.join("node");
+        let version = invoke(
+            scratch,
+            "vb version",
+            Command::new(node)
+                .env_clear()
+                .env("HOME", &home)
+                .current_dir(scratch)
+                .arg(vb(root))
+                .arg("--version"),
+        )?;
+        check(version.trim() == "0.57.0", "unexpected vb version")?;
+        log(format!(
+            "OpenBoard 0.9.0 and vb 0.57.0 on {}",
+            board_url(port)
+        ))?;
+
+        let secret = scratch.join("worker.secret");
+        let name = text(
+            &serde_json::from_str(&queue.admin(&["whoami", "--json"])?)?,
+            "kind",
+        )?;
+        check(
+            name == "person",
+            "OpenBoard local owner authorization failed",
+        )?;
+        let secret_arg = secret
+            .to_str()
+            .ok_or_else(|| io::Error::other("invalid scratch path"))?;
+        let connection_name = scratch
+            .file_name()
+            .and_then(|p| p.to_str())
+            .ok_or_else(|| io::Error::other("invalid scratch name"))?;
+        queue.admin(&[
+            "connections",
+            "create",
+            connection_name,
+            "--can",
+            "dev=read,post,label",
+            "--profiles",
+            WORKER,
+            "--secret-file",
+            secret_arg,
+        ])?;
+        invoke(
+            scratch,
+            "OpenBoard worker setup",
+            Command::new(checks_script())
+                .arg("board-worker")
+                .arg(&home)
+                .args([
+                    "connect",
+                    &board_url(port),
+                    "--as",
+                    WORKER,
+                    "--secret-file",
+                    secret_arg,
+                ]),
+        )?;
+        fs::remove_file(&secret)?;
+        worker_token(scratch)?;
+        Ok(queue)
+    }
+
+    fn admin(&self, args: &[&str]) -> Result<String> {
+        invoke(
+            &self.scratch,
+            "OpenBoard owner CLI",
+            Command::new(checks_script()).arg("board-admin").args(args),
+        )
+    }
+
+    pub(super) fn stop(&mut self) -> Result<()> {
+        self.process.stop()
+    }
+
+    pub(super) fn enqueue(&self, issue: &str) -> Result<()> {
+        let batch = self.scratch.join("queue-batch.json");
+        fs::write(
+            &batch,
+            json!([{"key": "fixture", "text": issue}]).to_string(),
+        )?;
+        let batch = batch
+            .to_str()
+            .ok_or_else(|| io::Error::other("invalid scratch path"))?;
+        let body: Value = serde_json::from_str(&self.admin(&[
+            "tasks",
+            "create",
+            CHANNEL,
+            "--file",
+            batch,
+            "--idempotency-key",
+            issue,
+            "--json",
+        ])?)?;
+        let task = text(&body["tasks"][0], "id")?;
+        path_id(&task)?;
+        fs::write(link_path(&self.scratch, issue)?, &task)?;
+        log(format!("QUEUE_LINK issue={issue} task={task}"))
+    }
+
+    pub(super) fn task(&self, issue: &str) -> Result<Value> {
+        let task = task_id(&self.scratch, issue)?;
+        let body: Value = serde_json::from_str(&self.admin(&["read", &task, "--json"])?)?;
+        check(body["message"]["id"] == task, "wrong OpenBoard task")?;
+        Ok(body["message"]["task"].clone())
+    }
+}
+
+fn worker_home(scratch: &Path) -> PathBuf {
+    scratch.join("board-worker-home")
+}
+
+fn worker_token(scratch: &Path) -> Result<String> {
+    let body: Value = serde_json::from_slice(&fs::read(
+        worker_home(scratch).join(".config/openboard/agent.json"),
+    )?)?;
+    let token = text(&body, "token")?;
+    check(!token.is_empty(), "no OpenBoard worker token")?;
+    Ok(token)
+}
+
+fn link_path(scratch: &Path, issue: &str) -> Result<PathBuf> {
+    Ok(scratch.join(format!("queue-task-{}", path_id(issue)?)))
+}
+
+pub(super) fn task_id(scratch: &Path, issue: &str) -> Result<String> {
+    let task = fs::read_to_string(link_path(scratch, issue)?)?;
+    path_id(&task)?;
+    Ok(task)
+}
+
+pub(super) fn run(scratch: &Path, issue: &str, mode: AgentMode, config: &str) -> Result<()> {
+    let task = task_id(scratch, issue)?;
+    let root = scratch
+        .ancestors()
+        .nth(2)
+        .ok_or_else(|| io::Error::other("invalid scratch path"))?;
+    let node = env_path(NODE_HOME)?.join("node");
+    let out = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(scratch.join("board-worker.log"))?;
+    let mut command = Command::new(node);
+    command
+        .env_clear()
+        .current_dir(scratch)
+        .env("HOME", scratch)
+        .env("TMPDIR", root.join("tmp"))
+        .env(TOKEN, worker_token(scratch)?)
+        .env(URL, board_url(port(BOARD_PORT)?))
+        .env(PROFILE, WORKER)
+        .env("DO_NOT_TRACK", "1")
+        .env("NO_UPDATE_NOTIFIER", "1")
+        .args([
+            vb(root).as_os_str(),
+            "tasks".as_ref(),
+            "run".as_ref(),
+            task.as_ref(),
+            "--lease".as_ref(),
+            LEASE.as_ref(),
+            "--".as_ref(),
+        ])
+        // vb passes its environment to the command. The worker token is for the queue CLI only.
+        .args(["/usr/bin/env", "-u", TOKEN, "-u", URL, "-u", PROFILE])
+        .arg(env::current_exe()?)
+        .arg(BOARD_ACTION)
+        .arg(mode.label())
+        .arg(scratch)
+        .arg(config)
+        .stdout(out.try_clone()?)
+        .stderr(out);
+    for name in [
+        adapter_env::API_KEY,
+        adapter_env::API_URL,
+        adapter_env::RUN_ID,
+        adapter_env::AGENT_ID,
+        API_PORT_ENV,
+        LOG_ENV,
+    ] {
+        command.env(
+            name,
+            env::var_os(name).ok_or_else(|| io::Error::other(format!("missing {name}")))?,
+        );
+    }
+    check(
+        command.status()?.success(),
+        "vb tasks run failed; see board-worker.log",
+    )
+}
+
+pub(super) fn finish_path(scratch: &Path, run: &str) -> PathBuf {
+    scratch.join(format!("finish-{run}"))
+}
+
+pub(super) fn candidate(fixture: &Fixture) -> Result<()> {
+    let queue = fixture
+        .queue
+        .as_ref()
+        .ok_or_else(|| io::Error::other("candidate requires STAGE0_BOARD=1"))?;
+    let agent = fixture.agent("candidate", AgentMode::HeldExit0, 45, "")?;
+    let issue = fixture.issue(&agent, "candidate")?;
+    let active = fixture.active(&issue)?;
+    let task = task_id(&fixture.scratch, &issue)?;
+    let held = queue.task(&issue)?;
+    let actor = text(&held["claim"], "actor")?;
+    check(
+        held["state"] == "claimed" && held["epoch"] == 1 && actor.ends_with("+stage0-worker"),
+        "vb did not hold the first scoped claim",
+    )?;
+    let starts = fixture.starts(&active.run_id)?;
+    check(
+        starts == 1,
+        "expected one command start from the held Board claim",
+    )?;
+    log(format!(
+        "QUEUE_CLAIM issue={issue} run={} task={task} claim_epoch=1 actor={actor} command_starts={starts}",
+        active.run_id
+    ))?;
+    fs::File::create(finish_path(&fixture.scratch, &active.run_id))?;
+    wait(20, "vb to settle the claim", || {
+        Ok((queue.task(&issue)?["state"] == "completed").then_some(()))
+    })?;
+    check(
+        fixture.starts(&active.run_id)? == 1,
+        "Board command started more than once",
+    )
+}

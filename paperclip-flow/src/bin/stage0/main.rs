@@ -1,3 +1,4 @@
+mod board;
 mod fixture;
 mod gateway;
 mod lifecycle;
@@ -35,6 +36,7 @@ struct Settings {
     api_port: u16,
     postgres_port: u16,
     mcp_port: u16,
+    board_port: Option<u16>,
     tick_secs: u64,
 }
 
@@ -50,9 +52,14 @@ impl Settings {
             api_port: port(API_PORT_ENV)?,
             postgres_port: port("STAGE0_POSTGRES_PORT")?,
             mcp_port: port("STAGE0_MCP_PORT")?,
+            board_port: board_mode().then(|| port(board::BOARD_PORT)).transpose()?,
             tick_secs: u64::from(tick_ms / 1000),
         })
     }
+}
+
+fn board_mode() -> bool {
+    env::var("STAGE0_BOARD").as_deref() == Ok("1")
 }
 
 fn setting<T: FromStr>(name: &str) -> Result<T> {
@@ -256,6 +263,11 @@ fn run_one(root: &Path, name: &str, kind: Check, settings: Settings) -> Result<O
 
     let stop = server.stop();
     let cleanup = fixture.as_ref().map(Fixture::cleanup).unwrap_or(Ok(()));
+    let stop_queue = fixture
+        .as_mut()
+        .and_then(|fixture| fixture.queue.as_mut())
+        .map(board::Queue::stop)
+        .unwrap_or(Ok(()));
     let mut detail = None;
     let scan = if matches!(kind, Check::Gateway) {
         scan::gateway_logs(root, fixture.as_ref()).map(|note| detail = Some(note))
@@ -268,6 +280,7 @@ fn run_one(root: &Path, name: &str, kind: Check, settings: Settings) -> Result<O
         ("check", result),
         ("stop", stop),
         ("cleanup", cleanup),
+        ("stop Board", stop_queue),
         ("scan", scan),
     ] {
         if let Err(error) = outcome {
@@ -281,6 +294,7 @@ fn run_one(root: &Path, name: &str, kind: Check, settings: Settings) -> Result<O
 fn list_checks() {
     let names: Vec<_> = Check::ALL.iter().map(|(name, _)| *name).collect();
     println!("Available checks: {}", names.join(" "));
+    println!("Board mode also supports candidate.");
 }
 
 fn usage() {
@@ -304,12 +318,13 @@ fn main_impl() -> Result<()> {
     }
 
     if let [_, action, mode, scratch, config] = args.as_slice()
-        && action == AGENT_ACTION
+        && (action == AGENT_ACTION || action == board::BOARD_ACTION)
     {
         return lifecycle::agent(
             lifecycle::AgentMode::parse(mode)?,
             Path::new(scratch),
             config,
+            action == board::BOARD_ACTION,
         );
     }
 
@@ -318,6 +333,8 @@ fn main_impl() -> Result<()> {
     };
     let selected = if mode == "all" {
         Check::ALL
+    } else if mode == "candidate" && board_mode() {
+        &[("candidate", Check::Candidate)]
     } else if let Some(selected) = Check::ALL.iter().find(|(name, _)| name == mode) {
         std::slice::from_ref(selected)
     } else {
@@ -326,7 +343,11 @@ fn main_impl() -> Result<()> {
     };
 
     let root = fs::canonicalize(root)?;
-    let expected = fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../tmp/stage0"))?;
+    let expected = fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join(if board_mode() {
+        "../tmp/stage0-board"
+    } else {
+        "../tmp/stage0"
+    }))?;
     check(root == expected, "refusing non-stage-0 state path")?;
     let settings = Settings::load()?;
 
@@ -335,7 +356,7 @@ fn main_impl() -> Result<()> {
             .arg("install")
             .status()?
             .success(),
-        "Paperclip install failed; see out/install.log",
+        "scratch tool install failed; see out/install.log and out/board-install.log (Board mode)",
     )?;
     fs::create_dir_all(out_dir(&root))?;
 
