@@ -40,11 +40,9 @@ pub fn sections(
     cache: &BTreeMap<String, WorkspaceFields>,
 ) -> Vec<Section> {
     let open = state.selected_workspace.as_deref().and_then(|path| {
-        let (_, w) = tree.workspace(path)?;
-        Some((
-            w,
-            super::navigation::selected_chat(tree, owner, state, path)?,
-        ))
+        let (p, w) = tree.workspace(path)?;
+        let chat = super::navigation::selected_chat(tree, owner, state, path)?;
+        Some((p, w, chat))
     });
 
     let view = Projection {
@@ -52,13 +50,13 @@ pub fn sections(
         state,
         now,
         cache,
-        open_chat: open.map(|(_, chat)| chat.key.as_str()),
+        open_chat: open.map(|(_, _, chat)| chat.key.as_str()),
     };
 
-    // A chat shown only because it is open does not stand for its worktree (owner, ADR 0175).
+    // A chat shown only because it is open stands for its worktree last (owner, ADR 0175).
     let open_only = open
-        .filter(|(w, chat)| !view.active(w, chat))
-        .map(|(_, chat)| chat.row_id());
+        .filter(|&(p, w, chat)| view.shows_only_because_open(p, w, chat))
+        .map(|(_, _, chat)| chat.row_id());
 
     let mut sections = Vec::new();
     let promoted = if archive {
@@ -133,11 +131,14 @@ fn mark_standalone_chats(tree: &Tree, sections: &mut [Section], open_only: Optio
         .map(|workspace| (workspace.path.as_str(), workspace))
         .collect();
 
-    for row in shown
+    let mut rows: Vec<_> = shown
         .into_iter()
         .flat_map(|s| &mut s.rows)
-        .filter(|row| row.kind == "chat" && Some(row.id.as_str()) != open_only)
-    {
+        .filter(|row| row.kind == "chat")
+        .collect();
+    rows.sort_by_key(|row| Some(row.id.as_str()) == open_only);
+
+    for row in rows {
         let Some(selection) = &row.selection else {
             continue;
         };
@@ -257,7 +258,7 @@ impl<'a> Projection<'a> {
     }
 
     /// A working, waiting, failed, unread or open chat stays above a five-row cut (ADR 0175).
-    /// Being open counts only here, not in `active`, so opening a chat moves no other row.
+    /// Being open alone does not count in `active`, so opening a chat moves no other row.
     fn never_folds(&self, chat: &Chat) -> bool {
         self.needs_look(chat) || self.is_open(chat)
     }
@@ -266,10 +267,20 @@ impl<'a> Projection<'a> {
         self.open_chat == Some(chat.key.as_str())
     }
 
-    /// An open chat that was unread when it was opened stays active until another chat opens.
+    /// The open chat is past the project's cut and shows only because it is open.
+    fn shows_only_because_open(&self, p: &Project, w: &Workspace, chat: &Chat) -> bool {
+        self.is_open(chat)
+            && !self.active(w, chat)
+            && !self
+                .state
+                .expanded_lists
+                .contains(&format!("project:{}", p.path))
+    }
+
+    /// A chat that was unread when it was opened stays active until another chat opens.
     fn active(&self, w: &Workspace, chat: &Chat) -> bool {
         self.needs_look(chat)
-            || (self.is_open(chat) && self.state.opened_unread.as_ref() == Some(&chat.key))
+            || self.state.opened_unread.as_ref() == Some(&chat.key)
             || self.owner.pinned.contains(&w.path)
             || self.now.saturating_sub(chat.last_activity) <= RECENT_SECONDS
     }
@@ -443,8 +454,19 @@ impl<'a> Projection<'a> {
                 .get(w.path.as_str())
                 .is_some_and(|chats| has_workspace_row(chats.len()))
             {
-                shown_groups.entry(&w.path).or_default().push(chat);
+                shown_groups.entry(&w.path).or_default().push((w, chat));
             }
+        }
+
+        // A chat that shows only because it is open joins its worktree's group in start order,
+        // but the workspace row stays where its active chats put it (ADR 0175).
+        let mut anchors: BTreeMap<&str, &str> = BTreeMap::new();
+        for (&path, chats) in &shown_groups {
+            let (_, anchor) = chats
+                .iter()
+                .find(|(w, c)| !self.shows_only_because_open(project, w, c))
+                .unwrap_or(&chats[0]);
+            anchors.insert(path, &anchor.key);
         }
 
         for &(w, chat) in shown {
@@ -456,12 +478,15 @@ impl<'a> Projection<'a> {
                 continue;
             };
 
+            if anchors.get(w.path.as_str()) != Some(&chat.key.as_str()) {
+                continue;
+            }
             if let Some(shown) = shown_groups.remove(w.path.as_str()) {
                 let row = self.workspace_row(project, w, group);
                 let expanded = row.expanded;
                 out.push(row);
                 if expanded {
-                    for chat in shown {
+                    for (_, chat) in shown {
                         self.chat_rows(w, chat, Some(w.path.as_str()), out);
                     }
                 }

@@ -321,6 +321,66 @@ fn an_open_old_chat_shows_and_moves_no_other_row() {
         ["chat:old", "chat:active"]
     );
     assert!(!rows[0].stands_for_workspace && rows[1].stands_for_workspace);
+
+    // With "Show all" on, "old" shows anyway, so it stands for the worktree as before.
+    let mut all = state.clone();
+    all.expanded_lists.insert("project:/repo".into());
+    let rows = tree::sections(&tree, &owner, &all, false, now, &BTreeMap::new())
+        .remove(0)
+        .rows;
+    assert!(rows[0].stands_for_workspace && !rows[1].stands_for_workspace);
+}
+
+#[test]
+fn an_open_chat_joins_its_worktree_below_the_workspace_row() {
+    use swarm::view::tree;
+    // "x" is old and starts last. "b" on main and "a1", "a2" on feature are active.
+    let now = 1_000_000;
+    let mut sessions = vec![session("x", "/repo/wt/feature", 300)];
+    for (id, path, at) in [
+        ("b", "/repo/wt/main", 200),
+        ("a1", "/repo/wt/feature", 100),
+        ("a2", "/repo/wt/feature", 50),
+    ] {
+        let mut chat = session(id, path, at);
+        chat["last_message_at"] = json!(now - 10);
+        sessions.push(chat);
+    }
+    let tree = tree::build(&snapshot(sessions, json!({})), &owner());
+    let state = ViewState {
+        selected_workspace: Some("/repo/wt/feature".into()),
+        selected_chats: [("/repo/wt/feature".into(), "x".into())].into(),
+        ..Default::default()
+    };
+
+    // The feature row stays where its active chats put it, and "x" joins it (ADR 0175).
+    let rows = tree::sections(&tree, &owner(), &state, false, now, &BTreeMap::new());
+    let ids: Vec<_> = rows[0].rows.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        ["chat:b", "/repo/wt/feature", "chat:x", "chat:a1", "chat:a2"]
+    );
+}
+
+#[test]
+fn an_open_chat_carries_the_marks_of_a_worktree_with_no_other_row() {
+    use swarm::view::tree;
+    // "b" on main is active; "x" is the only chat on feature, and it is old.
+    let now = 1_000_000;
+    let mut b = session("b", "/repo/wt/main", 200);
+    b["last_message_at"] = json!(now - 10);
+    let snap = snapshot(vec![session("x", "/repo/wt/feature", 300), b], json!({}));
+    let tree = tree::build(&snap, &owner());
+    let state = ViewState {
+        selected_workspace: Some("/repo/wt/feature".into()),
+        selected_chats: [("/repo/wt/feature".into(), "x".into())].into(),
+        ..Default::default()
+    };
+
+    // No other row stands for feature, so the open chat does (owner, ADR 0175).
+    let rows = tree::sections(&tree, &owner(), &state, false, now, &BTreeMap::new());
+    let x = rows[0].rows.iter().find(|r| r.id == "chat:x").unwrap();
+    assert!(x.stands_for_workspace);
 }
 
 #[test]
@@ -335,14 +395,25 @@ fn a_chat_opened_while_unread_keeps_its_project_in_view() {
     let mut state = ViewState::default();
     state.last_seen.insert("old".into(), 0);
 
-    // Opening marks it read, and it stays active while it is open (owner, ADR 0175).
-    let op = ChoiceOp::SelectedChat {
-        workspace: "/repo".into(),
-        chat: Some("old".into()),
+    // Opening marks it read, and it stays active until another chat opens, also after its
+    // tab closes and when it opens again (owner, ADR 0175).
+    let (workspace, chat) = ("/repo", "old");
+    let open = ChoiceOp::OpenTab {
+        workspace: workspace.into(),
+        chat: chat.into(),
+    };
+    let select = ChoiceOp::SelectedChat {
+        workspace: workspace.into(),
+        chat: Some(chat.into()),
         recording_history: true,
     };
-    choices::apply(&mut owner, &mut state, &tree, op, now).unwrap();
-    let sections = tree::sections(&tree, &owner, &state, false, now, &BTreeMap::new());
-    assert_eq!(sections[0].id, "project:folder:/repo");
-    assert_eq!(sections[0].rows[0].id, "chat:old");
+    let close = ChoiceOp::CloseTab {
+        workspace: workspace.into(),
+        chat: chat.into(),
+    };
+    for op in [open.clone(), select.clone(), close, open, select] {
+        choices::apply(&mut owner, &mut state, &tree, op, now).unwrap();
+        let sections = tree::sections(&tree, &owner, &state, false, now, &BTreeMap::new());
+        assert_eq!(sections[0].id, "project:folder:/repo");
+    }
 }

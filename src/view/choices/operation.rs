@@ -289,12 +289,14 @@ pub fn apply(
             recording_history,
         } => {
             let (_, entry) = tree.workspace(&workspace).ok_or("unknown workspace")?;
+
             let previous = state.selected_workspace.as_deref().and_then(|w| {
                 state
                     .selected_chats
                     .get(w)
                     .map(|id| (w.to_owned(), id.clone()))
             });
+
             if let Some((previous_workspace, id)) = previous
                 && let Some(old) = tree.chat_in(&previous_workspace, &id)
                 && old.is_running == Some(false)
@@ -312,18 +314,21 @@ pub fn apply(
                     history.retain(|k| k != &old.key);
                 }
             }
+
             state.selected_workspace = Some(workspace.clone());
             if let Some(id) = chat {
                 let chat = entry.chat(&id).ok_or("unknown chat in workspace")?;
                 state
                     .selected_chats
                     .insert(workspace.clone(), chat.id.clone());
+
                 if state.opened_unread.as_deref() != Some(chat.key.as_str()) {
                     state.opened_unread = state
                         .is_unread(&chat.key, chat.last_activity)
                         .then(|| chat.key.clone());
                 }
                 state.mark_seen(&chat.key, now, chat.last_activity);
+
                 if recording_history {
                     state.record_selection(&workspace, &chat.key);
                 }
