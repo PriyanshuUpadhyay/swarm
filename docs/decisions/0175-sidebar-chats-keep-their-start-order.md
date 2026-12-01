@@ -21,6 +21,6 @@ move a row, so a list with several working chats stays still. The chats in "Need
 same order. A new chat goes to the top. A chat that continues another keeps the start time of the
 first one. Ties sort by the chat key.
 
-"Needs you", "Pinned", and the fold after five rows stay as ADR 0166 says. A working, waiting,
-failed or unread chat is never folded, so a chat that started early stays in view while it needs
-a look. Home "Recent work" and the ⌘K palette keep their order by last activity.
+"Needs you", "Pinned", and the fold after five rows stay as ADR 0166 says. In a project or
+"Pinned" list, a working, waiting, failed or unread chat is never folded, so a chat that started
+early stays in view while it needs a look. "Needs you" still folds after five. Home "Recent work" and the ⌘K palette keep their order by last activity.

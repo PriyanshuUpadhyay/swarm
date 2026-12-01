@@ -41,7 +41,7 @@ impl Projection<'_> {
             self.cache,
         );
         // The workspace's newest activity, which fields.rs already folds for the age field.
-        let newest = context.text.get("age").cloned();
+        let newest_age = context.text.get("age").cloned();
 
         if owner.fields.workspace.iter().any(|f| f == "title") {
             let suffix = fields::count_text(w.chats.len(), "chat");
@@ -66,7 +66,7 @@ impl Projection<'_> {
                     .iter()
                     .flat_map(|(_, c)| c.agents.iter().map(AgentStatus::agent)),
             ),
-            age: newest,
+            age: newest_age,
 
             help: format!(
                 "{} · {}\n{}",

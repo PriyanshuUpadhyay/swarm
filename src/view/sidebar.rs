@@ -240,8 +240,7 @@ impl<'a> Projection<'a> {
     }
 
     fn active(&self, w: &Workspace, chat: &Chat) -> bool {
-        urgent(chat)
-            || self.state.is_unread(&chat.key, chat.last_activity)
+        self.never_folds(chat)
             || self.owner.pinned.contains(&w.path)
             || self.now.saturating_sub(chat.last_activity) <= RECENT_SECONDS
     }

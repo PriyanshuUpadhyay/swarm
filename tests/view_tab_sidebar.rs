@@ -242,6 +242,18 @@ fn pinned_cuts_only_the_chats_it_can_reveal() {
     assert_eq!(cut[0].rows.iter().filter(|r| r.kind == "chat").count(), 5);
     assert_eq!(cut[0].rows.last().unwrap().title, "… 2 more");
 
+    // An unread chat past the cut stays in view (ADR 0175).
+    let mut unread = state.clone();
+    unread.last_seen.insert(format!("{open}-1"), 0);
+    let kept = tree::sections(&tree, &owner, &unread, false, 100, &BTreeMap::new());
+    assert!(
+        kept[0]
+            .rows
+            .iter()
+            .any(|r| r.id == format!("chat:{open}-1"))
+    );
+    assert_eq!(kept[0].rows.last().unwrap().title, "… 1 more");
+
     let op = serde_json::from_value(json!({"op":"expand_list","id":"pinned"})).unwrap();
     choices::apply(&mut owner, &mut state, &tree, op, 100).unwrap();
     let all = tree::sections(&tree, &owner, &state, false, 100, &BTreeMap::new());
