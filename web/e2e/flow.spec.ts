@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { cpSync, mkdirSync, readFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { FlowSnapshot } from "../src/core/flow";
 
@@ -8,6 +8,7 @@ const fixtures = resolve(import.meta.dirname, "../../paperclip-flow/tests/fixtur
 test("Flow shows the example state, ignores a stale read after Mark, and supports Undo", async ({ page }) => {
   test.setTimeout(30_000);
   const url = new URL(process.env.SWARM_SERVE_URL!);
+  const state = join(process.env.SWARM_E2E_HOME!, ".swarm", "flow");
   // A web-only worktree can supply a wire fixture. Joined e2e always uses the real API by default.
   const stubPath = process.env.E2E_FLOW_STUB;
   const stub: FlowSnapshot | null = stubPath ? JSON.parse(readFileSync(stubPath, "utf8")) : null;
@@ -19,16 +20,18 @@ test("Flow shows the example state, ignores a stale read after Mark, and support
       await route.fulfill({ json: stub });
     });
   } else {
-    cpSync(fixtures, join(process.env.SWARM_E2E_HOME!, ".swarm", "flow"), { recursive: true });
+    cpSync(fixtures, state, { recursive: true });
   }
 
   let reads = 0;
+  let now = 0;
   let staleReadHeld = false;
   let releaseRead!: () => void;
   const holdRead = new Promise<void>((resolve) => { releaseRead = resolve; });
   await page.route("**/api/flow", async (route) => {
     const read = ++reads;
     const reply = stub ? { json: structuredClone(stub) } : { response: await route.fetch() };
+    if (read === 1) now = stub?.now_unix_secs ?? (await reply.response!.json() as FlowSnapshot).now_unix_secs;
     if (read === 2) {
       staleReadHeld = true;
       await holdRead;
@@ -77,10 +80,12 @@ test("Flow shows the example state, ignores a stale read after Mark, and support
   try {
     await page.clock.runFor(5_100);
     await expect.poll(() => staleReadHeld, { timeout: 1_000 }).toBe(true);
-    await failed.getByRole("button", { name: "Mark as handled" }).click();
+    const mark = failed.getByRole("button", { name: "Mark as handled" });
+    await mark.hover();
+    await mark.press("Enter");
     await expect(page.getByText("EX-12 marked as handled.", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Undo", exact: true })).toBeFocused({ timeout: 1_000 });
     await expect(failed).toHaveCount(0);
-    await page.getByRole("heading", { name: "Flow", exact: true }).click();
     const staleResponse = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/flow");
     releaseRead();
     await (await staleResponse).finished();
@@ -89,6 +94,20 @@ test("Flow shows the example state, ignores a stale read after Mark, and support
   } finally {
     releaseRead();
   }
+
+  const later = JSON.parse(readFileSync(join(fixtures, "runs", "run-failed.json.settled"), "utf8"));
+  later.run_id = "run-failed-later";
+  later.issue_key = "EX-16";
+  later.settled.at_unix_secs = now;
+  if (stub) stub.runs.push({ ...stub.runs.find((run) => run.run_id === "run-failed")!, ...later });
+  else writeFileSync(join(state, "runs", `${later.run_id}.json.settled`), JSON.stringify(later));
+
+  const nextPoll = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/flow");
+  await page.clock.runFor(5_000);
+  await (await nextPoll).finished();
+  await expect(page.getByRole("status").filter({ hasText: "New rows will show shortly" })).toBeVisible({ timeout: 1_000 });
+  await page.mouse.move(1, 1);
+  await expect(runs.getByText("EX-16", { exact: true })).toBeVisible({ timeout: 1_000 });
 
   await needs.getByText("Handled", { exact: true }).click();
   const handled = needs.getByRole("list", { name: "Handled entries" }).getByRole("listitem").filter({ hasText: "EX-12" });

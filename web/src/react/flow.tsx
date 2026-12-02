@@ -6,6 +6,7 @@ import { isOpenNeed, type FlowNeed, type FlowSnapshot } from "../core/flow";
 import { Count, Events, NeedRow, Notice, Notices, RunRow, SectionNote, dataText, focusRing, panel, rowList, sectionHead } from "./flow-rows";
 
 const POLL_MS = 5_000;
+const ROW_HOLD_MS = 5_000;
 
 function sameOrder<T>(a: T[] | null, b: T[] | null, same: (x: T, y: T) => boolean) {
   return a === null || b === null ? a === b : a.length === b.length && a.every((item, i) => same(item, b[i]));
@@ -22,21 +23,34 @@ export function Flow({ app, onCount }: { app: App; onCount: (count: number | nul
   const [readError, setReadError] = useState(false);
   const [writeError, setWriteError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [rowsWaiting, setRowsWaiting] = useState(false);
   const lifetime = useRef<AbortController | null>(null);
   const writeSeq = useRef(0);
   const writing = useRef(false);
   const shown = useRef<FlowSnapshot | null>(null);
   const waiting = useRef<FlowSnapshot | null>(null);
   const lists = useRef<HTMLDivElement>(null);
-  const needsTitle = useRef<HTMLHeadingElement>(null);
+  const title = useRef<HTMLHeadingElement>(null);
+  const holdTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const pointer = useRef(false);
   const lastToast = useRef<string | number | undefined>(undefined);
 
-  function publish(next: FlowSnapshot) {
+  function clearWaiting() {
+    clearTimeout(holdTimer.current);
+    holdTimer.current = undefined;
     waiting.current = null;
+    setRowsWaiting(false);
+  }
+
+  function publish(next: FlowSnapshot) {
+    clearWaiting();
     shown.current = next;
     setSnapshot(next);
     onCount(next.needs?.filter(isOpenNeed).length ?? null);
+  }
+
+  function flush() {
+    if (waiting.current) publish(waiting.current);
   }
 
   useEffect(() => {
@@ -53,6 +67,8 @@ export function Flow({ app, onCount }: { app: App; onCount: (count: number | nul
         // Keep the target of a click or key press in place. A user action publishes its own result.
         if (shown.current && changesRows(shown.current, next) && (pointer.current || lists.current?.contains(document.activeElement))) {
           waiting.current = next;
+          setRowsWaiting(true);
+          holdTimer.current ??= setTimeout(flush, ROW_HOLD_MS);
         } else publish(next);
       } catch {
         if (!controller.signal.aborted && seq === writeSeq.current) setReadError(true);
@@ -64,37 +80,42 @@ export function Flow({ app, onCount }: { app: App; onCount: (count: number | nul
     return () => {
       controller.abort();
       clearTimeout(timer);
+      clearTimeout(holdTimer.current);
+      holdTimer.current = undefined;
       if (lastToast.current !== undefined) toast.dismiss(lastToast.current);
     };
   }, [app, onCount]);
 
-  const flush = () => {
-    if (!pointer.current && waiting.current) publish(waiting.current);
-  };
   const holdRows: HTMLAttributes<HTMLElement> = {
     onPointerEnter: (event) => { pointer.current = event.pointerType !== "touch"; },
-    onPointerLeave: () => { pointer.current = false; if (!lists.current?.contains(document.activeElement)) flush(); },
-    onBlur: (event) => { if (!lists.current?.contains(event.relatedTarget)) flush(); },
+    onPointerLeave: () => { pointer.current = false; flush(); },
+    onBlur: (event) => { if (!pointer.current && !lists.current?.contains(event.relatedTarget)) flush(); },
   };
 
   async function setHandled(need: FlowNeed, handled: boolean) {
     const signal = lifetime.current?.signal;
     if (!signal || signal.aborted || writing.current) return;
+
     writing.current = true;
     writeSeq.current++;
-    waiting.current = null;
+    clearWaiting();
     setBusy(need.id);
     setWriteError(null);
+
     try {
       const next = await app.api.setFlowHandled({ id: need.id, handled });
       if (signal.aborted) return;
-      if (document.activeElement?.closest("[data-flow-need-action]")) needsTitle.current?.focus();
+      const moveFocus = document.activeElement?.closest("[data-flow-need-action]");
+      if (moveFocus) title.current?.focus({ preventScroll: true });
       publish(next);
       setReadError(false);
+
       if (lastToast.current !== undefined) toast.dismiss(lastToast.current);
       if (handled) {
         lastToast.current = toast(`${need.issue_key ?? need.run_id} marked as handled.`, {
-          action: { label: "Undo", onClick: () => void setHandled(need, false) },
+          action: <button type="button" data-button ref={(button) => {
+            if (moveFocus && document.activeElement === title.current) button?.focus({ preventScroll: true });
+          }} onClick={() => void setHandled(need, false)}>Undo</button>,
         });
       }
     } catch (error) {
@@ -117,7 +138,7 @@ export function Flow({ app, onCount }: { app: App; onCount: (count: number | nul
     <main className="min-h-0 min-w-0 flex-1 overflow-auto">
       <header className="border-b border-border px-4 py-3 sm:px-6">
         <div className="mx-auto flex max-w-[1360px] flex-wrap items-center justify-between gap-x-4 gap-y-1">
-          <h1 className="text-md font-semibold">Flow</h1>
+          <h1 ref={title} tabIndex={-1} className="text-md font-semibold">Flow</h1>
           {snapshot?.config && <p className={`text-muted-foreground ${dataText}`}>{snapshot.config.repo} · {snapshot.config.base_branch}</p>}
         </div>
       </header>
@@ -127,11 +148,12 @@ export function Flow({ app, onCount }: { app: App; onCount: (count: number | nul
         {writeError && <Notice alert>{writeError}</Notice>}
         {snapshot && <>
           <Notices snapshot={snapshot} />
+          {rowsWaiting && <p role="status" className="text-xs text-muted-foreground">New rows will show shortly.</p>}
           <div ref={lists} className="grid min-w-0 gap-4">
             <div className="grid min-w-0 items-start gap-4 xl:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]">
               <section {...holdRows} className={panel} aria-labelledby="flow-needs-title">
                 <div className={sectionHead}>
-                  <h2 ref={needsTitle} tabIndex={-1} className="text-md font-semibold outline-none" id="flow-needs-title">Needs you</h2>
+                  <h2 className="text-md font-semibold" id="flow-needs-title">Needs you</h2>
                   {snapshot.needs !== null && <Count value={open.length} />}
                 </div>
                 {snapshot.needs === null ? <SectionNote>Needs-you entries are unavailable.</SectionNote> : <>
