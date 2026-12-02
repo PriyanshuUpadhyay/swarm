@@ -110,6 +110,10 @@ doctor() {
     for tool in tmux ctags; do
         if command -v "$tool" >/dev/null; then ok "$tool"; else fix "$tool is missing; the tests or kit checks need it"; fi
     done
+    # macOS /usr/bin/ctags is BSD ctags; the kit loop-snapshot test needs Universal Ctags.
+    if command -v ctags >/dev/null && ! ctags --version 2>/dev/null | head -1 | rg -q 'Universal Ctags'; then
+        fix "ctags at $(command -v ctags) is not Universal Ctags, so the kit tests fail; run: brew install universal-ctags, then put it first on PATH"
+    fi
     # macOS /usr/bin/python3 is 3.9; a PATH that puts /usr/bin first fails the kit tests (tomllib).
     if python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
         ok "python3 $(python3 -c 'import sys; print(sys.version.split()[0])')"
