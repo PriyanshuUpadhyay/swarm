@@ -276,7 +276,7 @@ if (typeof app !== "string") {
   app.registry.add(
     { id: "sidebar.toggle", title: "Toggle Sidebar", chord: "Meta+B", run: () => frame.toggle() },
     { id: "sidebar.move", title: "Move Sidebar to Other Side", chord: "Shift+Meta+B", run: () => frame.move() },
-    { id: "panel.background", title: "Toggle Agents and Background Tasks", chord: "Meta+J", when: () => app.surface === "chats" && app.openId !== null, run: () => backgroundPanel.toggle() },
+    { id: "panel.background", title: "Toggle Agents and Background Tasks", chord: "Meta+J", when: () => app.actions.shownChat() !== null, run: () => backgroundPanel.toggle() },
   );
   for (const t of ["system", "light", "dark"] as const)
     app.registry.add({ id: `theme.${t}`, title: `Theme: ${t[0].toUpperCase()}${t.slice(1)}`, run: () => chooseTheme(app, t) });

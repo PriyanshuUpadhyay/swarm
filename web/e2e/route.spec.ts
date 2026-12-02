@@ -65,6 +65,16 @@ test("Flow opens from both navigation surfaces and history returns to the same c
   await expect(tab).toHaveURL(`${server().origin}/flow`);
   await expect(flow).toBeVisible();
   await expect(priorTab).toHaveCount(0);
+
+  await tab.keyboard.press("Shift+Meta+W");
+  await expect(tab.getByTestId("confirm")).toHaveCount(0, { timeout: 1_000 });
+  await tab.keyboard.press("Meta+W");
+  await expect(tab).toHaveURL(`${server().origin}/flow`);
+  await tab.goBack();
+  await expect(priorTab).toHaveAttribute("aria-selected", "true");
+  await tab.goForward();
+  await expect(flow).toBeVisible();
+
   const response = await tab.reload();
   expect(response?.ok()).toBe(true);
   await ready(tab);

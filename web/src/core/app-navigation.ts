@@ -286,9 +286,10 @@ export class AppNavigation {
   }
 
   /** ⌘W and a tab's ×. Closing the open tab shows the chat the server picks, else the landing.
-   *  While a start or the composer is on screen, ⌘W acts on it, and never on the chat behind it. */
+   *  While a start or the composer is on screen, ⌘W acts on it, and never on the chat behind it.
+   *  Flow has no tab to close. */
   closeTab(key?: string): Promise<void> {
-    if (this.app.life.state.confirm) return Promise.resolve();
+    if (this.app.surface === "flow" || this.app.life.state.confirm) return Promise.resolve();
     // A start's view draws over a hidden composer, so the start on screen goes first.
     const start = key ? null : this.app.newChat.shown();
     if (start) {
@@ -306,6 +307,7 @@ export class AppNavigation {
   }
 
   private async closeTabNow(key?: string) {
+    if (this.app.surface === "flow") return;
     const workspace = this.app.workspace;
     const tab = this.stripTabs().find((t) => (key ? t.id === key : t.session === this.app.openId));
     if (!workspace || !tab?.canHide) return;
