@@ -53,6 +53,34 @@ fn stop_settles_two_verified_runs() {
 }
 
 #[test]
+fn stop_run_answers_the_open_source_close_without_stopping_flow() {
+    let state = State::configured();
+    let api = Api::new();
+    let requests = api.serve(4);
+    let (mut wrapper, pid) = launch_work(&state, &api, "one");
+    needs::upsert(
+        state.path(),
+        needs::Entry::new(ISSUE, "one", "source_closed", "source canceled", 1),
+    )
+    .unwrap();
+
+    paperclip_flow::killswitch::stop_run(state.path(), "one").unwrap();
+    until(Instant::now() + Duration::from_secs(1), || {
+        wrapper.0.try_wait().unwrap()
+    });
+    assert_stopped(&[pid]);
+    assert_eq!(settled_run(&state, "one")["settled"]["outcome"], "stopped");
+    let entries = needs::list(state.path()).unwrap();
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry["id"] == "one:source_closed" && entry["handled_unix_secs"].is_u64())
+    );
+    assert!(!state.path().join("stopped.json").exists());
+    requests.join().unwrap();
+}
+
+#[test]
 fn stop_serializes_pause_with_turn_on_and_keeps_flag_until_resume() {
     let state = State::configured();
     let api = Api::new();

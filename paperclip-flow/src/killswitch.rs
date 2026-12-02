@@ -1,5 +1,5 @@
 use crate::{
-    group, invalid, keychain, lock,
+    group, invalid, keychain, lock, needs,
     paperclip::{self, Client, DeploymentMode, Response, path_id},
     runfile::{self, Config, LockedRun, RunFile, field, unix_secs},
     write_json,
@@ -100,6 +100,37 @@ pub fn turn_on(state: &Path) -> Result<(), TurnOnError> {
     fs::remove_file(flag).map_err(TurnOnError::State)
 }
 
+#[derive(Debug)]
+pub enum StopRunError {
+    NotFound,
+    NoOpenSourceClosure,
+    NotProved,
+    State(io::Error),
+}
+
+impl From<io::Error> for StopRunError {
+    fn from(error: io::Error) -> Self {
+        Self::State(error)
+    }
+}
+
+pub fn stop_run(state: &Path, run_id: &str) -> Result<(), StopRunError> {
+    let path = runfile::path(state, run_id).map_err(|_| StopRunError::NotFound)?;
+    let guard = match LockedRun::acquire(path) {
+        Ok(guard) => guard,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Err(StopRunError::NotFound);
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let run = working_run(state, &guard)?.ok_or(StopRunError::NotFound)?;
+    match needs::answer_source_closed(state, run_id, || claim_and_stop(state, &guard, &run))? {
+        None => Err(StopRunError::NoOpenSourceClosure),
+        Some(false) => Err(StopRunError::NotProved),
+        Some(true) => Ok(()),
+    }
+}
+
 struct Company {
     client: Client,
     id: String,
@@ -195,7 +226,15 @@ fn stop_groups(state: &Path) -> io::Result<StopReport> {
     let mut attempts = Vec::new();
     let mut first_error = None;
     for path in active_paths(state)? {
-        match LockedRun::acquire(path.clone()).and_then(|guard| claim_and_stop(state, &guard)) {
+        let attempt = (|| {
+            let guard = LockedRun::acquire(path.clone())?;
+            let Some(run) = working_run(state, &guard)? else {
+                return Ok(None);
+            };
+            let proved = claim_and_stop(state, &guard, &run)?;
+            Ok(Some((run.run_id, proved)))
+        })();
+        match attempt {
             Ok(Some((id, proved))) => attempts.push((path, id, proved)),
             Ok(None) => (),
             Err(error) => {
@@ -242,7 +281,7 @@ fn active_paths(state: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
-fn claim_and_stop(state: &Path, guard: &LockedRun) -> io::Result<Option<(String, bool)>> {
+fn working_run(state: &Path, guard: &LockedRun) -> io::Result<Option<RunFile>> {
     if guard.settled()?.is_some() {
         return Ok(None);
     }
@@ -252,9 +291,10 @@ fn claim_and_stop(state: &Path, guard: &LockedRun) -> io::Result<Option<(String,
     if !record[field::CMD_STARTED].is_u64() {
         return Ok(None);
     }
-    let Some((run, _)) = guard.verified_active(state)? else {
-        return Ok(None);
-    };
+    Ok(guard.verified_active(state)?.map(|(run, _)| run))
+}
+
+fn claim_and_stop(state: &Path, guard: &LockedRun, run: &RunFile) -> io::Result<bool> {
     let claimed = guard.stop_claimed(state, &run.run_id)?;
     if !claimed {
         let claims = state.join(runfile::STOP_CLAIMS_DIR);
@@ -264,8 +304,7 @@ fn claim_and_stop(state: &Path, guard: &LockedRun) -> io::Result<Option<(String,
             &json!({"at_unix_secs": unix_secs()}),
         )?;
     }
-    let proved = stop_group(&run, claimed);
-    Ok(Some((run.run_id, proved)))
+    Ok(stop_group(run, claimed))
 }
 
 fn stop_group(run: &RunFile, already_claimed: bool) -> bool {

@@ -245,6 +245,27 @@ pub(crate) fn complete_wake(state: &Path, id: &str, deadline: Instant) -> io::Re
     Ok(())
 }
 
+pub(crate) fn answer_source_closed(
+    state: &Path,
+    run_id: &str,
+    stop: impl FnOnce() -> io::Result<bool>,
+) -> io::Result<Option<bool>> {
+    let _lock = lock_state(state, Instant::now() + STATE_LOCK_WAIT)?;
+    let mut entries = read_entries(state)?;
+    let Some(entry) = entries
+        .iter_mut()
+        .find(|entry| entry.run_id == run_id && entry.kind == "source_closed" && entry.is_open())
+    else {
+        return Ok(None);
+    };
+    if !stop()? {
+        return Ok(Some(false));
+    }
+    entry.handled_unix_secs = Some(unix_secs());
+    write_entries(state, entries)?;
+    Ok(Some(true))
+}
+
 pub fn link_newer(state: &Path, issue_id: &str, run_id: &str) -> io::Result<usize> {
     if issue_id.is_empty() {
         return Ok(0);
