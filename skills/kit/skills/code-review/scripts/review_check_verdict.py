@@ -194,14 +194,15 @@ def verdict(name, only=None):
             if kind == "note" and any(i.startswith("TASTE-") for i in ids) and any(quote in line for line in made):
                 kind = "fix"
             # A second, fresh seat that disproves a fix turns it into an ask, so the owner decides; it never drops it.
-            # Decide this before answers match, so a plain answer can close the refuted row.
+            # Decide this before answers match, so a plain answer can close the refuted row. A refuted row is the
+            # owner's call whatever its wording, so an older-defect wording asks for no proof (owner, 2026-12-03).
             why = disproved.get((path, quote)) if kind == "fix" else None
             if why:
                 kind = "ask"
             matches = [(i, match) for i, alternatives in enumerate(replied)
                        if (match := next((alt for alt in alternatives if alt[0] == path
                                           and any(alt[1] == source.strip() for source in new_lines)
-                                          and (closes(kind, problem, alt[2])
+                                          and (closes(kind, "" if why else problem, alt[2])
                                                or (why and closes("fix", problem, alt[2])))), None))] if kind in ("ask", "fix") else []
             scope = new_lines + diff.get(path, {}).get("removed", [])
         if not any(quote in line for line in scope):
@@ -211,7 +212,7 @@ def verdict(name, only=None):
         seen.add(uid)
         done[uid] |= ids
         if kind in ("fix", "ask", "note"):
-            open_defect = kind == "ask" and not matches and defect(problem)  # read before the rule ID goes in front
+            open_defect = kind == "ask" and not matches and not why and defect(problem)  # read before the rule ID goes in front
             problem = f"{rule}: {problem}" if ids else problem
             if kind == "ask" and not matches:
                 # A source line may hold "`: " itself, so take the reading whose quote is a line of this unit.

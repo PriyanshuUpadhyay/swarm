@@ -294,5 +294,14 @@ def test_refuted_fix():
             assert rc.verdict(run.name) == 0
             verdict = (run / "03-verdict.md").read_text()
             assert "Verdict: APPROVE" in verdict and "2 limit" in verdict and "refuted:" in verdict, verdict
+
+            # A plain answer closes a refuted row even when its problem reads as an older defect (owner, 2026-12-03).
+            rows(run, f"| {uid} | {', '.join(checks['rules']) or '-'} | x | `return 2` | n/a | | "
+                 "the test code has no case these rules name |",
+                 f"| {uid} | - | util.py:2 | `return 2` | fix | Older defect, not from this change: breaks a caller | caller expects 1 |")
+            (run / "answers.md").write_text("- util.py `return 2`: user approved the value in the contract\n", encoding="utf-8")
+            assert rc.verdict(run.name) == 0
+            verdict = (run / "03-verdict.md").read_text()
+            assert "Verdict: APPROVE" in verdict and "1 answered" in verdict, verdict
         finally:
             os.chdir(previous)
