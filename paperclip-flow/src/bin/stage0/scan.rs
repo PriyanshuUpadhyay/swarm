@@ -14,19 +14,33 @@ pub(super) fn gateway_logs(root: &Path, fixture: Option<&Fixture>) -> Result<Str
     let server_logs = env_path("STAGE0_SERVER_LOG_DIR")?;
     let run_logs = env_path("RUN_LOG_BASE_PATH")?;
     let fixture = fixture.ok_or_else(|| io::Error::other("no gateway fixture to scan"))?;
-    let board = fixture
-        .queue
-        .as_ref()
-        .map(|_| (root, fixture.scratch.as_path()));
-    let (driver, server, runs, current, worker) =
-        scan_logs(root, &server_logs, &run_logs, fixture.company_id(), board)?;
+    let secrets = fixture.queue.as_ref().map(board::Queue::connection_secrets);
+    let board = if let Some(secrets) = secrets.as_ref() {
+        let scratch = &fixture.scratch;
+        Some(BoardLogs {
+            auth_root: board::auth_root(root)?,
+            transcripts: board::transcript_root(root)?,
+            worker_log: scratch.join(board::WORKER_LOG),
+            transcript: board::transcript_dir(root, scratch)?.join(board::CLI_LOG),
+            secrets,
+        })
+    } else {
+        None
+    };
+    let (driver, server, runs, current, worker) = scan_logs(
+        root,
+        &server_logs,
+        &run_logs,
+        fixture.company_id(),
+        board.as_ref(),
+    )?;
     let (scope, checked) = if board.is_some() {
         (
             format!(
-                " and Board fixture work logs ({} or *.log; {worker} files)",
+                " and Board fixture work logs and protected transcripts ({} or *.log; {worker} files)",
                 board::CLI_LOG
             ),
-            "synthetic gateway keys or Board token values",
+            "synthetic gateway keys, Board token values or Board connection secrets",
         )
     } else {
         (String::new(), "synthetic gateway keys")
@@ -38,17 +52,29 @@ pub(super) fn gateway_logs(root: &Path, fixture: Option<&Fixture>) -> Result<Str
     ))
 }
 
+struct BoardLogs<'a> {
+    auth_root: PathBuf,
+    transcripts: PathBuf,
+    worker_log: PathBuf,
+    transcript: PathBuf,
+    secrets: &'a [String],
+}
+
 fn scan_logs(
     root: &Path,
     server_logs: &Path,
     run_logs: &Path,
     company: &str,
-    board: Option<(&Path, &Path)>,
+    board: Option<&BoardLogs<'_>>,
 ) -> Result<(usize, usize, usize, usize, usize)> {
     let keys = keys();
     let mut board_tokens = Vec::new();
-    if let Some((root, _)) = board {
-        scan_dir(&root.join(board::AUTH_DIR), None, &mut |path| {
+    if let Some(board) = board {
+        check(
+            !board.secrets.is_empty(),
+            "no Board connection secrets to scan for",
+        )?;
+        scan_dir(&board.auth_root, None, &mut |path| {
             if path.ends_with(board::TOKEN_FILE) {
                 board_tokens.push(board::read_token(path)?);
             }
@@ -74,6 +100,13 @@ fn scan_logs(
             .any(|token| contains_secret(&data, token))
         {
             "Board worker token"
+        } else if board.is_some_and(|board| {
+            board
+                .secrets
+                .iter()
+                .any(|secret| contains_secret(&data, secret))
+        }) {
+            "Board connection secret"
         } else {
             return Ok(());
         };
@@ -88,14 +121,19 @@ fn scan_logs(
     scan(&out_log(root, SERVER_LOG))?;
 
     let mut worker = 0;
-    if let Some((root, scratch)) = board {
-        for path in required_board_logs(root, scratch) {
+    if let Some(board) = board {
+        for path in required_board_logs(root, board) {
             scan(&path)?;
         }
+        scan_dir(&board.transcripts, None, &mut |path| {
+            if path.file_name().is_some_and(|name| name == board::CLI_LOG) {
+                scan(path)?;
+                worker += 1;
+            }
+            Ok(())
+        })?;
         scan_dir(&root.join(WORK_DIR), None, &mut |path| {
-            if path.extension().is_some_and(|ext| ext == LOG_EXTENSION)
-                || path.file_name().is_some_and(|name| name == board::CLI_LOG)
-            {
+            if path.extension().is_some_and(|ext| ext == LOG_EXTENSION) {
                 scan(path)?;
                 worker += 1;
             }
@@ -121,11 +159,11 @@ fn scan_logs(
     Ok((driver, server, runs, current, worker))
 }
 
-fn required_board_logs(root: &Path, scratch: &Path) -> [PathBuf; 3] {
+fn required_board_logs(root: &Path, board: &BoardLogs<'_>) -> [PathBuf; 3] {
     [
         out_log(root, board::SERVER_LOG),
-        scratch.join(board::WORKER_LOG),
-        scratch.join(board::CLI_LOG),
+        board.worker_log.clone(),
+        board.transcript.clone(),
     ]
 }
 
@@ -203,9 +241,19 @@ mod tests {
         let run_logs = root.join("run-logs");
         let company_logs = run_logs.join("company");
         let scratch = root.join(WORK_DIR).join("scratch");
-        let contender = scratch.join("contender");
-        let token_path = root.join(board::AUTH_DIR).join(board::TOKEN_FILE);
-        for dir in [&out, &server, &company_logs, &scratch, &contender] {
+        let auth_root = root.join("auth");
+        let transcripts = auth_root.join("transcripts");
+        let worker_transcripts = transcripts.join("scratch");
+        let contender = transcripts.join("contender");
+        let token_path = auth_root.join("worker-home").join(board::TOKEN_FILE);
+        for dir in [
+            &out,
+            &server,
+            &company_logs,
+            &scratch,
+            &contender,
+            &worker_transcripts,
+        ] {
             fs::create_dir_all(dir)?;
         }
         fs::write(out_log(root, Check::GATEWAY_NAME), "clean")?;
@@ -216,8 +264,16 @@ mod tests {
         let token = "made-up-board-token-fo7c";
         fs::create_dir_all(token_path.parent().unwrap())?;
         fs::write(&token_path, format!(r#"{{"token":"{token}"}}"#))?;
-        let scan = || scan_logs(root, &server, &run_logs, "company", Some((root, &scratch)));
-        let logs = required_board_logs(root, &scratch);
+        let secrets = ["made-up-board-connection-secret-2z7".to_owned()];
+        let board = BoardLogs {
+            auth_root,
+            transcripts,
+            worker_log: scratch.join(board::WORKER_LOG),
+            transcript: worker_transcripts.join(board::CLI_LOG),
+            secrets: &secrets,
+        };
+        let scan = || scan_logs(root, &server, &run_logs, "company", Some(&board));
+        let logs = required_board_logs(root, &board);
         for log in &logs {
             fs::write(log, "clean")?;
         }
@@ -234,7 +290,10 @@ mod tests {
         }
         let contender_output = contender.join(board::CLI_LOG);
         // Earlier stderr must still be covered when the last output was clean.
-        fs::write(&contender_output, format!("stderr: {token}\nstdout: clean"))?;
+        fs::write(
+            &contender_output,
+            format!("stderr: {}\nstdout: clean", secrets[0]),
+        )?;
         leaks_rejected &= scan().is_err();
         Ok((missing_rejected, leaks_rejected))
     }

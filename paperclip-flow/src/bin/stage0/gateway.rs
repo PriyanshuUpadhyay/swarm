@@ -363,7 +363,7 @@ pub(super) fn run(server: &Server, f: &Fixture) -> Result<()> {
             )?;
         }
 
-        check_board_token(f, &queue.worker_token()?, &a, &text(&runs_a[0], "id")?)?;
+        check_board_bearer(f, &queue.worker_token()?, &a, &text(&runs_a[0], "id")?)?;
     }
 
     let a_state = f.state(&issue_a, true)?;
@@ -393,10 +393,28 @@ pub(super) fn run(server: &Server, f: &Fixture) -> Result<()> {
     ))?;
     drop(calls);
     drop(fake);
+
+    if f.queue.is_some() {
+        let run = text(&runs_a[0], "id")?;
+        let status = fs::read_to_string(board::owner_probe_path(&f.scratch, &run))?;
+        match status.as_str() {
+            "401" | "403" => log(format!("Board payload negative control: HTTP {status}"))?,
+            _ if status.starts_with('2') => {
+                return Err(io::Error::other(format!(
+                    "Board payload could read the owner API without credentials (HTTP {status})"
+                )));
+            }
+            _ => {
+                return Err(io::Error::other(format!(
+                    "Board payload owner authorization was not verified (HTTP {status})"
+                )));
+            }
+        }
+    }
     Ok(())
 }
 
-fn check_board_token(f: &Fixture, token: &str, agent: &str, run: &str) -> Result<()> {
+fn check_board_bearer(f: &Fixture, token: &str, agent: &str, run: &str) -> Result<()> {
     let client = Client::new(&api_url(f.settings.api_port), Some(token), Some(run))?;
     let body = json!({"companyId":f.company_id(), "agentId":agent, "runId":run});
     // A settled Paperclip run can also get 403. Require a credential rejection, not a run check.
@@ -407,17 +425,44 @@ fn check_board_token(f: &Fixture, token: &str, agent: &str, run: &str) -> Result
     check(
         status == 401,
         "Board token was not rejected as a Paperclip bearer",
-    )?;
-
-    let status = f
-        .board
-        .request("GET", GATEWAY_TOOLS, None, &[(GATEWAY_TOKEN_HEADER, token)])?
-        .status;
-    log(format!("Board token as gateway session: HTTP {status}"))?;
-    check(
-        status == 401,
-        "Board token was not rejected as a gateway session",
     )
+}
+
+pub(super) fn is_owner_probe_actor(label: &str) -> Result<bool> {
+    Ok(Actor::parse(label)? == Actor::A)
+}
+
+pub(super) fn check_board_session(
+    client: &Client,
+    run: &str,
+    actor: &str,
+    token: &str,
+) -> Result<()> {
+    if !is_owner_probe_actor(actor)? {
+        return Ok(());
+    }
+    // Keep both probes on the trusted side, using this same active run's bearer.
+    let session = send(client, "POST", GATEWAY_SESSIONS, json!({"runId":run}))?;
+    let valid = text(&session, "token")?;
+    for (label, session, expected) in [
+        ("Valid gateway session", valid.as_str(), 200),
+        ("Board token as gateway session", token, 401),
+    ] {
+        let status = client
+            .request(
+                "GET",
+                GATEWAY_TOOLS,
+                None,
+                &[(GATEWAY_TOKEN_HEADER, session)],
+            )?
+            .status;
+        log(format!("{label}: HTTP {status}"))?;
+        check(
+            status == expected,
+            &format!("{label}: expected HTTP {expected}, got {status}"),
+        )?;
+    }
+    Ok(())
 }
 
 fn connect(f: &Fixture, entry: &Connection, key: &str, a: &str, b: &str) -> Result<String> {

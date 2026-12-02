@@ -502,7 +502,7 @@ pub(super) fn agent(
         checkout(&client, &issue, &agent)?.require_success()?;
         if queue_worker {
             fs::File::create(board::checked_out_path(scratch, &run))?;
-            return board::run(scratch, &issue, mode, config);
+            return board::run(scratch, &issue, mode, config, &client, &run);
         }
     }
     fs::File::create(claim_path(scratch, &run))?;
@@ -522,6 +522,12 @@ pub(super) fn agent(
             thread::sleep(Duration::from_secs(600));
             Ok(())
         }
-        AgentMode::Gateway => gateway::agent(&client, &run, scratch, config),
+        AgentMode::Gateway => {
+            if board_payload && gateway::is_owner_probe_actor(config)? {
+                let issue = client.issue_for_run(&run)?;
+                board::probe_payload_access(scratch, &issue, &run)?;
+            }
+            gateway::agent(&client, &run, scratch, config)
+        }
     }
 }

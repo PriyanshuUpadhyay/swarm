@@ -267,7 +267,10 @@ impl Fixture {
     ) -> Result<String> {
         let mut env =
             json!({(LOG_ENV):log_path()?,(API_PORT_ENV):self.settings.api_port.to_string()});
-        if self.settings.board_port.is_some() {
+        if let Some(port) = self.settings.board_port {
+            env[board::BOARD_PORT] = json!(port.to_string());
+            env[board::AUTH_ROOT] = json!(board::auth_root(&self.root)?);
+            env[board::TRANSCRIPT_ROOT] = json!(board::transcript_root(&self.root)?);
             env[board::FIXTURE_URL] =
                 json!(env::var(board::FIXTURE_URL).map_err(io::Error::other)?);
             env[board::NODE_HOME] = json!(env_path(board::NODE_HOME)?);

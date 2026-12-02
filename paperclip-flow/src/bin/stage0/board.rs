@@ -10,6 +10,7 @@ use paperclip_flow::{
 };
 use serde_json::{Value, json};
 use std::{
+    cell::{Ref, RefCell},
     env, fs,
     hash::{DefaultHasher, Hasher},
     io::{self, Write},
@@ -28,7 +29,8 @@ const BOARD_VERSIONS: &str = include_str!("../../../checks/board-versions");
 pub(super) const WORKER: &str = "stage0-worker";
 const TOKEN: &str = "BOARD_TOKEN";
 const TOKEN_CHECK: &str = "STAGE0_BOARD_TOKEN_CHECK";
-pub(super) const AUTH_DIR: &str = "board-auth";
+pub(super) const AUTH_ROOT: &str = "STAGE0_BOARD_AUTH_ROOT";
+pub(super) const TRANSCRIPT_ROOT: &str = "STAGE0_BOARD_TRANSCRIPT_ROOT";
 pub(super) const CLI_LOG: &str = "queue-cli.out";
 pub(super) const WORKER_LOG: &str = "board-worker.log";
 pub(super) const SERVER_LOG: &str = "board-server";
@@ -45,6 +47,7 @@ pub(super) struct Queue {
     root: PathBuf,
     scratch: PathBuf,
     port: u16,
+    connection_secrets: RefCell<Vec<String>>,
 }
 
 pub(super) struct Observer {
@@ -110,9 +113,10 @@ fn vb(root: &Path) -> PathBuf {
     root.join(BIN).join("node_modules/.bin/vb")
 }
 
-fn invoke(scratch: &Path, label: &str, command: &mut Command) -> Result<String> {
-    let path = scratch.join(CLI_LOG);
-    let stdout = scratch.join("last-cli-stdout");
+fn invoke(home: &Path, label: &str, command: &mut Command) -> Result<String> {
+    fs::create_dir_all(home)?;
+    let path = home.join(CLI_LOG);
+    let stdout = home.join("last-cli-stdout");
     let mut log = append_log(&path)?;
     writeln!(log, "\n{label} stderr:")?;
     let mut child = Process::spawn(
@@ -172,6 +176,7 @@ impl Queue {
             root: root.to_path_buf(),
             scratch: scratch.to_path_buf(),
             port,
+            connection_secrets: RefCell::default(),
         };
 
         let mut versions = BOARD_VERSIONS.split_ascii_whitespace();
@@ -188,7 +193,7 @@ impl Queue {
         )?;
 
         let version = invoke(
-            scratch,
+            &transcript_dir(root, scratch)?,
             "vb version",
             Command::new(checks_script()).arg("board-version"),
         )?;
@@ -233,8 +238,9 @@ impl Queue {
             secret_arg,
         ])?;
 
+        let connection_secret = fs::read_to_string(&secret);
         let connected = invoke(
-            scratch,
+            &transcript_dir(&self.root, scratch)?,
             "OpenBoard worker setup",
             Command::new(checks_script())
                 .arg("board-worker")
@@ -249,14 +255,27 @@ impl Queue {
                 ]),
         );
         let removed = fs::remove_file(&secret);
+        let connection_secret = connection_secret?;
+        let connection_secret = connection_secret.trim();
+        check(
+            !connection_secret.is_empty(),
+            "empty Board connection secret",
+        )?;
+        self.connection_secrets
+            .borrow_mut()
+            .push(connection_secret.to_owned());
         connected?;
         removed?;
         read_token(&home.join(TOKEN_FILE))
     }
 
+    pub(super) fn connection_secrets(&self) -> Ref<'_, Vec<String>> {
+        self.connection_secrets.borrow()
+    }
+
     fn admin(&self, args: &[&str]) -> Result<String> {
         invoke(
-            &self.scratch,
+            &transcript_dir(&self.root, &self.scratch)?,
             "OpenBoard owner CLI",
             Command::new(checks_script()).arg("board-admin").args(args),
         )
@@ -343,11 +362,40 @@ impl Queue {
     }
 }
 
+pub(super) fn auth_root(root: &Path) -> Result<PathBuf> {
+    fixture_path(root, AUTH_ROOT)
+}
+
+pub(super) fn transcript_root(root: &Path) -> Result<PathBuf> {
+    fixture_path(root, TRANSCRIPT_ROOT)
+}
+
+fn fixture_path(root: &Path, name: &str) -> Result<PathBuf> {
+    let path = env_path(name)?;
+    check(
+        path.starts_with(root),
+        &format!("{name} is outside the scratch root"),
+    )?;
+    Ok(path)
+}
+
+fn relative_work<'a>(root: &Path, scratch: &'a Path) -> Result<&'a Path> {
+    scratch.strip_prefix(root.join(WORK_DIR)).map_err(|_| {
+        io::Error::other(format!(
+            "scratch folder {} is outside the fixture work directory",
+            scratch.display()
+        ))
+    })
+}
+
 fn worker_home(root: &Path, scratch: &Path) -> Result<PathBuf> {
-    let relative = scratch
-        .strip_prefix(root.join(WORK_DIR))
-        .map_err(io::Error::other)?;
-    Ok(root.join(AUTH_DIR).join(relative).join("worker-home"))
+    Ok(auth_root(root)?
+        .join(relative_work(root, scratch)?)
+        .join("worker-home"))
+}
+
+pub(super) fn transcript_dir(root: &Path, scratch: &Path) -> Result<PathBuf> {
+    Ok(transcript_root(root)?.join(relative_work(root, scratch)?))
 }
 
 fn worker_token(root: &Path, scratch: &Path) -> Result<String> {
@@ -369,13 +417,24 @@ pub(super) fn task_id(scratch: &Path, issue: &str) -> Result<String> {
     fs::read_to_string(link_path(scratch, issue)?)
 }
 
-pub(super) fn run(scratch: &Path, issue: &str, mode: AgentMode, config: &str) -> Result<()> {
+pub(super) fn run(
+    scratch: &Path,
+    issue: &str,
+    mode: AgentMode,
+    config: &str,
+    client: &Client,
+    run: &str,
+) -> Result<()> {
     let task = task_id(scratch, issue)?;
     let root = env_path(FIXTURE_ROOT)?;
     let node = env_path(NODE_HOME)?.join("node");
     let out = append_log(scratch.join(WORKER_LOG))?;
 
     let token = worker_token(&root, scratch)?;
+    if matches!(mode, AgentMode::Gateway) {
+        crate::gateway::check_board_session(client, run, config, &token)?;
+    }
+
     let fingerprint = format!("{}:{:x}", token.len(), token_hash(token.as_bytes()));
     let mut command = Command::new(node);
     command
@@ -414,6 +473,10 @@ pub(super) fn run(scratch: &Path, issue: &str, mode: AgentMode, config: &str) ->
         adapter_env::RUN_ID,
         adapter_env::AGENT_ID,
         API_PORT_ENV,
+        FIXTURE_ROOT,
+        FIXTURE_URL,
+        BOARD_PORT,
+        TRANSCRIPT_ROOT,
         LOG_ENV,
     ] {
         command.env(
@@ -426,6 +489,38 @@ pub(super) fn run(scratch: &Path, issue: &str, mode: AgentMode, config: &str) ->
         command.status()?.success(),
         &format!("vb tasks run failed; see {WORKER_LOG}"),
     )
+}
+
+pub(super) fn owner_probe_path(scratch: &Path, run: &str) -> PathBuf {
+    scratch.join(format!("board-owner-probe-{run}"))
+}
+
+pub(super) fn probe_payload_access(scratch: &Path, issue: &str, run: &str) -> Result<()> {
+    let transcript = transcript_dir(&env_path(FIXTURE_ROOT)?, scratch)?.join(CLI_LOG);
+    match fs::File::open(transcript) {
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            log("Board CLI transcript read denied to payload")?;
+        }
+        _ => {
+            return Err(io::Error::other(
+                "Board CLI transcript isolation not proved",
+            ));
+        }
+    }
+
+    let origin = api_url(crate::port(BOARD_PORT)?);
+    let url = board_url()?;
+    let api = url
+        .strip_prefix(&origin)
+        .ok_or_else(|| io::Error::other("OpenBoard URL does not match the scratch listener"))?;
+    let task = task_id(scratch, issue)?;
+    let path = format!("{api}/messages/{}", path_id(&task)?);
+    let response = Client::new(&origin, None, None)?.request("GET", &path, None, &[])?;
+    log(format!(
+        "Payload without Board credentials: owner task read HTTP {}",
+        response.status
+    ))?;
+    fs::write(owner_probe_path(scratch, run), response.status.to_string())
 }
 
 fn token_hash(bytes: &[u8]) -> u64 {

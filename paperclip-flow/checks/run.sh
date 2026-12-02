@@ -71,6 +71,8 @@ server=("$NODE" "$PC" run -d "$DATA" -c "$CONFIG")
 OB="$ROOT/board-bin/ob"
 VB="$ROOT/board-bin/node_modules/.bin/vb"
 BOARD_URL="http://127.0.0.1:$SPARE_PORT/api/local/main"
+BOARD_AUTH_ROOT="$ROOT/board-auth"
+BOARD_TRANSCRIPT_ROOT="$BOARD_AUTH_ROOT/transcripts"
 
 isol=(/usr/bin/env -i HOME="$ROOT/home" XDG_CONFIG_HOME="$ROOT/config"
     XDG_CACHE_HOME="$ROOT/cache" XDG_DATA_HOME="$ROOT/share"
@@ -83,9 +85,12 @@ isol=(/usr/bin/env -i HOME="$ROOT/home" XDG_CONFIG_HOME="$ROOT/config"
     HEARTBEAT_SCHEDULER_ENABLED=true HEARTBEAT_SCHEDULER_INTERVAL_MS="$SCHEDULER_INTERVAL_MS")
 
 sandbox=(/usr/bin/sandbox-exec -D "STAGE0_ROOT=$ROOT"
-    -D "LIVE_PAPERCLIP=$LIVE_HOME/.paperclip" -D "LIVE_CONFIG=$LIVE_HOME/.config")
+    -D "LIVE_PAPERCLIP=$LIVE_HOME/.paperclip" -D "LIVE_CONFIG=$LIVE_HOME/.config"
+    -D "BOARD_TRANSCRIPT_ROOT=$BOARD_TRANSCRIPT_ROOT")
 PROFILE="$CHECKS/loopback.sb"
-loop=("${isol[@]}" PATH="$NODE_HOME:$SYS" "${sandbox[@]}" -D "MODE=run"
+LOOP_MODE=run
+if [[ "$1" == start ]]; then LOOP_MODE=paperclip; fi
+loop=("${isol[@]}" PATH="$NODE_HOME:$SYS" "${sandbox[@]}" -D "MODE=$LOOP_MODE"
     "${port_options[@]}" -f "$PROFILE")
 
 install() (
@@ -168,7 +173,7 @@ case "${1:-}" in
                 [[ $# -gt 0 ]] || { echo 'board-worker requires a worker HOME.' >&2; exit 2; }
                 worker_home="$1"
                 shift
-                if [[ "$(realpath "$worker_home")" != "$ROOT/board-auth/"* ]]; then
+                if [[ "$(realpath "$worker_home")" != "$BOARD_AUTH_ROOT/"* ]]; then
                     echo 'board-worker HOME must be in the scratch board-auth directory.' >&2
                     exit 2
                 fi
@@ -228,7 +233,10 @@ case "${1:-}" in
         export STAGE0_SCHEDULER_INTERVAL_MS="$SCHEDULER_INTERVAL_MS" STAGE0_SERVER_LOG_DIR="$LOG_DIR"
         export STAGE0_POSTGRES_PIDFILE="$DB/postmaster.pid" STAGE0_PIDFILE="$PIDFILE"
         export RUN_LOG_BASE_PATH
-        if [[ "$BOARD_MODE" == 1 ]]; then export STAGE0_BOARD_URL="$BOARD_URL"; fi
+        if [[ "$BOARD_MODE" == 1 ]]; then
+            export STAGE0_BOARD_URL="$BOARD_URL" STAGE0_BOARD_AUTH_ROOT="$BOARD_AUTH_ROOT"
+            export STAGE0_BOARD_TRANSCRIPT_ROOT="$BOARD_TRANSCRIPT_ROOT"
+        fi
 
         exec "$STAGE0" "$1" "$ROOT"
         ;;
