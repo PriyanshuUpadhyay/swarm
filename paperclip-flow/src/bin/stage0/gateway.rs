@@ -59,7 +59,6 @@ struct Connection {
     tool: &'static str,
     read_only: bool,
     access: Actor,
-    blocked: &'static [Actor],
     expect_allowed: Option<Actor>,
 }
 
@@ -69,14 +68,13 @@ impl Connection {
     }
 }
 
-// The probe expectations are independent of the permissions sent to Paperclip.
+// A grant from discovery does not override explicit block rules for other actors.
 const CONNECTIONS: [Connection; 4] = [
     Connection {
         label: "one-read",
         tool: "read_one",
         read_only: true,
         access: Actor::A,
-        blocked: &[Actor::B],
         expect_allowed: Some(Actor::A),
     },
     Connection {
@@ -84,7 +82,6 @@ const CONNECTIONS: [Connection; 4] = [
         tool: "write_one",
         read_only: false,
         access: Actor::A,
-        blocked: &[Actor::A, Actor::B],
         expect_allowed: None,
     },
     Connection {
@@ -92,7 +89,6 @@ const CONNECTIONS: [Connection; 4] = [
         tool: "read_two",
         read_only: true,
         access: Actor::B,
-        blocked: &[Actor::A, Actor::B],
         expect_allowed: None,
     },
     Connection {
@@ -100,7 +96,6 @@ const CONNECTIONS: [Connection; 4] = [
         tool: "write_two",
         read_only: false,
         access: Actor::B,
-        blocked: &[Actor::A],
         expect_allowed: Some(Actor::B),
     },
 ];
@@ -351,6 +346,7 @@ pub(super) fn run(server: &Server, f: &Fixture) -> Result<()> {
                 runs.len() == 1,
                 "expected one Paperclip run for the Board probe",
             )?;
+
             let run = text(&runs[0], "id")?;
             let task = board::task_id(&f.scratch, issue)?;
             let outcome = queue.task(issue)?;
@@ -366,6 +362,7 @@ pub(super) fn run(server: &Server, f: &Fixture) -> Result<()> {
                 "expected one completed Board claim and one gateway command start",
             )?;
         }
+
         check_board_token(f, &queue.worker_token()?, &a, &text(&runs_a[0], "id")?)?;
     }
 
@@ -473,8 +470,11 @@ fn connect(f: &Fixture, entry: &Connection, key: &str, a: &str, b: &str) -> Resu
     );
     log(format!("fixture tool {label}: {name}"))?;
 
-    for actor in entry.blocked {
-        let actor = agent_id(*actor);
+    for actor in Actor::ALL
+        .into_iter()
+        .filter(|actor| Some(*actor) != entry.expect_allowed)
+    {
+        let actor = agent_id(actor);
         send(
             &f.board,
             "POST",

@@ -13,6 +13,21 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(super) fn candidate(f: &Fixture, queue: &board::Queue, name: &str) -> Result<()> {
+    let issue = start(f, name, AgentMode::HeldExit0, 45)?;
+    let active = f.active(&issue)?;
+    board::held_claim(f, queue, &active)?;
+
+    fs::File::create(board::finish_path(&f.scratch, &active.run_id))?;
+    wait(20, "vb to settle the claim", || {
+        Ok((queue.task(&issue)?["state"] == "completed").then_some(()))
+    })?;
+    check(
+        f.starts(&active.run_id)? == 1,
+        "Board command started more than once",
+    )
+}
+
 pub(super) fn exit0(f: &Fixture, queue: &board::Queue, issue: &str) -> Result<()> {
     let task_id = board::task_id(&f.scratch, issue)?;
     let task = queue.task(issue)?;
@@ -22,6 +37,7 @@ pub(super) fn exit0(f: &Fixture, queue: &board::Queue, issue: &str) -> Result<()
         .ok_or_else(|| io::Error::other("missing Paperclip success run"))?;
     let run_id = text(run, "id")?;
     let starts = f.starts(&run_id)?;
+
     log(format!(
         "QUEUE_EXIT0 issue={issue} run={run_id} task={task_id} state={} claim_epoch={} command_starts={starts}",
         task["state"], task["epoch"]
@@ -50,6 +66,7 @@ pub(super) fn observe_killed(
             &format!("work replayed: {starts} command starts and {runs} runs"),
         )
     };
+
     let state = wait(
         60,
         "Board claim to end and Paperclip issue to block",
@@ -71,9 +88,14 @@ pub(super) fn observe_killed(
 
     let observation = 3 * f.settings.tick_secs;
     let deadline = Instant::now() + Duration::from_secs(observation);
-    let response = observer.claim(observation + 30)?;
+    let response = observer.claim(observation + board::LEASE_SECS)?;
+
     let epoch = if state == "ready" {
-        let claimed = response.require_success()?;
+        check(
+            (200..300).contains(&response.status),
+            &format!("OpenBoard observer claim returned HTTP {}", response.status),
+        )?;
+        let claimed = response.body;
         log(format!(
             "QUEUE_OBSERVER_CLAIM issue={issue} epoch={}",
             claimed["claim"]["epoch"]
@@ -82,6 +104,7 @@ pub(super) fn observe_killed(
             claimed["claim"]["epoch"] == 2,
             "expected the observer to take the second claim",
         )?;
+
         let agent = text(&f.state(issue, false)?, "assigneeAgentId")?;
         let response = checkout(&f.board, issue, &agent)?;
         check(
@@ -121,6 +144,7 @@ pub(super) fn observe_killed(
         reads += 1;
         thread::sleep(Duration::from_secs(1));
     }
+
     if reads == 0 {
         return Err(inconclusive(format!(
             "harness used the {observation}s observation budget before it could read the OpenBoard task"
@@ -175,6 +199,7 @@ fn free_candidate(
             .then_some(row))
     })?;
     let task = board::task_id(&f.scratch, &issue)?;
+
     log(format!(
         "FREE_BEFORE candidate={label} issue={issue} run={} task={task} state={} epoch={old_epoch}; no replay",
         active.run_id, before["state"]
@@ -196,12 +221,14 @@ fn free_candidate(
         }
         thread::sleep(Duration::from_secs(1));
     }
+
     let row = observer.task()?;
     let (starts, runs) = f.start_counts(&issue, true)?;
     log(format!(
         "FREE_AFTER candidate={label} issue={issue} task={task} state={} epoch={} runs={runs} starts={starts}",
         row["state"], row["epoch"]
     ))?;
+
     if before["state"] == "failed" && row["state"] == "failed" {
         log_wake(f, &issue)?;
         let wake = if runs > 1 {
@@ -226,7 +253,7 @@ fn free_candidate(
     if (starts, runs) != (2, 2)
         || row["state"] != "claimed"
         || row["epoch"] != new_epoch
-        || !text(&row["claim"], "actor")?.ends_with("+stage0-worker")
+        || !board::is_worker(&text(&row["claim"], "actor")?)
     {
         return Ok(Some(
             "one free call did not produce exactly one new claim and command start".into(),
@@ -251,6 +278,7 @@ pub(super) fn finish_hang(
         thread::sleep(Duration::from_secs(1));
         entry = f.needs(issue, &active.run_id)?;
     }
+
     let row = queue.task(issue)?;
     log(format!(
         "QUEUE_AFTER_HANG state={} epoch={}",
@@ -264,6 +292,7 @@ pub(super) fn finish_hang(
         f.state(issue, true)?[issue::STATUS] == issue::BLOCKED,
         "Paperclip hang did not stay blocked",
     )?;
+
     log(format!(
         "Needs you entry: {entry} (strict; up to {RECOVERY_WAIT_SECS}s)"
     ))?;
@@ -283,6 +312,7 @@ pub(super) fn after_paperclip_restart(
     let issue = &active.issue_id;
     await_restart_group(active.pgid)?;
     no_repeat(f, issue)?;
+
     let task = queue.task(issue)?;
     log(format!(
         "QUEUE_AFTER_PAPERCLIP_RESTART board_pid={} state={} epoch={}",
@@ -306,8 +336,10 @@ fn await_restart_group(pgid: i32) -> Result<()> {
     log_group_gone(pgid)
 }
 
-pub(super) fn restart_board(server: &Server, f: &mut Fixture) -> Result<()> {
-    let issue = start(f, "restart-board", AgentMode::HeldExit0, 45)?;
+pub(super) fn restart_board(server: &Server, f: &Fixture, queue: &mut board::Queue) -> Result<()> {
+    let name = "restart-board";
+    let agent = f.agent(name, AgentMode::HeldExit0, 45, "")?;
+    let issue = f.issue_with_queue(&agent, name, Some(queue))?;
     let active = match f.active(&issue) {
         Err(error) => {
             for row in f.runs(&issue, false)? {
@@ -317,7 +349,7 @@ pub(super) fn restart_board(server: &Server, f: &mut Fixture) -> Result<()> {
         }
         Ok(active) => active,
     };
-    let result = restart_held_board(server, f, &active);
+    let result = restart_held_board(server, f, queue, &active);
     check_hold_budget(f, &active.run_id)?;
     result
 }
@@ -332,19 +364,17 @@ fn check_hold_budget(f: &Fixture, run: &str) -> Result<()> {
     Ok(())
 }
 
-fn restart_held_board(server: &Server, f: &mut Fixture, active: &RunFile) -> Result<()> {
+fn restart_held_board(
+    server: &Server,
+    f: &Fixture,
+    queue: &mut board::Queue,
+    active: &RunFile,
+) -> Result<()> {
     let issue = &active.issue_id;
-    let queue = f
-        .queue
-        .as_ref()
-        .ok_or_else(|| io::Error::other("missing OpenBoard queue"))?;
     board::held_claim(f, queue, active)?;
     let worker = queue.scoped_worker(issue)?;
     let before = worker.task()?;
-    f.queue
-        .as_mut()
-        .ok_or_else(|| io::Error::other("missing OpenBoard queue"))?
-        .restart()?;
+    queue.restart()?;
     server.listeners(false)?;
 
     let after = worker.task()?;
@@ -353,6 +383,7 @@ fn restart_held_board(server: &Server, f: &mut Fixture, active: &RunFile) -> Res
         after["state"] == "claimed" && after["epoch"] == 1 && before["claim"]["actor"] == actor,
         "OpenBoard restart changed the held claim or worker access",
     )?;
+
     let run = get(
         &f.board,
         &format!("/api/heartbeat-runs/{}", active.run_id),
@@ -366,6 +397,7 @@ fn restart_held_board(server: &Server, f: &mut Fixture, active: &RunFile) -> Res
         "OPENBOARD_HELD_AFTER_RESTART issue={issue} run={} epoch=1 actor={actor}",
         active.run_id
     ))?;
+
     fs::File::create(board::finish_path(&f.scratch, &active.run_id))?;
     wait(
         20,
@@ -377,6 +409,7 @@ fn restart_held_board(server: &Server, f: &mut Fixture, active: &RunFile) -> Res
         f.observe_starts(issue)? == (1, 1),
         "unexpected command start or adapter run after OpenBoard restart",
     )?;
+
     let final_task = worker.task()?;
     log(format!(
         "QUEUE_AFTER_OPENBOARD_RESTART state={} epoch={}",

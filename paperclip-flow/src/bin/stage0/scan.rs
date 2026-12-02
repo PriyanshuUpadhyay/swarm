@@ -1,6 +1,6 @@
 use crate::{
-    Fixture, LOG_EXTENSION, Result, board, check, contains_secret, env_path, gateway::keys,
-    out_dir, out_log,
+    Fixture, LOG_EXTENSION, Result, WORK_DIR, board, check, contains_secret, env_path,
+    fixture::SERVER_LOG, gateway::keys, lifecycle::Check, out_dir, out_log,
 };
 use paperclip_flow::paperclip::adapter_env;
 use std::{
@@ -18,13 +18,8 @@ pub(super) fn gateway_logs(root: &Path, fixture: Option<&Fixture>) -> Result<Str
         .queue
         .as_ref()
         .map(|_| (root, fixture.scratch.as_path()));
-    let (driver, server, runs, current, worker) = scan_logs(
-        &out_dir(root),
-        &server_logs,
-        &run_logs,
-        fixture.company_id(),
-        board,
-    )?;
+    let (driver, server, runs, current, worker) =
+        scan_logs(root, &server_logs, &run_logs, fixture.company_id(), board)?;
     let (scope, checked) = if board.is_some() {
         (
             format!(
@@ -44,7 +39,7 @@ pub(super) fn gateway_logs(root: &Path, fixture: Option<&Fixture>) -> Result<Str
 }
 
 fn scan_logs(
-    out: &Path,
+    root: &Path,
     server_logs: &Path,
     run_logs: &Path,
     company: &str,
@@ -87,15 +82,17 @@ fn scan_logs(
             path.display()
         )))
     };
-    scan(&out.join("gateway.log"))?;
+
+    scan(&out_log(root, Check::GATEWAY_NAME))?;
     // Paperclip can write only to captured stdout/stderr and leave its log directory empty.
-    scan(&out.join("server.log"))?;
+    scan(&out_log(root, SERVER_LOG))?;
+
     let mut worker = 0;
     if let Some((root, scratch)) = board {
         for path in required_board_logs(root, scratch) {
             scan(&path)?;
         }
-        scan_dir(&root.join("work"), None, &mut |path| {
+        scan_dir(&root.join(WORK_DIR), None, &mut |path| {
             if path.extension().is_some_and(|ext| ext == LOG_EXTENSION)
                 || path.file_name().is_some_and(|name| name == board::CLI_LOG)
             {
@@ -105,7 +102,8 @@ fn scan_logs(
             Ok(())
         })?;
     }
-    let driver = scan_dir(out, Some(LOG_EXTENSION), &mut scan)?;
+
+    let driver = scan_dir(&out_dir(root), Some(LOG_EXTENSION), &mut scan)?;
     let server = scan_dir(server_logs, None, &mut scan)?;
 
     let company_logs = run_logs.join(company);
@@ -204,25 +202,27 @@ mod tests {
         let server = root.join("server");
         let run_logs = root.join("run-logs");
         let company_logs = run_logs.join("company");
-        let scratch = root.join("work/scratch");
+        let scratch = root.join(WORK_DIR).join("scratch");
         let contender = scratch.join("contender");
         let token_path = root.join(board::AUTH_DIR).join(board::TOKEN_FILE);
         for dir in [&out, &server, &company_logs, &scratch, &contender] {
             fs::create_dir_all(dir)?;
         }
-        fs::write(out.join("gateway.log"), "clean")?;
-        fs::write(out.join("server.log"), "clean")?;
+        fs::write(out_log(root, Check::GATEWAY_NAME), "clean")?;
+        fs::write(out_log(root, SERVER_LOG), "clean")?;
         fs::write(company_logs.join("run-a.ndjson"), "clean")?;
         fs::write(company_logs.join("run-b.ndjson"), "clean")?;
+
         let token = "made-up-board-token-fo7c";
         fs::create_dir_all(token_path.parent().unwrap())?;
         fs::write(&token_path, format!(r#"{{"token":"{token}"}}"#))?;
-        let scan = || scan_logs(&out, &server, &run_logs, "company", Some((root, &scratch)));
+        let scan = || scan_logs(root, &server, &run_logs, "company", Some((root, &scratch)));
         let logs = required_board_logs(root, &scratch);
         for log in &logs {
             fs::write(log, "clean")?;
         }
         scan()?;
+
         let mut missing_rejected = true;
         let mut leaks_rejected = true;
         for log in logs {
@@ -250,12 +250,12 @@ mod tests {
         for dir in [&driver, &server, &agent, &old_agent] {
             fs::create_dir_all(dir)?;
         }
-        let scan = || scan_logs(&out, &server, &run_logs, company, None);
+        let scan = || scan_logs(root, &server, &run_logs, company, None);
 
         let server_file = server.join("paperclip.jsonl");
         let run_file = agent.join("run").with_extension(RUN_LOG_EXTENSION);
-        fs::write(out.join("gateway.log"), "redacted")?;
-        fs::write(out.join("server.log"), "redacted")?;
+        fs::write(out_log(root, Check::GATEWAY_NAME), "redacted")?;
+        fs::write(out_log(root, SERVER_LOG), "redacted")?;
         fs::write(&server_file, "redacted")?;
         fs::write(old_agent.join("run").with_extension(RUN_LOG_EXTENSION), "")?;
         fs::write(&run_file, "redacted")?;

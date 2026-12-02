@@ -1,8 +1,8 @@
 use crate::{
-    API_PORT_ENV, LOG_ENV, Result, api_url, check, checks_script, env_path,
+    API_PORT_ENV, LOG_ENV, Result, WORK_DIR, api_url, append_log, check, checks_script, env_path,
     fixture::{Fixture, Process, verify_listeners},
     lifecycle::AgentMode,
-    log, out_log, port, text, wait,
+    log, out_log, text, wait,
 };
 use paperclip_flow::{
     paperclip::{Client, Response, adapter_env, path_id},
@@ -23,6 +23,7 @@ pub(super) const BOARD_ACTION: &str = "board-payload";
 pub(super) const NODE_HOME: &str = "STAGE0_NODE_HOME";
 pub(super) const BOARD_PORT: &str = "STAGE0_SPARE_PORT";
 pub(super) const FIXTURE_URL: &str = "STAGE0_BOARD_URL";
+pub(super) const FIXTURE_ROOT: &str = "STAGE0_BOARD_ROOT";
 const BOARD_VERSIONS: &str = include_str!("../../../checks/board-versions");
 pub(super) const WORKER: &str = "stage0-worker";
 const TOKEN: &str = "BOARD_TOKEN";
@@ -36,13 +37,14 @@ const URL: &str = "BOARD_URL";
 const PROFILE: &str = "BOARD_PROFILE";
 const BIN: &str = "board-bin";
 const CHANNEL: &str = "dev";
-const LEASE: &str = "30s";
+pub(super) const LEASE_SECS: u64 = 30;
 const CLI_WAIT: u64 = 10;
 
 pub(super) struct Queue {
     process: Process,
     root: PathBuf,
     scratch: PathBuf,
+    port: u16,
 }
 
 pub(super) struct Observer {
@@ -76,21 +78,28 @@ impl Observer {
     }
 
     pub(super) fn task(&self) -> Result<Value> {
-        let message = self
-            .client
-            .request(
-                "GET",
-                &format!("{}/messages/{}", self.path, self.task),
-                None,
-                &[],
-            )?
-            .require_success()?;
-        check(
-            message["message"]["id"] == self.task,
-            "wrong OpenBoard task",
+        let response = self.client.request(
+            "GET",
+            &format!("{}/messages/{}", self.path, self.task),
+            None,
+            &[],
         )?;
-        Ok(message["message"]["task"].clone())
+        check(
+            (200..300).contains(&response.status),
+            &format!("OpenBoard task read returned HTTP {}", response.status),
+        )?;
+        task_of(&response.body, &self.task)
     }
+}
+
+fn task_of(body: &Value, id: &str) -> Result<Value> {
+    check(body["message"]["id"] == id, "wrong OpenBoard task")?;
+    Ok(body["message"]["task"].clone())
+}
+
+fn path_str(path: &Path) -> Result<&str> {
+    path.to_str()
+        .ok_or_else(|| io::Error::other("invalid scratch path"))
 }
 
 fn board_url() -> Result<String> {
@@ -104,10 +113,7 @@ fn vb(root: &Path) -> PathBuf {
 fn invoke(scratch: &Path, label: &str, command: &mut Command) -> Result<String> {
     let path = scratch.join(CLI_LOG);
     let stdout = scratch.join("last-cli-stdout");
-    let mut log = fs::OpenOptions::new()
-        .append(true)
-        .create(true)
-        .open(&path)?;
+    let mut log = append_log(&path)?;
     writeln!(log, "\n{label} stderr:")?;
     let mut child = Process::spawn(
         command
@@ -130,21 +136,23 @@ fn invoke(scratch: &Path, label: &str, command: &mut Command) -> Result<String> 
 }
 
 fn start_process(root: &Path, port: u16) -> Result<Process> {
-    let out = fs::OpenOptions::new()
-        .append(true)
-        .create(true)
-        .open(out_log(root, SERVER_LOG))?;
+    let out = append_log(out_log(root, SERVER_LOG))?;
+
     let mut process = Process::spawn(
         Command::new(checks_script())
             .arg("start-board")
             .stdout(out.try_clone()?)
             .stderr(out),
     )?;
+
     let addr = ([127, 0, 0, 1], port).into();
     wait(20, "OpenBoard startup", || {
         check(
             process.try_wait()?.is_none(),
-            "OpenBoard exited; see board-server.log",
+            &format!(
+                "OpenBoard exited; see {SERVER_LOG}.{}",
+                crate::LOG_EXTENSION
+            ),
         )?;
         Ok(
             TcpStream::connect_timeout(&addr, Duration::from_millis(250))
@@ -152,6 +160,7 @@ fn start_process(root: &Path, port: u16) -> Result<Process> {
                 .then_some(()),
         )
     })?;
+
     verify_listeners(root, &[(&process.pid().to_string(), port)])?;
     Ok(process)
 }
@@ -162,7 +171,9 @@ impl Queue {
             process: start_process(root, port)?,
             root: root.to_path_buf(),
             scratch: scratch.to_path_buf(),
+            port,
         };
+
         let mut versions = BOARD_VERSIONS.split_ascii_whitespace();
         let ob_version = versions
             .next()
@@ -175,6 +186,7 @@ impl Queue {
             ob.trim() == format!("ob {ob_version}"),
             "unexpected OpenBoard version",
         )?;
+
         let version = invoke(
             scratch,
             "vb version",
@@ -201,27 +213,26 @@ impl Queue {
     fn provision(&self, scratch: &Path, profile: &str) -> Result<String> {
         let home = worker_home(&self.root, scratch)?;
         fs::create_dir_all(&home)?;
+
         let secret = home.join(format!("{profile}.secret"));
-        let secret_arg = secret
-            .to_str()
-            .ok_or_else(|| io::Error::other("invalid scratch path"))?;
-        let name = self
-            .scratch
+        let secret_arg = path_str(&secret)?;
+        let name = scratch
             .file_name()
-            .and_then(|p| p.to_str())
             .ok_or_else(|| io::Error::other("invalid scratch name"))?;
+        let name = path_str(Path::new(name))?;
         let connection_name = format!("{name}-{profile}");
         self.admin(&[
             "connections",
             "create",
             &connection_name,
             "--can",
-            "dev=read,post,label",
+            &format!("{CHANNEL}=read,post,label"),
             "--profiles",
             profile,
             "--secret-file",
             secret_arg,
         ])?;
+
         let connected = invoke(
             scratch,
             "OpenBoard worker setup",
@@ -262,7 +273,7 @@ impl Queue {
     pub(super) fn restart(&mut self) -> Result<()> {
         let old = self.pid();
         self.stop()?;
-        self.process = start_process(fixture_root(&self.scratch)?, port(BOARD_PORT)?)?;
+        self.process = start_process(&self.root, self.port)?;
         log(format!(
             "OPENBOARD_RESTART old_pid={old} new_pid={} (same data directory)",
             self.pid()
@@ -275,7 +286,7 @@ impl Queue {
 
     pub(super) fn scoped_worker(&self, issue: &str) -> Result<Observer> {
         Observer::new(
-            port(BOARD_PORT)?,
+            self.port,
             &self.worker_token()?,
             task_id(&self.scratch, issue)?,
         )
@@ -287,9 +298,8 @@ impl Queue {
             &batch,
             json!([{"key": "fixture", "text": issue}]).to_string(),
         )?;
-        let batch = batch
-            .to_str()
-            .ok_or_else(|| io::Error::other("invalid scratch path"))?;
+
+        let batch = path_str(&batch)?;
         let body: Value = serde_json::from_str(&self.admin(&[
             "tasks",
             "create",
@@ -300,6 +310,7 @@ impl Queue {
             issue,
             "--json",
         ])?)?;
+
         let task = text(&body["tasks"][0], "id")?;
         path_id(&task)?;
         fs::write(link_path(&self.scratch, issue)?, &task)?;
@@ -307,12 +318,12 @@ impl Queue {
     }
 
     pub(super) fn contend(&self, issue: &str) -> Result<Observer> {
-        let port = port(BOARD_PORT)?;
         let scratch = self.scratch.join("contenders").join(path_id(issue)?);
         fs::create_dir_all(&scratch)?;
         let token = self.provision(&scratch, "stage0-contender")?;
-        let observer = Observer::new(port, &token, task_id(&self.scratch, issue)?)?;
-        let response = observer.claim(30)?;
+        let observer = Observer::new(self.port, &token, task_id(&self.scratch, issue)?)?;
+
+        let response = observer.claim(LEASE_SECS)?;
         let code = response.body["error"]["code"].as_str().unwrap_or("none");
         log(format!(
             "QUEUE_CONTENDER task={} HTTP {} code={code}",
@@ -328,14 +339,13 @@ impl Queue {
     pub(super) fn task(&self, issue: &str) -> Result<Value> {
         let task = task_id(&self.scratch, issue)?;
         let body: Value = serde_json::from_str(&self.admin(&["read", &task, "--json"])?)?;
-        check(body["message"]["id"] == task, "wrong OpenBoard task")?;
-        Ok(body["message"]["task"].clone())
+        task_of(&body, &task)
     }
 }
 
 fn worker_home(root: &Path, scratch: &Path) -> Result<PathBuf> {
     let relative = scratch
-        .strip_prefix(root.join("work"))
+        .strip_prefix(root.join(WORK_DIR))
         .map_err(io::Error::other)?;
     Ok(root.join(AUTH_DIR).join(relative).join("worker-home"))
 }
@@ -356,27 +366,16 @@ fn link_path(scratch: &Path, issue: &str) -> Result<PathBuf> {
 }
 
 pub(super) fn task_id(scratch: &Path, issue: &str) -> Result<String> {
-    let task = fs::read_to_string(link_path(scratch, issue)?)?;
-    path_id(&task)?;
-    Ok(task)
-}
-
-fn fixture_root(scratch: &Path) -> Result<&Path> {
-    scratch
-        .ancestors()
-        .nth(2)
-        .ok_or_else(|| io::Error::other("invalid scratch path"))
+    fs::read_to_string(link_path(scratch, issue)?)
 }
 
 pub(super) fn run(scratch: &Path, issue: &str, mode: AgentMode, config: &str) -> Result<()> {
     let task = task_id(scratch, issue)?;
-    let root = fixture_root(scratch)?;
+    let root = env_path(FIXTURE_ROOT)?;
     let node = env_path(NODE_HOME)?.join("node");
-    let out = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(scratch.join(WORKER_LOG))?;
-    let token = worker_token(root, scratch)?;
+    let out = append_log(scratch.join(WORKER_LOG))?;
+
+    let token = worker_token(&root, scratch)?;
     let fingerprint = format!("{}:{:x}", token.len(), token_hash(token.as_bytes()));
     let mut command = Command::new(node);
     command
@@ -391,12 +390,12 @@ pub(super) fn run(scratch: &Path, issue: &str, mode: AgentMode, config: &str) ->
         .env("DO_NOT_TRACK", "1")
         .env("NO_UPDATE_NOTIFIER", "1")
         .args([
-            vb(root).as_os_str(),
+            vb(&root).as_os_str(),
             "tasks".as_ref(),
             "run".as_ref(),
             task.as_ref(),
             "--lease".as_ref(),
-            LEASE.as_ref(),
+            format!("{LEASE_SECS}s").as_ref(),
             "--".as_ref(),
         ])
         // vb passes its environment to the command. The worker token is for the queue CLI only.
@@ -408,6 +407,7 @@ pub(super) fn run(scratch: &Path, issue: &str, mode: AgentMode, config: &str) ->
         .arg(config)
         .stdout(out.try_clone()?)
         .stderr(out);
+
     for name in [
         adapter_env::API_KEY,
         adapter_env::API_URL,
@@ -421,9 +421,10 @@ pub(super) fn run(scratch: &Path, issue: &str, mode: AgentMode, config: &str) ->
             env::var_os(name).ok_or_else(|| io::Error::other(format!("missing {name}")))?,
         );
     }
+
     check(
         command.status()?.success(),
-        "vb tasks run failed; see board-worker.log",
+        &format!("vb tasks run failed; see {WORKER_LOG}"),
     )
 }
 
@@ -474,37 +475,37 @@ pub(super) fn held_claim(fixture: &Fixture, queue: &Queue, active: &RunFile) -> 
     let issue = &active.issue_id;
     let task = task_id(&fixture.scratch, issue)?;
     let held = queue.task(issue)?;
+    check(
+        held["state"] == "claimed",
+        &format!(
+            "expected a held OpenBoard claim, found state {}",
+            held["state"]
+        ),
+    )?;
+    check(
+        held["epoch"] == 1,
+        &format!("expected OpenBoard claim epoch 1, found {}", held["epoch"]),
+    )?;
     let actor = text(&held["claim"], "actor")?;
     check(
-        held["state"] == "claimed" && held["epoch"] == 1 && actor.ends_with("+stage0-worker"),
-        "vb did not hold the first scoped claim",
+        is_worker(&actor),
+        "OpenBoard claim was held by another worker",
     )?;
+
     let starts = fixture.starts(&active.run_id)?;
     check(
         starts == 1,
         "expected one command start from the held Board claim",
     )?;
+
     log(format!(
         "QUEUE_CLAIM issue={issue} run={} task={task} claim_epoch=1 actor={actor} command_starts={starts}",
         active.run_id
     ))
 }
 
-pub(super) fn candidate(fixture: &Fixture) -> Result<()> {
-    let queue = fixture
-        .queue
-        .as_ref()
-        .ok_or_else(|| io::Error::other("candidate requires STAGE0_BOARD=1"))?;
-    let agent = fixture.agent("candidate", AgentMode::HeldExit0, 45, "")?;
-    let issue = fixture.issue(&agent, "candidate")?;
-    let active = fixture.active(&issue)?;
-    held_claim(fixture, queue, &active)?;
-    fs::File::create(finish_path(&fixture.scratch, &active.run_id))?;
-    wait(20, "vb to settle the claim", || {
-        Ok((queue.task(&issue)?["state"] == "completed").then_some(()))
-    })?;
-    check(
-        fixture.starts(&active.run_id)? == 1,
-        "Board command started more than once",
-    )
+pub(super) fn is_worker(actor: &str) -> bool {
+    actor
+        .rsplit_once('+')
+        .is_some_and(|(_, profile)| profile == WORKER)
 }

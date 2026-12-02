@@ -28,6 +28,7 @@ const API_PORT_ENV: &str = "STAGE0_API_PORT";
 const AGENT_ACTION: &str = "agent";
 const LOG_ENV: &str = "STAGE0_LOG";
 const LOG_EXTENSION: &str = "log";
+const WORK_DIR: &str = "work";
 const RUNNING_STATUS: &str = "running";
 type Result<T> = io::Result<T>;
 
@@ -77,6 +78,10 @@ fn out_dir(root: &Path) -> PathBuf {
 
 fn out_log(root: &Path, stem: &str) -> PathBuf {
     out_dir(root).join(stem).with_extension(LOG_EXTENSION)
+}
+
+fn append_log(path: impl AsRef<Path>) -> Result<fs::File> {
+    fs::OpenOptions::new().create(true).append(true).open(path)
 }
 
 fn port(name: &str) -> Result<u16> {
@@ -320,7 +325,7 @@ fn run_one(root: &Path, name: &str, kind: Check, settings: Settings) -> Result<O
 fn list_checks() {
     let names: Vec<_> = Check::ALL.iter().map(|(name, _)| *name).collect();
     println!("Available checks: {}", names.join(" "));
-    println!("Board mode also supports candidate.");
+    println!("Board mode also supports {}.", Check::BOARD_ONLY.0);
 }
 
 fn usage() {
@@ -360,8 +365,8 @@ fn main_impl() -> Result<()> {
     let board_mode = env::var("STAGE0_BOARD").as_deref() == Ok("1");
     let selected = if mode == "all" {
         Check::ALL
-    } else if mode == "candidate" && board_mode {
-        &[("candidate", Check::Candidate)]
+    } else if mode == Check::BOARD_ONLY.0 && board_mode {
+        std::slice::from_ref(&Check::BOARD_ONLY)
     } else if let Some(selected) = Check::ALL.iter().find(|(name, _)| name == mode) {
         std::slice::from_ref(selected)
     } else {

@@ -216,19 +216,21 @@ pub(super) enum Check {
 }
 
 impl Check {
+    pub(super) const BOARD_ONLY: (&str, Self) = ("candidate", Self::Candidate);
+    pub(super) const GATEWAY_NAME: &str = "gateway";
     pub(super) const ALL: &[(&str, Self)] = &[
         ("kill", Self::Kill),
         ("hang", Self::Hang),
         ("restart", Self::Restart),
         ("free", Self::Free),
         ("exit0", Self::Exit0),
-        ("gateway", Self::Gateway),
+        (Self::GATEWAY_NAME, Self::Gateway),
     ];
 
     pub(super) fn run(self, server: &mut Server, f: &mut Fixture, name: &str) -> Result<()> {
         let _watchdog = f.watchdog()?;
         match self {
-            Self::Candidate => board::candidate(f),
+            Self::Candidate => board_checks::candidate(f, f.queue.as_ref().unwrap(), name),
             Self::Kill => kill(f, &start(f, name, AgentMode::Hang, 120)?),
             Self::Hang => hang(f, &start(f, name, AgentMode::Hang, 4)?),
             Self::Restart => {
@@ -387,18 +389,22 @@ fn hang_claim_late() -> io::Error {
 
 fn restart(server: &mut Server, f: &mut Fixture, issue: &str) -> Result<()> {
     let paperclip = restart_paperclip(server, f, issue);
-    if f.queue.is_none() {
+    let Some(mut queue) = f.queue.take() else {
         return paperclip;
-    }
-    log_restart_result("Paperclip", &paperclip)?;
-    if paperclip.is_err() {
-        log("RESTART_PHASE OpenBoard: NOT RUN: Paperclip phase did not pass")?;
-        return paperclip;
-    }
+    };
+    let result = (|| {
+        log_restart_result("Paperclip", &paperclip)?;
+        if paperclip.is_err() {
+            log("RESTART_PHASE OpenBoard: NOT RUN: Paperclip phase did not pass")?;
+            return paperclip;
+        }
 
-    let board = board_checks::restart_board(server, f);
-    log_restart_result("OpenBoard", &board)?;
-    board
+        let board = board_checks::restart_board(server, f, &mut queue);
+        log_restart_result("OpenBoard", &board)?;
+        board
+    })();
+    f.queue = Some(queue);
+    result
 }
 
 fn log_restart_result(component: &str, result: &Result<()>) -> Result<()> {
@@ -446,6 +452,7 @@ fn restart_paperclip(server: &mut Server, f: &Fixture, issue: &str) -> Result<()
         "RESTART_TERMINATOR {terminator} status={} errorCode={} comments={comments} watchdog_entry={watchdog}",
         run["status"], run["errorCode"]
     ))?;
+
     if let Some(queue) = &f.queue {
         board_checks::after_paperclip_restart(f, queue, &active)?;
     }
@@ -487,6 +494,7 @@ pub(super) fn agent(
         "Paperclip API key is empty or present in argv",
     )?;
     let client = Client::new(&api, Some(&key), Some(&run))?;
+
     if !board_payload {
         let agent =
             env::var(adapter_env::AGENT_ID).map_err(|_| io::Error::other("missing agent ID"))?;

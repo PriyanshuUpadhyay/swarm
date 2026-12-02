@@ -1,7 +1,7 @@
 use crate::{
-    AGENT_ACTION, API_PORT_ENV, LOG_ENV, RUNNING_STATUS, Result, Settings, api_url, array, board,
-    check, checks_script, env_path, get, lifecycle::AgentMode, log, log_path, out_log, run_is_live,
-    scratch_nonce, send, text, wait,
+    AGENT_ACTION, API_PORT_ENV, LOG_ENV, RUNNING_STATUS, Result, Settings, WORK_DIR, api_url,
+    append_log, array, board, check, checks_script, env_path, get, lifecycle::AgentMode, log,
+    log_path, out_log, run_is_live, scratch_nonce, send, text, wait,
 };
 use paperclip_flow::{
     cli, group,
@@ -20,6 +20,7 @@ use std::{
 
 const PAPERCLIP_VERSION: &str = include_str!("../../../checks/paperclip-version");
 pub(super) const STARTS_FILE: &str = "starts";
+pub(super) const SERVER_LOG: &str = "server";
 
 pub(super) fn claim_path(scratch: &Path, run: &str) -> PathBuf {
     scratch.join(format!("claimed-{run}"))
@@ -91,23 +92,20 @@ impl<'a> Server<'a> {
             "scratch Paperclip is already owned by this check",
         )?;
 
-        let out = fs::OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(out_log(self.root, "server"))?;
-        self.child = Some(Process(
+        let out = append_log(out_log(self.root, SERVER_LOG))?;
+        self.child = Some(Process::spawn(
             Command::new(checks_script())
                 .arg("start")
                 .stdout(out.try_clone()?)
-                .stderr(out)
-                .spawn()?,
-        ));
+                .stderr(out),
+        )?);
 
         wait(60, "Paperclip startup", || {
             if self.child.as_mut().unwrap().0.try_wait()?.is_some() {
-                return Err(io::Error::other(
-                    "Paperclip exited during startup; see server.log",
-                ));
+                return Err(io::Error::other(format!(
+                    "Paperclip exited during startup; see {SERVER_LOG}.{}",
+                    crate::LOG_EXTENSION
+                )));
             }
             Ok(get(&self.client, "/api/health", false)
                 .ok()
@@ -206,6 +204,7 @@ pub(super) fn verify_listeners(root: &Path, expected: &[(&str, u16)]) -> Result<
 pub(super) struct Fixture {
     pub(super) scratch: PathBuf,
     pub(super) settings: Settings,
+    root: PathBuf,
     bin: PathBuf,
     agent_bin: PathBuf,
     company: String,
@@ -216,7 +215,7 @@ pub(super) struct Fixture {
 impl Fixture {
     pub(super) fn new(root: &Path, name: &str, settings: Settings) -> Result<Self> {
         let nonce = scratch_nonce().map_err(|_| io::Error::other("invalid clock"))?;
-        let scratch = root.join("work").join(format!("{name}-{nonce}"));
+        let scratch = root.join(WORK_DIR).join(format!("{name}-{nonce}"));
         fs::create_dir(&scratch)?;
 
         let board = Client::new(&api_url(settings.api_port), None, None)?;
@@ -242,6 +241,7 @@ impl Fixture {
         Ok(Self {
             scratch,
             settings,
+            root: root.to_owned(),
             bin,
             agent_bin,
             company,
@@ -271,7 +271,9 @@ impl Fixture {
             env[board::FIXTURE_URL] =
                 json!(env::var(board::FIXTURE_URL).map_err(io::Error::other)?);
             env[board::NODE_HOME] = json!(env_path(board::NODE_HOME)?);
+            env[board::FIXTURE_ROOT] = json!(self.root);
         }
+
         let agent = send(
             &self.board,
             "POST",
@@ -291,11 +293,21 @@ impl Fixture {
     }
 
     pub(super) fn issue(&self, agent: &str, title: &str) -> Result<String> {
-        let mut body = json!({"title":title,(issue::STATUS):issue::TODO,"assigneeAgentId":agent});
-        if self.queue.is_some() {
+        self.issue_with_queue(agent, title, self.queue.as_ref())
+    }
+
+    pub(super) fn issue_with_queue(
+        &self,
+        agent: &str,
+        title: &str,
+        queue: Option<&board::Queue>,
+    ) -> Result<String> {
+        let body = if queue.is_some() {
             // Do not wake the adapter until the Board task and issue link are ready.
-            body = json!({"title":title,(issue::STATUS):"backlog"});
-        }
+            json!({"title":title,(issue::STATUS):"backlog"})
+        } else {
+            json!({"title":title,(issue::STATUS):issue::TODO,"assigneeAgentId":agent})
+        };
         let issue = send(
             &self.board,
             "POST",
@@ -303,7 +315,8 @@ impl Fixture {
             body,
         )?;
         let id = text(&issue, "id")?;
-        if let Some(queue) = &self.queue {
+
+        if let Some(queue) = queue {
             queue.enqueue(&id)?;
             send(
                 &self.board,
@@ -336,7 +349,7 @@ impl Fixture {
     pub(super) fn watchdog(&self) -> Result<Process> {
         let out = fs::OpenOptions::new().append(true).open(log_path()?)?;
 
-        Ok(Process(
+        Process::spawn(
             Command::new(self.bin.join("flow-watchdog"))
                 .env_clear()
                 .args([
@@ -347,9 +360,8 @@ impl Fixture {
                     &self.settings.tick_secs.to_string(),
                 ])
                 .stdout(out.try_clone()?)
-                .stderr(out)
-                .spawn()?,
-        ))
+                .stderr(out),
+        )
     }
 
     pub(super) fn needs(&self, issue: &str, run: &str) -> Result<bool> {
@@ -436,13 +448,14 @@ impl Fixture {
 
             if !rows.is_empty() && !rows.iter().any(run_is_live) {
                 self.runs(issue, true)?;
-                if self.queue.is_some() {
+                if self.settings.board_port.is_some() {
                     for row in &rows {
                         let run = text(row, "id")?;
                         if board::checked_out_path(&self.scratch, path_id(&run)?).try_exists()? {
-                            return Err(io::Error::other(
-                                "OpenBoard worker ended before the payload became active after Paperclip checkout; see board-worker.log",
-                            ));
+                            return Err(io::Error::other(format!(
+                                "OpenBoard worker ended before the payload became active after Paperclip checkout; see {}",
+                                board::WORKER_LOG
+                            )));
                         }
                     }
                 }
