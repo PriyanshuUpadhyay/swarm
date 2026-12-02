@@ -115,3 +115,46 @@ test("Flow shows the example state, ignores a stale read after Mark, and support
   await expect(failed).toBeVisible();
   await expect(handled).toHaveCount(0);
 });
+
+test("Flow backs off failed refreshes and clears write errors on recovery", async ({ page }) => {
+  test.setTimeout(15_000);
+  const url = new URL(process.env.SWARM_SERVE_URL!);
+  cpSync(fixtures, join(process.env.SWARM_E2E_HOME!, ".swarm", "flow"), { recursive: true });
+  let reads = 0;
+  await page.route("**/api/flow", async (route) => {
+    const read = ++reads;
+    if (read === 2 || read === 3) await route.fulfill({ status: 500, json: { error: "Flow read failed" } });
+    else await route.continue();
+  });
+  await page.route("**/api/flow/handled", (route) => route.fulfill({ status: 409, json: { error: "Superseded" } }));
+
+  const start = new Date("2026-12-02T12:00:00Z");
+  await page.clock.install({ time: start });
+  await page.clock.pauseAt(new Date(start.getTime() + 1_000));
+  await page.goto(`${url.origin}/flow${url.hash}`);
+  const failed = page.getByRole("list", { name: "Open entries" }).getByRole("listitem").filter({ hasText: "EX-12" });
+  await failed.getByRole("button", { name: "Mark as handled" }).click();
+  const writeError = page.getByRole("alert").filter({ hasText: "A newer run replaced this entry" });
+  await expect(writeError).toBeVisible();
+
+  const nextPoll = () => page.waitForResponse((response) => new URL(response.url()).pathname === "/api/flow");
+  const firstFailure = nextPoll();
+  await page.clock.runFor(5_000);
+  expect((await firstFailure).status()).toBe(500);
+  const readError = page.getByText("Could not refresh Flow.", { exact: false });
+  await expect(readError).toBeVisible();
+
+  const secondFailure = nextPoll();
+  await page.clock.runFor(6_300);
+  expect((await secondFailure).status()).toBe(500);
+  await page.clock.runFor(8_500);
+  expect(reads).toBe(3);
+  await expect(writeError).toBeVisible();
+
+  const recovery = nextPoll();
+  await page.clock.runFor(4_500);
+  expect((await recovery).ok()).toBe(true);
+  await expect(readError).toHaveCount(0);
+  await expect(writeError).toHaveCount(0);
+  await expect(failed).toBeVisible();
+});

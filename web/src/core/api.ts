@@ -295,8 +295,8 @@ export class Api {
     return this.json("/api/flow", { signal });
   }
 
-  setFlowHandled(body: HandledRequest): Promise<FlowSnapshot> {
-    return this.post("/api/flow/handled", body);
+  setFlowHandled(body: HandledRequest, signal: AbortSignal): Promise<FlowSnapshot> {
+    return this.post("/api/flow/handled", body, signal);
   }
 
   /** A GET with query values. A failure throws the server's `error` text as the message. */

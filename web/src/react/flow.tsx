@@ -6,6 +6,10 @@ import { isOpenNeed, type FlowNeed, type FlowSnapshot } from "../core/flow";
 import { Count, Events, NeedRow, Notice, Notices, RunRow, SectionNote, dataText, focusRing, panel, rowList, sectionHead } from "./flow-rows";
 
 const POLL_MS = 5_000;
+const MAX_BACKOFF_MS = 60_000;
+const READ_TIMEOUT_MS = 5_000;
+// The server can wait ten seconds for the needs-you lock.
+const WRITE_TIMEOUT_MS = 15_000;
 const ROW_HOLD_MS = 5_000;
 
 function sameOrder<T>(a: T[] | null, b: T[] | null, same: (x: T, y: T) => boolean) {
@@ -57,13 +61,19 @@ export function Flow({ app, onCount }: { app: App; onCount: (count: number | nul
     const controller = new AbortController();
     lifetime.current = controller;
     let timer: ReturnType<typeof setTimeout>;
+    let failures = 0;
+
     async function read() {
       const seq = writeSeq.current;
       try {
         if (writing.current) return;
-        const next = await app.api.flow(controller.signal);
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(READ_TIMEOUT_MS)]);
+        const next = await app.api.flow(signal);
         if (controller.signal.aborted || seq !== writeSeq.current) return;
+        failures = 0;
         setReadError(false);
+        setWriteError(null);
+
         // Keep the target of a click or key press in place. A user action publishes its own result.
         if (shown.current && changesRows(shown.current, next) && (pointer.current || lists.current?.contains(document.activeElement))) {
           waiting.current = next;
@@ -71,9 +81,13 @@ export function Flow({ app, onCount }: { app: App; onCount: (count: number | nul
           holdTimer.current ??= setTimeout(flush, ROW_HOLD_MS);
         } else publish(next);
       } catch {
-        if (!controller.signal.aborted && seq === writeSeq.current) setReadError(true);
+        if (!controller.signal.aborted && seq === writeSeq.current) {
+          failures = Math.min(5, failures + 1);
+          setReadError(true);
+        }
       } finally {
-        if (!controller.signal.aborted) timer = setTimeout(() => void read(), POLL_MS);
+        const delay = failures ? Math.min(MAX_BACKOFF_MS, POLL_MS * 2 ** (failures - 1) * (1 + Math.random() / 4)) : POLL_MS;
+        if (!controller.signal.aborted) timer = setTimeout(() => void read(), delay);
       }
     }
     void read();
@@ -103,7 +117,8 @@ export function Flow({ app, onCount }: { app: App; onCount: (count: number | nul
     setWriteError(null);
 
     try {
-      const next = await app.api.setFlowHandled({ id: need.id, handled });
+      const deadline = AbortSignal.any([signal, AbortSignal.timeout(WRITE_TIMEOUT_MS)]);
+      const next = await app.api.setFlowHandled({ id: need.id, handled }, deadline);
       if (signal.aborted) return;
       const moveFocus = document.activeElement?.closest("[data-flow-need-action]");
       if (moveFocus) title.current?.focus({ preventScroll: true });
