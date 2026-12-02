@@ -17,6 +17,8 @@ use std::{
 
 mod common;
 
+#[path = "flow/admission.rs"]
+mod admission;
 #[path = "flow/kill_switch.rs"]
 mod kill_switch;
 #[path = "flow/resolve.rs"]
@@ -66,6 +68,7 @@ impl State {
             "repo": "example-org/example-repo",
             "base_branch": "main",
             "paperclip_web_url": "http://127.0.0.1:1",
+            "tree_task_limit": 2,
         });
         fs::write(self.path().join("config.json"), config.to_string()).unwrap();
     }

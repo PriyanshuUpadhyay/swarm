@@ -104,23 +104,24 @@ pub struct Config {
     pub repo: String,
     pub base_branch: String,
     pub paperclip_web_url: String,
+    pub tree_task_limit: u64,
     pub paperclip_api_url: Option<String>,
     pub company_id: Option<String>,
 }
 
 #[derive(Debug)]
-pub struct InvalidConfig;
+pub struct InvalidConfig(&'static str);
 
 impl std::fmt::Display for InvalidConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("invalid flow configuration")
+        write!(f, "invalid flow configuration: {}", self.0)
     }
 }
 
 impl std::error::Error for InvalidConfig {}
 
-fn invalid_config() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, InvalidConfig)
+fn invalid_config(field: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, InvalidConfig(field))
 }
 
 impl Config {
@@ -131,13 +132,13 @@ impl Config {
                 .as_str()
                 .filter(|text| !text.trim().is_empty())
                 .map(str::to_owned)
-                .ok_or_else(invalid_config)
+                .ok_or_else(|| invalid_config(name))
         };
 
         let optional = |name| match value.get(name) {
             None => Ok(None),
             Some(Value::String(text)) => Ok(Some(text.clone())),
-            Some(_) => Err(invalid_config()),
+            Some(_) => Err(invalid_config(name)),
         };
 
         Ok(Self {
@@ -147,6 +148,10 @@ impl Config {
             paperclip_web_url: field("paperclip_web_url")?,
             paperclip_api_url: optional("paperclip_api_url")?,
             company_id: optional("company_id")?,
+            tree_task_limit: value["tree_task_limit"]
+                .as_u64()
+                .filter(|limit| (1..=100).contains(limit))
+                .ok_or_else(|| invalid_config("tree_task_limit"))?,
         })
     }
 }

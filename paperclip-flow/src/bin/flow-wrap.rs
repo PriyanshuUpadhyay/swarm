@@ -119,6 +119,8 @@ impl Run {
     fn connect(state: &Path) -> io::Result<Option<Self>> {
         let run_id = required(adapter_env::RUN_ID)?;
         path_id(&run_id)?;
+        let config = Config::read(state);
+        let config_error = config.as_ref().err().map(ToString::to_string);
         let mut info = RunInfo {
             run_id,
             issue_id: None,
@@ -129,7 +131,7 @@ impl Run {
             issue_key: None,
             issue_title: None,
             project_id: None,
-            config: Config::read(state).ok(),
+            config: config.ok(),
             start_unix_secs: unix_secs(),
         };
 
@@ -162,14 +164,10 @@ impl Run {
         info.issue_title = issue["title"].as_str().map(str::to_owned);
         info.project_id = issue["projectId"].as_str().map(str::to_owned);
 
-        let Some(config) = &info.config else {
-            return refuse(
-                state,
-                &info,
-                "no_project",
-                "Flow configuration is missing or invalid",
-            );
-        };
+        if let Some(error) = config_error {
+            return refuse(state, &info, "no_project", &format!("config.json: {error}"));
+        }
+        let config = info.config.as_ref().expect("configuration checked above");
 
         match info.project_id.as_deref() {
             None | Some("") => return refuse(state, &info, "no_project", "issue has no project"),

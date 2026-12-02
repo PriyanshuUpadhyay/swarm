@@ -270,6 +270,7 @@ impl Fixture {
             json!({
                 "project_id": project, "repo": "example/stage0-scratch", "base_branch": "main",
                 "paperclip_web_url": api_url(settings.api_port),
+                "tree_task_limit": 2,
             })
             .to_string(),
         )?;
