@@ -187,6 +187,18 @@ pub fn request(state: &Path, entry_id: &str, choice: Choice) -> Result<(), Resol
     Ok(())
 }
 
+pub(crate) fn pending(state: &Path, id: &str) -> io::Result<bool> {
+    let Some(delivery) = Delivery::from_entry_id(id) else {
+        return Ok(false);
+    };
+    match fs::symlink_metadata(delivery.path(state)) {
+        Ok(info) if info.is_file() => Ok(true),
+        Ok(_) => Err(invalid("invalid wake resolution request")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 fn open_entry(state: &Path, id: &str) -> io::Result<bool> {
     Ok(needs::read_entries(state)?
         .into_iter()

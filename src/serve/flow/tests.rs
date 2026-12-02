@@ -169,6 +169,64 @@ async fn flow_handled_posts_mark_and_undo_in_the_file_and_snapshot() {
     server.abort();
 }
 
+#[tokio::test]
+async fn flow_owner_controls_return_checked_snapshots() {
+    let (mut fixture, path) = flow_fixture();
+    fs::remove_file(path.join("runs/run-working.json")).unwrap();
+    let id = "linear:delivery:wake_unknown";
+    let entry = paperclip_flow::needs::Entry::new(
+        "",
+        "linear:delivery",
+        "wake_unknown",
+        "unconfirmed",
+        NOW,
+    );
+    paperclip_flow::needs::upsert(&path, entry).unwrap();
+    let server = serve_fixture(&mut fixture).await;
+    let app = &fixture.app;
+    let (status, stopped) = json_request(app, "/api/flow/stop", Some(json!({}))).await;
+    assert_eq!(status, 200, "{stopped}");
+    assert_eq!(stopped["stopped"]["paperclip_paused"], false);
+    assert_eq!(stopped["report"]["pause"], "not_sent");
+    assert!(path.join("stopped.json").exists());
+    assert_eq!(handle(app, id, true).await.0, 409);
+
+    let (status, proof) = json_request(
+        app,
+        "/api/flow/resolve?id=linear%3Adelivery%3Awake_unknown",
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{proof}");
+    assert_eq!(proof["choice"], "none");
+    let (status, _) = json_request(
+        app,
+        "/api/flow/resolve",
+        Some(json!({"id":id,"choice":"no_run"})),
+    )
+    .await;
+    assert_eq!(status, 409);
+    let (status, _) = json_request(app, "/api/flow/stop-run", Some(json!({"run_id":"gone"}))).await;
+    assert_eq!(status, 404);
+
+    let requests = path.join("wake-resolutions");
+    fs::create_dir(&requests).unwrap();
+    fs::write(requests.join("linear-delivery.json"), "{}").unwrap();
+    let (status, active) = json_request(app, "/api/flow/turn-on", Some(json!({}))).await;
+    assert_eq!(status, 200, "{active}");
+    assert!(active["stopped"].is_null());
+    assert!(!path.join("stopped.json").exists());
+    let row = active["needs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == id)
+        .unwrap();
+    assert_eq!(row["resolving"], true);
+    assert!(row["handled_unix_secs"].is_null());
+    server.abort();
+}
+
 #[test]
 fn flow_handled_lock_timeout_response_tells_the_client_when_to_retry() {
     let response = handled_error(HandledError::LockTimeout);

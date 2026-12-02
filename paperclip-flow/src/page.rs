@@ -3,7 +3,7 @@
 use crate::{
     invalid,
     needs::{self, nullable, string, take},
-    read_json,
+    read_json, resolve,
     runfile::{self, field},
 };
 use serde_json::{Map, Value, json};
@@ -59,9 +59,14 @@ pub fn snapshot(state: &Path, clock: Clock) -> Value {
     let config = section("config", read_config(state), &mut unavailable).flatten();
     let stopped = section(
         "stopped",
-        optional_json(&state.join("stopped.json")).and_then(|record| {
+        runfile::read_record(&state.join("stopped.json")).and_then(|record| {
             record
-                .map(|value| take(&mut object(value)?, "at_unix_secs", |v| v.as_u64()))
+                .map(|value| {
+                    let mut fields = object(value)?;
+                    let at = take(&mut fields, "at_unix_secs", |v| v.as_u64())?;
+                    let paused = take(&mut fields, "paperclip_paused", |v| v.as_bool())?;
+                    Ok((at, paused))
+                })
                 .transpose()
         }),
         &mut unavailable,
@@ -104,7 +109,16 @@ pub fn snapshot(state: &Path, clock: Clock) -> Value {
         &mut unavailable,
     );
     let sources = section("sources", read_sources(state), &mut unavailable);
-    let event_read = section("events", read_events(state, stopped), &mut unavailable);
+    let event_read = section(
+        "events",
+        read_events(state, stopped.map(|(at, _)| at)),
+        &mut unavailable,
+    );
+    let needs = needs.map(|rows| {
+        rows.iter()
+            .map(|entry| need_view(state, entry, &mut unavailable))
+            .collect::<Vec<_>>()
+    });
     let ignored_while_stopped = event_read.as_ref().map_or(0, |read| read.ignored);
 
     json!({
@@ -112,12 +126,12 @@ pub fn snapshot(state: &Path, clock: Clock) -> Value {
         "now_unix_secs": clock.now_unix_secs,
         "day_start_unix_secs": clock.day_start_unix_secs,
         "config": config.as_ref().map(Config::view),
-        "stopped": stopped.map(|at| json!({"at_unix_secs": at})),
+        "stopped": stopped.map(|(at, paused)| json!({"at_unix_secs": at, "paperclip_paused": paused})),
         "ignored_while_stopped": ignored_while_stopped,
         "watchdog": watchdog,
         "sources": sources,
         "runs": runs.map(|runs| runs.rows),
-        "needs": needs.map(|needs| needs.iter().map(need_view).collect::<Vec<_>>()),
+        "needs": needs,
         "events": event_read.map(|read| read.rows),
         "unavailable": unavailable,
     })
@@ -395,8 +409,8 @@ fn encode_segment(segment: &str) -> String {
     encoded
 }
 
-fn need_view(entry: &needs::Entry) -> Value {
-    json!({
+fn need_view(state: &Path, entry: &needs::Entry, unavailable: &mut Vec<String>) -> Value {
+    let mut view = json!({
         "id": entry.id,
         "kind": entry.kind,
         "issue_id": entry.issue_id,
@@ -408,7 +422,15 @@ fn need_view(entry: &needs::Entry) -> Value {
         "at_unix_secs": entry.at_unix_secs,
         "handled_unix_secs": entry.handled_unix_secs,
         "newer_run_id": entry.newer_run_id,
-    })
+    });
+    if entry.kind == needs::WAKE_UNKNOWN {
+        match resolve::pending(state, &entry.id) {
+            Ok(true) => view["resolving"] = true.into(),
+            Ok(false) => (),
+            Err(_) => unavailable.push(format!("wake_resolution:{}", entry.id)),
+        }
+    }
+    view
 }
 
 fn read_watchdog(state: &Path, now: u64, active: Option<bool>) -> io::Result<Value> {
