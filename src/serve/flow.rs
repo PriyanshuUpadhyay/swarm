@@ -71,7 +71,7 @@ pub(super) struct ResolveQuery {
 pub(super) async fn stop(
     State(app): State<App>,
     body: Result<Json<Empty>, JsonRejection>,
-) -> Result<Json<Value>, Response> {
+) -> Result<Json<Value>, ControlError> {
     payload(body)?;
     mutate(app, |state| {
         let report = killswitch::stop(state).map_err(state_error)?;
@@ -83,13 +83,13 @@ pub(super) async fn stop(
 pub(super) async fn turn_on(
     State(app): State<App>,
     body: Result<Json<Empty>, JsonRejection>,
-) -> Result<Json<Value>, Response> {
+) -> Result<Json<Value>, ControlError> {
     payload(body)?;
     mutate(app, |state| {
         killswitch::turn_on(state).map_err(|failure| match failure {
             TurnOnError::State(cause) => state_error(cause),
             TurnOnError::Resume => {
-                error(StatusCode::BAD_GATEWAY, &failure.to_string()).into_response()
+                ControlError::Reply(error(StatusCode::BAD_GATEWAY, &failure.to_string()))
             }
         })?;
         Ok(None)
@@ -100,21 +100,21 @@ pub(super) async fn turn_on(
 pub(super) async fn stop_run(
     State(app): State<App>,
     body: Result<Json<StopRunRequest>, JsonRejection>,
-) -> Result<Json<Value>, Response> {
+) -> Result<Json<Value>, ControlError> {
     let body = payload(body)?;
     mutate(app, move |state| {
         killswitch::stop_run(state, &body.run_id).map_err(|failure| match failure {
             StopRunError::NotFound => {
-                error(StatusCode::NOT_FOUND, "No such working run").into_response()
+                ControlError::Reply(error(StatusCode::NOT_FOUND, "No such working run"))
             }
-            StopRunError::NoOpenSourceClosure => {
-                error(StatusCode::CONFLICT, "The run has no open source closure").into_response()
-            }
-            StopRunError::NotProved => error(
+            StopRunError::NoOpenSourceClosure => ControlError::Reply(error(
+                StatusCode::CONFLICT,
+                "The run has no open source closure",
+            )),
+            StopRunError::NotProved => ControlError::Reply(error(
                 StatusCode::CONFLICT,
                 "Could not verify that the run group stopped",
-            )
-            .into_response(),
+            )),
             StopRunError::State(cause) => state_error(cause),
         })?;
         Ok(None)
@@ -125,7 +125,7 @@ pub(super) async fn stop_run(
 pub(super) async fn read_resolve(
     State(app): State<App>,
     Query(query): Query<ResolveQuery>,
-) -> Result<Json<Value>, Response> {
+) -> Result<Json<Value>, ControlError> {
     tokio::task::spawn_blocking(move || {
         resolve::offer(&state_dir(&app), &query.id)
             .map(|offer| Json(offer.to_json()))
@@ -133,18 +133,17 @@ pub(super) async fn read_resolve(
     })
     .await
     .map_err(|_| {
-        error(
+        ControlError::Reply(error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Could not check the wake",
-        )
-        .into_response()
+        ))
     })?
 }
 
 pub(super) async fn write_resolve(
     State(app): State<App>,
     body: Result<Json<ResolveRequest>, JsonRejection>,
-) -> Result<Json<Value>, Response> {
+) -> Result<Json<Value>, ControlError> {
     let body = payload(body)?;
     let choice = resolve::Choice::parse(&body.choice)
         .ok_or_else(|| resolve_error(ResolveError::Conflict))?;
@@ -155,19 +154,19 @@ pub(super) async fn write_resolve(
     .await
 }
 
-fn payload<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, Response> {
+fn payload<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, ControlError> {
     body.map(|Json(body)| body)
-        .map_err(|e| error(e.status(), &e.body_text()).into_response())
+        .map_err(|e| ControlError::Reply(error(e.status(), &e.body_text())))
 }
 
 async fn mutate(
     app: App,
-    action: impl FnOnce(&Path) -> Result<Option<Value>, Response> + Send + 'static,
-) -> Result<Json<Value>, Response> {
+    action: impl FnOnce(&Path) -> Result<Option<Value>, ControlError> + Send + 'static,
+) -> Result<Json<Value>, ControlError> {
     tokio::task::spawn_blocking(move || {
         let state = state_dir(&app);
         let report = action(&state)?;
-        let clock = flow_clock(&app).map_err(IntoResponse::into_response)?;
+        let clock = flow_clock(&app).map_err(ControlError::Reply)?;
         let mut snapshot = page::snapshot(&state, clock);
         if let Some(report) = report {
             snapshot["report"] = report;
@@ -176,37 +175,55 @@ async fn mutate(
     })
     .await
     .map_err(|_| {
-        error(StatusCode::INTERNAL_SERVER_ERROR, "Could not update Flow").into_response()
+        ControlError::Reply(error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not update Flow",
+        ))
     })?
 }
 
-fn resolve_error(failure: ResolveError) -> Response {
+pub(super) enum ControlError {
+    Reply(ApiError),
+    LockTimeout,
+}
+
+impl IntoResponse for ControlError {
+    fn into_response(self) -> Response {
+        match self {
+            Self::Reply(reply) => reply.into_response(),
+            Self::LockTimeout => error_with_retry_after(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Flow is busy. Try again.",
+                Duration::from_secs(1),
+            ),
+        }
+    }
+}
+
+fn resolve_error(failure: ResolveError) -> ControlError {
     match failure {
         ResolveError::NotFound => {
-            error(StatusCode::NOT_FOUND, &failure.to_string()).into_response()
+            ControlError::Reply(error(StatusCode::NOT_FOUND, &failure.to_string()))
         }
-        ResolveError::Conflict => error(StatusCode::CONFLICT, &failure.to_string()).into_response(),
+        ResolveError::Conflict => {
+            ControlError::Reply(error(StatusCode::CONFLICT, &failure.to_string()))
+        }
         ResolveError::State(cause) => state_error(cause),
     }
 }
 
-fn state_error(cause: io::Error) -> Response {
+fn state_error(cause: io::Error) -> ControlError {
     if cause.kind() == io::ErrorKind::TimedOut {
-        return error_with_retry_after(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Flow is busy. Try again.",
-            Duration::from_secs(1),
-        );
+        return ControlError::LockTimeout;
     }
     eprintln!(
         "swarm serve: could not read or write Flow state ({})",
         cause.kind()
     );
-    error(
+    ControlError::Reply(error(
         StatusCode::INTERNAL_SERVER_ERROR,
         "Could not read or write Flow state",
-    )
-    .into_response()
+    ))
 }
 
 fn handled_error(failure: HandledError) -> Response {
