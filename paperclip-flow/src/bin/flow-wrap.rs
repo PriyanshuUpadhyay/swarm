@@ -1,5 +1,7 @@
 #[path = "wrap/commands.rs"]
 mod commands;
+#[path = "wrap/tree.rs"]
+mod tree;
 
 use commands::{
     EXEC_GATED, active_record, apply_stop_claim, describe_exit, exec_gated, find_member, open_gate,
@@ -113,6 +115,7 @@ struct Run {
     issue_id: String,
     agent_id: String,
     info: RunInfo,
+    admission_deadline: Instant,
 }
 
 impl Run {
@@ -163,7 +166,8 @@ impl Run {
 
         info.issue_key = issue["identifier"].as_str().map(str::to_owned);
         info.issue_title = issue["title"].as_str().map(str::to_owned);
-        info.parent_issue_id = issue["parentId"].as_str().map(str::to_owned);
+        let parent = tree::parent_id(&issue);
+        info.parent_issue_id = parent.ok().flatten().map(str::to_owned);
         info.project_id = issue["projectId"].as_str().map(str::to_owned);
 
         if let Some(error) = config_error {
@@ -184,6 +188,15 @@ impl Run {
             Some(_) => {}
         }
 
+        if parent.is_err() {
+            return refuse(
+                state,
+                &info,
+                "api_failed",
+                "Paperclip issue has an invalid parentId",
+            );
+        }
+
         let Some(agent_id) = info.agent_id.clone() else {
             return refuse(state, &info, "api_failed", "Paperclip agent ID is invalid");
         };
@@ -193,6 +206,7 @@ impl Run {
             issue_id,
             agent_id,
             info,
+            admission_deadline: deadline,
         }))
     }
 
@@ -263,11 +277,11 @@ impl Run {
     fn finish(
         &self,
         state: &Path,
-        path: &Path,
         guard: LockedRun,
         mut record: Value,
         result: Settlement,
         cleaned: bool,
+        entry_kind: Option<&str>,
     ) -> io::Result<bool> {
         record[field::SETTLED] = result.to_json();
         let stored = if cleaned {
@@ -298,17 +312,17 @@ impl Run {
         }
         stored?;
 
-        let kind = match result.outcome {
+        let kind = entry_kind.or(match result.outcome {
             Outcome::Blocked => Some("failed"),
             Outcome::Stopped | Outcome::NotStarted => Some(result.outcome.as_str()),
             Outcome::Done => None,
-        };
+        });
         if let Some(kind) = kind {
             write_need(state, &self.info, kind, &result.cause, &result);
         }
 
         if let Some(status) = status {
-            let guard = LockedRun::acquire(path.to_path_buf())?;
+            let guard = LockedRun::acquire(runfile::path(state, &self.info.run_id)?)?;
             if let Some(mut settled) = guard.settled()? {
                 settled[field::SETTLED][field::PAPERCLIP_STATUS] = json!(status);
                 guard.write_settled(&settled)?;
@@ -389,10 +403,9 @@ fn run(args: Args) -> io::Result<bool> {
     };
     let state = &args.state;
     let path = runfile::path(state, &run.info.run_id)?;
-    let timing = Timing::new(args.limit)?;
     let cwd = env::current_dir();
 
-    let guard = match fs::create_dir_all(runfile::dir(state))
+    let mut guard = match fs::create_dir_all(runfile::dir(state))
         .and_then(|()| LockedRun::acquire(path.clone()))
     {
         Ok(guard) => guard,
@@ -412,14 +425,36 @@ fn run(args: Args) -> io::Result<bool> {
         return Err(io::Error::other(RUN_ALREADY_RECORDED));
     }
 
+    if let Some(parent) = &run.info.parent_issue_id {
+        // Do not hold the run lock across HTTP. Recheck for a winner on reacquire.
+        drop(guard);
+        let admission = tree::check(&run, parent);
+        guard = LockedRun::acquire(path.clone())?;
+        if record_exists(&guard)? {
+            return Err(io::Error::other(RUN_ALREADY_RECORDED));
+        }
+        if let Err((kind, cause)) = admission {
+            eprintln!("flow-wrap: {cause}");
+            return run.finish(
+                state,
+                guard,
+                run.info.record(None),
+                Settlement::new(Outcome::NotStarted, cause),
+                true,
+                Some(kind),
+            );
+        }
+    }
+
+    let timing = Timing::new(args.limit)?;
     let failed_start = |guard, cause| {
         run.finish(
             state,
-            &path,
             guard,
             run.info.record(None),
             Settlement::new(Outcome::Blocked, cause),
             true,
+            None,
         )
     };
 
@@ -432,7 +467,7 @@ fn run(args: Args) -> io::Result<bool> {
         Ok((cwd, child, gate))
     }) {
         Ok(spawned) => spawned,
-        Err(result) => return run.finish(state, &path, guard, run.info.record(None), result, true),
+        Err(result) => return run.finish(state, guard, run.info.record(None), result, true, None),
     };
 
     let identity = match run.identity(child.id() as i32, &timing) {
@@ -475,7 +510,7 @@ fn run(args: Args) -> io::Result<bool> {
             record[field::WORKSPACE] = Value::Null;
             record[field::CMD_STARTED] = Value::Null;
         }
-        return run.finish(state, &path, guard, record, result, cleaned);
+        return run.finish(state, guard, record, result, cleaned, None);
     }
     drop(guard);
 
@@ -552,5 +587,5 @@ fn supervise(
         &mut reported_stop_claim_error,
     );
 
-    run.finish(state, &path, guard, record, result, reaped.is_ok())
+    run.finish(state, guard, record, result, reaped.is_ok(), None)
 }

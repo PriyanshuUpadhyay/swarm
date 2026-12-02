@@ -245,6 +245,37 @@ impl Client {
         Ok(issue)
     }
 
+    pub fn list_children_until(
+        &self,
+        company_id: &str,
+        parent_id: &str,
+        limit: u64,
+        deadline: Instant,
+    ) -> io::Result<Vec<Value>> {
+        let company_id = path_id(company_id)?;
+        let parent_id = path_id(parent_id)?;
+        if !(1..=100).contains(&limit) {
+            return Err(invalid("invalid Paperclip child list limit"));
+        }
+        let path = format!(
+            "/api/companies/{company_id}/issues?parentId={parent_id}&sortField=created&sortDir=asc&limit={limit}"
+        );
+        let Value::Array(mut children) = self
+            .request_until("GET", &path, None, &[], deadline)?
+            .require_success()?
+        else {
+            return Err(invalid("invalid Paperclip child list"));
+        };
+        children.truncate(limit as usize);
+        if children.iter().any(|child| {
+            child["parentId"] != parent_id
+                || child["id"].as_str().is_none_or(|id| path_id(id).is_err())
+        }) {
+            return Err(invalid("invalid Paperclip child list"));
+        }
+        Ok(children)
+    }
+
     pub fn set_status(&self, issue_id: &str, status: &str) -> io::Result<()> {
         self.patch_issue(issue_id, &json!({(issue::STATUS): status}))
     }
