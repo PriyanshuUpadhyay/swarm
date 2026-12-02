@@ -281,5 +281,9 @@ def test_refuted_fix():
             verdict = (run / "03-verdict.md").read_text()
             assert verdict.splitlines()[2].startswith("Verdict: NEEDS DISCUSSION (1 of 1 units"), verdict
             assert "- ask `util.py:2` refuted: breaks a caller (proof: no caller reads the value" in verdict, verdict
+            (run / "answers.md").write_text("- util.py `return 2`: user approved the value in the contract\n")
+            assert rc.verdict(run.name) == 0
+            verdict = (run / "03-verdict.md").read_text()
+            assert "Verdict: APPROVE" in verdict and "1 answered" in verdict, verdict
         finally:
             os.chdir(previous)
