@@ -5,7 +5,7 @@ use super::{
 use crate::{invalid, paperclip::path_id};
 use reqwest::{Client, StatusCode, Url};
 use serde_json::json;
-use std::{io, time::Duration};
+use std::{error::Error, io, time::Duration};
 use tokio::time::{Instant, timeout_at};
 
 #[cfg(test)]
@@ -52,6 +52,10 @@ impl Trigger {
                 event.routine_run_id = Some(routine);
                 event.issue_id = Some(issue);
             }
+            Ok(Err(Failure::ConnectionRefused)) => {
+                event.result = EventResult::WakeFailed;
+                event.error = Some("Paperclip loopback connection refused".into());
+            }
             Ok(Err(Failure::Refused)) => {
                 event.result = EventResult::WakeFailed;
                 event.error = Some("Paperclip refused the routine wake".into());
@@ -79,7 +83,7 @@ impl Trigger {
             }))
             .send()
             .await
-            .map_err(|_| Failure::Unknown)?;
+            .map_err(send_failure)?;
 
         match response.status() {
             StatusCode::ACCEPTED => (),
@@ -112,7 +116,24 @@ impl Trigger {
     }
 }
 
+fn send_failure(error: reqwest::Error) -> Failure {
+    if error.is_connect() {
+        let mut source = error.source();
+        while let Some(cause) = source {
+            if cause
+                .downcast_ref::<io::Error>()
+                .is_some_and(|cause| cause.kind() == io::ErrorKind::ConnectionRefused)
+            {
+                return Failure::ConnectionRefused;
+            }
+            source = cause.source();
+        }
+    }
+    Failure::Unknown
+}
+
 enum Failure {
+    ConnectionRefused,
     Refused,
     Unknown,
 }
