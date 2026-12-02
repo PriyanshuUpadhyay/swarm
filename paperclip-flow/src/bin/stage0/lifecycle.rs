@@ -388,9 +388,14 @@ fn restart(server: &mut Server, f: &mut Fixture, issue: &str) -> Result<()> {
         return paperclip;
     }
     log_restart_result("Paperclip", &paperclip)?;
+    if paperclip.is_err() {
+        log("RESTART_PHASE OpenBoard: NOT RUN: Paperclip phase did not pass")?;
+        return paperclip;
+    }
+
     let board = board_checks::restart_board(server, f);
     log_restart_result("OpenBoard", &board)?;
-    paperclip.and(board)
+    board
 }
 
 fn log_restart_result(component: &str, result: &Result<()>) -> Result<()> {
@@ -482,6 +487,7 @@ pub(super) fn agent(
         let issue = client.issue_for_run(&run)?;
         checkout(&client, &issue, &agent)?.require_success()?;
         if queue_worker {
+            fs::File::create(board::checked_out_path(scratch, &run))?;
             return board::run(scratch, &issue, mode, config);
         }
     }

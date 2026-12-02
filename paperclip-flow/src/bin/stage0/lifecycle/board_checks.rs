@@ -177,11 +177,20 @@ pub(super) fn free(f: &Fixture) -> Result<()> {
         "FREE_AFTER issue={issue} task={task} state={} epoch={} runs={runs} starts={starts}",
         row["state"], row["epoch"]
     ))?;
+    if before["state"] == "failed" && row["state"] == "failed" {
+        log_wake(f, &issue)?;
+        let wake = if runs > 1 {
+            "Paperclip created a new run"
+        } else {
+            "Paperclip did not create a new run"
+        };
+        return Err(io::Error::other(format!(
+            "one free call did not reopen the terminal OpenBoard task within 40s; {wake}"
+        )));
+    }
     let Some(next) = next else {
         log_wake(f, &issue)?;
-        let reason = if before["state"] == "failed" && row["state"] == "failed" {
-            "one free call did not reopen the terminal Board task or start its command within 40s"
-        } else if runs == 1 && row["epoch"] == old_epoch {
+        let reason = if runs == 1 && row["epoch"] == old_epoch {
             "one free call did not wake a new Paperclip run within 40s"
         } else {
             "one free call did not start the Board command within 40s"
@@ -230,7 +239,12 @@ pub(super) fn finish_hang(
     log(format!(
         "Needs you entry: {entry} (strict; up to {RECOVERY_WAIT_SECS}s)"
     ))?;
-    check(entry, "hang did not show in Needs you within 300s")
+    check(
+        entry,
+        &format!(
+            "flow-wrap hang settlement did not show in Needs you within {RECOVERY_WAIT_SECS}s"
+        ),
+    )
 }
 
 pub(super) fn after_paperclip_restart(
@@ -331,7 +345,10 @@ fn restart_held_board(server: &Server, f: &mut Fixture, active: &RunFile) -> Res
         || Ok((worker.task()?["state"] == "completed").then_some(())),
     )?;
     await_restart_group(active.pgid)?;
-    no_repeat(f, issue)?;
+    check(
+        f.observe_starts(issue)? == (1, 1),
+        "unexpected command start or adapter run after OpenBoard restart",
+    )?;
     let final_task = worker.task()?;
     log(format!(
         "QUEUE_AFTER_OPENBOARD_RESTART state={} epoch={}",

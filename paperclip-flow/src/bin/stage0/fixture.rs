@@ -435,8 +435,18 @@ impl Fixture {
 
             if !rows.is_empty() && !rows.iter().any(run_is_live) {
                 self.runs(issue, true)?;
+                if self.queue.is_some() {
+                    for row in &rows {
+                        let run = text(row, "id")?;
+                        if board::checked_out_path(&self.scratch, path_id(&run)?).try_exists()? {
+                            return Err(io::Error::other(
+                                "OpenBoard worker ended before the payload became active after Paperclip checkout; see board-worker.log",
+                            ));
+                        }
+                    }
+                }
                 return Err(io::Error::other(
-                    "adapter run ended before the command checked out the issue",
+                    "Paperclip adapter run ended before the command recorded checkout",
                 ));
             }
             Ok(None)

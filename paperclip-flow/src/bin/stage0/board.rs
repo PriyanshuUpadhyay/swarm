@@ -372,6 +372,10 @@ pub(super) fn run(scratch: &Path, issue: &str, mode: AgentMode, config: &str) ->
     )
 }
 
+pub(super) fn checked_out_path(scratch: &Path, run: &str) -> PathBuf {
+    scratch.join(format!("board-checked-out-{run}"))
+}
+
 pub(super) const HOLD_SECS: u64 = 20;
 
 pub(super) fn hold_expired_path(scratch: &Path, run: &str) -> PathBuf {
