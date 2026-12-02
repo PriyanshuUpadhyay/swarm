@@ -1,3 +1,4 @@
+use super::{Clock, HandledError, handled_error, state_dir};
 use crate::serve::{test_support::Fixture, *};
 use std::fs;
 use tokio::{
@@ -24,8 +25,11 @@ fn copy_dir(from: &Path, to: &Path) {
 
 fn flow_fixture() -> (Fixture, PathBuf) {
     let mut fixture = Fixture::new();
-    Arc::get_mut(&mut fixture.app).unwrap().flow_clock = Some((NOW, DAY_START));
-    let path = fixture.app.root.join("flow");
+    Arc::get_mut(&mut fixture.app).unwrap().flow_clock = Some(Clock {
+        now_unix_secs: NOW,
+        day_start_unix_secs: DAY_START,
+    });
+    let path = state_dir(&fixture.app);
     copy_dir(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("paperclip-flow/tests/fixtures/state"),
         &path,
@@ -62,7 +66,9 @@ async fn request(app: &App, path: &str, body: Option<Value>) -> (u16, Value) {
         let (headers, body) = reply.split_once("\r\n\r\n").unwrap();
         let status = headers.split_whitespace().nth(1).unwrap().parse().unwrap();
         (status, serde_json::from_str(body).unwrap())
-    }).await.expect("flow route returned a response")
+    })
+    .await
+    .expect("flow route returned a response")
 }
 
 #[tokio::test]
@@ -131,6 +137,15 @@ async fn flow_snapshot_filters_runs_and_projects_only_page_fields() {
     let (status, snapshot) = request(&fixture.app, "/api/flow", None).await;
     assert_eq!(status, 200);
     assert!(snapshot["runs"][2]["paperclip_url"].is_null());
+
+    let runs_path = path.join("runs");
+    fs::rename(&runs_path, path.join("runs-before-error")).unwrap();
+    fs::write(runs_path, "not a directory").unwrap();
+    let (status, snapshot) = request(&fixture.app, "/api/flow", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(snapshot["unavailable"], json!(["runs"]));
+    assert_eq!(snapshot.get("runs"), Some(&Value::Null));
+    assert!(snapshot["needs"].is_array());
     server.abort();
 }
 
@@ -169,6 +184,13 @@ async fn flow_handled_posts_mark_and_undo_in_the_file_and_snapshot() {
         assert_eq!(handled_at(&entries, id), &expected);
     }
     server.abort();
+}
+
+#[test]
+fn flow_handled_lock_timeout_response_tells_the_client_when_to_retry() {
+    let response = handled_error(HandledError::LockTimeout);
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(response.headers()[header::RETRY_AFTER], "1");
 }
 
 #[tokio::test]

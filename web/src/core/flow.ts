@@ -12,7 +12,7 @@ export type FlowSnapshot = {
     state: "ok" | "stale" | "missing" | "no_data";
   } | null;
   sources: FlowSource[] | null;
-  runs: FlowRun[];
+  runs: FlowRun[] | null;
   needs: FlowNeed[] | null;
   events: FlowEvent[] | null;
   unavailable: string[];

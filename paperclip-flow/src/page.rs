@@ -105,7 +105,7 @@ pub fn snapshot(state: &Path, clock: Clock) -> Value {
         "ignored_while_stopped": ignored_while_stopped,
         "watchdog": watchdog,
         "sources": sources,
-        "runs": runs.map_or_else(Vec::new, |runs| runs.rows),
+        "runs": runs.map(|runs| runs.rows),
         "needs": needs.map(|needs| needs.iter().map(need_view).collect::<Vec<_>>()),
         "events": event_read.map(|read| read.rows),
         "unavailable": unavailable,

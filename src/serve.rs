@@ -48,7 +48,7 @@ fn error(status: StatusCode, message: &str) -> ApiError {
 struct Server {
     root: PathBuf,
     #[cfg(test)]
-    flow_clock: Option<(u64, u64)>,
+    flow_clock: Option<paperclip_flow::page::Clock>,
     sources: source_backend::Sources,
     port: u16,
     /// A `swarm ui` server, which writes its record; only it can restart on a new build.

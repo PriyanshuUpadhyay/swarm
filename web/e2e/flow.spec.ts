@@ -99,7 +99,7 @@ test("Flow shows the example state, ignores a stale read after Mark, and support
   later.run_id = "run-failed-later";
   later.issue_key = "EX-16";
   later.settled.at_unix_secs = now;
-  if (stub) stub.runs.push({ ...stub.runs.find((run) => run.run_id === "run-failed")!, ...later });
+  if (stub?.runs) stub.runs.push({ ...stub.runs.find((run) => run.run_id === "run-failed")!, ...later });
   else writeFileSync(join(state, "runs", `${later.run_id}.json.settled`), JSON.stringify(later));
 
   const nextPoll = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/flow");

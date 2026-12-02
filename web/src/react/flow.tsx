@@ -143,7 +143,7 @@ export function Flow({ app, onCount }: { app: App; onCount: (count: number | nul
 
   const open = snapshot?.needs?.filter(isOpenNeed) ?? [];
   const handled = snapshot?.needs?.filter((need) => !isOpenNeed(need)) ?? [];
-  const runs = new Map(snapshot?.runs.map((run) => [run.run_id, run]));
+  const runs = new Map(snapshot?.runs?.map((run) => [run.run_id, run]));
   const runNeeds = new Map<string, FlowNeed>();
   for (const need of snapshot?.needs ?? []) {
     if (!runNeeds.has(need.run_id) || isOpenNeed(need)) runNeeds.set(need.run_id, need);
@@ -187,10 +187,11 @@ export function Flow({ app, onCount }: { app: App; onCount: (count: number | nul
               <section {...holdRows} className={panel} aria-labelledby="flow-runs-title">
                 <div className={sectionHead}>
                   <h2 className="text-md font-semibold" id="flow-runs-title">Runs</h2>
-                  {!snapshot.unavailable.includes("runs") && <Count value={snapshot.runs.length} />}
+                  {snapshot.runs !== null && <Count value={snapshot.runs.length} />}
                   <p className="text-xs text-muted-foreground">Runs today and open from earlier</p>
                 </div>
-                {snapshot.runs.length === 0 ? <SectionNote>{snapshot.unavailable.includes("runs") ? "Runs are unavailable." : "No runs to show."}</SectionNote> :
+                {snapshot.runs === null ? <SectionNote>Runs are unavailable.</SectionNote> :
+                  snapshot.runs.length === 0 ? <SectionNote>No runs to show.</SectionNote> :
                   <ul className={rowList}>{snapshot.runs.map((run) => <RunRow key={run.run_id} run={run} need={runNeeds.get(run.run_id)}
                     now={snapshot.now_unix_secs} events={snapshot.events?.filter((event) => !!run.issue_id && event.issue_id === run.issue_id) ?? []} />)}</ul>}
               </section>
