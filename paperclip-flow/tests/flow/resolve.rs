@@ -44,7 +44,7 @@ fn resolve_records_only_the_verified_paperclip_run_and_issue() {
                 "/api/routines/routine/runs?limit=200",
                 json!([{
                     "triggerPayload":{"source":"linear","item_key":"linear:item"},
-                    "idempotencyKey":"delivery", "status":"issue_created",
+                    "idempotencyKey":"delivery", "status":"completed",
                     "id":"routine-run", "linkedIssueId":"issue",
                 }]),
             ),

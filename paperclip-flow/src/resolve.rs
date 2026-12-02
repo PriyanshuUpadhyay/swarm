@@ -333,7 +333,7 @@ fn verified_offer(rows: &[Value], delivery: &Delivery, item: &str) -> Offer {
         let (Some(routine), Some(issue)) = (id("id"), id("linkedIssueId")) else {
             return Offer::None;
         };
-        if matched.is_some() || row["status"] != "issue_created" {
+        if matched.is_some() {
             return Offer::None;
         }
         matched = Some(Offer::RunStarted {

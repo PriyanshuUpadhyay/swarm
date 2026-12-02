@@ -38,11 +38,9 @@ async fn in_flight_wake_keeps_one_result_across_stop_and_turn_on() {
     use tokio::{sync::Notify, time::timeout};
 
     let state = State::new();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let path = state.path().join("receiver.json");
-    let mut config: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    config["paperclip_api_url"] = json!(format!("http://{}", listener.local_addr().unwrap()));
-    fs::write(&path, config.to_string()).unwrap();
+    let listener = wake::paperclip_listener(&state).await;
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+
     let sent = Arc::new(Notify::new());
     let answer = Arc::new(Notify::new());
     let app = Router::new().fallback(post({
@@ -64,6 +62,12 @@ async fn in_flight_wake_keeps_one_result_across_stop_and_turn_on() {
     timeout(Duration::from_millis(800), sent.notified())
         .await
         .unwrap();
+    let events = state.events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["result"], "waking");
+    assert_eq!(events[0]["wake_paperclip_api_url"], origin);
+    assert_eq!(events[0]["wake_routine_trigger_id"], "example-trigger");
+
     let dir = state.path().to_path_buf();
     tokio::task::spawn_blocking(move || {
         killswitch::stop(&dir).unwrap();
@@ -83,6 +87,7 @@ async fn in_flight_wake_keeps_one_result_across_stop_and_turn_on() {
     assert_eq!(events.len(), 2);
     assert_eq!(events[1]["result"], "run_started");
     assert_eq!(events[1]["delivery_id"], DELIVERY);
+    assert!(events[1].get("wake_paperclip_api_url").is_none());
     assert!(!state.path().join("stopped.json").exists());
     receiver.abort();
     peer.abort();

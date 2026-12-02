@@ -170,6 +170,18 @@ the pilot fixture changes below. Do not run a real agent CLI.
    claim Linear always retries. The same user's processes can still read the
    login Keychain; that risk needs a new check before stage 3a.
 
+## Verify Resolve on a lost reply
+
+With approval and only on the pilot, use a temporary loopback test peer that
+forwards the receiver's trigger request to Paperclip once and drops its reply.
+Configure that same peer to forward the routine and run reads. Restore the
+direct setting after this check; do not use the peer for any other company.
+Verify the issue exists in the Flow company and is complete before opening the
+parked row. Choose **Resolve**, then **Link this run**. Compare the two IDs in
+the dialog to Paperclip. Verify the receiver writes one `run_started` result,
+then closes the Needs-you entry. Record IDs and the run count only. No second
+run should start. If the peer cannot be isolated, do not run this check.
+
 ## Stop the pilot
 
 If the owner approves rollback, stop Flow in its page first. Disable the

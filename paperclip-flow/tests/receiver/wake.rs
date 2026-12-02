@@ -11,19 +11,25 @@ use std::sync::{Arc, Mutex};
 pub(super) const BEARER: &str = "made-up-trigger-secret";
 
 pub(super) async fn trigger(state: &State) -> (Arc<AtomicUsize>, JoinHandle<()>) {
-    trigger_with_rows(state, Arc::default()).await
+    trigger_with_rows(state, Arc::default(), false).await
 }
 
-async fn trigger_with_rows(
-    state: &State,
-    rows: Arc<Mutex<Vec<Value>>>,
-) -> (Arc<AtomicUsize>, JoinHandle<()>) {
+pub(super) async fn paperclip_listener(state: &State) -> TcpListener {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let path = state.path().join("receiver.json");
     let mut config: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     config["paperclip_api_url"] = json!(format!("http://{}", listener.local_addr().unwrap()));
     config["routine_id"] = json!("example-routine");
     fs::write(path, config.to_string()).unwrap();
+    listener
+}
+
+async fn trigger_with_rows(
+    state: &State,
+    rows: Arc<Mutex<Vec<Value>>>,
+    lose_first_reply: bool,
+) -> (Arc<AtomicUsize>, JoinHandle<()>) {
+    let listener = paperclip_listener(state).await;
     let count = Arc::new(AtomicUsize::new(0));
     let app = Router::new()
         .route(
@@ -47,18 +53,23 @@ async fn trigger_with_rows(
                 std::future::ready(rows)
             }),
         )
-        .with_state((state.path().to_path_buf(), Arc::clone(&count)));
+        .with_state((
+            state.path().to_path_buf(),
+            Arc::clone(&count),
+            lose_first_reply,
+        ));
+
     let handle = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     (count, handle)
 }
 
 async fn fire(
-    AxumState((state, count)): AxumState<(PathBuf, Arc<AtomicUsize>)>,
+    AxumState((state, count, lose_first_reply)): AxumState<(PathBuf, Arc<AtomicUsize>, bool)>,
     headers: HeaderMap,
     payload: Bytes,
 ) -> (axum::http::StatusCode, String) {
     let payload: Value = serde_json::from_slice(&payload).unwrap();
-    count.fetch_add(1, Ordering::Relaxed);
+    let previous = count.fetch_add(1, Ordering::Relaxed);
 
     assert_eq!(headers["authorization"], format!("Bearer {BEARER}"));
 
@@ -74,6 +85,10 @@ async fn fire(
         payload,
         json!({"source": "linear", "item_key": "linear:example-issue", "action": "created"})
     );
+    if lose_first_reply && previous == 0 {
+        return (axum::http::StatusCode::ACCEPTED, String::new());
+    }
+
     (
         axum::http::StatusCode::ACCEPTED,
         json!({"status":"issue_created", "id":"routine-run", "linkedIssueId":"paperclip-issue"})
@@ -124,32 +139,20 @@ async fn incomplete_wake_stays_parked_until_a_verified_resolution() {
         "idempotencyKey":OTHER_DELIVERY,
         "triggerPayload":{"source":"linear","item_key":"linear:example-issue"},
     })]));
-    let (calls, peer) = trigger_with_rows(&state, Arc::clone(&rows)).await;
-    let config: Value =
-        serde_json::from_slice(&fs::read(state.path().join("receiver.json")).unwrap()).unwrap();
-    let line = include_str!("../fixtures/state/events.jsonl")
-        .lines()
-        .next()
-        .unwrap();
-    let mut event: Value = serde_json::from_str(line).unwrap();
-    event["delivery_id"] = json!(DELIVERY);
-    event["item_key"] = json!("linear:example-issue");
-    event["wake_paperclip_api_url"] = config["paperclip_api_url"].clone();
-    event["wake_routine_trigger_id"] = json!("example-trigger");
-    fs::write(
-        state.path().join("events.jsonl"),
-        format!("{event}\n{{\"part"),
-    )
-    .unwrap();
-
+    let (calls, peer) = trigger_with_rows(&state, Arc::clone(&rows), true).await;
     let (url, server) = receiver_with_bearer(&state, Some(BEARER)).await;
+
+    assert_eq!(
+        deliver(&url, DELIVERY, &issue("example-team"), SECRET).await,
+        200
+    );
     assert_eq!(
         deliver(&url, OTHER_DELIVERY, &issue("example-team"), SECRET).await,
         200
     );
 
     let events = state.events();
-    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
     assert_eq!(events.len(), 3);
     assert_eq!(events[1]["delivery_id"], DELIVERY);
     assert_eq!(events[1]["result"], "wake_unknown");
@@ -190,7 +193,7 @@ async fn incomplete_wake_stays_parked_until_a_verified_resolution() {
         deliver(&url, next, &issue("example-team"), SECRET).await,
         200
     );
-    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
     let events = state.events();
     assert_eq!(events[3]["delivery_id"], DELIVERY);
     assert_eq!(events[3]["result"], "wake_failed");
@@ -206,7 +209,7 @@ async fn incomplete_wake_stays_parked_until_a_verified_resolution() {
     );
     assert!(!request.exists());
     assert_eq!(state.events().len(), events.len() + 1);
-    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
     server.abort();
     peer.abort();
 }
