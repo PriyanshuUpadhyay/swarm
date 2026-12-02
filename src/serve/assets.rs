@@ -10,8 +10,8 @@ pub(super) async fn static_file(State(app): State<App>, request: Request) -> Res
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
     }
     let path = request.uri().path();
-    // `/chat/<id>` (ADR 0088) and `/setup` are page routes; the page reads its URL.
-    let relative = if path == "/" || path == "/setup" || path.starts_with("/chat/") {
+    // Page routes serve the same shell; the page reads its URL.
+    let relative = if matches!(path, "/" | "/setup" | "/flow") || path.starts_with("/chat/") {
         "index.html"
     } else {
         path.trim_start_matches('/')

@@ -5,7 +5,7 @@ import { installKeys, Registry } from "./commands";
 import { canBranch, type AgentInput, type Answer, type Prompt } from "./composer";
 import { whenPainted } from "./perf";
 import { focusOpenedChat, keepFocus } from "./focus";
-import { chatFromPath, resolveChat } from "./route";
+import { chatFromPath, FLOW_PATH } from "./route";
 import { type Direction, type PaneCell } from "./panes";
 import { type HistoryEntry } from "./history";
 import { scopedRowId, type Line } from "./transcript";
@@ -19,23 +19,27 @@ import { NewChat } from "./new-chat";
 import { chatRows, type ChoiceOp, type NavRow, type PaletteItem, type Tabs, type TreeName, type TreeView } from "./nav";
 import { type Chat, type Input, type Find, type Strip, type View, type Reader, type Ask, NO_FIND, NO_CELLS } from "./app-types";
 import { AppNavigation } from "./app-navigation";
+import { AppTabs } from "./app-tabs";
 import { AppSidebar } from "./app-sidebar";
 import { AppReader } from "./app-reader";
 import { AppComposer } from "./app-composer";
 import { AppPanes } from "./app-panes";
 import { AppStream } from "./app-stream";
 import { AppActions } from "./app-actions";
+import { FlowFeed } from "./flow-feed";
 
 export { TAIL, LRU_SIZE, type FullText, type Banner, type Input, type Composer, type Find, type Pane, type Strip, type View, type Reader, type Ask, paneId, PROMPT_JUMP, SENT } from "./app-types";
 
 export class App {
   readonly navigation = new AppNavigation(this);
+  readonly tabActions = new AppTabs(this);
   readonly sidebar = new AppSidebar(this);
   readonly reading = new AppReader(this);
   readonly composing = new AppComposer(this);
   readonly panes = new AppPanes(this);
   readonly streaming = new AppStream(this);
   readonly actions = new AppActions(this);
+  readonly flow: FlowFeed;
 
   readonly registry = new Registry();
   /** Projects, switch model, archive, delete and Archived chats (S3). */
@@ -73,7 +77,11 @@ export class App {
   restored = false;
   /** The chat that the page's URL named when it opened (ADR 0088), and whether the URL has
    *  followed the open chat yet; the first follow replaces the URL and later ones push. */
-  readonly urlChat = typeof location === "undefined" ? null : chatFromPath(location.pathname);
+  urlChat = typeof location === "undefined" ? null : chatFromPath(location.pathname);
+  surface: View["surface"] = typeof location !== "undefined" && location.pathname === FLOW_PATH ? "flow" : "chats";
+
+  // A replaced chat can still be the history entry that Back from Flow visits.
+  replacedBehindFlow: string | null = null;
   urlFollowed = false;
   /** Bumped by each move between chats, so a slow workspace step does not undo a newer one. */
   navSeq = 0;
@@ -119,6 +127,7 @@ export class App {
     readonly api: Api,
     readonly liveAll = false,
   ) {
+    this.flow = new FlowFeed(api);
     this.view = this.panes.makeView();
     this.registry.add(...this.actions.commands(), ...this.settings.commands(), ...this.skills.commands());
   }
@@ -129,6 +138,7 @@ export class App {
   };
 
   notify() {
+    this.flow.setOpen(this.surface === "flow");
     this.navigation.followUrl();
     this.view = this.panes.makeView();
     for (const fn of this.listeners) fn();
@@ -140,17 +150,8 @@ export class App {
     const unkeep = keepFocus();
     this.navigation.focusOpened = focusOpenedChat;
     const abort = new AbortController();
-    // Back and forward open the chat that the URL names, or leave the open one.
-    addEventListener(
-      "popstate",
-      () => {
-        const id = chatFromPath(location.pathname);
-        const chat = id && resolveChat(id, this.chatIds());
-        if (chat) this.navigation.openChat(chat, undefined, { history: false });
-        else if (this.openId) this.navigation.leaveChat(this.openId);
-      },
-      { signal: abort.signal },
-    );
+    this.flow.start(abort.signal, this.surface === "flow");
+    addEventListener("popstate", () => this.navigation.followHistory(location.pathname), { signal: abort.signal });
     if (location.pathname === "/setup") this.settings.show("setup");
     // Closing Setup & doctor gives the URL back to the open chat.
     abort.signal.addEventListener("abort", this.settings.subscribe(() => this.navigation.followUrl()));
@@ -173,6 +174,10 @@ export class App {
   /** Reads the snapshot, tree and tabs again, after a write outside the choices. */
   refresh(): Promise<void> {
     return this.navigation.refreshSnapshot();
+  }
+
+  shownChat() {
+    return this.surface === "chats" ? this.openId : null;
   }
 
   /** Whether the sidebar lists the chat. */
@@ -255,15 +260,7 @@ export class App {
   /** Sessions of closed tabs, the last closed at the end, for ⇧⌘T. */
   closedTabs: string[] = [];
 
-  reopenTab() {
-    return this.navigation.reopenTab();
-  }
-
-  closeTab(key?: string) {
-    return this.navigation.closeTab(key);
-  }
-
-  openChat(sessionId: string, e?: KeyboardEvent, opts: { write?: boolean; history?: boolean } = {}) {
+  openChat(sessionId: string, e?: KeyboardEvent, opts: Parameters<AppNavigation["openChat"]>[2] = {}) {
     return this.navigation.openChat(sessionId, e, opts);
   }
 

@@ -64,7 +64,7 @@ impl Entry {
     }
 }
 
-fn take<T>(
+pub(crate) fn take<T>(
     fields: &mut Map<String, Value>,
     key: &str,
     parse: impl FnOnce(Value) -> Option<T>,
@@ -72,12 +72,14 @@ fn take<T>(
     fields.remove(key).and_then(parse).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("invalid needs-you field: {key}"),
+            format!("invalid JSON field: {key}"),
         )
     })
 }
 
-fn nullable<T>(parse: impl FnOnce(Value) -> Option<T>) -> impl FnOnce(Value) -> Option<Option<T>> {
+pub(crate) fn nullable<T>(
+    parse: impl FnOnce(Value) -> Option<T>,
+) -> impl FnOnce(Value) -> Option<Option<T>> {
     move |value| {
         if value.is_null() {
             Some(None)
@@ -87,9 +89,16 @@ fn nullable<T>(parse: impl FnOnce(Value) -> Option<T>) -> impl FnOnce(Value) -> 
     }
 }
 
-fn string(value: Value) -> Option<String> {
+pub(crate) fn string(value: Value) -> Option<String> {
     match value {
         Value::String(value) => Some(value),
+        _ => None,
+    }
+}
+
+pub(crate) fn json_object(value: Value) -> Option<Map<String, Value>> {
+    match value {
+        Value::Object(fields) => Some(fields),
         _ => None,
     }
 }
@@ -98,9 +107,9 @@ impl TryFrom<Value> for Entry {
     type Error = io::Error;
 
     fn try_from(value: Value) -> io::Result<Self> {
-        let Value::Object(mut fields) = value else {
-            return Err(invalid("needs-you entry is not a JSON object"));
-        };
+        let mut fields =
+            json_object(value).ok_or_else(|| invalid("needs-you entry is not a JSON object"))?;
+
         let entry = Self {
             id: take(&mut fields, "id", string)?,
             kind: take(&mut fields, "kind", string)?,
@@ -115,6 +124,7 @@ impl TryFrom<Value> for Entry {
             newer_run_id: take(&mut fields, "newer_run_id", nullable(string))?,
             extra: fields,
         };
+
         entry.validate()?;
         Ok(entry)
     }
@@ -258,7 +268,7 @@ fn lock_state(state: &Path, deadline: Instant) -> io::Result<fs::File> {
     lock::exclusive(&state.join(LOCK_FILE), deadline)
 }
 
-fn read_entries(state: &Path) -> io::Result<Vec<Entry>> {
+pub(crate) fn read_entries(state: &Path) -> io::Result<Vec<Entry>> {
     list(state)?.into_iter().map(Entry::try_from).collect()
 }
 

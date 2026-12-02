@@ -26,6 +26,7 @@ import { BranchPicker, Palette } from "./palette";
 import { PaneStrip } from "./panes";
 import { Sidebar } from "./sidebar";
 import { SidebarRail } from "./sidebar-rail";
+import { Flow } from "./flow";
 import { BranchBar } from "./branch-bar";
 import { store } from "./store";
 import { TabStrip } from "./tabs";
@@ -59,6 +60,8 @@ function Root({ app, changes }: { app: App; changes: Changes }) {
   useEffect(() => watchUpdates(app), [app]);
   const theme = useTheme();
   const offline = useSyncExternalStore(app.subscribe, () => app.view.reconnecting);
+  const flow = useSyncExternalStore(app.subscribe, () => app.view.surface === "flow");
+  const flowCount = useSyncExternalStore(app.flow.subscribe, app.flow.count);
   const sidebar = usePanelRef();
   const narrow = useSyncExternalStore(subscribeRail, showRail);
   const [side, setSide] = useState(() => store.getItem(SIDE_KEY) === "right" ? "right" : "left");
@@ -89,7 +92,7 @@ function Root({ app, changes }: { app: App; changes: Changes }) {
       collapsible
       groupResizeBehavior="preserve-pixel-size"
     >
-      {narrow ? <SidebarRail app={app} /> : <Sidebar app={app} />}
+      {narrow ? <SidebarRail app={app} flowCount={flowCount} /> : <Sidebar app={app} flowCount={flowCount} />}
     </ResizablePanel>
   );
   const main = (
@@ -100,6 +103,8 @@ function Root({ app, changes }: { app: App; changes: Changes }) {
   return (
     <TooltipProvider>
       <Offline.Provider value={offline}>
+        {flow && <a href="#flow-main" className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:rounded-md focus:border focus:border-border focus:bg-surface focus:px-3 focus:py-2 focus:outline-2 focus:outline-ring"
+          onClick={(event) => { event.preventDefault(); document.getElementById("flow-main")?.focus(); }}>Skip to Flow</a>}
         {/* Keep both panels registered so their pixel sizes survive the breakpoint. */}
         <ResizablePanelGroup key={side} orientation="horizontal" data-side={side} data-rail={narrow || undefined}
           defaultLayout={layout.defaultLayout} onLayoutChanged={narrow ? undefined : layout.onLayoutChanged}>
@@ -123,6 +128,7 @@ function Root({ app, changes }: { app: App; changes: Changes }) {
 
 /** The open chat, else the selected workspace's landing, else Home; the workspace panel beside it. */
 function Main({ app, changes }: { app: App; changes: Changes }) {
+  const surface = useSyncExternalStore(app.subscribe, () => app.view.surface);
   const openId = useSyncExternalStore(app.subscribe, () => app.view.openId);
   // A starting chat shows its steps until the owner moves away (ADR 0149).
   const start = useNewChat(app, () => app.newChat.shown());
@@ -135,6 +141,22 @@ function Main({ app, changes }: { app: App; changes: Changes }) {
   return (
     <div className="flex h-full min-w-0 flex-col">
       {reconnecting && <ReconnectBanner lastUpdate={lastUpdate} />}
+      {surface === "flow" ? (
+        <div id="flow-main" tabIndex={-1} className="relative flex min-h-0 min-w-0 flex-1 flex-col outline-none">
+          {start ? <StartingView app={app} start={start} /> : <Flow app={app} />}
+          {!start && <ComposerOverlay app={app} />}
+        </div>
+      ) : <ChatMain app={app} changes={changes} openId={openId} workspace={workspace} start={start} inPage={inPage} />}
+    </div>
+  );
+}
+
+function ChatMain({ app, changes, openId, workspace, start, inPage }: {
+  app: App; changes: Changes; openId: string | null; workspace: string | null;
+  start: ReturnType<App["newChat"]["shown"]>; inPage: boolean;
+}) {
+  return (
+    <>
       {(workspace || openId) && (
         <div className="flex min-w-0">
           <div className="min-w-0 flex-1">{workspace && <TabStrip app={app} />}</div>
@@ -151,7 +173,7 @@ function Main({ app, changes }: { app: App; changes: Changes }) {
         </div>
         <WorkspacePanel app={app} changes={changes} />
       </div>
-    </div>
+    </>
   );
 }
 
@@ -254,7 +276,7 @@ if (typeof app !== "string") {
   app.registry.add(
     { id: "sidebar.toggle", title: "Toggle Sidebar", chord: "Meta+B", run: () => frame.toggle() },
     { id: "sidebar.move", title: "Move Sidebar to Other Side", chord: "Shift+Meta+B", run: () => frame.move() },
-    { id: "panel.background", title: "Toggle Agents and Background Tasks", chord: "Meta+J", when: () => app.openId !== null, run: () => backgroundPanel.toggle() },
+    { id: "panel.background", title: "Toggle Agents and Background Tasks", chord: "Meta+J", when: () => app.shownChat() !== null, run: () => backgroundPanel.toggle() },
   );
   for (const t of ["system", "light", "dark"] as const)
     app.registry.add({ id: `theme.${t}`, title: `Theme: ${t[0].toUpperCase()}${t.slice(1)}`, run: () => chooseTheme(app, t) });

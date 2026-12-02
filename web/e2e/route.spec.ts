@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { errors as playwrightErrors, expect, test, type Page } from "@playwright/test";
 
 // The URL names the open chat (ADR 0088), and the page keeps its token over a reload.
 
@@ -49,6 +49,86 @@ test("the URL follows the open chat, a reload keeps the token and the chat, and 
   await expect(tab.locator(`[data-testid="tab"][data-session="${b}"]`)).toHaveAttribute("aria-selected", "true");
   await expect(tab).toHaveURL(`${server().origin}/chat/${b}`);
   expect(errors).toEqual([]);
+});
+
+test("Flow opens from both navigation surfaces and history returns to the same chat", async ({ page: tab }) => {
+  await tab.setViewportSize({ width: 1440, height: 900 });
+  await tab.goto(`${server().origin}/${server().hash}`);
+  await ready(tab);
+  const chat = workspaceRow(tab, "ws-tabs").locator("xpath=following-sibling::*[@data-kind='chat']").first();
+  const session = (await chat.getAttribute("data-session"))!;
+  await openChat(tab, session);
+  const priorTab = tab.locator(`[data-testid="tab"][data-session="${session}"]`);
+  const flow = tab.getByRole("heading", { name: "Flow", exact: true });
+
+  await tab.getByRole("link", { name: "Flow", exact: true }).click();
+  await expect(tab).toHaveURL(`${server().origin}/flow`);
+  await expect(flow).toBeVisible();
+  await expect(priorTab).toHaveCount(0);
+
+  await tab.keyboard.press("Shift+Meta+W");
+  await expect(tab.getByTestId("confirm")).toHaveCount(0, { timeout: 1_000 });
+
+  const hiddenClose = tab.waitForRequest(
+    (request) => request.url().endsWith("/api/choices") && request.method() === "POST" && request.postDataJSON().op === "close_tab",
+    { timeout: 750 },
+  ).then(() => true, (error) => {
+    if (error instanceof playwrightErrors.TimeoutError) return false;
+    throw error;
+  });
+  await tab.keyboard.press("Meta+W");
+  expect(await hiddenClose).toBe(false);
+
+  await expect(tab).toHaveURL(`${server().origin}/flow`);
+  await tab.goBack();
+  await expect(priorTab).toHaveAttribute("aria-selected", "true");
+  await tab.goForward();
+  await expect(flow).toBeVisible();
+
+  const response = await tab.reload();
+  expect(response?.ok()).toBe(true);
+  await ready(tab);
+  await expect(tab).toHaveURL(`${server().origin}/flow`);
+  await expect(flow).toBeVisible();
+
+  await tab.goBack();
+  await expect(tab).toHaveURL(`${server().origin}/chat/${session}`);
+  await expect(priorTab).toHaveAttribute("aria-selected", "true");
+  await tab.goForward();
+  await expect(flow).toBeVisible();
+
+  await tab.setViewportSize({ width: 900, height: 900 });
+  await tab.getByRole("button", { name: "Home", exact: true }).click();
+  const railFlow = tab.getByTestId("sidebar-rail").getByRole("link", { name: "Flow", exact: true });
+  await railFlow.click();
+  await expect(tab).toHaveURL(`${server().origin}/flow`);
+  await expect(flow).toBeVisible();
+  await tab.mouse.move(300, 20);
+  const selected = await railFlow.evaluate((link) => getComputedStyle(link).backgroundColor);
+  await railFlow.hover();
+  await expect(railFlow).toHaveCSS("background-color", selected, { timeout: 1_000 });
+});
+
+test("Back from Flow restores the workspace landing", async ({ page: tab }) => {
+  await tab.setViewportSize({ width: 1440, height: 900 });
+  await tab.route("**/api/tabs?*", async (route) => {
+    const workspace = new URL(route.request().url()).searchParams.get("workspace");
+    if (!workspace?.endsWith("/ws-tabs")) return route.continue();
+    const response = await route.fetch();
+    const tabs = await response.json();
+    await route.fulfill({ response, json: { ...tabs, view: { ...tabs.view, selectedChat: null } } });
+  });
+  await tab.goto(`${server().origin}/${server().hash}`);
+  await ready(tab);
+  await workspaceRow(tab, "ws-tabs").click();
+  const landing = tab.getByTestId("workspace-landing").getByRole("heading", { name: "ws-tabs" });
+  await expect(landing).toBeVisible();
+  await expect(tab).toHaveURL(`${server().origin}/`);
+
+  await tab.getByRole("link", { name: "Flow", exact: true }).click();
+  await expect(tab).toHaveURL(`${server().origin}/flow`);
+  await tab.goBack();
+  await expect(landing).toBeVisible({ timeout: 1_000 });
 });
 
 test("a token that the server refuses is forgotten", async ({ page: tab }) => {

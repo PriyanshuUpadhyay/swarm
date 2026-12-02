@@ -177,6 +177,7 @@ export class Lifecycle {
   async endChats(sessions: string[], archive: boolean): Promise<void> {
     const live = sessions.map((session) => ({ session, agents: this.liveAgents(session) }));
     const agents = live.reduce((n, l) => n + l.agents.length, 0);
+
     const run = async () => {
       for (const { session, agents } of live) {
         this.clearRunPick("pendingSwitch", session);
@@ -185,10 +186,11 @@ export class Lifecycle {
       }
       if (archive) {
         await this.api.action("/api/sessions/archive", { ids: sessions });
-        this.app.navigation.rememberArchived(sessions);
+        this.app.tabActions.rememberArchived(sessions);
         for (const session of sessions) this.app.leaveChat(session);
       }
     };
+
     const many = sessions.length > 1;
     if (!agents && !archive) return this.app.notice(many ? "These chats have already ended." : "This chat has already ended.");
     if (!agents) return this.runAction(run);
@@ -294,8 +296,10 @@ export class Lifecycle {
   async switchModel(old: string, provider: string, model: string | null, account: string | null, effort: string | null = null, carry: SwitchCarry = "file") {
     const running = this.state.handoffs[old];
     if (running && !isSettled(running.phase)) return;
+
     // The server's frames own canCancel.
     this.setHandoff({ old, phase: "preparing", canCancel: true, error: null, carry });
+
     try {
       const done = await this.api.post<{ session: string }>("/api/chat/continue", {
         old_session: old,
@@ -305,11 +309,14 @@ export class Lifecycle {
         ...(account ? { account } : {}),
         ...(effort ? { effort } : {}),
       });
+
       const { [old]: _, ...rest } = this.state.handoffs;
       this.set({ handoffs: rest, ...(this.state.switchModel === old ? { switchModel: null } : {}) });
       await this.app.refresh();
-      // The owner may have moved to another chat, also during the refresh; it stays open.
-      if (this.state.switchModel === null && this.app.openId === old) this.app.openChat(done.session);
+      // The owner may have left the chat during the handoff or the refresh.
+      if (this.state.switchModel === null && this.app.openId === old) {
+        this.app.openChat(done.session, undefined, { keepSurface: true });
+      }
       return true;
     } catch (err) {
       const cancelled = err instanceof ApiError && err.message === "model switch cancelled";

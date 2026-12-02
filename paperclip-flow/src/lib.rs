@@ -41,6 +41,7 @@ pub mod cli {
 pub mod group;
 pub mod lock;
 pub mod needs;
+pub mod page;
 pub mod paperclip;
 pub mod runfile;
 

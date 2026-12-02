@@ -207,18 +207,18 @@ describe("a chat started from the tab strip", () => {
     await app.newChat.onFrame("chat-start", { start: "s1", step: "done", state: "completed", session: "new" });
     expect(writes.find((w) => w.op === "open_tab")).toEqual({ op: "open_tab", workspace: "/r/app", chat: "new" });
     await app.refresh();
-    await app.closeTab("new");
+    await app.tabActions.closeTab("new");
     await new Promise((r) => setTimeout(r, 0));
     expect(actions).toEqual([]);
     expect(writes.find((w) => w.op === "close_tab")).toMatchObject({ chat: "new" });
 
     // ⇧⌘T brings the closed tab back. The chat is still listed here, so it only opens.
     writes.length = 0;
-    app.reopenTab();
+    app.tabActions.reopenTab();
     await new Promise((r) => setTimeout(r, 0));
     expect(writes.find((w) => w.op === "open_tab")).toMatchObject({ chat: "new" });
     // With no closed tab left, the archived list opens.
-    app.reopenTab();
+    app.tabActions.reopenTab();
     expect(app.life.state.closed).toBe(true);
   });
 });

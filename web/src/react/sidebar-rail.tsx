@@ -5,15 +5,17 @@ import { plural } from "../core/lifecycle-state";
 import { chatRows } from "../core/nav";
 import { Glyph } from "./glyph";
 import { StatusGlyph } from "./status";
+import { FlowLink } from "./sidebar-header";
 
 const CHAT_LIMIT = 8; // Same first-list limit as Home's recent chats.
 
-export function SidebarRail({ app }: { app: App }) {
+export function SidebarRail({ app, flowCount }: { app: App; flowCount: number | null }) {
   const tree = useSyncExternalStore(app.subscribe, () => app.view.tree);
   const rows = useSyncExternalStore(app.subscribe, () => app.view.rows);
   const loaded = useSyncExternalStore(app.subscribe, () => app.view.loaded);
   const error = useSyncExternalStore(app.subscribe, () => app.view.error);
   const openId = useSyncExternalStore(app.subscribe, () => app.view.openId);
+  const flow = useSyncExternalStore(app.subscribe, () => app.view.surface === "flow");
 
   const catalog = chatRows(tree);
   const byId = new Map(catalog.map((row) => [row.id, row]));
@@ -34,6 +36,7 @@ export function SidebarRail({ app }: { app: App }) {
     <nav aria-label="Chat rail" className="sidebar-rail" data-testid="sidebar-rail" data-loaded={String(loaded)}>
       <button type="button" aria-label="Home" title="Home" onClick={() => app.showHome()}><Glyph aria-hidden /></button>
       <button type="button" aria-label="New chat" title="New chat (⌘N)" onClick={() => app.newChat.open()}><PlusIcon aria-hidden /></button>
+      <FlowLink app={app} count={flowCount} iconOnly />
       {notice && <div className="mt-1 text-muted-foreground" role="status" title={notice}>
         {error || tree?.choicesError ? <TriangleAlertIcon className="text-failed" aria-hidden /> :
           !loaded ? <LoaderCircleIcon className="motion-safe:animate-spin" aria-hidden /> : <MessageSquareIcon aria-hidden />}
@@ -45,7 +48,7 @@ export function SidebarRail({ app }: { app: App }) {
           if (!session) return null;
           return (
             <button key={row.id} type="button" aria-label={row.title} title={row.title} data-testid="rail-chat" data-session={session}
-              aria-current={openId === session || undefined} onClick={() => app.openChat(session)}>
+              aria-current={(!flow && openId === session) || undefined} onClick={() => app.openChat(session)}>
               <StatusGlyph status={row.status ?? "ended"} />
             </button>
           );

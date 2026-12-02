@@ -23,12 +23,14 @@ function harness(options: { live?: boolean; beforeClose?: () => Promise<void>; b
   let revision = 1;
   let tabs: Tabs = { workspace, tabs: [tab("older"), tab("next"), tab("open")],
     history: [], selectedChat: "open", previousRecent: null, nextRecent: null, stepTargets: {} };
+
   const row: SidebarRow = {
     id: workspace, kind: "workspace", depth: 0, parentId: null, expanded: true, hasChildren: false,
     childrenSummary: null, title: "app", detail: "", status: null, counts: [], age: null, help: "app",
     pinned: false, archived: false, missing: false, newChatEnabled: true, startsChatWorktree: false, dimmed: false, fields: [],
     selection: { workspace, chat: null, agentSession: null, agent: null },
   };
+
   const tree = (): TreeView => {
     const chats: SidebarRow[] = tabs.tabs.map((t) => ({
       ...row, id: `chat:${t.session}`, kind: "chat", selection: { ...row.selection!, chat: t.session },
@@ -41,6 +43,7 @@ function harness(options: { live?: boolean; beforeClose?: () => Promise<void>; b
         title: "r", status: null, fields: [], rows: [row, ...chats] }],
     };
   };
+
   const snapshot: Snapshot = {
     version: 1, sessions: ["older", "next", "open"].map((id) => ({ id, cwd: workspace, workspace, project: "/r", created_at: 1, chair_provider: null, adapter: null })),
     agents: options.live ? { open: [{ id: "orchestrator", role: "o", state: "working", alive: true }] } : {},
@@ -49,7 +52,9 @@ function harness(options: { live?: boolean; beforeClose?: () => Promise<void>; b
     const remaining = tabs.tabs.filter((t) => t.session !== session);
     tabs = { ...tabs, tabs: remaining, selectedChat: tabs.selectedChat === session ? remaining.at(-1)?.session ?? null : tabs.selectedChat };
   };
+
   const api = {
+    post: vi.fn(),
     snapshot: async () => snapshot,
     tree: async () => tree(),
     tabs: async () => {
@@ -57,6 +62,7 @@ function harness(options: { live?: boolean; beforeClose?: () => Promise<void>; b
       return { version: revision, revision: `rev-${revision}`, view: tabs };
     },
     rows: async () => ({ page: { start_offset: 0, end_offset: 0 }, rows: [], usage: null }),
+
     choice: async (_revision: string, op: ChoiceOp) => {
       writes.push(op);
       if (op.op === "close_tab") {
@@ -69,6 +75,7 @@ function harness(options: { live?: boolean; beforeClose?: () => Promise<void>; b
       revision++;
       return { revision: `rev-${revision}`, version: revision };
     },
+
     action: async (path: string) => {
       actions.push(path);
       if (path === "/api/sessions/archive") {
@@ -78,6 +85,7 @@ function harness(options: { live?: boolean; beforeClose?: () => Promise<void>; b
       }
     },
   } as unknown as Api;
+
   const app = new App(api);
   app.workspace = workspace;
   app.openId = "open";
@@ -94,7 +102,7 @@ describe("closing tabs", () => {
   it("runs two fast closes in order and finds the newly open tab for the second press", async () => {
     const first = deferred();
     const { app, writes, notices } = harness({ beforeClose: () => first.promise });
-    const closing = [app.closeTab(), app.closeTab()];
+    const closing = [app.tabActions.closeTab(), app.tabActions.closeTab()];
     await vi.waitFor(() => expect(writes.filter((op) => op.op === "close_tab")).toHaveLength(1));
     first.resolve();
     await Promise.all(closing);
@@ -104,12 +112,61 @@ describe("closing tabs", () => {
     expect(notices).toEqual([]);
   });
 
+  it("queues only one × close per tab while a different close runs", async () => {
+    const started = deferred();
+    const first = deferred();
+    const { app, writes } = harness({ beforeClose: () => {
+      started.resolve();
+      return first.promise;
+    } });
+    const closing = app.tabActions.closeTab("older");
+    await started.promise;
+    const later = [app.tabActions.closeTab("next"), app.tabActions.closeTab("next")];
+    first.resolve();
+    await Promise.all([closing, ...later]);
+
+    expect(writes.flatMap((op) => op.op === "close_tab" ? [op.chat] : [])).toEqual(["older", "next"]);
+  }, 1_000);
+
+  it("drops a × for the tab that ⌘W is closing even when the strip refresh fails", async () => {
+    const reading = deferred();
+    const strip = deferred();
+    const { app, writes } = harness({ beforeTabs: async () => {
+      reading.resolve();
+      await strip.promise;
+      throw new Error("strip unavailable");
+    } });
+    const closing = app.tabActions.closeTab();
+    await reading.promise;
+    const duplicate = app.tabActions.closeTab("open");
+    strip.resolve();
+    await Promise.all([closing, duplicate]);
+
+    expect(writes.flatMap((op) => op.op === "close_tab" ? [op.chat] : [])).toEqual(["open"]);
+  }, 1_000);
+
+  it("skips a queued × when an earlier queued ⌘W already removed that tab", async () => {
+    const started = deferred();
+    const first = deferred();
+    const { app, writes } = harness({ beforeClose: () => {
+      started.resolve();
+      return first.promise;
+    } });
+    const closing = app.tabActions.closeTab("older");
+    await started.promise;
+    const later = [app.tabActions.closeTab(), app.tabActions.closeTab("open")];
+    first.resolve();
+    await Promise.all([closing, ...later]);
+
+    expect(writes.flatMap((op) => op.op === "close_tab" ? [op.chat] : [])).toEqual(["older", "open"]);
+  }, 1_000);
+
   it("lets a later close run after a strip read never settles", async () => {
     vi.useFakeTimers();
     try {
       const { app, writes } = harness({ beforeTabs: () => new Promise(() => {}) });
       const settled = vi.fn();
-      const closing = Promise.all([app.closeTab(), app.closeTab("next")]).then(settled);
+      const closing = Promise.all([app.tabActions.closeTab(), app.tabActions.closeTab("next")]).then(settled);
       await vi.advanceTimersByTimeAsync(4999);
       expect(writes.filter((op) => op.op === "close_tab")).toHaveLength(1);
       expect(settled).not.toHaveBeenCalled();
@@ -122,29 +179,83 @@ describe("closing tabs", () => {
     }
   });
 
+  it("runs only explicit closes queued before Flow opened", async () => {
+    const first = deferred();
+    const { app, writes } = harness({ beforeClose: () => first.promise });
+    const closing = [app.tabActions.closeTab("older"), app.tabActions.closeTab(), app.tabActions.closeTab("next")];
+    app.navigation.showFlow();
+    first.resolve();
+    await Promise.all(closing);
+
+    expect(writes.flatMap((op) => op.op === "close_tab" ? [op.chat] : [])).toEqual(["older", "next"]);
+    expect(app.surface).toBe("flow");
+    expect(app.openId).toBe("open");
+  }, 1_000);
+
+  it("leaves a completed handoff behind Flow when an older tab close finishes", async () => {
+    const reading = deferred();
+    const strip = deferred();
+    const { app } = harness({ beforeTabs: () => {
+      reading.resolve();
+      return strip.promise;
+    } });
+    vi.spyOn(app.api, "post").mockResolvedValue({ session: "older" });
+    vi.spyOn(app, "refresh").mockResolvedValue(undefined);
+
+    const closing = app.tabActions.closeTab("open");
+    app.navigation.showFlow();
+    await reading.promise;
+    expect(await app.life.switchModel("open", "codex", "gpt-5", null)).toBe(true);
+    expect(app.openId).toBe("older");
+    strip.resolve();
+    await closing;
+
+    expect(app.surface).toBe("flow");
+    expect(app.openId).toBe("older");
+  }, 1_000);
+
   it("leaves the nav sequence unchanged when a background tab closes", async () => {
     const { app } = harness();
     const seq = app.navSeq;
-    await app.closeTab("older");
+    await app.tabActions.closeTab("older");
     expect(app.navSeq).toBe(seq);
     expect(app.openId).toBe("open");
     expect(app.closedTabs).toEqual(["older"]);
   });
 
-  it("closes the failed start on screen, not the composer hidden behind it", async () => {
-    const { app } = harness();
+  it("closes a failed start then the composer while Flow is on screen", async () => {
+    const { app, writes } = harness();
+    app.navigation.showFlow();
     const start = { id: "s1", cwd: workspace, place: { kind: "here" as const }, from: workspace, title: "New chat", prompt: "", run: { role: "chat", run: null }, steps: [], workspace: null, branch: null, setup: null, error: "failed", queued: [], draft: "" };
     const composer = { cwd: workspace, place: { kind: "here" as const }, text: "Kept", run: null, seq: 1, nav: app.navSeq };
     app.newChat.state = { composer, unsent: "", starts: { s1: start }, viewing: { id: "s1", nav: app.navSeq } };
 
-    await app.closeTab();
+    await app.tabActions.closeTab();
     expect(app.newChat.state.starts).toEqual({});
     expect(app.newChat.composing()?.text).toBe("Kept");
+
+    await app.tabActions.closeTab();
+    expect(app.newChat.composing()).toBeNull();
+    expect(app.surface).toBe("flow");
+    expect(app.openId).toBe("open");
+    expect(writes).toEqual([]);
   });
+
+  it("does not queue a bare close pressed on Flow even if Back runs before the queue", async () => {
+    const { app, writes } = harness();
+    app.navigation.showFlow();
+    const closing = app.tabActions.closeTab();
+    app.navigation.followHistory("/chat/open");
+    await closing;
+
+    expect(app.surface).toBe("chats");
+    expect(app.openId).toBe("open");
+    expect(writes).toEqual([]);
+  }, 1_000);
 
   it("does not add a refused close to the reopen list", async () => {
     const { app } = harness({ refuse: true });
-    await app.closeTab();
+    await app.tabActions.closeTab();
     expect(app.closedTabs).toEqual([]);
     expect(app.openId).toBe("open");
   });
@@ -178,7 +289,7 @@ describe("closing tabs", () => {
     expect(app.closedTabs).toEqual(["older", "open"]);
     expect(app.notice).toHaveBeenCalledWith("Chat archived.", false, expect.objectContaining({ label: "Undo", run: expect.any(Function) }));
     app.sidebar.unarchive = vi.fn();
-    app.navigation.reopenTab();
+    app.tabActions.reopenTab();
     expect(app.sidebar.unarchive).toHaveBeenCalledWith("open");
   });
 

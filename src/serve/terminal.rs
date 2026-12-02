@@ -40,11 +40,7 @@ static LIVE: AtomicUsize = AtomicUsize::new(0);
 
 /// A 429 that says when to try again.
 fn busy(message: &str, retry_after: Duration) -> Response {
-    let mut response = error(StatusCode::TOO_MANY_REQUESTS, message).into_response();
-    response
-        .headers_mut()
-        .insert(header::RETRY_AFTER, retry_after.as_secs().into());
-    response
+    error_with_retry_after(StatusCode::TOO_MANY_REQUESTS, message, retry_after)
 }
 
 /// A new ticket for `target`, or None while `MAX_TICKETS` are pending.

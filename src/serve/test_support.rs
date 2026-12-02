@@ -2,6 +2,31 @@
 
 use super::*;
 
+pub(super) async fn json_request(app: &App, path: &str, body: Option<Value>) -> (u16, Value) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    tokio::time::timeout(Duration::from_secs(1), async {
+        let addr = format!("127.0.0.1:{}", app.port);
+        let mut stream = TcpStream::connect(&addr).await.unwrap();
+        let method = if body.is_some() { "POST" } else { "GET" };
+        let body = body.map_or_else(String::new, |body| body.to_string());
+        let request = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            app.token, body.len()
+        );
+
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).await.unwrap();
+        let (headers, body) = reply.split_once("\r\n\r\n").unwrap();
+        let status = headers.split_whitespace().nth(1).unwrap().parse().unwrap();
+        (status, serde_json::from_str(body).unwrap())
+    })
+    .await
+    .expect("JSON route returned a response")
+}
+
 pub(super) fn client(keys: &[(&str, u64)]) -> Client {
     Client {
         queue: VecDeque::new(),
@@ -158,6 +183,7 @@ impl Fixture {
         let app = Arc::new(Server {
             sources,
             root,
+            flow_clock: None,
             port: 1,
             ui: true,
             token: "test".into(),

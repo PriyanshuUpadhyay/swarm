@@ -123,6 +123,7 @@ export type Strip = {
 
 /** The chair's chat as `Pane` fields, and the rest of the window. */
 export type View = Pane & {
+  surface: "chats" | "flow";
   loaded: boolean;
   reconnecting: boolean;
   lastStreamUpdate: number | null;

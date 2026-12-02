@@ -45,8 +45,18 @@ fn error(status: StatusCode, message: &str) -> ApiError {
     (status, Json(json!({"error": message})))
 }
 
+fn error_with_retry_after(status: StatusCode, message: &str, retry_after: Duration) -> Response {
+    let mut response = error(status, message).into_response();
+    response
+        .headers_mut()
+        .insert(header::RETRY_AFTER, retry_after.as_secs().into());
+    response
+}
+
 struct Server {
     root: PathBuf,
+    #[cfg(test)]
+    flow_clock: Option<paperclip_flow::page::Clock>,
     sources: source_backend::Sources,
     port: u16,
     /// A `swarm ui` server, which writes its record; only it can restart on a new build.
@@ -282,6 +292,8 @@ use coordinator::*;
 
 mod events;
 use events::*;
+
+mod flow;
 
 mod follow;
 use follow::*;

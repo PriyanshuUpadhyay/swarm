@@ -14,10 +14,10 @@ import { Offline, StatusGlyph } from "./status";
 import { RowView } from "./sidebar-row";
 import { SidebarHeader } from "./sidebar-header";
 
-export function Sidebar({ app }: { app: App }) {
+export function Sidebar({ app, flowCount }: { app: App; flowCount: number | null }) {
   return (
     <div className="flex h-full min-w-0 flex-col bg-sidebar">
-      <SidebarHeader app={app} />
+      <SidebarHeader app={app} needsCount={flowCount} />
       <WorkspaceList app={app} />
     </div>
   );
@@ -37,7 +37,8 @@ function WorkspaceList({ app }: { app: App }) {
   const workspace = useSyncExternalStore(app.subscribe, () => app.view.workspace);
   const listRef = useRef<HTMLDivElement>(null);
   const archive = treeName === "archived";
-  const current = currentRow(rows, openId, workspace, archive ? null : tree);
+  const flow = useSyncExternalStore(app.subscribe, () => app.view.surface === "flow");
+  const current = flow ? null : currentRow(rows, openId, workspace, archive ? null : tree);
 
   const onClick = (e: MouseEvent) => {
     const el = (e.target as Element).closest<HTMLElement>('[data-testid="tree-row"]');
@@ -68,7 +69,7 @@ function WorkspaceList({ app }: { app: App }) {
           >
             {rows.map((row) => (
               <RowView key={row.id} row={row} selected={row.id === selected} marked={marked.size ? marked.has(row.id) : null} current={row.id === current}
-                open={!archive && row.kind === "chat" && row.row?.selection?.chat === openId}
+                open={!flow && !archive && row.kind === "chat" && row.row?.selection?.chat === openId}
                 facts={workspaceRow(tree, row.row?.selection?.workspace ?? null)} archive={archive} canNewIn={!row.row && canStartIn(tree, row.section.path)} />
             ))}
             {!loaded && !error && <SidebarSkeleton />}
