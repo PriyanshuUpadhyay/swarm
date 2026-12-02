@@ -511,19 +511,13 @@ impl Receiver {
 
         let result = tokio::select! {
             result = async {
-                let slack = async {
-                    if let Err(error) = self.serve_slack().await {
-                        eprintln!("flow-receiver: could not start Slack ({})", error.kind());
-                    }
-                    Ok(())
-                };
                 let linear = async {
                     match listener {
                         Some(listener) => self.clone().serve_linear(listener).await,
                         None => std::future::pending().await,
                     }
                 };
-                tokio::try_join!(linear, slack).map(|_| ())
+                tokio::try_join!(linear, self.serve_slack()).map(|_| ())
             } => result,
             () = shutdown => Ok(()),
         };

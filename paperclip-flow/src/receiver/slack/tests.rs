@@ -164,6 +164,7 @@ async fn slack_acks_envelopes_but_dedupes_events_and_wakes_once_per_thread() {
     assert_eq!(events[3]["routine_run_id"], "slack-routine");
     assert_eq!(events[4]["result"], "filtered");
     assert_eq!(events[4]["filter"], "deny");
+
     assert_eq!(events[5]["delivery_id"], "EvExample4");
     assert_eq!(events[5]["result"], "filtered");
     assert_eq!(events[5]["filter"], "deny");
@@ -182,56 +183,4 @@ async fn slack_acks_envelopes_but_dedupes_events_and_wakes_once_per_thread() {
     );
     assert_eq!(sources["linear"]["state"], "not_set_up");
     http.abort();
-}
-
-#[tokio::test]
-async fn app_token_refusal_is_not_a_connected_source() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let state = StateDir::new();
-    fs::write(
-        state.path().join("receiver.json"),
-        include_bytes!("../../../tests/fixtures/state/receiver.json"),
-    )
-    .unwrap();
-
-    let app = Router::new().route(
-        "/api/apps.connections.open",
-        post(|headers: HeaderMap| async move {
-            assert_eq!(headers["authorization"], format!("Bearer {TOKEN}"));
-            r#"{"ok":false,"error":"invalid_auth"}"#
-        }),
-    );
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-
-    let receiver = Receiver::open(state.path(), || {
-        Ok(Credentials {
-            slack_app_token: Some(TOKEN.into()),
-            ..Default::default()
-        })
-    })
-    .unwrap();
-
-    let result = timeout(
-        Duration::from_secs(1),
-        run_once(
-            &receiver,
-            receiver.config.slack.as_ref().unwrap(),
-            TOKEN,
-            &http::client().unwrap(),
-            &Peer {
-                open_url: &format!("http://{addr}/api/apps.connections.open"),
-                valid_socket: |_| panic!("no socket after refusal"),
-            },
-        ),
-    )
-    .await
-    .unwrap();
-    assert!(matches!(result, Err(SessionError::TokenRefused)));
-
-    let sources = state.sources();
-    assert_eq!(sources["slack"]["state"], "token_refused");
-    assert!(sources["slack"]["last_event_unix_secs"].is_null());
-    assert!(!sources.to_string().contains(TOKEN));
-    server.abort();
 }

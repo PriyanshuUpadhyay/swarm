@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::{io, time::Duration};
 use tokio::{
     net::TcpStream,
-    time::{Instant, sleep_until, timeout, timeout_at},
+    time::{Instant, sleep, timeout, timeout_at},
 };
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, connect_async_with_config,
@@ -40,6 +40,7 @@ struct Peer<'a> {
 #[derive(Debug)]
 enum SessionError {
     TokenRefused,
+    Client,
     Connection,
     RateLimited(Duration),
     Record,
@@ -53,23 +54,35 @@ pub(super) async fn serve(receiver: &Receiver) -> io::Result<()> {
             open_url: OPEN_URL,
             valid_socket: slack_socket,
         },
+        http::client,
     )
     .await
 }
 
-async fn serve_peer(receiver: &Receiver, peer: &Peer<'_>) -> io::Result<()> {
+async fn serve_peer(
+    receiver: &Receiver,
+    peer: &Peer<'_>,
+    mut make_client: impl FnMut() -> io::Result<Client>,
+) -> io::Result<()> {
     let (Some(config), Some(token)) = (
         receiver.config.slack.as_ref(),
         token(receiver.secrets.slack_app_token.as_deref()),
     ) else {
         return Ok(());
     };
-    let client = http::client()?;
+    let mut client = None;
     let mut backoff = BASE_BACKOFF_MS;
 
     loop {
         let started = Instant::now();
-        let retry_after = match run_once(receiver, config, token, &client, peer).await {
+        if client.is_none() {
+            client = make_client().ok();
+        }
+        let result = match &client {
+            Some(client) => run_once(receiver, config, token, client, peer).await,
+            None => report_session(receiver, Err(SessionError::Client)).await,
+        };
+        let retry_after = match result {
             Err(SessionError::RateLimited(delay)) => delay,
             Err(SessionError::State(error)) => {
                 eprintln!(
@@ -78,7 +91,13 @@ async fn serve_peer(receiver: &Receiver, peer: &Peer<'_>) -> io::Result<()> {
                 );
                 Duration::ZERO
             }
-            _ => Duration::ZERO,
+            Ok(())
+            | Err(
+                SessionError::TokenRefused
+                | SessionError::Client
+                | SessionError::Connection
+                | SessionError::Record,
+            ) => Duration::ZERO,
         };
 
         if started.elapsed() >= STABLE_SESSION {
@@ -86,8 +105,8 @@ async fn serve_peer(receiver: &Receiver, peer: &Peer<'_>) -> io::Result<()> {
         }
 
         let delay = reconnect_delay(backoff).max(retry_after);
-        sleep_until(Instant::now() + delay).await;
-        backoff = (backoff * 2).min(MAX_BACKOFF_MS);
+        sleep(delay).await;
+        backoff = next_backoff(backoff);
     }
 }
 
@@ -100,6 +119,10 @@ fn slack_socket(url: &Url) -> bool {
         && url.username().is_empty()
         && url.password().is_none()
         && url.fragment().is_none()
+}
+
+fn next_backoff(backoff: u64) -> u64 {
+    (backoff * 2).min(MAX_BACKOFF_MS)
 }
 
 fn reconnect_delay(max_ms: u64) -> Duration {
@@ -117,10 +140,17 @@ async fn run_once(
     peer: &Peer<'_>,
 ) -> Result<(), SessionError> {
     let result = session(receiver, config, token, client, peer).await;
+    report_session(receiver, result).await
+}
 
+async fn report_session(
+    receiver: &Receiver,
+    result: Result<(), SessionError>,
+) -> Result<(), SessionError> {
     let (state, error) = match &result {
         Err(SessionError::State(_)) => return result,
         Err(SessionError::TokenRefused) => (health::TOKEN_REFUSED, "Slack refused the app token"),
+        Err(SessionError::Client) => (health::DOWN, "Slack HTTP client could not start"),
         Err(SessionError::Record) => (health::DOWN, "Slack event could not be recorded"),
         Err(SessionError::Connection) => (health::DOWN, "Socket Mode connection failed"),
         Err(SessionError::RateLimited(_)) => (health::DOWN, "Slack limited connection requests"),
@@ -215,6 +245,7 @@ async fn connect(client: &Client, token: &str, peer: &Peer<'_>) -> Result<Socket
                     !seconds.is_empty() && seconds.bytes().all(|byte| byte.is_ascii_digit())
                 })
                 .ok_or(SessionError::Connection)?;
+
             let seconds = seconds.parse::<u64>().unwrap_or(u64::MAX);
             return Err(SessionError::RateLimited(Duration::from_secs(
                 seconds.min(MAX_RETRY_AFTER_SECS),

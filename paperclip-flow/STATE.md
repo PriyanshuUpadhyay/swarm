@@ -234,8 +234,10 @@ line. A reader skips an incomplete last line.
   event, or null. A missing file means each source is `not_set_up`.
 - The receiver opens the listen port only when Linear is set up. If the port cannot open,
   the receiver reports Linear as `down` and exits. When Linear is not set up, Slack runs alone if set up.
-- Slack connection failures show `down` while Slack retries. Back-off has a 5-minute limit; a
-  Slack `Retry-After` can extend it to 15 minutes. Slack retries do not stop Linear or the receiver.
+- Slack retries client startup failures, connection failures, and refused tokens. It shows
+  `token_refused` for a refused token and `down` for a startup or connection failure. Back-off has
+  a 5-minute limit; a Slack `Retry-After` can extend it to 15 minutes. Slack retries do not stop
+  Linear or the receiver.
 - A Slack message passes the sender check only when its `user_team` equals the configured
   workspace. The receiver records a rejection in the event journal if `user_team` is missing.
 
