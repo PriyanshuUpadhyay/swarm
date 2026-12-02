@@ -89,9 +89,36 @@ test("Flow opens from both navigation surfaces and history returns to the same c
 
   await tab.setViewportSize({ width: 900, height: 900 });
   await tab.getByRole("button", { name: "Home", exact: true }).click();
-  await tab.getByTestId("sidebar-rail").getByRole("link", { name: "Flow", exact: true }).click();
+  const railFlow = tab.getByTestId("sidebar-rail").getByRole("link", { name: "Flow", exact: true });
+  await railFlow.click();
   await expect(tab).toHaveURL(`${server().origin}/flow`);
   await expect(flow).toBeVisible();
+  await tab.mouse.move(300, 20);
+  const selected = await railFlow.evaluate((link) => getComputedStyle(link).backgroundColor);
+  await railFlow.hover();
+  await expect(railFlow).toHaveCSS("background-color", selected, { timeout: 1_000 });
+});
+
+test("Back from Flow restores the workspace landing", async ({ page: tab }) => {
+  await tab.setViewportSize({ width: 1440, height: 900 });
+  await tab.route("**/api/tabs?*", async (route) => {
+    const workspace = new URL(route.request().url()).searchParams.get("workspace");
+    if (!workspace?.endsWith("/ws-tabs")) return route.continue();
+    const response = await route.fetch();
+    const tabs = await response.json();
+    await route.fulfill({ response, json: { ...tabs, view: { ...tabs.view, selectedChat: null } } });
+  });
+  await tab.goto(`${server().origin}/${server().hash}`);
+  await ready(tab);
+  await workspaceRow(tab, "ws-tabs").click();
+  const landing = tab.getByTestId("workspace-landing").getByRole("heading", { name: "ws-tabs" });
+  await expect(landing).toBeVisible();
+  await expect(tab).toHaveURL(`${server().origin}/`);
+
+  await tab.getByRole("link", { name: "Flow", exact: true }).click();
+  await expect(tab).toHaveURL(`${server().origin}/flow`);
+  await tab.goBack();
+  await expect(landing).toBeVisible({ timeout: 1_000 });
 });
 
 test("a token that the server refuses is forgotten", async ({ page: tab }) => {

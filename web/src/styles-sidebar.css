@@ -513,7 +513,7 @@ button.sidebar-count {
   background: var(--hover);
   color: var(--foreground);
 }
-.sidebar-rail [aria-current] {
+.sidebar-rail :is(button, a)[aria-current] {
   background: var(--selected);
   color: var(--foreground);
 }

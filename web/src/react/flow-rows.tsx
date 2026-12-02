@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { Button } from "../components/ui/button";
 import { flowCount, isOpenNeed, type FlowEvent, type FlowNeed, type FlowRun, type FlowSnapshot } from "../core/flow";
 import { copyText } from "./copy";
+import { plural } from "./cut-line";
 import { StatusGlyph, type Status } from "./status";
 
 export const focusRing = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
@@ -44,7 +45,7 @@ export function SectionNote({ children }: { children: ReactNode }) {
 }
 
 export function Notice({ children, alert = false, failed = alert }: { children: ReactNode; alert?: boolean; failed?: boolean }) {
-  return <div role={alert ? "alert" : undefined} className={`flex min-w-0 items-start gap-2 rounded-lg border bg-surface px-3 py-2 [overflow-wrap:anywhere] ${failed ? "border-failed/35" : "border-border"}`}>
+  return <div role={alert ? "alert" : "status"} className={`flex min-w-0 items-start gap-2 rounded-lg border bg-surface px-3 py-2 [overflow-wrap:anywhere] ${failed ? "border-failed/35" : "border-border"}`}>
     <TriangleAlertIcon aria-hidden className={`mt-0.5 size-4 shrink-0 ${failed ? "text-failed" : "text-waiting"}`} />
     <div className="min-w-0">{children}</div>
   </div>;
@@ -59,7 +60,7 @@ export function Notices({ snapshot }: { snapshot: FlowSnapshot }) {
     {unavailable.some((part) => part.startsWith("run:")) && <Notice>Some runs are unavailable. The readable runs are shown below.</Notice>}
     {stopped && <Notice>
       <strong>Flow is stopped</strong><span className="ml-2 text-muted-foreground">{age(now, stopped.at_unix_secs)} ago</span>
-      {snapshot.events !== null && <p>{flowCount(snapshot.ignored_while_stopped)} events ignored while stopped.</p>}
+      {snapshot.events !== null && <p>{plural(snapshot.ignored_while_stopped, "event")} ignored while stopped.</p>}
     </Notice>}
     {(watchdog?.state === "stale" || watchdog?.state === "missing") && <Notice>
       <strong>{watchdog.state === "stale" ? "Watchdog check is late" : "Watchdog check is missing"}</strong>

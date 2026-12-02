@@ -43,8 +43,9 @@ export class AppNavigation {
     if (path === FLOW_PATH) return this.showFlow();
 
     const wasFlow = this.app.surface === "flow";
+    // A root entry can be the workspace landing, not just Home.
+    if (wasFlow && !id && this.app.openId) return this.showHome();
     this.app.surface = "chats";
-    if (wasFlow && !id) return this.showHome();
     const chat = id && resolveChat(id, this.app.chatIds());
     if (chat) this.openChat(chat, undefined, { history: false, write: !wasFlow || chat !== this.app.openId });
     else if (this.app.openId) this.leaveChat(this.app.openId);

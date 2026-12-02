@@ -48,7 +48,7 @@ test("Flow shows the example state, ignores a stale read after Mark, and support
   const failed = open.getByRole("listitem").filter({ hasText: "EX-12" });
   await expect(runs.getByText("EX-12", { exact: true })).toBeVisible();
   await expect(failed).toBeVisible();
-  await expect(page.getByText("Slack is down", { exact: true })).toBeVisible();
+  await expect(page.getByRole("status").getByText("Slack is down", { exact: true })).toBeVisible({ timeout: 1_000 });
   await expect(needs.getByText("Slack is down", { exact: true })).toHaveCount(0);
   const hasOverflow = () => page.evaluate(() => {
     const main = document.querySelector("main")!;
