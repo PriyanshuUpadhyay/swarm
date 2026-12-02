@@ -1,3 +1,4 @@
+mod board;
 mod fixture;
 mod gateway;
 mod lifecycle;
@@ -27,6 +28,7 @@ const API_PORT_ENV: &str = "STAGE0_API_PORT";
 const AGENT_ACTION: &str = "agent";
 const LOG_ENV: &str = "STAGE0_LOG";
 const LOG_EXTENSION: &str = "log";
+const WORK_DIR: &str = "work";
 const RUNNING_STATUS: &str = "running";
 type Result<T> = io::Result<T>;
 
@@ -35,11 +37,12 @@ struct Settings {
     api_port: u16,
     postgres_port: u16,
     mcp_port: u16,
+    board_port: Option<u16>,
     tick_secs: u64,
 }
 
 impl Settings {
-    fn load() -> Result<Self> {
+    fn load(board: bool) -> Result<Self> {
         let tick_ms: u32 = setting("STAGE0_SCHEDULER_INTERVAL_MS")?;
         check(
             tick_ms > 0 && tick_ms.is_multiple_of(1000),
@@ -50,6 +53,7 @@ impl Settings {
             api_port: port(API_PORT_ENV)?,
             postgres_port: port("STAGE0_POSTGRES_PORT")?,
             mcp_port: port("STAGE0_MCP_PORT")?,
+            board_port: board.then(|| port(board::BOARD_PORT)).transpose()?,
             tick_secs: u64::from(tick_ms / 1000),
         })
     }
@@ -74,6 +78,10 @@ fn out_dir(root: &Path) -> PathBuf {
 
 fn out_log(root: &Path, stem: &str) -> PathBuf {
     out_dir(root).join(stem).with_extension(LOG_EXTENSION)
+}
+
+fn append_log(path: impl AsRef<Path>) -> Result<fs::File> {
+    fs::OpenOptions::new().create(true).append(true).open(path)
 }
 
 fn port(name: &str) -> Result<u16> {
@@ -106,6 +114,47 @@ fn scratch_nonce() -> std::result::Result<u128, SystemTimeError> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_nanos())
+}
+
+#[derive(Debug)]
+struct Inconclusive(String);
+
+impl std::fmt::Display for Inconclusive {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Inconclusive {}
+
+fn inconclusive(reason: impl Into<String>) -> io::Error {
+    io::Error::other(Inconclusive(reason.into()))
+}
+
+#[derive(PartialEq, Eq)]
+enum ErrorVerdict {
+    Inconclusive,
+    Fail,
+}
+
+impl std::fmt::Display for ErrorVerdict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Inconclusive => "INCONCLUSIVE",
+            Self::Fail => "FAIL",
+        })
+    }
+}
+
+fn error_verdict(error: &io::Error) -> ErrorVerdict {
+    if error
+        .get_ref()
+        .is_some_and(|cause| cause.is::<Inconclusive>())
+    {
+        ErrorVerdict::Inconclusive
+    } else {
+        ErrorVerdict::Fail
+    }
 }
 
 fn check(ok: bool, reason: &str) -> Result<()> {
@@ -256,6 +305,11 @@ fn run_one(root: &Path, name: &str, kind: Check, settings: Settings) -> Result<O
 
     let stop = server.stop();
     let cleanup = fixture.as_ref().map(Fixture::cleanup).unwrap_or(Ok(()));
+    let stop_queue = fixture
+        .as_mut()
+        .and_then(|fixture| fixture.queue.as_mut())
+        .map(board::Queue::stop)
+        .unwrap_or(Ok(()));
     let mut detail = None;
     let scan = if matches!(kind, Check::Gateway) {
         scan::gateway_logs(root, fixture.as_ref()).map(|note| detail = Some(note))
@@ -268,19 +322,28 @@ fn run_one(root: &Path, name: &str, kind: Check, settings: Settings) -> Result<O
         ("check", result),
         ("stop", stop),
         ("cleanup", cleanup),
+        ("stop Board", stop_queue),
         ("scan", scan),
     ] {
         if let Err(error) = outcome {
             eprintln!("{}", redact(&format!("{name}: {step}: {error}")));
-            first_error.get_or_insert(error);
+
+            if first_error.as_ref().is_none_or(|first| {
+                error_verdict(first) == ErrorVerdict::Inconclusive
+                    && error_verdict(&error) == ErrorVerdict::Fail
+            }) {
+                first_error = Some(error);
+            }
         }
     }
+
     first_error.map_or(Ok(detail), Err)
 }
 
 fn list_checks() {
     let names: Vec<_> = Check::ALL.iter().map(|(name, _)| *name).collect();
     println!("Available checks: {}", names.join(" "));
+    println!("Board mode also supports {}.", Check::BOARD_ONLY.0);
 }
 
 fn usage() {
@@ -304,20 +367,24 @@ fn main_impl() -> Result<()> {
     }
 
     if let [_, action, mode, scratch, config] = args.as_slice()
-        && action == AGENT_ACTION
+        && (action == AGENT_ACTION || action == board::BOARD_ACTION)
     {
         return lifecycle::agent(
             lifecycle::AgentMode::parse(mode)?,
             Path::new(scratch),
             config,
+            action == board::BOARD_ACTION,
         );
     }
 
     let [_, mode, root] = args.as_slice() else {
         return Err(io::Error::other("use checks/run.sh"));
     };
+    let board_mode = env::var("STAGE0_BOARD").as_deref() == Ok("1");
     let selected = if mode == "all" {
         Check::ALL
+    } else if mode == Check::BOARD_ONLY.0 && board_mode {
+        std::slice::from_ref(&Check::BOARD_ONLY)
     } else if let Some(selected) = Check::ALL.iter().find(|(name, _)| name == mode) {
         std::slice::from_ref(selected)
     } else {
@@ -326,16 +393,20 @@ fn main_impl() -> Result<()> {
     };
 
     let root = fs::canonicalize(root)?;
-    let expected = fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../tmp/stage0"))?;
+    let expected = fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join(if board_mode {
+        "../tmp/stage0-board"
+    } else {
+        "../tmp/stage0"
+    }))?;
     check(root == expected, "refusing non-stage-0 state path")?;
-    let settings = Settings::load()?;
+    let settings = Settings::load(board_mode)?;
 
     check(
         Command::new(checks_script())
             .arg("install")
             .status()?
             .success(),
-        "Paperclip install failed; see out/install.log",
+        "scratch tool install failed; see out/install.log and out/board-install.log (Board mode)",
     )?;
     fs::create_dir_all(out_dir(&root))?;
 
@@ -351,7 +422,7 @@ fn main_impl() -> Result<()> {
             Ok(None) => format!("PASS {name}"),
             Err(e) => {
                 failed = true;
-                format!("FAIL {name}: {e}").replace(['\r', '\n'], " ")
+                format!("{} {name}: {e}", error_verdict(&e)).replace(['\r', '\n'], " ")
             }
         };
 

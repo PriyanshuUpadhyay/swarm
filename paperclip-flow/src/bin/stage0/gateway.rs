@@ -1,5 +1,8 @@
+mod probes;
+pub(super) use probes::{payload as probe_payload, session as probe_board_session};
+
 use crate::{
-    Result, array, check, contains_secret,
+    Result, array, board, check, contains_secret,
     fixture::{Fixture, Server},
     lifecycle::AgentMode,
     log, request, run_is_live, secret_in_argv, send, text, wait,
@@ -22,6 +25,9 @@ use std::{
 pub(super) const CREDENTIAL_VALUES_FIELD: &str = "credentialValues";
 const TOOLS_FILE: &str = "tools.json";
 const MCP_CALL: &str = "tools/call";
+const GATEWAY_SESSIONS: &str = "/api/tool-gateway/sessions";
+const GATEWAY_TOOLS: &str = "/api/tool-gateway/tools";
+const GATEWAY_TOKEN_HEADER: &str = "x-paperclip-tool-gateway-token";
 
 #[derive(Clone, Copy, PartialEq)]
 enum Actor {
@@ -56,9 +62,7 @@ struct Connection {
     tool: &'static str,
     read_only: bool,
     access: Actor,
-    blocked: &'static [Actor],
     expect_allowed: Option<Actor>,
-    expect_denied: Option<Actor>,
 }
 
 impl Connection {
@@ -67,43 +71,35 @@ impl Connection {
     }
 }
 
-// The probe expectations are independent of the permissions sent to Paperclip.
+// A grant from discovery does not override explicit block rules for other actors.
 const CONNECTIONS: [Connection; 4] = [
     Connection {
         label: "one-read",
         tool: "read_one",
         read_only: true,
         access: Actor::A,
-        blocked: &[Actor::B],
         expect_allowed: Some(Actor::A),
-        expect_denied: Some(Actor::B),
     },
     Connection {
         label: "one-write",
         tool: "write_one",
         read_only: false,
         access: Actor::A,
-        blocked: &[Actor::A, Actor::B],
         expect_allowed: None,
-        expect_denied: Some(Actor::A),
     },
     Connection {
         label: "two-read",
         tool: "read_two",
         read_only: true,
         access: Actor::B,
-        blocked: &[Actor::A],
         expect_allowed: None,
-        expect_denied: Some(Actor::A),
     },
     Connection {
         label: "two-write",
         tool: "write_two",
         read_only: false,
         access: Actor::B,
-        blocked: &[Actor::A],
         expect_allowed: Some(Actor::B),
-        expect_denied: None,
     },
 ];
 
@@ -337,22 +333,62 @@ pub(super) fn run(server: &Server, f: &Fixture) -> Result<()> {
         &format!("gateway: {} writes only account two", Actor::B.label()),
     )?;
 
-    wait(90, "both gateway commands to settle", || {
+    let (runs_a, runs_b) = wait(90, "both gateway commands to settle", || {
         let a = f.runs(&issue_a, false)?;
         let b = f.runs(&issue_b, false)?;
         Ok((!a.is_empty()
             && !b.is_empty()
             && !a.iter().any(run_is_live)
             && !b.iter().any(run_is_live))
-        .then_some(()))
+        .then_some((a, b)))
     })?;
+
+    if let Some(queue) = &f.queue {
+        let run = text(&runs_a[0], "id")?;
+        probes::verify(f, &run)?;
+        probes::check_board_bearer(f, &queue.worker_token()?, &a, &run)?;
+    }
 
     let a_state = f.state(&issue_a, true)?;
     let b_state = f.state(&issue_b, true)?;
     check(
         a_state[issue::STATUS] == issue::DONE && b_state[issue::STATUS] == issue::DONE,
-        "gateway agent did not finish with the expected policy results",
+        "Paperclip gateway policy run did not finish with the expected policy results",
     )?;
+
+    if let Some(queue) = &f.queue {
+        for (actor, issue, runs) in [(Actor::A, &issue_a, &runs_a), (Actor::B, &issue_b, &runs_b)] {
+            check(
+                runs.len() == 1,
+                "expected one Paperclip run for the Board probe",
+            )?;
+
+            let run = text(&runs[0], "id")?;
+            let task = board::task_id(&f.scratch, issue)?;
+            let outcome = queue.task(issue)?;
+            let state = text(&outcome, "state")?;
+            let epoch = outcome["epoch"].as_u64();
+            let starts = f.starts(&run)?;
+
+            log(format!(
+                "GATEWAY_QUEUE actor={} issue={issue} run={run} task={task} claim_epoch={epoch:?} state={state} command_starts={starts}",
+                actor.label()
+            ))?;
+
+            check(
+                state == "completed",
+                &format!("OpenBoard gateway task did not complete (state {state})"),
+            )?;
+            check(
+                epoch == Some(1),
+                &format!("OpenBoard gateway claim epoch was not 1 (epoch {epoch:?})"),
+            )?;
+            check(
+                starts == 1,
+                &format!("flow-wrap did not record one gateway command start (starts {starts})"),
+            )?;
+        }
+    }
 
     let calls = fake.calls.lock().unwrap();
     let mut expected = CONNECTIONS
@@ -374,7 +410,17 @@ pub(super) fn run(server: &Server, f: &Fixture) -> Result<()> {
     ))?;
     drop(calls);
     drop(fake);
+
     Ok(())
+}
+
+pub(super) fn is_owner_probe_actor(label: &str) -> Result<bool> {
+    Ok(Actor::parse(label)? == Actor::A)
+}
+
+fn open_session(client: &Client, run: &str) -> Result<String> {
+    let session = send(client, "POST", GATEWAY_SESSIONS, json!({"runId":run}))?;
+    text(&session, "token")
 }
 
 fn connect(f: &Fixture, entry: &Connection, key: &str, a: &str, b: &str) -> Result<String> {
@@ -427,8 +473,11 @@ fn connect(f: &Fixture, entry: &Connection, key: &str, a: &str, b: &str) -> Resu
     );
     log(format!("fixture tool {label}: {name}"))?;
 
-    for actor in entry.blocked {
-        let actor = agent_id(*actor);
+    for actor in Actor::ALL
+        .into_iter()
+        .filter(|actor| Some(*actor) != entry.expect_allowed)
+    {
+        let actor = agent_id(actor);
         send(
             &f.board,
             "POST",
@@ -439,6 +488,7 @@ fn connect(f: &Fixture, entry: &Connection, key: &str, a: &str, b: &str) -> Resu
             }),
         )?;
     }
+
     Ok(name)
 }
 
@@ -471,16 +521,9 @@ pub(super) fn agent(client: &Client, run: &str, scratch: &Path, label: &str) -> 
         "fixture tool names do not match the configured connection count",
     )?;
 
-    let session = send(
-        client,
-        "POST",
-        "/api/tool-gateway/sessions",
-        json!({"runId":run}),
-    )?;
-    let token = text(&session, "token")?;
-    let extra = [("x-paperclip-tool-gateway-token", token.as_str())];
-    let available =
-        request(client, "GET", "/api/tool-gateway/tools", None, &extra, true)?.require_success()?;
+    let token = open_session(client, run)?;
+    let extra = [(GATEWAY_TOKEN_HEADER, token.as_str())];
+    let available = request(client, "GET", GATEWAY_TOOLS, None, &extra, true)?.require_success()?;
     let available = array(&available)?;
 
     log(format!(
@@ -498,7 +541,7 @@ pub(super) fn agent(client: &Client, run: &str, scratch: &Path, label: &str) -> 
         .filter(|(entry, _)| entry.expect_allowed == Some(who));
     let denied = connections
         .rev()
-        .filter(|(entry, _)| entry.expect_denied == Some(who));
+        .filter(|(entry, _)| entry.expect_allowed != Some(who));
 
     for ((entry, name), expected) in allowed
         .map(|item| (item, true))

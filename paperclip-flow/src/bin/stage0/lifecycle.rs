@@ -1,5 +1,7 @@
+mod board_checks;
+
 use crate::{
-    API_PORT_ENV, Result, api_url, array, check,
+    API_PORT_ENV, Result, api_url, append_log, array, board, check,
     fixture::{Fixture, STARTS_FILE, Server, claim_path, group_gone, terminate, wrapper_proven},
     gateway, get, log, port, request, run_is_live, secret_in_argv, text, wait,
 };
@@ -13,10 +15,12 @@ use std::{
     io::{self, Write},
     path::Path,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const RECOVERY_WAIT_SECS: u64 = 300;
+const FREE_WAIT_SECS: u64 = 40;
+const HANG_LIMIT_SECS: u64 = 4;
 
 fn kill_wrapper(file: &RunFile) -> Result<()> {
     check(
@@ -53,16 +57,18 @@ fn recover_kill(f: &Fixture, active: &RunFile) -> Result<()> {
 #[derive(Clone, Copy)]
 pub(super) enum AgentMode {
     Exit0,
+    HeldExit0,
     Hang,
     Gateway,
 }
 
 impl AgentMode {
-    const ALL: [Self; 3] = [Self::Exit0, Self::Hang, Self::Gateway];
+    const ALL: [Self; 4] = [Self::Exit0, Self::HeldExit0, Self::Hang, Self::Gateway];
 
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Exit0 => "exit0",
+            Self::HeldExit0 => "held-exit0",
             Self::Hang => "hang",
             Self::Gateway => "gateway",
         }
@@ -190,7 +196,7 @@ fn find_new_run(f: &Fixture, issue: &str, old_run: &str) -> Result<Option<String
 
 fn wait_for_new_run(f: &Fixture, issue: &str, old_run: &str) -> Result<String> {
     wait(
-        40,
+        FREE_WAIT_SECS,
         "new adapter run of the same issue after one call",
         || {
             // A request timeout must abort the check, not advance to the next candidate.
@@ -201,6 +207,7 @@ fn wait_for_new_run(f: &Fixture, issue: &str, old_run: &str) -> Result<String> {
 
 #[derive(Clone, Copy)]
 pub(super) enum Check {
+    Candidate,
     Kill,
     Hang,
     Restart,
@@ -210,23 +217,34 @@ pub(super) enum Check {
 }
 
 impl Check {
+    pub(super) const BOARD_ONLY: (&str, Self) = ("candidate", Self::Candidate);
+    pub(super) const GATEWAY_NAME: &str = "gateway";
     pub(super) const ALL: &[(&str, Self)] = &[
         ("kill", Self::Kill),
         ("hang", Self::Hang),
         ("restart", Self::Restart),
         ("free", Self::Free),
         ("exit0", Self::Exit0),
-        ("gateway", Self::Gateway),
+        (Self::GATEWAY_NAME, Self::Gateway),
     ];
 
-    pub(super) fn run(self, server: &mut Server, f: &Fixture, name: &str) -> Result<()> {
+    pub(super) fn run(self, server: &mut Server, f: &mut Fixture, name: &str) -> Result<()> {
         let _watchdog = f.watchdog()?;
+
         match self {
+            Self::Candidate => board_checks::candidate(f, f.queue.as_ref().unwrap(), name),
             Self::Kill => kill(f, &start(f, name, AgentMode::Hang, 120)?),
-            Self::Hang => hang(f, &start(f, name, AgentMode::Hang, 4)?),
-            Self::Restart => restart(server, f, &start(f, name, AgentMode::Hang, 120)?),
+            Self::Hang => hang(f, &start(f, name, AgentMode::Hang, HANG_LIMIT_SECS)?),
+            Self::Restart => {
+                let issue = start(f, name, AgentMode::Hang, 120)?;
+                restart(server, f, &issue)
+            }
             Self::Exit0 => exit0(f, &start(f, name, AgentMode::Exit0, 120)?),
-            Self::Free => free(f),
+
+            Self::Free => match &f.queue {
+                Some(queue) => board_checks::free(f, queue),
+                None => free(f),
+            },
             Self::Gateway => gateway::run(server, f),
         }
     }
@@ -278,7 +296,11 @@ fn exit0(f: &Fixture, issue: &str) -> Result<()> {
     check(
         array(&f.comments(issue, true)?)?.len() == 1,
         "expected exactly one issue comment",
-    )
+    )?;
+    if let Some(queue) = &f.queue {
+        board_checks::exit0(f, queue, issue)?;
+    }
+    Ok(())
 }
 
 fn checkout(client: &Client, issue: &str, agent: &str) -> Result<Response> {
@@ -300,26 +322,42 @@ fn kill(f: &Fixture, issue: &str) -> Result<()> {
         "another agent did not receive a checkout conflict on a held issue",
     )?;
 
+    let observer = if let Some(queue) = &f.queue {
+        board::held_claim(f, queue, &active)?;
+        Some(queue.contend(issue)?)
+    } else {
+        None
+    };
     recover_kill(f, &active)?;
-    no_repeat(f, issue)?;
+    if let Some(observer) = observer {
+        board_checks::observe_killed(f, &active, &observer)?;
+    } else {
+        no_repeat(f, issue)?;
+    }
     f.state(issue, true)?;
     Ok(())
 }
 
 fn hang(f: &Fixture, issue: &str) -> Result<()> {
-    let active = f.active(issue)?;
-    wait(
-        RECOVERY_WAIT_SECS,
-        "wrapper timeout, blocked issue, Needs you entry and empty process group",
-        || {
-            Ok((f.state(issue, false)?[issue::STATUS] == issue::BLOCKED
-                && group_gone(active.pgid)?
-                && f.needs(issue, &active.run_id, Some("failed"))?
-                && f.settled(&active.run_id)?.is_some()
-                && !array(&f.comments(issue, false)?)?.is_empty())
-            .then_some(()))
-        },
-    )?;
+    let active = match &f.queue {
+        Some(queue) => board_checks::hang_active(f, queue, issue)?,
+        None => f.active(issue)?,
+    };
+    let deadline = Instant::now() + Duration::from_secs(RECOVERY_WAIT_SECS);
+
+    let expected = if f.queue.is_some() {
+        "wrapper timeout, blocked issue and empty process group"
+    } else {
+        "wrapper timeout, blocked issue, Needs you entry and empty process group"
+    };
+    wait(RECOVERY_WAIT_SECS, expected, || {
+        Ok((f.state(issue, false)?[issue::STATUS] == issue::BLOCKED
+            && group_gone(active.pgid)?
+            && (f.queue.is_some() || f.needs(issue, &active.run_id, Some("failed"))?)
+            && f.settled(&active.run_id)?.is_some()
+            && !array(&f.comments(issue, false)?)?.is_empty())
+        .then_some(()))
+    })?;
 
     no_repeat(f, issue)?;
     f.state(issue, true)?;
@@ -327,10 +365,7 @@ fn hang(f: &Fixture, issue: &str) -> Result<()> {
     let comments = f.comments(issue, true)?;
     let comments = array(&comments)?;
     check(
-        comments.len() == 1
-            && comments[0][issue::COMMENT_BODY]
-                .as_str()
-                .is_some_and(|s| s.contains("time limit")),
+        has_time_limit_comment(comments),
         "expected one comment that names the time limit",
     )?;
 
@@ -341,11 +376,54 @@ fn hang(f: &Fixture, issue: &str) -> Result<()> {
         record["settled"]["outcome"] == "blocked"
             && record["settled"]["paperclip_status"] == "blocked",
         "timed-out run did not retain a blocked result",
-    )
+    )?;
+
+    if let Some(queue) = &f.queue {
+        board_checks::finish_hang(f, queue, &active, deadline)?;
+    }
+    Ok(())
 }
 
-fn restart(server: &mut Server, f: &Fixture, issue: &str) -> Result<()> {
+fn has_time_limit_comment(comments: &[Value]) -> bool {
+    comments.len() == 1
+        && comments[0][issue::COMMENT_BODY]
+            .as_str()
+            .is_some_and(|body| body.contains("time limit"))
+}
+
+fn restart(server: &mut Server, f: &mut Fixture, issue: &str) -> Result<()> {
+    let paperclip = restart_paperclip(server, f, issue);
+    let Some(mut queue) = f.queue.take() else {
+        return paperclip;
+    };
+    let result = (|| {
+        log_restart_result("Paperclip", &paperclip)?;
+        if paperclip.is_err() {
+            log("RESTART_PHASE OpenBoard: NOT RUN: Paperclip phase did not pass")?;
+            return paperclip;
+        }
+
+        let board = board_checks::restart_board(server, f, &mut queue);
+        log_restart_result("OpenBoard", &board)?;
+        board
+    })();
+    f.queue = Some(queue);
+    result
+}
+
+fn log_restart_result(component: &str, result: &Result<()>) -> Result<()> {
+    let outcome = match result {
+        Ok(()) => "PASS".to_owned(),
+        Err(error) => format!("{}: {error}", crate::error_verdict(error)),
+    };
+    log(format!("RESTART_PHASE {component}: {outcome}"))
+}
+
+fn restart_paperclip(server: &mut Server, f: &Fixture, issue: &str) -> Result<()> {
     let active = f.active(issue)?;
+    if let Some(queue) = &f.queue {
+        board::held_claim(f, queue, &active)?;
+    }
     let path = format!("/api/heartbeat-runs/{}", active.run_id);
     get(&f.board, &path, true)?;
     log("stopping Paperclip with SIGTERM while its run is running")?;
@@ -377,10 +455,20 @@ fn restart(server: &mut Server, f: &Fixture, issue: &str) -> Result<()> {
     log(format!(
         "RESTART_TERMINATOR {terminator} status={} errorCode={} comments={comments} watchdog_entry={watchdog}",
         run["status"], run["errorCode"]
-    ))
+    ))?;
+
+    if let Some(queue) = &f.queue {
+        board_checks::after_paperclip_restart(f, queue, &active)?;
+    }
+    Ok(())
 }
 
-pub(super) fn agent(mode: AgentMode, scratch: &Path, config: &str) -> Result<()> {
+pub(super) fn agent(
+    mode: AgentMode,
+    scratch: &Path,
+    config: &str,
+    board_payload: bool,
+) -> Result<()> {
     let base = env::var(adapter_env::API_URL)
         .map_err(|_| io::Error::other("missing Paperclip API URL"))?;
     let run = env::var(adapter_env::RUN_ID).map_err(|_| io::Error::other("missing run id"))?;
@@ -391,11 +479,15 @@ pub(super) fn agent(mode: AgentMode, scratch: &Path, config: &str) -> Result<()>
         "agent is not attached to scratch Paperclip",
     )?;
 
-    let mut out = fs::OpenOptions::new()
-        .append(true)
-        .create(true)
-        .open(scratch.join(STARTS_FILE))?;
-    out.write_all(format!("{run}\n").as_bytes())?;
+    if board_payload {
+        fs::File::create(claim_path(scratch, &run))?;
+        board::check_payload_env()?;
+    }
+    let queue_worker = !board_payload && env::var_os(board::FIXTURE_URL).is_some();
+    if !queue_worker {
+        let mut out = append_log(scratch.join(STARTS_FILE))?;
+        out.write_all(format!("{run}\n").as_bytes())?;
+    }
 
     let key = env::var(adapter_env::API_KEY)
         .map_err(|_| io::Error::other("missing Paperclip API key"))?;
@@ -403,20 +495,42 @@ pub(super) fn agent(mode: AgentMode, scratch: &Path, config: &str) -> Result<()>
         !key.is_empty() && !secret_in_argv(&key),
         "Paperclip API key is empty or present in argv",
     )?;
-    let agent =
-        env::var(adapter_env::AGENT_ID).map_err(|_| io::Error::other("missing agent ID"))?;
     let client = Client::new(&api, Some(&key), Some(&run))?;
-    let issue = client.issue_for_run(&run)?;
 
-    checkout(&client, &issue, &agent)?.require_success()?;
-    fs::File::create(claim_path(scratch, &run))?;
+    if !board_payload {
+        let agent =
+            env::var(adapter_env::AGENT_ID).map_err(|_| io::Error::other("missing agent ID"))?;
+        let issue = client.issue_for_run(&run)?;
+        checkout(&client, &issue, &agent)?.require_success()?;
+        if queue_worker {
+            fs::File::create(board::checked_out_path(scratch, &run))?;
+            return board::run(scratch, &issue, mode, config, &client, &run);
+        }
+        fs::File::create(claim_path(scratch, &run))?;
+    }
 
     match mode {
         AgentMode::Exit0 => Ok(()),
+
+        AgentMode::HeldExit0 => {
+            let result = wait(board::HOLD_SECS, "release of held fixture command", || {
+                Ok(board::finish_path(scratch, &run).is_file().then_some(()))
+            });
+            if result.is_err() {
+                fs::File::create(board::hold_expired_path(scratch, &run))?;
+            }
+            result
+        }
+
         AgentMode::Hang => {
             thread::sleep(Duration::from_secs(600));
             Ok(())
         }
-        AgentMode::Gateway => gateway::agent(&client, &run, scratch, config),
+        AgentMode::Gateway => {
+            if board_payload && gateway::is_owner_probe_actor(config)? {
+                gateway::probe_payload(scratch, &client, &run)?;
+            }
+            gateway::agent(&client, &run, scratch, config)
+        }
     }
 }

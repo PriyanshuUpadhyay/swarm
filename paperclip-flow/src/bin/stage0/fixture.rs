@@ -1,6 +1,9 @@
+mod adapter_env;
+pub(super) use adapter_env::payload_env_names;
+
 use crate::{
-    AGENT_ACTION, API_PORT_ENV, LOG_ENV, RUNNING_STATUS, Result, Settings, api_url, array, check,
-    checks_script, env_path, get, lifecycle::AgentMode, log, log_path, out_log, run_is_live,
+    AGENT_ACTION, RUNNING_STATUS, Result, Settings, WORK_DIR, api_url, append_log, array, board,
+    check, checks_script, env_path, get, lifecycle::AgentMode, log, log_path, out_log, run_is_live,
     scratch_nonce, send, text, wait,
 };
 use paperclip_flow::{
@@ -10,20 +13,45 @@ use paperclip_flow::{
 };
 use serde_json::{Value, json};
 use std::{
-    env, fs,
+    env, fmt, fs,
     io::{self, Write},
     path::{Path, PathBuf},
-    process::{Child, Command},
+    process::{Child, Command, ExitStatus},
     thread,
     time::Duration,
 };
 
 const PAPERCLIP_VERSION: &str = include_str!("../../../checks/paperclip-version");
 pub(super) const STARTS_FILE: &str = "starts";
+pub(super) const SERVER_LOG: &str = "server";
 
 pub(super) fn claim_path(scratch: &Path, run: &str) -> PathBuf {
     scratch.join(format!("claimed-{run}"))
 }
+
+#[derive(Debug)]
+pub(super) struct BoardAdapterEnded {
+    pub run: String,
+    pub payload_started: bool,
+}
+
+impl fmt::Display for BoardAdapterEnded {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let phase = if self.payload_started {
+            "after the payload started"
+        } else {
+            "before the payload started"
+        };
+        write!(
+            f,
+            "OpenBoard worker for run {} ended {phase}; see {}",
+            self.run,
+            board::WORKER_LOG
+        )
+    }
+}
+
+impl std::error::Error for BoardAdapterEnded {}
 
 pub(super) fn terminate(pid: i32, signal: i32) -> Result<()> {
     check(pid > 1, "refusing to signal an invalid pid")?;
@@ -38,6 +66,18 @@ pub(super) fn terminate(pid: i32, signal: i32) -> Result<()> {
 pub(super) struct Process(Child);
 
 impl Process {
+    pub(super) fn spawn(command: &mut Command) -> Result<Self> {
+        command.spawn().map(Self)
+    }
+
+    pub(super) fn pid(&self) -> u32 {
+        self.0.id()
+    }
+
+    pub(super) fn try_wait(&mut self) -> Result<Option<ExitStatus>> {
+        self.0.try_wait()
+    }
+
     pub(super) fn stop(&mut self) -> Result<()> {
         if self.0.try_wait()?.is_some() {
             return Ok(());
@@ -79,28 +119,26 @@ impl<'a> Server<'a> {
             "scratch Paperclip is already owned by this check",
         )?;
 
-        let out = fs::OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(out_log(self.root, "server"))?;
-        self.child = Some(Process(
+        let out = append_log(out_log(self.root, SERVER_LOG))?;
+        self.child = Some(Process::spawn(
             Command::new(checks_script())
                 .arg("start")
                 .stdout(out.try_clone()?)
-                .stderr(out)
-                .spawn()?,
-        ));
+                .stderr(out),
+        )?);
 
         wait(60, "Paperclip startup", || {
             if self.child.as_mut().unwrap().0.try_wait()?.is_some() {
-                return Err(io::Error::other(
-                    "Paperclip exited during startup; see server.log",
-                ));
+                return Err(io::Error::other(format!(
+                    "Paperclip exited during startup; see {SERVER_LOG}.{}",
+                    crate::LOG_EXTENSION
+                )));
             }
             Ok(get(&self.client, "/api/health", false)
                 .ok()
                 .filter(|v| v["status"] == "ok" && v["startupRecovery"]["phase"] == "ready"))
         })?;
+
         check(
             get(&self.client, "/api/health", true)?["version"] == PAPERCLIP_VERSION.trim(),
             "unexpected Paperclip version",
@@ -144,63 +182,66 @@ impl<'a> Server<'a> {
             expected.push((&me, self.settings.mcp_port));
         }
 
-        let output = Command::new("/usr/sbin/lsof")
-            .args(["-nP", "-iTCP", "-sTCP:LISTEN"])
-            .output()?;
-        check(output.status.success(), "lsof could not inspect listeners")?;
-        let output = String::from_utf8_lossy(&output.stdout);
-
-        let mut out = fs::OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(out_log(self.root, "listeners"))?;
-        let mut seen = vec![false; expected.len()];
-
-        for line in output.lines() {
-            let cells: Vec<_> = line.split_whitespace().collect();
-            let Some(pid) = cells.get(1) else { continue };
-            let Some(index) = expected
-                .iter()
-                .position(|(expected_pid, _)| pid == expected_pid)
-            else {
-                continue;
-            };
-            let port = expected[index].1;
-            writeln!(out, "{line}")?;
-
-            let address = cells
-                .iter()
-                .rev()
-                .nth(1)
-                .ok_or_else(|| io::Error::other("invalid lsof row"))?;
-            check(
-                *address == format!("127.0.0.1:{port}") || *address == format!("[::1]:{port}"),
-                "scratch listener is not on its assigned loopback address",
-            )?;
-            seen[index] = true;
-        }
-
-        check(
-            seen.into_iter().all(|found| found),
-            "missing scratch listener evidence",
-        )
+        verify_listeners(self.root, &expected)
     }
+}
+
+pub(super) fn verify_listeners(root: &Path, expected: &[(&str, u16)]) -> Result<()> {
+    let output = Command::new("/usr/sbin/lsof")
+        .args(["-nP", "-iTCP", "-sTCP:LISTEN"])
+        .output()?;
+    check(output.status.success(), "lsof could not inspect listeners")?;
+    let output = String::from_utf8_lossy(&output.stdout);
+
+    let mut out = append_log(out_log(root, "listeners"))?;
+    let mut seen = vec![false; expected.len()];
+
+    for line in output.lines() {
+        let cells: Vec<_> = line.split_whitespace().collect();
+        let Some(pid) = cells.get(1) else { continue };
+        let Some(index) = expected
+            .iter()
+            .position(|(expected_pid, _)| pid == expected_pid)
+        else {
+            continue;
+        };
+        let port = expected[index].1;
+        writeln!(out, "{line}")?;
+
+        let address = cells
+            .iter()
+            .rev()
+            .nth(1)
+            .ok_or_else(|| io::Error::other("invalid lsof row"))?;
+        check(
+            *address == format!("127.0.0.1:{port}") || *address == format!("[::1]:{port}"),
+            "scratch listener is not on its assigned loopback address",
+        )?;
+        seen[index] = true;
+    }
+
+    check(
+        seen.into_iter().all(|found| found),
+        "missing scratch listener evidence",
+    )
 }
 
 pub(super) struct Fixture {
     pub(super) scratch: PathBuf,
     pub(super) settings: Settings,
+    root: PathBuf,
     bin: PathBuf,
     agent_bin: PathBuf,
     company: String,
     project: String,
     pub(super) board: Client,
+    pub(super) queue: Option<board::Queue>,
 }
 
 impl Fixture {
     pub(super) fn new(root: &Path, name: &str, settings: Settings) -> Result<Self> {
         let nonce = scratch_nonce().map_err(|_| io::Error::other("invalid clock"))?;
-        let scratch = root.join("work").join(format!("{name}-{nonce}"));
+        let scratch = root.join(WORK_DIR).join(format!("{name}-{nonce}"));
         fs::create_dir(&scratch)?;
 
         let board = Client::new(&api_url(settings.api_port), None, None)?;
@@ -239,14 +280,20 @@ impl Fixture {
             .ok_or_else(|| io::Error::other("missing bin directory"))?
             .to_path_buf();
 
+        let queue = settings
+            .board_port
+            .map(|port| board::Queue::new(root, &scratch, port))
+            .transpose()?;
         Ok(Self {
             scratch,
             settings,
+            root: root.to_owned(),
             bin,
             agent_bin,
             company,
             project,
             board,
+            queue,
         })
     }
 
@@ -265,6 +312,8 @@ impl Fixture {
         limit: u64,
         config: &str,
     ) -> Result<String> {
+        let env = adapter_env::build(&self.root, self.settings)?;
+
         let agent = send(
             &self.board,
             "POST",
@@ -275,7 +324,7 @@ impl Fixture {
                     "args":[cli::STATE_DIR, self.scratch, cli::TIME_LIMIT_SECS, limit.to_string(), cli::COMMAND_START,
                         self.agent_bin, AGENT_ACTION, mode.label(), self.scratch, config],
                     "cwd":self.scratch,"timeoutSec":660,"graceSec":1,
-                    "env":{(LOG_ENV):log_path()?,(API_PORT_ENV):self.settings.api_port.to_string()}
+                    "env":env
                 }
             }),
         )?;
@@ -284,13 +333,39 @@ impl Fixture {
     }
 
     pub(super) fn issue(&self, agent: &str, title: &str) -> Result<String> {
+        self.issue_with_queue(agent, title, self.queue.as_ref())
+    }
+
+    pub(super) fn issue_with_queue(
+        &self,
+        agent: &str,
+        title: &str,
+        queue: Option<&board::Queue>,
+    ) -> Result<String> {
+        let body = if queue.is_some() {
+            // Do not wake the adapter until the Board task and issue link are ready.
+            json!({"title":title,(issue::STATUS):"backlog","projectId":self.project})
+        } else {
+            json!({"title":title,(issue::STATUS):issue::TODO,"assigneeAgentId":agent,"projectId":self.project})
+        };
         let issue = send(
             &self.board,
             "POST",
             &format!("{}/issues", self.scope()),
-            json!({"title":title,(issue::STATUS):issue::TODO,"assigneeAgentId":agent,"projectId":self.project}),
+            body,
         )?;
-        text(&issue, "id")
+        let id = text(&issue, "id")?;
+
+        if let Some(queue) = queue {
+            queue.enqueue(&id)?;
+            send(
+                &self.board,
+                "PATCH",
+                &format!("/api/issues/{}", path_id(&id)?),
+                json!({(issue::STATUS):issue::TODO,"assigneeAgentId":agent}),
+            )?;
+        }
+        Ok(id)
     }
 
     pub(super) fn runs(&self, issue: &str, record: bool) -> Result<Vec<Value>> {
@@ -314,7 +389,7 @@ impl Fixture {
     pub(super) fn watchdog(&self) -> Result<Process> {
         let out = fs::OpenOptions::new().append(true).open(log_path()?)?;
 
-        Ok(Process(
+        Process::spawn(
             Command::new(self.bin.join("flow-watchdog"))
                 .env_clear()
                 .args([
@@ -325,9 +400,8 @@ impl Fixture {
                     &self.settings.tick_secs.to_string(),
                 ])
                 .stdout(out.try_clone()?)
-                .stderr(out)
-                .spawn()?,
-        ))
+                .stderr(out),
+        )
     }
 
     pub(super) fn needs(&self, issue: &str, run: &str, kind: Option<&str>) -> Result<bool> {
@@ -369,27 +443,57 @@ impl Fixture {
         }
     }
 
+    pub(super) fn observation_secs(&self) -> u64 {
+        3 * self.settings.tick_secs
+    }
+
     pub(super) fn observe_starts(&self, issue: &str) -> Result<(usize, usize)> {
         let tick = self.settings.tick_secs;
         log(format!(
             "observing three {tick}s scheduler ticks after settlement"
         ))?;
-        thread::sleep(Duration::from_secs(3 * tick));
+        thread::sleep(Duration::from_secs(self.observation_secs()));
 
-        let rows = self.runs(issue, true)?;
+        self.start_counts(issue, true)
+    }
+
+    pub(super) fn start_counts(&self, issue: &str, record: bool) -> Result<(usize, usize)> {
+        let rows = self.runs(issue, record)?;
         let mut starts = 0;
         for row in &rows {
             starts += self.starts(&text(row, "id")?)?;
         }
-        log(format!(
-            "issue {issue}: command starts={starts}, run rows={}",
-            rows.len()
-        ))?;
+        if record {
+            log(format!(
+                "issue {issue}: command starts={starts}, run rows={}",
+                rows.len()
+            ))?;
+        }
         Ok((starts, rows.len()))
     }
 
+    pub(super) fn checked_out(&self, run: &str) -> Result<bool> {
+        board::checked_out_path(&self.scratch, path_id(run)?).try_exists()
+    }
+
+    pub(super) fn read_run_record(&self, path: &Path, issue: &str, run: &str) -> Result<RunFile> {
+        let file = RunFile::read(path)?;
+        check(
+            file.issue_id == issue,
+            "Paperclip run record has the wrong issue ID",
+        )?;
+        check(
+            file.run_id == run,
+            "Paperclip run record has the wrong run ID",
+        )?;
+        check(
+            file.api_url.starts_with(&api_url(self.settings.api_port)),
+            "Paperclip run record API URL does not match the scratch API",
+        )?;
+        Ok(file)
+    }
+
     pub(super) fn active(&self, issue: &str) -> Result<RunFile> {
-        let api = api_url(self.settings.api_port);
         wait(30, "wrapper process and checked-out agent", || {
             let rows = self.runs(issue, false)?;
             for row in &rows {
@@ -400,13 +504,7 @@ impl Fixture {
                     && claim_path(&self.scratch, &run).is_file()
                     && path.is_file()
                 {
-                    let file = RunFile::read(&path)?;
-                    check(
-                        file.issue_id == issue
-                            && file.run_id == run
-                            && file.api_url.starts_with(&api),
-                        "unexpected run record identity",
-                    )?;
+                    let file = self.read_run_record(&path, issue, &run)?;
 
                     log(format!(
                         "active {run} wrapper_pid={} pgid={} issue={issue}",
@@ -418,8 +516,22 @@ impl Fixture {
 
             if !rows.is_empty() && !rows.iter().any(run_is_live) {
                 self.runs(issue, true)?;
+
+                if self.settings.board_port.is_some() {
+                    for row in &rows {
+                        let run = text(row, "id")?;
+                        if self.checked_out(&run)? {
+                            let payload_started = claim_path(&self.scratch, &run).try_exists()?;
+                            return Err(io::Error::other(BoardAdapterEnded {
+                                run,
+                                payload_started,
+                            }));
+                        }
+                    }
+                }
+
                 return Err(io::Error::other(
-                    "adapter run ended before the command checked out the issue",
+                    "Paperclip adapter run ended before the command recorded checkout",
                 ));
             }
             Ok(None)
