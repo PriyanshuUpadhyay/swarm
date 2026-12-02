@@ -279,7 +279,7 @@ async function mockWorstCase(tab: Page) {
 
 const box = (tab: Page, selector: string) => tab.locator(selector).first().evaluate((el) => el.getBoundingClientRect().toJSON() as DOMRect);
 
-// Owner-approved skip (2026-12-02). Hypothesis: a row remounts or is measured late under load in the virtualized list (CI times out at :307; one local full run failed at :301).
+// Owner-approved skip (2026-12-02). Hypothesis: a row remounts or is measured late under load in the virtualized list (CI times out at the narrow-layout `box(...)` check; one local full run failed at the `rowTops` equality check).
 test.fixme("cards float beside their block: wide in a gutter, narrow as a badge; typing in one moves no row", async ({ page: tab }) => {
   await mockWorstCase(tab);
   await tab.setViewportSize({ width: 1440, height: 900 });
