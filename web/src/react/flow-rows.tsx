@@ -37,53 +37,53 @@ function Notice({ children, failed = false }: { children: ReactNode; failed?: bo
 // The age always has its own line, so a longer value does not move the rows below.
 const noticeAge = "block whitespace-nowrap text-muted-foreground";
 
-export function Notices({ notices, readError }: { notices: FlowNotices | null; readError: boolean }) {
-  if (!notices) return readError && <div role="status"><Notice>Could not load Flow.</Notice></div>;
+type Banner = { key: string; title: string; detail?: ReactNode; failed?: boolean };
 
-  const { now, layout: { noConfig, local, missingRuns, stopped, late, down, sources } } = notices;
-  const refreshNotice = readError && "Could not refresh Flow. Showing the last read.";
-  const configNotice = noConfig && "Flow is not set up yet.";
-  const localNotice = local.length > 0 && `Could not read: ${local.map((part) => part === "stopped" ? "stop state" : part).join(", ")}.`;
-  const runsNotice = missingRuns && "Some runs are unavailable. The readable runs are shown below.";
-  const stopTitle = "Flow is stopped";
-  const watchdogTitle = late?.state === "stale" ? "Watchdog check is late" : "Watchdog check is missing";
-  const sourceNotices = down.map((source) => ({ ...source,
-    title: `${sourceName(source.name)} ${source.state === "down" ? "is down" : "refused the token"}`,
-  }));
+function flowBanners(notices: FlowNotices | null, readError: boolean): Banner[] {
+  if (!notices) return readError ? [{ key: "load", title: "Could not load Flow." }] : [];
+
+  const { now, layout: { noConfig, local, missingRuns, stopped, late, down } } = notices;
+  const banners: Banner[] = [];
+  if (readError) banners.push({ key: "refresh", title: "Could not refresh Flow. Showing the last read." });
+  if (noConfig) banners.push({ key: "config", title: "Flow is not set up yet." });
+  if (local.length > 0) banners.push({ key: "local", title: `Could not read: ${local.map((part) => part === "stopped" ? "stop state" : part).join(", ")}.` });
+  if (missingRuns) banners.push({ key: "runs", title: "Some runs are unavailable. The readable runs are shown below." });
+
+  if (stopped) banners.push({ key: "stopped", title: "Flow is stopped", detail: <>
+    <span className={noticeAge}>{formatAge(now - stopped.ageSince)} ago</span>
+    {stopped.ignored !== null && <p>{plural(stopped.ignored, "event")} ignored while stopped.</p>}
+  </> });
+  if (late) banners.push({
+    key: "late", title: late.state === "stale" ? "Watchdog check is late" : "Watchdog check is missing",
+    detail: late.ageSince !== null && <span className={noticeAge}>Last check {formatAge(now - late.ageSince)} ago</span>,
+  });
+
+  for (const { name, state, ageSince, error } of down) banners.push({
+    key: `source:${name}`, title: `${sourceName(name)} ${state === "down" ? "is down" : "refused the token"}`, failed: true,
+    detail: <>
+      {ageSince !== null && <span className={noticeAge}>{formatAge(now - ageSince)} ago</span>}
+      {error && <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+        <span className={dataText}>{error}</span>
+        <Button size="sm" variant="outline" onClick={() => void copyText(error, "last error")}>Copy last error</Button>
+      </div>}
+    </>,
+  });
+  return banners;
+}
+
+export function Notices({ notices, readError }: { notices: FlowNotices | null; readError: boolean }) {
+  const banners = flowBanners(notices, readError);
+  const sources = notices?.layout.sources ?? [];
 
   return <>
-    {/* Ages stay readable in the banners without making the live region change every poll. */}
+    {/* Keep the region mounted and leave out ages that change every poll. */}
     <div role="status" aria-atomic="false" className="sr-only">
-      {refreshNotice && <span>{refreshNotice}</span>}
-      {configNotice && <span>{configNotice}</span>}
-      {localNotice && <span>{localNotice}</span>}
-      {runsNotice && <span>{runsNotice}</span>}
-      {stopped && <span>{stopTitle}</span>}
-      {late && <span>{watchdogTitle}</span>}
-      {sourceNotices.map(({ name, title }) => <span key={name}>{title}</span>)}
+      {banners.map(({ key, title }) => <span key={key}>{title}</span>)}
     </div>
     <div className="grid gap-4 empty:hidden">
-      {refreshNotice && <Notice>{refreshNotice}</Notice>}
-      {configNotice && <Notice>{configNotice}</Notice>}
-      {localNotice && <Notice>{localNotice}</Notice>}
-      {runsNotice && <Notice>{runsNotice}</Notice>}
-
-      {stopped && <Notice>
-        <strong>{stopTitle}</strong><span className={noticeAge}>{formatAge(now - stopped.ageSince)} ago</span>
-        {stopped.ignored !== null && <p>{plural(stopped.ignored, "event")} ignored while stopped.</p>}
-      </Notice>}
-      {late && <Notice>
-        <strong>{watchdogTitle}</strong>
-        {late.ageSince !== null && <span className={noticeAge}>Last check {formatAge(now - late.ageSince)} ago</span>}
-      </Notice>}
-
-      {sourceNotices.map(({ name, title, ageSince, error }) => <Notice key={name} failed>
-        <strong className="text-failed">{title}</strong>
-        {ageSince !== null && <span className={noticeAge}>{formatAge(now - ageSince)} ago</span>}
-        {error && <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
-          <span className={dataText}>{error}</span>
-          <Button size="sm" variant="outline" onClick={() => void copyText(error, "last error")}>Copy last error</Button>
-        </div>}
+      {banners.map(({ key, title, detail, failed }) => <Notice key={key} failed={failed}>
+        {detail !== undefined ? <strong className={failed ? "text-failed" : undefined}>{title}</strong> : title}
+        {detail}
       </Notice>)}
       {sources.length > 0 && <ul className="flex min-w-0 flex-wrap gap-2" aria-label="Sources">
         {sources.map((source) => <li key={source.name} className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground [overflow-wrap:anywhere]">

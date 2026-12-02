@@ -105,21 +105,53 @@ describe("closing tabs", () => {
     expect(notices).toEqual([]);
   });
 
-  it("sends one close when the same tab's × is pressed again while a close is in flight", async () => {
+  it("queues only one × close per tab while a different close runs", async () => {
     const started = deferred();
     const first = deferred();
-    const { app, writes, notices } = harness({ beforeClose: () => {
+    const { app, writes } = harness({ beforeClose: () => {
       started.resolve();
       return first.promise;
     } });
-    const closing = app.tabActions.closeTab("open");
+    const closing = app.tabActions.closeTab("older");
     await started.promise;
-    const duplicate = app.tabActions.closeTab("open");
+    const later = [app.tabActions.closeTab("next"), app.tabActions.closeTab("next")];
     first.resolve();
+    await Promise.all([closing, ...later]);
+
+    expect(writes.flatMap((op) => op.op === "close_tab" ? [op.chat] : [])).toEqual(["older", "next"]);
+  }, 1_000);
+
+  it("drops a × for the tab that ⌘W is closing even when the strip refresh fails", async () => {
+    const reading = deferred();
+    const strip = deferred();
+    const { app, writes } = harness({ beforeTabs: async () => {
+      reading.resolve();
+      await strip.promise;
+      throw new Error("strip unavailable");
+    } });
+    const closing = app.tabActions.closeTab();
+    await reading.promise;
+    const duplicate = app.tabActions.closeTab("open");
+    strip.resolve();
     await Promise.all([closing, duplicate]);
 
     expect(writes.flatMap((op) => op.op === "close_tab" ? [op.chat] : [])).toEqual(["open"]);
-    expect(notices).toEqual([]);
+  }, 1_000);
+
+  it("skips a queued × when an earlier queued ⌘W already removed that tab", async () => {
+    const started = deferred();
+    const first = deferred();
+    const { app, writes } = harness({ beforeClose: () => {
+      started.resolve();
+      return first.promise;
+    } });
+    const closing = app.tabActions.closeTab("older");
+    await started.promise;
+    const later = [app.tabActions.closeTab(), app.tabActions.closeTab("open")];
+    first.resolve();
+    await Promise.all([closing, ...later]);
+
+    expect(writes.flatMap((op) => op.op === "close_tab" ? [op.chat] : [])).toEqual(["older", "open"]);
   }, 1_000);
 
   it("lets a later close run after a strip read never settles", async () => {

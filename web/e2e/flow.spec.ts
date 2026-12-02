@@ -95,8 +95,15 @@ test("Flow shows the example state, ignores a stale read after Mark, and support
     const staleResponse = nextFlowRead(page);
     releaseRead();
     await (await staleResponse).finished();
-    // Window focus loss has no destination element. The real element-to-element move follows.
-    await undo.dispatchEvent("focusout", { relatedTarget: null });
+    // Headless WebKit cannot Cmd+Tab. Simulate the focus event and the unfocused document.
+    await undo.evaluate((button) => {
+      Object.defineProperty(document, "hasFocus", { configurable: true, value: () => false });
+      try {
+        button.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+      } finally {
+        Reflect.deleteProperty(document, "hasFocus");
+      }
+    });
     await page.clock.runFor(4_200);
     await expect.soft(undo).toBeFocused({ timeout: 1_000 });
     await expect(failed).toHaveCount(0);
@@ -132,6 +139,44 @@ test("Flow shows the example state, ignores a stale read after Mark, and support
   await handled.getByRole("button", { name: "Undo", exact: true }).click();
   await expect(failed).toBeVisible();
   await expect(handled).toHaveCount(0);
+
+  const markAgain = failed.getByRole("button", { name: "Mark as handled" });
+  await markAgain.focus();
+  await page.keyboard.press("Enter");
+  const undoAgain = page.getByRole("listitem").filter({ hasText: "EX-12 marked as handled." }).getByRole("button", { name: "Undo", exact: true });
+  await expect(undoAgain).toBeFocused({ timeout: 1_000 });
+  // Some browsers give an in-page blur on a non-focusable target no related element.
+  expect(await page.evaluate(() => document.hasFocus())).toBe(true);
+  await undoAgain.dispatchEvent("focusout", { relatedTarget: null });
+  await expect(undoAgain).toHaveCount(0, { timeout: 1_000 });
+});
+
+test("Flow keeps one live region from loading through failure and recovery", async ({ page }) => {
+  const { url } = await setupFlow(page, true);
+  let failRead!: () => void;
+  const held = new Promise<void>((resolve) => { failRead = resolve; });
+  await page.route("**/api/flow", async (route) => {
+    await held;
+    await route.fulfill({ status: 500, json: { error: "Flow read failed" } });
+  }, { times: 1 });
+
+  await page.goto(`${url.origin}/flow${url.hash}`);
+  const summary = page.getByRole("main").getByRole("status").and(page.locator('[aria-atomic="false"]'));
+  try {
+    await expect.soft(summary).toHaveCount(1, { timeout: 1_000 });
+    await summary.evaluateAll((regions) => { regions[0]?.setAttribute("data-initial-status", ""); });
+  } finally {
+    failRead();
+  }
+
+  await expect.soft(summary).toContainText("Could not load Flow.", { timeout: 1_000 });
+  await expect.soft(summary).toHaveAttribute("data-initial-status", "", { timeout: 1_000 });
+  const recovery = nextFlowRead(page);
+  await page.clock.runFor(6_300);
+  expect((await recovery).ok()).toBe(true);
+  await expect(summary).toContainText("Slack is down", { timeout: 1_000 });
+  await expect(summary).toHaveAttribute("data-initial-status", "", { timeout: 1_000 });
+  await expect(summary).not.toContainText("Could not load Flow.");
 });
 
 test("Flow announces a new notice without moving a held Mark button", async ({ page }) => {
@@ -178,6 +223,11 @@ test("Flow backs off failed refreshes and keeps a failed write visible on recove
     else await route.continue();
   });
   await page.route("**/api/flow/handled", (route) => route.fulfill({ status: 404, json: { error: "Not found" } }));
+  const reports: unknown[] = [];
+  await page.route("**/api/ui-error", (route) => {
+    reports.push(route.request().postDataJSON());
+    return route.continue();
+  });
 
   await page.goto(`${url.origin}/flow${url.hash}`);
   const failed = page.getByRole("list", { name: "Open entries" }).getByRole("listitem").filter({ hasText: "EX-12" });
@@ -193,6 +243,7 @@ test("Flow backs off failed refreshes and keeps a failed write visible on recove
   await expect(writeError).toBeVisible({ timeout: 1_000 });
   expect.soft(await mark.boundingBox()).toEqual(before);
   await expect.soft(writeError).toContainText("EX-12", { timeout: 1_000 });
+  await expect.poll(() => reports, { timeout: 1_000 }).toEqual([expect.objectContaining({ text: await writeError.textContent(), page: "/flow" })]);
 
   await page.mouse.move(1, 1);
   await page.getByRole("heading", { name: "Flow", exact: true }).focus();

@@ -2,6 +2,7 @@ import type { App } from "./app";
 import type { Tab, Tabs } from "./nav";
 
 const CLOSE_READ_TIMEOUT_MS = 5_000;
+const closeKey = (workspace: string, id: string) => JSON.stringify([workspace, id]);
 
 export class AppTabs {
   private closes: Promise<void> = Promise.resolve();
@@ -78,7 +79,7 @@ export class AppTabs {
     const tab = key ? this.stripTabs().find((t) => t.id === key) : undefined;
     if (key && (!workspace || !tab?.canHide)) return Promise.resolve();
     const explicit = workspace && tab ? { workspace, tab } : undefined;
-    const target = explicit ? JSON.stringify([explicit.workspace, explicit.tab.id]) : null;
+    const target = explicit ? closeKey(explicit.workspace, explicit.tab.id) : null;
     if (target && (this.closing === target || this.queuedExplicit.has(target))) return Promise.resolve();
     if (target) this.queuedExplicit.add(target);
 
@@ -99,7 +100,7 @@ export class AppTabs {
       ? strip.tabs.find((t) => t.pending === null && (explicit ? t.id === explicit.tab.id : t.session === this.app.openId))
       : explicit?.tab;
     if (!workspace || !tab?.canHide) return;
-    this.closing = JSON.stringify([workspace, tab.id]);
+    this.closing = closeKey(workspace, tab.id);
 
     const wasOpen = tab.session === this.app.openId;
     const seq = wasOpen && this.app.surface !== "flow" ? ++this.app.navSeq : this.app.navSeq;

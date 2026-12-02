@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { ApiError } from "../core/api";
 import type { FlowFeed } from "../core/flow-feed";
 import { changesLayout, type FlowNeed, type ReadView } from "../core/flow";
+import { shownErrors } from "./errors";
 
 const ROW_HOLD_MS = 5_000;
 
@@ -103,9 +104,9 @@ export function useFlow(feed: FlowFeed) {
             else toast.dismiss(id);
           }} onBlur={(event) => {
             if (!moveFocus) return;
-            // Sonner restores focus to the old element if it sees a blur with no destination.
-            if (!event.relatedTarget) event.stopPropagation();
-            else if (event.relatedTarget instanceof Element) toast.dismiss(id);
+            // On window blur, keep Undo focused instead of letting Sonner restore the old focus.
+            if (!event.relatedTarget && !document.hasFocus()) event.stopPropagation();
+            else toast.dismiss(id);
           }} onClick={() => void setHandled(need, false)}>Undo</button>,
         });
 
@@ -115,6 +116,7 @@ export function useFlow(feed: FlowFeed) {
     } catch (error) {
       if (!signal.aborted) {
         const message = writeFailure(error, need.issue_key ?? need.run_id);
+        shownErrors.report(message);
         lastWriteError.current = toast.error(<span role="alert" className="[overflow-wrap:anywhere]">{message}</span>, {
           duration: Infinity,
           cancel: { label: "Dismiss", onClick: () => title.current?.focus({ preventScroll: true }) },
