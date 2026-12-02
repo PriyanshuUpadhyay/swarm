@@ -258,8 +258,8 @@ impl Queue {
 
     pub(super) fn contend(&self, issue: &str) -> Result<Observer> {
         let port = port(BOARD_PORT)?;
-        let scratch = self.scratch.join("contender");
-        fs::create_dir(&scratch)?;
+        let scratch = self.scratch.join("contenders").join(path_id(issue)?);
+        fs::create_dir_all(&scratch)?;
         let token = self.provision(&scratch, port, "stage0-contender")?;
         let observer = Observer {
             client: Client::new(&api_url(port), Some(&token), None)?,
