@@ -135,7 +135,7 @@
   display: none;
   position: absolute;
   top: 6px;
-  right: 28px;
+  right: 128px; /* left of the floating pill ("Annotate · Esc" is about 112px wide at right 16px), so a reply at the top never sits under it */
   padding: 1px 8px;
   font: inherit;
   font-size: var(--text-xs);
