@@ -27,8 +27,8 @@ export function SectionNote({ children }: { children: ReactNode }) {
   return <p className="border-t border-border px-3 py-2.5 text-muted-foreground">{children}</p>;
 }
 
-export function Notice({ children, alert = false, failed = alert }: { children: ReactNode; alert?: boolean; failed?: boolean }) {
-  return <div role={alert ? "alert" : undefined} className={`flex min-w-0 items-start gap-2 rounded-lg border bg-surface px-3 py-2 [overflow-wrap:anywhere] ${failed ? "border-failed/35" : "border-border"}`}>
+function Notice({ children, failed = false }: { children: ReactNode; failed?: boolean }) {
+  return <div className={`flex min-w-0 items-start gap-2 rounded-lg border bg-surface px-3 py-2 [overflow-wrap:anywhere] ${failed ? "border-failed/35" : "border-border"}`}>
     <TriangleAlertIcon aria-hidden className={`mt-0.5 size-4 shrink-0 ${failed ? "text-failed" : "text-waiting"}`} />
     <div className="min-w-0">{children}</div>
   </div>;
@@ -37,37 +37,61 @@ export function Notice({ children, alert = false, failed = alert }: { children: 
 // The age always has its own line, so a longer value does not move the rows below.
 const noticeAge = "block whitespace-nowrap text-muted-foreground";
 
-export function Notices({ snapshot }: { snapshot: FlowSnapshot }) {
+export function Notices({ snapshot, readError }: { snapshot: FlowSnapshot | null; readError: boolean }) {
+  if (!snapshot) return readError && <div role="status"><Notice>Could not load Flow.</Notice></div>;
+
   const { stopped, sources, now_unix_secs: now } = snapshot;
   const { noConfig, local, missingRuns, late, down } = flowNotices(snapshot);
+  const refreshNotice = readError && "Could not refresh Flow. Showing the last read.";
+  const configNotice = noConfig && "Flow is not set up yet.";
+  const localNotice = local.length > 0 && `Could not read: ${local.map((part) => part === "stopped" ? "stop state" : part).join(", ")}.`;
+  const runsNotice = missingRuns && "Some runs are unavailable. The readable runs are shown below.";
+  const stopTitle = "Flow is stopped";
+  const watchdogTitle = late?.state === "stale" ? "Watchdog check is late" : "Watchdog check is missing";
+  const sourceNotices = down.map((source) => ({ ...source,
+    title: `${sourceName(source.name)} ${source.state === "down" ? "is down" : "refused the token"}`,
+  }));
 
   return <>
-    {noConfig && <Notice>Flow is not set up yet.</Notice>}
-    {local.length > 0 && <Notice>Could not read: {local.map((part) => part === "stopped" ? "stop state" : part).join(", ")}.</Notice>}
-    {missingRuns && <Notice>Some runs are unavailable. The readable runs are shown below.</Notice>}
+    {/* Ages stay readable in the banners without making the live region change every poll. */}
+    <div role="status" aria-atomic="false" className="sr-only">
+      {refreshNotice && <span>{refreshNotice}</span>}
+      {configNotice && <span>{configNotice}</span>}
+      {localNotice && <span>{localNotice}</span>}
+      {runsNotice && <span>{runsNotice}</span>}
+      {stopped && <span>{stopTitle}</span>}
+      {late && <span>{watchdogTitle}</span>}
+      {sourceNotices.map(({ name, title }) => <span key={name}>{title}</span>)}
+    </div>
+    <div className="grid gap-4 empty:hidden">
+      {refreshNotice && <Notice>{refreshNotice}</Notice>}
+      {configNotice && <Notice>{configNotice}</Notice>}
+      {localNotice && <Notice>{localNotice}</Notice>}
+      {runsNotice && <Notice>{runsNotice}</Notice>}
 
-    {stopped && <Notice>
-      <strong>Flow is stopped</strong><span aria-hidden className={noticeAge}>{formatAge(now - stopped.at_unix_secs)} ago</span>
-      {snapshot.events !== null && <p>{plural(snapshot.ignored_while_stopped, "event")} ignored while stopped.</p>}
-    </Notice>}
-    {late && <Notice>
-      <strong>{late.state === "stale" ? "Watchdog check is late" : "Watchdog check is missing"}</strong>
-      {late.last_check_unix_secs !== null && <span aria-hidden className={noticeAge}>Last check {formatAge(now - late.last_check_unix_secs)} ago</span>}
-    </Notice>}
+      {stopped && <Notice>
+        <strong>{stopTitle}</strong><span className={noticeAge}>{formatAge(now - stopped.at_unix_secs)} ago</span>
+        {snapshot.events !== null && <p>{plural(snapshot.ignored_while_stopped, "event")} ignored while stopped.</p>}
+      </Notice>}
+      {late && <Notice>
+        <strong>{watchdogTitle}</strong>
+        {late.last_check_unix_secs !== null && <span className={noticeAge}>Last check {formatAge(now - late.last_check_unix_secs)} ago</span>}
+      </Notice>}
 
-    {down.map((source) => <Notice key={source.name} failed>
-      <strong className="text-failed">{sourceName(source.name)} {source.state === "down" ? "is down" : "refused the token"}</strong>
-      {source.since_unix_secs !== null && <span aria-hidden className={noticeAge}>{formatAge(now - source.since_unix_secs)} ago</span>}
-      {source.last_error && <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
-        <span className={dataText}>{source.last_error}</span>
-        <Button size="sm" variant="outline" onClick={() => void copyText(source.last_error!, "last error")}>Copy last error</Button>
-      </div>}
-    </Notice>)}
-    {!!sources?.length && <ul className="flex min-w-0 flex-wrap gap-2" aria-label="Sources">
-      {sources.map((source) => <li key={source.name} className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground [overflow-wrap:anywhere]">
-        {sourceName(source.name)} · {words(source.state)}
-      </li>)}
-    </ul>}
+      {sourceNotices.map(({ name, title, since_unix_secs: since, last_error: error }) => <Notice key={name} failed>
+        <strong className="text-failed">{title}</strong>
+        {since !== null && <span className={noticeAge}>{formatAge(now - since)} ago</span>}
+        {error && <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+          <span className={dataText}>{error}</span>
+          <Button size="sm" variant="outline" onClick={() => void copyText(error, "last error")}>Copy last error</Button>
+        </div>}
+      </Notice>)}
+      {!!sources?.length && <ul className="flex min-w-0 flex-wrap gap-2" aria-label="Sources">
+        {sources.map((source) => <li key={source.name} className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground [overflow-wrap:anywhere]">
+          {sourceName(source.name)} · {words(source.state)}
+        </li>)}
+      </ul>}
+    </div>
   </>;
 }
 

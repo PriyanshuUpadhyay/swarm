@@ -16,7 +16,6 @@ function changesLayout(before: ReadView, after: ReadView) {
 
 export function useFlow(feed: FlowFeed) {
   const [view, setView] = useState<ReadView>({ snapshot: feed.snapshot, readError: feed.readError });
-  const [writeError, setWriteError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [rowsWaiting, setRowsWaiting] = useState(false);
   const lifetime = useRef<AbortController | null>(null);
@@ -28,6 +27,7 @@ export function useFlow(feed: FlowFeed) {
   const holdTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const pointer = useRef(false);
   const lastToast = useRef<string | number | undefined>(undefined);
+  const lastWriteError = useRef<string | number | undefined>(undefined);
 
   function clearWaiting() {
     clearTimeout(holdTimer.current);
@@ -71,6 +71,7 @@ export function useFlow(feed: FlowFeed) {
       clearTimeout(holdTimer.current);
       holdTimer.current = undefined;
       if (lastToast.current !== undefined) toast.dismiss(lastToast.current);
+      if (lastWriteError.current !== undefined) toast.dismiss(lastWriteError.current);
     };
   }, [feed]);
 
@@ -90,7 +91,7 @@ export function useFlow(feed: FlowFeed) {
     writing.current = true;
     clearWaiting();
     setBusy(need.id);
-    setWriteError(null);
+    if (lastWriteError.current !== undefined) toast.dismiss(lastWriteError.current);
 
     try {
       const next = await feed.setHandled({ id: need.id, handled }, signal);
@@ -107,32 +108,37 @@ export function useFlow(feed: FlowFeed) {
             if (!button || !moveFocus) return;
             if (document.activeElement === title.current) button.focus({ preventScroll: true });
             else toast.dismiss(id);
-          }} onBlur={() => { if (moveFocus) toast.dismiss(id); }}
-            onClick={() => void setHandled(need, false)}>Undo</button>,
+          }} onBlur={(event) => {
+            if (!moveFocus) return;
+            // Sonner restores focus to the old element if it sees a blur with no destination.
+            if (!event.relatedTarget) event.stopPropagation();
+            else if (event.relatedTarget instanceof Element) toast.dismiss(id);
+          }} onClick={() => void setHandled(need, false)}>Undo</button>,
         });
         lastToast.current = id;
       }
     } catch (error) {
-      if (!signal.aborted) setWriteError(writeFailure(error));
+      if (!signal.aborted) {
+        const message = writeFailure(error, need.issue_key ?? need.run_id);
+        lastWriteError.current = toast.error(<span role="alert" className="[overflow-wrap:anywhere]">{message}</span>, {
+          duration: Infinity,
+          cancel: { label: "Dismiss", onClick: () => title.current?.focus({ preventScroll: true }) },
+        });
+      }
     } finally {
       writing.current = false;
       if (!signal.aborted) setBusy(null);
     }
   }
 
-  function dismissWriteError() {
-    title.current?.focus({ preventScroll: true });
-    setWriteError(null);
-  }
-
-  return { ...view, writeError, busy, rowsWaiting, lists, title, holdRows, setHandled, dismissWriteError };
+  return { ...view, busy, rowsWaiting, lists, title, holdRows, setHandled };
 }
 
-function writeFailure(error: unknown) {
+function writeFailure(error: unknown, entry: string) {
   switch (error instanceof ApiError ? error.status : null) {
-    case 404: return "This entry no longer exists. Wait for the list to refresh.";
-    case 409: return "A newer run replaced this entry. It cannot be undone.";
-    case 503: return "The entries are busy. Try again in a moment.";
-    default: return "Could not save the change. Try again in a moment.";
+    case 404: return `${entry} no longer exists.`;
+    case 409: return `A newer run replaced ${entry}. This change cannot be made.`;
+    case 503: return `Could not save the change for ${entry}. Entries are busy. Try again in a moment.`;
+    default: return `Could not save the change for ${entry}. Try again in a moment.`;
   }
 }

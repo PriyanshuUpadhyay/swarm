@@ -93,6 +93,8 @@ test("Flow shows the example state, ignores a stale read after Mark, and support
     const staleResponse = nextFlowRead(page);
     releaseRead();
     await (await staleResponse).finished();
+    // Window focus loss has no destination element. The real element-to-element move follows.
+    await undo.dispatchEvent("focusout", { relatedTarget: null });
     await page.clock.runFor(4_200);
     await expect.soft(undo).toBeFocused({ timeout: 1_000 });
     await expect(failed).toHaveCount(0);
@@ -108,6 +110,7 @@ test("Flow shows the example state, ignores a stale read after Mark, and support
 
   await heldMark.hover();
   await heldMark.focus();
+  await expect(page.getByRole("button", { name: "Undo", exact: true })).toHaveCount(0, { timeout: 1_000 });
   const before = await heldMark.boundingBox();
   const nextPoll = nextFlowRead(page);
   await page.clock.runFor(1_000);
@@ -143,15 +146,20 @@ test("Flow announces a new notice without moving a held Mark button", async ({ p
     const poll = nextFlowRead(page);
     await page.clock.runFor(5_100);
     await (await poll).finished();
-    const stopped = page.getByRole("status").getByText("Flow is stopped", { exact: true });
+    const summary = page.getByRole("status").filter({ hasText: "Slack is down" });
+    const stopped = page.getByText("Flow is stopped", { exact: true }).and(page.locator("strong"));
     await expect.soft(page.getByRole("status").filter({ hasText: "Updates will show shortly" })).toBeVisible({ timeout: 1_000 });
     await expect.soft(stopped).toHaveCount(0);
     expect.soft(await mark.boundingBox()).toEqual(before);
 
     await page.mouse.move(1, 1);
     await expect(stopped).toBeVisible({ timeout: 1_000 });
-    expect(await stopped.evaluate((notice, prior) => notice.closest('[role="status"]') === prior, priorStatus)).toBe(true);
-    expect(await stopped.evaluate((notice) => !!(notice.compareDocumentPosition(document.querySelector("[data-flow-need-action]")!) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true);
+    expect.soft(await stopped.locator("..").ariaSnapshot()).toMatch(/ ago\b/);
+    expect.soft(await stopped.evaluate((title) => title.closest('[role="status"]'))).toBeNull();
+    await expect(summary).toContainText("Flow is stopped");
+    await expect.soft(summary).not.toContainText(/ ago\b/);
+    expect(await summary.evaluate((status, prior) => status === prior, priorStatus)).toBe(true);
+    expect(await stopped.evaluate((notice, target) => !!(notice.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_FOLLOWING), await mark.elementHandle())).toBe(true);
   } finally {
     rmSync(stopFile, { force: true });
   }
@@ -166,20 +174,30 @@ test("Flow backs off failed refreshes and keeps a failed write visible on recove
     if (read === 2 || read === 3) await route.fulfill({ status: 500, json: { error: "Flow read failed" } });
     else await route.continue();
   });
-  await page.route("**/api/flow/handled", (route) => route.fulfill({ status: 409, json: { error: "Superseded" } }));
+  await page.route("**/api/flow/handled", (route) => route.fulfill({ status: 404, json: { error: "Not found" } }));
 
   await page.goto(`${url.origin}/flow${url.hash}`);
   const failed = page.getByRole("list", { name: "Open entries" }).getByRole("listitem").filter({ hasText: "EX-12" });
-  await failed.getByRole("button", { name: "Mark as handled" }).click();
+  const mark = failed.getByRole("button", { name: "Mark as handled" });
+  await mark.hover();
+  const before = await mark.boundingBox();
+  const failedWrite = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/flow/handled", { timeout: 1_000 });
+  await mark.click();
+  expect((await failedWrite).status()).toBe(404);
+  await expect(mark).toBeEnabled({ timeout: 1_000 });
+  await page.clock.runFor(50);
+  const writeError = page.getByRole("alert");
+  await expect(writeError).toBeVisible({ timeout: 1_000 });
+  expect.soft(await mark.boundingBox()).toEqual(before);
+  await expect.soft(writeError).toContainText("EX-12", { timeout: 1_000 });
+
   await page.mouse.move(1, 1);
   await page.getByRole("heading", { name: "Flow", exact: true }).focus();
-  const writeError = page.getByRole("alert").filter({ hasText: "A newer run replaced this entry" });
-  await expect(writeError).toBeVisible();
 
   const firstFailure = nextFlowRead(page);
   await page.clock.runFor(5_000);
   expect((await firstFailure).status()).toBe(500);
-  const readError = page.getByText("Could not refresh Flow.", { exact: false });
+  const readError = page.getByRole("status").filter({ hasText: "Could not refresh Flow." });
   await expect(readError).toBeVisible();
 
   const secondFailure = nextFlowRead(page);
@@ -194,9 +212,20 @@ test("Flow backs off failed refreshes and keeps a failed write visible on recove
   expect((await recovery).ok()).toBe(true);
   await expect(readError).toHaveCount(0);
   await expect(writeError).toBeVisible({ timeout: 1_000 });
+  await expect.soft(writeError).not.toContainText("Wait for the list to refresh", { timeout: 1_000 });
   await expect(failed).toBeVisible();
-  await writeError.getByRole("button", { name: "Dismiss" }).click();
-  await expect(writeError).toHaveCount(0);
+  if (process.env.E2E_SHOTS) {
+    const shots = resolve(import.meta.dirname, "../../tmp/shots");
+    mkdirSync(shots, { recursive: true });
+    for (const [width, height] of [[1440, 900], [390, 844], [375, 812]]) {
+      await page.setViewportSize({ width, height });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+      await page.screenshot({ path: join(shots, `flow-write-error-${width}.png`), animations: "disabled", scale: "css" });
+    }
+  }
+  await page.getByRole("button", { name: "Dismiss", exact: true }).click();
+  await page.clock.runFor(300);
+  await expect(writeError).toHaveCount(0, { timeout: 1_000 });
 });
 
 test("the Flow link count refreshes while closed and again on open", async ({ page }) => {

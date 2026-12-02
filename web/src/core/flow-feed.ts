@@ -46,6 +46,7 @@ export class FlowFeed {
     if (!lifetime || lifetime.aborted || this.reading) return;
     if (open && !this.writing) {
       clearTimeout(this.timer);
+      // read reports request failures to subscribers and schedules the next poll.
       void this.read(lifetime);
     } else this.schedule(lifetime);
   }
