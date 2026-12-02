@@ -2,19 +2,9 @@ import { useEffect, useRef, useState, type HTMLAttributes } from "react";
 import { toast } from "sonner";
 import { ApiError } from "../core/api";
 import type { FlowFeed } from "../core/flow-feed";
-import { flowNoticeLayout, isOpenNeed, type FlowNeed, type FlowSnapshot } from "../core/flow";
+import { changesRows, flowNoticeLayout, type FlowNeed, type FlowSnapshot } from "../core/flow";
 
 const ROW_HOLD_MS = 5_000;
-
-function sameOrder<T>(a: T[] | null, b: T[] | null, same: (x: T, y: T) => boolean) {
-  return a === null || b === null ? a === b : a.length === b.length && a.every((item, i) => same(item, b[i]));
-}
-
-function changesRows(before: FlowSnapshot, after: FlowSnapshot) {
-  return !sameOrder(before.runs, after.runs, (a, b) => a.run_id === b.run_id)
-    || !sameOrder(before.needs, after.needs, (a, b) => a.id === b.id && isOpenNeed(a) === isOpenNeed(b))
-    || !sameOrder(before.events, after.events, (a, b) => a.source === b.source && a.delivery_id === b.delivery_id && a.at_unix_secs === b.at_unix_secs);
-}
 
 type ReadView = { snapshot: FlowSnapshot | null; readError: boolean };
 

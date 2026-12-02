@@ -45,6 +45,14 @@ fn error(status: StatusCode, message: &str) -> ApiError {
     (status, Json(json!({"error": message})))
 }
 
+fn error_with_retry_after(status: StatusCode, message: &str, retry_after: Duration) -> Response {
+    let mut response = error(status, message).into_response();
+    response
+        .headers_mut()
+        .insert(header::RETRY_AFTER, retry_after.as_secs().into());
+    response
+}
+
 struct Server {
     root: PathBuf,
     #[cfg(test)]

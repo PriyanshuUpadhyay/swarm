@@ -91,6 +91,7 @@ export class FlowFeed {
       const signal = AbortSignal.any([lifetime, AbortSignal.timeout(READ_TIMEOUT_MS)]);
       const next = await this.api.flow(signal);
       if (!current()) return;
+
       this.failures = 0;
       this.publish(next, "read");
     } catch {

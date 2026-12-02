@@ -1,15 +1,27 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { FlowSnapshot } from "../src/core/flow";
 
 const fixtures = resolve(import.meta.dirname, "../../paperclip-flow/tests/fixtures/state");
 
-test("Flow shows the example state, ignores a stale read after Mark, and supports Undo", async ({ page }) => {
-  test.setTimeout(30_000);
+async function setupFlow(page: Page, paused = false) {
   const url = new URL(process.env.SWARM_SERVE_URL!);
   const state = join(process.env.SWARM_E2E_HOME!, ".swarm", "flow");
   cpSync(fixtures, state, { recursive: true });
+  if (paused) {
+    const start = new Date("2026-12-02T12:00:00Z");
+    await page.clock.install({ time: start });
+    await page.clock.pauseAt(new Date(start.getTime() + 1_000));
+  } else await page.clock.install();
+  return { url, state };
+}
+
+const nextFlowRead = (page: Page) => page.waitForResponse((response) => new URL(response.url()).pathname === "/api/flow");
+
+test("Flow shows the example state, ignores a stale read after Mark, and supports Undo", async ({ page }) => {
+  test.setTimeout(30_000);
+  const { url, state } = await setupFlow(page);
 
   let reads = 0;
   let now = 0;
@@ -27,7 +39,6 @@ test("Flow shows the example state, ignores a stale read after Mark, and support
     await route.fulfill({ response });
   });
 
-  await page.clock.install();
   await page.setViewportSize({ width: 900, height: 900 });
   await page.goto(`${url.origin}/flow${url.hash}`);
   const runs = page.getByRole("region", { name: "Runs", exact: true });
@@ -79,7 +90,7 @@ test("Flow shows the example state, ignores a stale read after Mark, and support
     const undo = page.getByRole("button", { name: "Undo", exact: true });
     await expect(undo).toBeFocused({ timeout: 1_000 });
     await expect(failed).toHaveCount(0);
-    const staleResponse = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/flow");
+    const staleResponse = nextFlowRead(page);
     releaseRead();
     await (await staleResponse).finished();
     await page.clock.runFor(4_200);
@@ -98,7 +109,7 @@ test("Flow shows the example state, ignores a stale read after Mark, and support
   await heldMark.hover();
   await heldMark.focus();
   const before = await heldMark.boundingBox();
-  const nextPoll = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/flow");
+  const nextPoll = nextFlowRead(page);
   await page.clock.runFor(1_000);
   await (await nextPoll).finished();
   const waiting = page.getByRole("status").filter({ hasText: "Updates will show shortly" });
@@ -119,10 +130,7 @@ test("Flow shows the example state, ignores a stale read after Mark, and support
 
 test("Flow announces a new notice without moving a held Mark button", async ({ page }) => {
   test.setTimeout(15_000);
-  const url = new URL(process.env.SWARM_SERVE_URL!);
-  const state = join(process.env.SWARM_E2E_HOME!, ".swarm", "flow");
-  cpSync(fixtures, state, { recursive: true });
-  await page.clock.install();
+  const { url, state } = await setupFlow(page);
   await page.goto(`${url.origin}/flow${url.hash}`);
 
   const mark = page.getByRole("listitem").filter({ hasText: "EX-12" }).getByRole("button", { name: "Mark as handled" });
@@ -132,7 +140,7 @@ test("Flow announces a new notice without moving a held Mark button", async ({ p
   const stopFile = join(state, "stopped.json");
   writeFileSync(stopFile, JSON.stringify({ at_unix_secs: Math.floor(Date.now() / 1_000) }));
   try {
-    const poll = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/flow");
+    const poll = nextFlowRead(page);
     await page.clock.runFor(5_100);
     await (await poll).finished();
     const stopped = page.getByRole("status").getByText("Flow is stopped", { exact: true });
@@ -151,8 +159,7 @@ test("Flow announces a new notice without moving a held Mark button", async ({ p
 
 test("Flow backs off failed refreshes and keeps a failed write visible on recovery", async ({ page }) => {
   test.setTimeout(15_000);
-  const url = new URL(process.env.SWARM_SERVE_URL!);
-  cpSync(fixtures, join(process.env.SWARM_E2E_HOME!, ".swarm", "flow"), { recursive: true });
+  const { url } = await setupFlow(page, true);
   let reads = 0;
   await page.route("**/api/flow", async (route) => {
     const read = ++reads;
@@ -161,9 +168,6 @@ test("Flow backs off failed refreshes and keeps a failed write visible on recove
   });
   await page.route("**/api/flow/handled", (route) => route.fulfill({ status: 409, json: { error: "Superseded" } }));
 
-  const start = new Date("2026-12-02T12:00:00Z");
-  await page.clock.install({ time: start });
-  await page.clock.pauseAt(new Date(start.getTime() + 1_000));
   await page.goto(`${url.origin}/flow${url.hash}`);
   const failed = page.getByRole("list", { name: "Open entries" }).getByRole("listitem").filter({ hasText: "EX-12" });
   await failed.getByRole("button", { name: "Mark as handled" }).click();
@@ -172,21 +176,20 @@ test("Flow backs off failed refreshes and keeps a failed write visible on recove
   const writeError = page.getByRole("alert").filter({ hasText: "A newer run replaced this entry" });
   await expect(writeError).toBeVisible();
 
-  const nextPoll = () => page.waitForResponse((response) => new URL(response.url()).pathname === "/api/flow");
-  const firstFailure = nextPoll();
+  const firstFailure = nextFlowRead(page);
   await page.clock.runFor(5_000);
   expect((await firstFailure).status()).toBe(500);
   const readError = page.getByText("Could not refresh Flow.", { exact: false });
   await expect(readError).toBeVisible();
 
-  const secondFailure = nextPoll();
+  const secondFailure = nextFlowRead(page);
   await page.clock.runFor(6_300);
   expect((await secondFailure).status()).toBe(500);
   await page.clock.runFor(8_500);
   expect(reads).toBe(3);
   await expect(writeError).toBeVisible();
 
-  const recovery = nextPoll();
+  const recovery = nextFlowRead(page);
   await page.clock.runFor(4_500);
   expect((await recovery).ok()).toBe(true);
   await expect(readError).toHaveCount(0);
@@ -198,12 +201,7 @@ test("Flow backs off failed refreshes and keeps a failed write visible on recove
 
 test("the Flow link count refreshes while closed and again on open", async ({ page }) => {
   test.setTimeout(15_000);
-  const url = new URL(process.env.SWARM_SERVE_URL!);
-  const state = join(process.env.SWARM_E2E_HOME!, ".swarm", "flow");
-  cpSync(fixtures, state, { recursive: true });
-  const start = new Date("2026-12-02T12:00:00Z");
-  await page.clock.install({ time: start });
-  await page.clock.pauseAt(new Date(start.getTime() + 1_000));
+  const { url, state } = await setupFlow(page, true);
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(`${url.origin}/flow${url.hash}`);
 

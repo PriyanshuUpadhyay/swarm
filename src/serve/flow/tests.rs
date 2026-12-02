@@ -60,6 +60,7 @@ async fn flow_snapshot_filters_runs_and_projects_only_page_fields() {
         run["future_run_field"] = json!("not a page field");
         run["settled"]["future_settled_field"] = json!("not a page field");
     });
+
     change_json(&path.join("config.json"), |config| {
         config["paperclip_web_url"] = json!("http://127.0.0.1:3100");
         config["future_config_field"] = json!("not a page field");

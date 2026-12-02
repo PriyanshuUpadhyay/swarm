@@ -115,6 +115,7 @@ export class AppActions {
       .list()
       .filter((c) => c.palette !== false)
       .map((c) => ({ id: `action:${c.id}`, title: c.title, group: "action", shortcut: c.chord, disabledReason: c.phase ? `Comes in ${c.phase}` : c.disabledReason?.() ?? (c.when && !c.when() ? "Unavailable in this view" : null), run: () => { this.app.registry.run(c.id); } }));
+
     const open = this.app.shownChat();
     const chatAction = (id: string, title: string, run: (() => void) | string): PaletteItem => ({
       id: `chatAction:${id}`,
@@ -123,6 +124,7 @@ export class AppActions {
       disabledReason: typeof run === "string" ? `Comes in ${run}` : null,
       run: typeof run === "string" ? () => {} : run,
     });
+
     if (open)
       items.push(
         chatAction("closeTab", "Close Tab", () => void this.app.navigation.closeTab()),
@@ -132,6 +134,7 @@ export class AppActions {
       );
     items.push(chatAction("reopenChat", "Archived chats", () => this.app.life.openClosed()));
     if (open) items.push(chatAction("switchModel", "Switch model", () => this.app.life.openSwitchModel(open)));
+
     const sources = paletteSources(this.app.tree, this.app.snapshot);
     const chats: PaletteItem[] = [];
     const agents: PaletteItem[] = [];
@@ -141,6 +144,7 @@ export class AppActions {
       for (const c of w.chats) {
         const session = c.selection?.chat!;
         chats.push({ id: `chat:${session}`, title: c.title, subtitle: title, group: "chat", status: c.status, recency: recency(this.app.snapshot, session), run: () => this.app.navigation.openChat(session) });
+
         const info = this.app.snapshot?.sessions.find((s) => s.id === session);
         for (const a of this.app.snapshot?.agents[session] ?? [])
           if (info && a.alive && !isChair(a, info))
@@ -150,6 +154,7 @@ export class AppActions {
               subtitle: `${a.role} · ${c.title}`,
               group: "agent",
               status: paneStatus(a),
+
               run: () => {
                 this.app.navigation.openChat(session);
                 this.app.panes.focusPane(a.id);
@@ -157,6 +162,7 @@ export class AppActions {
             });
       }
     }
+
     // Shown only for a query, as the empty palette lists Recent and Actions.
     const prompts: PaletteItem[] = open
       ? this.app.composing.history(open).map((text, i) => ({
@@ -170,6 +176,7 @@ export class AppActions {
           },
         }))
       : [];
+
     return [...items, ...chats, ...agents, ...prompts];
   }
 
@@ -181,6 +188,7 @@ export class AppActions {
       const a = document.activeElement;
       return !!a && !a.closest("a, button, input, textarea, select, [contenteditable=true]") && a.closest('[data-testid="sidebar"]') !== null;
     };
+
     const tree = (id: string, title: string, chord: string, run: (e?: KeyboardEvent) => void): Command => ({
       id,
       title,
@@ -189,6 +197,7 @@ export class AppActions {
       when: () => !this.app.paletteOpen && inTree(),
       run,
     });
+
     const chat = () => this.app.shownChat() !== null;
     const cmds: Command[] = [
       { id: "chat.compose", title: "New Chat…", chord: "Meta+N", run: () => this.app.newChat.open() },
@@ -201,6 +210,7 @@ export class AppActions {
         run: (e) => void (e?.repeat || this.startChat()),
       },
       { id: "project.new", title: "New Project…", chord: "Shift+Meta+N", run: () => this.app.life.openProject("create") },
+
       { id: "workspace.next", title: "Next Workspace", chord: "Ctrl+Meta+ArrowDown", run: (e) => this.app.navigation.stepWorkspace(1, e) },
       { id: "workspace.prev", title: "Previous Workspace", chord: "Ctrl+Meta+ArrowUp", run: (e) => this.app.navigation.stepWorkspace(-1, e) },
       { id: "chat.next", title: "Next Chat", chord: "Shift+Meta+]", run: (e) => this.app.navigation.stepChat(1, e) },
@@ -208,6 +218,7 @@ export class AppActions {
       { id: "run.pick", title: "Pick a Model", chord: "Shift+Meta+M", palette: false, when: chat, run: (e) => { if (!e?.repeat) this.app.life.openSwitchModel(this.app.openId!); } },
       // nextFavorite ignores failed catalog reads; pickRun owns any switch failure.
       { id: "run.favorite", title: "Next Favourite Model", chord: "Ctrl+Meta+M", when: chat, run: (e) => { if (!e?.repeat) void this.app.life.nextFavorite(this.app.openId!); } },
+
       { id: "pane.zoom", title: "Zoom Pane", chord: "Shift+Meta+Enter", when: chat, run: () => this.app.panes.toggleZoom() },
       {
         id: "composer.focus",
@@ -220,12 +231,14 @@ export class AppActions {
         },
       },
     ];
+
     cmds.push(
       { id: "find.open", title: "Find", chord: "Meta+F", when: chat, run: () => this.app.reading.openFind() },
       { id: "chat.annotate", title: "Annotate Chat", chord: "Shift+Meta+A", when: chat, run: () => this.app.notes.toggleMode() },
       { id: "prompt.prev", title: "Previous Prompt", chord: "Ctrl+Alt+ArrowUp", when: chat, run: () => void window.dispatchEvent(new CustomEvent(PROMPT_JUMP, { detail: -1 })) },
       { id: "prompt.next", title: "Next Prompt", chord: "Ctrl+Alt+ArrowDown", when: chat, run: () => void window.dispatchEvent(new CustomEvent(PROMPT_JUMP, { detail: 1 })) },
       { id: "chat.blocked", title: "Next waiting chat", chord: "Ctrl+Meta+W", run: (e) => this.openBlocked(e) },
+
       {
         id: "chat.stop",
         title: "Stop the Chair",
@@ -236,6 +249,7 @@ export class AppActions {
         },
         run: () => void this.app.composing.interrupt(this.app.openId!),
       },
+
       { id: "palette", title: "Search", chord: "Meta+K", palette: false, run: () => this.setPalette(!this.app.paletteOpen) },
       { id: "palette.alt", title: "Search", chord: "Shift+Meta+P", palette: false, run: () => this.setPalette(!this.app.paletteOpen) },
       { id: "find.next", title: "Find Next", palette: false, chord: "Meta+G", when: chat, run: () => this.app.reading.stepFind(1) },
@@ -246,6 +260,7 @@ export class AppActions {
       { id: "recent.closed", title: "Reopen Closed Tab", chord: "Shift+Meta+T", run: () => this.app.navigation.reopenTab() },
       { id: "recent.prev", title: "Previous Recent Chat", palette: false, chord: "Ctrl+Tab", run: (e) => this.app.navigation.stepRecent(-1, e) },
       { id: "recent.next", title: "Next Recent Chat", palette: false, chord: "Ctrl+Shift+Tab", run: (e) => this.app.navigation.stepRecent(1, e) },
+
       tree("tree.down", "Select next row", "j", (e) => this.app.sidebar.moveSelection(1, e)),
       tree("tree.down2", "Select next row", "ArrowDown", (e) => this.app.sidebar.moveSelection(1, e)),
       tree("tree.up", "Select previous row", "k", (e) => this.app.sidebar.moveSelection(-1, e)),
@@ -257,6 +272,7 @@ export class AppActions {
       tree("tree.open", "Open", "Enter", (e) => this.app.sidebar.activate(e)),
       { ...tree("tree.unmark", "Clear selected chats", "Escape", () => this.app.sidebar.clearMarked()), when: () => !this.app.paletteOpen && inTree() && this.app.marked.size > 0 },
     );
+
     for (const d of ["left", "right", "up", "down"] as const)
       cmds.push({
         id: `pane.focus.${d}`,
@@ -266,6 +282,7 @@ export class AppActions {
         when: chat,
         run: () => this.app.panes.movePaneFocus(d),
       });
+
     for (let n = 1; n <= 9; n++)
       cmds.push({ id: `chat.${n}`, title: n === 9 ? "Last Chat" : `Chat ${n}`, chord: `Meta+${n}`, palette: false, run: (e) => this.app.navigation.pickChat(n, e) });
     return cmds;

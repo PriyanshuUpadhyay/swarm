@@ -85,13 +85,19 @@ pub(crate) fn string(value: Value) -> Option<String> {
     }
 }
 
+pub(crate) fn json_object(value: Value) -> Option<Map<String, Value>> {
+    match value {
+        Value::Object(fields) => Some(fields),
+        _ => None,
+    }
+}
+
 impl TryFrom<Value> for Entry {
     type Error = io::Error;
 
     fn try_from(value: Value) -> io::Result<Self> {
-        let Value::Object(mut fields) = value else {
-            return Err(invalid("needs-you entry is not a JSON object"));
-        };
+        let mut fields =
+            json_object(value).ok_or_else(|| invalid("needs-you entry is not a JSON object"))?;
         let entry = Self {
             id: take(&mut fields, "id", string)?,
             kind: take(&mut fields, "kind", string)?,

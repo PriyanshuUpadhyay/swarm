@@ -142,10 +142,7 @@ fn optional_json(path: &Path) -> io::Result<Option<Value>> {
 }
 
 fn object(value: Value) -> io::Result<Map<String, Value>> {
-    match value {
-        Value::Object(fields) => Ok(fields),
-        _ => Err(invalid_field()),
-    }
+    needs::json_object(value).ok_or_else(invalid_field)
 }
 
 fn optional<T>(
@@ -207,6 +204,7 @@ fn run_ids(state: &Path) -> io::Result<BTreeSet<String>> {
         let name = entry?.file_name();
         let path = Path::new(&name);
         let stem = path.file_stem().unwrap_or_default();
+
         let id = if runfile::is_settled(path) {
             Path::new(stem).file_stem().unwrap_or_default()
         } else if runfile::is_active(path) {
@@ -282,6 +280,7 @@ fn run_view(
         Some(mut fields) => {
             let outcome = take(&mut fields, "outcome", string)?;
             let at = take(&mut fields, "at_unix_secs", |v| v.as_u64())?;
+
             let view = json!({
                 "outcome": outcome,
                 "cause": take(&mut fields, "cause", string)?,
@@ -300,6 +299,7 @@ fn run_view(
     let link = config
         .zip(issue_key.as_deref())
         .and_then(|(config, key)| paperclip_link(&config.paperclip_web_url, key));
+
     Ok((
         start,
         settled_at,
@@ -357,6 +357,7 @@ fn valid_authority(authority: &str) -> bool {
         let Some((host, after)) = ip.split_once(']') else {
             return false;
         };
+
         let Some(port) = after
             .strip_prefix(':')
             .or_else(|| after.is_empty().then_some(""))
@@ -366,6 +367,7 @@ fn valid_authority(authority: &str) -> bool {
         (host.parse::<std::net::Ipv6Addr>().is_ok(), port)
     } else {
         let (host, port) = authority.split_once(':').unwrap_or((authority, ""));
+
         let valid_host = host.bytes().any(|b| b.is_ascii_alphanumeric())
             && host
                 .bytes()
@@ -445,6 +447,7 @@ fn read_sources(state: &Path) -> io::Result<Vec<Value>> {
                 "last_event_unix_secs": null, "last_error": null}),
                 );
             };
+
             let mut fields = object(record)?;
             Ok(json!({
                 "name": name,
@@ -507,7 +510,9 @@ fn read_events(state: &Path, stopped: Option<u64>) -> io::Result<EventRead> {
             "issue_id": optional(&mut fields, "issue_id", string)?,
             "error": optional(&mut fields, "error", string)?,
         }));
+
         read.rows.truncate(EVENT_LIMIT);
     }
+
     Ok(read)
 }

@@ -294,8 +294,10 @@ export class Lifecycle {
   async switchModel(old: string, provider: string, model: string | null, account: string | null, effort: string | null = null, carry: SwitchCarry = "file") {
     const running = this.state.handoffs[old];
     if (running && !isSettled(running.phase)) return;
+
     // The server's frames own canCancel.
     this.setHandoff({ old, phase: "preparing", canCancel: true, error: null, carry });
+
     try {
       const done = await this.api.post<{ session: string }>("/api/chat/continue", {
         old_session: old,
@@ -305,6 +307,7 @@ export class Lifecycle {
         ...(account ? { account } : {}),
         ...(effort ? { effort } : {}),
       });
+
       const { [old]: _, ...rest } = this.state.handoffs;
       this.set({ handoffs: rest, ...(this.state.switchModel === old ? { switchModel: null } : {}) });
       await this.app.refresh();

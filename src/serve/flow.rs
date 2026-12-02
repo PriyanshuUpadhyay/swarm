@@ -46,10 +46,14 @@ fn handled_error(failure: HandledError) -> Response {
     let (status, message) = match failure {
         HandledError::NotFound => (StatusCode::NOT_FOUND, "Needs-you entry not found"),
         HandledError::Superseded => (StatusCode::CONFLICT, "A newer run supersedes this entry"),
-        HandledError::LockTimeout => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Needs-you is busy. Try again.",
-        ),
+        HandledError::LockTimeout => {
+            return error_with_retry_after(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Needs-you is busy. Try again.",
+                Duration::from_secs(1),
+            );
+        }
+
         HandledError::Io(cause) => {
             eprintln!("swarm serve: could not read or write Needs-you entries: {cause}");
             (
@@ -58,13 +62,7 @@ fn handled_error(failure: HandledError) -> Response {
             )
         }
     };
-    let mut response = error(status, message).into_response();
-    if status == StatusCode::SERVICE_UNAVAILABLE {
-        response
-            .headers_mut()
-            .insert(header::RETRY_AFTER, 1u64.into());
-    }
-    response
+    error(status, message).into_response()
 }
 
 fn flow_clock(

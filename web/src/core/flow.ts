@@ -91,6 +91,16 @@ export type HandledRequest = { id: string; handled: boolean };
 export const isOpenNeed = (need: FlowNeed) => need.handled_unix_secs === null && need.newer_run_id === null;
 export const flowCount = (count: number) => count.toLocaleString("en-US");
 
+function sameOrder<T>(a: T[] | null, b: T[] | null, same: (x: T, y: T) => boolean) {
+  return a === null || b === null ? a === b : a.length === b.length && a.every((item, i) => same(item, b[i]));
+}
+
+export function changesRows(before: FlowSnapshot, after: FlowSnapshot) {
+  return !sameOrder(before.runs, after.runs, (a, b) => a.run_id === b.run_id)
+    || !sameOrder(before.needs, after.needs, (a, b) => a.id === b.id && isOpenNeed(a) === isOpenNeed(b))
+    || !sameOrder(before.events, after.events, (a, b) => a.source === b.source && a.delivery_id === b.delivery_id && a.at_unix_secs === b.at_unix_secs);
+}
+
 export function flowNotices(snapshot: FlowSnapshot) {
   const { config, unavailable, watchdog, sources } = snapshot;
   return {
