@@ -46,6 +46,7 @@ fn handled_error(failure: HandledError) -> Response {
     let (status, message) = match failure {
         HandledError::NotFound => (StatusCode::NOT_FOUND, "Needs-you entry not found"),
         HandledError::Superseded => (StatusCode::CONFLICT, "A newer run supersedes this entry"),
+        HandledError::WakeUnknown => (StatusCode::CONFLICT, "Only Resolve closes an unknown wake"),
         HandledError::LockTimeout => {
             return error_with_retry_after(
                 StatusCode::SERVICE_UNAVAILABLE,

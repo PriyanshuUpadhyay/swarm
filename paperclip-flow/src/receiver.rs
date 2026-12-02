@@ -7,18 +7,19 @@ mod journal;
 mod linear;
 mod slack;
 mod trigger;
+mod writer;
 
 #[cfg(test)]
 #[path = "../tests/common/mod.rs"]
 mod test_support;
 
 use crate::{
-    invalid, keychain, lock, paperclip, read_json,
+    invalid, keychain, lock, paperclip, read_json, resolve,
     runfile::{is_stopped, unix_secs},
 };
 use axum::{Router, routing::post};
 use health::Health;
-use journal::{Binding, Journal};
+use journal::Journal;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{
@@ -37,6 +38,7 @@ use tokio::{
     time::Instant,
 };
 use trigger::Trigger;
+use writer::{Record, RecordError, drain_resolutions, process_record};
 
 #[derive(Default)]
 pub struct Credentials {
@@ -77,6 +79,8 @@ impl Credentials {
 #[serde(deny_unknown_fields)]
 struct Config {
     routine_trigger_id: String,
+    #[serde(rename = "routine_id")]
+    _routine_id: Option<String>,
     paperclip_api_url: String,
     #[serde(default = "default_listen")]
     listen: SocketAddr,
@@ -109,6 +113,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             routine_trigger_id: String::new(),
+            _routine_id: None,
             paperclip_api_url: String::new(),
             listen: default_listen(),
             linear: None,
@@ -206,14 +211,14 @@ enum Action {
     Reply,
 }
 
-#[derive(PartialEq, Deserialize, Serialize)]
+#[derive(Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Filter {
     Pass,
     Deny,
 }
 
-#[derive(PartialEq, Deserialize, Serialize)]
+#[derive(Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum EventResult {
     RunStarted,
@@ -227,7 +232,7 @@ enum EventResult {
     WakeUnknown,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct Event {
     at_unix_secs: u64,
     source: Source,
@@ -306,80 +311,6 @@ fn slack_settings<'a>(
         token(secrets.slack_app_token.as_deref())?,
     ))
 }
-
-fn process_record(
-    state: &Path,
-    journal: &mut Journal,
-    mut event: Event,
-    trigger: Option<&Trigger>,
-    runtime: &Handle,
-    deadline: Instant,
-) -> Result<(), RecordError> {
-    if journal.has_delivery(&event) {
-        event.duplicate = true;
-        event.result = EventResult::Duplicate;
-    } else if event.verified && is_stopped(state) {
-        event.filter = None;
-        event.result = EventResult::IgnoredStopped;
-    } else if event.in_scope {
-        apply_binding(state, journal, &mut event, trigger, runtime, deadline)?;
-    }
-
-    journal.append(&event).map_err(RecordError::Journal)
-}
-
-fn apply_binding(
-    state: &Path,
-    journal: &mut Journal,
-    event: &mut Event,
-    trigger: Option<&Trigger>,
-    runtime: &Handle,
-    deadline: Instant,
-) -> Result<(), RecordError> {
-    match journal.binding(event) {
-        Some(Binding::Run { routine, issue }) => {
-            close::note(state, &issue, event, deadline).map_err(RecordError::Needs)?;
-            event.filter = Some(Filter::Pass);
-            event.result = EventResult::AddedToRun;
-            event.routine_run_id = Some(routine);
-            event.issue_id = Some(issue);
-        }
-
-        Some(Binding::Uncertain(_)) => {
-            event.filter = Some(Filter::Pass);
-            event.result = EventResult::WakeUnknown;
-            event.error = Some("previous wake outcome is unknown for this item".into());
-        }
-
-        None if event.filter == Some(Filter::Pass)
-            && matches!(event.action, Some(Action::Created | Action::LabelAdded)) =>
-        {
-            if let Some(trigger) = trigger {
-                event.result = EventResult::Waking;
-                journal.append(event).map_err(RecordError::Journal)?;
-
-                if is_stopped(state) {
-                    event.result = EventResult::IgnoredStopped;
-                } else {
-                    runtime.block_on(trigger.fire(event, deadline));
-                }
-            } else {
-                event.result = EventResult::WakeFailed;
-                event.error = Some("Paperclip routine credential missing".into());
-            }
-        }
-        None => (),
-    }
-
-    Ok(())
-}
-
-enum RecordError {
-    Journal(io::Error),
-    Needs(io::Error),
-}
-
-type Record = (Event, Instant, oneshot::Sender<io::Result<()>>);
 
 fn health_lock(health: &Mutex<Health>) -> io::Result<MutexGuard<'_, Health>> {
     health
@@ -465,7 +396,45 @@ impl Receiver {
         let writer_lease = Arc::clone(&lease);
         tokio::task::spawn_blocking(move || {
             let _lease = writer_lease;
-            while let Some((event, deadline, reply)) = records.blocking_recv() {
+            let refresh = Duration::from_secs(5);
+            let mut next_tick = Instant::now();
+            loop {
+                let record =
+                    match runtime.block_on(tokio::time::timeout_at(next_tick, records.recv())) {
+                        Ok(Some(record)) => Some(record),
+                        Ok(None) => break,
+                        Err(_) => None,
+                    };
+                if Instant::now() >= next_tick {
+                    next_tick = Instant::now() + refresh;
+                }
+                let drain_until = record.as_ref().map_or_else(
+                    || std::time::Instant::now() + lock::STATE_LOCK_WAIT,
+                    |(_, deadline, _)| deadline.into_std(),
+                );
+                match drain_resolutions(&state, &mut journal, drain_until) {
+                    Ok(()) => (),
+                    Err(RecordError::Needs(error)) => {
+                        eprintln!(
+                            "flow-receiver: wake resolution state unavailable ({})",
+                            error.kind()
+                        );
+                        if let Some((_, _, reply)) = record {
+                            let _ = reply.send(Err(error));
+                        }
+                        continue;
+                    }
+                    Err(RecordError::Journal(error)) => {
+                        eprintln!("flow-receiver: event journal unavailable; wake disabled");
+                        if let Some((_, _, reply)) = record {
+                            let _ = reply.send(Err(error));
+                        }
+                        break;
+                    }
+                }
+                let Some((event, deadline, reply)) = record else {
+                    continue;
+                };
                 if Instant::now() >= deadline {
                     let _ = reply.send(Err(io::ErrorKind::TimedOut.into()));
                     continue;

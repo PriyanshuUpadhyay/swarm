@@ -1,20 +1,51 @@
 use super::*;
-use axum::{Router, body::Bytes, extract::State as AxumState, http::HeaderMap, routing::post};
-use std::sync::Arc;
+use axum::{
+    Router,
+    body::Bytes,
+    extract::State as AxumState,
+    http::HeaderMap,
+    routing::{get, post},
+};
+use std::sync::{Arc, Mutex};
 
 pub(super) const BEARER: &str = "made-up-trigger-secret";
 
 pub(super) async fn trigger(state: &State) -> (Arc<AtomicUsize>, JoinHandle<()>) {
+    trigger_with_rows(state, Arc::default()).await
+}
+
+async fn trigger_with_rows(
+    state: &State,
+    rows: Arc<Mutex<Vec<Value>>>,
+) -> (Arc<AtomicUsize>, JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let path = state.path().join("receiver.json");
     let mut config: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     config["paperclip_api_url"] = json!(format!("http://{}", listener.local_addr().unwrap()));
+    config["routine_id"] = json!("example-routine");
     fs::write(path, config.to_string()).unwrap();
     let count = Arc::new(AtomicUsize::new(0));
     let app = Router::new()
         .route(
             "/api/routine-triggers/public/example-trigger/fire",
             post(fire),
+        )
+        .route(
+            "/api/health",
+            get(|| async { r#"{"deploymentMode":"local_trusted"}"# }),
+        )
+        .route(
+            "/api/routines/example-routine",
+            get(|| async {
+                r#"{"id":"example-routine","triggers":[{"publicId":"example-trigger"}]}"#
+            }),
+        )
+        .route(
+            "/api/routines/example-routine/runs",
+            get(move || {
+                let rows = serde_json::to_string(&*rows.lock().unwrap()).unwrap();
+                std::future::ready(rows)
+            }),
         )
         .with_state((state.path().to_path_buf(), Arc::clone(&count)));
     let handle = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -86,9 +117,16 @@ async fn one_durable_wake_per_item_across_redelivery_and_restart() {
 }
 
 #[tokio::test]
-async fn incomplete_wake_survives_restart_without_another_fire() {
+async fn incomplete_wake_stays_parked_until_a_verified_resolution() {
     let state = State::new();
-    let (calls, peer) = trigger(&state).await;
+    let rows = Arc::new(Mutex::new(vec![json!({
+        "id":"other-routine-run",
+        "idempotencyKey":OTHER_DELIVERY,
+        "triggerPayload":{"source":"linear","item_key":"linear:example-issue"},
+    })]));
+    let (calls, peer) = trigger_with_rows(&state, Arc::clone(&rows)).await;
+    let config: Value =
+        serde_json::from_slice(&fs::read(state.path().join("receiver.json")).unwrap()).unwrap();
     let line = include_str!("../fixtures/state/events.jsonl")
         .lines()
         .next()
@@ -96,6 +134,8 @@ async fn incomplete_wake_survives_restart_without_another_fire() {
     let mut event: Value = serde_json::from_str(line).unwrap();
     event["delivery_id"] = json!(DELIVERY);
     event["item_key"] = json!("linear:example-issue");
+    event["wake_paperclip_api_url"] = config["paperclip_api_url"].clone();
+    event["wake_routine_trigger_id"] = json!("example-trigger");
     fs::write(
         state.path().join("events.jsonl"),
         format!("{event}\n{{\"part"),
@@ -114,6 +154,50 @@ async fn incomplete_wake_survives_restart_without_another_fire() {
     assert_eq!(events[1]["delivery_id"], DELIVERY);
     assert_eq!(events[1]["result"], "wake_unknown");
     assert_eq!(events[2]["result"], "wake_unknown");
+    let id = format!("linear:{DELIVERY}:wake_unknown");
+    let entries = paperclip_flow::needs::list(state.path()).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["id"], id);
+    assert!(entries[0]["handled_unix_secs"].is_null());
+
+    let resolve = || {
+        let dir = state.path().to_path_buf();
+        let id = id.clone();
+        tokio::task::spawn_blocking(move || {
+            paperclip_flow::resolve::request(&dir, &id, paperclip_flow::resolve::Choice::NoRun)
+        })
+    };
+    assert!(resolve().await.unwrap().is_err());
+    let requests = state.path().join("wake-resolutions");
+    assert!(!requests.exists());
+
+    rows.lock().unwrap().clear();
+    resolve().await.unwrap().unwrap();
+    let request = requests.join(format!("linear-{DELIVERY}.json"));
+    let retry = fs::read(&request).unwrap();
+
+    let next = "e6318d78-fe6d-4ac1-b2f6-de7512b77c30";
+    assert_eq!(
+        deliver(&url, next, &issue("example-team"), SECRET).await,
+        200
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    let events = state.events();
+    assert_eq!(events[3]["delivery_id"], DELIVERY);
+    assert_eq!(events[3]["result"], "wake_failed");
+    assert_eq!(events.last().unwrap()["result"], "run_started");
+    assert!(!request.exists());
+    let entries = paperclip_flow::needs::list(state.path()).unwrap();
+    assert!(entries[0]["handled_unix_secs"].is_u64());
+
+    fs::write(&request, retry).unwrap();
+    assert_eq!(
+        deliver(&url, next, &issue("example-team"), SECRET).await,
+        200
+    );
+    assert!(!request.exists());
+    assert_eq!(state.events().len(), events.len() + 1);
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
     server.abort();
     peer.abort();
 }

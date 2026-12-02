@@ -42,6 +42,16 @@ impl Delivery {
         Self::new(source, delivery)
     }
 
+    #[cfg(feature = "receiver")]
+    pub(crate) fn run_id(&self) -> String {
+        format!("{}:{}", self.source, self.id)
+    }
+
+    #[cfg(feature = "receiver")]
+    pub(crate) fn entry_id(&self) -> String {
+        format!("{}:{}", self.run_id(), needs::WAKE_UNKNOWN)
+    }
+
     fn path(&self, state: &Path) -> PathBuf {
         state
             .join(DIR)
@@ -324,4 +334,64 @@ fn verified_offer(rows: &[Value], delivery: &Delivery, item: &str) -> Offer {
     } else {
         Offer::None
     })
+}
+
+#[cfg(feature = "receiver")]
+pub(crate) struct Request {
+    pub delivery: Delivery,
+    pub offer: Offer,
+    pub at: u64,
+    pub path: PathBuf,
+}
+
+#[cfg(feature = "receiver")]
+pub(crate) fn requests(state: &Path) -> io::Result<Vec<Request>> {
+    let files = match fs::read_dir(state.join(DIR)) {
+        Ok(files) => files,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut requests = Vec::new();
+    for file in files {
+        let file = file?;
+        let path = file.path();
+        if path.extension().is_none_or(|ext| ext != "json") || !file.file_type()?.is_file() {
+            continue;
+        }
+        let Some(record) = read_record(&path)? else {
+            continue;
+        };
+        let parse = || {
+            let delivery =
+                Delivery::new(record["source"].as_str()?, record["delivery_id"].as_str()?)?;
+            if delivery.path(state) != path {
+                return None;
+            }
+            let id = |name| {
+                paperclip::path_id(record[name].as_str()?)
+                    .ok()
+                    .map(str::to_owned)
+            };
+            let offer = match Choice::parse(record["choice"].as_str()?)? {
+                Choice::NoRun
+                    if record["routine_run_id"].is_null() && record["issue_id"].is_null() =>
+                {
+                    Offer::NoRun
+                }
+                Choice::NoRun => return None,
+                Choice::RunStarted => Offer::RunStarted {
+                    routine_run_id: id("routine_run_id")?,
+                    issue_id: id("issue_id")?,
+                },
+            };
+            Some(Request {
+                delivery,
+                offer,
+                at: record["at_unix_secs"].as_u64()?,
+                path: path.clone(),
+            })
+        };
+        requests.push(parse().ok_or_else(|| invalid("invalid wake resolution request"))?);
+    }
+    Ok(requests)
 }

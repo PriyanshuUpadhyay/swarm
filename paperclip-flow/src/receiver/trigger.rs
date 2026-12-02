@@ -2,7 +2,7 @@ use super::{
     Config, Event, EventResult,
     http::{client, response_json},
 };
-use crate::{invalid, paperclip::path_id};
+use crate::{invalid, paperclip::path_id, resolve};
 use reqwest::{Client, StatusCode, Url};
 use serde_json::json;
 use std::{error::Error, io, time::Duration};
@@ -17,6 +17,8 @@ pub(super) struct Trigger {
     client: Client,
     url: Url,
     bearer: String,
+    origin: String,
+    public_id: String,
 }
 
 impl Trigger {
@@ -35,7 +37,18 @@ impl Trigger {
             client: client()?,
             url,
             bearer: bearer.into(),
+            origin: config.paperclip_api_url.clone(),
+            public_id: config.routine_trigger_id.clone(),
         })
+    }
+
+    pub(super) fn mark_waking(&self, event: &mut Event) {
+        event
+            .extra
+            .insert(resolve::WAKE_ORIGIN.into(), json!(self.origin));
+        event
+            .extra
+            .insert(resolve::WAKE_TRIGGER.into(), json!(self.public_id));
     }
 
     pub(super) async fn fire(&self, event: &mut Event, deadline: Instant) {

@@ -1,5 +1,5 @@
 use super::{BAD_SIGNATURE_INTERVAL, Event, EventResult, Source};
-use crate::invalid;
+use crate::{invalid, needs, resolve};
 use std::{
     collections::{HashMap, HashSet},
     fs::{File, OpenOptions},
@@ -19,6 +19,9 @@ pub(super) struct Journal {
     seen: HashSet<Delivery>,
     last_bad_signature: Option<u64>,
     items: HashMap<String, Binding>,
+    unknown: HashMap<Delivery, Event>,
+    pending_needs: HashSet<Delivery>,
+    resolved: HashSet<Delivery>,
 }
 
 #[derive(Clone)]
@@ -42,6 +45,9 @@ impl Journal {
             seen: HashSet::new(),
             last_bad_signature: None,
             items: HashMap::new(),
+            unknown: HashMap::new(),
+            pending_needs: HashSet::new(),
+            resolved: HashSet::new(),
         };
         let Some(mut file) = file else {
             return Ok(journal);
@@ -89,6 +95,8 @@ impl Journal {
         for mut event in incomplete {
             event.result = EventResult::WakeUnknown;
             event.error = Some("wake outcome unknown after receiver restart".into());
+            event.extra.remove(resolve::WAKE_ORIGIN);
+            event.extra.remove(resolve::WAKE_TRIGGER);
             journal.append(&event)?;
         }
         Ok(journal)
@@ -137,6 +145,68 @@ impl Journal {
         self.apply(event)
     }
 
+    pub(super) fn flush_needs(&mut self, deadline: std::time::Instant) -> io::Result<()> {
+        while let Some(key) = self.pending_needs.iter().next().cloned() {
+            let event = &self.unknown[&key];
+            let delivery = resolve::Delivery::new(key.0.name(), &key.1)
+                .ok_or_else(|| invalid("unknown wake has invalid delivery"))?;
+            let entry = needs::Entry::new(
+                "",
+                &delivery.run_id(),
+                needs::WAKE_UNKNOWN,
+                "Paperclip did not confirm this wake",
+                event.at_unix_secs,
+            );
+            needs::upsert_until(&self.state, entry, deadline)?;
+            self.pending_needs.remove(&key);
+        }
+        Ok(())
+    }
+
+    pub(super) fn resolve(&mut self, request: &resolve::Request) -> io::Result<bool> {
+        let source = Source::try_from(request.delivery.source.clone())
+            .map_err(|_| invalid("invalid wake resolution source"))?;
+        let key = (source, request.delivery.id.clone());
+        if self.resolved.contains(&key) {
+            return Ok(true);
+        }
+        let Some(event) = self.unknown.get(&key) else {
+            return Ok(false);
+        };
+        if !matches!(self.binding(event), Some(Binding::Uncertain(ref current)) if *current == key)
+        {
+            return Ok(false);
+        }
+
+        let mut event = event.clone();
+        event.at_unix_secs = request.at;
+        match &request.offer {
+            resolve::Offer::NoRun => {
+                event.result = EventResult::WakeFailed;
+                event.error = Some("resolved by owner: no run started".into());
+            }
+            resolve::Offer::RunStarted {
+                routine_run_id,
+                issue_id,
+            } => {
+                event.result = EventResult::RunStarted;
+                event.routine_run_id = Some(routine_run_id.clone());
+                event.issue_id = Some(issue_id.clone());
+                event.error = None;
+            }
+            resolve::Offer::None => return Ok(false),
+        }
+        self.append(&event)?;
+        Ok(true)
+    }
+
+    fn mark_resolved(&mut self, key: Delivery) {
+        if self.unknown.remove(&key).is_some() {
+            self.pending_needs.remove(&key);
+            self.resolved.insert(key);
+        }
+    }
+
     fn apply(&mut self, event: &Event) -> io::Result<()> {
         let key = delivery_key(event);
         if event.verified != key.is_some() {
@@ -164,15 +234,25 @@ impl Journal {
                             .map(str::to_owned)
                             .ok_or_else(|| invalid("wake result has no valid linked ID"))
                     };
-                    Binding::Run {
+                    let binding = Binding::Run {
                         routine: run(event.routine_run_id.as_deref())?,
                         issue: run(event.issue_id.as_deref())?,
-                    }
+                    };
+                    self.mark_resolved(delivery);
+                    binding
                 } else {
                     Binding::Uncertain(delivery)
                 };
 
                 self.items.insert(item.clone(), binding);
+            }
+            EventResult::WakeUnknown => {
+                if let Some(key) = key
+                    && matches!(self.binding(event), Some(Binding::Uncertain(current)) if current == key)
+                {
+                    self.pending_needs.insert(key.clone());
+                    self.unknown.insert(key, event.clone());
+                }
             }
             EventResult::WakeFailed | EventResult::IgnoredStopped => {
                 if let Some(item) = &event.item_key
@@ -180,6 +260,9 @@ impl Journal {
                     && Some(reserved) == key.as_ref()
                 {
                     self.items.remove(item);
+                    if let Some(key) = key {
+                        self.mark_resolved(key);
+                    }
                 }
             }
             _ => (),

@@ -178,6 +178,7 @@ pub(crate) fn upsert_until(state: &Path, mut entry: Entry, deadline: Instant) ->
 pub enum HandledError {
     NotFound,
     Superseded,
+    WakeUnknown,
     LockTimeout,
     Io(io::Error),
 }
@@ -187,6 +188,7 @@ impl fmt::Display for HandledError {
         match self {
             Self::NotFound => f.write_str("needs-you entry not found"),
             Self::Superseded => f.write_str("a newer run supersedes this entry"),
+            Self::WakeUnknown => f.write_str("only Resolve closes an unknown wake"),
             Self::LockTimeout => f.write_str("needs-you lock timed out"),
             Self::Io(error) => error.fmt(f),
         }
@@ -215,12 +217,30 @@ pub fn set_handled(state: &Path, id: &str, handled: bool, now: u64) -> Result<()
         .iter_mut()
         .find(|entry| entry.id == id)
         .ok_or(HandledError::NotFound)?;
+    if entry.kind == WAKE_UNKNOWN {
+        return Err(HandledError::WakeUnknown);
+    }
     if !handled && entry.newer_run_id.is_some() {
         return Err(HandledError::Superseded);
     }
     if handled != entry.handled_unix_secs.is_some() {
         entry.handled_unix_secs = handled.then_some(now);
         write_entries(state, entries).map_err(HandledError::Io)?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "receiver")]
+pub(crate) fn complete_wake(state: &Path, id: &str, deadline: Instant) -> io::Result<()> {
+    let _lock = lock_state(state, deadline)?;
+    let mut entries = read_entries(state)?;
+    let entry = entries
+        .iter_mut()
+        .find(|entry| entry.id == id && entry.kind == WAKE_UNKNOWN)
+        .ok_or_else(|| invalid("unknown wake entry not found"))?;
+    if entry.handled_unix_secs.is_none() {
+        entry.handled_unix_secs = Some(unix_secs());
+        write_entries(state, entries)?;
     }
     Ok(())
 }
