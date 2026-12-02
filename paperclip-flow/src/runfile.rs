@@ -334,7 +334,7 @@ impl LockedRun {
     }
 }
 
-fn read_record(path: &Path) -> io::Result<Option<Value>> {
+pub(crate) fn read_record(path: &Path) -> io::Result<Option<Value>> {
     match read_json(path) {
         Ok(value) if value.is_object() => Ok(Some(value)),
         Ok(_) => Err(invalid(INVALID_RUN_FILE)),

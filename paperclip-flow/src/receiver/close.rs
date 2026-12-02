@@ -1,5 +1,8 @@
 use super::{Action, Event};
-use crate::{invalid, lock, needs, paperclip::path_id, read_json, runfile};
+use crate::{
+    INVALID_RUN_FILE, invalid, lock, needs,
+    runfile::{self, RunFile, field},
+};
 use serde_json::Value;
 use std::{
     fs, io,
@@ -45,14 +48,18 @@ pub(super) fn note(state: &Path, issue: &str, event: &Event, deadline: Instant) 
 
     let _run_lock = lock::exclusive(&path.with_extension("lock"), deadline.into_std())?;
     if let Some((_, record)) = working_run(&path, issue)? {
-        let run_id = record["run_id"]
-            .as_str()
-            .and_then(|id| path_id(id).ok())
-            .filter(|id| path.file_stem().and_then(|name| name.to_str()) == Some(*id))
-            .ok_or_else(|| invalid("working run ID does not match its file"))?;
-        let mut entry =
-            needs::Entry::new(issue, run_id, "source_closed", cause, event.at_unix_secs);
-        entry.issue_key = record["issue_key"].as_str().map(str::to_owned);
+        let run = RunFile::from_json(&record)?;
+        if runfile::path(state, &run.run_id)? != path {
+            return Err(invalid(INVALID_RUN_FILE));
+        }
+        let mut entry = needs::Entry::new(
+            &run.issue_id,
+            &run.run_id,
+            "source_closed",
+            cause,
+            event.at_unix_secs,
+        );
+        entry.issue_key = record[field::ISSUE_KEY].as_str().map(str::to_owned);
         needs::upsert_until(state, entry, deadline.into_std())?;
     }
     Ok(())
@@ -63,19 +70,14 @@ fn working_run(path: &Path, issue: &str) -> io::Result<Option<(u64, Value)>> {
         return Ok(None);
     }
 
-    let record = match read_json(path) {
-        Ok(record) => record,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
+    let Some(record) = runfile::read_record(path)? else {
+        return Ok(None);
     };
-
-    if record["issue_id"].as_str() == Some(issue)
-        && record.get("settled").is_some_and(Value::is_null)
-    {
-        Ok(record["cmd_started_unix_secs"]
-            .as_u64()
-            .map(|start| (start, record)))
-    } else {
-        Ok(None)
+    if record[field::ISSUE_ID] != issue || !record.get(field::SETTLED).is_some_and(Value::is_null) {
+        return Ok(None);
     }
+
+    Ok(record[field::CMD_STARTED]
+        .as_u64()
+        .map(|start| (start, record)))
 }

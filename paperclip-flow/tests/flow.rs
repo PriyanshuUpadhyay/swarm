@@ -1,3 +1,4 @@
+use common::TempDir;
 use paperclip_flow::{
     cli, group, needs,
     paperclip::{BOARD_KEY_ENV, adapter_env, issue},
@@ -8,19 +9,19 @@ use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
-    path::{Path, PathBuf},
+    path::Path,
     process::{Child, Command, ExitStatus, Stdio},
-    sync::atomic::{AtomicUsize, Ordering},
     thread,
     time::{Duration, Instant},
 };
+
+mod common;
 
 #[path = "flow/watchdog_identity.rs"]
 mod watchdog_identity;
 #[path = "flow/wrapper.rs"]
 mod wrapper;
 
-static COUNTER: AtomicUsize = AtomicUsize::new(0);
 const WRAP: &str = env!("CARGO_BIN_EXE_flow-wrap");
 const WATCHDOG: &str = env!("CARGO_BIN_EXE_flow-watchdog");
 const AGENT: &str = "agent-A";
@@ -35,17 +36,11 @@ const RUN_READ_FAILS: &str = "run-read-fails";
 const ISSUE_READ_FAILS: &str = "issue-read-fails";
 const UNREADABLE_ISSUE: &str = "unreadable-issue";
 
-struct State(PathBuf);
+struct State(TempDir);
 
 impl State {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "pcflow-{}-{}",
-            std::process::id(),
-            COUNTER.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        Self(TempDir::new())
     }
 
     fn configured() -> Self {
@@ -65,13 +60,7 @@ impl State {
     }
 
     fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for State {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        self.0.path()
     }
 }
 
