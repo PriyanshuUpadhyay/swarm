@@ -185,7 +185,7 @@ export class Lifecycle {
       }
       if (archive) {
         await this.api.action("/api/sessions/archive", { ids: sessions });
-        this.app.navigation.rememberArchived(sessions);
+        this.app.tabActions.rememberArchived(sessions);
         for (const session of sessions) this.app.leaveChat(session);
       }
     };

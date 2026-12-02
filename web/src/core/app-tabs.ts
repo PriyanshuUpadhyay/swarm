@@ -5,6 +5,8 @@ const CLOSE_READ_TIMEOUT_MS = 5_000;
 
 export class AppTabs {
   private closes: Promise<void> = Promise.resolve();
+  private readonly queuedExplicit = new Set<string>();
+  private closing: string | null = null;
 
   constructor(private readonly app: App) {}
 
@@ -73,10 +75,17 @@ export class AppTabs {
     if (this.app.surface === "flow") return Promise.resolve();
 
     const workspace = this.app.workspace;
-    const tab = key ? this.stripTabs().find((tab) => tab.id === key) : undefined;
+    const tab = key ? this.stripTabs().find((t) => t.id === key) : undefined;
     if (key && (!workspace || !tab?.canHide)) return Promise.resolve();
     const explicit = workspace && tab ? { workspace, tab } : undefined;
-    const run = this.closes.then(() => this.closeTabNow(explicit));
+    const target = explicit ? JSON.stringify([explicit.workspace, explicit.tab.id]) : null;
+    if (target && (this.closing === target || this.queuedExplicit.has(target))) return Promise.resolve();
+    if (target) this.queuedExplicit.add(target);
+
+    const run = this.closes.then(() => this.closeTabNow(explicit)).finally(() => {
+      this.closing = null;
+      if (target) this.queuedExplicit.delete(target);
+    });
     this.closes = run.catch(() => {});
     return run;
   }
@@ -85,8 +94,12 @@ export class AppTabs {
     // Repeated shortcuts follow the visible tab. An explicit × keeps its own target.
     if (!explicit && this.app.surface === "flow") return;
     const workspace = explicit?.workspace ?? this.app.workspace;
-    const tab = explicit?.tab ?? this.stripTabs().find((tab) => tab.session === this.app.openId);
+    const strip = this.app.tabs;
+    const tab = strip && strip.workspace === workspace
+      ? strip.tabs.find((t) => t.pending === null && (explicit ? t.id === explicit.tab.id : t.session === this.app.openId))
+      : explicit?.tab;
     if (!workspace || !tab?.canHide) return;
+    this.closing = JSON.stringify([workspace, tab.id]);
 
     const wasOpen = tab.session === this.app.openId;
     const seq = wasOpen && this.app.surface !== "flow" ? ++this.app.navSeq : this.app.navSeq;
@@ -107,6 +120,19 @@ export class AppTabs {
     } finally {
       clearTimeout(timer);
     }
-    this.app.navigation.finishTabClose(workspace, tab.session, seq, next);
+    this.finishTabClose(workspace, tab.session, seq, next);
+  }
+
+  private finishTabClose(workspace: string, session: string, seq: number, next: Tabs | null) {
+    if (this.app.openId !== session || this.app.workspace !== workspace) return;
+    const keepSurface = this.app.surface === "flow";
+    if (seq !== this.app.navSeq && !keepSurface) return;
+    if (next) this.app.tabs = next;
+    if (next?.selectedChat) return this.app.navigation.openChat(next.selectedChat, undefined, { keepSurface });
+
+    if (keepSurface) this.app.replacedBehindFlow ??= session;
+    this.app.panes.leavePanes("");
+    this.app.openId = null;
+    this.app.notify();
   }
 }

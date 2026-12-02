@@ -127,7 +127,7 @@ export class AppActions {
 
     if (open)
       items.push(
-        chatAction("closeTab", "Close Tab", () => void this.app.navigation.closeTab()),
+        chatAction("closeTab", "Close Tab", () => void this.app.tabActions.closeTab()),
         chatAction("endChat", "End chat", () => void this.app.life.endChat(open, false)),
         { ...chatAction("archiveChat", "Archive chat", () => void this.app.life.endChat(open, true)), shortcut: "Shift+Meta+W" },
         chatAction("renameChat", "Rename chat", () => this.renameChat(open)),
@@ -213,8 +213,8 @@ export class AppActions {
 
       { id: "workspace.next", title: "Next Workspace", chord: "Ctrl+Meta+ArrowDown", run: (e) => this.app.navigation.stepWorkspace(1, e) },
       { id: "workspace.prev", title: "Previous Workspace", chord: "Ctrl+Meta+ArrowUp", run: (e) => this.app.navigation.stepWorkspace(-1, e) },
-      { id: "chat.next", title: "Next Chat", chord: "Shift+Meta+]", run: (e) => this.app.navigation.stepChat(1, e) },
-      { id: "chat.prev", title: "Previous Chat", chord: "Shift+Meta+[", run: (e) => this.app.navigation.stepChat(-1, e) },
+      { id: "chat.next", title: "Next Chat", chord: "Shift+Meta+]", run: (e) => this.app.tabActions.stepChat(1, e) },
+      { id: "chat.prev", title: "Previous Chat", chord: "Shift+Meta+[", run: (e) => this.app.tabActions.stepChat(-1, e) },
       { id: "run.pick", title: "Pick a Model", chord: "Shift+Meta+M", palette: false, when: chat, run: (e) => { if (!e?.repeat) this.app.life.openSwitchModel(this.app.openId!); } },
       // nextFavorite ignores failed catalog reads; pickRun owns any switch failure.
       { id: "run.favorite", title: "Next Favourite Model", chord: "Ctrl+Meta+M", when: chat, run: (e) => { if (!e?.repeat) void this.app.life.nextFavorite(this.app.openId!); } },
@@ -254,12 +254,12 @@ export class AppActions {
       { id: "palette.alt", title: "Search", chord: "Shift+Meta+P", palette: false, run: () => this.setPalette(!this.app.paletteOpen) },
       { id: "find.next", title: "Find Next", palette: false, chord: "Meta+G", when: chat, run: () => this.app.reading.stepFind(1) },
       { id: "find.prev", title: "Find Previous", palette: false, chord: "Shift+Meta+G", when: chat, run: () => this.app.reading.stepFind(-1) },
-      { id: "tab.close", title: "Close Tab", palette: false, chord: "Meta+W", run: () => void this.app.navigation.closeTab() },
+      { id: "tab.close", title: "Close Tab", palette: false, chord: "Meta+W", run: () => void this.app.tabActions.closeTab() },
       // The palette lists Archive chat with this key, so the command stays out of it.
       { id: "chat.archive", title: "Archive Chat", chord: "Shift+Meta+W", palette: false, when: chat, run: (e) => void (e?.repeat || this.app.life.endChat(this.app.openId!, true)) },
-      { id: "recent.closed", title: "Reopen Closed Tab", chord: "Shift+Meta+T", run: () => this.app.navigation.reopenTab() },
-      { id: "recent.prev", title: "Previous Recent Chat", palette: false, chord: "Ctrl+Tab", run: (e) => this.app.navigation.stepRecent(-1, e) },
-      { id: "recent.next", title: "Next Recent Chat", palette: false, chord: "Ctrl+Shift+Tab", run: (e) => this.app.navigation.stepRecent(1, e) },
+      { id: "recent.closed", title: "Reopen Closed Tab", chord: "Shift+Meta+T", run: () => this.app.tabActions.reopenTab() },
+      { id: "recent.prev", title: "Previous Recent Chat", palette: false, chord: "Ctrl+Tab", run: (e) => this.app.tabActions.stepRecent(-1, e) },
+      { id: "recent.next", title: "Next Recent Chat", palette: false, chord: "Ctrl+Shift+Tab", run: (e) => this.app.tabActions.stepRecent(1, e) },
 
       tree("tree.down", "Select next row", "j", (e) => this.app.sidebar.moveSelection(1, e)),
       tree("tree.down2", "Select next row", "ArrowDown", (e) => this.app.sidebar.moveSelection(1, e)),
@@ -284,7 +284,7 @@ export class AppActions {
       });
 
     for (let n = 1; n <= 9; n++)
-      cmds.push({ id: `chat.${n}`, title: n === 9 ? "Last Chat" : `Chat ${n}`, chord: `Meta+${n}`, palette: false, run: (e) => this.app.navigation.pickChat(n, e) });
+      cmds.push({ id: `chat.${n}`, title: n === 9 ? "Last Chat" : `Chat ${n}`, chord: `Meta+${n}`, palette: false, run: (e) => this.app.tabActions.pickChat(n, e) });
     return cmds;
   }
 }

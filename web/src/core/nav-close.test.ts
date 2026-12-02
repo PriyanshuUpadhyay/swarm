@@ -50,6 +50,7 @@ function harness(options: { live?: boolean; beforeClose?: () => Promise<void>; b
     tabs = { ...tabs, tabs: remaining, selectedChat: tabs.selectedChat === session ? remaining.at(-1)?.session ?? null : tabs.selectedChat };
   };
   const api = {
+    post: vi.fn(),
     snapshot: async () => snapshot,
     tree: async () => tree(),
     tabs: async () => {
@@ -94,7 +95,7 @@ describe("closing tabs", () => {
   it("runs two fast closes in order and finds the newly open tab for the second press", async () => {
     const first = deferred();
     const { app, writes, notices } = harness({ beforeClose: () => first.promise });
-    const closing = [app.closeTab(), app.closeTab()];
+    const closing = [app.tabActions.closeTab(), app.tabActions.closeTab()];
     await vi.waitFor(() => expect(writes.filter((op) => op.op === "close_tab")).toHaveLength(1));
     first.resolve();
     await Promise.all(closing);
@@ -104,12 +105,29 @@ describe("closing tabs", () => {
     expect(notices).toEqual([]);
   });
 
+  it("sends one close when the same tab's × is pressed again while a close is in flight", async () => {
+    const started = deferred();
+    const first = deferred();
+    const { app, writes, notices } = harness({ beforeClose: () => {
+      started.resolve();
+      return first.promise;
+    } });
+    const closing = app.tabActions.closeTab("open");
+    await started.promise;
+    const duplicate = app.tabActions.closeTab("open");
+    first.resolve();
+    await Promise.all([closing, duplicate]);
+
+    expect(writes.flatMap((op) => op.op === "close_tab" ? [op.chat] : [])).toEqual(["open"]);
+    expect(notices).toEqual([]);
+  }, 1_000);
+
   it("lets a later close run after a strip read never settles", async () => {
     vi.useFakeTimers();
     try {
       const { app, writes } = harness({ beforeTabs: () => new Promise(() => {}) });
       const settled = vi.fn();
-      const closing = Promise.all([app.closeTab(), app.closeTab("next")]).then(settled);
+      const closing = Promise.all([app.tabActions.closeTab(), app.tabActions.closeTab("next")]).then(settled);
       await vi.advanceTimersByTimeAsync(4999);
       expect(writes.filter((op) => op.op === "close_tab")).toHaveLength(1);
       expect(settled).not.toHaveBeenCalled();
@@ -122,10 +140,10 @@ describe("closing tabs", () => {
     }
   });
 
-  it("finishes an explicit close queued before Flow opened", async () => {
+  it("runs only explicit closes queued before Flow opened", async () => {
     const first = deferred();
     const { app, writes } = harness({ beforeClose: () => first.promise });
-    const closing = [app.closeTab("older"), app.closeTab("next")];
+    const closing = [app.tabActions.closeTab("older"), app.tabActions.closeTab(), app.tabActions.closeTab("next")];
     app.navigation.showFlow();
     first.resolve();
     await Promise.all(closing);
@@ -133,38 +151,72 @@ describe("closing tabs", () => {
     expect(writes.flatMap((op) => op.op === "close_tab" ? [op.chat] : [])).toEqual(["older", "next"]);
     expect(app.surface).toBe("flow");
     expect(app.openId).toBe("open");
-  });
+  }, 1_000);
+
+  it("leaves a completed handoff behind Flow when an older tab close finishes", async () => {
+    const reading = deferred();
+    const strip = deferred();
+    const { app } = harness({ beforeTabs: () => {
+      reading.resolve();
+      return strip.promise;
+    } });
+    vi.spyOn(app.api, "post").mockResolvedValue({ session: "older" });
+    vi.spyOn(app, "refresh").mockResolvedValue(undefined);
+
+    const closing = app.tabActions.closeTab("open");
+    app.navigation.showFlow();
+    await reading.promise;
+    expect(await app.life.switchModel("open", "codex", "gpt-5", null)).toBe(true);
+    expect(app.openId).toBe("older");
+    strip.resolve();
+    await closing;
+
+    expect(app.surface).toBe("flow");
+    expect(app.openId).toBe("older");
+  }, 1_000);
 
   it("leaves the nav sequence unchanged when a background tab closes", async () => {
     const { app } = harness();
     const seq = app.navSeq;
-    await app.closeTab("older");
+    await app.tabActions.closeTab("older");
     expect(app.navSeq).toBe(seq);
     expect(app.openId).toBe("open");
     expect(app.closedTabs).toEqual(["older"]);
   });
 
-  it("closes a failed start then the composer, without closing the chat behind Flow", async () => {
+  it("closes a failed start then the composer while Flow is on screen", async () => {
     const { app, writes } = harness();
     app.navigation.showFlow();
     const start = { id: "s1", cwd: workspace, place: { kind: "here" as const }, from: workspace, title: "New chat", prompt: "", run: { role: "chat", run: null }, steps: [], workspace: null, branch: null, setup: null, error: "failed", queued: [], draft: "" };
     const composer = { cwd: workspace, place: { kind: "here" as const }, text: "Kept", run: null, seq: 1, nav: app.navSeq };
     app.newChat.state = { composer, unsent: "", starts: { s1: start }, viewing: { id: "s1", nav: app.navSeq } };
 
-    await app.closeTab();
+    await app.tabActions.closeTab();
     expect(app.newChat.state.starts).toEqual({});
     expect(app.newChat.composing()?.text).toBe("Kept");
 
-    await app.closeTab();
+    await app.tabActions.closeTab();
     expect(app.newChat.composing()).toBeNull();
     expect(app.surface).toBe("flow");
     expect(app.openId).toBe("open");
     expect(writes).toEqual([]);
   });
 
+  it("does not queue a bare close pressed on Flow even if Back runs before the queue", async () => {
+    const { app, writes } = harness();
+    app.navigation.showFlow();
+    const closing = app.tabActions.closeTab();
+    app.navigation.followHistory("/chat/open");
+    await closing;
+
+    expect(app.surface).toBe("chats");
+    expect(app.openId).toBe("open");
+    expect(writes).toEqual([]);
+  }, 1_000);
+
   it("does not add a refused close to the reopen list", async () => {
     const { app } = harness({ refuse: true });
-    await app.closeTab();
+    await app.tabActions.closeTab();
     expect(app.closedTabs).toEqual([]);
     expect(app.openId).toBe("open");
   });
@@ -198,7 +250,7 @@ describe("closing tabs", () => {
     expect(app.closedTabs).toEqual(["older", "open"]);
     expect(app.notice).toHaveBeenCalledWith("Chat archived.", false, expect.objectContaining({ label: "Undo", run: expect.any(Function) }));
     app.sidebar.unarchive = vi.fn();
-    app.navigation.reopenTab();
+    app.tabActions.reopenTab();
     expect(app.sidebar.unarchive).toHaveBeenCalledWith("open");
   });
 

@@ -1,5 +1,4 @@
 import { ApiError } from "./api";
-import { AppTabs } from "./app-tabs";
 import { measure, type PerfKind } from "./perf";
 import { chatFromPath, chatPath, FLOW_PATH, resolveChat, shortId } from "./route";
 import { chatRows, currentRow, navRows, shareTree, workspaceOf, workspaceRow, workspaceSection, type ChoiceOp, type Tabs } from "./nav";
@@ -9,8 +8,6 @@ import type { App } from "./app";
 type NavRead = { workspace: string; writeSeq: number; navSeq: number };
 
 export class AppNavigation {
-  private readonly tabActions: AppTabs;
-  private replacedBehindFlow: string | null = null;
   private keyboardFollow: { session: string; row: string } | null = null;
   // A fresh strip can still list an archived chat until the server prunes it.
   private leftChat: string | null = null;
@@ -18,9 +15,7 @@ export class AppNavigation {
    *  tests run with no DOM. */
   focusOpened: (session: string, byKey: boolean, current: () => boolean) => void = () => {};
 
-  constructor(private readonly app: App) {
-    this.tabActions = new AppTabs(app);
-  }
+  constructor(private readonly app: App) {}
 
   stopKeyboardFollow() {
     this.keyboardFollow = null;
@@ -45,8 +40,8 @@ export class AppNavigation {
     if (path === FLOW_PATH) return this.showFlow();
 
     const wasFlow = this.app.surface === "flow";
-    if (wasFlow && id && id === this.replacedBehindFlow) {
-      this.replacedBehindFlow = null;
+    if (wasFlow && id && id === this.app.replacedBehindFlow) {
+      this.app.replacedBehindFlow = null;
       this.app.surface = "chats";
       // Back landed on the previous tab's entry. Keep this position in history.
       if (typeof history !== "undefined") history.replaceState(history.state, "", chatPath(this.app.openId) + location.search);
@@ -65,7 +60,7 @@ export class AppNavigation {
 
   /** Flow is not a tab or a saved sidebar selection. */
   showFlow() {
-    if (this.app.surface !== "flow") this.replacedBehindFlow = null;
+    if (this.app.surface !== "flow") this.app.replacedBehindFlow = null;
     this.app.navSeq++;
     this.app.surface = "flow";
     this.app.urlFollowed = true;
@@ -250,47 +245,12 @@ export class AppNavigation {
     return chatRows(this.app.tree).find((r) => r.selection?.chat === session)?.title ?? this.app.tabs?.tabs.find((t) => t.session === session)?.title ?? shortId(session, this.app.chatIds());
   }
 
-  pickChat(n: number, e?: KeyboardEvent) {
-    this.tabActions.pickChat(n, e);
-  }
-
-  stepChat(delta: number, e?: KeyboardEvent) {
-    this.tabActions.stepChat(delta, e);
-  }
-
-  rememberArchived(sessions: string[]) {
-    this.tabActions.rememberArchived(sessions);
-  }
-
-  reopenTab() {
-    this.tabActions.reopenTab();
-  }
-
-  stepRecent(delta: number, e?: KeyboardEvent) {
-    this.tabActions.stepRecent(delta, e);
-  }
-
-  closeTab(key?: string) {
-    return this.tabActions.closeTab(key);
-  }
-
-  finishTabClose(workspace: string, session: string, seq: number, next: Tabs | null) {
-    const keepSurface = this.app.surface === "flow" && this.app.openId === session && this.app.workspace === workspace;
-    if (seq !== this.app.navSeq && !keepSurface) return;
-    if (next) this.app.tabs = next;
-    if (next?.selectedChat) return this.openChat(next.selectedChat, undefined, { keepSurface });
-    if (keepSurface) this.replacedBehindFlow ??= session;
-    this.app.panes.leavePanes("");
-    this.app.openId = null;
-    this.app.notify();
-  }
-
   /** Opens a chat: its tab, the owner's selected chat, and its transcript. `write: false` only
    *  shows it (a restore at start); `history: false` keeps the tab history order (⌃Tab). */
   openChat(sessionId: string, e?: KeyboardEvent, opts: { write?: boolean; history?: boolean; keepSurface?: boolean } = {}) {
     if (!opts.keepSurface) this.app.surface = "chats";
     const hidden = this.app.surface === "flow";
-    if (hidden && this.app.openId !== sessionId) this.replacedBehindFlow ??= this.app.openId;
+    if (hidden && this.app.openId !== sessionId) this.app.replacedBehindFlow ??= this.app.openId;
     if (this.leftChat === sessionId) this.leftChat = null;
     const seq = hidden ? this.app.navSeq : ++this.app.navSeq;
     const kind: PerfKind = this.app.lru.includes(sessionId) ? "switch" : "open";

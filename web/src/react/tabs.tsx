@@ -81,7 +81,7 @@ export function TabStrip({ app }: { app: App }) {
   const close = (tab: Tab) => {
     const start = startOf(tab);
     if (start) app.newChat.dismiss(start);
-    else void app.closeTab(tab.id);
+    else void app.tabActions.closeTab(tab.id);
   };
 
   const onClick = (e: MouseEvent) => {
@@ -319,7 +319,7 @@ function TabMenu({ app, tabs, scroller }: { app: App; tabs: Tabs | null; scrolle
       {later("Reveal folder in Finder", "S6")}
       {later("Open in Terminal", "S6")}
       <ContextMenuSeparator />
-      <ContextMenuItem disabled={!tab.canHide} onSelect={() => void app.closeTab(tab.id)}>
+      <ContextMenuItem disabled={!tab.canHide} onSelect={() => void app.tabActions.closeTab(tab.id)}>
         Close tab
       </ContextMenuItem>
       <ContextMenuItem disabled={!tab.canClose} onSelect={() => void app.life.endChat(tab.session, false)}>

@@ -19,6 +19,7 @@ import { NewChat } from "./new-chat";
 import { chatRows, type ChoiceOp, type NavRow, type PaletteItem, type Tabs, type TreeName, type TreeView } from "./nav";
 import { type Chat, type Input, type Find, type Strip, type View, type Reader, type Ask, NO_FIND, NO_CELLS } from "./app-types";
 import { AppNavigation } from "./app-navigation";
+import { AppTabs } from "./app-tabs";
 import { AppSidebar } from "./app-sidebar";
 import { AppReader } from "./app-reader";
 import { AppComposer } from "./app-composer";
@@ -31,6 +32,7 @@ export { TAIL, LRU_SIZE, type FullText, type Banner, type Input, type Composer, 
 
 export class App {
   readonly navigation = new AppNavigation(this);
+  readonly tabActions = new AppTabs(this);
   readonly sidebar = new AppSidebar(this);
   readonly reading = new AppReader(this);
   readonly composing = new AppComposer(this);
@@ -82,6 +84,8 @@ export class App {
     return this.surface === "chats" ? this.openId : null;
   }
 
+  // A replaced chat can still be the history entry that Back from Flow visits.
+  replacedBehindFlow: string | null = null;
   urlFollowed = false;
   /** Bumped by each move between chats, so a slow workspace step does not undo a newer one. */
   navSeq = 0;
@@ -255,14 +259,6 @@ export class App {
 
   /** Sessions of closed tabs, the last closed at the end, for ⇧⌘T. */
   closedTabs: string[] = [];
-
-  reopenTab() {
-    return this.navigation.reopenTab();
-  }
-
-  closeTab(key?: string) {
-    return this.navigation.closeTab(key);
-  }
 
   openChat(sessionId: string, e?: KeyboardEvent, opts: Parameters<AppNavigation["openChat"]>[2] = {}) {
     return this.navigation.openChat(sessionId, e, opts);
