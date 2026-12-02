@@ -1,4 +1,5 @@
 use super::*;
+use std::os::unix::fs::PermissionsExt;
 
 #[test]
 fn wrap_time_limit() {
@@ -40,12 +41,12 @@ fn wrap_admission_fails_closed() {
             Some(ISSUE),
             "no_project",
         ),
-        ("run-read-fails", Some(PROJECT), false, None, "api_failed"),
+        (RUN_READ_FAILS, Some(PROJECT), false, None, "api_failed"),
         (
-            "issue-read-fails",
+            ISSUE_READ_FAILS,
             Some(PROJECT),
             false,
-            Some("unreadable-issue"),
+            Some(UNREADABLE_ISSUE),
             "api_failed",
         ),
         ("stopped", Some(PROJECT), true, Some(ISSUE), "not_started"),
@@ -57,6 +58,7 @@ fn wrap_admission_fails_closed() {
         if stopped {
             fs::write(state.path().join("stopped.json"), "unreadable JSON").unwrap();
         }
+
         let api = Api::new();
         let read_count = if issue_get.is_some() { 2 } else { 1 };
         let requests = api.serve(read_count + if stopped { 2 } else { 0 });
@@ -70,6 +72,7 @@ fn wrap_admission_fails_closed() {
 
         assert_eq!(wrapper.wait().code(), Some(1));
         assert!(!state.path().join(STARTED).exists());
+
         let requests = requests.join().unwrap();
         assert_eq!(
             requests[0].line,
@@ -85,6 +88,7 @@ fn wrap_admission_fails_closed() {
         if stopped {
             assert_settlement(requests, issue::BLOCKED);
         }
+
         let run = settled_run(&state, run_id);
         assert_eq!(
             run["settled"]["paperclip_status"],
@@ -99,6 +103,7 @@ fn wrap_admission_fails_closed() {
             run["project_id"],
             json!(issue_get.filter(|id| *id == ISSUE).map(|_| PROJECT))
         );
+
         assert_eq!(run["settled"]["outcome"], "not_started");
         for field in ["pgid", "wrapper_pid", "workspace", "cmd_started_unix_secs"] {
             assert!(run.get(field).unwrap().is_null());
@@ -124,11 +129,13 @@ fn wrap_exit_zero() {
     );
 
     assert!(wrapper.wait().success());
+
     assert_eq!(
         fs::read_to_string(state.path().join(STARTS_FILE)).unwrap(),
         "started\n"
     );
     assert_settlement(requests.join().unwrap(), issue::DONE);
+
     let file = settled_run(&state, "success");
     let cwd = fs::read_to_string(state.path().join("workspace")).unwrap();
     assert_eq!(file["workspace"], cwd.trim_end());
@@ -138,6 +145,7 @@ fn wrap_exit_zero() {
     assert_eq!(file["settled"]["outcome"], "done");
     assert_eq!(file["settled"]["command_result"], "exit 0");
     assert_eq!(file["settled"]["paperclip_status"], "done");
+
     let sample: Value = serde_json::from_str(include_str!(
         "../fixtures/state/runs/run-failed.json.settled"
     ))
@@ -156,6 +164,17 @@ fn wrap_links_existing_and_late_entries_for_older_runs() {
     let mut old = needs::Entry::new(ISSUE, "older", "failed", "command failed", 1);
     old.handled_unix_secs = Some(2);
     needs::upsert(state.path(), old).unwrap();
+    needs::upsert(
+        state.path(),
+        needs::Entry::new(
+            ISSUE,
+            "older",
+            "processes_may_remain",
+            "cleanup unconfirmed",
+            1,
+        ),
+    )
+    .unwrap();
     needs::upsert(
         state.path(),
         needs::Entry::new("other-issue", "other", "failed", "command failed", 1),
@@ -178,12 +197,14 @@ fn wrap_links_existing_and_late_entries_for_older_runs() {
         Instant::now() + Duration::from_secs(1),
     )
     .unwrap();
+
     let mut wrapper = Running(
         wrap(&state, &api, "later", "5")
             .args(shell("exit 0"))
             .spawn()
             .unwrap(),
     );
+
     let path = runfile::settled(&runfile::path(state.path(), "later").unwrap());
     until(Instant::now() + Duration::from_secs(1), || {
         path.is_file().then_some(())
@@ -200,11 +221,25 @@ fn wrap_links_existing_and_late_entries_for_older_runs() {
         runfile::unix_secs(),
     );
     needs::upsert(state.path(), late).unwrap();
+    needs::upsert(
+        state.path(),
+        needs::Entry::new(
+            ISSUE,
+            "older",
+            "run_file_unreadable",
+            "cleanup unconfirmed",
+            1,
+        ),
+    )
+    .unwrap();
+
     let entries = needs::list(state.path()).unwrap();
     assert_eq!(entries[0]["newer_run_id"], "later");
     assert_eq!(entries[0]["handled_unix_secs"], 2);
     assert!(entries[1]["newer_run_id"].is_null());
-    assert_eq!(entries[2]["newer_run_id"], "later");
+    assert!(entries[2]["newer_run_id"].is_null());
+    assert_eq!(entries[3]["newer_run_id"], "later");
+    assert!(entries[4]["newer_run_id"].is_null());
 }
 
 #[test]
@@ -331,7 +366,10 @@ fn wrap_settles_when_run_file_cannot_be_written() {
     let state = State::configured();
     let api = Api::new();
     let requests = api.serve(4);
-    fs::write(runfile::dir(state.path()), "not a directory").unwrap();
+    fs::create_dir(runfile::dir(state.path())).unwrap();
+    let path = runfile::path(state.path(), "no-record").unwrap();
+    fs::create_dir(path.with_extension("lock")).unwrap();
+
     let mut wrapper = Running(
         wrap(&state, &api, "no-record", "5")
             .args(shell(&mark_started()))
@@ -345,6 +383,7 @@ fn wrap_settles_when_run_file_cannot_be_written() {
         requests.is_finished().then_some(())
     });
     assert_settlement(requests.join().unwrap(), issue::BLOCKED);
+    assert_eq!(needs::list(state.path()).unwrap()[0]["kind"], "failed");
 }
 
 #[test]
@@ -355,6 +394,7 @@ fn owner_stop_during_publish_keeps_the_command_result() {
     let run_id = "owner-stopped";
     let path = runfile::path(state.path(), run_id).unwrap();
     let marker = state.path().join("publishing-pid");
+
     let mut wrap = Running(
         wrap(&state, &api, run_id, "5")
             .args([
@@ -375,7 +415,8 @@ fn owner_stop_during_publish_keeps_the_command_result() {
             group::identity(pid).ok()??,
         ))
     });
-    let held = paperclip_flow::lock::exclusive(&path.with_extension("lock"), deadline).unwrap();
+
+    let held = runfile::LockedRun::acquire(path.clone()).unwrap();
     let claims = state.path().join("stop-claims");
     fs::create_dir(&claims).unwrap();
     fs::write(
@@ -383,6 +424,7 @@ fn owner_stop_during_publish_keeps_the_command_result() {
         r#"{"at_unix_secs":1}"#,
     )
     .unwrap();
+
     let mut members = run.group_members;
     if !members.contains(&member) {
         members.push(member);
@@ -446,18 +488,22 @@ fn publish_lock() {
         .unwrap();
         assert!(active.get("publish_started_unix_secs").unwrap().is_null());
     }
+
     drop(held);
     assert!(wrappers.iter_mut().all(|wrapper| wrapper.wait().success()));
+
     for id in ["first", "second"] {
         let run = settled_run(&state, id);
         let saved = run["publish_started_unix_secs"].as_u64().unwrap();
         assert!(saved >= run["cmd_started_unix_secs"].as_u64().unwrap());
         assert_eq!(run["settled"]["publish_result"], "exit 0");
     }
+
     assert_eq!(
         fs::read_to_string(state.path().join(ORDER_FILE)).unwrap(),
         "start\nend\nstart\nend\n"
     );
+
     assert_eq!(
         requests
             .join()
@@ -467,4 +513,75 @@ fn publish_lock() {
             .count(),
         2
     );
+}
+
+#[test]
+fn wrap_reports_settlement_when_local_store_fails() {
+    let state = State::configured();
+    let api = Api::new();
+    let requests = api.serve(4);
+    let mut wrapper = Running(
+        wrap(&state, &api, "unwritable", "5")
+            .args(shell("chmod 500 runs && exit 0"))
+            .spawn()
+            .unwrap(),
+    );
+
+    let status = wrapper.wait();
+    fs::set_permissions(
+        runfile::dir(state.path()),
+        fs::Permissions::from_mode(0o700),
+    )
+    .unwrap();
+    assert_eq!(status.code(), Some(1));
+    until(Instant::now() + Duration::from_secs(1), || {
+        requests.is_finished().then_some(())
+    });
+    assert_settlement(requests.join().unwrap(), issue::BLOCKED);
+    let entries = needs::list(state.path()).unwrap();
+    assert_eq!(entries[0]["kind"], "failed");
+    assert_eq!(entries[0]["command_result"], "exit 0");
+}
+
+#[test]
+fn wrap_saves_cmd_start_before_command_can_read_it() {
+    let state = State::configured();
+    let api = Api::new();
+    let requests = api.serve(4);
+    let mut wrapper = Running(
+        wrap(&state, &api, "gate-order", "5")
+            .args(shell(
+                r#"IFS= read -r record < runs/gate-order.json; case "$record" in
+                *'"cmd_started_unix_secs":null'*) exit 1;; esac"#,
+            ))
+            .spawn()
+            .unwrap(),
+    );
+
+    assert!(wrapper.wait().success());
+    assert_settlement(requests.join().unwrap(), issue::DONE);
+}
+
+#[test]
+fn wrap_classifies_bad_connection_setting_as_api_failed() {
+    let state = State::configured();
+    let api = Api::new();
+    let requests = api.serve(2);
+    let mut wrapper = Running(
+        wrap(&state, &api, "bad-agent-id", "5")
+            .env_remove(adapter_env::AGENT_ID)
+            .args(shell(&mark_started()))
+            .spawn()
+            .unwrap(),
+    );
+
+    assert_eq!(wrapper.wait().code(), Some(1));
+    assert!(!state.path().join(STARTED).exists());
+    assert_eq!(requests.join().unwrap().len(), 2);
+    assert_eq!(needs::list(state.path()).unwrap()[0]["kind"], "api_failed");
+    let row = include_str!("../../STATE.md")
+        .lines()
+        .find(|line| line.starts_with("| `api_failed` |"))
+        .unwrap();
+    assert!(row.contains("invalid Paperclip connection setting"));
 }

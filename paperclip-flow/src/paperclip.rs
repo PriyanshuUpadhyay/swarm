@@ -11,11 +11,12 @@ const MAX_RESPONSE: usize = 4 * 1024 * 1024;
 const RUN_ID_HEADER: &str = "X-Paperclip-Run-Id";
 const ISSUE_ID: &str = "issueId";
 
+const CONTENT_LENGTH: &str = "Content-Length";
+const HTTP_PORT: u16 = 80;
+
 pub fn admission_deadline() -> Instant {
     Instant::now() + TIMEOUT
 }
-const CONTENT_LENGTH: &str = "Content-Length";
-const HTTP_PORT: u16 = 80;
 
 pub const BOARD_KEY_ENV: &str = "FLOW_BOARD_KEY";
 

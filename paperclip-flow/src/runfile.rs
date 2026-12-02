@@ -5,26 +5,38 @@ use serde_json::{Value, json};
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
 const ACTIVE_EXTENSION: &str = "json";
 const SETTLED_EXTENSION: &str = "settled";
 
-mod field {
-    pub(super) const RUN_ID: &str = "run_id";
-    pub(super) const ISSUE_ID: &str = "issue_id";
-    pub(super) const AGENT_ID: &str = "agent_id";
-    pub(super) const API_URL: &str = "api_url";
-    pub(super) const WRAPPER_PID: &str = "wrapper_pid";
-    pub(super) const PGID: &str = "pgid";
-    pub(super) const LEADER_START: &str = "leader_start_unix_secs";
-    pub(super) const START: &str = "start_unix_secs";
-    pub(super) const DEADLINE: &str = "deadline_unix_secs";
-    pub(super) const WRAPPER_MARKER: &str = "wrapper_start_marker";
-    pub(super) const GROUP_MEMBERS: &str = "group_members";
-    pub(super) const MEMBER_PID: &str = "pid";
-    pub(super) const MEMBER_MARKER: &str = "start_marker";
+pub mod field {
+    pub const RUN_ID: &str = "run_id";
+    pub const ISSUE_ID: &str = "issue_id";
+    pub const AGENT_ID: &str = "agent_id";
+    pub const API_URL: &str = "api_url";
+    pub const WRAPPER_PID: &str = "wrapper_pid";
+    pub const PGID: &str = "pgid";
+    pub const LEADER_START: &str = "leader_start_unix_secs";
+    pub const START: &str = "start_unix_secs";
+    pub const DEADLINE: &str = "deadline_unix_secs";
+    pub const WRAPPER_MARKER: &str = "wrapper_start_marker";
+    pub const GROUP_MEMBERS: &str = "group_members";
+    pub const MEMBER_PID: &str = "pid";
+    pub const MEMBER_MARKER: &str = "start_marker";
+    pub const ISSUE_KEY: &str = "issue_key";
+    pub const ISSUE_TITLE: &str = "issue_title";
+    pub const PROJECT_ID: &str = "project_id";
+    pub const REPO: &str = "repo";
+    pub const BASE_BRANCH: &str = "base_branch";
+    pub const BASE_COMMIT: &str = "base_commit";
+    pub const WORKSPACE: &str = "workspace";
+    pub const CMD_STARTED: &str = "cmd_started_unix_secs";
+    pub const COST_USD: &str = "cost_usd";
+    pub const PUBLISH_STARTED: &str = "publish_started_unix_secs";
+    pub const SETTLED: &str = "settled";
+    pub const PAPERCLIP_STATUS: &str = "paperclip_status";
 }
 
 #[derive(Debug)]
@@ -131,45 +143,57 @@ pub struct RunInfo {
 
 impl RunInfo {
     pub fn record(&self, identity: Option<&RunFile>) -> Value {
-        let mut data = identity.map_or_else(
-            || {
-                json!({
-                    (field::RUN_ID): self.run_id,
-                    (field::ISSUE_ID): self.issue_id,
-                    (field::AGENT_ID): self.agent_id,
-                    (field::API_URL): self.api_url,
-                    (field::WRAPPER_PID): null,
-                    (field::PGID): null,
-                    (field::LEADER_START): null,
-                    (field::START): self.start_unix_secs,
-                    (field::DEADLINE): null,
-                    (field::WRAPPER_MARKER): null,
-                    (field::GROUP_MEMBERS): null,
-                })
-            },
-            RunFile::to_json,
+        let mut data = run_record(
+            identity,
+            &self.run_id,
+            self.issue_id.as_deref(),
+            self.agent_id.as_deref(),
+            self.api_url.as_deref(),
+            self.start_unix_secs,
         );
-        data["issue_key"] = json!(self.issue_key);
-        data["issue_title"] = json!(self.issue_title);
-        data["project_id"] = json!(self.project_id);
-        data["repo"] = json!(self.config.as_ref().map(|config| &config.repo));
-        data["base_branch"] = json!(self.config.as_ref().map(|config| &config.base_branch));
-        for field in [
-            "base_commit",
-            "workspace",
-            "cmd_started_unix_secs",
-            "cost_usd",
-            "publish_started_unix_secs",
-            "settled",
+
+        data[field::ISSUE_KEY] = json!(self.issue_key);
+        data[field::ISSUE_TITLE] = json!(self.issue_title);
+        data[field::PROJECT_ID] = json!(self.project_id);
+        data[field::REPO] = json!(self.config.as_ref().map(|config| &config.repo));
+        data[field::BASE_BRANCH] = json!(self.config.as_ref().map(|config| &config.base_branch));
+
+        for key in [
+            field::BASE_COMMIT,
+            field::WORKSPACE,
+            field::CMD_STARTED,
+            field::COST_USD,
+            field::PUBLISH_STARTED,
+            field::SETTLED,
         ] {
-            data[field] = Value::Null;
+            data[key] = Value::Null;
         }
+
         data
     }
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum Outcome {
+    Done,
+    Blocked,
+    Stopped,
+    NotStarted,
+}
+
+impl Outcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Done => "done",
+            Self::Blocked => "blocked",
+            Self::Stopped => "stopped",
+            Self::NotStarted => "not_started",
+        }
+    }
+}
+
 pub struct Settlement {
-    pub outcome: &'static str,
+    pub outcome: Outcome,
     pub cause: String,
     pub command_result: String,
     pub publish_result: Option<String>,
@@ -177,7 +201,7 @@ pub struct Settlement {
 }
 
 impl Settlement {
-    pub fn new(outcome: &'static str, cause: impl Into<String>) -> Self {
+    pub fn new(outcome: Outcome, cause: impl Into<String>) -> Self {
         Self {
             outcome,
             cause: cause.into(),
@@ -188,22 +212,24 @@ impl Settlement {
     }
 
     pub fn apply_owner_stop(&mut self) {
-        self.outcome = "stopped";
+        self.outcome = Outcome::Stopped;
         self.cause = "stopped by you".into();
+    }
+
+    pub fn apply_owner_stop_during_publish(&mut self) {
+        self.apply_owner_stop();
         // A publisher can handle the stop signal and return exit 0.
-        if self.publish_result.is_some() {
-            self.publish_result = Some("stopped during publish".into());
-        }
+        self.publish_result = Some("stopped during publish".into());
     }
 
     pub fn to_json(&self) -> Value {
         json!({
-            "outcome": self.outcome,
+            "outcome": self.outcome.as_str(),
             "cause": self.cause,
             "command_result": self.command_result,
             "publish_result": self.publish_result,
             "exit_code": self.exit_code,
-            "paperclip_status": null,
+            (field::PAPERCLIP_STATUS): null,
             "at_unix_secs": unix_secs(),
         })
     }
@@ -216,15 +242,31 @@ pub struct LockedRun {
 
 impl LockedRun {
     pub fn acquire(path: PathBuf) -> io::Result<Self> {
-        let lock = lock::exclusive(
+        Self::acquire_reporting_wait(path, || {})
+    }
+
+    pub fn acquire_reporting_wait(path: PathBuf, on_wait: impl FnOnce()) -> io::Result<Self> {
+        let lock = lock::exclusive_reporting_wait(
             &path.with_extension("lock"),
-            Instant::now() + Duration::from_secs(10),
+            Instant::now() + lock::STATE_LOCK_WAIT,
+            on_wait,
         )?;
         Ok(Self { path, _lock: lock })
     }
 
     pub fn active(&self) -> io::Result<Option<Value>> {
         read_record(&self.path)
+    }
+
+    pub fn verified_active(&self, state: &Path) -> io::Result<Option<(RunFile, Value)>> {
+        let Some(record) = self.active()? else {
+            return Ok(None);
+        };
+        let run = RunFile::from_json(&record)?;
+        if path(state, &run.run_id)? != self.path {
+            return Err(invalid(INVALID_RUN_FILE));
+        }
+        Ok(Some((run, record)))
     }
 
     pub fn settled(&self) -> io::Result<Option<Value>> {
@@ -239,6 +281,19 @@ impl LockedRun {
             None => Ok(false),
             Some(value) if value["at_unix_secs"].is_u64() => Ok(true),
             Some(_) => Err(invalid("invalid Flow stop claim")),
+        }
+    }
+
+    pub fn owner_stop_claimed(&self, program: &str, state: &Path, run_id: &str) -> bool {
+        match self.stop_claimed(state, run_id) {
+            Ok(claimed) => claimed,
+            Err(error) => {
+                eprintln!(
+                    "{program}: could not read owner stop claim ({})",
+                    error.kind()
+                );
+                false
+            }
         }
     }
 
@@ -282,15 +337,15 @@ pub(crate) fn later_cmd_start(state: &Path, issue_id: &str, older_run_id: &str) 
     }
     let older_path = path(state, older_run_id).ok()?;
     let older = canonical_record(&older_path)?;
-    if older["run_id"] != older_run_id || older["issue_id"] != issue_id {
+    if older[field::RUN_ID] != older_run_id || older[field::ISSUE_ID] != issue_id {
         return None;
     }
-    let older_started = older["cmd_started_unix_secs"]
+    let older_started = older[field::CMD_STARTED]
         .as_u64()
-        .or_else(|| older["start_unix_secs"].as_u64())?;
+        .or_else(|| older[field::START].as_u64())?;
 
     // Only a strictly later saved CMD start proves the order. Equal seconds are ambiguous.
-    fs::read_dir(dir(state))
+    let candidates = fs::read_dir(dir(state))
         .ok()?
         .filter_map(Result::ok)
         .filter_map(|entry| {
@@ -303,23 +358,23 @@ pub(crate) fn later_cmd_start(state: &Path, issue_id: &str, older_run_id: &str) 
                 return None;
             };
             let record = canonical_record(&active)?;
-            let candidate = record["run_id"].as_str()?;
-            let start = record["cmd_started_unix_secs"].as_u64()?;
+            let candidate = record[field::RUN_ID].as_str()?;
+            let start = record[field::CMD_STARTED].as_u64()?;
             (candidate != older_run_id
                 && start > older_started
-                && record["issue_id"] == issue_id
+                && record[field::ISSUE_ID] == issue_id
                 && path(state, candidate).ok()? == active)
                 .then(|| (start, candidate.to_owned()))
-        })
-        .min()
-        .map(|(_, run_id)| run_id)
+        });
+
+    candidates.min().map(|(_, run_id)| run_id)
 }
 
 pub fn read_settled(active: &Path) -> io::Result<Option<Value>> {
     let record = read_record(&settled(active))?;
     if record
         .as_ref()
-        .is_some_and(|value| !value["settled"].is_object())
+        .is_some_and(|value| !value[field::SETTLED].is_object())
     {
         return Err(invalid(INVALID_RUN_FILE));
     }
@@ -342,19 +397,14 @@ impl RunFile {
     }
 
     fn to_json(&self) -> Value {
-        json!({
-            (field::RUN_ID): self.run_id,
-            (field::ISSUE_ID): self.issue_id,
-            (field::AGENT_ID): self.agent_id,
-            (field::API_URL): self.api_url,
-            (field::WRAPPER_PID): self.wrapper_pid,
-            (field::PGID): self.pgid,
-            (field::LEADER_START): self.leader_start_unix_secs,
-            (field::START): self.start_unix_secs,
-            (field::DEADLINE): self.deadline_unix_secs,
-            (field::WRAPPER_MARKER): self.wrapper_start_marker,
-            (field::GROUP_MEMBERS): self.members_json(),
-        })
+        run_record(
+            Some(self),
+            &self.run_id,
+            Some(&self.issue_id),
+            Some(&self.agent_id),
+            Some(&self.api_url),
+            self.start_unix_secs,
+        )
     }
 
     pub fn members_json(&self) -> Value {
@@ -405,6 +455,29 @@ impl RunFile {
             group_members,
         })
     }
+}
+
+fn run_record(
+    identity: Option<&RunFile>,
+    run_id: &str,
+    issue_id: Option<&str>,
+    agent_id: Option<&str>,
+    api_url: Option<&str>,
+    start: u64,
+) -> Value {
+    json!({
+        (field::RUN_ID): run_id,
+        (field::ISSUE_ID): issue_id,
+        (field::AGENT_ID): agent_id,
+        (field::API_URL): api_url,
+        (field::WRAPPER_PID): identity.map(|run| run.wrapper_pid),
+        (field::PGID): identity.map(|run| run.pgid),
+        (field::LEADER_START): identity.map(|run| run.leader_start_unix_secs),
+        (field::START): start,
+        (field::DEADLINE): identity.map(|run| run.deadline_unix_secs),
+        (field::WRAPPER_MARKER): identity.and_then(|run| run.wrapper_start_marker),
+        (field::GROUP_MEMBERS): identity.map(RunFile::members_json),
+    })
 }
 
 fn read_pid(value: &Value) -> io::Result<i32> {

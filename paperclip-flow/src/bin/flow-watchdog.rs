@@ -3,9 +3,8 @@ use paperclip_flow::{
     group::{self, StopError},
     needs,
     paperclip::{BOARD_KEY_ENV, Client, path_id},
-    runfile::{self, LockedRun, RunFile, Settlement, unix_secs},
+    runfile::{self, LockedRun, Outcome, Settlement, field, unix_secs},
 };
-use serde_json::Value;
 use std::{
     env,
     ffi::OsString,
@@ -172,24 +171,23 @@ fn scan(state: &Path) -> io::Result<()> {
 }
 
 fn inspect(state: &Path, path: &Path) -> io::Result<()> {
-    let guard = LockedRun::acquire(path.to_path_buf())?;
+    let guard = LockedRun::acquire_reporting_wait(path.to_path_buf(), || {
+        eprintln!("flow-watchdog: waiting for run lock");
+    })?;
+
     if guard.settled()?.is_some() {
         return guard.remove_active();
     }
-    let mut record = match guard.active() {
-        Ok(Some(record)) => record,
+
+    let (run, mut record) = match guard.verified_active(state) {
+        Ok(Some(active)) => active,
         Ok(None) => return Ok(()),
         Err(error) if error.kind() == io::ErrorKind::InvalidData => {
             return quarantine(state, path, guard);
         }
         Err(error) => return Err(error),
     };
-    let run = match RunFile::from_json(&record) {
-        Ok(run) if runfile::path(state, &run.run_id)? == path => run,
-        _ => return quarantine(state, path, guard),
-    };
-
-    let pending_cleanup = !record["settled"].is_null();
+    let pending_cleanup = !record[field::SETTLED].is_null();
     let expired = unix_secs() > run.deadline_unix_secs.saturating_add(GRACE_SECS);
     let wrapper_alive = group::identity(run.wrapper_pid)
         .ok()
@@ -198,6 +196,7 @@ fn inspect(state: &Path, path: &Path) -> io::Result<()> {
             run.wrapper_start_marker
                 .is_none_or(|marker| wrapper.start_marker == marker)
         });
+
     let trigger = if pending_cleanup {
         "wrapper left cleanup unconfirmed"
     } else if !wrapper_alive {
@@ -207,9 +206,6 @@ fn inspect(state: &Path, path: &Path) -> io::Result<()> {
     } else {
         return Ok(());
     };
-    let owner_stop = !pending_cleanup
-        && record["cmd_started_unix_secs"].is_u64()
-        && guard.stop_claimed(state, &run.run_id)?;
 
     let leader_mismatch = group::process_start(run.pgid)
         .is_ok_and(|start| start.is_some_and(|start| start != run.leader_start_unix_secs));
@@ -233,70 +229,68 @@ fn inspect(state: &Path, path: &Path) -> io::Result<()> {
         return Ok(());
     }
 
-    let mut result = Settlement::new("blocked", cause);
-    if record["cmd_started_unix_secs"].is_u64() {
+    let cmd_started = record[field::CMD_STARTED].is_u64();
+    let publish_started = record[field::PUBLISH_STARTED].is_u64();
+    let owner_stop = cmd_started && guard.owner_stop_claimed("flow-watchdog", state, &run.run_id);
+    let mut result = Settlement::new(Outcome::Blocked, cause);
+    if cmd_started {
         result.command_result = "command exit not observed".into();
     }
-    if record["publish_started_unix_secs"].is_u64() {
+    if publish_started {
         result.publish_result = Some("publish exit not observed".into());
     }
     if owner_stop {
-        result.apply_owner_stop();
+        if publish_started {
+            result.apply_owner_stop_during_publish();
+        } else {
+            result.apply_owner_stop();
+        }
     }
-    record["settled"] = result.to_json();
+
+    record[field::SETTLED] = result.to_json();
     guard.move_to_settled(&record)?;
     drop(guard);
 
+    let run_fields = (
+        run.issue_id.as_str(),
+        run.run_id.as_str(),
+        record[field::ISSUE_KEY].as_str(),
+    );
+    let write_need = |kind, cause| {
+        let entry = needs::settlement_entry(run_fields, kind, cause, &result);
+        needs::append_or_report("flow-watchdog", state, entry)
+    };
     if owner_stop {
-        write_need(state, &record, &run, "stopped", &result.cause, &result);
+        write_need(Outcome::Stopped.as_str(), &result.cause)?;
     }
     if !cleaned || !owner_stop {
         let kind = if cleaned {
             "wrapper_gone"
         } else {
-            "processes_may_remain"
+            needs::PROCESSES_MAY_REMAIN
         };
-        write_need(state, &record, &run, kind, cause, &result);
+        write_need(kind, cause)?;
     }
     Ok(())
-}
-
-fn write_need(
-    state: &Path,
-    record: &Value,
-    run: &RunFile,
-    kind: &str,
-    cause: &str,
-    result: &Settlement,
-) {
-    let mut entry = needs::Entry::new(&run.issue_id, &run.run_id, kind, cause, unix_secs());
-    entry.issue_key = record["issue_key"].as_str().map(str::to_owned);
-    entry.command_result = Some(result.command_result.clone());
-    entry.exit_code = result.exit_code.map(i64::from);
-    if let Err(error) = needs::upsert(state, entry) {
-        eprintln!(
-            "flow-watchdog: could not write needs-you entry ({})",
-            error.kind()
-        );
-    }
 }
 
 fn quarantine(state: &Path, path: &Path, guard: LockedRun) -> io::Result<()> {
     fs::rename(path, runfile::invalid_path(path))?;
     drop(guard);
+
     eprintln!(
         "flow-watchdog: {UNREADABLE} ({})",
         io::ErrorKind::InvalidData
     );
     let run_id = path.file_stem().unwrap_or_default().to_string_lossy();
-    needs::append_or_report(
-        "flow-watchdog",
-        state,
+    let entry = needs::Entry::new(
         "",
         &run_id,
-        "run_file_unreadable",
+        needs::RUN_FILE_UNREADABLE,
         UNREADABLE,
+        unix_secs(),
     );
+    needs::append_or_report("flow-watchdog", state, entry)?;
     Ok(())
 }
 

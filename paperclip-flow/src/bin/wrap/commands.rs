@@ -1,15 +1,16 @@
-use super::Args;
+use super::{Args, FLOW_STOPPED};
 use paperclip_flow::{
     group, lock,
     paperclip::{BOARD_KEY_ENV, adapter_env},
-    runfile::{LockedRun, RunFile, Settlement, unix_secs},
+    runfile,
+    runfile::{LockedRun, Outcome, RunFile, Settlement, field, unix_secs},
 };
 use serde_json::{Value, json};
 use std::{
     env,
     ffi::{OsStr, OsString},
     fs::File,
-    io,
+    io::{self, Write},
     os::{
         fd::AsRawFd,
         unix::{
@@ -23,7 +24,7 @@ use std::{
 };
 
 pub(super) const EXEC_GATED: &str = "--exec-gated";
-pub(super) const GATE_OPEN: u8 = b'1';
+const GATE_OPEN: u8 = b'1';
 const GATE_FD: i32 = 3;
 const CANNOT_EXECUTE: u8 = 127;
 const STEP: Duration = Duration::from_millis(100);
@@ -51,6 +52,7 @@ pub(super) fn run_commands(
     let cmd = wait_recorded(path, record, record.pgid, deadline)
         .map_err(|cause| format!("command: {cause}"))?
         .ok_or_else(|| format!("command hit the time limit of {} s", args.limit))?;
+
     result.command_result = describe_exit(cmd);
     result.exit_code = cmd.code();
     if !cmd.success() {
@@ -65,12 +67,16 @@ pub(super) fn run_commands(
             path,
             deadline,
         )?);
+
         result.publish_result = Some("publish exit not observed".into());
         let status = wait_recorded(path, record, running.child.id() as i32, deadline)
             .map_err(|cause| format!("publish: {cause}"))?
             .ok_or_else(|| format!("publish command hit the time limit of {} s", args.limit))?;
+
         let described = describe_exit(status);
         result.publish_result = Some(described.clone());
+        running.observe_exit(path, &args.state, &record.run_id)?;
+
         if !status.success() {
             return Err(format!("publish command: {described}"));
         }
@@ -81,6 +87,7 @@ pub(super) fn run_commands(
 pub(super) struct Publisher {
     child: Child,
     _lock: File,
+    stop_seen_at_exit: Option<bool>,
 }
 
 impl Publisher {
@@ -109,13 +116,15 @@ impl Publisher {
 
         let guard = LockedRun::acquire(path.to_path_buf()).map_err(|_| "run lock unavailable")?;
         let mut record = live_record(&guard, state, &run.run_id)?;
+
         if Instant::now() >= deadline {
             return Err("publish command hit the time limit before starting");
         }
-        record["publish_started_unix_secs"] = json!(unix_secs());
+        record[field::PUBLISH_STARTED] = json!(unix_secs());
         guard
             .write_active(&record)
             .map_err(|_| "publish start could not be recorded")?;
+
         let lock_fd = lock.as_raw_fd();
         let mut shell = Command::new("/bin/sh");
         shell
@@ -131,37 +140,102 @@ impl Publisher {
         let child = match shell.spawn() {
             Ok(child) => child,
             Err(_) => {
-                record["publish_started_unix_secs"] = Value::Null;
+                record[field::PUBLISH_STARTED] = Value::Null;
                 guard
                     .write_active(&record)
                     .map_err(|_| "publish start record could not be cleared")?;
                 return Err("publish command could not start");
             }
         };
-        Ok(Self { child, _lock: lock })
+        Ok(Self {
+            child,
+            _lock: lock,
+            stop_seen_at_exit: None,
+        })
+    }
+
+    fn observe_exit(
+        &mut self,
+        path: &Path,
+        state: &Path,
+        run_id: &str,
+    ) -> Result<(), &'static str> {
+        let guard = LockedRun::acquire(path.to_path_buf()).map_err(|_| "run lock unavailable")?;
+        self.stop_seen_at_exit = Some(guard.owner_stop_claimed("flow-wrap", state, run_id));
+        Ok(())
+    }
+
+    pub(super) fn stop_during_publish(&self) -> bool {
+        self.stop_seen_at_exit.unwrap_or(true)
     }
 }
 
 fn live_record(guard: &LockedRun, state: &Path, run_id: &str) -> Result<Value, &'static str> {
-    if guard
-        .stop_claimed(state, run_id)
-        .map_err(|_| "stop claim could not be read")?
-    {
+    if guard.owner_stop_claimed("flow-wrap", state, run_id) {
         return Err("stopped by you");
     }
     active_record(guard)
+        .map_err(|_| "run file update failed")?
+        .ok_or("no active run record")
 }
 
-fn active_record(guard: &LockedRun) -> Result<Value, &'static str> {
-    let error = "run file update failed";
-    if guard.settled().map_err(|_| error)?.is_some() {
-        return Err("run already settled");
+pub(super) fn active_record(guard: &LockedRun) -> io::Result<Option<Value>> {
+    if guard.settled()?.is_some() {
+        return Ok(None);
     }
+    Ok(guard
+        .active()?
+        .filter(|record| record[field::SETTLED].is_null()))
+}
+
+pub(super) fn apply_stop_claim(
+    guard: &LockedRun,
+    state: &Path,
+    run_id: &str,
+    during_publish: bool,
+    result: &mut Settlement,
+) {
+    if guard.owner_stop_claimed("flow-wrap", state, run_id) {
+        if during_publish {
+            result.apply_owner_stop_during_publish();
+        } else {
+            result.apply_owner_stop();
+        }
+    }
+}
+
+pub(super) fn spawn_unless_stopped<T>(
+    state: &Path,
+    spawn: impl FnOnce() -> Result<T, &'static str>,
+) -> Result<T, Settlement> {
+    if runfile::is_stopped(state) {
+        return Err(Settlement::new(Outcome::NotStarted, FLOW_STOPPED));
+    }
+    spawn().map_err(|cause| Settlement::new(Outcome::Blocked, cause))
+}
+
+pub(super) fn open_gate(
+    state: &Path,
+    guard: &LockedRun,
+    record: &mut Value,
+    cwd: &Path,
+    gate: &mut impl Write,
+) -> Result<(), Settlement> {
+    record[field::WORKSPACE] = json!(cwd);
+    record[field::CMD_STARTED] = json!(unix_secs());
     guard
-        .active()
-        .map_err(|_| error)?
-        .filter(|record| record["settled"].is_null())
-        .ok_or("no active run record")
+        .write_active(record)
+        .map_err(|_| Settlement::new(Outcome::Blocked, "command start could not be recorded"))?;
+
+    if runfile::is_stopped(state) {
+        return Err(Settlement::new(Outcome::NotStarted, FLOW_STOPPED));
+    }
+    gate.write_all(&[GATE_OPEN]).map_err(|_| {
+        Settlement::new(
+            Outcome::Blocked,
+            "command could not start: startup gate failed",
+        )
+    })
 }
 
 pub(super) fn describe_exit(status: ExitStatus) -> String {
@@ -206,16 +280,20 @@ fn wait_recorded(
         if live != record.group_members {
             let guard =
                 LockedRun::acquire(path.to_path_buf()).map_err(|_| "run lock unavailable")?;
-            let mut data = active_record(&guard)?;
+            let mut data = active_record(&guard)
+                .map_err(|_| "run file update failed")?
+                .ok_or("no active run record")?;
             record.group_members = live;
-            data["group_members"] = record.members_json();
+            data[field::GROUP_MEMBERS] = record.members_json();
             guard
                 .write_active(&data)
                 .map_err(|_| "run file update failed")?;
         }
+
         if Instant::now() >= deadline {
             return Ok(None);
         }
+
         if let Some(status) = group::wait(pid, deadline.min(Instant::now() + STEP))
             .map_err(|_| "waiting for process exit failed")?
         {
@@ -308,4 +386,88 @@ pub(super) fn exec_gated(command: Vec<OsString>) -> ExitCode {
         kind => eprintln!("flow-wrap: could not execute command ({kind})"),
     }
     ExitCode::from(CANNOT_EXECUTE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct TestState(std::path::PathBuf);
+
+    impl TestState {
+        fn new() -> Self {
+            static SERIAL: AtomicUsize = AtomicUsize::new(0);
+            let path = env::temp_dir().join(format!(
+                "pcflow-wrap-{}-{}",
+                std::process::id(),
+                SERIAL.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(runfile::dir(&path)).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TestState {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn stopped_flow_prevents_spawn_and_rechecks_before_the_gate() {
+        let state = TestState::new();
+        let stopped = state.0.join("stopped.json");
+        std::fs::write(&stopped, "{}").unwrap();
+        let first = spawn_unless_stopped::<()>(&state.0, || panic!("spawn called while stopped"));
+        assert!(matches!(first, Err(result) if result.outcome == Outcome::NotStarted));
+        std::fs::remove_file(&stopped).unwrap();
+
+        let path = runfile::path(&state.0, "run").unwrap();
+        let guard = LockedRun::acquire(path).unwrap();
+        let gate = spawn_unless_stopped(&state.0, || Ok(Vec::new()));
+        let mut gate = gate.ok().unwrap();
+        std::fs::write(stopped, "{}").unwrap();
+
+        let refused = open_gate(&state.0, &guard, &mut json!({}), &state.0, &mut gate);
+        assert!(matches!(refused, Err(result) if result.outcome == Outcome::NotStarted));
+        assert!(gate.is_empty());
+    }
+
+    #[test]
+    fn owner_stop_after_observed_publish_exit_keeps_publish_result() {
+        let state = TestState::new();
+        let path = runfile::path(&state.0, "run").unwrap();
+        let mut publish = Publisher {
+            child: Command::new("/bin/sh")
+                .args(["-c", "exit 0"])
+                .spawn()
+                .unwrap(),
+            _lock: File::create(state.0.join("publish.lock")).unwrap(),
+            stop_seen_at_exit: None,
+        };
+        let status = publish.child.wait().unwrap();
+        publish.observe_exit(&path, &state.0, "run").unwrap();
+
+        std::fs::create_dir(state.0.join("stop-claims")).unwrap();
+        std::fs::write(
+            state.0.join("stop-claims/run.json"),
+            r#"{"at_unix_secs":1}"#,
+        )
+        .unwrap();
+        let guard = LockedRun::acquire(path).unwrap();
+        let mut result = Settlement::new(Outcome::Done, "finished");
+        result.publish_result = Some(describe_exit(status));
+
+        apply_stop_claim(
+            &guard,
+            &state.0,
+            "run",
+            publish.stop_during_publish(),
+            &mut result,
+        );
+        let stored = result.to_json();
+        assert_eq!(stored["outcome"], "stopped");
+        assert_eq!(stored["publish_result"], "exit 0");
+    }
 }

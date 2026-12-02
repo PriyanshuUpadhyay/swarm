@@ -223,6 +223,7 @@ impl Fixture {
         )?;
         let project = text(&project, "id")?;
         path_id(&project)?;
+
         fs::write(
             scratch.join("config.json"),
             json!({
@@ -231,6 +232,7 @@ impl Fixture {
             })
             .to_string(),
         )?;
+
         let agent_bin = env::current_exe()?;
         let bin = agent_bin
             .parent()
@@ -335,8 +337,10 @@ impl Fixture {
             .arg(&self.scratch)
             .arg(cli::LIST)
             .output()?;
+
         check(output.status.success(), "flow-watchdog list failed")?;
         let rows = std::str::from_utf8(&output.stdout).map_err(io::Error::other)?;
+
         for line in rows.lines() {
             let row: Value = serde_json::from_str(line).map_err(io::Error::other)?;
             if row["issue_id"] == issue
@@ -436,19 +440,14 @@ impl Fixture {
                 if !runfile::is_active(&path) {
                     return Ok(None);
                 }
-                let guard = runfile::LockedRun::acquire(path.clone())?;
+
+                let guard = runfile::LockedRun::acquire(path)?;
                 if guard.settled()?.is_some() {
                     return Ok(None);
                 }
-                let Some(record) = guard.active()? else {
-                    return Ok(None);
-                };
-                let run = RunFile::from_json(&record)?;
-                check(
-                    runfile::path(&self.scratch, &run.run_id)? == path,
-                    "unexpected run record identity",
-                )?;
-                Ok(Some((run, guard)))
+                Ok(guard
+                    .verified_active(&self.scratch)?
+                    .map(|(run, _)| (run, guard)))
             });
 
             let (run, _guard) = match run {

@@ -256,9 +256,11 @@ fn exit0(f: &Fixture, issue: &str) -> Result<()> {
         }
         Ok(None)
     })?;
+
     let record = f
         .settled(&run)?
         .ok_or_else(|| io::Error::other("missing settled run"))?;
+
     check(
         record["issue_id"] == issue
             && record["workspace"] == json!(fs::canonicalize(&f.scratch)?)

@@ -31,6 +31,9 @@ const STARTED: &str = "started";
 const PIDS_FILE: &str = "pids";
 const STARTS_FILE: &str = "starts";
 const ORDER_FILE: &str = "order";
+const RUN_READ_FAILS: &str = "run-read-fails";
+const ISSUE_READ_FAILS: &str = "issue-read-fails";
+const UNREADABLE_ISSUE: &str = "unreadable-issue";
 
 struct State(PathBuf);
 
@@ -144,8 +147,8 @@ fn serve_request(stream: &mut TcpStream, reject_patch: bool) -> Request {
 
     let descriptor = &body[issue::UNBLOCK_DESCRIPTOR];
     let status = if (reject_patch && line.starts_with("PATCH "))
-        || line.contains("/run-read-fails ")
-        || line.contains("/unreadable-issue ")
+        || line.contains(&format!("/{RUN_READ_FAILS} "))
+        || line.contains(&format!("/{UNREADABLE_ISSUE} "))
     {
         "403 Forbidden"
     } else if line.starts_with("PATCH ")
@@ -158,8 +161,8 @@ fn serve_request(stream: &mut TcpStream, reject_patch: bool) -> Request {
         "200 OK"
     };
 
-    let response = if line.contains("/issue-read-fails ") {
-        json!({"issueId": "unreadable-issue"})
+    let response = if line.contains(&format!("/{ISSUE_READ_FAILS} ")) {
+        json!({"issueId": UNREADABLE_ISSUE})
     } else if line.starts_with("GET /api/heartbeat-runs/") {
         json!({"issueId": ISSUE})
     } else if line.starts_with("GET /api/issues/") {
@@ -168,12 +171,14 @@ fn serve_request(stream: &mut TcpStream, reject_patch: bool) -> Request {
         json!({})
     }
     .to_string();
+
     write!(
         reader.get_mut(),
         "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
         response.len()
     )
     .unwrap();
+
     Request {
         line: line.trim_end().into(),
         body,
@@ -300,12 +305,14 @@ fn watchdog_once_records_completed_empty_scan() {
     assert!((before..=runfile::unix_secs()).contains(&checked));
     assert_eq!(heartbeat["tick_secs"], 15);
 
+    let earlier = json!({"last_check_unix_secs": 1, "tick_secs": 15});
+    fs::write(&path, earlier.to_string()).unwrap();
     fs::write(runfile::dir(state.path()), "not a directory").unwrap();
     let mut tick = Running(watchdog(&state).arg(cli::ONCE).spawn().unwrap());
     assert!(!tick.wait().success());
     assert_eq!(
         serde_json::from_reader::<_, Value>(fs::File::open(&path).unwrap()).unwrap(),
-        heartbeat
+        earlier
     );
 }
 

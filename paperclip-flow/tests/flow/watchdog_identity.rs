@@ -4,12 +4,14 @@ use super::{
 };
 use paperclip_flow::{
     cli, group, needs,
-    runfile::{self, RunFile, unix_secs},
+    runfile::{self, LockedRun, RunFile, unix_secs},
 };
 use std::{
     fs,
+    io::Read,
+    os::unix::net::UnixStream,
     os::unix::process::CommandExt,
-    process::Command,
+    process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
@@ -120,19 +122,86 @@ fn concurrent_watchdogs_quarantine_the_same_run() {
     fs::create_dir(runfile::dir(state.path())).unwrap();
     fs::write(&path, "{").unwrap();
     let deadline = Instant::now() + Duration::from_secs(1);
-    let held = paperclip_flow::lock::exclusive(&path.with_extension("lock"), deadline).unwrap();
-    let mut ticks = [(); 2].map(|()| Running(watchdog(&state).arg(cli::ONCE).spawn().unwrap()));
+    let held = LockedRun::acquire(path.clone()).unwrap();
+    let mut ticks = [(); 2].map(|()| {
+        let (output, input) = UnixStream::pair().unwrap();
+        let tick = Running(
+            watchdog(&state)
+                .arg(cli::ONCE)
+                .stderr(Stdio::from(std::os::fd::OwnedFd::from(input)))
+                .spawn()
+                .unwrap(),
+        );
+        (tick, output)
+    });
+
+    // Both passes must see the same active file and try to take its lock.
+    for (_, output) in &mut ticks {
+        output
+            .set_read_timeout(Some(deadline.saturating_duration_since(Instant::now())))
+            .unwrap();
+        let mut message = [0; b"flow-watchdog: waiting for run lock\n".len()];
+        output.read_exact(&mut message).unwrap();
+        assert_eq!(&message, b"flow-watchdog: waiting for run lock\n");
+    }
     drop(held);
 
     let statuses = ticks
         .each_mut()
-        .map(|tick| until(deadline, || tick.0.try_wait().unwrap()));
+        .map(|(tick, _)| until(deadline, || tick.0.try_wait().unwrap()));
     assert_eq!(statuses.map(|status| status.code()), [Some(0); 2]);
     assert!(!path.exists());
     assert!(path.with_extension("json.invalid").is_file());
     let entries = needs::list(state.path()).unwrap();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0][needs::RUN_ID], "broken");
+}
+
+#[test]
+fn watchdog_recovers_when_owner_stop_claim_is_unreadable() {
+    let state = State::new();
+    let mut leader = sleep_in_group(0);
+    let mut dead_wrapper = sleep_in_group(0);
+    let run = run_file(&leader, &leader, dead_wrapper.0.id() as i32);
+    kill_and_reap(&mut dead_wrapper);
+
+    let path = run.write(state.path()).unwrap();
+    let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    record["cmd_started_unix_secs"] = serde_json::json!(run.start_unix_secs);
+    fs::write(&path, record.to_string()).unwrap();
+    fs::create_dir(state.path().join("stop-claims")).unwrap();
+    fs::write(
+        state
+            .path()
+            .join("stop-claims")
+            .join(format!("{}.json", run.run_id)),
+        "{}",
+    )
+    .unwrap();
+
+    watchdog_once(&state);
+    assert!(leader.0.try_wait().unwrap().is_some());
+    assert_watchdog_settled(&state, &path, &run.run_id, "wrapper_gone", WRAPPER_GONE);
+}
+
+#[test]
+fn watchdog_keeps_heartbeat_when_needs_write_fails() {
+    let state = State::new();
+    let leader = sleep_in_group(0);
+    let mut dead_wrapper = sleep_in_group(0);
+    let run = run_file(&leader, &leader, dead_wrapper.0.id() as i32);
+    kill_and_reap(&mut dead_wrapper);
+
+    let path = run.write(state.path()).unwrap();
+    let heartbeat = state.path().join("watchdog.json");
+    let old = r#"{"last_check_unix_secs":1,"tick_secs":15}"#;
+    fs::write(&heartbeat, old).unwrap();
+    fs::write(state.path().join("needs-you.json"), "{}").unwrap();
+
+    let mut tick = Running(watchdog(&state).arg(cli::ONCE).spawn().unwrap());
+    assert_eq!(tick.wait().code(), Some(1));
+    assert!(runfile::settled(&path).is_file());
+    assert_eq!(fs::read_to_string(heartbeat).unwrap(), old);
 }
 
 #[test]

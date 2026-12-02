@@ -1,19 +1,18 @@
 use crate::{
-    invalid, lock, read_json,
-    runfile::{later_cmd_start, unix_secs},
+    invalid,
+    lock::{self, STATE_LOCK_WAIT},
+    read_json,
+    runfile::{Settlement, later_cmd_start, unix_secs},
     write_json,
 };
 use serde_json::{Map, Value, json};
-use std::{
-    fmt, fs, io,
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::{fmt, fs, io, path::Path, time::Instant};
 
-const LOCK_WAIT: Duration = Duration::from_secs(10);
 const LOCK_FILE: &str = "needs-you.lock";
 const ENTRY_FILE: &str = "needs-you.json";
 pub const RUN_ID: &str = "run_id";
+pub const PROCESSES_MAY_REMAIN: &str = "processes_may_remain";
+pub const RUN_FILE_UNREADABLE: &str = "run_file_unreadable";
 
 #[derive(Debug)]
 pub struct Entry {
@@ -47,6 +46,14 @@ impl Entry {
             newer_run_id: None,
             extra: Map::new(),
         }
+    }
+
+    fn can_link_newer(&self) -> bool {
+        self.newer_run_id.is_none()
+            && !matches!(
+                self.kind.as_str(),
+                PROCESSES_MAY_REMAIN | RUN_FILE_UNREADABLE
+            )
     }
 
     fn validate(&self) -> io::Result<()> {
@@ -134,7 +141,7 @@ impl From<Entry> for Value {
 }
 
 pub fn upsert(state: &Path, entry: Entry) -> io::Result<bool> {
-    upsert_until(state, entry, Instant::now() + LOCK_WAIT)
+    upsert_until(state, entry, Instant::now() + STATE_LOCK_WAIT)
 }
 
 fn upsert_until(state: &Path, mut entry: Entry, deadline: Instant) -> io::Result<bool> {
@@ -144,7 +151,7 @@ fn upsert_until(state: &Path, mut entry: Entry, deadline: Instant) -> io::Result
     if entries.iter().any(|old| old.id == entry.id) {
         return Ok(false);
     }
-    if entry.newer_run_id.is_none() {
+    if entry.can_link_newer() {
         entry.newer_run_id = later_cmd_start(state, &entry.issue_id, &entry.run_id);
     }
     entries.push(entry);
@@ -181,7 +188,7 @@ impl std::error::Error for HandledError {
 }
 
 pub fn set_handled(state: &Path, id: &str, handled: bool, now: u64) -> Result<(), HandledError> {
-    let _lock = lock_state(state, Instant::now() + LOCK_WAIT).map_err(|error| {
+    let _lock = lock_state(state, Instant::now() + STATE_LOCK_WAIT).map_err(|error| {
         if error.kind() == io::ErrorKind::TimedOut {
             HandledError::LockTimeout
         } else {
@@ -207,11 +214,11 @@ pub fn link_newer(state: &Path, issue_id: &str, run_id: &str) -> io::Result<usiz
     if issue_id.is_empty() {
         return Ok(0);
     }
-    let _lock = lock_state(state, Instant::now() + LOCK_WAIT)?;
+    let _lock = lock_state(state, Instant::now() + STATE_LOCK_WAIT)?;
     let mut entries = read_entries(state)?;
     let mut linked = 0;
     for entry in &mut entries {
-        if entry.issue_id == issue_id && entry.run_id != run_id && entry.newer_run_id.is_none() {
+        if entry.issue_id == issue_id && entry.run_id != run_id && entry.can_link_newer() {
             entry.newer_run_id = Some(run_id.to_owned());
             linked += 1;
         }
@@ -222,23 +229,28 @@ pub fn link_newer(state: &Path, issue_id: &str, run_id: &str) -> io::Result<usiz
     Ok(linked)
 }
 
-pub fn append_or_report(
-    program: &str,
-    state: &Path,
-    issue_id: &str,
-    run_id: &str,
-    kind: &str,
-    cause: &str,
-) {
-    if let Err(error) = upsert(
-        state,
-        Entry::new(issue_id, run_id, kind, cause, unix_secs()),
-    ) {
+pub fn append_or_report(program: &str, state: &Path, entry: Entry) -> io::Result<bool> {
+    let result = upsert(state, entry);
+    if let Err(error) = &result {
         eprintln!(
             "{program}: could not write needs-you entry ({})",
             error.kind()
         );
     }
+    result
+}
+
+pub fn settlement_entry(
+    (issue_id, run_id, issue_key): (&str, &str, Option<&str>),
+    kind: &str,
+    cause: &str,
+    result: &Settlement,
+) -> Entry {
+    let mut entry = Entry::new(issue_id, run_id, kind, cause, unix_secs());
+    entry.issue_key = issue_key.map(str::to_owned);
+    entry.command_result = Some(result.command_result.clone());
+    entry.exit_code = result.exit_code.map(i64::from);
+    entry
 }
 
 fn lock_state(state: &Path, deadline: Instant) -> io::Result<fs::File> {
@@ -269,7 +281,7 @@ pub fn list(state: &Path) -> io::Result<Vec<Value>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{sync::mpsc, thread};
+    use std::{sync::mpsc, thread, time::Duration};
 
     #[test]
     fn needs_upsert_times_out_with_lock_held() {
