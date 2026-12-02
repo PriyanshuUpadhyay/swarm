@@ -177,6 +177,7 @@ export class Lifecycle {
   async endChats(sessions: string[], archive: boolean): Promise<void> {
     const live = sessions.map((session) => ({ session, agents: this.liveAgents(session) }));
     const agents = live.reduce((n, l) => n + l.agents.length, 0);
+
     const run = async () => {
       for (const { session, agents } of live) {
         this.clearRunPick("pendingSwitch", session);
@@ -189,6 +190,7 @@ export class Lifecycle {
         for (const session of sessions) this.app.leaveChat(session);
       }
     };
+
     const many = sessions.length > 1;
     if (!agents && !archive) return this.app.notice(many ? "These chats have already ended." : "This chat has already ended.");
     if (!agents) return this.runAction(run);

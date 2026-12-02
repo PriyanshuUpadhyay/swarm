@@ -24,9 +24,11 @@ export function Flow({ app }: { app: App }) {
           {header && <p className={`text-muted-foreground ${dataText}`}>{header.repo} · {header.base}</p>}
         </div>
       </header>
+
       <div className="mx-auto grid max-w-[1360px] gap-4 px-4 py-4 sm:px-6">
         {!snapshot && !readError && <p role="status" className="text-muted-foreground">Loading Flow…</p>}
         <Notices notices={notices} readError={readError} />
+
         {snapshot && <>
           <p role="status" className="min-h-4 text-xs text-muted-foreground">{rowsWaiting ? "Updates will show shortly." : ""}</p>
           <div ref={lists} className="grid min-w-0 gap-4">
@@ -36,6 +38,7 @@ export function Flow({ app }: { app: App }) {
                   <h2 className="text-md font-semibold" id="flow-needs-title">Needs you</h2>
                   {snapshot.needs !== null && <Count value={open.length} />}
                 </div>
+
                 {snapshot.needs === null ? <SectionNote>Needs-you entries are unavailable.</SectionNote> : <>
                   {open.length === 0 ? <SectionNote>No open entries.</SectionNote> :
                     <ul className={rowList} aria-label="Open entries">{open.map((need) => <NeedRow key={need.id} need={need}
@@ -49,6 +52,7 @@ export function Flow({ app }: { app: App }) {
                   </details>}
                 </>}
               </section>
+
               <section {...holdRows} className={panel} aria-labelledby="flow-runs-title">
                 <div className={sectionHead}>
                   <h2 className="text-md font-semibold" id="flow-runs-title">Runs</h2>
@@ -61,6 +65,7 @@ export function Flow({ app }: { app: App }) {
                     now={snapshot.now_unix_secs} events={snapshot.events?.filter((event) => !!run.issue_id && event.issue_id === run.issue_id) ?? []} />)}</ul>}
               </section>
             </div>
+
             <details {...holdRows} className={panel}>
               <summary className={`cursor-pointer px-3 py-2 text-muted-foreground hover:text-foreground ${focusRing}`}>
                 <span className="mr-2">Last 20 events</span>{snapshot.events && <Count value={snapshot.events.length} />}

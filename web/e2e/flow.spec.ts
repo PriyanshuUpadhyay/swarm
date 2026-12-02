@@ -4,6 +4,12 @@ import { join, resolve } from "node:path";
 import type { FlowSnapshot } from "../src/core/flow";
 
 const fixtures = resolve(import.meta.dirname, "../../paperclip-flow/tests/fixtures/state");
+const SHOTS = resolve(import.meta.dirname, "../../tmp/shots");
+const VIEWPORTS = [[1440, 900], [390, 844], [375, 812]];
+
+test.beforeAll(() => {
+  if (process.env.E2E_SHOTS) mkdirSync(SHOTS, { recursive: true });
+});
 
 async function setupFlow(page: Page, paused = false) {
   const url = new URL(process.env.SWARM_SERVE_URL!);
@@ -58,14 +64,12 @@ test("Flow shows the example state, ignores a stale read after Mark, and support
   expect(await hasOverflow()).toBe(false);
 
   if (process.env.E2E_SHOTS) {
-    const shots = resolve(import.meta.dirname, "../../tmp/shots");
-    mkdirSync(shots, { recursive: true });
-    for (const [width, height] of [[900, 900], [1440, 900], [390, 844], [375, 812]]) {
+    for (const [width, height] of [[900, 900], ...VIEWPORTS]) {
       await page.setViewportSize({ width, height });
       expect(await hasOverflow()).toBe(false);
       for (const theme of (width >= 900 ? ["dark", "light"] : ["dark"]) as ("light" | "dark")[]) {
         await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
-        await page.screenshot({ path: join(shots, `flow-${theme}-${width}.png`), animations: "disabled", scale: "css" });
+        await page.screenshot({ path: join(SHOTS, `flow-${theme}-${width}.png`), animations: "disabled", scale: "css" });
       }
     }
 
@@ -74,7 +78,7 @@ test("Flow shows the example state, ignores a stale read after Mark, and support
     // The WebKit test browser uses Safari's default Option-Tab navigation for links.
     await page.keyboard.press("Alt+Tab");
     await expect(skip).toBeFocused({ timeout: 1_000 });
-    await page.screenshot({ path: join(shots, "flow-keyboard-900.png"), animations: "disabled", scale: "css" });
+    await page.screenshot({ path: join(SHOTS, "flow-keyboard-900.png"), animations: "disabled", scale: "css" });
     await page.keyboard.press("Enter");
     await expect(page.locator("#flow-main")).toBeFocused();
   }
@@ -234,9 +238,12 @@ test("Flow backs off failed refreshes and keeps a failed write visible on recove
   const mark = failed.getByRole("button", { name: "Mark as handled" });
   await mark.hover();
   const before = await mark.boundingBox();
-  const failedWrite = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/flow/handled", { timeout: 1_000 });
-  await mark.click();
-  expect((await failedWrite).status()).toBe(404);
+  const [failedWrite] = await Promise.all([
+    page.waitForResponse("**/api/flow/handled", { timeout: 1_000 }),
+    mark.click(),
+  ]);
+  expect(failedWrite.status()).toBe(404);
+
   await expect(mark).toBeEnabled({ timeout: 1_000 });
   await page.clock.runFor(50);
   const writeError = page.getByRole("alert");
@@ -268,15 +275,15 @@ test("Flow backs off failed refreshes and keeps a failed write visible on recove
   await expect(writeError).toBeVisible({ timeout: 1_000 });
   await expect.soft(writeError).not.toContainText("Wait for the list to refresh", { timeout: 1_000 });
   await expect(failed).toBeVisible();
+
   if (process.env.E2E_SHOTS) {
-    const shots = resolve(import.meta.dirname, "../../tmp/shots");
-    mkdirSync(shots, { recursive: true });
-    for (const [width, height] of [[1440, 900], [390, 844], [375, 812]]) {
+    for (const [width, height] of VIEWPORTS) {
       await page.setViewportSize({ width, height });
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
-      await page.screenshot({ path: join(shots, `flow-write-error-${width}.png`), animations: "disabled", scale: "css" });
+      await page.screenshot({ path: join(SHOTS, `flow-write-error-${width}.png`), animations: "disabled", scale: "css" });
     }
   }
+
   await page.getByRole("button", { name: "Dismiss", exact: true }).click();
   await page.clock.runFor(300);
   await expect(writeError).toHaveCount(0, { timeout: 1_000 });

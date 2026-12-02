@@ -23,12 +23,14 @@ function harness(options: { live?: boolean; beforeClose?: () => Promise<void>; b
   let revision = 1;
   let tabs: Tabs = { workspace, tabs: [tab("older"), tab("next"), tab("open")],
     history: [], selectedChat: "open", previousRecent: null, nextRecent: null, stepTargets: {} };
+
   const row: SidebarRow = {
     id: workspace, kind: "workspace", depth: 0, parentId: null, expanded: true, hasChildren: false,
     childrenSummary: null, title: "app", detail: "", status: null, counts: [], age: null, help: "app",
     pinned: false, archived: false, missing: false, newChatEnabled: true, startsChatWorktree: false, dimmed: false, fields: [],
     selection: { workspace, chat: null, agentSession: null, agent: null },
   };
+
   const tree = (): TreeView => {
     const chats: SidebarRow[] = tabs.tabs.map((t) => ({
       ...row, id: `chat:${t.session}`, kind: "chat", selection: { ...row.selection!, chat: t.session },
@@ -41,6 +43,7 @@ function harness(options: { live?: boolean; beforeClose?: () => Promise<void>; b
         title: "r", status: null, fields: [], rows: [row, ...chats] }],
     };
   };
+
   const snapshot: Snapshot = {
     version: 1, sessions: ["older", "next", "open"].map((id) => ({ id, cwd: workspace, workspace, project: "/r", created_at: 1, chair_provider: null, adapter: null })),
     agents: options.live ? { open: [{ id: "orchestrator", role: "o", state: "working", alive: true }] } : {},
@@ -49,6 +52,7 @@ function harness(options: { live?: boolean; beforeClose?: () => Promise<void>; b
     const remaining = tabs.tabs.filter((t) => t.session !== session);
     tabs = { ...tabs, tabs: remaining, selectedChat: tabs.selectedChat === session ? remaining.at(-1)?.session ?? null : tabs.selectedChat };
   };
+
   const api = {
     post: vi.fn(),
     snapshot: async () => snapshot,
@@ -58,6 +62,7 @@ function harness(options: { live?: boolean; beforeClose?: () => Promise<void>; b
       return { version: revision, revision: `rev-${revision}`, view: tabs };
     },
     rows: async () => ({ page: { start_offset: 0, end_offset: 0 }, rows: [], usage: null }),
+
     choice: async (_revision: string, op: ChoiceOp) => {
       writes.push(op);
       if (op.op === "close_tab") {
@@ -70,6 +75,7 @@ function harness(options: { live?: boolean; beforeClose?: () => Promise<void>; b
       revision++;
       return { revision: `rev-${revision}`, version: revision };
     },
+
     action: async (path: string) => {
       actions.push(path);
       if (path === "/api/sessions/archive") {
@@ -79,6 +85,7 @@ function harness(options: { live?: boolean; beforeClose?: () => Promise<void>; b
       }
     },
   } as unknown as Api;
+
   const app = new App(api);
   app.workspace = workspace;
   app.openId = "open";

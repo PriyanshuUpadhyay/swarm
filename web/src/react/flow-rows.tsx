@@ -80,6 +80,7 @@ export function Notices({ notices, readError }: { notices: FlowNotices | null; r
     <div role="status" aria-atomic="false" className="sr-only">
       {banners.map(({ key, title }) => <span key={key}>{title}</span>)}
     </div>
+
     <div className="grid gap-4 empty:hidden">
       {banners.map(({ key, title, detail, failed }) => <Notice key={key} failed={failed}>
         {detail !== undefined ? <strong className={failed ? "text-failed" : undefined}>{title}</strong> : title}
