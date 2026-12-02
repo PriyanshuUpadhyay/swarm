@@ -288,6 +288,12 @@ fn assert_issue_patch(request: &Request) {
     assert_eq!(request.line, format!("PATCH /api/issues/{ISSUE} HTTP/1.1"));
 }
 
+fn write_stop_claim(state: &State, run_id: &str, body: &str) {
+    let claims = state.path().join(runfile::STOP_CLAIMS_DIR);
+    fs::create_dir(&claims).unwrap();
+    fs::write(claims.join(format!("{run_id}.json")), body).unwrap();
+}
+
 fn watchdog_once(state: &State) {
     let mut watchdog = Running(watchdog(state).arg(cli::ONCE).spawn().unwrap());
     assert!(watchdog.wait().success());

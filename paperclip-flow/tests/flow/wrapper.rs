@@ -419,13 +419,7 @@ fn owner_stop_during_publish_keeps_the_command_result() {
     });
 
     let held = runfile::LockedRun::acquire(path.clone()).unwrap();
-    let claims = state.path().join(runfile::STOP_CLAIMS_DIR);
-    fs::create_dir(&claims).unwrap();
-    fs::write(
-        claims.join(format!("{run_id}.json")),
-        r#"{"at_unix_secs":1}"#,
-    )
-    .unwrap();
+    write_stop_claim(&state, run_id, r#"{"at_unix_secs":1}"#);
 
     let mut members = run.group_members;
     if !members.contains(&member) {
@@ -551,9 +545,7 @@ fn unreadable_stop_claim_reports_once_without_blocking_publish() {
     let api = Api::new();
     let requests = api.serve(4);
     let id = "claim-error";
-    let claims = state.path().join(runfile::STOP_CLAIMS_DIR);
-    fs::create_dir(&claims).unwrap();
-    fs::write(claims.join(format!("{id}.json")), "{}").unwrap();
+    write_stop_claim(&state, id, "{}");
     let deadline = Instant::now() + Duration::from_secs(1);
     let held =
         paperclip_flow::lock::exclusive(&state.path().join("publish.lock"), deadline).unwrap();
@@ -570,6 +562,7 @@ fn unreadable_stop_claim_reports_once_without_blocking_publish() {
             .spawn()
             .unwrap(),
     );
+
     let mut output = BufReader::new(output);
     let mut errors = String::new();
     output.read_line(&mut errors).unwrap();

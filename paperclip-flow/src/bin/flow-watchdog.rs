@@ -19,6 +19,7 @@ const PROGRAM: &str = "flow-watchdog";
 const GRACE_SECS: u64 = 30;
 const WRAPPER_GONE: &str = "wrapper process is gone";
 const WRAPPER_EXPIRED: &str = "wrapper missed the settlement deadline";
+const OWNER_STOP_CLEANUP: &str = "owner stop";
 const UNPROVEN: &str = "group identity not proven; processes may remain";
 const UNREADABLE: &str = "run file unreadable; processes may remain";
 const TICK_DEFAULT_SECS: u64 = 15;
@@ -201,7 +202,7 @@ fn inspect(state: &Path, path: &Path) -> io::Result<()> {
                 .is_none_or(|marker| wrapper.start_marker == marker)
         });
 
-    let cleanup_proof = [WRAPPER_GONE, WRAPPER_EXPIRED]
+    let cleanup_proof = [WRAPPER_GONE, WRAPPER_EXPIRED, OWNER_STOP_CLEANUP]
         .into_iter()
         .find(|cause| record[field::WATCHDOG_CLEANUP_CAUSE] == *cause);
     let trigger = if pending_cleanup {
@@ -240,16 +241,23 @@ fn inspect(state: &Path, path: &Path) -> io::Result<()> {
         return Ok(());
     }
 
-    // After a failed Needs-you write, a later pass cannot prove an already empty group.
-    if cleaned && cleanup_proof.is_none() {
-        record[field::WATCHDOG_CLEANUP_CAUSE] = cause.into();
-        guard.write_active(&record)?;
-    }
-
     let cmd_started = record[field::CMD_STARTED].is_u64();
     let publish_started = record[field::PUBLISH_STARTED].is_u64();
-    let owner_stop =
-        cmd_started && guard.owner_stop_claimed(PROGRAM, state, &run.run_id, &mut false);
+    let owner_stop = match cleanup_proof {
+        Some(saved_cause) => saved_cause == OWNER_STOP_CLEANUP,
+        None => cmd_started && guard.owner_stop_claimed(PROGRAM, state, &run.run_id, &mut false),
+    };
+
+    // A retry cannot prove an empty group or let a late stop claim change the entry.
+    if cleaned && cleanup_proof.is_none() {
+        let saved_cause = if owner_stop {
+            OWNER_STOP_CLEANUP
+        } else {
+            cause
+        };
+        record[field::WATCHDOG_CLEANUP_CAUSE] = saved_cause.into();
+        guard.write_active(&record)?;
+    }
 
     let mut result = Settlement::new(Outcome::Blocked, cause);
     if cmd_started {

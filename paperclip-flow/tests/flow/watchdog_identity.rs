@@ -1,6 +1,6 @@
 use super::{
     AGENT, ISSUE, Running, State, WRAPPER_GONE, assert_watchdog_settled, until, watchdog,
-    watchdog_once,
+    watchdog_once, write_stop_claim,
 };
 use paperclip_flow::{
     cli, group, needs,
@@ -52,6 +52,12 @@ fn run_file(leader: &Running, member: &Running, wrapper_pid: i32) -> RunFile {
         wrapper_start_marker: Some(wrapper_start_marker),
         group_members: group_members.into(),
     }
+}
+
+fn mark_cmd_started(path: &std::path::Path, start: u64) {
+    let mut record: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    record[runfile::field::CMD_STARTED] = serde_json::json!(start);
+    fs::write(path, record.to_string()).unwrap();
 }
 
 fn assert_not_signalled(child: &mut Running) {
@@ -175,18 +181,6 @@ fn watchdog_recovers_when_owner_stop_claim_is_unreadable() {
     assert_watchdog_settled(&state, &path, &run.run_id, "wrapper_gone", WRAPPER_GONE);
 }
 
-fn mark_cmd_started(path: &std::path::Path, start: u64) {
-    let mut record: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-    record[runfile::field::CMD_STARTED] = serde_json::json!(start);
-    fs::write(path, record.to_string()).unwrap();
-}
-
-fn write_stop_claim(state: &State, run_id: &str, body: &str) {
-    let claims = state.path().join(runfile::STOP_CLAIMS_DIR);
-    fs::create_dir(&claims).unwrap();
-    fs::write(claims.join(format!("{run_id}.json")), body).unwrap();
-}
-
 #[test]
 fn watchdog_attempts_both_needs_writes_on_owner_stop() {
     let state = State::new();
@@ -246,6 +240,7 @@ fn watchdog_retries_needs_writes_before_moving_run_files() {
 
     fs::remove_file(needs_path).unwrap();
     watchdog_once(&state);
+
     assert!(!path.exists());
     let settled = super::settled_run(&state, &run.run_id);
     assert!(
@@ -255,6 +250,7 @@ fn watchdog_retries_needs_writes_before_moving_run_files() {
     );
     assert!(!broken.exists());
     assert!(runfile::invalid_path(&broken).is_file());
+
     let entries = needs::list(state.path()).unwrap();
     assert_eq!(entries.len(), 2);
     assert!(entries.iter().any(|entry| {
@@ -266,6 +262,40 @@ fn watchdog_retries_needs_writes_before_moving_run_files() {
         entry[needs::RUN_ID] == "broken" && entry["kind"] == needs::RUN_FILE_UNREADABLE
     }));
     assert_ne!(fs::read_to_string(heartbeat).unwrap(), old);
+}
+
+#[test]
+fn watchdog_retries_proved_cleanup_without_a_late_stop_claim() {
+    let state = State::new();
+    let mut leader = sleep_in_group(0);
+    let mut dead_wrapper = sleep_in_group(0);
+    let run = run_file(&leader, &leader, dead_wrapper.0.id() as i32);
+    kill_and_reap(&mut dead_wrapper);
+
+    let path = run.write(state.path()).unwrap();
+    mark_cmd_started(&path, run.start_unix_secs);
+    let needs_path = state.path().join("needs-you.json");
+    fs::write(&needs_path, "{}").unwrap();
+
+    let mut tick = Running(watchdog(&state).arg(cli::ONCE).spawn().unwrap());
+    let status = until(Instant::now() + Duration::from_secs(1), || {
+        tick.0.try_wait().unwrap()
+    });
+    assert_eq!(status.code(), Some(1));
+    assert!(leader.0.try_wait().unwrap().is_some());
+    assert!(path.is_file());
+    assert!(!runfile::settled(&path).exists());
+
+    let claim = serde_json::json!({ "at_unix_secs": unix_secs() });
+    write_stop_claim(&state, &run.run_id, &claim.to_string());
+    fs::remove_file(needs_path).unwrap();
+    watchdog_once(&state);
+
+    assert_watchdog_settled(&state, &path, &run.run_id, "wrapper_gone", WRAPPER_GONE);
+    assert_eq!(
+        super::settled_run(&state, &run.run_id)["settled"]["outcome"],
+        "blocked"
+    );
 }
 
 #[test]
