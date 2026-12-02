@@ -72,15 +72,18 @@ test("Flow shows the example state, ignores a stale read after Mark, and support
     await expect.poll(() => staleReadHeld, { timeout: 1_000 }).toBe(true);
     const mark = failed.getByRole("button", { name: "Mark as handled" });
     await mark.hover();
-    await mark.press("Enter");
+    await mark.focus();
+    await expect(mark).toBeFocused();
+    await page.keyboard.press("Enter");
     await expect(page.getByText("EX-12 marked as handled.", { exact: true })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Undo", exact: true })).toBeFocused({ timeout: 1_000 });
+    const undo = page.getByRole("button", { name: "Undo", exact: true });
+    await expect(undo).toBeFocused({ timeout: 1_000 });
     await expect(failed).toHaveCount(0);
     const staleResponse = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/flow");
     releaseRead();
     await (await staleResponse).finished();
     await page.clock.runFor(4_200);
-    await expect.soft(page.getByRole("button", { name: "Undo", exact: true })).toBeFocused({ timeout: 1_000 });
+    await expect.soft(undo).toBeFocused({ timeout: 1_000 });
     await expect(failed).toHaveCount(0);
   } finally {
     releaseRead();

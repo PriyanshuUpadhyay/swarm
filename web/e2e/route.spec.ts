@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { errors, expect, test, type Page } from "@playwright/test";
 
 // The URL names the open chat (ADR 0088), and the page keeps its token over a reload.
 
@@ -68,7 +68,15 @@ test("Flow opens from both navigation surfaces and history returns to the same c
 
   await tab.keyboard.press("Shift+Meta+W");
   await expect(tab.getByTestId("confirm")).toHaveCount(0, { timeout: 1_000 });
+  const hiddenClose = tab.waitForRequest(
+    (request) => request.url().endsWith("/api/choices") && request.method() === "POST" && request.postDataJSON().op === "close_tab",
+    { timeout: 750 },
+  ).then(() => true, (error) => {
+    if (error instanceof errors.TimeoutError) return false;
+    throw error;
+  });
   await tab.keyboard.press("Meta+W");
+  expect(await hiddenClose).toBe(false);
   await expect(tab).toHaveURL(`${server().origin}/flow`);
   await tab.goBack();
   await expect(priorTab).toHaveAttribute("aria-selected", "true");
