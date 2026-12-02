@@ -3,7 +3,7 @@ use super::*;
 #[tokio::test]
 async fn stopped_delivery_is_ignored_and_stays_seen_after_restart() {
     let state = State::new();
-    let stopped = state.0.join("stopped.json");
+    let stopped = state.path().join("stopped.json");
     fs::write(&stopped, b"{\"at_unix_secs\":1}").unwrap();
     let (calls, peer) = wake::trigger(&state).await;
     let (url, server) = receiver_with_bearer(&state, Some(wake::BEARER)).await;

@@ -8,7 +8,7 @@ use std::{
 async fn shared_receiver_example_can_accept_linear_events() {
     let state = State::new();
     fs::write(
-        state.0.join("receiver.json"),
+        state.path().join("receiver.json"),
         include_bytes!("../fixtures/state/receiver.json"),
     )
     .unwrap();
@@ -25,14 +25,14 @@ async fn shared_receiver_example_can_accept_linear_events() {
 #[tokio::test]
 async fn linear_listener_stops_and_reports_down_after_the_writer_fails() {
     let state = State::new();
-    let receiver = Receiver::open(&state.0, || {
+    let receiver = Receiver::open(state.path(), || {
         Ok(Credentials {
             linear_secret: Some(SECRET.into()),
             ..Default::default()
         })
     })
     .unwrap();
-    fs::create_dir(state.0.join("events.jsonl")).unwrap();
+    fs::create_dir(state.path().join("events.jsonl")).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/linear", listener.local_addr().unwrap());
     let server = tokio::spawn(receiver.serve_linear(listener));
@@ -46,7 +46,7 @@ async fn linear_listener_stops_and_reports_down_after_the_writer_fails() {
     });
 
     let sources: Value =
-        serde_json::from_slice(&fs::read(state.0.join("sources.json")).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(state.path().join("sources.json")).unwrap()).unwrap();
     assert_eq!(sources["linear"]["state"], "down");
     assert!(sources["linear"]["last_error"].is_string());
 }
@@ -66,9 +66,9 @@ async fn deliver_after_failure(url: &str) -> Result<(), reqwest::Error> {
 #[tokio::test]
 async fn only_one_receiver_may_open_a_state_directory() {
     let state = State::new();
-    let first = Receiver::open(&state.0, || Ok(Credentials::default())).unwrap();
+    let first = Receiver::open(state.path(), || Ok(Credentials::default())).unwrap();
     assert!(matches!(
-        Receiver::open(&state.0, || Ok(Credentials::default())),
+        Receiver::open(state.path(), || Ok(Credentials::default())),
         Err(error) if error.kind() == io::ErrorKind::TimedOut
     ));
     drop(first);
@@ -87,7 +87,7 @@ impl Drop for Running {
 async fn binary_reports_down_if_configured_linear_port_is_occupied() {
     let state = State::new();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let config_path = state.0.join("receiver.json");
+    let config_path = state.path().join("receiver.json");
     let mut config: Value = serde_json::from_slice(&fs::read(&config_path).unwrap()).unwrap();
     config["listen"] = json!(listener.local_addr().unwrap().to_string());
     fs::write(config_path, config.to_string()).unwrap();
@@ -95,7 +95,7 @@ async fn binary_reports_down_if_configured_linear_port_is_occupied() {
     let mut child = Running(
         Command::new(env!("CARGO_BIN_EXE_flow-receiver"))
             .arg("--state-dir")
-            .arg(&state.0)
+            .arg(state.path())
             .env("TOKIO_WORKER_THREADS", "1")
             .stderr(Stdio::null())
             .spawn()
@@ -114,7 +114,7 @@ async fn binary_reports_down_if_configured_linear_port_is_occupied() {
 
     assert_eq!(exit.code(), Some(1));
     let sources: Value =
-        serde_json::from_slice(&fs::read(state.0.join("sources.json")).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(state.path().join("sources.json")).unwrap()).unwrap();
     assert_eq!(sources["linear"]["state"], "down");
     assert!(sources["linear"]["last_error"].is_string());
 }

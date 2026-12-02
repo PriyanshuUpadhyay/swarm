@@ -122,6 +122,7 @@ async fn run_once(
     peer: &Peer<'_>,
 ) -> Result<(), SessionError> {
     let result = session(receiver, config, token, client, peer).await;
+
     let (state, error) = match &result {
         Err(SessionError::State(_)) => return result,
         Err(SessionError::TokenRefused) => (health::TOKEN_REFUSED, "Slack refused the app token"),
@@ -175,6 +176,7 @@ async fn session(
             continue;
         };
         let deadline = Instant::now() + ACK_LIMIT;
+
         if value["type"].as_str() == Some("events_api") {
             let now = now_ms();
             let event = normalize(config, &value["payload"], now).unwrap_or_else(|| {
@@ -184,6 +186,7 @@ async fn session(
                 dropped.error = Some("Socket Mode event has no valid delivery ID".into());
                 dropped
             });
+
             match timeout_at(deadline, receiver.submit(event, deadline)).await {
                 Ok(Ok(())) => (),
                 _ => return Err(SessionError::Record),
@@ -340,6 +343,7 @@ fn normalize(config: &SlackConfig, payload: &Value, now: u64) -> Option<Event> {
     } else {
         Action::Reply
     });
+
     let sender_team = message.get("user_team").or_else(|| message.get("team"));
     event.in_scope = workspace == config.workspace_id
         && sender_team.and_then(Value::as_str) == Some(&config.workspace_id)

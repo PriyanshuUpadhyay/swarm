@@ -3,7 +3,7 @@ use super::*;
 #[tokio::test]
 async fn verified_linear_receipt_updates_only_the_configured_source() {
     let state = State::new();
-    let path = state.0.join("sources.json");
+    let path = state.path().join("sources.json");
     let mut initial: Value =
         serde_json::from_str(include_str!("../fixtures/state/sources.json")).unwrap();
     initial["linear"]["state"] = json!("listening");
@@ -14,6 +14,7 @@ async fn verified_linear_receipt_updates_only_the_configured_source() {
     initial["slack"]["last_error"] = Value::Null;
     fs::write(&path, initial.to_string()).unwrap();
     let (url, server) = receiver(&state).await;
+
     assert_eq!(
         deliver(&url, DELIVERY, &issue("example-team"), "wrong").await,
         401
@@ -22,6 +23,7 @@ async fn verified_linear_receipt_updates_only_the_configured_source() {
     assert_eq!(sources["linear"]["state"], "listening");
     assert_eq!(sources["linear"]["since_unix_secs"], 23);
     assert!(sources["linear"]["last_event_unix_secs"].is_null());
+
     assert_eq!(
         deliver(&url, DELIVERY, &issue("example-team"), SECRET).await,
         200

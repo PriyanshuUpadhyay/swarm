@@ -1,7 +1,7 @@
 use super::*;
-use crate::receiver::Credentials;
+use crate::receiver::{Credentials, test_support::TempDir};
 use axum::{Router, body::Bytes, http::HeaderMap, routing::post};
-use std::{fs, path::PathBuf};
+use std::{fs, path::Path};
 use tokio::net::TcpListener;
 use tokio_tungstenite::accept_async;
 
@@ -12,24 +12,27 @@ const TOKEN: &str = "made-up-app-token";
 const ROUTINE_TOKEN: &str = "made-up-slack-test-trigger";
 const ROOT_TS: &str = "1718200000.000100";
 
-struct StateDir(PathBuf);
-
-impl Drop for StateDir {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
-    }
-}
+struct StateDir(TempDir);
 
 impl StateDir {
-    fn new(port: u16) -> Self {
-        let path =
-            std::env::temp_dir().join(format!("flow-slack-test-{}-{port}", std::process::id()));
-        fs::create_dir(&path).unwrap();
-        Self(path)
+    fn new() -> Self {
+        Self(TempDir::new())
+    }
+
+    fn path(&self) -> &Path {
+        self.0.path()
     }
 
     fn sources(&self) -> Value {
-        serde_json::from_slice(&fs::read(self.0.join("sources.json")).unwrap()).unwrap()
+        serde_json::from_slice(&fs::read(self.path().join("sources.json")).unwrap()).unwrap()
+    }
+
+    fn events(&self) -> Vec<Value> {
+        fs::read_to_string(self.path().join("events.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
     }
 }
 
@@ -44,15 +47,15 @@ fn envelope(id: &str, event_id: &str, event: Value) -> Value {
 async fn slack_acks_envelopes_but_dedupes_events_and_wakes_once_per_thread() {
     let socket_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let ws_addr = socket_listener.local_addr().unwrap();
-    let state = StateDir::new(ws_addr.port());
+    let state = StateDir::new();
     let http_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let api = format!("http://{}", http_listener.local_addr().unwrap());
     let mut config: Value =
         serde_json::from_str(include_str!("../../../tests/fixtures/state/receiver.json")).unwrap();
     config["paperclip_api_url"] = json!(api);
-    fs::write(state.0.join("receiver.json"), config.to_string()).unwrap();
+    fs::write(state.path().join("receiver.json"), config.to_string()).unwrap();
 
-    let journal_path = state.0.join("events.jsonl");
+    let journal_path = state.path().join("events.jsonl");
     let app = Router::new()
         .route("/api/apps.connections.open", post(move |headers: HeaderMap| async move {
             assert_eq!(headers["authorization"], format!("Bearer {TOKEN}"));
@@ -70,7 +73,7 @@ async fn slack_acks_envelopes_but_dedupes_events_and_wakes_once_per_thread() {
         }));
 
     let http = tokio::spawn(async move { axum::serve(http_listener, app).await.unwrap() });
-    let source_path = state.0.join("sources.json");
+    let source_path = state.path().join("sources.json");
     let socket = tokio::spawn(async move {
         let (stream, _) = socket_listener.accept().await.unwrap();
         let mut ws = accept_async(stream).await.unwrap();
@@ -85,6 +88,7 @@ async fn slack_acks_envelopes_but_dedupes_events_and_wakes_once_per_thread() {
         let reply = envelope("reply", "EvExample2", message.clone());
         message["user_team"] = json!("TOTHER");
         let external = envelope("external", "EvExample3", message);
+
         for (frame, id) in [
             (first, "first"),
             (retry, "retry"),
@@ -113,7 +117,7 @@ async fn slack_acks_envelopes_but_dedupes_events_and_wakes_once_per_thread() {
         .unwrap();
     });
 
-    let receiver = Receiver::open(&state.0, || {
+    let receiver = Receiver::open(state.path(), || {
         Ok(Credentials {
             slack_app_token: Some(TOKEN.into()),
             trigger_bearer: Some(ROUTINE_TOKEN.into()),
@@ -139,16 +143,13 @@ async fn slack_acks_envelopes_but_dedupes_events_and_wakes_once_per_thread() {
     .await
     .unwrap();
     result.unwrap();
+
     timeout(Duration::from_secs(1), socket)
         .await
         .unwrap()
         .unwrap();
 
-    let text = fs::read_to_string(state.0.join("events.jsonl")).unwrap();
-    let events: Vec<Value> = text
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+    let events = state.events();
     assert_eq!(events.len(), 5);
     assert_eq!(events[1]["result"], "run_started");
     assert_eq!(events[2]["result"], "duplicate");
@@ -158,7 +159,12 @@ async fn slack_acks_envelopes_but_dedupes_events_and_wakes_once_per_thread() {
     assert_eq!(events[3]["routine_run_id"], "slack-routine");
     assert_eq!(events[4]["result"], "filtered");
     assert_eq!(events[4]["filter"], "deny");
-    assert!(!text.contains("not for the journal"));
+    assert!(
+        !events
+            .iter()
+            .any(|event| event.to_string().contains("not for the journal"))
+    );
+
     let sources = state.sources();
     assert_eq!(sources["slack"]["state"], "down");
     assert_eq!(
@@ -173,9 +179,9 @@ async fn slack_acks_envelopes_but_dedupes_events_and_wakes_once_per_thread() {
 async fn app_token_refusal_is_not_a_connected_source() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let state = StateDir::new(addr.port());
+    let state = StateDir::new();
     fs::write(
-        state.0.join("receiver.json"),
+        state.path().join("receiver.json"),
         include_bytes!("../../../tests/fixtures/state/receiver.json"),
     )
     .unwrap();
@@ -189,7 +195,7 @@ async fn app_token_refusal_is_not_a_connected_source() {
     );
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
-    let receiver = Receiver::open(&state.0, || {
+    let receiver = Receiver::open(state.path(), || {
         Ok(Credentials {
             slack_app_token: Some(TOKEN.into()),
             ..Default::default()
@@ -213,6 +219,7 @@ async fn app_token_refusal_is_not_a_connected_source() {
     .await
     .unwrap();
     assert!(matches!(result, Err(SessionError::TokenRefused)));
+
     let sources = state.sources();
     assert_eq!(sources["slack"]["state"], "token_refused");
     assert!(sources["slack"]["last_event_unix_secs"].is_null());

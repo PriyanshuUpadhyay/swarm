@@ -1,15 +1,18 @@
 #![cfg(feature = "receiver")]
 
+use common::TempDir;
 use paperclip_flow::receiver::{Credentials, Receiver};
 use ring::hmac;
 use serde_json::{Value, json};
 use std::{
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicUsize, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{net::TcpListener, task::JoinHandle};
+
+mod common;
 
 #[path = "receiver/close.rs"]
 mod close;
@@ -26,37 +29,29 @@ const SECRET: &str = "made-up-linear-secret";
 const DELIVERY: &str = "451ed945-4515-48c0-8a00-19e1fee79211";
 const OTHER_DELIVERY: &str = "54042145-0436-4527-8a28-7965dd4475b1";
 
-struct State(PathBuf);
+struct State(TempDir);
 
 impl State {
     fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "flow-receiver-test-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&path).unwrap();
+        let dir = TempDir::new();
         fs::write(
-            path.join("receiver.json"),
+            dir.path().join("receiver.json"),
             include_bytes!("fixtures/state/receiver.json"),
         )
         .unwrap();
-        Self(path)
+        Self(dir)
+    }
+
+    fn path(&self) -> &Path {
+        self.0.path()
     }
 
     fn events(&self) -> Vec<Value> {
-        fs::read_to_string(self.0.join("events.jsonl"))
+        fs::read_to_string(self.path().join("events.jsonl"))
             .unwrap()
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect()
-    }
-}
-
-impl Drop for State {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
     }
 }
 
@@ -65,7 +60,7 @@ async fn receiver(state: &State) -> (String, JoinHandle<()>) {
 }
 
 async fn receiver_with_bearer(state: &State, bearer: Option<&str>) -> (String, JoinHandle<()>) {
-    let receiver = Receiver::open(&state.0, || {
+    let receiver = Receiver::open(state.path(), || {
         Ok(Credentials {
             linear_secret: Some(SECRET.into()),
             trigger_bearer: bearer.map(str::to_owned),
@@ -127,6 +122,7 @@ async fn linear_authenticates_raw_payload_and_enforces_the_pilot_filter() {
         deliver(&url, OTHER_DELIVERY, &issue("other-team"), SECRET).await,
         200
     );
+
     let events = state.events();
     assert_eq!(events[0]["verified"], true);
     assert_eq!(events[0]["filter"], "pass");
@@ -142,6 +138,7 @@ async fn linear_authenticates_raw_payload_and_enforces_the_pilot_filter() {
 async fn wrong_linear_signature_records_no_request_fields() {
     let state = State::new();
     let (url, server) = receiver(&state).await;
+
     assert_eq!(
         deliver(&url, DELIVERY, &issue("example-team"), "wrong").await,
         401

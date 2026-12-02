@@ -8,6 +8,10 @@ mod linear;
 mod slack;
 mod trigger;
 
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod test_support;
+
 use crate::{invalid, lock, paperclip, read_json, runfile::unix_secs};
 use axum::{Router, routing::post};
 use health::Health;
@@ -94,25 +98,28 @@ impl Config {
             serde_json::from_value(value).map_err(|_| invalid("invalid receiver configuration"))?;
 
         let is_id = |id: &str| paperclip::path_id(id).is_ok();
+        let invalid_linear = config.linear.as_ref().is_some_and(|linear| {
+            !is_id(&linear.organization_id)
+                || !is_id(&linear.team_id)
+                || !is_id(&linear.trigger_label_id)
+                || linear
+                    .closed_state_ids
+                    .iter()
+                    .any(|id| !is_id(id) || linear.canceled_state_ids.contains(id))
+                || linear.canceled_state_ids.iter().any(|id| !is_id(id))
+        });
+        let invalid_slack = config.slack.as_ref().is_some_and(|slack| {
+            !is_id(&slack.workspace_id)
+                || slack.channel_ids.is_empty()
+                || slack.channel_ids.iter().any(|id| !is_id(id))
+        });
+
         if !config.listen.ip().is_loopback()
             || config.listen.port() == 0
             || !is_id(&config.routine_trigger_id)
             || paperclip::Client::new(&config.paperclip_api_url, None, None).is_err()
-            || config.linear.as_ref().is_some_and(|linear| {
-                !is_id(&linear.organization_id)
-                    || !is_id(&linear.team_id)
-                    || !is_id(&linear.trigger_label_id)
-                    || linear
-                        .closed_state_ids
-                        .iter()
-                        .any(|id| !is_id(id) || linear.canceled_state_ids.contains(id))
-                    || linear.canceled_state_ids.iter().any(|id| !is_id(id))
-            })
-            || config.slack.as_ref().is_some_and(|slack| {
-                !is_id(&slack.workspace_id)
-                    || slack.channel_ids.is_empty()
-                    || slack.channel_ids.iter().any(|id| !is_id(id))
-            })
+            || invalid_linear
+            || invalid_slack
         {
             return Err(invalid("invalid receiver configuration"));
         }
@@ -211,6 +218,7 @@ struct Event {
 impl Event {
     fn new(source: Source, delivery_id: Option<String>, millis: u64) -> Self {
         let verified = delivery_id.is_some();
+
         Self {
             at_unix_secs: millis / 1000,
             source,
@@ -295,6 +303,7 @@ fn apply_binding(
             event.routine_run_id = Some(routine);
             event.issue_id = Some(issue);
         }
+
         Some(Binding::Uncertain(_)) => {
             event.filter = Some(Filter::Pass);
             event.result = EventResult::WakeUnknown;
@@ -307,6 +316,7 @@ fn apply_binding(
             if let Some(trigger) = trigger {
                 event.result = EventResult::Waking;
                 journal.append(event).map_err(RecordError::Journal)?;
+
                 if is_stopped(state) {
                     event.result = EventResult::IgnoredStopped;
                 } else {
@@ -319,6 +329,7 @@ fn apply_binding(
         }
         None => (),
     }
+
     Ok(())
 }
 
@@ -346,7 +357,7 @@ pub struct Receiver {
     events: mpsc::Sender<Record>,
     health: Arc<Mutex<Health>>,
     next_bad_signature: Arc<Mutex<Option<Instant>>>,
-    _lease: Arc<fs::File>,
+    lease: Arc<fs::File>,
 }
 
 impl Receiver {
@@ -436,6 +447,7 @@ impl Receiver {
                         break;
                     }
                 };
+
                 let _ = reply.send(result);
             }
         });
@@ -446,7 +458,7 @@ impl Receiver {
             events,
             health,
             next_bad_signature: Arc::new(Mutex::new(next_bad_signature)),
-            _lease: lease,
+            lease,
         })
     }
 
@@ -511,7 +523,9 @@ impl Receiver {
         error: Option<&'static str>,
     ) -> io::Result<()> {
         let health = Arc::clone(&self.health);
+        let lease = Arc::clone(&self.lease);
         tokio::task::spawn_blocking(move || {
+            let _lease = lease;
             health_lock(&health)?.transition(source, state, error, unix_secs())
         })
         .await

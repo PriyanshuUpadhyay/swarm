@@ -111,6 +111,7 @@ fn normalize(config: &LinearConfig, delivery: &str, body: &Value, now: u64) -> E
     let previous = &body["updatedFrom"];
     let was_labeled = has_label(&previous["labelIds"], &config.trigger_label_id);
     let state = data["stateId"].as_str();
+
     event.action = match body["action"].as_str() {
         Some("create") => Some(Action::Created),
         Some("remove") => Some(Action::Closed),

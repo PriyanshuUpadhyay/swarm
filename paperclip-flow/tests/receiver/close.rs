@@ -6,7 +6,7 @@ fn working_run(state: &State) {
     let mut record: Value =
         serde_json::from_str(include_str!("../fixtures/state/runs/run-working.json")).unwrap();
     record["issue_id"] = json!("paperclip-issue");
-    let runs = state.0.join("runs");
+    let runs = state.path().join("runs");
     fs::create_dir(&runs).unwrap();
     fs::write(runs.join("run-working.json"), record.to_string()).unwrap();
 }
@@ -30,6 +30,7 @@ async fn cancellation_without_the_start_label_marks_the_bound_working_run() {
         deliver(&url, DELIVERY, &issue("example-team"), SECRET).await,
         200
     );
+
     let mut edit = canceled();
     edit["data"]["stateId"] = json!("example-open");
     edit["updatedFrom"] = json!({"title":"not stored"});
@@ -38,8 +39,9 @@ async fn cancellation_without_the_start_label_marks_the_bound_working_run() {
         deliver(&url, CLOSE_DELIVERY, &canceled(), SECRET).await,
         200
     );
+
     let events = state.events();
-    let needs = paperclip_flow::needs::list(&state.0).unwrap();
+    let needs = paperclip_flow::needs::list(state.path()).unwrap();
     assert_eq!(calls.load(Ordering::Relaxed), 1);
     assert_eq!(events[2]["action"], "edited");
     assert_eq!(events[2]["result"], "added_to_run");
@@ -49,8 +51,8 @@ async fn cancellation_without_the_start_label_marks_the_bound_working_run() {
     assert_eq!(needs.len(), 1);
     assert_eq!(needs[0]["id"], "run-working:source_closed");
     assert_eq!(needs[0]["issue_id"], "paperclip-issue");
-    assert!(state.0.join("runs/run-working.json").is_file());
-    assert!(!state.0.join("stopped.json").exists());
+    assert!(state.path().join("runs/run-working.json").is_file());
+    assert!(!state.path().join("stopped.json").exists());
     server.abort();
     peer.abort();
 }
@@ -65,11 +67,13 @@ async fn a_needs_write_failure_does_not_finish_the_close_delivery() {
         deliver(&url, DELIVERY, &issue("example-team"), SECRET).await,
         200
     );
-    fs::write(state.0.join("needs-you.json"), b"{}").unwrap();
+
+    fs::write(state.path().join("needs-you.json"), b"{}").unwrap();
     assert_eq!(
         deliver(&url, CLOSE_DELIVERY, &canceled(), SECRET).await,
         503
     );
+
     assert_eq!(state.events().len(), 2);
     assert_eq!(calls.load(Ordering::Relaxed), 1);
     server.abort();

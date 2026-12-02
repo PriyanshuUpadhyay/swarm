@@ -73,6 +73,7 @@ impl Journal {
             let event: Event = serde_json::from_slice(&line)
                 .map_err(|_| invalid("invalid complete event journal line"))?;
             journal.apply(&event)?;
+
             if let Some(key) = delivery_key(&event) {
                 if event.result == EventResult::Waking {
                     incomplete.insert(key, event);

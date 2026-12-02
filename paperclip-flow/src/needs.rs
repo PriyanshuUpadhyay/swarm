@@ -154,7 +154,7 @@ pub fn upsert(state: &Path, entry: Entry) -> io::Result<bool> {
     upsert_until(state, entry, Instant::now() + STATE_LOCK_WAIT)
 }
 
-fn upsert_until(state: &Path, mut entry: Entry, deadline: Instant) -> io::Result<bool> {
+pub(crate) fn upsert_until(state: &Path, mut entry: Entry, deadline: Instant) -> io::Result<bool> {
     entry.validate()?;
     let _lock = lock_state(state, deadline)?;
     let mut entries = read_entries(state)?;
