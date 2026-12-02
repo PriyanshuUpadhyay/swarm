@@ -14,6 +14,7 @@ const PASSED: &str = "PASS";
 pub(crate) fn session(scratch: &Path, client: &Client, run: &str, token: &str) -> Result<()> {
     let result = (|| {
         let valid = open_session(client, run)?;
+
         let probe = |label: &str, token: &str| -> Result<u16> {
             let status = client
                 .request("GET", GATEWAY_TOOLS, None, &[(GATEWAY_TOKEN_HEADER, token)])?

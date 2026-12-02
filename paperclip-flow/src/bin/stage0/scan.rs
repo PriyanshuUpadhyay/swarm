@@ -22,7 +22,7 @@ pub(super) fn gateway_logs(root: &Path, fixture: Option<&Fixture>) -> Result<Str
             auth_root: board::auth_root(root)?,
             transcripts: board::transcript_root(root)?,
             worker_log: scratch.join(board::WORKER_LOG),
-            transcript: board::transcript_dir(root, scratch)?.join(board::CLI_LOG),
+            transcript: board::transcript_path(root, scratch)?,
             secrets,
         })
     } else {
@@ -50,7 +50,7 @@ pub(super) fn gateway_logs(root: &Path, fixture: Option<&Fixture>) -> Result<Str
     };
 
     Ok(format!(
-        "scanned out/**/*.{LOG_EXTENSION} ({driver} files), all Paperclip server log files ({server}), Paperclip run-logs/**/*.{RUN_LOG_EXTENSION} ({runs} files, {current} from this check){scope}: no raw {checked} found; {} not checked",
+        "scanned out/**/*.{LOG_EXTENSION} ({driver} files), all Paperclip server log files ({server}), Paperclip run-logs/**/*.{RUN_LOG_EXTENSION} ({runs} files, {current} from this check){scope}: no raw {checked} found; {} not checked (driver does not receive it)",
         adapter_env::API_KEY
     ))
 }
@@ -72,11 +72,13 @@ fn scan_logs(
 ) -> Result<(usize, usize, usize, usize, usize)> {
     let keys = keys();
     let mut board_tokens = Vec::new();
+
     if let Some(board) = board {
         check(
             !board.secrets.is_empty(),
             "no Board connection secrets to scan for",
         )?;
+
         scan_dir(&board.auth_root, None, &mut |path| {
             if path.ends_with(board::TOKEN_FILE) {
                 board_tokens.push(board::read_token(path)?);
@@ -130,6 +132,7 @@ fn scan_logs(
             }
             Ok(())
         })?;
+
         scan_dir(&root.join(WORK_DIR), None, &mut |path| {
             if path.extension().is_some_and(|ext| ext == LOG_EXTENSION) {
                 scan(path)?;
@@ -244,6 +247,7 @@ mod tests {
         let worker_transcripts = transcripts.join("scratch");
         let contender = transcripts.join("contender");
         let token_path = auth_root.join("worker-home").join(board::TOKEN_FILE);
+
         for dir in [
             &out,
             &server,
@@ -254,6 +258,7 @@ mod tests {
         ] {
             fs::create_dir_all(dir)?;
         }
+
         fs::write(out_log(root, Check::GATEWAY_NAME), "clean")?;
         fs::write(out_log(root, SERVER_LOG), "clean")?;
         fs::write(company_logs.join("run-a.ndjson"), "clean")?;
@@ -270,6 +275,7 @@ mod tests {
             transcript: worker_transcripts.join(board::CLI_LOG),
             secrets: &secrets,
         };
+
         let scan = || scan_logs(root, &server, &run_logs, "company", Some(&board));
         let logs = required_board_logs(root, &board);
         for log in &logs {

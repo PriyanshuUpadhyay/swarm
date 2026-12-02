@@ -1,17 +1,17 @@
 use super::{
-    BOARD_PORT, FIXTURE_ROOT, FIXTURE_URL, LEASE_SECS, NODE_HOME, WORKER, board_api_path,
-    board_url, task_id,
+    BOARD_PORT, FIXTURE_ROOT, LEASE_SECS, NODE_HOME, WORKER, board_endpoint, board_url,
+    fixture_path, relative_work, task_id, transcript_path, transcript_root,
 };
 use crate::{
-    API_PORT_ENV, LOG_ENV, Result, WORK_DIR, api_url, append_log, check, env_path,
-    fixture::Process, lifecycle::AgentMode, log, text, wait,
+    Result, append_log, check, env_path, fixture::payload_env_names, lifecycle::AgentMode, log,
+    text,
 };
-use paperclip_flow::paperclip::{Client, adapter_env, path_id};
+use paperclip_flow::paperclip::{Client, path_id};
 use serde_json::Value;
 use std::{
     env, fs,
     hash::{DefaultHasher, Hasher},
-    io::{self, Write},
+    io,
     num::NonZeroUsize,
     path::{Path, PathBuf},
     process::Command,
@@ -21,80 +21,25 @@ pub(crate) const BOARD_ACTION: &str = "board-payload";
 const TOKEN: &str = "BOARD_TOKEN";
 const TOKEN_CHECK: &str = "STAGE0_BOARD_TOKEN_CHECK";
 pub(crate) const AUTH_ROOT: &str = "STAGE0_BOARD_AUTH_ROOT";
-pub(crate) const TRANSCRIPT_ROOT: &str = "STAGE0_BOARD_TRANSCRIPT_ROOT";
-pub(crate) const CLI_LOG: &str = "queue-cli.out";
 pub(crate) const WORKER_LOG: &str = "board-worker.log";
 pub(crate) const TOKEN_FILE: &str = ".config/openboard/agent.json";
 const URL: &str = "BOARD_URL";
 const PROFILE: &str = "BOARD_PROFILE";
 const BIN: &str = "board-bin";
 const FINGERPRINT_SEPARATOR: char = ':';
-const CLI_WAIT: u64 = 10;
 
 fn vb(root: &Path) -> PathBuf {
     root.join(BIN).join("node_modules/.bin/vb")
-}
-
-pub(super) fn invoke(transcripts: &Path, label: &str, command: &mut Command) -> Result<String> {
-    fs::create_dir_all(transcripts)?;
-    let path = transcripts.join(CLI_LOG);
-    let stdout = transcripts.join("last-cli-stdout");
-    let mut log = append_log(&path)?;
-    writeln!(log, "\n{label} stderr:")?;
-    let mut child = Process::spawn(
-        command
-            .stdout(fs::File::create(&stdout)?)
-            .stderr(log.try_clone()?),
-    )?;
-    let status = wait(CLI_WAIT, label, || child.try_wait());
-    drop(child);
-
-    let output = fs::read(&stdout)?;
-    writeln!(log, "\n{label} stdout:")?;
-    log.write_all(&output)?;
-    fs::remove_file(stdout)?;
-    let status = status?;
-    check(
-        status.success(),
-        &format!("{label} failed ({status}); see {}", path.display()),
-    )?;
-    String::from_utf8(output).map_err(io::Error::other)
 }
 
 pub(crate) fn auth_root(root: &Path) -> Result<PathBuf> {
     fixture_path(root, AUTH_ROOT)
 }
 
-pub(crate) fn transcript_root(root: &Path) -> Result<PathBuf> {
-    fixture_path(root, TRANSCRIPT_ROOT)
-}
-
-fn fixture_path(root: &Path, name: &str) -> Result<PathBuf> {
-    let path = env_path(name)?;
-    check(
-        path.starts_with(root),
-        &format!("{name} is outside the scratch root"),
-    )?;
-    Ok(path)
-}
-
-fn relative_work<'a>(root: &Path, scratch: &'a Path) -> Result<&'a Path> {
-    scratch.strip_prefix(root.join(WORK_DIR)).map_err(|_| {
-        io::Error::other(format!(
-            "scratch folder {} is outside the fixture work directory",
-            scratch.display()
-        ))
-    })
-}
-
 pub(super) fn worker_home(root: &Path, scratch: &Path) -> Result<PathBuf> {
     Ok(auth_root(root)?
         .join(relative_work(root, scratch)?)
         .join("worker-home"))
-}
-
-pub(crate) fn transcript_dir(root: &Path, scratch: &Path) -> Result<PathBuf> {
-    Ok(transcript_root(root)?.join(relative_work(root, scratch)?))
 }
 
 pub(super) fn worker_token(root: &Path, scratch: &Path) -> Result<String> {
@@ -162,20 +107,7 @@ pub(crate) fn run(
 
     command.stdout(out.try_clone()?).stderr(out);
 
-    let passed = [
-        adapter_env::API_KEY,
-        adapter_env::API_URL,
-        adapter_env::RUN_ID,
-        adapter_env::AGENT_ID,
-        API_PORT_ENV,
-        FIXTURE_ROOT,
-        FIXTURE_URL,
-        BOARD_PORT,
-        TRANSCRIPT_ROOT,
-        LOG_ENV,
-    ];
-
-    for name in passed {
+    for name in payload_env_names() {
         command.env(
             name,
             env::var_os(name).ok_or_else(|| io::Error::other(format!("missing {name}")))?,
@@ -194,7 +126,7 @@ pub(crate) fn owner_probe_path(scratch: &Path, run: &str) -> PathBuf {
 
 pub(crate) fn probe_payload_access(scratch: &Path, issue: &str, run: &str) -> Result<()> {
     let root = env_path(FIXTURE_ROOT)?;
-    let transcript = transcript_dir(&root, scratch)?.join(CLI_LOG);
+    let transcript = transcript_path(&root, scratch)?;
     match fs::File::open(transcript) {
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
             log("Board CLI transcript read denied to payload")?;
@@ -238,9 +170,7 @@ pub(crate) fn probe_payload_access(scratch: &Path, issue: &str, run: &str) -> Re
         }
     }
 
-    let origin = api_url(crate::port(BOARD_PORT)?);
-    let url = board_url()?;
-    let api = board_api_path(&url, &origin)?;
+    let (origin, api) = board_endpoint(crate::port(BOARD_PORT)?)?;
     let task = task_id(scratch, issue)?;
     let path = format!("{api}/messages/{}", path_id(&task)?);
     let response = Client::new(&origin, None, None)?.request("GET", &path, None, &[])?;

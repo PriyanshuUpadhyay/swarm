@@ -3,12 +3,12 @@ use super::{
     find_new_run, has_time_limit_comment, log_group_gone, log_wake, no_repeat, recover_kill, start,
 };
 use crate::{
-    RUNNING_STATUS, Result, api_url, array, board, check,
+    RUNNING_STATUS, Result, array, board, check,
     fixture::{BoardAdapterEnded, Fixture, Server, group_gone},
     get, inconclusive, log, request, text, wait,
 };
 use paperclip_flow::{
-    paperclip::{issue, path_id},
+    paperclip::issue,
     runfile::{self, RunFile},
 };
 use std::{
@@ -87,7 +87,7 @@ pub(super) fn observe_killed(
             )?;
             let blocked = f.state(issue, false)?[issue::STATUS] == issue::BLOCKED;
             let state = text(&row, "state")?;
-            Ok((matches!(state.as_str(), "ready" | "failed") && blocked).then_some(state))
+            Ok((board::claim_ended(&state) && blocked).then_some(state))
         },
     )?;
 
@@ -98,7 +98,7 @@ pub(super) fn observe_killed(
     let observation = f.observation_secs();
     let response = observer.claim(observation + board::LEASE_SECS)?;
 
-    let epoch = if state == "ready" {
+    let epoch = if state == board::READY_STATE {
         let status = response.status;
         let claimed = response.require_success().map_err(|_| {
             io::Error::other(format!("OpenBoard observer claim returned HTTP {status}"))
@@ -122,6 +122,7 @@ pub(super) fn observe_killed(
         log(
             "QUEUE_OBSERVER_DENIED: Paperclip refused the harness checkout; no fixture command started",
         )?;
+
         2
     } else {
         let code = text(&response.body["error"], "code")?;
@@ -136,10 +137,10 @@ pub(super) fn observe_killed(
         1
     };
 
-    let start = Instant::now();
-    let deadline = start + Duration::from_secs(observation);
+    let window_start = Instant::now();
+    let deadline = window_start + Duration::from_secs(observation);
     let max_gap = Duration::from_secs(f.settings.tick_secs);
-    let mut latest = start;
+    let mut latest = window_start;
     let mut reads = 0;
     loop {
         no_start(false)?;
@@ -212,7 +213,7 @@ fn free_candidate(f: &Fixture, queue: &board::Queue, call: FreeCall) -> Result<O
             row["epoch"] == old_epoch && f.start_counts(&issue, false)? == (1, 1),
             "the task replayed before the explicit free call",
         )?;
-        Ok((matches!(row["state"].as_str(), Some("ready" | "failed"))
+        Ok((row["state"].as_str().is_some_and(board::claim_ended)
             && f.state(&issue, false)?[issue::STATUS] == issue::BLOCKED)
             .then_some(row))
     })?;
@@ -247,7 +248,7 @@ fn free_candidate(f: &Fixture, queue: &board::Queue, call: FreeCall) -> Result<O
         row["state"], row["epoch"]
     ))?;
 
-    if before["state"] == "failed" && row["state"] == "failed" {
+    if before["state"] == board::FAILED_STATE && row["state"] == board::FAILED_STATE {
         log_wake(f, &issue)?;
         let wake = if runs > 1 {
             "Paperclip created a new run"
@@ -264,9 +265,7 @@ fn free_candidate(f: &Fixture, queue: &board::Queue, call: FreeCall) -> Result<O
         let mut checked_out = false;
         for run in f.runs(&issue, false)? {
             let run = text(&run, "id")?;
-            if run != active.run_id
-                && board::checked_out_path(&f.scratch, path_id(&run)?).try_exists()?
-            {
+            if run != active.run_id && f.checked_out(&run)? {
                 checked_out = true;
             }
         }
@@ -285,7 +284,7 @@ fn free_candidate(f: &Fixture, queue: &board::Queue, call: FreeCall) -> Result<O
 
     let new_epoch = old_epoch + 1;
     if (starts, runs) != (2, 2)
-        || row["state"] != "claimed"
+        || row["state"] != board::CLAIMED_STATE
         || row["epoch"] != new_epoch
         || !board::is_worker(&text(&row["claim"], "actor")?)
     {
@@ -321,16 +320,12 @@ fn check_hang_claim_budget(now: u64, deadline: u64) -> Result<()> {
 fn check_active_hang_budget(f: &Fixture, issue: &str, ended: &BoardAdapterEnded) -> Result<()> {
     let run = &ended.run;
     let path = runfile::path(&f.scratch, run)?;
-    let record = match RunFile::read(&path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => RunFile::read(&runfile::settled(&path))?,
+    let record = match f.read_run_record(&path, issue, run) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            f.read_run_record(&runfile::settled(&path), issue, run)?
+        }
         result => result?,
     };
-    check(
-        record.issue_id == issue
-            && &record.run_id == run
-            && record.api_url.starts_with(&api_url(f.settings.api_port)),
-        "unexpected run record identity",
-    )?;
 
     let now = runfile::unix_secs();
     if now < record.deadline_unix_secs
@@ -404,7 +399,7 @@ pub(super) fn after_paperclip_restart(
     check(
         task["state"]
             .as_str()
-            .is_some_and(|state| state != "claimed")
+            .is_some_and(|state| state != board::CLAIMED_STATE)
             && task["epoch"] == 1,
         "Paperclip restart stranded or replayed its Board claim",
     )
@@ -504,20 +499,22 @@ fn restart_held_board(
             after["epoch"]
         ),
     )?;
+
     let state = text(&after, "state")?;
     guard_late_error(
         check(
-            state == "claimed",
+            state == board::CLAIMED_STATE,
             &format!("OpenBoard restart left the claim in state {state}"),
         ),
         |_| {
-            if matches!(state.as_str(), "ready" | "failed") {
+            if board::claim_ended(&state) {
                 check_hold_budget(f, &active.run_id)
             } else {
                 Ok(())
             }
         },
     )?;
+
     let actor = text(&after["claim"], "actor")?;
     check(
         before["claim"]["actor"] == actor,

@@ -1,7 +1,10 @@
+mod adapter_env;
+pub(super) use adapter_env::payload_env_names;
+
 use crate::{
-    AGENT_ACTION, API_PORT_ENV, LOG_ENV, RUNNING_STATUS, Result, Settings, WORK_DIR, api_url,
-    append_log, array, board, check, checks_script, env_path, get, lifecycle::AgentMode, log,
-    log_path, out_log, run_is_live, scratch_nonce, send, text, wait,
+    AGENT_ACTION, RUNNING_STATUS, Result, Settings, WORK_DIR, api_url, append_log, array, board,
+    check, checks_script, env_path, get, lifecycle::AgentMode, log, log_path, out_log, run_is_live,
+    scratch_nonce, send, text, wait,
 };
 use paperclip_flow::{
     cli, group,
@@ -287,16 +290,7 @@ impl Fixture {
         limit: u64,
         config: &str,
     ) -> Result<String> {
-        let mut env =
-            json!({(LOG_ENV):log_path()?,(API_PORT_ENV):self.settings.api_port.to_string()});
-        if let Some(port) = self.settings.board_port {
-            env[board::BOARD_PORT] = json!(port.to_string());
-            env[board::AUTH_ROOT] = json!(board::auth_root(&self.root)?);
-            env[board::TRANSCRIPT_ROOT] = json!(board::transcript_root(&self.root)?);
-            env[board::FIXTURE_URL] = json!(board::board_url()?);
-            env[board::NODE_HOME] = json!(env_path(board::NODE_HOME)?);
-            env[board::FIXTURE_ROOT] = json!(self.root);
-        }
+        let env = adapter_env::build(&self.root, self.settings)?;
 
         let agent = send(
             &self.board,
@@ -446,8 +440,28 @@ impl Fixture {
         Ok((starts, rows.len()))
     }
 
+    pub(super) fn checked_out(&self, run: &str) -> Result<bool> {
+        board::checked_out_path(&self.scratch, path_id(run)?).try_exists()
+    }
+
+    pub(super) fn read_run_record(&self, path: &Path, issue: &str, run: &str) -> Result<RunFile> {
+        let file = RunFile::read(path)?;
+        check(
+            file.issue_id == issue,
+            "Paperclip run record has the wrong issue ID",
+        )?;
+        check(
+            file.run_id == run,
+            "Paperclip run record has the wrong run ID",
+        )?;
+        check(
+            file.api_url.starts_with(&api_url(self.settings.api_port)),
+            "Paperclip run record API URL does not match the scratch API",
+        )?;
+        Ok(file)
+    }
+
     pub(super) fn active(&self, issue: &str) -> Result<RunFile> {
-        let api = api_url(self.settings.api_port);
         wait(30, "wrapper process and checked-out agent", || {
             let rows = self.runs(issue, false)?;
             for row in &rows {
@@ -458,13 +472,7 @@ impl Fixture {
                     && claim_path(&self.scratch, &run).is_file()
                     && path.is_file()
                 {
-                    let file = RunFile::read(&path)?;
-                    check(
-                        file.issue_id == issue
-                            && file.run_id == run
-                            && file.api_url.starts_with(&api),
-                        "unexpected run record identity",
-                    )?;
+                    let file = self.read_run_record(&path, issue, &run)?;
 
                     log(format!(
                         "active {run} wrapper_pid={} pgid={} issue={issue}",
@@ -480,7 +488,7 @@ impl Fixture {
                 if self.settings.board_port.is_some() {
                     for row in &rows {
                         let run = text(row, "id")?;
-                        if board::checked_out_path(&self.scratch, path_id(&run)?).try_exists()? {
+                        if self.checked_out(&run)? {
                             let payload_started = claim_path(&self.scratch, &run).try_exists()?;
                             return Err(io::Error::other(BoardAdapterEnded {
                                 run,
