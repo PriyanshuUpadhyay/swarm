@@ -20,6 +20,7 @@ pub fn board_wall(provider: Provider, event: &str, payload: &str) -> Option<Verd
 pub fn wall(provider: Provider, event: &str, payload: &str) -> Option<Verdict> {
     native_subagent_model(provider, event, payload)
         .or_else(|| inbox_wait(provider, event, payload))
+        .or_else(|| pair_diff(provider, event, payload))
         .or_else(|| super::main_wall(provider, event, payload))
 }
 
@@ -77,9 +78,81 @@ pub fn inbox_wait(provider: Provider, event: &str, payload: &str) -> Option<Verd
 pub const INBOX_WAIT: &str = "swarm guard: this call did not run. If you are trying to do something, \
      do it again without sleeping. You cannot wait on the swarm inbox or agent state, because the \
      agents will ping you: each reply starts your next turn as the prompt `swarm: new message`.";
+/// Pair programming shows a chunk with `cat <file>.diff`, and the app opens that output as a diff
+/// card only when it is the whole command (`view::shows_diff`). Otherwise the diff stays in folded
+/// output and the agent retypes it in the reply. So while a pair task is active, a shell call that
+/// runs `cat <file>.diff` with anything else is denied.
+pub fn pair_diff(provider: Provider, event: &str, payload: &str) -> Option<Verdict> {
+    let payload: serde_json::Value = serde_json::from_str(payload).ok()?;
+    let call = normalize(provider, event, &payload);
+    // Codex can send `["bash", "-lc", <script>]`.
+    let command = match &call["input"]["command"] {
+        serde_json::Value::Array(words) => words.last()?.as_str()?,
+        value => value.as_str()?,
+    };
+    let words: Vec<&str> = command
+        .split(|c: char| c.is_whitespace() || ";&|()`".contains(c))
+        .filter(|word| !word.is_empty())
+        .collect();
+    let cats_diff = words
+        .windows(2)
+        .any(|pair| pair[0] == "cat" && pair[1].trim_matches(['\'', '"']).ends_with(".diff"));
+    if !cats_diff || crate::view::shows_diff(command) {
+        return None;
+    }
+    pair_active(std::path::Path::new(call["cwd"].as_str()?))
+        .then(|| Verdict::Deny(PAIR_DIFF.into()))
+}
+
+/// The pair-programming skill keeps its task file in `<repo-root>/tmp/pair/`, with the line
+/// `Status: active` until the task is done.
+fn pair_active(cwd: &std::path::Path) -> bool {
+    cwd.ancestors().any(|dir| {
+        let Ok(entries) = std::fs::read_dir(dir.join("tmp/pair")) else {
+            return false;
+        };
+        entries.flatten().any(|entry| {
+            let path = entry.path();
+            path.extension().is_some_and(|ext| ext == "md")
+                && std::fs::read_to_string(&path)
+                    .is_ok_and(|text| text.lines().any(|line| line.trim() == "Status: active"))
+        })
+    })
+}
+
+pub const PAIR_DIFF: &str = "swarm guard: this call did not run. In pair mode, the Swarm app shows \
+     a chunk as a diff card only when `cat <file>.diff` is the whole command. Run `cat` with the \
+     absolute path of the diff file as its own call, and run the other commands in a separate \
+     call. Do not paste the diff in your reply.";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chained_diff_cat_is_denied_only_while_a_pair_task_is_active() {
+        let repo = std::env::temp_dir().join(format!("swarm-pair-diff-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        std::fs::create_dir_all(repo.join("tmp/pair/c13")).unwrap();
+        let task = repo.join("tmp/pair/2026-11-24-embed.md");
+        std::fs::write(&task, "# Goal\nx\n\nStatus: active\n").unwrap();
+        let diff = repo.join("tmp/pair/c13/c13.diff");
+        let call = |command: &str| {
+            let payload = serde_json::json!({"tool_name": "bash", "tool_input": {"command": command}, "cwd": repo});
+            pair_diff(Provider::Pi, "PreToolUse", &payload.to_string())
+        };
+        // The chunk-13 command from a pi pair chat (2026-11-26): the owner saw no diff card.
+        let chained = format!(
+            "D={}; cat $D/tmp/pair/c13/c13.diff; printf '%s\\n' '- C13 proposed' >> {}",
+            repo.display(),
+            task.display()
+        );
+        assert!(matches!(call(&chained), Some(Verdict::Deny(_))));
+        assert_eq!(call(&format!("cat {}", diff.display())), None);
+        std::fs::write(&task, "# Goal\nx\n\nStatus: done\n").unwrap();
+        assert_eq!(call(&chained), None);
+        std::fs::remove_dir_all(&repo).unwrap();
+    }
 
     #[test]
     fn a_sleep_before_an_inbox_read_is_denied_and_other_sleeps_pass() {

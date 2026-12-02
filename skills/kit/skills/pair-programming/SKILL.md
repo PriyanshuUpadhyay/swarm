@@ -199,7 +199,8 @@ run `diff -u <target> <copy> > <scratchpad>/chunk-<N>.diff`. The copy plus one e
 changed lines; writing the whole proposed file by hand costs output and can drift. For a new file, write it in the
 scratchpad and diff against `/dev/null`. Keep the diff to the hunks of the chunk.
 
-Then show it with one command whose only argument is the file: `cat <scratchpad>/chunk-<N>.diff`.
+Then show it with `cat <absolute scratchpad path>/chunk-<N>.diff` as its own call. `swarm guard`
+owns this rule (`pair_diff`) and blocks a call that runs it with other commands.
 The Swarm app shows that output as an open diff card in place, so the reply does not repeat it.
 A retyped copy costs output and can differ from the file that `patch` applies. In a host that folds
 tool output, such as a terminal CLI, also paste the `cat` output as is in a `diff` fence.
