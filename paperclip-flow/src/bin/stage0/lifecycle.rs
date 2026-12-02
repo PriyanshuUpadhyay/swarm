@@ -468,6 +468,9 @@ pub(super) fn agent(
         "agent is not attached to scratch Paperclip",
     )?;
 
+    if board_payload {
+        board::check_payload_env()?;
+    }
     let queue_worker = !board_payload && env::var_os(board::BOARD_PORT).is_some();
     if !queue_worker {
         let mut out = fs::OpenOptions::new()

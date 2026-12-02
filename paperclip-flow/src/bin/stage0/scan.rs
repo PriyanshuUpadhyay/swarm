@@ -1,8 +1,12 @@
 use crate::{
-    Fixture, LOG_EXTENSION, Result, check, contains_secret, env_path, gateway::keys, out_dir,
+    Fixture, LOG_EXTENSION, Result, board, check, contains_secret, env_path, gateway::keys,
+    out_dir, out_log,
 };
 use paperclip_flow::paperclip::adapter_env;
-use std::{fs, io, path::Path};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 const RUN_LOG_EXTENSION: &str = "ndjson";
 
@@ -10,22 +14,31 @@ pub(super) fn gateway_logs(root: &Path, fixture: Option<&Fixture>) -> Result<Str
     let server_logs = env_path("STAGE0_SERVER_LOG_DIR")?;
     let run_logs = env_path("RUN_LOG_BASE_PATH")?;
     let fixture = fixture.ok_or_else(|| io::Error::other("no gateway fixture to scan"))?;
-    let board_scratch = fixture.queue.as_ref().map(|_| fixture.scratch.as_path());
-    let (driver, server, runs, current) = scan_logs(
+    let board = fixture
+        .queue
+        .as_ref()
+        .map(|_| (root, fixture.scratch.as_path()));
+    let (driver, server, runs, current, worker) = scan_logs(
         &out_dir(root),
         &server_logs,
         &run_logs,
         fixture.company_id(),
-        board_scratch,
+        board,
     )?;
-    let board = if board_scratch.is_some() {
-        "; scanned OpenBoard server, worker, and queue CLI logs"
+    let (scope, checked) = if board.is_some() {
+        (
+            format!(
+                " and Board fixture work logs ({} or *.log; {worker} files)",
+                board::CLI_LOG
+            ),
+            "synthetic gateway keys or Board token values",
+        )
     } else {
-        ""
+        (String::new(), "synthetic gateway keys")
     };
 
     Ok(format!(
-        "scanned out/**/*.{LOG_EXTENSION} ({driver} files), Paperclip server logs ({server} files), and Paperclip run-logs/**/*.{RUN_LOG_EXTENSION} ({runs} files, {current} from this check){board}: no raw synthetic gateway credential found; {} is a separate Paperclip run credential",
+        "scanned out/**/*.{LOG_EXTENSION} ({driver} files), all Paperclip server log files ({server}), Paperclip run-logs/**/*.{RUN_LOG_EXTENSION} ({runs} files, {current} from this check){scope}: no raw {checked} found; {} not checked (driver does not receive it)",
         adapter_env::API_KEY
     ))
 }
@@ -35,9 +48,23 @@ fn scan_logs(
     server_logs: &Path,
     run_logs: &Path,
     company: &str,
-    board_scratch: Option<&Path>,
-) -> Result<(usize, usize, usize, usize)> {
+    board: Option<(&Path, &Path)>,
+) -> Result<(usize, usize, usize, usize, usize)> {
     let keys = keys();
+    let mut board_tokens = Vec::new();
+    if let Some((root, _)) = board {
+        scan_dir(&root.join(board::AUTH_DIR), None, &mut |path| {
+            if path.ends_with(board::TOKEN_FILE) {
+                board_tokens.push(board::read_token(path)?);
+            }
+            Ok(())
+        })?;
+        check(
+            !board_tokens.is_empty(),
+            "no Board token values to scan for",
+        )?;
+    }
+
     let mut scan = |path: &Path| {
         let data = fs::read(path).map_err(|error| {
             io::Error::new(
@@ -45,22 +72,38 @@ fn scan_logs(
                 format!("cannot scan {}: {error}", path.display()),
             )
         })?;
-        if keys.iter().any(|key| contains_secret(&data, key)) {
-            return Err(io::Error::other(format!(
-                "raw synthetic gateway credential found in {}",
-                path.display()
-            )));
-        }
-        Ok(())
+        let kind = if keys.iter().any(|key| contains_secret(&data, key)) {
+            "synthetic gateway credential"
+        } else if board_tokens
+            .iter()
+            .any(|token| contains_secret(&data, token))
+        {
+            "Board worker token"
+        } else {
+            return Ok(());
+        };
+        Err(io::Error::other(format!(
+            "raw {kind} found in {}",
+            path.display()
+        )))
     };
     scan(&out.join("gateway.log"))?;
     // Paperclip can write only to captured stdout/stderr and leave its log directory empty.
     scan(&out.join("server.log"))?;
-    if let Some(scratch) = board_scratch {
-        scan(&out.join("board-server.log"))?;
-        scan(&scratch.join("board-worker.log"))?;
-        scan(&scratch.join("queue-cli.out"))?;
-        scan_dir(scratch, Some(LOG_EXTENSION), &mut scan)?;
+    let mut worker = 0;
+    if let Some((root, scratch)) = board {
+        for path in required_board_logs(root, scratch) {
+            scan(&path)?;
+        }
+        scan_dir(&root.join("work"), None, &mut |path| {
+            if path.extension().is_some_and(|ext| ext == LOG_EXTENSION)
+                || path.file_name().is_some_and(|name| name == board::CLI_LOG)
+            {
+                scan(path)?;
+                worker += 1;
+            }
+            Ok(())
+        })?;
     }
     let driver = scan_dir(out, Some(LOG_EXTENSION), &mut scan)?;
     let server = scan_dir(server_logs, None, &mut scan)?;
@@ -77,7 +120,15 @@ fn scan_logs(
         current >= 2,
         "expected Paperclip run logs for both gateway commands",
     )?;
-    Ok((driver, server, runs, current))
+    Ok((driver, server, runs, current, worker))
+}
+
+fn required_board_logs(root: &Path, scratch: &Path) -> [PathBuf; 3] {
+    [
+        out_log(root, board::SERVER_LOG),
+        scratch.join(board::WORKER_LOG),
+        scratch.join(board::CLI_LOG),
+    ]
 }
 
 fn scan_dir(
@@ -153,20 +204,21 @@ mod tests {
         let server = root.join("server");
         let run_logs = root.join("run-logs");
         let company_logs = run_logs.join("company");
-        let scratch = root.join("scratch");
-        for dir in [&out, &server, &company_logs, &scratch] {
+        let scratch = root.join("work/scratch");
+        let contender = scratch.join("contender");
+        let token_path = root.join(board::AUTH_DIR).join(board::TOKEN_FILE);
+        for dir in [&out, &server, &company_logs, &scratch, &contender] {
             fs::create_dir_all(dir)?;
         }
         fs::write(out.join("gateway.log"), "clean")?;
         fs::write(out.join("server.log"), "clean")?;
         fs::write(company_logs.join("run-a.ndjson"), "clean")?;
         fs::write(company_logs.join("run-b.ndjson"), "clean")?;
-        let scan = || scan_logs(&out, &server, &run_logs, "company", Some(&scratch));
-        let logs = [
-            out.join("board-server.log"),
-            scratch.join("board-worker.log"),
-            scratch.join("queue-cli.out"),
-        ];
+        let token = "made-up-board-token-fo7c";
+        fs::create_dir_all(token_path.parent().unwrap())?;
+        fs::write(&token_path, format!(r#"{{"token":"{token}"}}"#))?;
+        let scan = || scan_logs(&out, &server, &run_logs, "company", Some((root, &scratch)));
+        let logs = required_board_logs(root, &scratch);
         for log in &logs {
             fs::write(log, "clean")?;
         }
@@ -176,10 +228,14 @@ mod tests {
         for log in logs {
             fs::remove_file(&log)?;
             missing_rejected &= scan().is_err();
-            fs::write(&log, &keys()[0])?;
+            fs::write(&log, token)?;
             leaks_rejected &= scan().is_err();
             fs::write(&log, "clean")?;
         }
+        let contender_output = contender.join(board::CLI_LOG);
+        // Earlier stderr must still be covered when the last output was clean.
+        fs::write(&contender_output, format!("stderr: {token}\nstdout: clean"))?;
+        leaks_rejected &= scan().is_err();
         Ok((missing_rejected, leaks_rejected))
     }
 
@@ -205,7 +261,7 @@ mod tests {
         fs::write(&run_file, "redacted")?;
         let rejects_empty = scan().is_err();
         fs::write(agent.join("run-b.ndjson"), "redacted")?;
-        assert_eq!(scan()?, (2, 1, 3, 2));
+        assert_eq!(scan()?, (2, 1, 3, 2, 0));
 
         let driver_file = driver.join("agent.log");
         fs::write(&driver_file, &keys()[0])?;

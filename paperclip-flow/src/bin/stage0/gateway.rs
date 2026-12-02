@@ -366,7 +366,7 @@ pub(super) fn run(server: &Server, f: &Fixture) -> Result<()> {
                 "expected one completed Board claim and one gateway command start",
             )?;
         }
-        check_board_token(f, &a, &text(&runs_a[0], "id")?)?;
+        check_board_token(f, &queue.worker_token()?, &a, &text(&runs_a[0], "id")?)?;
     }
 
     let a_state = f.state(&issue_a, true)?;
@@ -399,9 +399,8 @@ pub(super) fn run(server: &Server, f: &Fixture) -> Result<()> {
     Ok(())
 }
 
-fn check_board_token(f: &Fixture, agent: &str, run: &str) -> Result<()> {
-    let token = board::worker_token(&f.scratch)?;
-    let client = Client::new(&api_url(f.settings.api_port), Some(&token), Some(run))?;
+fn check_board_token(f: &Fixture, token: &str, agent: &str, run: &str) -> Result<()> {
+    let client = Client::new(&api_url(f.settings.api_port), Some(token), Some(run))?;
     let body = json!({"companyId":f.company_id(), "agentId":agent, "runId":run});
     // A settled Paperclip run can also get 403. Require a credential rejection, not a run check.
     let status = client
@@ -415,12 +414,7 @@ fn check_board_token(f: &Fixture, agent: &str, run: &str) -> Result<()> {
 
     let status = f
         .board
-        .request(
-            "GET",
-            GATEWAY_TOOLS,
-            None,
-            &[(GATEWAY_TOKEN_HEADER, &token)],
-        )?
+        .request("GET", GATEWAY_TOOLS, None, &[(GATEWAY_TOKEN_HEADER, token)])?
         .status;
     log(format!("Board token as gateway session: HTTP {status}"))?;
     check(
@@ -505,10 +499,6 @@ fn scan_agent_input() -> Result<()> {
     check(
         clean,
         "raw synthetic gateway credential found in agent argv or env",
-    )?;
-    check(
-        env::var_os("BOARD_TOKEN").is_none(),
-        "Board worker token found in gateway payload environment",
     )
 }
 

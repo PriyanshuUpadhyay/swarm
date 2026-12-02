@@ -10,10 +10,12 @@ use paperclip_flow::{
 };
 use serde_json::{Value, json};
 use std::{
-    env, fs, io,
+    env, fs,
+    hash::{DefaultHasher, Hasher},
+    io::{self, Write},
     net::TcpStream,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
     time::Duration,
 };
 
@@ -22,6 +24,12 @@ pub(super) const NODE_HOME: &str = "STAGE0_NODE_HOME";
 pub(super) const BOARD_PORT: &str = "STAGE0_SPARE_PORT";
 pub(super) const WORKER: &str = "stage0-worker";
 const TOKEN: &str = "BOARD_TOKEN";
+const TOKEN_CHECK: &str = "STAGE0_BOARD_TOKEN_CHECK";
+pub(super) const AUTH_DIR: &str = "board-auth";
+pub(super) const CLI_LOG: &str = "queue-cli.out";
+pub(super) const WORKER_LOG: &str = "board-worker.log";
+pub(super) const SERVER_LOG: &str = "board-server";
+pub(super) const TOKEN_FILE: &str = ".config/openboard/agent.json";
 const URL: &str = "BOARD_URL";
 const PROFILE: &str = "BOARD_PROFILE";
 const BIN: &str = "board-bin";
@@ -31,6 +39,7 @@ const CLI_WAIT: u64 = 10;
 
 pub(super) struct Queue {
     process: Process,
+    root: PathBuf,
     scratch: PathBuf,
 }
 
@@ -76,22 +85,38 @@ fn vb(root: &Path) -> PathBuf {
 }
 
 fn invoke(scratch: &Path, label: &str, command: &mut Command) -> Result<String> {
-    let path = scratch.join("queue-cli.out");
+    let path = scratch.join(CLI_LOG);
+    let stdout = scratch.join("last-cli-stdout");
+    let mut log = fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(&path)?;
+    writeln!(log, "\n{label} stderr:")?;
     let mut child = Process::spawn(
         command
-            .stdout(fs::File::create(&path)?)
-            .stderr(Stdio::null()),
+            .stdout(fs::File::create(&stdout)?)
+            .stderr(log.try_clone()?),
     )?;
-    let status = wait(CLI_WAIT, label, || child.try_wait())?;
-    check(status.success(), &format!("{label} failed ({status})"))?;
-    fs::read_to_string(path)
+    let status = wait(CLI_WAIT, label, || child.try_wait());
+    drop(child);
+
+    let output = fs::read(&stdout)?;
+    writeln!(log, "\n{label} stdout:")?;
+    log.write_all(&output)?;
+    fs::remove_file(stdout)?;
+    let status = status?;
+    check(
+        status.success(),
+        &format!("{label} failed ({status}); see {}", path.display()),
+    )?;
+    String::from_utf8(output).map_err(io::Error::other)
 }
 
 fn start_process(root: &Path, port: u16) -> Result<Process> {
     let out = fs::OpenOptions::new()
         .append(true)
         .create(true)
-        .open(out_log(root, "board-server"))?;
+        .open(out_log(root, SERVER_LOG))?;
     let mut process = Process::spawn(
         Command::new(checks_script())
             .arg("start-board")
@@ -118,20 +143,15 @@ impl Queue {
     pub(super) fn new(root: &Path, scratch: &Path, port: u16) -> Result<Self> {
         let queue = Self {
             process: start_process(root, port)?,
+            root: root.to_path_buf(),
             scratch: scratch.to_path_buf(),
         };
         let ob = queue.admin(&["--version"])?;
         check(ob.trim() == "ob 0.9.0", "unexpected OpenBoard version")?;
-        let node = env_path(NODE_HOME)?.join("node");
         let version = invoke(
             scratch,
             "vb version",
-            Command::new(node)
-                .env_clear()
-                .env("HOME", scratch)
-                .current_dir(scratch)
-                .arg(vb(root))
-                .arg("--version"),
+            Command::new(checks_script()).arg("board-version"),
         )?;
         check(version.trim() == "0.57.0", "unexpected vb version")?;
         log(format!(
@@ -152,9 +172,9 @@ impl Queue {
     }
 
     fn provision(&self, scratch: &Path, port: u16, profile: &str) -> Result<String> {
-        let home = worker_home(scratch);
-        fs::create_dir(&home)?;
-        let secret = scratch.join(format!("{profile}.secret"));
+        let home = worker_home(&self.root, scratch)?;
+        fs::create_dir_all(&home)?;
+        let secret = home.join(format!("{profile}.secret"));
         let secret_arg = secret
             .to_str()
             .ok_or_else(|| io::Error::other("invalid scratch path"))?;
@@ -175,7 +195,7 @@ impl Queue {
             "--secret-file",
             secret_arg,
         ])?;
-        invoke(
+        let connected = invoke(
             scratch,
             "OpenBoard worker setup",
             Command::new(checks_script())
@@ -189,9 +209,11 @@ impl Queue {
                     "--secret-file",
                     secret_arg,
                 ]),
-        )?;
-        fs::remove_file(&secret)?;
-        worker_token(scratch)
+        );
+        let removed = fs::remove_file(&secret);
+        connected?;
+        removed?;
+        read_token(&home.join(TOKEN_FILE))
     }
 
     fn admin(&self, args: &[&str]) -> Result<String> {
@@ -220,11 +242,15 @@ impl Queue {
         ))
     }
 
+    pub(super) fn worker_token(&self) -> Result<String> {
+        worker_token(&self.root, &self.scratch)
+    }
+
     pub(super) fn scoped_worker(&self, issue: &str) -> Result<Observer> {
         Ok(Observer {
             client: Client::new(
                 &api_url(port(BOARD_PORT)?),
-                Some(&worker_token(&self.scratch)?),
+                Some(&self.worker_token()?),
                 None,
             )?,
             task: task_id(&self.scratch, issue)?,
@@ -286,14 +312,19 @@ impl Queue {
     }
 }
 
-fn worker_home(scratch: &Path) -> PathBuf {
-    scratch.join("board-worker-home")
+fn worker_home(root: &Path, scratch: &Path) -> Result<PathBuf> {
+    let relative = scratch
+        .strip_prefix(root.join("work"))
+        .map_err(io::Error::other)?;
+    Ok(root.join(AUTH_DIR).join(relative).join("worker-home"))
 }
 
-pub(super) fn worker_token(scratch: &Path) -> Result<String> {
-    let body: Value = serde_json::from_slice(&fs::read(
-        worker_home(scratch).join(".config/openboard/agent.json"),
-    )?)?;
+fn worker_token(root: &Path, scratch: &Path) -> Result<String> {
+    read_token(&worker_home(root, scratch)?.join(TOKEN_FILE))
+}
+
+pub(super) fn read_token(path: &Path) -> Result<String> {
+    let body: Value = serde_json::from_slice(&fs::read(path)?)?;
     let token = text(&body, "token")?;
     check(!token.is_empty(), "no OpenBoard worker token")?;
     Ok(token)
@@ -323,14 +354,17 @@ pub(super) fn run(scratch: &Path, issue: &str, mode: AgentMode, config: &str) ->
     let out = fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(scratch.join("board-worker.log"))?;
+        .open(scratch.join(WORKER_LOG))?;
+    let token = worker_token(root, scratch)?;
+    let fingerprint = format!("{}:{:x}", token.len(), token_hash(token.as_bytes()));
     let mut command = Command::new(node);
     command
         .env_clear()
         .current_dir(scratch)
         .env("HOME", scratch)
         .env("TMPDIR", root.join("tmp"))
-        .env(TOKEN, worker_token(scratch)?)
+        .env(TOKEN, token)
+        .env(TOKEN_CHECK, fingerprint)
         .env(URL, board_url(port(BOARD_PORT)?))
         .env(PROFILE, WORKER)
         .env("DO_NOT_TRACK", "1")
@@ -369,6 +403,35 @@ pub(super) fn run(scratch: &Path, issue: &str, mode: AgentMode, config: &str) ->
     check(
         command.status()?.success(),
         "vb tasks run failed; see board-worker.log",
+    )
+}
+
+fn token_hash(bytes: &[u8]) -> u64 {
+    let mut hash = DefaultHasher::new();
+    hash.write(bytes);
+    hash.finish()
+}
+
+pub(super) fn check_payload_env() -> Result<()> {
+    let value = env::var(TOKEN_CHECK).map_err(io::Error::other)?;
+    let (width, hash) = value
+        .split_once(':')
+        .ok_or_else(|| io::Error::other("invalid Board token fingerprint"))?;
+    let width: usize = width.parse().map_err(io::Error::other)?;
+    check(width > 0, "empty Board token fingerprint")?;
+    let hash = u64::from_str_radix(hash, 16).map_err(io::Error::other)?;
+    let contains_token = |value: &std::ffi::OsStr| {
+        value
+            .as_encoded_bytes()
+            .windows(width)
+            .any(|part| token_hash(part) == hash)
+    };
+    check(
+        env::var_os(TOKEN).is_none()
+            && env::vars_os()
+                .all(|(name, value)| !contains_token(&name) && !contains_token(&value))
+            && env::args_os().all(|arg| !contains_token(&arg)),
+        "Board worker token found in payload argv or environment",
     )
 }
 

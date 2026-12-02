@@ -136,7 +136,7 @@ server_pid() {
 
 case "${1:-}" in
     install) install ;;
-    start-board|board-admin|board-worker)
+    start-board|board-admin|board-worker|board-version)
         [[ "${STAGE0_BOARD:-0}" == 1 && -x "$OB" && -x "$VB" ]] || exit 2
         action="$1"
         shift
@@ -151,8 +151,10 @@ case "${1:-}" in
             board-worker)
                 worker_home="$1"
                 shift
-                [[ "$(realpath "$worker_home")" == "$ROOT/work/"* ]] || exit 2
+                [[ "$(realpath "$worker_home")" == "$ROOT/board-auth/"* ]] || exit 2
                 exec "${loop[@]}" "${board_env[@]}" HOME="$worker_home" "$OB" "$@" ;;
+            board-version)
+                exec "${loop[@]}" "${board_env[@]}" "$NODE" "$VB" --version ;;
         esac
         ;;
     start)
