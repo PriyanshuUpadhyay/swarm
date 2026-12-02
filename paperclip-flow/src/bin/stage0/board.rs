@@ -11,7 +11,7 @@ use paperclip_flow::{
 use serde_json::{Value, json};
 use std::{
     cell::{Ref, RefCell},
-    env, fs,
+    env, fmt, fs,
     hash::{DefaultHasher, Hasher},
     io::{self, Write},
     net::TcpStream,
@@ -348,11 +348,19 @@ impl Queue {
             "QUEUE_CONTENDER task={} HTTP {} code={code}",
             observer.task, response.status
         ))?;
-        check(
-            response.status == 409 && code == "task_claimed",
-            "the second Board worker was not refused a held claim",
-        )?;
-        Ok(observer)
+        let status = response.status;
+        match status {
+            409 if code == "task_claimed" => Ok(observer),
+            200..=299 => Err(io::Error::other(format!(
+                "OpenBoard granted a second claim on a held task (HTTP {status})"
+            ))),
+            401 | 403 => Err(io::Error::other(format!(
+                "OpenBoard rejected the contender's access (HTTP {status}, {code})"
+            ))),
+            _ => Err(io::Error::other(format!(
+                "OpenBoard contender claim returned HTTP {status}, {code}; expected 409 task_claimed"
+            ))),
+        }
     }
 
     pub(super) fn task(&self, issue: &str) -> Result<Value> {
@@ -566,21 +574,38 @@ pub(super) fn finish_path(scratch: &Path, run: &str) -> PathBuf {
     scratch.join(format!("finish-{run}"))
 }
 
+#[derive(Debug)]
+pub(super) struct ClaimNotHeld(String);
+
+impl fmt::Display for ClaimNotHeld {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "expected a held OpenBoard claim, found state {}", self.0)
+    }
+}
+
+impl std::error::Error for ClaimNotHeld {}
+
+impl ClaimNotHeld {
+    pub(super) fn after_release(error: &io::Error) -> bool {
+        error
+            .get_ref()
+            .and_then(|cause| cause.downcast_ref::<Self>())
+            .is_some_and(|state| matches!(state.0.as_str(), "ready" | "failed"))
+    }
+}
+
 pub(super) fn held_claim(fixture: &Fixture, queue: &Queue, active: &RunFile) -> Result<()> {
     let issue = &active.issue_id;
     let task = task_id(&fixture.scratch, issue)?;
     let held = queue.task(issue)?;
     check(
-        held["state"] == "claimed",
-        &format!(
-            "expected a held OpenBoard claim, found state {}",
-            held["state"]
-        ),
-    )?;
-    check(
         held["epoch"] == 1,
         &format!("expected OpenBoard claim epoch 1, found {}", held["epoch"]),
     )?;
+    let state = text(&held, "state")?;
+    if state != "claimed" {
+        return Err(io::Error::other(ClaimNotHeld(state)));
+    }
     let actor = text(&held["claim"], "actor")?;
     check(
         is_worker(&actor),

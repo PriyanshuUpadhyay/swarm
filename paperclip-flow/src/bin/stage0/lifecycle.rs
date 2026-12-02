@@ -3,11 +3,11 @@ mod board_checks;
 use crate::{
     API_PORT_ENV, Result, api_url, array, board, check,
     fixture::{Fixture, STARTS_FILE, Server, claim_path, group_gone, terminate, wrapper_proven},
-    gateway, get, inconclusive, log, port, request, run_is_live, secret_in_argv, text, wait,
+    gateway, get, log, port, request, run_is_live, secret_in_argv, text, wait,
 };
 use paperclip_flow::{
     paperclip::{Client, Response, adapter_env, issue},
-    runfile::{self, RunFile},
+    runfile::RunFile,
 };
 use serde_json::{Value, json};
 use std::{
@@ -20,6 +20,7 @@ use std::{
 
 const RECOVERY_WAIT_SECS: u64 = 300;
 const FREE_WAIT_SECS: u64 = 40;
+const HANG_LIMIT_SECS: u64 = 4;
 
 fn kill_wrapper(file: &RunFile) -> Result<()> {
     check(
@@ -232,7 +233,7 @@ impl Check {
         match self {
             Self::Candidate => board_checks::candidate(f, f.queue.as_ref().unwrap(), name),
             Self::Kill => kill(f, &start(f, name, AgentMode::Hang, 120)?),
-            Self::Hang => hang(f, &start(f, name, AgentMode::Hang, 4)?),
+            Self::Hang => hang(f, &start(f, name, AgentMode::Hang, HANG_LIMIT_SECS)?),
             Self::Restart => {
                 let issue = start(f, name, AgentMode::Hang, 120)?;
                 restart(server, f, &issue)
@@ -319,35 +320,12 @@ fn kill(f: &Fixture, issue: &str) -> Result<()> {
 }
 
 fn hang(f: &Fixture, issue: &str) -> Result<()> {
-    let active = match f.active(issue) {
-        Err(error) if f.queue.is_some() => {
-            for row in f.runs(issue, false)? {
-                let run = text(&row, "id")?;
-                if claim_path(&f.scratch, &run).try_exists()? {
-                    let path = runfile::path(&f.scratch, &run)?;
-                    let record = match RunFile::read(&path) {
-                        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                            RunFile::read(&runfile::settled(&path))?
-                        }
-                        result => result?,
-                    };
-                    if runfile::unix_secs() >= record.deadline_unix_secs {
-                        return Err(hang_claim_late());
-                    }
-                }
-            }
-            return Err(error);
-        }
-        result => result?,
-    };
     let deadline = Instant::now() + Duration::from_secs(RECOVERY_WAIT_SECS);
-    if let Some(queue) = &f.queue {
-        let observed = board::held_claim(f, queue, &active);
-        if runfile::unix_secs() >= active.deadline_unix_secs {
-            return Err(hang_claim_late());
-        }
-        observed?;
-    }
+    let active = match &f.queue {
+        Some(queue) => board_checks::hang_active(f, queue, issue)?,
+        None => f.active(issue)?,
+    };
+
     wait(
         RECOVERY_WAIT_SECS,
         "wrapper timeout, blocked issue and empty process group",
@@ -365,10 +343,7 @@ fn hang(f: &Fixture, issue: &str) -> Result<()> {
     let comments = f.comments(issue, true)?;
     let comments = array(&comments)?;
     check(
-        comments.len() == 1
-            && comments[0][issue::COMMENT_BODY]
-                .as_str()
-                .is_some_and(|s| s.contains("time limit")),
+        has_time_limit_comment(comments),
         "expected one comment that names the time limit",
     )?;
 
@@ -381,10 +356,11 @@ fn hang(f: &Fixture, issue: &str) -> Result<()> {
     ))
 }
 
-fn hang_claim_late() -> io::Error {
-    inconclusive(
-        "harness did not verify the held OpenBoard claim before the 4s flow-wrap hang limit",
-    )
+fn has_time_limit_comment(comments: &[Value]) -> bool {
+    comments.len() == 1
+        && comments[0][issue::COMMENT_BODY]
+            .as_str()
+            .is_some_and(|text| text.contains("time limit"))
 }
 
 fn restart(server: &mut Server, f: &mut Fixture, issue: &str) -> Result<()> {

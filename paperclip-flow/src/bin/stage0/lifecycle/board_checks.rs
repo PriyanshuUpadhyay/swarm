@@ -1,26 +1,34 @@
 use super::{
-    AgentMode, FREE_WAIT_SECS, FreeCall, RECOVERY_WAIT_SECS, checkout, find_new_run,
-    log_group_gone, log_wake, no_repeat, recover_kill, start,
+    AgentMode, FREE_WAIT_SECS, FreeCall, HANG_LIMIT_SECS, RECOVERY_WAIT_SECS, checkout,
+    find_new_run, has_time_limit_comment, log_group_gone, log_wake, no_repeat, recover_kill, start,
 };
 use crate::{
-    RUNNING_STATUS, Result, board, check,
-    fixture::{Fixture, Server, group_gone},
+    RUNNING_STATUS, Result, api_url, array, board, check,
+    fixture::{BoardAdapterEnded, Fixture, Server, group_gone},
     get, inconclusive, log, request, text, wait,
 };
-use paperclip_flow::{paperclip::issue, runfile::RunFile};
+use paperclip_flow::{
+    paperclip::{issue, path_id},
+    runfile::{self, RunFile},
+};
 use std::{
     fs, io, thread,
     time::{Duration, Instant},
 };
 
-pub(super) fn candidate(f: &Fixture, queue: &board::Queue, name: &str) -> Result<()> {
-    let issue = start(f, name, AgentMode::HeldExit0, 45)?;
-    let active = f.active(&issue)?;
-    board::held_claim(f, queue, &active)?;
+const HELD_LIMIT_SECS: u64 = board::HOLD_SECS + 25;
+const HELD_SETTLE_SECS: u64 = 20;
 
-    fs::File::create(board::finish_path(&f.scratch, &active.run_id))?;
-    wait(20, "vb to settle the claim", || {
-        Ok((queue.task(&issue)?["state"] == "completed").then_some(()))
+pub(super) fn candidate(f: &Fixture, queue: &board::Queue, name: &str) -> Result<()> {
+    let issue = start(f, name, AgentMode::HeldExit0, HELD_LIMIT_SECS)?;
+    let active = active_with_budget(f, &issue, |run| check_hold_budget(f, run))?;
+    held_claim_with_budget(f, queue, &active, || check_hold_budget(f, &active.run_id))?;
+
+    release(f, &active.run_id)?;
+    wait(HELD_SETTLE_SECS, "vb to settle the claim", || {
+        let task = queue.task(&issue)?;
+        check_hold_budget(f, &active.run_id)?;
+        Ok((task["state"] == "completed").then_some(()))
     })?;
     check(
         f.starts(&active.run_id)? == 1,
@@ -87,7 +95,6 @@ pub(super) fn observe_killed(
     ))?;
 
     let observation = 3 * f.settings.tick_secs;
-    let deadline = Instant::now() + Duration::from_secs(observation);
     let response = observer.claim(observation + board::LEASE_SECS)?;
 
     let epoch = if state == "ready" {
@@ -111,7 +118,9 @@ pub(super) fn observe_killed(
             response.status == 409 && f.state(issue, true)?[issue::STATUS] == issue::BLOCKED,
             "the Paperclip checkout guard did not refuse the observer on the blocked issue",
         )?;
-        log("QUEUE_OBSERVER_DENIED by Paperclip checkout; no fixture command started")?;
+        log(
+            "QUEUE_OBSERVER_DENIED: Paperclip refused the harness checkout; no fixture command started",
+        )?;
         2
     } else {
         let code = text(&response.body["error"], "code")?;
@@ -126,8 +135,12 @@ pub(super) fn observe_killed(
         1
     };
 
+    let start = Instant::now();
+    let deadline = start + Duration::from_secs(observation);
+    let max_gap = Duration::from_secs(f.settings.tick_secs);
+    let mut latest = start;
     let mut reads = 0;
-    while Instant::now() < deadline {
+    loop {
         no_start(false)?;
         let snapshot = observer.task()?;
         check(
@@ -141,15 +154,22 @@ pub(super) fn observe_killed(
             f.state(issue, false)?[issue::STATUS] == issue::BLOCKED,
             "Paperclip issue no longer blocked during observation",
         )?;
+
+        let sample = Instant::now();
+        if sample.duration_since(latest) >= max_gap {
+            return Err(inconclusive(format!(
+                "harness did not finish an observation read within a {}s scheduler tick",
+                max_gap.as_secs()
+            )));
+        }
         reads += 1;
-        thread::sleep(Duration::from_secs(1));
+        latest = sample;
+        if sample >= deadline {
+            break;
+        }
+        thread::sleep(Duration::from_secs(1).min(deadline.saturating_duration_since(sample)));
     }
 
-    if reads == 0 {
-        return Err(inconclusive(format!(
-            "harness used the {observation}s observation budget before it could read the OpenBoard task"
-        )));
-    }
     log(format!(
         "QUEUE_OBSERVER_WINDOW {observation}s reads={reads} epoch={epoch}; no new command"
     ))?;
@@ -242,10 +262,23 @@ fn free_candidate(
     }
     let Some(next) = next else {
         log_wake(f, &issue)?;
+        let mut checked_out = false;
+        for run in f.runs(&issue, false)? {
+            let run = text(&run, "id")?;
+            if run != active.run_id
+                && board::checked_out_path(&f.scratch, path_id(&run)?).try_exists()?
+            {
+                checked_out = true;
+            }
+        }
         let reason = if runs == 1 && row["epoch"] == old_epoch {
             "one free call did not wake a new Paperclip run"
+        } else if runs == 1 {
+            "OpenBoard changed the claim epoch without a new Paperclip run"
+        } else if !checked_out {
+            "the new Paperclip run did not record a successful checkout"
         } else {
-            "one free call did not start the OpenBoard command"
+            "one free call did not start the OpenBoard command after Paperclip checkout"
         };
         return Ok(Some(format!("{reason} within {FREE_WAIT_SECS}s")));
     };
@@ -263,6 +296,35 @@ fn free_candidate(
         "FREE_CALL {method} {path}; task={task} claim_epoch={new_epoch} started run={next}"
     ))?;
     Ok(None)
+}
+
+pub(super) fn hang_active(f: &Fixture, queue: &board::Queue, issue: &str) -> Result<RunFile> {
+    let guard = |run: &str| check_hang_budget(f, issue, run);
+    let active = active_with_budget(f, issue, guard)?;
+    held_claim_with_budget(f, queue, &active, || guard(active.run_id.as_str()))?;
+    Ok(active)
+}
+
+fn check_hang_budget(f: &Fixture, issue: &str, run: &str) -> Result<()> {
+    let path = runfile::path(&f.scratch, run)?;
+    let record = match RunFile::read(&path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => RunFile::read(&runfile::settled(&path))?,
+        result => result?,
+    };
+    check(
+        record.issue_id == issue
+            && record.run_id == run
+            && record.api_url.starts_with(&api_url(f.settings.api_port)),
+        "unexpected run record identity",
+    )?;
+    if runfile::unix_secs() >= record.deadline_unix_secs
+        && has_time_limit_comment(array(&f.comments(issue, false)?)?)
+    {
+        return Err(inconclusive(format!(
+            "harness did not verify the held OpenBoard claim before the {HANG_LIMIT_SECS}s flow-wrap hang limit"
+        )));
+    }
+    Ok(())
 }
 
 pub(super) fn finish_hang(
@@ -310,7 +372,7 @@ pub(super) fn after_paperclip_restart(
     active: &RunFile,
 ) -> Result<()> {
     let issue = &active.issue_id;
-    await_restart_group(active.pgid)?;
+    await_restart_group(active.pgid, "Paperclip")?;
     no_repeat(f, issue)?;
 
     let task = queue.task(issue)?;
@@ -329,35 +391,71 @@ pub(super) fn after_paperclip_restart(
     )
 }
 
-fn await_restart_group(pgid: i32) -> Result<()> {
-    wait(60, "process group to clear after restart", || {
-        Ok(group_gone(pgid)?.then_some(()))
-    })?;
+fn await_restart_group(pgid: i32, component: &str) -> Result<()> {
+    let what = format!("process group to clear after {component} restart");
+    wait(60, &what, || Ok(group_gone(pgid)?.then_some(())))?;
     log_group_gone(pgid)
 }
 
 pub(super) fn restart_board(server: &Server, f: &Fixture, queue: &mut board::Queue) -> Result<()> {
     let name = "restart-board";
-    let agent = f.agent(name, AgentMode::HeldExit0, 45, "")?;
+    let agent = f.agent(name, AgentMode::HeldExit0, HELD_LIMIT_SECS, "")?;
     let issue = f.issue_with_queue(&agent, name, Some(queue))?;
-    let active = match f.active(&issue) {
-        Err(error) => {
-            for row in f.runs(&issue, false)? {
-                check_hold_budget(f, &text(&row, "id")?)?;
-            }
-            return Err(error);
+    let active = active_with_budget(f, &issue, |run| check_hold_budget(f, run))?;
+    restart_held_board(server, f, queue, &active)
+}
+
+fn active_with_budget(
+    f: &Fixture,
+    issue: &str,
+    guard: impl FnOnce(&str) -> Result<()>,
+) -> Result<RunFile> {
+    guard_late_error(f.active(issue), |error| {
+        if let Some(ended) = error
+            .get_ref()
+            .and_then(|cause| cause.downcast_ref::<BoardAdapterEnded>())
+        {
+            guard(&ended.run)?;
         }
-        Ok(active) => active,
-    };
-    let result = restart_held_board(server, f, queue, &active);
-    check_hold_budget(f, &active.run_id)?;
+        Ok(())
+    })
+}
+
+fn held_claim_with_budget(
+    f: &Fixture,
+    queue: &board::Queue,
+    active: &RunFile,
+    guard: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    guard_late_error(board::held_claim(f, queue, active), |error| {
+        if board::ClaimNotHeld::after_release(error) {
+            guard()?;
+        }
+        Ok(())
+    })
+}
+
+fn guard_late_error<T>(
+    result: Result<T>,
+    guard: impl FnOnce(&io::Error) -> Result<()>,
+) -> Result<T> {
+    if let Err(error) = &result {
+        log(format!("original Board observation error: {error}"))?;
+        guard(error)?;
+    }
     result
+}
+
+fn release(f: &Fixture, run: &str) -> Result<()> {
+    check_hold_budget(f, run)?;
+    fs::File::create(board::finish_path(&f.scratch, run))?;
+    Ok(())
 }
 
 fn check_hold_budget(f: &Fixture, run: &str) -> Result<()> {
     if board::hold_expired_path(&f.scratch, run).try_exists()? {
         return Err(inconclusive(format!(
-            "harness did not release the held payload within its {}s OpenBoard restart budget",
+            "harness did not release the held payload within its {}s budget",
             board::HOLD_SECS
         )));
     }
@@ -371,17 +469,40 @@ fn restart_held_board(
     active: &RunFile,
 ) -> Result<()> {
     let issue = &active.issue_id;
-    board::held_claim(f, queue, active)?;
+    held_claim_with_budget(f, queue, active, || check_hold_budget(f, &active.run_id))?;
     let worker = queue.scoped_worker(issue)?;
     let before = worker.task()?;
-    queue.restart()?;
+    queue
+        .restart()
+        .map_err(|error| io::Error::other(format!("OpenBoard restart failed: {error}")))?;
     server.listeners(false)?;
 
     let after = worker.task()?;
+    check(
+        after["epoch"] == 1,
+        &format!(
+            "OpenBoard restart changed the claim epoch to {}",
+            after["epoch"]
+        ),
+    )?;
+    let state = text(&after, "state")?;
+    guard_late_error(
+        check(
+            state == "claimed",
+            &format!("OpenBoard restart left the claim in state {state}"),
+        ),
+        |_| {
+            if matches!(state.as_str(), "ready" | "failed") {
+                check_hold_budget(f, &active.run_id)
+            } else {
+                Ok(())
+            }
+        },
+    )?;
     let actor = text(&after["claim"], "actor")?;
     check(
-        after["state"] == "claimed" && after["epoch"] == 1 && before["claim"]["actor"] == actor,
-        "OpenBoard restart changed the held claim or worker access",
+        before["claim"]["actor"] == actor,
+        "OpenBoard restart changed the claim actor",
     )?;
 
     let run = get(
@@ -389,22 +510,32 @@ fn restart_held_board(
         &format!("/api/heartbeat-runs/{}", active.run_id),
         true,
     )?;
-    check(
-        run["status"] == RUNNING_STATUS,
-        "Paperclip worker did not stay running during OpenBoard restart",
+    guard_late_error(
+        check(
+            run["status"] == RUNNING_STATUS,
+            &format!(
+                "Paperclip worker did not stay running during OpenBoard restart (status {})",
+                run["status"]
+            ),
+        ),
+        |_| check_hold_budget(f, &active.run_id),
     )?;
     log(format!(
         "OPENBOARD_HELD_AFTER_RESTART issue={issue} run={} epoch=1 actor={actor}",
         active.run_id
     ))?;
 
-    fs::File::create(board::finish_path(&f.scratch, &active.run_id))?;
+    release(f, &active.run_id)?;
     wait(
-        20,
+        HELD_SETTLE_SECS,
         "same scoped worker to complete after OpenBoard restart",
-        || Ok((worker.task()?["state"] == "completed").then_some(())),
+        || {
+            let task = worker.task()?;
+            check_hold_budget(f, &active.run_id)?;
+            Ok((task["state"] == "completed").then_some(()))
+        },
     )?;
-    await_restart_group(active.pgid)?;
+    await_restart_group(active.pgid, "OpenBoard")?;
     check(
         f.observe_starts(issue)? == (1, 1),
         "unexpected command start or adapter run after OpenBoard restart",

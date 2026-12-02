@@ -10,7 +10,7 @@ use paperclip_flow::{
 };
 use serde_json::{Value, json};
 use std::{
-    env, fs,
+    env, fmt, fs,
     io::{self, Write},
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus},
@@ -25,6 +25,30 @@ pub(super) const SERVER_LOG: &str = "server";
 pub(super) fn claim_path(scratch: &Path, run: &str) -> PathBuf {
     scratch.join(format!("claimed-{run}"))
 }
+
+#[derive(Debug)]
+pub(super) struct BoardAdapterEnded {
+    pub run: String,
+    payload_started: bool,
+}
+
+impl fmt::Display for BoardAdapterEnded {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let phase = if self.payload_started {
+            "after the payload started"
+        } else {
+            "before the payload started"
+        };
+        write!(
+            f,
+            "OpenBoard worker for run {} ended {phase}; see {}",
+            self.run,
+            board::WORKER_LOG
+        )
+    }
+}
+
+impl std::error::Error for BoardAdapterEnded {}
 
 pub(super) fn terminate(pid: i32, signal: i32) -> Result<()> {
     check(pid > 1, "refusing to signal an invalid pid")?;
@@ -451,17 +475,20 @@ impl Fixture {
 
             if !rows.is_empty() && !rows.iter().any(run_is_live) {
                 self.runs(issue, true)?;
+
                 if self.settings.board_port.is_some() {
                     for row in &rows {
                         let run = text(row, "id")?;
                         if board::checked_out_path(&self.scratch, path_id(&run)?).try_exists()? {
-                            return Err(io::Error::other(format!(
-                                "OpenBoard worker ended before the payload became active after Paperclip checkout; see {}",
-                                board::WORKER_LOG
-                            )));
+                            let payload_started = claim_path(&self.scratch, &run).try_exists()?;
+                            return Err(io::Error::other(BoardAdapterEnded {
+                                run,
+                                payload_started,
+                            }));
                         }
                     }
                 }
+
                 return Err(io::Error::other(
                     "Paperclip adapter run ended before the command recorded checkout",
                 ));

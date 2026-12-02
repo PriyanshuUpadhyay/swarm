@@ -358,8 +358,16 @@ pub(super) fn run(server: &Server, f: &Fixture) -> Result<()> {
                 actor.label()
             ))?;
             check(
-                state == "completed" && epoch == Some(1) && starts == 1,
-                "expected one completed Board claim and one gateway command start",
+                state == "completed",
+                &format!("OpenBoard gateway task did not complete (state {state})"),
+            )?;
+            check(
+                epoch == Some(1),
+                &format!("OpenBoard gateway claim epoch was not 1 (epoch {epoch:?})"),
+            )?;
+            check(
+                starts == 1,
+                &format!("flow-wrap did not record one gateway command start (starts {starts})"),
             )?;
         }
 

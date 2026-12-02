@@ -131,14 +131,29 @@ fn inconclusive(reason: impl Into<String>) -> io::Error {
     io::Error::other(Inconclusive(reason.into()))
 }
 
-fn error_verdict(error: &io::Error) -> &'static str {
+#[derive(PartialEq, Eq)]
+enum ErrorVerdict {
+    Inconclusive,
+    Fail,
+}
+
+impl std::fmt::Display for ErrorVerdict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Inconclusive => "INCONCLUSIVE",
+            Self::Fail => "FAIL",
+        })
+    }
+}
+
+fn error_verdict(error: &io::Error) -> ErrorVerdict {
     if error
         .get_ref()
         .is_some_and(|cause| cause.is::<Inconclusive>())
     {
-        "INCONCLUSIVE"
+        ErrorVerdict::Inconclusive
     } else {
-        "FAIL"
+        ErrorVerdict::Fail
     }
 }
 
@@ -312,13 +327,16 @@ fn run_one(root: &Path, name: &str, kind: Check, settings: Settings) -> Result<O
     ] {
         if let Err(error) = outcome {
             eprintln!("{}", redact(&format!("{name}: {step}: {error}")));
+
             if first_error.as_ref().is_none_or(|first| {
-                error_verdict(first) == "INCONCLUSIVE" && error_verdict(&error) == "FAIL"
+                error_verdict(first) == ErrorVerdict::Inconclusive
+                    && error_verdict(&error) == ErrorVerdict::Fail
             }) {
                 first_error = Some(error);
             }
         }
     }
+
     first_error.map_or(Ok(detail), Err)
 }
 
