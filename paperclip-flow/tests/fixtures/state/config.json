@@ -2,5 +2,6 @@
   "project_id": "example-project",
   "repo": "example-org/example-repo",
   "base_branch": "main",
-  "paperclip_web_url": "https://paperclip.example.invalid"
+  "paperclip_web_url": "https://paperclip.example.invalid",
+  "tree_task_limit": 12
 }
