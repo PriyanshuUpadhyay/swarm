@@ -3,11 +3,11 @@ mod board_checks;
 use crate::{
     API_PORT_ENV, Result, api_url, array, board, check,
     fixture::{Fixture, STARTS_FILE, Server, claim_path, group_gone, terminate, wrapper_proven},
-    gateway, get, log, port, request, run_is_live, secret_in_argv, text, wait,
+    gateway, get, inconclusive, log, port, request, run_is_live, secret_in_argv, text, wait,
 };
 use paperclip_flow::{
     paperclip::{Client, Response, adapter_env, issue},
-    runfile::RunFile,
+    runfile::{self, RunFile},
 };
 use serde_json::{Value, json};
 use std::{
@@ -314,10 +314,34 @@ fn kill(f: &Fixture, issue: &str) -> Result<()> {
 }
 
 fn hang(f: &Fixture, issue: &str) -> Result<()> {
-    let active = f.active(issue)?;
+    let active = match f.active(issue) {
+        Err(error) if f.queue.is_some() => {
+            for row in f.runs(issue, false)? {
+                let run = text(&row, "id")?;
+                if claim_path(&f.scratch, &run).try_exists()? {
+                    let path = runfile::path(&f.scratch, &run)?;
+                    let record = match RunFile::read(&path) {
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                            RunFile::read(&runfile::settled(&path))?
+                        }
+                        result => result?,
+                    };
+                    if runfile::unix_secs() >= record.deadline_unix_secs {
+                        return Err(hang_claim_late());
+                    }
+                }
+            }
+            return Err(error);
+        }
+        result => result?,
+    };
     let deadline = Instant::now() + Duration::from_secs(RECOVERY_WAIT_SECS);
     if let Some(queue) = &f.queue {
-        board::held_claim(f, queue, &active)?;
+        let observed = board::held_claim(f, queue, &active);
+        if runfile::unix_secs() >= active.deadline_unix_secs {
+            return Err(hang_claim_late());
+        }
+        observed?;
     }
     wait(
         RECOVERY_WAIT_SECS,
@@ -352,6 +376,12 @@ fn hang(f: &Fixture, issue: &str) -> Result<()> {
     ))
 }
 
+fn hang_claim_late() -> io::Error {
+    inconclusive(
+        "harness did not verify the held OpenBoard claim before the 4s flow-wrap hang limit",
+    )
+}
+
 fn restart(server: &mut Server, f: &mut Fixture, issue: &str) -> Result<()> {
     let paperclip = restart_paperclip(server, f, issue);
     if f.queue.is_none() {
@@ -366,7 +396,7 @@ fn restart(server: &mut Server, f: &mut Fixture, issue: &str) -> Result<()> {
 fn log_restart_result(component: &str, result: &Result<()>) -> Result<()> {
     let outcome = match result {
         Ok(()) => "PASS".to_owned(),
-        Err(error) => format!("FAIL: {error}"),
+        Err(error) => format!("{}: {error}", crate::error_verdict(error)),
     };
     log(format!("RESTART_PHASE {component}: {outcome}"))
 }
@@ -459,9 +489,15 @@ pub(super) fn agent(
 
     match mode {
         AgentMode::Exit0 => Ok(()),
-        AgentMode::HeldExit0 => wait(20, "release of held fixture command", || {
-            Ok(board::finish_path(scratch, &run).is_file().then_some(()))
-        }),
+        AgentMode::HeldExit0 => {
+            let result = wait(board::HOLD_SECS, "release of held fixture command", || {
+                Ok(board::finish_path(scratch, &run).is_file().then_some(()))
+            });
+            if result.is_err() {
+                fs::File::create(board::hold_expired_path(scratch, &run))?;
+            }
+            result
+        }
         AgentMode::Hang => {
             thread::sleep(Duration::from_secs(600));
             Ok(())

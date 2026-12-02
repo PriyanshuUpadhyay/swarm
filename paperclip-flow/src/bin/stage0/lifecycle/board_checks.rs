@@ -5,7 +5,7 @@ use super::{
 use crate::{
     RUNNING_STATUS, Result, board, check,
     fixture::{Fixture, Server, group_gone},
-    get, log, request, text, wait,
+    get, inconclusive, log, request, text, wait,
 };
 use paperclip_flow::{paperclip::issue, runfile::RunFile};
 use std::{
@@ -120,6 +120,11 @@ pub(super) fn observe_killed(
         )?;
         reads += 1;
         thread::sleep(Duration::from_secs(1));
+    }
+    if reads == 0 {
+        return Err(inconclusive(format!(
+            "harness used the {observation}s observation budget before it could read the OpenBoard task"
+        )));
     }
     log(format!(
         "QUEUE_OBSERVER_WINDOW {observation}s reads={reads} epoch={epoch}; no new command"
@@ -261,13 +266,38 @@ fn await_restart_group(pgid: i32) -> Result<()> {
 
 pub(super) fn restart_board(server: &Server, f: &mut Fixture) -> Result<()> {
     let issue = start(f, "restart-board", AgentMode::HeldExit0, 45)?;
-    let active = f.active(&issue)?;
+    let active = match f.active(&issue) {
+        Err(error) => {
+            for row in f.runs(&issue, false)? {
+                check_hold_budget(f, &text(&row, "id")?)?;
+            }
+            return Err(error);
+        }
+        Ok(active) => active,
+    };
+    let result = restart_held_board(server, f, &active);
+    check_hold_budget(f, &active.run_id)?;
+    result
+}
+
+fn check_hold_budget(f: &Fixture, run: &str) -> Result<()> {
+    if board::hold_expired_path(&f.scratch, run).try_exists()? {
+        return Err(inconclusive(format!(
+            "harness did not release the held payload within its {}s OpenBoard restart budget",
+            board::HOLD_SECS
+        )));
+    }
+    Ok(())
+}
+
+fn restart_held_board(server: &Server, f: &mut Fixture, active: &RunFile) -> Result<()> {
+    let issue = &active.issue_id;
     let queue = f
         .queue
         .as_ref()
         .ok_or_else(|| io::Error::other("missing OpenBoard queue"))?;
-    board::held_claim(f, queue, &active)?;
-    let worker = queue.scoped_worker(&issue)?;
+    board::held_claim(f, queue, active)?;
+    let worker = queue.scoped_worker(issue)?;
     let before = worker.task()?;
     f.queue
         .as_mut()
@@ -301,7 +331,7 @@ pub(super) fn restart_board(server: &Server, f: &mut Fixture) -> Result<()> {
         || Ok((worker.task()?["state"] == "completed").then_some(())),
     )?;
     await_restart_group(active.pgid)?;
-    no_repeat(f, &issue)?;
+    no_repeat(f, issue)?;
     let final_task = worker.task()?;
     log(format!(
         "QUEUE_AFTER_OPENBOARD_RESTART state={} epoch={}",

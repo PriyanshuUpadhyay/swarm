@@ -115,6 +115,32 @@ fn scratch_nonce() -> std::result::Result<u128, SystemTimeError> {
         .map(|elapsed| elapsed.as_nanos())
 }
 
+#[derive(Debug)]
+struct Inconclusive(String);
+
+impl std::fmt::Display for Inconclusive {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Inconclusive {}
+
+fn inconclusive(reason: impl Into<String>) -> io::Error {
+    io::Error::other(Inconclusive(reason.into()))
+}
+
+fn error_verdict(error: &io::Error) -> &'static str {
+    if error
+        .get_ref()
+        .is_some_and(|cause| cause.is::<Inconclusive>())
+    {
+        "INCONCLUSIVE"
+    } else {
+        "FAIL"
+    }
+}
+
 fn check(ok: bool, reason: &str) -> Result<()> {
     if ok {
         Ok(())
@@ -285,7 +311,11 @@ fn run_one(root: &Path, name: &str, kind: Check, settings: Settings) -> Result<O
     ] {
         if let Err(error) = outcome {
             eprintln!("{}", redact(&format!("{name}: {step}: {error}")));
-            first_error.get_or_insert(error);
+            if first_error.as_ref().is_none_or(|first| {
+                error_verdict(first) == "INCONCLUSIVE" && error_verdict(&error) == "FAIL"
+            }) {
+                first_error = Some(error);
+            }
         }
     }
     first_error.map_or(Ok(detail), Err)
@@ -372,7 +402,7 @@ fn main_impl() -> Result<()> {
             Ok(None) => format!("PASS {name}"),
             Err(e) => {
                 failed = true;
-                format!("FAIL {name}: {e}").replace(['\r', '\n'], " ")
+                format!("{} {name}: {e}", error_verdict(&e)).replace(['\r', '\n'], " ")
             }
         };
 

@@ -372,6 +372,12 @@ pub(super) fn run(scratch: &Path, issue: &str, mode: AgentMode, config: &str) ->
     )
 }
 
+pub(super) const HOLD_SECS: u64 = 20;
+
+pub(super) fn hold_expired_path(scratch: &Path, run: &str) -> PathBuf {
+    scratch.join(format!("hold-expired-{run}"))
+}
+
 pub(super) fn finish_path(scratch: &Path, run: &str) -> PathBuf {
     scratch.join(format!("finish-{run}"))
 }
