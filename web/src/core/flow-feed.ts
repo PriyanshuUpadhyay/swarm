@@ -42,7 +42,12 @@ export class FlowFeed {
   setOpen(open: boolean) {
     if (open === this.open) return;
     this.open = open;
-    if (this.lifetime && !this.reading) this.schedule(this.lifetime);
+    const lifetime = this.lifetime;
+    if (!lifetime || lifetime.aborted || this.reading) return;
+    if (open && !this.writing) {
+      clearTimeout(this.timer);
+      void this.read(lifetime);
+    } else this.schedule(lifetime);
   }
 
   async setHandled(body: HandledRequest, signal: AbortSignal) {

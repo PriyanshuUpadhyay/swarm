@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { FlowSnapshot } from "../src/core/flow";
 
@@ -32,6 +32,7 @@ test("Flow shows the example state, ignores a stale read after Mark, and support
   await page.goto(`${url.origin}/flow${url.hash}`);
   const runs = page.getByRole("region", { name: "Runs", exact: true });
   const needs = page.getByRole("region", { name: "Needs you", exact: true });
+  const heldMark = needs.getByRole("listitem").filter({ hasText: "EX-13" }).getByRole("button", { name: "Mark as handled" });
   const open = needs.getByRole("list", { name: "Open entries" });
   const failed = open.getByRole("listitem").filter({ hasText: "EX-12" });
   await expect(runs.getByText("EX-12", { exact: true })).toBeVisible();
@@ -78,7 +79,8 @@ test("Flow shows the example state, ignores a stale read after Mark, and support
     const staleResponse = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/flow");
     releaseRead();
     await (await staleResponse).finished();
-    await page.clock.runFor(100);
+    await page.clock.runFor(4_200);
+    await expect.soft(page.getByRole("button", { name: "Undo", exact: true })).toBeFocused({ timeout: 1_000 });
     await expect(failed).toHaveCount(0);
   } finally {
     releaseRead();
@@ -90,11 +92,19 @@ test("Flow shows the example state, ignores a stale read after Mark, and support
   later.settled.at_unix_secs = now;
   writeFileSync(join(state, "runs", `${later.run_id}.json.settled`), JSON.stringify(later));
 
+  await heldMark.hover();
+  await heldMark.focus();
+  const before = await heldMark.boundingBox();
   const nextPoll = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/flow");
-  await page.clock.runFor(5_000);
+  await page.clock.runFor(1_000);
   await (await nextPoll).finished();
-  await expect(page.getByRole("status").filter({ hasText: "New rows will show shortly" })).toBeVisible({ timeout: 1_000 });
+  const waiting = page.getByRole("status").filter({ hasText: "Updates will show shortly" });
+  await expect(waiting).toBeVisible({ timeout: 1_000 });
+  expect.soft(await heldMark.boundingBox()).toEqual(before);
   await page.mouse.move(1, 1);
+  await expect.soft(waiting).toBeVisible({ timeout: 1_000 });
+  await expect(heldMark).toBeFocused();
+  await page.getByRole("heading", { name: "Flow", exact: true }).focus();
   await expect(runs.getByText("EX-16", { exact: true })).toBeVisible({ timeout: 1_000 });
 
   await needs.getByText("Handled", { exact: true }).click();
@@ -104,7 +114,39 @@ test("Flow shows the example state, ignores a stale read after Mark, and support
   await expect(handled).toHaveCount(0);
 });
 
-test("Flow backs off failed refreshes and clears write errors on recovery", async ({ page }) => {
+test("Flow announces a new notice without moving a held Mark button", async ({ page }) => {
+  test.setTimeout(15_000);
+  const url = new URL(process.env.SWARM_SERVE_URL!);
+  const state = join(process.env.SWARM_E2E_HOME!, ".swarm", "flow");
+  cpSync(fixtures, state, { recursive: true });
+  await page.clock.install();
+  await page.goto(`${url.origin}/flow${url.hash}`);
+
+  const mark = page.getByRole("listitem").filter({ hasText: "EX-12" }).getByRole("button", { name: "Mark as handled" });
+  await mark.hover();
+  const before = await mark.boundingBox();
+  const priorStatus = await page.getByRole("status").filter({ hasText: "Slack is down" }).elementHandle();
+  const stopFile = join(state, "stopped.json");
+  writeFileSync(stopFile, JSON.stringify({ at_unix_secs: Math.floor(Date.now() / 1_000) }));
+  try {
+    const poll = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/flow");
+    await page.clock.runFor(5_100);
+    await (await poll).finished();
+    const stopped = page.getByRole("status").getByText("Flow is stopped", { exact: true });
+    await expect.soft(page.getByRole("status").filter({ hasText: "Updates will show shortly" })).toBeVisible({ timeout: 1_000 });
+    await expect.soft(stopped).toHaveCount(0);
+    expect.soft(await mark.boundingBox()).toEqual(before);
+
+    await page.mouse.move(1, 1);
+    await expect(stopped).toBeVisible({ timeout: 1_000 });
+    expect(await stopped.evaluate((notice, prior) => notice.closest('[role="status"]') === prior, priorStatus)).toBe(true);
+    expect(await stopped.evaluate((notice) => !!(notice.compareDocumentPosition(document.querySelector("[data-flow-need-action]")!) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true);
+  } finally {
+    rmSync(stopFile, { force: true });
+  }
+});
+
+test("Flow backs off failed refreshes and keeps a failed write visible on recovery", async ({ page }) => {
   test.setTimeout(15_000);
   const url = new URL(process.env.SWARM_SERVE_URL!);
   cpSync(fixtures, join(process.env.SWARM_E2E_HOME!, ".swarm", "flow"), { recursive: true });
@@ -122,6 +164,8 @@ test("Flow backs off failed refreshes and clears write errors on recovery", asyn
   await page.goto(`${url.origin}/flow${url.hash}`);
   const failed = page.getByRole("list", { name: "Open entries" }).getByRole("listitem").filter({ hasText: "EX-12" });
   await failed.getByRole("button", { name: "Mark as handled" }).click();
+  await page.mouse.move(1, 1);
+  await page.getByRole("heading", { name: "Flow", exact: true }).focus();
   const writeError = page.getByRole("alert").filter({ hasText: "A newer run replaced this entry" });
   await expect(writeError).toBeVisible();
 
@@ -143,11 +187,13 @@ test("Flow backs off failed refreshes and clears write errors on recovery", asyn
   await page.clock.runFor(4_500);
   expect((await recovery).ok()).toBe(true);
   await expect(readError).toHaveCount(0);
-  await expect(writeError).toHaveCount(0);
+  await expect(writeError).toBeVisible({ timeout: 1_000 });
   await expect(failed).toBeVisible();
+  await writeError.getByRole("button", { name: "Dismiss" }).click();
+  await expect(writeError).toHaveCount(0);
 });
 
-test("the Flow link count refreshes after leaving Flow", async ({ page }) => {
+test("the Flow link count refreshes while closed and again on open", async ({ page }) => {
   test.setTimeout(15_000);
   const url = new URL(process.env.SWARM_SERVE_URL!);
   const state = join(process.env.SWARM_E2E_HOME!, ".swarm", "flow");
@@ -171,4 +217,9 @@ test("the Flow link count refreshes after leaving Flow", async ({ page }) => {
   await expect(link).toHaveAttribute("aria-description", "3 need you");
   await page.clock.runFor(1);
   await expect(link).toHaveAttribute("aria-description", "4 need you", { timeout: 1_000 });
+
+  needs.pop();
+  writeFileSync(file, JSON.stringify(needs));
+  await link.click();
+  await expect(link).toHaveAttribute("aria-description", "3 need you", { timeout: 1_000 });
 });

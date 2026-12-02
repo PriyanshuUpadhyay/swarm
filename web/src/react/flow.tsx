@@ -1,10 +1,11 @@
+import { Button } from "../components/ui/button";
 import type { App } from "../core/app";
 import { isOpenNeed, type FlowNeed } from "../core/flow";
 import { Count, Events, NeedRow, Notice, Notices, RunRow, SectionNote, dataText, focusRing, panel, rowList, sectionHead } from "./flow-rows";
 import { useFlow } from "./use-flow";
 
 export function Flow({ app }: { app: App }) {
-  const { snapshot, readError, writeError, busy, rowsWaiting, lists, title, holdRows, setHandled } = useFlow(app.flow);
+  const { snapshot, readError, writeError, busy, rowsWaiting, lists, title, holdRows, setHandled, dismissWriteError } = useFlow(app.flow);
 
   const open = snapshot?.needs?.filter(isOpenNeed) ?? [];
   const handled = snapshot?.needs?.filter((need) => !isOpenNeed(need)) ?? [];
@@ -24,11 +25,18 @@ export function Flow({ app }: { app: App }) {
       </header>
       <div className="mx-auto grid max-w-[1360px] gap-4 px-4 py-4 sm:px-6">
         {!snapshot && !readError && <p role="status" className="text-muted-foreground">Loading Flow…</p>}
-        {readError && <Notice>{snapshot ? "Could not refresh Flow. Showing the last read." : "Could not load Flow."}</Notice>}
-        {writeError && <Notice alert>{writeError}</Notice>}
+        {writeError && <Notice alert>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span>{writeError}</span>
+            <Button size="sm" variant="outline" onClick={dismissWriteError}>Dismiss</Button>
+          </div>
+        </Notice>}
+        <div role="status" aria-atomic="false" className="grid gap-4">
+          {readError && <Notice>{snapshot ? "Could not refresh Flow. Showing the last read." : "Could not load Flow."}</Notice>}
+          {snapshot && <Notices snapshot={snapshot} />}
+        </div>
         {snapshot && <>
-          <Notices snapshot={snapshot} />
-          {rowsWaiting && <p role="status" className="text-xs text-muted-foreground">New rows will show shortly.</p>}
+          <p role="status" className="min-h-4 text-xs text-muted-foreground">{rowsWaiting ? "Updates will show shortly." : ""}</p>
           <div ref={lists} className="grid min-w-0 gap-4">
             <div className="grid min-w-0 items-start gap-4 xl:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]">
               <section {...holdRows} className={panel} aria-labelledby="flow-needs-title">

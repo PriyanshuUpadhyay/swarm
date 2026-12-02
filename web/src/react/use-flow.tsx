@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type HTMLAttributes } from "react";
 import { toast } from "sonner";
 import { ApiError } from "../core/api";
 import type { FlowFeed } from "../core/flow-feed";
-import { isOpenNeed, type FlowNeed, type FlowSnapshot } from "../core/flow";
+import { flowNoticeLayout, isOpenNeed, type FlowNeed, type FlowSnapshot } from "../core/flow";
 
 const ROW_HOLD_MS = 5_000;
 
@@ -16,16 +16,23 @@ function changesRows(before: FlowSnapshot, after: FlowSnapshot) {
     || !sameOrder(before.events, after.events, (a, b) => a.source === b.source && a.delivery_id === b.delivery_id && a.at_unix_secs === b.at_unix_secs);
 }
 
+type ReadView = { snapshot: FlowSnapshot | null; readError: boolean };
+
+function changesLayout(before: ReadView, after: ReadView) {
+  if (before.readError !== after.readError) return true;
+  if (!before.snapshot || !after.snapshot) return before.snapshot !== after.snapshot;
+  return changesRows(before.snapshot, after.snapshot) || flowNoticeLayout(before.snapshot) !== flowNoticeLayout(after.snapshot);
+}
+
 export function useFlow(feed: FlowFeed) {
-  const [snapshot, setSnapshot] = useState(feed.snapshot);
-  const [readError, setReadError] = useState(feed.readError);
+  const [view, setView] = useState<ReadView>({ snapshot: feed.snapshot, readError: feed.readError });
   const [writeError, setWriteError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [rowsWaiting, setRowsWaiting] = useState(false);
   const lifetime = useRef<AbortController | null>(null);
   const writing = useRef(false);
-  const shown = useRef(feed.snapshot);
-  const waiting = useRef<FlowSnapshot | null>(null);
+  const shown = useRef(view);
+  const waiting = useRef<ReadView | null>(null);
   const lists = useRef<HTMLDivElement>(null);
   const title = useRef<HTMLHeadingElement>(null);
   const holdTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -39,10 +46,10 @@ export function useFlow(feed: FlowFeed) {
     setRowsWaiting(false);
   }
 
-  function publish(next: FlowSnapshot) {
+  function publish(next: ReadView) {
     clearWaiting();
     shown.current = next;
-    setSnapshot(next);
+    setView(next);
   }
 
   function flush() {
@@ -55,20 +62,18 @@ export function useFlow(feed: FlowFeed) {
 
     const unsubscribe = feed.subscribe((update) => {
       if (update === "write") return; // The write action moves focus before it publishes rows.
-      setReadError(feed.readError);
-      const next = feed.snapshot;
-      if (update !== "read" || !next) return;
-      setWriteError(null);
+      const next = { snapshot: feed.snapshot, readError: feed.readError };
 
-      // Keep the target of a click or key press in place.
-      if (shown.current && changesRows(shown.current, next) && (pointer.current || lists.current?.contains(document.activeElement))) {
+      // A banner above the lists can move a target even when the rows do not change.
+      if (changesLayout(shown.current, next) && (pointer.current || lists.current?.contains(document.activeElement))) {
         waiting.current = next;
         setRowsWaiting(true);
         holdTimer.current ??= setTimeout(flush, ROW_HOLD_MS);
       } else publish(next);
     });
-    if (feed.snapshot && feed.snapshot !== shown.current) publish(feed.snapshot);
-    setReadError(feed.readError);
+    if (feed.snapshot !== shown.current.snapshot || feed.readError !== shown.current.readError) {
+      publish({ snapshot: feed.snapshot, readError: feed.readError });
+    }
 
     return () => {
       unsubscribe();
@@ -81,7 +86,10 @@ export function useFlow(feed: FlowFeed) {
 
   const holdRows: HTMLAttributes<HTMLElement> = {
     onPointerEnter: (event) => { pointer.current = event.pointerType !== "touch"; },
-    onPointerLeave: () => { pointer.current = false; flush(); },
+    onPointerLeave: () => {
+      pointer.current = false;
+      if (!lists.current?.contains(document.activeElement)) flush();
+    },
     onBlur: (event) => { if (!pointer.current && !lists.current?.contains(event.relatedTarget)) flush(); },
   };
 
@@ -99,16 +107,20 @@ export function useFlow(feed: FlowFeed) {
       if (!next || signal.aborted) return;
       const moveFocus = document.activeElement?.closest("[data-flow-need-action]");
       if (moveFocus) title.current?.focus({ preventScroll: true });
-      publish(next);
-      setReadError(false);
+      publish({ snapshot: next, readError: false });
 
       if (lastToast.current !== undefined) toast.dismiss(lastToast.current);
       if (handled) {
-        lastToast.current = toast(`${need.issue_key ?? need.run_id} marked as handled.`, {
+        const id = toast(`${need.issue_key ?? need.run_id} marked as handled.`, {
+          duration: moveFocus ? Infinity : undefined,
           action: <button type="button" data-button ref={(button) => {
-            if (moveFocus && document.activeElement === title.current) button?.focus({ preventScroll: true });
-          }} onClick={() => void setHandled(need, false)}>Undo</button>,
+            if (!button || !moveFocus) return;
+            if (document.activeElement === title.current) button.focus({ preventScroll: true });
+            else toast.dismiss(id);
+          }} onBlur={() => { if (moveFocus) toast.dismiss(id); }}
+            onClick={() => void setHandled(need, false)}>Undo</button>,
         });
+        lastToast.current = id;
       }
     } catch (error) {
       if (!signal.aborted) setWriteError(writeFailure(error));
@@ -118,7 +130,12 @@ export function useFlow(feed: FlowFeed) {
     }
   }
 
-  return { snapshot, readError, writeError, busy, rowsWaiting, lists, title, holdRows, setHandled };
+  function dismissWriteError() {
+    title.current?.focus({ preventScroll: true });
+    setWriteError(null);
+  }
+
+  return { ...view, writeError, busy, rowsWaiting, lists, title, holdRows, setHandled, dismissWriteError };
 }
 
 function writeFailure(error: unknown) {

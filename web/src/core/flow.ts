@@ -90,3 +90,27 @@ export type HandledRequest = { id: string; handled: boolean };
 
 export const isOpenNeed = (need: FlowNeed) => need.handled_unix_secs === null && need.newer_run_id === null;
 export const flowCount = (count: number) => count.toLocaleString("en-US");
+
+export function flowNotices(snapshot: FlowSnapshot) {
+  const { config, unavailable, watchdog, sources } = snapshot;
+  return {
+    noConfig: !config && !unavailable.includes("config"),
+    local: unavailable.filter((part) => part !== "needs" && part !== "runs" && part !== "events" && !part.startsWith("run:")),
+    missingRuns: unavailable.some((part) => part.startsWith("run:")),
+    late: watchdog?.state === "stale" || watchdog?.state === "missing" ? watchdog : null,
+    down: sources?.filter((source) => source.state === "down" || source.state === "token_refused") ?? [],
+  };
+}
+
+/** Fields that can change the space taken by the notices or the header. */
+export function flowNoticeLayout(snapshot: FlowSnapshot) {
+  const { config, stopped, sources } = snapshot;
+  const { noConfig, local, missingRuns, late, down } = flowNotices(snapshot);
+  return JSON.stringify([
+    config?.repo, config?.base_branch, noConfig, local, missingRuns,
+    stopped ? (snapshot.events === null ? true : snapshot.ignored_while_stopped) : null,
+    late?.state, late?.last_check_unix_secs != null,
+    sources?.map((source) => [source.name, source.state]),
+    down.map((source) => [source.last_error, source.since_unix_secs !== null]),
+  ]);
+}

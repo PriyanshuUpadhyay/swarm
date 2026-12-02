@@ -2,7 +2,7 @@ import { AlarmClockIcon, ChevronRightIcon, ExternalLinkIcon, TriangleAlertIcon }
 import type { ReactNode } from "react";
 import { Button } from "../components/ui/button";
 import { formatAge } from "../core/age";
-import { flowCount, isOpenNeed, type FlowEvent, type FlowNeed, type FlowRun, type FlowRunState, type FlowSnapshot } from "../core/flow";
+import { flowCount, flowNotices, isOpenNeed, type FlowEvent, type FlowNeed, type FlowRun, type FlowRunState, type FlowSnapshot } from "../core/flow";
 import { copyText } from "./copy";
 import { plural } from "./cut-line";
 import { StatusGlyph, type Status } from "./status";
@@ -28,33 +28,36 @@ export function SectionNote({ children }: { children: ReactNode }) {
 }
 
 export function Notice({ children, alert = false, failed = alert }: { children: ReactNode; alert?: boolean; failed?: boolean }) {
-  return <div role={alert ? "alert" : "status"} className={`flex min-w-0 items-start gap-2 rounded-lg border bg-surface px-3 py-2 [overflow-wrap:anywhere] ${failed ? "border-failed/35" : "border-border"}`}>
+  return <div role={alert ? "alert" : undefined} className={`flex min-w-0 items-start gap-2 rounded-lg border bg-surface px-3 py-2 [overflow-wrap:anywhere] ${failed ? "border-failed/35" : "border-border"}`}>
     <TriangleAlertIcon aria-hidden className={`mt-0.5 size-4 shrink-0 ${failed ? "text-failed" : "text-waiting"}`} />
     <div className="min-w-0">{children}</div>
   </div>;
 }
 
+// The age always has its own line, so a longer value does not move the rows below.
+const noticeAge = "block whitespace-nowrap text-muted-foreground";
+
 export function Notices({ snapshot }: { snapshot: FlowSnapshot }) {
-  const { unavailable, stopped, watchdog, sources, now_unix_secs: now } = snapshot;
-  const local = unavailable.filter((part) => part !== "needs" && part !== "events" && part !== "runs" && !part.startsWith("run:"));
+  const { stopped, sources, now_unix_secs: now } = snapshot;
+  const { noConfig, local, missingRuns, late, down } = flowNotices(snapshot);
 
   return <>
-    {!snapshot.config && !unavailable.includes("config") && <Notice>Flow is not set up yet.</Notice>}
+    {noConfig && <Notice>Flow is not set up yet.</Notice>}
     {local.length > 0 && <Notice>Could not read: {local.map((part) => part === "stopped" ? "stop state" : part).join(", ")}.</Notice>}
-    {unavailable.some((part) => part.startsWith("run:")) && <Notice>Some runs are unavailable. The readable runs are shown below.</Notice>}
+    {missingRuns && <Notice>Some runs are unavailable. The readable runs are shown below.</Notice>}
 
     {stopped && <Notice>
-      <strong>Flow is stopped</strong><span className="ml-2 text-muted-foreground">{formatAge(now - stopped.at_unix_secs)} ago</span>
+      <strong>Flow is stopped</strong><span aria-hidden className={noticeAge}>{formatAge(now - stopped.at_unix_secs)} ago</span>
       {snapshot.events !== null && <p>{plural(snapshot.ignored_while_stopped, "event")} ignored while stopped.</p>}
     </Notice>}
-    {(watchdog?.state === "stale" || watchdog?.state === "missing") && <Notice>
-      <strong>{watchdog.state === "stale" ? "Watchdog check is late" : "Watchdog check is missing"}</strong>
-      {watchdog.last_check_unix_secs !== null && <span className="ml-2 text-muted-foreground">Last check {formatAge(now - watchdog.last_check_unix_secs)} ago</span>}
+    {late && <Notice>
+      <strong>{late.state === "stale" ? "Watchdog check is late" : "Watchdog check is missing"}</strong>
+      {late.last_check_unix_secs !== null && <span aria-hidden className={noticeAge}>Last check {formatAge(now - late.last_check_unix_secs)} ago</span>}
     </Notice>}
 
-    {sources?.filter((source) => source.state === "down" || source.state === "token_refused").map((source) => <Notice key={source.name} failed>
+    {down.map((source) => <Notice key={source.name} failed>
       <strong className="text-failed">{sourceName(source.name)} {source.state === "down" ? "is down" : "refused the token"}</strong>
-      {source.since_unix_secs !== null && <span className="ml-2 text-muted-foreground">{formatAge(now - source.since_unix_secs)} ago</span>}
+      {source.since_unix_secs !== null && <span aria-hidden className={noticeAge}>{formatAge(now - source.since_unix_secs)} ago</span>}
       {source.last_error && <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
         <span className={dataText}>{source.last_error}</span>
         <Button size="sm" variant="outline" onClick={() => void copyText(source.last_error!, "last error")}>Copy last error</Button>
