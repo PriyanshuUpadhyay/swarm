@@ -281,9 +281,16 @@ def test_refuted_fix():
             verdict = (run / "03-verdict.md").read_text()
             assert verdict.splitlines()[2].startswith("Verdict: NEEDS DISCUSSION (1 of 1 units"), verdict
             assert "- ask `util.py:2` refuted: breaks a caller (proof: no caller reads the value" in verdict, verdict
-            (run / "answers.md").write_text("- util.py `return 2`: user approved the value in the contract\n")
+            (run / "answers.md").write_text("- util.py `return 2`: user approved the value in the contract\n", encoding="utf-8")
             assert rc.verdict(run.name) == 0
             verdict = (run / "03-verdict.md").read_text()
             assert "Verdict: APPROVE" in verdict and "1 answered" in verdict, verdict
+            # One answer closes every row on a source line: a refuted fix and a fix that no seat refuted.
+            with (run / "02-review.md").open("a") as f:
+                f.write("| u1 | - | util.py:2 | `return` | fix | wrong type | caller expects a string |\n")
+            (run / "answers.md").write_text("- util.py `return 2`: limit: old callers go after the next deploy\n", encoding="utf-8")
+            assert rc.verdict(run.name) == 0
+            verdict = (run / "03-verdict.md").read_text()
+            assert "Verdict: APPROVE" in verdict and "2 limit" in verdict and "refuted:" in verdict, verdict
         finally:
             os.chdir(previous)

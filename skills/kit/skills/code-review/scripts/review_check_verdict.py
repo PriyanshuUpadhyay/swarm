@@ -201,7 +201,8 @@ def verdict(name, only=None):
             matches = [(i, match) for i, alternatives in enumerate(replied)
                        if (match := next((alt for alt in alternatives if alt[0] == path
                                           and any(alt[1] == source.strip() for source in new_lines)
-                                          and closes(kind, problem, alt[2])), None))] if kind in ("ask", "fix") else []
+                                          and (closes(kind, problem, alt[2])
+                                               or (why and closes("fix", problem, alt[2])))), None))] if kind in ("ask", "fix") else []
             scope = new_lines + diff.get(path, {}).get("removed", [])
         if not any(quote in line for line in scope):
             where = "in the unit" if kind in ("pass", "n/a") else f"at {loc.strip('`')} or in code removed from {path}"
@@ -240,10 +241,11 @@ def verdict(name, only=None):
                     proof = answer[6:].strip()
                 else:
                     proof = answer
-            if why and kind == "ask":  # no answer closed the refuted row
+            if why:  # a refuted row keeps its mark and proof, also when an answer closed it
                 if why.lower().strip(". ") in GENERIC:
                     problems.append(f"02-refute.md {path} `{quote}`: a refuted row needs a proof that names the input or the code")
-                problem, proof = f"refuted: {problem}", why
+                problem = f"refuted: {problem}"
+                proof = why if kind == "ask" else f"{proof} (refute proof: {why})"
             kept.append((uid, loc, quote, kind, problem, proof))
         evidence = sorted({line.strip() for line in scope if quote in line})
         if len(evidence) != 1 or u["symbol"].startswith(("hunk ", "deleted ")):
