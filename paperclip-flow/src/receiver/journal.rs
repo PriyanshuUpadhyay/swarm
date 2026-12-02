@@ -1,4 +1,4 @@
-use super::{Event, EventResult, Source};
+use super::{Event, EventResult, Source, linear::BAD_SIGNATURE_INTERVAL};
 use crate::invalid;
 use std::{
     collections::{HashMap, HashSet},
@@ -6,7 +6,9 @@ use std::{
     io::{self, BufRead, BufReader, Read, Write},
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
+    time::Duration,
 };
+use tokio::time::Instant;
 
 const MAX_LINE: u64 = 64 * 1024;
 pub(super) type Delivery = (Source, String);
@@ -15,6 +17,7 @@ pub(super) struct Journal {
     state: PathBuf,
     file: Option<File>,
     seen: HashSet<Delivery>,
+    last_bad_signature: Option<u64>,
     items: HashMap<String, Binding>,
 }
 
@@ -32,15 +35,18 @@ impl Journal {
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(error),
         };
+
         let mut journal = Self {
             state: state.into(),
             file: None,
             seen: HashSet::new(),
+            last_bad_signature: None,
             items: HashMap::new(),
         };
         let Some(mut file) = file else {
             return Ok(journal);
         };
+
         let mut incomplete = HashMap::new();
         let mut reader = BufReader::new(&mut file);
         let mut line = Vec::new();
@@ -54,6 +60,7 @@ impl Journal {
             if read == 0 {
                 break;
             }
+
             if line.last() != Some(&b'\n') {
                 if !reader.fill_buf()?.is_empty() {
                     return Err(invalid("event journal line exceeds its limit"));
@@ -74,6 +81,7 @@ impl Journal {
                 }
             }
         }
+
         journal.file = Some(file);
         let mut incomplete = incomplete.into_values().collect::<Vec<_>>();
         incomplete.sort_by_key(|event| (event.at_unix_secs, delivery_key(event)));
@@ -83,6 +91,14 @@ impl Journal {
             journal.append(&event)?;
         }
         Ok(journal)
+    }
+
+    pub(super) fn next_bad_signature(&self, now: u64) -> Option<Instant> {
+        let last = self.last_bad_signature?;
+        // Disk times have whole seconds, so wait out the remaining fraction too.
+        let remaining =
+            (BAD_SIGNATURE_INTERVAL.as_secs() + 1).saturating_sub(now.saturating_sub(last));
+        (remaining != 0).then(|| Instant::now() + Duration::from_secs(remaining))
     }
 
     pub(super) fn has_delivery(&self, event: &Event) -> bool {
@@ -104,9 +120,11 @@ impl Journal {
                     .open(self.state.join("events.jsonl"))?,
             );
         }
+
         let file = self.file.as_mut().expect("journal file is open");
         let mut line = serde_json::to_vec(event).map_err(io::Error::other)?;
         line.push(b'\n');
+
         if file.write(&line)? != line.len() {
             return Err(io::ErrorKind::WriteZero.into());
         }
@@ -114,6 +132,7 @@ impl Journal {
         if missing {
             File::open(&self.state)?.sync_all()?;
         }
+
         self.apply(event)
     }
 
@@ -122,9 +141,14 @@ impl Journal {
         if event.verified != key.is_some() {
             return Err(invalid("event journal verification and delivery disagree"));
         }
+
+        if event.result == EventResult::BadSignature && event.source == Source::Linear {
+            self.last_bad_signature = Some(event.at_unix_secs);
+        }
         if let Some(key) = &key {
             self.seen.insert(key.clone());
         }
+
         match event.result {
             EventResult::Waking | EventResult::RunStarted => {
                 let delivery = key.ok_or_else(|| invalid("wake has no verified delivery"))?;
@@ -132,6 +156,7 @@ impl Journal {
                     .item_key
                     .as_ref()
                     .ok_or_else(|| invalid("wake has no item"))?;
+
                 let binding = if event.result == EventResult::RunStarted {
                     let run = |id: Option<&str>| {
                         id.filter(|id| crate::paperclip::path_id(id).is_ok())
@@ -145,6 +170,7 @@ impl Journal {
                 } else {
                     Binding::Uncertain(delivery)
                 };
+
                 self.items.insert(item.clone(), binding);
             }
             EventResult::WakeFailed | EventResult::IgnoredStopped => {

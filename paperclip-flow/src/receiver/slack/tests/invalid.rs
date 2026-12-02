@@ -9,7 +9,7 @@ async fn missing_slack_event_id_is_acknowledged_without_trusting_fields() {
     let state = StateDir::new(addr.port());
     fs::write(
         state.0.join("receiver.json"),
-        include_bytes!("../../../../tests/fixtures/receiver.json"),
+        include_bytes!("../../../../tests/fixtures/state/receiver.json"),
     )
     .unwrap();
     let app = Router::new().route(

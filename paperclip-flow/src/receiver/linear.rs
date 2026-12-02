@@ -1,4 +1,4 @@
-use super::{Action, Event, Filter, LinearConfig, Receiver, Source, now_ms};
+use super::{Action, Event, Filter, LinearConfig, Receiver, Source, linear_settings, now_ms};
 use crate::paperclip::path_id;
 use axum::{
     body::to_bytes,
@@ -13,42 +13,39 @@ use tokio::time::{Instant, timeout_at};
 const WEBHOOK_BUDGET: Duration = Duration::from_secs(4);
 const MAX_BYTES: usize = 1024 * 1024;
 const FRESHNESS_MS: u64 = 60_000;
+pub(super) const BAD_SIGNATURE_INTERVAL: Duration = Duration::from_secs(60);
 
 pub(super) async fn receive(State(receiver): State<Receiver>, request: Request) -> StatusCode {
-    let Some(config) = &receiver.config.linear else {
+    let Some((config, secret)) = linear_settings(&receiver.config, &receiver.secrets) else {
         return StatusCode::SERVICE_UNAVAILABLE;
     };
-    let Some(secret) = receiver
-        .secrets
-        .linear_secret
-        .as_ref()
-        .filter(|s| !s.is_empty())
-    else {
-        return StatusCode::SERVICE_UNAVAILABLE;
-    };
+
     let deadline = Instant::now() + WEBHOOK_BUDGET;
-    timeout_at(deadline, async {
-        let (parts, body) = request.into_parts();
-        let Ok(body) = to_bytes(body, MAX_BYTES).await else {
-            return StatusCode::PAYLOAD_TOO_LARGE;
-        };
-        let now = now_ms();
-        let parsed = verified(secret, &parts.headers, &body, now);
-        let (event, status) = match parsed {
-            Some((delivery, body)) => (normalize(config, delivery, &body, now), StatusCode::OK),
-            None => (
-                Event::new(Source::Linear, None, now),
-                StatusCode::UNAUTHORIZED,
-            ),
-        };
-        match receiver.submit(event, deadline).await {
-            Ok(()) => status,
-            Err(_) if status == StatusCode::UNAUTHORIZED => status,
-            Err(_) => StatusCode::SERVICE_UNAVAILABLE,
+    let (parts, body) = request.into_parts();
+    let body = match timeout_at(deadline, to_bytes(body, MAX_BYTES)).await {
+        Ok(Ok(body)) => body,
+        Ok(Err(_)) => return StatusCode::PAYLOAD_TOO_LARGE,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE,
+    };
+
+    let now = now_ms();
+    let Some((delivery, body)) = verified(secret, &parts.headers, &body, now) else {
+        if receiver.log_bad_signature() {
+            let event = Event::new(Source::Linear, None, now);
+            let _ = timeout_at(deadline, receiver.submit(event, deadline)).await;
         }
-    })
-    .await
-    .unwrap_or(StatusCode::SERVICE_UNAVAILABLE)
+        return StatusCode::UNAUTHORIZED;
+    };
+
+    let event = normalize(config, delivery, &body, now);
+    if matches!(
+        timeout_at(deadline, receiver.submit(event, deadline)).await,
+        Ok(Ok(()))
+    ) {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    }
 }
 
 fn verified<'a>(
@@ -99,6 +96,7 @@ fn delivery_uuid(id: &str) -> bool {
 
 fn normalize(config: &LinearConfig, delivery: &str, body: &Value, now: u64) -> Event {
     let mut event = Event::new(Source::Linear, Some(delivery.to_ascii_lowercase()), now);
+
     if body["type"].as_str() != Some("Issue") {
         return event;
     }
@@ -108,6 +106,7 @@ fn normalize(config: &LinearConfig, delivery: &str, body: &Value, now: u64) -> E
     };
     event.item_key = Some(format!("linear:{issue}"));
     event.sender = display_name(&body["actor"]["name"]);
+
     let labels = has_label(&data["labelIds"], &config.trigger_label_id);
     let previous = &body["updatedFrom"];
     let was_labeled = has_label(&previous["labelIds"], &config.trigger_label_id);
@@ -128,12 +127,14 @@ fn normalize(config: &LinearConfig, delivery: &str, body: &Value, now: u64) -> E
             {
                 Action::Closed
             }
+
             _ if labels == Some(true) && was_labeled == Some(false) => Action::LabelAdded,
             _ if labels == Some(false) && was_labeled == Some(true) => Action::LabelRemoved,
             _ => Action::Edited,
         }),
         _ => None,
     };
+
     event.in_scope = event.action.is_some()
         && body["organizationId"].as_str() == Some(&config.organization_id)
         && data["teamId"].as_str() == Some(&config.team_id);

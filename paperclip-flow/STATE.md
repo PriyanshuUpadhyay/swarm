@@ -173,9 +173,16 @@ with a read error keeps the old time. An empty or missing `runs/` folder is a co
 
 ### `receiver.json`
 
-Owner-written, no secret: which Linear team and trigger label, and which Slack workspace and
-channels, can start or update a run, and the routine trigger ID. Track C proposes the exact keys in
-its plan. A missing or invalid file starts nothing (deny by default). The page does not read it.
+Owner-written, no secret. A missing or invalid file starts nothing (deny by default). The page
+does not read it.
+
+| Key | Meaning |
+|---|---|
+| `routine_trigger_id` | Paperclip routine trigger ID |
+| `paperclip_api_url` | Paperclip loopback origin |
+| `listen` | Linear loopback IP and port; defaults to `127.0.0.1:39010` |
+| `linear` | Optional; `organization_id`, `team_id`, `trigger_label_id`, `closed_state_ids`, `canceled_state_ids` |
+| `slack` | Optional; `workspace_id`, `channel_ids` |
 
 ### `events.jsonl`
 

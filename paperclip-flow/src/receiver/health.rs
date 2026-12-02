@@ -11,6 +11,7 @@ pub(super) const TOKEN_REFUSED: &str = "token_refused";
 pub(super) struct Health {
     path: PathBuf,
     records: Value,
+    stopping: bool,
 }
 
 impl Health {
@@ -20,6 +21,7 @@ impl Health {
             Err(error) if error.kind() == io::ErrorKind::NotFound => json!({}),
             Err(error) => return Err(error),
         };
+
         let map = records
             .as_object_mut()
             .ok_or_else(|| invalid("invalid receiver source state"))?;
@@ -27,6 +29,7 @@ impl Health {
             let value = map.entry(source.name()).or_insert_with(|| {
                 json!({"state":NOT_SET_UP,"since_unix_secs":now,"last_event_unix_secs":null,"last_error":null})
             });
+
             if value["state"].as_str().is_none()
                 || value["since_unix_secs"].as_u64().is_none()
                 || !value
@@ -39,8 +42,13 @@ impl Health {
                 return Err(invalid("invalid receiver source record"));
             }
         }
+
         write_json(&path, &records)?;
-        Ok(Self { path, records })
+        Ok(Self {
+            path,
+            records,
+            stopping: false,
+        })
     }
 
     pub(super) fn transition(
@@ -50,6 +58,9 @@ impl Health {
         error: Option<&'static str>,
         now: u64,
     ) -> io::Result<()> {
+        if self.stopping && state == LISTENING {
+            return Ok(());
+        }
         self.update(source, |value| {
             if value["state"].as_str() != Some(state) {
                 value["state"] = json!(state);
@@ -57,6 +68,16 @@ impl Health {
             }
             value["last_error"] = json!(error);
         })
+    }
+
+    pub(super) fn stop_listeners(&mut self, now: u64) -> io::Result<()> {
+        self.stopping = true;
+        for source in [Source::Linear, Source::Slack] {
+            if self.records[source.name()]["state"].as_str() == Some(LISTENING) {
+                self.transition(source, DOWN, Some("Receiver stopped"), now)?;
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn disconnected_on_restart(&mut self, source: Source, now: u64) -> io::Result<()> {

@@ -7,17 +7,20 @@ mod linear;
 mod slack;
 mod trigger;
 
-use crate::{invalid, paperclip, read_json};
+use crate::{invalid, lock, paperclip, read_json, runfile::unix_secs};
 use axum::{Router, routing::post};
 use health::Health;
 use journal::{Binding, Journal};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{
-    fs, io,
+    fs,
+    future::Future,
+    io,
+    net::SocketAddr,
     path::Path,
     sync::{Arc, Mutex, MutexGuard},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
     net::TcpListener,
@@ -34,11 +37,13 @@ pub struct Credentials {
     pub trigger_bearer: Option<String>,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Config {
     routine_trigger_id: String,
     paperclip_api_url: String,
+    #[serde(default = "default_listen")]
+    listen: SocketAddr,
     linear: Option<LinearConfig>,
     slack: Option<SlackConfig>,
 }
@@ -60,6 +65,22 @@ struct SlackConfig {
     channel_ids: Vec<String>,
 }
 
+fn default_listen() -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 1], 39010))
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            routine_trigger_id: String::new(),
+            paperclip_api_url: String::new(),
+            listen: default_listen(),
+            linear: None,
+            slack: None,
+        }
+    }
+}
+
 impl Config {
     fn load(state: &Path) -> io::Result<Option<Self>> {
         let value = match read_json(&state.join("receiver.json")) {
@@ -67,10 +88,14 @@ impl Config {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
+
         let config: Self =
             serde_json::from_value(value).map_err(|_| invalid("invalid receiver configuration"))?;
+
         let is_id = |id: &str| paperclip::path_id(id).is_ok();
-        if !is_id(&config.routine_trigger_id)
+        if !config.listen.ip().is_loopback()
+            || config.listen.port() == 0
+            || !is_id(&config.routine_trigger_id)
             || paperclip::Client::new(&config.paperclip_api_url, None, None).is_err()
             || config.linear.as_ref().is_some_and(|linear| {
                 !is_id(&linear.organization_id)
@@ -90,12 +115,13 @@ impl Config {
         {
             return Err(invalid("invalid receiver configuration"));
         }
+
         Ok(Some(config))
     }
 }
 
 #[derive(Clone, Copy, Eq, Hash, Ord, PartialEq, PartialOrd, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(try_from = "String", into = "&'static str")]
 enum Source {
     Linear,
     Slack,
@@ -107,6 +133,23 @@ impl Source {
             Self::Linear => "linear",
             Self::Slack => "slack",
         }
+    }
+}
+
+impl TryFrom<String> for Source {
+    type Error = &'static str;
+
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        [Self::Linear, Self::Slack]
+            .into_iter()
+            .find(|source| source.name() == name)
+            .ok_or("unknown event source")
+    }
+}
+
+impl From<Source> for &'static str {
+    fn from(source: Source) -> Self {
+        source.name()
     }
 }
 
@@ -184,6 +227,7 @@ impl Event {
             },
             routine_run_id: None,
             issue_id: None,
+
             error: None,
             in_scope: false,
             extra: Map::new(),
@@ -205,6 +249,14 @@ fn is_stopped(state: &Path) -> bool {
     !matches!(fs::symlink_metadata(state.join("stopped.json")), Err(error) if error.kind() == io::ErrorKind::NotFound)
 }
 
+fn linear_settings<'a>(
+    config: &'a Config,
+    secrets: &'a Credentials,
+) -> Option<(&'a LinearConfig, &'a str)> {
+    let secret = secrets.linear_secret.as_deref().filter(|s| !s.is_empty())?;
+    Some((config.linear.as_ref()?, secret))
+}
+
 fn process_record(
     state: &Path,
     journal: &mut Journal,
@@ -220,42 +272,53 @@ fn process_record(
         event.filter = None;
         event.result = EventResult::IgnoredStopped;
     } else if event.in_scope {
-        match journal.binding(&event) {
-            Some(Binding::Run { routine, issue }) => {
-                close::note(state, &issue, &event, deadline).map_err(RecordError::Needs)?;
-                event.filter = Some(Filter::Pass);
-                event.result = EventResult::AddedToRun;
-                event.routine_run_id = Some(routine);
-                event.issue_id = Some(issue);
-            }
-            Some(Binding::Uncertain(_)) => {
-                event.filter = Some(Filter::Pass);
-                event.result = EventResult::WakeUnknown;
-                event.error = Some("previous wake outcome is unknown for this item".into());
-            }
-            None if event.filter == Some(Filter::Pass)
-                && matches!(event.action, Some(Action::Created | Action::LabelAdded)) =>
-            {
-                if let Some(trigger) = trigger {
-                    event.result = EventResult::Waking;
-                    journal.append(&event).map_err(RecordError::Journal)?;
-                    if is_stopped(state) {
-                        event.result = EventResult::IgnoredStopped;
-                    } else if Instant::now() >= deadline {
-                        event.result = EventResult::WakeFailed;
-                        event.error = Some("delivery deadline elapsed before wake".into());
-                    } else {
-                        runtime.block_on(trigger.fire(&mut event, deadline));
-                    }
-                } else {
-                    event.result = EventResult::WakeFailed;
-                    event.error = Some("Paperclip routine credential missing".into());
-                }
-            }
-            None => (),
-        }
+        apply_binding(state, journal, &mut event, trigger, runtime, deadline)?;
     }
+
     journal.append(&event).map_err(RecordError::Journal)
+}
+
+fn apply_binding(
+    state: &Path,
+    journal: &mut Journal,
+    event: &mut Event,
+    trigger: Option<&Trigger>,
+    runtime: &Handle,
+    deadline: Instant,
+) -> Result<(), RecordError> {
+    match journal.binding(event) {
+        Some(Binding::Run { routine, issue }) => {
+            close::note(state, &issue, event, deadline).map_err(RecordError::Needs)?;
+            event.filter = Some(Filter::Pass);
+            event.result = EventResult::AddedToRun;
+            event.routine_run_id = Some(routine);
+            event.issue_id = Some(issue);
+        }
+        Some(Binding::Uncertain(_)) => {
+            event.filter = Some(Filter::Pass);
+            event.result = EventResult::WakeUnknown;
+            event.error = Some("previous wake outcome is unknown for this item".into());
+        }
+
+        None if event.filter == Some(Filter::Pass)
+            && matches!(event.action, Some(Action::Created | Action::LabelAdded)) =>
+        {
+            if let Some(trigger) = trigger {
+                event.result = EventResult::Waking;
+                journal.append(event).map_err(RecordError::Journal)?;
+                if is_stopped(state) {
+                    event.result = EventResult::IgnoredStopped;
+                } else {
+                    runtime.block_on(trigger.fire(event, deadline));
+                }
+            } else {
+                event.result = EventResult::WakeFailed;
+                event.error = Some("Paperclip routine credential missing".into());
+            }
+        }
+        None => (),
+    }
+    Ok(())
 }
 
 enum RecordError {
@@ -281,15 +344,22 @@ pub struct Receiver {
     secrets: Arc<Credentials>,
     events: mpsc::Sender<Record>,
     health: Arc<Mutex<Health>>,
+    next_bad_signature: Arc<Mutex<Option<Instant>>>,
+    _lease: Arc<fs::File>,
 }
 
 impl Receiver {
-    /// Call in a Tokio runtime. The deployment runs one receiver per local service.
+    /// Call in a Tokio runtime. Only one receiver can write to a state directory.
     pub fn open(
         state: &Path,
         credentials: impl FnOnce() -> io::Result<Credentials>,
     ) -> io::Result<Self> {
         fs::create_dir_all(state)?;
+        let lease = Arc::new(lock::exclusive(
+            &state.join("receiver.lock"),
+            std::time::Instant::now() + Duration::from_millis(100),
+        )?);
+
         let (config, setup_error) = match Config::load(state) {
             Ok(config) => (config.unwrap_or_default(), None),
             Err(_) => (
@@ -299,9 +369,10 @@ impl Receiver {
         };
         let config = Arc::new(config);
         let secrets = Arc::new(credentials()?);
-        let now = now_ms() / 1000;
+
+        let now = unix_secs();
         let mut health = Health::open(state.join("sources.json"), now)?;
-        if config.linear.is_none() || secrets.linear_secret.as_ref().is_none_or(String::is_empty) {
+        if linear_settings(&config, &secrets).is_none() {
             health.transition(Source::Linear, health::NOT_SET_UP, setup_error, now)?;
         }
         if config.slack.is_none() || token(secrets.slack_app_token.as_deref()).is_none() {
@@ -310,21 +381,27 @@ impl Receiver {
             health.disconnected_on_restart(Source::Slack, now)?;
         }
         let health = Arc::new(Mutex::new(health));
+
         let trigger = token(secrets.trigger_bearer.as_deref())
             .filter(|_| !config.routine_trigger_id.is_empty())
             .map(|bearer| Trigger::new(&config, bearer))
             .transpose()?;
         let mut journal = Journal::open(state)?;
+        let next_bad_signature = journal.next_bad_signature(now);
+
         let (events, mut records) = mpsc::channel::<Record>(32);
         let runtime = Handle::current();
         let state = state.to_path_buf();
         let writer_health = Arc::clone(&health);
+        let writer_lease = Arc::clone(&lease);
         tokio::task::spawn_blocking(move || {
+            let _lease = writer_lease;
             while let Some((event, deadline, reply)) = records.blocking_recv() {
                 if Instant::now() >= deadline {
                     let _ = reply.send(Err(io::ErrorKind::TimedOut.into()));
                     continue;
                 }
+
                 if event.verified
                     && let Err(error) = health_lock(&writer_health)
                         .and_then(|mut health| health.verified(event.source, event.at_unix_secs))
@@ -333,6 +410,7 @@ impl Receiver {
                     let _ = reply.send(Err(error));
                     break;
                 }
+
                 let result = process_record(
                     &state,
                     &mut journal,
@@ -341,6 +419,7 @@ impl Receiver {
                     &runtime,
                     deadline,
                 );
+
                 let result = match result {
                     Ok(()) => Ok(()),
                     Err(RecordError::Needs(error)) => {
@@ -359,11 +438,14 @@ impl Receiver {
                 let _ = reply.send(result);
             }
         });
+
         Ok(Self {
             config,
             secrets,
             events,
             health,
+            next_bad_signature: Arc::new(Mutex::new(next_bad_signature)),
+            _lease: lease,
         })
     }
 
@@ -371,26 +453,53 @@ impl Receiver {
         if !listener.local_addr()?.ip().is_loopback() {
             return Err(invalid("Linear listener must use a loopback address"));
         }
-        let configured = self.config.linear.is_some()
-            && self
-                .secrets
-                .linear_secret
-                .as_ref()
-                .is_some_and(|secret| !secret.is_empty());
+
+        let configured = linear_settings(&self.config, &self.secrets).is_some();
         if configured {
             self.report(Source::Linear, health::LISTENING, None).await?;
         }
-        let source = self.clone();
-        let result = axum::serve(listener, self.linear_router()).await;
+
+        let result = tokio::select! {
+            result = axum::serve(listener, self.clone().linear_router()) => result,
+            () = self.events.closed() => Err(invalid("receiver writer stopped")),
+        };
         if configured {
-            source
-                .report(
+            self.report(
+                Source::Linear,
+                health::DOWN,
+                Some("Linear listener stopped"),
+            )
+            .await?;
+        }
+        result
+    }
+
+    pub async fn serve(self, shutdown: impl Future<Output = ()>) -> io::Result<()> {
+        let listener = match TcpListener::bind(self.config.listen).await {
+            Ok(listener) => listener,
+            Err(error) => {
+                self.report(
                     Source::Linear,
                     health::DOWN,
-                    Some("Linear listener stopped"),
+                    Some("Linear listener bind failed"),
                 )
                 .await?;
-        }
+                return Err(error);
+            }
+        };
+
+        let result = tokio::select! {
+            result = async {
+                tokio::try_join!(self.clone().serve_linear(listener), self.serve_slack())
+                    .map(|_| ())
+            } => result,
+            () = shutdown => Ok(()),
+        };
+
+        let health = Arc::clone(&self.health);
+        tokio::task::spawn_blocking(move || health_lock(&health)?.stop_listeners(unix_secs()))
+            .await
+            .map_err(|_| invalid("source state writer stopped"))??;
         result
     }
 
@@ -402,7 +511,7 @@ impl Receiver {
     ) -> io::Result<()> {
         let health = Arc::clone(&self.health);
         tokio::task::spawn_blocking(move || {
-            health_lock(&health)?.transition(source, state, error, now_ms() / 1000)
+            health_lock(&health)?.transition(source, state, error, unix_secs())
         })
         .await
         .map_err(|_| invalid("source state writer stopped"))?
@@ -416,6 +525,18 @@ impl Receiver {
 
     pub async fn serve_slack(&self) -> io::Result<()> {
         slack::serve(self).await
+    }
+
+    fn log_bad_signature(&self) -> bool {
+        let Ok(mut next) = self.next_bad_signature.lock() else {
+            return false;
+        };
+        let now = Instant::now();
+        if next.is_some_and(|time| now < time) {
+            return false;
+        }
+        *next = Some(now + linear::BAD_SIGNATURE_INTERVAL);
+        true
     }
 
     async fn submit(&self, event: Event, deadline: Instant) -> io::Result<()> {

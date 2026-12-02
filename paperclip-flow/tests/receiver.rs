@@ -15,6 +15,8 @@ use tokio::{net::TcpListener, task::JoinHandle};
 mod close;
 #[path = "receiver/health.rs"]
 mod health;
+#[path = "receiver/service.rs"]
+mod service;
 #[path = "receiver/stop.rs"]
 mod stop;
 #[path = "receiver/wake.rs"]
@@ -37,7 +39,7 @@ impl State {
         fs::create_dir(&path).unwrap();
         fs::write(
             path.join("receiver.json"),
-            include_bytes!("fixtures/receiver.json"),
+            include_bytes!("fixtures/state/receiver.json"),
         )
         .unwrap();
         Self(path)
@@ -144,7 +146,14 @@ async fn wrong_linear_signature_records_no_request_fields() {
         deliver(&url, DELIVERY, &issue("example-team"), "wrong").await,
         401
     );
-    let event = state.events().remove(0);
+    assert_eq!(
+        deliver(&url, OTHER_DELIVERY, &issue("example-team"), "wrong").await,
+        401
+    );
+
+    let events = state.events();
+    assert_eq!(events.len(), 1);
+    let event = &events[0];
     assert_eq!(event["result"], "bad_signature");
     assert_eq!(event["verified"], false);
     for field in ["delivery_id", "filter", "sender", "item_key", "action"] {

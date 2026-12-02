@@ -47,7 +47,7 @@ async fn slack_acks_envelopes_but_dedupes_events_and_wakes_once_per_thread() {
     let http_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let api = format!("http://{}", http_listener.local_addr().unwrap());
     let mut config: Value =
-        serde_json::from_str(include_str!("../../../tests/fixtures/receiver.json")).unwrap();
+        serde_json::from_str(include_str!("../../../tests/fixtures/state/receiver.json")).unwrap();
     config["paperclip_api_url"] = json!(api);
     fs::write(state.0.join("receiver.json"), config.to_string()).unwrap();
     let journal_path = state.0.join("events.jsonl");
@@ -159,7 +159,7 @@ async fn app_token_refusal_is_not_a_connected_source() {
     let state = StateDir::new(addr.port());
     fs::write(
         state.0.join("receiver.json"),
-        include_bytes!("../../../tests/fixtures/receiver.json"),
+        include_bytes!("../../../tests/fixtures/state/receiver.json"),
     )
     .unwrap();
     let app = Router::new().route(

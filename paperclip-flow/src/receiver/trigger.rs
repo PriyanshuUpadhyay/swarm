@@ -5,7 +5,10 @@ use serde_json::{Value, json};
 use std::{io, time::Duration};
 use tokio::time::{Instant, timeout_at};
 
-pub(super) const CALL_LIMIT: Duration = Duration::from_secs(2);
+#[cfg(test)]
+mod tests;
+
+const CALL_LIMIT: Duration = Duration::from_secs(2);
 const MAX_RESPONSE: usize = 64 * 1024;
 
 pub(super) struct Trigger {
@@ -34,8 +37,14 @@ impl Trigger {
     }
 
     pub(super) async fn fire(&self, event: &mut Event, deadline: Instant) {
-        let deadline = deadline.min(Instant::now() + CALL_LIMIT);
-        match timeout_at(deadline, self.dispatch(event)).await {
+        let call_deadline = Instant::now() + CALL_LIMIT;
+        if deadline < call_deadline {
+            event.result = EventResult::WakeFailed;
+            event.error = Some("not enough time left for a Paperclip wake".into());
+            return;
+        }
+
+        match timeout_at(call_deadline, self.dispatch(event)).await {
             Ok(Ok((routine, issue))) => {
                 event.result = EventResult::RunStarted;
                 event.routine_run_id = Some(routine);
@@ -69,21 +78,27 @@ impl Trigger {
             .send()
             .await
             .map_err(|_| Failure::Unknown)?;
+
         match response.status() {
             StatusCode::ACCEPTED => (),
             StatusCode::BAD_REQUEST
             | StatusCode::UNAUTHORIZED
             | StatusCode::FORBIDDEN
             | StatusCode::NOT_FOUND
+            | StatusCode::CONFLICT
             | StatusCode::UNSUPPORTED_MEDIA_TYPE => return Err(Failure::Refused),
             _ => return Err(Failure::Unknown),
         }
+
         let body = response_json(&mut response)
             .await
             .map_err(|_| Failure::Unknown)?;
-        if body["status"].as_str() != Some("issue_created") {
-            return Err(Failure::Unknown);
+        match body["status"].as_str() {
+            Some("issue_created") => (),
+            Some("failed") => return Err(Failure::Refused),
+            _ => return Err(Failure::Unknown),
         }
+
         let id = |field: &str| {
             body[field]
                 .as_str()

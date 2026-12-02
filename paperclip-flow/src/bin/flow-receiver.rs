@@ -1,28 +1,27 @@
 use paperclip_flow::{
-    cli,
+    cli::{self, STATE_DIR},
     receiver::{Credentials, Receiver},
 };
 use std::{ffi::OsString, io, path::PathBuf, process::ExitCode};
-use tokio::net::TcpListener;
-
-const USAGE: &str = "usage: flow-receiver --state-dir DIR";
-const LISTEN: &str = "127.0.0.1:39010";
+use tokio::signal::unix::{SignalKind, signal};
 
 #[tokio::main]
 async fn main() -> ExitCode {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    let usage = || format!("usage: flow-receiver {STATE_DIR} DIR");
     if matches!(args.as_slice(), [arg] if cli::is_help(arg)) {
-        println!("{USAGE}");
+        println!("{}", usage());
         return ExitCode::SUCCESS;
     }
     let [flag, dir]: &[OsString] = &args else {
-        eprintln!("{USAGE}");
+        eprintln!("{}", usage());
         return ExitCode::from(2);
     };
-    if flag != cli::STATE_DIR || dir.is_empty() {
-        eprintln!("{USAGE}");
+    if flag != STATE_DIR || dir.is_empty() {
+        eprintln!("{}", usage());
         return ExitCode::from(2);
     }
+
     if run(PathBuf::from(dir)).await.is_err() {
         eprintln!("flow-receiver: could not start or maintain the listener");
         return ExitCode::FAILURE;
@@ -31,10 +30,17 @@ async fn main() -> ExitCode {
 }
 
 async fn run(dir: PathBuf) -> io::Result<()> {
-    let listener = TcpListener::bind(LISTEN).await?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+
     // Wave 2 replaces this empty provider with the service user's Keychain reader.
     let receiver = Receiver::open(&dir, || Ok(Credentials::default()))?;
-    let slack = receiver.clone();
-    tokio::try_join!(receiver.serve_linear(listener), slack.serve_slack())?;
-    Ok(())
+    receiver
+        .serve(async {
+            tokio::select! {
+                _ = terminate.recv() => (),
+                _ = interrupt.recv() => (),
+            }
+        })
+        .await
 }
