@@ -1,9 +1,5 @@
 use super::*;
-use common::Running;
-use std::{
-    io,
-    process::{Command, Stdio},
-};
+use std::{future::pending, io};
 
 #[tokio::test]
 async fn linear_listener_stops_and_reports_down_after_the_writer_fails() {
@@ -50,40 +46,50 @@ async fn only_one_receiver_may_open_a_state_directory() {
     drop(first);
 }
 
-#[tokio::test]
-async fn occupied_linear_port_keeps_unconfigured_source_not_set_up() {
-    let state = State::new();
+async fn occupy_linear_port(state: &State) -> TcpListener {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let config_path = state.path().join("receiver.json");
     let mut config: Value = serde_json::from_slice(&fs::read(&config_path).unwrap()).unwrap();
     config["listen"] = json!(listener.local_addr().unwrap().to_string());
-    config.as_object_mut().unwrap().remove("linear");
     fs::write(config_path, config.to_string()).unwrap();
+    listener
+}
 
-    let mut child = Running(
-        Command::new(env!("CARGO_BIN_EXE_flow-receiver"))
-            .arg("--state-dir")
-            .arg(state.path())
-            .env("TOKIO_WORKER_THREADS", "1")
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
+#[tokio::test]
+async fn occupied_port_does_not_stop_receiver_without_linear() {
+    let state = State::new();
+    let _occupied = occupy_linear_port(&state).await;
+    let receiver = Receiver::open(state.path(), || Ok(Credentials::default())).unwrap();
 
-    let exit = tokio::time::timeout(Duration::from_millis(800), async {
-        loop {
-            if let Some(status) = child.0.try_wait().unwrap() {
-                break status;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("receiver did not exit when the port was occupied");
-
-    assert_eq!(exit.code(), Some(1));
+    let serve = receiver.serve(pending());
+    tokio::time::timeout(Duration::from_millis(100), serve)
+        .await
+        .expect_err("a port without a configured Linear source must not stop the receiver");
     let sources: Value =
         serde_json::from_slice(&fs::read(state.path().join("sources.json")).unwrap()).unwrap();
     assert_eq!(sources["linear"]["state"], "not_set_up");
     assert!(sources["linear"]["last_error"].is_null());
+}
+
+#[tokio::test]
+async fn occupied_port_reports_configured_linear_down() {
+    let state = State::new();
+    let _occupied = occupy_linear_port(&state).await;
+    let receiver = Receiver::open(state.path(), || {
+        Ok(Credentials {
+            linear_secret: Some(SECRET.into()),
+            ..Default::default()
+        })
+    })
+    .unwrap();
+
+    let error = tokio::time::timeout(Duration::from_millis(800), receiver.serve(pending()))
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AddrInUse);
+    let sources: Value =
+        serde_json::from_slice(&fs::read(state.path().join("sources.json")).unwrap()).unwrap();
+    assert_eq!(sources["linear"]["state"], "down");
+    assert!(sources["linear"]["last_error"].is_string());
 }

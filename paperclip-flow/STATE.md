@@ -232,7 +232,8 @@ line. A reader skips an incomplete last line.
   refused our own credential), `down` (a known connection or listener failure).
 - `since_unix_secs` changes only when `state` changes. `last_event_unix_secs` is the last verified
   event, or null. A missing file means each source is `not_set_up`.
-- If the Linear listen port cannot open, only a source that is set up becomes `down`.
+- The receiver opens the listen port only when Linear is set up. If the port cannot open,
+  the receiver reports Linear as `down` and exits. When Linear is not set up, Slack runs alone if set up.
 - Slack connection failures show `down` while Slack retries. Back-off has a 5-minute limit; a
   Slack `Retry-After` can extend it to 15 minutes. Slack retries do not stop Linear or the receiver.
 - A Slack message passes the sender check only when its `user_team` equals the configured

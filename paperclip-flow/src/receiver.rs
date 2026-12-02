@@ -492,19 +492,21 @@ impl Receiver {
     }
 
     pub async fn serve(self, shutdown: impl Future<Output = ()>) -> io::Result<()> {
-        let listener = match TcpListener::bind(self.config.listen).await {
-            Ok(listener) => listener,
-            Err(error) => {
-                if linear_settings(&self.config, &self.secrets).is_some() {
+        let listener = if linear_settings(&self.config, &self.secrets).is_some() {
+            match TcpListener::bind(self.config.listen).await {
+                Ok(listener) => Some(listener),
+                Err(error) => {
                     self.report(
                         Source::Linear,
                         health::DOWN,
                         Some("Linear listener bind failed"),
                     )
                     .await?;
+                    return Err(error);
                 }
-                return Err(error);
             }
+        } else {
+            None
         };
 
         let result = tokio::select! {
@@ -515,7 +517,13 @@ impl Receiver {
                     }
                     Ok(())
                 };
-                tokio::try_join!(self.clone().serve_linear(listener), slack).map(|_| ())
+                let linear = async {
+                    match listener {
+                        Some(listener) => self.clone().serve_linear(listener).await,
+                        None => std::future::pending().await,
+                    }
+                };
+                tokio::try_join!(linear, slack).map(|_| ())
             } => result,
             () = shutdown => Ok(()),
         };
