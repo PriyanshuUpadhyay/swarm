@@ -77,7 +77,7 @@ it opens the CMD gate. It sets CMD's working folder itself and records that fold
 | `cmd_started_unix_secs` | number or null | when the CMD gate opened; null when CMD did not start |
 | `cost_usd` | null | stage 3a fills it |
 | `publish_started_unix_secs` | number or null | set after the publish lock is held, right before publish runs |
-| `watchdog_cleanup_cause` | optional string, active file only | records proved cleanup and its cause (`owner stop` if an owner stop claim already existed) so the watchdog can retry the same Needs-you write; the Flow page and other readers ignore it |
+| `watchdog_cleanup_cause` | optional string, active file only | records proved cleanup and its cause (`owner stop` if CMD had started and an owner stop claim already existed) so the watchdog can retry the same Needs-you write; the Flow page and other readers ignore it |
 | `settled` | object or null | the result; see below |
 
 A run that did not start has null for each process field and for each value it could not read.

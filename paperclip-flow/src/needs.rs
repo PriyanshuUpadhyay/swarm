@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 use std::{fmt, fs, io, path::Path, time::Instant};
 
 const LOCK_FILE: &str = "needs-you.lock";
-const ENTRY_FILE: &str = "needs-you.json";
+pub const ENTRY_FILE: &str = "needs-you.json";
 pub const RUN_ID: &str = "run_id";
 pub const PROCESSES_MAY_REMAIN: &str = "processes_may_remain";
 pub const RUN_FILE_UNREADABLE: &str = "run_file_unreadable";

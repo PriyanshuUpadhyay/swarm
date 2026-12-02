@@ -193,7 +193,7 @@ fn watchdog_attempts_both_needs_writes_on_owner_stop() {
     let path = run.write(state.path()).unwrap();
     mark_cmd_started(&path, run.start_unix_secs);
     write_stop_claim(&state, &run.run_id, r#"{"at_unix_secs":1}"#);
-    fs::write(state.path().join("needs-you.json"), "{}").unwrap();
+    fs::write(state.path().join(needs::ENTRY_FILE), "{}").unwrap();
 
     let mut tick = Running(
         watchdog(&state)
@@ -226,7 +226,7 @@ fn watchdog_retries_needs_writes_before_moving_run_files() {
     let heartbeat = state.path().join("watchdog.json");
     let old = r#"{"last_check_unix_secs":1,"tick_secs":15}"#;
     fs::write(&heartbeat, old).unwrap();
-    let needs_path = state.path().join("needs-you.json");
+    let needs_path = state.path().join(needs::ENTRY_FILE);
     fs::write(&needs_path, "{}").unwrap();
 
     let mut tick = Running(watchdog(&state).arg(cli::ONCE).spawn().unwrap());
@@ -265,37 +265,47 @@ fn watchdog_retries_needs_writes_before_moving_run_files() {
 }
 
 #[test]
-fn watchdog_retries_proved_cleanup_without_a_late_stop_claim() {
-    let state = State::new();
-    let mut leader = sleep_in_group(0);
-    let mut dead_wrapper = sleep_in_group(0);
-    let run = run_file(&leader, &leader, dead_wrapper.0.id() as i32);
-    kill_and_reap(&mut dead_wrapper);
+fn watchdog_retries_with_the_saved_cleanup_cause() {
+    for (claimed_before_cleanup, kind, cause, outcome) in [
+        (true, "stopped", "stopped by you", "stopped"),
+        (false, "wrapper_gone", WRAPPER_GONE, "blocked"),
+    ] {
+        let state = State::new();
+        let mut leader = sleep_in_group(0);
+        let mut dead_wrapper = sleep_in_group(0);
+        let run = run_file(&leader, &leader, dead_wrapper.0.id() as i32);
+        kill_and_reap(&mut dead_wrapper);
 
-    let path = run.write(state.path()).unwrap();
-    mark_cmd_started(&path, run.start_unix_secs);
-    let needs_path = state.path().join("needs-you.json");
-    fs::write(&needs_path, "{}").unwrap();
+        let path = run.write(state.path()).unwrap();
+        mark_cmd_started(&path, run.start_unix_secs);
+        if claimed_before_cleanup {
+            write_stop_claim(&state, &run.run_id, r#"{"at_unix_secs":1}"#);
+        }
+        let needs_path = state.path().join(needs::ENTRY_FILE);
+        fs::write(&needs_path, "{}").unwrap();
 
-    let mut tick = Running(watchdog(&state).arg(cli::ONCE).spawn().unwrap());
-    let status = until(Instant::now() + Duration::from_secs(1), || {
-        tick.0.try_wait().unwrap()
-    });
-    assert_eq!(status.code(), Some(1));
-    assert!(leader.0.try_wait().unwrap().is_some());
-    assert!(path.is_file());
-    assert!(!runfile::settled(&path).exists());
+        let mut tick = Running(watchdog(&state).arg(cli::ONCE).spawn().unwrap());
+        let status = until(Instant::now() + Duration::from_secs(1), || {
+            tick.0.try_wait().unwrap()
+        });
+        assert_eq!(status.code(), Some(1));
+        assert!(leader.0.try_wait().unwrap().is_some());
+        assert!(path.is_file());
+        assert!(!runfile::settled(&path).exists());
 
-    let claim = serde_json::json!({ "at_unix_secs": unix_secs() });
-    write_stop_claim(&state, &run.run_id, &claim.to_string());
-    fs::remove_file(needs_path).unwrap();
-    watchdog_once(&state);
+        if !claimed_before_cleanup {
+            let claim = serde_json::json!({ "at_unix_secs": unix_secs() });
+            write_stop_claim(&state, &run.run_id, &claim.to_string());
+        }
+        fs::remove_file(needs_path).unwrap();
+        watchdog_once(&state);
 
-    assert_watchdog_settled(&state, &path, &run.run_id, "wrapper_gone", WRAPPER_GONE);
-    assert_eq!(
-        super::settled_run(&state, &run.run_id)["settled"]["outcome"],
-        "blocked"
-    );
+        assert_watchdog_settled(&state, &path, &run.run_id, kind, cause);
+        assert_eq!(
+            super::settled_run(&state, &run.run_id)["settled"]["outcome"],
+            outcome
+        );
+    }
 }
 
 #[test]
