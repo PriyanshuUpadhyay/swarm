@@ -95,32 +95,44 @@ function sameOrder<T>(a: T[] | null, b: T[] | null, same: (x: T, y: T) => boolea
   return a === null || b === null ? a === b : a.length === b.length && a.every((item, i) => same(item, b[i]));
 }
 
-export function changesRows(before: FlowSnapshot, after: FlowSnapshot) {
+function changesRows(before: FlowSnapshot, after: FlowSnapshot) {
   return !sameOrder(before.runs, after.runs, (a, b) => a.run_id === b.run_id)
     || !sameOrder(before.needs, after.needs, (a, b) => a.id === b.id && isOpenNeed(a) === isOpenNeed(b))
     || !sameOrder(before.events, after.events, (a, b) => a.source === b.source && a.delivery_id === b.delivery_id && a.at_unix_secs === b.at_unix_secs);
 }
 
 export function flowNotices(snapshot: FlowSnapshot) {
-  const { config, unavailable, watchdog, sources } = snapshot;
+  const { config, unavailable, stopped, watchdog } = snapshot;
+  const sources = snapshot.sources ?? [];
+  const late = watchdog?.state === "stale" || watchdog?.state === "missing" ? watchdog : null;
+
   return {
-    noConfig: !config && !unavailable.includes("config"),
-    local: unavailable.filter((part) => part !== "needs" && part !== "runs" && part !== "events" && !part.startsWith("run:")),
-    missingRuns: unavailable.some((part) => part.startsWith("run:")),
-    late: watchdog?.state === "stale" || watchdog?.state === "missing" ? watchdog : null,
-    down: sources?.filter((source) => source.state === "down" || source.state === "token_refused") ?? [],
+    now: snapshot.now_unix_secs,
+    layout: {
+      header: config && { repo: config.repo, base: config.base_branch },
+      noConfig: !config && !unavailable.includes("config"),
+      local: unavailable.filter((part) => part !== "needs" && part !== "runs" && part !== "events" && !part.startsWith("run:")),
+      missingRuns: unavailable.some((part) => part.startsWith("run:")),
+      stopped: stopped && { ageSince: stopped.at_unix_secs, ignored: snapshot.events === null ? null : snapshot.ignored_while_stopped },
+      late: late && { state: late.state, ageSince: late.last_check_unix_secs },
+      sources: sources.map(({ name, state }) => ({ name, state })),
+      down: sources.filter((source) => source.state === "down" || source.state === "token_refused").map(({ name, state, since_unix_secs, last_error }) => ({
+        name, state, ageSince: since_unix_secs, error: last_error || null,
+      })),
+    },
   };
 }
 
-/** Fields that can change the space taken by the notices or the header. */
-export function flowNoticeLayout(snapshot: FlowSnapshot) {
-  const { config, stopped, sources } = snapshot;
-  const { noConfig, local, missingRuns, late, down } = flowNotices(snapshot);
-  return JSON.stringify([
-    config?.repo, config?.base_branch, noConfig, local, missingRuns,
-    stopped ? (snapshot.events === null ? true : snapshot.ignored_while_stopped) : null,
-    late?.state, late?.last_check_unix_secs != null,
-    sources?.map((source) => [source.name, source.state]),
-    down.map((source) => [source.last_error, source.since_unix_secs !== null]),
-  ]);
+export type FlowNotices = ReturnType<typeof flowNotices>;
+export type ReadView = { snapshot: FlowSnapshot | null; readError: boolean };
+
+function flowNoticeLayout(snapshot: FlowSnapshot) {
+  // An age occupies one fixed line. Only its presence can change the layout.
+  return JSON.stringify(flowNotices(snapshot).layout, (key, value) => key === "ageSince" ? value !== null : value);
+}
+
+export function changesLayout(before: ReadView, after: ReadView) {
+  if (before.readError !== after.readError) return true;
+  if (!before.snapshot || !after.snapshot) return before.snapshot !== after.snapshot;
+  return changesRows(before.snapshot, after.snapshot) || flowNoticeLayout(before.snapshot) !== flowNoticeLayout(after.snapshot);
 }

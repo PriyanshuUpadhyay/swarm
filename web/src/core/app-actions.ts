@@ -154,7 +154,6 @@ export class AppActions {
               subtitle: `${a.role} · ${c.title}`,
               group: "agent",
               status: paneStatus(a),
-
               run: () => {
                 this.app.navigation.openChat(session);
                 this.app.panes.focusPane(a.id);

@@ -98,6 +98,7 @@ impl TryFrom<Value> for Entry {
     fn try_from(value: Value) -> io::Result<Self> {
         let mut fields =
             json_object(value).ok_or_else(|| invalid("needs-you entry is not a JSON object"))?;
+
         let entry = Self {
             id: take(&mut fields, "id", string)?,
             kind: take(&mut fields, "kind", string)?,
@@ -112,6 +113,7 @@ impl TryFrom<Value> for Entry {
             newer_run_id: take(&mut fields, "newer_run_id", nullable(string))?,
             extra: fields,
         };
+
         entry.validate()?;
         Ok(entry)
     }

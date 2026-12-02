@@ -2,17 +2,9 @@ import { useEffect, useRef, useState, type HTMLAttributes } from "react";
 import { toast } from "sonner";
 import { ApiError } from "../core/api";
 import type { FlowFeed } from "../core/flow-feed";
-import { changesRows, flowNoticeLayout, type FlowNeed, type FlowSnapshot } from "../core/flow";
+import { changesLayout, type FlowNeed, type ReadView } from "../core/flow";
 
 const ROW_HOLD_MS = 5_000;
-
-type ReadView = { snapshot: FlowSnapshot | null; readError: boolean };
-
-function changesLayout(before: ReadView, after: ReadView) {
-  if (before.readError !== after.readError) return true;
-  if (!before.snapshot || !after.snapshot) return before.snapshot !== after.snapshot;
-  return changesRows(before.snapshot, after.snapshot) || flowNoticeLayout(before.snapshot) !== flowNoticeLayout(after.snapshot);
-}
 
 export function useFlow(feed: FlowFeed) {
   const [view, setView] = useState<ReadView>({ snapshot: feed.snapshot, readError: feed.readError });
@@ -101,6 +93,7 @@ export function useFlow(feed: FlowFeed) {
       publish({ snapshot: next, readError: false });
 
       if (lastToast.current !== undefined) toast.dismiss(lastToast.current);
+
       if (handled) {
         const id = toast(`${need.issue_key ?? need.run_id} marked as handled.`, {
           duration: moveFocus ? Infinity : undefined,
@@ -115,8 +108,10 @@ export function useFlow(feed: FlowFeed) {
             else if (event.relatedTarget instanceof Element) toast.dismiss(id);
           }} onClick={() => void setHandled(need, false)}>Undo</button>,
         });
+
         lastToast.current = id;
       }
+
     } catch (error) {
       if (!signal.aborted) {
         const message = writeFailure(error, need.issue_key ?? need.run_id);

@@ -256,6 +256,7 @@ export class AppNavigation {
     const kind: PerfKind = this.app.lru.includes(sessionId) ? "switch" : "open";
     if (this.app.openId !== sessionId) this.app.panes.leavePanes(sessionId);
     this.app.openId = sessionId;
+
     const workspace = workspaceOf(this.app.tree, this.app.snapshot, sessionId);
     const moved = workspace !== null && workspace !== this.app.workspace;
     if (workspace) this.app.workspace = workspace;
@@ -268,6 +269,7 @@ export class AppNavigation {
         this.keyboardFollow = { session: sessionId, row };
       }
     }
+
     if (workspace && this.app.revision !== null && opts.write !== false) {
       // Open the tab before selecting it. Only a workspace change opens its project.
       const project = workspaceRow(this.app.tree, workspace)?.projectPath;
@@ -277,6 +279,7 @@ export class AppNavigation {
       void this.choose({ op: "open_tab", workspace, chat: sessionId });
       void this.choose({ op: "selected_chat", workspace, chat: sessionId, recording_history: opts.history !== false });
     } else if (moved) void this.refreshSnapshot();
+
     this.app.reading.touch(sessionId);
     let chat = this.app.chats.get(sessionId);
     if (!chat) {

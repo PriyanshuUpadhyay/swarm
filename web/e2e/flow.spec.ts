@@ -46,6 +46,7 @@ test("Flow shows the example state, ignores a stale read after Mark, and support
   const heldMark = needs.getByRole("listitem").filter({ hasText: "EX-13" }).getByRole("button", { name: "Mark as handled" });
   const open = needs.getByRole("list", { name: "Open entries" });
   const failed = open.getByRole("listitem").filter({ hasText: "EX-12" });
+
   await expect(runs.getByText("EX-12", { exact: true })).toBeVisible();
   await expect(failed).toBeVisible();
   await expect(page.getByRole("status").getByText("Slack is down", { exact: true })).toBeVisible({ timeout: 1_000 });
@@ -90,6 +91,7 @@ test("Flow shows the example state, ignores a stale read after Mark, and support
     const undo = page.getByRole("button", { name: "Undo", exact: true });
     await expect(undo).toBeFocused({ timeout: 1_000 });
     await expect(failed).toHaveCount(0);
+
     const staleResponse = nextFlowRead(page);
     releaseRead();
     await (await staleResponse).finished();
@@ -98,6 +100,7 @@ test("Flow shows the example state, ignores a stale read after Mark, and support
     await page.clock.runFor(4_200);
     await expect.soft(undo).toBeFocused({ timeout: 1_000 });
     await expect(failed).toHaveCount(0);
+
   } finally {
     releaseRead();
   }

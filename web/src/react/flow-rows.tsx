@@ -2,7 +2,7 @@ import { AlarmClockIcon, ChevronRightIcon, ExternalLinkIcon, TriangleAlertIcon }
 import type { ReactNode } from "react";
 import { Button } from "../components/ui/button";
 import { formatAge } from "../core/age";
-import { flowCount, flowNotices, isOpenNeed, type FlowEvent, type FlowNeed, type FlowRun, type FlowRunState, type FlowSnapshot } from "../core/flow";
+import { flowCount, isOpenNeed, type FlowEvent, type FlowNeed, type FlowNotices, type FlowRun, type FlowRunState } from "../core/flow";
 import { copyText } from "./copy";
 import { plural } from "./cut-line";
 import { StatusGlyph, type Status } from "./status";
@@ -37,11 +37,10 @@ function Notice({ children, failed = false }: { children: ReactNode; failed?: bo
 // The age always has its own line, so a longer value does not move the rows below.
 const noticeAge = "block whitespace-nowrap text-muted-foreground";
 
-export function Notices({ snapshot, readError }: { snapshot: FlowSnapshot | null; readError: boolean }) {
-  if (!snapshot) return readError && <div role="status"><Notice>Could not load Flow.</Notice></div>;
+export function Notices({ notices, readError }: { notices: FlowNotices | null; readError: boolean }) {
+  if (!notices) return readError && <div role="status"><Notice>Could not load Flow.</Notice></div>;
 
-  const { stopped, sources, now_unix_secs: now } = snapshot;
-  const { noConfig, local, missingRuns, late, down } = flowNotices(snapshot);
+  const { now, layout: { noConfig, local, missingRuns, stopped, late, down, sources } } = notices;
   const refreshNotice = readError && "Could not refresh Flow. Showing the last read.";
   const configNotice = noConfig && "Flow is not set up yet.";
   const localNotice = local.length > 0 && `Could not read: ${local.map((part) => part === "stopped" ? "stop state" : part).join(", ")}.`;
@@ -70,23 +69,23 @@ export function Notices({ snapshot, readError }: { snapshot: FlowSnapshot | null
       {runsNotice && <Notice>{runsNotice}</Notice>}
 
       {stopped && <Notice>
-        <strong>{stopTitle}</strong><span className={noticeAge}>{formatAge(now - stopped.at_unix_secs)} ago</span>
-        {snapshot.events !== null && <p>{plural(snapshot.ignored_while_stopped, "event")} ignored while stopped.</p>}
+        <strong>{stopTitle}</strong><span className={noticeAge}>{formatAge(now - stopped.ageSince)} ago</span>
+        {stopped.ignored !== null && <p>{plural(stopped.ignored, "event")} ignored while stopped.</p>}
       </Notice>}
       {late && <Notice>
         <strong>{watchdogTitle}</strong>
-        {late.last_check_unix_secs !== null && <span className={noticeAge}>Last check {formatAge(now - late.last_check_unix_secs)} ago</span>}
+        {late.ageSince !== null && <span className={noticeAge}>Last check {formatAge(now - late.ageSince)} ago</span>}
       </Notice>}
 
-      {sourceNotices.map(({ name, title, since_unix_secs: since, last_error: error }) => <Notice key={name} failed>
+      {sourceNotices.map(({ name, title, ageSince, error }) => <Notice key={name} failed>
         <strong className="text-failed">{title}</strong>
-        {since !== null && <span className={noticeAge}>{formatAge(now - since)} ago</span>}
+        {ageSince !== null && <span className={noticeAge}>{formatAge(now - ageSince)} ago</span>}
         {error && <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
           <span className={dataText}>{error}</span>
           <Button size="sm" variant="outline" onClick={() => void copyText(error, "last error")}>Copy last error</Button>
         </div>}
       </Notice>)}
-      {!!sources?.length && <ul className="flex min-w-0 flex-wrap gap-2" aria-label="Sources">
+      {sources.length > 0 && <ul className="flex min-w-0 flex-wrap gap-2" aria-label="Sources">
         {sources.map((source) => <li key={source.name} className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground [overflow-wrap:anywhere]">
           {sourceName(source.name)} · {words(source.state)}
         </li>)}

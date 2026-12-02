@@ -80,10 +80,6 @@ export class App {
   urlChat = typeof location === "undefined" ? null : chatFromPath(location.pathname);
   surface: View["surface"] = typeof location !== "undefined" && location.pathname === FLOW_PATH ? "flow" : "chats";
 
-  shownChat() {
-    return this.surface === "chats" ? this.openId : null;
-  }
-
   // A replaced chat can still be the history entry that Back from Flow visits.
   replacedBehindFlow: string | null = null;
   urlFollowed = false;
@@ -178,6 +174,10 @@ export class App {
   /** Reads the snapshot, tree and tabs again, after a write outside the choices. */
   refresh(): Promise<void> {
     return this.navigation.refreshSnapshot();
+  }
+
+  shownChat() {
+    return this.surface === "chats" ? this.openId : null;
   }
 
   /** Whether the sidebar lists the chat. */

@@ -1,10 +1,12 @@
 import type { App } from "../core/app";
-import { isOpenNeed, type FlowNeed } from "../core/flow";
+import { flowNotices, isOpenNeed, type FlowNeed } from "../core/flow";
 import { Count, Events, NeedRow, Notices, RunRow, SectionNote, dataText, focusRing, panel, rowList, sectionHead } from "./flow-rows";
 import { useFlow } from "./use-flow";
 
 export function Flow({ app }: { app: App }) {
   const { snapshot, readError, busy, rowsWaiting, lists, title, holdRows, setHandled } = useFlow(app.flow);
+  const notices = snapshot && flowNotices(snapshot);
+  const header = notices?.layout.header;
 
   const open = snapshot?.needs?.filter(isOpenNeed) ?? [];
   const handled = snapshot?.needs?.filter((need) => !isOpenNeed(need)) ?? [];
@@ -19,12 +21,12 @@ export function Flow({ app }: { app: App }) {
       <header className="border-b border-border px-4 py-3 sm:px-6">
         <div className="mx-auto flex max-w-[1360px] flex-wrap items-center justify-between gap-x-4 gap-y-1">
           <h1 ref={title} tabIndex={-1} className="text-md font-semibold">Flow</h1>
-          {snapshot?.config && <p className={`text-muted-foreground ${dataText}`}>{snapshot.config.repo} · {snapshot.config.base_branch}</p>}
+          {header && <p className={`text-muted-foreground ${dataText}`}>{header.repo} · {header.base}</p>}
         </div>
       </header>
       <div className="mx-auto grid max-w-[1360px] gap-4 px-4 py-4 sm:px-6">
         {!snapshot && !readError && <p role="status" className="text-muted-foreground">Loading Flow…</p>}
-        <Notices snapshot={snapshot} readError={readError} />
+        <Notices notices={notices} readError={readError} />
         {snapshot && <>
           <p role="status" className="min-h-4 text-xs text-muted-foreground">{rowsWaiting ? "Updates will show shortly." : ""}</p>
           <div ref={lists} className="grid min-w-0 gap-4">
