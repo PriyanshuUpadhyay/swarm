@@ -29,7 +29,7 @@ pub(super) fn claim_path(scratch: &Path, run: &str) -> PathBuf {
 #[derive(Debug)]
 pub(super) struct BoardAdapterEnded {
     pub run: String,
-    payload_started: bool,
+    pub payload_started: bool,
 }
 
 impl fmt::Display for BoardAdapterEnded {

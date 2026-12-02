@@ -21,7 +21,7 @@ const HELD_SETTLE_SECS: u64 = 20;
 
 pub(super) fn candidate(f: &Fixture, queue: &board::Queue, name: &str) -> Result<()> {
     let issue = start(f, name, AgentMode::HeldExit0, HELD_LIMIT_SECS)?;
-    let active = active_with_budget(f, &issue, |run| check_hold_budget(f, run))?;
+    let active = active_with_budget(f, &issue, |ended| check_hold_budget(f, &ended.run))?;
     held_claim_with_budget(f, queue, &active, || check_hold_budget(f, &active.run_id))?;
 
     release(f, &active.run_id)?;
@@ -301,13 +301,25 @@ fn free_candidate(f: &Fixture, queue: &board::Queue, call: FreeCall) -> Result<O
 }
 
 pub(super) fn hang_active(f: &Fixture, queue: &board::Queue, issue: &str) -> Result<RunFile> {
-    let guard = |run: &str| check_hang_budget(f, issue, run);
-    let active = active_with_budget(f, issue, guard)?;
-    held_claim_with_budget(f, queue, &active, || guard(active.run_id.as_str()))?;
+    let active = active_with_budget(f, issue, |ended| check_active_hang_budget(f, issue, ended))?;
+    held_claim_with_budget(f, queue, &active, || {
+        check_hang_claim_budget(runfile::unix_secs(), active.deadline_unix_secs)
+    })?;
     Ok(active)
 }
 
-fn check_hang_budget(f: &Fixture, issue: &str, run: &str) -> Result<()> {
+fn check_hang_claim_budget(now: u64, deadline: u64) -> Result<()> {
+    // flow-wrap can release the claim before the time-limit comment is visible.
+    if now >= deadline {
+        return Err(inconclusive(format!(
+            "harness did not verify the held OpenBoard claim before the {HANG_LIMIT_SECS}s flow-wrap hang limit"
+        )));
+    }
+    Ok(())
+}
+
+fn check_active_hang_budget(f: &Fixture, issue: &str, ended: &BoardAdapterEnded) -> Result<()> {
+    let run = &ended.run;
     let path = runfile::path(&f.scratch, run)?;
     let record = match RunFile::read(&path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => RunFile::read(&runfile::settled(&path))?,
@@ -315,18 +327,23 @@ fn check_hang_budget(f: &Fixture, issue: &str, run: &str) -> Result<()> {
     };
     check(
         record.issue_id == issue
-            && record.run_id == run
+            && &record.run_id == run
             && record.api_url.starts_with(&api_url(f.settings.api_port)),
         "unexpected run record identity",
     )?;
-    if runfile::unix_secs() >= record.deadline_unix_secs
-        && has_time_limit_comment(array(&f.comments(issue, false)?)?)
+
+    let now = runfile::unix_secs();
+    if now < record.deadline_unix_secs
+        || !has_time_limit_comment(array(&f.comments(issue, false)?)?)
     {
+        return Ok(());
+    }
+    if !ended.payload_started {
         return Err(inconclusive(format!(
-            "harness did not verify the held OpenBoard claim before the {HANG_LIMIT_SECS}s flow-wrap hang limit"
+            "vb did not start the payload within the {HANG_LIMIT_SECS}s flow-wrap hang limit"
         )));
     }
-    Ok(())
+    check_hang_claim_budget(now, record.deadline_unix_secs)
 }
 
 pub(super) fn finish_hang(
@@ -403,21 +420,21 @@ pub(super) fn restart_board(server: &Server, f: &Fixture, queue: &mut board::Que
     let name = "restart-board";
     let agent = f.agent(name, AgentMode::HeldExit0, HELD_LIMIT_SECS, "")?;
     let issue = f.issue_with_queue(&agent, name, Some(queue))?;
-    let active = active_with_budget(f, &issue, |run| check_hold_budget(f, run))?;
+    let active = active_with_budget(f, &issue, |ended| check_hold_budget(f, &ended.run))?;
     restart_held_board(server, f, queue, &active)
 }
 
 fn active_with_budget(
     f: &Fixture,
     issue: &str,
-    guard: impl FnOnce(&str) -> Result<()>,
+    guard: impl FnOnce(&BoardAdapterEnded) -> Result<()>,
 ) -> Result<RunFile> {
     guard_late_error(f.active(issue), |error| {
         if let Some(ended) = error
             .get_ref()
             .and_then(|cause| cause.downcast_ref::<BoardAdapterEnded>())
         {
-            guard(&ended.run)?;
+            guard(ended)?;
         }
         Ok(())
     })
@@ -442,7 +459,7 @@ fn guard_late_error<T>(
     guard: impl FnOnce(&io::Error) -> Result<()>,
 ) -> Result<T> {
     if let Err(error) = &result {
-        log(format!("original Board observation error: {error}"))?;
+        log(format!("original observation error: {error}"))?;
         guard(error)?;
     }
     result
@@ -552,4 +569,19 @@ fn restart_held_board(
         final_task["state"] == "completed" && final_task["epoch"] == 1,
         "OpenBoard restart stranded or replayed its Board claim",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn released_hang_claim_at_the_deadline_is_inconclusive() {
+        assert!(check_hang_claim_budget(9, 10).is_ok());
+        let error = check_hang_claim_budget(10, 10).unwrap_err();
+        assert!(matches!(
+            crate::error_verdict(&error),
+            crate::ErrorVerdict::Inconclusive
+        ));
+    }
 }

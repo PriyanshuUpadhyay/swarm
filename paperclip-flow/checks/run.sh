@@ -29,7 +29,11 @@ case "$BOARD_MODE" in
     0) ROOT="$REPO/tmp/stage0" ;;
     1)
         ROOT="$REPO/tmp/stage0-board"
-        read -r OPENBOARD_VERSION VB_VERSION OPENBOARD_SHA < "$CHECKS/board-versions" ;;
+        if ! read -r OPENBOARD_VERSION VB_VERSION OPENBOARD_SHA < "$CHECKS/board-versions"; then
+            echo 'Could not read checks/board-versions: expected a newline-terminated version line.' >&2
+            exit 1
+        fi
+        ;;
     *) echo 'STAGE0_BOARD must be 0 or 1.' >&2; exit 2 ;;
 esac
 NODE_HOME="${STAGE0_NODE_HOME:-$HOME/.local/share/mise/installs/node/24/bin}"

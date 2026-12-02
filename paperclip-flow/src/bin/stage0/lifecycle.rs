@@ -322,11 +322,11 @@ fn kill(f: &Fixture, issue: &str) -> Result<()> {
 }
 
 fn hang(f: &Fixture, issue: &str) -> Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(RECOVERY_WAIT_SECS);
     let active = match &f.queue {
         Some(queue) => board_checks::hang_active(f, queue, issue)?,
         None => f.active(issue)?,
     };
+    let deadline = Instant::now() + Duration::from_secs(RECOVERY_WAIT_SECS);
 
     wait(
         RECOVERY_WAIT_SECS,
@@ -362,7 +362,7 @@ fn has_time_limit_comment(comments: &[Value]) -> bool {
     comments.len() == 1
         && comments[0][issue::COMMENT_BODY]
             .as_str()
-            .is_some_and(|text| text.contains("time limit"))
+            .is_some_and(|body| body.contains("time limit"))
 }
 
 fn restart(server: &mut Server, f: &mut Fixture, issue: &str) -> Result<()> {
