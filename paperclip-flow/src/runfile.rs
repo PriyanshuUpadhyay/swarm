@@ -11,6 +11,7 @@ use std::{
 const ACTIVE_EXTENSION: &str = "json";
 const SETTLED_EXTENSION: &str = "settled";
 pub const STOP_CLAIMS_DIR: &str = "stop-claims";
+pub(crate) const STOPPED_FILE: &str = "stopped.json";
 
 pub mod field {
     pub const RUN_ID: &str = "run_id";
@@ -117,6 +118,7 @@ impl Config {
                 .map(str::to_owned)
                 .ok_or_else(|| invalid("invalid flow configuration"))
         };
+
         Ok(Self {
             project_id: field("project_id")?,
             repo: field("repo")?,
@@ -129,7 +131,7 @@ impl Config {
 }
 
 pub fn is_stopped(state: &Path) -> bool {
-    match state.join("stopped.json").symlink_metadata() {
+    match state.join(STOPPED_FILE).symlink_metadata() {
         Ok(_) => true,
         Err(error) => error.kind() != io::ErrorKind::NotFound,
     }
@@ -239,6 +241,12 @@ impl Settlement {
     }
 }
 
+fn stop_claim_path(state: &Path, run_id: &str) -> io::Result<PathBuf> {
+    Ok(state
+        .join(STOP_CLAIMS_DIR)
+        .join(format!("{}.json", path_id(run_id)?)))
+}
+
 pub struct LockedRun {
     path: PathBuf,
     _lock: fs::File,
@@ -278,14 +286,24 @@ impl LockedRun {
     }
 
     pub fn stop_claimed(&self, state: &Path, run_id: &str) -> io::Result<bool> {
-        let path = state
-            .join(STOP_CLAIMS_DIR)
-            .join(format!("{}.json", path_id(run_id)?));
-        match read_record(&path)? {
+        match read_record(&stop_claim_path(state, run_id)?)? {
             None => Ok(false),
             Some(value) if value["at_unix_secs"].is_u64() => Ok(true),
             Some(_) => Err(invalid("invalid Flow stop claim")),
         }
+    }
+
+    /// Record a stop claim if none exists; return whether it already existed.
+    pub fn claim_stop(&self, state: &Path, run_id: &str) -> io::Result<bool> {
+        if self.stop_claimed(state, run_id)? {
+            return Ok(true);
+        }
+        fs::create_dir_all(state.join(STOP_CLAIMS_DIR))?;
+        write_json(
+            &stop_claim_path(state, run_id)?,
+            &json!({"at_unix_secs": unix_secs()}),
+        )?;
+        Ok(false)
     }
 
     pub fn owner_stop_claimed(

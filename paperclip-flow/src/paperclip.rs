@@ -1,4 +1,4 @@
-use crate::{invalid, time_left};
+use crate::{invalid, keychain, time_left};
 use serde_json::{Value, json};
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
@@ -91,6 +91,24 @@ impl Client {
             key: key.map(str::to_owned),
             run_id: run_id.map(str::to_owned),
         })
+    }
+
+    pub(crate) fn for_mode(
+        api_url: &str,
+        service: &str,
+        deadline: Instant,
+    ) -> io::Result<Option<Self>> {
+        let key = match Self::deployment_mode(api_url, deadline)? {
+            DeploymentMode::LocalTrusted => None,
+            DeploymentMode::Authenticated => {
+                let Some(key) = keychain::read(service, deadline)? else {
+                    return Ok(None);
+                };
+                Some(key)
+            }
+        };
+
+        Self::new(api_url, key.as_deref(), None).map(Some)
     }
 
     pub fn request(

@@ -5,7 +5,7 @@ use paperclip_flow::{
     killswitch::{self, StopRunError, TurnOnError},
     needs::{self, HandledError},
     page::{self, Clock},
-    resolve::{self, ResolveError},
+    resolve::{self, Choice, ResolveError},
 };
 use std::io;
 
@@ -32,17 +32,15 @@ pub(super) struct HandledRequest {
 pub(super) async fn write_handled(
     State(app): State<App>,
     body: Result<Json<HandledRequest>, JsonRejection>,
-) -> Result<Json<Value>, Response> {
-    let Json(body) = body.map_err(|e| error(e.status(), &e.body_text()).into_response())?;
-    let clock = flow_clock(&app).map_err(IntoResponse::into_response)?;
-    tokio::task::spawn_blocking(move || {
-        let state = state_dir(&app);
-        needs::set_handled(&state, &body.id, body.handled, clock.now_unix_secs)?;
-        Ok(Json(page::snapshot(&state, clock)))
+) -> Result<Json<Value>, ControlError> {
+    let body = payload(body)?;
+    let clock = flow_clock(&app).map_err(ControlError::Reply)?;
+    mutate(app, Some(clock), move |state| {
+        needs::set_handled(state, &body.id, body.handled, clock.now_unix_secs)
+            .map_err(handled_error)?;
+        Ok(None)
     })
     .await
-    .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "Could not update Flow").into_response())?
-    .map_err(handled_error)
 }
 
 #[derive(Deserialize)]
@@ -59,7 +57,17 @@ pub(super) struct StopRunRequest {
 #[serde(deny_unknown_fields)]
 pub(super) struct ResolveRequest {
     id: String,
-    choice: String,
+    #[serde(deserialize_with = "parse_choice")]
+    choice: Choice,
+}
+
+fn parse_choice<'de, D>(deserializer: D) -> Result<Choice, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let word = String::deserialize(deserializer)?;
+    Choice::from_wire(&word)
+        .ok_or_else(|| serde::de::Error::custom("unknown wake resolution choice"))
 }
 
 #[derive(Deserialize)]
@@ -73,7 +81,7 @@ pub(super) async fn stop(
     body: Result<Json<Empty>, JsonRejection>,
 ) -> Result<Json<Value>, ControlError> {
     payload(body)?;
-    mutate(app, |state| {
+    mutate(app, None, |state| {
         let report = killswitch::stop(state).map_err(state_error)?;
         Ok(Some(report.to_json()))
     })
@@ -85,7 +93,7 @@ pub(super) async fn turn_on(
     body: Result<Json<Empty>, JsonRejection>,
 ) -> Result<Json<Value>, ControlError> {
     payload(body)?;
-    mutate(app, |state| {
+    mutate(app, None, |state| {
         killswitch::turn_on(state).map_err(|failure| match failure {
             TurnOnError::State(cause) => state_error(cause),
             TurnOnError::Resume => {
@@ -102,7 +110,8 @@ pub(super) async fn stop_run(
     body: Result<Json<StopRunRequest>, JsonRejection>,
 ) -> Result<Json<Value>, ControlError> {
     let body = payload(body)?;
-    mutate(app, move |state| {
+
+    mutate(app, None, move |state| {
         killswitch::stop_run(state, &body.run_id).map_err(|failure| match failure {
             StopRunError::NotFound => {
                 ControlError::Reply(error(StatusCode::NOT_FOUND, "No such working run"))
@@ -111,6 +120,7 @@ pub(super) async fn stop_run(
                 StatusCode::CONFLICT,
                 "The run has no open source closure",
             )),
+
             StopRunError::NotProved => ControlError::Reply(error(
                 StatusCode::CONFLICT,
                 "Could not verify that the run group stopped",
@@ -145,10 +155,8 @@ pub(super) async fn write_resolve(
     body: Result<Json<ResolveRequest>, JsonRejection>,
 ) -> Result<Json<Value>, ControlError> {
     let body = payload(body)?;
-    let choice = resolve::Choice::parse(&body.choice)
-        .ok_or_else(|| resolve_error(ResolveError::Conflict))?;
-    mutate(app, move |state| {
-        resolve::request(state, &body.id, choice).map_err(resolve_error)?;
+    mutate(app, None, move |state| {
+        resolve::request(state, &body.id, body.choice).map_err(resolve_error)?;
         Ok(None)
     })
     .await
@@ -161,12 +169,17 @@ fn payload<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, ControlError> {
 
 async fn mutate(
     app: App,
+    clock: Option<Clock>,
     action: impl FnOnce(&Path) -> Result<Option<Value>, ControlError> + Send + 'static,
 ) -> Result<Json<Value>, ControlError> {
     tokio::task::spawn_blocking(move || {
         let state = state_dir(&app);
         let report = action(&state)?;
-        let clock = flow_clock(&app).map_err(ControlError::Reply)?;
+        let clock = match clock {
+            Some(clock) => clock,
+            None => flow_clock(&app).map_err(ControlError::Reply)?,
+        };
+
         let mut snapshot = page::snapshot(&state, clock);
         if let Some(report) = report {
             snapshot["report"] = report;
@@ -184,16 +197,16 @@ async fn mutate(
 
 pub(super) enum ControlError {
     Reply(ApiError),
-    LockTimeout,
+    LockTimeout(&'static str),
 }
 
 impl IntoResponse for ControlError {
     fn into_response(self) -> Response {
         match self {
             Self::Reply(reply) => reply.into_response(),
-            Self::LockTimeout => error_with_retry_after(
+            Self::LockTimeout(message) => error_with_retry_after(
                 StatusCode::SERVICE_UNAVAILABLE,
-                "Flow is busy. Try again.",
+                message,
                 Duration::from_secs(1),
             ),
         }
@@ -205,7 +218,9 @@ fn resolve_error(failure: ResolveError) -> ControlError {
         ResolveError::NotFound => {
             ControlError::Reply(error(StatusCode::NOT_FOUND, &failure.to_string()))
         }
-        ResolveError::Conflict => {
+        ResolveError::ChoiceNotOffered
+        | ResolveError::WakeChanged
+        | ResolveError::RequestPending => {
             ControlError::Reply(error(StatusCode::CONFLICT, &failure.to_string()))
         }
         ResolveError::State(cause) => state_error(cause),
@@ -214,40 +229,29 @@ fn resolve_error(failure: ResolveError) -> ControlError {
 
 fn state_error(cause: io::Error) -> ControlError {
     if cause.kind() == io::ErrorKind::TimedOut {
-        return ControlError::LockTimeout;
+        return ControlError::LockTimeout("Flow is busy. Try again.");
     }
-    eprintln!(
-        "swarm serve: could not read or write Flow state ({})",
-        cause.kind()
-    );
-    ControlError::Reply(error(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "Could not read or write Flow state",
-    ))
+    write_error(cause, "Could not read or write Flow state")
 }
 
-fn handled_error(failure: HandledError) -> Response {
+fn write_error(cause: io::Error, message: &'static str) -> ControlError {
+    eprintln!("swarm serve: {message} ({})", cause.kind());
+    ControlError::Reply(error(StatusCode::INTERNAL_SERVER_ERROR, message))
+}
+
+fn handled_error(failure: HandledError) -> ControlError {
     let (status, message) = match failure {
         HandledError::NotFound => (StatusCode::NOT_FOUND, "Needs-you entry not found"),
         HandledError::Superseded => (StatusCode::CONFLICT, "A newer run supersedes this entry"),
         HandledError::WakeUnknown => (StatusCode::CONFLICT, "Only Resolve closes an unknown wake"),
         HandledError::LockTimeout => {
-            return error_with_retry_after(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Needs-you is busy. Try again.",
-                Duration::from_secs(1),
-            );
+            return ControlError::LockTimeout("Needs-you is busy. Try again.");
         }
-
         HandledError::Io(cause) => {
-            eprintln!("swarm serve: could not read or write Needs-you entries: {cause}");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Could not read or write Needs-you entries",
-            )
+            return write_error(cause, "Could not read or write Needs-you entries");
         }
     };
-    error(status, message).into_response()
+    ControlError::Reply(error(status, message))
 }
 
 fn flow_clock(

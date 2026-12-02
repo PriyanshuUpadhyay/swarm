@@ -299,9 +299,7 @@ export class Api {
     const body = control.kind === "stop-run" ? { run_id: control.run_id }
       : control.kind === "resolve" ? { id: control.id, choice: control.choice }
       : {};
-    return this.json(`/api/flow/${control.kind}`, {
-      method: "POST", signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-    });
+    return this.post<FlowControlResult>(`/api/flow/${control.kind}`, body, signal);
   }
 
   resolveOffer(id: string, signal: AbortSignal): Promise<ResolveOffer> {

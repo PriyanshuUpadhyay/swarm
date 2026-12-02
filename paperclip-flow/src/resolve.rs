@@ -1,9 +1,10 @@
 //! Verify a parked wake in Paperclip before asking the receiver to change its reservation.
 
 use crate::{
-    invalid, keychain, lock, needs,
-    paperclip::{self, Client, DeploymentMode},
-    read_json,
+    flow_event::{EVENTS_FILE, EventResult, Line, Source, read_line},
+    invalid, lock, needs,
+    paperclip::{self, Client},
+    receiver_config::TriggerSettings,
     runfile::{read_record, unix_secs},
     write_json,
 };
@@ -11,52 +12,59 @@ use serde_json::{Value, json};
 use std::{
     fmt,
     fs::{self, File},
-    io::{self, BufRead, BufReader, Read},
+    io::{self, BufReader},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
 const DIR: &str = "wake-resolutions";
 const RUNS_LIMIT: usize = 200;
-const MAX_LINE: u64 = 64 * 1024;
 const LOOKUP_LIMIT: Duration = Duration::from_secs(2);
 pub(crate) const WAKE_ORIGIN: &str = "wake_paperclip_api_url";
 pub(crate) const WAKE_TRIGGER: &str = "wake_routine_trigger_id";
 
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) struct Delivery {
-    pub source: String,
+    pub source: Source,
     pub id: String,
 }
 
 impl Delivery {
-    pub(crate) fn new(source: &str, id: &str) -> Option<Self> {
-        (matches!(source, "linear" | "slack") && paperclip::path_id(id).is_ok()).then(|| Self {
-            source: source.to_owned(),
-            id: id.to_owned(),
+    fn new(source: &str, id: &str) -> Option<Self> {
+        Some(Self {
+            source: Source::try_from(source).ok()?,
+            id: paperclip::path_id(id).ok()?.to_owned(),
         })
     }
 
     fn from_entry_id(id: &str) -> Option<Self> {
-        let (source, delivery) = id.strip_suffix(":wake_unknown")?.split_once(':')?;
+        let (source, delivery) = needs::entry_run_id(id, needs::WAKE_UNKNOWN)?.split_once(':')?;
         Self::new(source, delivery)
     }
 
-    #[cfg(feature = "receiver")]
     pub(crate) fn run_id(&self) -> String {
-        format!("{}:{}", self.source, self.id)
+        format!("{}:{}", self.source.name(), self.id)
     }
 
-    #[cfg(feature = "receiver")]
     pub(crate) fn entry_id(&self) -> String {
-        format!("{}:{}", self.run_id(), needs::WAKE_UNKNOWN)
+        needs::entry_id(&self.run_id(), needs::WAKE_UNKNOWN)
     }
 
     fn path(&self, state: &Path) -> PathBuf {
         state
             .join(DIR)
-            .join(format!("{}-{}.json", self.source, self.id))
+            .join(format!("{}-{}.json", self.source.name(), self.id))
     }
+}
+
+pub fn request_delivery(
+    state: &Path,
+    source: &str,
+    id: &str,
+    choice: Choice,
+) -> Result<(), ResolveError> {
+    let delivery = Delivery::new(source, id).ok_or(ResolveError::NotFound)?;
+    request(state, &delivery.entry_id(), choice)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -66,12 +74,17 @@ pub enum Choice {
 }
 
 impl Choice {
-    pub fn parse(name: &str) -> Option<Self> {
-        match name {
-            "no_run" => Some(Self::NoRun),
-            "run_started" => Some(Self::RunStarted),
-            _ => None,
+    pub fn from_cli(word: &str) -> Option<Self> {
+        if word.contains('_') {
+            return None;
         }
+        Self::from_wire(&word.replace('-', "_"))
+    }
+
+    pub fn from_wire(word: &str) -> Option<Self> {
+        [Self::NoRun, Self::RunStarted]
+            .into_iter()
+            .find(|choice| choice.name() == word)
     }
 
     fn name(self) -> &'static str {
@@ -83,7 +96,11 @@ impl Choice {
 }
 
 pub enum Offer {
-    None,
+    None(&'static str),
+    Verified(Verified),
+}
+
+pub enum Verified {
     NoRun,
     RunStarted {
         routine_run_id: String,
@@ -91,25 +108,32 @@ pub enum Offer {
     },
 }
 
-impl Offer {
-    fn choice(&self) -> Option<Choice> {
+impl Verified {
+    fn choice(&self) -> Choice {
         match self {
-            Self::None => None,
-            Self::NoRun => Some(Choice::NoRun),
-            Self::RunStarted { .. } => Some(Choice::RunStarted),
+            Self::NoRun => Choice::NoRun,
+            Self::RunStarted { .. } => Choice::RunStarted,
         }
     }
 
-    pub fn to_json(&self) -> Value {
+    fn to_json(&self) -> Value {
         match self {
-            Self::None => json!({"choice":"none", "reason":"Paperclip did not confirm this wake"}),
-            Self::NoRun => json!({"choice":"no_run"}),
+            Self::NoRun => json!({"choice":self.choice().name()}),
             Self::RunStarted {
                 routine_run_id,
                 issue_id,
             } => json!({
-                "choice":"run_started", "routine_run_id":routine_run_id, "issue_id":issue_id,
+                "choice":self.choice().name(), "routine_run_id":routine_run_id, "issue_id":issue_id,
             }),
+        }
+    }
+}
+
+impl Offer {
+    pub fn to_json(&self) -> Value {
+        match self {
+            Self::None(reason) => json!({"choice":"none", "reason":reason}),
+            Self::Verified(verified) => verified.to_json(),
         }
     }
 }
@@ -117,7 +141,9 @@ impl Offer {
 #[derive(Debug)]
 pub enum ResolveError {
     NotFound,
-    Conflict,
+    ChoiceNotOffered,
+    WakeChanged,
+    RequestPending,
     State(io::Error),
 }
 
@@ -125,8 +151,12 @@ impl fmt::Display for ResolveError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotFound => f.write_str("No open unknown wake matches this entry"),
-            Self::Conflict => {
-                f.write_str("Paperclip did not confirm this choice; the item stays parked")
+            Self::ChoiceNotOffered => {
+                f.write_str("Paperclip no longer offers this choice. This item stays parked.")
+            }
+            Self::WakeChanged => f.write_str("The saved wake changed. No resolution was sent."),
+            Self::RequestPending => {
+                f.write_str("A different resolution request is already pending.")
             }
             Self::State(error) => write!(f, "{error}"),
         }
@@ -147,36 +177,48 @@ pub fn offer(state: &Path, entry_id: &str) -> Result<Offer, ResolveError> {
         return Err(ResolveError::NotFound);
     }
     let Some(event) = current_wake(state, &delivery)? else {
-        return Ok(Offer::None);
+        return Ok(Offer::None("No current saved wake matches this entry"));
     };
-    Ok(lookup(state, &delivery, &event).unwrap_or(Offer::None))
+    Ok(lookup(state, &delivery, &event).unwrap_or_else(|error| {
+        Offer::None(match error.kind() {
+            io::ErrorKind::TimedOut => "The Paperclip check timed out",
+            io::ErrorKind::ConnectionRefused => "Paperclip could not be reached",
+            io::ErrorKind::PermissionDenied => "The Paperclip read key is unreadable",
+            io::ErrorKind::InvalidData => "Receiver configuration or Paperclip data is invalid",
+            _ => "Could not check this wake with Paperclip",
+        })
+    }))
 }
 
 pub fn request(state: &Path, entry_id: &str, choice: Choice) -> Result<(), ResolveError> {
     let delivery = Delivery::from_entry_id(entry_id).ok_or(ResolveError::NotFound)?;
-    let verified = offer(state, entry_id)?;
-    if verified.choice() != Some(choice) {
-        return Err(ResolveError::Conflict);
+    let Offer::Verified(verified) = offer(state, entry_id)? else {
+        return Err(ResolveError::ChoiceNotOffered);
+    };
+    if verified.choice() != choice {
+        return Err(ResolveError::ChoiceNotOffered);
     }
 
     let _lock = needs::lock_state(state, Instant::now() + lock::STATE_LOCK_WAIT)?;
     if !open_entry(state, entry_id)? || current_wake(state, &delivery)?.is_none() {
-        return Err(ResolveError::Conflict);
+        return Err(ResolveError::WakeChanged);
     }
+
     let path = delivery.path(state);
     if let Some(existing) = read_record(&path)? {
         return if existing["choice"] == choice.name() {
             Ok(())
         } else {
-            Err(ResolveError::Conflict)
+            Err(ResolveError::RequestPending)
         };
     }
+
     let proof = verified.to_json();
     fs::create_dir_all(state.join(DIR))?;
     write_json(
         &path,
         &json!({
-            "source": delivery.source,
+            "source": delivery.source.name(),
             "delivery_id": delivery.id,
             "choice": choice.name(),
             "routine_run_id": proof["routine_run_id"],
@@ -206,7 +248,7 @@ fn open_entry(state: &Path, id: &str) -> io::Result<bool> {
 }
 
 fn current_wake(state: &Path, delivery: &Delivery) -> io::Result<Option<Value>> {
-    let file = match File::open(state.join("events.jsonl")) {
+    let file = match File::open(state.join(EVENTS_FILE)) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
@@ -215,32 +257,21 @@ fn current_wake(state: &Path, delivery: &Delivery) -> io::Result<Option<Value>> 
     let mut line = Vec::new();
     let mut wake: Option<Value> = None;
     let mut unknown = false;
-    loop {
-        line.clear();
-        let count = reader
-            .by_ref()
-            .take(MAX_LINE)
-            .read_until(b'\n', &mut line)?;
-        if count == 0 {
-            break;
-        }
-        if line.last() != Some(&b'\n') {
-            if reader.fill_buf()?.is_empty() {
-                break;
-            }
-            return Err(invalid("event journal line exceeds its limit"));
-        }
+
+    while matches!(read_line(&mut reader, &mut line)?, Line::Complete) {
         let event: Value = serde_json::from_slice(&line).map_err(io::Error::other)?;
-        if event["source"] != delivery.source || event["delivery_id"] != delivery.id {
+        if event["source"] != delivery.source.name() || event["delivery_id"] != delivery.id {
             continue;
         }
-        match event["result"].as_str() {
-            Some("waking") if event["verified"] == true => {
+
+        let verified = event["verified"] == true;
+        match event["result"].as_str().and_then(EventResult::parse) {
+            Some(EventResult::Waking) if verified => {
                 wake = Some(event);
                 unknown = false;
             }
-            Some("wake_unknown") if event["verified"] == true => unknown = wake.is_some(),
-            Some("duplicate") => (),
+            Some(EventResult::WakeUnknown) if verified => unknown = wake.is_some(),
+            Some(EventResult::Duplicate) => (),
             _ => {
                 wake = None;
                 unknown = false;
@@ -252,33 +283,32 @@ fn current_wake(state: &Path, delivery: &Delivery) -> io::Result<Option<Value>> 
 
 fn lookup(state: &Path, delivery: &Delivery, event: &Value) -> io::Result<Offer> {
     let deadline = Instant::now() + LOOKUP_LIMIT;
-    let config = read_json(&state.join("receiver.json"))?;
-    let Some(url) = config["paperclip_api_url"].as_str() else {
-        return Ok(Offer::None);
+    let Some(config) = TriggerSettings::load(state)? else {
+        return Ok(Offer::None("Receiver configuration is missing"));
     };
-    let Some(trigger) = config["routine_trigger_id"].as_str() else {
-        return Ok(Offer::None);
-    };
-    let Some(routine_id) = config["routine_id"].as_str() else {
-        return Ok(Offer::None);
+    let Some(routine_id) = config.routine_id.as_deref() else {
+        return Ok(Offer::None(
+            "No Paperclip routine is configured for Resolve",
+        ));
     };
     let Some(item) = event["item_key"].as_str() else {
-        return Ok(Offer::None);
+        return Ok(Offer::None("The saved wake has no item ID"));
     };
-    if event[WAKE_ORIGIN] != url || event[WAKE_TRIGGER] != trigger {
-        return Ok(Offer::None);
+
+    let url = &config.paperclip_api_url;
+    let trigger = &config.routine_trigger_id;
+    if event[WAKE_ORIGIN] != *url || event[WAKE_TRIGGER] != *trigger {
+        return Ok(Offer::None(
+            "The saved wake does not match the configured origin and trigger",
+        ));
     }
+
     let path = format!("/api/routines/{}", paperclip::path_id(routine_id)?);
-    let key = match Client::deployment_mode(url, deadline)? {
-        DeploymentMode::LocalTrusted => None,
-        DeploymentMode::Authenticated => {
-            let Some(key) = keychain::read("swarm-flow-read-key", deadline)? else {
-                return Ok(Offer::None);
-            };
-            Some(key)
-        }
+    let Some(client) = Client::for_mode(url, "swarm-flow-read-key", deadline)? else {
+        return Ok(Offer::None(
+            "The Paperclip read key is missing from Keychain",
+        ));
     };
-    let client = Client::new(url, key.as_deref(), None)?;
     let detail = client
         .request_until("GET", &path, None, &[], deadline)?
         .require_success()?;
@@ -286,11 +316,14 @@ fn lookup(state: &Path, delivery: &Delivery, event: &Value) -> io::Result<Offer>
         || !detail["triggers"].as_array().is_some_and(|triggers| {
             triggers
                 .iter()
-                .any(|candidate| candidate["publicId"] == trigger)
+                .any(|candidate| candidate["publicId"] == *trigger)
         })
     {
-        return Ok(Offer::None);
+        return Ok(Offer::None(
+            "Paperclip did not confirm the configured routine and trigger",
+        ));
     }
+
     let runs = client
         .request_until(
             "GET",
@@ -300,27 +333,31 @@ fn lookup(state: &Path, delivery: &Delivery, event: &Value) -> io::Result<Offer>
             deadline,
         )?
         .require_success()?;
-    Ok(runs
-        .as_array()
-        .map_or(Offer::None, |rows| verified_offer(rows, delivery, item)))
+    Ok(runs.as_array().map_or(
+        Offer::None("Paperclip returned an invalid routine run list"),
+        |rows| verified_offer(rows, delivery, item),
+    ))
 }
 
 fn verified_offer(rows: &[Value], delivery: &Delivery, item: &str) -> Offer {
+    // Paperclip's run row wire fields are pinned by Track F's scratch probe, item (e).
     let mut same_item = false;
     let mut matched = None;
+
     for row in rows {
         let Some(payload) = row.get("triggerPayload") else {
-            return Offer::None;
+            return Offer::None("A Paperclip run row has no trigger payload field");
         };
         if payload.is_null() {
             continue;
         }
         if !payload.is_object() {
-            return Offer::None;
+            return Offer::None("A Paperclip run row has an invalid trigger payload");
         }
-        if payload["source"] != delivery.source || payload["item_key"] != item {
+        if payload["source"] != delivery.source.name() || payload["item_key"] != item {
             continue;
         }
+
         same_item = true;
         if row["idempotencyKey"] != delivery.id {
             continue;
@@ -331,27 +368,33 @@ fn verified_offer(rows: &[Value], delivery: &Delivery, item: &str) -> Offer {
                 .filter(|id| paperclip::path_id(id).is_ok())
         };
         let (Some(routine), Some(issue)) = (id("id"), id("linkedIssueId")) else {
-            return Offer::None;
+            return Offer::None("The matching Paperclip run has no valid run and issue IDs");
         };
         if matched.is_some() {
-            return Offer::None;
+            return Offer::None("More than one Paperclip run matches this wake");
         }
-        matched = Some(Offer::RunStarted {
+
+        matched = Some(Offer::Verified(Verified::RunStarted {
             routine_run_id: routine.to_owned(),
             issue_id: issue.to_owned(),
-        });
+        }));
     }
-    matched.unwrap_or(if !same_item && rows.len() < RUNS_LIMIT {
-        Offer::NoRun
+
+    if let Some(offer) = matched {
+        offer
+    } else if same_item {
+        Offer::None("Paperclip has run history for this item but no match for this delivery")
+    } else if rows.len() >= RUNS_LIMIT {
+        Offer::None("The Paperclip run list reached its limit without a match")
     } else {
-        Offer::None
-    })
+        Offer::Verified(Verified::NoRun)
+    }
 }
 
 #[cfg(feature = "receiver")]
 pub(crate) struct Request {
     pub delivery: Delivery,
-    pub offer: Offer,
+    pub offer: Verified,
     pub at: u64,
     pub path: PathBuf,
 }
@@ -364,46 +407,52 @@ pub(crate) fn requests(state: &Path) -> io::Result<Vec<Request>> {
         Err(error) => return Err(error),
     };
     let mut requests = Vec::new();
+
     for file in files {
         let file = file?;
         let path = file.path();
         if path.extension().is_none_or(|ext| ext != "json") || !file.file_type()?.is_file() {
             continue;
         }
+
         let Some(record) = read_record(&path)? else {
             continue;
         };
-        let parse = || {
-            let delivery =
-                Delivery::new(record["source"].as_str()?, record["delivery_id"].as_str()?)?;
-            if delivery.path(state) != path {
-                return None;
-            }
-            let id = |name| {
-                paperclip::path_id(record[name].as_str()?)
-                    .ok()
-                    .map(str::to_owned)
-            };
-            let offer = match Choice::parse(record["choice"].as_str()?)? {
-                Choice::NoRun
-                    if record["routine_run_id"].is_null() && record["issue_id"].is_null() =>
-                {
-                    Offer::NoRun
-                }
-                Choice::NoRun => return None,
-                Choice::RunStarted => Offer::RunStarted {
-                    routine_run_id: id("routine_run_id")?,
-                    issue_id: id("issue_id")?,
-                },
-            };
-            Some(Request {
-                delivery,
-                offer,
-                at: record["at_unix_secs"].as_u64()?,
-                path: path.clone(),
-            })
-        };
-        requests.push(parse().ok_or_else(|| invalid("invalid wake resolution request"))?);
+        requests.push(
+            parse_request(state, path, &record)
+                .ok_or_else(|| invalid("invalid wake resolution request"))?,
+        );
     }
     Ok(requests)
+}
+
+#[cfg(feature = "receiver")]
+fn parse_request(state: &Path, path: PathBuf, record: &Value) -> Option<Request> {
+    let delivery = Delivery::new(record["source"].as_str()?, record["delivery_id"].as_str()?)?;
+    if delivery.path(state) != path {
+        return None;
+    }
+
+    let id = |name| {
+        paperclip::path_id(record[name].as_str()?)
+            .ok()
+            .map(str::to_owned)
+    };
+    let offer = match Choice::from_wire(record["choice"].as_str()?)? {
+        Choice::NoRun if record["routine_run_id"].is_null() && record["issue_id"].is_null() => {
+            Verified::NoRun
+        }
+        Choice::NoRun => return None,
+        Choice::RunStarted => Verified::RunStarted {
+            routine_run_id: id("routine_run_id")?,
+            issue_id: id("issue_id")?,
+        },
+    };
+
+    Some(Request {
+        delivery,
+        offer,
+        at: record["at_unix_secs"].as_u64()?,
+        path,
+    })
 }

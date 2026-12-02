@@ -14,7 +14,10 @@ mod writer;
 mod test_support;
 
 use crate::{
-    invalid, keychain, lock, paperclip, read_json, resolve,
+    flow_event::{EventResult, Source},
+    invalid, keychain, lock,
+    receiver_config::{Config, LinearConfig, SlackConfig},
+    resolve,
     runfile::{is_stopped, unix_secs},
 };
 use axum::{Router, routing::post};
@@ -26,7 +29,6 @@ use std::{
     fs,
     future::Future,
     io,
-    net::SocketAddr,
     path::Path,
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -56,6 +58,10 @@ pub struct CredentialErrors {
 }
 
 impl Credentials {
+    fn trigger_token(&self) -> Option<&str> {
+        token(self.trigger_bearer.as_deref())
+    }
+
     pub fn from_keychain() -> Self {
         let read =
             |service| keychain::read(service, std::time::Instant::now() + Duration::from_secs(2));
@@ -72,130 +78,6 @@ impl Credentials {
             slack_app_token: slack.ok().flatten(),
             trigger_bearer: trigger.ok().flatten(),
         }
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Config {
-    routine_trigger_id: String,
-    #[serde(rename = "routine_id")]
-    _routine_id: Option<String>,
-    paperclip_api_url: String,
-    #[serde(default = "default_listen")]
-    listen: SocketAddr,
-    linear: Option<LinearConfig>,
-    slack: Option<SlackConfig>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LinearConfig {
-    organization_id: String,
-    team_id: String,
-    trigger_label_id: String,
-    closed_state_ids: Vec<String>,
-    canceled_state_ids: Vec<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SlackConfig {
-    workspace_id: String,
-    channel_ids: Vec<String>,
-}
-
-fn default_listen() -> SocketAddr {
-    SocketAddr::from(([127, 0, 0, 1], 39010))
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            routine_trigger_id: String::new(),
-            _routine_id: None,
-            paperclip_api_url: String::new(),
-            listen: default_listen(),
-            linear: None,
-            slack: None,
-        }
-    }
-}
-
-impl Config {
-    fn load(state: &Path) -> io::Result<Option<Self>> {
-        let value = match read_json(&state.join("receiver.json")) {
-            Ok(value) => value,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
-        };
-
-        let config: Self =
-            serde_json::from_value(value).map_err(|_| invalid("invalid receiver configuration"))?;
-
-        let is_id = |id: &str| paperclip::path_id(id).is_ok();
-        let invalid_linear = config.linear.as_ref().is_some_and(|linear| {
-            !is_id(&linear.organization_id)
-                || !is_id(&linear.team_id)
-                || !is_id(&linear.trigger_label_id)
-                || linear
-                    .closed_state_ids
-                    .iter()
-                    .any(|id| !is_id(id) || linear.canceled_state_ids.contains(id))
-                || linear.canceled_state_ids.iter().any(|id| !is_id(id))
-        });
-        let invalid_slack = config.slack.as_ref().is_some_and(|slack| {
-            !is_id(&slack.workspace_id)
-                || slack.channel_ids.is_empty()
-                || slack.channel_ids.iter().any(|id| !is_id(id))
-        });
-
-        if !config.listen.ip().is_loopback()
-            || config.listen.port() == 0
-            || !is_id(&config.routine_trigger_id)
-            || paperclip::Client::new(&config.paperclip_api_url, None, None).is_err()
-            || invalid_linear
-            || invalid_slack
-        {
-            return Err(invalid("invalid receiver configuration"));
-        }
-
-        Ok(Some(config))
-    }
-}
-
-#[derive(Clone, Copy, Eq, Hash, Ord, PartialEq, PartialOrd, Deserialize, Serialize)]
-#[serde(try_from = "String", into = "&'static str")]
-enum Source {
-    Linear,
-    Slack,
-}
-
-impl Source {
-    const ALL: [Self; 2] = [Self::Linear, Self::Slack];
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::Linear => "linear",
-            Self::Slack => "slack",
-        }
-    }
-}
-
-impl TryFrom<String> for Source {
-    type Error = &'static str;
-
-    fn try_from(name: String) -> Result<Self, Self::Error> {
-        Self::ALL
-            .into_iter()
-            .find(|source| source.name() == name)
-            .ok_or("unknown event source")
-    }
-}
-
-impl From<Source> for &'static str {
-    fn from(source: Source) -> Self {
-        source.name()
     }
 }
 
@@ -216,20 +98,6 @@ enum Action {
 enum Filter {
     Pass,
     Deny,
-}
-
-#[derive(Clone, PartialEq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum EventResult {
-    RunStarted,
-    AddedToRun,
-    Filtered,
-    Duplicate,
-    IgnoredStopped,
-    BadSignature,
-    Waking,
-    WakeFailed,
-    WakeUnknown,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -296,7 +164,7 @@ fn linear_settings<'a>(
     config: &'a Config,
     secrets: &'a Credentials,
 ) -> Option<(&'a LinearConfig, &'a str)> {
-    token(secrets.trigger_bearer.as_deref())?;
+    secrets.trigger_token()?;
     let secret = secrets.linear_secret.as_deref().filter(|s| !s.is_empty())?;
     Some((config.linear.as_ref()?, secret))
 }
@@ -305,7 +173,7 @@ fn slack_settings<'a>(
     config: &'a Config,
     secrets: &'a Credentials,
 ) -> Option<(&'a SlackConfig, &'a str)> {
-    token(secrets.trigger_bearer.as_deref())?;
+    secrets.trigger_token()?;
     Some((
         config.slack.as_ref()?,
         token(secrets.slack_app_token.as_deref())?,
@@ -362,6 +230,7 @@ impl Receiver {
             setup_error
                 .or((unreadable || secrets.unreadable.trigger).then_some("credential unreadable"))
         };
+
         if linear_settings(&config, &secrets).is_none() {
             health.transition(
                 Source::Linear,
@@ -370,6 +239,7 @@ impl Receiver {
                 now,
             )?;
         }
+
         if slack_settings(&config, &secrets).is_none() {
             health.transition(
                 Source::Slack,
@@ -382,9 +252,10 @@ impl Receiver {
         }
         let health = Arc::new(Mutex::new(health));
 
-        let trigger = token(secrets.trigger_bearer.as_deref())
-            .filter(|_| !config.routine_trigger_id.is_empty())
-            .map(|bearer| Trigger::new(&config, bearer))
+        let trigger = secrets
+            .trigger_token()
+            .filter(|_| !config.trigger.routine_trigger_id.is_empty())
+            .map(|bearer| Trigger::new(&config.trigger, bearer))
             .transpose()?;
         let mut journal = Journal::open(state)?;
         let next_bad_signature = journal.next_bad_signature(now);
@@ -394,10 +265,12 @@ impl Receiver {
         let state = state.to_path_buf();
         let writer_health = Arc::clone(&health);
         let writer_lease = Arc::clone(&lease);
+
         tokio::task::spawn_blocking(move || {
             let _lease = writer_lease;
             let refresh = Duration::from_secs(5);
             let mut next_tick = Instant::now();
+
             loop {
                 let record =
                     match runtime.block_on(tokio::time::timeout_at(next_tick, records.recv())) {
@@ -405,13 +278,16 @@ impl Receiver {
                         Ok(None) => break,
                         Err(_) => None,
                     };
+
                 if Instant::now() >= next_tick {
                     next_tick = Instant::now() + refresh;
                 }
+
                 let drain_until = record.as_ref().map_or_else(
                     || std::time::Instant::now() + lock::STATE_LOCK_WAIT,
                     |(_, deadline, _)| deadline.into_std(),
                 );
+
                 match drain_resolutions(&state, &mut journal, drain_until) {
                     Ok(()) => (),
                     Err(RecordError::Needs(error)) => {
@@ -432,6 +308,7 @@ impl Receiver {
                         break;
                     }
                 }
+
                 let Some((event, deadline, reply)) = record else {
                     continue;
                 };

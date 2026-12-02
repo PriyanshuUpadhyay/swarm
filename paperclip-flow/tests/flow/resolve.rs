@@ -10,6 +10,7 @@ fn resolve_records_only_the_verified_paperclip_run_and_issue() {
         json!({"paperclip_api_url": api.url, "routine_id": "routine", "routine_trigger_id": "public"}).to_string(),
     )
     .unwrap();
+
     let wake = json!({"source":"linear", "delivery_id":"delivery", "verified":true,
         "item_key":"linear:item", "result":"waking", "wake_paperclip_api_url":api.url,
         "wake_routine_trigger_id":"public"});
@@ -20,6 +21,7 @@ fn resolve_records_only_the_verified_paperclip_run_and_issue() {
         format!("{wake}\n{unknown}\n"),
     )
     .unwrap();
+
     needs::upsert(
         state.path(),
         needs::Entry::new("", "linear:delivery", "wake_unknown", "unconfirmed", 1),
@@ -34,6 +36,7 @@ fn resolve_records_only_the_verified_paperclip_run_and_issue() {
                 Choice::RunStarted,
             )
         });
+
         for (path, reply) in [
             ("/api/health", json!({"deploymentMode":"local_trusted"})),
             (
@@ -49,16 +52,12 @@ fn resolve_records_only_the_verified_paperclip_run_and_issue() {
                 }]),
             ),
         ] {
-            let (mut stream, _) = until(Instant::now() + Duration::from_millis(800), || {
-                api.listener.accept().ok()
-            });
-            stream.set_nonblocking(false).unwrap();
-            assert_eq!(
-                read_request(&mut stream).line,
-                format!("GET {path} HTTP/1.1")
-            );
+            let (mut stream, received) =
+                accept_request(&api.listener, Instant::now() + Duration::from_millis(800));
+            assert_eq!(received.line, format!("GET {path} HTTP/1.1"));
             send_response(&mut stream, "200 OK", &reply.to_string());
         }
+
         request.join().unwrap().unwrap();
     });
 

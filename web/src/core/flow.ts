@@ -88,11 +88,11 @@ export type FlowEvent = {
 };
 
 export type HandledRequest = { id: string; handled: boolean };
-export type ResolveChoice = "no_run" | "run_started";
 export type ResolveOffer =
   | { choice: "none"; reason: string }
   | { choice: "no_run" }
   | { choice: "run_started"; routine_run_id: string; issue_id: string };
+export type ResolveChoice = Exclude<ResolveOffer["choice"], "none">;
 export type FlowControl =
   | { kind: "stop" }
   | { kind: "turn-on" }

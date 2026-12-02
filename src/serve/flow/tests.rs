@@ -158,6 +158,7 @@ async fn flow_handled_posts_mark_and_undo_in_the_file_and_snapshot() {
     let server = serve_fixture(&mut fixture).await;
     let id = "run-failed:failed";
     let needs_path = path.join("needs-you.json");
+
     for (handled, expected) in [(true, json!(NOW)), (false, Value::Null)] {
         let (status, snapshot) = handle(&fixture.app, id, handled).await;
         assert_eq!(status, 200, "{snapshot}");
@@ -182,8 +183,10 @@ async fn flow_owner_controls_return_checked_snapshots() {
         NOW,
     );
     paperclip_flow::needs::upsert(&path, entry).unwrap();
+
     let server = serve_fixture(&mut fixture).await;
     let app = &fixture.app;
+
     let (status, stopped) = json_request(app, "/api/flow/stop", Some(json!({}))).await;
     assert_eq!(status, 200, "{stopped}");
     assert_eq!(stopped["stopped"]["paperclip_paused"], false);
@@ -199,6 +202,17 @@ async fn flow_owner_controls_return_checked_snapshots() {
     .await;
     assert_eq!(status, 200, "{proof}");
     assert_eq!(proof["choice"], "none");
+    assert_eq!(
+        json_request(
+            app,
+            "/api/flow/resolve",
+            Some(json!({"id":id,"choice":"bogus"}))
+        )
+        .await
+        .0,
+        422
+    );
+
     let (status, _) = json_request(
         app,
         "/api/flow/resolve",
@@ -206,16 +220,19 @@ async fn flow_owner_controls_return_checked_snapshots() {
     )
     .await;
     assert_eq!(status, 409);
+
     let (status, _) = json_request(app, "/api/flow/stop-run", Some(json!({"run_id":"gone"}))).await;
     assert_eq!(status, 404);
 
     let requests = path.join("wake-resolutions");
     fs::create_dir(&requests).unwrap();
     fs::write(requests.join("linear-delivery.json"), "{}").unwrap();
+
     let (status, active) = json_request(app, "/api/flow/turn-on", Some(json!({}))).await;
     assert_eq!(status, 200, "{active}");
     assert!(active["stopped"].is_null());
     assert!(!path.join("stopped.json").exists());
+
     let row = active["needs"]
         .as_array()
         .unwrap()
@@ -229,7 +246,7 @@ async fn flow_owner_controls_return_checked_snapshots() {
 
 #[test]
 fn flow_handled_lock_timeout_response_tells_the_client_when_to_retry() {
-    let response = handled_error(HandledError::LockTimeout);
+    let response = handled_error(HandledError::LockTimeout).into_response();
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(response.headers()[header::RETRY_AFTER], "1");
 }

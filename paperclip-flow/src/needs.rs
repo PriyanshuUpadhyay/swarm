@@ -14,6 +14,16 @@ pub const RUN_ID: &str = "run_id";
 pub const PROCESSES_MAY_REMAIN: &str = "processes_may_remain";
 pub const RUN_FILE_UNREADABLE: &str = "run_file_unreadable";
 pub const WAKE_UNKNOWN: &str = "wake_unknown";
+pub const SOURCE_CLOSED: &str = "source_closed";
+
+pub(crate) fn entry_id(run_id: &str, kind: &str) -> String {
+    format!("{run_id}:{kind}")
+}
+
+pub(crate) fn entry_run_id<'a>(id: &'a str, kind: &str) -> Option<&'a str> {
+    let (run, tail) = id.rsplit_once(':')?;
+    (tail == kind).then_some(run)
+}
 
 #[derive(Debug)]
 pub struct Entry {
@@ -34,7 +44,7 @@ pub struct Entry {
 impl Entry {
     pub fn new(issue_id: &str, run_id: &str, kind: &str, cause: &str, at_unix_secs: u64) -> Self {
         Self {
-            id: format!("{run_id}:{kind}"),
+            id: entry_id(run_id, kind),
             kind: kind.into(),
             issue_id: issue_id.into(),
             run_id: run_id.into(),
@@ -62,7 +72,7 @@ impl Entry {
     }
 
     fn validate(&self) -> io::Result<()> {
-        if self.id != format!("{}:{}", self.run_id, self.kind) {
+        if self.id != entry_id(&self.run_id, &self.kind) {
             return Err(invalid("invalid needs-you entry ID"));
         }
         Ok(())
@@ -212,17 +222,20 @@ pub fn set_handled(state: &Path, id: &str, handled: bool, now: u64) -> Result<()
             HandledError::Io(error)
         }
     })?;
+
     let mut entries = read_entries(state).map_err(HandledError::Io)?;
     let entry = entries
         .iter_mut()
         .find(|entry| entry.id == id)
         .ok_or(HandledError::NotFound)?;
+
     if entry.kind == WAKE_UNKNOWN {
         return Err(HandledError::WakeUnknown);
     }
     if !handled && entry.newer_run_id.is_some() {
         return Err(HandledError::Superseded);
     }
+
     if handled != entry.handled_unix_secs.is_some() {
         entry.handled_unix_secs = handled.then_some(now);
         write_entries(state, entries).map_err(HandledError::Io)?;
@@ -252,12 +265,14 @@ pub(crate) fn answer_source_closed(
 ) -> io::Result<Option<bool>> {
     let _lock = lock_state(state, Instant::now() + STATE_LOCK_WAIT)?;
     let mut entries = read_entries(state)?;
+
     let Some(entry) = entries
         .iter_mut()
-        .find(|entry| entry.run_id == run_id && entry.kind == "source_closed" && entry.is_open())
+        .find(|entry| entry.run_id == run_id && entry.kind == SOURCE_CLOSED && entry.is_open())
     else {
         return Ok(None);
     };
+
     if !stop()? {
         return Ok(Some(false));
     }

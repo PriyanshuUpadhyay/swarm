@@ -1,8 +1,8 @@
 use super::{
-    Config, Event, EventResult,
+    Event, EventResult,
     http::{client, response_json},
 };
-use crate::{invalid, paperclip::path_id, resolve};
+use crate::{invalid, paperclip::path_id, receiver_config::TriggerSettings, resolve};
 use reqwest::{Client, StatusCode, Url};
 use serde_json::json;
 use std::{error::Error, io, time::Duration};
@@ -22,7 +22,7 @@ pub(super) struct Trigger {
 }
 
 impl Trigger {
-    pub(super) fn new(config: &Config, bearer: &str) -> io::Result<Self> {
+    pub(super) fn new(config: &TriggerSettings, bearer: &str) -> io::Result<Self> {
         let mut url = Url::parse(&config.paperclip_api_url)
             .map_err(|_| invalid("invalid Paperclip loopback origin"))?;
         if url.host_str() == Some("localhost") {
@@ -33,6 +33,7 @@ impl Trigger {
             "/api/routine-triggers/public/{}/fire",
             path_id(&config.routine_trigger_id)?
         ));
+
         Ok(Self {
             client: client()?,
             url,
@@ -65,6 +66,7 @@ impl Trigger {
                 event.routine_run_id = Some(routine);
                 event.issue_id = Some(issue);
             }
+
             Ok(Err(Failure::ConnectionRefused)) => {
                 event.result = EventResult::WakeFailed;
                 event.error = Some("Paperclip loopback connection refused".into());
@@ -73,6 +75,7 @@ impl Trigger {
                 event.result = EventResult::WakeFailed;
                 event.error = Some("Paperclip refused the routine wake".into());
             }
+
             _ => {
                 event.result = EventResult::WakeUnknown;
                 event.error = Some("Paperclip wake outcome unknown".into());
@@ -143,6 +146,11 @@ fn send_failure(error: reqwest::Error) -> Failure {
         }
     }
     Failure::Unknown
+}
+
+pub(super) fn clear_waking(event: &mut Event) {
+    event.extra.remove(resolve::WAKE_ORIGIN);
+    event.extra.remove(resolve::WAKE_TRIGGER);
 }
 
 enum Failure {

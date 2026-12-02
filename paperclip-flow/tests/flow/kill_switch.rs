@@ -7,6 +7,7 @@ fn launch_work(state: &State, api: &Api, run_id: &str) -> (Running, i32) {
             .spawn()
             .unwrap(),
     );
+
     let pid = until(Instant::now() + Duration::from_secs(1), || {
         fs::read_to_string(state.path().join(format!("{run_id}.pid")))
             .ok()?
@@ -22,6 +23,7 @@ fn stop_settles_two_verified_runs() {
     let state = State::configured();
     let api = Api::new();
     let requests = api.serve(8);
+
     let (mut first, first_pid) = launch_work(&state, &api, "first");
     let (mut second, second_pid) = launch_work(&state, &api, "second");
     let mut stop = Running(
@@ -31,6 +33,7 @@ fn stop_settles_two_verified_runs() {
             .spawn()
             .unwrap(),
     );
+
     let deadline = Instant::now() + Duration::from_secs(1);
     assert!(until(deadline, || stop.0.try_wait().unwrap()).success());
     let report: Value = serde_json::from_reader(stop.0.stdout.take().unwrap()).unwrap();
@@ -40,6 +43,7 @@ fn stop_settles_two_verified_runs() {
     until(deadline, || first.0.try_wait().unwrap());
     until(deadline, || second.0.try_wait().unwrap());
     assert_stopped(&[first_pid, second_pid]);
+
     let flag: Value =
         serde_json::from_slice(&fs::read(state.path().join("stopped.json")).unwrap()).unwrap();
     assert_eq!(flag["paperclip_paused"], false);
@@ -49,6 +53,7 @@ fn stop_settles_two_verified_runs() {
         let id = format!("{run_id}:stopped");
         assert_eq!(needs.iter().filter(|entry| entry["id"] == id).count(), 1);
     }
+
     requests.join().unwrap();
 }
 
@@ -90,14 +95,8 @@ fn stop_serializes_pause_with_turn_on_and_keeps_flag_until_resume() {
     config["company_id"] = json!("flow-company");
     fs::write(path, config.to_string()).unwrap();
 
-    let accept = || {
-        let (mut stream, _) = until(Instant::now() + Duration::from_millis(800), || {
-            api.listener.accept().ok()
-        });
-        stream.set_nonblocking(false).unwrap();
-        let request = read_request(&mut stream);
-        (stream, request)
-    };
+    let accept = || accept_request(&api.listener, Instant::now() + Duration::from_millis(800));
+
     let health = || {
         let (mut stream, request) = accept();
         assert_eq!(request.line, "GET /api/health HTTP/1.1");
@@ -107,12 +106,14 @@ fn stop_serializes_pause_with_turn_on_and_keeps_flag_until_resume() {
             r#"{"deploymentMode":"local_trusted"}"#,
         );
     };
+
     let change = |status| {
         let (stream, request) = accept();
         assert_eq!(request.line, "PATCH /api/companies/flow-company HTTP/1.1");
         assert_eq!(request.body, json!({"status": status}));
         stream
     };
+
     let start = |action| {
         Running(
             watchdog(&state)
@@ -122,6 +123,7 @@ fn stop_serializes_pause_with_turn_on_and_keeps_flag_until_resume() {
                 .unwrap(),
         )
     };
+
     let wait = |child: &mut Running| {
         until(Instant::now() + Duration::from_millis(800), || {
             child.0.try_wait().unwrap()
@@ -131,6 +133,7 @@ fn stop_serializes_pause_with_turn_on_and_keeps_flag_until_resume() {
     let mut stop = start("stop");
     health();
     let mut pause = change("paused");
+
     let flag = state.path().join("stopped.json");
     let record: Value = serde_json::from_slice(&fs::read(&flag).unwrap()).unwrap();
     assert_eq!(record["paperclip_paused"], true);

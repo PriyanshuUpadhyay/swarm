@@ -7,6 +7,8 @@ const MAX_BACKOFF_MS = 60_000;
 const READ_TIMEOUT_MS = 5_000;
 // The server can wait ten seconds for the needs-you lock.
 const WRITE_TIMEOUT_MS = 15_000;
+// Stop-run can wait on two locks and then on process settlement.
+const CONTROL_TIMEOUT_MS = 40_000;
 
 type Update = "read" | "write" | "failure";
 
@@ -57,7 +59,7 @@ export class FlowFeed {
 
   control(action: FlowControl, signal: AbortSignal) {
     // Stop waits per group, not for one fixed interval across all groups.
-    return this.write((deadline) => this.api.flowControl(action, deadline), signal, action.kind === "stop" ? null : 30_000);
+    return this.write((deadline) => this.api.flowControl(action, deadline), signal, action.kind === "stop" ? null : CONTROL_TIMEOUT_MS);
   }
 
   resolveOffer(id: string, signal: AbortSignal) {

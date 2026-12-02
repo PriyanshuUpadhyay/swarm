@@ -36,8 +36,12 @@ pub mod cli {
     pub const ONCE: &str = "once";
     pub const LIST: &str = "list";
     pub const FREE: &str = "free";
+    pub const STOP: &str = "stop";
+    pub const TURN_ON: &str = "turn-on";
+    pub const RESOLVE: &str = "resolve";
 }
 
+mod flow_event;
 pub mod group;
 pub mod keychain;
 pub mod killswitch;
@@ -47,6 +51,7 @@ pub mod page;
 pub mod paperclip;
 #[cfg(feature = "receiver")]
 pub mod receiver;
+mod receiver_config;
 pub mod resolve;
 pub mod runfile;
 

@@ -31,6 +31,7 @@ async fn trigger_with_rows(
 ) -> (Arc<AtomicUsize>, JoinHandle<()>) {
     let listener = paperclip_listener(state).await;
     let count = Arc::new(AtomicUsize::new(0));
+
     let app = Router::new()
         .route(
             "/api/routine-triggers/public/example-trigger/fire",
@@ -139,13 +140,24 @@ async fn incomplete_wake_stays_parked_until_a_verified_resolution() {
         "idempotencyKey":OTHER_DELIVERY,
         "triggerPayload":{"source":"linear","item_key":"linear:example-issue"},
     })]));
+
     let (calls, peer) = trigger_with_rows(&state, Arc::clone(&rows), true).await;
     let (url, server) = receiver_with_bearer(&state, Some(BEARER)).await;
-
     assert_eq!(
         deliver(&url, DELIVERY, &issue("example-team"), SECRET).await,
         200
     );
+    server.abort();
+    let _ = server.await;
+
+    // Model a crash before the outcome line reached disk. Preserve the real waking line.
+    let journal = state.path().join("events.jsonl");
+    let text = fs::read_to_string(&journal).unwrap();
+    let waking = text.lines().next().unwrap();
+    fs::write(journal, format!("{waking}\n{{\"part")).unwrap();
+    fs::remove_file(state.path().join("needs-you.json")).unwrap();
+
+    let (url, server) = receiver_with_bearer(&state, Some(BEARER)).await;
     assert_eq!(
         deliver(&url, OTHER_DELIVERY, &issue("example-team"), SECRET).await,
         200

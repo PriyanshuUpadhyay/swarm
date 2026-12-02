@@ -101,13 +101,19 @@ impl Api {
             let deadline = Instant::now() + Duration::from_secs(10);
             (0..count)
                 .map(|_| {
-                    let (mut stream, _) = until(deadline, || listener.accept().ok());
-                    stream.set_nonblocking(false).unwrap();
-                    serve_request(&mut stream, reject)
+                    let (mut stream, request) = accept_request(&listener, deadline);
+                    serve_request(&mut stream, request, reject)
                 })
                 .collect()
         })
     }
+}
+
+fn accept_request(listener: &TcpListener, deadline: Instant) -> (TcpStream, Request) {
+    let (mut stream, _) = until(deadline, || listener.accept().ok());
+    stream.set_nonblocking(false).unwrap();
+    let request = read_request(&mut stream);
+    (stream, request)
 }
 
 fn read_request(stream: &mut TcpStream) -> Request {
@@ -144,10 +150,10 @@ fn read_request(stream: &mut TcpStream) -> Request {
     }
 }
 
-fn serve_request(stream: &mut TcpStream, reject_patch: bool) -> Request {
-    let request = read_request(stream);
+fn serve_request(stream: &mut TcpStream, request: Request, reject_patch: bool) -> Request {
     let Request { line, body } = &request;
     let descriptor = &body[issue::UNBLOCK_DESCRIPTOR];
+
     let status = if (reject_patch && line.starts_with("PATCH "))
         || line.contains(&format!("/{RUN_READ_FAILS} "))
         || line.contains(&format!("/{UNREADABLE_ISSUE} "))

@@ -1,5 +1,8 @@
 use paperclip_flow::{
-    cli::{AGENT_ID, API_URL, FREE, LIST, ONCE, RUN, STATE_DIR, TICK_SECS, is_help},
+    cli::{
+        AGENT_ID, API_URL, FREE, LIST, ONCE, RESOLVE, RUN, STATE_DIR, STOP, TICK_SECS, TURN_ON,
+        is_help,
+    },
     group::{self, StopError},
     killswitch, needs,
     paperclip::{BOARD_KEY_ENV, Client, path_id},
@@ -65,7 +68,7 @@ fn main() -> ExitCode {
 
 fn usage() -> String {
     format!(
-        "usage: flow-watchdog {STATE_DIR} DIR <{RUN} [{TICK_SECS} N] | {ONCE} | {LIST} | stop | turn-on | resolve SOURCE DELIVERY_ID (no-run | run-started) | {FREE} ISSUE_ID {API_URL} URL {AGENT_ID} ID>"
+        "usage: flow-watchdog {STATE_DIR} DIR <{RUN} [{TICK_SECS} N] | {ONCE} | {LIST} | {STOP} | {TURN_ON} | {RESOLVE} SOURCE DELIVERY_ID (no-run | run-started) | {FREE} ISSUE_ID {API_URL} URL {AGENT_ID} ID>"
     )
 }
 
@@ -88,19 +91,17 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Option<(PathBuf, Action)> 
             }
             Action::Run(Duration::from_secs(seconds))
         }
+
         ONCE => Action::Once,
         LIST => Action::List,
-        "stop" => Action::Stop,
-        "turn-on" => Action::TurnOn,
-        "resolve" => Action::Resolve {
+        STOP => Action::Stop,
+        TURN_ON => Action::TurnOn,
+        RESOLVE => Action::Resolve {
             source: args.next()?.into_string().ok()?,
             delivery_id: args.next()?.into_string().ok()?,
-            choice: match args.next()?.to_str()? {
-                "no-run" => Choice::NoRun,
-                "run-started" => Choice::RunStarted,
-                _ => return None,
-            },
+            choice: Choice::from_cli(args.next()?.to_str()?)?,
         },
+
         FREE => {
             let issue = args.next()?.into_string().ok()?;
             let (mut api_url, mut agent) = (None, None);
@@ -140,15 +141,15 @@ fn run(state: &Path, action: Action) -> io::Result<()> {
             println!("{}", killswitch::stop(state)?.to_json());
             Ok(())
         }
+
         Action::TurnOn => killswitch::turn_on(state).map_err(io::Error::other),
         Action::Resolve {
             source,
             delivery_id,
             choice,
-        } => {
-            let id = format!("{source}:{delivery_id}:{}", needs::WAKE_UNKNOWN);
-            resolve::request(state, &id, choice).map_err(io::Error::other)
-        }
+        } => resolve::request_delivery(state, &source, &delivery_id, choice)
+            .map_err(io::Error::other),
+
         Action::List => {
             for entry in needs::list(state)? {
                 println!("{entry}");
@@ -249,13 +250,12 @@ fn inspect(state: &Path, path: &Path) -> io::Result<()> {
         return Ok(());
     };
 
-    let leader_mismatch = group::process_start(run.pgid)
-        .is_ok_and(|start| start.is_some_and(|start| start != run.leader_start_unix_secs));
+    let leader_mismatch = group::leader_changed(run.pgid, run.leader_start_unix_secs);
     let (cleaned, cause) = if let Some(cause) = cleanup_proof {
         (true, cause)
     } else if leader_mismatch {
         (false, UNPROVEN)
-    } else if pending_cleanup && group::members(run.pgid).is_ok_and(|members| members.is_empty()) {
+    } else if pending_cleanup && group::is_empty(run.pgid) {
         (true, trigger)
     } else {
         match group::stop_verified(run.pgid, &run.group_members) {

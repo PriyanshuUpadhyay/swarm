@@ -45,13 +45,42 @@ test("Flow confirms owner controls and keeps an unverified wake parked", async (
     const resolveDialog = page.getByRole("dialog", { name: "Resolve wake" });
     await expect(resolveDialog.getByText("This item stays parked.", { exact: false })).toBeVisible();
     await expect(resolveDialog.getByRole("button", { name: "Free this item" })).toHaveCount(0);
-    await resolveDialog.getByRole("button", { name: "Cancel" }).click();
+    const cancel = resolveDialog.getByRole("button", { name: "Cancel" });
+    await cancel.click();
+
+    let releaseOffer!: () => void;
+    const offer = new Promise<void>((done) => { releaseOffer = done; });
+    let attempts = 0;
+    await page.route("**/api/flow/resolve**", async (route) => {
+      if (route.request().method() === "GET") {
+        await offer;
+        return route.fulfill({ json: { choice: "no_run" } });
+      }
+      return route.fulfill(attempts++ === 0 ? { status: 503, json: {} }
+        : { status: 409, json: { error: "Paperclip no longer offers this choice. This item stays parked." } });
+    });
+    await unknown.getByRole("button", { name: "Resolve" }).click();
+    await expect(resolveDialog.getByText("Checking Paperclip…")).toBeVisible();
+    const cancelBefore = await cancel.boundingBox();
+    releaseOffer();
+    const free = resolveDialog.getByRole("button", { name: "Free this item" });
+    await expect(free).toBeEnabled();
+    expect(await cancel.boundingBox()).toEqual(cancelBefore);
+    await free.click();
+    await expect(resolveDialog.getByRole("alert")).toHaveText("Flow is busy. Try again.");
+    await expect(free).toBeEnabled();
+    await free.click();
+    await expect(resolveDialog.getByRole("alert")).toContainText("This item stays parked.");
+    await expect(free).toBeDisabled();
+    await cancel.click();
 
     await page.getByRole("button", { name: "Turn on flow…" }).click();
     await page.getByRole("dialog", { name: "Turn on flow?" }).getByRole("button", { name: "Turn on flow", exact: true }).click();
     await expect(page.getByRole("button", { name: "Turn on flow…" })).toHaveCount(0);
     const closure = page.getByRole("list", { name: "Open entries" }).getByRole("listitem").filter({ hasText: "Source canceled" });
-    await expect(closure.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
+    await page.route("**/api/flow/stop-run", (route) => route.fulfill({ status: 409, json: {} }));
+    await closure.getByRole("button", { name: "Stop", exact: true }).click();
+    await expect(page.getByText("Could not confirm this run stopped. The entry stays open.")).toBeVisible();
     await closure.getByRole("button", { name: "Keep working" }).click();
     await expect(closure).toHaveCount(0);
     rmSync(join(state, "runs", "run-working.json"));

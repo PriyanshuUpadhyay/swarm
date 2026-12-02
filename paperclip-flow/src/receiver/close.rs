@@ -56,7 +56,7 @@ pub(super) fn note(state: &Path, issue: &str, event: &Event, deadline: Instant) 
         let mut entry = needs::Entry::new(
             &run.issue_id,
             &run.run_id,
-            "source_closed",
+            needs::SOURCE_CLOSED,
             cause,
             event.at_unix_secs,
         );

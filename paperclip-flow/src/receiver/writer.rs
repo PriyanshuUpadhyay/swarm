@@ -2,6 +2,7 @@ use super::{
     Action, Event, EventResult, Filter, Handle, Instant, Trigger, close, fs, io, is_stopped,
     journal::{Binding, Journal},
     oneshot, resolve,
+    trigger::clear_waking,
 };
 use crate::needs;
 use std::path::Path;
@@ -60,8 +61,7 @@ fn apply_binding(
                 event.result = EventResult::Waking;
                 trigger.mark_waking(event);
                 journal.append(event).map_err(RecordError::Journal)?;
-                event.extra.remove(resolve::WAKE_ORIGIN);
-                event.extra.remove(resolve::WAKE_TRIGGER);
+                clear_waking(event);
 
                 if is_stopped(state) {
                     event.result = EventResult::IgnoredStopped;

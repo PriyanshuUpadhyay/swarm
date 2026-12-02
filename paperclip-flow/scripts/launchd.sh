@@ -4,24 +4,27 @@ set -eu
 umask 077
 
 usage() {
-    printf '%s\n' 'usage: launchd.sh install|remove [--dry-run --home DIR]' >&2
-    exit 2
+    printf '%s\n' 'usage: launchd.sh install|remove [--dry-run --home DIR]'
 }
 
 action=${1-}
-case $action in install|remove) shift ;; *) usage ;; esac
+case $action in
+    -h|--help) usage; exit 0 ;;
+    install|remove) shift ;;
+    *) usage >&2; exit 2 ;;
+esac
 home=$HOME
 dry=false
 alternate_home=false
 while [ "$#" -gt 0 ]; do
     case $1 in
         --dry-run) dry=true; shift ;;
-        --home) [ "$#" -ge 2 ] || usage; home=$2; alternate_home=true; shift 2 ;;
-        *) usage ;;
+        --home) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; home=$2; alternate_home=true; shift 2 ;;
+        *) usage >&2; exit 2 ;;
     esac
 done
-case $home in /*) ;; *) usage ;; esac
-[ "$alternate_home" = "$dry" ] || usage
+case $home in /*) ;; *) usage >&2; exit 2 ;; esac
+[ "$alternate_home" = "$dry" ] || { usage >&2; exit 2; }
 
 label_prefix=io.github.priyanshuupadhyay.swarm
 agents=$home/Library/LaunchAgents
@@ -47,6 +50,7 @@ write_plist() {
     job=$1
     label=$2
     tmp=$(mktemp "$agents/.$label.XXXXXX")
+
     /usr/bin/plutil -create xml1 -- "$tmp"
     /usr/bin/plutil -insert Label -string "$label" -- "$tmp"
     /usr/bin/plutil -insert ProgramArguments -xml '<array/>' -- "$tmp"
@@ -56,11 +60,13 @@ write_plist() {
     if [ "$job" = flow-watchdog ]; then
         /usr/bin/plutil -insert ProgramArguments.3 -string run -- "$tmp"
     fi
+
     /usr/bin/plutil -insert RunAtLoad -bool YES -- "$tmp"
     /usr/bin/plutil -insert KeepAlive -bool YES -- "$tmp"
     /usr/bin/plutil -insert ThrottleInterval -integer 30 -- "$tmp"
     /usr/bin/plutil -insert StandardOutPath -string "$logs/$job.log" -- "$tmp"
     /usr/bin/plutil -insert StandardErrorPath -string "$logs/$job.log" -- "$tmp"
+
     /usr/bin/plutil -lint -- "$tmp" >/dev/null
     mv -f -- "$tmp" "$agents/$label.plist"
     tmp=

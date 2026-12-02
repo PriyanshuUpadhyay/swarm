@@ -10,6 +10,17 @@ use std::{path::Path, process::Command};
 fn launchd_dry_run_installs_and_removes_credential_free_plists() {
     let scratch = TempDir::new();
     let home = scratch.path().join("Home & Flow");
+    let help = Command::new("/bin/sh")
+        .args([
+            concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/launchd.sh"),
+            "--help",
+        ])
+        .output()
+        .unwrap();
+    assert!(help.status.success());
+    assert!(help.stderr.is_empty());
+    assert!(String::from_utf8_lossy(&help.stdout).starts_with("usage:"));
+
     let run = |action| {
         let output = Command::new("/bin/sh")
             .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/launchd.sh"))
@@ -17,6 +28,7 @@ fn launchd_dry_run_installs_and_removes_credential_free_plists() {
             .arg(&home)
             .output()
             .unwrap();
+
         assert!(
             output.status.success(),
             "{action}: {}",
@@ -25,6 +37,7 @@ fn launchd_dry_run_installs_and_removes_credential_free_plists() {
     };
 
     run("install");
+
     let paths = ["flow-receiver", "flow-watchdog"].map(|job| {
         let label = format!("io.github.priyanshuupadhyay.swarm.{job}");
         let path = home.join(format!("Library/LaunchAgents/{label}.plist"));
@@ -34,6 +47,7 @@ fn launchd_dry_run_installs_and_removes_credential_free_plists() {
             "{}",
             String::from_utf8_lossy(&lint.stderr)
         );
+
         let output = plutil(&["-convert", "json", "-o", "-", "--"], &path);
         assert!(
             output.status.success(),
@@ -49,6 +63,7 @@ fn launchd_dry_run_installs_and_removes_credential_free_plists() {
         if job == "flow-watchdog" {
             args.push(json!("run"));
         }
+
         assert_eq!(doc["Label"], label);
         assert_eq!(doc["ProgramArguments"], json!(args));
         assert_eq!(doc["KeepAlive"], true);

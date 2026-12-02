@@ -13,12 +13,14 @@ pub fn read(service: &str, deadline: Instant) -> io::Result<Option<String>> {
     time_left(deadline)?;
     let command =
         std::env::var_os("SWARM_SECURITY_CMD").unwrap_or_else(|| "/usr/bin/security".into());
+
     let mut child = Command::new(command)
         .args(["find-generic-password", "-s", service, "-w"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
+
     let status = loop {
         let checked = child
             .try_wait()
@@ -33,6 +35,7 @@ pub fn read(service: &str, deadline: Instant) -> io::Result<Option<String>> {
             }
         }
     };
+
     match status.code() {
         Some(44) => return Ok(None),
         Some(0) => (),

@@ -14,6 +14,7 @@ async fn receiver_checks_keychain_credentials_for_each_source() {
         } else {
             "exit 44"
         };
+
         fs::write(
             &script,
             format!(
@@ -22,6 +23,7 @@ async fn receiver_checks_keychain_credentials_for_each_source() {
         )
         .unwrap();
         fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+
         drop(occupy_linear_port(&state).await);
         let mut receiver = Running(
             Command::new(env!("CARGO_BIN_EXE_flow-receiver"))
@@ -31,6 +33,7 @@ async fn receiver_checks_keychain_credentials_for_each_source() {
                 .spawn()
                 .unwrap(),
         );
+
         let deadline = Instant::now() + Duration::from_millis(800);
         let path = state.path().join("sources.json");
         loop {
@@ -43,6 +46,7 @@ async fn receiver_checks_keychain_credentials_for_each_source() {
                 assert_eq!(sources["slack"]["state"], "not_set_up");
                 return;
             }
+
             assert!(receiver.0.try_wait().unwrap().is_none());
             assert!(
                 Instant::now() < deadline,
@@ -52,6 +56,7 @@ async fn receiver_checks_keychain_credentials_for_each_source() {
             sleep(Duration::from_millis(5)).await;
         }
     };
+
     wait_for(State::new(), true).await;
     wait_for(State::new(), false).await;
 }

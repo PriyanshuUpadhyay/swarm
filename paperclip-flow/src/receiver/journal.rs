@@ -1,17 +1,18 @@
-use super::{BAD_SIGNATURE_INTERVAL, Event, EventResult, Source};
-use crate::{invalid, needs, resolve};
+use super::{BAD_SIGNATURE_INTERVAL, Event, EventResult, Source, trigger::clear_waking};
+use crate::{
+    flow_event::{EVENTS_FILE, Line, read_line},
+    invalid, needs,
+    resolve::{self, Delivery},
+};
 use std::{
     collections::{HashMap, HashSet},
     fs::{File, OpenOptions},
-    io::{self, BufRead, BufReader, Read, Write},
+    io::{self, BufReader, Write},
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     time::Duration,
 };
 use tokio::time::Instant;
-
-const MAX_LINE: u64 = 64 * 1024;
-pub(super) type Delivery = (Source, String);
 
 pub(super) struct Journal {
     state: PathBuf,
@@ -32,7 +33,7 @@ pub(super) enum Binding {
 
 impl Journal {
     pub(super) fn open(state: &Path) -> io::Result<Self> {
-        let path = state.join("events.jsonl");
+        let path = state.join(EVENTS_FILE);
         let file = match OpenOptions::new().read(true).append(true).open(path) {
             Ok(file) => Some(file),
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
@@ -58,24 +59,16 @@ impl Journal {
         let mut line = Vec::new();
         let mut start = 0;
         loop {
-            line.clear();
-            let read = reader
-                .by_ref()
-                .take(MAX_LINE)
-                .read_until(b'\n', &mut line)?;
-            if read == 0 {
-                break;
+            match read_line(&mut reader, &mut line)? {
+                Line::End => break,
+                Line::Partial => {
+                    reader.get_mut().set_len(start)?;
+                    reader.get_mut().sync_all()?;
+                    break;
+                }
+                Line::Complete => start += line.len() as u64,
             }
 
-            if line.last() != Some(&b'\n') {
-                if !reader.fill_buf()?.is_empty() {
-                    return Err(invalid("event journal line exceeds its limit"));
-                }
-                reader.get_mut().set_len(start)?;
-                reader.get_mut().sync_all()?;
-                break;
-            }
-            start += read as u64;
             let event: Event = serde_json::from_slice(&line)
                 .map_err(|_| invalid("invalid complete event journal line"))?;
             journal.apply(&event)?;
@@ -95,8 +88,7 @@ impl Journal {
         for mut event in incomplete {
             event.result = EventResult::WakeUnknown;
             event.error = Some("wake outcome unknown after receiver restart".into());
-            event.extra.remove(resolve::WAKE_ORIGIN);
-            event.extra.remove(resolve::WAKE_TRIGGER);
+            clear_waking(&mut event);
             journal.append(&event)?;
         }
         Ok(journal)
@@ -126,7 +118,7 @@ impl Journal {
                     .create_new(true)
                     .append(true)
                     .mode(0o600)
-                    .open(self.state.join("events.jsonl"))?,
+                    .open(self.state.join(EVENTS_FILE))?,
             );
         }
 
@@ -148,11 +140,9 @@ impl Journal {
     pub(super) fn flush_needs(&mut self, deadline: std::time::Instant) -> io::Result<()> {
         while let Some(key) = self.pending_needs.iter().next().cloned() {
             let event = &self.unknown[&key];
-            let delivery = resolve::Delivery::new(key.0.name(), &key.1)
-                .ok_or_else(|| invalid("unknown wake has invalid delivery"))?;
             let entry = needs::Entry::new(
                 "",
-                &delivery.run_id(),
+                &key.run_id(),
                 needs::WAKE_UNKNOWN,
                 "Paperclip did not confirm this wake",
                 event.at_unix_secs,
@@ -164,28 +154,28 @@ impl Journal {
     }
 
     pub(super) fn resolve(&mut self, request: &resolve::Request) -> io::Result<bool> {
-        let source = Source::try_from(request.delivery.source.clone())
-            .map_err(|_| invalid("invalid wake resolution source"))?;
-        let key = (source, request.delivery.id.clone());
-        if self.resolved.contains(&key) {
+        let key = &request.delivery;
+        if self.resolved.contains(key) {
             return Ok(true);
         }
-        let Some(event) = self.unknown.get(&key) else {
+        let Some(event) = self.unknown.get(key) else {
             return Ok(false);
         };
-        if !matches!(self.binding(event), Some(Binding::Uncertain(ref current)) if *current == key)
-        {
+        // Replay can contain a later reservation for the same item than this unknown row.
+        if !matches!(self.binding(event), Some(Binding::Uncertain(ref current)) if current == key) {
             return Ok(false);
         }
 
         let mut event = event.clone();
         event.at_unix_secs = request.at;
+
         match &request.offer {
-            resolve::Offer::NoRun => {
+            resolve::Verified::NoRun => {
                 event.result = EventResult::WakeFailed;
                 event.error = Some("resolved by owner: no run started".into());
             }
-            resolve::Offer::RunStarted {
+
+            resolve::Verified::RunStarted {
                 routine_run_id,
                 issue_id,
             } => {
@@ -194,8 +184,8 @@ impl Journal {
                 event.issue_id = Some(issue_id.clone());
                 event.error = None;
             }
-            resolve::Offer::None => return Ok(false),
         }
+
         self.append(&event)?;
         Ok(true)
     }
@@ -246,6 +236,7 @@ impl Journal {
 
                 self.items.insert(item.clone(), binding);
             }
+
             EventResult::WakeUnknown => {
                 if let Some(key) = key
                     && matches!(self.binding(event), Some(Binding::Uncertain(current)) if current == key)
@@ -254,6 +245,7 @@ impl Journal {
                     self.unknown.insert(key, event.clone());
                 }
             }
+
             EventResult::WakeFailed | EventResult::IgnoredStopped => {
                 if let Some(item) = &event.item_key
                     && let Some(Binding::Uncertain(reserved)) = self.items.get(item)
@@ -265,6 +257,7 @@ impl Journal {
                     }
                 }
             }
+
             _ => (),
         }
         Ok(())
@@ -272,5 +265,8 @@ impl Journal {
 }
 
 fn delivery_key(event: &Event) -> Option<Delivery> {
-    Some((event.source, event.delivery_id.clone()?))
+    Some(Delivery {
+        source: event.source,
+        id: event.delivery_id.clone()?,
+    })
 }

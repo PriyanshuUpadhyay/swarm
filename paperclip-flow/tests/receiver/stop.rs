@@ -55,6 +55,7 @@ async fn in_flight_wake_keeps_one_result_across_stop_and_turn_on() {
             )
         }
     }));
+
     let peer = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let (url, receiver) = receiver_with_bearer(&state, Some(wake::BEARER)).await;
     let delivery =
