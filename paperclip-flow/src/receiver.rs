@@ -12,7 +12,10 @@ mod trigger;
 #[path = "../tests/common/mod.rs"]
 mod test_support;
 
-use crate::{invalid, lock, paperclip, read_json, runfile::unix_secs};
+use crate::{
+    invalid, lock, paperclip, read_json,
+    runfile::{is_stopped, unix_secs},
+};
 use axum::{Router, routing::post};
 use health::Health;
 use journal::{Binding, Journal};
@@ -254,10 +257,6 @@ fn now_ms() -> u64 {
             .as_millis(),
     )
     .unwrap_or(u64::MAX)
-}
-
-fn is_stopped(state: &Path) -> bool {
-    !matches!(fs::symlink_metadata(state.join("stopped.json")), Err(error) if error.kind() == io::ErrorKind::NotFound)
 }
 
 fn linear_settings<'a>(
