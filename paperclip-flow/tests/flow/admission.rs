@@ -10,7 +10,9 @@ const LEAD: &str = "tree-lead";
 const COMPANY: &str = "tree-company";
 
 fn children_path() -> String {
-    format!("/api/companies/{COMPANY}/issues?parentId={LEAD}&sortField=created&sortDir=asc&limit=2")
+    format!(
+        "/api/companies/{COMPANY}/issues?parentId={LEAD}&sortField=created&sortDir=asc&limit={TREE_LIMIT}"
+    )
 }
 
 pub(super) fn paperclip_response(path: &str) -> Option<Value> {
@@ -23,6 +25,7 @@ pub(super) fn paperclip_response(path: &str) -> Option<Value> {
         };
         return Some(json!({"issueId": issue}));
     }
+
     if let Some(issue_id) = path.strip_prefix("/api/issues/") {
         let parent = match issue_id {
             LEAD => None,
@@ -34,16 +37,18 @@ pub(super) fn paperclip_response(path: &str) -> Option<Value> {
             "id": issue_id, "companyId": COMPANY, "projectId": PROJECT, "parentId": parent
         }));
     }
+
     if path == children_path() {
         let children = [CHILD, "second-child", THIRD];
         return Some(
             children
                 .into_iter()
-                .take(2)
+                .take(TREE_LIMIT)
                 .map(|id| json!({"id": id, "parentId": LEAD}))
                 .collect(),
         );
     }
+
     None
 }
 
@@ -104,6 +109,7 @@ fn wrap_refuses_children_past_the_tree_limit_or_depth() {
         let [.., patch, comment] = requests.as_slice() else {
             unreachable!();
         };
+
         assert_eq!(patch.line, format!("PATCH /api/issues/{issue_id} HTTP/1.1"));
         assert_eq!(patch.body["status"], "blocked");
         assert_eq!(
@@ -115,34 +121,109 @@ fn wrap_refuses_children_past_the_tree_limit_or_depth() {
 }
 
 #[test]
-fn wrap_refuses_missing_tree_limit() {
-    let state = State::configured();
-    let path = state.path().join("config.json");
-    let mut config: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    config.as_object_mut().unwrap().remove("tree_task_limit");
-    fs::write(path, config.to_string()).unwrap();
+fn wrap_admission_fails_closed() {
+    let cases = [
+        ("no-project", None, false, Some(ISSUE), "no_project"),
+        (
+            "missing-tree-limit",
+            Some(PROJECT),
+            false,
+            Some(ISSUE),
+            "no_project",
+        ),
+        (
+            "wrong-project",
+            Some("other"),
+            false,
+            Some(ISSUE),
+            "no_project",
+        ),
+        (RUN_READ_FAILS, Some(PROJECT), false, None, "api_failed"),
+        (
+            ISSUE_READ_FAILS,
+            Some(PROJECT),
+            false,
+            Some(UNREADABLE_ISSUE),
+            "api_failed",
+        ),
+        ("stopped", Some(PROJECT), true, Some(ISSUE), "not_started"),
+    ];
 
-    let api = Api::new();
-    let requests = api.serve(2);
-    let mut wrapper = Running(
-        wrap(&state, &api, "missing-tree-limit", "5")
-            .args(shell(&mark_started()))
-            .spawn()
-            .unwrap(),
-    );
-    requests.join().unwrap();
-    drop(api);
+    for (run_id, config, stopped, issue_get, kind) in cases {
+        let state = State::new();
+        if let Some(config) = config {
+            state.write_config(config);
+        }
 
-    assert_eq!(wrapper.wait().code(), Some(1));
-    assert!(!state.path().join(STARTED).exists());
-    let run = settled_run(&state, "missing-tree-limit");
-    assert_eq!(run["settled"]["outcome"], "not_started");
-    let entries = needs::list(state.path()).unwrap();
-    assert_eq!(entries[0]["kind"], "no_project");
-    assert!(
-        entries[0]["cause"]
-            .as_str()
-            .unwrap()
-            .contains("tree_task_limit")
-    );
+        if run_id == "missing-tree-limit" {
+            let path = state.path().join("config.json");
+            let mut config: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            config.as_object_mut().unwrap().remove("tree_task_limit");
+            fs::write(path, config.to_string()).unwrap();
+        }
+        if stopped {
+            fs::write(state.path().join("stopped.json"), "unreadable JSON").unwrap();
+        }
+
+        let api = Api::new();
+        let read_count = if issue_get.is_some() { 2 } else { 1 };
+        let requests = api.serve(read_count + if stopped { 2 } else { 0 });
+        let mut wrapper = Running(
+            wrap(&state, &api, run_id, "5")
+                .env("PAPERCLIP_TASK_ID", "not-the-run-issue")
+                .args(shell(&mark_started()))
+                .spawn()
+                .unwrap(),
+        );
+
+        assert_eq!(wrapper.wait().code(), Some(1));
+        assert!(!state.path().join(STARTED).exists());
+
+        let requests = requests.join().unwrap();
+        assert_eq!(
+            requests[0].line,
+            format!("GET /api/heartbeat-runs/{run_id} HTTP/1.1")
+        );
+        if let Some(id) = issue_get {
+            assert_eq!(requests[1].line, format!("GET /api/issues/{id} HTTP/1.1"));
+        }
+        assert_eq!(
+            api.listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        if stopped {
+            assert_settlement(requests, issue::BLOCKED);
+        }
+
+        let run = settled_run(&state, run_id);
+        assert_eq!(
+            run["settled"]["paperclip_status"],
+            if stopped {
+                json!("blocked")
+            } else {
+                Value::Null
+            }
+        );
+        assert_eq!(run["issue_id"], json!(issue_get));
+        assert_eq!(
+            run["project_id"],
+            json!(issue_get.filter(|id| *id == ISSUE).map(|_| PROJECT))
+        );
+
+        assert_eq!(run["settled"]["outcome"], "not_started");
+        for field in ["pgid", "wrapper_pid", "workspace", "cmd_started_unix_secs"] {
+            assert!(run.get(field).unwrap().is_null());
+        }
+
+        let entries = needs::list(state.path()).unwrap();
+        assert_eq!(entries[0]["kind"], kind);
+        if run_id == "missing-tree-limit" {
+            assert!(
+                entries[0]["cause"]
+                    .as_str()
+                    .unwrap()
+                    .contains("tree_task_limit")
+            );
+        }
+    }
 }

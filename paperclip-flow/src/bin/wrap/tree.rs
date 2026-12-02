@@ -16,6 +16,7 @@ pub(super) fn check(run: &Run, parent: &str) -> Result<(), (&'static str, &'stat
         .api
         .read_issue_until(parent, deadline)
         .map_err(|_| ("api_failed", "Paperclip parent issue lookup failed"))?;
+
     match parent_id(&parent_issue) {
         Ok(Some(_)) => return Err((needs::TREE_LIMIT, "task is a child of a child")),
         Err(()) => {
@@ -30,16 +31,11 @@ pub(super) fn check(run: &Run, parent: &str) -> Result<(), (&'static str, &'stat
     let company = parent_issue["companyId"]
         .as_str()
         .ok_or(("api_failed", "Paperclip parent issue has no company ID"))?;
-    let limit = run
-        .info
-        .config
-        .as_ref()
-        .expect("admitted run has a configuration")
-        .tree_task_limit;
     let children = run
         .api
-        .list_children_until(company, parent, limit, deadline)
+        .list_children_until(company, parent, run.tree_task_limit, deadline)
         .map_err(|_| ("api_failed", "Paperclip child list lookup failed"))?;
+
     if children.iter().any(|child| child["id"] == run.issue_id) {
         Ok(())
     } else {

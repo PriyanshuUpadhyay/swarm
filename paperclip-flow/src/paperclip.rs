@@ -1,4 +1,8 @@
-use crate::{invalid, keychain, time_left};
+use crate::{
+    invalid, keychain,
+    runfile::{MAX_TREE_TASK_LIMIT, MIN_TREE_TASK_LIMIT},
+    time_left,
+};
 use serde_json::{Value, json};
 use std::{
     fmt,
@@ -254,18 +258,21 @@ impl Client {
     ) -> io::Result<Vec<Value>> {
         let company_id = path_id(company_id)?;
         let parent_id = path_id(parent_id)?;
-        if !(1..=100).contains(&limit) {
+        if !(MIN_TREE_TASK_LIMIT..=MAX_TREE_TASK_LIMIT).contains(&limit) {
             return Err(invalid("invalid Paperclip child list limit"));
         }
+
         let path = format!(
             "/api/companies/{company_id}/issues?parentId={parent_id}&sortField=created&sortDir=asc&limit={limit}"
         );
+
         let Value::Array(mut children) = self
             .request_until("GET", &path, None, &[], deadline)?
             .require_success()?
         else {
             return Err(invalid("invalid Paperclip child list"));
         };
+
         children.truncate(limit as usize);
         if children.iter().any(|child| {
             child["parentId"] != parent_id

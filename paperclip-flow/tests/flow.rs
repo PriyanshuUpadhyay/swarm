@@ -33,6 +33,7 @@ const WATCHDOG: &str = env!("CARGO_BIN_EXE_flow-watchdog");
 const AGENT: &str = "agent-A";
 const ISSUE: &str = "issue-A";
 const PROJECT: &str = "project-A";
+const TREE_LIMIT: usize = 2;
 const WRAPPER_GONE: &str = "wrapper process is gone";
 const STARTED: &str = "started";
 const PIDS_FILE: &str = "pids";
@@ -68,7 +69,7 @@ impl State {
             "repo": "example-org/example-repo",
             "base_branch": "main",
             "paperclip_web_url": "http://127.0.0.1:1",
-            "tree_task_limit": 2,
+            "tree_task_limit": TREE_LIMIT,
         });
         fs::write(self.path().join("config.json"), config.to_string()).unwrap();
     }
@@ -193,8 +194,9 @@ fn serve_request(stream: &mut TcpStream, request: Request, reject_patch: bool) -
         json!({"id": ISSUE, "projectId": PROJECT, "identifier": "PC-1", "title": "Run task", "parentId": null})
     } else {
         json!({})
-    }
-    .to_string();
+    };
+
+    let response = response.to_string();
 
     send_response(stream, status, &response);
     request

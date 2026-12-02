@@ -12,6 +12,8 @@ const ACTIVE_EXTENSION: &str = "json";
 const SETTLED_EXTENSION: &str = "settled";
 pub const STOP_CLAIMS_DIR: &str = "stop-claims";
 pub(crate) const STOPPED_FILE: &str = "stopped.json";
+pub const MIN_TREE_TASK_LIMIT: u64 = 1;
+pub const MAX_TREE_TASK_LIMIT: u64 = 100;
 
 pub mod field {
     pub const RUN_ID: &str = "run_id";
@@ -142,6 +144,13 @@ impl Config {
             Some(_) => Err(invalid_config(name)),
         };
 
+        let tree_task_limit = || {
+            value["tree_task_limit"]
+                .as_u64()
+                .filter(|limit| (MIN_TREE_TASK_LIMIT..=MAX_TREE_TASK_LIMIT).contains(limit))
+                .ok_or_else(|| invalid_config("tree_task_limit"))
+        };
+
         Ok(Self {
             project_id: field("project_id")?,
             repo: field("repo")?,
@@ -149,10 +158,7 @@ impl Config {
             paperclip_web_url: field("paperclip_web_url")?,
             paperclip_api_url: optional("paperclip_api_url")?,
             company_id: optional("company_id")?,
-            tree_task_limit: value["tree_task_limit"]
-                .as_u64()
-                .filter(|limit| (1..=100).contains(limit))
-                .ok_or_else(|| invalid_config("tree_task_limit"))?,
+            tree_task_limit: tree_task_limit()?,
         })
     }
 }

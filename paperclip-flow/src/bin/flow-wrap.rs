@@ -116,14 +116,19 @@ struct Run {
     agent_id: String,
     info: RunInfo,
     admission_deadline: Instant,
+    tree_task_limit: u64,
 }
 
 impl Run {
     fn connect(state: &Path) -> io::Result<Option<Self>> {
         let run_id = required(adapter_env::RUN_ID)?;
         path_id(&run_id)?;
-        let config = Config::read(state);
-        let config_error = config.as_ref().err().map(ToString::to_string);
+
+        let (config, config_error) = match Config::read(state) {
+            Ok(config) => (Some(config), None),
+            Err(error) => (None, Some(format!("config.json: {error}"))),
+        };
+
         let mut info = RunInfo {
             run_id,
             issue_id: None,
@@ -135,7 +140,7 @@ impl Run {
             issue_title: None,
             parent_issue_id: None,
             project_id: None,
-            config: config.ok(),
+            config,
             start_unix_secs: unix_secs(),
         };
 
@@ -170,10 +175,12 @@ impl Run {
         info.parent_issue_id = parent.ok().flatten().map(str::to_owned);
         info.project_id = issue["projectId"].as_str().map(str::to_owned);
 
-        if let Some(error) = config_error {
-            return refuse(state, &info, "no_project", &format!("config.json: {error}"));
-        }
-        let config = info.config.as_ref().expect("configuration checked above");
+        let Some(config) = &info.config else {
+            let cause = config_error
+                .as_deref()
+                .unwrap_or("config.json: invalid Flow configuration");
+            return refuse(state, &info, "no_project", cause);
+        };
 
         match info.project_id.as_deref() {
             None | Some("") => return refuse(state, &info, "no_project", "issue has no project"),
@@ -205,6 +212,7 @@ impl Run {
             api,
             issue_id,
             agent_id,
+            tree_task_limit: config.tree_task_limit,
             info,
             admission_deadline: deadline,
         }))
@@ -429,10 +437,12 @@ fn run(args: Args) -> io::Result<bool> {
         // Do not hold the run lock across HTTP. Recheck for a winner on reacquire.
         drop(guard);
         let admission = tree::check(&run, parent);
+
         guard = LockedRun::acquire(path.clone())?;
         if record_exists(&guard)? {
             return Err(io::Error::other(RUN_ALREADY_RECORDED));
         }
+
         if let Err((kind, cause)) = admission {
             eprintln!("flow-wrap: {cause}");
             return run.finish(
@@ -476,6 +486,7 @@ fn run(args: Args) -> io::Result<bool> {
             drop(gate);
             let cleaned = stop_and_reap(child, None).is_ok();
             let finished = failed_start(guard, cause);
+
             if !cleaned {
                 let result = Settlement::new(Outcome::Blocked, cause);
                 write_need(
@@ -547,6 +558,7 @@ fn supervise(
     let mut result = Settlement::new(Outcome::Done, "command and publish step completed");
     let mut publisher = None;
     let mut reported_stop_claim_error = false;
+
     if let Err(cause) = run_commands(
         args,
         &path,
