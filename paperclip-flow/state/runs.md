@@ -91,7 +91,8 @@ result into `settled` but keeps the active file (stage-0 Change 7). The watchdog
 (`{"at_unix_secs"}`) under the run lock before it signals a proved group. It writes a claim only
 for a run with `cmd_started_unix_secs`, as the watchdog uses a claim only then. Claims are never
 removed; a new run has a new `run_id`, so an old claim matches nothing. "Stop" on a
-`source_closed` entry does the same for that one run only: no flag and no pause. A run that ends with a
+`source_closed` entry does the same for that one run only: no flag and no pause. It marks that
+entry handled only after a verified stop and allows Undo. A run that ends with a
 claim settles `stopped`, also during publish (`publish_result: "stopped during publish"`). The
 global `stopped.json` alone never makes a run `stopped`. A run that the watchdog claimed first stays
 a watchdog result. Once the watchdog saves cleanup proof, it retries the same Needs-you entry and

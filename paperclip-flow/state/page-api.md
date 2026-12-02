@@ -88,7 +88,10 @@ the other mutating routes, they pass the serve guard first. 503: a lock was not 
 - `POST /api/flow/turn-on`, body `{}`: Turn on. 502: the Paperclip resume failed, and the flag stays.
   A call while the flow is not stopped answers 200 and changes nothing.
 - `POST /api/flow/stop-run`, body `{"run_id"}`: "Stop" on a `source_closed` entry. 404: no such
-  working run. 409: the run has no open `source_closed` entry.
+  working run. 409: the run has no open `source_closed` entry or its group was not proved.
+- `GET /api/flow/resolve?id=<entry id>`: guarded, read-only lookup for the dialog. It returns
+  `{"choice":"no_run"}`, `{"choice":"run_started","routine_run_id","issue_id"}`, or
+  `{"choice":"none","reason"}` if neither is offered. 404: no open `wake_unknown` entry has this ID.
 - `POST /api/flow/resolve`, body `{"id": "<entry id>", "choice": "no_run" | "run_started"}`: writes
-  the request file. 404: no open `wake_unknown` entry has this `id`. 409: the choice is not offered
+  the request file after checking the offer again. 404: no open `wake_unknown` entry has this `id`. 409: the choice is not offered
   now (see Resolve in [`receiver.md`](receiver.md)), or the request is stale.

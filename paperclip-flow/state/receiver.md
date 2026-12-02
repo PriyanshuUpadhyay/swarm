@@ -10,6 +10,7 @@ does not read it.
 | Key | Meaning |
 |---|---|
 | `routine_trigger_id` | the trigger's `publicId`, the ID in the fire URL `/api/routine-triggers/public/<publicId>/fire`; not the trigger's `id`, which gives 404 |
+| `routine_id` | optional; the routine's own ID, required to offer Resolve |
 | `paperclip_api_url` | Paperclip loopback origin |
 | `listen` | Linear loopback IP and port; defaults to `127.0.0.1:39010` |
 | `linear` | Optional; `organization_id`, `team_id`, `trigger_label_id`, `closed_state_ids`, `canceled_state_ids` |
@@ -57,6 +58,8 @@ line. A reader skips an incomplete last line.
 | `routine_run_id` | string or null | the routine run that the event started or was added to |
 | `issue_id` | string or null | the Paperclip issue linked to that routine run |
 | `error` | string or null | one safe line, no secret |
+| `wake_routine_trigger_id` | optional string | the public trigger ID used for this reservation; only on `waking` |
+| `wake_paperclip_api_url` | optional string | the credential-free loopback origin used for this reservation; only on `waking` |
 
 `result` is one of `run_started`, `added_to_run`, `filtered`, `duplicate`, `ignored_stopped`,
 `bad_signature`, `waking`, `wake_failed`, `wake_unknown`.
@@ -85,6 +88,15 @@ line. A reader skips an incomplete last line.
     and issue, and only after a scratch probe proves that lookup (track E).
   - In each other case the item stays parked. A wrong `no_run` lets a later `created` or
     `label_added` event start a second run, and the Resolve text says so.
+
+  For either choice, the saved origin and trigger must match the current receiver settings, and
+  Paperclip must list that trigger's `publicId` on the configured routine. In
+  `GET /api/routines/<routine_id>/runs?limit=200`, `run_started` needs exactly one match by
+  `triggerPayload.source`, `triggerPayload.item_key` and `idempotencyKey` (the delivery ID), with
+  a created issue and both IDs. `no_run` needs fewer than 200 rows and no match for the source
+  and item. Old reservations without the saved origin and trigger, a full list without an exact
+  match, and an unreadable answer leave the item parked. In sign-in mode the lookup uses the
+  optional `swarm-flow-read-key`, not the board key.
 - A wrapper run joins an event by `issue_id`. The routine run ID is never a run-file name.
 - A failed signature line holds no field taken from the request.
 
