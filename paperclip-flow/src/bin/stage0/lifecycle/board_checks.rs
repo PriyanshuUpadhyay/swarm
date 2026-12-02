@@ -1,6 +1,6 @@
 use super::{
-    AgentMode, FreeCall, RECOVERY_WAIT_SECS, checkout, find_new_run, log_group_gone, log_wake,
-    no_repeat, recover_kill, start,
+    AgentMode, FREE_WAIT_SECS, FreeCall, RECOVERY_WAIT_SECS, checkout, find_new_run,
+    log_group_gone, log_wake, no_repeat, recover_kill, start,
 };
 use crate::{
     RUNNING_STATUS, Result, board, check,
@@ -133,12 +133,31 @@ pub(super) fn observe_killed(
     Ok(epoch)
 }
 
-pub(super) fn free(f: &Fixture) -> Result<()> {
-    let queue = f
-        .queue
-        .as_ref()
-        .ok_or_else(|| io::Error::other("missing OpenBoard queue"))?;
-    let issue = start(f, "retry-once", AgentMode::Hang, 90)?;
+pub(super) fn free(f: &Fixture, queue: &board::Queue) -> Result<()> {
+    let mut failures = Vec::new();
+    for candidate in FreeCall::ALL {
+        let label = candidate.label();
+        match free_candidate(f, queue, candidate)? {
+            Some(reason) => {
+                log(format!("FREE_CANDIDATE {label}: FAIL: {reason}"))?;
+                failures.push(format!("{label}: {reason}"));
+            }
+            None => log(format!("FREE_CANDIDATE {label}: PASS"))?,
+        }
+    }
+
+    check(failures.len() < FreeCall::ALL.len(), &failures.join("; "))
+}
+
+// Each supported call gets a new issue and a new Board task. A refusal is not a harness error.
+fn free_candidate(
+    f: &Fixture,
+    queue: &board::Queue,
+    candidate: FreeCall,
+) -> Result<Option<String>> {
+    let label = candidate.label();
+    let agent = f.agent(label, AgentMode::Hang, 90, "")?;
+    let issue = f.issue(&agent, label)?;
     let active = f.active(&issue)?;
     board::held_claim(f, queue, &active)?;
     let observer = queue.contend(&issue)?;
@@ -157,12 +176,18 @@ pub(super) fn free(f: &Fixture) -> Result<()> {
     })?;
     let task = board::task_id(&f.scratch, &issue)?;
     log(format!(
-        "FREE_BEFORE issue={issue} run={} task={task} state={} epoch={old_epoch}; no replay",
+        "FREE_BEFORE candidate={label} issue={issue} run={} task={task} state={} epoch={old_epoch}; no replay",
         active.run_id, before["state"]
     ))?;
-    let (method, path, body) = FreeCall::Retry.request(&issue, "", &active.run_id);
-    let end = Instant::now() + Duration::from_secs(40);
-    request(&f.board, method, &path, Some(&body), &[], true)?.require_success()?;
+    let (method, path, body) = candidate.request(&issue, &agent, &active.run_id);
+    let end = Instant::now() + Duration::from_secs(FREE_WAIT_SECS);
+    let response = request(&f.board, method, &path, Some(&body), &[], true)?;
+    if !(200..300).contains(&response.status) {
+        return Ok(Some(format!(
+            "Paperclip refused the single free call (HTTP {})",
+            response.status
+        )));
+    }
 
     let mut next = None;
     while Instant::now() < end {
@@ -174,7 +199,7 @@ pub(super) fn free(f: &Fixture) -> Result<()> {
     let row = observer.task()?;
     let (starts, runs) = f.start_counts(&issue, true)?;
     log(format!(
-        "FREE_AFTER issue={issue} task={task} state={} epoch={} runs={runs} starts={starts}",
+        "FREE_AFTER candidate={label} issue={issue} task={task} state={} epoch={} runs={runs} starts={starts}",
         row["state"], row["epoch"]
     ))?;
     if before["state"] == "failed" && row["state"] == "failed" {
@@ -184,30 +209,33 @@ pub(super) fn free(f: &Fixture) -> Result<()> {
         } else {
             "Paperclip did not create a new run"
         };
-        return Err(io::Error::other(format!(
-            "one free call did not reopen the terminal OpenBoard task within 40s; {wake}"
+        return Ok(Some(format!(
+            "one free call did not reopen the terminal OpenBoard task within {FREE_WAIT_SECS}s; {wake}"
         )));
     }
     let Some(next) = next else {
         log_wake(f, &issue)?;
         let reason = if runs == 1 && row["epoch"] == old_epoch {
-            "one free call did not wake a new Paperclip run within 40s"
+            "one free call did not wake a new Paperclip run"
         } else {
-            "one free call did not start the Board command within 40s"
+            "one free call did not start the OpenBoard command"
         };
-        return Err(io::Error::other(reason));
+        return Ok(Some(format!("{reason} within {FREE_WAIT_SECS}s")));
     };
     let new_epoch = old_epoch + 1;
-    check(
-        (starts, runs) == (2, 2)
-            && row["state"] == "claimed"
-            && row["epoch"] == new_epoch
-            && text(&row["claim"], "actor")?.ends_with("+stage0-worker"),
-        "one free call did not produce exactly one new claim and command start",
-    )?;
+    if (starts, runs) != (2, 2)
+        || row["state"] != "claimed"
+        || row["epoch"] != new_epoch
+        || !text(&row["claim"], "actor")?.ends_with("+stage0-worker")
+    {
+        return Ok(Some(
+            "one free call did not produce exactly one new claim and command start".into(),
+        ));
+    }
     log(format!(
         "FREE_CALL {method} {path}; task={task} claim_epoch={new_epoch} started run={next}"
-    ))
+    ))?;
+    Ok(None)
 }
 
 pub(super) fn finish_hang(

@@ -19,6 +19,7 @@ use std::{
 };
 
 const RECOVERY_WAIT_SECS: u64 = 300;
+const FREE_WAIT_SECS: u64 = 40;
 
 fn kill_wrapper(file: &RunFile) -> Result<()> {
     check(
@@ -194,7 +195,7 @@ fn find_new_run(f: &Fixture, issue: &str, old_run: &str) -> Result<Option<String
 
 fn wait_for_new_run(f: &Fixture, issue: &str, old_run: &str) -> Result<String> {
     wait(
-        40,
+        FREE_WAIT_SECS,
         "new adapter run of the same issue after one call",
         || {
             // A request timeout must abort the check, not advance to the next candidate.
@@ -235,8 +236,10 @@ impl Check {
                 restart(server, f, &issue)
             }
             Self::Exit0 => exit0(f, &start(f, name, AgentMode::Exit0, 120)?),
-            Self::Free if f.queue.is_some() => board_checks::free(f),
-            Self::Free => free(f),
+            Self::Free => match &f.queue {
+                Some(queue) => board_checks::free(f, queue),
+                None => free(f),
+            },
             Self::Gateway => gateway::run(server, f),
         }
     }
