@@ -346,13 +346,13 @@ pub(super) fn finish_hang(
     queue: &board::Queue,
     active: &RunFile,
     deadline: Instant,
-    mut entry: bool,
 ) -> Result<()> {
     let issue = &active.issue_id;
     log("strict Board hang check: Needs you entry is required even after wrapper settlement")?;
+    let mut entry = f.needs(issue, &active.run_id, Some("failed"))?;
     while !entry && Instant::now() < deadline {
         thread::sleep(Duration::from_secs(1));
-        entry = f.needs(issue, &active.run_id)?;
+        entry = f.needs(issue, &active.run_id, Some("failed"))?;
     }
 
     let row = queue.task(issue)?;

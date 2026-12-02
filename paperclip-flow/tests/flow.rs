@@ -17,17 +17,23 @@ use std::{
 
 #[path = "flow/watchdog_identity.rs"]
 mod watchdog_identity;
+#[path = "flow/wrapper.rs"]
+mod wrapper;
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 const WRAP: &str = env!("CARGO_BIN_EXE_flow-wrap");
 const WATCHDOG: &str = env!("CARGO_BIN_EXE_flow-watchdog");
 const AGENT: &str = "agent-A";
 const ISSUE: &str = "issue-A";
+const PROJECT: &str = "project-A";
 const WRAPPER_GONE: &str = "wrapper process is gone";
 const STARTED: &str = "started";
 const PIDS_FILE: &str = "pids";
 const STARTS_FILE: &str = "starts";
 const ORDER_FILE: &str = "order";
+const RUN_READ_FAILS: &str = "run-read-fails";
+const ISSUE_READ_FAILS: &str = "issue-read-fails";
+const UNREADABLE_ISSUE: &str = "unreadable-issue";
 
 struct State(PathBuf);
 
@@ -40,6 +46,22 @@ impl State {
         ));
         fs::create_dir(&path).unwrap();
         Self(path)
+    }
+
+    fn configured() -> Self {
+        let state = Self::new();
+        state.write_config(PROJECT);
+        state
+    }
+
+    fn write_config(&self, project: &str) {
+        let config = json!({
+            "project_id": project,
+            "repo": "example-org/example-repo",
+            "base_branch": "main",
+            "paperclip_web_url": "http://127.0.0.1:1",
+        });
+        fs::write(self.path().join("config.json"), config.to_string()).unwrap();
     }
 
     fn path(&self) -> &Path {
@@ -73,6 +95,14 @@ impl Api {
     }
 
     fn serve(&self, count: usize) -> thread::JoinHandle<Vec<Request>> {
+        self.serve_with_patch_rejected(count, false)
+    }
+
+    fn serve_with_patch_rejected(
+        &self,
+        count: usize,
+        reject: bool,
+    ) -> thread::JoinHandle<Vec<Request>> {
         let listener = self.listener.try_clone().unwrap();
         thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(10);
@@ -80,14 +110,14 @@ impl Api {
                 .map(|_| {
                     let (mut stream, _) = until(deadline, || listener.accept().ok());
                     stream.set_nonblocking(false).unwrap();
-                    serve_request(&mut stream)
+                    serve_request(&mut stream, reject)
                 })
                 .collect()
         })
     }
 }
 
-fn serve_request(stream: &mut TcpStream) -> Request {
+fn serve_request(stream: &mut TcpStream, reject_patch: bool) -> Request {
     stream
         .set_read_timeout(Some(Duration::from_secs(1)))
         .unwrap();
@@ -116,7 +146,12 @@ fn serve_request(stream: &mut TcpStream) -> Request {
     };
 
     let descriptor = &body[issue::UNBLOCK_DESCRIPTOR];
-    let status = if line.starts_with("PATCH ")
+    let status = if (reject_patch && line.starts_with("PATCH "))
+        || line.contains(&format!("/{RUN_READ_FAILS} "))
+        || line.contains(&format!("/{UNREADABLE_ISSUE} "))
+    {
+        "403 Forbidden"
+    } else if line.starts_with("PATCH ")
         && body[issue::STATUS] == issue::BLOCKED
         && (descriptor[issue::OWNER] != unblock_owner()
             || descriptor[issue::ACTION].as_str().is_none_or(str::is_empty))
@@ -126,11 +161,24 @@ fn serve_request(stream: &mut TcpStream) -> Request {
         "200 OK"
     };
 
+    let response = if line.contains(&format!("/{ISSUE_READ_FAILS} ")) {
+        json!({"issueId": UNREADABLE_ISSUE})
+    } else if line.starts_with("GET /api/heartbeat-runs/") {
+        json!({"issueId": ISSUE})
+    } else if line.starts_with("GET /api/issues/") {
+        json!({"id": ISSUE, "projectId": PROJECT, "identifier": "PC-1", "title": "Run task"})
+    } else {
+        json!({})
+    }
+    .to_string();
+
     write!(
         reader.get_mut(),
-        "HTTP/1.1 {status}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
+        response.len()
     )
     .unwrap();
+
     Request {
         line: line.trim_end().into(),
         body,
@@ -182,7 +230,6 @@ fn wrap(state: &State, api: &Api, run: &str, limit: &str) -> Command {
         )
         .env(adapter_env::RUN_ID, run)
         .env(adapter_env::AGENT_ID, AGENT)
-        .env(adapter_env::TASK_ID, ISSUE)
         .stdout(Stdio::null());
 
     command
@@ -206,7 +253,13 @@ fn watchdog(state: &State) -> Command {
 }
 
 fn assert_settlement(requests: Vec<Request>, status: &str) {
-    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.len(), 4);
+    assert!(requests[0].line.starts_with("GET /api/heartbeat-runs/"));
+    assert_eq!(
+        requests[1].line,
+        format!("GET /api/issues/{ISSUE} HTTP/1.1")
+    );
+    let requests = &requests[2..];
     assert_issue_patch(&requests[0]);
     assert_eq!(requests[0].body[issue::STATUS], status);
     assert_eq!(
@@ -235,9 +288,38 @@ fn assert_issue_patch(request: &Request) {
     assert_eq!(request.line, format!("PATCH /api/issues/{ISSUE} HTTP/1.1"));
 }
 
+fn write_stop_claim(state: &State, run_id: &str, body: &str) {
+    let claims = state.path().join(runfile::STOP_CLAIMS_DIR);
+    fs::create_dir(&claims).unwrap();
+    fs::write(claims.join(format!("{run_id}.json")), body).unwrap();
+}
+
 fn watchdog_once(state: &State) {
     let mut watchdog = Running(watchdog(state).arg(cli::ONCE).spawn().unwrap());
     assert!(watchdog.wait().success());
+}
+
+#[test]
+fn watchdog_once_records_completed_empty_scan() {
+    let state = State::new();
+    let before = runfile::unix_secs();
+    watchdog_once(&state);
+
+    let path = state.path().join("watchdog.json");
+    let heartbeat: Value = serde_json::from_reader(fs::File::open(&path).unwrap()).unwrap();
+    let checked = heartbeat["last_check_unix_secs"].as_u64().unwrap();
+    assert!((before..=runfile::unix_secs()).contains(&checked));
+    assert_eq!(heartbeat["tick_secs"], 15);
+
+    let earlier = json!({"last_check_unix_secs": 1, "tick_secs": 15});
+    fs::write(&path, earlier.to_string()).unwrap();
+    fs::write(runfile::dir(state.path()), "not a directory").unwrap();
+    let mut tick = Running(watchdog(&state).arg(cli::ONCE).spawn().unwrap());
+    assert!(!tick.wait().success());
+    assert_eq!(
+        serde_json::from_reader::<_, Value>(fs::File::open(&path).unwrap()).unwrap(),
+        earlier
+    );
 }
 
 fn assert_watchdog_settled(state: &State, path: &Path, run_id: &str, kind: &str, cause: &str) {
@@ -355,163 +437,10 @@ fn assert_stopped(pids: &[i32]) {
     }
 }
 
-#[test]
-fn wrap_time_limit() {
-    let state = State::new();
-    let api = Api::new();
-    let requests = api.serve(2);
-    let mut wrapper = Running(
-        wrap(&state, &api, "timed", "1")
-            .args(shell(&live_tree()))
-            .spawn()
-            .unwrap(),
-    );
-
-    let pids = pids(&state);
-    assert_eq!(wrapper.wait().code(), Some(1));
-    assert_stopped(&pids);
-    assert_settlement(requests.join().unwrap(), issue::BLOCKED);
-    assert!(needs::list(state.path()).unwrap().is_empty());
-}
-
-#[test]
-fn wrap_exit_zero() {
-    let state = State::new();
-    let api = Api::new();
-    let requests = api.serve(2);
-
-    let mut wrapper = Running(
-        wrap(&state, &api, "success", "5")
-            .args(shell(&format!(
-                "test -n \"${}\" && echo started >> {STARTS_FILE}",
-                adapter_env::API_KEY
-            )))
-            .spawn()
-            .unwrap(),
-    );
-
-    assert!(wrapper.wait().success());
-    assert_eq!(
-        fs::read_to_string(state.path().join(STARTS_FILE)).unwrap(),
-        "started\n"
-    );
-    assert_settlement(requests.join().unwrap(), issue::DONE);
-}
-
-#[test]
-fn wrap_exit_zero_stops_background_member() {
-    let state = State::new();
-    let api = Api::new();
-    let requests = api.serve(2);
-
-    let run = "background";
-    let pid_file = state.path().join("background-pid");
-
-    let mut wrapper = Running(
-        wrap(&state, &api, run, "5")
-            .args(shell("/bin/sleep 60 & echo $! > \"$1\"; read -r start"))
-            .arg("fixture")
-            .arg(&pid_file)
-            .stdin(Stdio::piped())
-            .spawn()
-            .unwrap(),
-    );
-
-    // The command waits on stdin until the background process identity is recorded.
-    let member = until(Instant::now() + Duration::from_secs(1), || {
-        let pid = fs::read_to_string(&pid_file).ok()?.trim().parse().ok()?;
-        group::identity(pid).unwrap()
-    });
-    wrapper
-        .0
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(b"start\n")
-        .unwrap();
-    let status = wrapper.wait();
-
-    let leftover = group::identity(member.pid).unwrap() == Some(member);
-    if leftover {
-        // SAFETY: signal only the background process whose start marker we recorded.
-        unsafe { libc::kill(member.pid, libc::SIGKILL) };
-    }
-    assert!(status.success());
-    assert!(!leftover, "the background member survived settlement");
-    assert_settlement(requests.join().unwrap(), issue::DONE);
-    assert!(!runfile::path(state.path(), run).unwrap().exists());
-}
-
-#[test]
-fn wrap_refuses_board_key() {
-    let state = State::new();
-    let api = Api::new();
-    let key = format!("fixture-board-{}", std::process::id());
-    let mut wrapper = Running(
-        wrap(&state, &api, "board-key", "5")
-            .env(BOARD_KEY_ENV, &key)
-            .args(shell(&mark_started()))
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap(),
-    );
-
-    let status = until(Instant::now() + Duration::from_secs(1), || {
-        let status = wrapper.0.try_wait().unwrap();
-        assert!(
-            matches!(api.listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
-            "wrapper contacted Paperclip with {BOARD_KEY_ENV} set"
-        );
-        status
-    });
-    assert_eq!(status.code(), Some(2));
-    assert!(!state.path().join(STARTED).exists());
-
-    let stdout = std::io::read_to_string(wrapper.0.stdout.take().unwrap()).unwrap();
-    let stderr = std::io::read_to_string(wrapper.0.stderr.take().unwrap()).unwrap();
-
-    assert!(stdout.is_empty());
-    assert!(stderr.contains(BOARD_KEY_ENV));
-    assert!(!stderr.contains(&key));
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn wrap_allows_unreadable_group_member() {
-    let state = State::new();
-    let api = Api::new();
-    let requests = api.serve(2);
-    let mut wrapper = Running(
-        wrap(&state, &api, "setuid-member", "5")
-            .args(shell("/usr/bin/top -l 2 -s 1 >/dev/null"))
-            .spawn()
-            .unwrap(),
-    );
-
-    assert!(wrapper.wait().success());
-    assert_settlement(requests.join().unwrap(), issue::DONE);
-}
-
-#[test]
-fn wrap_settles_when_run_file_cannot_be_written() {
-    let state = State::new();
-    let api = Api::new();
-    let requests = api.serve(2);
-    fs::write(runfile::dir(state.path()), "not a directory").unwrap();
-    let mut wrapper = Running(
-        wrap(&state, &api, "no-record", "5")
-            .args(shell(&mark_started()))
-            .spawn()
-            .unwrap(),
-    );
-
-    assert_eq!(wrapper.wait().code(), Some(1));
-    assert!(!state.path().join(STARTED).exists());
-    until(Instant::now() + Duration::from_secs(1), || {
-        requests.is_finished().then_some(())
-    });
-    assert_settlement(requests.join().unwrap(), issue::BLOCKED);
+fn settled_run(state: &State, run: &str) -> Value {
+    let path = runfile::path(state.path(), run).unwrap();
+    assert!(!path.exists());
+    serde_json::from_reader(fs::File::open(runfile::settled(&path)).unwrap()).unwrap()
 }
 
 #[test]
@@ -536,50 +465,10 @@ fn assert_help(command: &mut Command) {
 }
 
 #[test]
-fn publish_lock() {
-    let state = State::new();
-    let api = Api::new();
-    let requests = api.serve(4);
-    let leader = format!("leader-${}", adapter_env::RUN_ID);
-    let record_leader = format!("echo $$ > {leader}");
-    let publish = format!(
-        "test -z \"${{{run_key}+x}}${{{BOARD_KEY_ENV}+x}}\" && set -- $(ps -o pgid= -p $$) && test \"$1\" -eq \"$(cat {leader})\" && mkdir publishing && trap 'rmdir publishing' EXIT && echo start >> {ORDER_FILE} && /bin/sleep 0.1 && echo end >> {ORDER_FILE}",
-        run_key = adapter_env::API_KEY,
-    );
-
-    let mut wrappers: Vec<_> = ["first", "second"]
-        .into_iter()
-        .map(|run| {
-            Running(
-                wrap(&state, &api, run, "5")
-                    .args([cli::PUBLISH, &publish])
-                    .args(shell(&record_leader))
-                    .spawn()
-                    .unwrap(),
-            )
-        })
-        .collect();
-
-    assert!(wrappers.iter_mut().all(|wrapper| wrapper.wait().success()));
-    assert_eq!(
-        fs::read_to_string(state.path().join(ORDER_FILE)).unwrap(),
-        "start\nend\nstart\nend\n"
-    );
-    assert_eq!(
-        requests
-            .join()
-            .unwrap()
-            .iter()
-            .filter(|request| request.body == json!({(issue::STATUS): issue::DONE}))
-            .count(),
-        2
-    );
-}
-
-#[test]
 fn watchdog_dead_wrapper() {
-    let state = State::new();
+    let state = State::configured();
     let api = Api::new();
+    let requests = api.serve(2);
     let run = "abandoned";
     let mut wrapper = Running(
         wrap(&state, &api, run, "15")
@@ -594,11 +483,23 @@ fn watchdog_dead_wrapper() {
         path.is_file().then_some(())
     });
 
+    let active = fs::read(&path).unwrap();
+    fs::write(state.path().join("stopped.json"), r#"{"at_unix_secs":1}"#).unwrap();
     wrapper.0.kill().unwrap();
     wrapper.wait();
+    requests.join().unwrap();
     watchdog_once(&state);
     assert_stopped(&pids);
     assert_watchdog_settled(&state, &path, run, "wrapper_gone", WRAPPER_GONE);
+    let outcome = settled_run(&state, run);
+    assert_eq!(outcome["settled"]["outcome"], "blocked");
+    assert!(outcome["settled"]["paperclip_status"].is_null());
+
+    // A crash after writing the result and before removing the active file leaves both.
+    fs::write(&path, active).unwrap();
+    watchdog_once(&state);
+    assert_eq!(settled_run(&state, run), outcome);
+    assert_eq!(needs::list(state.path()).unwrap().len(), 1);
 }
 
 #[test]

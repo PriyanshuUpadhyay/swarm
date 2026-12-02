@@ -1,28 +1,44 @@
-use crate::{INVALID_RUN_FILE, group::Member, invalid, paperclip::path_id, read_json, write_json};
+use crate::{
+    INVALID_RUN_FILE, group::Member, invalid, lock, paperclip::path_id, read_json, write_json,
+};
 use serde_json::{Value, json};
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
 const ACTIVE_EXTENSION: &str = "json";
 const SETTLED_EXTENSION: &str = "settled";
+pub const STOP_CLAIMS_DIR: &str = "stop-claims";
 
-mod field {
-    pub(super) const RUN_ID: &str = "run_id";
-    pub(super) const ISSUE_ID: &str = "issue_id";
-    pub(super) const AGENT_ID: &str = "agent_id";
-    pub(super) const API_URL: &str = "api_url";
-    pub(super) const WRAPPER_PID: &str = "wrapper_pid";
-    pub(super) const PGID: &str = "pgid";
-    pub(super) const LEADER_START: &str = "leader_start_unix_secs";
-    pub(super) const START: &str = "start_unix_secs";
-    pub(super) const DEADLINE: &str = "deadline_unix_secs";
-    pub(super) const WRAPPER_MARKER: &str = "wrapper_start_marker";
-    pub(super) const GROUP_MEMBERS: &str = "group_members";
-    pub(super) const MEMBER_PID: &str = "pid";
-    pub(super) const MEMBER_MARKER: &str = "start_marker";
+pub mod field {
+    pub const RUN_ID: &str = "run_id";
+    pub const ISSUE_ID: &str = "issue_id";
+    pub const AGENT_ID: &str = "agent_id";
+    pub const API_URL: &str = "api_url";
+    pub const WRAPPER_PID: &str = "wrapper_pid";
+    pub const PGID: &str = "pgid";
+    pub const LEADER_START: &str = "leader_start_unix_secs";
+    pub const START: &str = "start_unix_secs";
+    pub const DEADLINE: &str = "deadline_unix_secs";
+    pub const WRAPPER_MARKER: &str = "wrapper_start_marker";
+    pub const GROUP_MEMBERS: &str = "group_members";
+    pub const MEMBER_PID: &str = "pid";
+    pub const MEMBER_MARKER: &str = "start_marker";
+    pub const ISSUE_KEY: &str = "issue_key";
+    pub const ISSUE_TITLE: &str = "issue_title";
+    pub const PROJECT_ID: &str = "project_id";
+    pub const REPO: &str = "repo";
+    pub const BASE_BRANCH: &str = "base_branch";
+    pub const BASE_COMMIT: &str = "base_commit";
+    pub const WORKSPACE: &str = "workspace";
+    pub const CMD_STARTED: &str = "cmd_started_unix_secs";
+    pub const COST_USD: &str = "cost_usd";
+    pub const PUBLISH_STARTED: &str = "publish_started_unix_secs";
+    pub const SETTLED: &str = "settled";
+    pub const PAPERCLIP_STATUS: &str = "paperclip_status";
+    pub const WATCHDOG_CLEANUP_CAUSE: &str = "watchdog_cleanup_cause";
 }
 
 #[derive(Debug)]
@@ -45,6 +61,14 @@ pub fn unix_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+pub fn write_watchdog_check(state: &Path, tick_secs: u64) -> io::Result<()> {
+    fs::create_dir_all(state)?;
+    write_json(
+        &state.join("watchdog.json"),
+        &json!({"last_check_unix_secs": unix_secs(), "tick_secs": tick_secs}),
+    )
 }
 
 pub fn dir(state: &Path) -> PathBuf {
@@ -73,42 +97,343 @@ pub fn invalid_path(path: &Path) -> PathBuf {
     path.with_extension(format!("{ACTIVE_EXTENSION}.invalid"))
 }
 
+#[derive(Debug)]
+pub struct Config {
+    pub project_id: String,
+    pub repo: String,
+    pub base_branch: String,
+    pub paperclip_web_url: String,
+}
+
+impl Config {
+    pub fn read(state: &Path) -> io::Result<Self> {
+        let value = read_json(&state.join("config.json"))?;
+        let field = |name| {
+            value[name]
+                .as_str()
+                .filter(|text| !text.trim().is_empty())
+                .map(str::to_owned)
+                .ok_or_else(|| invalid("invalid flow configuration"))
+        };
+        Ok(Self {
+            project_id: field("project_id")?,
+            repo: field("repo")?,
+            base_branch: field("base_branch")?,
+            paperclip_web_url: field("paperclip_web_url")?,
+        })
+    }
+}
+
+pub fn is_stopped(state: &Path) -> bool {
+    match state.join("stopped.json").symlink_metadata() {
+        Ok(_) => true,
+        Err(error) => error.kind() != io::ErrorKind::NotFound,
+    }
+}
+
+pub struct RunInfo {
+    pub run_id: String,
+    pub issue_id: Option<String>,
+    pub agent_id: Option<String>,
+    pub api_url: Option<String>,
+    pub issue_key: Option<String>,
+    pub issue_title: Option<String>,
+    pub project_id: Option<String>,
+    pub config: Option<Config>,
+    pub start_unix_secs: u64,
+}
+
+impl RunInfo {
+    pub fn record(&self, identity: Option<&RunFile>) -> Value {
+        let mut data = run_record(
+            identity,
+            &self.run_id,
+            self.issue_id.as_deref(),
+            self.agent_id.as_deref(),
+            self.api_url.as_deref(),
+            self.start_unix_secs,
+        );
+
+        data[field::ISSUE_KEY] = json!(self.issue_key);
+        data[field::ISSUE_TITLE] = json!(self.issue_title);
+        data[field::PROJECT_ID] = json!(self.project_id);
+        data[field::REPO] = json!(self.config.as_ref().map(|config| &config.repo));
+        data[field::BASE_BRANCH] = json!(self.config.as_ref().map(|config| &config.base_branch));
+
+        for key in [
+            field::BASE_COMMIT,
+            field::WORKSPACE,
+            field::CMD_STARTED,
+            field::COST_USD,
+            field::PUBLISH_STARTED,
+            field::SETTLED,
+        ] {
+            data[key] = Value::Null;
+        }
+
+        data
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum Outcome {
+    Done,
+    Blocked,
+    Stopped,
+    NotStarted,
+}
+
+impl Outcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Done => "done",
+            Self::Blocked => "blocked",
+            Self::Stopped => "stopped",
+            Self::NotStarted => "not_started",
+        }
+    }
+}
+
+pub struct Settlement {
+    pub outcome: Outcome,
+    pub cause: String,
+    pub command_result: String,
+    pub publish_result: Option<String>,
+    pub exit_code: Option<i32>,
+}
+
+impl Settlement {
+    pub fn new(outcome: Outcome, cause: impl Into<String>) -> Self {
+        Self {
+            outcome,
+            cause: cause.into(),
+            command_result: "not started".into(),
+            publish_result: None,
+            exit_code: None,
+        }
+    }
+
+    pub fn apply_owner_stop(&mut self, during_publish: bool) {
+        self.outcome = Outcome::Stopped;
+        self.cause = "stopped by you".into();
+        if during_publish {
+            // A publisher can handle the stop signal and return exit 0.
+            self.publish_result = Some("stopped during publish".into());
+        }
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "outcome": self.outcome.as_str(),
+            "cause": self.cause,
+            "command_result": self.command_result,
+            "publish_result": self.publish_result,
+            "exit_code": self.exit_code,
+            (field::PAPERCLIP_STATUS): null,
+            "at_unix_secs": unix_secs(),
+        })
+    }
+}
+
+pub struct LockedRun {
+    path: PathBuf,
+    _lock: fs::File,
+}
+
+impl LockedRun {
+    pub fn acquire(path: PathBuf) -> io::Result<Self> {
+        Self::acquire_reporting_wait(path, || {})
+    }
+
+    pub fn acquire_reporting_wait(path: PathBuf, on_wait: impl FnOnce()) -> io::Result<Self> {
+        let lock = lock::exclusive_reporting_wait(
+            &path.with_extension("lock"),
+            Instant::now() + lock::STATE_LOCK_WAIT,
+            on_wait,
+        )?;
+        Ok(Self { path, _lock: lock })
+    }
+
+    pub fn active(&self) -> io::Result<Option<Value>> {
+        read_record(&self.path)
+    }
+
+    pub fn verified_active(&self, state: &Path) -> io::Result<Option<(RunFile, Value)>> {
+        let Some(record) = self.active()? else {
+            return Ok(None);
+        };
+        let run = RunFile::from_json(&record)?;
+        if path(state, &run.run_id)? != self.path {
+            return Err(invalid(INVALID_RUN_FILE));
+        }
+        Ok(Some((run, record)))
+    }
+
+    pub fn settled(&self) -> io::Result<Option<Value>> {
+        read_settled(&self.path)
+    }
+
+    pub fn stop_claimed(&self, state: &Path, run_id: &str) -> io::Result<bool> {
+        let path = state
+            .join(STOP_CLAIMS_DIR)
+            .join(format!("{}.json", path_id(run_id)?));
+        match read_record(&path)? {
+            None => Ok(false),
+            Some(value) if value["at_unix_secs"].is_u64() => Ok(true),
+            Some(_) => Err(invalid("invalid Flow stop claim")),
+        }
+    }
+
+    pub fn owner_stop_claimed(
+        &self,
+        program: &str,
+        state: &Path,
+        run_id: &str,
+        reported: &mut bool,
+    ) -> bool {
+        match self.stop_claimed(state, run_id) {
+            Ok(claimed) => claimed,
+            Err(error) => {
+                if !std::mem::replace(reported, true) {
+                    eprintln!(
+                        "{program}: could not read owner stop claim ({})",
+                        error.kind()
+                    );
+                }
+                false
+            }
+        }
+    }
+
+    pub fn write_active(&self, record: &Value) -> io::Result<()> {
+        write_json(&self.path, record)
+    }
+
+    pub fn write_settled(&self, record: &Value) -> io::Result<()> {
+        let path = settled(&self.path);
+        if let Some(fields) = record.as_object()
+            && fields.contains_key(field::WATCHDOG_CLEANUP_CAUSE)
+        {
+            let mut fields = fields.clone();
+            fields.remove(field::WATCHDOG_CLEANUP_CAUSE);
+            return write_json(&path, &Value::Object(fields));
+        }
+        write_json(&path, record)
+    }
+
+    pub fn move_to_settled(&self, record: &Value) -> io::Result<()> {
+        self.write_settled(record)?;
+        self.remove_active()
+    }
+
+    pub fn remove_active(&self) -> io::Result<()> {
+        match fs::remove_file(&self.path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
+    }
+}
+
+fn read_record(path: &Path) -> io::Result<Option<Value>> {
+    match read_json(path) {
+        Ok(value) if value.is_object() => Ok(Some(value)),
+        Ok(_) => Err(invalid(INVALID_RUN_FILE)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => match fs::symlink_metadata(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+            Ok(_) => Err(invalid(INVALID_RUN_FILE)),
+        },
+        Err(error) => Err(error),
+    }
+}
+
+pub(crate) fn later_cmd_start(state: &Path, issue_id: &str, older_run_id: &str) -> Option<String> {
+    if issue_id.is_empty() {
+        return None;
+    }
+    let older_path = path(state, older_run_id).ok()?;
+    let older = canonical_record(&older_path)?;
+    if older[field::RUN_ID] != older_run_id || older[field::ISSUE_ID] != issue_id {
+        return None;
+    }
+    let older_started = older[field::CMD_STARTED]
+        .as_u64()
+        .or_else(|| older[field::START].as_u64())?;
+
+    // Only a strictly later saved CMD start proves the order. Equal seconds are ambiguous.
+    let candidates = fs::read_dir(dir(state))
+        .ok()?
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let file = entry.path();
+            let active = if is_active(&file) {
+                file
+            } else if is_settled(&file) {
+                file.with_extension("")
+            } else {
+                return None;
+            };
+            let record = canonical_record(&active)?;
+            let candidate = record[field::RUN_ID].as_str()?;
+            let start = record[field::CMD_STARTED].as_u64()?;
+            (candidate != older_run_id
+                && start > older_started
+                && record[field::ISSUE_ID] == issue_id
+                && path(state, candidate).ok()? == active)
+                .then(|| (start, candidate.to_owned()))
+        });
+
+    candidates.min().map(|(_, run_id)| run_id)
+}
+
+pub fn read_settled(active: &Path) -> io::Result<Option<Value>> {
+    let record = read_record(&settled(active))?;
+    if record
+        .as_ref()
+        .is_some_and(|value| !value[field::SETTLED].is_object())
+    {
+        return Err(invalid(INVALID_RUN_FILE));
+    }
+    Ok(record)
+}
+
+fn canonical_record(active: &Path) -> Option<Value> {
+    match read_settled(active).ok()? {
+        Some(record) => Some(record),
+        None => read_record(active).ok()?,
+    }
+}
+
 impl RunFile {
     pub fn write(&self, state: &Path) -> io::Result<PathBuf> {
         let path = path(state, &self.run_id)?;
         fs::create_dir_all(dir(state))?;
-
-        let group_members: Vec<_> = self
-            .group_members
-            .iter()
-            .map(|member| {
-                json!({
-                    (field::MEMBER_PID): member.pid,
-                    (field::MEMBER_MARKER): member.start_marker,
-                })
-            })
-            .collect();
-
-        let data = json!({
-            (field::RUN_ID): self.run_id,
-            (field::ISSUE_ID): self.issue_id,
-            (field::AGENT_ID): self.agent_id,
-            (field::API_URL): self.api_url,
-            (field::WRAPPER_PID): self.wrapper_pid,
-            (field::PGID): self.pgid,
-            (field::LEADER_START): self.leader_start_unix_secs,
-            (field::START): self.start_unix_secs,
-            (field::DEADLINE): self.deadline_unix_secs,
-            (field::WRAPPER_MARKER): self.wrapper_start_marker,
-            (field::GROUP_MEMBERS): group_members,
-        });
-
-        write_json(&path, &data)?;
+        write_json(&path, &self.to_json())?;
         Ok(path)
     }
 
+    fn to_json(&self) -> Value {
+        run_record(
+            Some(self),
+            &self.run_id,
+            Some(&self.issue_id),
+            Some(&self.agent_id),
+            Some(&self.api_url),
+            self.start_unix_secs,
+        )
+    }
+
+    pub fn members_json(&self) -> Value {
+        Value::Array(self.group_members.iter().map(|member| {
+            json!({(field::MEMBER_PID): member.pid, (field::MEMBER_MARKER): member.start_marker})
+        }).collect())
+    }
+
     pub fn read(path: &Path) -> io::Result<Self> {
-        let data = read_json(path)?;
+        Self::from_json(&read_json(path)?)
+    }
+
+    pub fn from_json(data: &Value) -> io::Result<Self> {
         let invalid_field = || invalid(INVALID_RUN_FILE);
         let string = |name| {
             data[name]
@@ -146,6 +471,29 @@ impl RunFile {
             group_members,
         })
     }
+}
+
+fn run_record(
+    identity: Option<&RunFile>,
+    run_id: &str,
+    issue_id: Option<&str>,
+    agent_id: Option<&str>,
+    api_url: Option<&str>,
+    start: u64,
+) -> Value {
+    json!({
+        (field::RUN_ID): run_id,
+        (field::ISSUE_ID): issue_id,
+        (field::AGENT_ID): agent_id,
+        (field::API_URL): api_url,
+        (field::WRAPPER_PID): identity.map(|run| run.wrapper_pid),
+        (field::PGID): identity.map(|run| run.pgid),
+        (field::LEADER_START): identity.map(|run| run.leader_start_unix_secs),
+        (field::START): start,
+        (field::DEADLINE): identity.map(|run| run.deadline_unix_secs),
+        (field::WRAPPER_MARKER): identity.and_then(|run| run.wrapper_start_marker),
+        (field::GROUP_MEMBERS): identity.map(RunFile::members_json),
+    })
 }
 
 fn read_pid(value: &Value) -> io::Result<i32> {
