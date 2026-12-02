@@ -20,7 +20,7 @@ kinds, files and routes, and change only the rules that the decision names.
   `flow-wrap`, `flow-watchdog` and `flow-receiver` take `--state-dir DIR`.
 - **JSON files** are written with a temp file and a rename. A file with more than one writer is
   changed only under its lock file, with the 10 s wait of stage 0 (Change 9). No lock is held
-  across an HTTP call.
+  across an HTTP call, except `kill-switch.lock`, which guards no file data ([`state/runs.md`](state/runs.md#stoppedjson-and-stop-claims), `stopped.json`).
 - **Unknown fields.** A writer that changes a record keeps the fields it does not know.
 - **Times** are whole seconds in fields that end in `_unix_secs`. Process markers such as
   `wrapper_start_marker` are opaque values, not times.
