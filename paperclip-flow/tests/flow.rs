@@ -1,4 +1,4 @@
-use common::TempDir;
+use common::{Running, TempDir};
 use paperclip_flow::{
     cli, group, needs,
     paperclip::{BOARD_KEY_ENV, adapter_env, issue},
@@ -10,7 +10,7 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     path::Path,
-    process::{Child, Command, ExitStatus, Stdio},
+    process::{Command, ExitStatus, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -187,22 +187,11 @@ fn until<T>(deadline: Instant, mut check: impl FnMut() -> Option<T>) -> T {
     }
 }
 
-struct Running(Child);
-
 impl Running {
     fn wait(&mut self) -> ExitStatus {
         until(Instant::now() + Duration::from_secs(8), || {
             self.0.try_wait().unwrap()
         })
-    }
-}
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        if self.0.try_wait().ok().flatten().is_none() {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
     }
 }
 

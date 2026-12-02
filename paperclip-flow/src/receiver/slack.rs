@@ -23,9 +23,9 @@ const OPEN_URL: &str = "https://slack.com/api/apps.connections.open";
 const CONNECT_LIMIT: Duration = Duration::from_secs(10);
 const IDLE_LIMIT: Duration = Duration::from_secs(120);
 const BASE_BACKOFF_MS: u64 = 1_000;
-const MAX_BACKOFF_MS: u64 = 60_000;
+const MAX_BACKOFF_MS: u64 = 5 * 60 * 1_000;
 const STABLE_SESSION: Duration = Duration::from_secs(30);
-const MAX_UNSTABLE_SESSIONS: usize = 6;
+const MAX_RETRY_AFTER_SECS: u64 = 15 * 60;
 const SEND_LIMIT: Duration = Duration::from_secs(3);
 const ACK_LIMIT: Duration = Duration::from_millis(2750);
 const MAX_MESSAGE: usize = 1024 * 1024;
@@ -66,33 +66,27 @@ async fn serve_peer(receiver: &Receiver, peer: &Peer<'_>) -> io::Result<()> {
     };
     let client = http::client()?;
     let mut backoff = BASE_BACKOFF_MS;
-    let mut unstable_sessions = 0;
 
     loop {
         let started = Instant::now();
-        let result = run_once(receiver, config, token, &client, peer).await;
-        let retry_after = match result {
-            Err(SessionError::TokenRefused) => return Ok(()),
-            Err(SessionError::State(error)) => return Err(error),
+        let retry_after = match run_once(receiver, config, token, &client, peer).await {
             Err(SessionError::RateLimited(delay)) => delay,
-            Ok(()) | Err(SessionError::Connection | SessionError::Record) => Duration::ZERO,
+            Err(SessionError::State(error)) => {
+                eprintln!(
+                    "flow-receiver: could not report Slack state ({})",
+                    error.kind()
+                );
+                Duration::ZERO
+            }
+            _ => Duration::ZERO,
         };
 
-        if result.is_ok() && started.elapsed() >= STABLE_SESSION {
-            unstable_sessions = 0;
+        if started.elapsed() >= STABLE_SESSION {
             backoff = BASE_BACKOFF_MS;
-        } else {
-            unstable_sessions += 1;
-            if unstable_sessions >= MAX_UNSTABLE_SESSIONS {
-                return Err(io::Error::other("Slack reconnection attempts exhausted"));
-            }
         }
 
         let delay = reconnect_delay(backoff).max(retry_after);
-        let retry_at = Instant::now()
-            .checked_add(delay)
-            .ok_or_else(|| io::Error::other("Slack retry time is out of range"))?;
-        sleep_until(retry_at).await;
+        sleep_until(Instant::now() + delay).await;
         backoff = (backoff * 2).min(MAX_BACKOFF_MS);
     }
 }
@@ -109,9 +103,10 @@ fn slack_socket(url: &Url) -> bool {
 }
 
 fn reconnect_delay(max_ms: u64) -> Duration {
-    let mut bytes = [0; 2];
+    let mut bytes = [0; 4];
     let _ = SystemRandom::new().fill(&mut bytes);
-    Duration::from_millis(max_ms / 2 + u64::from(u16::from_ne_bytes(bytes)) % (max_ms / 2))
+    let half = max_ms / 2;
+    Duration::from_millis(half + u64::from(u32::from_ne_bytes(bytes)) % half)
 }
 
 async fn run_once(
@@ -216,9 +211,14 @@ async fn connect(client: &Client, token: &str, peer: &Peer<'_>) -> Result<Socket
                 .headers()
                 .get(RETRY_AFTER)
                 .and_then(|header| header.to_str().ok())
-                .and_then(|seconds| seconds.parse().ok())
+                .filter(|seconds| {
+                    !seconds.is_empty() && seconds.bytes().all(|byte| byte.is_ascii_digit())
+                })
                 .ok_or(SessionError::Connection)?;
-            return Err(SessionError::RateLimited(Duration::from_secs(seconds)));
+            let seconds = seconds.parse::<u64>().unwrap_or(u64::MAX);
+            return Err(SessionError::RateLimited(Duration::from_secs(
+                seconds.min(MAX_RETRY_AFTER_SECS),
+            )));
         }
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => return Err(SessionError::TokenRefused),
         StatusCode::OK => (),
@@ -316,6 +316,10 @@ fn normalize(config: &SlackConfig, payload: &Value, now: u64) -> Option<Event> {
         return Some(event);
     }
 
+    let Some(sender_team) = message["user_team"].as_str() else {
+        event.error = Some("Slack message has no sender workspace".into());
+        return Some(event);
+    };
     let Some(workspace) = payload["team_id"].as_str().and_then(|id| path_id(id).ok()) else {
         return Some(event);
     };
@@ -344,9 +348,8 @@ fn normalize(config: &SlackConfig, payload: &Value, now: u64) -> Option<Event> {
         Action::Reply
     });
 
-    let sender_team = message.get("user_team").or_else(|| message.get("team"));
     event.in_scope = workspace == config.workspace_id
-        && sender_team.and_then(Value::as_str) == Some(&config.workspace_id)
+        && sender_team == config.workspace_id
         && config.channel_ids.iter().any(|id| id == channel);
     if event.in_scope {
         event.filter = Some(Filter::Pass);

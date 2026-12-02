@@ -25,7 +25,7 @@ impl Health {
         let map = records
             .as_object_mut()
             .ok_or_else(|| invalid("invalid receiver source state"))?;
-        for source in [Source::Linear, Source::Slack] {
+        for source in Source::ALL {
             let value = map.entry(source.name()).or_insert_with(|| {
                 json!({"state":NOT_SET_UP,"since_unix_secs":now,"last_event_unix_secs":null,"last_error":null})
             });
@@ -72,7 +72,7 @@ impl Health {
 
     pub(super) fn stop_listeners(&mut self, now: u64) -> io::Result<()> {
         self.stopping = true;
-        for source in [Source::Linear, Source::Slack] {
+        for source in Source::ALL {
             if self.records[source.name()]["state"].as_str() == Some(LISTENING) {
                 self.transition(source, DOWN, Some("Receiver stopped"), now)?;
             }

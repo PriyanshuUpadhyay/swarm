@@ -34,7 +34,7 @@ async fn wake_with_less_than_two_seconds_left_sends_nothing() {
     let mut event = Event::new(Source::Linear, Some("delivery".into()), 0);
 
     trigger
-        .fire(&mut event, Instant::now() + Duration::from_millis(500))
+        .fire(&mut event, Instant::now() + CALL_LIMIT / 2)
         .await;
 
     assert!(matches!(event.result, EventResult::WakeFailed));
@@ -46,13 +46,21 @@ async fn definite_paperclip_refusals_are_failed_wakes() {
     for reply in [
         (StatusCode::CONFLICT, ""),
         (StatusCode::ACCEPTED, r#"{"status":"failed"}"#),
+        (StatusCode::ACCEPTED, r#"{"status":"test_received"}"#),
+        (
+            StatusCode::ACCEPTED,
+            r#"{"status":"skipped","linkedIssueId":null}"#,
+        ),
     ] {
         let (trigger, hits) = peer(reply).await;
         let mut event = Event::new(Source::Linear, Some("delivery".into()), 0);
 
         tokio::time::timeout(
             Duration::from_millis(800),
-            trigger.fire(&mut event, Instant::now() + Duration::from_secs(3)),
+            trigger.fire(
+                &mut event,
+                Instant::now() + CALL_LIMIT + Duration::from_secs(1),
+            ),
         )
         .await
         .unwrap();

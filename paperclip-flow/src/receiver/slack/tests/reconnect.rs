@@ -2,7 +2,7 @@ use super::*;
 use std::{
     future::pending,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
@@ -10,6 +10,7 @@ use tokio::sync::{Notify, oneshot};
 use tokio::time::{advance, pause, resume, sleep};
 
 const TEST_WAIT: Duration = Duration::from_millis(400);
+const POLL: Duration = Duration::from_millis(5);
 
 fn configured(state: &StateDir) -> Receiver {
     fs::write(
@@ -20,6 +21,7 @@ fn configured(state: &StateDir) -> Receiver {
     Receiver::open(state.path(), || {
         Ok(Credentials {
             slack_app_token: Some(TOKEN.into()),
+            linear_secret: Some("made-up-linear-secret".into()),
             ..Default::default()
         })
     })
@@ -29,7 +31,7 @@ fn configured(state: &StateDir) -> Receiver {
 async fn wait_for_down(state: &StateDir) {
     timeout(TEST_WAIT, async {
         while state.sources()["slack"]["state"] != "down" {
-            sleep(Duration::from_millis(5)).await;
+            sleep(POLL).await;
         }
     })
     .await
@@ -42,15 +44,19 @@ async fn skip_time(seconds: u64) {
     resume();
 }
 
-async fn elapse_backoff(serve: &tokio::task::JoinHandle<io::Result<()>>, seconds: u64) {
-    let wall_deadline = std::time::Instant::now() + TEST_WAIT;
-    while !serve.is_finished() {
+async fn elapse_backoff(seconds: u64, opened: impl Future<Output = ()>) {
+    let deadline = std::time::Instant::now() + TEST_WAIT;
+    tokio::pin!(opened);
+    loop {
         assert!(
-            std::time::Instant::now() < wall_deadline,
-            "Slack retry loop did not return"
+            std::time::Instant::now() < deadline,
+            "Slack did not open another connection"
         );
         skip_time(seconds).await;
-        sleep(Duration::from_millis(5)).await;
+        tokio::select! {
+            () = &mut opened => break,
+            () = sleep(POLL) => (),
+        }
     }
 }
 
@@ -69,7 +75,6 @@ async fn slack_reconnects_after_two_minutes_without_a_frame() {
         assert!(matches!(ws.next().await, Some(Ok(Message::Pong(_)))));
         pong.send(()).unwrap();
         pending::<()>().await;
-        drop(ws);
     });
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -77,17 +82,23 @@ async fn slack_reconnects_after_two_minutes_without_a_frame() {
     let state = StateDir::new();
     let receiver = configured(&state);
     let first = Arc::new(AtomicBool::new(true));
+    let reopened = Arc::new(Notify::new());
+    let notify = Arc::clone(&reopened);
+
     let app = Router::new().fallback(post(move || {
         let first = first.swap(false, Ordering::Relaxed);
         let socket = socket.clone();
+        let notify = Arc::clone(&notify);
         async move {
             if first {
                 json!({"ok":true,"url":socket}).to_string()
             } else {
+                notify.notify_one();
                 r#"{"ok":false,"error":"invalid_auth"}"#.into()
             }
         }
     }));
+
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let serve = tokio::spawn(async move {
         serve_peer(
@@ -104,10 +115,8 @@ async fn slack_reconnects_after_two_minutes_without_a_frame() {
     assert_eq!(state.sources()["slack"]["state"], "listening");
     skip_time(120).await;
     wait_for_down(&state).await;
-    elapse_backoff(&serve, 1).await;
-
-    serve.await.unwrap().unwrap();
-    assert_eq!(state.sources()["slack"]["state"], "token_refused");
+    elapse_backoff(1, reopened.notified()).await;
+    serve.abort();
     server.abort();
     ws.abort();
 }
@@ -118,21 +127,22 @@ async fn slack_waits_for_retry_after_before_opening_again() {
     let addr = listener.local_addr().unwrap();
     let state = StateDir::new();
     let receiver = configured(&state);
-    let second = Arc::new(Notify::new());
-    let opened = Arc::clone(&second);
-    let first = Arc::new(AtomicBool::new(true));
+    let reopened = Arc::new(Notify::new());
+    let notify = Arc::clone(&reopened);
+    let times = Arc::new(Mutex::new(Vec::new()));
+    let opens = Arc::clone(&times);
+
     let app = Router::new().fallback(post(move || {
-        let first = first.swap(false, Ordering::Relaxed);
-        let opened = Arc::clone(&opened);
-        async move {
-            if first {
-                (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "5")])
-            } else {
-                opened.notify_one();
-                (StatusCode::UNAUTHORIZED, [("retry-after", "0")])
-            }
+        let mut opens = opens.lock().unwrap();
+        opens.push(Instant::now());
+        if opens.len() == 1 {
+            std::future::ready((StatusCode::TOO_MANY_REQUESTS, [("retry-after", "5")]))
+        } else {
+            notify.notify_one();
+            std::future::ready((StatusCode::UNAUTHORIZED, [("retry-after", "0")]))
         }
     }));
+
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let serve = tokio::spawn(async move {
         serve_peer(
@@ -146,49 +156,80 @@ async fn slack_waits_for_retry_after_before_opening_again() {
     });
 
     wait_for_down(&state).await;
-    skip_time(3).await;
-    assert!(
-        timeout(Duration::from_millis(100), second.notified())
-            .await
-            .is_err()
-    );
-    skip_time(2).await;
+    elapse_backoff(1, reopened.notified()).await;
 
-    timeout(TEST_WAIT, serve).await.unwrap().unwrap().unwrap();
-    assert_eq!(state.sources()["slack"]["state"], "token_refused");
+    let times = times.lock().unwrap();
+    assert!(times[1] - times[0] >= Duration::from_secs(5));
+    serve.abort();
     server.abort();
 }
 
 #[tokio::test]
-async fn slack_gives_up_after_repeated_failed_sessions() {
+async fn slack_caps_retry_after_at_fifteen_minutes() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
+    let open_url = format!("http://{}", listener.local_addr().unwrap());
+    let app = Router::new().fallback(post(|| async {
+        (
+            StatusCode::TOO_MANY_REQUESTS,
+            [("retry-after", "4000000000")],
+        )
+    }));
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let peer = Peer {
+        open_url: &open_url,
+        valid_socket: |_| panic!("a failed open returns no socket"),
+    };
+
+    let result = timeout(TEST_WAIT, connect(&http::client().unwrap(), TOKEN, &peer))
+        .await
+        .unwrap();
+    assert!(matches!(
+        result,
+        Err(SessionError::RateLimited(delay)) if delay == Duration::from_secs(15 * 60)
+    ));
+    server.abort();
+}
+
+#[tokio::test]
+async fn linear_keeps_serving_during_repeated_slack_failures() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let open_url = format!("http://{}", listener.local_addr().unwrap());
+    let linear = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let linear_url = format!("http://{}/linear", linear.local_addr().unwrap());
     let state = StateDir::new();
     let receiver = configured(&state);
-    let opens = Arc::new(AtomicUsize::new(0));
-    let count = Arc::clone(&opens);
+    let reopened = Arc::new(Notify::new());
+    let notify = Arc::clone(&reopened);
+    let count = Arc::new(AtomicUsize::new(0));
+
     let app = Router::new().fallback(post(move || {
-        count.fetch_add(1, Ordering::Relaxed);
-        async { StatusCode::INTERNAL_SERVER_ERROR }
+        if count.fetch_add(1, Ordering::Relaxed) == 6 {
+            notify.notify_one();
+        }
+        std::future::ready(StatusCode::INTERNAL_SERVER_ERROR)
     }));
 
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let serve = tokio::spawn(async move {
-        serve_peer(
-            &receiver,
-            &Peer {
-                open_url: &format!("http://{addr}"),
-                valid_socket: |_| panic!("failed opens return no socket"),
-            },
+        let peer = Peer {
+            open_url: &open_url,
+            valid_socket: |_| panic!("failed opens return no socket"),
+        };
+        tokio::try_join!(
+            receiver.clone().serve_linear(linear),
+            serve_peer(&receiver, &peer)
         )
-        .await
     });
 
     wait_for_down(&state).await;
-    elapse_backoff(&serve, 60).await;
-
-    assert!(serve.await.unwrap().is_err());
-    assert!(opens.load(Ordering::Relaxed) > 1);
+    elapse_backoff(300, reopened.notified()).await;
+    let result = timeout(TEST_WAIT, http::client().unwrap().get(linear_url).send())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(state.sources()["linear"]["state"], "listening");
     assert_eq!(state.sources()["slack"]["state"], "down");
+    serve.abort();
     server.abort();
 }

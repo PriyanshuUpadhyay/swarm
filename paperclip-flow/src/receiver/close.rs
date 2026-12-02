@@ -52,6 +52,7 @@ pub(super) fn note(state: &Path, issue: &str, event: &Event, deadline: Instant) 
         if runfile::path(state, &run.run_id)? != path {
             return Err(invalid(INVALID_RUN_FILE));
         }
+
         let mut entry = needs::Entry::new(
             &run.issue_id,
             &run.run_id,

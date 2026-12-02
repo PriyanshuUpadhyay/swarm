@@ -1,4 +1,4 @@
-use super::{Event, EventResult, Source, linear::BAD_SIGNATURE_INTERVAL};
+use super::{BAD_SIGNATURE_INTERVAL, Event, EventResult, Source};
 use crate::invalid;
 use std::{
     collections::{HashMap, HashSet},

@@ -97,7 +97,7 @@ impl Trigger {
             .map_err(|_| Failure::Unknown)?;
         match body["status"].as_str() {
             Some("issue_created") => (),
-            Some("failed") => return Err(Failure::Refused),
+            Some("failed" | "test_received" | "skipped") => return Err(Failure::Refused),
             _ => return Err(Failure::Unknown),
         }
 

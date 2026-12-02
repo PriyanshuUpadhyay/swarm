@@ -87,6 +87,14 @@ fn issue(team: &str) -> Value {
     })
 }
 
+fn client(timeout: Duration) -> reqwest::Client {
+    reqwest::Client::builder()
+        .no_proxy()
+        .timeout(timeout)
+        .build()
+        .unwrap()
+}
+
 async fn deliver(url: &str, id: &str, body: &Value, secret: &str) -> reqwest::StatusCode {
     let body = body.to_string();
     let key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes());
@@ -95,11 +103,7 @@ async fn deliver(url: &str, id: &str, body: &Value, secret: &str) -> reqwest::St
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(1))
-        .build()
-        .unwrap()
+    client(Duration::from_secs(1))
         .post(url)
         .header("Linear-Delivery", id)
         .header("Linear-Signature", signature)

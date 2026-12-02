@@ -87,13 +87,17 @@ async fn slack_acks_envelopes_but_dedupes_events_and_wakes_once_per_thread() {
         message["thread_ts"] = json!(ROOT_TS);
         let reply = envelope("reply", "EvExample2", message.clone());
         message["user_team"] = json!("TOTHER");
-        let external = envelope("external", "EvExample3", message);
+        let external = envelope("external", "EvExample3", message.clone());
+        message.as_object_mut().unwrap().remove("user_team");
+        message["team"] = json!("TEXAMPLE");
+        let missing_sender_team = envelope("missing-team", "EvExample4", message);
 
         for (frame, id) in [
             (first, "first"),
             (retry, "retry"),
             (reply, "reply"),
             (external, "external"),
+            (missing_sender_team, "missing-team"),
         ] {
             ws.send(Message::Text(frame.to_string().into()))
                 .await
@@ -103,6 +107,7 @@ async fn slack_acks_envelopes_but_dedupes_events_and_wakes_once_per_thread() {
                 serde_json::from_str::<Value>(ack.to_text().unwrap()).unwrap(),
                 json!({"envelope_id":id})
             );
+
             let sources: Value = serde_json::from_slice(&fs::read(&source_path).unwrap()).unwrap();
             assert_eq!(sources["slack"]["state"], "listening");
             assert!(sources["slack"]["last_event_unix_secs"].is_u64());
@@ -150,7 +155,7 @@ async fn slack_acks_envelopes_but_dedupes_events_and_wakes_once_per_thread() {
         .unwrap();
 
     let events = state.events();
-    assert_eq!(events.len(), 5);
+    assert_eq!(events.len(), 6);
     assert_eq!(events[1]["result"], "run_started");
     assert_eq!(events[2]["result"], "duplicate");
     assert_eq!(events[2]["delivery_id"], "EvExample1");
@@ -159,6 +164,10 @@ async fn slack_acks_envelopes_but_dedupes_events_and_wakes_once_per_thread() {
     assert_eq!(events[3]["routine_run_id"], "slack-routine");
     assert_eq!(events[4]["result"], "filtered");
     assert_eq!(events[4]["filter"], "deny");
+    assert_eq!(events[5]["delivery_id"], "EvExample4");
+    assert_eq!(events[5]["result"], "filtered");
+    assert_eq!(events[5]["filter"], "deny");
+    assert!(events[5]["error"].is_string());
     assert!(
         !events
             .iter()

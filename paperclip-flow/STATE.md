@@ -39,6 +39,7 @@ them with no migration.
 | `stop-claims/<run_id>.json` | kill switch (wave 2); tests in wave 1 | wrapper, watchdog | A |
 | `watchdog.json` | watchdog | page | A |
 | `receiver.json` | the owner, by hand | receiver | C |
+| `receiver.lock` | receiver (one receiver for each state folder) | none | C |
 | `events.jsonl` | receiver | receiver, page | C |
 | `sources.json` | receiver | page | C |
 | `publish.lock` | wrapper | wrapper | stage 0, no change |
@@ -231,6 +232,11 @@ line. A reader skips an incomplete last line.
   refused our own credential), `down` (a known connection or listener failure).
 - `since_unix_secs` changes only when `state` changes. `last_event_unix_secs` is the last verified
   event, or null. A missing file means each source is `not_set_up`.
+- If the Linear listen port cannot open, only a source that is set up becomes `down`.
+- Slack connection failures show `down` while Slack retries. Back-off has a 5-minute limit; a
+  Slack `Retry-After` can extend it to 15 minutes. Slack retries do not stop Linear or the receiver.
+- A Slack message passes the sender check only when its `user_team` equals the configured
+  workspace. The receiver records a rejection in the event journal if `user_team` is missing.
 
 ## Page API in `swarm serve`
 

@@ -136,6 +136,8 @@ enum Source {
 }
 
 impl Source {
+    const ALL: [Self; 2] = [Self::Linear, Self::Slack];
+
     fn name(self) -> &'static str {
         match self {
             Self::Linear => "linear",
@@ -148,7 +150,7 @@ impl TryFrom<String> for Source {
     type Error = &'static str;
 
     fn try_from(name: String) -> Result<Self, Self::Error> {
-        [Self::Linear, Self::Slack]
+        Self::ALL
             .into_iter()
             .find(|source| source.name() == name)
             .ok_or("unknown event source")
@@ -350,6 +352,8 @@ fn token(token: Option<&str>) -> Option<&str> {
     token.filter(|token| !token.is_empty() && token.bytes().all(|byte| byte.is_ascii_graphic()))
 }
 
+const BAD_SIGNATURE_INTERVAL: Duration = Duration::from_secs(60);
+
 #[derive(Clone)]
 pub struct Receiver {
     config: Arc<Config>,
@@ -491,20 +495,27 @@ impl Receiver {
         let listener = match TcpListener::bind(self.config.listen).await {
             Ok(listener) => listener,
             Err(error) => {
-                self.report(
-                    Source::Linear,
-                    health::DOWN,
-                    Some("Linear listener bind failed"),
-                )
-                .await?;
+                if linear_settings(&self.config, &self.secrets).is_some() {
+                    self.report(
+                        Source::Linear,
+                        health::DOWN,
+                        Some("Linear listener bind failed"),
+                    )
+                    .await?;
+                }
                 return Err(error);
             }
         };
 
         let result = tokio::select! {
             result = async {
-                tokio::try_join!(self.clone().serve_linear(listener), self.serve_slack())
-                    .map(|_| ())
+                let slack = async {
+                    if let Err(error) = self.serve_slack().await {
+                        eprintln!("flow-receiver: could not start Slack ({})", error.kind());
+                    }
+                    Ok(())
+                };
+                tokio::try_join!(self.clone().serve_linear(listener), slack).map(|_| ())
             } => result,
             () = shutdown => Ok(()),
         };
@@ -550,7 +561,7 @@ impl Receiver {
         if next.is_some_and(|time| now < time) {
             return false;
         }
-        *next = Some(now + linear::BAD_SIGNATURE_INTERVAL);
+        *next = Some(now + BAD_SIGNATURE_INTERVAL);
         true
     }
 

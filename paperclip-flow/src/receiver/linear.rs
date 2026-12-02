@@ -13,7 +13,6 @@ use tokio::time::{Instant, timeout_at};
 const WEBHOOK_BUDGET: Duration = Duration::from_secs(4);
 const MAX_BYTES: usize = 1024 * 1024;
 const FRESHNESS_MS: u64 = 60_000;
-pub(super) const BAD_SIGNATURE_INTERVAL: Duration = Duration::from_secs(60);
 
 pub(super) async fn receive(State(receiver): State<Receiver>, request: Request) -> StatusCode {
     let Some((config, secret)) = linear_settings(&receiver.config, &receiver.secrets) else {
