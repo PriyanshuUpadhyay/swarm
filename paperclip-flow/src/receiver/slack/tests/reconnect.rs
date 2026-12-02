@@ -93,6 +93,7 @@ async fn slack_reports_down_and_retries_after_client_build_failure() {
         notify.notify_one();
         std::future::ready(StatusCode::INTERNAL_SERVER_ERROR)
     }));
+
     let mut first = true;
     let (server, serve) = start_reconnecting(app, configured(&state), move || {
         if std::mem::take(&mut first) {
@@ -206,8 +207,6 @@ async fn slack_reconnects_after_two_minutes_without_a_frame() {
 
 #[tokio::test]
 async fn slack_waits_for_retry_after_before_opening_again() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
     let state = StateDir::new();
     let receiver = configured(&state);
     let reopened = Arc::new(Notify::new());
@@ -226,18 +225,7 @@ async fn slack_waits_for_retry_after_before_opening_again() {
         }
     }));
 
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let serve = tokio::spawn(async move {
-        serve_peer(
-            &receiver,
-            &Peer {
-                open_url: &format!("http://{addr}"),
-                valid_socket: |_| panic!("failed opens return no socket"),
-            },
-            http::client,
-        )
-        .await
-    });
+    let (server, serve) = start_reconnecting(app, receiver, http::client).await;
 
     wait_for_state(&state, "down").await;
     elapse_backoff(1, reopened.notified()).await;

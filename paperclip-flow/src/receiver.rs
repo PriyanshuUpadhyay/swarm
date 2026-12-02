@@ -502,6 +502,7 @@ impl Receiver {
                         Some("Linear listener bind failed"),
                     )
                     .await?;
+
                     return Err(error);
                 }
             }
@@ -514,7 +515,10 @@ impl Receiver {
                 let linear = async {
                     match listener {
                         Some(listener) => self.clone().serve_linear(listener).await,
-                        None => std::future::pending().await,
+                        None => {
+                            self.events.closed().await;
+                            Err(invalid("receiver writer stopped"))
+                        }
                     }
                 };
                 tokio::try_join!(linear, self.serve_slack()).map(|_| ())

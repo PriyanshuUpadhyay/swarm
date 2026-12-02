@@ -78,10 +78,12 @@ async fn serve_peer(
         if client.is_none() {
             client = make_client().ok();
         }
+
         let result = match &client {
             Some(client) => run_once(receiver, config, token, client, peer).await,
             None => report_session(receiver, Err(SessionError::Client)).await,
         };
+
         let retry_after = match result {
             Err(SessionError::RateLimited(delay)) => delay,
             Err(SessionError::State(error)) => {
@@ -91,6 +93,7 @@ async fn serve_peer(
                 );
                 Duration::ZERO
             }
+
             Ok(())
             | Err(
                 SessionError::TokenRefused

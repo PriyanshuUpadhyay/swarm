@@ -44,6 +44,32 @@ fn envelope(id: &str, event_id: &str, event: Value) -> Value {
 }
 
 #[tokio::test]
+async fn slack_only_receiver_stops_after_the_writer_fails() {
+    let state = StateDir::new();
+    fs::write(
+        state.path().join("receiver.json"),
+        include_bytes!("../../../tests/fixtures/state/receiver.json"),
+    )
+    .unwrap();
+    let receiver = Receiver::open(state.path(), || Ok(Credentials::default())).unwrap();
+    fs::create_dir(state.path().join("events.jsonl")).unwrap();
+
+    // Send the Slack event at the writer boundary so the test needs no Slack connection.
+    let deadline = Instant::now() + Duration::from_millis(800);
+    let deliver = receiver.clone();
+    let event = Event::new(Source::Slack, Some("EvExample1".into()), now_ms());
+    let (recorded, served) = tokio::join!(
+        timeout_at(deadline, deliver.submit(event, deadline)),
+        timeout_at(deadline, receiver.serve(std::future::pending())),
+    );
+
+    assert!(recorded.unwrap().is_err());
+    let result = served.expect("receiver remained up without its writer");
+    assert!(result.is_err());
+    assert_eq!(state.sources()["linear"]["state"], "not_set_up");
+}
+
+#[tokio::test]
 async fn slack_acks_envelopes_but_dedupes_events_and_wakes_once_per_thread() {
     let socket_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let ws_addr = socket_listener.local_addr().unwrap();
