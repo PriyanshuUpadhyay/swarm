@@ -77,6 +77,11 @@ export class App {
    *  followed the open chat yet; the first follow replaces the URL and later ones push. */
   urlChat = typeof location === "undefined" ? null : chatFromPath(location.pathname);
   surface: View["surface"] = typeof location !== "undefined" && location.pathname === FLOW_PATH ? "flow" : "chats";
+
+  shownChat() {
+    return this.surface === "chats" ? this.openId : null;
+  }
+
   urlFollowed = false;
   /** Bumped by each move between chats, so a slow workspace step does not undo a newer one. */
   navSeq = 0;
@@ -259,7 +264,7 @@ export class App {
     return this.navigation.closeTab(key);
   }
 
-  openChat(sessionId: string, e?: KeyboardEvent, opts: { write?: boolean; history?: boolean } = {}) {
+  openChat(sessionId: string, e?: KeyboardEvent, opts: Parameters<AppNavigation["openChat"]>[2] = {}) {
     return this.navigation.openChat(sessionId, e, opts);
   }
 

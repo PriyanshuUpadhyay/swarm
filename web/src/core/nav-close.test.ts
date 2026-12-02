@@ -122,6 +122,19 @@ describe("closing tabs", () => {
     }
   });
 
+  it("finishes an explicit close queued before Flow opened", async () => {
+    const first = deferred();
+    const { app, writes } = harness({ beforeClose: () => first.promise });
+    const closing = [app.closeTab("older"), app.closeTab("next")];
+    app.navigation.showFlow();
+    first.resolve();
+    await Promise.all(closing);
+
+    expect(writes.flatMap((op) => op.op === "close_tab" ? [op.chat] : [])).toEqual(["older", "next"]);
+    expect(app.surface).toBe("flow");
+    expect(app.openId).toBe("open");
+  });
+
   it("leaves the nav sequence unchanged when a background tab closes", async () => {
     const { app } = harness();
     const seq = app.navSeq;
@@ -131,8 +144,9 @@ describe("closing tabs", () => {
     expect(app.closedTabs).toEqual(["older"]);
   });
 
-  it("closes the failed start on screen, not the composer hidden behind it", async () => {
-    const { app } = harness();
+  it("closes a failed start then the composer, without closing the chat behind Flow", async () => {
+    const { app, writes } = harness();
+    app.navigation.showFlow();
     const start = { id: "s1", cwd: workspace, place: { kind: "here" as const }, from: workspace, title: "New chat", prompt: "", run: { role: "chat", run: null }, steps: [], workspace: null, branch: null, setup: null, error: "failed", queued: [], draft: "" };
     const composer = { cwd: workspace, place: { kind: "here" as const }, text: "Kept", run: null, seq: 1, nav: app.navSeq };
     app.newChat.state = { composer, unsent: "", starts: { s1: start }, viewing: { id: "s1", nav: app.navSeq } };
@@ -140,6 +154,12 @@ describe("closing tabs", () => {
     await app.closeTab();
     expect(app.newChat.state.starts).toEqual({});
     expect(app.newChat.composing()?.text).toBe("Kept");
+
+    await app.closeTab();
+    expect(app.newChat.composing()).toBeNull();
+    expect(app.surface).toBe("flow");
+    expect(app.openId).toBe("open");
+    expect(writes).toEqual([]);
   });
 
   it("does not add a refused close to the reopen list", async () => {

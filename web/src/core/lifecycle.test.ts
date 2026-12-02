@@ -180,16 +180,35 @@ describe("chats", () => {
   });
 
   it("stays on the chat the owner moved to when a resume ends", async () => {
-    let done: (v: unknown) => void = () => {};
-    const { life, calls } = fakeApp(() => new Promise((r) => (done = r)));
-    const app = (life as unknown as { app: { openId: string; refresh: () => Promise<void> } }).app;
-    app.openId = "chat-1";
-    const run = life.switchModel("chat-1", "claude", "sonnet", null, null, "resume");
+    const app = new App(new Api("test"));
+    vi.spyOn(app.api, "post").mockResolvedValue({ session: "chat-1" });
     // The owner opens chat-2 while the list reloads, after the server answered.
-    app.refresh = async () => void (app.openId = "chat-2");
-    done({ session: "chat-1" });
-    await run;
-    expect(calls).not.toContain("open chat-1");
+    vi.spyOn(app, "refresh").mockImplementation(async () => void (app.openId = "chat-2"));
+    app.openId = "chat-1";
+
+    expect(await app.life.switchModel("chat-1", "claude", "sonnet", null, null, "resume")).toBe(true);
+    expect(app.openId).toBe("chat-2");
+  });
+
+  it("opens the continued chat behind Flow without returning to the old chat on Back", async () => {
+    const app = new App(new Api("test"));
+    app.snapshot = { version: 1, agents: {}, sessions: [session({ id: "old" }), session({ id: "next" })] };
+    app.restored = true;
+    app.openId = "old";
+    let done!: (value: { session: string }) => void;
+    vi.spyOn(app.api, "post").mockImplementation(() => new Promise((resolve) => { done = resolve; }));
+    vi.spyOn(app, "refresh").mockResolvedValue(undefined);
+
+    const handoff = app.life.switchModel("old", "codex", "gpt-5", null);
+    app.navigation.showFlow();
+    done({ session: "next" });
+    expect(await handoff).toBe(true);
+    expect(app.surface).toBe("flow");
+    expect(app.openId).toBe("next");
+
+    app.navigation.followHistory("/chat/old");
+    expect(app.surface).toBe("chats");
+    expect(app.openId).toBe("next");
   });
 
   it("records the carry, so the progress lists only the steps that run", () => {

@@ -309,7 +309,9 @@ export class Lifecycle {
       this.set({ handoffs: rest, ...(this.state.switchModel === old ? { switchModel: null } : {}) });
       await this.app.refresh();
       // The owner may have left the chat during the handoff or the refresh.
-      if (this.state.switchModel === null && this.app.actions.shownChat() === old) this.app.openChat(done.session);
+      if (this.state.switchModel === null && this.app.openId === old) {
+        this.app.openChat(done.session, undefined, { keepSurface: true });
+      }
       return true;
     } catch (err) {
       const cancelled = err instanceof ApiError && err.message === "model switch cancelled";

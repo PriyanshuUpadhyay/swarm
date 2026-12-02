@@ -108,10 +108,6 @@ export class AppActions {
     this.ask({ title: "Rename project", value: title, save: (name) => void this.app.navigation.choose({ op: "rename_project", project: path, name }) });
   }
 
-  shownChat(): string | null {
-    return this.app.surface === "chats" ? this.app.openId : null;
-  }
-
   /** The palette's item order: actions, chat actions, workspaces, chats, agents
    *  (PaletteItems.build). Pure in the view, so the palette can memoize it on the view. */
   paletteItems(): PaletteItem[] {
@@ -119,7 +115,7 @@ export class AppActions {
       .list()
       .filter((c) => c.palette !== false)
       .map((c) => ({ id: `action:${c.id}`, title: c.title, group: "action", shortcut: c.chord, disabledReason: c.phase ? `Comes in ${c.phase}` : c.disabledReason?.() ?? (c.when && !c.when() ? "Unavailable in this view" : null), run: () => { this.app.registry.run(c.id); } }));
-    const open = this.shownChat();
+    const open = this.app.shownChat();
     const chatAction = (id: string, title: string, run: (() => void) | string): PaletteItem => ({
       id: `chatAction:${id}`,
       title,
@@ -193,7 +189,7 @@ export class AppActions {
       when: () => !this.app.paletteOpen && inTree(),
       run,
     });
-    const chat = () => this.shownChat() !== null;
+    const chat = () => this.app.shownChat() !== null;
     const cmds: Command[] = [
       { id: "chat.compose", title: "New Chat…", chord: "Meta+N", run: () => this.app.newChat.open() },
       {
@@ -235,7 +231,7 @@ export class AppActions {
         title: "Stop the Chair",
         chord: "Meta+.",
         when: () => {
-          const session = this.shownChat();
+          const session = this.app.shownChat();
           return session !== null && !this.app.composing.chair(session).unreachable;
         },
         run: () => void this.app.composing.interrupt(this.app.openId!),

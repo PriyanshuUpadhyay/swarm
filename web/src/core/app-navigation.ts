@@ -1,16 +1,16 @@
 import { ApiError } from "./api";
+import { AppTabs } from "./app-tabs";
 import { measure, type PerfKind } from "./perf";
 import { chatFromPath, chatPath, FLOW_PATH, resolveChat, shortId } from "./route";
-import { chatRows, currentRow, navRows, shareTree, workspaceOf, workspaceRow, workspaceSection, type ChoiceOp, type Tab, type Tabs } from "./nav";
+import { chatRows, currentRow, navRows, shareTree, workspaceOf, workspaceRow, workspaceSection, type ChoiceOp, type Tabs } from "./nav";
 import { message, markable } from "./app-types";
 import type { App } from "./app";
-
-const CLOSE_READ_TIMEOUT_MS = 5_000;
 
 type NavRead = { workspace: string; writeSeq: number; navSeq: number };
 
 export class AppNavigation {
-  private closes: Promise<void> = Promise.resolve();
+  private readonly tabActions: AppTabs;
+  private replacedBehindFlow: string | null = null;
   private keyboardFollow: { session: string; row: string } | null = null;
   // A fresh strip can still list an archived chat until the server prunes it.
   private leftChat: string | null = null;
@@ -18,7 +18,9 @@ export class AppNavigation {
    *  tests run with no DOM. */
   focusOpened: (session: string, byKey: boolean, current: () => boolean) => void = () => {};
 
-  constructor(private readonly app: App) {}
+  constructor(private readonly app: App) {
+    this.tabActions = new AppTabs(app);
+  }
 
   stopKeyboardFollow() {
     this.keyboardFollow = null;
@@ -43,6 +45,15 @@ export class AppNavigation {
     if (path === FLOW_PATH) return this.showFlow();
 
     const wasFlow = this.app.surface === "flow";
+    if (wasFlow && id && id === this.replacedBehindFlow) {
+      this.replacedBehindFlow = null;
+      this.app.surface = "chats";
+      // Back landed on the previous tab's entry. Keep this position in history.
+      if (typeof history !== "undefined") history.replaceState(history.state, "", chatPath(this.app.openId) + location.search);
+      this.app.notify();
+      return;
+    }
+
     // A root entry can be the workspace landing, not just Home.
     if (wasFlow && !id && this.app.openId) return this.showHome();
     this.app.surface = "chats";
@@ -54,6 +65,7 @@ export class AppNavigation {
 
   /** Flow is not a tab or a saved sidebar selection. */
   showFlow() {
+    if (this.app.surface !== "flow") this.replacedBehindFlow = null;
     this.app.navSeq++;
     this.app.surface = "flow";
     this.app.urlFollowed = true;
@@ -238,102 +250,36 @@ export class AppNavigation {
     return chatRows(this.app.tree).find((r) => r.selection?.chat === session)?.title ?? this.app.tabs?.tabs.find((t) => t.session === session)?.title ?? shortId(session, this.app.chatIds());
   }
 
-  // ---- tabs ----
-
-  stripTabs(): Tab[] {
-    return (this.app.tabs?.workspace === this.app.workspace ? this.app.tabs?.tabs : null)?.filter((t) => t.pending === null) ?? [];
-  }
-
-  /** ⌘1-8 pick a tab by strip order; ⌘9 picks the last. */
   pickChat(n: number, e?: KeyboardEvent) {
-    const tabs = this.stripTabs();
-    const tab = n === 9 ? tabs[tabs.length - 1] : tabs[n - 1];
-    if (tab && tab.session !== this.app.openId) this.openChat(tab.session, e);
+    this.tabActions.pickChat(n, e);
   }
 
-  /** ⇧⌘] / ⇧⌘[ step through the tabs, wrapping (PaneSearch.step). */
   stepChat(delta: number, e?: KeyboardEvent) {
-    const tabs = this.stripTabs();
-    if (!tabs.length) return;
-    const i = tabs.findIndex((t) => t.session === this.app.openId);
-    const next = i < 0 ? (delta < 0 ? tabs.length - 1 : 0) : (i + (delta % tabs.length) + tabs.length) % tabs.length;
-    if (tabs[next].session !== this.app.openId) this.openChat(tabs[next].session, e);
+    this.tabActions.stepChat(delta, e);
   }
 
-  /** Records a successful archive beside closed tabs, with the same restore action for Undo. */
   rememberArchived(sessions: string[]) {
-    this.app.closedTabs = [...this.app.closedTabs.filter((session) => !sessions.includes(session)), ...sessions];
-    this.app.notice(sessions.length === 1 ? "Chat archived." : "Chats archived.", false, {
-      label: "Undo", run: () => { for (const session of sessions) this.app.unarchive(session); },
-    });
+    this.tabActions.rememberArchived(sessions);
   }
 
-  /** ⇧⌘T reopens the last closed tab, as a browser does. A chat archived since its tab closed
-   *  is unarchived. With no closed tab, the archived chats list opens. */
   reopenTab() {
-    const session = this.app.closedTabs.pop();
-    if (!session) return this.app.life.openClosed();
-    if (this.app.listsChat(session)) return this.openChat(session);
-    this.app.sidebar.unarchive(session);
+    this.tabActions.reopenTab();
   }
 
-  /** ⌃Tab / ⌃⇧Tab go back and forth in the workspace's tab history. Cycling keeps the history
-   *  order, or repeated presses would only toggle two chats. */
   stepRecent(delta: number, e?: KeyboardEvent) {
-    const strip = this.app.tabs?.workspace === this.app.workspace ? this.app.tabs : null;
-    const key = delta < 0 ? strip?.previousRecent : strip?.nextRecent;
-    const tab = strip?.tabs.find((t) => t.id === key && t.pending === null);
-    if (tab && tab.session !== this.app.openId) this.openChat(tab.session, e, { history: false });
+    this.tabActions.stepRecent(delta, e);
   }
 
-  /** ⌘W and a tab's ×. Closing the open tab shows the chat the server picks, else the landing.
-   *  While a start or the composer is on screen, ⌘W acts on it, and never on the chat behind it.
-   *  Flow has no tab to close. */
-  closeTab(key?: string): Promise<void> {
-    if (this.app.surface === "flow" || this.app.life.state.confirm) return Promise.resolve();
-    // A start's view draws over a hidden composer, so the start on screen goes first.
-    const start = key ? null : this.app.newChat.shown();
-    if (start) {
-      if (start.error) this.app.newChat.dismiss(start.id);
-      return Promise.resolve();
-    }
-    const composer = key ? null : this.app.newChat.composing();
-    if (composer) {
-      this.app.newChat.close(composer.text);
-      return Promise.resolve();
-    }
-    const run = this.closes.then(() => this.closeTabNow(key));
-    this.closes = run.catch(() => {});
-    return run;
+  closeTab(key?: string) {
+    return this.tabActions.closeTab(key);
   }
 
-  private async closeTabNow(key?: string) {
-    if (this.app.surface === "flow") return;
-    const workspace = this.app.workspace;
-    const tab = this.stripTabs().find((t) => (key ? t.id === key : t.session === this.app.openId));
-    if (!workspace || !tab?.canHide) return;
-    const closed = () => { this.app.closedTabs = [...this.app.closedTabs.filter((s) => s !== tab.session), tab.session]; };
-    const wasOpen = tab.session === this.app.openId;
-    const seq = wasOpen ? ++this.app.navSeq : this.app.navSeq;
-    if (!(await this.choose({ op: "close_tab", workspace, chat: tab.id }))) return;
-    closed();
-    if (!wasOpen) return;
-    let next: Tabs | null = null;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      next = await Promise.race([
-        this.app.api.tabs(workspace).then((tabs) => tabs.view),
-        // A stalled strip read must release the close queue.
-        new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), CLOSE_READ_TIMEOUT_MS); }),
-      ]);
-    } catch {
-      // The landing shows.
-    } finally {
-      clearTimeout(timer);
-    }
-    if (seq !== this.app.navSeq) return;
+  finishTabClose(workspace: string, session: string, seq: number, next: Tabs | null) {
+    const keepSurface = this.app.surface === "flow" && this.app.openId === session && this.app.workspace === workspace;
+    if (seq !== this.app.navSeq && !keepSurface) return;
     if (next) this.app.tabs = next;
-    if (next?.selectedChat) return this.openChat(next.selectedChat);
+    if (next?.selectedChat) return this.openChat(next.selectedChat, undefined, { keepSurface });
+    if (keepSurface) this.replacedBehindFlow ??= session;
     this.app.panes.leavePanes("");
     this.app.openId = null;
     this.app.notify();
@@ -343,8 +289,10 @@ export class AppNavigation {
    *  shows it (a restore at start); `history: false` keeps the tab history order (⌃Tab). */
   openChat(sessionId: string, e?: KeyboardEvent, opts: { write?: boolean; history?: boolean; keepSurface?: boolean } = {}) {
     if (!opts.keepSurface) this.app.surface = "chats";
+    const hidden = this.app.surface === "flow";
+    if (hidden && this.app.openId !== sessionId) this.replacedBehindFlow ??= this.app.openId;
     if (this.leftChat === sessionId) this.leftChat = null;
-    const seq = ++this.app.navSeq;
+    const seq = hidden ? this.app.navSeq : ++this.app.navSeq;
     const kind: PerfKind = this.app.lru.includes(sessionId) ? "switch" : "open";
     if (this.app.openId !== sessionId) this.app.panes.leavePanes(sessionId);
     this.app.openId = sessionId;
