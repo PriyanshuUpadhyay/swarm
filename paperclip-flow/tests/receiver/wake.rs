@@ -162,17 +162,26 @@ async fn incomplete_wake_stays_parked_until_a_verified_resolution() {
 
     let resolve = || {
         let dir = state.path().to_path_buf();
-        let id = id.clone();
         tokio::task::spawn_blocking(move || {
-            paperclip_flow::resolve::request(&dir, &id, paperclip_flow::resolve::Choice::NoRun)
+            std::process::Command::new(env!("CARGO_BIN_EXE_flow-watchdog"))
+                .arg("--state-dir")
+                .arg(dir)
+                .args(["resolve", "linear", DELIVERY, "no-run"])
+                .output()
+                .unwrap()
         })
     };
-    assert!(resolve().await.unwrap().is_err());
+    assert!(!resolve().await.unwrap().status.success());
     let requests = state.path().join("wake-resolutions");
     assert!(!requests.exists());
 
     rows.lock().unwrap().clear();
-    resolve().await.unwrap().unwrap();
+    let accepted = resolve().await.unwrap();
+    assert!(
+        accepted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&accepted.stderr)
+    );
     let request = requests.join(format!("linear-{DELIVERY}.json"));
     let retry = fs::read(&request).unwrap();
 

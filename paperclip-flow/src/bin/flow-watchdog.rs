@@ -3,6 +3,7 @@ use paperclip_flow::{
     group::{self, StopError},
     killswitch, needs,
     paperclip::{BOARD_KEY_ENV, Client, path_id},
+    resolve::{self, Choice},
     runfile::{self, LockedRun, Outcome, Settlement, field, unix_secs},
 };
 use std::{
@@ -30,6 +31,11 @@ enum Action {
     List,
     Stop,
     TurnOn,
+    Resolve {
+        source: String,
+        delivery_id: String,
+        choice: Choice,
+    },
     Free {
         issue: String,
         api_url: String,
@@ -59,7 +65,7 @@ fn main() -> ExitCode {
 
 fn usage() -> String {
     format!(
-        "usage: flow-watchdog {STATE_DIR} DIR <{RUN} [{TICK_SECS} N] | {ONCE} | {LIST} | stop | turn-on | {FREE} ISSUE_ID {API_URL} URL {AGENT_ID} ID>"
+        "usage: flow-watchdog {STATE_DIR} DIR <{RUN} [{TICK_SECS} N] | {ONCE} | {LIST} | stop | turn-on | resolve SOURCE DELIVERY_ID (no-run | run-started) | {FREE} ISSUE_ID {API_URL} URL {AGENT_ID} ID>"
     )
 }
 
@@ -86,6 +92,15 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Option<(PathBuf, Action)> 
         LIST => Action::List,
         "stop" => Action::Stop,
         "turn-on" => Action::TurnOn,
+        "resolve" => Action::Resolve {
+            source: args.next()?.into_string().ok()?,
+            delivery_id: args.next()?.into_string().ok()?,
+            choice: match args.next()?.to_str()? {
+                "no-run" => Choice::NoRun,
+                "run-started" => Choice::RunStarted,
+                _ => return None,
+            },
+        },
         FREE => {
             let issue = args.next()?.into_string().ok()?;
             let (mut api_url, mut agent) = (None, None);
@@ -126,6 +141,14 @@ fn run(state: &Path, action: Action) -> io::Result<()> {
             Ok(())
         }
         Action::TurnOn => killswitch::turn_on(state).map_err(io::Error::other),
+        Action::Resolve {
+            source,
+            delivery_id,
+            choice,
+        } => {
+            let id = format!("{source}:{delivery_id}:{}", needs::WAKE_UNKNOWN);
+            resolve::request(state, &id, choice).map_err(io::Error::other)
+        }
         Action::List => {
             for entry in needs::list(state)? {
                 println!("{entry}");
