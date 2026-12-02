@@ -10,8 +10,13 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_RESPONSE: usize = 4 * 1024 * 1024;
 const RUN_ID_HEADER: &str = "X-Paperclip-Run-Id";
 const ISSUE_ID: &str = "issueId";
+
 const CONTENT_LENGTH: &str = "Content-Length";
 const HTTP_PORT: u16 = 80;
+
+pub fn admission_deadline() -> Instant {
+    Instant::now() + TIMEOUT
+}
 
 pub const BOARD_KEY_ENV: &str = "FLOW_BOARD_KEY";
 
@@ -20,7 +25,6 @@ pub mod adapter_env {
     pub const API_KEY: &str = "PAPERCLIP_API_KEY";
     pub const RUN_ID: &str = "PAPERCLIP_RUN_ID";
     pub const AGENT_ID: &str = "PAPERCLIP_AGENT_ID";
-    pub const TASK_ID: &str = "PAPERCLIP_TASK_ID";
 }
 
 pub mod issue {
@@ -91,6 +95,17 @@ impl Client {
         body: Option<&Value>,
         headers: &[(&str, &str)],
     ) -> io::Result<Response> {
+        self.request_until(method, path, body, headers, Instant::now() + TIMEOUT)
+    }
+
+    fn request_until(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+        headers: &[(&str, &str)],
+        deadline: Instant,
+    ) -> io::Result<Response> {
         if !method.bytes().all(|byte| byte.is_ascii_uppercase())
             || method.is_empty()
             || !path.starts_with("/api/")
@@ -126,7 +141,6 @@ impl Client {
         }
         request.push_str("\r\n");
 
-        let deadline = Instant::now() + TIMEOUT;
         let mut stream = TcpStream::connect_timeout(&self.address, time_left(deadline)?)?;
         for mut part in [request.as_bytes(), body.as_slice()] {
             while !part.is_empty() {
@@ -142,18 +156,39 @@ impl Client {
     }
 
     pub fn issue_for_run(&self, run_id: &str) -> io::Result<String> {
+        self.issue_for_run_until(run_id, Instant::now() + TIMEOUT)
+    }
+
+    pub fn issue_for_run_until(&self, run_id: &str, deadline: Instant) -> io::Result<String> {
         let run = self
-            .request(
+            .request_until(
                 "GET",
                 &format!("/api/heartbeat-runs/{}", path_id(run_id)?),
                 None,
                 &[],
+                deadline,
             )?
             .require_success()?;
         let id = run[ISSUE_ID]
             .as_str()
             .or_else(|| run["contextSnapshot"][ISSUE_ID].as_str());
         path_id(id.ok_or_else(|| invalid("Paperclip run has no issue ID"))?).map(str::to_owned)
+    }
+
+    pub fn read_issue_until(&self, issue_id: &str, deadline: Instant) -> io::Result<Value> {
+        let issue = self
+            .request_until(
+                "GET",
+                &format!("/api/issues/{}", path_id(issue_id)?),
+                None,
+                &[],
+                deadline,
+            )?
+            .require_success()?;
+        if issue["id"] != issue_id {
+            return Err(invalid("Paperclip issue ID did not match"));
+        }
+        Ok(issue)
     }
 
     pub fn set_status(&self, issue_id: &str, status: &str) -> io::Result<()> {

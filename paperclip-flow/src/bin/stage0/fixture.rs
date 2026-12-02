@@ -193,6 +193,7 @@ pub(super) struct Fixture {
     bin: PathBuf,
     agent_bin: PathBuf,
     company: String,
+    project: String,
     pub(super) board: Client,
 }
 
@@ -212,6 +213,26 @@ impl Fixture {
 
         let company = text(&company, "id")?;
         path_id(&company)?;
+        let project = send(
+            &board,
+            "POST",
+            &format!("/api/companies/{company}/projects"),
+            json!({"name": "Stage 0 scratch", "workspace": {
+                "name": "Stage 0 local workspace", "cwd": scratch, "isPrimary": true,
+            }}),
+        )?;
+        let project = text(&project, "id")?;
+        path_id(&project)?;
+
+        fs::write(
+            scratch.join("config.json"),
+            json!({
+                "project_id": project, "repo": "example/stage0-scratch", "base_branch": "main",
+                "paperclip_web_url": api_url(settings.api_port),
+            })
+            .to_string(),
+        )?;
+
         let agent_bin = env::current_exe()?;
         let bin = agent_bin
             .parent()
@@ -224,6 +245,7 @@ impl Fixture {
             bin,
             agent_bin,
             company,
+            project,
             board,
         })
     }
@@ -266,7 +288,7 @@ impl Fixture {
             &self.board,
             "POST",
             &format!("{}/issues", self.scope()),
-            json!({"title":title,(issue::STATUS):issue::TODO,"assigneeAgentId":agent}),
+            json!({"title":title,(issue::STATUS):issue::TODO,"assigneeAgentId":agent,"projectId":self.project}),
         )?;
         text(&issue, "id")
     }
@@ -308,22 +330,32 @@ impl Fixture {
         ))
     }
 
-    pub(super) fn needs(&self, issue: &str, run: &str) -> Result<bool> {
+    pub(super) fn needs(&self, issue: &str, run: &str, kind: Option<&str>) -> Result<bool> {
         let output = Command::new(self.bin.join("flow-watchdog"))
             .env_clear()
             .arg(cli::STATE_DIR)
             .arg(&self.scratch)
             .arg(cli::LIST)
             .output()?;
+
         check(output.status.success(), "flow-watchdog list failed")?;
-        let rows = String::from_utf8_lossy(&output.stdout);
-        let found = rows
-            .lines()
-            .any(|row| row.contains(issue) && row.contains(run));
-        if found {
-            log(format!("flow-watchdog list: {rows}"))?;
+        let rows = std::str::from_utf8(&output.stdout).map_err(io::Error::other)?;
+
+        for line in rows.lines() {
+            let row: Value = serde_json::from_str(line).map_err(io::Error::other)?;
+            if row["issue_id"] == issue
+                && row["run_id"] == run
+                && kind.is_none_or(|kind| row["kind"] == kind)
+            {
+                log(format!("flow-watchdog list: {row}"))?;
+                return Ok(true);
+            }
         }
-        Ok(found)
+        Ok(false)
+    }
+
+    pub(super) fn settled(&self, run: &str) -> Result<Option<Value>> {
+        runfile::read_settled(&runfile::path(&self.scratch, run)?)
     }
 
     pub(super) fn starts(&self, run: &str) -> Result<usize> {
@@ -405,14 +437,20 @@ impl Fixture {
         for entry in entries {
             let run = entry.and_then(|entry| {
                 let path = entry.path();
-                if runfile::is_active(&path) || runfile::is_settled(&path) {
-                    RunFile::read(&path).map(Some)
-                } else {
-                    Ok(None)
+                if !runfile::is_active(&path) {
+                    return Ok(None);
                 }
+
+                let guard = runfile::LockedRun::acquire(path)?;
+                if guard.settled()?.is_some() {
+                    return Ok(None);
+                }
+                Ok(guard
+                    .verified_active(&self.scratch)?
+                    .map(|(run, _)| (run, guard)))
             });
 
-            let run = match run {
+            let (run, _guard) = match run {
                 Ok(Some(run)) => run,
                 Ok(None) => continue,
                 Err(e) => {

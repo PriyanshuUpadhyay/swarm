@@ -1,32 +1,31 @@
+#[path = "wrap/commands.rs"]
+mod commands;
+
+use commands::{
+    EXEC_GATED, active_record, apply_stop_claim, describe_exit, exec_gated, find_member, open_gate,
+    run_commands, spawn_gated, spawn_unless_stopped, stop_and_reap,
+};
 use paperclip_flow::{
     cli::{COMMAND_START, PUBLISH, STATE_DIR, TIME_LIMIT_SECS, is_help},
-    group, lock, needs,
-    paperclip::{BOARD_KEY_ENV, Client, adapter_env, issue, path_id},
-    runfile::{RunFile, unix_secs},
+    group, needs,
+    paperclip::{BOARD_KEY_ENV, Client, adapter_env, admission_deadline, issue, path_id},
+    runfile::{self, Config, LockedRun, Outcome, RunFile, RunInfo, Settlement, field, unix_secs},
 };
+use serde_json::{Value, json};
 use std::{
     env,
-    ffi::{OsStr, OsString},
-    fs::{self, File},
-    io::{self, Write},
-    os::{
-        fd::AsRawFd,
-        unix::{
-            net::UnixStream,
-            process::{CommandExt, ExitStatusExt},
-        },
-    },
+    ffi::OsString,
+    fs, io,
     path::{Path, PathBuf},
-    process::{Child, Command, ExitCode, ExitStatus},
+    process::{Child, ExitCode},
+    thread,
     time::{Duration, Instant},
 };
 
-const EXEC_GATED: &str = "--exec-gated";
-const GATE_FD: i32 = 3;
-const GATE_OPEN: u8 = b'1';
-const CANNOT_EXECUTE: u8 = 127;
-const STEP: Duration = Duration::from_millis(100);
 const GROUP_NOT_STOPPED: &str = "wrapper could not stop the process group; processes may remain";
+const PROGRAM: &str = "flow-wrap";
+const RUN_ALREADY_RECORDED: &str = "a record for this run already exists";
+const STORE_FAILED: &str = "run file write failed";
 
 struct Args {
     state: PathBuf,
@@ -111,59 +110,93 @@ fn required(name: &'static str) -> io::Result<String> {
 
 struct Run {
     api: Client,
-    api_url: String,
     issue_id: String,
     agent_id: String,
-    run_id: String,
+    info: RunInfo,
 }
 
 impl Run {
-    fn connect(state: &Path) -> io::Result<Self> {
-        let api_url = required(adapter_env::API_URL)?;
-        let key = required(adapter_env::API_KEY)?;
+    fn connect(state: &Path) -> io::Result<Option<Self>> {
         let run_id = required(adapter_env::RUN_ID)?;
-        let agent_id = required(adapter_env::AGENT_ID)?;
         path_id(&run_id)?;
-        path_id(&agent_id)?;
-        let api = Client::new(&api_url, Some(&key), Some(&run_id))?;
-
-        let issue_id = match env::var(adapter_env::TASK_ID) {
-            Ok(value) => path_id(&value)?.to_owned(),
-            Err(env::VarError::NotPresent) => api.issue_for_run(&run_id).map_err(|_| {
-                needs::append_or_report(
-                    "flow-wrap",
-                    state,
-                    "",
-                    &run_id,
-                    "api_failed",
-                    "Paperclip run lookup failed; the issue ID is unknown",
-                );
-                io::Error::other("Paperclip run lookup failed")
-            })?,
-
-            Err(env::VarError::NotUnicode(_)) => {
-                return Err(io::Error::other(format!(
-                    "{} is invalid",
-                    adapter_env::TASK_ID
-                )));
-            }
+        let mut info = RunInfo {
+            run_id,
+            issue_id: None,
+            agent_id: required(adapter_env::AGENT_ID)
+                .ok()
+                .filter(|id| path_id(id).is_ok()),
+            api_url: None,
+            issue_key: None,
+            issue_title: None,
+            project_id: None,
+            config: Config::read(state).ok(),
+            start_unix_secs: unix_secs(),
         };
 
-        Ok(Self {
+        let url = required(adapter_env::API_URL).ok();
+        info.api_url = url.filter(|url| Client::new(url, None, None).is_ok());
+        let api = info.api_url.as_deref().and_then(|url| {
+            let key = required(adapter_env::API_KEY).ok()?;
+            Client::new(url, Some(&key), Some(&info.run_id)).ok()
+        });
+        let Some(api) = api else {
+            return refuse(
+                state,
+                &info,
+                "api_failed",
+                "Paperclip run connection is invalid",
+            );
+        };
+
+        let deadline = admission_deadline();
+        let Ok(issue_id) = api.issue_for_run_until(&info.run_id, deadline) else {
+            return refuse(state, &info, "api_failed", "Paperclip run lookup failed");
+        };
+        info.issue_id = Some(issue_id.clone());
+
+        let Ok(issue) = api.read_issue_until(&issue_id, deadline) else {
+            return refuse(state, &info, "api_failed", "Paperclip issue lookup failed");
+        };
+
+        info.issue_key = issue["identifier"].as_str().map(str::to_owned);
+        info.issue_title = issue["title"].as_str().map(str::to_owned);
+        info.project_id = issue["projectId"].as_str().map(str::to_owned);
+
+        let Some(config) = &info.config else {
+            return refuse(
+                state,
+                &info,
+                "no_project",
+                "Flow configuration is missing or invalid",
+            );
+        };
+
+        match info.project_id.as_deref() {
+            None | Some("") => return refuse(state, &info, "no_project", "issue has no project"),
+            Some(id) if id != config.project_id => {
+                return refuse(
+                    state,
+                    &info,
+                    "no_project",
+                    "issue belongs to another project",
+                );
+            }
+            Some(_) => {}
+        }
+
+        let Some(agent_id) = info.agent_id.clone() else {
+            return refuse(state, &info, "api_failed", "Paperclip agent ID is invalid");
+        };
+
+        Ok(Some(Self {
             api,
-            api_url,
             issue_id,
             agent_id,
-            run_id,
-        })
+            info,
+        }))
     }
 
-    fn record(
-        &self,
-        state: &Path,
-        pgid: i32,
-        timing: &Timing,
-    ) -> Result<(RunFile, PathBuf), &'static str> {
+    fn identity(&self, pgid: i32, timing: &Timing) -> Result<RunFile, &'static str> {
         let wrapper_pid = std::process::id() as i32;
         let wrapper_start_marker = group::identity(wrapper_pid)
             .map_err(|_| "command could not start: wrapper identity unavailable")?
@@ -172,7 +205,6 @@ impl Run {
             .ok()
             .flatten()
             .ok_or("command could not start: leader identity unavailable")?;
-
         let group_members = group::members(pgid)
             .map_err(|_| "command could not start: group listing failed")?
             .known;
@@ -180,75 +212,158 @@ impl Run {
             return Err("command could not start: leader is not in its group");
         }
 
-        let record = RunFile {
-            run_id: self.run_id.clone(),
+        Ok(RunFile {
+            run_id: self.info.run_id.clone(),
             issue_id: self.issue_id.clone(),
             agent_id: self.agent_id.clone(),
-            api_url: self.api_url.clone(),
+            api_url: self.info.api_url.clone().unwrap(),
             wrapper_pid,
             pgid,
             leader_start_unix_secs,
-            start_unix_secs: timing.start_unix_secs,
+            start_unix_secs: self.info.start_unix_secs,
             deadline_unix_secs: timing.deadline_unix_secs,
             wrapper_start_marker,
             group_members,
+        })
+    }
+
+    fn write_paperclip(&self, state: &Path, result: &Settlement) -> Option<&'static str> {
+        let (status, patch) = if result.outcome == Outcome::Done {
+            (
+                issue::DONE,
+                self.api.set_status(&self.issue_id, issue::DONE),
+            )
+        } else {
+            (
+                issue::BLOCKED,
+                self.api
+                    .block(&self.issue_id, &self.agent_id, &result.cause),
+            )
         };
 
-        let path = record
-            .write(state)
-            .map_err(|_| "command could not start: run file write failed")?;
-        Ok((record, path))
+        let patched = patch.is_ok();
+        let commented = self.api.comment(&self.issue_id, &result.cause).is_ok();
+
+        let failure = match (patched, commented) {
+            (false, false) => "Paperclip status and comment requests failed",
+            (false, true) => "Paperclip status request failed",
+            (true, false) => "Paperclip comment request failed",
+            (true, true) => return Some(status),
+        };
+
+        write_need(state, &self.info, "api_failed", failure, result);
+        None
     }
 
-    fn need(&self, state: &Path, kind: &str, cause: &str) {
-        needs::append_or_report(
-            "flow-wrap",
-            state,
-            &self.issue_id,
-            &self.run_id,
-            kind,
-            cause,
-        );
+    fn report_store_failure(&self, state: &Path, result: Settlement) {
+        self.write_paperclip(state, &result);
+        write_need(state, &self.info, "failed", &result.cause, &result);
     }
 
-    fn settle(&self, state: &Path, reason: Option<&str>, path: Option<&Path>) -> io::Result<bool> {
-        let patched = match reason {
-            Some(cause) => self.api.block(&self.issue_id, &self.agent_id, cause),
-            None => self.api.set_status(&self.issue_id, issue::DONE),
-        }
-        .is_ok();
-        let commented = self
-            .api
-            .comment(
-                &self.issue_id,
-                reason.unwrap_or("command and publish step completed"),
-            )
-            .is_ok();
+    fn finish(
+        &self,
+        state: &Path,
+        path: &Path,
+        guard: LockedRun,
+        mut record: Value,
+        result: Settlement,
+        cleaned: bool,
+    ) -> io::Result<bool> {
+        record[field::SETTLED] = result.to_json();
+        let stored = if cleaned {
+            guard.move_to_settled(&record)
+        } else {
+            guard.write_active(&record)
+        };
+        drop(guard);
 
-        match (patched, commented) {
-            (false, false) => self.need(
+        let status = if stored.is_ok() {
+            self.write_paperclip(state, &result)
+        } else {
+            let mut failure = Settlement::new(Outcome::Blocked, STORE_FAILED);
+            failure.command_result.clone_from(&result.command_result);
+            failure.exit_code = result.exit_code;
+            self.report_store_failure(state, failure);
+            None
+        };
+
+        if !cleaned {
+            write_need(
                 state,
-                "api_failed",
-                "Paperclip status and comment requests failed",
-            ),
-            (false, true) => self.need(state, "api_failed", "Paperclip status request failed"),
-            (true, false) => self.need(state, "api_failed", "Paperclip comment request failed"),
-            (true, true) => {}
+                &self.info,
+                needs::PROCESSES_MAY_REMAIN,
+                GROUP_NOT_STOPPED,
+                &result,
+            );
+        }
+        stored?;
+
+        let kind = match result.outcome {
+            Outcome::Blocked => Some("failed"),
+            Outcome::Stopped | Outcome::NotStarted => Some(result.outcome.as_str()),
+            Outcome::Done => None,
+        };
+        if let Some(kind) = kind {
+            write_need(state, &self.info, kind, &result.cause, &result);
         }
 
-        if let Some(path) = path {
-            match fs::remove_file(path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
+        if let Some(status) = status {
+            let guard = LockedRun::acquire(path.to_path_buf())?;
+            if let Some(mut settled) = guard.settled()? {
+                settled[field::SETTLED][field::PAPERCLIP_STATUS] = json!(status);
+                guard.write_settled(&settled)?;
+            } else if let Some(mut active) = guard.active()? {
+                active[field::SETTLED][field::PAPERCLIP_STATUS] = json!(status);
+                guard.write_active(&active)?;
             }
         }
-        Ok(patched && commented && reason.is_none())
+
+        Ok(cleaned && status.is_some() && result.outcome == Outcome::Done)
     }
 }
 
+fn write_need(state: &Path, info: &RunInfo, kind: &str, cause: &str, result: &Settlement) {
+    let entry = needs::settlement_entry(
+        (
+            info.issue_id.as_deref().unwrap_or_default(),
+            &info.run_id,
+            info.issue_key.as_deref(),
+        ),
+        kind,
+        cause,
+        result,
+    );
+    let _ = needs::append_or_report(PROGRAM, state, entry);
+}
+
+fn record_exists(guard: &LockedRun) -> io::Result<bool> {
+    Ok(guard.settled()?.is_some() || guard.active()?.is_some())
+}
+
+fn refuse(state: &Path, info: &RunInfo, kind: &str, cause: &str) -> io::Result<Option<Run>> {
+    let result = Settlement::new(Outcome::NotStarted, cause);
+    let stored = (|| {
+        fs::create_dir_all(runfile::dir(state))?;
+        let locked = LockedRun::acquire(runfile::path(state, &info.run_id)?)?;
+        if record_exists(&locked)? {
+            return Ok(false);
+        }
+
+        let mut record = info.record(None);
+        record[field::SETTLED] = result.to_json();
+        locked.write_settled(&record)?;
+        Ok(true)
+    })();
+
+    if matches!(stored, Ok(false)) {
+        return Err(io::Error::other(RUN_ALREADY_RECORDED));
+    }
+    write_need(state, info, kind, cause, &result);
+    eprintln!("flow-wrap: {cause}");
+    stored.map(|_| None)
+}
+
 struct Timing {
-    start_unix_secs: u64,
     deadline_unix_secs: u64,
     deadline: Instant,
 }
@@ -262,7 +377,6 @@ impl Timing {
             .checked_add(Duration::from_secs(limit))
             .ok_or_else(too_large)?;
         Ok(Self {
-            start_unix_secs,
             deadline_unix_secs,
             deadline,
         })
@@ -270,271 +384,173 @@ impl Timing {
 }
 
 fn run(args: Args) -> io::Result<bool> {
-    let run = Run::connect(&args.state)?;
-    fs::create_dir_all(&args.state)?;
+    let Some(run) = Run::connect(&args.state)? else {
+        return Ok(false);
+    };
+    let state = &args.state;
+    let path = runfile::path(state, &run.info.run_id)?;
     let timing = Timing::new(args.limit)?;
+    let cwd = env::current_dir();
 
-    let (child, gate) = match spawn_gated(&args.command) {
-        Ok(spawned) => spawned,
-        Err(reason) => return run.settle(&args.state, Some(reason), None),
+    let guard = match fs::create_dir_all(runfile::dir(state))
+        .and_then(|()| LockedRun::acquire(path.clone()))
+    {
+        Ok(guard) => guard,
+        Err(error) => {
+            run.report_store_failure(
+                state,
+                Settlement::new(
+                    Outcome::Blocked,
+                    "command could not start: run file unavailable",
+                ),
+            );
+            return Err(error);
+        }
     };
 
-    run_gated_command(&run, &args, &timing, child, gate)
+    if record_exists(&guard)? {
+        return Err(io::Error::other(RUN_ALREADY_RECORDED));
+    }
+
+    let failed_start = |guard, cause| {
+        run.finish(
+            state,
+            &path,
+            guard,
+            run.info.record(None),
+            Settlement::new(Outcome::Blocked, cause),
+            true,
+        )
+    };
+
+    let (cwd, child, mut gate) = match spawn_unless_stopped(state, || {
+        let cwd = cwd
+            .ok()
+            .filter(|cwd| cwd.to_str().is_some())
+            .ok_or("command could not start: working folder is unavailable")?;
+        let (child, gate) = spawn_gated(&args.command, &cwd)?;
+        Ok((cwd, child, gate))
+    }) {
+        Ok(spawned) => spawned,
+        Err(result) => return run.finish(state, &path, guard, run.info.record(None), result, true),
+    };
+
+    let identity = match run.identity(child.id() as i32, &timing) {
+        Ok(identity) => identity,
+        Err(cause) => {
+            drop(gate);
+            let cleaned = stop_and_reap(child, None).is_ok();
+            let finished = failed_start(guard, cause);
+            if !cleaned {
+                let result = Settlement::new(Outcome::Blocked, cause);
+                write_need(
+                    state,
+                    &run.info,
+                    needs::PROCESSES_MAY_REMAIN,
+                    GROUP_NOT_STOPPED,
+                    &result,
+                );
+            }
+            return finished;
+        }
+    };
+
+    let mut record = run.info.record(Some(&identity));
+    let launch = guard
+        .write_active(&record)
+        .map_err(|_| {
+            Settlement::new(
+                Outcome::Blocked,
+                "command could not start: run file write failed",
+            )
+        })
+        .and_then(|()| open_gate(state, &guard, &mut record, &cwd, &mut gate));
+    drop(gate);
+
+    if let Err(result) = launch {
+        let cleaned = stop_and_reap(child, None).is_ok();
+        if cleaned {
+            record = run.info.record(None);
+        } else {
+            record[field::WORKSPACE] = Value::Null;
+            record[field::CMD_STARTED] = Value::Null;
+        }
+        return run.finish(state, &path, guard, record, result, cleaned);
+    }
+    drop(guard);
+
+    thread::scope(|scope| {
+        let link = thread::Builder::new().spawn_scoped(scope, || {
+            if let Err(error) = needs::link_newer(state, &run.issue_id, &run.info.run_id) {
+                eprintln!(
+                    "flow-wrap: could not link needs-you entries ({})",
+                    error.kind()
+                );
+            }
+        });
+
+        if let Err(error) = link {
+            eprintln!(
+                "flow-wrap: could not start needs-you link update ({})",
+                error.kind()
+            );
+        }
+
+        supervise(&run, &args, path, identity, timing.deadline, child)
+    })
 }
 
-fn run_gated_command(
+fn supervise(
     run: &Run,
     args: &Args,
-    timing: &Timing,
+    path: PathBuf,
+    mut identity: RunFile,
+    deadline: Instant,
     child: Child,
-    gate: UnixStream,
 ) -> io::Result<bool> {
-    let (mut record, path) = match run.record(&args.state, child.id() as i32, timing) {
-        Ok(record) => record,
-        Err(reason) => {
-            drop(gate);
-
-            if stop_and_reap(child, None).is_err() {
-                run.need(&args.state, "processes_may_remain", GROUP_NOT_STOPPED);
-            }
-            return run.settle(&args.state, Some(reason), None);
-        }
-    };
-
+    let state = &args.state;
+    let mut result = Settlement::new(Outcome::Done, "command and publish step completed");
     let mut publisher = None;
-    let reason = run_commands(args, gate, &mut record, timing.deadline, &mut publisher).err();
-
-    let stopped = stop_and_reap(child, publisher).is_ok();
-    if !stopped {
-        run.need(&args.state, "processes_may_remain", GROUP_NOT_STOPPED);
+    let mut reported_stop_claim_error = false;
+    if let Err(cause) = run_commands(
+        args,
+        &path,
+        &mut identity,
+        deadline,
+        &mut publisher,
+        &mut result,
+        &mut reported_stop_claim_error,
+    ) {
+        result.outcome = Outcome::Blocked;
+        result.cause = cause;
     }
-    let settled = run.settle(
-        &args.state,
-        reason.as_deref(),
-        stopped.then_some(path.as_path()),
-    )?;
-    Ok(settled && stopped)
-}
 
-fn stop_and_reap(mut child: Child, publisher: Option<Publisher>) -> io::Result<()> {
-    group::stop(&child)?;
-    if let Some(mut publisher) = publisher {
-        publisher.child.wait()?;
-    }
-    child.wait()?;
-    Ok(())
-}
-
-fn run_commands(
-    args: &Args,
-    mut gate: UnixStream,
-    record: &mut RunFile,
-    deadline: Instant,
-    publisher: &mut Option<Publisher>,
-) -> Result<(), String> {
-    let started = gate.write_all(&[GATE_OPEN]);
-    drop(gate);
-    started.map_err(|_| "command could not start: startup gate failed")?;
-    wait_for_command(record, record.pgid, &args.state, deadline, "command")?;
-
-    if let Some(script) = &args.publish {
-        let running = publisher.insert(Publisher::spawn(
-            script,
-            record.pgid,
-            &args.state,
-            deadline,
-        )?);
-
-        wait_for_command(
-            record,
-            running.child.id() as i32,
-            &args.state,
-            deadline,
-            "publish command",
-        )?;
-    }
-    Ok(())
-}
-
-struct Publisher {
-    child: Child,
-    _lock: File,
-}
-
-impl Publisher {
-    fn spawn(
-        script: &OsStr,
-        pgid: i32,
-        state: &Path,
-        deadline: Instant,
-    ) -> Result<Self, &'static str> {
-        let lock = lock::exclusive(&state.join("publish.lock"), deadline).map_err(|error| {
-            if error.kind() == io::ErrorKind::TimedOut {
-                "publish lock wait hit the time limit"
-            } else {
-                "publish lock could not be acquired"
-            }
-        })?;
-        let lock_fd = lock.as_raw_fd();
-
-        let mut shell = Command::new("/bin/sh");
-        shell
-            .arg("-c")
-            .arg(script)
-            .process_group(pgid)
-            .env_remove(adapter_env::API_KEY);
-        // SAFETY: the child only runs fcntl on the lock descriptor held through spawn.
-        unsafe {
-            shell.pre_exec(move || inherit_fd(lock_fd));
-        }
-
-        let child = shell
-            .spawn()
-            .map_err(|_| "publish command could not start")?;
-        Ok(Self { child, _lock: lock })
-    }
-}
-
-fn exit_reason(name: &str, status: ExitStatus) -> String {
-    if let Some(code) = status.code() {
-        format!("{name} exited with code {code}")
-    } else if let Some(signal) = status.signal() {
-        format!("{name} stopped with signal {signal}")
-    } else {
-        format!("{name} did not complete")
-    }
-}
-
-fn wait_for_command(
-    record: &mut RunFile,
-    pid: i32,
-    state: &Path,
-    deadline: Instant,
-    name: &str,
-) -> Result<(), String> {
-    match wait_recorded(record, pid, state, deadline).map_err(|cause| format!("{name}: {cause}"))? {
-        Some(status) if status.success() => Ok(()),
-        Some(status) => Err(exit_reason(name, status)),
-        None => Err(format!("{name} hit the time limit")),
-    }
-}
-
-fn find_member(members: &[group::Member], pid: i32) -> Option<group::Member> {
-    members.iter().copied().find(|member| member.pid == pid)
-}
-
-fn wait_recorded(
-    record: &mut RunFile,
-    pid: i32,
-    state: &Path,
-    deadline: Instant,
-) -> Result<Option<ExitStatus>, &'static str> {
-    loop {
-        let mut live = group::members(record.pgid)
-            .map_err(|_| "group listing failed")?
-            .known;
-
-        // Keep the original leader identity even while it is an unreaped zombie.
-        if let Some(leader) = find_member(&record.group_members, record.pgid)
-            && find_member(&live, record.pgid).is_none()
-        {
-            live.push(leader);
-            live.sort_unstable_by_key(|member| member.pid);
-        }
-
-        if live != record.group_members {
-            record.group_members = live;
-            record.write(state).map_err(|_| "run file update failed")?;
-        }
-        if Instant::now() >= deadline {
-            return Ok(None);
-        }
-        if let Some(status) = group::wait(pid, deadline.min(Instant::now() + STEP))
-            .map_err(|_| "waiting for process exit failed")?
-        {
-            return Ok(Some(status));
-        }
-    }
-}
-
-fn report_start_error(reason: &'static str, error: io::Error) -> &'static str {
-    eprintln!("flow-wrap: {reason} ({})", error.kind());
-    reason
-}
-
-fn spawn_gated(command: &[OsString]) -> Result<(Child, UnixStream), &'static str> {
-    let (gate, receiver) = UnixStream::pair().map_err(|error| {
-        report_start_error("command could not start: socket pair failed", error)
-    })?;
-    let program = env::current_exe().map_err(|error| {
-        report_start_error(
-            "command could not start: wrapper executable unavailable",
-            error,
-        )
-    })?;
-
-    let fd = receiver.as_raw_fd();
-    let mut child = Command::new(program);
-    child
-        .arg(EXEC_GATED)
-        .args(command)
-        .process_group(0)
-        .env_remove(BOARD_KEY_ENV);
-
-    // SAFETY: the child only duplicates a live descriptor with async-signal-safe syscalls.
-    unsafe {
-        child.pre_exec(move || {
-            if fd == GATE_FD {
-                return inherit_fd(fd);
-            }
-            let result = libc::dup2(fd, GATE_FD);
-            if result == -1 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        })
+    let guard = LockedRun::acquire(path.clone());
+    let stop_during_publish = publisher
+        .as_ref()
+        .is_some_and(|publish| publish.stop_during_publish());
+    let reaped = stop_and_reap(child, publisher);
+    let guard = guard?;
+    let Some(record) = active_record(&guard)? else {
+        return Ok(false);
     };
 
-    let child = child
-        .spawn()
-        .map_err(|error| report_start_error("command could not start: spawn failed", error))?;
-    Ok((child, gate))
-}
-
-fn inherit_fd(fd: i32) -> io::Result<()> {
-    // SAFETY: fcntl takes an integer descriptor and does not need a pointer.
-    if unsafe { libc::fcntl(fd, libc::F_SETFD, 0) } == -1 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}
-
-fn exec_gated(command: Vec<OsString>) -> ExitCode {
-    let Some((program, args)) = command.split_first() else {
-        eprintln!("flow-wrap: gated command is missing");
-        return ExitCode::from(CANNOT_EXECUTE);
-    };
-
-    let mut ready = 0_u8;
-    // SAFETY: read accepts an invalid descriptor and the buffer holds one writable byte.
-    let count = unsafe { libc::read(GATE_FD, (&mut ready as *mut u8).cast(), 1) };
-    if count != 1 || ready != GATE_OPEN {
-        eprintln!("flow-wrap: command startup gate failed");
-        return ExitCode::from(CANNOT_EXECUTE);
-    }
-
-    // SAFETY: this internal child owns the startup descriptor and no longer needs it.
-    unsafe {
-        libc::close(GATE_FD);
-    }
-
-    let error = Command::new(program).args(args).exec();
-    match error.kind() {
-        io::ErrorKind::NotFound => eprintln!("flow-wrap: command not found"),
-        io::ErrorKind::PermissionDenied => {
-            eprintln!("flow-wrap: command is not executable or permission was denied");
+    if let Ok((command, publish)) = &reaped {
+        result.command_result = describe_exit(*command);
+        result.exit_code = command.code();
+        if let Some(status) = publish {
+            result.publish_result = Some(describe_exit(*status));
         }
-        kind => eprintln!("flow-wrap: could not execute command ({kind})"),
     }
-    ExitCode::from(CANNOT_EXECUTE)
+
+    apply_stop_claim(
+        &guard,
+        state,
+        &run.info.run_id,
+        stop_during_publish,
+        &mut result,
+        &mut reported_stop_claim_error,
+    );
+
+    run.finish(state, &path, guard, record, result, reaped.is_ok())
 }
