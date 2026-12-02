@@ -61,7 +61,7 @@ function Root({ app, changes }: { app: App; changes: Changes }) {
   const theme = useTheme();
   const offline = useSyncExternalStore(app.subscribe, () => app.view.reconnecting);
   const flow = useSyncExternalStore(app.subscribe, () => app.view.surface === "flow");
-  const [flowCount, setFlowCount] = useState<number | null>(null);
+  const flowCount = useSyncExternalStore(app.flow.subscribe, app.flow.count);
   const sidebar = usePanelRef();
   const narrow = useSyncExternalStore(subscribeRail, showRail);
   const [side, setSide] = useState(() => store.getItem(SIDE_KEY) === "right" ? "right" : "left");
@@ -97,7 +97,7 @@ function Root({ app, changes }: { app: App; changes: Changes }) {
   );
   const main = (
     <ResizablePanel key="main" id="main-panel" minSize="360px">
-      <Main app={app} changes={changes} onFlowCount={setFlowCount} />
+      <Main app={app} changes={changes} />
     </ResizablePanel>
   );
   return (
@@ -127,7 +127,7 @@ function Root({ app, changes }: { app: App; changes: Changes }) {
 }
 
 /** The open chat, else the selected workspace's landing, else Home; the workspace panel beside it. */
-function Main({ app, changes, onFlowCount }: { app: App; changes: Changes; onFlowCount: (count: number | null) => void }) {
+function Main({ app, changes }: { app: App; changes: Changes }) {
   const surface = useSyncExternalStore(app.subscribe, () => app.view.surface);
   const openId = useSyncExternalStore(app.subscribe, () => app.view.openId);
   // A starting chat shows its steps until the owner moves away (ADR 0149).
@@ -143,7 +143,7 @@ function Main({ app, changes, onFlowCount }: { app: App; changes: Changes; onFlo
       {reconnecting && <ReconnectBanner lastUpdate={lastUpdate} />}
       {surface === "flow" ? (
         <div id="flow-main" tabIndex={-1} className="relative flex min-h-0 min-w-0 flex-1 flex-col outline-none">
-          {start ? <StartingView app={app} start={start} /> : <Flow app={app} onCount={onFlowCount} />}
+          {start ? <StartingView app={app} start={start} /> : <Flow app={app} />}
           {!start && <ComposerOverlay app={app} />}
         </div>
       ) : <ChatMain app={app} changes={changes} openId={openId} workspace={workspace} start={start} inPage={inPage} />}

@@ -146,3 +146,29 @@ test("Flow backs off failed refreshes and clears write errors on recovery", asyn
   await expect(writeError).toHaveCount(0);
   await expect(failed).toBeVisible();
 });
+
+test("the Flow link count refreshes after leaving Flow", async ({ page }) => {
+  test.setTimeout(15_000);
+  const url = new URL(process.env.SWARM_SERVE_URL!);
+  const state = join(process.env.SWARM_E2E_HOME!, ".swarm", "flow");
+  cpSync(fixtures, state, { recursive: true });
+  const start = new Date("2026-12-02T12:00:00Z");
+  await page.clock.install({ time: start });
+  await page.clock.pauseAt(new Date(start.getTime() + 1_000));
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`${url.origin}/flow${url.hash}`);
+
+  const link = page.getByRole("link", { name: "Flow", exact: true });
+  await expect(link).toHaveAttribute("aria-description", "3 need you");
+  await page.getByTestId("home-button").click();
+  await expect(page).toHaveURL(`${url.origin}/`);
+
+  const file = join(state, "needs-you.json");
+  const needs = JSON.parse(readFileSync(file, "utf8"));
+  needs.push({ ...needs[0], id: "run-new:failed", run_id: "run-new", issue_id: "issue-new", issue_key: "EX-17" });
+  writeFileSync(file, JSON.stringify(needs));
+  await page.clock.runFor(29_999);
+  await expect(link).toHaveAttribute("aria-description", "3 need you");
+  await page.clock.runFor(1);
+  await expect(link).toHaveAttribute("aria-description", "4 need you", { timeout: 1_000 });
+});

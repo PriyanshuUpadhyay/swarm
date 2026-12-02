@@ -1,14 +1,9 @@
 import { useEffect, useRef, useState, type HTMLAttributes } from "react";
 import { toast } from "sonner";
 import { ApiError } from "../core/api";
-import type { App } from "../core/app";
+import type { FlowFeed } from "../core/flow-feed";
 import { isOpenNeed, type FlowNeed, type FlowSnapshot } from "../core/flow";
 
-const POLL_MS = 5_000;
-const MAX_BACKOFF_MS = 60_000;
-const READ_TIMEOUT_MS = 5_000;
-// The server can wait ten seconds for the needs-you lock.
-const WRITE_TIMEOUT_MS = 15_000;
 const ROW_HOLD_MS = 5_000;
 
 function sameOrder<T>(a: T[] | null, b: T[] | null, same: (x: T, y: T) => boolean) {
@@ -21,16 +16,15 @@ function changesRows(before: FlowSnapshot, after: FlowSnapshot) {
     || !sameOrder(before.events, after.events, (a, b) => a.source === b.source && a.delivery_id === b.delivery_id && a.at_unix_secs === b.at_unix_secs);
 }
 
-export function useFlow(app: App, onCount: (count: number | null) => void) {
-  const [snapshot, setSnapshot] = useState<FlowSnapshot | null>(null);
-  const [readError, setReadError] = useState(false);
+export function useFlow(feed: FlowFeed) {
+  const [snapshot, setSnapshot] = useState(feed.snapshot);
+  const [readError, setReadError] = useState(feed.readError);
   const [writeError, setWriteError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [rowsWaiting, setRowsWaiting] = useState(false);
   const lifetime = useRef<AbortController | null>(null);
-  const writeSeq = useRef(0);
   const writing = useRef(false);
-  const shown = useRef<FlowSnapshot | null>(null);
+  const shown = useRef(feed.snapshot);
   const waiting = useRef<FlowSnapshot | null>(null);
   const lists = useRef<HTMLDivElement>(null);
   const title = useRef<HTMLHeadingElement>(null);
@@ -49,7 +43,6 @@ export function useFlow(app: App, onCount: (count: number | null) => void) {
     clearWaiting();
     shown.current = next;
     setSnapshot(next);
-    onCount(next.needs?.filter(isOpenNeed).length ?? null);
   }
 
   function flush() {
@@ -59,46 +52,32 @@ export function useFlow(app: App, onCount: (count: number | null) => void) {
   useEffect(() => {
     const controller = new AbortController();
     lifetime.current = controller;
-    let timer: ReturnType<typeof setTimeout>;
-    let failures = 0;
 
-    async function read() {
-      const seq = writeSeq.current;
-      try {
-        if (writing.current) return;
-        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(READ_TIMEOUT_MS)]);
-        const next = await app.api.flow(signal);
-        if (controller.signal.aborted || seq !== writeSeq.current) return;
-        failures = 0;
-        setReadError(false);
-        setWriteError(null);
+    const unsubscribe = feed.subscribe((update) => {
+      if (update === "write") return; // The write action moves focus before it publishes rows.
+      setReadError(feed.readError);
+      const next = feed.snapshot;
+      if (update !== "read" || !next) return;
+      setWriteError(null);
 
-        // Keep the target of a click or key press in place. A user action publishes its own result.
-        if (shown.current && changesRows(shown.current, next) && (pointer.current || lists.current?.contains(document.activeElement))) {
-          waiting.current = next;
-          setRowsWaiting(true);
-          holdTimer.current ??= setTimeout(flush, ROW_HOLD_MS);
-        } else publish(next);
-      } catch {
-        if (!controller.signal.aborted && seq === writeSeq.current) {
-          failures = Math.min(5, failures + 1);
-          setReadError(true);
-        }
-      } finally {
-        const delay = failures ? Math.min(MAX_BACKOFF_MS, POLL_MS * 2 ** (failures - 1) * (1 + Math.random() / 4)) : POLL_MS;
-        if (!controller.signal.aborted) timer = setTimeout(() => void read(), delay);
-      }
-    }
+      // Keep the target of a click or key press in place.
+      if (shown.current && changesRows(shown.current, next) && (pointer.current || lists.current?.contains(document.activeElement))) {
+        waiting.current = next;
+        setRowsWaiting(true);
+        holdTimer.current ??= setTimeout(flush, ROW_HOLD_MS);
+      } else publish(next);
+    });
+    if (feed.snapshot && feed.snapshot !== shown.current) publish(feed.snapshot);
+    setReadError(feed.readError);
 
-    void read();
     return () => {
+      unsubscribe();
       controller.abort();
-      clearTimeout(timer);
       clearTimeout(holdTimer.current);
       holdTimer.current = undefined;
       if (lastToast.current !== undefined) toast.dismiss(lastToast.current);
     };
-  }, [app, onCount]);
+  }, [feed]);
 
   const holdRows: HTMLAttributes<HTMLElement> = {
     onPointerEnter: (event) => { pointer.current = event.pointerType !== "touch"; },
@@ -111,15 +90,13 @@ export function useFlow(app: App, onCount: (count: number | null) => void) {
     if (!signal || signal.aborted || writing.current) return;
 
     writing.current = true;
-    writeSeq.current++;
     clearWaiting();
     setBusy(need.id);
     setWriteError(null);
 
     try {
-      const deadline = AbortSignal.any([signal, AbortSignal.timeout(WRITE_TIMEOUT_MS)]);
-      const next = await app.api.setFlowHandled({ id: need.id, handled }, deadline);
-      if (signal.aborted) return;
+      const next = await feed.setHandled({ id: need.id, handled }, signal);
+      if (!next || signal.aborted) return;
       const moveFocus = document.activeElement?.closest("[data-flow-need-action]");
       if (moveFocus) title.current?.focus({ preventScroll: true });
       publish(next);
@@ -140,7 +117,6 @@ export function useFlow(app: App, onCount: (count: number | null) => void) {
       if (!signal.aborted) setBusy(null);
     }
   }
-
 
   return { snapshot, readError, writeError, busy, rowsWaiting, lists, title, holdRows, setHandled };
 }

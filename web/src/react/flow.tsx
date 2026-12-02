@@ -3,8 +3,8 @@ import { isOpenNeed, type FlowNeed } from "../core/flow";
 import { Count, Events, NeedRow, Notice, Notices, RunRow, SectionNote, dataText, focusRing, panel, rowList, sectionHead } from "./flow-rows";
 import { useFlow } from "./use-flow";
 
-export function Flow({ app, onCount }: { app: App; onCount: (count: number | null) => void }) {
-  const { snapshot, readError, writeError, busy, rowsWaiting, lists, title, holdRows, setHandled } = useFlow(app, onCount);
+export function Flow({ app }: { app: App }) {
+  const { snapshot, readError, writeError, busy, rowsWaiting, lists, title, holdRows, setHandled } = useFlow(app.flow);
 
   const open = snapshot?.needs?.filter(isOpenNeed) ?? [];
   const handled = snapshot?.needs?.filter((need) => !isOpenNeed(need)) ?? [];

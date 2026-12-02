@@ -25,6 +25,7 @@ import { AppComposer } from "./app-composer";
 import { AppPanes } from "./app-panes";
 import { AppStream } from "./app-stream";
 import { AppActions } from "./app-actions";
+import { FlowFeed } from "./flow-feed";
 
 export { TAIL, LRU_SIZE, type FullText, type Banner, type Input, type Composer, type Find, type Pane, type Strip, type View, type Reader, type Ask, paneId, PROMPT_JUMP, SENT } from "./app-types";
 
@@ -36,6 +37,7 @@ export class App {
   readonly panes = new AppPanes(this);
   readonly streaming = new AppStream(this);
   readonly actions = new AppActions(this);
+  readonly flow: FlowFeed;
 
   readonly registry = new Registry();
   /** Projects, switch model, archive, delete and Archived chats (S3). */
@@ -120,6 +122,7 @@ export class App {
     readonly api: Api,
     readonly liveAll = false,
   ) {
+    this.flow = new FlowFeed(api);
     this.view = this.panes.makeView();
     this.registry.add(...this.actions.commands(), ...this.settings.commands(), ...this.skills.commands());
   }
@@ -130,6 +133,7 @@ export class App {
   };
 
   notify() {
+    this.flow.setOpen(this.surface === "flow");
     this.navigation.followUrl();
     this.view = this.panes.makeView();
     for (const fn of this.listeners) fn();
@@ -141,6 +145,7 @@ export class App {
     const unkeep = keepFocus();
     this.navigation.focusOpened = focusOpenedChat;
     const abort = new AbortController();
+    this.flow.start(abort.signal, this.surface === "flow");
     addEventListener("popstate", () => this.navigation.followHistory(location.pathname), { signal: abort.signal });
     if (location.pathname === "/setup") this.settings.show("setup");
     // Closing Setup & doctor gives the URL back to the open chat.
