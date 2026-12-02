@@ -25,6 +25,57 @@ async function setupFlow(page: Page, paused = false) {
 
 const nextFlowRead = (page: Page) => page.waitForResponse((response) => new URL(response.url()).pathname === "/api/flow");
 
+test("Flow confirms owner controls and keeps an unverified wake parked", async ({ page }) => {
+  const { url, state } = await setupFlow(page);
+  const stopped = join(state, "stopped.json");
+  cpSync(join(fixtures, "stage1", "stopped.json"), stopped);
+  const needs = join(state, "needs-you.json");
+  const entries = JSON.parse(readFileSync(needs, "utf8"));
+  const unknownEntry = JSON.parse(readFileSync(join(fixtures, "stage1", "wake-unknown.json"), "utf8"));
+  entries.push(unknownEntry, { ...unknownEntry, id: "run-working:source_closed", kind: "source_closed",
+    run_id: "run-working", cause: "Source canceled" });
+  writeFileSync(needs, JSON.stringify(entries));
+
+  try {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${url.origin}/flow${url.hash}`);
+    const unknown = page.getByRole("listitem").filter({ hasText: "linear:unknown-delivery" });
+    await expect(unknown.getByRole("button", { name: "Mark as handled" })).toHaveCount(0);
+    await unknown.getByRole("button", { name: "Resolve" }).click();
+    const resolveDialog = page.getByRole("dialog", { name: "Resolve wake" });
+    await expect(resolveDialog.getByText("This item stays parked.", { exact: false })).toBeVisible();
+    await expect(resolveDialog.getByRole("button", { name: "Free this item" })).toHaveCount(0);
+    await resolveDialog.getByRole("button", { name: "Cancel" }).click();
+
+    await page.getByRole("button", { name: "Turn on flow…" }).click();
+    await page.getByRole("dialog", { name: "Turn on flow?" }).getByRole("button", { name: "Turn on flow", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Turn on flow…" })).toHaveCount(0);
+    const closure = page.getByRole("list", { name: "Open entries" }).getByRole("listitem").filter({ hasText: "Source canceled" });
+    await expect(closure.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
+    await closure.getByRole("button", { name: "Keep working" }).click();
+    await expect(closure).toHaveCount(0);
+    rmSync(join(state, "runs", "run-working.json"));
+
+    const stop = page.getByRole("button", { name: "Stop everything…" });
+    await stop.click();
+    const stopDialog = page.getByRole("dialog", { name: "Stop everything?" });
+    await expect(stopDialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+    expect((await stopDialog.boundingBox())?.width).toBeLessThan(390);
+    await expect(stopDialog).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    if (process.env.E2E_SHOTS) {
+      await page.screenshot({ path: join(SHOTS, "flow-stop-confirm-390.png"), animations: "disabled", scale: "css" });
+    }
+    await stopDialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(stop).toBeFocused();
+    await stop.click();
+    await stopDialog.getByRole("button", { name: "Stop everything", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Turn on flow…" })).toBeVisible();
+    expect(JSON.parse(readFileSync(stopped, "utf8")).paperclip_paused).toBe(false);
+  } finally {
+    rmSync(stopped, { force: true });
+  }
+});
+
 test("Flow shows the example state, ignores a stale read after Mark, and supports Undo", async ({ page }) => {
   test.setTimeout(30_000);
   const { url, state } = await setupFlow(page);
@@ -193,7 +244,7 @@ test("Flow announces a new notice without moving a held Mark button", async ({ p
   const before = await mark.boundingBox();
   const priorStatus = await page.getByRole("status").filter({ hasText: "Slack is down" }).elementHandle();
   const stopFile = join(state, "stopped.json");
-  writeFileSync(stopFile, JSON.stringify({ at_unix_secs: Math.floor(Date.now() / 1_000) }));
+  writeFileSync(stopFile, JSON.stringify({ at_unix_secs: Math.floor(Date.now() / 1_000), paperclip_paused: false }));
   try {
     const poll = nextFlowRead(page);
     await page.clock.runFor(5_100);

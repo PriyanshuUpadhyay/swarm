@@ -1,7 +1,7 @@
 // HTTP client for `swarm serve`. The page saves the token in local storage (ADR 0088).
 
 import { imagePaths } from "./images";
-import type { FlowSnapshot, HandledRequest } from "./flow";
+import type { FlowControl, FlowControlResult, FlowSnapshot, HandledRequest, ResolveOffer } from "./flow";
 import type { ChoiceOp, TreeName, TreeView, TabsView } from "./nav";
 
 export type Session = {
@@ -293,6 +293,19 @@ export class Api {
 
   flow(signal: AbortSignal): Promise<FlowSnapshot> {
     return this.json("/api/flow", { signal });
+  }
+
+  flowControl(control: FlowControl, signal: AbortSignal): Promise<FlowControlResult> {
+    const body = control.kind === "stop-run" ? { run_id: control.run_id }
+      : control.kind === "resolve" ? { id: control.id, choice: control.choice }
+      : {};
+    return this.json(`/api/flow/${control.kind}`, {
+      method: "POST", signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+  }
+
+  resolveOffer(id: string, signal: AbortSignal): Promise<ResolveOffer> {
+    return this.json(`/api/flow/resolve?${new URLSearchParams({ id })}`, { signal });
   }
 
   setFlowHandled(body: HandledRequest, signal: AbortSignal): Promise<FlowSnapshot> {

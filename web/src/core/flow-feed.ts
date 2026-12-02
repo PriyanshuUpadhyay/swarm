@@ -1,5 +1,5 @@
 import type { Api } from "./api";
-import { isOpenNeed, type FlowSnapshot, type HandledRequest } from "./flow";
+import { isOpenNeed, type FlowControl, type FlowSnapshot, type HandledRequest } from "./flow";
 
 const OPEN_POLL_MS = 5_000;
 const CLOSED_POLL_MS = 30_000;
@@ -51,15 +51,28 @@ export class FlowFeed {
     } else this.schedule(lifetime);
   }
 
-  async setHandled(body: HandledRequest, signal: AbortSignal) {
+  setHandled(body: HandledRequest, signal: AbortSignal) {
+    return this.write((deadline) => this.api.setFlowHandled(body, deadline), signal, WRITE_TIMEOUT_MS);
+  }
+
+  control(action: FlowControl, signal: AbortSignal) {
+    // Stop waits per group, not for one fixed interval across all groups.
+    return this.write((deadline) => this.api.flowControl(action, deadline), signal, action.kind === "stop" ? null : 30_000);
+  }
+
+  resolveOffer(id: string, signal: AbortSignal) {
+    return this.api.resolveOffer(id, AbortSignal.any([signal, AbortSignal.timeout(READ_TIMEOUT_MS)]));
+  }
+
+  private async write<T extends FlowSnapshot>(call: (signal: AbortSignal) => Promise<T>, signal: AbortSignal, timeout: number | null) {
     const lifetime = this.lifetime;
     if (this.writing || !lifetime || lifetime.aborted || signal.aborted) return;
     this.writing = true;
     this.writeSeq++;
 
     try {
-      const deadline = AbortSignal.any([lifetime, signal, AbortSignal.timeout(WRITE_TIMEOUT_MS)]);
-      const next = await this.api.setFlowHandled(body, deadline);
+      const deadline = AbortSignal.any(timeout === null ? [lifetime, signal] : [lifetime, signal, AbortSignal.timeout(timeout)]);
+      const next = await call(deadline);
       if (deadline.aborted) return;
       this.publish(next, "write");
       return next;

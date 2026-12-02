@@ -39,7 +39,7 @@ const noticeAge = "block whitespace-nowrap text-muted-foreground";
 
 type Banner = { key: string; title: string; detail?: ReactNode; failed?: boolean };
 
-function flowBanners(notices: FlowNotices | null, readError: boolean): Banner[] {
+function flowBanners(notices: FlowNotices | null, readError: boolean, busy: boolean, turnOn: (trigger: HTMLButtonElement) => void): Banner[] {
   if (!notices) return readError ? [{ key: "load", title: "Could not load Flow." }] : [];
 
   const { now, layout: { noConfig, local, missingRuns, stopped, late, down } } = notices;
@@ -52,6 +52,9 @@ function flowBanners(notices: FlowNotices | null, readError: boolean): Banner[] 
   if (stopped) banners.push({ key: "stopped", title: "Flow is stopped", detail: <>
     <span className={noticeAge}>{formatAge(now - stopped.ageSince)} ago</span>
     {stopped.ignored !== null && <p>{plural(stopped.ignored, "event")} ignored while stopped.</p>}
+    <p>{stopped.paperclipPaused ? "Paperclip may be paused." : "No Paperclip pause was sent."}</p>
+    <Button type="button" size="sm" variant="outline" className="mt-2" disabled={busy}
+      onClick={(event) => turnOn(event.currentTarget)}>Turn on flow…</Button>
   </> });
   if (late) banners.push({
     key: "late", title: late.state === "stale" ? "Watchdog check is late" : "Watchdog check is missing",
@@ -71,8 +74,11 @@ function flowBanners(notices: FlowNotices | null, readError: boolean): Banner[] 
   return banners;
 }
 
-export function Notices({ notices, readError }: { notices: FlowNotices | null; readError: boolean }) {
-  const banners = flowBanners(notices, readError);
+export function Notices({ notices, readError, busy, turnOn }: {
+  notices: FlowNotices | null; readError: boolean; busy: boolean;
+  turnOn: (trigger: HTMLButtonElement) => void;
+}) {
+  const banners = flowBanners(notices, readError, busy, turnOn);
   const sources = notices?.layout.sources ?? [];
 
   return <>
@@ -95,11 +101,15 @@ export function Notices({ notices, readError }: { notices: FlowNotices | null; r
   </>;
 }
 
-export function NeedRow({ need, run, now, busy, setHandled }: {
+export function NeedRow({ need, run, now, busy, setHandled, resolve, stopRun }: {
   need: FlowNeed; run?: FlowRun; now: number; busy: string | null;
   setHandled: (need: FlowNeed, handled: boolean) => Promise<void>;
+  resolve: (id: string, trigger: HTMLButtonElement) => void;
+  stopRun: (id: string) => void;
 }) {
   const open = isOpenNeed(need);
+  const unknown = need.kind === "wake_unknown";
+  const sourceClosed = open && need.kind === "source_closed";
   const link = run?.paperclip_url;
 
   return <li className={rowBody}>
@@ -113,9 +123,17 @@ export function NeedRow({ need, run, now, busy, setHandled }: {
     {need.command_result && <p className={`mt-1 text-muted-foreground ${dataText}`}>Command: {need.command_result}</p>}
     {need.newer_run_id && <p className="mt-1 text-muted-foreground">Replaced by <code className={dataText}>{need.newer_run_id}</code></p>}
     <div className="mt-2 flex flex-wrap items-center gap-2 empty:hidden">
-      {need.newer_run_id === null && <Button variant="outline" size="sm" className="aria-disabled:opacity-50"
+      {open && unknown && (need.resolving ? <span role="status" className="text-muted-foreground">Resolving…</span>
+        : <Button variant="outline" size="sm" disabled={busy !== null} data-flow-need-action
+          onClick={(event) => resolve(need.id, event.currentTarget)}>Resolve</Button>)}
+      {sourceClosed && run?.state === "working" && <Button variant="outline" size="sm"
+        className="text-failed hover:text-failed aria-disabled:opacity-50" aria-disabled={busy !== null}
+        data-flow-need-action onClick={() => { if (busy === null) stopRun(run.run_id); }}>
+        {busy === run.run_id ? "Stopping…" : "Stop"}
+      </Button>}
+      {!unknown && need.newer_run_id === null && <Button variant="outline" size="sm" className="aria-disabled:opacity-50"
         aria-disabled={busy !== null} data-flow-need-action onClick={() => void setHandled(need, open)}>
-        {busy === need.id ? "Saving…" : open ? "Mark as handled" : "Undo"}
+        {busy === need.id ? "Saving…" : sourceClosed ? "Keep working" : open ? "Mark as handled" : "Undo"}
       </Button>}
       {link && <PaperclipLink href={link} />}
     </div>

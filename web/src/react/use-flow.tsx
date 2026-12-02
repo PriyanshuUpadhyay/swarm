@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type HTMLAttributes } from "react";
 import { toast } from "sonner";
 import { ApiError } from "../core/api";
 import type { FlowFeed } from "../core/flow-feed";
-import { changesLayout, type FlowNeed, type ReadView } from "../core/flow";
+import { changesLayout, type FlowControl, type FlowNeed, type ReadView } from "../core/flow";
 import { shownErrors } from "./errors";
 
 const ROW_HOLD_MS = 5_000;
@@ -128,7 +128,51 @@ export function useFlow(feed: FlowFeed) {
     }
   }
 
-  return { ...view, busy, rowsWaiting, lists, title, holdRows, setHandled };
+  async function control(action: FlowControl): Promise<string | null> {
+    const signal = lifetime.current?.signal;
+    if (!signal || signal.aborted || writing.current) return "Flow is busy. Try again.";
+    writing.current = true;
+    clearWaiting();
+    setBusy(action.kind === "stop-run" ? action.run_id : action.kind);
+    try {
+      const next = await feed.control(action, signal);
+      if (!next || signal.aborted) return "Could not confirm the action. Check Flow before you try again.";
+      if (action.kind === "stop-run" && document.activeElement?.closest("[data-flow-need-action]")) {
+        title.current?.focus({ preventScroll: true });
+      }
+      publish({ snapshot: next, readError: false });
+      if (action.kind === "stop" && next.report) {
+        const { pause, not_proved } = next.report;
+        const paperclip = pause === "paused" ? "Paperclip paused."
+          : pause === "not_sent" ? "No Paperclip pause was sent."
+          : "Paperclip pause was not confirmed.";
+        const groups = not_proved.length ? ` Groups not confirmed: ${not_proved.join(", ")}.` : "";
+        toast(`Flow stopped. ${paperclip}${groups}`);
+      }
+      return null;
+    } catch (error) {
+      const message = controlFailure(action.kind, error);
+      if (!signal.aborted) {
+        shownErrors.report(message);
+        if (action.kind === "stop-run") toast.error(message);
+      }
+      return message;
+    } finally {
+      writing.current = false;
+      if (!signal.aborted) setBusy(null);
+    }
+  }
+
+  return { ...view, busy, rowsWaiting, lists, title, holdRows, setHandled, control };
+}
+
+function controlFailure(kind: FlowControl["kind"], error: unknown) {
+  const status = error instanceof ApiError ? error.status : null;
+  if (status === 503) return "Flow is busy. Try again.";
+  if (kind === "turn-on" && status === 502) return "Paperclip did not confirm the resume. Flow stays stopped.";
+  if (kind === "resolve" && status === 409) return "Paperclip no longer offers this choice. This item stays parked.";
+  if (kind === "stop-run" && status === 409) return "Could not confirm this run stopped. The entry stays open.";
+  return "Could not confirm the action. Check Flow before you try again.";
 }
 
 function writeFailure(error: unknown, entry: string) {
