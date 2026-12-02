@@ -2,6 +2,7 @@
 
 mod close;
 mod health;
+mod http;
 mod journal;
 mod linear;
 mod slack;

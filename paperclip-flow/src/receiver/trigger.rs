@@ -1,7 +1,10 @@
-use super::{Config, Event, EventResult};
+use super::{
+    Config, Event, EventResult,
+    http::{client, response_json},
+};
 use crate::{invalid, paperclip::path_id};
 use reqwest::{Client, StatusCode, Url};
-use serde_json::{Value, json};
+use serde_json::json;
 use std::{io, time::Duration};
 use tokio::time::{Instant, timeout_at};
 
@@ -9,7 +12,6 @@ use tokio::time::{Instant, timeout_at};
 mod tests;
 
 const CALL_LIMIT: Duration = Duration::from_secs(2);
-const MAX_RESPONSE: usize = 64 * 1024;
 
 pub(super) struct Trigger {
     client: Client,
@@ -30,7 +32,7 @@ impl Trigger {
             path_id(&config.routine_trigger_id)?
         ));
         Ok(Self {
-            client: http_client()?,
+            client: client()?,
             url,
             bearer: bearer.into(),
         })
@@ -113,25 +115,4 @@ impl Trigger {
 enum Failure {
     Refused,
     Unknown,
-}
-
-pub(super) fn http_client() -> io::Result<Client> {
-    Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .retry(reqwest::retry::never())
-        .build()
-        .map_err(|_| invalid("could not set up receiver HTTP client"))
-}
-
-pub(super) async fn response_json(response: &mut reqwest::Response) -> io::Result<Value> {
-    let error = || invalid("receiver received an invalid peer response");
-    let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| error())? {
-        if chunk.len() > MAX_RESPONSE - body.len() {
-            return Err(error());
-        }
-        body.extend_from_slice(&chunk);
-    }
-    serde_json::from_slice(&body).map_err(|_| error())
 }

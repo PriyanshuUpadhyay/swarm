@@ -58,7 +58,7 @@ async fn missing_slack_event_id_is_acknowledged_without_trusting_fields() {
             &receiver,
             receiver.config.slack.as_ref().unwrap(),
             TOKEN,
-            &trigger::http_client().unwrap(),
+            &http::client().unwrap(),
             &Peer {
                 open_url: &format!("http://{addr}/api/apps.connections.open"),
                 valid_socket: |url| url.scheme() == "ws" && url.host_str() == Some("127.0.0.1"),
