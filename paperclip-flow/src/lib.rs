@@ -47,6 +47,7 @@ pub mod page;
 pub mod paperclip;
 #[cfg(feature = "receiver")]
 pub mod receiver;
+pub mod resolve;
 pub mod runfile;
 
 use serde_json::Value;

@@ -13,6 +13,7 @@ pub const ENTRY_FILE: &str = "needs-you.json";
 pub const RUN_ID: &str = "run_id";
 pub const PROCESSES_MAY_REMAIN: &str = "processes_may_remain";
 pub const RUN_FILE_UNREADABLE: &str = "run_file_unreadable";
+pub const WAKE_UNKNOWN: &str = "wake_unknown";
 
 #[derive(Debug)]
 pub struct Entry {
@@ -46,6 +47,10 @@ impl Entry {
             newer_run_id: None,
             extra: Map::new(),
         }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.handled_unix_secs.is_none() && self.newer_run_id.is_none()
     }
 
     fn can_link_newer(&self) -> bool {
@@ -263,7 +268,7 @@ pub fn settlement_entry(
     entry
 }
 
-fn lock_state(state: &Path, deadline: Instant) -> io::Result<fs::File> {
+pub(crate) fn lock_state(state: &Path, deadline: Instant) -> io::Result<fs::File> {
     fs::create_dir_all(state)?;
     lock::exclusive(&state.join(LOCK_FILE), deadline)
 }
