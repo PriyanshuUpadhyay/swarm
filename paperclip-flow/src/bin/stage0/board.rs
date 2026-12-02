@@ -22,6 +22,8 @@ use std::{
 pub(super) const BOARD_ACTION: &str = "board-payload";
 pub(super) const NODE_HOME: &str = "STAGE0_NODE_HOME";
 pub(super) const BOARD_PORT: &str = "STAGE0_SPARE_PORT";
+pub(super) const FIXTURE_URL: &str = "STAGE0_BOARD_URL";
+const BOARD_VERSIONS: &str = include_str!("../../../checks/board-versions");
 pub(super) const WORKER: &str = "stage0-worker";
 const TOKEN: &str = "BOARD_TOKEN";
 const TOKEN_CHECK: &str = "STAGE0_BOARD_TOKEN_CHECK";
@@ -46,13 +48,28 @@ pub(super) struct Queue {
 pub(super) struct Observer {
     client: Client,
     task: String,
+    path: String,
 }
 
 impl Observer {
+    fn new(port: u16, token: &str, task: String) -> Result<Self> {
+        let origin = api_url(port);
+        let url = board_url()?;
+        let path = url
+            .strip_prefix(&origin)
+            .filter(|path| path.starts_with("/api/"))
+            .ok_or_else(|| io::Error::other("OpenBoard URL does not match the scratch listener"))?;
+        Ok(Self {
+            client: Client::new(&origin, Some(token), None)?,
+            task,
+            path: path.to_owned(),
+        })
+    }
+
     pub(super) fn claim(&self, lease: u64) -> Result<Response> {
         self.client.request(
             "POST",
-            &format!("/api/local/main/tasks/{}/claim", self.task),
+            &format!("{}/tasks/{}/claim", self.path, self.task),
             Some(&json!({"lease": lease})),
             &[],
         )
@@ -63,7 +80,7 @@ impl Observer {
             .client
             .request(
                 "GET",
-                &format!("/api/local/main/messages/{}", self.task),
+                &format!("{}/messages/{}", self.path, self.task),
                 None,
                 &[],
             )?
@@ -76,8 +93,8 @@ impl Observer {
     }
 }
 
-fn board_url(port: u16) -> String {
-    format!("{}/api/local/main", api_url(port))
+fn board_url() -> Result<String> {
+    crate::setting(FIXTURE_URL)
 }
 
 fn vb(root: &Path) -> PathBuf {
@@ -146,17 +163,27 @@ impl Queue {
             root: root.to_path_buf(),
             scratch: scratch.to_path_buf(),
         };
+        let mut versions = BOARD_VERSIONS.split_ascii_whitespace();
+        let ob_version = versions
+            .next()
+            .ok_or_else(|| io::Error::other("missing OpenBoard version pin"))?;
+        let vb_version = versions
+            .next()
+            .ok_or_else(|| io::Error::other("missing vb version pin"))?;
         let ob = queue.admin(&["--version"])?;
-        check(ob.trim() == "ob 0.9.0", "unexpected OpenBoard version")?;
+        check(
+            ob.trim() == format!("ob {ob_version}"),
+            "unexpected OpenBoard version",
+        )?;
         let version = invoke(
             scratch,
             "vb version",
             Command::new(checks_script()).arg("board-version"),
         )?;
-        check(version.trim() == "0.57.0", "unexpected vb version")?;
+        check(version.trim() == vb_version, "unexpected vb version")?;
         log(format!(
-            "OpenBoard 0.9.0 and vb 0.57.0 on {}",
-            board_url(port)
+            "OpenBoard {ob_version} and vb {vb_version} on {}",
+            board_url()?
         ))?;
 
         let name = text(
@@ -167,11 +194,11 @@ impl Queue {
             name == "person",
             "OpenBoard local owner authorization failed",
         )?;
-        queue.provision(scratch, port, WORKER)?;
+        queue.provision(scratch, WORKER)?;
         Ok(queue)
     }
 
-    fn provision(&self, scratch: &Path, port: u16, profile: &str) -> Result<String> {
+    fn provision(&self, scratch: &Path, profile: &str) -> Result<String> {
         let home = worker_home(&self.root, scratch)?;
         fs::create_dir_all(&home)?;
         let secret = home.join(format!("{profile}.secret"));
@@ -203,7 +230,7 @@ impl Queue {
                 .arg(&home)
                 .args([
                     "connect",
-                    &board_url(port),
+                    &board_url()?,
                     "--as",
                     profile,
                     "--secret-file",
@@ -247,14 +274,11 @@ impl Queue {
     }
 
     pub(super) fn scoped_worker(&self, issue: &str) -> Result<Observer> {
-        Ok(Observer {
-            client: Client::new(
-                &api_url(port(BOARD_PORT)?),
-                Some(&self.worker_token()?),
-                None,
-            )?,
-            task: task_id(&self.scratch, issue)?,
-        })
+        Observer::new(
+            port(BOARD_PORT)?,
+            &self.worker_token()?,
+            task_id(&self.scratch, issue)?,
+        )
     }
 
     pub(super) fn enqueue(&self, issue: &str) -> Result<()> {
@@ -286,11 +310,8 @@ impl Queue {
         let port = port(BOARD_PORT)?;
         let scratch = self.scratch.join("contenders").join(path_id(issue)?);
         fs::create_dir_all(&scratch)?;
-        let token = self.provision(&scratch, port, "stage0-contender")?;
-        let observer = Observer {
-            client: Client::new(&api_url(port), Some(&token), None)?,
-            task: task_id(&self.scratch, issue)?,
-        };
+        let token = self.provision(&scratch, "stage0-contender")?;
+        let observer = Observer::new(port, &token, task_id(&self.scratch, issue)?)?;
         let response = observer.claim(30)?;
         let code = response.body["error"]["code"].as_str().unwrap_or("none");
         log(format!(
@@ -365,7 +386,7 @@ pub(super) fn run(scratch: &Path, issue: &str, mode: AgentMode, config: &str) ->
         .env("TMPDIR", root.join("tmp"))
         .env(TOKEN, token)
         .env(TOKEN_CHECK, fingerprint)
-        .env(URL, board_url(port(BOARD_PORT)?))
+        .env(URL, board_url()?)
         .env(PROFILE, WORKER)
         .env("DO_NOT_TRACK", "1")
         .env("NO_UPDATE_NOTIFIER", "1")

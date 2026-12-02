@@ -471,7 +471,7 @@ pub(super) fn agent(
     if board_payload {
         board::check_payload_env()?;
     }
-    let queue_worker = !board_payload && env::var_os(board::BOARD_PORT).is_some();
+    let queue_worker = !board_payload && env::var_os(board::FIXTURE_URL).is_some();
     if !queue_worker {
         let mut out = fs::OpenOptions::new()
             .append(true)

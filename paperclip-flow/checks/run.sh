@@ -4,33 +4,16 @@ umask 077
 CHECKS="$(dirname "$0")"
 CHECKS="$(realpath "$CHECKS")"
 REPO="$(realpath "$CHECKS/../..")"
-ROOT="$REPO/tmp/stage0"
-case "${STAGE0_BOARD:-0}" in
-    0) ;;
-    1) ROOT="$REPO/tmp/stage0-board" ;;
-    *) echo 'STAGE0_BOARD must be 0 or 1.' >&2; exit 2 ;;
-esac
-NODE_HOME="${STAGE0_NODE_HOME:-$HOME/.local/share/mise/installs/node/24/bin}"
-NODE="$NODE_HOME/node"
-SYS="/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 STAGE0="$REPO/paperclip-flow/target/debug/stage0"
-
-API_PORT="${STAGE0_API_PORT:-33561}"
-POSTGRES_PORT="${STAGE0_POSTGRES_PORT:-33562}"
-MCP_PORT="${STAGE0_MCP_PORT:-33563}"
-TELEMETRY_PORT="${STAGE0_TELEMETRY_PORT:-33564}"
-SPARE_PORT="${STAGE0_SPARE_PORT:-33565}"
-for port in "$API_PORT" "$POSTGRES_PORT" "$MCP_PORT" "$TELEMETRY_PORT" "$SPARE_PORT"; do
-    if [[ ! "$port" =~ ^[1-9][0-9]{0,4}$ ]] || (( port > 65535 )); then
-        echo "Invalid stage-0 port: $port" >&2
-        exit 2
-    fi
-done
-SCHEDULER_INTERVAL_MS=15000
+PORTS=(API:33561 POSTGRES:33562 MCP:33563 TELEMETRY:33564 SPARE:33565)
 
 usage() {
     echo 'Usage: [STAGE0_BOARD=1] checks/run.sh install|start|stop|all|<check>'
-    echo 'Set STAGE0_{API,POSTGRES,MCP,TELEMETRY,SPARE}_PORT to change ports.'
+    echo 'Board driver commands: start-board | board-admin [args...] | board-worker HOME [args...] | board-version'
+    printf 'Port overrides:'
+    local entry
+    for entry in "${PORTS[@]}"; do printf ' STAGE0_%s_PORT' "${entry%:*}"; done
+    printf '\n'
     if [[ -x "$STAGE0" ]]; then
         "$STAGE0" --list-checks 2>/dev/null || true
     fi
@@ -41,8 +24,35 @@ case "${1:-}" in
     ''|-*) usage >&2; exit 2 ;;
 esac
 
+BOARD_MODE="${STAGE0_BOARD:-0}"
+case "$BOARD_MODE" in
+    0) ROOT="$REPO/tmp/stage0" ;;
+    1) ROOT="$REPO/tmp/stage0-board" ;;
+    *) echo 'STAGE0_BOARD must be 0 or 1.' >&2; exit 2 ;;
+esac
+NODE_HOME="${STAGE0_NODE_HOME:-$HOME/.local/share/mise/installs/node/24/bin}"
+NODE="$NODE_HOME/node"
+SYS="/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+SCHEDULER_INTERVAL_MS=15000
+
+port_options=() driver_ports=()
+for entry in "${PORTS[@]}"; do
+    name="${entry%:*}"
+    key="STAGE0_${name}_PORT"
+    port="${!key:-${entry#*:}}"
+    if [[ ! "$port" =~ ^[1-9][0-9]{0,4}$ ]] || (( port > 65535 )); then
+        echo "Invalid $key: $port" >&2
+        exit 2
+    fi
+    printf -v "${name}_PORT" '%s' "$port"
+    port_options+=(-D "${name}_ADDRESS=localhost:$port")
+    if [[ "$name" != TELEMETRY && ( "$name" != SPARE || "$BOARD_MODE" == 1 ) ]]; then
+        driver_ports+=("$key=$port")
+    fi
+done
+
 LIVE_HOME="$(realpath "$HOME")"
-if [[ "${STAGE0_BOARD:-0}" == 1 && ( -L "$REPO/tmp" || -L "$ROOT" ) ]]; then
+if [[ "$BOARD_MODE" == 1 && ( -L "$REPO/tmp" || -L "$ROOT" ) ]]; then
     echo 'Refusing a symlink for the Board fixture root.' >&2
     exit 1
 fi
@@ -60,8 +70,7 @@ PIDFILE="$ROOT/run/paperclip.pid"
 server=("$NODE" "$PC" run -d "$DATA" -c "$CONFIG")
 OB="$ROOT/board-bin/ob"
 VB="$ROOT/board-bin/node_modules/.bin/vb"
-BOARD_ORIGIN="http://127.0.0.1:$SPARE_PORT"
-BOARD_URL="$BOARD_ORIGIN/api/local/main"
+BOARD_URL="http://127.0.0.1:$SPARE_PORT/api/local/main"
 
 isol=(/usr/bin/env -i HOME="$ROOT/home" XDG_CONFIG_HOME="$ROOT/config"
     XDG_CACHE_HOME="$ROOT/cache" XDG_DATA_HOME="$ROOT/share"
@@ -77,12 +86,10 @@ sandbox=(/usr/bin/sandbox-exec -D "STAGE0_ROOT=$ROOT"
     -D "LIVE_PAPERCLIP=$LIVE_HOME/.paperclip" -D "LIVE_CONFIG=$LIVE_HOME/.config")
 PROFILE="$CHECKS/loopback.sb"
 loop=("${isol[@]}" PATH="$NODE_HOME:$SYS" "${sandbox[@]}" -D "MODE=run"
-    -D "API_ADDRESS=localhost:$API_PORT" -D "POSTGRES_ADDRESS=localhost:$POSTGRES_PORT"
-    -D "MCP_ADDRESS=localhost:$MCP_PORT" -D "TELEMETRY_ADDRESS=localhost:$TELEMETRY_PORT"
-    -D "SPARE_ADDRESS=localhost:$SPARE_PORT" -f "$PROFILE")
+    "${port_options[@]}" -f "$PROFILE")
 
 install() (
-    if [[ "${STAGE0_BOARD:-0}" == 0 && -f "$PC" ]]; then return 0; fi
+    if [[ "$BOARD_MODE" == 0 && -f "$PC" ]]; then return 0; fi
     local node_bin node_tree
     node_bin="$(realpath "$NODE_HOME")"
     node_tree="$(dirname "$node_bin")"
@@ -94,8 +101,11 @@ install() (
         -D "MODE=install" -D "LIVE_HOME=$LIVE_HOME" -D "NODE_TREE=$node_tree" -f "$PROFILE")
 
     cd "$ROOT"
-    if [[ "${STAGE0_BOARD:-0}" == 1 ]]; then
-        install_board "${npm_sandbox[@]}" >"$ROOT/out/board-install.log" 2>&1
+    if [[ "$BOARD_MODE" == 1 ]]; then
+        if ! install_board "$node_bin" "${npm_sandbox[@]}" >"$ROOT/out/board-install.log" 2>&1; then
+            echo "OpenBoard or vb install failed; see $ROOT/out/board-install.log." >&2
+            return 1
+        fi
     fi
     if [[ ! -f "$PC" ]]; then
         local version
@@ -106,21 +116,25 @@ install() (
 )
 
 install_board() {
+    local node_bin="$1" ob_version vb_version sha
+    shift
     local asset=ob-bun-darwin-arm64
-    local release=https://github.com/The-Vibe-Company/openboard/releases/download/v0.9.0
-    local sha=5ab5f3e29692767f96b01d0a4457aca5dc2e8aede294ba6b5bfa82ce44c07a98
-    [[ "$(uname -sm)" == 'Darwin arm64' ]] || { echo 'This OpenBoard fixture requires Apple silicon.'; return 1; }
-    mkdir -p "$ROOT/board-bin"
+    read -r ob_version vb_version sha < "$CHECKS/board-versions" || return 1
+    local release="https://github.com/The-Vibe-Company/openboard/releases/download/v$ob_version"
+    [[ "$(uname -sm)" == 'Darwin arm64' ]] || { echo 'This OpenBoard fixture requires Apple silicon.' >&2; return 1; }
+
+    mkdir -p "$ROOT/board-bin" || return 1
     if [[ ! -x "$OB" ]]; then
-        "$@" /usr/bin/curl -q -fLSs --max-time 120 "$release/$asset" -o "$OB.download"
-        printf '%s  %s\n' "$sha" "$OB.download" | /usr/bin/shasum -a 256 -c -
-        chmod 700 "$OB.download"
-        mv "$OB.download" "$OB"
+        "$@" /usr/bin/curl -q -fLSs --max-time 120 "$release/$asset" -o "$OB.download" || return 1
+        printf '%s  %s\n' "$sha" "$OB.download" | /usr/bin/shasum -a 256 -c - || return 1
+        chmod 700 "$OB.download" || return 1
+        mv "$OB.download" "$OB" || return 1
     fi
-    printf '%s  %s\n' "$sha" "$OB" | /usr/bin/shasum -a 256 -c -
+    printf '%s  %s\n' "$sha" "$OB" | /usr/bin/shasum -a 256 -c - || return 1
+
     if [[ ! -x "$VB" ]]; then
         "$@" "$node_bin/npm" install --prefix "$ROOT/board-bin" --registry https://registry.npmjs.org \
-            --fetch-retries=0 --fetch-timeout=60000 --ignore-scripts --no-audit --no-fund @vercel/board@0.57.0
+            --fetch-retries=0 --fetch-timeout=60000 --ignore-scripts --no-audit --no-fund "@vercel/board@$vb_version" || return 1
     fi
 }
 
@@ -137,7 +151,9 @@ server_pid() {
 case "${1:-}" in
     install) install ;;
     start-board|board-admin|board-worker|board-version)
-        [[ "${STAGE0_BOARD:-0}" == 1 && -x "$OB" && -x "$VB" ]] || exit 2
+        [[ "$BOARD_MODE" == 1 ]] || { echo "Set STAGE0_BOARD=1 to use $1." >&2; exit 2; }
+        [[ -x "$OB" ]] || { echo 'OpenBoard is not installed. Run STAGE0_BOARD=1 checks/run.sh install.' >&2; exit 2; }
+        [[ -x "$VB" ]] || { echo 'vb is not installed. Run STAGE0_BOARD=1 checks/run.sh install.' >&2; exit 2; }
         action="$1"
         shift
         cd "$ROOT"
@@ -149,9 +165,13 @@ case "${1:-}" in
             board-admin)
                 exec "${loop[@]}" "${board_env[@]}" "$OB" "$@" ;;
             board-worker)
+                [[ $# -gt 0 ]] || { echo 'board-worker requires a worker HOME.' >&2; exit 2; }
                 worker_home="$1"
                 shift
-                [[ "$(realpath "$worker_home")" == "$ROOT/board-auth/"* ]] || exit 2
+                if [[ "$(realpath "$worker_home")" != "$ROOT/board-auth/"* ]]; then
+                    echo 'board-worker HOME must be in the scratch board-auth directory.' >&2
+                    exit 2
+                fi
                 exec "${loop[@]}" "${board_env[@]}" HOME="$worker_home" "$OB" "$@" ;;
             board-version)
                 exec "${loop[@]}" "${board_env[@]}" "$NODE" "$VB" --version ;;
@@ -204,13 +224,11 @@ case "${1:-}" in
         rm -f "$PIDFILE"
         ;;
     *)
-        export STAGE0_NODE_HOME="$NODE_HOME" STAGE0_API_PORT="$API_PORT"
-        export STAGE0_POSTGRES_PORT="$POSTGRES_PORT" STAGE0_MCP_PORT="$MCP_PORT"
+        export STAGE0_BOARD="$BOARD_MODE" STAGE0_NODE_HOME="$NODE_HOME" "${driver_ports[@]}"
         export STAGE0_SCHEDULER_INTERVAL_MS="$SCHEDULER_INTERVAL_MS" STAGE0_SERVER_LOG_DIR="$LOG_DIR"
         export STAGE0_POSTGRES_PIDFILE="$DB/postmaster.pid" STAGE0_PIDFILE="$PIDFILE"
-        export STAGE0_TELEMETRY_PORT="$TELEMETRY_PORT" STAGE0_SPARE_PORT="$SPARE_PORT"
         export RUN_LOG_BASE_PATH
-        umask 077
+        if [[ "$BOARD_MODE" == 1 ]]; then export STAGE0_BOARD_URL="$BOARD_URL"; fi
 
         exec "$STAGE0" "$1" "$ROOT"
         ;;

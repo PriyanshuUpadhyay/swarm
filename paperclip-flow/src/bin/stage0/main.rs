@@ -41,7 +41,7 @@ struct Settings {
 }
 
 impl Settings {
-    fn load() -> Result<Self> {
+    fn load(board: bool) -> Result<Self> {
         let tick_ms: u32 = setting("STAGE0_SCHEDULER_INTERVAL_MS")?;
         check(
             tick_ms > 0 && tick_ms.is_multiple_of(1000),
@@ -52,14 +52,10 @@ impl Settings {
             api_port: port(API_PORT_ENV)?,
             postgres_port: port("STAGE0_POSTGRES_PORT")?,
             mcp_port: port("STAGE0_MCP_PORT")?,
-            board_port: board_mode().then(|| port(board::BOARD_PORT)).transpose()?,
+            board_port: board.then(|| port(board::BOARD_PORT)).transpose()?,
             tick_secs: u64::from(tick_ms / 1000),
         })
     }
-}
-
-fn board_mode() -> bool {
-    env::var("STAGE0_BOARD").as_deref() == Ok("1")
 }
 
 fn setting<T: FromStr>(name: &str) -> Result<T> {
@@ -361,9 +357,10 @@ fn main_impl() -> Result<()> {
     let [_, mode, root] = args.as_slice() else {
         return Err(io::Error::other("use checks/run.sh"));
     };
+    let board_mode = env::var("STAGE0_BOARD").as_deref() == Ok("1");
     let selected = if mode == "all" {
         Check::ALL
-    } else if mode == "candidate" && board_mode() {
+    } else if mode == "candidate" && board_mode {
         &[("candidate", Check::Candidate)]
     } else if let Some(selected) = Check::ALL.iter().find(|(name, _)| name == mode) {
         std::slice::from_ref(selected)
@@ -373,13 +370,13 @@ fn main_impl() -> Result<()> {
     };
 
     let root = fs::canonicalize(root)?;
-    let expected = fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join(if board_mode() {
+    let expected = fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join(if board_mode {
         "../tmp/stage0-board"
     } else {
         "../tmp/stage0"
     }))?;
     check(root == expected, "refusing non-stage-0 state path")?;
-    let settings = Settings::load()?;
+    let settings = Settings::load(board_mode)?;
 
     check(
         Command::new(checks_script())
