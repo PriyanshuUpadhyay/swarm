@@ -122,8 +122,8 @@ pub(crate) fn run(
     let out = append_log(scratch.join(WORKER_LOG))?;
 
     let token = worker_token(&root, scratch)?;
-    if matches!(mode, AgentMode::Gateway) {
-        crate::gateway::check_board_session(client, run, config, &token)?;
+    if matches!(mode, AgentMode::Gateway) && crate::gateway::is_owner_probe_actor(config)? {
+        crate::gateway::probe_board_session(scratch, client, run, &token)?;
     }
 
     let fingerprint = token_fingerprint(&token);
@@ -193,15 +193,48 @@ pub(crate) fn owner_probe_path(scratch: &Path, run: &str) -> PathBuf {
 }
 
 pub(crate) fn probe_payload_access(scratch: &Path, issue: &str, run: &str) -> Result<()> {
-    let transcript = transcript_dir(&env_path(FIXTURE_ROOT)?, scratch)?.join(CLI_LOG);
+    let root = env_path(FIXTURE_ROOT)?;
+    let transcript = transcript_dir(&root, scratch)?.join(CLI_LOG);
     match fs::File::open(transcript) {
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
             log("Board CLI transcript read denied to payload")?;
         }
-        _ => {
+        Ok(_) => {
             return Err(io::Error::other(
-                "Board CLI transcript isolation not proved",
+                "sandbox let the payload open the Board CLI transcript",
             ));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Err(io::Error::other(
+                "Board CLI transcript is missing (NotFound)",
+            ));
+        }
+        Err(error) => {
+            return Err(io::Error::other(format!(
+                "could not open Board CLI transcript ({:?}): {error}",
+                error.kind()
+            )));
+        }
+    }
+
+    let auth = transcript_root(&root)?;
+    let parent = auth
+        .parent()
+        .ok_or_else(|| io::Error::other("Board transcript root has no parent"))?;
+    match fs::rename(parent, root.join(format!("board-auth-rename-probe-{run}"))) {
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            log("Board auth root rename denied to payload")?;
+        }
+        Ok(()) => {
+            return Err(io::Error::other(
+                "sandbox let the payload rename the Board auth root",
+            ));
+        }
+        Err(error) => {
+            return Err(io::Error::other(format!(
+                "could not verify Board auth root rename denial ({:?}): {error}",
+                error.kind()
+            )));
         }
     }
 

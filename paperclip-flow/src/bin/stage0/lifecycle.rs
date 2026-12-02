@@ -454,6 +454,7 @@ pub(super) fn agent(
     )?;
 
     if board_payload {
+        fs::File::create(claim_path(scratch, &run))?;
         board::check_payload_env()?;
     }
     let queue_worker = !board_payload && env::var_os(board::FIXTURE_URL).is_some();
@@ -479,8 +480,8 @@ pub(super) fn agent(
             fs::File::create(board::checked_out_path(scratch, &run))?;
             return board::run(scratch, &issue, mode, config, &client, &run);
         }
+        fs::File::create(claim_path(scratch, &run))?;
     }
-    fs::File::create(claim_path(scratch, &run))?;
 
     match mode {
         AgentMode::Exit0 => Ok(()),
@@ -501,8 +502,7 @@ pub(super) fn agent(
         }
         AgentMode::Gateway => {
             if board_payload && gateway::is_owner_probe_actor(config)? {
-                let issue = client.issue_for_run(&run)?;
-                board::probe_payload_access(scratch, &issue, &run)?;
+                gateway::probe_payload(scratch, &client, &run)?;
             }
             gateway::agent(&client, &run, scratch, config)
         }

@@ -221,6 +221,7 @@ impl Queue {
         );
 
         let removed = fs::remove_file(&secret);
+        connected?;
         let connection_secret = connection_secret?;
         let connection_secret = connection_secret.trim();
         check(
@@ -230,7 +231,6 @@ impl Queue {
         self.connection_secrets
             .borrow_mut()
             .push(connection_secret.to_owned());
-        connected?;
         removed?;
         read_token(&home.join(TOKEN_FILE))
     }

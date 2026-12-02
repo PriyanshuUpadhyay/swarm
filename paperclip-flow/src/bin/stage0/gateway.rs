@@ -1,5 +1,8 @@
+mod probes;
+pub(super) use probes::{payload as probe_payload, session as probe_board_session};
+
 use crate::{
-    Result, api_url, array, board, check, contains_secret,
+    Result, array, board, check, contains_secret,
     fixture::{Fixture, Server},
     lifecycle::AgentMode,
     log, request, run_is_live, secret_in_argv, send, text, wait,
@@ -341,6 +344,19 @@ pub(super) fn run(server: &Server, f: &Fixture) -> Result<()> {
     })?;
 
     if let Some(queue) = &f.queue {
+        let run = text(&runs_a[0], "id")?;
+        probes::verify(f, &run)?;
+        probes::check_board_bearer(f, &queue.worker_token()?, &a, &run)?;
+    }
+
+    let a_state = f.state(&issue_a, true)?;
+    let b_state = f.state(&issue_b, true)?;
+    check(
+        a_state[issue::STATUS] == issue::DONE && b_state[issue::STATUS] == issue::DONE,
+        "Paperclip gateway policy run did not finish with the expected policy results",
+    )?;
+
+    if let Some(queue) = &f.queue {
         for (actor, issue, runs) in [(Actor::A, &issue_a, &runs_a), (Actor::B, &issue_b, &runs_b)] {
             check(
                 runs.len() == 1,
@@ -353,10 +369,12 @@ pub(super) fn run(server: &Server, f: &Fixture) -> Result<()> {
             let state = text(&outcome, "state")?;
             let epoch = outcome["epoch"].as_u64();
             let starts = f.starts(&run)?;
+
             log(format!(
                 "GATEWAY_QUEUE actor={} issue={issue} run={run} task={task} claim_epoch={epoch:?} state={state} command_starts={starts}",
                 actor.label()
             ))?;
+
             check(
                 state == "completed",
                 &format!("OpenBoard gateway task did not complete (state {state})"),
@@ -370,16 +388,7 @@ pub(super) fn run(server: &Server, f: &Fixture) -> Result<()> {
                 &format!("flow-wrap did not record one gateway command start (starts {starts})"),
             )?;
         }
-
-        check_board_bearer(f, &queue.worker_token()?, &a, &text(&runs_a[0], "id")?)?;
     }
-
-    let a_state = f.state(&issue_a, true)?;
-    let b_state = f.state(&issue_b, true)?;
-    check(
-        a_state[issue::STATUS] == issue::DONE && b_state[issue::STATUS] == issue::DONE,
-        "gateway agent did not finish with the expected policy results",
-    )?;
 
     let calls = fake.calls.lock().unwrap();
     let mut expected = CONNECTIONS
@@ -402,75 +411,16 @@ pub(super) fn run(server: &Server, f: &Fixture) -> Result<()> {
     drop(calls);
     drop(fake);
 
-    if f.queue.is_some() {
-        let run = text(&runs_a[0], "id")?;
-        let status = fs::read_to_string(board::owner_probe_path(&f.scratch, &run))?;
-        match status.as_str() {
-            "401" | "403" => log(format!("Board payload negative control: HTTP {status}"))?,
-            _ if status.starts_with('2') => {
-                return Err(io::Error::other(format!(
-                    "Board payload could read the owner API without credentials (HTTP {status})"
-                )));
-            }
-            _ => {
-                return Err(io::Error::other(format!(
-                    "Board payload owner authorization was not verified (HTTP {status})"
-                )));
-            }
-        }
-    }
     Ok(())
-}
-
-fn check_board_bearer(f: &Fixture, token: &str, agent: &str, run: &str) -> Result<()> {
-    let client = Client::new(&api_url(f.settings.api_port), Some(token), Some(run))?;
-    let body = json!({"companyId":f.company_id(), "agentId":agent, "runId":run});
-    // A settled Paperclip run can also get 403. Require a credential rejection, not a run check.
-    let status = client
-        .request("POST", GATEWAY_SESSIONS, Some(&body), &[])?
-        .status;
-    log(format!("Board token as Paperclip bearer: HTTP {status}"))?;
-    check(
-        status == 401,
-        "Board token was not rejected as a Paperclip bearer",
-    )
 }
 
 pub(super) fn is_owner_probe_actor(label: &str) -> Result<bool> {
     Ok(Actor::parse(label)? == Actor::A)
 }
 
-pub(super) fn check_board_session(
-    client: &Client,
-    run: &str,
-    actor: &str,
-    token: &str,
-) -> Result<()> {
-    if !is_owner_probe_actor(actor)? {
-        return Ok(());
-    }
-    // Keep both probes on the trusted side, using this same active run's bearer.
+fn open_session(client: &Client, run: &str) -> Result<String> {
     let session = send(client, "POST", GATEWAY_SESSIONS, json!({"runId":run}))?;
-    let valid = text(&session, "token")?;
-    for (label, session, expected) in [
-        ("Valid gateway session", valid.as_str(), 200),
-        ("Board token as gateway session", token, 401),
-    ] {
-        let status = client
-            .request(
-                "GET",
-                GATEWAY_TOOLS,
-                None,
-                &[(GATEWAY_TOKEN_HEADER, session)],
-            )?
-            .status;
-        log(format!("{label}: HTTP {status}"))?;
-        check(
-            status == expected,
-            &format!("{label}: expected HTTP {expected}, got {status}"),
-        )?;
-    }
-    Ok(())
+    text(&session, "token")
 }
 
 fn connect(f: &Fixture, entry: &Connection, key: &str, a: &str, b: &str) -> Result<String> {
@@ -571,8 +521,7 @@ pub(super) fn agent(client: &Client, run: &str, scratch: &Path, label: &str) -> 
         "fixture tool names do not match the configured connection count",
     )?;
 
-    let session = send(client, "POST", GATEWAY_SESSIONS, json!({"runId":run}))?;
-    let token = text(&session, "token")?;
+    let token = open_session(client, run)?;
     let extra = [(GATEWAY_TOKEN_HEADER, token.as_str())];
     let available = request(client, "GET", GATEWAY_TOOLS, None, &extra, true)?.require_success()?;
     let available = array(&available)?;

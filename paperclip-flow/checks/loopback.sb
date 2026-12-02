@@ -32,4 +32,6 @@
 (deny file-read* (subpath (param "LIVE_PAPERCLIP")) (subpath (param "LIVE_CONFIG")))
 ;; The driver captures trusted queue CLI output here; Paperclip and its payloads cannot open it.
 (if (equal? (param "MODE") "paperclip")
-    (deny file-read* file-write* (subpath (param "BOARD_TRANSCRIPT_ROOT"))))
+    (begin
+        (deny file-read* file-write* (subpath (param "BOARD_TRANSCRIPT_ROOT")))
+        (deny file-write-unlink (literal (param "BOARD_AUTH_ROOT")))))

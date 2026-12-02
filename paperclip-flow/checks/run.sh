@@ -86,7 +86,7 @@ isol=(/usr/bin/env -i HOME="$ROOT/home" XDG_CONFIG_HOME="$ROOT/config"
 
 sandbox=(/usr/bin/sandbox-exec -D "STAGE0_ROOT=$ROOT"
     -D "LIVE_PAPERCLIP=$LIVE_HOME/.paperclip" -D "LIVE_CONFIG=$LIVE_HOME/.config"
-    -D "BOARD_TRANSCRIPT_ROOT=$BOARD_TRANSCRIPT_ROOT")
+    -D "BOARD_AUTH_ROOT=$BOARD_AUTH_ROOT" -D "BOARD_TRANSCRIPT_ROOT=$BOARD_TRANSCRIPT_ROOT")
 PROFILE="$CHECKS/loopback.sb"
 LOOP_MODE=run
 if [[ "$1" == start ]]; then LOOP_MODE=paperclip; fi
