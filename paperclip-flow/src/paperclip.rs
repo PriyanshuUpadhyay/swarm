@@ -40,6 +40,11 @@ pub mod issue {
     pub const COMMENT_BODY: &str = "body";
 }
 
+pub enum DeploymentMode {
+    LocalTrusted,
+    Authenticated,
+}
+
 pub struct Client {
     address: SocketAddr,
     key: Option<String>,
@@ -98,7 +103,7 @@ impl Client {
         self.request_until(method, path, body, headers, Instant::now() + TIMEOUT)
     }
 
-    fn request_until(
+    pub(crate) fn request_until(
         &self,
         method: &str,
         path: &str,
@@ -153,6 +158,19 @@ impl Client {
             }
         }
         read_response(DeadlineReader { stream, deadline })
+    }
+
+    /// The pinned Paperclip server mounts /api/health in dist/app.js:523.
+    /// dist/routes/health.js:326,349 include deploymentMode even without credentials.
+    pub fn deployment_mode(api_url: &str, deadline: Instant) -> io::Result<DeploymentMode> {
+        let health = Self::new(api_url, None, None)?
+            .request_until("GET", "/api/health", None, &[], deadline)?
+            .require_success()?;
+        match health["deploymentMode"].as_str() {
+            Some("local_trusted") => Ok(DeploymentMode::LocalTrusted),
+            Some("authenticated") => Ok(DeploymentMode::Authenticated),
+            _ => Err(invalid("Paperclip deployment mode unavailable")),
+        }
     }
 
     pub fn issue_for_run(&self, run_id: &str) -> io::Result<String> {

@@ -1,12 +1,12 @@
 use crate::{
-    group, lock,
-    runfile::{self, LockedRun, RunFile, field, unix_secs},
+    group, invalid, keychain, lock,
+    paperclip::{self, Client, DeploymentMode, Response, path_id},
+    runfile::{self, Config, LockedRun, RunFile, field, unix_secs},
     write_json,
 };
-use serde::Serialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{
-    fs, io,
+    fmt, fs, io,
     path::{Path, PathBuf},
     thread,
     time::{Duration, Instant},
@@ -15,18 +15,50 @@ use std::{
 const FLAG: &str = "stopped.json";
 const SETTLEMENT_WAIT: Duration = Duration::from_secs(15);
 
-#[derive(Serialize)]
 pub struct StopReport {
     pub groups_stopped: Vec<String>,
     pub not_proved: Vec<String>,
     pub pause: Pause,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "snake_case")]
+impl StopReport {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "groups_stopped": self.groups_stopped,
+            "not_proved": self.not_proved,
+            "pause": match self.pause {
+                Pause::NotSent => "not_sent",
+                Pause::Paused => "paused",
+                Pause::SentUnconfirmed => "sent_unconfirmed",
+                Pause::Failed => "failed",
+            },
+        })
+    }
+}
+
 pub enum Pause {
     NotSent,
+    Paused,
+    SentUnconfirmed,
+    Failed,
 }
+
+#[derive(Debug)]
+pub enum TurnOnError {
+    State(io::Error),
+    Resume,
+}
+
+impl fmt::Display for TurnOnError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::State(error) => write!(f, "{error}"),
+            Self::Resume => f.write_str("Paperclip resume failed; the flow stays stopped"),
+        }
+    }
+}
+
+impl std::error::Error for TurnOnError {}
 
 pub fn stop(state: &Path) -> io::Result<StopReport> {
     let _operation = operation_lock(state)?;
@@ -37,27 +69,151 @@ pub fn stop(state: &Path) -> io::Result<StopReport> {
         )?;
     }
 
+    let groups = stop_groups(state);
+    let pause = pause_company(state);
+    let mut report = groups?;
+    report.pause = pause?;
+    Ok(report)
+}
+
+pub fn turn_on(state: &Path) -> Result<(), TurnOnError> {
+    let _operation = operation_lock(state).map_err(TurnOnError::State)?;
+    if !runfile::is_stopped(state) {
+        return Ok(());
+    }
+
+    let flag = state.join(FLAG);
+    if !matches!(runfile::read_record(&flag), Ok(Some(value)) if value["paperclip_paused"] == false && value["at_unix_secs"].is_u64())
+    {
+        let deadline = paperclip::admission_deadline();
+        let company = company(state, deadline)
+            .ok()
+            .flatten()
+            .ok_or(TurnOnError::Resume)?;
+        if !company
+            .set_status("active", deadline)
+            .is_ok_and(|answer| company.confirms(&answer, "active"))
+        {
+            return Err(TurnOnError::Resume);
+        }
+    }
+    fs::remove_file(flag).map_err(TurnOnError::State)
+}
+
+struct Company {
+    client: Client,
+    id: String,
+    path: String,
+}
+
+impl Company {
+    fn set_status(&self, status: &str, deadline: Instant) -> io::Result<Response> {
+        self.client.request_until(
+            "PATCH",
+            &self.path,
+            Some(&json!({"status": status})),
+            &[],
+            deadline,
+        )
+    }
+
+    fn confirms(&self, response: &Response, status: &str) -> bool {
+        (200..300).contains(&response.status)
+            && response.body["id"] == self.id
+            && response.body["status"] == status
+    }
+}
+
+fn company(state: &Path, deadline: Instant) -> io::Result<Option<Company>> {
+    let config = match Config::read(state) {
+        Ok(config) => config,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let (Some(url), Some(id)) = (config.paperclip_api_url, config.company_id) else {
+        return Ok(None);
+    };
+    let path = format!("/api/companies/{}", path_id(&id)?);
+    let key = match Client::deployment_mode(&url, deadline)? {
+        DeploymentMode::LocalTrusted => None,
+        DeploymentMode::Authenticated => {
+            let Some(key) = keychain::read("swarm-flow-board-key", deadline)? else {
+                return Ok(None);
+            };
+            Some(key)
+        }
+    };
+    let client = Client::new(&url, key.as_deref(), None)?;
+    Ok(Some(Company { client, id, path }))
+}
+
+fn pause_company(state: &Path) -> io::Result<Pause> {
+    let deadline = paperclip::admission_deadline();
+    let company = match company(state, deadline) {
+        Ok(Some(company)) => company,
+        Ok(None) => return Ok(Pause::NotSent),
+        Err(_) => {
+            mark_pause_intent(state)?;
+            return Ok(Pause::Failed);
+        }
+    };
+    let already_marked = mark_pause_intent(state)?;
+    if already_marked
+        && company
+            .client
+            .request_until("GET", &company.path, None, &[], deadline)
+            .is_ok_and(|answer| company.confirms(&answer, "paused"))
+    {
+        return Ok(Pause::Paused);
+    }
+    match company.set_status("paused", deadline) {
+        Ok(answer) if company.confirms(&answer, "paused") => Ok(Pause::Paused),
+        Ok(answer) if !(200..300).contains(&answer.status) => Ok(Pause::Failed),
+        Ok(_) | Err(_) => Ok(Pause::SentUnconfirmed),
+    }
+}
+
+fn mark_pause_intent(state: &Path) -> io::Result<bool> {
+    let path = state.join(FLAG);
+    let mut flag: Value = runfile::read_record(&path)?
+        .filter(|value| value["at_unix_secs"].is_u64())
+        .ok_or_else(|| invalid("invalid Flow stop flag"))?;
+    let already_marked = flag["paperclip_paused"] != false;
+    if flag["paperclip_paused"] != true {
+        flag["paperclip_paused"] = true.into();
+        write_json(&path, &flag)?;
+    }
+    Ok(already_marked)
+}
+
+fn stop_groups(state: &Path) -> io::Result<StopReport> {
     let mut report = StopReport {
         groups_stopped: Vec::new(),
         not_proved: Vec::new(),
         pause: Pause::NotSent,
     };
     let mut attempts = Vec::new();
+    let mut first_error = None;
     for path in active_paths(state)? {
-        let guard = LockedRun::acquire(path.clone())?;
-        if let Some((id, proved)) = claim_and_stop(state, &guard)? {
-            attempts.push((path, id, proved));
+        match LockedRun::acquire(path.clone()).and_then(|guard| claim_and_stop(state, &guard)) {
+            Ok(Some((id, proved))) => attempts.push((path, id, proved)),
+            Ok(None) => (),
+            Err(error) => {
+                first_error.get_or_insert(error);
+            }
         }
     }
 
     for (path, id, proved) in attempts {
-        if wait_for_settlement(&path)? && proved {
-            report.groups_stopped.push(id);
-        } else {
-            report.not_proved.push(id);
+        match wait_for_settlement(&path) {
+            Ok(true) if proved => report.groups_stopped.push(id),
+            Ok(_) => report.not_proved.push(id),
+            Err(error) => {
+                first_error.get_or_insert(error);
+            }
         }
     }
-    Ok(report)
+    first_error.map_or(Ok(report), Err)
 }
 
 fn operation_lock(state: &Path) -> io::Result<fs::File> {

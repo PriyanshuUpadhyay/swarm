@@ -103,6 +103,8 @@ pub struct Config {
     pub repo: String,
     pub base_branch: String,
     pub paperclip_web_url: String,
+    pub paperclip_api_url: Option<String>,
+    pub company_id: Option<String>,
 }
 
 impl Config {
@@ -120,6 +122,8 @@ impl Config {
             repo: field("repo")?,
             base_branch: field("base_branch")?,
             paperclip_web_url: field("paperclip_web_url")?,
+            paperclip_api_url: value["paperclip_api_url"].as_str().map(str::to_owned),
+            company_id: value["company_id"].as_str().map(str::to_owned),
         })
     }
 }

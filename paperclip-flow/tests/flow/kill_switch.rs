@@ -51,3 +51,90 @@ fn stop_settles_two_verified_runs() {
     }
     requests.join().unwrap();
 }
+
+#[test]
+fn stop_serializes_pause_with_turn_on_and_keeps_flag_until_resume() {
+    let state = State::configured();
+    let api = Api::new();
+    let path = state.path().join("config.json");
+    let mut config: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    config["paperclip_api_url"] = json!(api.url);
+    config["company_id"] = json!("flow-company");
+    fs::write(path, config.to_string()).unwrap();
+
+    let accept = || {
+        let (mut stream, _) = until(Instant::now() + Duration::from_millis(800), || {
+            api.listener.accept().ok()
+        });
+        stream.set_nonblocking(false).unwrap();
+        let request = read_request(&mut stream);
+        (stream, request)
+    };
+    let health = || {
+        let (mut stream, request) = accept();
+        assert_eq!(request.line, "GET /api/health HTTP/1.1");
+        send_response(
+            &mut stream,
+            "200 OK",
+            r#"{"deploymentMode":"local_trusted"}"#,
+        );
+    };
+    let change = |status| {
+        let (stream, request) = accept();
+        assert_eq!(request.line, "PATCH /api/companies/flow-company HTTP/1.1");
+        assert_eq!(request.body, json!({"status": status}));
+        stream
+    };
+    let start = |action| {
+        Running(
+            watchdog(&state)
+                .arg(action)
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        )
+    };
+    let wait = |child: &mut Running| {
+        until(Instant::now() + Duration::from_millis(800), || {
+            child.0.try_wait().unwrap()
+        })
+    };
+
+    let mut stop = start("stop");
+    health();
+    let mut pause = change("paused");
+    let flag = state.path().join("stopped.json");
+    let record: Value = serde_json::from_slice(&fs::read(&flag).unwrap()).unwrap();
+    assert_eq!(record["paperclip_paused"], true);
+    let lock = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(state.path().join("kill-switch.lock"))
+        .unwrap();
+    assert!(matches!(lock.try_lock(), Err(fs::TryLockError::WouldBlock)));
+    let mut turn_on = start("turn-on");
+    send_response(
+        &mut pause,
+        "200 OK",
+        r#"{"id":"flow-company","status":"paused"}"#,
+    );
+    health();
+    let mut resume = change("active");
+    send_response(&mut resume, "503 Service Unavailable", "{}");
+    assert!(!wait(&mut turn_on).success());
+    assert!(flag.is_file());
+    assert!(wait(&mut stop).success());
+    let report: Value = serde_json::from_reader(stop.0.stdout.take().unwrap()).unwrap();
+    assert_eq!(report["pause"], "paused");
+
+    let mut retry = start("turn-on");
+    health();
+    let mut resume = change("active");
+    send_response(
+        &mut resume,
+        "200 OK",
+        r#"{"id":"flow-company","status":"active"}"#,
+    );
+    assert!(wait(&mut retry).success());
+    assert!(!flag.exists());
+}

@@ -29,6 +29,7 @@ enum Action {
     Once,
     List,
     Stop,
+    TurnOn,
     Free {
         issue: String,
         api_url: String,
@@ -58,7 +59,7 @@ fn main() -> ExitCode {
 
 fn usage() -> String {
     format!(
-        "usage: flow-watchdog {STATE_DIR} DIR <{RUN} [{TICK_SECS} N] | {ONCE} | {LIST} | stop | {FREE} ISSUE_ID {API_URL} URL {AGENT_ID} ID>"
+        "usage: flow-watchdog {STATE_DIR} DIR <{RUN} [{TICK_SECS} N] | {ONCE} | {LIST} | stop | turn-on | {FREE} ISSUE_ID {API_URL} URL {AGENT_ID} ID>"
     )
 }
 
@@ -84,6 +85,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Option<(PathBuf, Action)> 
         ONCE => Action::Once,
         LIST => Action::List,
         "stop" => Action::Stop,
+        "turn-on" => Action::TurnOn,
         FREE => {
             let issue = args.next()?.into_string().ok()?;
             let (mut api_url, mut agent) = (None, None);
@@ -120,9 +122,10 @@ fn run(state: &Path, action: Action) -> io::Result<()> {
 
         Action::Once => once(state, TICK_DEFAULT_SECS),
         Action::Stop => {
-            println!("{}", serde_json::to_string(&killswitch::stop(state)?)?);
+            println!("{}", killswitch::stop(state)?.to_json());
             Ok(())
         }
+        Action::TurnOn => killswitch::turn_on(state).map_err(io::Error::other),
         Action::List => {
             for entry in needs::list(state)? {
                 println!("{entry}");

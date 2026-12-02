@@ -108,7 +108,7 @@ impl Api {
     }
 }
 
-fn serve_request(stream: &mut TcpStream, reject_patch: bool) -> Request {
+fn read_request(stream: &mut TcpStream) -> Request {
     stream
         .set_read_timeout(Some(Duration::from_secs(1)))
         .unwrap();
@@ -136,6 +136,15 @@ fn serve_request(stream: &mut TcpStream, reject_patch: bool) -> Request {
         serde_json::from_slice(&body).unwrap()
     };
 
+    Request {
+        line: line.trim_end().into(),
+        body,
+    }
+}
+
+fn serve_request(stream: &mut TcpStream, reject_patch: bool) -> Request {
+    let request = read_request(stream);
+    let Request { line, body } = &request;
     let descriptor = &body[issue::UNBLOCK_DESCRIPTOR];
     let status = if (reject_patch && line.starts_with("PATCH "))
         || line.contains(&format!("/{RUN_READ_FAILS} "))
@@ -163,17 +172,17 @@ fn serve_request(stream: &mut TcpStream, reject_patch: bool) -> Request {
     }
     .to_string();
 
+    send_response(stream, status, &response);
+    request
+}
+
+fn send_response(stream: &mut TcpStream, status: &str, response: &str) {
     write!(
-        reader.get_mut(),
+        stream,
         "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
         response.len()
     )
     .unwrap();
-
-    Request {
-        line: line.trim_end().into(),
-        body,
-    }
 }
 
 fn until<T>(deadline: Instant, mut check: impl FnMut() -> Option<T>) -> T {
