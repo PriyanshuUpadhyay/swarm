@@ -29,6 +29,7 @@ pub mod field {
     pub const MEMBER_MARKER: &str = "start_marker";
     pub const ISSUE_KEY: &str = "issue_key";
     pub const ISSUE_TITLE: &str = "issue_title";
+    pub const PARENT_ISSUE_ID: &str = "parent_issue_id";
     pub const PROJECT_ID: &str = "project_id";
     pub const REPO: &str = "repo";
     pub const BASE_BRANCH: &str = "base_branch";
@@ -198,6 +199,7 @@ pub struct RunInfo {
     pub api_url: Option<String>,
     pub issue_key: Option<String>,
     pub issue_title: Option<String>,
+    pub parent_issue_id: Option<String>,
     pub project_id: Option<String>,
     pub config: Option<Config>,
     pub start_unix_secs: u64,
@@ -216,6 +218,7 @@ impl RunInfo {
 
         data[field::ISSUE_KEY] = json!(self.issue_key);
         data[field::ISSUE_TITLE] = json!(self.issue_title);
+        data[field::PARENT_ISSUE_ID] = json!(self.parent_issue_id);
         data[field::PROJECT_ID] = json!(self.project_id);
         data[field::REPO] = json!(self.config.as_ref().map(|config| &config.repo));
         data[field::BASE_BRANCH] = json!(self.config.as_ref().map(|config| &config.base_branch));

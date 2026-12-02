@@ -1,5 +1,26 @@
 use super::*;
 
+pub(super) const PARENT_RUN: &str = "parent-record";
+pub(super) const CHILD: &str = "tree-child";
+pub(super) const LEAD: &str = "tree-lead";
+
+#[test]
+fn wrap_records_parent_issue_id() {
+    let state = State::configured();
+    let api = Api::new();
+    let requests = api.serve(4);
+    let mut wrapper = Running(
+        wrap(&state, &api, PARENT_RUN, "5")
+            .args(shell(&mark_started()))
+            .spawn()
+            .unwrap(),
+    );
+
+    assert!(wrapper.wait().success());
+    requests.join().unwrap();
+    assert_eq!(settled_run(&state, PARENT_RUN)["parent_issue_id"], LEAD);
+}
+
 #[test]
 fn wrap_refuses_missing_tree_limit() {
     let state = State::configured();

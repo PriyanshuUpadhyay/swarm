@@ -130,6 +130,7 @@ impl Run {
             api_url: None,
             issue_key: None,
             issue_title: None,
+            parent_issue_id: None,
             project_id: None,
             config: config.ok(),
             start_unix_secs: unix_secs(),
@@ -162,6 +163,7 @@ impl Run {
 
         info.issue_key = issue["identifier"].as_str().map(str::to_owned);
         info.issue_title = issue["title"].as_str().map(str::to_owned);
+        info.parent_issue_id = issue["parentId"].as_str().map(str::to_owned);
         info.project_id = issue["projectId"].as_str().map(str::to_owned);
 
         if let Some(error) = config_error {

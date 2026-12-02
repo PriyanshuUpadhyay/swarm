@@ -17,6 +17,7 @@
   ],
   "issue_key": "EX-11",
   "issue_title": "Check the sample import",
+  "parent_issue_id": null,
   "project_id": "example-project",
   "repo": "example-org/example-repo",
   "base_branch": "main",

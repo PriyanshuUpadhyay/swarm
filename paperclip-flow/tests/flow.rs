@@ -19,6 +19,7 @@ mod common;
 
 #[path = "flow/admission.rs"]
 mod admission;
+use admission::{CHILD, LEAD, PARENT_RUN};
 #[path = "flow/kill_switch.rs"]
 mod kill_switch;
 #[path = "flow/resolve.rs"]
@@ -181,8 +182,12 @@ fn serve_request(stream: &mut TcpStream, request: Request, reject_patch: bool) -
 
     let response = if line.contains(&format!("/{ISSUE_READ_FAILS} ")) {
         json!({"issueId": UNREADABLE_ISSUE})
+    } else if line.contains(&format!("/heartbeat-runs/{PARENT_RUN} ")) {
+        json!({"issueId": CHILD})
     } else if line.starts_with("GET /api/heartbeat-runs/") {
         json!({"issueId": ISSUE})
+    } else if line.contains(&format!("/issues/{CHILD} ")) && line.starts_with("GET ") {
+        json!({"id": CHILD, "projectId": PROJECT, "parentId": LEAD})
     } else if line.starts_with("GET /api/issues/") {
         json!({"id": ISSUE, "projectId": PROJECT, "identifier": "PC-1", "title": "Run task"})
     } else {
