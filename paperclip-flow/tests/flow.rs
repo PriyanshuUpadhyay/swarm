@@ -17,6 +17,8 @@ use std::{
 
 mod common;
 
+#[path = "flow/kill_switch.rs"]
+mod kill_switch;
 #[path = "flow/watchdog_identity.rs"]
 mod watchdog_identity;
 #[path = "flow/wrapper.rs"]

@@ -1,7 +1,7 @@
 use paperclip_flow::{
     cli::{AGENT_ID, API_URL, FREE, LIST, ONCE, RUN, STATE_DIR, TICK_SECS, is_help},
     group::{self, StopError},
-    needs,
+    killswitch, needs,
     paperclip::{BOARD_KEY_ENV, Client, path_id},
     runfile::{self, LockedRun, Outcome, Settlement, field, unix_secs},
 };
@@ -28,6 +28,7 @@ enum Action {
     Run(Duration),
     Once,
     List,
+    Stop,
     Free {
         issue: String,
         api_url: String,
@@ -57,7 +58,7 @@ fn main() -> ExitCode {
 
 fn usage() -> String {
     format!(
-        "usage: flow-watchdog {STATE_DIR} DIR <{RUN} [{TICK_SECS} N] | {ONCE} | {LIST} | {FREE} ISSUE_ID {API_URL} URL {AGENT_ID} ID>"
+        "usage: flow-watchdog {STATE_DIR} DIR <{RUN} [{TICK_SECS} N] | {ONCE} | {LIST} | stop | {FREE} ISSUE_ID {API_URL} URL {AGENT_ID} ID>"
     )
 }
 
@@ -82,6 +83,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Option<(PathBuf, Action)> 
         }
         ONCE => Action::Once,
         LIST => Action::List,
+        "stop" => Action::Stop,
         FREE => {
             let issue = args.next()?.into_string().ok()?;
             let (mut api_url, mut agent) = (None, None);
@@ -117,6 +119,10 @@ fn run(state: &Path, action: Action) -> io::Result<()> {
         },
 
         Action::Once => once(state, TICK_DEFAULT_SECS),
+        Action::Stop => {
+            println!("{}", serde_json::to_string(&killswitch::stop(state)?)?);
+            Ok(())
+        }
         Action::List => {
             for entry in needs::list(state)? {
                 println!("{entry}");

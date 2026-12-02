@@ -40,6 +40,7 @@ pub mod cli {
 
 pub mod group;
 pub mod keychain;
+pub mod killswitch;
 pub mod lock;
 pub mod needs;
 pub mod page;
