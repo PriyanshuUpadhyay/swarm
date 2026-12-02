@@ -56,7 +56,7 @@ impl State {
 }
 
 async fn receiver(state: &State) -> (String, JoinHandle<()>) {
-    receiver_with_bearer(state, None).await
+    receiver_with_bearer(state, Some(wake::BEARER)).await
 }
 
 async fn receiver_with_bearer(state: &State, bearer: Option<&str>) -> (String, JoinHandle<()>) {
@@ -132,8 +132,12 @@ async fn linear_authenticates_raw_payload_and_enforces_the_pilot_filter() {
     assert_eq!(events[0]["filter"], "pass");
     assert_eq!(events[0]["item_key"], "linear:example-issue");
     assert_eq!(events[0]["sender"], "Test sender");
-    assert_eq!(events[1]["filter"], "deny");
-    assert_eq!(events[1]["result"], "filtered");
+    let denied = events
+        .iter()
+        .find(|event| event["delivery_id"] == OTHER_DELIVERY)
+        .unwrap();
+    assert_eq!(denied["filter"], "deny");
+    assert_eq!(denied["result"], "filtered");
     assert!(!format!("{events:?}").contains("never persist this"));
     server.abort();
 }

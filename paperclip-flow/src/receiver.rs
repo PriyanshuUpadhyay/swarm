@@ -13,7 +13,7 @@ mod trigger;
 mod test_support;
 
 use crate::{
-    invalid, lock, paperclip, read_json,
+    invalid, keychain, lock, paperclip, read_json,
     runfile::{is_stopped, unix_secs},
 };
 use axum::{Router, routing::post};
@@ -43,6 +43,34 @@ pub struct Credentials {
     pub linear_secret: Option<String>,
     pub slack_app_token: Option<String>,
     pub trigger_bearer: Option<String>,
+    pub unreadable: CredentialErrors,
+}
+
+#[derive(Default)]
+pub struct CredentialErrors {
+    linear: bool,
+    slack: bool,
+    trigger: bool,
+}
+
+impl Credentials {
+    pub fn from_keychain() -> Self {
+        let read =
+            |service| keychain::read(service, std::time::Instant::now() + Duration::from_secs(2));
+        let linear = read("swarm-flow-linear-secret");
+        let slack = read("swarm-flow-slack-app-token");
+        let trigger = read("swarm-flow-trigger-bearer");
+        Self {
+            unreadable: CredentialErrors {
+                linear: linear.is_err(),
+                slack: slack.is_err(),
+                trigger: trigger.is_err(),
+            },
+            linear_secret: linear.ok().flatten(),
+            slack_app_token: slack.ok().flatten(),
+            trigger_bearer: trigger.ok().flatten(),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -263,8 +291,20 @@ fn linear_settings<'a>(
     config: &'a Config,
     secrets: &'a Credentials,
 ) -> Option<(&'a LinearConfig, &'a str)> {
+    token(secrets.trigger_bearer.as_deref())?;
     let secret = secrets.linear_secret.as_deref().filter(|s| !s.is_empty())?;
     Some((config.linear.as_ref()?, secret))
+}
+
+fn slack_settings<'a>(
+    config: &'a Config,
+    secrets: &'a Credentials,
+) -> Option<(&'a SlackConfig, &'a str)> {
+    token(secrets.trigger_bearer.as_deref())?;
+    Some((
+        config.slack.as_ref()?,
+        token(secrets.slack_app_token.as_deref())?,
+    ))
 }
 
 fn process_record(
@@ -387,11 +427,25 @@ impl Receiver {
 
         let now = unix_secs();
         let mut health = Health::open(state.join("sources.json"), now)?;
+        let source_error = |unreadable| {
+            setup_error
+                .or((unreadable || secrets.unreadable.trigger).then_some("credential unreadable"))
+        };
         if linear_settings(&config, &secrets).is_none() {
-            health.transition(Source::Linear, health::NOT_SET_UP, setup_error, now)?;
+            health.transition(
+                Source::Linear,
+                health::NOT_SET_UP,
+                source_error(secrets.unreadable.linear),
+                now,
+            )?;
         }
-        if config.slack.is_none() || token(secrets.slack_app_token.as_deref()).is_none() {
-            health.transition(Source::Slack, health::NOT_SET_UP, setup_error, now)?;
+        if slack_settings(&config, &secrets).is_none() {
+            health.transition(
+                Source::Slack,
+                health::NOT_SET_UP,
+                source_error(secrets.unreadable.slack),
+                now,
+            )?;
         } else {
             health.disconnected_on_restart(Source::Slack, now)?;
         }

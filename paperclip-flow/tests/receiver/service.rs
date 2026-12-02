@@ -2,11 +2,67 @@ use super::*;
 use std::{future::pending, io};
 
 #[tokio::test]
+async fn receiver_checks_keychain_credentials_for_each_source() {
+    use common::Running;
+    use std::{os::unix::fs::PermissionsExt, process::Command};
+    use tokio::time::{Instant, sleep};
+
+    let wait_for = |state: State, bearer: bool| async move {
+        let script = state.path().join("fake-security");
+        let status = if bearer {
+            "printf '%s\\n' made-up-trigger"
+        } else {
+            "exit 44"
+        };
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\n[ \"$1:$2:$4\" = find-generic-password:-s:-w ] || exit 98\ncase \"$3\" in\n  swarm-flow-linear-secret) printf '%s\\n' {SECRET} ;;\n  swarm-flow-slack-app-token) exit 1 ;;\n  swarm-flow-trigger-bearer) {status} ;;\n  *) exit 99 ;;\nesac\n"
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+        drop(occupy_linear_port(&state).await);
+        let mut receiver = Running(
+            Command::new(env!("CARGO_BIN_EXE_flow-receiver"))
+                .args(["--state-dir"])
+                .arg(state.path())
+                .env("SWARM_SECURITY_CMD", &script)
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = Instant::now() + Duration::from_millis(800);
+        let path = state.path().join("sources.json");
+        loop {
+            if let Some(sources) = fs::read(&path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                && sources["slack"]["last_error"] == "credential unreadable"
+                && sources["linear"]["state"] == if bearer { "listening" } else { "not_set_up" }
+            {
+                assert_eq!(sources["slack"]["state"], "not_set_up");
+                return;
+            }
+            assert!(receiver.0.try_wait().unwrap().is_none());
+            assert!(
+                Instant::now() < deadline,
+                "unexpected sources: {:?}",
+                fs::read_to_string(&path)
+            );
+            sleep(Duration::from_millis(5)).await;
+        }
+    };
+    wait_for(State::new(), true).await;
+    wait_for(State::new(), false).await;
+}
+
+#[tokio::test]
 async fn linear_listener_stops_and_reports_down_after_the_writer_fails() {
     let state = State::new();
     let receiver = Receiver::open(state.path(), || {
         Ok(Credentials {
             linear_secret: Some(SECRET.into()),
+            trigger_bearer: Some(wake::BEARER.into()),
             ..Default::default()
         })
     })
@@ -78,6 +134,7 @@ async fn occupied_port_reports_configured_linear_down() {
     let receiver = Receiver::open(state.path(), || {
         Ok(Credentials {
             linear_secret: Some(SECRET.into()),
+            trigger_bearer: Some(wake::BEARER.into()),
             ..Default::default()
         })
     })

@@ -24,6 +24,7 @@ fn configured(state: &StateDir) -> Receiver {
     Receiver::open(state.path(), || {
         Ok(Credentials {
             slack_app_token: Some(TOKEN.into()),
+            trigger_bearer: Some(ROUTINE_TOKEN.into()),
             linear_secret: Some("made-up-linear-secret".into()),
             ..Default::default()
         })

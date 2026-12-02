@@ -1,5 +1,6 @@
 use super::{
-    Action, Event, EventResult, Filter, Receiver, SlackConfig, Source, health, http, now_ms, token,
+    Action, Event, EventResult, Filter, Receiver, SlackConfig, Source, health, http, now_ms,
+    slack_settings,
 };
 use crate::paperclip::path_id;
 use futures_util::{SinkExt, StreamExt};
@@ -64,10 +65,7 @@ async fn serve_peer(
     peer: &Peer<'_>,
     mut make_client: impl FnMut() -> io::Result<Client>,
 ) -> io::Result<()> {
-    let (Some(config), Some(token)) = (
-        receiver.config.slack.as_ref(),
-        token(receiver.secrets.slack_app_token.as_deref()),
-    ) else {
+    let Some((config, token)) = slack_settings(&receiver.config, &receiver.secrets) else {
         return Ok(());
     };
     let mut client = None;
