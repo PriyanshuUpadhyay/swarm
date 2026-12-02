@@ -1,7 +1,7 @@
 mod board_checks;
 
 use crate::{
-    API_PORT_ENV, Result, api_url, array, board, check,
+    API_PORT_ENV, Result, api_url, append_log, array, board, check,
     fixture::{Fixture, STARTS_FILE, Server, claim_path, group_gone, terminate, wrapper_proven},
     gateway, get, log, port, request, run_is_live, secret_in_argv, text, wait,
 };
@@ -230,6 +230,7 @@ impl Check {
 
     pub(super) fn run(self, server: &mut Server, f: &mut Fixture, name: &str) -> Result<()> {
         let _watchdog = f.watchdog()?;
+
         match self {
             Self::Candidate => board_checks::candidate(f, f.queue.as_ref().unwrap(), name),
             Self::Kill => kill(f, &start(f, name, AgentMode::Hang, 120)?),
@@ -239,6 +240,7 @@ impl Check {
                 restart(server, f, &issue)
             }
             Self::Exit0 => exit0(f, &start(f, name, AgentMode::Exit0, 120)?),
+
             Self::Free => match &f.queue {
                 Some(queue) => board_checks::free(f, queue),
                 None => free(f),
@@ -456,10 +458,7 @@ pub(super) fn agent(
     }
     let queue_worker = !board_payload && env::var_os(board::FIXTURE_URL).is_some();
     if !queue_worker {
-        let mut out = fs::OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(scratch.join(STARTS_FILE))?;
+        let mut out = append_log(scratch.join(STARTS_FILE))?;
         out.write_all(format!("{run}\n").as_bytes())?;
     }
 
@@ -485,6 +484,7 @@ pub(super) fn agent(
 
     match mode {
         AgentMode::Exit0 => Ok(()),
+
         AgentMode::HeldExit0 => {
             let result = wait(board::HOLD_SECS, "release of held fixture command", || {
                 Ok(board::finish_path(scratch, &run).is_file().then_some(()))
@@ -494,6 +494,7 @@ pub(super) fn agent(
             }
             result
         }
+
         AgentMode::Hang => {
             thread::sleep(Duration::from_secs(600));
             Ok(())

@@ -27,7 +27,9 @@ esac
 BOARD_MODE="${STAGE0_BOARD:-0}"
 case "$BOARD_MODE" in
     0) ROOT="$REPO/tmp/stage0" ;;
-    1) ROOT="$REPO/tmp/stage0-board" ;;
+    1)
+        ROOT="$REPO/tmp/stage0-board"
+        read -r OPENBOARD_VERSION VB_VERSION OPENBOARD_SHA < "$CHECKS/board-versions" ;;
     *) echo 'STAGE0_BOARD must be 0 or 1.' >&2; exit 2 ;;
 esac
 NODE_HOME="${STAGE0_NODE_HOME:-$HOME/.local/share/mise/installs/node/24/bin}"
@@ -46,9 +48,7 @@ for entry in "${PORTS[@]}"; do
     fi
     printf -v "${name}_PORT" '%s' "$port"
     port_options+=(-D "${name}_ADDRESS=localhost:$port")
-    if [[ "$name" != TELEMETRY && ( "$name" != SPARE || "$BOARD_MODE" == 1 ) ]]; then
-        driver_ports+=("$key=$port")
-    fi
+    driver_ports+=("$key=$port")
 done
 
 LIVE_HOME="$(realpath "$HOME")"
@@ -121,25 +121,24 @@ install() (
 )
 
 install_board() {
-    local node_bin="$1" ob_version vb_version sha
+    local node_bin="$1"
     shift
     local asset=ob-bun-darwin-arm64
-    read -r ob_version vb_version sha < "$CHECKS/board-versions" || return 1
-    local release="https://github.com/The-Vibe-Company/openboard/releases/download/v$ob_version"
+    local release="https://github.com/The-Vibe-Company/openboard/releases/download/v$OPENBOARD_VERSION"
     [[ "$(uname -sm)" == 'Darwin arm64' ]] || { echo 'This OpenBoard fixture requires Apple silicon.' >&2; return 1; }
 
     mkdir -p "$ROOT/board-bin" || return 1
     if [[ ! -x "$OB" ]]; then
         "$@" /usr/bin/curl -q -fLSs --max-time 120 "$release/$asset" -o "$OB.download" || return 1
-        printf '%s  %s\n' "$sha" "$OB.download" | /usr/bin/shasum -a 256 -c - || return 1
+        printf '%s  %s\n' "$OPENBOARD_SHA" "$OB.download" | /usr/bin/shasum -a 256 -c - || return 1
         chmod 700 "$OB.download" || return 1
         mv "$OB.download" "$OB" || return 1
     fi
-    printf '%s  %s\n' "$sha" "$OB" | /usr/bin/shasum -a 256 -c - || return 1
+    printf '%s  %s\n' "$OPENBOARD_SHA" "$OB" | /usr/bin/shasum -a 256 -c - || return 1
 
     if [[ ! -x "$VB" ]]; then
         "$@" "$node_bin/npm" install --prefix "$ROOT/board-bin" --registry https://registry.npmjs.org \
-            --fetch-retries=0 --fetch-timeout=60000 --ignore-scripts --no-audit --no-fund "@vercel/board@$vb_version" || return 1
+            --fetch-retries=0 --fetch-timeout=60000 --ignore-scripts --no-audit --no-fund "@vercel/board@$VB_VERSION" || return 1
     fi
 }
 
@@ -236,6 +235,7 @@ case "${1:-}" in
         if [[ "$BOARD_MODE" == 1 ]]; then
             export STAGE0_BOARD_URL="$BOARD_URL" STAGE0_BOARD_AUTH_ROOT="$BOARD_AUTH_ROOT"
             export STAGE0_BOARD_TRANSCRIPT_ROOT="$BOARD_TRANSCRIPT_ROOT"
+            export STAGE0_OPENBOARD_VERSION="$OPENBOARD_VERSION" STAGE0_VB_VERSION="$VB_VERSION"
         fi
 
         exec "$STAGE0" "$1" "$ROOT"

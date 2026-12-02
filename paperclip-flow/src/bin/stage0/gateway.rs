@@ -538,6 +538,7 @@ fn connect(f: &Fixture, entry: &Connection, key: &str, a: &str, b: &str) -> Resu
             }),
         )?;
     }
+
     Ok(name)
 }
 

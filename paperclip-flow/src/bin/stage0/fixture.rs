@@ -135,6 +135,7 @@ impl<'a> Server<'a> {
                 .ok()
                 .filter(|v| v["status"] == "ok" && v["startupRecovery"]["phase"] == "ready"))
         })?;
+
         check(
             get(&self.client, "/api/health", true)?["version"] == PAPERCLIP_VERSION.trim(),
             "unexpected Paperclip version",
@@ -189,10 +190,7 @@ pub(super) fn verify_listeners(root: &Path, expected: &[(&str, u16)]) -> Result<
     check(output.status.success(), "lsof could not inspect listeners")?;
     let output = String::from_utf8_lossy(&output.stdout);
 
-    let mut out = fs::OpenOptions::new()
-        .append(true)
-        .create(true)
-        .open(out_log(root, "listeners"))?;
+    let mut out = append_log(out_log(root, "listeners"))?;
     let mut seen = vec![false; expected.len()];
 
     for line in output.lines() {
@@ -295,8 +293,7 @@ impl Fixture {
             env[board::BOARD_PORT] = json!(port.to_string());
             env[board::AUTH_ROOT] = json!(board::auth_root(&self.root)?);
             env[board::TRANSCRIPT_ROOT] = json!(board::transcript_root(&self.root)?);
-            env[board::FIXTURE_URL] =
-                json!(env::var(board::FIXTURE_URL).map_err(io::Error::other)?);
+            env[board::FIXTURE_URL] = json!(board::board_url()?);
             env[board::NODE_HOME] = json!(env_path(board::NODE_HOME)?);
             env[board::FIXTURE_ROOT] = json!(self.root);
         }
@@ -420,12 +417,16 @@ impl Fixture {
         }
     }
 
+    pub(super) fn observation_secs(&self) -> u64 {
+        3 * self.settings.tick_secs
+    }
+
     pub(super) fn observe_starts(&self, issue: &str) -> Result<(usize, usize)> {
         let tick = self.settings.tick_secs;
         log(format!(
             "observing three {tick}s scheduler ticks after settlement"
         ))?;
-        thread::sleep(Duration::from_secs(3 * tick));
+        thread::sleep(Duration::from_secs(self.observation_secs()));
 
         self.start_counts(issue, true)
     }

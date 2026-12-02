@@ -14,6 +14,7 @@ pub(super) fn gateway_logs(root: &Path, fixture: Option<&Fixture>) -> Result<Str
     let server_logs = env_path("STAGE0_SERVER_LOG_DIR")?;
     let run_logs = env_path("RUN_LOG_BASE_PATH")?;
     let fixture = fixture.ok_or_else(|| io::Error::other("no gateway fixture to scan"))?;
+
     let secrets = fixture.queue.as_ref().map(board::Queue::connection_secrets);
     let board = if let Some(secrets) = secrets.as_ref() {
         let scratch = &fixture.scratch;
@@ -27,6 +28,7 @@ pub(super) fn gateway_logs(root: &Path, fixture: Option<&Fixture>) -> Result<Str
     } else {
         None
     };
+
     let (driver, server, runs, current, worker) = scan_logs(
         root,
         &server_logs,
@@ -34,20 +36,21 @@ pub(super) fn gateway_logs(root: &Path, fixture: Option<&Fixture>) -> Result<Str
         fixture.company_id(),
         board.as_ref(),
     )?;
+
     let (scope, checked) = if board.is_some() {
         (
             format!(
                 " and Board fixture work logs and protected transcripts ({} or *.log; {worker} files)",
                 board::CLI_LOG
             ),
-            "synthetic gateway keys, Board token values or Board connection secrets",
+            "synthetic gateway keys, Board token values or current Board connection secrets",
         )
     } else {
         (String::new(), "synthetic gateway keys")
     };
 
     Ok(format!(
-        "scanned out/**/*.{LOG_EXTENSION} ({driver} files), all Paperclip server log files ({server}), Paperclip run-logs/**/*.{RUN_LOG_EXTENSION} ({runs} files, {current} from this check){scope}: no raw {checked} found; {} not checked (driver does not receive it)",
+        "scanned out/**/*.{LOG_EXTENSION} ({driver} files), all Paperclip server log files ({server}), Paperclip run-logs/**/*.{RUN_LOG_EXTENSION} ({runs} files, {current} from this check){scope}: no raw {checked} found; {} not checked",
         adapter_env::API_KEY
     ))
 }
@@ -93,23 +96,18 @@ fn scan_logs(
                 format!("cannot scan {}: {error}", path.display()),
             )
         })?;
-        let kind = if keys.iter().any(|key| contains_secret(&data, key)) {
+
+        let matches = |secret: &String| contains_secret(&data, secret);
+        let kind = if keys.iter().any(matches) {
             "synthetic gateway credential"
-        } else if board_tokens
-            .iter()
-            .any(|token| contains_secret(&data, token))
-        {
+        } else if board_tokens.iter().any(matches) {
             "Board worker token"
-        } else if board.is_some_and(|board| {
-            board
-                .secrets
-                .iter()
-                .any(|secret| contains_secret(&data, secret))
-        }) {
+        } else if board.is_some_and(|board| board.secrets.iter().any(matches)) {
             "Board connection secret"
         } else {
             return Ok(());
         };
+
         Err(io::Error::other(format!(
             "raw {kind} found in {}",
             path.display()

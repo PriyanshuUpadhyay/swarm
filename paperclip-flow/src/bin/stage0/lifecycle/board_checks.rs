@@ -90,19 +90,19 @@ pub(super) fn observe_killed(
             Ok((matches!(state.as_str(), "ready" | "failed") && blocked).then_some(state))
         },
     )?;
+
     log(format!(
         "QUEUE_CLAIM_ENDED state={state} epoch=1; Paperclip issue is blocked"
     ))?;
 
-    let observation = 3 * f.settings.tick_secs;
+    let observation = f.observation_secs();
     let response = observer.claim(observation + board::LEASE_SECS)?;
 
     let epoch = if state == "ready" {
-        check(
-            (200..300).contains(&response.status),
-            &format!("OpenBoard observer claim returned HTTP {}", response.status),
-        )?;
-        let claimed = response.body;
+        let status = response.status;
+        let claimed = response.require_success().map_err(|_| {
+            io::Error::other(format!("OpenBoard observer claim returned HTTP {status}"))
+        })?;
         log(format!(
             "QUEUE_OBSERVER_CLAIM issue={issue} epoch={}",
             claimed["claim"]["epoch"]
@@ -118,6 +118,7 @@ pub(super) fn observe_killed(
             response.status == 409 && f.state(issue, true)?[issue::STATUS] == issue::BLOCKED,
             "the Paperclip checkout guard did not refuse the observer on the blocked issue",
         )?;
+
         log(
             "QUEUE_OBSERVER_DENIED: Paperclip refused the harness checkout; no fixture command started",
         )?;
@@ -142,6 +143,7 @@ pub(super) fn observe_killed(
     let mut reads = 0;
     loop {
         no_start(false)?;
+
         let snapshot = observer.task()?;
         check(
             snapshot["epoch"] == epoch,
@@ -179,9 +181,9 @@ pub(super) fn observe_killed(
 
 pub(super) fn free(f: &Fixture, queue: &board::Queue) -> Result<()> {
     let mut failures = Vec::new();
-    for candidate in FreeCall::ALL {
-        let label = candidate.label();
-        match free_candidate(f, queue, candidate)? {
+    for call in FreeCall::ALL {
+        let label = call.label();
+        match free_candidate(f, queue, call)? {
             Some(reason) => {
                 log(format!("FREE_CANDIDATE {label}: FAIL: {reason}"))?;
                 failures.push(format!("{label}: {reason}"));
@@ -194,12 +196,8 @@ pub(super) fn free(f: &Fixture, queue: &board::Queue) -> Result<()> {
 }
 
 // Each supported call gets a new issue and a new Board task. A refusal is not a harness error.
-fn free_candidate(
-    f: &Fixture,
-    queue: &board::Queue,
-    candidate: FreeCall,
-) -> Result<Option<String>> {
-    let label = candidate.label();
+fn free_candidate(f: &Fixture, queue: &board::Queue, call: FreeCall) -> Result<Option<String>> {
+    let label = call.label();
     let agent = f.agent(label, AgentMode::Hang, 90, "")?;
     let issue = f.issue(&agent, label)?;
     let active = f.active(&issue)?;
@@ -224,13 +222,13 @@ fn free_candidate(
         "FREE_BEFORE candidate={label} issue={issue} run={} task={task} state={} epoch={old_epoch}; no replay",
         active.run_id, before["state"]
     ))?;
-    let (method, path, body) = candidate.request(&issue, &agent, &active.run_id);
+    let (method, path, body) = call.request(&issue, &agent, &active.run_id);
     let end = Instant::now() + Duration::from_secs(FREE_WAIT_SECS);
     let response = request(&f.board, method, &path, Some(&body), &[], true)?;
-    if !(200..300).contains(&response.status) {
+    let status = response.status;
+    if response.require_success().is_err() {
         return Ok(Some(format!(
-            "Paperclip refused the single free call (HTTP {})",
-            response.status
+            "Paperclip refused the single free call (HTTP {status})"
         )));
     }
 
@@ -260,6 +258,7 @@ fn free_candidate(
             "one free call did not reopen the terminal OpenBoard task within {FREE_WAIT_SECS}s; {wake}"
         )));
     }
+
     let Some(next) = next else {
         log_wake(f, &issue)?;
         let mut checked_out = false;
@@ -271,6 +270,7 @@ fn free_candidate(
                 checked_out = true;
             }
         }
+
         let reason = if runs == 1 && row["epoch"] == old_epoch {
             "one free call did not wake a new Paperclip run"
         } else if runs == 1 {
@@ -282,6 +282,7 @@ fn free_candidate(
         };
         return Ok(Some(format!("{reason} within {FREE_WAIT_SECS}s")));
     };
+
     let new_epoch = old_epoch + 1;
     if (starts, runs) != (2, 2)
         || row["state"] != "claimed"
@@ -292,6 +293,7 @@ fn free_candidate(
             "one free call did not produce exactly one new claim and command start".into(),
         ));
     }
+
     log(format!(
         "FREE_CALL {method} {path}; task={task} claim_epoch={new_epoch} started run={next}"
     ))?;
