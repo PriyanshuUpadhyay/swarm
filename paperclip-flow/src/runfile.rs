@@ -9,16 +9,16 @@ use std::{
 const ACTIVE_EXTENSION: &str = "json";
 const SETTLED_EXTENSION: &str = "settled";
 
-mod field {
-    pub(super) const RUN_ID: &str = "run_id";
-    pub(super) const ISSUE_ID: &str = "issue_id";
+pub(crate) mod field {
+    pub(crate) const RUN_ID: &str = "run_id";
+    pub(crate) const ISSUE_ID: &str = "issue_id";
     pub(super) const AGENT_ID: &str = "agent_id";
     pub(super) const API_URL: &str = "api_url";
     pub(super) const WRAPPER_PID: &str = "wrapper_pid";
     pub(super) const PGID: &str = "pgid";
     pub(super) const LEADER_START: &str = "leader_start_unix_secs";
-    pub(super) const START: &str = "start_unix_secs";
-    pub(super) const DEADLINE: &str = "deadline_unix_secs";
+    pub(crate) const START: &str = "start_unix_secs";
+    pub(crate) const DEADLINE: &str = "deadline_unix_secs";
     pub(super) const WRAPPER_MARKER: &str = "wrapper_start_marker";
     pub(super) const GROUP_MEMBERS: &str = "group_members";
     pub(super) const MEMBER_PID: &str = "pid";

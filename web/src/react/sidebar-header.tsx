@@ -9,7 +9,7 @@ import { Kbd } from "../components/ui/kbd";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../components/ui/tooltip";
 import { Glyph } from "./glyph";
 
-export function SidebarHeader({ app, flowCount }: { app: App; flowCount: number | null }) {
+export function SidebarHeader({ app, needsCount }: { app: App; needsCount: number | null }) {
   return (
     <div className="flex shrink-0 flex-col gap-3 px-3 pt-[9px] pb-3" data-testid="sidebar-head">
       <div className="flex items-center gap-0.5">
@@ -50,7 +50,7 @@ export function SidebarHeader({ app, flowCount }: { app: App; flowCount: number 
         <Kbd>⌘K</Kbd>
       </button>
       <Button asChild variant="ghost" size="sm" className="justify-start aria-[current=page]:bg-selected">
-        <FlowLink app={app} count={flowCount} />
+        <FlowLink app={app} count={needsCount} />
       </Button>
     </div>
   );
@@ -63,6 +63,7 @@ export function FlowLink({ app, count, iconOnly = false, ...props }: React.Compo
     event.preventDefault();
     app.navigation.showFlow();
   };
+
   return (
     <a {...props} href={FLOW_PATH} aria-label="Flow" aria-current={active ? "page" : undefined}
       aria-description={count === null ? undefined : `${flowCount(count)} need you`} title={iconOnly ? "Flow" : undefined} onClick={open}>

@@ -1,7 +1,12 @@
 //! Allowlisted version-1 view of the local Flow state for `swarm serve`.
 
-use crate::{invalid, needs, read_json, runfile};
-use serde_json::{Value, json};
+use crate::{
+    invalid,
+    needs::{self, nullable, string, take},
+    read_json,
+    runfile::{self, field},
+};
+use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeSet, HashSet, VecDeque},
     fs::{self, File},
@@ -23,6 +28,7 @@ impl Clock {
         let now_unix_secs = runfile::unix_secs();
         let now =
             libc::time_t::try_from(now_unix_secs).map_err(|_| invalid("invalid Flow clock"))?;
+
         let mut local = MaybeUninit::<libc::tm>::uninit();
         // SAFETY: both pointers are live, and localtime_r initializes local on success.
         let mut local = unsafe {
@@ -34,6 +40,7 @@ impl Clock {
         local.tm_hour = 0;
         local.tm_min = 0;
         local.tm_sec = 0;
+
         // Midnight may be on the other side of a daylight-saving change from now.
         local.tm_isdst = -1;
         // SAFETY: local is an initialized tm and remains valid for mktime to read and update.
@@ -54,12 +61,13 @@ pub fn snapshot(state: &Path, clock: Clock) -> Value {
         "stopped",
         optional_json(&state.join("stopped.json")).and_then(|record| {
             record
-                .map(|v| required(&v, "at_unix_secs", Value::as_u64))
+                .map(|value| take(&mut object(value)?, "at_unix_secs", |v| v.as_u64()))
                 .transpose()
         }),
         &mut unavailable,
     )
     .flatten();
+
     let mut needs = section("needs", needs::read_entries(state), &mut unavailable);
     if let Some(needs) = &mut needs {
         needs.sort_by(|a, b| {
@@ -74,6 +82,7 @@ pub fn snapshot(state: &Path, clock: Clock) -> Value {
         .filter(|entry| entry.handled_unix_secs.is_none() && entry.newer_run_id.is_none())
         .map(|entry| entry.run_id.as_str())
         .collect();
+
     let runs = section("runs", run_ids(state), &mut unavailable).map(|ids| {
         read_runs(
             state,
@@ -84,6 +93,7 @@ pub fn snapshot(state: &Path, clock: Clock) -> Value {
             &mut unavailable,
         )
     });
+
     let watchdog = section(
         "watchdog",
         read_watchdog(
@@ -96,6 +106,7 @@ pub fn snapshot(state: &Path, clock: Clock) -> Value {
     let sources = section("sources", read_sources(state), &mut unavailable);
     let event_read = section("events", read_events(state, stopped), &mut unavailable);
     let ignored_while_stopped = event_read.as_ref().map_or(0, |read| read.ignored);
+
     json!({
         "version": 1,
         "now_unix_secs": clock.now_unix_secs,
@@ -130,24 +141,23 @@ fn optional_json(path: &Path) -> io::Result<Option<Value>> {
     }
 }
 
-fn required<'a, T>(
-    record: &'a Value,
-    key: &str,
-    parse: impl FnOnce(&'a Value) -> Option<T>,
-) -> io::Result<T> {
-    record.get(key).and_then(parse).ok_or_else(invalid_field)
+fn object(value: Value) -> io::Result<Map<String, Value>> {
+    match value {
+        Value::Object(fields) => Ok(fields),
+        _ => Err(invalid_field()),
+    }
 }
 
-fn nullable<'a, T>(
-    record: &'a Value,
+fn optional<T>(
+    fields: &mut Map<String, Value>,
     key: &str,
-    parse: impl FnOnce(&'a Value) -> Option<T>,
+    parse: impl FnOnce(Value) -> Option<T>,
 ) -> io::Result<Option<T>> {
-    record
-        .get(key)
-        .filter(|value| !value.is_null())
-        .map(|value| parse(value).ok_or_else(invalid_field))
-        .transpose()
+    if fields.contains_key(key) {
+        take(fields, key, nullable(parse))
+    } else {
+        Ok(None)
+    }
 }
 
 fn invalid_field() -> io::Error {
@@ -168,12 +178,13 @@ impl Config {
 
 fn read_config(state: &Path) -> io::Result<Option<Config>> {
     optional_json(&state.join("config.json"))?
-        .map(|v| {
-            required(&v, "project_id", Value::as_str)?;
+        .map(|value| {
+            let mut fields = object(value)?;
+            take(&mut fields, "project_id", string)?;
             Ok(Config {
-                repo: required(&v, "repo", Value::as_str)?.to_owned(),
-                base_branch: required(&v, "base_branch", Value::as_str)?.to_owned(),
-                paperclip_web_url: required(&v, "paperclip_web_url", Value::as_str)?.to_owned(),
+                repo: take(&mut fields, "repo", string)?,
+                base_branch: take(&mut fields, "base_branch", string)?,
+                paperclip_web_url: take(&mut fields, "paperclip_web_url", string)?,
             })
         })
         .transpose()
@@ -190,16 +201,24 @@ fn run_ids(state: &Path) -> io::Result<BTreeSet<String>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
         Err(error) => return Err(error),
     };
+
     let mut ids = BTreeSet::new();
     for entry in entries {
-        if let Some(name) = entry?.file_name().to_str()
-            && let Some(id) = name
-                .strip_suffix(".json.settled")
-                .or_else(|| name.strip_suffix(".json"))
-        {
+        let name = entry?.file_name();
+        let path = Path::new(&name);
+        let stem = path.file_stem().unwrap_or_default();
+        let id = if runfile::is_settled(path) {
+            Path::new(stem).file_stem().unwrap_or_default()
+        } else if runfile::is_active(path) {
+            stem
+        } else {
+            continue;
+        };
+        if let Some(id) = id.to_str() {
             ids.insert(id.to_owned());
         }
     }
+
     Ok(ids)
 }
 
@@ -213,17 +232,19 @@ fn read_runs(
 ) -> Runs {
     let mut active = false;
     let mut rows = Vec::new();
+
     for id in ids {
         let read = (|| {
             let path = runfile::path(state, &id)?;
             match optional_json(&runfile::settled(&path))? {
-                Some(record) => run_view(&record, &id, false, config),
+                Some(record) => run_view(record, &id, false, config),
                 None => {
                     active = true;
-                    run_view(&read_json(&path)?, &id, true, config)
+                    run_view(read_json(&path)?, &id, true, config)
                 }
             }
         })();
+
         match read {
             Ok((start, settled_at, row))
                 if settled_at.is_none_or(|at| at >= day_start)
@@ -235,6 +256,7 @@ fn read_runs(
             Err(_) => unavailable.push(format!("run:{id}")),
         }
     }
+
     rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     Runs {
         rows: rows.into_iter().map(|(_, _, row)| row).collect(),
@@ -243,58 +265,60 @@ fn read_runs(
 }
 
 fn run_view(
-    record: &Value,
+    record: Value,
     id: &str,
     active: bool,
     config: Option<&Config>,
 ) -> io::Result<(u64, Option<u64>, Value)> {
-    if required(record, "run_id", Value::as_str)? != id {
+    let mut fields = object(record)?;
+    if take(&mut fields, field::RUN_ID, string)? != id {
         return Err(invalid_field());
     }
-    let start = required(record, "start_unix_secs", Value::as_u64)?;
-    let issue_key = nullable(record, "issue_key", Value::as_str)?;
-    let (state, settled_at, settled) = match record.get("settled").filter(|v| !v.is_null()) {
-        Some(v) => {
-            let outcome = required(v, "outcome", Value::as_str)?;
-            let at = required(v, "at_unix_secs", Value::as_u64)?;
-            (
-                outcome,
-                Some(at),
-                json!({
-                    "outcome": outcome,
-                    "cause": required(v, "cause", Value::as_str)?,
-                    "command_result": required(v, "command_result", Value::as_str)?,
-                    "publish_result": nullable(v, "publish_result", Value::as_str)?,
-                    "exit_code": nullable(v, "exit_code", Value::as_i64)?,
-                    "paperclip_status": nullable(v, "paperclip_status", Value::as_str)?,
-                    "at_unix_secs": at,
-                }),
-            )
+    let start = take(&mut fields, field::START, |v| v.as_u64())?;
+    let issue_key = optional(&mut fields, "issue_key", string)?;
+
+    let settled = optional(&mut fields, "settled", |v| object(v).ok())?;
+    let (state, settled_at, settled) = match settled {
+        Some(mut fields) => {
+            let outcome = take(&mut fields, "outcome", string)?;
+            let at = take(&mut fields, "at_unix_secs", |v| v.as_u64())?;
+            let view = json!({
+                "outcome": outcome,
+                "cause": take(&mut fields, "cause", string)?,
+                "command_result": take(&mut fields, "command_result", string)?,
+                "publish_result": optional(&mut fields, "publish_result", string)?,
+                "exit_code": optional(&mut fields, "exit_code", |v| v.as_i64())?,
+                "paperclip_status": optional(&mut fields, "paperclip_status", string)?,
+                "at_unix_secs": at,
+            });
+            (outcome, Some(at), view)
         }
-        None if active => ("working", None, Value::Null),
+        None if active => (String::from("working"), None, Value::Null),
         None => return Err(invalid_field()),
     };
+
     let link = config
-        .zip(issue_key)
+        .zip(issue_key.as_deref())
         .and_then(|(config, key)| paperclip_link(&config.paperclip_web_url, key));
     Ok((
         start,
         settled_at,
         json!({
             "run_id": id,
-            "issue_id": nullable(record, "issue_id", Value::as_str)?,
+            "issue_id": optional(&mut fields, field::ISSUE_ID, string)?,
             "issue_key": issue_key,
-            "issue_title": nullable(record, "issue_title", Value::as_str)?,
-            "project_id": nullable(record, "project_id", Value::as_str)?,
-            "repo": nullable(record, "repo", Value::as_str)?,
-            "base_branch": nullable(record, "base_branch", Value::as_str)?,
+            "issue_title": optional(&mut fields, "issue_title", string)?,
+            "project_id": optional(&mut fields, "project_id", string)?,
+            "repo": optional(&mut fields, "repo", string)?,
+            "base_branch": optional(&mut fields, "base_branch", string)?,
             "base_commit": null,
-            "workspace": nullable(record, "workspace", Value::as_str)?,
+            "workspace": optional(&mut fields, "workspace", string)?,
+
             "start_unix_secs": start,
-            "cmd_started_unix_secs": nullable(record, "cmd_started_unix_secs", Value::as_u64)?,
-            "deadline_unix_secs": nullable(record, "deadline_unix_secs", Value::as_u64)?,
+            "cmd_started_unix_secs": optional(&mut fields, "cmd_started_unix_secs", |v| v.as_u64())?,
+            "deadline_unix_secs": optional(&mut fields, field::DEADLINE, |v| v.as_u64())?,
             "cost_usd": null,
-            "publish_started_unix_secs": nullable(record, "publish_started_unix_secs", Value::as_u64)?,
+            "publish_started_unix_secs": optional(&mut fields, "publish_started_unix_secs", |v| v.as_u64())?,
             "settled": settled,
             "state": state,
             "paperclip_url": link,
@@ -311,6 +335,7 @@ fn paperclip_link(base: &str, key: &str) -> Option<String> {
     {
         return None;
     }
+
     let authority = remainder.split(['/', '?', '#']).next()?;
     if !valid_authority(authority) {
         return None;
@@ -347,6 +372,7 @@ fn valid_authority(authority: &str) -> bool {
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
         (valid_host, port)
     };
+
     valid_host
         && (port.is_empty()
             || port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok())
@@ -385,8 +411,9 @@ fn need_view(entry: &needs::Entry) -> Value {
 
 fn read_watchdog(state: &Path, now: u64, active: Option<bool>) -> io::Result<Value> {
     if let Some(record) = optional_json(&state.join("watchdog.json"))? {
-        let last = required(&record, "last_check_unix_secs", Value::as_u64)?;
-        let tick = required(&record, "tick_secs", Value::as_u64)?;
+        let mut fields = object(record)?;
+        let last = take(&mut fields, "last_check_unix_secs", |v| v.as_u64())?;
+        let tick = take(&mut fields, "tick_secs", |v| v.as_u64())?;
         let health = if now.saturating_sub(last) > tick.saturating_mul(3) {
             "stale"
         } else {
@@ -394,6 +421,7 @@ fn read_watchdog(state: &Path, now: u64, active: Option<bool>) -> io::Result<Val
         };
         return Ok(json!({"last_check_unix_secs": last, "tick_secs": tick, "state": health}));
     }
+
     let health = if active.ok_or_else(invalid_field)? {
         "missing"
     } else {
@@ -403,26 +431,27 @@ fn read_watchdog(state: &Path, now: u64, active: Option<bool>) -> io::Result<Val
 }
 
 fn read_sources(state: &Path) -> io::Result<Vec<Value>> {
-    let record = optional_json(&state.join("sources.json"))?;
-    let map = record
-        .as_ref()
-        .map(|v| v.as_object().ok_or_else(invalid_field))
-        .transpose()?;
+    let mut sources = optional_json(&state.join("sources.json"))?
+        .map(object)
+        .transpose()?
+        .unwrap_or_default();
+
     ["linear", "slack"]
         .into_iter()
         .map(|name| {
-            let Some(v) = map.and_then(|v| v.get(name)) else {
+            let Some(record) = sources.remove(name) else {
                 return Ok(
                     json!({"name": name, "state": "not_set_up", "since_unix_secs": null,
                 "last_event_unix_secs": null, "last_error": null}),
                 );
             };
+            let mut fields = object(record)?;
             Ok(json!({
                 "name": name,
-                "state": required(v, "state", Value::as_str)?,
-                "since_unix_secs": required(v, "since_unix_secs", Value::as_u64)?,
-                "last_event_unix_secs": nullable(v, "last_event_unix_secs", Value::as_u64)?,
-                "last_error": nullable(v, "last_error", Value::as_str)?,
+                "state": take(&mut fields, "state", string)?,
+                "since_unix_secs": take(&mut fields, "since_unix_secs", |v| v.as_u64())?,
+                "last_event_unix_secs": optional(&mut fields, "last_event_unix_secs", |v| v.as_u64())?,
+                "last_error": optional(&mut fields, "last_error", string)?,
             }))
         })
         .collect()
@@ -443,37 +472,40 @@ fn read_events(state: &Path, stopped: Option<u64>) -> io::Result<EventRead> {
     let mut reader = BufReader::new(file);
     let mut read = EventRead::default();
     let mut line = Vec::new();
+
     while reader.read_until(b'\n', &mut line)? != 0 {
         if line.last() != Some(&b'\n') {
             break;
         }
-        let v: Value = serde_json::from_slice(&line).map_err(io::Error::other)?;
+        let mut fields = object(serde_json::from_slice(&line).map_err(io::Error::other)?)?;
         line.clear();
-        let source = required(&v, "source", Value::as_str)?;
-        let delivery = nullable(&v, "delivery_id", Value::as_str)?;
-        let at = required(&v, "at_unix_secs", Value::as_u64)?;
-        let result = required(&v, "result", Value::as_str)?;
+        let source = take(&mut fields, "source", string)?;
+        let delivery = optional(&mut fields, "delivery_id", string)?;
+        let at = take(&mut fields, "at_unix_secs", |v| v.as_u64())?;
+        let result = take(&mut fields, "result", string)?;
+
         if stopped.is_some_and(|t| at >= t) && result == "ignored_stopped" {
             read.ignored += 1;
         }
-        if let Some(delivery) = delivery {
+        if let Some(delivery) = delivery.as_deref() {
             read.rows
                 .retain(|row| row["source"] != source || row["delivery_id"] != delivery);
         }
+
         read.rows.push_front(json!({
             "at_unix_secs": at,
             "source": source,
             "delivery_id": delivery,
-            "verified": required(&v, "verified", Value::as_bool)?,
-            "filter": nullable(&v, "filter", Value::as_str)?,
-            "duplicate": required(&v, "duplicate", Value::as_bool)?,
-            "item_key": nullable(&v, "item_key", Value::as_str)?,
-            "sender": nullable(&v, "sender", Value::as_str)?,
-            "action": nullable(&v, "action", Value::as_str)?,
+            "verified": take(&mut fields, "verified", |v| v.as_bool())?,
+            "filter": optional(&mut fields, "filter", string)?,
+            "duplicate": take(&mut fields, "duplicate", |v| v.as_bool())?,
+            "item_key": optional(&mut fields, "item_key", string)?,
+            "sender": optional(&mut fields, "sender", string)?,
+            "action": optional(&mut fields, "action", string)?,
             "result": result,
-            "routine_run_id": nullable(&v, "routine_run_id", Value::as_str)?,
-            "issue_id": nullable(&v, "issue_id", Value::as_str)?,
-            "error": nullable(&v, "error", Value::as_str)?,
+            "routine_run_id": optional(&mut fields, "routine_run_id", string)?,
+            "issue_id": optional(&mut fields, "issue_id", string)?,
+            "error": optional(&mut fields, "error", string)?,
         }));
         read.rows.truncate(EVENT_LIMIT);
     }

@@ -9,19 +9,7 @@ test("Flow shows the example state, ignores a stale read after Mark, and support
   test.setTimeout(30_000);
   const url = new URL(process.env.SWARM_SERVE_URL!);
   const state = join(process.env.SWARM_E2E_HOME!, ".swarm", "flow");
-  // A web-only worktree can supply a wire fixture. Joined e2e always uses the real API by default.
-  const stubPath = process.env.E2E_FLOW_STUB;
-  const stub: FlowSnapshot | null = stubPath ? JSON.parse(readFileSync(stubPath, "utf8")) : null;
-  if (stub) {
-    await page.route("**/api/flow/handled", async (route) => {
-      const { id, handled } = route.request().postDataJSON();
-      const entry = stub.needs!.find((need) => need.id === id)!;
-      entry.handled_unix_secs = handled ? stub.now_unix_secs : null;
-      await route.fulfill({ json: stub });
-    });
-  } else {
-    cpSync(fixtures, state, { recursive: true });
-  }
+  cpSync(fixtures, state, { recursive: true });
 
   let reads = 0;
   let now = 0;
@@ -30,13 +18,13 @@ test("Flow shows the example state, ignores a stale read after Mark, and support
   const holdRead = new Promise<void>((resolve) => { releaseRead = resolve; });
   await page.route("**/api/flow", async (route) => {
     const read = ++reads;
-    const reply = stub ? { json: structuredClone(stub) } : { response: await route.fetch() };
-    if (read === 1) now = stub?.now_unix_secs ?? (await reply.response!.json() as FlowSnapshot).now_unix_secs;
+    const response = await route.fetch();
+    if (read === 1) now = (await response.json() as FlowSnapshot).now_unix_secs;
     if (read === 2) {
       staleReadHeld = true;
       await holdRead;
     }
-    await route.fulfill(reply);
+    await route.fulfill({ response });
   });
 
   await page.clock.install();
@@ -67,6 +55,7 @@ test("Flow shows the example state, ignores a stale read after Mark, and support
         await page.screenshot({ path: join(shots, `flow-${theme}-${width}.png`), animations: "disabled", scale: "css" });
       }
     }
+
     await page.setViewportSize({ width: 900, height: 900 });
     const skip = page.getByRole("link", { name: "Skip to Flow" });
     // The WebKit test browser uses Safari's default Option-Tab navigation for links.
@@ -99,8 +88,7 @@ test("Flow shows the example state, ignores a stale read after Mark, and support
   later.run_id = "run-failed-later";
   later.issue_key = "EX-16";
   later.settled.at_unix_secs = now;
-  if (stub?.runs) stub.runs.push({ ...stub.runs.find((run) => run.run_id === "run-failed")!, ...later });
-  else writeFileSync(join(state, "runs", `${later.run_id}.json.settled`), JSON.stringify(later));
+  writeFileSync(join(state, "runs", `${later.run_id}.json.settled`), JSON.stringify(later));
 
   const nextPoll = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/flow");
   await page.clock.runFor(5_000);

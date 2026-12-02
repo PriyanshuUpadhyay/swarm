@@ -1,5 +1,6 @@
 import { CheckIcon, XIcon } from "lucide-react";
 import { type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode, useCallback, useId, useRef, useState } from "react";
+import { formatAge } from "../core/age";
 import type { PrChoice, PrFact } from "../core/nav";
 
 export function popoverAnchorName(kind: string, id: string): string {
@@ -14,14 +15,6 @@ export function prUrl(pr: PrFact): URL | null {
   if (!url || url.origin !== "https://github.com" || url.username || url.password || url.search || url.hash ||
     !/^\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(url.pathname) || !url.pathname.endsWith(`/pull/${pr.number}`)) return null;
   return url;
-}
-
-function age(stamp: number) {
-  const seconds = Math.floor(Math.max(0, Date.now() - stamp) / 1000);
-  if (seconds < 60) return `${seconds} sec`;
-  if (seconds < 3600) return `${Math.floor(seconds / 60)} min`;
-  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h`;
-  return `${Math.floor(seconds / 86400)}d`;
 }
 
 export function openPrChoices(primary: URL, choices: PrChoice[] | null | undefined) {
@@ -129,7 +122,7 @@ export function PrList({ rows, branch, children, tabIndex }: { rows: Rows | null
               <span className="pr-list-mark"><PrCiMark ci={ci} /></span>
               <span className="pr-list-number" data-draft={draft || undefined}>#{pr.number}{draft && " draft"}</span>
               <span className="pr-list-title">{pr.title}</span>
-              <span className="pr-list-detail">CI {ci} · <time dateTime={pr.updatedAt}>{age(stamp)}</time></span>
+              <span className="pr-list-detail">CI {ci} · <time dateTime={pr.updatedAt}>{formatAge((Date.now() - stamp) / 1_000, "spaced")}</time></span>
             </a>
           </li>;
         })}

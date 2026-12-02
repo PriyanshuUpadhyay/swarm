@@ -53,7 +53,7 @@ impl Entry {
     }
 }
 
-fn take<T>(
+pub(crate) fn take<T>(
     fields: &mut Map<String, Value>,
     key: &str,
     parse: impl FnOnce(Value) -> Option<T>,
@@ -61,12 +61,14 @@ fn take<T>(
     fields.remove(key).and_then(parse).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("invalid needs-you field: {key}"),
+            format!("invalid JSON field: {key}"),
         )
     })
 }
 
-fn nullable<T>(parse: impl FnOnce(Value) -> Option<T>) -> impl FnOnce(Value) -> Option<Option<T>> {
+pub(crate) fn nullable<T>(
+    parse: impl FnOnce(Value) -> Option<T>,
+) -> impl FnOnce(Value) -> Option<Option<T>> {
     move |value| {
         if value.is_null() {
             Some(None)
@@ -76,7 +78,7 @@ fn nullable<T>(parse: impl FnOnce(Value) -> Option<T>) -> impl FnOnce(Value) -> 
     }
 }
 
-fn string(value: Value) -> Option<String> {
+pub(crate) fn string(value: Value) -> Option<String> {
     match value {
         Value::String(value) => Some(value),
         _ => None,

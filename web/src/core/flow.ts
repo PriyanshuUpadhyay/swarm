@@ -26,6 +26,8 @@ export type FlowSource = {
   last_error: string | null;
 };
 
+export type FlowRunState = "working" | "done" | "blocked" | "stopped" | "not_started";
+
 export type FlowRun = {
   run_id: string;
   issue_id: string | null;
@@ -50,7 +52,7 @@ export type FlowRun = {
     paperclip_status: string | null;
     at_unix_secs: number;
   } | null;
-  state: string;
+  state: FlowRunState | (string & Record<never, never>);
   paperclip_url: string | null;
 };
 

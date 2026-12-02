@@ -1,11 +1,10 @@
 use super::{Clock, HandledError, handled_error, state_dir};
-use crate::serve::{test_support::Fixture, *};
-use std::fs;
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::{TcpListener, TcpStream},
-    task::JoinHandle,
+use crate::serve::{
+    test_support::{Fixture, json_request},
+    *,
 };
+use std::fs;
+use tokio::{net::TcpListener, task::JoinHandle};
 
 const NOW: u64 = 1796150325;
 const DAY_START: u64 = 1796108400;
@@ -50,27 +49,6 @@ async fn serve_fixture(fixture: &mut Fixture) -> JoinHandle<()> {
     tokio::spawn(async move { axum::serve(listener, router(app)).await.unwrap() })
 }
 
-async fn request(app: &App, path: &str, body: Option<Value>) -> (u16, Value) {
-    tokio::time::timeout(Duration::from_secs(1), async {
-        let addr = format!("127.0.0.1:{}", app.port);
-        let mut stream = TcpStream::connect(&addr).await.unwrap();
-        let method = if body.is_some() { "POST" } else { "GET" };
-        let body = body.map_or_else(String::new, |body| body.to_string());
-        let request = format!(
-            "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-            app.token, body.len()
-        );
-        stream.write_all(request.as_bytes()).await.unwrap();
-        let mut reply = String::new();
-        stream.read_to_string(&mut reply).await.unwrap();
-        let (headers, body) = reply.split_once("\r\n\r\n").unwrap();
-        let status = headers.split_whitespace().nth(1).unwrap().parse().unwrap();
-        (status, serde_json::from_str(body).unwrap())
-    })
-    .await
-    .expect("flow route returned a response")
-}
-
 #[tokio::test]
 async fn flow_snapshot_filters_runs_and_projects_only_page_fields() {
     let (mut fixture, path) = flow_fixture();
@@ -92,6 +70,7 @@ async fn flow_snapshot_filters_runs_and_projects_only_page_fields() {
     change_json(&path.join("sources.json"), |sources| {
         sources["slack"]["future_source_field"] = json!("not a page field");
     });
+
     let events_path = path.join("events.jsonl");
     let events = fs::read_to_string(&events_path).unwrap();
     let mut later: Value = serde_json::from_str(events.lines().last().unwrap()).unwrap();
@@ -101,12 +80,13 @@ async fn flow_snapshot_filters_runs_and_projects_only_page_fields() {
     fs::write(events_path, format!("{events}{later}\n")).unwrap();
 
     let server = serve_fixture(&mut fixture).await;
-    let (status, snapshot) = request(&fixture.app, "/api/flow", None).await;
+    let (status, snapshot) = json_request(&fixture.app, "/api/flow", None).await;
     assert_eq!(status, 200, "{snapshot}");
     assert_eq!(snapshot["version"], 1);
     assert_eq!(snapshot["now_unix_secs"], NOW);
     assert_eq!(snapshot["day_start_unix_secs"], DAY_START);
     assert_eq!(snapshot["unavailable"], json!([]));
+
     let runs = snapshot["runs"].as_array().unwrap();
     let ids: Vec<_> = runs
         .iter()
@@ -116,6 +96,7 @@ async fn flow_snapshot_filters_runs_and_projects_only_page_fields() {
         ids,
         ["run-refused", "run-working", "run-failed", "run-older"]
     );
+
     assert_eq!(runs[0]["state"], "not_started");
     assert!(runs[0]["workspace"].is_null());
     assert_eq!(
@@ -126,6 +107,7 @@ async fn flow_snapshot_filters_runs_and_projects_only_page_fields() {
     assert!(runs[2].get("api_url").is_none());
     assert!(snapshot["config"].get("project_id").is_none());
     assert!(!snapshot.to_string().contains("not a page field"));
+
     let events = snapshot["events"].as_array().unwrap();
     assert_eq!(events.len(), 2);
     assert_eq!(events[0]["delivery_id"], "later");
@@ -134,14 +116,14 @@ async fn flow_snapshot_filters_runs_and_projects_only_page_fields() {
     change_json(&path.join("config.json"), |config| {
         config["paperclip_web_url"] = json!("javascript:invalid");
     });
-    let (status, snapshot) = request(&fixture.app, "/api/flow", None).await;
+    let (status, snapshot) = json_request(&fixture.app, "/api/flow", None).await;
     assert_eq!(status, 200);
     assert!(snapshot["runs"][2]["paperclip_url"].is_null());
 
     let runs_path = path.join("runs");
     fs::rename(&runs_path, path.join("runs-before-error")).unwrap();
     fs::write(runs_path, "not a directory").unwrap();
-    let (status, snapshot) = request(&fixture.app, "/api/flow", None).await;
+    let (status, snapshot) = json_request(&fixture.app, "/api/flow", None).await;
     assert_eq!(status, 200);
     assert_eq!(snapshot["unavailable"], json!(["runs"]));
     assert_eq!(snapshot.get("runs"), Some(&Value::Null));
@@ -150,7 +132,7 @@ async fn flow_snapshot_filters_runs_and_projects_only_page_fields() {
 }
 
 async fn handle(app: &App, id: &str, handled: bool) -> (u16, Value) {
-    request(
+    json_request(
         app,
         "/api/flow/handled",
         Some(json!({"id": id, "handled": handled})),

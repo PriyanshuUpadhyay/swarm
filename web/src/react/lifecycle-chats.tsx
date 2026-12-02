@@ -1,6 +1,7 @@
 // Archived chat reopening and external chat import.
 
 import { useEffect, useState } from "react";
+import { formatAge } from "../core/age";
 import type { App } from "../core/app";
 import type { ClosedChat, ImportableChat } from "../core/lifecycle";
 import { Button } from "../components/ui/button";
@@ -8,14 +9,6 @@ import { Input } from "../components/ui/input";
 import { message, useLife, Frame, ErrorLine } from "./lifecycle-shared";
 
 // ---- Archived chats ----
-
-/** "5m", "3h", "2d" since a Unix time in seconds. */
-function ageText(seconds: number, now = Date.now() / 1000): string {
-  const s = Math.max(0, now - seconds);
-  if (s < 3600) return `${Math.max(1, Math.floor(s / 60))}m`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h`;
-  return `${Math.floor(s / 86400)}d`;
-}
 
 function ClosedDialog({ app }: { app: App }) {
   const open = useLife(app, "closed");
@@ -82,7 +75,7 @@ function ClosedBody({ app }: { app: App }) {
               {c.title || c.cwd.split("/").pop()} <span className="font-mono text-xs text-muted-foreground">{c.id.slice(0, 8)}</span>
             </span>
             <span className="truncate text-xs text-muted-foreground">
-              {c.chair_provider ?? "chat"} · closed {ageText(c.archivedAt)} ago · {c.cwd}
+              {c.chair_provider ?? "chat"} · closed {formatAge(Date.now() / 1_000 - c.archivedAt, "archived")} ago · {c.cwd}
             </span>
           </button>
         ))}
@@ -164,7 +157,7 @@ function ImportBody({ app }: { app: App }) {
           >
             <span className="truncate text-sm font-medium">{c.title}</span>
             <span className="truncate text-xs text-muted-foreground">
-              {c.provider ?? "chat"} · {c.running ? "running" : `last active ${ageText(c.lastActivity)} ago`} · {c.workspace}
+              {c.provider ?? "chat"} · {c.running ? "running" : `last active ${formatAge(Date.now() / 1_000 - c.lastActivity, "archived")} ago`} · {c.workspace}
             </span>
           </button>
         ))}

@@ -17,7 +17,7 @@ import { SidebarHeader } from "./sidebar-header";
 export function Sidebar({ app, flowCount }: { app: App; flowCount: number | null }) {
   return (
     <div className="flex h-full min-w-0 flex-col bg-sidebar">
-      <SidebarHeader app={app} flowCount={flowCount} />
+      <SidebarHeader app={app} needsCount={flowCount} />
       <WorkspaceList app={app} />
     </div>
   );

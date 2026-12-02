@@ -1,7 +1,8 @@
 import { AlarmClockIcon, ChevronRightIcon, ExternalLinkIcon, TriangleAlertIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { Button } from "../components/ui/button";
-import { flowCount, isOpenNeed, type FlowEvent, type FlowNeed, type FlowRun, type FlowSnapshot } from "../core/flow";
+import { formatAge } from "../core/age";
+import { flowCount, isOpenNeed, type FlowEvent, type FlowNeed, type FlowRun, type FlowRunState, type FlowSnapshot } from "../core/flow";
 import { copyText } from "./copy";
 import { plural } from "./cut-line";
 import { StatusGlyph, type Status } from "./status";
@@ -16,24 +17,6 @@ export const panel = "min-w-0 rounded-lg border border-border";
 const sourceName = (name: string) => name === "linear" ? "Linear" : name === "slack" ? "Slack" : words(name);
 function words(value: string) {
   return value.charAt(0).toUpperCase() + value.slice(1).replaceAll("_", " ");
-}
-
-function age(now: number, then: number) {
-  const seconds = Math.max(0, now - then);
-  if (seconds < 60) return `${seconds}s`;
-  if (seconds < 3_600) return `${Math.floor(seconds / 60)}m`;
-  if (seconds < 86_400) return `${Math.floor(seconds / 3_600)}h`;
-  return `${Math.floor(seconds / 86_400)}d`;
-}
-
-function paperclipLink(value: string | null | undefined) {
-  if (!value) return null;
-  try {
-    const url = new URL(value);
-    return url.protocol === "https:" || url.protocol === "http:" ? url.href : null;
-  } catch {
-    return null;
-  }
 }
 
 export function Count({ value }: { value: number }) {
@@ -54,21 +37,24 @@ export function Notice({ children, alert = false, failed = alert }: { children: 
 export function Notices({ snapshot }: { snapshot: FlowSnapshot }) {
   const { unavailable, stopped, watchdog, sources, now_unix_secs: now } = snapshot;
   const local = unavailable.filter((part) => part !== "needs" && part !== "events" && part !== "runs" && !part.startsWith("run:"));
+
   return <>
     {!snapshot.config && !unavailable.includes("config") && <Notice>Flow is not set up yet.</Notice>}
     {local.length > 0 && <Notice>Could not read: {local.map((part) => part === "stopped" ? "stop state" : part).join(", ")}.</Notice>}
     {unavailable.some((part) => part.startsWith("run:")) && <Notice>Some runs are unavailable. The readable runs are shown below.</Notice>}
+
     {stopped && <Notice>
-      <strong>Flow is stopped</strong><span className="ml-2 text-muted-foreground">{age(now, stopped.at_unix_secs)} ago</span>
+      <strong>Flow is stopped</strong><span className="ml-2 text-muted-foreground">{formatAge(now - stopped.at_unix_secs)} ago</span>
       {snapshot.events !== null && <p>{plural(snapshot.ignored_while_stopped, "event")} ignored while stopped.</p>}
     </Notice>}
     {(watchdog?.state === "stale" || watchdog?.state === "missing") && <Notice>
       <strong>{watchdog.state === "stale" ? "Watchdog check is late" : "Watchdog check is missing"}</strong>
-      {watchdog.last_check_unix_secs !== null && <span className="ml-2 text-muted-foreground">Last check {age(now, watchdog.last_check_unix_secs)} ago</span>}
+      {watchdog.last_check_unix_secs !== null && <span className="ml-2 text-muted-foreground">Last check {formatAge(now - watchdog.last_check_unix_secs)} ago</span>}
     </Notice>}
+
     {sources?.filter((source) => source.state === "down" || source.state === "token_refused").map((source) => <Notice key={source.name} failed>
       <strong className="text-failed">{sourceName(source.name)} {source.state === "down" ? "is down" : "refused the token"}</strong>
-      {source.since_unix_secs !== null && <span className="ml-2 text-muted-foreground">{age(now, source.since_unix_secs)} ago</span>}
+      {source.since_unix_secs !== null && <span className="ml-2 text-muted-foreground">{formatAge(now - source.since_unix_secs)} ago</span>}
       {source.last_error && <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
         <span className={dataText}>{source.last_error}</span>
         <Button size="sm" variant="outline" onClick={() => void copyText(source.last_error!, "last error")}>Copy last error</Button>
@@ -87,19 +73,20 @@ export function NeedRow({ need, run, now, busy, setHandled }: {
   setHandled: (need: FlowNeed, handled: boolean) => Promise<void>;
 }) {
   const open = isOpenNeed(need);
-  const link = paperclipLink(run?.paperclip_url);
+  const link = run?.paperclip_url;
+
   return <li className={rowBody}>
     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
       <StatusGlyph status={open ? "blocked" : "ended"} label={open ? "Needs you" : "Handled"} />
       <span className={`text-muted-foreground ${dataText}`}>{need.issue_key ?? need.run_id}</span>
       {run?.issue_title && <span className="font-medium">{run.issue_title}</span>}
-      <span className="ml-auto text-xs text-muted-foreground">{age(now, need.at_unix_secs)}</span>
+      <span className="ml-auto text-xs text-muted-foreground">{formatAge(now - need.at_unix_secs)}</span>
     </div>
     <p className="mt-1"><span className="text-muted-foreground">{words(need.kind)}</span>{need.cause && ` · ${need.cause}`}</p>
     {need.command_result && <p className={`mt-1 text-muted-foreground ${dataText}`}>Command: {need.command_result}</p>}
     {need.newer_run_id && <p className="mt-1 text-muted-foreground">Replaced by <code className={dataText}>{need.newer_run_id}</code></p>}
     <div className="mt-2 flex flex-wrap items-center gap-2 empty:hidden">
-      {(open || (need.handled_unix_secs !== null && need.newer_run_id === null)) && <Button variant="outline" size="sm" className="aria-disabled:opacity-50"
+      {need.newer_run_id === null && <Button variant="outline" size="sm" className="aria-disabled:opacity-50"
         aria-disabled={busy !== null} data-flow-need-action onClick={() => void setHandled(need, open)}>
         {busy === need.id ? "Saving…" : open ? "Mark as handled" : "Undo"}
       </Button>}
@@ -116,15 +103,17 @@ function PaperclipLink({ href }: { href: string }) {
 
 export function RunRow({ run, need, now, events }: { run: FlowRun; need?: FlowNeed; now: number; events: FlowEvent[] }) {
   const needsYou = need !== undefined && isOpenNeed(need);
-  const presentation: Record<string, { glyph: Status; label: string }> = {
+  const presentation: Record<FlowRunState, { glyph: Status; label: string }> = {
     working: { glyph: "working", label: "Working" }, done: { glyph: "done", label: "Done" },
     blocked: needsYou ? { glyph: "blocked", label: "Needs you" } : { glyph: "error", label: "Failed" },
     stopped: { glyph: "ended", label: "Stopped" }, not_started: { glyph: "ended", label: "Not started" },
   };
-  const state = Object.hasOwn(presentation, run.state) ? presentation[run.state] : null;
-  const link = paperclipLink(run.paperclip_url);
+  const state = Object.hasOwn(presentation, run.state) ? presentation[run.state as FlowRunState] : null;
+  const link = run.paperclip_url;
+
   const facts = [["Run", run.run_id], ["Repo", run.repo], ["Base", run.base_branch], ["Project ID", run.project_id], ["Workspace", run.workspace],
     ["Command", run.settled?.command_result], ["Publish", run.settled?.publish_result], ["Exit code", run.settled?.exit_code]] as const;
+
   return <li className={rowBody}>
     <details className="group">
       <summary className={`list-none cursor-pointer rounded-sm hover:bg-hover [&::-webkit-details-marker]:hidden ${focusRing}`}>
@@ -135,11 +124,12 @@ export function RunRow({ run, need, now, events }: { run: FlowRun; need?: FlowNe
               {run.issue_key && <span className={`text-muted-foreground ${dataText}`}>{run.issue_key}</span>}
               <span className="font-medium">{run.issue_title ?? (run.issue_key ? "Untitled issue" : run.run_id)}</span>
             </span>
+
             <span className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
               <span>{state?.label ?? words(run.state)}</span>
-              <span>{age(now, run.settled?.at_unix_secs ?? run.start_unix_secs)}</span>
+              <span>{formatAge(now - (run.settled?.at_unix_secs ?? run.start_unix_secs))}</span>
               {run.deadline_unix_secs !== null && run.state === "working" && <span className="inline-flex items-center gap-1">
-                <AlarmClockIcon className="size-3" aria-hidden />{now >= run.deadline_unix_secs ? "Past deadline" : `${age(run.deadline_unix_secs, now)} left`}
+                <AlarmClockIcon className="size-3" aria-hidden />{now >= run.deadline_unix_secs ? "Past deadline" : `${formatAge(run.deadline_unix_secs - now)} left`}
               </span>}
             </span>
             {run.settled?.cause && <span className="mt-1 block">{run.settled.cause}</span>}
@@ -148,6 +138,7 @@ export function RunRow({ run, need, now, events }: { run: FlowRun; need?: FlowNe
           <ChevronRightIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground group-open:rotate-90" aria-hidden />
         </span>
       </summary>
+
       <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
         {facts.flatMap(([label, value]) => value == null || value === "" ? [] : [
           <dt key={`${label}-label`} className="text-muted-foreground">{label}</dt>, <dd key={label} className={dataText}>{value}</dd>,
@@ -164,7 +155,7 @@ export function Events({ events, now }: { events: FlowEvent[]; now: number }) {
     const item = event.item_key?.startsWith("slack:") ? event.item_key.slice(6).split("/") : null;
     const source = item?.length === 3 ? `Slack channel ${item[1]} · thread ${item[2]}` : sourceName(event.source);
     return <li key={`${event.source}:${event.delivery_id ?? `${event.at_unix_secs}:${index}`}`} className={rowBody}>
-      <p><strong>{source}</strong> · {words(event.result)} <span className="ml-1 text-xs text-muted-foreground">{age(now, event.at_unix_secs)}</span></p>
+      <p><strong>{source}</strong> · {words(event.result)} <span className="ml-1 text-xs text-muted-foreground">{formatAge(now - event.at_unix_secs)}</span></p>
       <p className="mt-1 text-xs text-muted-foreground">{[event.action && words(event.action), event.sender, event.verified ? "Verified" : "Not verified", event.filter && `Filter: ${event.filter}`, event.duplicate && "Duplicate"].filter(Boolean).join(" · ")}</p>
       {event.error && <p className={`mt-1 ${dataText}`}>{event.error}</p>}
     </li>;
