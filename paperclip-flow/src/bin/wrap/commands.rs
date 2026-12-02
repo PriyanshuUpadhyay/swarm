@@ -1,4 +1,4 @@
-use super::{Args, FLOW_STOPPED};
+use super::{Args, PROGRAM};
 use paperclip_flow::{
     group, lock,
     paperclip::{BOARD_KEY_ENV, adapter_env},
@@ -28,6 +28,8 @@ const GATE_OPEN: u8 = b'1';
 const GATE_FD: i32 = 3;
 const CANNOT_EXECUTE: u8 = 127;
 const STEP: Duration = Duration::from_millis(100);
+const FLOW_STOPPED: &str = "Not started: flow is stopped";
+const RUN_FILE_UPDATE_FAILED: &str = "run file update failed";
 
 pub(super) fn stop_and_reap(
     mut child: Child,
@@ -47,6 +49,7 @@ pub(super) fn run_commands(
     deadline: Instant,
     publish: &mut Option<Publisher>,
     result: &mut Settlement,
+    reported_stop_claim_error: &mut bool,
 ) -> Result<(), String> {
     result.command_result = "command exit not observed".into();
     let cmd = wait_recorded(path, record, record.pgid, deadline)
@@ -66,6 +69,7 @@ pub(super) fn run_commands(
             &args.state,
             path,
             deadline,
+            reported_stop_claim_error,
         )?);
 
         result.publish_result = Some("publish exit not observed".into());
@@ -75,7 +79,7 @@ pub(super) fn run_commands(
 
         let described = describe_exit(status);
         result.publish_result = Some(described.clone());
-        running.observe_exit(path, &args.state, &record.run_id)?;
+        running.observe_exit(path, &args.state, &record.run_id, reported_stop_claim_error)?;
 
         if !status.success() {
             return Err(format!("publish command: {described}"));
@@ -97,6 +101,7 @@ impl Publisher {
         state: &Path,
         path: &Path,
         deadline: Instant,
+        reported_stop_claim_error: &mut bool,
     ) -> Result<Self, &'static str> {
         let lock = loop {
             let end = deadline.min(Instant::now() + STEP);
@@ -105,7 +110,7 @@ impl Publisher {
                 Err(error) if error.kind() == io::ErrorKind::TimedOut => {
                     let guard = LockedRun::acquire(path.to_path_buf())
                         .map_err(|_| "run lock unavailable")?;
-                    live_record(&guard, state, &run.run_id)?;
+                    live_record(&guard, state, &run.run_id, reported_stop_claim_error)?;
                     if Instant::now() >= deadline {
                         return Err("publish lock wait hit the time limit");
                     }
@@ -115,7 +120,7 @@ impl Publisher {
         };
 
         let guard = LockedRun::acquire(path.to_path_buf()).map_err(|_| "run lock unavailable")?;
-        let mut record = live_record(&guard, state, &run.run_id)?;
+        let mut record = live_record(&guard, state, &run.run_id, reported_stop_claim_error)?;
 
         if Instant::now() >= deadline {
             return Err("publish command hit the time limit before starting");
@@ -159,9 +164,11 @@ impl Publisher {
         path: &Path,
         state: &Path,
         run_id: &str,
+        reported_stop_claim_error: &mut bool,
     ) -> Result<(), &'static str> {
         let guard = LockedRun::acquire(path.to_path_buf()).map_err(|_| "run lock unavailable")?;
-        self.stop_seen_at_exit = Some(guard.owner_stop_claimed("flow-wrap", state, run_id));
+        self.stop_seen_at_exit =
+            Some(guard.owner_stop_claimed(PROGRAM, state, run_id, reported_stop_claim_error));
         Ok(())
     }
 
@@ -170,12 +177,21 @@ impl Publisher {
     }
 }
 
-fn live_record(guard: &LockedRun, state: &Path, run_id: &str) -> Result<Value, &'static str> {
-    if guard.owner_stop_claimed("flow-wrap", state, run_id) {
+fn live_record(
+    guard: &LockedRun,
+    state: &Path,
+    run_id: &str,
+    reported_stop_claim_error: &mut bool,
+) -> Result<Value, &'static str> {
+    if guard.owner_stop_claimed(PROGRAM, state, run_id, reported_stop_claim_error) {
         return Err("stopped by you");
     }
+    required_active_record(guard)
+}
+
+fn required_active_record(guard: &LockedRun) -> Result<Value, &'static str> {
     active_record(guard)
-        .map_err(|_| "run file update failed")?
+        .map_err(|_| RUN_FILE_UPDATE_FAILED)?
         .ok_or("no active run record")
 }
 
@@ -194,13 +210,10 @@ pub(super) fn apply_stop_claim(
     run_id: &str,
     during_publish: bool,
     result: &mut Settlement,
+    reported_stop_claim_error: &mut bool,
 ) {
-    if guard.owner_stop_claimed("flow-wrap", state, run_id) {
-        if during_publish {
-            result.apply_owner_stop_during_publish();
-        } else {
-            result.apply_owner_stop();
-        }
+    if guard.owner_stop_claimed(PROGRAM, state, run_id, reported_stop_claim_error) {
+        result.apply_owner_stop(during_publish);
     }
 }
 
@@ -280,14 +293,12 @@ fn wait_recorded(
         if live != record.group_members {
             let guard =
                 LockedRun::acquire(path.to_path_buf()).map_err(|_| "run lock unavailable")?;
-            let mut data = active_record(&guard)
-                .map_err(|_| "run file update failed")?
-                .ok_or("no active run record")?;
+            let mut data = required_active_record(&guard)?;
             record.group_members = live;
             data[field::GROUP_MEMBERS] = record.members_json();
             guard
                 .write_active(&data)
-                .map_err(|_| "run file update failed")?;
+                .map_err(|_| RUN_FILE_UPDATE_FAILED)?;
         }
 
         if Instant::now() >= deadline {
@@ -303,7 +314,7 @@ fn wait_recorded(
 }
 
 fn report_start_error(reason: &'static str, error: io::Error) -> &'static str {
-    eprintln!("flow-wrap: {reason} ({})", error.kind());
+    eprintln!("{PROGRAM}: {reason} ({})", error.kind());
     reason
 }
 
@@ -435,6 +446,40 @@ mod tests {
     }
 
     #[test]
+    fn cmd_start_is_saved_before_gate_opens() {
+        struct Gate<'a> {
+            run: &'a LockedRun,
+            opened: bool,
+        }
+
+        impl Write for Gate<'_> {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                let saved = self.run.active()?.expect("active run missing");
+                assert!(saved[field::CMD_STARTED].is_u64());
+                self.opened = true;
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let state = TestState::new();
+        let path = runfile::path(&state.0, "run").unwrap();
+        let guard = LockedRun::acquire(path).unwrap();
+        let mut record = json!({(field::CMD_STARTED): null});
+        guard.write_active(&record).unwrap();
+
+        let mut gate = Gate {
+            run: &guard,
+            opened: false,
+        };
+        assert!(open_gate(&state.0, &guard, &mut record, &state.0, &mut gate).is_ok());
+        assert!(gate.opened);
+    }
+
+    #[test]
     fn owner_stop_after_observed_publish_exit_keeps_publish_result() {
         let state = TestState::new();
         let path = runfile::path(&state.0, "run").unwrap();
@@ -447,14 +492,14 @@ mod tests {
             stop_seen_at_exit: None,
         };
         let status = publish.child.wait().unwrap();
-        publish.observe_exit(&path, &state.0, "run").unwrap();
+        let mut reported_stop_claim_error = false;
+        publish
+            .observe_exit(&path, &state.0, "run", &mut reported_stop_claim_error)
+            .unwrap();
 
-        std::fs::create_dir(state.0.join("stop-claims")).unwrap();
-        std::fs::write(
-            state.0.join("stop-claims/run.json"),
-            r#"{"at_unix_secs":1}"#,
-        )
-        .unwrap();
+        let claims = state.0.join(runfile::STOP_CLAIMS_DIR);
+        std::fs::create_dir(&claims).unwrap();
+        std::fs::write(claims.join("run.json"), r#"{"at_unix_secs":1}"#).unwrap();
         let guard = LockedRun::acquire(path).unwrap();
         let mut result = Settlement::new(Outcome::Done, "finished");
         result.publish_result = Some(describe_exit(status));
@@ -465,6 +510,7 @@ mod tests {
             "run",
             publish.stop_during_publish(),
             &mut result,
+            &mut reported_stop_claim_error,
         );
         let stored = result.to_json();
         assert_eq!(stored["outcome"], "stopped");

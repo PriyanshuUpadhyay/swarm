@@ -23,7 +23,8 @@ use std::{
 };
 
 const GROUP_NOT_STOPPED: &str = "wrapper could not stop the process group; processes may remain";
-const FLOW_STOPPED: &str = "Not started: flow is stopped";
+const PROGRAM: &str = "flow-wrap";
+const RUN_ALREADY_RECORDED: &str = "a record for this run already exists";
 const STORE_FAILED: &str = "run file write failed";
 
 struct Args {
@@ -254,8 +255,7 @@ impl Run {
         None
     }
 
-    fn report_store_failure(&self, state: &Path, mut result: Settlement) {
-        result.outcome = Outcome::Blocked;
+    fn report_store_failure(&self, state: &Path, result: Settlement) {
         self.write_paperclip(state, &result);
         write_need(state, &self.info, "failed", &result.cause, &result);
     }
@@ -333,7 +333,11 @@ fn write_need(state: &Path, info: &RunInfo, kind: &str, cause: &str, result: &Se
         cause,
         result,
     );
-    let _ = needs::append_or_report("flow-wrap", state, entry);
+    let _ = needs::append_or_report(PROGRAM, state, entry);
+}
+
+fn record_exists(guard: &LockedRun) -> io::Result<bool> {
+    Ok(guard.settled()?.is_some() || guard.active()?.is_some())
 }
 
 fn refuse(state: &Path, info: &RunInfo, kind: &str, cause: &str) -> io::Result<Option<Run>> {
@@ -341,7 +345,7 @@ fn refuse(state: &Path, info: &RunInfo, kind: &str, cause: &str) -> io::Result<O
     let stored = (|| {
         fs::create_dir_all(runfile::dir(state))?;
         let locked = LockedRun::acquire(runfile::path(state, &info.run_id)?)?;
-        if locked.settled()?.is_some() || locked.active()?.is_some() {
+        if record_exists(&locked)? {
             return Ok(false);
         }
 
@@ -352,7 +356,7 @@ fn refuse(state: &Path, info: &RunInfo, kind: &str, cause: &str) -> io::Result<O
     })();
 
     if matches!(stored, Ok(false)) {
-        return Err(io::Error::other("a record for this run already exists"));
+        return Err(io::Error::other(RUN_ALREADY_RECORDED));
     }
     write_need(state, info, kind, cause, &result);
     eprintln!("flow-wrap: {cause}");
@@ -404,8 +408,8 @@ fn run(args: Args) -> io::Result<bool> {
         }
     };
 
-    if guard.settled()?.is_some() || guard.active()?.is_some() {
-        return Err(io::Error::other("a record for this run already exists"));
+    if record_exists(&guard)? {
+        return Err(io::Error::other(RUN_ALREADY_RECORDED));
     }
 
     let failed_start = |guard, cause| {
@@ -507,6 +511,7 @@ fn supervise(
     let state = &args.state;
     let mut result = Settlement::new(Outcome::Done, "command and publish step completed");
     let mut publisher = None;
+    let mut reported_stop_claim_error = false;
     if let Err(cause) = run_commands(
         args,
         &path,
@@ -514,6 +519,7 @@ fn supervise(
         deadline,
         &mut publisher,
         &mut result,
+        &mut reported_stop_claim_error,
     ) {
         result.outcome = Outcome::Blocked;
         result.cause = cause;
@@ -543,6 +549,7 @@ fn supervise(
         &run.info.run_id,
         stop_during_publish,
         &mut result,
+        &mut reported_stop_claim_error,
     );
 
     run.finish(state, &path, guard, record, result, reaped.is_ok())

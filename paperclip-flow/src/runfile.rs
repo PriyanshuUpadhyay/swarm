@@ -10,6 +10,7 @@ use std::{
 
 const ACTIVE_EXTENSION: &str = "json";
 const SETTLED_EXTENSION: &str = "settled";
+pub const STOP_CLAIMS_DIR: &str = "stop-claims";
 
 pub mod field {
     pub const RUN_ID: &str = "run_id";
@@ -37,6 +38,7 @@ pub mod field {
     pub const PUBLISH_STARTED: &str = "publish_started_unix_secs";
     pub const SETTLED: &str = "settled";
     pub const PAPERCLIP_STATUS: &str = "paperclip_status";
+    pub const WATCHDOG_CLEANUP_CAUSE: &str = "watchdog_cleanup_cause";
 }
 
 #[derive(Debug)]
@@ -211,15 +213,13 @@ impl Settlement {
         }
     }
 
-    pub fn apply_owner_stop(&mut self) {
+    pub fn apply_owner_stop(&mut self, during_publish: bool) {
         self.outcome = Outcome::Stopped;
         self.cause = "stopped by you".into();
-    }
-
-    pub fn apply_owner_stop_during_publish(&mut self) {
-        self.apply_owner_stop();
-        // A publisher can handle the stop signal and return exit 0.
-        self.publish_result = Some("stopped during publish".into());
+        if during_publish {
+            // A publisher can handle the stop signal and return exit 0.
+            self.publish_result = Some("stopped during publish".into());
+        }
     }
 
     pub fn to_json(&self) -> Value {
@@ -275,7 +275,7 @@ impl LockedRun {
 
     pub fn stop_claimed(&self, state: &Path, run_id: &str) -> io::Result<bool> {
         let path = state
-            .join("stop-claims")
+            .join(STOP_CLAIMS_DIR)
             .join(format!("{}.json", path_id(run_id)?));
         match read_record(&path)? {
             None => Ok(false),
@@ -284,14 +284,22 @@ impl LockedRun {
         }
     }
 
-    pub fn owner_stop_claimed(&self, program: &str, state: &Path, run_id: &str) -> bool {
+    pub fn owner_stop_claimed(
+        &self,
+        program: &str,
+        state: &Path,
+        run_id: &str,
+        reported: &mut bool,
+    ) -> bool {
         match self.stop_claimed(state, run_id) {
             Ok(claimed) => claimed,
             Err(error) => {
-                eprintln!(
-                    "{program}: could not read owner stop claim ({})",
-                    error.kind()
-                );
+                if !std::mem::replace(reported, true) {
+                    eprintln!(
+                        "{program}: could not read owner stop claim ({})",
+                        error.kind()
+                    );
+                }
                 false
             }
         }
@@ -302,7 +310,15 @@ impl LockedRun {
     }
 
     pub fn write_settled(&self, record: &Value) -> io::Result<()> {
-        write_json(&settled(&self.path), record)
+        let path = settled(&self.path);
+        if let Some(fields) = record.as_object()
+            && fields.contains_key(field::WATCHDOG_CLEANUP_CAUSE)
+        {
+            let mut fields = fields.clone();
+            fields.remove(field::WATCHDOG_CLEANUP_CAUSE);
+            return write_json(&path, &Value::Object(fields));
+        }
+        write_json(&path, record)
     }
 
     pub fn move_to_settled(&self, record: &Value) -> io::Result<()> {

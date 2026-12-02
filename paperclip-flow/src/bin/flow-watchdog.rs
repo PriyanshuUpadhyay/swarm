@@ -15,7 +15,10 @@ use std::{
     time::Duration,
 };
 
+const PROGRAM: &str = "flow-watchdog";
 const GRACE_SECS: u64 = 30;
+const WRAPPER_GONE: &str = "wrapper process is gone";
+const WRAPPER_EXPIRED: &str = "wrapper missed the settlement deadline";
 const UNPROVEN: &str = "group identity not proven; processes may remain";
 const UNREADABLE: &str = "run file unreadable; processes may remain";
 const TICK_DEFAULT_SECS: u64 = 15;
@@ -187,6 +190,7 @@ fn inspect(state: &Path, path: &Path) -> io::Result<()> {
         }
         Err(error) => return Err(error),
     };
+
     let pending_cleanup = !record[field::SETTLED].is_null();
     let expired = unix_secs() > run.deadline_unix_secs.saturating_add(GRACE_SECS);
     let wrapper_alive = group::identity(run.wrapper_pid)
@@ -197,19 +201,26 @@ fn inspect(state: &Path, path: &Path) -> io::Result<()> {
                 .is_none_or(|marker| wrapper.start_marker == marker)
         });
 
+    let cleanup_proof = [WRAPPER_GONE, WRAPPER_EXPIRED]
+        .into_iter()
+        .find(|cause| record[field::WATCHDOG_CLEANUP_CAUSE] == *cause);
     let trigger = if pending_cleanup {
         "wrapper left cleanup unconfirmed"
+    } else if let Some(cause) = cleanup_proof {
+        cause
     } else if !wrapper_alive {
-        "wrapper process is gone"
+        WRAPPER_GONE
     } else if expired {
-        "wrapper missed the settlement deadline"
+        WRAPPER_EXPIRED
     } else {
         return Ok(());
     };
 
     let leader_mismatch = group::process_start(run.pgid)
         .is_ok_and(|start| start.is_some_and(|start| start != run.leader_start_unix_secs));
-    let (cleaned, cause) = if leader_mismatch {
+    let (cleaned, cause) = if let Some(cause) = cleanup_proof {
+        (true, cause)
+    } else if leader_mismatch {
         (false, UNPROVEN)
     } else if pending_cleanup && group::members(run.pgid).is_ok_and(|members| members.is_empty()) {
         (true, trigger)
@@ -229,9 +240,17 @@ fn inspect(state: &Path, path: &Path) -> io::Result<()> {
         return Ok(());
     }
 
+    // After a failed Needs-you write, a later pass cannot prove an already empty group.
+    if cleaned && cleanup_proof.is_none() {
+        record[field::WATCHDOG_CLEANUP_CAUSE] = cause.into();
+        guard.write_active(&record)?;
+    }
+
     let cmd_started = record[field::CMD_STARTED].is_u64();
     let publish_started = record[field::PUBLISH_STARTED].is_u64();
-    let owner_stop = cmd_started && guard.owner_stop_claimed("flow-watchdog", state, &run.run_id);
+    let owner_stop =
+        cmd_started && guard.owner_stop_claimed(PROGRAM, state, &run.run_id, &mut false);
+
     let mut result = Settlement::new(Outcome::Blocked, cause);
     if cmd_started {
         result.command_result = "command exit not observed".into();
@@ -240,16 +259,8 @@ fn inspect(state: &Path, path: &Path) -> io::Result<()> {
         result.publish_result = Some("publish exit not observed".into());
     }
     if owner_stop {
-        if publish_started {
-            result.apply_owner_stop_during_publish();
-        } else {
-            result.apply_owner_stop();
-        }
+        result.apply_owner_stop(publish_started);
     }
-
-    record[field::SETTLED] = result.to_json();
-    guard.move_to_settled(&record)?;
-    drop(guard);
 
     let run_fields = (
         run.issue_id.as_str(),
@@ -258,30 +269,28 @@ fn inspect(state: &Path, path: &Path) -> io::Result<()> {
     );
     let write_need = |kind, cause| {
         let entry = needs::settlement_entry(run_fields, kind, cause, &result);
-        needs::append_or_report("flow-watchdog", state, entry)
+        needs::append_or_report(PROGRAM, state, entry).map(|_| ())
     };
-    if owner_stop {
-        write_need(Outcome::Stopped.as_str(), &result.cause)?;
-    }
-    if !cleaned || !owner_stop {
-        let kind = if cleaned {
-            "wrapper_gone"
-        } else {
-            needs::PROCESSES_MAY_REMAIN
-        };
-        write_need(kind, cause)?;
-    }
-    Ok(())
+
+    let stopped = if owner_stop {
+        write_need(Outcome::Stopped.as_str(), &result.cause)
+    } else {
+        Ok(())
+    };
+    let cleanup = if !cleaned {
+        write_need(needs::PROCESSES_MAY_REMAIN, cause)
+    } else if !owner_stop {
+        write_need("wrapper_gone", cause)
+    } else {
+        Ok(())
+    };
+    stopped.and(cleanup)?;
+
+    record[field::SETTLED] = result.to_json();
+    guard.move_to_settled(&record)
 }
 
-fn quarantine(state: &Path, path: &Path, guard: LockedRun) -> io::Result<()> {
-    fs::rename(path, runfile::invalid_path(path))?;
-    drop(guard);
-
-    eprintln!(
-        "flow-watchdog: {UNREADABLE} ({})",
-        io::ErrorKind::InvalidData
-    );
+fn quarantine(state: &Path, path: &Path, _guard: LockedRun) -> io::Result<()> {
     let run_id = path.file_stem().unwrap_or_default().to_string_lossy();
     let entry = needs::Entry::new(
         "",
@@ -290,7 +299,9 @@ fn quarantine(state: &Path, path: &Path, guard: LockedRun) -> io::Result<()> {
         UNREADABLE,
         unix_secs(),
     );
-    needs::append_or_report("flow-watchdog", state, entry)?;
+    needs::append_or_report(PROGRAM, state, entry)?;
+    fs::rename(path, runfile::invalid_path(path))?;
+    eprintln!("{PROGRAM}: {UNREADABLE} ({})", io::ErrorKind::InvalidData);
     Ok(())
 }
 

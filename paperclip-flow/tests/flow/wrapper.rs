@@ -164,12 +164,13 @@ fn wrap_links_existing_and_late_entries_for_older_runs() {
     let mut old = needs::Entry::new(ISSUE, "older", "failed", "command failed", 1);
     old.handled_unix_secs = Some(2);
     needs::upsert(state.path(), old).unwrap();
+
     needs::upsert(
         state.path(),
         needs::Entry::new(
             ISSUE,
             "older",
-            "processes_may_remain",
+            needs::PROCESSES_MAY_REMAIN,
             "cleanup unconfirmed",
             1,
         ),
@@ -221,12 +222,13 @@ fn wrap_links_existing_and_late_entries_for_older_runs() {
         runfile::unix_secs(),
     );
     needs::upsert(state.path(), late).unwrap();
+
     needs::upsert(
         state.path(),
         needs::Entry::new(
             ISSUE,
             "older",
-            "run_file_unreadable",
+            needs::RUN_FILE_UNREADABLE,
             "cleanup unconfirmed",
             1,
         ),
@@ -417,7 +419,7 @@ fn owner_stop_during_publish_keeps_the_command_result() {
     });
 
     let held = runfile::LockedRun::acquire(path.clone()).unwrap();
-    let claims = state.path().join("stop-claims");
+    let claims = state.path().join(runfile::STOP_CLAIMS_DIR);
     fs::create_dir(&claims).unwrap();
     fs::write(
         claims.join(format!("{run_id}.json")),
@@ -544,21 +546,38 @@ fn wrap_reports_settlement_when_local_store_fails() {
 }
 
 #[test]
-fn wrap_saves_cmd_start_before_command_can_read_it() {
+fn unreadable_stop_claim_reports_once_without_blocking_publish() {
     let state = State::configured();
     let api = Api::new();
     let requests = api.serve(4);
+    let id = "claim-error";
+    let claims = state.path().join(runfile::STOP_CLAIMS_DIR);
+    fs::create_dir(&claims).unwrap();
+    fs::write(claims.join(format!("{id}.json")), "{}").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let held =
+        paperclip_flow::lock::exclusive(&state.path().join("publish.lock"), deadline).unwrap();
+
+    let (output, input) = std::os::unix::net::UnixStream::pair().unwrap();
+    output
+        .set_read_timeout(Some(deadline.saturating_duration_since(Instant::now())))
+        .unwrap();
     let mut wrapper = Running(
-        wrap(&state, &api, "gate-order", "5")
-            .args(shell(
-                r#"IFS= read -r record < runs/gate-order.json; case "$record" in
-                *'"cmd_started_unix_secs":null'*) exit 1;; esac"#,
-            ))
+        wrap(&state, &api, id, "1")
+            .args([cli::PUBLISH, "exit 0"])
+            .args(shell("exit 0"))
+            .stderr(Stdio::from(std::os::fd::OwnedFd::from(input)))
             .spawn()
             .unwrap(),
     );
+    let mut output = BufReader::new(output);
+    let mut errors = String::new();
+    output.read_line(&mut errors).unwrap();
+    drop(held);
 
     assert!(wrapper.wait().success());
+    output.read_to_string(&mut errors).unwrap();
+    assert_eq!(errors.matches("could not read owner stop claim").count(), 1);
     assert_settlement(requests.join().unwrap(), issue::DONE);
 }
 
