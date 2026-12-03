@@ -3,6 +3,7 @@ mod fixture;
 mod gateway;
 mod lifecycle;
 mod scan;
+mod tree;
 
 use fixture::{Fixture, Server};
 use lifecycle::Check;
