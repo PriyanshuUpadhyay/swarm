@@ -1,15 +1,11 @@
 import { expect, test, type Page } from "@playwright/test";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { FlowSnapshot } from "../src/core/flow";
-import { fixtures, setupFlow } from "./flow-fixture";
+import { fixtures, makeShotFolder, setupFlow, SHOTS } from "./flow-fixture";
 
-const SHOTS = resolve(import.meta.dirname, "../../tmp/shots");
 const VIEWPORTS = [[1440, 900], [390, 844], [375, 812]];
-
-test.beforeAll(() => {
-  if (process.env.E2E_SHOTS) mkdirSync(SHOTS, { recursive: true });
-});
+test.beforeAll(makeShotFolder);
 
 const nextFlowRead = (page: Page) => page.waitForResponse((response) => new URL(response.url()).pathname === "/api/flow");
 

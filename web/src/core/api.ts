@@ -1,7 +1,7 @@
 // HTTP client for `swarm serve`. The page saves the token in local storage (ADR 0088).
 
 import { imagePaths } from "./images";
-import type { FlowControl, FlowControlResult, FlowSnapshot, HandledRequest, ResolveOffer } from "./flow";
+import { FLOW_ERROR, type FlowControl, type FlowControlResult, type FlowErrorCode, type FlowSnapshot, type HandledRequest, type ResolveOffer } from "./flow";
 import type { ChoiceOp, TreeName, TreeView, TabsView } from "./nav";
 
 export type Session = {
@@ -218,14 +218,14 @@ export function forgetToken(saved?: Saved) {
 function apiError(text: string, res: Response): ApiError {
   try {
     const { error, code } = JSON.parse(text);
-    return new ApiError(res.status, String(error ?? text), typeof code === "string" ? code : undefined);
+    return new ApiError(res.status, String(error ?? text), Object.values(FLOW_ERROR).find((known) => known === code));
   } catch {
     return new ApiError(res.status, text || `${res.status} ${res.statusText}`);
   }
 }
 
 export class ApiError extends Error {
-  constructor(readonly status: number, message: string, readonly code?: string) {
+  constructor(readonly status: number, message: string, readonly code?: FlowErrorCode) {
     super(message);
   }
 }

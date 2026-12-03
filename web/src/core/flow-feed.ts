@@ -9,7 +9,7 @@ const READ_TIMEOUT_MS = 5_000;
 const WRITE_TIMEOUT_MS = 15_000;
 // Stop-run can wait on two locks and then on process settlement.
 const CONTROL_TIMEOUT_MS = 40_000;
-const STOP_TIMEOUT_MS = 60_000;
+export const STOP_TIMEOUT_MS = 60_000;
 
 type Update = "read" | "write" | "failure";
 
@@ -71,6 +71,7 @@ export class FlowFeed {
       return;
     }
     clearTimeout(this.timer);
+    // read reports request failures to subscribers and schedules the next poll.
     void this.read(lifetime);
   }
 
@@ -128,11 +129,13 @@ export class FlowFeed {
         this.readError = true;
         for (const listener of this.listeners) listener("failure");
       }
+
     } finally {
       this.reading = false;
       if (this.lifetime === lifetime) {
         if (this.refreshing && !lifetime.aborted) {
           this.refreshing = false;
+          // The next read reports request failures to subscribers and schedules its poll.
           void this.read(lifetime);
         } else this.schedule(lifetime);
       }

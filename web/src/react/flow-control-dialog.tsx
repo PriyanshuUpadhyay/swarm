@@ -34,6 +34,7 @@ export function FlowControlDialog({ dialog, feed, busy, onClose, onReturnFocus, 
   const turnOn = dialog.kind === "turn-on";
   const offer = check.kind === "ready" ? check.offer : null;
   const title = stop ? "Stop everything?" : stopRun ? "Stop this run?" : turnOn ? "Turn on flow?" : "Resolve wake";
+
   const description = stop
     ? "This stops working Flow runs and asks Paperclip to pause the Flow company. New events are ignored while Flow is stopped."
     : stopRun ? "This stops this run only. It does not turn off Flow."

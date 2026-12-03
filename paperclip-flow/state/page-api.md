@@ -71,8 +71,8 @@ The page asks again every 5 s while it is open.
 
 Body `{"id": "<entry id>", "handled": true}`; `false` is "Undo". The answer is the new snapshot.
 
-- 404: no entry has this `id`. 409: `false` on an entry with `newer_run_id`, or any request on a
-  `wake_unknown` entry (only Resolve closes it).
+- 404: no entry has this `id`. 409 with `code: "superseded"`: Undo on an entry with
+  `newer_run_id`. 409 with `code: "wake_unknown"`: any request on an unknown wake. Only Resolve closes it.
 - "Keep working" on a `source_closed` entry is this call with `true`. It returns 409 once a stop
   claim exists (`code: "stop_claimed"`).
 - 503: `needs-you.lock` was not free in 10 s. 500: the file could not be read or written. Neither

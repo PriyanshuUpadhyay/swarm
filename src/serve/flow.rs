@@ -56,17 +56,23 @@ pub(super) struct StopRunRequest {
 #[serde(deny_unknown_fields)]
 pub(super) struct ResolveRequest {
     id: String,
-    #[serde(deserialize_with = "parse_choice")]
-    choice: Choice,
+    choice: ResolveChoice,
 }
 
-fn parse_choice<'de, D>(deserializer: D) -> Result<Choice, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let word = String::deserialize(deserializer)?;
-    Choice::from_wire(&word)
-        .ok_or_else(|| serde::de::Error::custom("unknown wake resolution choice"))
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ResolveChoice {
+    NoRun,
+    RunStarted,
+}
+
+impl From<ResolveChoice> for Choice {
+    fn from(choice: ResolveChoice) -> Self {
+        match choice {
+            ResolveChoice::NoRun => Self::NoRun,
+            ResolveChoice::RunStarted => Self::RunStarted,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -80,6 +86,7 @@ pub(super) async fn stop(
     body: Result<Json<Empty>, JsonRejection>,
 ) -> Result<Json<Value>, ControlError> {
     payload(body)?;
+
     mutate(app, |state, _| {
         let report = killswitch::stop(state).map_err(|cause| {
             if cause
@@ -88,12 +95,14 @@ pub(super) async fn stop(
             {
                 return coded_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    "invalid_flow_configuration",
+                    ControlCode::InvalidFlowConfiguration,
                     "Invalid flow configuration",
                 );
             }
+
             state_error(cause)
         })?;
+
         Ok(Some(report.to_json()))
     })
     .await
@@ -123,22 +132,7 @@ pub(super) async fn stop_run(
     let body = payload(body)?;
 
     mutate(app, move |state, _| {
-        killswitch::stop_run(state, &body.run_id).map_err(|failure| match failure {
-            StopRunError::NotFound => {
-                ControlError::Reply(error(StatusCode::NOT_FOUND, "No such working run"))
-            }
-            StopRunError::NoOpenSourceClosure => coded_error(
-                StatusCode::CONFLICT,
-                "no_open_source_closure",
-                "The run has no open source closure",
-            ),
-            StopRunError::NotProved => coded_error(
-                StatusCode::CONFLICT,
-                "stop_not_proved",
-                "Could not verify that the run group stopped",
-            ),
-            StopRunError::State(cause) => state_error(cause),
-        })?;
+        killswitch::stop_run(state, &body.run_id).map_err(stop_run_error)?;
         Ok(None)
     })
     .await
@@ -168,7 +162,7 @@ pub(super) async fn write_resolve(
 ) -> Result<Json<Value>, ControlError> {
     let body = payload(body)?;
     mutate(app, move |state, _| {
-        resolve::request(state, &body.id, body.choice).map_err(resolve_error)?;
+        resolve::request(state, &body.id, body.choice.into()).map_err(resolve_error)?;
         Ok(None)
     })
     .await
@@ -221,7 +215,18 @@ impl IntoResponse for ControlError {
     }
 }
 
-fn coded_error(status: StatusCode, code: &'static str, message: &'static str) -> ControlError {
+#[derive(serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ControlCode {
+    InvalidFlowConfiguration,
+    NoOpenSourceClosure,
+    StopNotProved,
+    StopClaimed,
+    Superseded,
+    WakeUnknown,
+}
+
+fn coded_error(status: StatusCode, code: ControlCode, message: &'static str) -> ControlError {
     ControlError::Reply((status, Json(json!({"error": message, "code": code}))))
 }
 
@@ -252,16 +257,19 @@ fn write_error(cause: io::Error, message: &'static str) -> ControlError {
 }
 
 fn handled_error(failure: HandledError) -> ControlError {
-    let (status, message) = match failure {
-        HandledError::NotFound => (StatusCode::NOT_FOUND, "Needs-you entry not found"),
-        HandledError::Superseded => (StatusCode::CONFLICT, "A newer run supersedes this entry"),
-        HandledError::WakeUnknown => (StatusCode::CONFLICT, "Only Resolve closes an unknown wake"),
-        HandledError::StopClaimed => {
-            return coded_error(
-                StatusCode::CONFLICT,
-                "stop_claimed",
-                "A stop is already claimed for this run",
-            );
+    let (code, message) = match failure {
+        HandledError::Superseded => (ControlCode::Superseded, "A newer run supersedes this entry"),
+        HandledError::WakeUnknown => (
+            ControlCode::WakeUnknown,
+            "Only Resolve closes an unknown wake",
+        ),
+        HandledError::StopClaimed => (
+            ControlCode::StopClaimed,
+            "A stop is already claimed for this run",
+        ),
+
+        HandledError::NotFound => {
+            return ControlError::Reply(error(StatusCode::NOT_FOUND, "Needs-you entry not found"));
         }
         HandledError::LockTimeout => {
             return ControlError::LockTimeout("Needs-you is busy. Try again.");
@@ -270,7 +278,27 @@ fn handled_error(failure: HandledError) -> ControlError {
             return write_error(cause, "Could not read or write Needs-you entries");
         }
     };
-    ControlError::Reply(error(status, message))
+
+    coded_error(StatusCode::CONFLICT, code, message)
+}
+
+fn stop_run_error(failure: StopRunError) -> ControlError {
+    let (code, message) = match failure {
+        StopRunError::NoOpenSourceClosure => (
+            ControlCode::NoOpenSourceClosure,
+            "The run has no open source closure",
+        ),
+        StopRunError::NotProved => (
+            ControlCode::StopNotProved,
+            "Could not verify that the run group stopped",
+        ),
+        StopRunError::NotFound => {
+            return ControlError::Reply(error(StatusCode::NOT_FOUND, "No such working run"));
+        }
+        StopRunError::State(cause) => return state_error(cause),
+    };
+
+    coded_error(StatusCode::CONFLICT, code, message)
 }
 
 fn flow_clock(

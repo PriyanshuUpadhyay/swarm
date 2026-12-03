@@ -1,4 +1,4 @@
-use super::{Clock, HandledError, handled_error, state_dir};
+use super::{Clock, HandledError, StopRunError, handled_error, state_dir, stop_run_error};
 use crate::serve::{
     test_support::{Fixture, json_request},
     *,
@@ -206,7 +206,10 @@ async fn flow_owner_controls_return_checked_snapshots() {
     assert_eq!(stopped["stopped"]["paperclip_paused"], false);
     assert_eq!(stopped["report"]["pause"], "not_sent");
     assert!(path.join("stopped.json").exists());
-    assert_eq!(handle(app, id, true).await.0, 409);
+
+    let (status, blocked) = handle(app, id, true).await;
+    assert_eq!(status, 409);
+    assert_eq!(blocked["code"], "wake_unknown");
 
     let (status, proof) = json_request(
         app,
@@ -216,6 +219,7 @@ async fn flow_owner_controls_return_checked_snapshots() {
     .await;
     assert_eq!(status, 200, "{proof}");
     assert_eq!(proof["choice"], "none");
+
     assert_eq!(
         json_request(
             app,
@@ -270,6 +274,38 @@ async fn flow_stop_run_requires_an_open_source_closure() {
 }
 
 #[test]
+fn flow_pause_report_matches_the_page_wire_values() {
+    let page = include_str!("../../../web/src/core/flow.ts");
+    let union = page
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("pause: "))
+        .unwrap();
+    let values: std::collections::BTreeSet<_> = union
+        .trim_end_matches(';')
+        .split(" | ")
+        .map(|word| word.trim_matches('"'))
+        .collect();
+
+    assert_eq!(
+        values,
+        paperclip_flow::killswitch::Pause::WIRE_NAMES
+            .iter()
+            .copied()
+            .collect()
+    );
+}
+
+#[test]
+fn flow_unproved_group_stop_has_a_distinct_conflict_code() {
+    let super::ControlError::Reply((status, Json(body))) = stop_run_error(StopRunError::NotProved)
+    else {
+        panic!("expected a conflict reply");
+    };
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "stop_not_proved");
+}
+
+#[test]
 fn flow_handled_lock_timeout_response_tells_the_client_when_to_retry() {
     let response = handled_error(HandledError::LockTimeout).into_response();
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
@@ -284,6 +320,7 @@ async fn flow_handled_refuses_superseded_undo_without_changing_file_bytes() {
     let before = fs::read(&needs_path).unwrap();
     let (status, reply) = handle(&fixture.app, "run-superseded:failed", false).await;
     assert_eq!(status, 409, "{reply}");
+    assert_eq!(reply["code"], "superseded");
     assert_eq!(fs::read(&needs_path).unwrap(), before);
     server.abort();
 }

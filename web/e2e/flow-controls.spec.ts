@@ -1,13 +1,10 @@
 import { expect, test } from "@playwright/test";
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { fixtures, setupFlow } from "./flow-fixture";
+import { join } from "node:path";
+import { STOP_TIMEOUT_MS } from "../src/core/flow-feed";
+import { fixtures, makeShotFolder, setupFlow, SHOTS } from "./flow-fixture";
 
-const SHOTS = resolve(import.meta.dirname, "../../tmp/shots");
-
-test.beforeAll(() => {
-  if (process.env.E2E_SHOTS) mkdirSync(SHOTS, { recursive: true });
-});
+test.beforeAll(makeShotFolder);
 
 test("Flow confirms owner controls and keeps an unverified wake parked", async ({ page }) => {
   const { url, state } = await setupFlow(page);
@@ -44,6 +41,7 @@ test("Flow confirms owner controls and keeps an unverified wake parked", async (
       return route.fulfill(attempts++ === 0 ? { status: 503, json: {} }
         : { status: 409, json: { error: "Paperclip no longer offers this choice. This item stays parked." } });
     });
+
     await unknown.getByRole("button", { name: "Resolve" }).click();
     await expect(resolveDialog.getByText("Checking Paperclip…")).toBeVisible();
     const cancelBefore = await cancel.boundingBox();
@@ -54,6 +52,7 @@ test("Flow confirms owner controls and keeps an unverified wake parked", async (
     await free.click();
     await expect(resolveDialog.getByRole("alert")).toHaveText("Flow is busy. Try again.");
     await expect(free).toBeEnabled();
+
     await free.click();
     await expect(resolveDialog.getByRole("alert")).toContainText("This item stays parked.");
     await expect(free).toBeDisabled();
@@ -62,6 +61,7 @@ test("Flow confirms owner controls and keeps an unverified wake parked", async (
     await page.getByRole("button", { name: "Turn on flow…" }).click();
     await page.getByRole("dialog", { name: "Turn on flow?" }).getByRole("button", { name: "Turn on flow", exact: true }).click();
     await expect(page.getByRole("button", { name: "Turn on flow…" })).toHaveCount(0);
+
     const closure = page.getByRole("list", { name: "Open entries" }).getByRole("listitem").filter({ hasText: "Source canceled" });
     let stopRequests = 0;
     await page.route("**/api/flow/stop-run", (route) => {
@@ -72,6 +72,7 @@ test("Flow confirms owner controls and keeps an unverified wake parked", async (
       writeFileSync(join(claims, "run-working.json"), '{"at_unix_secs":1}');
       return route.fulfill({ status: 409, json: { code: "stop_not_proved" } });
     });
+
     await closure.getByRole("button", { name: "Stop…", exact: true }).click();
     const stopRun = page.getByRole("dialog", { name: "Stop this run?" });
     await expect(stopRun.getByRole("button", { name: "Cancel" })).toBeFocused();
@@ -103,31 +104,69 @@ test("Flow confirms owner controls and keeps an unverified wake parked", async (
     await expect(page.getByRole("button", { name: "Turn on flow…" })).toBeVisible();
     expect(JSON.parse(readFileSync(stopped, "utf8")).paperclip_paused).toBe(false);
 
-    await page.getByRole("button", { name: "Turn on flow…" }).click();
-    await page.getByRole("dialog", { name: "Turn on flow?" }).getByRole("button", { name: "Turn on flow", exact: true }).click();
-    await expect(page.getByRole("button", { name: "Turn on flow…" })).toHaveCount(0);
-    await page.evaluate(() => {
-      const original = AbortSignal.timeout;
-      AbortSignal.timeout = (ms) => ms === 60_000 ? original(100) : original(ms);
-    });
-    let releaseStop!: () => void;
-    const wait = new Promise<void>((resolve) => { releaseStop = resolve; });
-    await page.route("**/api/flow/stop", async (route) => {
-      cpSync(join(fixtures, "stage1", "stopped.json"), stopped);
-      await wait;
-      await route.abort().catch(() => {});
-    });
-    try {
-      await stop.click();
-      const refresh = page.waitForResponse((res) => new URL(res.url()).pathname === "/api/flow" && res.request().method() === "GET");
-      await stopDialog.getByRole("button", { name: "Stop everything", exact: true }).click();
-      await expect(stopDialog.getByRole("alert")).toContainText("Could not confirm the action");
-      expect((await (await refresh).json()).stopped).not.toBeNull();
-    } finally {
-      releaseStop();
-    }
+
   } finally {
     rmSync(stopped, { force: true });
     rmSync(claims, { recursive: true, force: true });
+  }
+});
+
+test("Flow explains why an entry cannot be handled", async ({ page }) => {
+  const { url } = await setupFlow(page);
+  await page.goto(`${url.origin}/flow${url.hash}`);
+
+  const mark = page.getByRole("list", { name: "Open entries" }).getByRole("button", { name: "Mark as handled" }).first();
+  for (const [code, message] of [
+    ["wake_unknown", "Only Resolve can close an unknown wake."],
+    ["superseded", "This change cannot be made."],
+  ]) {
+    await page.route("**/api/flow/handled", (route) => route.fulfill({ status: 409, json: { code } }), { times: 1 });
+    await mark.click();
+    await expect(page.getByRole("alert").filter({ hasText: message })).toBeVisible();
+  }
+});
+
+test("Flow reads state immediately after the Stop reply times out", async ({ page }) => {
+  const { url, state } = await setupFlow(page, true);
+  const stopped = join(state, "stopped.json");
+  await page.goto(`${url.origin}/flow${url.hash}`);
+
+  await page.evaluate((stopTimeout) => {
+    const original = AbortSignal.timeout;
+    const deadline = new AbortController();
+    AbortSignal.timeout = (ms) => ms === stopTimeout ? deadline.signal : original(ms);
+    document.addEventListener("test-stop-deadline", () => deadline.abort(), { once: true });
+  }, STOP_TIMEOUT_MS);
+
+  let markSent!: () => void;
+  let releaseStop!: () => void;
+  const sent = new Promise<void>((resolve) => { markSent = resolve; });
+  const wait = new Promise<void>((resolve) => { releaseStop = resolve; });
+  await page.route("**/api/flow/stop", async (route) => {
+    cpSync(join(fixtures, "stage1", "stopped.json"), stopped);
+    markSent();
+    await wait;
+    await route.abort().catch(() => {});
+  });
+
+  try {
+    await page.getByRole("button", { name: "Stop everything…" }).click();
+    const dialog = page.getByRole("dialog", { name: "Stop everything?" });
+    await dialog.getByRole("button", { name: "Stop everything", exact: true }).click();
+    await sent;
+
+    // The browser clock is paused, so the periodic poll cannot satisfy this assertion.
+    const [response] = await Promise.all([
+      page.waitForResponse(
+        (res) => new URL(res.url()).pathname === "/api/flow" && res.request().method() === "GET",
+        { timeout: 3_000 },
+      ),
+      page.evaluate(() => { document.dispatchEvent(new Event("test-stop-deadline")); }),
+      expect(dialog.getByRole("alert")).toContainText("Could not confirm the action"),
+    ]);
+    expect((await response.json()).stopped).not.toBeNull();
+  } finally {
+    releaseStop();
+    rmSync(stopped, { force: true });
   }
 });

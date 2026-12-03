@@ -1,6 +1,12 @@
 import type { Page } from "@playwright/test";
-import { cpSync } from "node:fs";
+import { cpSync, mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
+
+export const SHOTS = resolve(import.meta.dirname, "../../tmp/shots");
+
+export function makeShotFolder() {
+  if (process.env.E2E_SHOTS) mkdirSync(SHOTS, { recursive: true });
+}
 
 export const fixtures = resolve(import.meta.dirname, "../../paperclip-flow/tests/fixtures/state");
 export async function setupFlow(page: Page, paused = false) {

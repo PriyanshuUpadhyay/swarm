@@ -88,6 +88,17 @@ export type FlowEvent = {
   error: string | null;
 };
 
+export const FLOW_ERROR = {
+  invalidConfiguration: "invalid_flow_configuration",
+  noOpenSourceClosure: "no_open_source_closure",
+  stopNotProved: "stop_not_proved",
+  stopClaimed: "stop_claimed",
+  superseded: "superseded",
+  wakeUnknown: "wake_unknown",
+} as const;
+
+export type FlowErrorCode = (typeof FLOW_ERROR)[keyof typeof FLOW_ERROR];
+
 export type HandledRequest = { id: string; handled: boolean };
 export type ResolveOffer =
   | { choice: "none"; reason: string }

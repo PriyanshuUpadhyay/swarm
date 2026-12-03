@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type HTMLAttributes } from "react";
 import { toast } from "sonner";
 import { ApiError } from "../core/api";
 import type { FlowFeed } from "../core/flow-feed";
-import { changesLayout, type FlowControl, type FlowNeed, type ReadView } from "../core/flow";
+import { changesLayout, FLOW_ERROR, type FlowControl, type FlowNeed, type ReadView } from "../core/flow";
 import { shownErrors } from "./errors";
 
 const ROW_HOLD_MS = 5_000;
@@ -153,6 +153,7 @@ export function useFlow(feed: FlowFeed) {
         toast(`Flow stopped. ${paperclip}${groups}`);
       }
       return null;
+
     } catch (error) {
       const status = error instanceof ApiError ? error.status : undefined;
       const message = controlFailure(action.kind, error);
@@ -175,14 +176,14 @@ export function useFlow(feed: FlowFeed) {
 function controlFailure(kind: FlowControl["kind"], error: unknown) {
   const status = error instanceof ApiError ? error.status : undefined;
   if (status === 503) return "Flow is busy. Try again.";
-  if (kind === "stop" && error instanceof ApiError && error.code === "invalid_flow_configuration") {
+  if (kind === "stop" && error instanceof ApiError && error.code === FLOW_ERROR.invalidConfiguration) {
     return "Invalid Flow configuration. Flow stays stopped.";
   }
   if (kind === "turn-on" && status === 502) return "Paperclip did not confirm the resume. Flow stays stopped.";
   if (kind === "resolve" && error instanceof ApiError && status === 409) return error.message;
   if (kind === "stop-run" && error instanceof ApiError && status === 409) {
-    if (error.code === "no_open_source_closure") return "This run no longer has an open source closure.";
-    if (error.code === "stop_not_proved") return "Could not confirm this run stopped. The entry stays open.";
+    if (error.code === FLOW_ERROR.noOpenSourceClosure) return "This run no longer has an open source closure.";
+    if (error.code === FLOW_ERROR.stopNotProved) return "Could not confirm this run stopped. The entry stays open.";
   }
   return CONTROL_UNCONFIRMED;
 }
@@ -191,8 +192,12 @@ function writeFailure(error: unknown, entry: string) {
   switch (error instanceof ApiError ? error.status : null) {
     case 404: return `${entry} no longer exists.`;
     case 409:
-      if (error instanceof ApiError && error.code === "stop_claimed") return `Stop was already requested for ${entry}.`;
-      return `A newer run replaced ${entry}. This change cannot be made.`;
+      if (error instanceof ApiError) {
+        if (error.code === FLOW_ERROR.stopClaimed) return `Stop was already requested for ${entry}.`;
+        if (error.code === FLOW_ERROR.superseded) return `A newer run replaced ${entry}. This change cannot be made.`;
+        if (error.code === FLOW_ERROR.wakeUnknown) return "Only Resolve can close an unknown wake.";
+      }
+      return `Could not save the change for ${entry}. Check Flow and try again.`;
     case 503: return `Could not save the change for ${entry}. Entries are busy. Try again in a moment.`;
     default: return `Could not save the change for ${entry}. Try again in a moment.`;
   }
