@@ -87,14 +87,17 @@ Body `{"id": "<entry id>", "handled": true}`; `false` is "Undo". The answer is t
 Each route runs the library function of the same name and answers with the new snapshot. Like
 the other mutating routes, they pass the serve guard first. 503: a lock was not free in 10 s.
 The server reads the clock before making changes. 500: a clock or state operation failed.
-A Stop 500 may leave the stop flag set. Repeat Stop to complete the missing work.
+A Stop 500 or 503 may leave the stop flag set. Repeat Stop to complete the missing work.
 
 - `POST /api/flow/stop`, body `{}`: Stop as in [`runs.md`](runs.md), `stopped.json`. The answer adds `report`
   (`groups_stopped`, `not_proved` run IDs, `pause`). Invalid configuration returns 500 with
   `code: "invalid_flow_configuration"`. If the page has no reply in 60 seconds, it reports
-  that it could not confirm the action and reads the snapshot again.
-- `POST /api/flow/turn-on`, body `{}`: Turn on. 502: the Paperclip resume failed, and the flag stays.
-  A call while the flow is not stopped answers 200 and changes nothing.
+  that it could not confirm the action and reads the snapshot again. It also reads the snapshot
+  after a Stop 503, since part of Stop may have finished.
+- `POST /api/flow/turn-on`, body `{}`: Turn on. If a pause is possible but either company setting
+  is absent, the successful answer includes `report.notice: "Paperclip resume skipped: no company configured"`.
+  502: the Paperclip resume failed, and the flag stays. A call while the flow is not stopped
+  answers 200 and changes nothing.
 - `POST /api/flow/stop-run`, body `{"run_id"}`: "Stop" on a `source_closed` entry. 404: no such
   working run. 409 includes a `code`: `no_open_source_closure` means there is no open
   `source_closed` entry, and `stop_not_proved` means the group stop was not verified.

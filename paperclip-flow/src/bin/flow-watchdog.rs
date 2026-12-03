@@ -147,7 +147,12 @@ fn run(state: &Path, action: Action) -> io::Result<()> {
             Ok(())
         }
 
-        Action::TurnOn => killswitch::turn_on(state).map_err(io::Error::other),
+        Action::TurnOn => {
+            if let Some(notice) = killswitch::turn_on(state).map_err(io::Error::other)? {
+                println!("{notice}");
+            }
+            Ok(())
+        }
         Action::Resolve {
             source,
             delivery_id,

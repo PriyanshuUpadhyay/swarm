@@ -92,29 +92,38 @@ pub fn stop(state: &Path) -> io::Result<StopReport> {
     })
 }
 
-pub fn turn_on(state: &Path) -> Result<(), TurnOnError> {
+pub fn turn_on(state: &Path) -> Result<Option<&'static str>, TurnOnError> {
     let _operation = operation_lock(state).map_err(TurnOnError::State)?;
     if !runfile::is_stopped(state) {
-        return Ok(());
+        return Ok(None);
     }
 
-    let flag = state.join(runfile::STOPPED_FILE);
-    if !matches!(StopFlag::read(state), Ok(Some(flag)) if !flag.paused) {
-        let deadline = paperclip::admission_deadline();
-        let company = company(state, deadline)
-            .ok()
-            .flatten()
-            .ok_or(TurnOnError::Resume)?;
+    let notice = if matches!(StopFlag::read(state), Ok(Some(flag)) if !flag.paused) {
+        None
+    } else {
+        resume_company(state)?
+    };
+    fs::remove_file(state.join(runfile::STOPPED_FILE)).map_err(TurnOnError::State)?;
+    Ok(notice)
+}
 
-        if !company
-            .set_status("active", deadline)
-            .is_ok_and(|answer| company.confirms(&answer, "active"))
-        {
-            return Err(TurnOnError::Resume);
+fn resume_company(state: &Path) -> Result<Option<&'static str>, TurnOnError> {
+    let deadline = paperclip::admission_deadline();
+    let company = match company(state, deadline).map_err(|_| TurnOnError::Resume)? {
+        CompanyAccess::Ready(company) => company,
+        CompanyAccess::NotConfigured => {
+            return Ok(Some("Paperclip resume skipped: no company configured"));
         }
-    }
+        CompanyAccess::MissingKey => return Err(TurnOnError::Resume),
+    };
 
-    fs::remove_file(flag).map_err(TurnOnError::State)
+    if !company
+        .set_status("active", deadline)
+        .is_ok_and(|answer| company.confirms(&answer, "active"))
+    {
+        return Err(TurnOnError::Resume);
+    }
+    Ok(None)
 }
 
 #[derive(Debug)]
@@ -178,29 +187,38 @@ impl Company {
     }
 }
 
-fn company(state: &Path, deadline: Instant) -> io::Result<Option<Company>> {
+enum CompanyAccess {
+    NotConfigured,
+    MissingKey,
+    Ready(Company),
+}
+
+fn company(state: &Path, deadline: Instant) -> io::Result<CompanyAccess> {
     let config = match Config::read(state) {
         Ok(config) => config,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(CompanyAccess::NotConfigured);
+        }
         Err(error) => return Err(error),
     };
 
     let (Some(url), Some(id)) = (config.paperclip_api_url, config.company_id) else {
-        return Ok(None);
+        return Ok(CompanyAccess::NotConfigured);
     };
     let path = format!("/api/companies/{}", path_id(&id)?);
     let Some(client) = Client::for_mode(&url, "swarm-flow-board-key", deadline)? else {
-        return Ok(None);
+        return Ok(CompanyAccess::MissingKey);
     };
-    Ok(Some(Company { client, id, path }))
+
+    Ok(CompanyAccess::Ready(Company { client, id, path }))
 }
 
 fn pause_company(state: &Path) -> io::Result<Pause> {
     let deadline = paperclip::admission_deadline();
 
     let company = match company(state, deadline) {
-        Ok(Some(company)) => company,
-        Ok(None) => return Ok(Pause::NotSent),
+        Ok(CompanyAccess::Ready(company)) => company,
+        Ok(CompanyAccess::NotConfigured | CompanyAccess::MissingKey) => return Ok(Pause::NotSent),
         Err(error)
             if error
                 .get_ref()

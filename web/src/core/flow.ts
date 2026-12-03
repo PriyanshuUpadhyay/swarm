@@ -116,7 +116,7 @@ export type FlowControlResult = FlowSnapshot & {
     groups_stopped: string[];
     not_proved: string[];
     pause: "paused" | "sent_unconfirmed" | "not_sent" | "failed";
-  };
+  } | { notice: string };
 };
 
 export const isOpenNeed = (need: FlowNeed) => need.handled_unix_secs === null && need.newer_run_id === null;

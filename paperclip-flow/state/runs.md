@@ -176,10 +176,11 @@ Stop answers with a report: the groups stopped, the runs not proved, and the pau
 `sent_unconfirmed`, `not_sent`, or `failed`. Any part that is not complete leaves the flag, and a
 second Stop repeats only the missing parts.
 
-**Turn on** takes the same lock. Unless `paperclip_paused` is `false`, it resumes the company
-(`{"status": "active"}`) first; an unreadable `stopped.json` counts as `true`. If the resume fails,
-the flag stays and Turn on fails. Then it removes `stopped.json`. Turn on does not start or replay
-any run.
+**Turn on** takes the same lock. A configured company needs a confirmed resume
+(`{"status": "active"}`) before Turn on removes a paused flag. An unreadable `stopped.json` counts
+as paused. If the resume fails, the flag stays and Turn on fails. If either `paperclip_api_url` or
+`company_id` is absent, Turn on removes the paused flag without a resume call and reports
+"Paperclip resume skipped: no company configured". Turn on does not start or replay any run.
 
 **Credentials for Paperclip writes.** In Paperclip's `local_trusted` mode, the pause and the resume
 use no key. In a mode with sign-in, the kill switch reads the board key from the Keychain item

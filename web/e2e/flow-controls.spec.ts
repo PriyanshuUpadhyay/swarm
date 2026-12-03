@@ -12,7 +12,7 @@ test("Flow confirms owner controls and keeps an unverified wake parked", async (
   const claims = join(state, "stop-claims");
   const working = join(state, "runs", "run-working.json");
   const settled = `${working}.settled`;
-  cpSync(join(fixtures, "stage1", "stopped.json"), stopped);
+  writeFileSync(stopped, '{"at_unix_secs":1}');
   const needs = join(state, "needs-you.json");
   const entries = JSON.parse(readFileSync(needs, "utf8"));
   const unknownEntry = JSON.parse(readFileSync(join(fixtures, "stage1", "wake-unknown.json"), "utf8"));
@@ -63,6 +63,7 @@ test("Flow confirms owner controls and keeps an unverified wake parked", async (
     await page.getByRole("button", { name: "Turn on flow…" }).click();
     await page.getByRole("dialog", { name: "Turn on flow?" }).getByRole("button", { name: "Turn on flow", exact: true }).click();
     await expect(page.getByRole("button", { name: "Turn on flow…" })).toHaveCount(0);
+    await expect(page.getByText("Paperclip resume skipped: no company configured", { exact: true })).toBeVisible();
 
     const closure = page.getByRole("list", { name: "Open entries" }).getByRole("listitem").filter({ hasText: "Source canceled" });
     let stopRequests = 0;
@@ -133,6 +134,34 @@ test("Flow explains why an entry cannot be handled", async ({ page }) => {
     await page.route("**/api/flow/handled", (route) => route.fulfill({ status: 409, json: { code } }), { times: 1 });
     await mark.click();
     await expect(page.getByRole("alert").filter({ hasText: message })).toBeVisible();
+  }
+});
+
+test("Flow refreshes a partial Stop after a busy response", async ({ page }) => {
+  const { url, state } = await setupFlow(page, true);
+  const stopped = join(state, "stopped.json");
+  await page.goto(`${url.origin}/flow${url.hash}`);
+  await page.getByRole("button", { name: "Stop everything…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Stop everything?" });
+
+  await page.route("**/api/flow/stop", (route) => {
+    cpSync(join(fixtures, "stage1", "stopped.json"), stopped);
+    return route.fulfill({ status: 503, json: { error: "Flow is busy. Try again." } });
+  });
+
+  try {
+    // Polling is paused, so this read must follow the busy response.
+    const [response] = await Promise.all([
+      page.waitForResponse(
+        (res) => new URL(res.url()).pathname === "/api/flow" && res.request().method() === "GET",
+        { timeout: 3_000 },
+      ),
+      dialog.getByRole("button", { name: "Stop everything", exact: true }).click(),
+      expect(dialog.getByRole("alert")).toHaveText("Flow is busy. Try again."),
+    ]);
+    expect((await response.json()).stopped).not.toBeNull();
+  } finally {
+    rmSync(stopped, { force: true });
   }
 });
 

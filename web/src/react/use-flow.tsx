@@ -144,13 +144,15 @@ export function useFlow(feed: FlowFeed) {
 
       publish({ snapshot: next, readError: false });
 
-      if (action.kind === "stop" && next.report) {
+      if (action.kind === "stop" && next.report && "pause" in next.report) {
         const { pause, not_proved } = next.report;
         const paperclip = pause === "paused" ? "Paperclip paused."
           : pause === "not_sent" ? "No Paperclip pause was sent."
           : "Paperclip pause was not confirmed.";
         const groups = not_proved.length ? ` Groups not confirmed: ${not_proved.join(", ")}.` : "";
         toast(`Flow stopped. ${paperclip}${groups}`);
+      } else if (action.kind === "turn-on" && next.report && "notice" in next.report) {
+        toast(next.report.notice);
       }
       return null;
 
@@ -159,7 +161,7 @@ export function useFlow(feed: FlowFeed) {
       const message = controlFailure(action.kind, error);
       if (!signal.aborted) {
         shownErrors.report(message);
-        if ((action.kind === "stop" && status !== 503) || (action.kind === "stop-run" && status === 409)) {
+        if (action.kind === "stop" || (action.kind === "stop-run" && status === 409)) {
           feed.refresh();
         }
       }

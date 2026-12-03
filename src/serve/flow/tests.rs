@@ -246,8 +246,13 @@ async fn flow_owner_controls_return_checked_snapshots() {
     fs::create_dir(&requests).unwrap();
     fs::write(requests.join("linear-delivery.json"), "{}").unwrap();
 
+    fs::write(path.join("stopped.json"), br#"{"at_unix_secs":1}"#).unwrap();
     let (status, active) = json_request(app, "/api/flow/turn-on", Some(json!({}))).await;
     assert_eq!(status, 200, "{active}");
+    assert_eq!(
+        active["report"]["notice"],
+        "Paperclip resume skipped: no company configured"
+    );
     assert!(active["stopped"].is_null());
     assert!(!path.join("stopped.json").exists());
 

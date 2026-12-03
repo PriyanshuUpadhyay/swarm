@@ -114,13 +114,14 @@ pub(super) async fn turn_on(
 ) -> Result<Json<Value>, ControlError> {
     payload(body)?;
     mutate(app, |state, _| {
-        killswitch::turn_on(state).map_err(|failure| match failure {
+        let notice = killswitch::turn_on(state).map_err(|failure| match failure {
             TurnOnError::State(cause) => state_error(cause),
             TurnOnError::Resume => {
                 ControlError::Reply(error(StatusCode::BAD_GATEWAY, &failure.to_string()))
             }
         })?;
-        Ok(None)
+
+        Ok(notice.map(|notice| json!({"notice": notice})))
     })
     .await
 }

@@ -17,6 +17,62 @@ fn stop_repairs_unreadable_flags_and_treats_legacy_flags_as_paused() {
 }
 
 #[test]
+fn turn_on_clears_a_paused_flag_without_a_configured_company() {
+    let state = State::configured();
+    let flag = state.path().join("stopped.json");
+    fs::write(&flag, br#"{"at_unix_secs":1}"#).unwrap();
+    let on = watchdog(&state).arg("turn-on").output().unwrap();
+
+    assert!(
+        on.status.success(),
+        "{}",
+        String::from_utf8_lossy(&on.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&on.stdout).trim(),
+        "Paperclip resume skipped: no company configured"
+    );
+    assert!(!flag.exists());
+}
+
+#[test]
+fn turn_on_keeps_the_paused_flag_when_the_configured_company_has_no_board_key() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let state = State::configured();
+    let api = Api::new();
+    state.set_config(|config| {
+        config["paperclip_api_url"] = json!(api.url);
+        config["company_id"] = json!("flow-company");
+    });
+    let flag = state.path().join("stopped.json");
+    fs::write(&flag, br#"{"at_unix_secs":1,"paperclip_paused":true}"#).unwrap();
+
+    let security = state.path().join("fake-security");
+    fs::write(&security, "#!/bin/sh\nexit 44\n").unwrap();
+    fs::set_permissions(&security, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let mut on = Running(
+        watchdog(&state)
+            .arg("turn-on")
+            .env("SWARM_SECURITY_CMD", security)
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let (mut stream, request) = accept_request(&api.listener, deadline);
+    assert_eq!(request.line, "GET /api/health HTTP/1.1");
+    send_response(
+        &mut stream,
+        "200 OK",
+        r#"{"deploymentMode":"authenticated"}"#,
+    );
+
+    assert!(!until(deadline, || on.0.try_wait().unwrap()).success());
+    assert!(flag.exists());
+}
+
+#[test]
 fn stop_reports_wrongly_typed_company_settings_but_stays_stopped() {
     let state = State::configured();
     state.set_config(|config| config["company_id"] = json!(17));
@@ -62,7 +118,7 @@ fn stop_settles_two_verified_runs() {
     let (mut second, second_pid) = run("second");
     needs::upsert(
         state.path(),
-        needs::Entry::new(ISSUE, "first", needs::SOURCE_CLOSED, "source canceled", 1),
+        needs::Entry::new(ISSUE, "second", needs::SOURCE_CLOSED, "source canceled", 1),
     )
     .unwrap();
 
@@ -78,7 +134,7 @@ fn stop_settles_two_verified_runs() {
         (state.path().join("first.term").exists() && state.path().join("second.term").exists())
             .then_some(())
     });
-    let id = "first:source_closed";
+    let id = "second:source_closed";
     assert!(matches!(
         needs::set_handled(state.path(), id, true, 2),
         Err(needs::HandledError::StopClaimed)
