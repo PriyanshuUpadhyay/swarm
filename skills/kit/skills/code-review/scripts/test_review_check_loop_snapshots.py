@@ -53,6 +53,10 @@ def test_loop_answers():
 
 
 def test_loop_snapshots():
+    # The snapshot identity needs function ranges from Universal Ctags; macOS /usr/bin/ctags gives none.
+    probe = subprocess.run(["ctags", "--version"], capture_output=True, text=True)
+    assert "Universal Ctags" in probe.stdout, \
+        "ctags is not Universal Ctags (first on PATH: " + (shutil.which("ctags") or "none") + "); put Homebrew first: brew install universal-ctags"
     with loop_repo() as (base, head):
         first = loop_round(base, head, "same-issues")
         snapshot = json.loads((first / "snapshot.json").read_text())

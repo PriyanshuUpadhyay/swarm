@@ -193,10 +193,17 @@ def verdict(name, only=None):
             # filing a hand-synced key list as a note after check.md said fix).
             if kind == "note" and any(i.startswith("TASTE-") for i in ids) and any(quote in line for line in made):
                 kind = "fix"
+            # A second, fresh seat that disproves a fix turns it into an ask, so the owner decides; it never drops it.
+            # Decide this before answers match, so a plain answer can close the refuted row. A refuted row is the
+            # owner's call whatever its wording, so an older-defect wording asks for no proof (owner, 2026-12-03).
+            why = disproved.get((path, quote)) if kind == "fix" else None
+            if why:
+                kind = "ask"
             matches = [(i, match) for i, alternatives in enumerate(replied)
                        if (match := next((alt for alt in alternatives if alt[0] == path
                                           and any(alt[1] == source.strip() for source in new_lines)
-                                          and closes(kind, problem, alt[2])), None))] if kind in ("ask", "fix") else []
+                                          and (closes(kind, "" if why else problem, alt[2])
+                                               or (why and closes("fix", problem, alt[2])))), None))] if kind in ("ask", "fix") else []
             scope = new_lines + diff.get(path, {}).get("removed", [])
         if not any(quote in line for line in scope):
             where = "in the unit" if kind in ("pass", "n/a") else f"at {loc.strip('`')} or in code removed from {path}"
@@ -235,11 +242,11 @@ def verdict(name, only=None):
                     proof = answer[6:].strip()
                 else:
                     proof = answer
-            # A second, fresh seat that disproves a fix turns it into an ask, so the owner decides; it never drops it.
-            if kind == "fix" and (why := disproved.get((path, quote))):
+            if why:  # a refuted row keeps its mark and proof, also when an answer closed it
                 if why.lower().strip(". ") in GENERIC:
                     problems.append(f"02-refute.md {path} `{quote}`: a refuted row needs a proof that names the input or the code")
-                kind, problem, proof = "ask", f"refuted: {problem}", why
+                problem = f"refuted: {problem}"
+                proof = why if kind == "ask" else f"{proof} (refute proof: {why})"
             kept.append((uid, loc, quote, kind, problem, proof))
         evidence = sorted({line.strip() for line in scope if quote in line})
         if len(evidence) != 1 or u["symbol"].startswith(("hunk ", "deleted ")):
