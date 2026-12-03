@@ -68,6 +68,7 @@ pub(super) fn start(
         root,
         #[cfg(test)]
         flow_clock: None,
+        flow_paperclip: Default::default(),
         port,
         ui: record.is_some(),
         token,

@@ -1,5 +1,8 @@
 //! Allowlisted version-1 view of the local Flow state for `swarm serve`.
 
+mod paperclip;
+pub use paperclip::PaperclipCache;
+
 use crate::{
     flow_event::{EVENTS_FILE, EventResult, Line, read_line},
     invalid,

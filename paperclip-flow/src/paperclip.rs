@@ -76,15 +76,23 @@ pub struct Response {
     pub body: Value,
 }
 
+#[derive(Debug)]
+pub(crate) struct HttpStatus(pub(crate) u16);
+
+impl fmt::Display for HttpStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Paperclip returned HTTP {}", self.0)
+    }
+}
+
+impl std::error::Error for HttpStatus {}
+
 impl Response {
     pub fn require_success(self) -> io::Result<Value> {
         if (200..300).contains(&self.status) {
             Ok(self.body)
         } else {
-            Err(io::Error::other(format!(
-                "Paperclip returned HTTP {}",
-                self.status
-            )))
+            Err(io::Error::other(HttpStatus(self.status)))
         }
     }
 }
@@ -262,9 +270,7 @@ impl Client {
             return Err(invalid("invalid Paperclip child list limit"));
         }
 
-        let path = format!(
-            "/api/companies/{company_id}/issues?parentId={parent_id}&sortField=created&sortDir=asc&limit={limit}"
-        );
+        let path = children_path(company_id, parent_id, limit);
 
         let Value::Array(mut children) = self
             .request_until("GET", &path, None, &[], deadline)?
@@ -326,6 +332,12 @@ impl Client {
     pub fn free(&self, issue_id: &str, _agent_id: &str) -> io::Result<()> {
         self.set_status(issue_id, issue::TODO)
     }
+}
+
+pub(crate) fn children_path(company_id: &str, parent_id: &str, limit: u64) -> String {
+    format!(
+        "/api/companies/{company_id}/issues?parentId={parent_id}&sortField=created&sortDir=asc&limit={limit}"
+    )
 }
 
 pub fn path_id(id: &str) -> io::Result<&str> {
