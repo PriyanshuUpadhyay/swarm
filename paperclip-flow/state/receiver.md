@@ -78,7 +78,9 @@ line. A reader skips an incomplete last line.
   `{"source", "delivery_id", "choice": "no_run" | "run_started", "routine_run_id", "issue_id", "at_unix_secs"}`.
   The receiver reads the folder at each event and on a 5 s tick (a check time, not a promise that
   the request is done by then). It applies a request only for the current reservation of that
-  delivery, and removes a stale request with no other change. To apply, it appends the final line,
+  delivery and only if the `wake_unknown` entry still exists. It removes a stale request with no
+  other change. An invalid request file goes to `wake-resolutions/rejected/`; the receiver logs
+  one line and continues with the other requests and events. To apply, it appends the final line,
   then marks the `wake_unknown` entry handled, then removes the request. A retry after a crash finds
   the final line and only finishes the last two steps.
   - `no_run`: the line is `wake_failed` with error `resolved by owner: no run started`, and the

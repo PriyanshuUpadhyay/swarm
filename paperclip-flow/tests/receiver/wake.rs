@@ -199,6 +199,12 @@ async fn incomplete_wake_stays_parked_until_a_verified_resolution() {
     );
     let request = requests.join(format!("linear-{DELIVERY}.json"));
     let retry = fs::read(&request).unwrap();
+    let bad = requests.join("linear-bad.json");
+    fs::write(&bad, "{").unwrap();
+    let stale = requests.join(format!("linear-{OTHER_DELIVERY}.json"));
+    let mut old: Value = serde_json::from_slice(&retry).unwrap();
+    old["delivery_id"] = json!(OTHER_DELIVERY);
+    fs::write(&stale, old.to_string()).unwrap();
 
     let next = "e6318d78-fe6d-4ac1-b2f6-de7512b77c30";
     assert_eq!(
@@ -211,6 +217,12 @@ async fn incomplete_wake_stays_parked_until_a_verified_resolution() {
     assert_eq!(events[3]["result"], "wake_failed");
     assert_eq!(events.last().unwrap()["result"], "run_started");
     assert!(!request.exists());
+    assert!(!bad.exists());
+    assert_eq!(
+        fs::read(requests.join("rejected/linear-bad.json")).unwrap(),
+        b"{"
+    );
+    assert!(!stale.exists());
     let entries = paperclip_flow::needs::list(state.path()).unwrap();
     assert!(entries[0]["handled_unix_secs"].is_u64());
 

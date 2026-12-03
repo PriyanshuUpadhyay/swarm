@@ -244,13 +244,22 @@ pub fn set_handled(state: &Path, id: &str, handled: bool, now: u64) -> Result<()
 }
 
 #[cfg(feature = "receiver")]
+pub(crate) fn has_wake(state: &Path, id: &str) -> io::Result<bool> {
+    Ok(read_entries(state)?
+        .iter()
+        .any(|entry| entry.id == id && entry.kind == WAKE_UNKNOWN))
+}
+
+#[cfg(feature = "receiver")]
 pub(crate) fn complete_wake(state: &Path, id: &str, deadline: Instant) -> io::Result<()> {
     let _lock = lock_state(state, deadline)?;
     let mut entries = read_entries(state)?;
-    let entry = entries
+    let Some(entry) = entries
         .iter_mut()
         .find(|entry| entry.id == id && entry.kind == WAKE_UNKNOWN)
-        .ok_or_else(|| invalid("unknown wake entry not found"))?;
+    else {
+        return Ok(());
+    };
     if entry.handled_unix_secs.is_none() {
         entry.handled_unix_secs = Some(unix_secs());
         write_entries(state, entries)?;

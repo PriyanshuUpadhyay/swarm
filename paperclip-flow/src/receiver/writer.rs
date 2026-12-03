@@ -91,10 +91,11 @@ pub(super) fn drain_resolutions(
 ) -> Result<(), RecordError> {
     journal.flush_needs(deadline).map_err(RecordError::Needs)?;
     for request in resolve::requests(state).map_err(RecordError::Needs)? {
-        let handled = journal.resolve(&request).map_err(RecordError::Journal)?;
-        if handled {
-            needs::complete_wake(state, &request.delivery.entry_id(), deadline)
-                .map_err(RecordError::Needs)?;
+        let id = request.delivery.entry_id();
+        if needs::has_wake(state, &id).map_err(RecordError::Needs)?
+            && journal.resolve(&request).map_err(RecordError::Journal)?
+        {
+            needs::complete_wake(state, &id, deadline).map_err(RecordError::Needs)?;
         }
         match fs::remove_file(&request.path) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {

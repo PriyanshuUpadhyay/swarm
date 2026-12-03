@@ -415,13 +415,20 @@ pub(crate) fn requests(state: &Path) -> io::Result<Vec<Request>> {
             continue;
         }
 
-        let Some(record) = read_record(&path)? else {
-            continue;
+        let request = match read_record(&path) {
+            Ok(Some(record)) => parse_request(state, path.clone(), &record),
+            Ok(None) => continue,
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => None,
+            Err(error) => return Err(error),
         };
-        requests.push(
-            parse_request(state, path, &record)
-                .ok_or_else(|| invalid("invalid wake resolution request"))?,
-        );
+        if let Some(request) = request {
+            requests.push(request);
+        } else {
+            let rejected = state.join(DIR).join("rejected");
+            fs::create_dir_all(&rejected)?;
+            fs::rename(path, rejected.join(file.file_name()))?;
+            eprintln!("flow-receiver: rejected an invalid wake resolution request");
+        }
     }
     Ok(requests)
 }
