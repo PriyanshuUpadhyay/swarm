@@ -30,6 +30,12 @@ pub const LEAD_RESULT_KEY: &str = "flow-lead-result";
 #[derive(Debug)]
 pub(crate) struct KeychainReadError(io::Error);
 
+impl KeychainReadError {
+    pub(crate) fn wrap(error: io::Error) -> io::Error {
+        io::Error::new(error.kind(), Self(error))
+    }
+}
+
 impl fmt::Display for KeychainReadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(f)
@@ -153,8 +159,7 @@ impl Client {
         let key = match Self::deployment_mode(api_url, deadline)? {
             DeploymentMode::LocalTrusted => None,
             DeploymentMode::Authenticated => {
-                let key = keychain::read(service, deadline)
-                    .map_err(|error| io::Error::new(error.kind(), KeychainReadError(error)))?;
+                let key = keychain::read(service, deadline).map_err(KeychainReadError::wrap)?;
                 let Some(key) = key else {
                     return Ok(None);
                 };

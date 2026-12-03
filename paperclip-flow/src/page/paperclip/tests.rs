@@ -68,8 +68,9 @@ fn offline_refresh_keeps_the_last_tree_and_its_read_time() {
 
     let mut snapshot = json!({"runs": [
         {"issue_id": "grandchild", "parent_issue_id": "child-0", "project_id": "project",
-         "state": "not_started", "settled": {"cause": "task is a child of a child"}},
-        {"issue_id": "child-0", "parent_issue_id": "lead", "project_id": "project"}
+         "state": "not_started", "cmd_started_unix_secs": null,
+         "settled": {"cause": "Paperclip parent issue lookup failed"}},
+        {"issue_id": "child-0", "parent_issue_id": "lead", "project_id": "project", "cmd_started_unix_secs": 90}
     ], "unavailable": []});
     let clock = Clock {
         now_unix_secs: 100,
@@ -167,6 +168,17 @@ fn bad_local_setup_does_not_claim_paperclip_refused() {
 }
 
 #[test]
+fn keychain_read_deadline_is_down_but_other_keychain_errors_are_setup_errors() {
+    for (kind, state) in [
+        (io::ErrorKind::TimedOut, "down"),
+        (io::ErrorKind::PermissionDenied, "misconfigured"),
+    ] {
+        let error = KeychainReadError::wrap(kind.into());
+        assert_eq!(health_failure(&error).view().0, state);
+    }
+}
+
+#[test]
 fn health_distinguishes_no_reply_unknown_mode_and_refusal() {
     let scratch = TempDir::new();
     let state = scratch.path();
@@ -247,8 +259,8 @@ fn board_deadline_publishes_trees_that_finished_first() {
         last_good: Some(100),
         ..Saved::default()
     };
-    let mut snapshot = json!({"runs": [{"issue_id":"lead", "project_id":"project"},
-        {"issue_id":"slow", "project_id":"project"}], "unavailable":[]});
+    let mut snapshot = json!({"runs": [{"issue_id":"lead", "project_id":"project", "cmd_started_unix_secs":90},
+        {"issue_id":"slow", "project_id":"project", "cmd_started_unix_secs":90}], "unavailable":[]});
 
     let board = thread::spawn(move || {
         serve(

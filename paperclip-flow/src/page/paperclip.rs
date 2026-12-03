@@ -4,7 +4,6 @@ use super::{Clock, tree};
 mod tests;
 use crate::{
     invalid,
-    needs::TREE_DEPTH_CAUSE,
     paperclip::{
         Client, HttpStatus, KeychainReadError, LEAD_RESULT_KEY, READ_KEY, SetupError, child_id,
         children_path, parent_id, path_id,
@@ -172,10 +171,7 @@ fn parent_ids<'a>(snapshot: &'a Value, project: &str) -> Vec<&'a str> {
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|run| run["project_id"] == project)
-        .filter(|run| {
-            !(run["state"] == "not_started" && run["settled"]["cause"] == TREE_DEPTH_CAUSE)
-        })
+        .filter(|run| run["project_id"] == project && run["cmd_started_unix_secs"].is_u64())
         .filter_map(|run| {
             run["parent_issue_id"]
                 .as_str()
@@ -244,6 +240,10 @@ fn health_failure(error: &io::Error) -> Failure {
     if refused(error) {
         return Failure::Refused;
     }
+    if error.kind() == io::ErrorKind::TimedOut {
+        return Failure::Down;
+    }
+
     let source = error.get_ref();
     if source
         .is_some_and(|cause| matches!(cause.downcast_ref::<SetupError>(), Some(SetupError::Origin)))

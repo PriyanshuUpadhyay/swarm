@@ -35,7 +35,9 @@ The page asks again every 5 s while it is open.
   read since serve started), `not_set_up` (no `paperclip_api_url`), or `misconfigured` (setup
   cannot be used). For example, invalid config, a non-loopback URL, an unknown deployment mode, or
   a missing read key gives `misconfigured` with a reason in `last_error`. The last good read time
-  is null before the first good read. A failure keeps old trees with their own read times. When
+  is null before the first good read. If the shared deadline expires while reading Keychain, the
+  state is `down`. Other Keychain read errors give `misconfigured`. A failure keeps old trees
+  with their own read times. When
   the shared deadline expires, completed trees are fresh and the remaining cached trees are stale.
 - **Paperclip reads.** serve reads Paperclip only through the library's reader, only at the loopback
   `paperclip_api_url`. In `local_trusted` mode it uses no key; in a mode with sign-in it uses the
@@ -43,7 +45,8 @@ The page asks again every 5 s while it is open.
   read. serve keeps one in-memory cache: a `GET` refreshes it when it is older than 5 s, with one 2 s
   deadline for the whole read, for the newest 20 parents. Refreshes at the same time join into one,
   and a `POST` does not refresh.
-- `trees`: one entry for each parent issue of a shown run, newest first: `parent_issue_id`,
+- `trees`: one entry for each parent issue of a shown run that started CMD, newest first:
+  `parent_issue_id`,
   `issue_key`, `title`, `paperclip_url`, `lead_run_id`, `lead_result`, `children`, and
   `read_unix_secs`, `stale`, and `truncated`. The reader walks child pages until an empty reply
   or until it sees a child past the 200-child cap. In that case it sets `truncated` and shows
