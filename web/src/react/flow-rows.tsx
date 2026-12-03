@@ -14,7 +14,7 @@ export const rowList = "divide-y divide-border border-t border-border";
 const rowBody = "min-w-0 px-3 py-2.5 [overflow-wrap:anywhere]";
 export const panel = "min-w-0 rounded-lg border border-border";
 
-const sourceName = (name: string) => name === "linear" ? "Linear" : name === "slack" ? "Slack" : words(name);
+export const sourceName = (name: string) => name === "linear" ? "Linear" : name === "slack" ? "Slack" : words(name);
 function words(value: string) {
   return value.charAt(0).toUpperCase() + value.slice(1).replaceAll("_", " ");
 }
@@ -37,17 +37,23 @@ function Notice({ children, failed = false }: { children: ReactNode; failed?: bo
 // The age always has its own line, so a longer value does not move the rows below.
 const noticeAge = "block whitespace-nowrap text-muted-foreground";
 
+export function ReadTime({ seconds }: { seconds: number }) {
+  const read = new Date(seconds * 1_000);
+  return <time dateTime={read.toISOString()}>{read.toLocaleString()}</time>;
+}
+
 type Banner = { key: string; title: string; detail?: ReactNode; failed?: boolean };
 
 function flowBanners(notices: FlowNotices | null, readError: boolean, busy: boolean, turnOn: (trigger: HTMLButtonElement) => void): Banner[] {
   if (!notices) return readError ? [{ key: "load", title: "Could not load Flow." }] : [];
 
-  const { now, layout: { noConfig, local, missingRuns, stopped, late, down } } = notices;
+  const { now, layout: { noConfig, local, missingRuns, missingTrees, stopped, late, down } } = notices;
   const banners: Banner[] = [];
   if (readError) banners.push({ key: "refresh", title: "Could not refresh Flow. Showing the last read." });
   if (noConfig) banners.push({ key: "config", title: "Flow is not set up yet." });
   if (local.length > 0) banners.push({ key: "local", title: `Could not read: ${local.map((part) => part === "stopped" ? "stop state" : part).join(", ")}.` });
   if (missingRuns) banners.push({ key: "runs", title: "Some runs are unavailable. The readable runs are shown below." });
+  if (missingTrees.length > 0) banners.push({ key: "trees", title: "Could not read some task trees." });
 
   if (stopped) banners.push({ key: "stopped", title: "Flow is stopped", detail: <>
     <span className={noticeAge}>{formatAge(now - stopped.ageSince)} ago</span>
@@ -80,11 +86,19 @@ export function Notices({ notices, readError, busy, turnOn }: {
 }) {
   const banners = flowBanners(notices, readError, busy, turnOn);
   const sources = notices?.layout.sources ?? [];
+  const paperclip = notices?.layout.paperclip;
+  const health = paperclip && {
+    ok: "Paperclip answers", down: "Paperclip does not answer", refused: "Paperclip refused the read",
+    no_data: "Paperclip · No data yet", not_set_up: "Paperclip is not set up",
+    misconfigured: "Paperclip setup needs attention",
+  }[paperclip.state];
+  const paperclipFailed = paperclip?.state === "down" || paperclip?.state === "refused" || paperclip?.state === "misconfigured";
 
   return <>
     {/* Keep the region mounted and leave out ages that change every poll. */}
     <div role="status" aria-atomic="false" className="sr-only">
       {banners.map(({ key, title }) => <span key={key}>{title}</span>)}
+      {paperclipFailed && <span>{health}</span>}
     </div>
 
     <div className="grid gap-4 empty:hidden">
@@ -92,6 +106,13 @@ export function Notices({ notices, readError, busy, turnOn }: {
         {detail !== undefined ? <strong className={failed ? "text-failed" : undefined}>{title}</strong> : title}
         {detail}
       </Notice>)}
+
+      {paperclip && <div className="text-xs text-muted-foreground">
+        <p><span className={paperclipFailed ? "text-failed" : undefined}>{health}</span></p>
+        {paperclip.error && <p>{paperclip.error}</p>}
+        {paperclip.ageSince !== null && <p className={noticeAge}>Last good read <ReadTime seconds={paperclip.ageSince} /></p>}
+      </div>}
+
       {sources.length > 0 && <ul className="flex min-w-0 flex-wrap gap-2" aria-label="Sources">
         {sources.map((source) => <li key={source.name} className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground [overflow-wrap:anywhere]">
           {sourceName(source.name)} · {words(source.state)}
@@ -101,8 +122,8 @@ export function Notices({ notices, readError, busy, turnOn }: {
   </>;
 }
 
-export function NeedRow({ need, run, now, busy, setHandled, resolve, stopRun }: {
-  need: FlowNeed; run?: FlowRun; now: number; busy: string | null;
+export function NeedRow({ need, run, now, busy, waits, setHandled, resolve, stopRun }: {
+  need: FlowNeed; run?: FlowRun; now: number; busy: string | null; waits?: number;
   setHandled: (need: FlowNeed, handled: boolean) => Promise<void>;
   resolve: (id: string, trigger: HTMLButtonElement) => void;
   stopRun: (id: string, trigger: HTMLButtonElement) => void;
@@ -120,7 +141,11 @@ export function NeedRow({ need, run, now, busy, setHandled, resolve, stopRun }: 
       {run?.issue_title && <span className="font-medium">{run.issue_title}</span>}
       <span className="ml-auto text-xs text-muted-foreground">{formatAge(now - need.at_unix_secs)}</span>
     </div>
-    <p className="mt-1"><span className="text-muted-foreground">{words(need.kind)}</span>{need.cause && ` · ${need.cause}`}</p>
+    <p className="mt-1">
+      <span className="text-muted-foreground">{need.kind === "tree_limit" ? "Tree limit reached" : words(need.kind)}</span>
+      {need.cause && ` · ${need.cause}`}
+      {open && !!waits && <span className="text-waiting"> · {plural(waits, "task")} {waits === 1 ? "waits" : "wait"} on this</span>}
+    </p>
     {need.command_result && <p className={`mt-1 text-muted-foreground ${dataText}`}>Command: {need.command_result}</p>}
     {need.newer_run_id && <p className="mt-1 text-muted-foreground">Replaced by <code className={dataText}>{need.newer_run_id}</code></p>}
     <div className="mt-2 flex flex-wrap items-center gap-2 empty:hidden">
@@ -141,13 +166,15 @@ export function NeedRow({ need, run, now, busy, setHandled, resolve, stopRun }: 
   </li>;
 }
 
-function PaperclipLink({ href }: { href: string }) {
+export function PaperclipLink({ href }: { href: string }) {
   return <Button asChild variant="ghost" size="sm"><a href={href} target="_blank" rel="noopener noreferrer">
     <ExternalLinkIcon aria-hidden />Open in Paperclip
   </a></Button>;
 }
 
-export function RunRow({ run, need, now, events }: { run: FlowRun; need?: FlowNeed; now: number; events: FlowEvent[] }) {
+export function RunRow({ run, need, now, events }: {
+  run: FlowRun; need?: FlowNeed; now: number; events: FlowEvent[];
+}) {
   const needsYou = need !== undefined && isOpenNeed(need);
   const presentation: Record<FlowRunState, { glyph: Status; label: string }> = {
     working: { glyph: "working", label: "Working" }, done: { glyph: "done", label: "Done" },
@@ -160,7 +187,7 @@ export function RunRow({ run, need, now, events }: { run: FlowRun; need?: FlowNe
   const facts = [["Run", run.run_id], ["Repo", run.repo], ["Base", run.base_branch], ["Project ID", run.project_id], ["Workspace", run.workspace],
     ["Command", run.settled?.command_result], ["Publish", run.settled?.publish_result], ["Exit code", run.settled?.exit_code]] as const;
 
-  return <li className={rowBody}>
+  return <li id={`flow-run-${run.run_id}`} className={rowBody}>
     <details className="group">
       <summary className={`list-none cursor-pointer rounded-sm hover:bg-hover [&::-webkit-details-marker]:hidden ${focusRing}`}>
         <span className="flex items-start gap-2">

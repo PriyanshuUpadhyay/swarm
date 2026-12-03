@@ -17,6 +17,7 @@
   ],
   "issue_key": "EX-12",
   "issue_title": "Update the sample index",
+  "parent_issue_id": null,
   "project_id": "example-project",
   "repo": "example-org/example-repo",
   "base_branch": "main",

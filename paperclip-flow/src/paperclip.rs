@@ -1,4 +1,8 @@
-use crate::{invalid, keychain, time_left};
+use crate::{
+    invalid, keychain,
+    runfile::{MAX_TREE_TASK_LIMIT, MIN_TREE_TASK_LIMIT},
+    time_left,
+};
 use serde_json::{Value, json};
 use std::{
     fmt,
@@ -20,9 +24,17 @@ pub fn admission_deadline() -> Instant {
 }
 
 pub const BOARD_KEY_ENV: &str = "FLOW_BOARD_KEY";
+pub(crate) const READ_KEY: &str = "swarm-flow-read-key";
+pub const LEAD_RESULT_KEY: &str = "flow-lead-result";
 
 #[derive(Debug)]
 pub(crate) struct KeychainReadError(io::Error);
+
+impl KeychainReadError {
+    pub(crate) fn wrap(error: io::Error) -> io::Error {
+        io::Error::new(error.kind(), Self(error))
+    }
+}
 
 impl fmt::Display for KeychainReadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -72,15 +84,53 @@ pub struct Response {
     pub body: Value,
 }
 
+#[derive(Debug)]
+pub(crate) struct HttpStatus(pub(crate) u16);
+
+impl fmt::Display for HttpStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Paperclip returned HTTP {}", self.0)
+    }
+}
+
+impl std::error::Error for HttpStatus {}
+
+#[derive(Debug)]
+pub(crate) enum SetupError {
+    Origin,
+    Mode,
+    Credential,
+}
+
+impl fmt::Display for SetupError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Origin => "Paperclip URL must be a plain loopback HTTP origin",
+            Self::Mode => "Paperclip deployment mode unavailable",
+            Self::Credential => "invalid Paperclip credential or run header",
+        })
+    }
+}
+
+impl std::error::Error for SetupError {}
+
+#[derive(Debug)]
+struct NonJsonResponse;
+
+impl fmt::Display for NonJsonResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Paperclip success response is not JSON")
+    }
+}
+
+impl std::error::Error for NonJsonResponse {}
+
 impl Response {
     pub fn require_success(self) -> io::Result<Value> {
         if (200..300).contains(&self.status) {
             Ok(self.body)
         } else {
-            Err(io::Error::other(format!(
-                "Paperclip returned HTTP {}",
-                self.status
-            )))
+            Err(io::Error::other(HttpStatus(self.status)))
         }
     }
 }
@@ -91,7 +141,7 @@ impl Client {
             .strip_prefix("http://")
             .map(|authority| authority.strip_suffix('/').unwrap_or(authority))
             .and_then(loopback_address)
-            .ok_or_else(|| invalid("Paperclip URL must be a plain loopback HTTP origin"))?;
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, SetupError::Origin))?;
 
         let key = key.filter(|key| !key.is_empty());
         if key
@@ -99,7 +149,10 @@ impl Client {
             .chain(run_id)
             .any(|value| !header_value(value))
         {
-            return Err(invalid("invalid Paperclip credential or run header"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                SetupError::Credential,
+            ));
         }
 
         Ok(Self {
@@ -117,8 +170,7 @@ impl Client {
         let key = match Self::deployment_mode(api_url, deadline)? {
             DeploymentMode::LocalTrusted => None,
             DeploymentMode::Authenticated => {
-                let key = keychain::read(service, deadline)
-                    .map_err(|error| io::Error::new(error.kind(), KeychainReadError(error)))?;
+                let key = keychain::read(service, deadline).map_err(KeychainReadError::wrap)?;
                 let Some(key) = key else {
                     return Ok(None);
                 };
@@ -200,12 +252,23 @@ impl Client {
     /// dist/routes/health.js:326,349 include deploymentMode even without credentials.
     pub fn deployment_mode(api_url: &str, deadline: Instant) -> io::Result<DeploymentMode> {
         let health = Self::new(api_url, None, None)?
-            .request_until("GET", "/api/health", None, &[], deadline)?
+            .request_until("GET", "/api/health", None, &[], deadline)
+            .map_err(|error| {
+                if error
+                    .get_ref()
+                    .is_some_and(|cause| cause.is::<NonJsonResponse>())
+                {
+                    io::Error::new(io::ErrorKind::InvalidData, SetupError::Mode)
+                } else {
+                    error
+                }
+            })?
             .require_success()?;
+
         match health["deploymentMode"].as_str() {
             Some("local_trusted") => Ok(DeploymentMode::LocalTrusted),
             Some("authenticated") => Ok(DeploymentMode::Authenticated),
-            _ => Err(invalid("Paperclip deployment mode unavailable")),
+            _ => Err(io::Error::new(io::ErrorKind::InvalidData, SetupError::Mode)),
         }
     }
 
@@ -243,6 +306,35 @@ impl Client {
             return Err(invalid("Paperclip issue ID did not match"));
         }
         Ok(issue)
+    }
+
+    pub fn list_children_until(
+        &self,
+        company_id: &str,
+        parent_id: &str,
+        limit: u64,
+        deadline: Instant,
+    ) -> io::Result<Vec<Value>> {
+        let company_id = path_id(company_id)?;
+        let parent_id = path_id(parent_id)?;
+        if !(MIN_TREE_TASK_LIMIT..=MAX_TREE_TASK_LIMIT).contains(&limit) {
+            return Err(invalid("invalid Paperclip child list limit"));
+        }
+
+        let path = children_path(company_id, parent_id, limit);
+
+        let Value::Array(mut children) = self
+            .request_until("GET", &path, None, &[], deadline)?
+            .require_success()?
+        else {
+            return Err(invalid("invalid Paperclip child list"));
+        };
+
+        children.truncate(limit as usize);
+        for child in &children {
+            child_id(child, parent_id)?;
+        }
+        Ok(children)
     }
 
     pub fn set_status(&self, issue_id: &str, status: &str) -> io::Result<()> {
@@ -288,6 +380,27 @@ impl Client {
     pub fn free(&self, issue_id: &str, _agent_id: &str) -> io::Result<()> {
         self.set_status(issue_id, issue::TODO)
     }
+}
+
+pub(crate) fn children_path(company_id: &str, parent_id: &str, limit: u64) -> String {
+    format!(
+        "/api/companies/{company_id}/issues?parentId={parent_id}&sortField=created&sortDir=asc&limit={limit}"
+    )
+}
+
+pub fn parent_id(issue: &Value) -> io::Result<Option<&str>> {
+    match issue.get("parentId") {
+        Some(Value::Null) => Ok(None),
+        Some(Value::String(id)) => path_id(id).map(Some),
+        _ => Err(invalid("invalid Paperclip parentId")),
+    }
+}
+
+pub(crate) fn child_id<'a>(issue: &'a Value, parent: &str) -> io::Result<&'a str> {
+    if parent_id(issue).ok().flatten() != Some(parent) {
+        return Err(invalid("invalid Paperclip child list"));
+    }
+    path_id(issue["id"].as_str().unwrap_or_default())
 }
 
 pub fn path_id(id: &str) -> io::Result<&str> {
@@ -379,7 +492,7 @@ fn read_response(stream: impl Read) -> io::Result<Response> {
     } else if let Ok(body) = serde_json::from_slice(&body) {
         body
     } else if (200..300).contains(&status) {
-        return Err(invalid("Paperclip success response is not JSON"));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, NonJsonResponse));
     } else {
         Value::Null
     };
@@ -437,10 +550,17 @@ fn read_chunks(reader: &mut impl BufRead, body: &mut Vec<u8>) -> io::Result<()> 
 
 fn line(reader: &mut impl BufRead) -> io::Result<String> {
     let mut line = String::new();
-    reader
-        .take(8192)
-        .read_line(&mut line)
-        .map_err(|_| invalid("could not read Paperclip response header"))?;
+    let size = reader.take(8192).read_line(&mut line).map_err(|error| {
+        if error.kind() == io::ErrorKind::InvalidData {
+            invalid("could not read Paperclip response header")
+        } else {
+            error
+        }
+    })?;
+
+    if size == 0 {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
     line.truncate(
         line.strip_suffix("\r\n")
             .ok_or_else(|| invalid("invalid Paperclip response line"))?
@@ -462,6 +582,14 @@ fn read_bytes(reader: &mut impl Read, buffer: &mut Vec<u8>, size: usize) -> io::
 mod tests {
     use super::*;
     use std::net::TcpListener;
+
+    #[test]
+    fn empty_http_reply_is_a_closed_connection() {
+        let Err(error) = read_response(&b""[..]) else {
+            panic!("accepted empty HTTP response");
+        };
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+    }
 
     #[test]
     fn client_requires_loopback_api_origin() {

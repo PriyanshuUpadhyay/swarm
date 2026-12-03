@@ -1,5 +1,7 @@
 #[path = "wrap/commands.rs"]
 mod commands;
+#[path = "wrap/tree.rs"]
+mod tree;
 
 use commands::{
     EXEC_GATED, active_record, apply_stop_claim, describe_exit, exec_gated, find_member, open_gate,
@@ -113,12 +115,20 @@ struct Run {
     issue_id: String,
     agent_id: String,
     info: RunInfo,
+    admission_deadline: Instant,
+    tree_task_limit: u64,
 }
 
 impl Run {
     fn connect(state: &Path) -> io::Result<Option<Self>> {
         let run_id = required(adapter_env::RUN_ID)?;
         path_id(&run_id)?;
+
+        let (config, config_error) = match Config::read(state) {
+            Ok(config) => (Some(config), None),
+            Err(error) => (None, Some(format!("config.json: {error}"))),
+        };
+
         let mut info = RunInfo {
             run_id,
             issue_id: None,
@@ -128,8 +138,9 @@ impl Run {
             api_url: None,
             issue_key: None,
             issue_title: None,
+            parent_issue_id: None,
             project_id: None,
-            config: Config::read(state).ok(),
+            config,
             start_unix_secs: unix_secs(),
         };
 
@@ -160,15 +171,15 @@ impl Run {
 
         info.issue_key = issue["identifier"].as_str().map(str::to_owned);
         info.issue_title = issue["title"].as_str().map(str::to_owned);
+        let parent = paperclip_flow::paperclip::parent_id(&issue);
+        info.parent_issue_id = parent.as_ref().ok().copied().flatten().map(str::to_owned);
         info.project_id = issue["projectId"].as_str().map(str::to_owned);
 
         let Some(config) = &info.config else {
-            return refuse(
-                state,
-                &info,
-                "no_project",
-                "Flow configuration is missing or invalid",
-            );
+            let cause = config_error
+                .as_deref()
+                .unwrap_or("config.json: invalid Flow configuration");
+            return refuse(state, &info, "no_project", cause);
         };
 
         match info.project_id.as_deref() {
@@ -184,6 +195,15 @@ impl Run {
             Some(_) => {}
         }
 
+        if parent.is_err() {
+            return refuse(
+                state,
+                &info,
+                "api_failed",
+                "Paperclip issue has an invalid parentId",
+            );
+        }
+
         let Some(agent_id) = info.agent_id.clone() else {
             return refuse(state, &info, "api_failed", "Paperclip agent ID is invalid");
         };
@@ -192,7 +212,9 @@ impl Run {
             api,
             issue_id,
             agent_id,
+            tree_task_limit: config.tree_task_limit,
             info,
+            admission_deadline: deadline,
         }))
     }
 
@@ -263,11 +285,11 @@ impl Run {
     fn finish(
         &self,
         state: &Path,
-        path: &Path,
         guard: LockedRun,
         mut record: Value,
         result: Settlement,
         cleaned: bool,
+        entry_kind: Option<&str>,
     ) -> io::Result<bool> {
         record[field::SETTLED] = result.to_json();
         let stored = if cleaned {
@@ -298,17 +320,17 @@ impl Run {
         }
         stored?;
 
-        let kind = match result.outcome {
+        let kind = entry_kind.or(match result.outcome {
             Outcome::Blocked => Some("failed"),
             Outcome::Stopped | Outcome::NotStarted => Some(result.outcome.as_str()),
             Outcome::Done => None,
-        };
+        });
         if let Some(kind) = kind {
             write_need(state, &self.info, kind, &result.cause, &result);
         }
 
         if let Some(status) = status {
-            let guard = LockedRun::acquire(path.to_path_buf())?;
+            let guard = LockedRun::acquire(runfile::path(state, &self.info.run_id)?)?;
             if let Some(mut settled) = guard.settled()? {
                 settled[field::SETTLED][field::PAPERCLIP_STATUS] = json!(status);
                 guard.write_settled(&settled)?;
@@ -341,10 +363,20 @@ fn record_exists(guard: &LockedRun) -> io::Result<bool> {
 }
 
 fn refuse(state: &Path, info: &RunInfo, kind: &str, cause: &str) -> io::Result<Option<Run>> {
+    let locked = fs::create_dir_all(runfile::dir(state))
+        .and_then(|()| LockedRun::acquire(runfile::path(state, &info.run_id)?));
+    record_refusal(state, info, kind, cause, locked).map(|()| None)
+}
+
+fn record_refusal(
+    state: &Path,
+    info: &RunInfo,
+    kind: &str,
+    cause: &str,
+    locked: io::Result<LockedRun>,
+) -> io::Result<()> {
     let result = Settlement::new(Outcome::NotStarted, cause);
-    let stored = (|| {
-        fs::create_dir_all(runfile::dir(state))?;
-        let locked = LockedRun::acquire(runfile::path(state, &info.run_id)?)?;
+    let stored = locked.and_then(|locked| {
         if record_exists(&locked)? {
             return Ok(false);
         }
@@ -353,14 +385,14 @@ fn refuse(state: &Path, info: &RunInfo, kind: &str, cause: &str) -> io::Result<O
         record[field::SETTLED] = result.to_json();
         locked.write_settled(&record)?;
         Ok(true)
-    })();
+    });
 
     if matches!(stored, Ok(false)) {
         return Err(io::Error::other(RUN_ALREADY_RECORDED));
     }
     write_need(state, info, kind, cause, &result);
     eprintln!("flow-wrap: {cause}");
-    stored.map(|_| None)
+    stored.map(|_| ())
 }
 
 struct Timing {
@@ -389,37 +421,42 @@ fn run(args: Args) -> io::Result<bool> {
     };
     let state = &args.state;
     let path = runfile::path(state, &run.info.run_id)?;
-    let timing = Timing::new(args.limit)?;
     let cwd = env::current_dir();
 
-    let guard = match fs::create_dir_all(runfile::dir(state))
-        .and_then(|()| LockedRun::acquire(path.clone()))
-    {
-        Ok(guard) => guard,
-        Err(error) => {
-            run.report_store_failure(
-                state,
-                Settlement::new(
-                    Outcome::Blocked,
-                    "command could not start: run file unavailable",
-                ),
-            );
-            return Err(error);
-        }
+    let report_lock_failure = |_: &io::Error| {
+        run.report_store_failure(
+            state,
+            Settlement::new(
+                Outcome::Blocked,
+                "command could not start: run file unavailable",
+            ),
+        );
     };
+    let guard = fs::create_dir_all(runfile::dir(state))
+        .and_then(|()| LockedRun::acquire(path.clone()))
+        .inspect_err(report_lock_failure)?;
 
     if record_exists(&guard)? {
         return Err(io::Error::other(RUN_ALREADY_RECORDED));
     }
 
+    let Some(tree::Admitted {
+        run_lock: guard,
+        tree_lock,
+    }) = tree::admit(&run, state, &path, guard, report_lock_failure)?
+    else {
+        return Ok(false);
+    };
+
+    let timing = Timing::new(args.limit)?;
     let failed_start = |guard, cause| {
         run.finish(
             state,
-            &path,
             guard,
             run.info.record(None),
             Settlement::new(Outcome::Blocked, cause),
             true,
+            None,
         )
     };
 
@@ -432,7 +469,10 @@ fn run(args: Args) -> io::Result<bool> {
         Ok((cwd, child, gate))
     }) {
         Ok(spawned) => spawned,
-        Err(result) => return run.finish(state, &path, guard, run.info.record(None), result, true),
+        Err(result) => {
+            drop(tree_lock);
+            return run.finish(state, guard, run.info.record(None), result, true, None);
+        }
     };
 
     let identity = match run.identity(child.id() as i32, &timing) {
@@ -440,7 +480,9 @@ fn run(args: Args) -> io::Result<bool> {
         Err(cause) => {
             drop(gate);
             let cleaned = stop_and_reap(child, None).is_ok();
+            drop(tree_lock);
             let finished = failed_start(guard, cause);
+
             if !cleaned {
                 let result = Settlement::new(Outcome::Blocked, cause);
                 write_need(
@@ -475,8 +517,10 @@ fn run(args: Args) -> io::Result<bool> {
             record[field::WORKSPACE] = Value::Null;
             record[field::CMD_STARTED] = Value::Null;
         }
-        return run.finish(state, &path, guard, record, result, cleaned);
+        drop(tree_lock);
+        return run.finish(state, guard, record, result, cleaned, None);
     }
+    drop(tree_lock);
     drop(guard);
 
     thread::scope(|scope| {
@@ -512,6 +556,7 @@ fn supervise(
     let mut result = Settlement::new(Outcome::Done, "command and publish step completed");
     let mut publisher = None;
     let mut reported_stop_claim_error = false;
+
     if let Err(cause) = run_commands(
         args,
         &path,
@@ -552,5 +597,5 @@ fn supervise(
         &mut reported_stop_claim_error,
     );
 
-    run.finish(state, &path, guard, record, result, reaped.is_ok())
+    run.finish(state, guard, record, result, reaped.is_ok(), None)
 }

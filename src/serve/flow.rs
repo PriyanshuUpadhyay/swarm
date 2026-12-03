@@ -15,8 +15,12 @@ fn state_dir(app: &App) -> PathBuf {
 
 pub(super) async fn read(State(app): State<App>) -> Result<Json<Value>, ApiError> {
     tokio::task::spawn_blocking(move || {
+        let state = state_dir(&app);
         let clock = flow_clock(&app)?;
-        Ok(Json(page::snapshot(&state_dir(&app), clock)))
+        let mut snapshot = page::snapshot(&state, clock);
+        app.flow_paperclip.refresh(&state, &snapshot, clock);
+        app.flow_paperclip.view(&state, &mut snapshot);
+        Ok(Json(snapshot))
     })
     .await
     .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "Could not read Flow"))?
@@ -175,6 +179,7 @@ async fn mutate(
         let report = action(&state, clock)?;
 
         let mut snapshot = page::snapshot(&state, clock);
+        app.flow_paperclip.view(&state, &mut snapshot);
         if let Some(report) = report {
             snapshot["report"] = report;
         }

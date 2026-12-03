@@ -3,15 +3,21 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::{
+    collections::HashSet,
     fs, io,
     path::{Path, PathBuf},
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
+mod config;
+pub use config::{Config, InvalidConfig};
+
 const ACTIVE_EXTENSION: &str = "json";
 const SETTLED_EXTENSION: &str = "settled";
 pub const STOP_CLAIMS_DIR: &str = "stop-claims";
 pub(crate) const STOPPED_FILE: &str = "stopped.json";
+pub const MIN_TREE_TASK_LIMIT: u64 = 1;
+pub const MAX_TREE_TASK_LIMIT: u64 = 100;
 
 pub mod field {
     pub const RUN_ID: &str = "run_id";
@@ -29,6 +35,7 @@ pub mod field {
     pub const MEMBER_MARKER: &str = "start_marker";
     pub const ISSUE_KEY: &str = "issue_key";
     pub const ISSUE_TITLE: &str = "issue_title";
+    pub const PARENT_ISSUE_ID: &str = "parent_issue_id";
     pub const PROJECT_ID: &str = "project_id";
     pub const REPO: &str = "repo";
     pub const BASE_BRANCH: &str = "base_branch";
@@ -98,57 +105,47 @@ pub fn invalid_path(path: &Path) -> PathBuf {
     path.with_extension(format!("{ACTIVE_EXTENSION}.invalid"))
 }
 
-#[derive(Debug)]
-pub struct Config {
-    pub project_id: String,
-    pub repo: String,
-    pub base_branch: String,
-    pub paperclip_web_url: String,
-    pub paperclip_api_url: Option<String>,
-    pub company_id: Option<String>,
+pub fn lock_tree(state: &Path, parent_id: &str) -> io::Result<fs::File> {
+    let parent_id = path_id(parent_id)?;
+    lock::exclusive(
+        &dir(state).join(format!("{parent_id}.tree.lock")),
+        Instant::now() + lock::STATE_LOCK_WAIT,
+    )
 }
 
-#[derive(Debug)]
-pub struct InvalidConfig;
-
-impl std::fmt::Display for InvalidConfig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("invalid flow configuration")
+pub fn tree_run_issues(state: &Path, parent_id: &str) -> io::Result<HashSet<String>> {
+    let mut active_paths = HashSet::new();
+    for path in scan(state, true)? {
+        let path = path?;
+        if is_settled(&path) {
+            active_paths.insert(path.with_extension(""));
+        } else {
+            active_paths.insert(path);
+        }
     }
-}
 
-impl std::error::Error for InvalidConfig {}
-
-fn invalid_config() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, InvalidConfig)
-}
-
-impl Config {
-    pub fn read(state: &Path) -> io::Result<Self> {
-        let value = read_json(&state.join("config.json"))?;
-        let field = |name| {
-            value[name]
+    let mut issue_ids = HashSet::new();
+    for active in active_paths {
+        let record = tree_run_record(&active)?;
+        if record[field::PARENT_ISSUE_ID] == parent_id && record[field::CMD_STARTED].is_u64() {
+            let id = record[field::ISSUE_ID]
                 .as_str()
-                .filter(|text| !text.trim().is_empty())
-                .map(str::to_owned)
-                .ok_or_else(invalid_config)
-        };
-
-        let optional = |name| match value.get(name) {
-            None => Ok(None),
-            Some(Value::String(text)) => Ok(Some(text.clone())),
-            Some(_) => Err(invalid_config()),
-        };
-
-        Ok(Self {
-            project_id: field("project_id")?,
-            repo: field("repo")?,
-            base_branch: field("base_branch")?,
-            paperclip_web_url: field("paperclip_web_url")?,
-            paperclip_api_url: optional("paperclip_api_url")?,
-            company_id: optional("company_id")?,
-        })
+                .ok_or_else(|| invalid(INVALID_RUN_FILE))?;
+            issue_ids.insert(path_id(id)?.to_owned());
+        }
     }
+    Ok(issue_ids)
+}
+
+fn tree_run_record(active: &Path) -> io::Result<Value> {
+    if let Some(record) = read_settled(active)? {
+        return Ok(record);
+    }
+    if let Some(record) = read_record(active)? {
+        return Ok(record);
+    }
+    // Settlement may have replaced the active file during the read.
+    read_settled(active)?.ok_or_else(|| invalid(INVALID_RUN_FILE))
 }
 
 pub(crate) struct StopFlag {
@@ -193,6 +190,7 @@ pub struct RunInfo {
     pub api_url: Option<String>,
     pub issue_key: Option<String>,
     pub issue_title: Option<String>,
+    pub parent_issue_id: Option<String>,
     pub project_id: Option<String>,
     pub config: Option<Config>,
     pub start_unix_secs: u64,
@@ -211,6 +209,7 @@ impl RunInfo {
 
         data[field::ISSUE_KEY] = json!(self.issue_key);
         data[field::ISSUE_TITLE] = json!(self.issue_title);
+        data[field::PARENT_ISSUE_ID] = json!(self.parent_issue_id);
         data[field::PROJECT_ID] = json!(self.project_id);
         data[field::REPO] = json!(self.config.as_ref().map(|config| &config.repo));
         data[field::BASE_BRANCH] = json!(self.config.as_ref().map(|config| &config.base_branch));

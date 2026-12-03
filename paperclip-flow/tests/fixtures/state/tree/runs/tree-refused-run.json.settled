@@ -1,0 +1,18 @@
+{
+  "run_id": "tree-refused-run",
+  "issue_id": "tree-extra-child",
+  "issue_key": "EX-43",
+  "issue_title": "Refresh sample metadata",
+  "project_id": "tree-project",
+  "parent_issue_id": "tree-other-lead",
+  "start_unix_secs": 1796150040,
+  "cmd_started_unix_secs": null,
+  "settled": {
+    "outcome": "not_started",
+    "cause": "task is outside the tree task limit",
+    "command_result": "not started",
+    "exit_code": null,
+    "paperclip_status": "blocked",
+    "at_unix_secs": 1796150041
+  }
+}

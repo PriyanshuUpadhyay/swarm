@@ -3,7 +3,7 @@ mod board_checks;
 use crate::{
     API_PORT_ENV, Result, api_url, append_log, array, board, check,
     fixture::{Fixture, STARTS_FILE, Server, claim_path, group_gone, terminate, wrapper_proven},
-    gateway, get, log, port, request, run_is_live, secret_in_argv, text, wait,
+    gateway, get, log, port, request, run_is_live, secret_in_argv, text, tree, wait,
 };
 use paperclip_flow::{
     paperclip::{Client, Response, adapter_env, issue},
@@ -60,10 +60,17 @@ pub(super) enum AgentMode {
     HeldExit0,
     Hang,
     Gateway,
+    TreeLead,
 }
 
 impl AgentMode {
-    const ALL: [Self; 4] = [Self::Exit0, Self::HeldExit0, Self::Hang, Self::Gateway];
+    const ALL: &[Self] = &[
+        Self::Exit0,
+        Self::HeldExit0,
+        Self::Hang,
+        Self::Gateway,
+        Self::TreeLead,
+    ];
 
     pub(super) fn label(self) -> &'static str {
         match self {
@@ -71,12 +78,14 @@ impl AgentMode {
             Self::HeldExit0 => "held-exit0",
             Self::Hang => "hang",
             Self::Gateway => "gateway",
+            Self::TreeLead => "tree-lead",
         }
     }
 
     pub(super) fn parse(label: &str) -> Result<Self> {
         Self::ALL
-            .into_iter()
+            .iter()
+            .copied()
             .find(|mode| mode.label() == label)
             .ok_or_else(|| io::Error::other("unknown agent mode"))
     }
@@ -214,6 +223,7 @@ pub(super) enum Check {
     Free,
     Exit0,
     Gateway,
+    Tree,
 }
 
 impl Check {
@@ -226,6 +236,7 @@ impl Check {
         ("free", Self::Free),
         ("exit0", Self::Exit0),
         (Self::GATEWAY_NAME, Self::Gateway),
+        ("tree", Self::Tree),
     ];
 
     pub(super) fn run(self, server: &mut Server, f: &mut Fixture, name: &str) -> Result<()> {
@@ -246,6 +257,7 @@ impl Check {
                 None => free(f),
             },
             Self::Gateway => gateway::run(server, f),
+            Self::Tree => tree::run(f),
         }
     }
 }
@@ -303,7 +315,7 @@ fn exit0(f: &Fixture, issue: &str) -> Result<()> {
     Ok(())
 }
 
-fn checkout(client: &Client, issue: &str, agent: &str) -> Result<Response> {
+pub(super) fn checkout(client: &Client, issue: &str, agent: &str) -> Result<Response> {
     request(
         client,
         "POST",
@@ -507,10 +519,16 @@ pub(super) fn agent(
             return board::run(scratch, &issue, mode, config, &client, &run);
         }
         fs::File::create(claim_path(scratch, &run))?;
+        if matches!(mode, AgentMode::TreeLead) {
+            return tree::lead(&client, scratch, &issue);
+        }
     }
 
     match mode {
         AgentMode::Exit0 => Ok(()),
+        AgentMode::TreeLead => Err(io::Error::other(
+            "tree lead needs scratch Paperclip checkout",
+        )),
 
         AgentMode::HeldExit0 => {
             let result = wait(board::HOLD_SECS, "release of held fixture command", || {

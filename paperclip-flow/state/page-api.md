@@ -31,24 +31,36 @@ The page asks again every 5 s while it is open.
 - `config` is null when `config.json` is missing: the "not set up" state of F1.
 - `stopped` is `{"at_unix_secs", "paperclip_paused"}` or null. `ignored_while_stopped` counts
   `ignored_stopped` events since then.
-- `paperclip.state` is `ok`, `down` (no answer in time), `refused` (401 or 403), `no_data` (no good
-  read since serve started), or `not_set_up` (no `paperclip_api_url`). `last_good_read_unix_secs`
-  is null before the first good read. A failed read keeps the last trees with their own read times;
-  it is not "missing".
+- `paperclip.state` is `ok`, `down`, `refused` (401 or 403), `no_data` (no good read since
+  serve started), `not_set_up` (no `paperclip_api_url`), or `misconfigured` (setup cannot be used).
+  Invalid config, a non-loopback URL, a missing read key, or a 2xx health reply without valid
+  Paperclip JSON or a known mode gives `misconfigured` with a reason in `last_error`. A non-2xx
+  health reply other than 401 or 403, a non-HTTP reply, a refused connection, or a closed
+  connection gives `down`. The state is also `down` when the shared deadline expires before
+  the health request, a tree read, or the Keychain read completes. Other Keychain read errors
+  give `misconfigured`. The last good read time is null before the first good read.
+  A failure keeps old trees with their own read times. When the shared deadline expires,
+  completed trees are fresh and the remaining cached trees are stale.
 - **Paperclip reads.** serve reads Paperclip only through the library's reader, only at the loopback
   `paperclip_api_url`. In `local_trusted` mode it uses no key; in a mode with sign-in it uses the
-  optional read key (`swarm-flow-read-key`) or shows `refused`. It never uses the board key for a
+  optional read key (`swarm-flow-read-key`), or shows `misconfigured` if the key is missing. It never uses the board key for a
   read. serve keeps one in-memory cache: a `GET` refreshes it when it is older than 5 s, with one 2 s
   deadline for the whole read, for the newest 20 parents. Refreshes at the same time join into one,
   and a `POST` does not refresh.
-- `trees`: one entry for each parent issue of a shown run, newest first: `parent_issue_id`,
+- `trees`: one entry for each parent issue of a shown run that started CMD, newest first:
+  `parent_issue_id`,
   `issue_key`, `title`, `paperclip_url`, `lead_run_id`, `lead_result`, `children`, and
-  `read_unix_secs`. `lead_result` is `{"kind", "tasks", "limit", "reason"}`, with `kind` one of
+  `read_unix_secs`, `stale`, and `truncated`. The reader walks child pages until an empty reply
+  or until it sees a child past the 200-child cap. In that case it sets `truncated` and shows
+  only the first 200. `lead_result` is `{"kind", "tasks", "limit", "reason"}`, with `kind` one of
   `working`, `made`, `incomplete`, `no_task`, `limit_reached`. Each child is `issue_id`,
-  `issue_key`, `title`, `status`, `blocked_by` (issue IDs), `run_id`, and `paperclip_url`.
-- `lead_result.reason` comes from the lead's own result record, never from the issue's last comment,
-  because the wrapper's exit-0 comment is always last. Track F names that record here after its
-  step-0 probe and before its build.
+  `issue_key`, `title`, `status`, `blocked_by`, `run_id`, and `paperclip_url`. A `blocked_by`
+  row has `issue_id`, `issue_key`, and `status` from Paperclip, even for a blocker outside
+  the tree. Only a blocker with status `done` counts as resolved.
+- The lead can write one short plain-text reason in the Markdown body of the issue document
+  `flow-lead-result` (`PUT /api/issues/<lead id>/documents/flow-lead-result`). The reader uses
+  `GET` on that document for `lead_result.reason`; no document gives null. It never reads the
+  last comment for the reason, because the wrapper's exit-0 comment is always last.
 - `watchdog.state` is `ok`, `stale` (`now - last_check > 3 * tick_secs`), `missing` (no file while
   an active run file exists), or `no_data` (no file and no active run).
 - `runs`: each working run, each run settled today, and each older run with an open entry, newest

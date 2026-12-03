@@ -55,6 +55,7 @@ fn error_with_retry_after(status: StatusCode, message: &str, retry_after: Durati
 
 struct Server {
     root: PathBuf,
+    flow_paperclip: paperclip_flow::page::PaperclipCache,
     #[cfg(test)]
     flow_clock: Option<Result<paperclip_flow::page::Clock, ()>>,
     sources: source_backend::Sources,

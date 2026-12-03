@@ -17,6 +17,8 @@ use std::{
 
 mod common;
 
+#[path = "flow/admission.rs"]
+mod admission;
 #[path = "flow/kill_switch.rs"]
 mod kill_switch;
 #[path = "flow/resolve.rs"]
@@ -31,6 +33,7 @@ const WATCHDOG: &str = env!("CARGO_BIN_EXE_flow-watchdog");
 const AGENT: &str = "agent-A";
 const ISSUE: &str = "issue-A";
 const PROJECT: &str = "project-A";
+const TREE_LIMIT: usize = 2;
 const WRAPPER_GONE: &str = "wrapper process is gone";
 const STARTED: &str = "started";
 const PIDS_FILE: &str = "pids";
@@ -66,6 +69,7 @@ impl State {
             "repo": "example-org/example-repo",
             "base_branch": "main",
             "paperclip_web_url": "http://127.0.0.1:1",
+            "tree_task_limit": TREE_LIMIT,
         });
         fs::write(self.path().join("config.json"), config.to_string()).unwrap();
     }
@@ -103,13 +107,22 @@ impl Api {
         count: usize,
         reject: bool,
     ) -> thread::JoinHandle<Vec<Request>> {
+        self.serve_with(count, reject, |_, _| {})
+    }
+
+    fn serve_with(
+        &self,
+        count: usize,
+        reject: bool,
+        before_response: impl Fn(&str, &mut Value) + Send + 'static,
+    ) -> thread::JoinHandle<Vec<Request>> {
         let listener = self.listener.try_clone().unwrap();
         thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(10);
             (0..count)
                 .map(|_| {
                     let (mut stream, request) = accept_request(&listener, deadline);
-                    serve_request(&mut stream, request, reject)
+                    serve_request(&mut stream, request, reject, &before_response)
                 })
                 .collect()
         })
@@ -157,7 +170,72 @@ fn read_request(stream: &mut TcpStream) -> Request {
     }
 }
 
-fn serve_request(stream: &mut TcpStream, request: Request, reject_patch: bool) -> Request {
+const PARENT_RUN: &str = "parent-record";
+const RETRY_FIRST_RUN: &str = "retry-first-run";
+const PAST_LIMIT_RUN: &str = "past-tree-limit";
+const SECOND_RUN: &str = "second-run";
+const SECOND: &str = "second-child";
+const TOO_DEEP_RUN: &str = "child-of-child";
+const FAILED_TREE_READ_RUN: &str = "unreadable-tree-parent";
+const READ_FAILED_CHILD: &str = "child-of-unreadable-parent";
+const CHILD: &str = "tree-child";
+const THIRD: &str = "third-child";
+const GRANDCHILD: &str = "grandchild";
+const LEAD: &str = "tree-lead";
+const COMPANY: &str = "tree-company";
+
+fn children_path() -> String {
+    format!(
+        "/api/companies/{COMPANY}/issues?parentId={LEAD}&sortField=created&sortDir=asc&limit={TREE_LIMIT}"
+    )
+}
+
+fn paperclip_response(path: &str) -> Option<Value> {
+    if let Some(run) = path.strip_prefix("/api/heartbeat-runs/") {
+        let issue = match run {
+            PARENT_RUN | RETRY_FIRST_RUN => CHILD,
+            PAST_LIMIT_RUN => THIRD,
+            SECOND_RUN => SECOND,
+            TOO_DEEP_RUN => GRANDCHILD,
+            FAILED_TREE_READ_RUN => READ_FAILED_CHILD,
+            _ => return None,
+        };
+        return Some(json!({"issueId": issue}));
+    }
+
+    if let Some(issue_id) = path.strip_prefix("/api/issues/") {
+        let parent = match issue_id {
+            LEAD => None,
+            CHILD | SECOND | THIRD => Some(LEAD),
+            GRANDCHILD => Some(CHILD),
+            READ_FAILED_CHILD => Some(UNREADABLE_ISSUE),
+            _ => return None,
+        };
+        return Some(json!({
+            "id": issue_id, "companyId": COMPANY, "projectId": PROJECT, "parentId": parent
+        }));
+    }
+
+    if path == children_path() {
+        let children = [CHILD, SECOND, THIRD];
+        return Some(
+            children
+                .into_iter()
+                .take(TREE_LIMIT)
+                .map(|id| json!({"id": id, "parentId": LEAD}))
+                .collect(),
+        );
+    }
+
+    None
+}
+
+fn serve_request(
+    stream: &mut TcpStream,
+    request: Request,
+    reject_patch: bool,
+    before_response: impl FnOnce(&str, &mut Value),
+) -> Request {
     let Request { line, body } = &request;
     let descriptor = &body[issue::UNBLOCK_DESCRIPTOR];
 
@@ -176,16 +254,24 @@ fn serve_request(stream: &mut TcpStream, request: Request, reject_patch: bool) -
         "200 OK"
     };
 
-    let response = if line.contains(&format!("/{ISSUE_READ_FAILS} ")) {
+    let mut response = if line.contains(&format!("/{ISSUE_READ_FAILS} ")) {
         json!({"issueId": UNREADABLE_ISSUE})
+    } else if let Some(response) = line
+        .strip_prefix("GET ")
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(paperclip_response)
+    {
+        response
     } else if line.starts_with("GET /api/heartbeat-runs/") {
         json!({"issueId": ISSUE})
     } else if line.starts_with("GET /api/issues/") {
-        json!({"id": ISSUE, "projectId": PROJECT, "identifier": "PC-1", "title": "Run task"})
+        json!({"id": ISSUE, "projectId": PROJECT, "identifier": "PC-1", "title": "Run task", "parentId": null})
     } else {
         json!({})
-    }
-    .to_string();
+    };
+
+    before_response(line, &mut response);
+    let response = response.to_string();
 
     send_response(stream, status, &response);
     request

@@ -4,6 +4,8 @@ export type FlowSnapshot = {
   now_unix_secs: number;
   day_start_unix_secs: number;
   config: { repo: string; base_branch: string; paperclip_web_url: string } | null;
+  paperclip: FlowPaperclip;
+  trees: FlowTree[];
   stopped: { at_unix_secs: number; paperclip_paused: boolean } | null;
   ignored_while_stopped: number;
   watchdog: {
@@ -16,6 +18,45 @@ export type FlowSnapshot = {
   needs: FlowNeed[] | null;
   events: FlowEvent[] | null;
   unavailable: string[];
+};
+
+export type FlowPaperclip = {
+  state: "ok" | "down" | "refused" | "no_data" | "not_set_up" | "misconfigured";
+  last_good_read_unix_secs: number | null;
+  last_error: string | null;
+};
+
+export type FlowBlocker = {
+  issue_id: string;
+  issue_key: string;
+  status: string;
+};
+
+export type FlowChild = {
+  issue_id: string;
+  issue_key: string;
+  title: string;
+  status: string;
+  blocked_by: FlowBlocker[];
+  run_id: string | null;
+  paperclip_url: string | null;
+};
+
+export type FlowTree = {
+  parent_issue_id: string;
+  issue_key: string;
+  title: string;
+  paperclip_url: string | null;
+  lead_result: {
+    kind: "working" | "made" | "incomplete" | "no_task" | "limit_reached";
+    tasks: number;
+    limit: number;
+    reason: string | null;
+  };
+  children: FlowChild[];
+  read_unix_secs: number;
+  stale: boolean;
+  truncated: boolean;
 };
 
 export type FlowSource = {
@@ -33,6 +74,7 @@ export type FlowRun = {
   issue_id: string | null;
   issue_key: string | null;
   issue_title: string | null;
+  parent_issue_id: string | null;
   project_id: string | null;
   repo: string | null;
   base_branch: string | null;
@@ -122,6 +164,27 @@ export type FlowControlResult = FlowSnapshot & {
 export const isOpenNeed = (need: FlowNeed) => need.handled_unix_secs === null && need.newer_run_id === null;
 export const flowCount = (count: number) => count.toLocaleString("en-US");
 
+export function flowBlockers(snapshot: FlowSnapshot) {
+  const waits = new Map<string, Set<string>>();
+  const blockedBy = new Map<string, FlowBlocker[]>();
+  const needs = new Set(snapshot.needs?.filter(isOpenNeed).map((need) => need.issue_id));
+
+  for (const child of snapshot.trees.flatMap((tree) => tree.children)) {
+    if (child.status === "done" || child.status === "cancelled") continue;
+    const blockers = child.blocked_by.filter((blocker) => blocker.status !== "done");
+    blockedBy.set(child.issue_id, blockers);
+
+    for (const { issue_id } of blockers) {
+      const waiting = waits.get(issue_id) ?? new Set<string>();
+      waiting.add(child.issue_id);
+      waits.set(issue_id, waiting);
+    }
+  }
+  return { needs, waits, blockedBy };
+}
+
+export type FlowBlockers = ReturnType<typeof flowBlockers>;
+
 function sameOrder<T>(a: T[] | null, b: T[] | null, same: (x: T, y: T) => boolean) {
   return a === null || b === null ? a === b : a.length === b.length && a.every((item, i) => same(item, b[i]));
 }
@@ -134,7 +197,7 @@ function changesRows(before: FlowSnapshot, after: FlowSnapshot) {
 }
 
 export function flowNotices(snapshot: FlowSnapshot) {
-  const { config, unavailable, stopped, watchdog } = snapshot;
+  const { config, unavailable, stopped, watchdog, paperclip } = snapshot;
   const sources = snapshot.sources ?? [];
   const late = watchdog?.state === "stale" || watchdog?.state === "missing" ? watchdog : null;
 
@@ -143,14 +206,23 @@ export function flowNotices(snapshot: FlowSnapshot) {
     layout: {
       header: config && { repo: config.repo, base: config.base_branch },
       noConfig: !config && !unavailable.includes("config"),
-      local: unavailable.filter((part) => part !== "needs" && part !== "runs" && part !== "events" && !part.startsWith("run:")),
+      local: unavailable.filter((part) => !["needs", "runs", "events", "paperclip"].includes(part)
+        && !part.startsWith("run:") && !part.startsWith("tree:")),
+      paperclip: {
+        state: paperclip.state,
+        ageSince: paperclip.last_good_read_unix_secs,
+        error: paperclip.state === "misconfigured" ? paperclip.last_error : null,
+      },
+
       missingRuns: unavailable.some((part) => part.startsWith("run:")),
+      missingTrees: unavailable.filter((part) => part.startsWith("tree:")),
       stopped: stopped && {
         ageSince: stopped.at_unix_secs,
         paperclipPaused: stopped.paperclip_paused,
         ignored: snapshot.events === null ? null : snapshot.ignored_while_stopped,
       },
       late: late && { state: late.state, ageSince: late.last_check_unix_secs },
+
       sources: sources.map(({ name, state }) => ({ name, state })),
       down: sources.filter((source) => source.state === "down" || source.state === "token_refused").map(({ name, state, since_unix_secs, last_error }) => ({
         name, state, ageSince: since_unix_secs, error: last_error || null,
@@ -170,5 +242,7 @@ function flowNoticeLayout(snapshot: FlowSnapshot) {
 export function changesLayout(before: ReadView, after: ReadView) {
   if (before.readError !== after.readError) return true;
   if (!before.snapshot || !after.snapshot) return before.snapshot !== after.snapshot;
-  return changesRows(before.snapshot, after.snapshot) || flowNoticeLayout(before.snapshot) !== flowNoticeLayout(after.snapshot);
+  const trees = (snapshot: FlowSnapshot) => JSON.stringify(snapshot.trees, (key, value) => key === "read_unix_secs" ? undefined : value);
+  return changesRows(before.snapshot, after.snapshot) || trees(before.snapshot) !== trees(after.snapshot)
+    || flowNoticeLayout(before.snapshot) !== flowNoticeLayout(after.snapshot);
 }

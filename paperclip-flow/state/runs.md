@@ -33,11 +33,22 @@ starts only when both reads work, `config.json` is valid, the issue's `projectId
 it opens the CMD gate. It sets CMD's working folder itself and records that folder.
 
 **Tree limit (stage 2).** For an issue with a parent, CMD also starts only when the parent has no
-parent (one level of children), and when the issue is one of the first `tree_task_limit` direct
-children of its parent, in creation order. Otherwise the run settles `not_started` with kind
-`tree_limit`. The wrapper checks this after the project check and the duplicate-run check; then it
-blocks the issue in Paperclip and adds a comment, as it does for each run that is not `done`. This
-guard is the spend guard of stage 2: a refused child starts no command.
+parent (one level of children) and the child is in the first `tree_task_limit` direct children
+listed by Paperclip in creation order. A distinct child ID holds a slot once its CMD starts, even
+if the issue is later hidden or deleted. A refusal that did not start CMD holds no slot. The rest
+of the capacity goes to unstarted children in creation order up to the candidate. A started child
+in the first `tree_task_limit` can restart without a new slot. The wrapper uses
+`runs/<parent_issue_id>.tree.lock` to check local history and record the start without another child
+taking the same slot. It holds no lock across an HTTP call.
+
+The wrapper checks the tree after the project check and the duplicate-run check. If the child does
+not qualify, the run settles `not_started` with kind `tree_limit`; the wrapper blocks the issue in
+Paperclip and adds a comment. A failed tree read from Paperclip instead settles `not_started` with
+kind `api_failed` and does not write to Paperclip. If the wrapper cannot check the local history
+or take the tree lock, it likewise starts nothing and writes no Paperclip status; the local entry
+has kind `failed`. If the wrapper cannot take the run lock again after the tree reads, it reports
+`run file unavailable` the same way as for the first lock. This guard is the spend guard of stage
+2: a refused child starts no command.
 
 **Fields.** The stage-0 fields keep their names (`run_id`, `issue_id`, `agent_id`, `api_url`,
 `wrapper_pid`, `pgid`, `leader_start_unix_secs`, `start_unix_secs`, `deadline_unix_secs`,

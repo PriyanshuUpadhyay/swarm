@@ -3,6 +3,7 @@ mod fixture;
 mod gateway;
 mod lifecycle;
 mod scan;
+mod tree;
 
 use fixture::{Fixture, Server};
 use lifecycle::Check;
@@ -381,13 +382,7 @@ fn main_impl() -> Result<()> {
         return Err(io::Error::other("use checks/run.sh"));
     };
     let board_mode = env::var("STAGE0_BOARD").as_deref() == Ok("1");
-    let selected = if mode == "all" {
-        Check::ALL
-    } else if mode == Check::BOARD_ONLY.0 && board_mode {
-        std::slice::from_ref(&Check::BOARD_ONLY)
-    } else if let Some(selected) = Check::ALL.iter().find(|(name, _)| name == mode) {
-        std::slice::from_ref(selected)
-    } else {
+    let Some(checks) = checks_to_run(mode, board_mode) else {
         eprintln!("unknown stage-0 check; see checks/run.sh {}", cli::HELP);
         std::process::exit(2);
     };
@@ -411,7 +406,7 @@ fn main_impl() -> Result<()> {
     fs::create_dir_all(out_dir(&root))?;
 
     let mut failed = false;
-    for &(name, kind) in selected {
+    for (name, kind) in checks {
         let path = out_log(&root, name);
         let file = fs::File::create(&path)?;
         file.set_permissions(fs::Permissions::from_mode(0o600))?;
@@ -435,11 +430,59 @@ fn main_impl() -> Result<()> {
     Ok(())
 }
 
+fn checks_to_run(mode: &str, board_mode: bool) -> Option<Vec<(&'static str, Check)>> {
+    if mode == "all" {
+        return Some(
+            Check::ALL
+                .iter()
+                .copied()
+                .filter(|(_, kind)| !board_mode || !matches!(kind, Check::Tree))
+                .collect(),
+        );
+    }
+
+    if mode == Check::BOARD_ONLY.0 && board_mode {
+        return Some(vec![Check::BOARD_ONLY]);
+    }
+
+    Check::ALL
+        .iter()
+        .find(|(name, _)| *name == mode)
+        .map(|check| vec![*check])
+}
+
 fn main() {
     if let Err(e) = main_impl() {
         let message = redact(&e.to_string());
         let _ = log(&message);
         eprintln!("stage0: {message}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn board_all_excludes_the_standalone_tree_check() {
+        let names = |mode, board| {
+            checks_to_run(mode, board)
+                .unwrap()
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect::<Vec<_>>()
+        };
+
+        let standalone = names("all", false);
+        assert_eq!(names("tree", false), ["tree"]);
+        assert!(standalone.contains(&"tree"));
+        assert_eq!(
+            names("all", true),
+            standalone
+                .into_iter()
+                .filter(|name| *name != "tree")
+                .collect::<Vec<_>>()
+        );
     }
 }

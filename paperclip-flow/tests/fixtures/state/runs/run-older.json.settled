@@ -17,6 +17,7 @@
   ],
   "issue_key": "EX-13",
   "issue_title": "Check the sample report",
+  "parent_issue_id": null,
   "project_id": "example-project",
   "repo": "example-org/example-repo",
   "base_branch": "main",

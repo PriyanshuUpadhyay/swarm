@@ -12,6 +12,7 @@
   "group_members": null,
   "issue_key": "EX-15",
   "issue_title": "Review another project",
+  "parent_issue_id": null,
   "project_id": "example-other-project",
   "repo": "example-org/example-repo",
   "base_branch": "main",
