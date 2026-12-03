@@ -36,6 +36,10 @@ fn offline_refresh_keeps_the_last_tree_and_its_read_time() {
                 "/api/companies/company/issues?parentId=lead&sortField=created&sortDir=asc&limit=100&includeBlockedBy=true&offset=0",
                 json!([]),
             ),
+            (
+                "/api/issues/lead/documents/flow-lead-result",
+                json!({"issueId":"lead","key":"flow-lead-result","body":"Duplicate of PC-2."}),
+            ),
         ] {
             serve(&board, path, &body);
         }
@@ -60,9 +64,46 @@ fn offline_refresh_keeps_the_last_tree_and_its_read_time() {
     assert_eq!(snapshot["paperclip"]["state"], "down");
     assert_eq!(snapshot["paperclip"]["last_good_read_unix_secs"], 100);
     assert_eq!(snapshot["unavailable"], json!(["paperclip"]));
-    let saved = cache.saved.lock().unwrap();
-    assert_eq!(saved.trees["lead"]["title"], "Known lead");
-    assert_eq!(saved.trees["lead"]["read_unix_secs"], 100);
+    assert_eq!(snapshot["trees"][0]["title"], "Known lead");
+    assert_eq!(snapshot["trees"][0]["read_unix_secs"], 100);
+    assert_eq!(
+        snapshot["trees"][0]["lead_result"]["reason"],
+        "Duplicate of PC-2."
+    );
+}
+
+#[test]
+fn snapshot_marks_a_blocked_lead_incomplete_with_two_children() {
+    let state = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/state/tree");
+    let clock = Clock {
+        now_unix_secs: 1796150325,
+        day_start_unix_secs: 1796108400,
+    };
+
+    let mut snapshot = super::super::snapshot(&state, clock);
+    let tree: Value =
+        serde_json::from_slice(&fs::read(state.join("paperclip.json")).unwrap()).unwrap();
+    let cache = PaperclipCache::default();
+    *cache.saved.lock().unwrap() = Saved {
+        scope: settings(&state).ok().flatten(),
+        trees: HashMap::from([("tree-lead".into(), tree)]),
+        last_good: Some(clock.now_unix_secs),
+        ..Saved::default()
+    };
+
+    cache.view(&state, &mut snapshot);
+    assert_eq!(snapshot["config"]["tree_task_limit"], 12);
+    assert_eq!(snapshot["needs"][0]["kind"], "tree_limit");
+    let trees = snapshot["trees"].as_array().unwrap();
+    assert_eq!(trees.len(), 1);
+    let tree = &trees[0];
+    assert_eq!(tree["lead_run_id"], "tree-lead-run");
+    assert_eq!(
+        tree["lead_result"],
+        json!({"kind": "incomplete", "tasks": 2, "limit": 12, "reason": null})
+    );
+    assert_eq!(tree["children"][0]["run_id"], "tree-child-run");
+    assert_eq!(tree["children"][1]["blocked_by"], json!(["tree-child"]));
 }
 
 fn serve(listener: &TcpListener, path: &str, reply: &Value) {

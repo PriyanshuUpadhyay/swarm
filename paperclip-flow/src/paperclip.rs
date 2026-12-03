@@ -24,6 +24,7 @@ pub fn admission_deadline() -> Instant {
 }
 
 pub const BOARD_KEY_ENV: &str = "FLOW_BOARD_KEY";
+pub const LEAD_RESULT_KEY: &str = "flow-lead-result";
 
 #[derive(Debug)]
 pub(crate) struct KeychainReadError(io::Error);

@@ -1,6 +1,8 @@
 //! Allowlisted version-1 view of the local Flow state for `swarm serve`.
 
 mod paperclip;
+mod tree;
+
 pub use paperclip::PaperclipCache;
 
 use crate::{
@@ -8,7 +10,7 @@ use crate::{
     invalid,
     needs::{self, nullable, string, take},
     read_json, resolve,
-    runfile::{self, field},
+    runfile::{self, Config, field},
 };
 use serde_json::{Map, Value, json};
 use std::{
@@ -118,7 +120,7 @@ pub fn snapshot(state: &Path, clock: Clock) -> Value {
         "version": 1,
         "now_unix_secs": clock.now_unix_secs,
         "day_start_unix_secs": clock.day_start_unix_secs,
-        "config": config.as_ref().map(Config::view),
+        "config": config.as_ref().map(config_view),
         "stopped": stopped.map(|flag| flag.to_json()),
         "ignored_while_stopped": ignored_while_stopped,
         "watchdog": watchdog,
@@ -168,30 +170,19 @@ fn invalid_field() -> io::Error {
     invalid("invalid Flow page field")
 }
 
-struct Config {
-    repo: String,
-    base_branch: String,
-    paperclip_web_url: String,
-}
-
-impl Config {
-    fn view(&self) -> Value {
-        json!({"repo": self.repo, "base_branch": self.base_branch, "paperclip_web_url": self.paperclip_web_url})
-    }
+fn config_view(config: &Config) -> Value {
+    json!({
+        "repo": config.repo, "base_branch": config.base_branch,
+        "paperclip_web_url": config.paperclip_web_url, "tree_task_limit": config.tree_task_limit,
+    })
 }
 
 fn read_config(state: &Path) -> io::Result<Option<Config>> {
-    optional_json(&state.join("config.json"))?
-        .map(|value| {
-            let mut fields = object(value)?;
-            take(&mut fields, "project_id", string)?;
-            Ok(Config {
-                repo: take(&mut fields, "repo", string)?,
-                base_branch: take(&mut fields, "base_branch", string)?,
-                paperclip_web_url: take(&mut fields, "paperclip_web_url", string)?,
-            })
-        })
-        .transpose()
+    match Config::read(state) {
+        Ok(config) => Ok(Some(config)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 struct Runs {
@@ -306,6 +297,7 @@ fn run_view(
             "issue_id": optional(&mut fields, field::ISSUE_ID, string)?,
             "issue_key": issue_key,
             "issue_title": optional(&mut fields, "issue_title", string)?,
+            "parent_issue_id": optional(&mut fields, field::PARENT_ISSUE_ID, string)?,
             "project_id": optional(&mut fields, "project_id", string)?,
             "repo": optional(&mut fields, "repo", string)?,
             "base_branch": optional(&mut fields, "base_branch", string)?,

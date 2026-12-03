@@ -46,9 +46,10 @@ The page asks again every 5 s while it is open.
   `read_unix_secs`. `lead_result` is `{"kind", "tasks", "limit", "reason"}`, with `kind` one of
   `working`, `made`, `incomplete`, `no_task`, `limit_reached`. Each child is `issue_id`,
   `issue_key`, `title`, `status`, `blocked_by` (issue IDs), `run_id`, and `paperclip_url`.
-- `lead_result.reason` comes from the lead's own result record, never from the issue's last comment,
-  because the wrapper's exit-0 comment is always last. Track F names that record here after its
-  step-0 probe and before its build.
+- The lead can write one short plain-text reason in the Markdown body of the issue document
+  `flow-lead-result` (`PUT /api/issues/<lead id>/documents/flow-lead-result`). The reader uses
+  `GET` on that document for `lead_result.reason`; no document gives null. It never reads the
+  last comment for the reason, because the wrapper's exit-0 comment is always last.
 - `watchdog.state` is `ok`, `stale` (`now - last_check > 3 * tick_secs`), `missing` (no file while
   an active run file exists), or `no_data` (no file and no active run).
 - `runs`: each working run, each run settled today, and each older run with an open entry, newest

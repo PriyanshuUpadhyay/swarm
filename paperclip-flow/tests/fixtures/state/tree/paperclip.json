@@ -1,0 +1,25 @@
+{
+  "parent_issue_id": "tree-lead",
+  "issue_key": "EX-40",
+  "title": "Repair the sample import",
+  "read_unix_secs": 1796150200,
+  "reason": null,
+  "children": [
+    {
+      "issue_id": "tree-child",
+      "issue_key": "EX-41",
+      "title": "Renew the cursor on retry",
+      "status": "done",
+      "blocked_by": []
+    },
+    {
+      "issue_id": "tree-next-child",
+      "issue_key": "EX-42",
+      "title": "Test the retry path",
+      "status": "todo",
+      "blocked_by": [
+        "tree-child"
+      ]
+    }
+  ]
+}

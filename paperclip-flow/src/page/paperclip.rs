@@ -1,10 +1,10 @@
-use super::Clock;
+use super::{Clock, tree};
 
 #[cfg(test)]
 mod tests;
 use crate::{
     invalid,
-    paperclip::{Client, HttpStatus, KeychainReadError, children_path, path_id},
+    paperclip::{Client, HttpStatus, KeychainReadError, LEAD_RESULT_KEY, children_path, path_id},
     runfile::{Config, MAX_TREE_TASK_LIMIT},
 };
 use serde_json::{Value, json};
@@ -93,13 +93,13 @@ impl PaperclipCache {
     pub fn view(&self, state: &Path, snapshot: &mut Value) {
         let scope = settings(state);
         let saved = self.saved.lock().unwrap_or_else(|e| e.into_inner());
-        let visible = match scope {
-            Ok(Some(ref scope)) if saved.scope.as_ref() == Some(scope) => Some(&*saved),
+        let visible = saved.scope.as_ref().and_then(|cached| match &scope {
+            Ok(Some(scope)) if cached == scope => Some((&*saved, cached.1.as_str())),
             _ => None,
-        };
+        });
 
-        let error = visible.and_then(|saved| saved.error);
-        let last_good = visible.and_then(|saved| saved.last_good);
+        let error = visible.and_then(|(saved, _)| saved.error);
+        let last_good = visible.and_then(|(saved, _)| saved.last_good);
         let (status, last_error) = match (scope, error, last_good) {
             (Ok(None), _, _) => ("not_set_up", None),
             (Err(error), _, _) | (_, Some(error), _) => error.view(),
@@ -109,13 +109,21 @@ impl PaperclipCache {
         snapshot["paperclip"] = json!({
             "state": status, "last_good_read_unix_secs": last_good, "last_error": last_error,
         });
+        snapshot["trees"] = json!(visible.map_or_else(Vec::new, |(saved, project)| {
+            let parents = parent_ids(snapshot, project);
+            tree::views(
+                parents.into_iter().filter_map(|id| saved.trees.get(id)),
+                snapshot,
+                project,
+            )
+        }));
 
         let unavailable = snapshot["unavailable"].as_array_mut();
         if let Some(unavailable) = unavailable {
             if last_error.is_some() {
                 unavailable.push(json!("paperclip"));
             }
-            if let Some(saved) = visible {
+            if let Some((saved, _)) = visible {
                 let mut parents = saved.unavailable.iter().collect::<Vec<_>>();
                 parents.sort_unstable();
                 unavailable.extend(parents.into_iter().map(|id| json!(format!("tree:{id}"))));
@@ -254,11 +262,39 @@ fn read_tree(
             break;
         }
     }
+    let reason = read_lead_reason(client, parent, deadline)?;
     Ok(json!({
         "parent_issue_id": parent, "issue_key": title_field(&issue, "identifier")?,
         "title": title_field(&issue, "title")?, "children": children,
-        "read_unix_secs": clock.now_unix_secs,
+        "read_unix_secs": clock.now_unix_secs, "reason": reason,
     }))
+}
+
+fn read_lead_reason(
+    client: &Client,
+    parent: &str,
+    deadline: Instant,
+) -> io::Result<Option<String>> {
+    let path = format!("/api/issues/{parent}/documents/{LEAD_RESULT_KEY}");
+    let reply = client.request_until("GET", &path, None, &[], deadline)?;
+    if reply.status == 404 {
+        return Ok(None);
+    }
+    let document = reply.require_success()?;
+    if document["key"] != LEAD_RESULT_KEY || document["issueId"] != parent {
+        return Err(invalid("invalid Paperclip lead result"));
+    }
+    let body = title_field(&document, "body")?;
+    Ok(body
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(|line| {
+            line.chars()
+                .filter(|c| !c.is_control())
+                .take(240)
+                .collect::<String>()
+        }))
 }
 
 fn paperclip_id(value: &Value) -> io::Result<&str> {
