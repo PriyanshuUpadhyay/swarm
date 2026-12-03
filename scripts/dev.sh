@@ -107,9 +107,16 @@ doctor() {
     else
         fix "need node $node_major and pnpm $pnpm_pin; run: mise install node@$node_major pnpm@$pnpm_pin"
     fi
-    for tool in tmux ctags; do
-        if command -v "$tool" >/dev/null; then ok "$tool"; else fix "$tool is missing; the tests or kit checks need it"; fi
-    done
+    if command -v tmux >/dev/null; then ok tmux; else fix "tmux is missing; the tests or kit checks need it"; fi
+    # macOS /usr/bin/ctags is BSD ctags; the kit loop-snapshot test needs Universal Ctags.
+    if ! command -v ctags >/dev/null; then
+        fix "ctags is missing; the tests or kit checks need it"
+    else
+        case $(ctags --version 2>/dev/null) in
+            "Universal Ctags"*) ok ctags ;;
+            *) fix "ctags at $(command -v ctags) is not Universal Ctags, so the kit tests fail; run: brew install universal-ctags, then put it first on PATH" ;;
+        esac
+    fi
     # macOS /usr/bin/python3 is 3.9; a PATH that puts /usr/bin first fails the kit tests (tomllib).
     if python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
         ok "python3 $(python3 -c 'import sys; print(sys.version.split()[0])')"

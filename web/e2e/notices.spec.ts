@@ -11,7 +11,8 @@ async function ready(tab: Page) {
 
 test("a held notice shows its steps on Home, and a test that works says so", async ({ page: tab }) => {
   const errors: string[] = [];
-  tab.on("pageerror", (e) => errors.push(e.message));
+  // WebKit reports a ResizeObserver loop on a layout change; it is not an error (see nav.spec.ts).
+  tab.on("pageerror", (e) => !e.message.startsWith("ResizeObserver loop") && errors.push(e.message));
   const held = { state: "held", reason: "A Focus held swarm's last notice.", steps: ["Click Open Focus settings."], action: "focus" };
   await tab.route("**/api/notices", (route) =>
     route.fulfill({ json: route.request().method() === "GET" ? held : { state: "ok", reason: "", steps: [], action: null } }),

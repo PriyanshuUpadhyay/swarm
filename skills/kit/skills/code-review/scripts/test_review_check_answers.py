@@ -281,5 +281,27 @@ def test_refuted_fix():
             verdict = (run / "03-verdict.md").read_text()
             assert verdict.splitlines()[2].startswith("Verdict: NEEDS DISCUSSION (1 of 1 units"), verdict
             assert "- ask `util.py:2` refuted: breaks a caller (proof: no caller reads the value" in verdict, verdict
+
+            (run / "answers.md").write_text("- util.py `return 2`: user approved the value in the contract\n", encoding="utf-8")
+            assert rc.verdict(run.name) == 0
+            verdict = (run / "03-verdict.md").read_text()
+            assert "Verdict: APPROVE" in verdict and "1 answered" in verdict, verdict
+
+            # One answer closes every row on a source line: a refuted fix and a fix that no seat refuted.
+            with (run / "02-review.md").open("a") as f:
+                f.write("| u1 | - | util.py:2 | `return` | fix | wrong type | caller expects a string |\n")
+            (run / "answers.md").write_text("- util.py `return 2`: limit: old callers go after the next deploy\n", encoding="utf-8")
+            assert rc.verdict(run.name) == 0
+            verdict = (run / "03-verdict.md").read_text()
+            assert "Verdict: APPROVE" in verdict and "2 limit" in verdict and "refuted:" in verdict, verdict
+
+            # A plain answer closes a refuted row even when its problem reads as an older defect (owner, 2026-12-03).
+            rows(run, f"| {uid} | {', '.join(checks['rules']) or '-'} | x | `return 2` | n/a | | "
+                 "the test code has no case these rules name |",
+                 f"| {uid} | - | util.py:2 | `return 2` | fix | Older defect, not from this change: breaks a caller | caller expects 1 |")
+            (run / "answers.md").write_text("- util.py `return 2`: user approved the value in the contract\n", encoding="utf-8")
+            assert rc.verdict(run.name) == 0
+            verdict = (run / "03-verdict.md").read_text()
+            assert "Verdict: APPROVE" in verdict and "1 answered" in verdict, verdict
         finally:
             os.chdir(previous)
