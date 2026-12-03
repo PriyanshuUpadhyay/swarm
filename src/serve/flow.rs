@@ -56,23 +56,14 @@ pub(super) struct StopRunRequest {
 #[serde(deny_unknown_fields)]
 pub(super) struct ResolveRequest {
     id: String,
-    choice: ResolveChoice,
+    #[serde(deserialize_with = "deserialize_choice")]
+    choice: Choice,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum ResolveChoice {
-    NoRun,
-    RunStarted,
-}
-
-impl From<ResolveChoice> for Choice {
-    fn from(choice: ResolveChoice) -> Self {
-        match choice {
-            ResolveChoice::NoRun => Self::NoRun,
-            ResolveChoice::RunStarted => Self::RunStarted,
-        }
-    }
+fn deserialize_choice<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Choice, D::Error> {
+    let word = String::deserialize(input)?;
+    Choice::from_wire(&word)
+        .ok_or_else(|| serde::de::Error::unknown_variant(&word, Choice::WIRE_NAMES))
 }
 
 #[derive(Deserialize)]
@@ -163,7 +154,7 @@ pub(super) async fn write_resolve(
 ) -> Result<Json<Value>, ControlError> {
     let body = payload(body)?;
     mutate(app, move |state, _| {
-        resolve::request(state, &body.id, body.choice.into()).map_err(resolve_error)?;
+        resolve::request(state, &body.id, body.choice).map_err(resolve_error)?;
         Ok(None)
     })
     .await
@@ -216,9 +207,20 @@ impl IntoResponse for ControlError {
     }
 }
 
-#[derive(serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-enum ControlCode {
+macro_rules! control_codes {
+    ($($variant:ident),+ $(,)?) => {
+        #[derive(serde::Serialize)]
+        #[serde(rename_all = "snake_case")]
+        enum ControlCode { $($variant),+ }
+
+        #[cfg(test)]
+        impl ControlCode {
+            const ALL: &'static [Self] = &[$(Self::$variant),+];
+        }
+    };
+}
+
+control_codes! {
     InvalidFlowConfiguration,
     NoOpenSourceClosure,
     StopNotProved,

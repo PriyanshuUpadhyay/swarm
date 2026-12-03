@@ -301,6 +301,26 @@ fn flow_pause_report_matches_the_page_wire_values() {
 }
 
 #[test]
+fn flow_control_codes_match_the_page_wire_values() {
+    let page = include_str!("../../../web/src/core/flow.ts");
+    let (_, codes) = page.split_once("export const FLOW_ERROR = {\n").unwrap();
+    let (codes, _) = codes.split_once("} as const;").unwrap();
+    let mut page_codes: Vec<_> = codes
+        .lines()
+        .map(|line| line.split_once(": ").unwrap().1.trim_end_matches(','))
+        .collect();
+    page_codes.sort_unstable();
+
+    let mut serve_codes: Vec<_> = super::ControlCode::ALL
+        .iter()
+        .map(|code| serde_json::to_string(code).unwrap())
+        .collect();
+    serve_codes.sort_unstable();
+
+    assert_eq!(page_codes, serve_codes);
+}
+
+#[test]
 fn flow_unproved_group_stop_has_a_distinct_conflict_code() {
     let super::ControlError::Reply((status, Json(body))) = stop_run_error(StopRunError::NotProved)
     else {
