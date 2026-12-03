@@ -204,6 +204,8 @@ async fn incomplete_wake_stays_parked_until_a_verified_resolution() {
     let retry = fs::read(&request).unwrap();
     let bad = requests.join("linear-bad.json");
     fs::write(&bad, "{").unwrap();
+    let rejected = requests.join("rejected");
+    fs::write(&rejected, "not a directory").unwrap();
     let stale = requests.join(format!("linear-{OTHER_DELIVERY}.json"));
     let mut old: Value = serde_json::from_slice(&retry).unwrap();
     old["delivery_id"] = json!(OTHER_DELIVERY);
@@ -222,15 +224,12 @@ async fn incomplete_wake_stays_parked_until_a_verified_resolution() {
     assert_eq!(events.last().unwrap()["result"], "run_started");
 
     assert!(!request.exists());
-    assert!(!bad.exists());
-    assert_eq!(
-        fs::read(requests.join("rejected/linear-bad.json")).unwrap(),
-        b"{"
-    );
+    assert!(bad.exists());
     assert!(!stale.exists());
     let entries = paperclip_flow::needs::list(state.path()).unwrap();
     assert!(entries[0]["handled_unix_secs"].is_u64());
 
+    fs::remove_file(&rejected).unwrap();
     fs::write(&request, retry).unwrap();
     assert_eq!(
         deliver(&url, next, &issue("example-team"), SECRET).await,
@@ -239,6 +238,19 @@ async fn incomplete_wake_stays_parked_until_a_verified_resolution() {
     assert!(!request.exists());
     assert_eq!(state.events().len(), events.len() + 1);
     assert_eq!(calls.load(Ordering::Relaxed), 2);
+    assert!(
+        bad.exists(),
+        "failed quarantine retried on intake before the tick"
+    );
+
+    tokio::time::timeout(Duration::from_secs(6), async {
+        while bad.exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the receiver did not retry quarantine on its tick");
+    assert_eq!(fs::read(rejected.join("linear-bad.json")).unwrap(), b"{");
     server.abort();
     peer.abort();
 }

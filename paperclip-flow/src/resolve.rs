@@ -9,6 +9,8 @@ use crate::{
     write_json,
 };
 use serde_json::{Value, json};
+#[cfg(feature = "receiver")]
+use std::{collections::HashSet, ffi::OsString};
 use std::{
     fmt,
     fs::{self, File},
@@ -424,7 +426,10 @@ pub(crate) struct Request {
 }
 
 #[cfg(feature = "receiver")]
-pub(crate) fn requests(state: &Path) -> io::Result<Vec<Request>> {
+pub(crate) fn requests(
+    state: &Path,
+    deferred_rejections: &mut HashSet<OsString>,
+) -> io::Result<Vec<Request>> {
     let files = match fs::read_dir(state.join(DIR)) {
         Ok(files) => files,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -434,6 +439,11 @@ pub(crate) fn requests(state: &Path) -> io::Result<Vec<Request>> {
 
     for file in files {
         let file = file?;
+        let name = file.file_name();
+        if deferred_rejections.contains(&name) {
+            continue;
+        }
+
         let path = file.path();
         if path.extension().is_none_or(|ext| ext != "json") || !file.file_type()?.is_file() {
             continue;
@@ -450,9 +460,18 @@ pub(crate) fn requests(state: &Path) -> io::Result<Vec<Request>> {
             requests.push(request);
         } else {
             let rejected = state.join(DIR).join("rejected");
-            fs::create_dir_all(&rejected)?;
-            fs::rename(path, rejected.join(file.file_name()))?;
-            eprintln!("flow-receiver: rejected an invalid wake resolution request");
+            match fs::create_dir_all(&rejected)
+                .and_then(|()| fs::rename(path, rejected.join(&name)))
+            {
+                Ok(()) => eprintln!("flow-receiver: rejected an invalid wake resolution request"),
+                Err(error) => {
+                    eprintln!(
+                        "flow-receiver: could not reject an invalid wake resolution request ({})",
+                        error.kind()
+                    );
+                    deferred_rejections.insert(name);
+                }
+            }
         }
     }
     Ok(requests)

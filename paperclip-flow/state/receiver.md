@@ -80,7 +80,9 @@ line. A reader skips an incomplete last line.
   the request is done by then). It applies a request only for the current reservation of that
   delivery and only if the `wake_unknown` entry still exists. It removes a stale request with no
   other change. An invalid request file goes to `wake-resolutions/rejected/`; the receiver logs
-  one line and continues with the other requests and events. To apply, it appends the final line,
+  one line and continues with the other requests and events. If the move fails, the receiver logs
+  the failure once, skips that file until the next tick, and continues intake. To apply a valid
+  request, it appends the final line,
   then marks the `wake_unknown` entry handled, then removes the request. For a batch, the receiver
   appends the final lines before taking the Needs-you lock for one update, then removes the
   requests. A retry after a crash finds any saved final lines and finishes the missing steps.

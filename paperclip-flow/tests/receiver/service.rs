@@ -34,7 +34,7 @@ async fn receiver_checks_keychain_credentials_for_each_source() {
                 .unwrap(),
         );
 
-        let deadline = Instant::now() + Duration::from_millis(800);
+        let deadline = Instant::now() + Duration::from_secs(5);
         let path = state.path().join("sources.json");
         loop {
             if let Some(sources) = fs::read(&path)

@@ -25,6 +25,7 @@ use journal::Journal;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{
+    collections::HashSet,
     fs,
     future::Future,
     io,
@@ -269,6 +270,7 @@ impl Receiver {
             let _lease = writer_lease;
             let refresh = Duration::from_secs(5);
             let mut next_tick = Instant::now();
+            let mut deferred_rejections = HashSet::new();
 
             loop {
                 let record =
@@ -280,6 +282,7 @@ impl Receiver {
 
                 if Instant::now() >= next_tick {
                     next_tick = Instant::now() + refresh;
+                    deferred_rejections.clear();
                 }
 
                 let drain_until = record.as_ref().map_or_else(
@@ -287,7 +290,8 @@ impl Receiver {
                     |(_, deadline, _)| deadline.into_std(),
                 );
 
-                match drain_resolutions(&state, &mut journal, drain_until) {
+                match drain_resolutions(&state, &mut journal, drain_until, &mut deferred_rejections)
+                {
                     Ok(()) => (),
                     Err(RecordError::Needs(error)) => {
                         eprintln!(

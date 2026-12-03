@@ -5,7 +5,7 @@ use super::{
     trigger::clear_waking,
 };
 use crate::needs;
-use std::{collections::HashSet, path::Path};
+use std::{collections::HashSet, ffi::OsString, path::Path};
 
 pub(super) fn process_record(
     state: &Path,
@@ -88,9 +88,10 @@ pub(super) fn drain_resolutions(
     state: &Path,
     journal: &mut Journal,
     deadline: std::time::Instant,
+    deferred_rejections: &mut HashSet<OsString>,
 ) -> Result<(), RecordError> {
     journal.flush_needs(deadline).map_err(RecordError::Needs)?;
-    let requests = resolve::requests(state).map_err(RecordError::Needs)?;
+    let requests = resolve::requests(state, deferred_rejections).map_err(RecordError::Needs)?;
     if requests.is_empty() {
         return Ok(());
     }
