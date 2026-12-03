@@ -29,22 +29,29 @@ impl StopReport {
     }
 }
 
-pub enum Pause {
-    NotSent,
-    Paused,
-    SentUnconfirmed,
-    Failed,
+macro_rules! pause_results {
+    ($($variant:ident => $name:literal),+ $(,)?) => {
+        pub enum Pause {
+            $($variant),+
+        }
+
+        impl Pause {
+            pub const WIRE_NAMES: &'static [&'static str] = &[$($name),+];
+
+            fn wire_name(&self) -> &'static str {
+                match self {
+                    $(Self::$variant => $name),+
+                }
+            }
+        }
+    };
 }
 
-impl Pause {
-    fn wire_name(&self) -> &'static str {
-        match self {
-            Self::NotSent => "not_sent",
-            Self::Paused => "paused",
-            Self::SentUnconfirmed => "sent_unconfirmed",
-            Self::Failed => "failed",
-        }
-    }
+pause_results! {
+    NotSent => "not_sent",
+    Paused => "paused",
+    SentUnconfirmed => "sent_unconfirmed",
+    Failed => "failed",
 }
 
 #[derive(Debug)]
@@ -133,6 +140,7 @@ pub fn stop_run(state: &Path, run_id: &str) -> Result<(), StopRunError> {
         }
         Err(error) => return Err(error.into()),
     };
+
     let run = working_run(state, &guard)?.ok_or(StopRunError::NotFound)?;
     match needs::answer_source_closed(
         state,
@@ -189,6 +197,7 @@ fn company(state: &Path, deadline: Instant) -> io::Result<Option<Company>> {
 
 fn pause_company(state: &Path) -> io::Result<Pause> {
     let deadline = paperclip::admission_deadline();
+
     let company = match company(state, deadline) {
         Ok(Some(company)) => company,
         Ok(None) => return Ok(Pause::NotSent),
@@ -249,6 +258,7 @@ fn stop_groups(state: &Path) -> io::Result<(Vec<String>, Vec<String>)> {
         let mut groups_stopped = Vec::new();
         let mut not_proved = Vec::new();
         let mut attempts = Vec::new();
+
         for path in paths {
             match thread::Builder::new().spawn_scoped(scope, move || {
                 let deadline = Instant::now() + SETTLEMENT_WAIT;
@@ -260,6 +270,7 @@ fn stop_groups(state: &Path) -> io::Result<(Vec<String>, Vec<String>)> {
                     let proved = stop_group(&run, guard.claim_stop(state, &run.run_id)?);
                     (run.run_id, proved)
                 };
+
                 let settled = wait_for_settlement(&path, deadline)?;
                 Ok(Some((id, proved && settled)))
             }) {

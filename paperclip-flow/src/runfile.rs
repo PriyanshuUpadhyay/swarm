@@ -433,6 +433,7 @@ pub fn scan(
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
     };
+
     Ok(entries.into_iter().flatten().filter_map(move |entry| {
         let path = (|| {
             let entry = entry?;
@@ -474,6 +475,7 @@ pub(crate) fn later_cmd_start(state: &Path, issue_id: &str, older_run_id: &str) 
             let record = canonical_record(&active)?;
             let candidate = record[field::RUN_ID].as_str()?;
             let start = record[field::CMD_STARTED].as_u64()?;
+
             (candidate != older_run_id
                 && start > older_started
                 && record[field::ISSUE_ID] == issue_id

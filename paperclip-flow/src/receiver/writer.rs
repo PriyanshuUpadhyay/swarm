@@ -90,9 +90,11 @@ pub(super) fn drain_resolutions(
     deadline: std::time::Instant,
 ) -> Result<(), RecordError> {
     journal.flush_needs(deadline).map_err(RecordError::Needs)?;
+
     for request in resolve::requests(state).map_err(RecordError::Needs)? {
         let id = request.delivery.entry_id();
-        if needs::has_wake(state, &id).map_err(RecordError::Needs)?
+        // A replay can encounter a handled entry before it removes the request file.
+        if needs::has_wake_entry(state, &id, |_| true).map_err(RecordError::Needs)?
             && journal.resolve(&request).map_err(RecordError::Journal)?
         {
             needs::complete_wake(state, &id, deadline).map_err(RecordError::Needs)?;

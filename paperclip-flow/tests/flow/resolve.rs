@@ -37,20 +37,19 @@ fn resolve_records_only_the_verified_paperclip_run_and_issue() {
             )
         });
 
+        let runs = json!([{
+            "triggerPayload":{"source":"linear","item_key":"linear:item"},
+            "idempotencyKey":"delivery", "status":"completed",
+            "id":"routine-run", "linkedIssueId":"issue",
+        }]);
+
         for (path, reply) in [
             ("/api/health", json!({"deploymentMode":"local_trusted"})),
             (
                 "/api/routines/routine",
                 json!({"id":"routine", "triggers":[{"publicId":"public"}]}),
             ),
-            (
-                "/api/routines/routine/runs?limit=200",
-                json!([{
-                    "triggerPayload":{"source":"linear","item_key":"linear:item"},
-                    "idempotencyKey":"delivery", "status":"completed",
-                    "id":"routine-run", "linkedIssueId":"issue",
-                }]),
-            ),
+            ("/api/routines/routine/runs?limit=200", runs),
         ] {
             let (mut stream, received) =
                 accept_request(&api.listener, Instant::now() + Duration::from_millis(800));

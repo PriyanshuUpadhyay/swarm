@@ -47,6 +47,13 @@ impl State {
         Self(TempDir::new())
     }
 
+    fn set_config(&self, set: impl FnOnce(&mut Value)) {
+        let path = self.path().join("config.json");
+        let mut config = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        set(&mut config);
+        fs::write(path, config.to_string()).unwrap();
+    }
+
     fn configured() -> Self {
         let state = Self::new();
         state.write_config(PROJECT);

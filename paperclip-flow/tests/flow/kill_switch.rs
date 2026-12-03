@@ -19,10 +19,7 @@ fn stop_repairs_unreadable_flags_and_treats_legacy_flags_as_paused() {
 #[test]
 fn stop_reports_wrongly_typed_company_settings_but_stays_stopped() {
     let state = State::configured();
-    let file = state.path().join("config.json");
-    let mut config: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-    config["company_id"] = json!(17);
-    fs::write(file, config.to_string()).unwrap();
+    state.set_config(|config| config["company_id"] = json!(17));
 
     let error = paperclip_flow::killswitch::stop(state.path())
         .err()
@@ -133,11 +130,10 @@ fn stop_run_answers_the_open_source_close_without_stopping_flow() {
 fn stop_serializes_pause_with_turn_on_and_keeps_flag_until_resume() {
     let state = State::configured();
     let api = Api::new();
-    let path = state.path().join("config.json");
-    let mut config: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    config["paperclip_api_url"] = json!(api.url);
-    config["company_id"] = json!("flow-company");
-    fs::write(path, config.to_string()).unwrap();
+    state.set_config(|config| {
+        config["paperclip_api_url"] = json!(api.url);
+        config["company_id"] = json!("flow-company");
+    });
 
     let accept = || accept_request(&api.listener, Instant::now() + Duration::from_millis(800));
 
@@ -188,11 +184,13 @@ fn stop_serializes_pause_with_turn_on_and_keeps_flag_until_resume() {
         .unwrap();
     assert!(matches!(lock.try_lock(), Err(fs::TryLockError::WouldBlock)));
     let mut turn_on = start("turn-on");
+
     send_response(
         &mut pause,
         "200 OK",
         r#"{"id":"flow-company","status":"paused"}"#,
     );
+
     health();
     let mut resume = change("active");
     send_response(&mut resume, "503 Service Unavailable", "{}");

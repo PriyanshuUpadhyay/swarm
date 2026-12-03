@@ -299,6 +299,7 @@ impl Receiver {
                         }
                         continue;
                     }
+
                     Err(RecordError::Journal(error)) => {
                         eprintln!("flow-receiver: event journal unavailable; wake disabled");
                         if let Some((_, _, reply)) = record {

@@ -67,10 +67,33 @@ pub fn request_delivery(
     request(state, &delivery.entry_id(), choice)
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum Choice {
-    NoRun,
-    RunStarted,
+macro_rules! choices {
+    ($($variant:ident => $name:literal),+ $(,)?) => {
+        #[derive(Clone, Copy, PartialEq)]
+        pub enum Choice {
+            $($variant),+
+        }
+
+        impl Choice {
+            pub fn from_wire(word: &str) -> Option<Self> {
+                match word {
+                    $($name => Some(Self::$variant),)+
+                    _ => None,
+                }
+            }
+
+            fn name(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $name),+
+                }
+            }
+        }
+    };
+}
+
+choices! {
+    NoRun => "no_run",
+    RunStarted => "run_started",
 }
 
 impl Choice {
@@ -79,19 +102,6 @@ impl Choice {
             return None;
         }
         Self::from_wire(&word.replace('-', "_"))
-    }
-
-    pub fn from_wire(word: &str) -> Option<Self> {
-        [Self::NoRun, Self::RunStarted]
-            .into_iter()
-            .find(|choice| choice.name() == word)
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::NoRun => "no_run",
-            Self::RunStarted => "run_started",
-        }
     }
 }
 
@@ -173,9 +183,10 @@ impl From<io::Error> for ResolveError {
 
 pub fn offer(state: &Path, entry_id: &str) -> Result<Offer, ResolveError> {
     let delivery = Delivery::from_entry_id(entry_id).ok_or(ResolveError::NotFound)?;
-    if !open_entry(state, entry_id)? {
+    if !needs::has_wake_entry(state, entry_id, needs::Entry::is_open)? {
         return Err(ResolveError::NotFound);
     }
+
     let Some(event) = current_wake(state, &delivery)? else {
         return Ok(Offer::None("No current saved wake matches this entry"));
     };
@@ -200,7 +211,9 @@ pub fn request(state: &Path, entry_id: &str, choice: Choice) -> Result<(), Resol
     }
 
     let _lock = needs::lock_state(state, Instant::now() + lock::STATE_LOCK_WAIT)?;
-    if !open_entry(state, entry_id)? || current_wake(state, &delivery)?.is_none() {
+    if !needs::has_wake_entry(state, entry_id, needs::Entry::is_open)?
+        || current_wake(state, &delivery)?.is_none()
+    {
         return Err(ResolveError::WakeChanged);
     }
 
@@ -239,12 +252,6 @@ pub(crate) fn pending(state: &Path, id: &str) -> io::Result<bool> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error),
     }
-}
-
-fn open_entry(state: &Path, id: &str) -> io::Result<bool> {
-    Ok(needs::read_entries(state)?
-        .into_iter()
-        .any(|entry| entry.id == id && entry.kind == needs::WAKE_UNKNOWN && entry.is_open()))
 }
 
 fn current_wake(state: &Path, delivery: &Delivery) -> io::Result<Option<Value>> {
@@ -312,6 +319,7 @@ fn lookup(state: &Path, delivery: &Delivery, event: &Value) -> io::Result<Offer>
     let detail = client
         .request_until("GET", &path, None, &[], deadline)?
         .require_success()?;
+
     if detail["id"] != routine_id
         || !detail["triggers"].as_array().is_some_and(|triggers| {
             triggers
@@ -421,6 +429,7 @@ pub(crate) fn requests(state: &Path) -> io::Result<Vec<Request>> {
             Err(error) if error.kind() == io::ErrorKind::InvalidData => None,
             Err(error) => return Err(error),
         };
+
         if let Some(request) = request {
             requests.push(request);
         } else {

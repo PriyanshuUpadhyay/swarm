@@ -76,6 +76,7 @@ async fn in_flight_wake_keeps_one_result_across_stop_and_turn_on() {
     })
     .await
     .unwrap();
+
     answer.notify_one();
     assert_eq!(
         timeout(Duration::from_millis(800), delivery)
@@ -84,6 +85,7 @@ async fn in_flight_wake_keeps_one_result_across_stop_and_turn_on() {
             .unwrap(),
         200
     );
+
     let events = state.events();
     assert_eq!(events.len(), 2);
     assert_eq!(events[1]["result"], "run_started");

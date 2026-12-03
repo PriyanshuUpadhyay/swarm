@@ -40,7 +40,9 @@ async fn trigger_with_rows(
         .route(
             "/api/health",
             get(|| async { r#"{"deploymentMode":"local_trusted"}"# }),
-        )
+        );
+
+    let app = app
         .route(
             "/api/routines/example-routine",
             get(|| async {
@@ -53,12 +55,13 @@ async fn trigger_with_rows(
                 let rows = serde_json::to_string(&*rows.lock().unwrap()).unwrap();
                 std::future::ready(rows)
             }),
-        )
-        .with_state((
-            state.path().to_path_buf(),
-            Arc::clone(&count),
-            lose_first_reply,
-        ));
+        );
+
+    let app = app.with_state((
+        state.path().to_path_buf(),
+        Arc::clone(&count),
+        lose_first_reply,
+    ));
 
     let handle = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     (count, handle)
@@ -212,10 +215,12 @@ async fn incomplete_wake_stays_parked_until_a_verified_resolution() {
         200
     );
     assert_eq!(calls.load(Ordering::Relaxed), 2);
+
     let events = state.events();
     assert_eq!(events[3]["delivery_id"], DELIVERY);
     assert_eq!(events[3]["result"], "wake_failed");
     assert_eq!(events.last().unwrap()["result"], "run_started");
+
     assert!(!request.exists());
     assert!(!bad.exists());
     assert_eq!(

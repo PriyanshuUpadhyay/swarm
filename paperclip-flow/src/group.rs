@@ -128,7 +128,7 @@ pub fn stop(leader: &Child) -> io::Result<()> {
     // waitid confirms this is our unreaped child, so the kernel cannot recycle its PGID.
     child_status(pgid)?;
 
-    if members(pgid).is_ok_and(|members| members.is_empty()) {
+    if is_empty(pgid) {
         return Ok(());
     }
     signal(pgid, libc::SIGTERM)?;

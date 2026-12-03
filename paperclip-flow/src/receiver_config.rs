@@ -114,6 +114,7 @@ impl Config {
             return Ok(None);
         };
         let trigger = TriggerSettings::take(&mut fields)?;
+
         let Sources {
             listen,
             linear,
@@ -138,6 +139,7 @@ impl Config {
                     .any(|id| !is_id(id) || linear.canceled_state_ids.contains(id))
                 || linear.canceled_state_ids.iter().any(|id| !is_id(id))
         });
+
         let invalid_slack = config.slack.as_ref().is_some_and(|slack| {
             !is_id(&slack.workspace_id)
                 || slack.channel_ids.is_empty()

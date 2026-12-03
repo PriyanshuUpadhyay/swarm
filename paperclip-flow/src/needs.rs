@@ -253,21 +253,25 @@ pub fn set_handled(state: &Path, id: &str, handled: bool, now: u64) -> Result<()
     Ok(())
 }
 
-#[cfg(feature = "receiver")]
-pub(crate) fn has_wake(state: &Path, id: &str) -> io::Result<bool> {
+fn is_wake_entry(entry: &Entry, id: &str) -> bool {
+    entry.id == id && entry.kind == WAKE_UNKNOWN
+}
+
+pub(crate) fn has_wake_entry(
+    state: &Path,
+    id: &str,
+    matches: impl Fn(&Entry) -> bool,
+) -> io::Result<bool> {
     Ok(read_entries(state)?
         .iter()
-        .any(|entry| entry.id == id && entry.kind == WAKE_UNKNOWN))
+        .any(|entry| is_wake_entry(entry, id) && matches(entry)))
 }
 
 #[cfg(feature = "receiver")]
 pub(crate) fn complete_wake(state: &Path, id: &str, deadline: Instant) -> io::Result<()> {
     let _lock = lock_state(state, deadline)?;
     let mut entries = read_entries(state)?;
-    let Some(entry) = entries
-        .iter_mut()
-        .find(|entry| entry.id == id && entry.kind == WAKE_UNKNOWN)
-    else {
+    let Some(entry) = entries.iter_mut().find(|entry| is_wake_entry(entry, id)) else {
         return Ok(());
     };
     if entry.handled_unix_secs.is_none() {
@@ -311,39 +315,6 @@ pub(crate) fn answer_source_closed(
         write_entries(state, entries)?;
     }
     Ok(Some(true))
-}
-
-#[cfg(test)]
-#[test]
-fn source_closure_does_not_hold_needs_lock_while_stopping() {
-    let scratch = crate::test_support::TempDir::new();
-    let state = scratch.path();
-    upsert(
-        state,
-        Entry::new("issue", "run", SOURCE_CLOSED, "closed", 1),
-    )
-    .unwrap();
-    assert_eq!(
-        answer_source_closed(
-            state,
-            "run",
-            || Ok(false),
-            |_| {
-                let lock = std::fs::File::options()
-                    .read(true)
-                    .write(true)
-                    .open(state.join("needs-you.lock"))
-                    .unwrap();
-                assert!(
-                    lock.try_lock().is_ok(),
-                    "Needs-you is locked while stopping"
-                );
-                false
-            }
-        )
-        .unwrap(),
-        Some(false),
-    );
 }
 
 pub fn link_newer(state: &Path, issue_id: &str, run_id: &str) -> io::Result<usize> {
@@ -418,6 +389,40 @@ pub fn list(state: &Path) -> io::Result<Vec<Value>> {
 mod tests {
     use super::*;
     use std::{sync::mpsc, thread, time::Duration};
+
+    #[test]
+    fn source_closure_does_not_hold_needs_lock_while_stopping() {
+        let scratch = crate::test_support::TempDir::new();
+        let state = scratch.path();
+        upsert(
+            state,
+            Entry::new("issue", "run", SOURCE_CLOSED, "closed", 1),
+        )
+        .unwrap();
+
+        assert_eq!(
+            answer_source_closed(
+                state,
+                "run",
+                || Ok(false),
+                |_| {
+                    let lock = std::fs::File::options()
+                        .read(true)
+                        .write(true)
+                        .open(state.join("needs-you.lock"))
+                        .unwrap();
+
+                    assert!(
+                        lock.try_lock().is_ok(),
+                        "Needs-you is locked while stopping"
+                    );
+                    false
+                }
+            )
+            .unwrap(),
+            Some(false),
+        );
+    }
 
     #[test]
     fn needs_upsert_times_out_with_lock_held() {
