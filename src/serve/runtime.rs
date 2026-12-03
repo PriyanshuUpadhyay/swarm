@@ -51,6 +51,7 @@ pub(super) fn start(
         Some(_) => ui_token(&root)?,
         None => new_token()?,
     };
+
     let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).map_err(
         |error| -> Box<dyn std::error::Error> {
             if error.kind() == std::io::ErrorKind::AddrInUse {
@@ -63,6 +64,7 @@ pub(super) fn start(
     listener.set_nonblocking(true)?;
     let port = listener.local_addr()?.port();
     let (actions, action_queue) = mpsc::channel(64);
+
     let app = Arc::new(Server {
         sources: source_backend::Sources::default(),
         root,
@@ -95,6 +97,7 @@ pub(super) fn start(
         usage_refresh: Mutex::new(HashMap::new()),
         commands: Mutex::new(HashMap::new()),
     });
+
     let url = format!("http://127.0.0.1:{port}/#token={}", app.token);
     println!("{url}");
     std::io::stdout().flush()?;
@@ -109,6 +112,7 @@ pub(super) fn start(
             .open(&record)?
             .write_all(format!("{url}\n{}\n{BUILD}\n", std::process::id()).as_bytes())?;
     }
+
     let runtime = tokio::runtime::Runtime::new()?;
     // A plain Homebrew upgrade has no owner-side install script. Its first UI start is the hook.
     crate::cli::schedule_upgrade_cleanup();
@@ -120,6 +124,7 @@ pub(super) fn start(
             tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
         start_coordinator(&app, action_queue);
         let listener = tokio::net::TcpListener::from_std(listener)?;
+
         let ping_app = Arc::downgrade(&app);
         tokio::spawn(async move {
             let mut timer = tokio::time::interval(Duration::from_secs(15));

@@ -412,7 +412,7 @@ fn main_impl() -> Result<()> {
     fs::create_dir_all(out_dir(&root))?;
 
     let mut failed = false;
-    for &(name, kind) in selected {
+    for (name, kind) in checks_to_run(selected, board_mode && mode == "all") {
         let path = out_log(&root, name);
         let file = fs::File::create(&path)?;
         file.set_permissions(fs::Permissions::from_mode(0o600))?;
@@ -434,6 +434,35 @@ fn main_impl() -> Result<()> {
         std::process::exit(1);
     }
     Ok(())
+}
+
+fn checks_to_run<'a>(
+    selected: &'a [(&'a str, Check)],
+    board_mode: bool,
+) -> impl Iterator<Item = (&'a str, Check)> {
+    selected
+        .iter()
+        .copied()
+        .filter(move |(_, kind)| !board_mode || !matches!(kind, Check::Tree))
+}
+
+#[cfg(test)]
+#[test]
+fn board_all_excludes_the_standalone_tree_check() {
+    let board: Vec<_> = checks_to_run(Check::ALL, true)
+        .map(|(name, _)| name)
+        .collect();
+    let standalone: Vec<_> = checks_to_run(Check::ALL, false)
+        .map(|(name, _)| name)
+        .collect();
+    assert!(standalone.contains(&"tree"));
+    assert_eq!(
+        board,
+        standalone
+            .into_iter()
+            .filter(|name| *name != "tree")
+            .collect::<Vec<_>>()
+    );
 }
 
 fn main() {

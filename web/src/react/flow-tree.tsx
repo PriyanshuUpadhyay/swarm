@@ -1,5 +1,5 @@
 import type { FlowBlockers, FlowChild, FlowEvent, FlowTree } from "../core/flow";
-import { Count, PaperclipLink, ReadTime, dataText, panel, sectionHead } from "./flow-rows";
+import { Count, PaperclipLink, ReadTime, dataText, panel, sectionHead, sourceName } from "./flow-rows";
 import { plural } from "./cut-line";
 
 export function leadText({ kind, tasks, limit, reason }: FlowTree["lead_result"]) {
@@ -9,13 +9,17 @@ export function leadText({ kind, tasks, limit, reason }: FlowTree["lead_result"]
     case "incomplete": return `Tree incomplete · after ${plural(tasks, "task")}`;
     case "no_task": return reason ? `No task · ${reason}` : "No task";
     case "limit_reached": return `Tree limit reached · ${limit} of ${limit}`;
+    default: {
+      const unexpected: never = kind;
+      throw new Error(`Unknown lead result: ${unexpected}`);
+    }
   }
 }
 
 export function TaskTree({ tree, blockers, event, stale }: {
   tree: FlowTree; blockers: FlowBlockers; event?: FlowEvent; stale: boolean;
 }) {
-  const source = event?.source === "linear" ? "Linear" : event?.source === "slack" ? "Slack" : event?.source;
+  const source = event && sourceName(event.source);
   return <section className={`mt-3 ${panel}`} aria-label="Task tree">
     <header className={sectionHead}>
       <h3 className="font-semibold">Task tree</h3><Count value={tree.children.length + 1} />
@@ -34,6 +38,7 @@ export function TaskTree({ tree, blockers, event, stale }: {
 
 function Child({ child, blockers }: { child: FlowChild; blockers: FlowBlockers }) {
   const waiting = blockers.blockedBy.get(child.issue_id) ?? [];
+
   return <li className="py-2">
     <div className="flex flex-wrap items-baseline justify-between gap-x-2">
       <span><code className={dataText}>{child.issue_key}</code> {child.title}</span>

@@ -14,7 +14,7 @@ export const rowList = "divide-y divide-border border-t border-border";
 const rowBody = "min-w-0 px-3 py-2.5 [overflow-wrap:anywhere]";
 export const panel = "min-w-0 rounded-lg border border-border";
 
-const sourceName = (name: string) => name === "linear" ? "Linear" : name === "slack" ? "Slack" : words(name);
+export const sourceName = (name: string) => name === "linear" ? "Linear" : name === "slack" ? "Slack" : words(name);
 function words(value: string) {
   return value.charAt(0).toUpperCase() + value.slice(1).replaceAll("_", " ");
 }

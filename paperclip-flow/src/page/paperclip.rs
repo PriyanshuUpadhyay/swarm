@@ -4,7 +4,11 @@ use super::{Clock, tree};
 mod tests;
 use crate::{
     invalid,
-    paperclip::{Client, HttpStatus, KeychainReadError, LEAD_RESULT_KEY, children_path, path_id},
+    needs::TREE_DEPTH_CAUSE,
+    paperclip::{
+        Client, HttpStatus, KeychainReadError, LEAD_RESULT_KEY, READ_KEY, child_id, children_path,
+        parent_id, path_id,
+    },
     runfile::{Config, MAX_TREE_TASK_LIMIT},
 };
 use serde_json::{Value, json};
@@ -19,7 +23,6 @@ use std::{
 const MAX_PARENTS: usize = 20;
 const REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 const READ_BUDGET: Duration = Duration::from_secs(2);
-const READ_KEY: &str = "swarm-flow-read-key";
 
 #[derive(Default)]
 pub struct PaperclipCache {
@@ -47,6 +50,7 @@ impl PaperclipCache {
     fn refresh_at(&self, state: &Path, snapshot: &Value, clock: Clock, now: Instant) {
         let _refresh = self.refresh.lock().unwrap_or_else(|e| e.into_inner());
         let scope = settings(state).ok().flatten();
+
         {
             let mut saved = self.saved.lock().unwrap_or_else(|e| e.into_inner());
             if scope != saved.scope {
@@ -55,6 +59,7 @@ impl PaperclipCache {
                     ..Saved::default()
                 };
             }
+
             if saved
                 .checked
                 .is_some_and(|at| now.saturating_duration_since(at) < REFRESH_INTERVAL)
@@ -70,6 +75,7 @@ impl PaperclipCache {
 
         let mut saved = self.saved.lock().unwrap_or_else(|e| e.into_inner());
         saved.checked = Some(Instant::now().max(now));
+
         match read {
             Ok(trees) => {
                 saved.error = None;
@@ -100,6 +106,7 @@ impl PaperclipCache {
 
         let error = visible.and_then(|(saved, _)| saved.error);
         let last_good = visible.and_then(|(saved, _)| saved.last_good);
+
         let (status, last_error) = match (scope, error, last_good) {
             (Ok(None), _, _) => ("not_set_up", None),
             (Err(error), _, _) | (_, Some(error), _) => error.view(),
@@ -109,6 +116,7 @@ impl PaperclipCache {
         snapshot["paperclip"] = json!({
             "state": status, "last_good_read_unix_secs": last_good, "last_error": last_error,
         });
+
         snapshot["trees"] = json!(visible.map_or_else(Vec::new, |(saved, project)| {
             let parents = parent_ids(snapshot, project);
             tree::views(
@@ -147,6 +155,9 @@ fn parent_ids<'a>(snapshot: &'a Value, project: &str) -> Vec<&'a str> {
         .into_iter()
         .flatten()
         .filter(|run| run["project_id"] == project)
+        .filter(|run| {
+            !(run["state"] == "not_started" && run["settled"]["cause"] == TREE_DEPTH_CAUSE)
+        })
         .filter_map(|run| {
             run["parent_issue_id"]
                 .as_str()
@@ -232,7 +243,7 @@ fn read_tree(
     deadline: Instant,
 ) -> io::Result<Value> {
     let issue = client.read_issue_until(parent, deadline)?;
-    if issue["projectId"] != project || !issue.get("parentId").is_some_and(Value::is_null) {
+    if issue["projectId"] != project || parent_id(&issue)?.is_some() {
         return Err(invalid("Paperclip tree parent did not match"));
     }
     let company = paperclip_id(&issue["companyId"])?;
@@ -251,9 +262,10 @@ fn read_tree(
         let batch = batch
             .as_array()
             .ok_or_else(|| invalid("invalid Paperclip child list"))?;
+
         for item in batch {
-            let id = paperclip_id(&item["id"])?;
-            if item["parentId"] != parent || !seen.insert(id.to_owned()) {
+            let id = child_id(item, parent)?;
+            if !seen.insert(id.to_owned()) {
                 return Err(invalid("invalid Paperclip child list"));
             }
             children.push(child_view(item, id)?);
@@ -262,6 +274,7 @@ fn read_tree(
             break;
         }
     }
+
     let reason = read_lead_reason(client, parent, deadline)?;
     Ok(json!({
         "parent_issue_id": parent, "issue_key": title_field(&issue, "identifier")?,
@@ -280,10 +293,12 @@ fn read_lead_reason(
     if reply.status == 404 {
         return Ok(None);
     }
+
     let document = reply.require_success()?;
     if document["key"] != LEAD_RESULT_KEY || document["issueId"] != parent {
         return Err(invalid("invalid Paperclip lead result"));
     }
+
     let body = title_field(&document, "body")?;
     Ok(body
         .lines()

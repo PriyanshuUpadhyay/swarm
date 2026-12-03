@@ -171,8 +171,8 @@ impl Run {
 
         info.issue_key = issue["identifier"].as_str().map(str::to_owned);
         info.issue_title = issue["title"].as_str().map(str::to_owned);
-        let parent = tree::parent_id(&issue);
-        info.parent_issue_id = parent.ok().flatten().map(str::to_owned);
+        let parent = paperclip_flow::paperclip::parent_id(&issue);
+        info.parent_issue_id = parent.as_ref().ok().copied().flatten().map(str::to_owned);
         info.project_id = issue["projectId"].as_str().map(str::to_owned);
 
         let Some(config) = &info.config else {

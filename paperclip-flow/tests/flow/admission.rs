@@ -1,61 +1,5 @@
 use super::*;
 
-const PARENT_RUN: &str = "parent-record";
-const PAST_LIMIT_RUN: &str = "past-tree-limit";
-const TOO_DEEP_RUN: &str = "child-of-child";
-const FAILED_TREE_READ_RUN: &str = "unreadable-tree-parent";
-const READ_FAILED_CHILD: &str = "child-of-unreadable-parent";
-const CHILD: &str = "tree-child";
-const THIRD: &str = "third-child";
-const GRANDCHILD: &str = "grandchild";
-const LEAD: &str = "tree-lead";
-const COMPANY: &str = "tree-company";
-
-fn children_path() -> String {
-    format!(
-        "/api/companies/{COMPANY}/issues?parentId={LEAD}&sortField=created&sortDir=asc&limit={TREE_LIMIT}"
-    )
-}
-
-pub(super) fn paperclip_response(path: &str) -> Option<Value> {
-    if let Some(run) = path.strip_prefix("/api/heartbeat-runs/") {
-        let issue = match run {
-            PARENT_RUN => CHILD,
-            PAST_LIMIT_RUN => THIRD,
-            TOO_DEEP_RUN => GRANDCHILD,
-            FAILED_TREE_READ_RUN => READ_FAILED_CHILD,
-            _ => return None,
-        };
-        return Some(json!({"issueId": issue}));
-    }
-
-    if let Some(issue_id) = path.strip_prefix("/api/issues/") {
-        let parent = match issue_id {
-            LEAD => None,
-            CHILD | THIRD => Some(LEAD),
-            GRANDCHILD => Some(CHILD),
-            READ_FAILED_CHILD => Some(UNREADABLE_ISSUE),
-            _ => return None,
-        };
-        return Some(json!({
-            "id": issue_id, "companyId": COMPANY, "projectId": PROJECT, "parentId": parent
-        }));
-    }
-
-    if path == children_path() {
-        let children = [CHILD, "second-child", THIRD];
-        return Some(
-            children
-                .into_iter()
-                .take(TREE_LIMIT)
-                .map(|id| json!({"id": id, "parentId": LEAD}))
-                .collect(),
-        );
-    }
-
-    None
-}
-
 #[test]
 fn wrap_records_parent_issue_id() {
     let state = State::configured();
@@ -139,6 +83,7 @@ fn wrap_keeps_hidden_children_in_the_tree_limit() {
             "run_id": run_id, "issue_id": issue_id, "parent_issue_id": LEAD,
             "settled": if active { Value::Null } else { json!({"outcome": "not_started"}) },
         });
+
         let path = if active {
             path
         } else {
@@ -197,6 +142,7 @@ fn wrap_reports_failed_lock_reacquire_after_tree_reads() {
             fs::create_dir(&lock).unwrap();
         }
     });
+
     let mut wrapper = Running(
         wrap(&state, &api, PARENT_RUN, "5")
             .args(shell(&mark_started()))

@@ -14,6 +14,7 @@ pub const RUN_ID: &str = "run_id";
 pub const PROCESSES_MAY_REMAIN: &str = "processes_may_remain";
 pub const RUN_FILE_UNREADABLE: &str = "run_file_unreadable";
 pub const TREE_LIMIT: &str = "tree_limit";
+pub const TREE_DEPTH_CAUSE: &str = "task is a child of a child";
 pub const WAKE_UNKNOWN: &str = "wake_unknown";
 pub const SOURCE_CLOSED: &str = "source_closed";
 

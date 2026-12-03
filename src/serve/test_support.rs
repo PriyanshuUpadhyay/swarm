@@ -165,6 +165,7 @@ impl Fixture {
                 .replace("\"$SWARM_EXE\"", &executable),
         )
         .unwrap();
+
         let log = dir.join("chair.jsonl");
         std::fs::copy(
             Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -177,9 +178,11 @@ impl Fixture {
         let session = new_test_session(&connection, Some(("claude", "synthetic")));
         swarm::store::set_chair_log(&connection, &session, &log).unwrap();
         swarm::store::add_agent(&connection, &session, "worker", "chat").unwrap();
+
         let (actions, action_queue) = mpsc::channel(64);
         let mut sources = source_backend::Sources::default();
         sources.worker_cli = Some(worker.to_path_buf());
+
         let app = Arc::new(Server {
             sources,
             root,
@@ -211,6 +214,7 @@ impl Fixture {
             usage_refresh: Mutex::new(HashMap::new()),
             commands: Mutex::new(HashMap::new()),
         });
+
         // Most row tests need no action worker and may not run inside a Tokio runtime.
         drop(action_queue);
         Self {

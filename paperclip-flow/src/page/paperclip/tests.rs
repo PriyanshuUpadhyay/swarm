@@ -28,13 +28,19 @@ fn offline_refresh_keeps_the_last_tree_and_its_read_time() {
         "id": "lead", "parentId": null, "companyId": "company", "projectId": "project",
         "identifier": "PC-1", "title": "Known lead",
     });
+    let children: Vec<_> = (0..100).map(|n| child(n, json!([]))).collect();
+
     let board = thread::spawn(move || {
         for (path, body) in [
             ("/api/health", ready),
             ("/api/issues/lead", issue),
             (
                 "/api/companies/company/issues?parentId=lead&sortField=created&sortDir=asc&limit=100&includeBlockedBy=true&offset=0",
-                json!([]),
+                json!(children),
+            ),
+            (
+                "/api/companies/company/issues?parentId=lead&sortField=created&sortDir=asc&limit=100&includeBlockedBy=true&offset=100",
+                json!([child(100, json!([{"id": "child-0"}]))]),
             ),
             (
                 "/api/issues/lead/documents/flow-lead-result",
@@ -45,8 +51,11 @@ fn offline_refresh_keeps_the_last_tree_and_its_read_time() {
         }
     });
 
-    let mut snapshot =
-        json!({"runs": [{"issue_id": "lead", "project_id": "project"}], "unavailable": []});
+    let mut snapshot = json!({"runs": [
+        {"issue_id": "grandchild", "parent_issue_id": "child-0", "project_id": "project",
+         "state": "not_started", "settled": {"cause": "task is a child of a child"}},
+        {"issue_id": "child-0", "parent_issue_id": "lead", "project_id": "project"}
+    ], "unavailable": []});
     let clock = Clock {
         now_unix_secs: 100,
         day_start_unix_secs: 0,
@@ -57,6 +66,11 @@ fn offline_refresh_keeps_the_last_tree_and_its_read_time() {
     cache.view(state, &mut snapshot);
     assert_eq!(snapshot["paperclip"]["state"], "ok");
     assert_eq!(snapshot["paperclip"]["last_good_read_unix_secs"], 100);
+    assert_eq!(snapshot["unavailable"], json!([]));
+    let trees = snapshot["trees"].as_array().unwrap();
+    assert_eq!(trees.len(), 1);
+    assert_eq!(trees[0]["parent_issue_id"], "lead");
+    assert_eq!(trees[0]["children"][100]["blocked_by"], json!(["child-0"]));
     board.join().unwrap();
 
     cache.refresh_at(state, &snapshot, clock, now + Duration::from_secs(6));
@@ -106,8 +120,27 @@ fn snapshot_marks_a_blocked_lead_incomplete_with_two_children() {
     assert_eq!(tree["children"][1]["blocked_by"], json!(["tree-child"]));
 }
 
+fn child(n: usize, blockers: Value) -> Value {
+    json!({"id": format!("child-{n}"), "parentId": "lead", "identifier": format!("PC-{}", n + 2),
+        "title": "Child task", "status": "todo", "blockedBy": blockers})
+}
+
 fn serve(listener: &TcpListener, path: &str, reply: &Value) {
-    let (mut stream, _) = listener.accept().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let (mut stream, _) = loop {
+        match listener.accept() {
+            Ok(connection) => break connection,
+            Err(error)
+                if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+            {
+                thread::sleep(Duration::from_millis(5));
+            }
+            result => panic!("expected {path}: {result:?}"),
+        }
+    };
+    stream.set_nonblocking(false).unwrap();
+
     stream
         .set_read_timeout(Some(Duration::from_secs(1)))
         .unwrap();
@@ -123,6 +156,7 @@ fn serve(listener: &TcpListener, path: &str, reply: &Value) {
         }
         assert!(!request.to_ascii_lowercase().starts_with("authorization:"));
     }
+
     let body = reply.to_string();
     write!(
         stream,

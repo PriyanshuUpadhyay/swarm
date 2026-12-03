@@ -24,6 +24,7 @@ pub fn admission_deadline() -> Instant {
 }
 
 pub const BOARD_KEY_ENV: &str = "FLOW_BOARD_KEY";
+pub(crate) const READ_KEY: &str = "swarm-flow-read-key";
 pub const LEAD_RESULT_KEY: &str = "flow-lead-result";
 
 #[derive(Debug)]
@@ -281,11 +282,8 @@ impl Client {
         };
 
         children.truncate(limit as usize);
-        if children.iter().any(|child| {
-            child["parentId"] != parent_id
-                || child["id"].as_str().is_none_or(|id| path_id(id).is_err())
-        }) {
-            return Err(invalid("invalid Paperclip child list"));
+        for child in &children {
+            child_id(child, parent_id)?;
         }
         Ok(children)
     }
@@ -339,6 +337,21 @@ pub(crate) fn children_path(company_id: &str, parent_id: &str, limit: u64) -> St
     format!(
         "/api/companies/{company_id}/issues?parentId={parent_id}&sortField=created&sortDir=asc&limit={limit}"
     )
+}
+
+pub fn parent_id(issue: &Value) -> io::Result<Option<&str>> {
+    match issue.get("parentId") {
+        Some(Value::Null) => Ok(None),
+        Some(Value::String(id)) => path_id(id).map(Some),
+        _ => Err(invalid("invalid Paperclip parentId")),
+    }
+}
+
+pub(crate) fn child_id<'a>(issue: &'a Value, parent: &str) -> io::Result<&'a str> {
+    if parent_id(issue).ok().flatten() != Some(parent) {
+        return Err(invalid("invalid Paperclip child list"));
+    }
+    path_id(issue["id"].as_str().unwrap_or_default())
 }
 
 pub fn path_id(id: &str) -> io::Result<&str> {

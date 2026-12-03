@@ -1,21 +1,13 @@
 use super::{RUN_ALREADY_RECORDED, Run, record_exists, record_refusal};
 use paperclip_flow::{
     needs,
-    paperclip::path_id,
+    paperclip::parent_id,
     runfile::{self, LockedRun, Outcome, Settlement},
 };
 use serde_json::Value;
 use std::{fs, io, path::Path};
 
 type Refusal = (&'static str, &'static str);
-
-pub(super) fn parent_id(issue: &Value) -> Result<Option<&str>, ()> {
-    match issue.get("parentId") {
-        Some(Value::Null) => Ok(None),
-        Some(Value::String(id)) => path_id(id).map(Some).map_err(|_| ()),
-        _ => Err(()),
-    }
-}
 
 pub(super) struct Admitted {
     pub(super) run_lock: LockedRun,
@@ -78,8 +70,8 @@ fn read_children(run: &Run, parent: &str) -> Result<Vec<Value>, Refusal> {
         .map_err(|_| ("api_failed", "Paperclip parent issue lookup failed"))?;
 
     match parent_id(&parent_issue) {
-        Ok(Some(_)) => return Err((needs::TREE_LIMIT, "task is a child of a child")),
-        Err(()) => {
+        Ok(Some(_)) => return Err((needs::TREE_LIMIT, needs::TREE_DEPTH_CAUSE)),
+        Err(_) => {
             return Err((
                 "api_failed",
                 "Paperclip parent issue has an invalid parentId",

@@ -328,7 +328,7 @@ fn lookup(state: &Path, delivery: &Delivery, event: &Value) -> io::Result<Offer>
     }
 
     let path = format!("/api/routines/{}", paperclip::path_id(routine_id)?);
-    let Some(client) = Client::for_mode(url, "swarm-flow-read-key", deadline)? else {
+    let Some(client) = Client::for_mode(url, paperclip::READ_KEY, deadline)? else {
         return Ok(Offer::None(
             "The Paperclip read key is missing from Keychain",
         ));

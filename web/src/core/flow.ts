@@ -3,7 +3,7 @@ export type FlowSnapshot = {
   version: 1;
   now_unix_secs: number;
   day_start_unix_secs: number;
-  config: { repo: string; base_branch: string; paperclip_web_url: string; tree_task_limit: number } | null;
+  config: { repo: string; base_branch: string; paperclip_web_url: string } | null;
   paperclip: FlowPaperclip;
   trees: FlowTree[];
   stopped: { at_unix_secs: number; paperclip_paused: boolean } | null;
@@ -162,6 +162,7 @@ export function flowBlockers(snapshot: FlowSnapshot) {
   const waits = new Map<string, Set<string>>();
   const blockedBy = new Map<string, string[]>();
   const needs = new Set<string>();
+
   for (const run of snapshot.runs ?? []) {
     if (run.issue_id && run.issue_key) keys.set(run.issue_id, run.issue_key);
   }
@@ -169,6 +170,7 @@ export function flowBlockers(snapshot: FlowSnapshot) {
     if (need.issue_key) keys.set(need.issue_id, need.issue_key);
     if (isOpenNeed(need)) needs.add(need.issue_id);
   }
+
   const children = snapshot.trees.flatMap((tree) => {
     keys.set(tree.parent_issue_id, tree.issue_key);
     return tree.children;
@@ -178,6 +180,7 @@ export function flowBlockers(snapshot: FlowSnapshot) {
     keys.set(child.issue_id, child.issue_key);
     if (child.status === "done" || child.status === "cancelled") resolved.add(child.issue_id);
   }
+
   for (const child of children) {
     if (resolved.has(child.issue_id)) continue;
     const blockers = child.blocked_by.filter((id) => !resolved.has(id));

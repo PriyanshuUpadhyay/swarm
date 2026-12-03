@@ -5,6 +5,7 @@ use crate::{
     log, request, send, text, wait,
 };
 use paperclip_flow::{
+    needs,
     paperclip::{Client, LEAD_RESULT_KEY, issue, path_id},
     runfile::Config,
 };
@@ -16,11 +17,19 @@ use std::{
 };
 
 const CHILDREN: [&str; 3] = ["Make the change", "Test the change", "Document the change"];
+const READ_BUDGET: Duration = Duration::from_secs(2);
 const REASON: &str = "The scratch lead found three tasks.";
 
 pub(super) fn run(f: &Fixture) -> Result<()> {
     check(f.queue.is_none(), "run the tree check without STAGE0_BOARD")?;
-    let project = Config::read(&f.scratch)?.project_id;
+    let config = Config::read(&f.scratch)?;
+    let project = config.project_id;
+    let limit = config.tree_task_limit as usize;
+    check(
+        limit + 1 == CHILDREN.len(),
+        "the scratch tree needs one child past the configured limit",
+    )?;
+
     let lead_agent = f.agent("script lead", AgentMode::TreeLead, 30, "")?;
     let routine = send(
         &f.board,
@@ -31,6 +40,7 @@ pub(super) fn run(f: &Fixture) -> Result<()> {
             "assigneeAgentId": lead_agent, "concurrencyPolicy": "always_enqueue",
         }),
     )?;
+
     let run = send(
         &f.board,
         "POST",
@@ -48,9 +58,10 @@ pub(super) fn run(f: &Fixture) -> Result<()> {
         first_run["settled"]["outcome"] == "blocked",
         "first lead did not settle blocked",
     )?;
+
     let before = children(&f.board, f.company_id(), &parent)?;
     check(
-        before.len() == 2,
+        before.len() == limit,
         "interrupted lead did not leave two children",
     )?;
 
@@ -60,9 +71,14 @@ pub(super) fn run(f: &Fixture) -> Result<()> {
         next_run["settled"]["outcome"] == "done",
         "restarted lead did not finish",
     )?;
+
     let after = children(&f.board, f.company_id(), &parent)?;
     check(
-        after.len() == 3 && after[0]["id"] == before[0]["id"] && after[1]["id"] == before[1]["id"],
+        after.len() == CHILDREN.len()
+            && before
+                .iter()
+                .zip(&after)
+                .all(|(old, new)| old["id"] == new["id"]),
         "lead restart did not preserve the two children and add only the missing child",
     )?;
     check(
@@ -70,6 +86,7 @@ pub(super) fn run(f: &Fixture) -> Result<()> {
         "child did not inherit the Flow project",
     )?;
     log("restart kept the first two child IDs and added one child")?;
+
     let document = crate::get(
         &f.board,
         &format!("/api/issues/{parent}/documents/{LEAD_RESULT_KEY}"),
@@ -84,7 +101,8 @@ pub(super) fn run(f: &Fixture) -> Result<()> {
     let runner = f.agent("check wrapper admission", AgentMode::Exit0, 30, "")?;
     let first = text(&after[0], "id")?;
     let waiting = text(&after[1], "id")?;
-    let excess = text(&after[2], "id")?;
+    let excess = text(&after[limit], "id")?;
+
     let early = request(
         &f.board,
         "PATCH",
@@ -97,6 +115,7 @@ pub(super) fn run(f: &Fixture) -> Result<()> {
         early.status == 422 && early.body["error"] == "Issue is blocked by unresolved blockers",
         "early move did not get the Paperclip blocker error",
     )?;
+
     assign(f, &first, &holder)?;
     let held = f.active(&first)?;
     check(
@@ -108,6 +127,7 @@ pub(super) fn run(f: &Fixture) -> Result<()> {
         settled(f, &first, "")?["settled"]["outcome"] == "done",
         "first task did not run",
     )?;
+
     assign(f, &waiting, &runner)?;
     check(
         settled(f, &waiting, "")?["settled"]["outcome"] == "done",
@@ -125,7 +145,7 @@ pub(super) fn run(f: &Fixture) -> Result<()> {
 }
 
 pub(super) fn lead(client: &Client, scratch: &Path, parent: &str) -> Result<()> {
-    let root = client.read_issue_until(parent, Instant::now() + Duration::from_secs(2))?;
+    let root = client.read_issue_until(parent, Instant::now() + READ_BUDGET)?;
     let company = text(&root, "companyId")?;
     let project = Config::read(scratch)?.project_id;
     let prior = children(client, &company, parent)?;
@@ -159,6 +179,7 @@ pub(super) fn lead(client: &Client, scratch: &Path, parent: &str) -> Result<()> 
             )?;
         }
     }
+
     send(
         client,
         "PUT",
@@ -169,7 +190,12 @@ pub(super) fn lead(client: &Client, scratch: &Path, parent: &str) -> Result<()> 
 }
 
 fn children(client: &Client, company: &str, parent: &str) -> Result<Vec<Value>> {
-    client.list_children_until(company, parent, 10, Instant::now() + Duration::from_secs(2))
+    client.list_children_until(
+        company,
+        parent,
+        CHILDREN.len() as u64 + 1,
+        Instant::now() + READ_BUDGET,
+    )
 }
 
 fn add_child(
@@ -224,6 +250,7 @@ fn settled(f: &Fixture, issue: &str, previous: &str) -> Result<Value> {
                 return Ok(Some(record));
             }
         }
+
         Ok(None)
     })
 }
@@ -232,14 +259,16 @@ fn check_refusal(f: &Fixture, child: &str, agent: &str, cause: &str) -> Result<(
     assign(f, child, agent)?;
     let record = settled(f, child, "")?;
     let run = text(&record, "run_id")?;
+
     check(
         record["settled"]["outcome"] == "not_started"
             && record["settled"]["cause"] == cause
             && record["cmd_started_unix_secs"].is_null()
             && f.starts(&run)? == 0
-            && f.needs(child, &run, Some("tree_limit"))?,
+            && f.needs(child, &run, Some(needs::TREE_LIMIT))?,
         "wrapper did not refuse the task before CMD",
     )?;
+
     let comments = f.comments(child, true)?;
     check(
         f.state(child, true)?["status"] == issue::BLOCKED

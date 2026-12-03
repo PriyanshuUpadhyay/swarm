@@ -170,6 +170,62 @@ fn read_request(stream: &mut TcpStream) -> Request {
     }
 }
 
+const PARENT_RUN: &str = "parent-record";
+const PAST_LIMIT_RUN: &str = "past-tree-limit";
+const TOO_DEEP_RUN: &str = "child-of-child";
+const FAILED_TREE_READ_RUN: &str = "unreadable-tree-parent";
+const READ_FAILED_CHILD: &str = "child-of-unreadable-parent";
+const CHILD: &str = "tree-child";
+const THIRD: &str = "third-child";
+const GRANDCHILD: &str = "grandchild";
+const LEAD: &str = "tree-lead";
+const COMPANY: &str = "tree-company";
+
+fn children_path() -> String {
+    format!(
+        "/api/companies/{COMPANY}/issues?parentId={LEAD}&sortField=created&sortDir=asc&limit={TREE_LIMIT}"
+    )
+}
+
+fn paperclip_response(path: &str) -> Option<Value> {
+    if let Some(run) = path.strip_prefix("/api/heartbeat-runs/") {
+        let issue = match run {
+            PARENT_RUN => CHILD,
+            PAST_LIMIT_RUN => THIRD,
+            TOO_DEEP_RUN => GRANDCHILD,
+            FAILED_TREE_READ_RUN => READ_FAILED_CHILD,
+            _ => return None,
+        };
+        return Some(json!({"issueId": issue}));
+    }
+
+    if let Some(issue_id) = path.strip_prefix("/api/issues/") {
+        let parent = match issue_id {
+            LEAD => None,
+            CHILD | THIRD => Some(LEAD),
+            GRANDCHILD => Some(CHILD),
+            READ_FAILED_CHILD => Some(UNREADABLE_ISSUE),
+            _ => return None,
+        };
+        return Some(json!({
+            "id": issue_id, "companyId": COMPANY, "projectId": PROJECT, "parentId": parent
+        }));
+    }
+
+    if path == children_path() {
+        let children = [CHILD, "second-child", THIRD];
+        return Some(
+            children
+                .into_iter()
+                .take(TREE_LIMIT)
+                .map(|id| json!({"id": id, "parentId": LEAD}))
+                .collect(),
+        );
+    }
+
+    None
+}
+
 fn serve_request(
     stream: &mut TcpStream,
     request: Request,
@@ -199,7 +255,7 @@ fn serve_request(
     } else if let Some(response) = line
         .strip_prefix("GET ")
         .and_then(|rest| rest.split_whitespace().next())
-        .and_then(admission::paperclip_response)
+        .and_then(paperclip_response)
     {
         response
     } else if line.starts_with("GET /api/heartbeat-runs/") {

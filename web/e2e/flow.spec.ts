@@ -14,6 +14,7 @@ const nextFlowRead = (page: Page) => page.waitForResponse((response) => new URL(
 test("Flow keeps the task tree and last good read when Paperclip stops answering", async ({ page }) => {
   const { url } = await setupFlow(page, true);
   const read = 1796212800;
+
   const tree: FlowTree = {
     parent_issue_id: "issue-working", issue_key: "EX-11", title: "Repair import", paperclip_url: null,
     lead_run_id: "run-working", lead_result: { kind: "incomplete", tasks: 2, limit: 12, reason: null },
@@ -25,6 +26,7 @@ test("Flow keeps the task tree and last good read when Paperclip stops answering
         blocked_by: ["issue-failed"], run_id: null, paperclip_url: "https://paperclip.example.invalid/EX/issues/EX-16" },
     ],
   };
+
   let offline = false;
   await page.route("**/api/flow", async (route) => {
     const response = await route.fetch();
@@ -40,7 +42,9 @@ test("Flow keeps the task tree and last good read when Paperclip stops answering
   const tasks = page.getByRole("region", { name: "Task tree" });
   await expect(tasks.getByText("Waiting on EX-12 · needs you")).toBeVisible();
   await expect(page.getByRole("list", { name: "Open entries" })).toContainText("1 task waits on this");
-  await expect(tasks.getByRole("link", { name: "Run run-failed" })).toHaveAttribute("href", "#flow-run-run-failed");
+  const childRun = tasks.getByRole("link", { name: "Run run-failed" });
+  await expect(childRun).toHaveAttribute("href", "#flow-run-run-failed");
+  await expect(page.locator("#flow-run-run-failed")).toContainText("EX-12");
   await page.mouse.move(1, 1);
   await page.getByRole("heading", { name: "Flow", exact: true }).focus();
 
