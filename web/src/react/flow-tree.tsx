@@ -52,7 +52,7 @@ function Child({ child, blockers }: { child: FlowChild; blockers: FlowBlockers }
 
   return <li className="py-2">
     <div className="flex flex-wrap items-baseline justify-between gap-x-2">
-      <span className="min-w-0"><code className={dataText}>{child.issue_key}</code> {child.title}</span>
+      <span><code className={dataText}>{child.issue_key}</code> {child.title}</span>
       <span className="text-xs text-muted-foreground">{child.status.replaceAll("_", " ")}</span>
     </div>
 

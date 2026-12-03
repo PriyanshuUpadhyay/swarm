@@ -432,21 +432,23 @@ fn main_impl() -> Result<()> {
 
 fn checks_to_run(mode: &str, board_mode: bool) -> Option<Vec<(&'static str, Check)>> {
     if mode == "all" {
-        Some(
+        return Some(
             Check::ALL
                 .iter()
                 .copied()
                 .filter(|(_, kind)| !board_mode || !matches!(kind, Check::Tree))
                 .collect(),
-        )
-    } else if mode == Check::BOARD_ONLY.0 && board_mode {
-        Some(vec![Check::BOARD_ONLY])
-    } else {
-        Check::ALL
-            .iter()
-            .find(|(name, _)| *name == mode)
-            .map(|check| vec![*check])
+        );
     }
+
+    if mode == Check::BOARD_ONLY.0 && board_mode {
+        return Some(vec![Check::BOARD_ONLY]);
+    }
+
+    Check::ALL
+        .iter()
+        .find(|(name, _)| *name == mode)
+        .map(|check| vec![*check])
 }
 
 fn main() {
@@ -471,6 +473,7 @@ mod tests {
                 .map(|(name, _)| name)
                 .collect::<Vec<_>>()
         };
+
         let standalone = names("all", false);
         assert_eq!(names("tree", false), ["tree"]);
         assert!(standalone.contains(&"tree"));

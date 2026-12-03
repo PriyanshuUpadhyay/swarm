@@ -114,6 +114,17 @@ impl fmt::Display for SetupError {
 
 impl std::error::Error for SetupError {}
 
+#[derive(Debug)]
+struct NonJsonResponse;
+
+impl fmt::Display for NonJsonResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Paperclip success response is not JSON")
+    }
+}
+
+impl std::error::Error for NonJsonResponse {}
+
 impl Response {
     pub fn require_success(self) -> io::Result<Value> {
         if (200..300).contains(&self.status) {
@@ -241,7 +252,17 @@ impl Client {
     /// dist/routes/health.js:326,349 include deploymentMode even without credentials.
     pub fn deployment_mode(api_url: &str, deadline: Instant) -> io::Result<DeploymentMode> {
         let health = Self::new(api_url, None, None)?
-            .request_until("GET", "/api/health", None, &[], deadline)?
+            .request_until("GET", "/api/health", None, &[], deadline)
+            .map_err(|error| {
+                if error
+                    .get_ref()
+                    .is_some_and(|cause| cause.is::<NonJsonResponse>())
+                {
+                    io::Error::new(io::ErrorKind::InvalidData, SetupError::Mode)
+                } else {
+                    error
+                }
+            })?
             .require_success()?;
         match health["deploymentMode"].as_str() {
             Some("local_trusted") => Ok(DeploymentMode::LocalTrusted),
@@ -470,7 +491,7 @@ fn read_response(stream: impl Read) -> io::Result<Response> {
     } else if let Ok(body) = serde_json::from_slice(&body) {
         body
     } else if (200..300).contains(&status) {
-        return Err(invalid("Paperclip success response is not JSON"));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, NonJsonResponse));
     } else {
         Value::Null
     };
@@ -535,6 +556,7 @@ fn line(reader: &mut impl BufRead) -> io::Result<String> {
             error
         }
     })?;
+
     if size == 0 {
         return Err(io::ErrorKind::UnexpectedEof.into());
     }
@@ -559,6 +581,14 @@ fn read_bytes(reader: &mut impl Read, buffer: &mut Vec<u8>, size: usize) -> io::
 mod tests {
     use super::*;
     use std::net::TcpListener;
+
+    #[test]
+    fn empty_http_reply_is_a_closed_connection() {
+        let Err(error) = read_response(&b""[..]) else {
+            panic!("accepted empty HTTP response");
+        };
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+    }
 
     #[test]
     fn client_requires_loopback_api_origin() {

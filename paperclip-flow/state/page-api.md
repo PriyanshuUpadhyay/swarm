@@ -33,7 +33,7 @@ The page asks again every 5 s while it is open.
   `ignored_stopped` events since then.
 - `paperclip.state` is `ok`, `down` (no answer in time), `refused` (401 or 403), `no_data` (no good
   read since serve started), `not_set_up` (no `paperclip_api_url`), or `misconfigured` (setup
-  cannot be used). For example, invalid config, a non-loopback URL, an unknown deployment mode, or
+  cannot be used). For example, invalid config, a non-loopback URL, a health reply without valid Paperclip JSON or a known mode, or
   a missing read key gives `misconfigured` with a reason in `last_error`. The last good read time
   is null before the first good read. If the shared deadline expires while reading Keychain, the
   state is `down`. Other Keychain read errors give `misconfigured`. A failure keeps old trees

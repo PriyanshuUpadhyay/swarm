@@ -85,6 +85,7 @@ pub(super) fn run(f: &Fixture) -> Result<()> {
         after.iter().all(|child| child["projectId"] == project),
         "child did not inherit the Flow project",
     )?;
+
     log(format!(
         "restart kept the first {limit} child IDs and added one child"
     ))?;

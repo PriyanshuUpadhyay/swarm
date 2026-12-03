@@ -215,6 +215,7 @@ fn read_board(
         ))?;
 
     let mut trees = Vec::with_capacity(parents.len());
+
     for &parent in parents {
         let tree = match read_tree(&client, project, parent, clock, deadline) {
             Ok(tree) => Some(tree),
@@ -230,6 +231,7 @@ fn read_board(
             Err(error) if unanswered(&error) => return Err(Failure::Down),
             Err(_) => None,
         };
+
         trees.push((parent.to_owned(), tree));
     }
 
@@ -245,21 +247,18 @@ fn health_failure(error: &io::Error) -> Failure {
     }
 
     let source = error.get_ref();
-    if source
-        .is_some_and(|cause| matches!(cause.downcast_ref::<SetupError>(), Some(SetupError::Origin)))
-    {
-        Failure::Misconfigured("Set a loopback HTTP URL for Paperclip.")
-    } else if source.is_some_and(|cause| cause.is::<KeychainReadError>()) {
-        Failure::Misconfigured("Could not read the Paperclip key from Keychain.")
-    } else if source.is_some_and(|cause| {
-        matches!(
-            cause.downcast_ref::<SetupError>(),
-            Some(SetupError::Mode | SetupError::Credential)
-        )
-    }) {
-        Failure::Misconfigured("Check the Paperclip deployment mode and read settings.")
-    } else {
-        Failure::Down
+    if source.is_some_and(|cause| cause.is::<KeychainReadError>()) {
+        return Failure::Misconfigured("Could not read the Paperclip key from Keychain.");
+    }
+
+    match source.and_then(|cause| cause.downcast_ref::<SetupError>()) {
+        Some(SetupError::Origin) => {
+            Failure::Misconfigured("Set a loopback HTTP URL for Paperclip.")
+        }
+        Some(SetupError::Mode | SetupError::Credential) => {
+            Failure::Misconfigured("Check the Paperclip deployment mode and read settings.")
+        }
+        None => Failure::Down,
     }
 }
 

@@ -179,7 +179,18 @@ fn keychain_read_deadline_is_down_but_other_keychain_errors_are_setup_errors() {
 }
 
 #[test]
-fn health_distinguishes_no_reply_unknown_mode_and_refusal() {
+fn health_failure_only_calls_typed_setup_errors_misconfigured() {
+    let invalid_data = invalid("invalid Paperclip response line");
+    assert_eq!(health_failure(&invalid_data).view().0, "down");
+
+    let Err(error) = Client::new("http://127.0.0.1:1", Some("bad\nkey"), None) else {
+        panic!("accepted bad read key");
+    };
+    assert_eq!(health_failure(&error).view().0, "misconfigured");
+}
+
+#[test]
+fn health_distinguishes_no_reply_wrong_endpoint_unknown_mode_and_refusal() {
     let scratch = TempDir::new();
     let state = scratch.path();
     let clock = Clock {
@@ -190,12 +201,17 @@ fn health_distinguishes_no_reply_unknown_mode_and_refusal() {
     for (reply, expected, reason) in [
         (None, "down", "Paperclip does not answer"),
         (
-            Some((200, json!({"deploymentMode":"unknown"}))),
+            Some((200, "<html>Not Paperclip</html>")),
             "misconfigured",
             "Check the Paperclip deployment mode and read settings.",
         ),
         (
-            Some((403, json!({"error":"private"}))),
+            Some((200, r#"{"deploymentMode":"unknown"}"#)),
+            "misconfigured",
+            "Check the Paperclip deployment mode and read settings.",
+        ),
+        (
+            Some((403, r#"{"error":"private"}"#)),
             "refused",
             "Paperclip refused the read",
         ),
@@ -213,7 +229,6 @@ fn health_distinguishes_no_reply_unknown_mode_and_refusal() {
         let board = thread::spawn(move || {
             let mut stream = accept(&listener, "/api/health");
             if let Some((status, body)) = reply {
-                let body = body.to_string();
                 write!(stream, "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
             }
         });
