@@ -35,9 +35,10 @@ The page asks again every 5 s while it is open.
   serve started), `not_set_up` (no `paperclip_api_url`), or `misconfigured` (setup cannot be used).
   Invalid config, a non-loopback URL, a missing read key, or a 2xx health reply without valid
   Paperclip JSON or a known mode gives `misconfigured` with a reason in `last_error`. A non-2xx
-  health reply other than 401 or 403, a non-HTTP reply, or a closed connection gives `down`.
-  If the shared deadline expires while reading Keychain, the state is `down`. Other Keychain
-  read errors give `misconfigured`. The last good read time is null before the first good read.
+  health reply other than 401 or 403, a non-HTTP reply, a refused connection, or a closed
+  connection gives `down`. The state is also `down` when the shared deadline expires before
+  the health request, a tree read, or the Keychain read completes. Other Keychain read errors
+  give `misconfigured`. The last good read time is null before the first good read.
   A failure keeps old trees with their own read times. When the shared deadline expires,
   completed trees are fresh and the remaining cached trees are stale.
 - **Paperclip reads.** serve reads Paperclip only through the library's reader, only at the loopback
