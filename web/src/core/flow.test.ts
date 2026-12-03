@@ -28,7 +28,7 @@ it("links an open blocker in Needs you with the task that waits on it", () => {
   };
   const blockers = flowBlockers({ ...empty, needs: [need], trees: [{
     parent_issue_id: "lead", issue_key: "EX-40", title: "Repair import", paperclip_url: null,
-    lead_run_id: "lead-run", lead_result: { kind: "made", tasks: 1, limit: 12, reason: null },
+    lead_result: { kind: "made", tasks: 1, limit: 12, reason: null },
     read_unix_secs: 355, stale: false, truncated: false,
     children: [{ issue_id: "child", issue_key: "EX-42", title: "Check retries", status: "todo",
       blocked_by: [

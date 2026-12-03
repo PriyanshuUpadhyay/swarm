@@ -106,11 +106,13 @@ export function Notices({ notices, readError, busy, turnOn }: {
         {detail !== undefined ? <strong className={failed ? "text-failed" : undefined}>{title}</strong> : title}
         {detail}
       </Notice>)}
+
       {paperclip && <div className="text-xs text-muted-foreground">
         <p><span className={paperclipFailed ? "text-failed" : undefined}>{health}</span></p>
         {paperclip.error && <p>{paperclip.error}</p>}
         {paperclip.ageSince !== null && <p className={noticeAge}>Last good read <ReadTime seconds={paperclip.ageSince} /></p>}
       </div>}
+
       {sources.length > 0 && <ul className="flex min-w-0 flex-wrap gap-2" aria-label="Sources">
         {sources.map((source) => <li key={source.name} className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground [overflow-wrap:anywhere]">
           {sourceName(source.name)} · {words(source.state)}

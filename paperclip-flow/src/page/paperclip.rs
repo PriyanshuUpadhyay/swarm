@@ -167,6 +167,7 @@ fn settings(state: &Path) -> Result<Option<Scope>, Failure> {
 
 fn parent_ids<'a>(snapshot: &'a Value, project: &str) -> Vec<&'a str> {
     let mut seen = HashSet::new();
+
     snapshot["runs"]
         .as_array()
         .into_iter()
@@ -216,6 +217,7 @@ fn read_board(
         .ok_or(Failure::Misconfigured(
             "Set the Paperclip read key in Keychain.",
         ))?;
+
     let mut trees = Vec::with_capacity(parents.len());
     for &parent in parents {
         let tree = match read_tree(&client, project, parent, clock, deadline) {
@@ -234,6 +236,7 @@ fn read_board(
         };
         trees.push((parent.to_owned(), tree));
     }
+
     Ok((trees, None))
 }
 
@@ -248,7 +251,12 @@ fn health_failure(error: &io::Error) -> Failure {
         Failure::Misconfigured("Set a loopback HTTP URL for Paperclip.")
     } else if source.is_some_and(|cause| cause.is::<KeychainReadError>()) {
         Failure::Misconfigured("Could not read the Paperclip key from Keychain.")
-    } else if error.kind() == io::ErrorKind::InvalidData {
+    } else if source.is_some_and(|cause| {
+        matches!(
+            cause.downcast_ref::<SetupError>(),
+            Some(SetupError::Mode | SetupError::Credential)
+        )
+    }) {
         Failure::Misconfigured("Check the Paperclip deployment mode and read settings.")
     } else {
         Failure::Down
@@ -367,6 +375,7 @@ fn child_view(item: &Value, id: &str) -> io::Result<Value> {
     let blockers = item["blockedBy"]
         .as_array()
         .ok_or_else(|| invalid("invalid Paperclip blockers"))?;
+
     let blocked_by = blockers
         .iter()
         .map(|blocker| {
@@ -377,6 +386,7 @@ fn child_view(item: &Value, id: &str) -> io::Result<Value> {
             }))
         })
         .collect::<io::Result<Vec<_>>>()?;
+
     Ok(json!({
         "issue_id": id, "issue_key": title_field(item, "identifier")?,
         "title": title_field(item, "title")?, "status": title_field(item, "status")?,

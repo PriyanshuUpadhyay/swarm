@@ -47,7 +47,6 @@ export type FlowTree = {
   issue_key: string;
   title: string;
   paperclip_url: string | null;
-  lead_run_id: string | null;
   lead_result: {
     kind: "working" | "made" | "incomplete" | "no_task" | "limit_reached";
     tasks: number;
@@ -214,6 +213,7 @@ export function flowNotices(snapshot: FlowSnapshot) {
         ageSince: paperclip.last_good_read_unix_secs,
         error: paperclip.state === "misconfigured" ? paperclip.last_error : null,
       },
+
       missingRuns: unavailable.some((part) => part.startsWith("run:")),
       missingTrees: unavailable.filter((part) => part.startsWith("tree:")),
       stopped: stopped && {
@@ -222,6 +222,7 @@ export function flowNotices(snapshot: FlowSnapshot) {
         ignored: snapshot.events === null ? null : snapshot.ignored_while_stopped,
       },
       late: late && { state: late.state, ageSince: late.last_check_unix_secs },
+
       sources: sources.map(({ name, state }) => ({ name, state })),
       down: sources.filter((source) => source.state === "down" || source.state === "token_refused").map(({ name, state, since_unix_secs, last_error }) => ({
         name, state, ageSince: since_unix_secs, error: last_error || null,

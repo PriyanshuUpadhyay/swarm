@@ -76,6 +76,7 @@ pub(super) fn start(
         token,
         assets,
         dev_origin,
+
         hub: Mutex::new(Hub {
             version: 1,
             agents: json!({}),
@@ -86,6 +87,7 @@ pub(super) fn start(
             starts_done: VecDeque::new(),
             starts_running: HashSet::new(),
         }),
+
         directories: Mutex::new(HashMap::new()),
         stopped: AtomicBool::new(false),
         cli: std::env::current_exe()?,
@@ -139,6 +141,7 @@ pub(super) fn start(
                 }
             }
         });
+
         // ADR 0135: an agent asks to land its task with a file, and the server merges it, because
         // the agent's sandbox cannot write main. A request waits for the next pass.
         let landing_root = app.root.clone();
@@ -153,6 +156,7 @@ pub(super) fn start(
                         .await;
             }
         });
+
         use std::future::IntoFuture;
         tokio::select! {
             result = axum::serve(listener, router(app.clone())).into_future() => result,
@@ -160,6 +164,7 @@ pub(super) fn start(
             _ = interrupt.recv() => Ok(()),
         }
     });
+
     app.stopped.store(true, Ordering::Relaxed);
     crate::cli::spawn_trust_cleanup(&app.root, "ui-exit");
     result?;

@@ -14,15 +14,16 @@ const nextFlowRead = (page: Page) => page.waitForResponse((response) => new URL(
 test("Flow keeps the task tree and last good read when Paperclip stops answering", async ({ page }) => {
   const { url } = await setupFlow(page, true);
   const read = 1796212800;
+  const longTitle = "NoBreak".repeat(30);
 
   const tree: FlowTree = {
-    parent_issue_id: "issue-working", issue_key: "EX-11", title: "Repair import", paperclip_url: null,
-    lead_run_id: null, lead_result: { kind: "incomplete", tasks: 2, limit: 12, reason: null },
+    parent_issue_id: "issue-working", issue_key: "EX-11", title: `Parent ${longTitle}`, paperclip_url: null,
+    lead_result: { kind: "incomplete", tasks: 2, limit: 12, reason: null },
     read_unix_secs: read, stale: false, truncated: true,
     children: [
       { issue_id: "issue-failed", issue_key: "EX-12", title: "Restore cursor", status: "blocked",
         blocked_by: [], run_id: "run-failed", paperclip_url: null },
-      { issue_id: "issue-next", issue_key: "EX-16", title: "Test retries", status: "todo",
+      { issue_id: "issue-next", issue_key: "EX-16", title: `Test retries ${longTitle}`, status: "todo",
         blocked_by: [
           { issue_id: "issue-failed", issue_key: "EX-12", status: "blocked" },
           { issue_id: "cancelled-uuid", issue_key: "EX-17", status: "cancelled" },
@@ -33,6 +34,7 @@ test("Flow keeps the task tree and last good read when Paperclip stops answering
 
   let paperclip: FlowSnapshot["paperclip"]["state"] = "ok";
   const setupError = "Check the Flow config.json file.";
+
   await page.route("**/api/flow", async (route) => {
     const response = await route.fetch();
     const snapshot: FlowSnapshot = await response.json();
@@ -48,17 +50,20 @@ test("Flow keeps the task tree and last good read when Paperclip stops answering
     } });
   });
 
+  await page.setViewportSize({ width: 375, height: 812 });
   await page.goto(`${url.origin}/flow${url.hash}`);
   await expect(page.getByText("Paperclip answers", { exact: true })).toBeVisible();
   const trees = page.getByRole("region", { name: "Task trees" });
   await trees.getByText("Tree incomplete · after 2 tasks", { exact: true }).click({ timeout: 2_000 });
   const tasks = trees.getByRole("region", { name: "Task tree" });
+
   await expect(tasks.getByText("EX-12 · needs you")).toBeVisible();
   await expect(tasks.getByText(/EX-17 · blocker cancelled/)).toBeVisible();
   await expect(tasks).not.toContainText(/EX-18|cancelled-uuid/);
   await expect(tasks).toContainText("From Linear · EX-11 · created by Kim");
   await expect(tasks).toContainText("This list is not complete.");
   await expect(page.getByRole("list", { name: "Open entries" })).toContainText("1 task waits on this");
+  await expect.poll(() => trees.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
   const childRun = tasks.getByRole("link", { name: "Run run-failed" });
   await expect(childRun).toHaveAttribute("href", "#flow-run-run-failed");
   await expect(page.locator("#flow-run-run-failed")).toContainText("EX-12");

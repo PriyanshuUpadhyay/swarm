@@ -20,17 +20,20 @@ export function TaskTree({ tree, blockers, event }: {
   tree: FlowTree; blockers: FlowBlockers; event?: FlowEvent;
 }) {
   const source = event && sourceName(event.source);
-  return <li>
+
+  return <li className="min-w-0 [overflow-wrap:anywhere]">
     <details>
       <summary className={`cursor-pointer px-3 py-2.5 hover:bg-hover ${focusRing}`}>
         <code className={dataText}>{tree.issue_key}</code> <strong>{tree.title}</strong>
         <span className="ml-2 text-muted-foreground">{leadText(tree.lead_result)}</span>
       </summary>
+
       <section aria-label="Task tree" className="border-t border-border">
         <header className={sectionHead}>
           <Count value={tree.children.length + 1} />
           <span className="text-xs text-muted-foreground">{tree.stale ? "Last saved tree · as of " : "As of "}<ReadTime seconds={tree.read_unix_secs} /></span>
         </header>
+
         <div className="px-3 pb-2">
           {source && <p className="text-xs text-muted-foreground">From {source}{event?.item_key && ` · ${event.item_key}`}{event?.action && ` · ${event.action}`}{event?.sender && ` by ${event.sender}`}</p>}
           {tree.paperclip_url && <PaperclipLink href={tree.paperclip_url} />}
@@ -49,9 +52,10 @@ function Child({ child, blockers }: { child: FlowChild; blockers: FlowBlockers }
 
   return <li className="py-2">
     <div className="flex flex-wrap items-baseline justify-between gap-x-2">
-      <span><code className={dataText}>{child.issue_key}</code> {child.title}</span>
+      <span className="min-w-0"><code className={dataText}>{child.issue_key}</code> {child.title}</span>
       <span className="text-xs text-muted-foreground">{child.status.replaceAll("_", " ")}</span>
     </div>
+
     {waiting.length > 0 && <p className="mt-1 text-xs text-muted-foreground">
       Waiting on {waiting.map(({ issue_id, issue_key, status }, i) => <span key={issue_id}>{i > 0 && ", "}
         <span className={blockers.needs.has(issue_id) ? "text-waiting" : undefined}>
@@ -59,6 +63,7 @@ function Child({ child, blockers }: { child: FlowChild; blockers: FlowBlockers }
         </span>
       </span>)}
     </p>}
+
     <div className="flex flex-wrap items-center gap-2 empty:hidden">
       {child.run_id && <a className="text-xs underline" href={`#flow-run-${encodeURIComponent(child.run_id)}`}>Run {child.run_id}</a>}
       {child.paperclip_url && <PaperclipLink href={child.paperclip_url} />}

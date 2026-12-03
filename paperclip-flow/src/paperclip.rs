@@ -93,6 +93,7 @@ impl std::error::Error for HttpStatus {}
 pub(crate) enum SetupError {
     Origin,
     Mode,
+    Credential,
 }
 
 impl fmt::Display for SetupError {
@@ -100,6 +101,7 @@ impl fmt::Display for SetupError {
         f.write_str(match self {
             Self::Origin => "Paperclip URL must be a plain loopback HTTP origin",
             Self::Mode => "Paperclip deployment mode unavailable",
+            Self::Credential => "invalid Paperclip credential or run header",
         })
     }
 }
@@ -130,7 +132,10 @@ impl Client {
             .chain(run_id)
             .any(|value| !header_value(value))
         {
-            return Err(invalid("invalid Paperclip credential or run header"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                SetupError::Credential,
+            ));
         }
 
         Ok(Self {
@@ -518,13 +523,16 @@ fn read_chunks(reader: &mut impl BufRead, body: &mut Vec<u8>) -> io::Result<()> 
 
 fn line(reader: &mut impl BufRead) -> io::Result<String> {
     let mut line = String::new();
-    reader.take(8192).read_line(&mut line).map_err(|error| {
+    let size = reader.take(8192).read_line(&mut line).map_err(|error| {
         if error.kind() == io::ErrorKind::InvalidData {
             invalid("could not read Paperclip response header")
         } else {
             error
         }
     })?;
+    if size == 0 {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
     line.truncate(
         line.strip_suffix("\r\n")
             .ok_or_else(|| invalid("invalid Paperclip response line"))?

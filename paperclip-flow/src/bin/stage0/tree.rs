@@ -62,7 +62,7 @@ pub(super) fn run(f: &Fixture) -> Result<()> {
     let before = children(&f.board, f.company_id(), &parent)?;
     check(
         before.len() == limit,
-        "interrupted lead did not leave two children",
+        "interrupted lead did not leave the expected number of children",
     )?;
 
     patch(f, &parent, json!({"status": issue::TODO}))?;
@@ -79,13 +79,15 @@ pub(super) fn run(f: &Fixture) -> Result<()> {
                 .iter()
                 .zip(&after)
                 .all(|(old, new)| old["id"] == new["id"]),
-        "lead restart did not preserve the two children and add only the missing child",
+        "lead restart did not preserve the existing children and add only the missing child",
     )?;
     check(
         after.iter().all(|child| child["projectId"] == project),
         "child did not inherit the Flow project",
     )?;
-    log("restart kept the first two child IDs and added one child")?;
+    log(format!(
+        "restart kept the first {limit} child IDs and added one child"
+    ))?;
 
     let document = crate::get(
         &f.board,
@@ -140,14 +142,15 @@ pub(super) fn run(f: &Fixture) -> Result<()> {
         f,
         &text(&grandchild, "id")?,
         &runner,
-        "task is a child of a child",
+        needs::TREE_DEPTH_CAUSE,
     )
 }
 
 pub(super) fn lead(client: &Client, scratch: &Path, parent: &str) -> Result<()> {
     let root = client.read_issue_until(parent, Instant::now() + READ_BUDGET)?;
     let company = text(&root, "companyId")?;
-    let project = Config::read(scratch)?.project_id;
+    let config = Config::read(scratch)?;
+    let project = config.project_id;
     let prior = children(client, &company, parent)?;
     log(format!(
         "script lead listed {} existing children before making any",
@@ -155,19 +158,19 @@ pub(super) fn lead(client: &Client, scratch: &Path, parent: &str) -> Result<()> 
     ))?;
 
     if prior.is_empty() {
-        let first = add_child(client, &company, parent, CHILDREN[0], None)?;
-        let second = add_child(
-            client,
-            &company,
-            parent,
-            CHILDREN[1],
-            Some(&text(&first, "id")?),
-        )?;
-        check(
-            first["projectId"] == project && second["projectId"] == project,
-            "children did not inherit the project from parentId",
-        )?;
-        return Err(io::Error::other("scratch interruption after two children"));
+        let mut blocker = None;
+        for &title in CHILDREN.iter().take(config.tree_task_limit as usize) {
+            let child = add_child(client, &company, parent, title, blocker.as_deref())?;
+            check(
+                child["projectId"] == project,
+                "child did not inherit the project from parentId",
+            )?;
+            blocker = Some(text(&child, "id")?);
+        }
+
+        return Err(io::Error::other(
+            "scratch interruption before the last child",
+        ));
     }
 
     for title in CHILDREN {

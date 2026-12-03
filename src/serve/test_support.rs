@@ -193,6 +193,7 @@ impl Fixture {
             token: "test".into(),
             assets: None,
             dev_origin: None,
+
             hub: Mutex::new(Hub {
                 version: 1,
                 agents: json!({}),
@@ -203,6 +204,7 @@ impl Fixture {
                 starts_done: VecDeque::new(),
                 starts_running: HashSet::new(),
             }),
+
             directories: Mutex::new(HashMap::new()),
             stopped: AtomicBool::new(false),
             cli: dir.join("action-cli"),
