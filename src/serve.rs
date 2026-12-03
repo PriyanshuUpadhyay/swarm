@@ -56,7 +56,7 @@ fn error_with_retry_after(status: StatusCode, message: &str, retry_after: Durati
 struct Server {
     root: PathBuf,
     #[cfg(test)]
-    flow_clock: Option<paperclip_flow::page::Clock>,
+    flow_clock: Option<Result<paperclip_flow::page::Clock, ()>>,
     sources: source_backend::Sources,
     port: u16,
     /// A `swarm ui` server, which writes its record; only it can restart on a new build.

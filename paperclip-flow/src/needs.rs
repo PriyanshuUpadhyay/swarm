@@ -2,7 +2,7 @@ use crate::{
     invalid,
     lock::{self, STATE_LOCK_WAIT},
     read_json,
-    runfile::{Settlement, later_cmd_start, unix_secs},
+    runfile::{Settlement, SourceStop, later_cmd_start, source_stop, unix_secs},
     write_json,
 };
 use serde_json::{Map, Value, json};
@@ -13,6 +13,17 @@ pub const ENTRY_FILE: &str = "needs-you.json";
 pub const RUN_ID: &str = "run_id";
 pub const PROCESSES_MAY_REMAIN: &str = "processes_may_remain";
 pub const RUN_FILE_UNREADABLE: &str = "run_file_unreadable";
+pub const WAKE_UNKNOWN: &str = "wake_unknown";
+pub const SOURCE_CLOSED: &str = "source_closed";
+
+pub(crate) fn entry_id(run_id: &str, kind: &str) -> String {
+    format!("{run_id}:{kind}")
+}
+
+pub(crate) fn entry_run_id<'a>(id: &'a str, kind: &str) -> Option<&'a str> {
+    let (run, tail) = id.rsplit_once(':')?;
+    (tail == kind).then_some(run)
+}
 
 #[derive(Debug)]
 pub struct Entry {
@@ -33,7 +44,7 @@ pub struct Entry {
 impl Entry {
     pub fn new(issue_id: &str, run_id: &str, kind: &str, cause: &str, at_unix_secs: u64) -> Self {
         Self {
-            id: format!("{run_id}:{kind}"),
+            id: entry_id(run_id, kind),
             kind: kind.into(),
             issue_id: issue_id.into(),
             run_id: run_id.into(),
@@ -48,6 +59,14 @@ impl Entry {
         }
     }
 
+    pub(crate) fn is_wake_unknown(&self) -> bool {
+        self.kind == WAKE_UNKNOWN
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.handled_unix_secs.is_none() && self.newer_run_id.is_none()
+    }
+
     fn can_link_newer(&self) -> bool {
         self.newer_run_id.is_none()
             && !matches!(
@@ -57,7 +76,7 @@ impl Entry {
     }
 
     fn validate(&self) -> io::Result<()> {
-        if self.id != format!("{}:{}", self.run_id, self.kind) {
+        if self.id != entry_id(&self.run_id, &self.kind) {
             return Err(invalid("invalid needs-you entry ID"));
         }
         Ok(())
@@ -173,6 +192,8 @@ pub(crate) fn upsert_until(state: &Path, mut entry: Entry, deadline: Instant) ->
 pub enum HandledError {
     NotFound,
     Superseded,
+    WakeUnknown,
+    StopClaimed,
     LockTimeout,
     Io(io::Error),
 }
@@ -182,6 +203,8 @@ impl fmt::Display for HandledError {
         match self {
             Self::NotFound => f.write_str("needs-you entry not found"),
             Self::Superseded => f.write_str("a newer run supersedes this entry"),
+            Self::WakeUnknown => f.write_str("only Resolve closes an unknown wake"),
+            Self::StopClaimed => f.write_str("a stop is already claimed for this run"),
             Self::LockTimeout => f.write_str("needs-you lock timed out"),
             Self::Io(error) => error.fmt(f),
         }
@@ -205,19 +228,102 @@ pub fn set_handled(state: &Path, id: &str, handled: bool, now: u64) -> Result<()
             HandledError::Io(error)
         }
     })?;
+
     let mut entries = read_entries(state).map_err(HandledError::Io)?;
     let entry = entries
         .iter_mut()
         .find(|entry| entry.id == id)
         .ok_or(HandledError::NotFound)?;
+
+    if entry.is_wake_unknown() {
+        return Err(HandledError::WakeUnknown);
+    }
     if !handled && entry.newer_run_id.is_some() {
         return Err(HandledError::Superseded);
     }
+
+    if handled
+        && entry.is_open()
+        && entry.kind == SOURCE_CLOSED
+        && source_stop(state, &entry.run_id).map_err(HandledError::Io)? == SourceStop::Pending
+    {
+        return Err(HandledError::StopClaimed);
+    }
+
     if handled != entry.handled_unix_secs.is_some() {
         entry.handled_unix_secs = handled.then_some(now);
         write_entries(state, entries).map_err(HandledError::Io)?;
     }
     Ok(())
+}
+
+pub(crate) fn has_open_wake(state: &Path, id: &str) -> io::Result<bool> {
+    Ok(read_entries(state)?
+        .iter()
+        .any(|entry| entry.id == id && entry.is_wake_unknown() && entry.is_open()))
+}
+
+#[cfg(feature = "receiver")]
+pub(crate) fn complete_wakes(
+    state: &Path,
+    ids: &std::collections::HashSet<String>,
+    deadline: Instant,
+) -> io::Result<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+
+    let _lock = lock_state(state, deadline)?;
+    let mut entries = read_entries(state)?;
+    let handled = unix_secs();
+    let mut changed = false;
+    for entry in &mut entries {
+        if entry.is_wake_unknown() && ids.contains(&entry.id) && entry.handled_unix_secs.is_none() {
+            entry.handled_unix_secs = Some(handled);
+            changed = true;
+        }
+    }
+
+    if changed {
+        write_entries(state, entries)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn answer_source_closed(
+    state: &Path,
+    run_id: &str,
+    claim: impl FnOnce() -> io::Result<bool>,
+    stop: impl FnOnce(bool) -> bool,
+) -> io::Result<Option<bool>> {
+    let (id, already_claimed) = {
+        let _lock = lock_state(state, Instant::now() + STATE_LOCK_WAIT)?;
+        let entries = read_entries(state)?;
+        let Some(entry) = entries
+            .into_iter()
+            .find(|entry| entry.run_id == run_id && entry.kind == SOURCE_CLOSED && entry.is_open())
+        else {
+            return Ok(None);
+        };
+
+        // Serialize the claim with Keep working. Do not hold the Needs-you lock during signaling.
+        (entry.id, claim()?)
+    };
+
+    if !stop(already_claimed) {
+        return Ok(Some(false));
+    }
+
+    let _lock = lock_state(state, Instant::now() + STATE_LOCK_WAIT)?;
+    let mut entries = read_entries(state)?;
+    if let Some(entry) = entries
+        .iter_mut()
+        .find(|entry| entry.id == id && entry.is_open())
+    {
+        entry.handled_unix_secs = Some(unix_secs());
+        write_entries(state, entries)?;
+    }
+    Ok(Some(true))
 }
 
 pub fn link_newer(state: &Path, issue_id: &str, run_id: &str) -> io::Result<usize> {
@@ -263,7 +369,7 @@ pub fn settlement_entry(
     entry
 }
 
-fn lock_state(state: &Path, deadline: Instant) -> io::Result<fs::File> {
+pub(crate) fn lock_state(state: &Path, deadline: Instant) -> io::Result<fs::File> {
     fs::create_dir_all(state)?;
     lock::exclusive(&state.join(LOCK_FILE), deadline)
 }
@@ -292,6 +398,66 @@ pub fn list(state: &Path) -> io::Result<Vec<Value>> {
 mod tests {
     use super::*;
     use std::{sync::mpsc, thread, time::Duration};
+
+    #[test]
+    fn source_closure_does_not_hold_needs_lock_while_stopping() {
+        let scratch = crate::test_support::TempDir::new();
+        let state = scratch.path();
+        upsert(
+            state,
+            Entry::new("issue", "run", SOURCE_CLOSED, "closed", 1),
+        )
+        .unwrap();
+
+        assert_eq!(
+            answer_source_closed(
+                state,
+                "run",
+                || Ok(false),
+                |_| {
+                    let lock = std::fs::File::options()
+                        .read(true)
+                        .write(true)
+                        .open(state.join("needs-you.lock"))
+                        .unwrap();
+
+                    assert!(
+                        lock.try_lock().is_ok(),
+                        "Needs-you is locked while stopping"
+                    );
+                    false
+                }
+            )
+            .unwrap(),
+            Some(false),
+        );
+    }
+
+    #[cfg(feature = "receiver")]
+    #[test]
+    fn complete_wakes_closes_the_batch_without_changing_other_entries() {
+        let scratch = crate::test_support::TempDir::new();
+        let state = scratch.path();
+        for delivery in ["linear:a", "linear:b", "linear:c"] {
+            upsert(
+                state,
+                Entry::new("", delivery, WAKE_UNKNOWN, "unconfirmed", 1),
+            )
+            .unwrap();
+        }
+
+        let batch = ["linear:a", "linear:b"].map(|delivery| entry_id(delivery, WAKE_UNKNOWN));
+        let ids = batch.into_iter().collect();
+        complete_wakes(state, &ids, Instant::now() + STATE_LOCK_WAIT).unwrap();
+
+        let entries = read_entries(state).unwrap();
+        assert_eq!(entries.iter().filter(|entry| !entry.is_open()).count(), 2);
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry.run_id == "linear:c" && entry.is_open())
+        );
+    }
 
     #[test]
     fn needs_upsert_times_out_with_lock_held() {

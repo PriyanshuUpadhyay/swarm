@@ -497,10 +497,8 @@ mod tests {
             .observe_exit(&path, &state.0, "run", &mut reported_stop_claim_error)
             .unwrap();
 
-        let claims = state.0.join(runfile::STOP_CLAIMS_DIR);
-        std::fs::create_dir(&claims).unwrap();
-        std::fs::write(claims.join("run.json"), r#"{"at_unix_secs":1}"#).unwrap();
         let guard = LockedRun::acquire(path).unwrap();
+        guard.claim_stop(&state.0, "run").unwrap();
         let mut result = Settlement::new(Outcome::Done, "finished");
         result.publish_result = Some(describe_exit(status));
 

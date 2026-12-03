@@ -1,0 +1,109 @@
+# Flow state: the page API in `swarm serve`
+
+Part of the Flow state contract. [`../STATE.md`](../STATE.md) owns the rules for all files and the file table.
+
+## `GET /api/flow`
+
+The page asks again every 5 s while it is open.
+
+```json
+{
+  "version": 1,
+  "now_unix_secs": 1796150325,
+  "day_start_unix_secs": 1796108400,
+  "config": {"repo": "thine/thine-app", "base_branch": "develop", "paperclip_web_url": "http://127.0.0.1:3100",
+             "tree_task_limit": 12},
+  "stopped": null,
+  "paperclip": {"state": "ok", "last_good_read_unix_secs": 1796150322, "last_error": null},
+  "trees": [],
+  "ignored_while_stopped": 0,
+  "watchdog": {"last_check_unix_secs": 1796150320, "tick_secs": 15, "state": "ok"},
+  "sources": [{"name": "linear", "state": "listening", "since_unix_secs": 1796150000,
+               "last_event_unix_secs": 1796150300, "last_error": null}],
+  "runs": [],
+  "needs": [],
+  "events": [],
+  "unavailable": []
+}
+```
+
+- `day_start_unix_secs` is the start of the server's local day, so "today" is the server's day.
+- `config` is null when `config.json` is missing: the "not set up" state of F1.
+- `stopped` is `{"at_unix_secs", "paperclip_paused"}` or null. `ignored_while_stopped` counts
+  `ignored_stopped` events since then.
+- `paperclip.state` is `ok`, `down` (no answer in time), `refused` (401 or 403), `no_data` (no good
+  read since serve started), or `not_set_up` (no `paperclip_api_url`). `last_good_read_unix_secs`
+  is null before the first good read. A failed read keeps the last trees with their own read times;
+  it is not "missing".
+- **Paperclip reads.** serve reads Paperclip only through the library's reader, only at the loopback
+  `paperclip_api_url`. In `local_trusted` mode it uses no key; in a mode with sign-in it uses the
+  optional read key (`swarm-flow-read-key`) or shows `refused`. It never uses the board key for a
+  read. serve keeps one in-memory cache: a `GET` refreshes it when it is older than 5 s, with one 2 s
+  deadline for the whole read, for the newest 20 parents. Refreshes at the same time join into one,
+  and a `POST` does not refresh.
+- `trees`: one entry for each parent issue of a shown run, newest first: `parent_issue_id`,
+  `issue_key`, `title`, `paperclip_url`, `lead_run_id`, `lead_result`, `children`, and
+  `read_unix_secs`. `lead_result` is `{"kind", "tasks", "limit", "reason"}`, with `kind` one of
+  `working`, `made`, `incomplete`, `no_task`, `limit_reached`. Each child is `issue_id`,
+  `issue_key`, `title`, `status`, `blocked_by` (issue IDs), `run_id`, and `paperclip_url`.
+- `lead_result.reason` comes from the lead's own result record, never from the issue's last comment,
+  because the wrapper's exit-0 comment is always last. Track F names that record here after its
+  step-0 probe and before its build.
+- `watchdog.state` is `ok`, `stale` (`now - last_check > 3 * tick_secs`), `missing` (no file while
+  an active run file exists), or `no_data` (no file and no active run).
+- `runs`: each working run, each run settled today, and each older run with an open entry, newest
+  first. Fields: `run_id`, `issue_id`, `issue_key`, `issue_title`, `project_id`, `repo`,
+  `base_branch`, `base_commit`, `workspace`, `start_unix_secs`, `cmd_started_unix_secs`,
+  `deadline_unix_secs`, `cost_usd`, `publish_started_unix_secs`, `settled`, and `state` (`working`,
+  or `settled.outcome`), `parent_issue_id`, and `paperclip_url`.
+- `paperclip_url` is `<paperclip_web_url>/<prefix>/issues/<issue_key>`, with `<prefix>` the part of
+  `issue_key` before the last `-`, each segment URL-encoded. It is null when the base is not an
+  `http` or `https` URL or `issue_key` is null.
+- `needs`: all entries with the fields of the `needs-you.json` table in [`runs.md`](runs.md), newest first. A `wake_unknown` entry
+  also has `resolving: true` while its request file exists. An open `source_closed` entry has
+  `stop_claimed: true` once the stop has a claim; the page no longer offers "Keep working".
+  With a settled file for that run, the entry also has `stop_settled: true`, and the page offers
+  "Mark as handled".
+- `events`: the newest line of each of the last 20 deliveries, newest first.
+- `unavailable` names each part that could not be read, for example `"sources"`,
+  `"run:<run_id>"`, `"paperclip"` or `"tree:<issue_id>"`. That part is null or left out; the other
+  parts still show.
+
+## `POST /api/flow/handled`
+
+Body `{"id": "<entry id>", "handled": true}`; `false` is "Undo". The answer is the new snapshot.
+
+- 404: no entry has this `id`. 409 with `code: "superseded"`: Undo on an entry with
+  `newer_run_id`. 409 with `code: "wake_unknown"`: any request on an unknown wake. Only Resolve closes it.
+- "Keep working" on a `source_closed` entry is this call with `true`. It returns 409 once a stop
+  claim exists and the run has not settled (`code: "stop_claimed"`). After settlement,
+  "Mark as handled" uses the same call with `true`.
+- 503: `needs-you.lock` was not free in 10 s. 500: the file could not be read or written. Neither
+  changes the entry, and the page shows no success.
+- A request that changes nothing (already handled) answers 200 and keeps the first time.
+
+## Kill switch and Resolve routes (track E)
+
+Each route runs the library function of the same name and answers with the new snapshot. Like
+the other mutating routes, they pass the serve guard first. 503: a lock was not free in 10 s.
+The server reads the clock before making changes. 500: a clock or state operation failed.
+A Stop 500 or 503 may leave the stop flag set. Repeat Stop to complete the missing work.
+
+- `POST /api/flow/stop`, body `{}`: Stop as in [`runs.md`](runs.md), `stopped.json`. The answer adds `report`
+  (`groups_stopped`, `not_proved` run IDs, `pause`). Invalid configuration returns 500 with
+  `code: "invalid_flow_configuration"`. If the page has no reply in 60 seconds, it reports
+  that it could not confirm the action and reads the snapshot again. It also reads the snapshot
+  after a Stop 503, since part of Stop may have finished.
+- `POST /api/flow/turn-on`, body `{}`: Turn on. If a pause is possible but either company setting
+  is absent, the successful answer includes `report.notice: "Paperclip resume skipped: no company configured"`.
+  502: the Paperclip resume failed, and the flag stays. A call while the flow is not stopped
+  answers 200 and changes nothing.
+- `POST /api/flow/stop-run`, body `{"run_id"}`: "Stop" on a `source_closed` entry. 404: no such
+  working run. 409 includes a `code`: `no_open_source_closure` means there is no open
+  `source_closed` entry, and `stop_not_proved` means the group stop was not verified.
+- `GET /api/flow/resolve?id=<entry id>`: guarded, read-only lookup for the dialog. It returns
+  `{"choice":"no_run"}`, `{"choice":"run_started","routine_run_id","issue_id"}`, or
+  `{"choice":"none","reason"}` if neither is offered. 404: no open `wake_unknown` entry has this ID.
+- `POST /api/flow/resolve`, body `{"id": "<entry id>", "choice": "no_run" | "run_started"}`: writes
+  the request file after checking the offer again. 404: no open `wake_unknown` entry has this `id`. 409: the choice is not offered
+  now (see Resolve in [`receiver.md`](receiver.md)), or the request is stale.

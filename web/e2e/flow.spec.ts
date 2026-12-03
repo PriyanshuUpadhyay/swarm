@@ -1,29 +1,15 @@
 import { expect, test, type Page } from "@playwright/test";
-import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { FlowSnapshot } from "../src/core/flow";
+import { fixtures, makeShotFolder, setupFlow, SHOTS } from "./flow-fixture";
 
-const fixtures = resolve(import.meta.dirname, "../../paperclip-flow/tests/fixtures/state");
-const SHOTS = resolve(import.meta.dirname, "../../tmp/shots");
 const VIEWPORTS = [[1440, 900], [390, 844], [375, 812]];
-
-test.beforeAll(() => {
-  if (process.env.E2E_SHOTS) mkdirSync(SHOTS, { recursive: true });
-});
-
-async function setupFlow(page: Page, paused = false) {
-  const url = new URL(process.env.SWARM_SERVE_URL!);
-  const state = join(process.env.SWARM_E2E_HOME!, ".swarm", "flow");
-  cpSync(fixtures, state, { recursive: true });
-  if (paused) {
-    const start = new Date("2026-12-02T12:00:00Z");
-    await page.clock.install({ time: start });
-    await page.clock.pauseAt(new Date(start.getTime() + 1_000));
-  } else await page.clock.install();
-  return { url, state };
-}
+test.beforeAll(makeShotFolder);
 
 const nextFlowRead = (page: Page) => page.waitForResponse((response) => new URL(response.url()).pathname === "/api/flow");
+
+
 
 test("Flow shows the example state, ignores a stale read after Mark, and supports Undo", async ({ page }) => {
   test.setTimeout(30_000);
@@ -193,7 +179,7 @@ test("Flow announces a new notice without moving a held Mark button", async ({ p
   const before = await mark.boundingBox();
   const priorStatus = await page.getByRole("status").filter({ hasText: "Slack is down" }).elementHandle();
   const stopFile = join(state, "stopped.json");
-  writeFileSync(stopFile, JSON.stringify({ at_unix_secs: Math.floor(Date.now() / 1_000) }));
+  writeFileSync(stopFile, JSON.stringify({ at_unix_secs: Math.floor(Date.now() / 1_000), paperclip_paused: false }));
   try {
     const poll = nextFlowRead(page);
     await page.clock.runFor(5_100);

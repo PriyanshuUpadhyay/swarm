@@ -4,7 +4,7 @@ export type FlowSnapshot = {
   now_unix_secs: number;
   day_start_unix_secs: number;
   config: { repo: string; base_branch: string; paperclip_web_url: string } | null;
-  stopped: { at_unix_secs: number } | null;
+  stopped: { at_unix_secs: number; paperclip_paused: boolean } | null;
   ignored_while_stopped: number;
   watchdog: {
     last_check_unix_secs: number | null;
@@ -68,6 +68,9 @@ export type FlowNeed = {
   at_unix_secs: number;
   handled_unix_secs: number | null;
   newer_run_id: string | null;
+  resolving?: true;
+  stop_claimed?: true;
+  stop_settled?: true;
 };
 
 export type FlowEvent = {
@@ -86,7 +89,35 @@ export type FlowEvent = {
   error: string | null;
 };
 
+export const FLOW_ERROR = {
+  invalidConfiguration: "invalid_flow_configuration",
+  noOpenSourceClosure: "no_open_source_closure",
+  stopNotProved: "stop_not_proved",
+  stopClaimed: "stop_claimed",
+  superseded: "superseded",
+  wakeUnknown: "wake_unknown",
+} as const;
+
+export type FlowErrorCode = (typeof FLOW_ERROR)[keyof typeof FLOW_ERROR];
+
 export type HandledRequest = { id: string; handled: boolean };
+export type ResolveOffer =
+  | { choice: "none"; reason: string }
+  | { choice: "no_run" }
+  | { choice: "run_started"; routine_run_id: string; issue_id: string };
+export type ResolveChoice = Exclude<ResolveOffer["choice"], "none">;
+export type FlowControl =
+  | { kind: "stop" }
+  | { kind: "turn-on" }
+  | { kind: "stop-run"; run_id: string }
+  | { kind: "resolve"; id: string; choice: ResolveChoice };
+export type FlowControlResult = FlowSnapshot & {
+  report?: {
+    groups_stopped: string[];
+    not_proved: string[];
+    pause: "paused" | "sent_unconfirmed" | "not_sent" | "failed";
+  } | { notice: string };
+};
 
 export const isOpenNeed = (need: FlowNeed) => need.handled_unix_secs === null && need.newer_run_id === null;
 export const flowCount = (count: number) => count.toLocaleString("en-US");
@@ -97,7 +128,8 @@ function sameOrder<T>(a: T[] | null, b: T[] | null, same: (x: T, y: T) => boolea
 
 function changesRows(before: FlowSnapshot, after: FlowSnapshot) {
   return !sameOrder(before.runs, after.runs, (a, b) => a.run_id === b.run_id)
-    || !sameOrder(before.needs, after.needs, (a, b) => a.id === b.id && isOpenNeed(a) === isOpenNeed(b))
+    || !sameOrder(before.needs, after.needs, (a, b) => a.id === b.id && isOpenNeed(a) === isOpenNeed(b)
+      && a.stop_claimed === b.stop_claimed && a.stop_settled === b.stop_settled)
     || !sameOrder(before.events, after.events, (a, b) => a.source === b.source && a.delivery_id === b.delivery_id && a.at_unix_secs === b.at_unix_secs);
 }
 
@@ -113,7 +145,11 @@ export function flowNotices(snapshot: FlowSnapshot) {
       noConfig: !config && !unavailable.includes("config"),
       local: unavailable.filter((part) => part !== "needs" && part !== "runs" && part !== "events" && !part.startsWith("run:")),
       missingRuns: unavailable.some((part) => part.startsWith("run:")),
-      stopped: stopped && { ageSince: stopped.at_unix_secs, ignored: snapshot.events === null ? null : snapshot.ignored_while_stopped },
+      stopped: stopped && {
+        ageSince: stopped.at_unix_secs,
+        paperclipPaused: stopped.paperclip_paused,
+        ignored: snapshot.events === null ? null : snapshot.ignored_while_stopped,
+      },
       late: late && { state: late.state, ageSince: late.last_check_unix_secs },
       sources: sources.map(({ name, state }) => ({ name, state })),
       down: sources.filter((source) => source.state === "down" || source.state === "token_refused").map(({ name, state, since_unix_secs, last_error }) => ({

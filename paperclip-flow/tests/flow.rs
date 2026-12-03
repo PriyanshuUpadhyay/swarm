@@ -17,6 +17,10 @@ use std::{
 
 mod common;
 
+#[path = "flow/kill_switch.rs"]
+mod kill_switch;
+#[path = "flow/resolve.rs"]
+mod resolve;
 #[path = "flow/watchdog_identity.rs"]
 mod watchdog_identity;
 #[path = "flow/wrapper.rs"]
@@ -41,6 +45,13 @@ struct State(TempDir);
 impl State {
     fn new() -> Self {
         Self(TempDir::new())
+    }
+
+    fn set_config(&self, set: impl FnOnce(&mut Value)) {
+        let path = self.path().join("config.json");
+        let mut config = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        set(&mut config);
+        fs::write(path, config.to_string()).unwrap();
     }
 
     fn configured() -> Self {
@@ -97,16 +108,22 @@ impl Api {
             let deadline = Instant::now() + Duration::from_secs(10);
             (0..count)
                 .map(|_| {
-                    let (mut stream, _) = until(deadline, || listener.accept().ok());
-                    stream.set_nonblocking(false).unwrap();
-                    serve_request(&mut stream, reject)
+                    let (mut stream, request) = accept_request(&listener, deadline);
+                    serve_request(&mut stream, request, reject)
                 })
                 .collect()
         })
     }
 }
 
-fn serve_request(stream: &mut TcpStream, reject_patch: bool) -> Request {
+fn accept_request(listener: &TcpListener, deadline: Instant) -> (TcpStream, Request) {
+    let (mut stream, _) = until(deadline, || listener.accept().ok());
+    stream.set_nonblocking(false).unwrap();
+    let request = read_request(&mut stream);
+    (stream, request)
+}
+
+fn read_request(stream: &mut TcpStream) -> Request {
     stream
         .set_read_timeout(Some(Duration::from_secs(1)))
         .unwrap();
@@ -134,7 +151,16 @@ fn serve_request(stream: &mut TcpStream, reject_patch: bool) -> Request {
         serde_json::from_slice(&body).unwrap()
     };
 
+    Request {
+        line: line.trim_end().into(),
+        body,
+    }
+}
+
+fn serve_request(stream: &mut TcpStream, request: Request, reject_patch: bool) -> Request {
+    let Request { line, body } = &request;
     let descriptor = &body[issue::UNBLOCK_DESCRIPTOR];
+
     let status = if (reject_patch && line.starts_with("PATCH "))
         || line.contains(&format!("/{RUN_READ_FAILS} "))
         || line.contains(&format!("/{UNREADABLE_ISSUE} "))
@@ -161,17 +187,17 @@ fn serve_request(stream: &mut TcpStream, reject_patch: bool) -> Request {
     }
     .to_string();
 
+    send_response(stream, status, &response);
+    request
+}
+
+fn send_response(stream: &mut TcpStream, status: &str, response: &str) {
     write!(
-        reader.get_mut(),
+        stream,
         "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
         response.len()
     )
     .unwrap();
-
-    Request {
-        line: line.trim_end().into(),
-        body,
-    }
 }
 
 fn until<T>(deadline: Instant, mut check: impl FnMut() -> Option<T>) -> T {

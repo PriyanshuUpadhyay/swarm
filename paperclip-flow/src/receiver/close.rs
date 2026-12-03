@@ -5,7 +5,7 @@ use crate::{
 };
 use serde_json::Value;
 use std::{
-    fs, io,
+    io,
     path::{Path, PathBuf},
 };
 use tokio::time::Instant;
@@ -21,18 +21,9 @@ pub(super) fn note(state: &Path, issue: &str, event: &Event, deadline: Instant) 
         _ => return Ok(()),
     };
 
-    let runs = match fs::read_dir(runfile::dir(state)) {
-        Ok(runs) => runs,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
-    };
-
     let mut newest: Option<(u64, PathBuf)> = None;
-    for path in runs {
-        let path = path?.path();
-        if !runfile::is_active(&path) {
-            continue;
-        }
+    for path in runfile::scan(state, false)? {
+        let path = path?;
         if let Some((start, _)) = working_run(&path, issue)?
             && newest
                 .as_ref()
@@ -56,7 +47,7 @@ pub(super) fn note(state: &Path, issue: &str, event: &Event, deadline: Instant) 
         let mut entry = needs::Entry::new(
             &run.issue_id,
             &run.run_id,
-            "source_closed",
+            needs::SOURCE_CLOSED,
             cause,
             event.at_unix_secs,
         );

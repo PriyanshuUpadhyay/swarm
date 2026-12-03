@@ -1,8 +1,12 @@
 use paperclip_flow::{
-    cli::{AGENT_ID, API_URL, FREE, LIST, ONCE, RUN, STATE_DIR, TICK_SECS, is_help},
+    cli::{
+        AGENT_ID, API_URL, FREE, LIST, ONCE, RESOLVE, RUN, STATE_DIR, STOP, TICK_SECS, TURN_ON,
+        is_help,
+    },
     group::{self, StopError},
-    needs,
+    killswitch, needs,
     paperclip::{BOARD_KEY_ENV, Client, path_id},
+    resolve::{self, Choice},
     runfile::{self, LockedRun, Outcome, Settlement, field, unix_secs},
 };
 use std::{
@@ -28,6 +32,13 @@ enum Action {
     Run(Duration),
     Once,
     List,
+    Stop,
+    TurnOn,
+    Resolve {
+        source: String,
+        delivery_id: String,
+        choice: Choice,
+    },
     Free {
         issue: String,
         api_url: String,
@@ -56,8 +67,13 @@ fn main() -> ExitCode {
 }
 
 fn usage() -> String {
+    let choices = Choice::WIRE_NAMES
+        .iter()
+        .map(|word| word.replace('_', "-"))
+        .collect::<Vec<_>>()
+        .join(" | ");
     format!(
-        "usage: flow-watchdog {STATE_DIR} DIR <{RUN} [{TICK_SECS} N] | {ONCE} | {LIST} | {FREE} ISSUE_ID {API_URL} URL {AGENT_ID} ID>"
+        "usage: flow-watchdog {STATE_DIR} DIR <{RUN} [{TICK_SECS} N] | {ONCE} | {LIST} | {STOP} | {TURN_ON} | {RESOLVE} SOURCE DELIVERY_ID ({choices}) | {FREE} ISSUE_ID {API_URL} URL {AGENT_ID} ID>"
     )
 }
 
@@ -80,8 +96,17 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Option<(PathBuf, Action)> 
             }
             Action::Run(Duration::from_secs(seconds))
         }
+
         ONCE => Action::Once,
         LIST => Action::List,
+        STOP => Action::Stop,
+        TURN_ON => Action::TurnOn,
+        RESOLVE => Action::Resolve {
+            source: args.next()?.into_string().ok()?,
+            delivery_id: args.next()?.into_string().ok()?,
+            choice: Choice::from_cli(args.next()?.to_str()?)?,
+        },
+
         FREE => {
             let issue = args.next()?.into_string().ok()?;
             let (mut api_url, mut agent) = (None, None);
@@ -117,6 +142,24 @@ fn run(state: &Path, action: Action) -> io::Result<()> {
         },
 
         Action::Once => once(state, TICK_DEFAULT_SECS),
+        Action::Stop => {
+            println!("{}", killswitch::stop(state)?.to_json());
+            Ok(())
+        }
+
+        Action::TurnOn => {
+            if let Some(notice) = killswitch::turn_on(state).map_err(io::Error::other)? {
+                println!("{notice}");
+            }
+            Ok(())
+        }
+        Action::Resolve {
+            source,
+            delivery_id,
+            choice,
+        } => resolve::request_delivery(state, &source, &delivery_id, choice)
+            .map_err(io::Error::other),
+
         Action::List => {
             for entry in needs::list(state)? {
                 println!("{entry}");
@@ -150,23 +193,9 @@ fn once(state: &Path, tick_secs: u64) -> io::Result<()> {
 }
 
 fn scan(state: &Path) -> io::Result<()> {
-    let entries = match fs::read_dir(runfile::dir(state)) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
-    };
-
     let mut result = Ok(());
-    for entry in entries {
-        let outcome = (|| {
-            let entry = entry?;
-            let path = entry.path();
-
-            if entry.file_type()?.is_file() && runfile::is_active(&path) {
-                inspect(state, &path)?;
-            }
-            Ok(())
-        })();
+    for path in runfile::scan(state, false)? {
+        let outcome = path.and_then(|path| inspect(state, &path));
         if outcome.is_err() {
             result = outcome;
         }
@@ -217,13 +246,12 @@ fn inspect(state: &Path, path: &Path) -> io::Result<()> {
         return Ok(());
     };
 
-    let leader_mismatch = group::process_start(run.pgid)
-        .is_ok_and(|start| start.is_some_and(|start| start != run.leader_start_unix_secs));
+    let leader_mismatch = group::leader_changed(run.pgid, run.leader_start_unix_secs);
     let (cleaned, cause) = if let Some(cause) = cleanup_proof {
         (true, cause)
     } else if leader_mismatch {
         (false, UNPROVEN)
-    } else if pending_cleanup && group::members(run.pgid).is_ok_and(|members| members.is_empty()) {
+    } else if pending_cleanup && group::is_empty(run.pgid) {
         (true, trigger)
     } else {
         match group::stop_verified(run.pgid, &run.group_members) {

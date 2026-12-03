@@ -1,16 +1,17 @@
 //! Allowlisted version-1 view of the local Flow state for `swarm serve`.
 
 use crate::{
+    flow_event::{EVENTS_FILE, EventResult, Line, read_line},
     invalid,
     needs::{self, nullable, string, take},
-    read_json,
+    read_json, resolve,
     runfile::{self, field},
 };
 use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeSet, HashSet, VecDeque},
-    fs::{self, File},
-    io::{self, BufRead, BufReader},
+    fs::File,
+    io::{self, BufReader},
     mem::MaybeUninit,
     path::Path,
 };
@@ -57,16 +58,8 @@ impl Clock {
 pub fn snapshot(state: &Path, clock: Clock) -> Value {
     let mut unavailable = Vec::new();
     let config = section("config", read_config(state), &mut unavailable).flatten();
-    let stopped = section(
-        "stopped",
-        optional_json(&state.join("stopped.json")).and_then(|record| {
-            record
-                .map(|value| take(&mut object(value)?, "at_unix_secs", |v| v.as_u64()))
-                .transpose()
-        }),
-        &mut unavailable,
-    )
-    .flatten();
+
+    let stopped = section("stopped", runfile::StopFlag::read(state), &mut unavailable).flatten();
 
     let mut needs = section("needs", needs::read_entries(state), &mut unavailable);
     if let Some(needs) = &mut needs {
@@ -79,7 +72,7 @@ pub fn snapshot(state: &Path, clock: Clock) -> Value {
     let open_runs: HashSet<&str> = needs
         .iter()
         .flatten()
-        .filter(|entry| entry.handled_unix_secs.is_none() && entry.newer_run_id.is_none())
+        .filter(|entry| entry.is_open())
         .map(|entry| entry.run_id.as_str())
         .collect();
 
@@ -103,8 +96,19 @@ pub fn snapshot(state: &Path, clock: Clock) -> Value {
         ),
         &mut unavailable,
     );
+
     let sources = section("sources", read_sources(state), &mut unavailable);
-    let event_read = section("events", read_events(state, stopped), &mut unavailable);
+    let event_read = section(
+        "events",
+        read_events(state, stopped.as_ref().map(|flag| flag.at)),
+        &mut unavailable,
+    );
+
+    let needs = needs.map(|rows| {
+        rows.iter()
+            .map(|entry| need_view(state, entry, &mut unavailable))
+            .collect::<Vec<_>>()
+    });
     let ignored_while_stopped = event_read.as_ref().map_or(0, |read| read.ignored);
 
     json!({
@@ -112,12 +116,12 @@ pub fn snapshot(state: &Path, clock: Clock) -> Value {
         "now_unix_secs": clock.now_unix_secs,
         "day_start_unix_secs": clock.day_start_unix_secs,
         "config": config.as_ref().map(Config::view),
-        "stopped": stopped.map(|at| json!({"at_unix_secs": at})),
+        "stopped": stopped.map(|flag| flag.to_json()),
         "ignored_while_stopped": ignored_while_stopped,
         "watchdog": watchdog,
         "sources": sources,
         "runs": runs.map(|runs| runs.rows),
-        "needs": needs.map(|needs| needs.iter().map(need_view).collect::<Vec<_>>()),
+        "needs": needs,
         "events": event_read.map(|read| read.rows),
         "unavailable": unavailable,
     })
@@ -193,24 +197,15 @@ struct Runs {
 }
 
 fn run_ids(state: &Path) -> io::Result<BTreeSet<String>> {
-    let entries = match fs::read_dir(runfile::dir(state)) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
-        Err(error) => return Err(error),
-    };
-
     let mut ids = BTreeSet::new();
-    for entry in entries {
-        let name = entry?.file_name();
-        let path = Path::new(&name);
+    for path in runfile::scan(state, true)? {
+        let path = path?;
         let stem = path.file_stem().unwrap_or_default();
 
-        let id = if runfile::is_settled(path) {
+        let id = if runfile::is_settled(&path) {
             Path::new(stem).file_stem().unwrap_or_default()
-        } else if runfile::is_active(path) {
-            stem
         } else {
-            continue;
+            stem
         };
         if let Some(id) = id.to_str() {
             ids.insert(id.to_owned());
@@ -395,8 +390,8 @@ fn encode_segment(segment: &str) -> String {
     encoded
 }
 
-fn need_view(entry: &needs::Entry) -> Value {
-    json!({
+fn need_view(state: &Path, entry: &needs::Entry, unavailable: &mut Vec<String>) -> Value {
+    let mut view = json!({
         "id": entry.id,
         "kind": entry.kind,
         "issue_id": entry.issue_id,
@@ -408,7 +403,32 @@ fn need_view(entry: &needs::Entry) -> Value {
         "at_unix_secs": entry.at_unix_secs,
         "handled_unix_secs": entry.handled_unix_secs,
         "newer_run_id": entry.newer_run_id,
-    })
+    });
+
+    if entry.kind == needs::SOURCE_CLOSED && entry.is_open() {
+        match runfile::source_stop(state, &entry.run_id) {
+            Ok(runfile::SourceStop::Unclaimed) => (),
+            Ok(runfile::SourceStop::Pending) => view["stop_claimed"] = true.into(),
+            Ok(runfile::SourceStop::Settled) => {
+                view["stop_claimed"] = true.into();
+                view["stop_settled"] = true.into();
+            }
+            Err(_) => {
+                view["stop_claimed"] = true.into();
+                unavailable.push(format!("stop_claim:{}", entry.run_id));
+            }
+        }
+    }
+
+    if entry.is_wake_unknown() {
+        match resolve::pending(state, &entry.id) {
+            Ok(true) => view["resolving"] = true.into(),
+            Ok(false) => (),
+            Err(_) => unavailable.push(format!("wake_resolution:{}", entry.id)),
+        }
+    }
+
+    view
 }
 
 fn read_watchdog(state: &Path, now: u64, active: Option<bool>) -> io::Result<Value> {
@@ -467,7 +487,7 @@ struct EventRead {
 }
 
 fn read_events(state: &Path, stopped: Option<u64>) -> io::Result<EventRead> {
-    let file = match File::open(state.join("events.jsonl")) {
+    let file = match File::open(state.join(EVENTS_FILE)) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(EventRead::default()),
         Err(error) => return Err(error),
@@ -476,18 +496,16 @@ fn read_events(state: &Path, stopped: Option<u64>) -> io::Result<EventRead> {
     let mut read = EventRead::default();
     let mut line = Vec::new();
 
-    while reader.read_until(b'\n', &mut line)? != 0 {
-        if line.last() != Some(&b'\n') {
-            break;
-        }
+    while matches!(read_line(&mut reader, &mut line)?, Line::Complete) {
         let mut fields = object(serde_json::from_slice(&line).map_err(io::Error::other)?)?;
-        line.clear();
         let source = take(&mut fields, "source", string)?;
         let delivery = optional(&mut fields, "delivery_id", string)?;
         let at = take(&mut fields, "at_unix_secs", |v| v.as_u64())?;
         let result = take(&mut fields, "result", string)?;
 
-        if stopped.is_some_and(|t| at >= t) && result == "ignored_stopped" {
+        if stopped.is_some_and(|t| at >= t)
+            && EventResult::parse(&result) == Some(EventResult::IgnoredStopped)
+        {
             read.ignored += 1;
         }
         if let Some(delivery) = delivery.as_deref() {

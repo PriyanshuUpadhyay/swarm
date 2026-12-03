@@ -1,6 +1,7 @@
-use crate::{invalid, time_left};
+use crate::{invalid, keychain, time_left};
 use serde_json::{Value, json};
 use std::{
+    fmt,
     io::{self, BufRead, BufReader, Read, Write},
     net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream},
     time::{Duration, Instant},
@@ -20,6 +21,21 @@ pub fn admission_deadline() -> Instant {
 
 pub const BOARD_KEY_ENV: &str = "FLOW_BOARD_KEY";
 
+#[derive(Debug)]
+pub(crate) struct KeychainReadError(io::Error);
+
+impl fmt::Display for KeychainReadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for KeychainReadError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
 pub mod adapter_env {
     pub const API_URL: &str = "PAPERCLIP_API_URL";
     pub const API_KEY: &str = "PAPERCLIP_API_KEY";
@@ -38,6 +54,11 @@ pub mod issue {
     pub const AGENT_ID: &str = "agentId";
     pub const ACTION: &str = "action";
     pub const COMMENT_BODY: &str = "body";
+}
+
+pub enum DeploymentMode {
+    LocalTrusted,
+    Authenticated,
 }
 
 pub struct Client {
@@ -88,6 +109,26 @@ impl Client {
         })
     }
 
+    pub(crate) fn for_mode(
+        api_url: &str,
+        service: &str,
+        deadline: Instant,
+    ) -> io::Result<Option<Self>> {
+        let key = match Self::deployment_mode(api_url, deadline)? {
+            DeploymentMode::LocalTrusted => None,
+            DeploymentMode::Authenticated => {
+                let key = keychain::read(service, deadline)
+                    .map_err(|error| io::Error::new(error.kind(), KeychainReadError(error)))?;
+                let Some(key) = key else {
+                    return Ok(None);
+                };
+                Some(key)
+            }
+        };
+
+        Self::new(api_url, key.as_deref(), None).map(Some)
+    }
+
     pub fn request(
         &self,
         method: &str,
@@ -98,7 +139,7 @@ impl Client {
         self.request_until(method, path, body, headers, Instant::now() + TIMEOUT)
     }
 
-    fn request_until(
+    pub(crate) fn request_until(
         &self,
         method: &str,
         path: &str,
@@ -153,6 +194,19 @@ impl Client {
             }
         }
         read_response(DeadlineReader { stream, deadline })
+    }
+
+    /// The pinned Paperclip server mounts /api/health in dist/app.js:523.
+    /// dist/routes/health.js:326,349 include deploymentMode even without credentials.
+    pub fn deployment_mode(api_url: &str, deadline: Instant) -> io::Result<DeploymentMode> {
+        let health = Self::new(api_url, None, None)?
+            .request_until("GET", "/api/health", None, &[], deadline)?
+            .require_success()?;
+        match health["deploymentMode"].as_str() {
+            Some("local_trusted") => Ok(DeploymentMode::LocalTrusted),
+            Some("authenticated") => Ok(DeploymentMode::Authenticated),
+            _ => Err(invalid("Paperclip deployment mode unavailable")),
+        }
     }
 
     pub fn issue_for_run(&self, run_id: &str) -> io::Result<String> {

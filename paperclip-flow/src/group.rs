@@ -45,6 +45,14 @@ pub fn identity(pid: i32) -> io::Result<Option<Member>> {
     }))
 }
 
+pub fn leader_changed(pgid: i32, recorded_start: u64) -> bool {
+    process_start(pgid).is_ok_and(|start| start.is_some_and(|start| start != recorded_start))
+}
+
+pub fn is_empty(pgid: i32) -> bool {
+    members(pgid).is_ok_and(|members| members.is_empty())
+}
+
 pub fn members(pgid: i32) -> io::Result<GroupMembers> {
     let (mut known, mut unreadable) = (Vec::new(), Vec::new());
     for pid in candidate_pids(pgid)? {
@@ -120,7 +128,7 @@ pub fn stop(leader: &Child) -> io::Result<()> {
     // waitid confirms this is our unreaped child, so the kernel cannot recycle its PGID.
     child_status(pgid)?;
 
-    if members(pgid).is_ok_and(|members| members.is_empty()) {
+    if is_empty(pgid) {
         return Ok(());
     }
     signal(pgid, libc::SIGTERM)?;

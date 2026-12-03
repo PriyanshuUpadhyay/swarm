@@ -33,8 +33,7 @@ async fn run(dir: PathBuf) -> io::Result<()> {
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
 
-    // Wave 2 replaces this empty provider with the service user's Keychain reader.
-    let receiver = Receiver::open(&dir, || Ok(Credentials::default()))?;
+    let receiver = Receiver::open(&dir, || Ok(Credentials::from_keychain()))?;
     receiver
         .serve(async {
             tokio::select! {

@@ -11,6 +11,7 @@ use std::{
 const ACTIVE_EXTENSION: &str = "json";
 const SETTLED_EXTENSION: &str = "settled";
 pub const STOP_CLAIMS_DIR: &str = "stop-claims";
+pub(crate) const STOPPED_FILE: &str = "stopped.json";
 
 pub mod field {
     pub const RUN_ID: &str = "run_id";
@@ -103,6 +104,23 @@ pub struct Config {
     pub repo: String,
     pub base_branch: String,
     pub paperclip_web_url: String,
+    pub paperclip_api_url: Option<String>,
+    pub company_id: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct InvalidConfig;
+
+impl std::fmt::Display for InvalidConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("invalid flow configuration")
+    }
+}
+
+impl std::error::Error for InvalidConfig {}
+
+fn invalid_config() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, InvalidConfig)
 }
 
 impl Config {
@@ -113,19 +131,56 @@ impl Config {
                 .as_str()
                 .filter(|text| !text.trim().is_empty())
                 .map(str::to_owned)
-                .ok_or_else(|| invalid("invalid flow configuration"))
+                .ok_or_else(invalid_config)
         };
+
+        let optional = |name| match value.get(name) {
+            None => Ok(None),
+            Some(Value::String(text)) => Ok(Some(text.clone())),
+            Some(_) => Err(invalid_config()),
+        };
+
         Ok(Self {
             project_id: field("project_id")?,
             repo: field("repo")?,
             base_branch: field("base_branch")?,
             paperclip_web_url: field("paperclip_web_url")?,
+            paperclip_api_url: optional("paperclip_api_url")?,
+            company_id: optional("company_id")?,
         })
     }
 }
 
+pub(crate) struct StopFlag {
+    pub(crate) at: u64,
+    pub(crate) paused: bool,
+}
+
+impl StopFlag {
+    pub(crate) fn read(state: &Path) -> io::Result<Option<Self>> {
+        let Some(value) = read_record(&state.join(STOPPED_FILE))? else {
+            return Ok(None);
+        };
+        let err = || invalid("invalid Flow stop flag");
+        let at = value["at_unix_secs"].as_u64().ok_or_else(err)?;
+        let paused = match value.get("paperclip_paused") {
+            None => true,
+            Some(value) => value.as_bool().ok_or_else(err)?,
+        };
+        Ok(Some(Self { at, paused }))
+    }
+
+    pub(crate) fn write(&self, state: &Path) -> io::Result<()> {
+        write_json(&state.join(STOPPED_FILE), &self.to_json())
+    }
+
+    pub(crate) fn to_json(&self) -> Value {
+        json!({"at_unix_secs": self.at, "paperclip_paused": self.paused})
+    }
+}
+
 pub fn is_stopped(state: &Path) -> bool {
-    match state.join("stopped.json").symlink_metadata() {
+    match state.join(STOPPED_FILE).symlink_metadata() {
         Ok(_) => true,
         Err(error) => error.kind() != io::ErrorKind::NotFound,
     }
@@ -235,6 +290,20 @@ impl Settlement {
     }
 }
 
+fn stop_claim_path(state: &Path, run_id: &str) -> io::Result<PathBuf> {
+    Ok(state
+        .join(STOP_CLAIMS_DIR)
+        .join(format!("{}.json", path_id(run_id)?)))
+}
+
+pub(crate) fn stop_claimed(state: &Path, run_id: &str) -> io::Result<bool> {
+    match read_record(&stop_claim_path(state, run_id)?)? {
+        None => Ok(false),
+        Some(value) if value["at_unix_secs"].is_u64() => Ok(true),
+        Some(_) => Err(invalid("invalid Flow stop claim")),
+    }
+}
+
 pub struct LockedRun {
     path: PathBuf,
     _lock: fs::File,
@@ -274,14 +343,20 @@ impl LockedRun {
     }
 
     pub fn stop_claimed(&self, state: &Path, run_id: &str) -> io::Result<bool> {
-        let path = state
-            .join(STOP_CLAIMS_DIR)
-            .join(format!("{}.json", path_id(run_id)?));
-        match read_record(&path)? {
-            None => Ok(false),
-            Some(value) if value["at_unix_secs"].is_u64() => Ok(true),
-            Some(_) => Err(invalid("invalid Flow stop claim")),
+        stop_claimed(state, run_id)
+    }
+
+    /// Record a stop claim if none exists; return whether it already existed.
+    pub fn claim_stop(&self, state: &Path, run_id: &str) -> io::Result<bool> {
+        if self.stop_claimed(state, run_id)? {
+            return Ok(true);
         }
+        fs::create_dir_all(state.join(STOP_CLAIMS_DIR))?;
+        write_json(
+            &stop_claim_path(state, run_id)?,
+            &json!({"at_unix_secs": unix_secs()}),
+        )?;
+        Ok(false)
     }
 
     pub fn owner_stop_claimed(
@@ -347,6 +422,33 @@ pub(crate) fn read_record(path: &Path) -> io::Result<Option<Value>> {
     }
 }
 
+/// Scan the run files. A missing runs directory is empty. Entry errors remain visible
+/// so the watchdog can still inspect the other files before reporting an error.
+pub fn scan(
+    state: &Path,
+    include_settled: bool,
+) -> io::Result<impl Iterator<Item = io::Result<PathBuf>>> {
+    let entries = match fs::read_dir(dir(state)) {
+        Ok(entries) => Some(entries),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+
+    Ok(entries
+        .into_iter()
+        .flatten()
+        .filter_map(move |entry| run_path(entry, include_settled).transpose()))
+}
+
+fn run_path(entry: io::Result<fs::DirEntry>, include_settled: bool) -> io::Result<Option<PathBuf>> {
+    let entry = entry?;
+    let path = entry.path();
+    if (is_active(&path) || include_settled && is_settled(&path)) && entry.file_type()?.is_file() {
+        return Ok(Some(path));
+    }
+    Ok(None)
+}
+
 pub(crate) fn later_cmd_start(state: &Path, issue_id: &str, older_run_id: &str) -> Option<String> {
     if issue_id.is_empty() {
         return None;
@@ -361,21 +463,19 @@ pub(crate) fn later_cmd_start(state: &Path, issue_id: &str, older_run_id: &str) 
         .or_else(|| older[field::START].as_u64())?;
 
     // Only a strictly later saved CMD start proves the order. Equal seconds are ambiguous.
-    let candidates = fs::read_dir(dir(state))
+    let candidates = scan(state, true)
         .ok()?
         .filter_map(Result::ok)
-        .filter_map(|entry| {
-            let file = entry.path();
-            let active = if is_active(&file) {
-                file
-            } else if is_settled(&file) {
+        .filter_map(|file| {
+            let active = if is_settled(&file) {
                 file.with_extension("")
             } else {
-                return None;
+                file
             };
             let record = canonical_record(&active)?;
             let candidate = record[field::RUN_ID].as_str()?;
             let start = record[field::CMD_STARTED].as_u64()?;
+
             (candidate != older_run_id
                 && start > older_started
                 && record[field::ISSUE_ID] == issue_id
@@ -384,6 +484,30 @@ pub(crate) fn later_cmd_start(state: &Path, issue_id: &str, older_run_id: &str) 
         });
 
     candidates.min().map(|(_, run_id)| run_id)
+}
+
+#[derive(PartialEq)]
+pub(crate) enum SourceStop {
+    Unclaimed,
+    Pending,
+    Settled,
+}
+
+pub(crate) fn source_stop(state: &Path, run_id: &str) -> io::Result<SourceStop> {
+    if !stop_claimed(state, run_id)? {
+        return Ok(SourceStop::Unclaimed);
+    }
+
+    let path = path(state, run_id)?;
+    let settled = read_settled(&path)?;
+    if settled
+        .as_ref()
+        .is_some_and(|record| record[field::RUN_ID] == run_id)
+    {
+        Ok(SourceStop::Settled)
+    } else {
+        Ok(SourceStop::Pending)
+    }
 }
 
 pub fn read_settled(active: &Path) -> io::Result<Option<Value>> {

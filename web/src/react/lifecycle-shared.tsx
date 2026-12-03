@@ -1,7 +1,7 @@
 // Shared lifecycle dialog fields, frame, errors, and state subscription.
 
 import { TriangleAlertIcon } from "lucide-react";
-import { useSyncExternalStore, type ReactNode } from "react";
+import { useSyncExternalStore, type ComponentProps, type ReactNode } from "react";
 import type { App } from "../core/app";
 import type { LifeState } from "../core/lifecycle";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../components/ui/dialog";
@@ -13,13 +13,17 @@ function useLife<K extends keyof LifeState>(app: App, key: K): LifeState[K] {
 }
 
 /** One dialog frame: a title, an optional line under it, the body, and a footer. */
-function Frame({ open, onClose, title, description, children, testid, wide }: { open: boolean; onClose: () => void; title: string; description?: string; children: ReactNode; testid: string; wide?: boolean }) {
+function Frame({ open, onClose, title, description, children, testid, wide, onCloseAutoFocus }: {
+  open: boolean; onClose: () => void; title: string; description?: string; children: ReactNode; testid: string; wide?: boolean;
+  onCloseAutoFocus?: ComponentProps<typeof DialogContent>["onCloseAutoFocus"];
+}) {
   return (
     <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
       {open && (
         <DialogContent
           className={`${wide ? "w-[min(560px,calc(100vw-32px))]" : "w-[min(440px,calc(100vw-32px))]"} grid max-h-[calc(100vh-104px)] gap-3 overflow-y-auto p-4`}
           data-testid={testid}
+          onCloseAutoFocus={onCloseAutoFocus}
           // Radix focuses the first button, Cancel in a confirm; a `data-autofocus` control wins.
           onOpenAutoFocus={(e) => {
             const first = (e.currentTarget as HTMLElement).querySelector<HTMLElement>("[data-autofocus]:not(:disabled)");

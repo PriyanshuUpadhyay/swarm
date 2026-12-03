@@ -591,7 +591,7 @@ fn wrap_classifies_bad_connection_setting_as_api_failed() {
     assert!(!state.path().join(STARTED).exists());
     assert_eq!(requests.join().unwrap().len(), 2);
     assert_eq!(needs::list(state.path()).unwrap()[0]["kind"], "api_failed");
-    let row = include_str!("../../STATE.md")
+    let row = include_str!("../../state/runs.md")
         .lines()
         .find(|line| line.starts_with("| `api_failed` |"))
         .unwrap();

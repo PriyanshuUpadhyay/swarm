@@ -1,7 +1,7 @@
 // HTTP client for `swarm serve`. The page saves the token in local storage (ADR 0088).
 
 import { imagePaths } from "./images";
-import type { FlowSnapshot, HandledRequest } from "./flow";
+import { FLOW_ERROR, type FlowControl, type FlowControlResult, type FlowErrorCode, type FlowSnapshot, type HandledRequest, type ResolveOffer } from "./flow";
 import type { ChoiceOp, TreeName, TreeView, TabsView } from "./nav";
 
 export type Session = {
@@ -215,16 +215,17 @@ export function forgetToken(saved?: Saved) {
 }
 
 /** The server's `error` text, else the body, else the status. */
-function errorText(text: string, res: Response): string {
+function apiError(text: string, res: Response): ApiError {
   try {
-    return String(JSON.parse(text).error ?? text);
+    const { error, code } = JSON.parse(text);
+    return new ApiError(res.status, String(error ?? text), Object.values(FLOW_ERROR).find((known) => known === code));
   } catch {
-    return text || `${res.status} ${res.statusText}`;
+    return new ApiError(res.status, text || `${res.status} ${res.statusText}`);
   }
 }
 
 export class ApiError extends Error {
-  constructor(readonly status: number, message: string) {
+  constructor(readonly status: number, message: string, readonly code?: FlowErrorCode) {
     super(message);
   }
 }
@@ -295,6 +296,17 @@ export class Api {
     return this.json("/api/flow", { signal });
   }
 
+  flowControl(control: FlowControl, signal: AbortSignal): Promise<FlowControlResult> {
+    const body = control.kind === "stop-run" ? { run_id: control.run_id }
+      : control.kind === "resolve" ? { id: control.id, choice: control.choice }
+      : {};
+    return this.post<FlowControlResult>(`/api/flow/${control.kind}`, body, signal);
+  }
+
+  resolveOffer(id: string, signal: AbortSignal): Promise<ResolveOffer> {
+    return this.json(`/api/flow/resolve?${new URLSearchParams({ id })}`, { signal });
+  }
+
   setFlowHandled(body: HandledRequest, signal: AbortSignal): Promise<FlowSnapshot> {
     return this.post("/api/flow/handled", body, signal);
   }
@@ -305,7 +317,7 @@ export class Api {
     const res = await this.fetch(q ? `${path}?${q}` : path, { headers: this.headers() });
     const text = await res.text();
     if (res.ok) return JSON.parse(text) as T;
-    throw new ApiError(res.status, errorText(text, res));
+    throw apiError(text, res);
   }
 
   /** A chat action (P0-U3). A failure throws the server's `error` text as the message. */
@@ -324,7 +336,7 @@ export class Api {
     });
     const text = await res.text();
     if (res.ok) return (text ? JSON.parse(text) : null) as T;
-    throw new ApiError(res.status, errorText(text, res));
+    throw apiError(text, res);
   }
 
   /** A pasted image. The server saves it and returns its path, which the agent opens. */
@@ -332,7 +344,7 @@ export class Api {
     const res = await this.fetch("/api/chat/image", { method: "POST", headers: this.headers({ "Content-Type": file.type }), body: file });
     const text = await res.text();
     if (res.ok) return (JSON.parse(text) as { path: string }).path;
-    throw new ApiError(res.status, errorText(text, res));
+    throw apiError(text, res);
   }
 
   /** A pasted image, or a local image a reply names, as a blob URL; an <img> cannot send the bearer token. */
@@ -340,7 +352,7 @@ export class Api {
     const name = path.slice(path.lastIndexOf("/") + 1);
     const url = imagePaths(path)[0] === path ? `/api/chat/image?name=${encodeURIComponent(name)}` : `/api/chat/image/file?path=${encodeURIComponent(path)}`;
     const res = await this.fetch(url, { headers: this.headers() });
-    if (!res.ok) throw new ApiError(res.status, errorText(await res.text(), res));
+    if (!res.ok) throw apiError(await res.text(), res);
     return URL.createObjectURL(await res.blob());
   }
 

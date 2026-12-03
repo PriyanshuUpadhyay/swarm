@@ -175,6 +175,13 @@ pub(super) fn router(app: App) -> Router {
         .route("/api/issues", get(panel_read))
         .route("/api/flow", get(flow::read))
         .route("/api/flow/handled", post(flow::write_handled))
+        .route("/api/flow/stop", post(flow::stop))
+        .route("/api/flow/turn-on", post(flow::turn_on))
+        .route("/api/flow/stop-run", post(flow::stop_run))
+        .route(
+            "/api/flow/resolve",
+            get(flow::read_resolve).post(flow::write_resolve),
+        )
         .route("/api/usage", get(usage_read))
         .route("/api/usage/refresh", post(usage_refresh))
         .route("/api/hud", get(hud_read).post(hud_write))
