@@ -432,7 +432,7 @@ fn run(args: Args) -> io::Result<bool> {
             ),
         );
     };
-    let mut guard = fs::create_dir_all(runfile::dir(state))
+    let guard = fs::create_dir_all(runfile::dir(state))
         .and_then(|()| LockedRun::acquire(path.clone()))
         .inspect_err(report_lock_failure)?;
 
@@ -440,32 +440,13 @@ fn run(args: Args) -> io::Result<bool> {
         return Err(io::Error::other(RUN_ALREADY_RECORDED));
     }
 
-    if let Some(parent) = &run.info.parent_issue_id {
-        // Do not hold the run lock across HTTP. Recheck for a winner on reacquire.
-        drop(guard);
-        let admission = tree::check(&run, parent);
-
-        guard = LockedRun::acquire(path.clone()).inspect_err(report_lock_failure)?;
-        if record_exists(&guard)? {
-            return Err(io::Error::other(RUN_ALREADY_RECORDED));
-        }
-
-        if let Err((kind, cause)) = admission {
-            if kind == "api_failed" {
-                return record_refusal(state, &run.info, kind, cause, Ok(guard)).map(|()| false);
-            }
-
-            eprintln!("flow-wrap: {cause}");
-            return run.finish(
-                state,
-                guard,
-                run.info.record(None),
-                Settlement::new(Outcome::NotStarted, cause),
-                true,
-                Some(kind),
-            );
-        }
-    }
+    let Some(tree::Admitted {
+        run_lock: guard,
+        tree_lock,
+    }) = tree::admit(&run, state, &path, guard, report_lock_failure)?
+    else {
+        return Ok(false);
+    };
 
     let timing = Timing::new(args.limit)?;
     let failed_start = |guard, cause| {
@@ -488,7 +469,10 @@ fn run(args: Args) -> io::Result<bool> {
         Ok((cwd, child, gate))
     }) {
         Ok(spawned) => spawned,
-        Err(result) => return run.finish(state, guard, run.info.record(None), result, true, None),
+        Err(result) => {
+            drop(tree_lock);
+            return run.finish(state, guard, run.info.record(None), result, true, None);
+        }
     };
 
     let identity = match run.identity(child.id() as i32, &timing) {
@@ -496,6 +480,7 @@ fn run(args: Args) -> io::Result<bool> {
         Err(cause) => {
             drop(gate);
             let cleaned = stop_and_reap(child, None).is_ok();
+            drop(tree_lock);
             let finished = failed_start(guard, cause);
 
             if !cleaned {
@@ -532,8 +517,10 @@ fn run(args: Args) -> io::Result<bool> {
             record[field::WORKSPACE] = Value::Null;
             record[field::CMD_STARTED] = Value::Null;
         }
+        drop(tree_lock);
         return run.finish(state, guard, record, result, cleaned, None);
     }
+    drop(tree_lock);
     drop(guard);
 
     thread::scope(|scope| {

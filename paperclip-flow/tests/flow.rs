@@ -107,14 +107,14 @@ impl Api {
         count: usize,
         reject: bool,
     ) -> thread::JoinHandle<Vec<Request>> {
-        self.serve_with(count, reject, |_| {})
+        self.serve_with(count, reject, |_, _| {})
     }
 
     fn serve_with(
         &self,
         count: usize,
         reject: bool,
-        before_response: impl Fn(&str) + Send + 'static,
+        before_response: impl Fn(&str, &mut Value) + Send + 'static,
     ) -> thread::JoinHandle<Vec<Request>> {
         let listener = self.listener.try_clone().unwrap();
         thread::spawn(move || {
@@ -174,7 +174,7 @@ fn serve_request(
     stream: &mut TcpStream,
     request: Request,
     reject_patch: bool,
-    before_response: impl FnOnce(&str),
+    before_response: impl FnOnce(&str, &mut Value),
 ) -> Request {
     let Request { line, body } = &request;
     let descriptor = &body[issue::UNBLOCK_DESCRIPTOR];
@@ -194,7 +194,7 @@ fn serve_request(
         "200 OK"
     };
 
-    let response = if line.contains(&format!("/{ISSUE_READ_FAILS} ")) {
+    let mut response = if line.contains(&format!("/{ISSUE_READ_FAILS} ")) {
         json!({"issueId": UNREADABLE_ISSUE})
     } else if let Some(response) = line
         .strip_prefix("GET ")
@@ -210,8 +210,8 @@ fn serve_request(
         json!({})
     };
 
+    before_response(line, &mut response);
     let response = response.to_string();
-    before_response(line);
 
     send_response(stream, status, &response);
     request

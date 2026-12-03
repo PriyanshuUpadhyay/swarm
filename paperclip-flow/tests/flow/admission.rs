@@ -125,13 +125,73 @@ fn wrap_refuses_children_past_the_tree_limit_or_depth() {
 }
 
 #[test]
+fn wrap_keeps_hidden_children_in_the_tree_limit() {
+    let state = State::configured();
+    fs::create_dir(runfile::dir(state.path())).unwrap();
+
+    for (run_id, issue_id, active) in [
+        ("hidden-run", "hidden-child", false),
+        ("visible-run", CHILD, true),
+        ("visible-retry", CHILD, false),
+    ] {
+        let path = runfile::path(state.path(), run_id).unwrap();
+        let record = json!({
+            "run_id": run_id, "issue_id": issue_id, "parent_issue_id": LEAD,
+            "settled": if active { Value::Null } else { json!({"outcome": "not_started"}) },
+        });
+        let path = if active {
+            path
+        } else {
+            runfile::settled(&path)
+        };
+        fs::write(path, record.to_string()).unwrap();
+    }
+
+    let api = Api::new();
+    let requests = api.serve_with(12, false, |line, response| {
+        if line.contains(&children_path()) {
+            *response = json!([
+                {"id": CHILD, "parentId": LEAD},
+                {"id": THIRD, "parentId": LEAD}
+            ]);
+        }
+    });
+
+    let mut retry = Running(
+        wrap(&state, &api, PARENT_RUN, "5")
+            .args(shell(&mark_started()))
+            .spawn()
+            .unwrap(),
+    );
+    assert!(retry.wait().success());
+    fs::remove_file(state.path().join(STARTED)).unwrap();
+
+    let mut new_child = Running(
+        wrap(&state, &api, PAST_LIMIT_RUN, "5")
+            .args(shell(&mark_started()))
+            .spawn()
+            .unwrap(),
+    );
+    assert_eq!(new_child.wait().code(), Some(1));
+    assert!(!state.path().join(STARTED).exists());
+    assert_eq!(
+        settled_run(&state, PAST_LIMIT_RUN)["settled"]["outcome"],
+        "not_started"
+    );
+
+    requests.join().unwrap();
+    let entries = needs::list(state.path()).unwrap();
+    assert_eq!(entries[0]["id"], format!("{PAST_LIMIT_RUN}:tree_limit"));
+}
+
+#[test]
 fn wrap_reports_failed_lock_reacquire_after_tree_reads() {
     let state = State::configured();
     let lock = runfile::path(state.path(), PARENT_RUN)
         .unwrap()
         .with_extension("lock");
     let api = Api::new();
-    let requests = api.serve_with(6, false, move |line| {
+    let requests = api.serve_with(6, false, move |line, _| {
         if line.contains(&children_path()) {
             fs::remove_file(&lock).unwrap();
             fs::create_dir(&lock).unwrap();
