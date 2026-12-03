@@ -42,6 +42,8 @@ use tokio::{
 use trigger::Trigger;
 use writer::{Record, RecordError, drain_resolutions, process_record};
 
+pub const RESOLUTION_REFRESH: Duration = Duration::from_secs(5);
+
 #[derive(Default)]
 pub struct Credentials {
     pub linear_secret: Option<String>,
@@ -268,7 +270,6 @@ impl Receiver {
 
         tokio::task::spawn_blocking(move || {
             let _lease = writer_lease;
-            let refresh = Duration::from_secs(5);
             let mut next_tick = Instant::now();
             let mut deferred_rejections = HashSet::new();
 
@@ -281,7 +282,7 @@ impl Receiver {
                     };
 
                 if Instant::now() >= next_tick {
-                    next_tick = Instant::now() + refresh;
+                    next_tick = Instant::now() + RESOLUTION_REFRESH;
                     deferred_rejections.clear();
                 }
 

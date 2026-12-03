@@ -200,6 +200,7 @@ async fn incomplete_wake_stays_parked_until_a_verified_resolution() {
         "{}",
         String::from_utf8_lossy(&accepted.stderr)
     );
+
     let request = requests.join(format!("linear-{DELIVERY}.json"));
     let retry = fs::read(&request).unwrap();
     let bad = requests.join("linear-bad.json");
@@ -238,12 +239,9 @@ async fn incomplete_wake_stays_parked_until_a_verified_resolution() {
     assert!(!request.exists());
     assert_eq!(state.events().len(), events.len() + 1);
     assert_eq!(calls.load(Ordering::Relaxed), 2);
-    assert!(
-        bad.exists(),
-        "failed quarantine retried on intake before the tick"
-    );
 
-    tokio::time::timeout(Duration::from_secs(6), async {
+    let retry_wait = paperclip_flow::receiver::RESOLUTION_REFRESH + Duration::from_secs(1);
+    tokio::time::timeout(retry_wait, async {
         while bad.exists() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }

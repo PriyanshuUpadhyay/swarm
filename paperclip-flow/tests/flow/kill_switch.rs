@@ -37,8 +37,6 @@ fn turn_on_clears_a_paused_flag_without_a_configured_company() {
 
 #[test]
 fn turn_on_keeps_the_paused_flag_when_the_configured_company_has_no_board_key() {
-    use std::os::unix::fs::PermissionsExt;
-
     let state = State::configured();
     let api = Api::new();
     state.set_config(|config| {
@@ -48,9 +46,7 @@ fn turn_on_keeps_the_paused_flag_when_the_configured_company_has_no_board_key() 
     let flag = state.path().join("stopped.json");
     fs::write(&flag, br#"{"at_unix_secs":1,"paperclip_paused":true}"#).unwrap();
 
-    let security = state.path().join("fake-security");
-    fs::write(&security, "#!/bin/sh\nexit 44\n").unwrap();
-    fs::set_permissions(&security, fs::Permissions::from_mode(0o700)).unwrap();
+    let security = common::fake_security(state.path(), "exit 44\n");
 
     let mut on = Running(
         watchdog(&state)

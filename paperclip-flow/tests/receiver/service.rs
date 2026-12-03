@@ -4,25 +4,22 @@ use std::{future::pending, io};
 #[tokio::test]
 async fn receiver_checks_keychain_credentials_for_each_source() {
     use common::Running;
-    use std::{os::unix::fs::PermissionsExt, process::Command};
+    use std::process::Command;
     use tokio::time::{Instant, sleep};
 
     let wait_for = |state: State, bearer: bool| async move {
-        let script = state.path().join("fake-security");
         let status = if bearer {
             "printf '%s\\n' made-up-trigger"
         } else {
             "exit 44"
         };
 
-        fs::write(
-            &script,
-            format!(
-                "#!/bin/sh\n[ \"$1:$2:$4\" = find-generic-password:-s:-w ] || exit 98\ncase \"$3\" in\n  swarm-flow-linear-secret) printf '%s\\n' {SECRET} ;;\n  swarm-flow-slack-app-token) exit 1 ;;\n  swarm-flow-trigger-bearer) {status} ;;\n  *) exit 99 ;;\nesac\n"
+        let script = common::fake_security(
+            state.path(),
+            &format!(
+                "[ \"$1:$2:$4\" = find-generic-password:-s:-w ] || exit 98\ncase \"$3\" in\n  swarm-flow-linear-secret) printf '%s\\n' {SECRET} ;;\n  swarm-flow-slack-app-token) exit 1 ;;\n  swarm-flow-trigger-bearer) {status} ;;\n  *) exit 99 ;;\nesac\n"
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+        );
 
         drop(occupy_linear_port(&state).await);
         let mut receiver = Running(

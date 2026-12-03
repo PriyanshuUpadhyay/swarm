@@ -486,6 +486,30 @@ pub(crate) fn later_cmd_start(state: &Path, issue_id: &str, older_run_id: &str) 
     candidates.min().map(|(_, run_id)| run_id)
 }
 
+#[derive(PartialEq)]
+pub(crate) enum SourceStop {
+    Unclaimed,
+    Pending,
+    Settled,
+}
+
+pub(crate) fn source_stop(state: &Path, run_id: &str) -> io::Result<SourceStop> {
+    if !stop_claimed(state, run_id)? {
+        return Ok(SourceStop::Unclaimed);
+    }
+
+    let path = path(state, run_id)?;
+    let settled = read_settled(&path)?;
+    if settled
+        .as_ref()
+        .is_some_and(|record| record[field::RUN_ID] == run_id)
+    {
+        Ok(SourceStop::Settled)
+    } else {
+        Ok(SourceStop::Pending)
+    }
+}
+
 pub fn read_settled(active: &Path) -> io::Result<Option<Value>> {
     let record = read_record(&settled(active))?;
     if record

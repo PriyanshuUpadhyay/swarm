@@ -235,7 +235,7 @@ pub fn set_handled(state: &Path, id: &str, handled: bool, now: u64) -> Result<()
         .find(|entry| entry.id == id)
         .ok_or(HandledError::NotFound)?;
 
-    if entry.kind == WAKE_UNKNOWN {
+    if entry.is_wake_unknown() {
         return Err(HandledError::WakeUnknown);
     }
     if !handled && entry.newer_run_id.is_some() {
@@ -245,7 +245,8 @@ pub fn set_handled(state: &Path, id: &str, handled: bool, now: u64) -> Result<()
     if handled
         && entry.is_open()
         && entry.kind == SOURCE_CLOSED
-        && source_stop(state, &entry.run_id).map_err(HandledError::Io)? == SourceStop::Pending
+        && crate::runfile::source_stop(state, &entry.run_id).map_err(HandledError::Io)?
+            == crate::runfile::SourceStop::Pending
     {
         return Err(HandledError::StopClaimed);
     }
@@ -257,38 +258,10 @@ pub fn set_handled(state: &Path, id: &str, handled: bool, now: u64) -> Result<()
     Ok(())
 }
 
-#[derive(PartialEq)]
-pub(crate) enum SourceStop {
-    Unclaimed,
-    Pending,
-    Settled,
-}
-
-pub(crate) fn source_stop(state: &Path, run_id: &str) -> io::Result<SourceStop> {
-    if !crate::runfile::stop_claimed(state, run_id)? {
-        return Ok(SourceStop::Unclaimed);
-    }
-
-    let path = crate::runfile::path(state, run_id)?;
-    let settled = crate::runfile::read_settled(&path)?;
-    if settled
-        .as_ref()
-        .is_some_and(|record| record[crate::runfile::field::RUN_ID] == run_id)
-    {
-        Ok(SourceStop::Settled)
-    } else {
-        Ok(SourceStop::Pending)
-    }
-}
-
-pub(crate) fn has_wake_entry(
-    state: &Path,
-    id: &str,
-    matches: impl Fn(&Entry) -> bool,
-) -> io::Result<bool> {
+pub(crate) fn has_open_wake(state: &Path, id: &str) -> io::Result<bool> {
     Ok(read_entries(state)?
         .iter()
-        .any(|entry| entry.id == id && entry.is_wake_unknown() && matches(entry)))
+        .any(|entry| entry.id == id && entry.is_wake_unknown() && entry.is_open()))
 }
 
 #[cfg(feature = "receiver")]

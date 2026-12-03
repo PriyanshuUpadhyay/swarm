@@ -46,15 +46,11 @@ fn resolve_reports_an_unreadable_read_key() {
     let api = Api::new();
     park_wake(&state, &api);
 
-    let command = state.path().join("fake-security");
     let arguments = state.path().join("security-arguments");
-    fs::write(
-        &command,
-        "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$FLOW_TEST_SECURITY_ARGUMENTS\"\nexit 13\n",
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(&command, fs::Permissions::from_mode(0o700)).unwrap();
+    let command = common::fake_security(
+        state.path(),
+        "printf '%s\\n' \"$*\" > \"$FLOW_TEST_SECURITY_ARGUMENTS\"\nexit 13\n",
+    );
 
     let probe = thread::spawn(move || {
         let (mut stream, request) =
@@ -66,6 +62,7 @@ fn resolve_reports_an_unreadable_read_key() {
             r#"{"deploymentMode":"authenticated"}"#,
         );
     });
+
     let output = Command::new(std::env::current_exe().unwrap())
         .env("SWARM_SECURITY_CMD", command)
         .env("FLOW_TEST_SECURITY_ARGUMENTS", &arguments)

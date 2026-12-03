@@ -406,10 +406,10 @@ fn need_view(state: &Path, entry: &needs::Entry, unavailable: &mut Vec<String>) 
     });
 
     if entry.kind == needs::SOURCE_CLOSED && entry.is_open() {
-        match needs::source_stop(state, &entry.run_id) {
-            Ok(needs::SourceStop::Unclaimed) => (),
-            Ok(needs::SourceStop::Pending) => view["stop_claimed"] = true.into(),
-            Ok(needs::SourceStop::Settled) => {
+        match runfile::source_stop(state, &entry.run_id) {
+            Ok(runfile::SourceStop::Unclaimed) => (),
+            Ok(runfile::SourceStop::Pending) => view["stop_claimed"] = true.into(),
+            Ok(runfile::SourceStop::Settled) => {
                 view["stop_claimed"] = true.into();
                 view["stop_settled"] = true.into();
             }
@@ -420,7 +420,7 @@ fn need_view(state: &Path, entry: &needs::Entry, unavailable: &mut Vec<String>) 
         }
     }
 
-    if entry.kind == needs::WAKE_UNKNOWN {
+    if entry.is_wake_unknown() {
         match resolve::pending(state, &entry.id) {
             Ok(true) => view["resolving"] = true.into(),
             Ok(false) => (),

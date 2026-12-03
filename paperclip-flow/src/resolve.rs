@@ -191,13 +191,14 @@ pub fn offer(state: &Path, entry_id: &str) -> Result<Offer, ResolveError> {
 }
 
 fn offer_for(state: &Path, delivery: &Delivery, entry_id: &str) -> Result<Offer, ResolveError> {
-    if !needs::has_wake_entry(state, entry_id, needs::Entry::is_open)? {
+    if !needs::has_open_wake(state, entry_id)? {
         return Err(ResolveError::NotFound);
     }
 
     let Some(event) = current_wake(state, delivery)? else {
         return Ok(Offer::None("No current saved wake matches this entry"));
     };
+
     Ok(lookup(state, delivery, &event).unwrap_or_else(|error| {
         Offer::None(match error.kind() {
             io::ErrorKind::TimedOut => "The Paperclip check timed out",
@@ -229,9 +230,7 @@ fn request_for(state: &Path, delivery: &Delivery, choice: Choice) -> Result<(), 
     }
 
     let _lock = needs::lock_state(state, Instant::now() + lock::STATE_LOCK_WAIT)?;
-    if !needs::has_wake_entry(state, &entry_id, needs::Entry::is_open)?
-        || current_wake(state, delivery)?.is_none()
-    {
+    if !needs::has_open_wake(state, &entry_id)? || current_wake(state, delivery)?.is_none() {
         return Err(ResolveError::WakeChanged);
     }
 
@@ -460,6 +459,7 @@ pub(crate) fn requests(
             requests.push(request);
         } else {
             let rejected = state.join(DIR).join("rejected");
+
             match fs::create_dir_all(&rejected)
                 .and_then(|()| fs::rename(path, rejected.join(&name)))
             {
@@ -474,8 +474,12 @@ pub(crate) fn requests(
             }
         }
     }
+
     Ok(requests)
 }
+
+#[cfg(all(test, feature = "receiver"))]
+mod tests;
 
 #[cfg(feature = "receiver")]
 fn parse_request(state: &Path, path: PathBuf, record: &Value) -> Option<Request> {
