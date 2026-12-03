@@ -6,24 +6,31 @@ use common::TempDir;
 use serde_json::{Value, json};
 use std::{path::Path, process::Command};
 
+const LAUNCHD: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/launchd.sh");
+
+#[test]
+fn launchd_help_prints_to_stdout_before_or_after_the_action() {
+    for args in [&["--help"][..], &["install", "--help"], &["remove", "-h"]] {
+        let help = Command::new("/bin/sh")
+            .arg(LAUNCHD)
+            .args(args)
+            .output()
+            .unwrap();
+
+        assert!(help.status.success(), "{args:?}: {:?}", help.stderr);
+        assert!(help.stderr.is_empty(), "{args:?}");
+        assert!(String::from_utf8_lossy(&help.stdout).starts_with("usage:"));
+    }
+}
+
 #[test]
 fn launchd_dry_run_installs_and_removes_credential_free_plists() {
     let scratch = TempDir::new();
     let home = scratch.path().join("Home & Flow");
-    let help = Command::new("/bin/sh")
-        .args([
-            concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/launchd.sh"),
-            "--help",
-        ])
-        .output()
-        .unwrap();
-    assert!(help.status.success());
-    assert!(help.stderr.is_empty());
-    assert!(String::from_utf8_lossy(&help.stdout).starts_with("usage:"));
 
     let run = |action| {
         let output = Command::new("/bin/sh")
-            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/launchd.sh"))
+            .arg(LAUNCHD)
             .args([action, "--dry-run", "--home"])
             .arg(&home)
             .output()

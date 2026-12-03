@@ -18,6 +18,7 @@ dry=false
 alternate_home=false
 while [ "$#" -gt 0 ]; do
     case $1 in
+        -h|--help) usage; exit 0 ;;
         --dry-run) dry=true; shift ;;
         --home) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; home=$2; alternate_home=true; shift 2 ;;
         *) usage >&2; exit 2 ;;
