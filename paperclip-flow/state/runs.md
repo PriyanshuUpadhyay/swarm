@@ -94,7 +94,10 @@ result into `settled` but keeps the active file (stage-0 Change 7). The watchdog
 for a run with `cmd_started_unix_secs`, as the watchdog uses a claim only then. Claims are never
 removed; a new run has a new `run_id`, so an old claim matches nothing. "Stop" on a
 `source_closed` entry does the same for that one run only: no flag and no pause. It marks that
-entry handled only after a verified stop and allows Undo. A run that ends with a
+entry handled only after a verified stop and allows Undo. Keep working is not available once a
+claim exists, including after an unproved stop. The claim is saved under the Needs-you lock
+to serialize with Keep working. The stop releases that lock before signaling, then takes it
+again to answer the entry. A run that ends with a
 claim settles `stopped`, also during publish (`publish_result: "stopped during publish"`). The
 global `stopped.json` alone never makes a run `stopped`. A run that the watchdog claimed first stays
 a watchdog result. Once the watchdog saves cleanup proof, it retries the same Needs-you entry and
@@ -158,7 +161,7 @@ exists (H-9). An unreadable `stopped.json` counts as stopped.
 1. Write `stopped.json` if it is missing, with `paperclip_paused: false`. A legacy flag that
    lacks `paperclip_paused` means `true`. If the flag cannot be read, Stop rewrites it with
    `paperclip_paused: true`; the flow remains stopped.
-2. For each active run with a CMD start: write its stop claim under the run lock, then stop its
+2. For each active run with a CMD start, concurrently: write its stop claim under the run lock, then stop its
    group with the watchdog's identity check. A group that is not proved is reported "not proved";
    nothing else is killed.
 3. Wait until each claimed run settles. The wait is at most 15 s for each group, not a total.

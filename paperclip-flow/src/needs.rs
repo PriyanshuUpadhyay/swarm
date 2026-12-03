@@ -189,6 +189,7 @@ pub enum HandledError {
     NotFound,
     Superseded,
     WakeUnknown,
+    StopClaimed,
     LockTimeout,
     Io(io::Error),
 }
@@ -199,6 +200,7 @@ impl fmt::Display for HandledError {
             Self::NotFound => f.write_str("needs-you entry not found"),
             Self::Superseded => f.write_str("a newer run supersedes this entry"),
             Self::WakeUnknown => f.write_str("only Resolve closes an unknown wake"),
+            Self::StopClaimed => f.write_str("a stop is already claimed for this run"),
             Self::LockTimeout => f.write_str("needs-you lock timed out"),
             Self::Io(error) => error.fmt(f),
         }
@@ -236,6 +238,14 @@ pub fn set_handled(state: &Path, id: &str, handled: bool, now: u64) -> Result<()
         return Err(HandledError::Superseded);
     }
 
+    if handled
+        && entry.is_open()
+        && entry.kind == SOURCE_CLOSED
+        && crate::runfile::stop_claimed(state, &entry.run_id).map_err(HandledError::Io)?
+    {
+        return Err(HandledError::StopClaimed);
+    }
+
     if handled != entry.handled_unix_secs.is_some() {
         entry.handled_unix_secs = handled.then_some(now);
         write_entries(state, entries).map_err(HandledError::Io)?;
@@ -270,24 +280,70 @@ pub(crate) fn complete_wake(state: &Path, id: &str, deadline: Instant) -> io::Re
 pub(crate) fn answer_source_closed(
     state: &Path,
     run_id: &str,
-    stop: impl FnOnce() -> io::Result<bool>,
+    claim: impl FnOnce() -> io::Result<bool>,
+    stop: impl FnOnce(bool) -> bool,
 ) -> io::Result<Option<bool>> {
-    let _lock = lock_state(state, Instant::now() + STATE_LOCK_WAIT)?;
-    let mut entries = read_entries(state)?;
+    let (id, already_claimed) = {
+        let _lock = lock_state(state, Instant::now() + STATE_LOCK_WAIT)?;
+        let entries = read_entries(state)?;
+        let Some(entry) = entries
+            .into_iter()
+            .find(|entry| entry.run_id == run_id && entry.kind == SOURCE_CLOSED && entry.is_open())
+        else {
+            return Ok(None);
+        };
 
-    let Some(entry) = entries
-        .iter_mut()
-        .find(|entry| entry.run_id == run_id && entry.kind == SOURCE_CLOSED && entry.is_open())
-    else {
-        return Ok(None);
+        // Serialize the claim with Keep working. Do not hold the Needs-you lock during signaling.
+        (entry.id, claim()?)
     };
 
-    if !stop()? {
+    if !stop(already_claimed) {
         return Ok(Some(false));
     }
-    entry.handled_unix_secs = Some(unix_secs());
-    write_entries(state, entries)?;
+
+    let _lock = lock_state(state, Instant::now() + STATE_LOCK_WAIT)?;
+    let mut entries = read_entries(state)?;
+    if let Some(entry) = entries
+        .iter_mut()
+        .find(|entry| entry.id == id && entry.is_open())
+    {
+        entry.handled_unix_secs = Some(unix_secs());
+        write_entries(state, entries)?;
+    }
     Ok(Some(true))
+}
+
+#[cfg(test)]
+#[test]
+fn source_closure_does_not_hold_needs_lock_while_stopping() {
+    let scratch = crate::test_support::TempDir::new();
+    let state = scratch.path();
+    upsert(
+        state,
+        Entry::new("issue", "run", SOURCE_CLOSED, "closed", 1),
+    )
+    .unwrap();
+    assert_eq!(
+        answer_source_closed(
+            state,
+            "run",
+            || Ok(false),
+            |_| {
+                let lock = std::fs::File::options()
+                    .read(true)
+                    .write(true)
+                    .open(state.join("needs-you.lock"))
+                    .unwrap();
+                assert!(
+                    lock.try_lock().is_ok(),
+                    "Needs-you is locked while stopping"
+                );
+                false
+            }
+        )
+        .unwrap(),
+        Some(false),
+    );
 }
 
 pub fn link_newer(state: &Path, issue_id: &str, run_id: &str) -> io::Result<usize> {

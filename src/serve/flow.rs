@@ -34,8 +34,7 @@ pub(super) async fn write_handled(
     body: Result<Json<HandledRequest>, JsonRejection>,
 ) -> Result<Json<Value>, ControlError> {
     let body = payload(body)?;
-    let clock = flow_clock(&app).map_err(ControlError::Reply)?;
-    mutate(app, Some(clock), move |state| {
+    mutate(app, move |state, clock| {
         needs::set_handled(state, &body.id, body.handled, clock.now_unix_secs)
             .map_err(handled_error)?;
         Ok(None)
@@ -81,8 +80,20 @@ pub(super) async fn stop(
     body: Result<Json<Empty>, JsonRejection>,
 ) -> Result<Json<Value>, ControlError> {
     payload(body)?;
-    mutate(app, None, |state| {
-        let report = killswitch::stop(state).map_err(state_error)?;
+    mutate(app, |state, _| {
+        let report = killswitch::stop(state).map_err(|cause| {
+            if cause
+                .get_ref()
+                .is_some_and(|error| error.is::<paperclip_flow::runfile::InvalidConfig>())
+            {
+                return coded_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "invalid_flow_configuration",
+                    "Invalid flow configuration",
+                );
+            }
+            state_error(cause)
+        })?;
         Ok(Some(report.to_json()))
     })
     .await
@@ -93,7 +104,7 @@ pub(super) async fn turn_on(
     body: Result<Json<Empty>, JsonRejection>,
 ) -> Result<Json<Value>, ControlError> {
     payload(body)?;
-    mutate(app, None, |state| {
+    mutate(app, |state, _| {
         killswitch::turn_on(state).map_err(|failure| match failure {
             TurnOnError::State(cause) => state_error(cause),
             TurnOnError::Resume => {
@@ -111,20 +122,21 @@ pub(super) async fn stop_run(
 ) -> Result<Json<Value>, ControlError> {
     let body = payload(body)?;
 
-    mutate(app, None, move |state| {
+    mutate(app, move |state, _| {
         killswitch::stop_run(state, &body.run_id).map_err(|failure| match failure {
             StopRunError::NotFound => {
                 ControlError::Reply(error(StatusCode::NOT_FOUND, "No such working run"))
             }
-            StopRunError::NoOpenSourceClosure => ControlError::Reply(error(
+            StopRunError::NoOpenSourceClosure => coded_error(
                 StatusCode::CONFLICT,
+                "no_open_source_closure",
                 "The run has no open source closure",
-            )),
-
-            StopRunError::NotProved => ControlError::Reply(error(
+            ),
+            StopRunError::NotProved => coded_error(
                 StatusCode::CONFLICT,
+                "stop_not_proved",
                 "Could not verify that the run group stopped",
-            )),
+            ),
             StopRunError::State(cause) => state_error(cause),
         })?;
         Ok(None)
@@ -155,7 +167,7 @@ pub(super) async fn write_resolve(
     body: Result<Json<ResolveRequest>, JsonRejection>,
 ) -> Result<Json<Value>, ControlError> {
     let body = payload(body)?;
-    mutate(app, None, move |state| {
+    mutate(app, move |state, _| {
         resolve::request(state, &body.id, body.choice).map_err(resolve_error)?;
         Ok(None)
     })
@@ -169,16 +181,12 @@ fn payload<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, ControlError> {
 
 async fn mutate(
     app: App,
-    clock: Option<Clock>,
-    action: impl FnOnce(&Path) -> Result<Option<Value>, ControlError> + Send + 'static,
+    action: impl FnOnce(&Path, Clock) -> Result<Option<Value>, ControlError> + Send + 'static,
 ) -> Result<Json<Value>, ControlError> {
     tokio::task::spawn_blocking(move || {
         let state = state_dir(&app);
-        let report = action(&state)?;
-        let clock = match clock {
-            Some(clock) => clock,
-            None => flow_clock(&app).map_err(ControlError::Reply)?,
-        };
+        let clock = flow_clock(&app).map_err(ControlError::Reply)?;
+        let report = action(&state, clock)?;
 
         let mut snapshot = page::snapshot(&state, clock);
         if let Some(report) = report {
@@ -213,6 +221,10 @@ impl IntoResponse for ControlError {
     }
 }
 
+fn coded_error(status: StatusCode, code: &'static str, message: &'static str) -> ControlError {
+    ControlError::Reply((status, Json(json!({"error": message, "code": code}))))
+}
+
 fn resolve_error(failure: ResolveError) -> ControlError {
     match failure {
         ResolveError::NotFound => {
@@ -244,6 +256,13 @@ fn handled_error(failure: HandledError) -> ControlError {
         HandledError::NotFound => (StatusCode::NOT_FOUND, "Needs-you entry not found"),
         HandledError::Superseded => (StatusCode::CONFLICT, "A newer run supersedes this entry"),
         HandledError::WakeUnknown => (StatusCode::CONFLICT, "Only Resolve closes an unknown wake"),
+        HandledError::StopClaimed => {
+            return coded_error(
+                StatusCode::CONFLICT,
+                "stop_claimed",
+                "A stop is already claimed for this run",
+            );
+        }
         HandledError::LockTimeout => {
             return ControlError::LockTimeout("Needs-you is busy. Try again.");
         }
@@ -259,14 +278,16 @@ fn flow_clock(
 ) -> Result<Clock, ApiError> {
     #[cfg(test)]
     if let Some(clock) = app.flow_clock {
-        return Ok(clock);
+        return clock.map_err(|()| flow_clock_error());
     }
-    Clock::now().map_err(|_| {
-        error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Could not read Flow clock",
-        )
-    })
+    Clock::now().map_err(|_| flow_clock_error())
+}
+
+fn flow_clock_error() -> ApiError {
+    error(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Could not read Flow clock",
+    )
 }
 
 #[cfg(test)]

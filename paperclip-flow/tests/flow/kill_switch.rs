@@ -31,10 +31,10 @@ fn stop_reports_wrongly_typed_company_settings_but_stays_stopped() {
     assert!(runfile::is_stopped(state.path()));
 }
 
-fn launch_work(state: &State, api: &Api, run_id: &str) -> (Running, i32) {
+fn launch_work(state: &State, api: &Api, run_id: &str, command: &str) -> (Running, i32) {
     let wrapper = Running(
-        wrap(state, api, run_id, "5")
-            .args(shell(&format!("echo $$ > {run_id}.pid; exec /bin/sleep 1")))
+        wrap(state, api, run_id, "10")
+            .args(shell(command))
             .spawn()
             .unwrap(),
     );
@@ -55,8 +55,14 @@ fn stop_settles_two_verified_runs() {
     let api = Api::new();
     let requests = api.serve(8);
 
-    let (mut first, first_pid) = launch_work(&state, &api, "first");
-    let (mut second, second_pid) = launch_work(&state, &api, "second");
+    let run = |id: &str| {
+        let command = format!(
+            "trap 'touch {id}.term; for t in 1 2 3 4; do [ ! -f release ] || exit 0; /bin/sleep 1; done; exit 0' TERM; echo $$ > {id}.pid; /bin/sleep 4"
+        );
+        launch_work(&state, &api, id, &command)
+    };
+    let (mut first, first_pid) = run("first");
+    let (mut second, second_pid) = run("second");
     let mut stop = Running(
         watchdog(&state)
             .arg("stop")
@@ -65,7 +71,13 @@ fn stop_settles_two_verified_runs() {
             .unwrap(),
     );
 
-    let deadline = Instant::now() + Duration::from_secs(1);
+    until(Instant::now() + Duration::from_secs(2), || {
+        (state.path().join("first.term").exists() && state.path().join("second.term").exists())
+            .then_some(())
+    });
+    fs::write(state.path().join("release"), "").unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(3);
     assert!(until(deadline, || stop.0.try_wait().unwrap()).success());
     let report: Value = serde_json::from_reader(stop.0.stdout.take().unwrap()).unwrap();
     assert_eq!(report["groups_stopped"], json!(["first", "second"]));
@@ -93,7 +105,8 @@ fn stop_run_answers_the_open_source_close_without_stopping_flow() {
     let state = State::configured();
     let api = Api::new();
     let requests = api.serve(4);
-    let (mut wrapper, pid) = launch_work(&state, &api, "one");
+    let (mut wrapper, pid) =
+        launch_work(&state, &api, "one", "echo $$ > one.pid; exec /bin/sleep 1");
     needs::upsert(
         state.path(),
         needs::Entry::new(ISSUE, "one", "source_closed", "source canceled", 1),

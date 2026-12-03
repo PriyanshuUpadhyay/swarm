@@ -69,6 +69,7 @@ export type FlowNeed = {
   handled_unix_secs: number | null;
   newer_run_id: string | null;
   resolving?: true;
+  stop_claimed?: true;
 };
 
 export type FlowEvent = {

@@ -105,7 +105,7 @@ export function NeedRow({ need, run, now, busy, setHandled, resolve, stopRun }: 
   need: FlowNeed; run?: FlowRun; now: number; busy: string | null;
   setHandled: (need: FlowNeed, handled: boolean) => Promise<void>;
   resolve: (id: string, trigger: HTMLButtonElement) => void;
-  stopRun: (id: string) => void;
+  stopRun: (id: string, trigger: HTMLButtonElement) => void;
 }) {
   const open = isOpenNeed(need);
   const unknown = need.kind === "wake_unknown";
@@ -128,10 +128,10 @@ export function NeedRow({ need, run, now, busy, setHandled, resolve, stopRun }: 
           onClick={(event) => resolve(need.id, event.currentTarget)}>Resolve</Button>)}
       {sourceClosed && run?.state === "working" && <Button variant="outline" size="sm"
         className="text-failed hover:text-failed aria-disabled:opacity-50" aria-disabled={busy !== null}
-        data-flow-need-action onClick={() => { if (busy === null) stopRun(run.run_id); }}>
-        {busy === run.run_id ? "Stopping…" : "Stop"}
+        data-flow-need-action onClick={(event) => { if (busy === null) stopRun(run.run_id, event.currentTarget); }}>
+        Stop…
       </Button>}
-      {!unknown && need.newer_run_id === null && <Button variant="outline" size="sm" className="aria-disabled:opacity-50"
+      {!unknown && !need.stop_claimed && need.newer_run_id === null && <Button variant="outline" size="sm" className="aria-disabled:opacity-50"
         aria-disabled={busy !== null} data-flow-need-action onClick={() => void setHandled(need, open)}>
         {busy === need.id ? "Saving…" : sourceClosed ? "Keep working" : open ? "Mark as handled" : "Undo"}
       </Button>}

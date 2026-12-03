@@ -24,10 +24,10 @@ fn copy_dir(from: &Path, to: &Path) {
 
 fn flow_fixture() -> (Fixture, PathBuf) {
     let mut fixture = Fixture::new();
-    Arc::get_mut(&mut fixture.app).unwrap().flow_clock = Some(Clock {
+    Arc::get_mut(&mut fixture.app).unwrap().flow_clock = Some(Ok(Clock {
         now_unix_secs: NOW,
         day_start_unix_secs: DAY_START,
-    });
+    }));
     let path = state_dir(&fixture.app);
     copy_dir(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("paperclip-flow/tests/fixtures/state"),
@@ -171,6 +171,20 @@ async fn flow_handled_posts_mark_and_undo_in_the_file_and_snapshot() {
 }
 
 #[tokio::test]
+async fn flow_stop_checks_clock_before_writing_stop_flag() {
+    let (mut fixture, path) = flow_fixture();
+    fs::remove_file(path.join("runs/run-working.json")).unwrap();
+    Arc::get_mut(&mut fixture.app).unwrap().flow_clock = Some(Err(()));
+    let server = serve_fixture(&mut fixture).await;
+
+    let (status, reply) = json_request(&fixture.app, "/api/flow/stop", Some(json!({}))).await;
+    assert_eq!(status, 500, "{reply}");
+    assert_eq!(reply["error"], "Could not read Flow clock");
+    assert!(!path.join("stopped.json").exists());
+    server.abort();
+}
+
+#[tokio::test]
 async fn flow_owner_controls_return_checked_snapshots() {
     let (mut fixture, path) = flow_fixture();
     fs::remove_file(path.join("runs/run-working.json")).unwrap();
@@ -241,6 +255,17 @@ async fn flow_owner_controls_return_checked_snapshots() {
         .unwrap();
     assert_eq!(row["resolving"], true);
     assert!(row["handled_unix_secs"].is_null());
+    server.abort();
+}
+
+#[tokio::test]
+async fn flow_stop_run_requires_an_open_source_closure() {
+    let (mut fixture, _) = flow_fixture();
+    let server = serve_fixture(&mut fixture).await;
+    let payload = Some(json!({"run_id":"run-working"}));
+    let (status, reply) = json_request(&fixture.app, "/api/flow/stop-run", payload).await;
+    assert_eq!(status, 409, "{reply}");
+    assert_eq!(reply["code"], "no_open_source_closure");
     server.abort();
 }
 

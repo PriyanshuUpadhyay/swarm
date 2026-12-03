@@ -60,7 +60,8 @@ The page asks again every 5 s while it is open.
   `issue_key` before the last `-`, each segment URL-encoded. It is null when the base is not an
   `http` or `https` URL or `issue_key` is null.
 - `needs`: all entries with the fields of the `needs-you.json` table in [`runs.md`](runs.md), newest first. A `wake_unknown` entry
-  also has `resolving: true` while its request file exists.
+  also has `resolving: true` while its request file exists. An open `source_closed` entry has
+  `stop_claimed: true` once the stop has a claim; the page no longer offers "Keep working".
 - `events`: the newest line of each of the last 20 deliveries, newest first.
 - `unavailable` names each part that could not be read, for example `"sources"`,
   `"run:<run_id>"`, `"paperclip"` or `"tree:<issue_id>"`. That part is null or left out; the other
@@ -72,7 +73,8 @@ Body `{"id": "<entry id>", "handled": true}`; `false` is "Undo". The answer is t
 
 - 404: no entry has this `id`. 409: `false` on an entry with `newer_run_id`, or any request on a
   `wake_unknown` entry (only Resolve closes it).
-- "Keep working" on a `source_closed` entry is this call with `true`.
+- "Keep working" on a `source_closed` entry is this call with `true`. It returns 409 once a stop
+  claim exists (`code: "stop_claimed"`).
 - 503: `needs-you.lock` was not free in 10 s. 500: the file could not be read or written. Neither
   changes the entry, and the page shows no success.
 - A request that changes nothing (already handled) answers 200 and keeps the first time.
@@ -81,14 +83,18 @@ Body `{"id": "<entry id>", "handled": true}`; `false` is "Undo". The answer is t
 
 Each route runs the library function of the same name and answers with the new snapshot. Like
 the other mutating routes, they pass the serve guard first. 503: a lock was not free in 10 s.
-500: a file could not be read or written; the flag or entry does not change.
+The server reads the clock before making changes. 500: a clock or state operation failed.
+A Stop 500 may leave the stop flag set. Repeat Stop to complete the missing work.
 
 - `POST /api/flow/stop`, body `{}`: Stop as in [`runs.md`](runs.md), `stopped.json`. The answer adds `report`
-  (`groups_stopped`, `not_proved` run IDs, `pause`).
+  (`groups_stopped`, `not_proved` run IDs, `pause`). Invalid configuration returns 500 with
+  `code: "invalid_flow_configuration"`. If the page has no reply in 60 seconds, it reports
+  that it could not confirm the action and reads the snapshot again.
 - `POST /api/flow/turn-on`, body `{}`: Turn on. 502: the Paperclip resume failed, and the flag stays.
   A call while the flow is not stopped answers 200 and changes nothing.
 - `POST /api/flow/stop-run`, body `{"run_id"}`: "Stop" on a `source_closed` entry. 404: no such
-  working run. 409: the run has no open `source_closed` entry or its group was not proved.
+  working run. 409 includes a `code`: `no_open_source_closure` means there is no open
+  `source_closed` entry, and `stop_not_proved` means the group stop was not verified.
 - `GET /api/flow/resolve?id=<entry id>`: guarded, read-only lookup for the dialog. It returns
   `{"choice":"no_run"}`, `{"choice":"run_started","routine_run_id","issue_id"}`, or
   `{"choice":"none","reason"}` if neither is offered. 404: no open `wake_unknown` entry has this ID.

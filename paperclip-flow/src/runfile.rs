@@ -296,6 +296,14 @@ fn stop_claim_path(state: &Path, run_id: &str) -> io::Result<PathBuf> {
         .join(format!("{}.json", path_id(run_id)?)))
 }
 
+pub(crate) fn stop_claimed(state: &Path, run_id: &str) -> io::Result<bool> {
+    match read_record(&stop_claim_path(state, run_id)?)? {
+        None => Ok(false),
+        Some(value) if value["at_unix_secs"].is_u64() => Ok(true),
+        Some(_) => Err(invalid("invalid Flow stop claim")),
+    }
+}
+
 pub struct LockedRun {
     path: PathBuf,
     _lock: fs::File,
@@ -335,11 +343,7 @@ impl LockedRun {
     }
 
     pub fn stop_claimed(&self, state: &Path, run_id: &str) -> io::Result<bool> {
-        match read_record(&stop_claim_path(state, run_id)?)? {
-            None => Ok(false),
-            Some(value) if value["at_unix_secs"].is_u64() => Ok(true),
-            Some(_) => Err(invalid("invalid Flow stop claim")),
-        }
+        stop_claimed(state, run_id)
     }
 
     /// Record a stop claim if none exists; return whether it already existed.
@@ -418,6 +422,32 @@ pub(crate) fn read_record(path: &Path) -> io::Result<Option<Value>> {
     }
 }
 
+/// Scan the run files. A missing runs directory is empty. Entry errors remain visible
+/// so the watchdog can still inspect the other files before reporting an error.
+pub fn scan(
+    state: &Path,
+    include_settled: bool,
+) -> io::Result<impl Iterator<Item = io::Result<PathBuf>>> {
+    let entries = match fs::read_dir(dir(state)) {
+        Ok(entries) => Some(entries),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    Ok(entries.into_iter().flatten().filter_map(move |entry| {
+        let path = (|| {
+            let entry = entry?;
+            let path = entry.path();
+            if !(is_active(&path) || include_settled && is_settled(&path))
+                || !entry.file_type()?.is_file()
+            {
+                return Ok(None);
+            }
+            Ok(Some(path))
+        })();
+        path.transpose()
+    }))
+}
+
 pub(crate) fn later_cmd_start(state: &Path, issue_id: &str, older_run_id: &str) -> Option<String> {
     if issue_id.is_empty() {
         return None;
@@ -432,17 +462,14 @@ pub(crate) fn later_cmd_start(state: &Path, issue_id: &str, older_run_id: &str) 
         .or_else(|| older[field::START].as_u64())?;
 
     // Only a strictly later saved CMD start proves the order. Equal seconds are ambiguous.
-    let candidates = fs::read_dir(dir(state))
+    let candidates = scan(state, true)
         .ok()?
         .filter_map(Result::ok)
-        .filter_map(|entry| {
-            let file = entry.path();
-            let active = if is_active(&file) {
-                file
-            } else if is_settled(&file) {
+        .filter_map(|file| {
+            let active = if is_settled(&file) {
                 file.with_extension("")
             } else {
-                return None;
+                file
             };
             let record = canonical_record(&active)?;
             let candidate = record[field::RUN_ID].as_str()?;

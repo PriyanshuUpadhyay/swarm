@@ -10,7 +10,7 @@ use crate::{
 use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeSet, HashSet, VecDeque},
-    fs::{self, File},
+    fs::File,
     io::{self, BufReader},
     mem::MaybeUninit,
     path::Path,
@@ -197,24 +197,15 @@ struct Runs {
 }
 
 fn run_ids(state: &Path) -> io::Result<BTreeSet<String>> {
-    let entries = match fs::read_dir(runfile::dir(state)) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
-        Err(error) => return Err(error),
-    };
-
     let mut ids = BTreeSet::new();
-    for entry in entries {
-        let name = entry?.file_name();
-        let path = Path::new(&name);
+    for path in runfile::scan(state, true)? {
+        let path = path?;
         let stem = path.file_stem().unwrap_or_default();
 
-        let id = if runfile::is_settled(path) {
+        let id = if runfile::is_settled(&path) {
             Path::new(stem).file_stem().unwrap_or_default()
-        } else if runfile::is_active(path) {
-            stem
         } else {
-            continue;
+            stem
         };
         if let Some(id) = id.to_str() {
             ids.insert(id.to_owned());
@@ -413,6 +404,17 @@ fn need_view(state: &Path, entry: &needs::Entry, unavailable: &mut Vec<String>) 
         "handled_unix_secs": entry.handled_unix_secs,
         "newer_run_id": entry.newer_run_id,
     });
+
+    if entry.kind == needs::SOURCE_CLOSED && entry.is_open() {
+        match runfile::stop_claimed(state, &entry.run_id) {
+            Ok(false) => (),
+            Ok(true) => view["stop_claimed"] = true.into(),
+            Err(_) => {
+                view["stop_claimed"] = true.into();
+                unavailable.push(format!("stop_claim:{}", entry.run_id));
+            }
+        }
+    }
 
     if entry.kind == needs::WAKE_UNKNOWN {
         match resolve::pending(state, &entry.id) {

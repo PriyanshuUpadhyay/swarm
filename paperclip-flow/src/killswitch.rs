@@ -6,7 +6,7 @@ use crate::{
 use serde_json::{Value, json};
 use std::{
     fmt, fs, io,
-    path::{Path, PathBuf},
+    path::Path,
     thread,
     time::{Duration, Instant},
 };
@@ -134,7 +134,12 @@ pub fn stop_run(state: &Path, run_id: &str) -> Result<(), StopRunError> {
         Err(error) => return Err(error.into()),
     };
     let run = working_run(state, &guard)?.ok_or(StopRunError::NotFound)?;
-    match needs::answer_source_closed(state, run_id, || claim_and_stop(state, &guard, &run))? {
+    match needs::answer_source_closed(
+        state,
+        run_id,
+        || guard.claim_stop(state, run_id),
+        |claimed| stop_group(&run, claimed),
+    )? {
         None => Err(StopRunError::NoOpenSourceClosure),
         Some(false) => Err(StopRunError::NotProved),
         Some(true) => Ok(()),
@@ -228,40 +233,58 @@ fn mark_pause_intent(state: &Path) -> io::Result<bool> {
 }
 
 fn stop_groups(state: &Path) -> io::Result<(Vec<String>, Vec<String>)> {
-    let mut groups_stopped = Vec::new();
-    let mut not_proved = Vec::new();
-    let mut attempts = Vec::new();
+    let mut paths = Vec::new();
     let mut first_error = None;
-
-    for path in active_paths(state)? {
-        let attempt = (|| {
-            let guard = LockedRun::acquire(path.clone())?;
-            let Some(run) = working_run(state, &guard)? else {
-                return Ok(None);
-            };
-            let proved = claim_and_stop(state, &guard, &run)?;
-            Ok(Some((run.run_id, proved)))
-        })();
-
-        match attempt {
-            Ok(Some((id, proved))) => attempts.push((path, id, proved)),
-            Ok(None) => (),
+    for path in runfile::scan(state, false)? {
+        match path {
+            Ok(path) => paths.push(path),
             Err(error) => {
                 first_error.get_or_insert(error);
             }
         }
     }
+    paths.sort_unstable();
 
-    for (path, id, proved) in attempts {
-        match wait_for_settlement(&path) {
-            Ok(true) if proved => groups_stopped.push(id),
-            Ok(_) => not_proved.push(id),
-            Err(error) => {
-                first_error.get_or_insert(error);
+    thread::scope(|scope| {
+        let mut groups_stopped = Vec::new();
+        let mut not_proved = Vec::new();
+        let mut attempts = Vec::new();
+        for path in paths {
+            match thread::Builder::new().spawn_scoped(scope, move || {
+                let deadline = Instant::now() + SETTLEMENT_WAIT;
+                let (id, proved) = {
+                    let guard = LockedRun::acquire(path.clone())?;
+                    let Some(run) = working_run(state, &guard)? else {
+                        return Ok(None);
+                    };
+                    let proved = stop_group(&run, guard.claim_stop(state, &run.run_id)?);
+                    (run.run_id, proved)
+                };
+                let settled = wait_for_settlement(&path, deadline)?;
+                Ok(Some((id, proved && settled)))
+            }) {
+                Ok(attempt) => attempts.push(attempt),
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
             }
         }
-    }
-    first_error.map_or(Ok((groups_stopped, not_proved)), Err)
+
+        for attempt in attempts {
+            match attempt
+                .join()
+                .unwrap_or_else(|_| Err(io::Error::other("Flow stop thread failed")))
+            {
+                Ok(Some((id, true))) => groups_stopped.push(id),
+                Ok(Some((id, false))) => not_proved.push(id),
+                Ok(None) => (),
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
+            }
+        }
+        first_error.map_or(Ok((groups_stopped, not_proved)), Err)
+    })
 }
 
 fn operation_lock(state: &Path) -> io::Result<fs::File> {
@@ -270,24 +293,6 @@ fn operation_lock(state: &Path) -> io::Result<fs::File> {
         &state.join("kill-switch.lock"),
         Instant::now() + lock::STATE_LOCK_WAIT,
     )
-}
-
-fn active_paths(state: &Path) -> io::Result<Vec<PathBuf>> {
-    let entries = match fs::read_dir(runfile::dir(state)) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error),
-    };
-    let mut paths = Vec::new();
-    for entry in entries {
-        let entry = entry?;
-        let path = entry.path();
-        if runfile::is_active(&path) && entry.file_type()?.is_file() {
-            paths.push(path);
-        }
-    }
-    paths.sort_unstable();
-    Ok(paths)
 }
 
 fn working_run(state: &Path, guard: &LockedRun) -> io::Result<Option<RunFile>> {
@@ -303,20 +308,16 @@ fn working_run(state: &Path, guard: &LockedRun) -> io::Result<Option<RunFile>> {
     Ok(guard.verified_active(state)?.map(|(run, _)| run))
 }
 
-fn claim_and_stop(state: &Path, guard: &LockedRun, run: &RunFile) -> io::Result<bool> {
-    let already_claimed = guard.claim_stop(state, &run.run_id)?;
+fn stop_group(run: &RunFile, already_claimed: bool) -> bool {
     if group::leader_changed(run.pgid, run.leader_start_unix_secs) {
-        return Ok(false);
+        return false;
     }
 
-    Ok(
-        group::stop_verified(run.pgid, &run.group_members).unwrap_or(false)
-            || (already_claimed && group::is_empty(run.pgid)),
-    )
+    group::stop_verified(run.pgid, &run.group_members).unwrap_or(false)
+        || (already_claimed && group::is_empty(run.pgid))
 }
 
-fn wait_for_settlement(path: &Path) -> io::Result<bool> {
-    let deadline = Instant::now() + SETTLEMENT_WAIT;
+fn wait_for_settlement(path: &Path, deadline: Instant) -> io::Result<bool> {
     loop {
         if runfile::read_settled(path)?.is_some() {
             return Ok(true);

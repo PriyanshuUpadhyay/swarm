@@ -142,9 +142,6 @@ export function useFlow(feed: FlowFeed) {
       const next = await feed.control(action, signal);
       if (!next || signal.aborted) return { message: CONTROL_UNCONFIRMED };
 
-      if (action.kind === "stop-run" && document.activeElement?.closest("[data-flow-need-action]")) {
-        title.current?.focus({ preventScroll: true });
-      }
       publish({ snapshot: next, readError: false });
 
       if (action.kind === "stop" && next.report) {
@@ -159,7 +156,12 @@ export function useFlow(feed: FlowFeed) {
     } catch (error) {
       const status = error instanceof ApiError ? error.status : undefined;
       const message = controlFailure(action.kind, error);
-      if (!signal.aborted) shownErrors.report(message);
+      if (!signal.aborted) {
+        shownErrors.report(message);
+        if ((action.kind === "stop" && status !== 503) || (action.kind === "stop-run" && status === 409)) {
+          feed.refresh();
+        }
+      }
       return { message, status };
     } finally {
       writing.current = false;
@@ -173,16 +175,24 @@ export function useFlow(feed: FlowFeed) {
 function controlFailure(kind: FlowControl["kind"], error: unknown) {
   const status = error instanceof ApiError ? error.status : undefined;
   if (status === 503) return "Flow is busy. Try again.";
+  if (kind === "stop" && error instanceof ApiError && error.code === "invalid_flow_configuration") {
+    return "Invalid Flow configuration. Flow stays stopped.";
+  }
   if (kind === "turn-on" && status === 502) return "Paperclip did not confirm the resume. Flow stays stopped.";
   if (kind === "resolve" && error instanceof ApiError && status === 409) return error.message;
-  if (kind === "stop-run" && status === 409) return "Could not confirm this run stopped. The entry stays open.";
+  if (kind === "stop-run" && error instanceof ApiError && status === 409) {
+    if (error.code === "no_open_source_closure") return "This run no longer has an open source closure.";
+    if (error.code === "stop_not_proved") return "Could not confirm this run stopped. The entry stays open.";
+  }
   return CONTROL_UNCONFIRMED;
 }
 
 function writeFailure(error: unknown, entry: string) {
   switch (error instanceof ApiError ? error.status : null) {
     case 404: return `${entry} no longer exists.`;
-    case 409: return `A newer run replaced ${entry}. This change cannot be made.`;
+    case 409:
+      if (error instanceof ApiError && error.code === "stop_claimed") return `Stop was already requested for ${entry}.`;
+      return `A newer run replaced ${entry}. This change cannot be made.`;
     case 503: return `Could not save the change for ${entry}. Entries are busy. Try again in a moment.`;
     default: return `Could not save the change for ${entry}. Try again in a moment.`;
   }

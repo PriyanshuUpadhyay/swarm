@@ -1,5 +1,6 @@
 use super::*;
 use crate::receiver::{Source, test_support::TempDir};
+use std::fs;
 use std::{sync::mpsc, thread, time::Duration};
 
 #[test]

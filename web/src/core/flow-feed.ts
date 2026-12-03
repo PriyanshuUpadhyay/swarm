@@ -9,6 +9,7 @@ const READ_TIMEOUT_MS = 5_000;
 const WRITE_TIMEOUT_MS = 15_000;
 // Stop-run can wait on two locks and then on process settlement.
 const CONTROL_TIMEOUT_MS = 40_000;
+const STOP_TIMEOUT_MS = 60_000;
 
 type Update = "read" | "write" | "failure";
 
@@ -21,6 +22,7 @@ export class FlowFeed {
   private timer?: ReturnType<typeof setTimeout>;
   private failures = 0;
   private reading = false;
+  private refreshing = false;
   private writing = false;
   private writeSeq = 0;
   private listeners = new Set<(update: Update) => void>();
@@ -58,24 +60,34 @@ export class FlowFeed {
   }
 
   control(action: FlowControl, signal: AbortSignal) {
-    // Stop waits per group, not for one fixed interval across all groups.
-    return this.write((deadline) => this.api.flowControl(action, deadline), signal, action.kind === "stop" ? null : CONTROL_TIMEOUT_MS);
+    return this.write((deadline) => this.api.flowControl(action, deadline), signal, action.kind === "stop" ? STOP_TIMEOUT_MS : CONTROL_TIMEOUT_MS);
+  }
+
+  refresh() {
+    const lifetime = this.lifetime;
+    if (!lifetime || lifetime.aborted || this.writing) return;
+    if (this.reading) {
+      this.refreshing = true;
+      return;
+    }
+    clearTimeout(this.timer);
+    void this.read(lifetime);
   }
 
   resolveOffer(id: string, signal: AbortSignal) {
     return this.api.resolveOffer(id, AbortSignal.any([signal, AbortSignal.timeout(READ_TIMEOUT_MS)]));
   }
 
-  private async write<T extends FlowSnapshot>(call: (signal: AbortSignal) => Promise<T>, signal: AbortSignal, timeout: number | null) {
+  private async write<T extends FlowSnapshot>(call: (signal: AbortSignal) => Promise<T>, signal: AbortSignal, timeout: number) {
     const lifetime = this.lifetime;
     if (this.writing || !lifetime || lifetime.aborted || signal.aborted) return;
     this.writing = true;
     this.writeSeq++;
 
     try {
-      const deadline = AbortSignal.any(timeout === null ? [lifetime, signal] : [lifetime, signal, AbortSignal.timeout(timeout)]);
+      const deadline = AbortSignal.any([lifetime, signal, AbortSignal.timeout(timeout)]);
       const next = await call(deadline);
-      if (deadline.aborted) return;
+      if (deadline.aborted) throw deadline.reason;
       this.publish(next, "write");
       return next;
     } finally {
@@ -118,7 +130,12 @@ export class FlowFeed {
       }
     } finally {
       this.reading = false;
-      if (this.lifetime === lifetime) this.schedule(lifetime);
+      if (this.lifetime === lifetime) {
+        if (this.refreshing && !lifetime.aborted) {
+          this.refreshing = false;
+          void this.read(lifetime);
+        } else this.schedule(lifetime);
+      }
     }
   }
 }

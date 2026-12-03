@@ -183,23 +183,9 @@ fn once(state: &Path, tick_secs: u64) -> io::Result<()> {
 }
 
 fn scan(state: &Path) -> io::Result<()> {
-    let entries = match fs::read_dir(runfile::dir(state)) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
-    };
-
     let mut result = Ok(());
-    for entry in entries {
-        let outcome = (|| {
-            let entry = entry?;
-            let path = entry.path();
-
-            if entry.file_type()?.is_file() && runfile::is_active(&path) {
-                inspect(state, &path)?;
-            }
-            Ok(())
-        })();
+    for path in runfile::scan(state, false)? {
+        let outcome = path.and_then(|path| inspect(state, &path));
         if outcome.is_err() {
             result = outcome;
         }

@@ -10,8 +10,7 @@ mod trigger;
 mod writer;
 
 #[cfg(test)]
-#[path = "../tests/common/mod.rs"]
-mod test_support;
+use crate::test_support;
 
 use crate::{
     flow_event::{EventResult, Source},

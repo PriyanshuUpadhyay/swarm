@@ -1,5 +1,4 @@
 import { useRef, useState } from "react";
-import { toast } from "sonner";
 import { Button } from "../components/ui/button";
 import type { App } from "../core/app";
 import { flowNotices, isOpenNeed, type FlowNeed } from "../core/flow";
@@ -18,10 +17,7 @@ export function Flow({ app }: { app: App }) {
   const needActions = {
     setHandled,
     resolve: (id: string, element: HTMLButtonElement) => openDialog({ kind: "resolve", id }, element),
-    stopRun: async (run_id: string) => {
-      const failure = await control({ kind: "stop-run", run_id });
-      if (failure) toast.error(failure.message);
-    },
+    stopRun: (run_id: string, element: HTMLButtonElement) => openDialog({ kind: "stop-run", run_id }, element),
   };
   const notices = snapshot && flowNotices(snapshot);
   const header = notices?.layout.header;

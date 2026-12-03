@@ -55,6 +55,10 @@ mod receiver_config;
 pub mod resolve;
 pub mod runfile;
 
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod test_support;
+
 use serde_json::Value;
 use std::{
     fs::{self, OpenOptions},

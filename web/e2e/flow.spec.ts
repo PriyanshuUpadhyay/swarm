@@ -1,9 +1,9 @@
 import { expect, test, type Page } from "@playwright/test";
-import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { FlowSnapshot } from "../src/core/flow";
+import { fixtures, setupFlow } from "./flow-fixture";
 
-const fixtures = resolve(import.meta.dirname, "../../paperclip-flow/tests/fixtures/state");
 const SHOTS = resolve(import.meta.dirname, "../../tmp/shots");
 const VIEWPORTS = [[1440, 900], [390, 844], [375, 812]];
 
@@ -11,99 +11,9 @@ test.beforeAll(() => {
   if (process.env.E2E_SHOTS) mkdirSync(SHOTS, { recursive: true });
 });
 
-async function setupFlow(page: Page, paused = false) {
-  const url = new URL(process.env.SWARM_SERVE_URL!);
-  const state = join(process.env.SWARM_E2E_HOME!, ".swarm", "flow");
-  cpSync(fixtures, state, { recursive: true });
-  if (paused) {
-    const start = new Date("2026-12-02T12:00:00Z");
-    await page.clock.install({ time: start });
-    await page.clock.pauseAt(new Date(start.getTime() + 1_000));
-  } else await page.clock.install();
-  return { url, state };
-}
-
 const nextFlowRead = (page: Page) => page.waitForResponse((response) => new URL(response.url()).pathname === "/api/flow");
 
-test("Flow confirms owner controls and keeps an unverified wake parked", async ({ page }) => {
-  const { url, state } = await setupFlow(page);
-  const stopped = join(state, "stopped.json");
-  cpSync(join(fixtures, "stage1", "stopped.json"), stopped);
-  const needs = join(state, "needs-you.json");
-  const entries = JSON.parse(readFileSync(needs, "utf8"));
-  const unknownEntry = JSON.parse(readFileSync(join(fixtures, "stage1", "wake-unknown.json"), "utf8"));
-  entries.push(unknownEntry, { ...unknownEntry, id: "run-working:source_closed", kind: "source_closed",
-    run_id: "run-working", cause: "Source canceled" });
-  writeFileSync(needs, JSON.stringify(entries));
 
-  try {
-    await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto(`${url.origin}/flow${url.hash}`);
-    const unknown = page.getByRole("listitem").filter({ hasText: "linear:unknown-delivery" });
-    await expect(unknown.getByRole("button", { name: "Mark as handled" })).toHaveCount(0);
-    await unknown.getByRole("button", { name: "Resolve" }).click();
-    const resolveDialog = page.getByRole("dialog", { name: "Resolve wake" });
-    await expect(resolveDialog.getByText("This item stays parked.", { exact: false })).toBeVisible();
-    await expect(resolveDialog.getByRole("button", { name: "Free this item" })).toHaveCount(0);
-    const cancel = resolveDialog.getByRole("button", { name: "Cancel" });
-    await cancel.click();
-
-    let releaseOffer!: () => void;
-    const offer = new Promise<void>((done) => { releaseOffer = done; });
-    let attempts = 0;
-    await page.route("**/api/flow/resolve**", async (route) => {
-      if (route.request().method() === "GET") {
-        await offer;
-        return route.fulfill({ json: { choice: "no_run" } });
-      }
-      return route.fulfill(attempts++ === 0 ? { status: 503, json: {} }
-        : { status: 409, json: { error: "Paperclip no longer offers this choice. This item stays parked." } });
-    });
-    await unknown.getByRole("button", { name: "Resolve" }).click();
-    await expect(resolveDialog.getByText("Checking Paperclip…")).toBeVisible();
-    const cancelBefore = await cancel.boundingBox();
-    releaseOffer();
-    const free = resolveDialog.getByRole("button", { name: "Free this item" });
-    await expect(free).toBeEnabled();
-    expect(await cancel.boundingBox()).toEqual(cancelBefore);
-    await free.click();
-    await expect(resolveDialog.getByRole("alert")).toHaveText("Flow is busy. Try again.");
-    await expect(free).toBeEnabled();
-    await free.click();
-    await expect(resolveDialog.getByRole("alert")).toContainText("This item stays parked.");
-    await expect(free).toBeDisabled();
-    await cancel.click();
-
-    await page.getByRole("button", { name: "Turn on flow…" }).click();
-    await page.getByRole("dialog", { name: "Turn on flow?" }).getByRole("button", { name: "Turn on flow", exact: true }).click();
-    await expect(page.getByRole("button", { name: "Turn on flow…" })).toHaveCount(0);
-    const closure = page.getByRole("list", { name: "Open entries" }).getByRole("listitem").filter({ hasText: "Source canceled" });
-    await page.route("**/api/flow/stop-run", (route) => route.fulfill({ status: 409, json: {} }));
-    await closure.getByRole("button", { name: "Stop", exact: true }).click();
-    await expect(page.getByText("Could not confirm this run stopped. The entry stays open.")).toBeVisible();
-    await closure.getByRole("button", { name: "Keep working" }).click();
-    await expect(closure).toHaveCount(0);
-    rmSync(join(state, "runs", "run-working.json"));
-
-    const stop = page.getByRole("button", { name: "Stop everything…" });
-    await stop.click();
-    const stopDialog = page.getByRole("dialog", { name: "Stop everything?" });
-    await expect(stopDialog.getByRole("button", { name: "Cancel" })).toBeFocused();
-    expect((await stopDialog.boundingBox())?.width).toBeLessThan(390);
-    await expect(stopDialog).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
-    if (process.env.E2E_SHOTS) {
-      await page.screenshot({ path: join(SHOTS, "flow-stop-confirm-390.png"), animations: "disabled", scale: "css" });
-    }
-    await stopDialog.getByRole("button", { name: "Cancel" }).click();
-    await expect(stop).toBeFocused();
-    await stop.click();
-    await stopDialog.getByRole("button", { name: "Stop everything", exact: true }).click();
-    await expect(page.getByRole("button", { name: "Turn on flow…" })).toBeVisible();
-    expect(JSON.parse(readFileSync(stopped, "utf8")).paperclip_paused).toBe(false);
-  } finally {
-    rmSync(stopped, { force: true });
-  }
-});
 
 test("Flow shows the example state, ignores a stale read after Mark, and supports Undo", async ({ page }) => {
   test.setTimeout(30_000);
