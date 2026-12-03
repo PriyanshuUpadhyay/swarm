@@ -81,8 +81,9 @@ line. A reader skips an incomplete last line.
   delivery and only if the `wake_unknown` entry still exists. It removes a stale request with no
   other change. An invalid request file goes to `wake-resolutions/rejected/`; the receiver logs
   one line and continues with the other requests and events. To apply, it appends the final line,
-  then marks the `wake_unknown` entry handled, then removes the request. A retry after a crash finds
-  the final line and only finishes the last two steps.
+  then marks the `wake_unknown` entry handled, then removes the request. For a batch, the receiver
+  appends the final lines before taking the Needs-you lock for one update, then removes the
+  requests. A retry after a crash finds any saved final lines and finishes the missing steps.
   - `no_run`: the line is `wake_failed` with error `resolved by owner: no run started`, and the
     item can start again. Offered only when Paperclip shows no routine run for the item.
   - `run_started`: the line is `run_started` with the routine run and issue that Paperclip shows

@@ -434,19 +434,19 @@ pub fn scan(
         Err(error) => return Err(error),
     };
 
-    Ok(entries.into_iter().flatten().filter_map(move |entry| {
-        let path = (|| {
-            let entry = entry?;
-            let path = entry.path();
-            if !(is_active(&path) || include_settled && is_settled(&path))
-                || !entry.file_type()?.is_file()
-            {
-                return Ok(None);
-            }
-            Ok(Some(path))
-        })();
-        path.transpose()
-    }))
+    Ok(entries
+        .into_iter()
+        .flatten()
+        .filter_map(move |entry| run_path(entry, include_settled).transpose()))
+}
+
+fn run_path(entry: io::Result<fs::DirEntry>, include_settled: bool) -> io::Result<Option<PathBuf>> {
+    let entry = entry?;
+    let path = entry.path();
+    if (is_active(&path) || include_settled && is_settled(&path)) && entry.file_type()?.is_file() {
+        return Ok(Some(path));
+    }
+    Ok(None)
 }
 
 pub(crate) fn later_cmd_start(state: &Path, issue_id: &str, older_run_id: &str) -> Option<String> {

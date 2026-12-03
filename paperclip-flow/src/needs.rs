@@ -59,6 +59,10 @@ impl Entry {
         }
     }
 
+    pub(crate) fn is_wake_unknown(&self) -> bool {
+        self.kind == WAKE_UNKNOWN
+    }
+
     pub fn is_open(&self) -> bool {
         self.handled_unix_secs.is_none() && self.newer_run_id.is_none()
     }
@@ -277,10 +281,6 @@ pub(crate) fn source_stop(state: &Path, run_id: &str) -> io::Result<SourceStop> 
     }
 }
 
-fn is_wake_entry(entry: &Entry, id: &str) -> bool {
-    entry.id == id && entry.kind == WAKE_UNKNOWN
-}
-
 pub(crate) fn has_wake_entry(
     state: &Path,
     id: &str,
@@ -288,18 +288,31 @@ pub(crate) fn has_wake_entry(
 ) -> io::Result<bool> {
     Ok(read_entries(state)?
         .iter()
-        .any(|entry| is_wake_entry(entry, id) && matches(entry)))
+        .any(|entry| entry.id == id && entry.is_wake_unknown() && matches(entry)))
 }
 
 #[cfg(feature = "receiver")]
-pub(crate) fn complete_wake(state: &Path, id: &str, deadline: Instant) -> io::Result<()> {
+pub(crate) fn complete_wakes(
+    state: &Path,
+    ids: &std::collections::HashSet<String>,
+    deadline: Instant,
+) -> io::Result<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+
     let _lock = lock_state(state, deadline)?;
     let mut entries = read_entries(state)?;
-    let Some(entry) = entries.iter_mut().find(|entry| is_wake_entry(entry, id)) else {
-        return Ok(());
-    };
-    if entry.handled_unix_secs.is_none() {
-        entry.handled_unix_secs = Some(unix_secs());
+    let handled = unix_secs();
+    let mut changed = false;
+    for entry in &mut entries {
+        if entry.is_wake_unknown() && ids.contains(&entry.id) && entry.handled_unix_secs.is_none() {
+            entry.handled_unix_secs = Some(handled);
+            changed = true;
+        }
+    }
+
+    if changed {
         write_entries(state, entries)?;
     }
     Ok(())
@@ -445,6 +458,32 @@ mod tests {
             )
             .unwrap(),
             Some(false),
+        );
+    }
+
+    #[cfg(feature = "receiver")]
+    #[test]
+    fn complete_wakes_closes_the_batch_without_changing_other_entries() {
+        let scratch = crate::test_support::TempDir::new();
+        let state = scratch.path();
+        for delivery in ["linear:a", "linear:b", "linear:c"] {
+            upsert(
+                state,
+                Entry::new("", delivery, WAKE_UNKNOWN, "unconfirmed", 1),
+            )
+            .unwrap();
+        }
+
+        let batch = ["linear:a", "linear:b"].map(|delivery| entry_id(delivery, WAKE_UNKNOWN));
+        let ids = batch.into_iter().collect();
+        complete_wakes(state, &ids, Instant::now() + STATE_LOCK_WAIT).unwrap();
+
+        let entries = read_entries(state).unwrap();
+        assert_eq!(entries.iter().filter(|entry| !entry.is_open()).count(), 2);
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry.run_id == "linear:c" && entry.is_open())
         );
     }
 

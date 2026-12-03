@@ -24,6 +24,19 @@ fn launchd_help_prints_to_stdout_before_or_after_the_action() {
 }
 
 #[test]
+fn launchd_rejects_a_missing_home_argument() {
+    let output = Command::new("/bin/sh")
+        .arg(LAUNCHD)
+        .args(["remove", "--home"])
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).starts_with("usage:"));
+}
+
+#[test]
 fn launchd_dry_run_installs_and_removes_credential_free_plists() {
     let scratch = TempDir::new();
     let home = scratch.path().join("Home & Flow");

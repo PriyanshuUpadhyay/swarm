@@ -64,7 +64,7 @@ pub fn request_delivery(
     choice: Choice,
 ) -> Result<(), ResolveError> {
     let delivery = Delivery::new(source, id).ok_or(ResolveError::NotFound)?;
-    request(state, &delivery.entry_id(), choice)
+    request_for(state, &delivery, choice)
 }
 
 macro_rules! choices {
@@ -75,6 +75,8 @@ macro_rules! choices {
         }
 
         impl Choice {
+            pub const WIRE_NAMES: &'static [&'static str] = &[$($name),+];
+
             pub fn from_wire(word: &str) -> Option<Self> {
                 match word {
                     $($name => Some(Self::$variant),)+
@@ -183,14 +185,18 @@ impl From<io::Error> for ResolveError {
 
 pub fn offer(state: &Path, entry_id: &str) -> Result<Offer, ResolveError> {
     let delivery = Delivery::from_entry_id(entry_id).ok_or(ResolveError::NotFound)?;
+    offer_for(state, &delivery, entry_id)
+}
+
+fn offer_for(state: &Path, delivery: &Delivery, entry_id: &str) -> Result<Offer, ResolveError> {
     if !needs::has_wake_entry(state, entry_id, needs::Entry::is_open)? {
         return Err(ResolveError::NotFound);
     }
 
-    let Some(event) = current_wake(state, &delivery)? else {
+    let Some(event) = current_wake(state, delivery)? else {
         return Ok(Offer::None("No current saved wake matches this entry"));
     };
-    Ok(lookup(state, &delivery, &event).unwrap_or_else(|error| {
+    Ok(lookup(state, delivery, &event).unwrap_or_else(|error| {
         Offer::None(match error.kind() {
             io::ErrorKind::TimedOut => "The Paperclip check timed out",
             _ if error
@@ -208,7 +214,12 @@ pub fn offer(state: &Path, entry_id: &str) -> Result<Offer, ResolveError> {
 
 pub fn request(state: &Path, entry_id: &str, choice: Choice) -> Result<(), ResolveError> {
     let delivery = Delivery::from_entry_id(entry_id).ok_or(ResolveError::NotFound)?;
-    let Offer::Verified(verified) = offer(state, entry_id)? else {
+    request_for(state, &delivery, choice)
+}
+
+fn request_for(state: &Path, delivery: &Delivery, choice: Choice) -> Result<(), ResolveError> {
+    let entry_id = delivery.entry_id();
+    let Offer::Verified(verified) = offer_for(state, delivery, &entry_id)? else {
         return Err(ResolveError::ChoiceNotOffered);
     };
     if verified.choice() != choice {
@@ -216,8 +227,8 @@ pub fn request(state: &Path, entry_id: &str, choice: Choice) -> Result<(), Resol
     }
 
     let _lock = needs::lock_state(state, Instant::now() + lock::STATE_LOCK_WAIT)?;
-    if !needs::has_wake_entry(state, entry_id, needs::Entry::is_open)?
-        || current_wake(state, &delivery)?.is_none()
+    if !needs::has_wake_entry(state, &entry_id, needs::Entry::is_open)?
+        || current_wake(state, delivery)?.is_none()
     {
         return Err(ResolveError::WakeChanged);
     }

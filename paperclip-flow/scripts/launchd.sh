@@ -7,11 +7,16 @@ usage() {
     printf '%s\n' 'usage: launchd.sh install|remove [--dry-run --home DIR]'
 }
 
+bad_usage() {
+    usage >&2
+    exit 2
+}
+
 action=${1-}
 case $action in
     -h|--help) usage; exit 0 ;;
     install|remove) shift ;;
-    *) usage >&2; exit 2 ;;
+    *) bad_usage ;;
 esac
 home=$HOME
 dry=false
@@ -20,12 +25,12 @@ while [ "$#" -gt 0 ]; do
     case $1 in
         -h|--help) usage; exit 0 ;;
         --dry-run) dry=true; shift ;;
-        --home) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; home=$2; alternate_home=true; shift 2 ;;
-        *) usage >&2; exit 2 ;;
+        --home) [ "$#" -ge 2 ] || bad_usage; home=$2; alternate_home=true; shift 2 ;;
+        *) bad_usage ;;
     esac
 done
-case $home in /*) ;; *) usage >&2; exit 2 ;; esac
-[ "$alternate_home" = "$dry" ] || { usage >&2; exit 2; }
+case $home in /*) ;; *) bad_usage ;; esac
+[ "$alternate_home" = "$dry" ] || bad_usage
 
 label_prefix=io.github.priyanshuupadhyay.swarm
 agents=$home/Library/LaunchAgents

@@ -6,26 +6,33 @@ use std::io::{self, BufRead, Read};
 pub(crate) const EVENTS_FILE: &str = "events.jsonl";
 const MAX_LINE: u64 = 64 * 1024;
 
-#[derive(Clone, Copy, Eq, Hash, Ord, PartialEq, PartialOrd)]
-#[cfg_attr(feature = "receiver", derive(Deserialize, Serialize))]
-#[cfg_attr(
-    feature = "receiver",
-    serde(try_from = "String", into = "&'static str")
-)]
-pub(crate) enum Source {
-    Linear,
-    Slack,
+macro_rules! sources {
+    ($($variant:ident: $word:literal),+ $(,)?) => {
+        #[derive(Clone, Copy, Eq, Hash, Ord, PartialEq, PartialOrd)]
+        #[cfg_attr(feature = "receiver", derive(Deserialize, Serialize))]
+        #[cfg_attr(
+            feature = "receiver",
+            serde(try_from = "String", into = "&'static str")
+        )]
+        pub(crate) enum Source {
+            $($variant),+
+        }
+
+        impl Source {
+            pub(crate) const ALL: [Self; [$($word),+].len()] = [$(Self::$variant),+];
+
+            pub(crate) fn name(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $word),+
+                }
+            }
+        }
+    };
 }
 
-impl Source {
-    pub(crate) const ALL: [Self; 2] = [Self::Linear, Self::Slack];
-
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Self::Linear => "linear",
-            Self::Slack => "slack",
-        }
-    }
+sources! {
+    Linear: "linear",
+    Slack: "slack",
 }
 
 impl TryFrom<String> for Source {

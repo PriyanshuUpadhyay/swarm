@@ -67,8 +67,13 @@ fn main() -> ExitCode {
 }
 
 fn usage() -> String {
+    let choices = Choice::WIRE_NAMES
+        .iter()
+        .map(|word| word.replace('_', "-"))
+        .collect::<Vec<_>>()
+        .join(" | ");
     format!(
-        "usage: flow-watchdog {STATE_DIR} DIR <{RUN} [{TICK_SECS} N] | {ONCE} | {LIST} | {STOP} | {TURN_ON} | {RESOLVE} SOURCE DELIVERY_ID (no-run | run-started) | {FREE} ISSUE_ID {API_URL} URL {AGENT_ID} ID>"
+        "usage: flow-watchdog {STATE_DIR} DIR <{RUN} [{TICK_SECS} N] | {ONCE} | {LIST} | {STOP} | {TURN_ON} | {RESOLVE} SOURCE DELIVERY_ID ({choices}) | {FREE} ISSUE_ID {API_URL} URL {AGENT_ID} ID>"
     )
 }
 

@@ -5,7 +5,7 @@ use super::{
     trigger::clear_waking,
 };
 use crate::needs;
-use std::path::Path;
+use std::{collections::HashSet, path::Path};
 
 pub(super) fn process_record(
     state: &Path,
@@ -90,15 +90,29 @@ pub(super) fn drain_resolutions(
     deadline: std::time::Instant,
 ) -> Result<(), RecordError> {
     journal.flush_needs(deadline).map_err(RecordError::Needs)?;
+    let requests = resolve::requests(state).map_err(RecordError::Needs)?;
+    if requests.is_empty() {
+        return Ok(());
+    }
 
-    for request in resolve::requests(state).map_err(RecordError::Needs)? {
+    let entries = needs::read_entries(state).map_err(RecordError::Needs)?;
+    let wakes: HashSet<_> = entries
+        .iter()
+        .filter(|entry| entry.is_wake_unknown())
+        .map(|entry| entry.id.as_str())
+        .collect();
+
+    let mut closed = HashSet::new();
+    for request in &requests {
         let id = request.delivery.entry_id();
         // A replay can encounter a handled entry before it removes the request file.
-        if needs::has_wake_entry(state, &id, |_| true).map_err(RecordError::Needs)?
-            && journal.resolve(&request).map_err(RecordError::Journal)?
-        {
-            needs::complete_wake(state, &id, deadline).map_err(RecordError::Needs)?;
+        if wakes.contains(id.as_str()) && journal.resolve(request).map_err(RecordError::Journal)? {
+            closed.insert(id);
         }
+    }
+
+    needs::complete_wakes(state, &closed, deadline).map_err(RecordError::Needs)?;
+    for request in requests {
         match fs::remove_file(&request.path) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
                 return Err(RecordError::Needs(error));
