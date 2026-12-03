@@ -212,7 +212,7 @@ def verdict(name, only=None):
         seen.add(uid)
         done[uid] |= ids
         if kind in ("fix", "ask", "note"):
-            open_defect = kind == "ask" and not matches and not why and defect(problem)  # read before the rule ID goes in front
+            open_defect = kind == "ask" and not matches and defect(problem)  # read before the rule ID goes in front
             problem = f"{rule}: {problem}" if ids else problem
             if kind == "ask" and not matches:
                 # A source line may hold "`: " itself, so take the reading whose quote is a line of this unit.
