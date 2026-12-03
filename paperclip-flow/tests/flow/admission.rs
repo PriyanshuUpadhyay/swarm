@@ -81,6 +81,7 @@ fn wrap_keeps_hidden_children_in_the_tree_limit() {
         let path = runfile::path(state.path(), run_id).unwrap();
         let record = json!({
             "run_id": run_id, "issue_id": issue_id, "parent_issue_id": LEAD,
+            "cmd_started_unix_secs": 1,
             "settled": if active { Value::Null } else { json!({"outcome": "not_started"}) },
         });
 
@@ -127,6 +128,54 @@ fn wrap_keeps_hidden_children_in_the_tree_limit() {
     requests.join().unwrap();
     let entries = needs::list(state.path()).unwrap();
     assert_eq!(entries[0]["id"], format!("{PAST_LIMIT_RUN}:tree_limit"));
+}
+
+#[test]
+fn wrap_starts_second_child_after_refusing_third() {
+    let state = State::configured();
+    let api = Api::new();
+    for (run, starts) in [(PARENT_RUN, true), (PAST_LIMIT_RUN, false)] {
+        let requests = api.serve(6);
+        let mut wrapper = Running(
+            wrap(&state, &api, run, "5")
+                .args(shell(&mark_started()))
+                .spawn()
+                .unwrap(),
+        );
+
+        assert_eq!(wrapper.wait().success(), starts, "{run}");
+        requests.join().unwrap();
+        let record = settled_run(&state, run);
+        assert_eq!(record["cmd_started_unix_secs"].is_u64(), starts, "{run}");
+    }
+
+    fs::remove_file(state.path().join(STARTED)).unwrap();
+    let requests = api.serve(12);
+    let command = format!(
+        "{}; while [ ! -f release ]; do /bin/sleep 0.05; done",
+        mark_started()
+    );
+    let mut second = Running(
+        wrap(&state, &api, SECOND_RUN, "5")
+            .args(shell(&command))
+            .spawn()
+            .unwrap(),
+    );
+    until(Instant::now() + Duration::from_secs(1), || {
+        state.path().join(STARTED).is_file().then_some(())
+    });
+
+    let mut retry = Running(
+        wrap(&state, &api, RETRY_FIRST_RUN, "5")
+            .args(shell("exit 0"))
+            .spawn()
+            .unwrap(),
+    );
+    assert!(retry.wait().success());
+
+    fs::write(state.path().join("release"), "").unwrap();
+    assert!(second.wait().success());
+    requests.join().unwrap();
 }
 
 #[test]

@@ -171,7 +171,10 @@ fn read_request(stream: &mut TcpStream) -> Request {
 }
 
 const PARENT_RUN: &str = "parent-record";
+const RETRY_FIRST_RUN: &str = "retry-first-run";
 const PAST_LIMIT_RUN: &str = "past-tree-limit";
+const SECOND_RUN: &str = "second-run";
+const SECOND: &str = "second-child";
 const TOO_DEEP_RUN: &str = "child-of-child";
 const FAILED_TREE_READ_RUN: &str = "unreadable-tree-parent";
 const READ_FAILED_CHILD: &str = "child-of-unreadable-parent";
@@ -190,8 +193,9 @@ fn children_path() -> String {
 fn paperclip_response(path: &str) -> Option<Value> {
     if let Some(run) = path.strip_prefix("/api/heartbeat-runs/") {
         let issue = match run {
-            PARENT_RUN => CHILD,
+            PARENT_RUN | RETRY_FIRST_RUN => CHILD,
             PAST_LIMIT_RUN => THIRD,
+            SECOND_RUN => SECOND,
             TOO_DEEP_RUN => GRANDCHILD,
             FAILED_TREE_READ_RUN => READ_FAILED_CHILD,
             _ => return None,
@@ -202,7 +206,7 @@ fn paperclip_response(path: &str) -> Option<Value> {
     if let Some(issue_id) = path.strip_prefix("/api/issues/") {
         let parent = match issue_id {
             LEAD => None,
-            CHILD | THIRD => Some(LEAD),
+            CHILD | SECOND | THIRD => Some(LEAD),
             GRANDCHILD => Some(CHILD),
             READ_FAILED_CHILD => Some(UNREADABLE_ISSUE),
             _ => return None,
@@ -213,7 +217,7 @@ fn paperclip_response(path: &str) -> Option<Value> {
     }
 
     if path == children_path() {
-        let children = [CHILD, "second-child", THIRD];
+        let children = [CHILD, SECOND, THIRD];
         return Some(
             children
                 .into_iter()

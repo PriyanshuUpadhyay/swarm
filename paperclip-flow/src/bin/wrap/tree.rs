@@ -92,23 +92,23 @@ fn reserve(state: &Path, run: &Run, parent: &str, children: &[Value]) -> Result<
     // Keep the lock until the wrapper records the start, so another child sees this slot.
     let tree_lock = runfile::lock_tree(state, parent)
         .map_err(|_| ("failed", "could not lock the task tree"))?;
-    let mut selected = runfile::tree_run_issues(state, parent)
+    let started = runfile::tree_run_issues(state, parent)
         .map_err(|_| ("failed", "could not read task tree run history"))?;
 
     let limit = run.tree_task_limit as usize;
+    let mut remaining = limit.saturating_sub(started.len());
     for id in children.iter().filter_map(|child| child["id"].as_str()) {
-        if selected.len() >= limit {
-            break;
+        if started.contains(id) {
+            if id == run.issue_id {
+                return Ok(tree_lock);
+            }
+        } else if remaining > 0 {
+            remaining -= 1;
+            if id == run.issue_id {
+                return Ok(tree_lock);
+            }
         }
-        selected.insert(id.to_owned());
     }
 
-    if selected.len() <= limit
-        && selected.contains(&run.issue_id)
-        && children.iter().any(|child| child["id"] == run.issue_id)
-    {
-        Ok(tree_lock)
-    } else {
-        Err((needs::TREE_LIMIT, "task is outside the tree task limit"))
-    }
+    Err((needs::TREE_LIMIT, "task is outside the tree task limit"))
 }

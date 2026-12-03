@@ -34,10 +34,10 @@ it opens the CMD gate. It sets CMD's working folder itself and records that fold
 
 **Tree limit (stage 2).** For an issue with a parent, CMD also starts only when the parent has no
 parent (one level of children) and the child is in the first `tree_task_limit` direct children
-listed by Paperclip in creation order. Reserve slots first for distinct issue IDs from active and
-settled local run files with that parent, including `not_started`. Fill any slots left in creation
-order from the Paperclip list. Count an issue ID only once. A hidden or deleted issue with a local
-run file still holds its slot. If local IDs exceed the limit, no child starts. The wrapper uses
+listed by Paperclip in creation order. A distinct child ID holds a slot once its CMD starts, even
+if the issue is later hidden or deleted. A refusal that did not start CMD holds no slot. The rest
+of the capacity goes to unstarted children in creation order up to the candidate. A started child
+in the first `tree_task_limit` can restart without a new slot. The wrapper uses
 `runs/<parent_issue_id>.tree.lock` to check local history and record the start without another child
 taking the same slot. It holds no lock across an HTTP call.
 

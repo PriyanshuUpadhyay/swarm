@@ -127,7 +127,7 @@ pub fn tree_run_issues(state: &Path, parent_id: &str) -> io::Result<HashSet<Stri
     let mut issue_ids = HashSet::new();
     for active in active_paths {
         let record = tree_run_record(&active)?;
-        if record[field::PARENT_ISSUE_ID] == parent_id {
+        if record[field::PARENT_ISSUE_ID] == parent_id && record[field::CMD_STARTED].is_u64() {
             let id = record[field::ISSUE_ID]
                 .as_str()
                 .ok_or_else(|| invalid(INVALID_RUN_FILE))?;
