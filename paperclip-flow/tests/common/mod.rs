@@ -31,9 +31,6 @@ impl Drop for TempDir {
 }
 
 #[allow(dead_code)] // Some test crates only use TempDir.
-pub struct Running(pub Child);
-
-#[allow(dead_code)] // Some test crates only use TempDir.
 pub fn fake_security(state: &Path, script: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
 
@@ -42,6 +39,9 @@ pub fn fake_security(state: &Path, script: &str) -> PathBuf {
     fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
     path
 }
+
+#[allow(dead_code)] // Some test crates only use TempDir.
+pub struct Running(pub Child);
 
 impl Drop for Running {
     fn drop(&mut self) {

@@ -2,7 +2,7 @@ use crate::{
     invalid,
     lock::{self, STATE_LOCK_WAIT},
     read_json,
-    runfile::{Settlement, later_cmd_start, unix_secs},
+    runfile::{Settlement, SourceStop, later_cmd_start, source_stop, unix_secs},
     write_json,
 };
 use serde_json::{Map, Value, json};
@@ -245,8 +245,7 @@ pub fn set_handled(state: &Path, id: &str, handled: bool, now: u64) -> Result<()
     if handled
         && entry.is_open()
         && entry.kind == SOURCE_CLOSED
-        && crate::runfile::source_stop(state, &entry.run_id).map_err(HandledError::Io)?
-            == crate::runfile::SourceStop::Pending
+        && source_stop(state, &entry.run_id).map_err(HandledError::Io)? == SourceStop::Pending
     {
         return Err(HandledError::StopClaimed);
     }

@@ -321,6 +321,27 @@ fn flow_control_codes_match_the_page_wire_values() {
 }
 
 #[test]
+fn flow_resolve_choices_match_the_page_wire_values() {
+    let page = include_str!("../../../web/src/core/flow.ts");
+    let (_, choices) = page.split_once("export type ResolveOffer =\n").unwrap();
+    let (choices, _) = choices.split_once("export type ResolveChoice").unwrap();
+    let page_choices: std::collections::BTreeSet<_> = choices
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("| { choice: \""))
+        .map(|choice| choice.split_once('"').unwrap().0)
+        .filter(|choice| *choice != "none")
+        .collect();
+
+    assert_eq!(
+        page_choices,
+        paperclip_flow::resolve::Choice::WIRE_NAMES
+            .iter()
+            .copied()
+            .collect()
+    );
+}
+
+#[test]
 fn flow_unproved_group_stop_has_a_distinct_conflict_code() {
     let super::ControlError::Reply((status, Json(body))) = stop_run_error(StopRunError::NotProved)
     else {
