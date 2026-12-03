@@ -363,10 +363,20 @@ fn record_exists(guard: &LockedRun) -> io::Result<bool> {
 }
 
 fn refuse(state: &Path, info: &RunInfo, kind: &str, cause: &str) -> io::Result<Option<Run>> {
+    let locked = fs::create_dir_all(runfile::dir(state))
+        .and_then(|()| LockedRun::acquire(runfile::path(state, &info.run_id)?));
+    record_refusal(state, info, kind, cause, locked).map(|()| None)
+}
+
+fn record_refusal(
+    state: &Path,
+    info: &RunInfo,
+    kind: &str,
+    cause: &str,
+    locked: io::Result<LockedRun>,
+) -> io::Result<()> {
     let result = Settlement::new(Outcome::NotStarted, cause);
-    let stored = (|| {
-        fs::create_dir_all(runfile::dir(state))?;
-        let locked = LockedRun::acquire(runfile::path(state, &info.run_id)?)?;
+    let stored = locked.and_then(|locked| {
         if record_exists(&locked)? {
             return Ok(false);
         }
@@ -375,14 +385,14 @@ fn refuse(state: &Path, info: &RunInfo, kind: &str, cause: &str) -> io::Result<O
         record[field::SETTLED] = result.to_json();
         locked.write_settled(&record)?;
         Ok(true)
-    })();
+    });
 
     if matches!(stored, Ok(false)) {
         return Err(io::Error::other(RUN_ALREADY_RECORDED));
     }
     write_need(state, info, kind, cause, &result);
     eprintln!("flow-wrap: {cause}");
-    stored.map(|_| None)
+    stored.map(|_| ())
 }
 
 struct Timing {
@@ -413,21 +423,18 @@ fn run(args: Args) -> io::Result<bool> {
     let path = runfile::path(state, &run.info.run_id)?;
     let cwd = env::current_dir();
 
-    let mut guard = match fs::create_dir_all(runfile::dir(state))
-        .and_then(|()| LockedRun::acquire(path.clone()))
-    {
-        Ok(guard) => guard,
-        Err(error) => {
-            run.report_store_failure(
-                state,
-                Settlement::new(
-                    Outcome::Blocked,
-                    "command could not start: run file unavailable",
-                ),
-            );
-            return Err(error);
-        }
+    let report_lock_failure = |_: &io::Error| {
+        run.report_store_failure(
+            state,
+            Settlement::new(
+                Outcome::Blocked,
+                "command could not start: run file unavailable",
+            ),
+        );
     };
+    let mut guard = fs::create_dir_all(runfile::dir(state))
+        .and_then(|()| LockedRun::acquire(path.clone()))
+        .inspect_err(report_lock_failure)?;
 
     if record_exists(&guard)? {
         return Err(io::Error::other(RUN_ALREADY_RECORDED));
@@ -438,12 +445,16 @@ fn run(args: Args) -> io::Result<bool> {
         drop(guard);
         let admission = tree::check(&run, parent);
 
-        guard = LockedRun::acquire(path.clone())?;
+        guard = LockedRun::acquire(path.clone()).inspect_err(report_lock_failure)?;
         if record_exists(&guard)? {
             return Err(io::Error::other(RUN_ALREADY_RECORDED));
         }
 
         if let Err((kind, cause)) = admission {
+            if kind == "api_failed" {
+                return record_refusal(state, &run.info, kind, cause, Ok(guard)).map(|()| false);
+            }
+
             eprintln!("flow-wrap: {cause}");
             return run.finish(
                 state,

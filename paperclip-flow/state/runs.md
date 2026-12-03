@@ -36,8 +36,10 @@ it opens the CMD gate. It sets CMD's working folder itself and records that fold
 parent (one level of children), and when the issue is one of the first `tree_task_limit` direct
 children of its parent, in creation order. Otherwise the run settles `not_started` with kind
 `tree_limit`. The wrapper checks this after the project check and the duplicate-run check; then it
-blocks the issue in Paperclip and adds a comment, as it does for each run that is not `done`. This
-guard is the spend guard of stage 2: a refused child starts no command.
+blocks the issue in Paperclip and adds a comment. A failed tree read from Paperclip instead
+settles `not_started` with kind `api_failed` and does not write to Paperclip. If the wrapper cannot
+take the run lock again after the tree reads, it reports `run file unavailable` the same way as
+for the first lock. This guard is the spend guard of stage 2: a refused child starts no command.
 
 **Fields.** The stage-0 fields keep their names (`run_id`, `issue_id`, `agent_id`, `api_url`,
 `wrapper_pid`, `pgid`, `leader_start_unix_secs`, `start_unix_secs`, `deadline_unix_secs`,

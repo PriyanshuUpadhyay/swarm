@@ -107,13 +107,22 @@ impl Api {
         count: usize,
         reject: bool,
     ) -> thread::JoinHandle<Vec<Request>> {
+        self.serve_with(count, reject, |_| {})
+    }
+
+    fn serve_with(
+        &self,
+        count: usize,
+        reject: bool,
+        before_response: impl Fn(&str) + Send + 'static,
+    ) -> thread::JoinHandle<Vec<Request>> {
         let listener = self.listener.try_clone().unwrap();
         thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(10);
             (0..count)
                 .map(|_| {
                     let (mut stream, request) = accept_request(&listener, deadline);
-                    serve_request(&mut stream, request, reject)
+                    serve_request(&mut stream, request, reject, &before_response)
                 })
                 .collect()
         })
@@ -161,7 +170,12 @@ fn read_request(stream: &mut TcpStream) -> Request {
     }
 }
 
-fn serve_request(stream: &mut TcpStream, request: Request, reject_patch: bool) -> Request {
+fn serve_request(
+    stream: &mut TcpStream,
+    request: Request,
+    reject_patch: bool,
+    before_response: impl FnOnce(&str),
+) -> Request {
     let Request { line, body } = &request;
     let descriptor = &body[issue::UNBLOCK_DESCRIPTOR];
 
@@ -197,6 +211,7 @@ fn serve_request(stream: &mut TcpStream, request: Request, reject_patch: bool) -
     };
 
     let response = response.to_string();
+    before_response(line);
 
     send_response(stream, status, &response);
     request

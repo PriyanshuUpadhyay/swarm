@@ -3,6 +3,8 @@ use super::*;
 const PARENT_RUN: &str = "parent-record";
 const PAST_LIMIT_RUN: &str = "past-tree-limit";
 const TOO_DEEP_RUN: &str = "child-of-child";
+const FAILED_TREE_READ_RUN: &str = "unreadable-tree-parent";
+const READ_FAILED_CHILD: &str = "child-of-unreadable-parent";
 const CHILD: &str = "tree-child";
 const THIRD: &str = "third-child";
 const GRANDCHILD: &str = "grandchild";
@@ -21,6 +23,7 @@ pub(super) fn paperclip_response(path: &str) -> Option<Value> {
             PARENT_RUN => CHILD,
             PAST_LIMIT_RUN => THIRD,
             TOO_DEEP_RUN => GRANDCHILD,
+            FAILED_TREE_READ_RUN => READ_FAILED_CHILD,
             _ => return None,
         };
         return Some(json!({"issueId": issue}));
@@ -31,6 +34,7 @@ pub(super) fn paperclip_response(path: &str) -> Option<Value> {
             LEAD => None,
             CHILD | THIRD => Some(LEAD),
             GRANDCHILD => Some(CHILD),
+            READ_FAILED_CHILD => Some(UNREADABLE_ISSUE),
             _ => return None,
         };
         return Some(json!({
@@ -118,6 +122,71 @@ fn wrap_refuses_children_past_the_tree_limit_or_depth() {
         );
         assert_eq!(comment.body["body"], run["settled"]["cause"]);
     }
+}
+
+#[test]
+fn wrap_reports_failed_lock_reacquire_after_tree_reads() {
+    let state = State::configured();
+    let lock = runfile::path(state.path(), PARENT_RUN)
+        .unwrap()
+        .with_extension("lock");
+    let api = Api::new();
+    let requests = api.serve_with(6, false, move |line| {
+        if line.contains(&children_path()) {
+            fs::remove_file(&lock).unwrap();
+            fs::create_dir(&lock).unwrap();
+        }
+    });
+    let mut wrapper = Running(
+        wrap(&state, &api, PARENT_RUN, "5")
+            .args(shell(&mark_started()))
+            .spawn()
+            .unwrap(),
+    );
+
+    assert_eq!(wrapper.wait().code(), Some(1));
+    assert!(!state.path().join(STARTED).exists());
+    let entries = needs::list(state.path()).unwrap();
+    assert_eq!(entries[0]["kind"], "failed");
+    assert_eq!(
+        entries[0]["cause"],
+        "command could not start: run file unavailable"
+    );
+
+    let requests = requests.join().unwrap();
+    assert_eq!(requests[4].body["status"], "blocked");
+    assert_eq!(requests[5].body["body"], entries[0]["cause"]);
+}
+
+#[test]
+fn wrap_refuses_failed_tree_read_without_writing_to_paperclip() {
+    let state = State::configured();
+    let api = Api::new();
+    let requests = api.serve(3);
+    let mut wrapper = Running(
+        wrap(&state, &api, FAILED_TREE_READ_RUN, "5")
+            .args(shell(&mark_started()))
+            .spawn()
+            .unwrap(),
+    );
+
+    requests.join().unwrap();
+    assert_eq!(wrapper.wait().code(), Some(1));
+    assert!(!state.path().join(STARTED).exists());
+    let run = settled_run(&state, FAILED_TREE_READ_RUN);
+    assert_eq!(run["settled"]["outcome"], "not_started");
+    assert!(run["settled"]["paperclip_status"].is_null());
+
+    let entries = needs::list(state.path()).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(
+        entries[0]["id"],
+        format!("{FAILED_TREE_READ_RUN}:api_failed")
+    );
+    assert_eq!(
+        api.listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
 }
 
 #[test]
