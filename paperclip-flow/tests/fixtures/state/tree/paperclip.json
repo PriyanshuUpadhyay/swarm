@@ -3,6 +3,7 @@
   "issue_key": "EX-40",
   "title": "Repair the sample import",
   "read_unix_secs": 1796150200,
+  "truncated": false,
   "reason": null,
   "children": [
     {
@@ -18,7 +19,7 @@
       "title": "Test the retry path",
       "status": "todo",
       "blocked_by": [
-        "tree-child"
+        {"issue_id":"tree-child","issue_key":"EX-41","status":"done"}
       ]
     }
   ]

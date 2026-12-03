@@ -89,6 +89,23 @@ impl fmt::Display for HttpStatus {
 
 impl std::error::Error for HttpStatus {}
 
+#[derive(Debug)]
+pub(crate) enum SetupError {
+    Origin,
+    Mode,
+}
+
+impl fmt::Display for SetupError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Origin => "Paperclip URL must be a plain loopback HTTP origin",
+            Self::Mode => "Paperclip deployment mode unavailable",
+        })
+    }
+}
+
+impl std::error::Error for SetupError {}
+
 impl Response {
     pub fn require_success(self) -> io::Result<Value> {
         if (200..300).contains(&self.status) {
@@ -105,7 +122,7 @@ impl Client {
             .strip_prefix("http://")
             .map(|authority| authority.strip_suffix('/').unwrap_or(authority))
             .and_then(loopback_address)
-            .ok_or_else(|| invalid("Paperclip URL must be a plain loopback HTTP origin"))?;
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, SetupError::Origin))?;
 
         let key = key.filter(|key| !key.is_empty());
         if key
@@ -219,7 +236,7 @@ impl Client {
         match health["deploymentMode"].as_str() {
             Some("local_trusted") => Ok(DeploymentMode::LocalTrusted),
             Some("authenticated") => Ok(DeploymentMode::Authenticated),
-            _ => Err(invalid("Paperclip deployment mode unavailable")),
+            _ => Err(io::Error::new(io::ErrorKind::InvalidData, SetupError::Mode)),
         }
     }
 
@@ -501,10 +518,13 @@ fn read_chunks(reader: &mut impl BufRead, body: &mut Vec<u8>) -> io::Result<()> 
 
 fn line(reader: &mut impl BufRead) -> io::Result<String> {
     let mut line = String::new();
-    reader
-        .take(8192)
-        .read_line(&mut line)
-        .map_err(|_| invalid("could not read Paperclip response header"))?;
+    reader.take(8192).read_line(&mut line).map_err(|error| {
+        if error.kind() == io::ErrorKind::InvalidData {
+            invalid("could not read Paperclip response header")
+        } else {
+            error
+        }
+    })?;
     line.truncate(
         line.strip_suffix("\r\n")
             .ok_or_else(|| invalid("invalid Paperclip response line"))?

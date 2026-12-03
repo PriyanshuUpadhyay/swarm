@@ -21,9 +21,15 @@ export type FlowSnapshot = {
 };
 
 export type FlowPaperclip = {
-  state: "ok" | "down" | "refused" | "no_data" | "not_set_up";
+  state: "ok" | "down" | "refused" | "no_data" | "not_set_up" | "misconfigured";
   last_good_read_unix_secs: number | null;
   last_error: string | null;
+};
+
+export type FlowBlocker = {
+  issue_id: string;
+  issue_key: string;
+  status: string;
 };
 
 export type FlowChild = {
@@ -31,7 +37,7 @@ export type FlowChild = {
   issue_key: string;
   title: string;
   status: string;
-  blocked_by: string[];
+  blocked_by: FlowBlocker[];
   run_id: string | null;
   paperclip_url: string | null;
 };
@@ -50,6 +56,8 @@ export type FlowTree = {
   };
   children: FlowChild[];
   read_unix_secs: number;
+  stale: boolean;
+  truncated: boolean;
 };
 
 export type FlowSource = {
@@ -158,40 +166,22 @@ export const isOpenNeed = (need: FlowNeed) => need.handled_unix_secs === null &&
 export const flowCount = (count: number) => count.toLocaleString("en-US");
 
 export function flowBlockers(snapshot: FlowSnapshot) {
-  const keys = new Map<string, string>();
   const waits = new Map<string, Set<string>>();
-  const blockedBy = new Map<string, string[]>();
-  const needs = new Set<string>();
+  const blockedBy = new Map<string, FlowBlocker[]>();
+  const needs = new Set(snapshot.needs?.filter(isOpenNeed).map((need) => need.issue_id));
 
-  for (const run of snapshot.runs ?? []) {
-    if (run.issue_id && run.issue_key) keys.set(run.issue_id, run.issue_key);
-  }
-  for (const need of snapshot.needs ?? []) {
-    if (need.issue_key) keys.set(need.issue_id, need.issue_key);
-    if (isOpenNeed(need)) needs.add(need.issue_id);
-  }
-
-  const children = snapshot.trees.flatMap((tree) => {
-    keys.set(tree.parent_issue_id, tree.issue_key);
-    return tree.children;
-  });
-  const resolved = new Set<string>();
-  for (const child of children) {
-    keys.set(child.issue_id, child.issue_key);
-    if (child.status === "done" || child.status === "cancelled") resolved.add(child.issue_id);
-  }
-
-  for (const child of children) {
-    if (resolved.has(child.issue_id)) continue;
-    const blockers = child.blocked_by.filter((id) => !resolved.has(id));
+  for (const child of snapshot.trees.flatMap((tree) => tree.children)) {
+    if (child.status === "done" || child.status === "cancelled") continue;
+    const blockers = child.blocked_by.filter((blocker) => blocker.status !== "done");
     blockedBy.set(child.issue_id, blockers);
-    for (const id of blockers) {
-      const waiting = waits.get(id) ?? new Set<string>();
+
+    for (const { issue_id } of blockers) {
+      const waiting = waits.get(issue_id) ?? new Set<string>();
       waiting.add(child.issue_id);
-      waits.set(id, waiting);
+      waits.set(issue_id, waiting);
     }
   }
-  return { keys, needs, waits, blockedBy };
+  return { needs, waits, blockedBy };
 }
 
 export type FlowBlockers = ReturnType<typeof flowBlockers>;
@@ -222,7 +212,7 @@ export function flowNotices(snapshot: FlowSnapshot) {
       paperclip: {
         state: paperclip.state,
         ageSince: paperclip.last_good_read_unix_secs,
-        error: paperclip.last_error,
+        error: paperclip.state === "misconfigured" ? paperclip.last_error : null,
       },
       missingRuns: unavailable.some((part) => part.startsWith("run:")),
       missingTrees: unavailable.filter((part) => part.startsWith("tree:")),

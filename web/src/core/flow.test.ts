@@ -28,12 +28,15 @@ it("links an open blocker in Needs you with the task that waits on it", () => {
   };
   const blockers = flowBlockers({ ...empty, needs: [need], trees: [{
     parent_issue_id: "lead", issue_key: "EX-40", title: "Repair import", paperclip_url: null,
-    lead_run_id: "lead-run", lead_result: { kind: "made", tasks: 1, limit: 12, reason: null }, read_unix_secs: 355,
+    lead_run_id: "lead-run", lead_result: { kind: "made", tasks: 1, limit: 12, reason: null },
+    read_unix_secs: 355, stale: false, truncated: false,
     children: [{ issue_id: "child", issue_key: "EX-42", title: "Check retries", status: "todo",
-      blocked_by: ["blocker"], run_id: null, paperclip_url: null }],
+      blocked_by: [
+        { issue_id: "blocker", issue_key: "EX-41", status: "cancelled" },
+        { issue_id: "finished", issue_key: "EX-43", status: "done" },
+      ], run_id: null, paperclip_url: null }],
   }] });
-  expect(blockers.blockedBy.get("child")).toEqual(["blocker"]);
-  expect(blockers.keys.get("blocker")).toBe("EX-41");
+  expect(blockers.blockedBy.get("child")).toEqual([{ issue_id: "blocker", issue_key: "EX-41", status: "cancelled" }]);
   expect(blockers.needs.has("blocker")).toBe(true);
   expect(blockers.waits.get("blocker")).toEqual(new Set(["child"]));
 });

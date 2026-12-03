@@ -90,8 +90,9 @@ export function Notices({ notices, readError, busy, turnOn }: {
   const health = paperclip && {
     ok: "Paperclip answers", down: "Paperclip does not answer", refused: "Paperclip refused the read",
     no_data: "Paperclip · No data yet", not_set_up: "Paperclip is not set up",
+    misconfigured: "Paperclip setup needs attention",
   }[paperclip.state];
-  const paperclipFailed = paperclip?.state === "down" || paperclip?.state === "refused";
+  const paperclipFailed = paperclip?.state === "down" || paperclip?.state === "refused" || paperclip?.state === "misconfigured";
 
   return <>
     {/* Keep the region mounted and leave out ages that change every poll. */}
@@ -105,10 +106,11 @@ export function Notices({ notices, readError, busy, turnOn }: {
         {detail !== undefined ? <strong className={failed ? "text-failed" : undefined}>{title}</strong> : title}
         {detail}
       </Notice>)}
-      {paperclip && <p className="text-xs text-muted-foreground">
-        <span className={paperclipFailed ? "text-failed" : undefined}>{health}</span>
-        {paperclip.ageSince !== null && <> · Last good read <ReadTime seconds={paperclip.ageSince} /></>}
-      </p>}
+      {paperclip && <div className="text-xs text-muted-foreground">
+        <p><span className={paperclipFailed ? "text-failed" : undefined}>{health}</span></p>
+        {paperclip.error && <p>{paperclip.error}</p>}
+        {paperclip.ageSince !== null && <p className={noticeAge}>Last good read <ReadTime seconds={paperclip.ageSince} /></p>}
+      </div>}
       {sources.length > 0 && <ul className="flex min-w-0 flex-wrap gap-2" aria-label="Sources">
         {sources.map((source) => <li key={source.name} className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground [overflow-wrap:anywhere]">
           {sourceName(source.name)} · {words(source.state)}
@@ -168,8 +170,8 @@ export function PaperclipLink({ href }: { href: string }) {
   </a></Button>;
 }
 
-export function RunRow({ run, need, now, events, tree, lead }: {
-  run: FlowRun; need?: FlowNeed; now: number; events: FlowEvent[]; tree?: ReactNode; lead?: string;
+export function RunRow({ run, need, now, events }: {
+  run: FlowRun; need?: FlowNeed; now: number; events: FlowEvent[];
 }) {
   const needsYou = need !== undefined && isOpenNeed(need);
   const presentation: Record<FlowRunState, { glyph: Status; label: string }> = {
@@ -201,7 +203,6 @@ export function RunRow({ run, need, now, events, tree, lead }: {
                 <AlarmClockIcon className="size-3" aria-hidden />{now >= run.deadline_unix_secs ? "Past deadline" : `${formatAge(run.deadline_unix_secs - now)} left`}
               </span>}
             </span>
-            {lead && <span className="mt-1 block">{lead}</span>}
             {run.settled?.cause && <span className="mt-1 block">{run.settled.cause}</span>}
             {need?.newer_run_id && <span className="mt-1 block text-muted-foreground">Replaced by <code className={dataText}>{need.newer_run_id}</code></span>}
           </span>
@@ -215,7 +216,6 @@ export function RunRow({ run, need, now, events, tree, lead }: {
         ])}
       </dl>
       {link && <div className="mt-2"><PaperclipLink href={link} /></div>}
-      {tree}
       {events.length > 0 && <div className="mt-2"><p className="py-1 text-xs text-muted-foreground">Events for this issue</p><Events events={events} now={now} /></div>}
     </details>
   </li>;

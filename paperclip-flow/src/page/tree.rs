@@ -2,8 +2,8 @@ use super::paperclip_link;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
-pub(super) fn views<'a>(
-    trees: impl Iterator<Item = &'a Value>,
+pub(super) fn views(
+    trees: impl Iterator<Item = Value>,
     snapshot: &Value,
     project: &str,
 ) -> Vec<Value> {
@@ -11,9 +11,7 @@ pub(super) fn views<'a>(
     let config = &snapshot["config"];
     let base = config["paperclip_web_url"].as_str();
     let limit = config["tree_task_limit"].as_u64().unwrap_or_default();
-    trees
-        .map(|tree| view(tree.clone(), &runs, base, limit))
-        .collect()
+    trees.map(|tree| view(tree, &runs, base, limit)).collect()
 }
 
 fn view(mut tree: Value, runs: &HashMap<&str, &Value>, base: Option<&str>, limit: u64) -> Value {

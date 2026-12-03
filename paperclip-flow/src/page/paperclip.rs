@@ -6,8 +6,8 @@ use crate::{
     invalid,
     needs::TREE_DEPTH_CAUSE,
     paperclip::{
-        Client, HttpStatus, KeychainReadError, LEAD_RESULT_KEY, READ_KEY, child_id, children_path,
-        parent_id, path_id,
+        Client, HttpStatus, KeychainReadError, LEAD_RESULT_KEY, READ_KEY, SetupError, child_id,
+        children_path, parent_id, path_id,
     },
     runfile::{Config, MAX_TREE_TASK_LIMIT},
 };
@@ -21,6 +21,7 @@ use std::{
 };
 
 const MAX_PARENTS: usize = 20;
+const MAX_CHILDREN: usize = 200;
 const REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 const READ_BUDGET: Duration = Duration::from_secs(2);
 
@@ -40,6 +41,7 @@ struct Saved {
     error: Option<Failure>,
     trees: HashMap<String, Value>,
     unavailable: HashSet<String>,
+    fresh: HashSet<String>,
 }
 
 impl PaperclipCache {
@@ -76,23 +78,34 @@ impl PaperclipCache {
         let mut saved = self.saved.lock().unwrap_or_else(|e| e.into_inner());
         saved.checked = Some(Instant::now().max(now));
 
-        match read {
-            Ok(trees) => {
-                saved.error = None;
-                saved.last_good = Some(clock.now_unix_secs);
-                saved
-                    .trees
-                    .retain(|parent, _| parents.contains(&parent.as_str()));
-                saved.unavailable.clear();
-                for (parent, tree) in trees {
-                    if let Some(tree) = tree {
-                        saved.trees.insert(parent, tree);
-                    } else {
-                        saved.unavailable.insert(parent);
-                    }
-                }
+        saved.fresh.clear();
+        let (trees, incomplete) = match read {
+            Ok(result) => result,
+            Err(error) => {
+                saved.error = Some(error);
+                return;
             }
-            Err(error) => saved.error = Some(error),
+        };
+
+        saved.error = incomplete;
+        if incomplete.is_none() || trees.iter().any(|(_, tree)| tree.is_some()) {
+            saved.last_good = Some(clock.now_unix_secs);
+        }
+        saved
+            .trees
+            .retain(|parent, _| parents.contains(&parent.as_str()));
+        saved
+            .unavailable
+            .retain(|parent| parents.contains(&parent.as_str()));
+
+        for (parent, tree) in trees {
+            if let Some(tree) = tree {
+                saved.unavailable.remove(&parent);
+                saved.fresh.insert(parent.clone());
+                saved.trees.insert(parent, tree);
+            } else {
+                saved.unavailable.insert(parent);
+            }
         }
     }
 
@@ -120,7 +133,11 @@ impl PaperclipCache {
         snapshot["trees"] = json!(visible.map_or_else(Vec::new, |(saved, project)| {
             let parents = parent_ids(snapshot, project);
             tree::views(
-                parents.into_iter().filter_map(|id| saved.trees.get(id)),
+                parents.into_iter().filter_map(|id| {
+                    let mut tree = saved.trees.get(id)?.clone();
+                    tree["stale"] = json!(!saved.fresh.contains(id));
+                    Some(tree)
+                }),
                 snapshot,
                 project,
             )
@@ -144,7 +161,7 @@ fn settings(state: &Path) -> Result<Option<Scope>, Failure> {
     match Config::read(state) {
         Ok(config) => Ok(config.paperclip_api_url.map(|url| (url, config.project_id))),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(_) => Err(Failure::Refused),
+        Err(_) => Err(Failure::Misconfigured("Check the Flow config.json file.")),
     }
 }
 
@@ -172,6 +189,7 @@ fn parent_ids<'a>(snapshot: &'a Value, project: &str) -> Vec<&'a str> {
 enum Failure {
     Down,
     Refused,
+    Misconfigured(&'static str),
 }
 
 impl Failure {
@@ -179,9 +197,12 @@ impl Failure {
         match self {
             Self::Down => ("down", Some("Paperclip does not answer")),
             Self::Refused => ("refused", Some("Paperclip refused the read")),
+            Self::Misconfigured(reason) => ("misconfigured", Some(reason)),
         }
     }
 }
+
+type TreeReads = Vec<(String, Option<Value>)>;
 
 fn read_board(
     url: &str,
@@ -189,46 +210,62 @@ fn read_board(
     parents: &[&str],
     clock: Clock,
     deadline: Instant,
-) -> Result<Vec<(String, Option<Value>)>, Failure> {
+) -> Result<(TreeReads, Option<Failure>), Failure> {
     let client = Client::for_mode(url, READ_KEY, deadline)
         .map_err(|error| health_failure(&error))?
-        .ok_or(Failure::Refused)?;
+        .ok_or(Failure::Misconfigured(
+            "Set the Paperclip read key in Keychain.",
+        ))?;
     let mut trees = Vec::with_capacity(parents.len());
     for &parent in parents {
         let tree = match read_tree(&client, project, parent, clock, deadline) {
             Ok(tree) => Some(tree),
             Err(error) if refused(&error) => return Err(Failure::Refused),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                ) =>
+            {
+                return Ok((trees, Some(Failure::Down)));
+            }
             Err(error) if unanswered(&error) => return Err(Failure::Down),
             Err(_) => None,
         };
         trees.push((parent.to_owned(), tree));
     }
-    Ok(trees)
+    Ok((trees, None))
 }
 
 fn health_failure(error: &io::Error) -> Failure {
-    if refused(error) || error.kind() == io::ErrorKind::InvalidData {
-        Failure::Refused
+    if refused(error) {
+        return Failure::Refused;
+    }
+    let source = error.get_ref();
+    if source
+        .is_some_and(|cause| matches!(cause.downcast_ref::<SetupError>(), Some(SetupError::Origin)))
+    {
+        Failure::Misconfigured("Set a loopback HTTP URL for Paperclip.")
+    } else if source.is_some_and(|cause| cause.is::<KeychainReadError>()) {
+        Failure::Misconfigured("Could not read the Paperclip key from Keychain.")
+    } else if error.kind() == io::ErrorKind::InvalidData {
+        Failure::Misconfigured("Check the Paperclip deployment mode and read settings.")
     } else {
         Failure::Down
     }
 }
 
 fn refused(error: &io::Error) -> bool {
-    error.get_ref().is_some_and(|cause| {
-        cause.is::<KeychainReadError>()
-            || cause
-                .downcast_ref::<HttpStatus>()
-                .is_some_and(|status| matches!(status.0, 401 | 403))
-    })
+    error
+        .get_ref()
+        .and_then(|cause| cause.downcast_ref::<HttpStatus>())
+        .is_some_and(|status| matches!(status.0, 401 | 403))
 }
 
 fn unanswered(error: &io::Error) -> bool {
     matches!(
         error.kind(),
-        io::ErrorKind::TimedOut
-            | io::ErrorKind::WouldBlock
-            | io::ErrorKind::ConnectionRefused
+        io::ErrorKind::ConnectionRefused
             | io::ErrorKind::ConnectionReset
             | io::ErrorKind::UnexpectedEof
             | io::ErrorKind::BrokenPipe
@@ -250,7 +287,7 @@ fn read_tree(
     let mut children = Vec::new();
     let mut seen = HashSet::new();
 
-    loop {
+    let truncated = 'pages: loop {
         let path = format!(
             "{}&includeBlockedBy=true&offset={}",
             children_path(company, parent, MAX_TREE_TASK_LIMIT),
@@ -263,23 +300,27 @@ fn read_tree(
             .as_array()
             .ok_or_else(|| invalid("invalid Paperclip child list"))?;
 
+        if batch.is_empty() {
+            break false;
+        }
+
         for item in batch {
+            if children.len() == MAX_CHILDREN {
+                break 'pages true;
+            }
             let id = child_id(item, parent)?;
             if !seen.insert(id.to_owned()) {
                 return Err(invalid("invalid Paperclip child list"));
             }
             children.push(child_view(item, id)?);
         }
-        if batch.len() < MAX_TREE_TASK_LIMIT as usize {
-            break;
-        }
-    }
+    };
 
     let reason = read_lead_reason(client, parent, deadline)?;
     Ok(json!({
         "parent_issue_id": parent, "issue_key": title_field(&issue, "identifier")?,
         "title": title_field(&issue, "title")?, "children": children,
-        "read_unix_secs": clock.now_unix_secs, "reason": reason,
+        "read_unix_secs": clock.now_unix_secs, "truncated": truncated, "reason": reason,
     }))
 }
 
@@ -328,7 +369,13 @@ fn child_view(item: &Value, id: &str) -> io::Result<Value> {
         .ok_or_else(|| invalid("invalid Paperclip blockers"))?;
     let blocked_by = blockers
         .iter()
-        .map(|blocker| paperclip_id(&blocker["id"]))
+        .map(|blocker| {
+            Ok(json!({
+                "issue_id": paperclip_id(&blocker["id"])?,
+                "issue_key": title_field(blocker, "identifier")?,
+                "status": title_field(blocker, "status")?,
+            }))
+        })
         .collect::<io::Result<Vec<_>>>()?;
     Ok(json!({
         "issue_id": id, "issue_key": title_field(item, "identifier")?,

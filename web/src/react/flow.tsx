@@ -1,10 +1,10 @@
 import { useRef, useState } from "react";
 import { Button } from "../components/ui/button";
 import type { App } from "../core/app";
-import { flowBlockers, flowNotices, isOpenNeed, type FlowNeed, type FlowTree } from "../core/flow";
+import { flowBlockers, flowNotices, isOpenNeed, type FlowNeed } from "../core/flow";
 import { FlowControlDialog, type FlowDialog } from "./flow-control-dialog";
 import { Count, Events, NeedRow, Notices, RunRow, SectionNote, dataText, focusRing, panel, rowList, sectionHead } from "./flow-rows";
-import { TaskTree, leadText } from "./flow-tree";
+import { TaskTree } from "./flow-tree";
 import { useFlow } from "./use-flow";
 
 export function Flow({ app }: { app: App }) {
@@ -27,11 +27,7 @@ export function Flow({ app }: { app: App }) {
   const handled = snapshot?.needs?.filter((need) => !isOpenNeed(need)) ?? [];
   const runs = new Map(snapshot?.runs?.map((run) => [run.run_id, run]));
   const blockers = snapshot && flowBlockers(snapshot);
-  const runTrees = new Map<string, FlowTree>();
-  for (const tree of snapshot?.trees ?? []) {
-    const run = tree.lead_run_id ?? snapshot?.runs?.find((run) => run.parent_issue_id === tree.parent_issue_id)?.run_id;
-    if (run) runTrees.set(run, tree);
-  }
+  const oldestEvents = new Map((snapshot?.events ?? []).flatMap((event) => event.issue_id ? [[event.issue_id, event] as const] : []));
   const runNeeds = new Map<string, FlowNeed>();
   for (const need of snapshot?.needs ?? []) {
     if (!runNeeds.has(need.run_id) || isOpenNeed(need)) runNeeds.set(need.run_id, need);
@@ -89,15 +85,20 @@ export function Flow({ app }: { app: App }) {
                 {snapshot.runs === null ? <SectionNote>Runs are unavailable.</SectionNote> :
                   snapshot.runs.length === 0 ? <SectionNote>No runs to show.</SectionNote> :
                   <ul className={rowList}>{snapshot.runs.map((run) => {
-                    const tree = runTrees.get(run.run_id);
-                    const events = snapshot.events?.filter((event) => event.issue_id === (tree?.parent_issue_id ?? run.issue_id) && event.issue_id !== null) ?? [];
-                    const stale = tree && (snapshot.paperclip.state !== "ok" || snapshot.unavailable.includes(`tree:${tree.parent_issue_id}`));
-                    return <RunRow key={run.run_id} run={run} need={runNeeds.get(run.run_id)} now={snapshot.now_unix_secs} events={events}
-                      lead={tree ? leadText(tree.lead_result) : undefined}
-                      tree={tree && blockers ? <TaskTree tree={tree} blockers={blockers} event={events[0]} stale={!!stale} /> : undefined} />;
+                    const events = snapshot.events?.filter((event) => event.issue_id === run.issue_id && event.issue_id !== null) ?? [];
+                    return <RunRow key={run.run_id} run={run} need={runNeeds.get(run.run_id)} now={snapshot.now_unix_secs} events={events} />;
                   })}</ul>}
               </section>
             </div>
+
+            {blockers && snapshot.trees.length > 0 && <section {...holdRows} className={panel} aria-labelledby="flow-trees-title">
+              <div className={sectionHead}>
+                <h2 className="text-md font-semibold" id="flow-trees-title">Task trees</h2>
+                <Count value={snapshot.trees.length} />
+              </div>
+              <ul className={rowList}>{snapshot.trees.map((tree) => <TaskTree key={tree.parent_issue_id}
+                tree={tree} blockers={blockers} event={oldestEvents.get(tree.parent_issue_id)} />)}</ul>
+            </section>}
 
             <details {...holdRows} className={panel}>
               <summary className={`cursor-pointer px-3 py-2 text-muted-foreground hover:text-foreground ${focusRing}`}>

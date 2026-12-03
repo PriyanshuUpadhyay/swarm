@@ -1,8 +1,8 @@
 import type { FlowBlockers, FlowChild, FlowEvent, FlowTree } from "../core/flow";
-import { Count, PaperclipLink, ReadTime, dataText, panel, sectionHead, sourceName } from "./flow-rows";
+import { Count, PaperclipLink, ReadTime, dataText, focusRing, sectionHead, sourceName } from "./flow-rows";
 import { plural } from "./cut-line";
 
-export function leadText({ kind, tasks, limit, reason }: FlowTree["lead_result"]) {
+function leadText({ kind, tasks, limit, reason }: FlowTree["lead_result"]) {
   switch (kind) {
     case "working": return "Lead working";
     case "made": return `Made ${plural(tasks, "task")}`;
@@ -16,24 +16,32 @@ export function leadText({ kind, tasks, limit, reason }: FlowTree["lead_result"]
   }
 }
 
-export function TaskTree({ tree, blockers, event, stale }: {
-  tree: FlowTree; blockers: FlowBlockers; event?: FlowEvent; stale: boolean;
+export function TaskTree({ tree, blockers, event }: {
+  tree: FlowTree; blockers: FlowBlockers; event?: FlowEvent;
 }) {
   const source = event && sourceName(event.source);
-  return <section className={`mt-3 ${panel}`} aria-label="Task tree">
-    <header className={sectionHead}>
-      <h3 className="font-semibold">Task tree</h3><Count value={tree.children.length + 1} />
-      <span className="text-xs text-muted-foreground">{stale ? "Last saved tree · as of " : "As of "}<ReadTime seconds={tree.read_unix_secs} /></span>
-    </header>
-    <div className="border-t border-border px-3 py-2">
-      <p><code className={dataText}>{tree.issue_key}</code> <strong>{tree.title}</strong></p>
-      {source && <p className="text-xs text-muted-foreground">From {source}{event?.item_key && ` · ${event.item_key}`}{event?.action && ` · ${event.action}`}{event?.sender && ` by ${event.sender}`}</p>}
-      {tree.paperclip_url && <PaperclipLink href={tree.paperclip_url} />}
-      {tree.children.length > 0 && <ul aria-label="Child tasks" className="ml-1 mt-1 divide-y divide-border border-l border-border pl-3">
-        {tree.children.map((child) => <Child key={child.issue_id} child={child} blockers={blockers} />)}
-      </ul>}
-    </div>
-  </section>;
+  return <li>
+    <details>
+      <summary className={`cursor-pointer px-3 py-2.5 hover:bg-hover ${focusRing}`}>
+        <code className={dataText}>{tree.issue_key}</code> <strong>{tree.title}</strong>
+        <span className="ml-2 text-muted-foreground">{leadText(tree.lead_result)}</span>
+      </summary>
+      <section aria-label="Task tree" className="border-t border-border">
+        <header className={sectionHead}>
+          <Count value={tree.children.length + 1} />
+          <span className="text-xs text-muted-foreground">{tree.stale ? "Last saved tree · as of " : "As of "}<ReadTime seconds={tree.read_unix_secs} /></span>
+        </header>
+        <div className="px-3 pb-2">
+          {source && <p className="text-xs text-muted-foreground">From {source}{event?.item_key && ` · ${event.item_key}`}{event?.action && ` · ${event.action}`}{event?.sender && ` by ${event.sender}`}</p>}
+          {tree.paperclip_url && <PaperclipLink href={tree.paperclip_url} />}
+          {tree.truncated && <p className="text-xs text-muted-foreground">This list is not complete. See the other children in Paperclip.</p>}
+          {tree.children.length > 0 && <ul aria-label="Child tasks" className="ml-1 mt-1 divide-y divide-border border-l border-border pl-3">
+            {tree.children.map((child) => <Child key={child.issue_id} child={child} blockers={blockers} />)}
+          </ul>}
+        </div>
+      </section>
+    </details>
+  </li>;
 }
 
 function Child({ child, blockers }: { child: FlowChild; blockers: FlowBlockers }) {
@@ -45,9 +53,9 @@ function Child({ child, blockers }: { child: FlowChild; blockers: FlowBlockers }
       <span className="text-xs text-muted-foreground">{child.status.replaceAll("_", " ")}</span>
     </div>
     {waiting.length > 0 && <p className="mt-1 text-xs text-muted-foreground">
-      Waiting on {waiting.map((id, i) => <span key={id}>{i > 0 && ", "}
-        <span className={blockers.needs.has(id) ? "text-waiting" : undefined}>
-          {blockers.keys.get(id) ?? id}{blockers.needs.has(id) && " · needs you"}
+      Waiting on {waiting.map(({ issue_id, issue_key, status }, i) => <span key={issue_id}>{i > 0 && ", "}
+        <span className={blockers.needs.has(issue_id) ? "text-waiting" : undefined}>
+          {issue_key}{status === "cancelled" && " · blocker cancelled"}{blockers.needs.has(issue_id) && " · needs you"}
         </span>
       </span>)}
     </p>}

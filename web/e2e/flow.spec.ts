@@ -17,30 +17,47 @@ test("Flow keeps the task tree and last good read when Paperclip stops answering
 
   const tree: FlowTree = {
     parent_issue_id: "issue-working", issue_key: "EX-11", title: "Repair import", paperclip_url: null,
-    lead_run_id: "run-working", lead_result: { kind: "incomplete", tasks: 2, limit: 12, reason: null },
-    read_unix_secs: read,
+    lead_run_id: null, lead_result: { kind: "incomplete", tasks: 2, limit: 12, reason: null },
+    read_unix_secs: read, stale: false, truncated: true,
     children: [
       { issue_id: "issue-failed", issue_key: "EX-12", title: "Restore cursor", status: "blocked",
         blocked_by: [], run_id: "run-failed", paperclip_url: null },
       { issue_id: "issue-next", issue_key: "EX-16", title: "Test retries", status: "todo",
-        blocked_by: ["issue-failed"], run_id: null, paperclip_url: "https://paperclip.example.invalid/EX/issues/EX-16" },
+        blocked_by: [
+          { issue_id: "issue-failed", issue_key: "EX-12", status: "blocked" },
+          { issue_id: "cancelled-uuid", issue_key: "EX-17", status: "cancelled" },
+          { issue_id: "done-uuid", issue_key: "EX-18", status: "done" },
+        ], run_id: null, paperclip_url: "https://paperclip.example.invalid/EX/issues/EX-16" },
     ],
   };
 
-  let offline = false;
+  let paperclip: FlowSnapshot["paperclip"]["state"] = "ok";
+  const setupError = "Check the Flow config.json file.";
   await page.route("**/api/flow", async (route) => {
     const response = await route.fetch();
     const snapshot: FlowSnapshot = await response.json();
-    await route.fulfill({ response, json: { ...snapshot, trees: [tree], paperclip: {
-      state: offline ? "down" : "ok", last_good_read_unix_secs: read, last_error: offline ? "Paperclip does not answer" : null,
-    } } });
+    const source = { source: "linear", issue_id: tree.parent_issue_id, item_key: "EX-11" };
+    await route.fulfill({ response, json: { ...snapshot,
+      trees: [{ ...tree, stale: paperclip !== "ok" }],
+      events: [
+        { ...source, at_unix_secs: read - 3, sender: "Rae", action: "removed", result: "source_closed" },
+        { ...source, at_unix_secs: read - 10, sender: "Kim", action: "created", result: "triggered" },
+      ],
+      paperclip: { state: paperclip, last_good_read_unix_secs: read,
+        last_error: paperclip === "misconfigured" ? setupError : null },
+    } });
   });
 
   await page.goto(`${url.origin}/flow${url.hash}`);
   await expect(page.getByText("Paperclip answers", { exact: true })).toBeVisible();
-  await page.getByText("Tree incomplete · after 2 tasks", { exact: true }).click();
-  const tasks = page.getByRole("region", { name: "Task tree" });
-  await expect(tasks.getByText("Waiting on EX-12 · needs you")).toBeVisible();
+  const trees = page.getByRole("region", { name: "Task trees" });
+  await trees.getByText("Tree incomplete · after 2 tasks", { exact: true }).click({ timeout: 2_000 });
+  const tasks = trees.getByRole("region", { name: "Task tree" });
+  await expect(tasks.getByText("EX-12 · needs you")).toBeVisible();
+  await expect(tasks.getByText(/EX-17 · blocker cancelled/)).toBeVisible();
+  await expect(tasks).not.toContainText(/EX-18|cancelled-uuid/);
+  await expect(tasks).toContainText("From Linear · EX-11 · created by Kim");
+  await expect(tasks).toContainText("This list is not complete.");
   await expect(page.getByRole("list", { name: "Open entries" })).toContainText("1 task waits on this");
   const childRun = tasks.getByRole("link", { name: "Run run-failed" });
   await expect(childRun).toHaveAttribute("href", "#flow-run-run-failed");
@@ -48,15 +65,23 @@ test("Flow keeps the task tree and last good read when Paperclip stops answering
   await page.mouse.move(1, 1);
   await page.getByRole("heading", { name: "Flow", exact: true }).focus();
 
-  offline = true;
+  paperclip = "down";
   const poll = nextFlowRead(page);
   await page.clock.runFor(5_100);
   await (await poll).finished();
   await expect(page.getByText("Paperclip does not answer", { exact: true }).and(page.locator("p > span"))).toBeVisible();
   const time = new Date(read * 1_000).toISOString();
-  await expect(page.getByText(/Last good read/).locator("time")).toHaveAttribute("datetime", time);
+  const lastGood = page.getByText(/Last good read/).filter({ has: page.locator("time") });
+  await expect(lastGood.locator("time")).toHaveAttribute("datetime", time);
+  await expect(lastGood).not.toContainText("Paperclip does not answer");
   await expect(tasks.getByText(/Last saved tree/).locator("time")).toHaveAttribute("datetime", time);
   await expect(tasks.getByText("Test retries", { exact: false })).toBeVisible();
+
+  paperclip = "misconfigured";
+  const next = nextFlowRead(page);
+  await page.clock.runFor(5_100);
+  await (await next).finished();
+  await expect(page.getByText(setupError, { exact: true }).and(page.locator("p"))).toBeVisible();
 });
 
 test("Flow shows the example state, ignores a stale read after Mark, and supports Undo", async ({ page }) => {
