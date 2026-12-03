@@ -31,14 +31,15 @@ The page asks again every 5 s while it is open.
 - `config` is null when `config.json` is missing: the "not set up" state of F1.
 - `stopped` is `{"at_unix_secs", "paperclip_paused"}` or null. `ignored_while_stopped` counts
   `ignored_stopped` events since then.
-- `paperclip.state` is `ok`, `down` (no answer in time), `refused` (401 or 403), `no_data` (no good
-  read since serve started), `not_set_up` (no `paperclip_api_url`), or `misconfigured` (setup
-  cannot be used). For example, invalid config, a non-loopback URL, a health reply without valid Paperclip JSON or a known mode, or
-  a missing read key gives `misconfigured` with a reason in `last_error`. The last good read time
-  is null before the first good read. If the shared deadline expires while reading Keychain, the
-  state is `down`. Other Keychain read errors give `misconfigured`. A failure keeps old trees
-  with their own read times. When
-  the shared deadline expires, completed trees are fresh and the remaining cached trees are stale.
+- `paperclip.state` is `ok`, `down`, `refused` (401 or 403), `no_data` (no good read since
+  serve started), `not_set_up` (no `paperclip_api_url`), or `misconfigured` (setup cannot be used).
+  Invalid config, a non-loopback URL, a missing read key, or a 2xx health reply without valid
+  Paperclip JSON or a known mode gives `misconfigured` with a reason in `last_error`. A non-2xx
+  health reply other than 401 or 403, a non-HTTP reply, or a closed connection gives `down`.
+  If the shared deadline expires while reading Keychain, the state is `down`. Other Keychain
+  read errors give `misconfigured`. The last good read time is null before the first good read.
+  A failure keeps old trees with their own read times. When the shared deadline expires,
+  completed trees are fresh and the remaining cached trees are stale.
 - **Paperclip reads.** serve reads Paperclip only through the library's reader, only at the loopback
   `paperclip_api_url`. In `local_trusted` mode it uses no key; in a mode with sign-in it uses the
   optional read key (`swarm-flow-read-key`), or shows `misconfigured` if the key is missing. It never uses the board key for a

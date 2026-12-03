@@ -264,6 +264,7 @@ impl Client {
                 }
             })?
             .require_success()?;
+
         match health["deploymentMode"].as_str() {
             Some("local_trusted") => Ok(DeploymentMode::LocalTrusted),
             Some("authenticated") => Ok(DeploymentMode::Authenticated),

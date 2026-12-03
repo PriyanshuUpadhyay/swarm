@@ -41,28 +41,27 @@ fn offline_refresh_keeps_the_last_tree_and_its_read_time() {
         })
         .collect();
 
+    let page_path = |offset| {
+        format!(
+            "/api/companies/company/issues?parentId=lead&sortField=created&sortDir=asc&limit=100&includeBlockedBy=true&offset={offset}"
+        )
+    };
+
+    let replies = [
+        ("/api/health".into(), ready),
+        ("/api/issues/lead".into(), issue),
+        (page_path(0), json!(children)),
+        (page_path(100), json!(more)),
+        (page_path(200), json!([child(200, json!([]))])),
+        (
+            "/api/issues/lead/documents/flow-lead-result".into(),
+            json!({"issueId":"lead","key":"flow-lead-result","body":"Duplicate of PC-2."}),
+        ),
+    ];
+
     let board = thread::spawn(move || {
-        for (path, body) in [
-            ("/api/health", ready),
-            ("/api/issues/lead", issue),
-            (
-                "/api/companies/company/issues?parentId=lead&sortField=created&sortDir=asc&limit=100&includeBlockedBy=true&offset=0",
-                json!(children),
-            ),
-            (
-                "/api/companies/company/issues?parentId=lead&sortField=created&sortDir=asc&limit=100&includeBlockedBy=true&offset=100",
-                json!(more),
-            ),
-            (
-                "/api/companies/company/issues?parentId=lead&sortField=created&sortDir=asc&limit=100&includeBlockedBy=true&offset=200",
-                json!([child(200, json!([]))]),
-            ),
-            (
-                "/api/issues/lead/documents/flow-lead-result",
-                json!({"issueId":"lead","key":"flow-lead-result","body":"Duplicate of PC-2."}),
-            ),
-        ] {
-            serve(&board, path, &body);
+        for (path, body) in replies {
+            serve(&board, &path, &body);
         }
     });
 
@@ -198,24 +197,25 @@ fn health_distinguishes_no_reply_wrong_endpoint_unknown_mode_and_refusal() {
         day_start_unix_secs: 0,
     };
 
-    for (reply, expected, reason) in [
+    let setup_error = "Check the Paperclip deployment mode and read settings.";
+    let refused = "Paperclip refused the read";
+
+    let cases = [
         (None, "down", "Paperclip does not answer"),
         (
             Some((200, "<html>Not Paperclip</html>")),
             "misconfigured",
-            "Check the Paperclip deployment mode and read settings.",
+            setup_error,
         ),
         (
             Some((200, r#"{"deploymentMode":"unknown"}"#)),
             "misconfigured",
-            "Check the Paperclip deployment mode and read settings.",
+            setup_error,
         ),
-        (
-            Some((403, r#"{"error":"private"}"#)),
-            "refused",
-            "Paperclip refused the read",
-        ),
-    ] {
+        (Some((403, r#"{"error":"private"}"#)), "refused", refused),
+    ];
+
+    for (reply, expected, reason) in cases {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         fs::write(
             state.join("config.json"),
