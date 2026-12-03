@@ -60,6 +60,12 @@ fn stop_settles_two_verified_runs() {
     };
     let (mut first, first_pid) = run("first");
     let (mut second, second_pid) = run("second");
+    needs::upsert(
+        state.path(),
+        needs::Entry::new(ISSUE, "first", needs::SOURCE_CLOSED, "source canceled", 1),
+    )
+    .unwrap();
+
     let mut stop = Running(
         watchdog(&state)
             .arg("stop")
@@ -72,6 +78,11 @@ fn stop_settles_two_verified_runs() {
         (state.path().join("first.term").exists() && state.path().join("second.term").exists())
             .then_some(())
     });
+    let id = "first:source_closed";
+    assert!(matches!(
+        needs::set_handled(state.path(), id, true, 2),
+        Err(needs::HandledError::StopClaimed)
+    ));
     fs::write(state.path().join("release"), "").unwrap();
 
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -94,6 +105,13 @@ fn stop_settles_two_verified_runs() {
         assert_eq!(needs.iter().filter(|entry| entry["id"] == id).count(), 1);
     }
 
+    needs::set_handled(state.path(), id, true, 3).unwrap();
+    assert!(
+        needs::list(state.path())
+            .unwrap()
+            .iter()
+            .any(|entry| { entry["id"] == id && entry["handled_unix_secs"] == 3 })
+    );
     requests.join().unwrap();
 }
 

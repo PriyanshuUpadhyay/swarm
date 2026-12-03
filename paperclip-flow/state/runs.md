@@ -95,7 +95,8 @@ for a run with `cmd_started_unix_secs`, as the watchdog uses a claim only then. 
 removed; a new run has a new `run_id`, so an old claim matches nothing. "Stop" on a
 `source_closed` entry does the same for that one run only: no flag and no pause. It marks that
 entry handled only after a verified stop and allows Undo. Keep working is not available once a
-claim exists, including after an unproved stop. The claim is saved under the Needs-you lock
+claim exists, including after an unproved stop. Once the run has a settled file, the owner can
+mark an open source closure as handled. The claim is saved under the Needs-you lock
 to serialize with Keep working. The stop releases that lock before signaling, then takes it
 again to answer the entry. A run that ends with a
 claim settles `stopped`, also during publish (`publish_result: "stopped during publish"`). The

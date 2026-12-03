@@ -406,9 +406,13 @@ fn need_view(state: &Path, entry: &needs::Entry, unavailable: &mut Vec<String>) 
     });
 
     if entry.kind == needs::SOURCE_CLOSED && entry.is_open() {
-        match runfile::stop_claimed(state, &entry.run_id) {
-            Ok(false) => (),
-            Ok(true) => view["stop_claimed"] = true.into(),
+        match needs::source_stop(state, &entry.run_id) {
+            Ok(needs::SourceStop::Unclaimed) => (),
+            Ok(needs::SourceStop::Pending) => view["stop_claimed"] = true.into(),
+            Ok(needs::SourceStop::Settled) => {
+                view["stop_claimed"] = true.into();
+                view["stop_settled"] = true.into();
+            }
             Err(_) => {
                 view["stop_claimed"] = true.into();
                 unavailable.push(format!("stop_claim:{}", entry.run_id));

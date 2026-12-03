@@ -3,7 +3,7 @@
 use crate::{
     flow_event::{EVENTS_FILE, EventResult, Line, Source, read_line},
     invalid, lock, needs,
-    paperclip::{self, Client},
+    paperclip::{self, Client, KeychainReadError},
     receiver_config::TriggerSettings,
     runfile::{read_record, unix_secs},
     write_json,
@@ -193,8 +193,13 @@ pub fn offer(state: &Path, entry_id: &str) -> Result<Offer, ResolveError> {
     Ok(lookup(state, &delivery, &event).unwrap_or_else(|error| {
         Offer::None(match error.kind() {
             io::ErrorKind::TimedOut => "The Paperclip check timed out",
+            _ if error
+                .get_ref()
+                .is_some_and(|cause| cause.is::<KeychainReadError>()) =>
+            {
+                "The Paperclip read key is unreadable"
+            }
             io::ErrorKind::ConnectionRefused => "Paperclip could not be reached",
-            io::ErrorKind::PermissionDenied => "The Paperclip read key is unreadable",
             io::ErrorKind::InvalidData => "Receiver configuration or Paperclip data is invalid",
             _ => "Could not check this wake with Paperclip",
         })

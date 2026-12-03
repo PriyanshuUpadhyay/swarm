@@ -241,7 +241,7 @@ pub fn set_handled(state: &Path, id: &str, handled: bool, now: u64) -> Result<()
     if handled
         && entry.is_open()
         && entry.kind == SOURCE_CLOSED
-        && crate::runfile::stop_claimed(state, &entry.run_id).map_err(HandledError::Io)?
+        && source_stop(state, &entry.run_id).map_err(HandledError::Io)? == SourceStop::Pending
     {
         return Err(HandledError::StopClaimed);
     }
@@ -251,6 +251,30 @@ pub fn set_handled(state: &Path, id: &str, handled: bool, now: u64) -> Result<()
         write_entries(state, entries).map_err(HandledError::Io)?;
     }
     Ok(())
+}
+
+#[derive(PartialEq)]
+pub(crate) enum SourceStop {
+    Unclaimed,
+    Pending,
+    Settled,
+}
+
+pub(crate) fn source_stop(state: &Path, run_id: &str) -> io::Result<SourceStop> {
+    if !crate::runfile::stop_claimed(state, run_id)? {
+        return Ok(SourceStop::Unclaimed);
+    }
+
+    let path = crate::runfile::path(state, run_id)?;
+    let settled = crate::runfile::read_settled(&path)?;
+    if settled
+        .as_ref()
+        .is_some_and(|record| record[crate::runfile::field::RUN_ID] == run_id)
+    {
+        Ok(SourceStop::Settled)
+    } else {
+        Ok(SourceStop::Pending)
+    }
 }
 
 fn is_wake_entry(entry: &Entry, id: &str) -> bool {

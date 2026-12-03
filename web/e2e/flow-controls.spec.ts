@@ -10,6 +10,8 @@ test("Flow confirms owner controls and keeps an unverified wake parked", async (
   const { url, state } = await setupFlow(page);
   const stopped = join(state, "stopped.json");
   const claims = join(state, "stop-claims");
+  const working = join(state, "runs", "run-working.json");
+  const settled = `${working}.settled`;
   cpSync(join(fixtures, "stage1", "stopped.json"), stopped);
   const needs = join(state, "needs-you.json");
   const entries = JSON.parse(readFileSync(needs, "utf8"));
@@ -86,7 +88,12 @@ test("Flow confirms owner controls and keeps an unverified wake parked", async (
     await stopRun.getByRole("button", { name: "Cancel" }).click();
     await expect(closure).toBeVisible();
     await expect(closure.getByRole("button", { name: "Keep working" })).toHaveCount(0);
-    rmSync(join(state, "runs", "run-working.json"));
+    await expect(closure.getByRole("button", { name: "Mark as handled" })).toHaveCount(0);
+
+    const run = JSON.parse(readFileSync(working, "utf8"));
+    run.settled = { outcome: "stopped", cause: "owner stop", command_result: "stopped", at_unix_secs: run.start_unix_secs };
+    writeFileSync(settled, JSON.stringify(run));
+    rmSync(working);
 
     const stop = page.getByRole("button", { name: "Stop everything…" });
     await stop.click();
@@ -104,9 +111,12 @@ test("Flow confirms owner controls and keeps an unverified wake parked", async (
     await expect(page.getByRole("button", { name: "Turn on flow…" })).toBeVisible();
     expect(JSON.parse(readFileSync(stopped, "utf8")).paperclip_paused).toBe(false);
 
-
+    await expect(closure.getByRole("button", { name: "Keep working" })).toHaveCount(0);
+    await closure.getByRole("button", { name: "Mark as handled" }).click();
+    await expect(closure).toHaveCount(0);
   } finally {
     rmSync(stopped, { force: true });
+    rmSync(settled, { force: true });
     rmSync(claims, { recursive: true, force: true });
   }
 });

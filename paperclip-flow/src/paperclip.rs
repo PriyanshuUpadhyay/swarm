@@ -1,6 +1,7 @@
 use crate::{invalid, keychain, time_left};
 use serde_json::{Value, json};
 use std::{
+    fmt,
     io::{self, BufRead, BufReader, Read, Write},
     net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream},
     time::{Duration, Instant},
@@ -19,6 +20,21 @@ pub fn admission_deadline() -> Instant {
 }
 
 pub const BOARD_KEY_ENV: &str = "FLOW_BOARD_KEY";
+
+#[derive(Debug)]
+pub(crate) struct KeychainReadError(io::Error);
+
+impl fmt::Display for KeychainReadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for KeychainReadError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
 
 pub mod adapter_env {
     pub const API_URL: &str = "PAPERCLIP_API_URL";
@@ -101,7 +117,9 @@ impl Client {
         let key = match Self::deployment_mode(api_url, deadline)? {
             DeploymentMode::LocalTrusted => None,
             DeploymentMode::Authenticated => {
-                let Some(key) = keychain::read(service, deadline)? else {
+                let key = keychain::read(service, deadline)
+                    .map_err(|error| io::Error::new(error.kind(), KeychainReadError(error)))?;
+                let Some(key) = key else {
                     return Ok(None);
                 };
                 Some(key)

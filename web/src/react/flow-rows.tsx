@@ -110,6 +110,7 @@ export function NeedRow({ need, run, now, busy, setHandled, resolve, stopRun }: 
   const open = isOpenNeed(need);
   const unknown = need.kind === "wake_unknown";
   const sourceClosed = open && need.kind === "source_closed";
+  const keepWorking = sourceClosed && !need.stop_claimed;
   const link = run?.paperclip_url;
 
   return <li className={rowBody}>
@@ -131,9 +132,9 @@ export function NeedRow({ need, run, now, busy, setHandled, resolve, stopRun }: 
         data-flow-need-action onClick={(event) => { if (busy === null) stopRun(run.run_id, event.currentTarget); }}>
         Stop…
       </Button>}
-      {!unknown && !need.stop_claimed && need.newer_run_id === null && <Button variant="outline" size="sm" className="aria-disabled:opacity-50"
+      {!unknown && (!need.stop_claimed || need.stop_settled) && need.newer_run_id === null && <Button variant="outline" size="sm" className="aria-disabled:opacity-50"
         aria-disabled={busy !== null} data-flow-need-action onClick={() => void setHandled(need, open)}>
-        {busy === need.id ? "Saving…" : sourceClosed ? "Keep working" : open ? "Mark as handled" : "Undo"}
+        {busy === need.id ? "Saving…" : keepWorking ? "Keep working" : open ? "Mark as handled" : "Undo"}
       </Button>}
       {link && <PaperclipLink href={link} />}
     </div>

@@ -62,6 +62,8 @@ The page asks again every 5 s while it is open.
 - `needs`: all entries with the fields of the `needs-you.json` table in [`runs.md`](runs.md), newest first. A `wake_unknown` entry
   also has `resolving: true` while its request file exists. An open `source_closed` entry has
   `stop_claimed: true` once the stop has a claim; the page no longer offers "Keep working".
+  With a settled file for that run, the entry also has `stop_settled: true`, and the page offers
+  "Mark as handled".
 - `events`: the newest line of each of the last 20 deliveries, newest first.
 - `unavailable` names each part that could not be read, for example `"sources"`,
   `"run:<run_id>"`, `"paperclip"` or `"tree:<issue_id>"`. That part is null or left out; the other
@@ -74,7 +76,8 @@ Body `{"id": "<entry id>", "handled": true}`; `false` is "Undo". The answer is t
 - 404: no entry has this `id`. 409 with `code: "superseded"`: Undo on an entry with
   `newer_run_id`. 409 with `code: "wake_unknown"`: any request on an unknown wake. Only Resolve closes it.
 - "Keep working" on a `source_closed` entry is this call with `true`. It returns 409 once a stop
-  claim exists (`code: "stop_claimed"`).
+  claim exists and the run has not settled (`code: "stop_claimed"`). After settlement,
+  "Mark as handled" uses the same call with `true`.
 - 503: `needs-you.lock` was not free in 10 s. 500: the file could not be read or written. Neither
   changes the entry, and the page shows no success.
 - A request that changes nothing (already handled) answers 200 and keeps the first time.

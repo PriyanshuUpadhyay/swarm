@@ -70,6 +70,7 @@ export type FlowNeed = {
   newer_run_id: string | null;
   resolving?: true;
   stop_claimed?: true;
+  stop_settled?: true;
 };
 
 export type FlowEvent = {
@@ -127,7 +128,8 @@ function sameOrder<T>(a: T[] | null, b: T[] | null, same: (x: T, y: T) => boolea
 
 function changesRows(before: FlowSnapshot, after: FlowSnapshot) {
   return !sameOrder(before.runs, after.runs, (a, b) => a.run_id === b.run_id)
-    || !sameOrder(before.needs, after.needs, (a, b) => a.id === b.id && isOpenNeed(a) === isOpenNeed(b))
+    || !sameOrder(before.needs, after.needs, (a, b) => a.id === b.id && isOpenNeed(a) === isOpenNeed(b)
+      && a.stop_claimed === b.stop_claimed && a.stop_settled === b.stop_settled)
     || !sameOrder(before.events, after.events, (a, b) => a.source === b.source && a.delivery_id === b.delivery_id && a.at_unix_secs === b.at_unix_secs);
 }
 

@@ -98,7 +98,8 @@ line. A reader skips an incomplete last line.
   a created issue and both IDs. `no_run` needs fewer than 200 rows and no match for the source
   and item. Old reservations without the saved origin and trigger, a full list without an exact
   match, and an unreadable answer leave the item parked. In sign-in mode the lookup uses the
-  optional `swarm-flow-read-key`, not the board key.
+  optional `swarm-flow-read-key`, not the board key. An unreadable Keychain item is reported
+  separately from a missing key or invalid receiver settings.
 - A wrapper run joins an event by `issue_id`. The routine run ID is never a run-file name.
 - A failed signature line holds no field taken from the request.
 
