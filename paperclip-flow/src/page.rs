@@ -59,21 +59,7 @@ pub fn snapshot(state: &Path, clock: Clock) -> Value {
     let mut unavailable = Vec::new();
     let config = section("config", read_config(state), &mut unavailable).flatten();
 
-    let stopped = section(
-        "stopped",
-        runfile::read_record(&state.join(runfile::STOPPED_FILE)).and_then(|record| {
-            record
-                .map(|value| {
-                    let mut fields = object(value)?;
-                    let at = take(&mut fields, "at_unix_secs", |v| v.as_u64())?;
-                    let paused = take(&mut fields, "paperclip_paused", |v| v.as_bool())?;
-                    Ok((at, paused))
-                })
-                .transpose()
-        }),
-        &mut unavailable,
-    )
-    .flatten();
+    let stopped = section("stopped", runfile::StopFlag::read(state), &mut unavailable).flatten();
 
     let mut needs = section("needs", needs::read_entries(state), &mut unavailable);
     if let Some(needs) = &mut needs {
@@ -114,7 +100,7 @@ pub fn snapshot(state: &Path, clock: Clock) -> Value {
     let sources = section("sources", read_sources(state), &mut unavailable);
     let event_read = section(
         "events",
-        read_events(state, stopped.map(|(at, _)| at)),
+        read_events(state, stopped.as_ref().map(|flag| flag.at)),
         &mut unavailable,
     );
 
@@ -130,7 +116,7 @@ pub fn snapshot(state: &Path, clock: Clock) -> Value {
         "now_unix_secs": clock.now_unix_secs,
         "day_start_unix_secs": clock.day_start_unix_secs,
         "config": config.as_ref().map(Config::view),
-        "stopped": stopped.map(|(at, paused)| json!({"at_unix_secs": at, "paperclip_paused": paused})),
+        "stopped": stopped.map(|flag| flag.to_json()),
         "ignored_while_stopped": ignored_while_stopped,
         "watchdog": watchdog,
         "sources": sources,

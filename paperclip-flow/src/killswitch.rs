@@ -1,8 +1,7 @@
 use crate::{
     group, invalid, lock, needs,
     paperclip::{self, Client, Response, path_id},
-    runfile::{self, Config, LockedRun, RunFile, field, unix_secs},
-    write_json,
+    runfile::{self, Config, LockedRun, RunFile, StopFlag, field, unix_secs},
 };
 use serde_json::{Value, json};
 use std::{
@@ -67,11 +66,13 @@ impl std::error::Error for TurnOnError {}
 
 pub fn stop(state: &Path) -> io::Result<StopReport> {
     let _operation = operation_lock(state)?;
-    if !runfile::is_stopped(state) {
-        write_json(
-            &state.join(runfile::STOPPED_FILE),
-            &json!({"at_unix_secs": unix_secs(), "paperclip_paused": false}),
-        )?;
+    match StopFlag::read(state) {
+        Ok(Some(_)) => (),
+        flag => StopFlag {
+            at: unix_secs(),
+            paused: flag.is_err(),
+        }
+        .write(state)?,
     }
 
     let groups = stop_groups(state);
@@ -91,8 +92,7 @@ pub fn turn_on(state: &Path) -> Result<(), TurnOnError> {
     }
 
     let flag = state.join(runfile::STOPPED_FILE);
-    if !matches!(runfile::read_record(&flag), Ok(Some(value)) if value["paperclip_paused"] == false && value["at_unix_secs"].is_u64())
-    {
+    if !matches!(StopFlag::read(state), Ok(Some(flag)) if !flag.paused) {
         let deadline = paperclip::admission_deadline();
         let company = company(state, deadline)
             .ok()
@@ -187,6 +187,13 @@ fn pause_company(state: &Path) -> io::Result<Pause> {
     let company = match company(state, deadline) {
         Ok(Some(company)) => company,
         Ok(None) => return Ok(Pause::NotSent),
+        Err(error)
+            if error
+                .get_ref()
+                .is_some_and(|cause| cause.is::<runfile::InvalidConfig>()) =>
+        {
+            return Err(error);
+        }
         Err(_) => {
             mark_pause_intent(state)?;
             return Ok(Pause::Failed);
@@ -211,14 +218,11 @@ fn pause_company(state: &Path) -> io::Result<Pause> {
 }
 
 fn mark_pause_intent(state: &Path) -> io::Result<bool> {
-    let path = state.join(runfile::STOPPED_FILE);
-    let mut flag: Value = runfile::read_record(&path)?
-        .filter(|value| value["at_unix_secs"].is_u64())
-        .ok_or_else(|| invalid("invalid Flow stop flag"))?;
-    let already_marked = flag["paperclip_paused"] != false;
-    if flag["paperclip_paused"] != true {
-        flag["paperclip_paused"] = true.into();
-        write_json(&path, &flag)?;
+    let mut flag = StopFlag::read(state)?.ok_or_else(|| invalid("Flow stop flag missing"))?;
+    let already_marked = flag.paused;
+    if !flag.paused {
+        flag.paused = true;
+        flag.write(state)?;
     }
     Ok(already_marked)
 }

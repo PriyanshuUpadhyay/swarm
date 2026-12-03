@@ -18,6 +18,8 @@ Part of the Flow state contract. [`../STATE.md`](../STATE.md) owns the rules for
   company that only Flow uses). The kill switch needs both for the pause; `swarm serve` needs
   `paperclip_api_url` for its Paperclip read. Without them, Stop still writes the flag and ends the
   groups, and the page shows that no pause call was sent and that Paperclip is `not_set_up`.
+  A present field with a non-string value is invalid configuration. Stop reports the error and
+  leaves the flow stopped.
 - `paperclip_web_url` is for display only. No component calls it. `paperclip_api_url` is the one
   that serve and the kill switch call.
 - A later stage adds the daily cap (3a).
@@ -153,7 +155,9 @@ exists (H-9). An unreadable `stopped.json` counts as stopped.
 
 **Stop** is one call, under `kill-switch.lock` (10 s wait), in this order:
 
-1. Write `stopped.json` if it is missing, with `paperclip_paused: false`.
+1. Write `stopped.json` if it is missing, with `paperclip_paused: false`. A legacy flag that
+   lacks `paperclip_paused` means `true`. If the flag cannot be read, Stop rewrites it with
+   `paperclip_paused: true`; the flow remains stopped.
 2. For each active run with a CMD start: write its stop claim under the run lock, then stop its
    group with the watchdog's identity check. A group that is not proved is reported "not proved";
    nothing else is killed.

@@ -1,5 +1,36 @@
 use super::*;
 
+#[test]
+fn stop_repairs_unreadable_flags_and_treats_legacy_flags_as_paused() {
+    let state = State::configured();
+    let flag = state.path().join("stopped.json");
+    fs::write(&flag, br#"{"at_unix_secs":1}"#).unwrap();
+    let clock = paperclip_flow::page::Clock::now().unwrap();
+    let view = paperclip_flow::page::snapshot(state.path(), clock);
+    assert_eq!(view["stopped"]["paperclip_paused"], true);
+
+    fs::write(&flag, "{").unwrap();
+    paperclip_flow::killswitch::stop(state.path()).unwrap();
+    let repaired: Value = serde_json::from_slice(&fs::read(flag).unwrap()).unwrap();
+    assert_eq!(repaired["paperclip_paused"], true);
+    assert!(repaired["at_unix_secs"].is_u64());
+}
+
+#[test]
+fn stop_reports_wrongly_typed_company_settings_but_stays_stopped() {
+    let state = State::configured();
+    let file = state.path().join("config.json");
+    let mut config: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    config["company_id"] = json!(17);
+    fs::write(file, config.to_string()).unwrap();
+
+    let error = paperclip_flow::killswitch::stop(state.path())
+        .err()
+        .unwrap();
+    assert_eq!(error.to_string(), "invalid flow configuration");
+    assert!(runfile::is_stopped(state.path()));
+}
+
 fn launch_work(state: &State, api: &Api, run_id: &str) -> (Running, i32) {
     let wrapper = Running(
         wrap(state, api, run_id, "5")

@@ -174,8 +174,12 @@ the pilot fixture changes below. Do not run a real agent CLI.
 
 With approval and only on the pilot, use a temporary loopback test peer that
 forwards the receiver's trigger request to Paperclip once and drops its reply.
-Configure that same peer to forward the routine and run reads. Restore the
-direct setting after this check; do not use the peer for any other company.
+Configure that same peer to forward `GET /api/health`, `GET /api/routines/<routine_id>`,
+and `GET /api/routines/<routine_id>/runs?limit=200`. Before the lost-reply check,
+confirm that the routine detail returns the routine's top-level `id` and the
+exact trigger `publicId` in `triggers[]` (verified on scratch Paperclip
+`2026.1117.0`). Record only those IDs and HTTP status. Restore the direct
+setting after this check; do not use the peer for any other company.
 Verify the issue exists in the Flow company and is complete before opening the
 parked row. Choose **Resolve**, then **Link this run**. Compare the two IDs in
 the dialog to Paperclip. Verify the receiver writes one `run_started` result,

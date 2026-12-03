@@ -108,6 +108,21 @@ pub struct Config {
     pub company_id: Option<String>,
 }
 
+#[derive(Debug)]
+pub struct InvalidConfig;
+
+impl std::fmt::Display for InvalidConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("invalid flow configuration")
+    }
+}
+
+impl std::error::Error for InvalidConfig {}
+
+fn invalid_config() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, InvalidConfig)
+}
+
 impl Config {
     pub fn read(state: &Path) -> io::Result<Self> {
         let value = read_json(&state.join("config.json"))?;
@@ -116,7 +131,13 @@ impl Config {
                 .as_str()
                 .filter(|text| !text.trim().is_empty())
                 .map(str::to_owned)
-                .ok_or_else(|| invalid("invalid flow configuration"))
+                .ok_or_else(invalid_config)
+        };
+
+        let optional = |name| match value.get(name) {
+            None => Ok(None),
+            Some(Value::String(text)) => Ok(Some(text.clone())),
+            Some(_) => Err(invalid_config()),
         };
 
         Ok(Self {
@@ -124,9 +145,37 @@ impl Config {
             repo: field("repo")?,
             base_branch: field("base_branch")?,
             paperclip_web_url: field("paperclip_web_url")?,
-            paperclip_api_url: value["paperclip_api_url"].as_str().map(str::to_owned),
-            company_id: value["company_id"].as_str().map(str::to_owned),
+            paperclip_api_url: optional("paperclip_api_url")?,
+            company_id: optional("company_id")?,
         })
+    }
+}
+
+pub(crate) struct StopFlag {
+    pub(crate) at: u64,
+    pub(crate) paused: bool,
+}
+
+impl StopFlag {
+    pub(crate) fn read(state: &Path) -> io::Result<Option<Self>> {
+        let Some(value) = read_record(&state.join(STOPPED_FILE))? else {
+            return Ok(None);
+        };
+        let err = || invalid("invalid Flow stop flag");
+        let at = value["at_unix_secs"].as_u64().ok_or_else(err)?;
+        let paused = match value.get("paperclip_paused") {
+            None => true,
+            Some(value) => value.as_bool().ok_or_else(err)?,
+        };
+        Ok(Some(Self { at, paused }))
+    }
+
+    pub(crate) fn write(&self, state: &Path) -> io::Result<()> {
+        write_json(&state.join(STOPPED_FILE), &self.to_json())
+    }
+
+    pub(crate) fn to_json(&self) -> Value {
+        json!({"at_unix_secs": self.at, "paperclip_paused": self.paused})
     }
 }
 
