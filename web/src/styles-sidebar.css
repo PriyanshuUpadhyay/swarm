@@ -151,6 +151,18 @@
 .trow.head:first-child {
   margin-top: 0;
 }
+/* A 1 px line parts each group from the group above it (owner, components.md). */
+.trow.head:not(:first-child) {
+  margin-top: 12px;
+}
+.trow.head:not(:first-child)::after {
+  content: "";
+  position: absolute;
+  inset: -6px 0 auto;
+  height: 1px;
+  background: var(--border);
+  pointer-events: none;
+}
 .trow.head .chev {
   opacity: 0;
 }

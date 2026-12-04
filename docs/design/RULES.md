@@ -105,6 +105,8 @@ The design file is correct in each case.
   the queued "Edit" and "Cancel".
 - Round 7 shows the old light chip values. Round 8 has the correct values.
 - Round 15 shows "Wrap" with "Unified" on. The rule hides it.
+- Round 19 parts the project groups with gaps and draws a line only above "4 more projects". The rule draws a
+  line above each group header after the first.
 - Round 19 writes ages as "2 w". The rule is the app's form, such as "21d". Three texts are cut with no "…".
 - Round 20 shows ⌥⌘M. The rule is ⌃⌘M. The codex chip reads `default · gpt-6.1-terra · high`. The rule is the
   CLI name. Codex has a letter box "X". The rule is the product mark. The selected fill is `#383530`. The rule is
