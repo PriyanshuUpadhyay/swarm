@@ -43,6 +43,23 @@ pub fn base_config() -> serde_json::Value {
     })
 }
 
+/// URL-safe base64 with no padding, as a JWT part.
+#[allow(dead_code)] // Some test crates make no JWT.
+pub fn base64url(bytes: &[u8]) -> String {
+    const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut text = String::new();
+    for chunk in bytes.chunks(3) {
+        let mut value = 0_u32;
+        for (index, byte) in chunk.iter().enumerate() {
+            value |= u32::from(*byte) << (16 - 8 * index);
+        }
+        for index in 0..=chunk.len() {
+            text.push(LETTERS[(value >> (18 - 6 * index) & 63) as usize] as char);
+        }
+    }
+    text
+}
+
 /// Write a shell script that only the owner can run.
 #[allow(dead_code)] // Some test crates only use TempDir.
 pub fn executable(path: &Path, script: &str) {

@@ -4,7 +4,8 @@
 //! issue write once the run's file says the run ended. Paperclip checks the bearer itself.
 
 use crate::{
-    paperclip::{http_authority, loopback_address},
+    base64::base64_text,
+    paperclip::{explicit_loopback_origin, http_authority},
     runfile::{self, field, invalid_config},
     single_header, uuid_shape,
 };
@@ -12,10 +13,9 @@ use axum::{
     Router,
     body::{Body, Bytes, to_bytes},
     extract::{Request, State},
-    http::{HeaderName, HeaderValue, Method, StatusCode, header},
+    http::{HeaderName, HeaderValue, Method, StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
 };
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use http_body_util::LengthLimitError;
 use issues::{IssueLimit, Place};
 use std::{
@@ -131,7 +131,7 @@ impl Proxy {
         let upstream = config
             .paperclip_api_url
             .as_deref()
-            .and_then(loopback_origin)
+            .and_then(explicit_loopback_origin)
             .ok_or_else(|| invalid_config(Some("paperclip_api_url")))?;
         let (listen, host) = config
             .agent_api_url
@@ -207,7 +207,7 @@ impl Proxy {
     }
 
     /// The run checks of an issue write. A new issue also takes a place in the run's limit.
-    fn check_write(&self, route: Route, token: &str) -> Result<Option<Place<'_>>, Refusal> {
+    fn check_write(&self, route: Route, token: &str) -> Result<Option<Place>, Refusal> {
         if route == Route::Open {
             return Ok(None);
         }
@@ -224,7 +224,7 @@ impl Proxy {
 async fn handle(State(proxy): State<Arc<Proxy>>, request: Request) -> Response {
     let method = request.method().clone();
     let path = request.uri().path().to_owned();
-    let response = decide(&proxy, request).await;
+    let response = decide(proxy, request).await;
     eprintln!(
         "flow-proxy: {method} {path} -> {}",
         response.status().as_u16()
@@ -232,12 +232,13 @@ async fn handle(State(proxy): State<Arc<Proxy>>, request: Request) -> Response {
     response
 }
 
-async fn decide(proxy: &Proxy, request: Request) -> Response {
-    let headers = request.headers();
+async fn decide(proxy: Arc<Proxy>, request: Request) -> Response {
+    let (parts, body) = request.into_parts();
+    let headers = &parts.headers;
     let host_ok = single_header(headers, &header::HOST)
         .is_some_and(|host| host.eq_ignore_ascii_case(&proxy.host))
-        && request
-            .uri()
+        && parts
+            .uri
             .authority()
             .is_none_or(|authority| authority.as_str().eq_ignore_ascii_case(&proxy.host));
     if !host_ok {
@@ -255,43 +256,49 @@ async fn decide(proxy: &Proxy, request: Request) -> Response {
         return response;
     };
 
-    let route = match route(request.method(), request.uri().path()) {
+    let route = match route(&parts.method, parts.uri.path()) {
         None => return refuse(StatusCode::FORBIDDEN, "swarm proxy: route not allowed"),
         Some(route) => route,
+    };
+    // The whole body comes before the run checks, so a client that holds back its body holds no
+    // place in a run's issue limit.
+    let body = match read_body(body).await {
+        Ok(body) => body,
+        Err(refusal) => return refusal,
     };
     let place = match proxy.check_write(route, token) {
         Ok(place) => place,
         Err(refusal) => return refusal,
     };
 
-    let (response, made) = forward(proxy, request).await;
-    if made && let Some(place) = place {
-        place.made();
-    }
-    response
+    let Some(place) = place else {
+        return forward(&proxy, parts, body).await.0;
+    };
+    // A client that leaves drops this handler, but Paperclip may still make the issue. So the call
+    // and its count run in a task that the client cannot stop.
+    let create = tokio::spawn(async move {
+        let (response, made) = forward(&proxy, parts, body).await;
+        if made {
+            place.made();
+        }
+        response
+    });
+    create.await.unwrap_or_else(|_| {
+        refuse(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "swarm proxy: issue create failed",
+        )
+    })
 }
 
 /// The answer, and whether Paperclip took the write: it answered 2xx, or it had the request and
 /// did not answer within the call limit, so the write may exist.
-async fn forward(proxy: &Proxy, request: Request) -> (Response, bool) {
-    let (parts, body) = request.into_parts();
+async fn forward(proxy: &Proxy, parts: Parts, body: Bytes) -> (Response, bool) {
     let mut url = format!("{}{}", proxy.upstream, parts.uri.path());
     if let Some(query) = parts.uri.query() {
         url.push('?');
         url.push_str(query);
     }
-
-    let body = match tokio::time::timeout(BODY_TIMEOUT, read_body(body)).await {
-        Ok(Ok(body)) => body,
-        Ok(Err(refusal)) => return (refusal, false),
-        Err(_) => {
-            let timed_out = refuse(
-                StatusCode::REQUEST_TIMEOUT,
-                "swarm proxy: request body timed out",
-            );
-            return (timed_out, false);
-        }
-    };
 
     // reqwest sets Host from the upstream URL, so the agent's Host never reaches Paperclip.
     let mut upstream = proxy.client.request(parts.method, url);
@@ -335,10 +342,17 @@ async fn forward(proxy: &Proxy, request: Request) -> (Response, bool) {
     (response, made)
 }
 
-/// The whole request body, up to `MAX_BODY`. Only a body above the limit is 413; a body the
-/// client breaks, such as a bad chunk, is 400.
+/// The whole request body, up to `MAX_BODY` and within `BODY_TIMEOUT`. Only a body above the
+/// limit is 413; a body the client breaks, such as a bad chunk, is 400.
 async fn read_body(body: Body) -> Result<Bytes, Response> {
-    to_bytes(body, MAX_BODY).await.map_err(|error| {
+    let Ok(read) = tokio::time::timeout(BODY_TIMEOUT, to_bytes(body, MAX_BODY)).await else {
+        return Err(refuse(
+            StatusCode::REQUEST_TIMEOUT,
+            "swarm proxy: request body timed out",
+        ));
+    };
+
+    read.map_err(|error| {
         let too_large =
             std::error::Error::source(&error).is_some_and(|source| source.is::<LengthLimitError>());
 
@@ -392,26 +406,18 @@ fn with_retry_after(mut response: Response, secs: u64) -> Response {
 }
 
 /// The `run_id` claim of a Paperclip run JWT. The proxy does not check the signature: Paperclip
-/// does, and a changed claim fails there, so a forged `run_id` cannot write. A forged create also
-/// cannot use up the run's limit, because only a create that Paperclip takes is counted.
+/// does, and a changed claim fails there, so a forged `run_id` cannot write. A forged create is
+/// not counted in the run's limit, because only a create that Paperclip takes is counted; it holds
+/// a place only while Paperclip checks it (`state/proxy.md`, "New issues").
 fn jwt_run_id(token: &str) -> Option<String> {
     let mut parts = token.split('.');
     let (_, payload, _) = (parts.next()?, parts.next()?, parts.next()?);
     if parts.next().is_some() {
         return None;
     }
-    let payload = URL_SAFE_NO_PAD.decode(payload).ok()?;
-    let claims: serde_json::Value = serde_json::from_slice(&payload).ok()?;
+    let claims: serde_json::Value = serde_json::from_str(&base64_text(payload)?).ok()?;
     // `runfile::path` checks that the claim is a safe file name.
     claims["run_id"].as_str().map(str::to_owned)
-}
-
-/// A loopback origin with an explicit, non-zero port: `http://IP:PORT` or `http://localhost:PORT`.
-fn loopback_origin(url: &str) -> Option<SocketAddr> {
-    let authority = http_authority(url)?;
-    let explicit_port =
-        authority.parse::<SocketAddr>().is_ok() || authority.starts_with("localhost:");
-    loopback_address(authority).filter(|address| explicit_port && address.port() != 0)
 }
 
 /// The listen address and the agent's `Host` of `agent_api_url`. The listener binds an IP, so
@@ -419,5 +425,5 @@ fn loopback_origin(url: &str) -> Option<SocketAddr> {
 fn listen_origin(url: &str) -> Option<(SocketAddr, String)> {
     let authority =
         http_authority(url).filter(|authority| authority.parse::<SocketAddr>().is_ok())?;
-    Some((loopback_origin(url)?, authority.to_owned()))
+    Some((explicit_loopback_origin(url)?, authority.to_owned()))
 }

@@ -7,7 +7,7 @@ edition = "2024"
 
 [features]
 default = ["receiver"]
-receiver = ["dep:axum", "dep:base64", "dep:futures-util", "dep:http-body-util", "dep:reqwest", "dep:ring", "dep:serde", "dep:tokio", "dep:tokio-tungstenite"]
+receiver = ["dep:axum", "dep:futures-util", "dep:http-body-util", "dep:reqwest", "dep:ring", "dep:serde", "dep:tokio", "dep:tokio-tungstenite"]
 
 [[bin]]
 name = "flow-receiver"
@@ -21,8 +21,6 @@ required-features = ["receiver"]
 
 [dependencies]
 axum = { version = "0.8.9", optional = true, default-features = false, features = ["http1", "tokio"] }
-# Pinned to the version that reqwest already brings in through Cargo.lock.
-base64 = { version = "=0.23.1", optional = true }
 # Pinned to the version that axum already brings in through Cargo.lock.
 http-body-util = { version = "=0.1.5", optional = true }
 futures-util = { version = "0.3.34", optional = true, default-features = false, features = ["sink", "std"] }

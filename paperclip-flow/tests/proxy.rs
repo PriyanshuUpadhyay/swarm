@@ -2,8 +2,11 @@
 
 mod common;
 
-use axum::{Router, extract::Request, http::HeaderMap};
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use axum::{
+    Router,
+    extract::Request,
+    http::{HeaderMap, StatusCode},
+};
 use common::TempDir;
 use paperclip_flow::{proxy::Proxy, runfile};
 use serde_json::json;
@@ -17,72 +20,96 @@ use std::{
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
+    sync::{mpsc, watch},
     time::timeout,
 };
 
 const RUN: &str = "7d3c6a52-1f0e-4b8a-9c2d-5e6f7a8b9c0d";
 const ISSUE: &str = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0";
 const COMPANY: &str = "f10e0000-0000-4000-8000-000000000001";
+/// Only a hang guard: every wait in these tests ends on an event.
 const DEADLINE: Duration = Duration::from_secs(10);
 
 type Seen = Arc<Mutex<Vec<(String, String, HeaderMap)>>>;
 
 struct Setup {
     _dir: TempDir,
-    state: std::path::PathBuf,
+    state: PathBuf,
     proxy: SocketAddr,
     upstream: SocketAddr,
     seen: Seen,
 }
 
 async fn setup() -> Setup {
-    let dir = TempDir::new();
-    let state = dir.path().to_path_buf();
-    fs::create_dir(runfile::dir(&state)).unwrap();
-
     let seen = Seen::default();
-    let record = seen.clone();
+    let upstream = serve_upstream(signed_only(seen.clone())).await;
+    start_proxy(upstream, seen).await
+}
 
-    let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let upstream_addr = upstream.local_addr().unwrap();
-    // Like Paperclip, it refuses a bearer that it did not sign, here any other than `run_key`.
-    let app = Router::new().fallback(move |request: Request| {
-        let record = record.clone();
+/// Like Paperclip, it refuses a bearer that it did not sign, here any other than `run_key`.
+fn signed_only(seen: Seen) -> Router {
+    Router::new().fallback(move |request: Request| {
+        let seen = seen.clone();
         async move {
-            let uri = request.uri();
             let signed = request
                 .headers()
                 .get("authorization")
                 .is_some_and(|value| *value == format!("Bearer {}", run_key()));
-            record.lock().unwrap().push((
-                request.method().to_string(),
-                format!("{}?{}", uri.path(), uri.query().unwrap_or_default()),
-                request.headers().clone(),
-            ));
-            let status = if signed { 200 } else { 401 };
+
+            record(&seen, &request);
+
+            let status = if signed {
+                StatusCode::OK
+            } else {
+                StatusCode::UNAUTHORIZED
+            };
             (
-                axum::http::StatusCode::from_u16(status).unwrap(),
+                status,
                 [("x-upstream", "paperclip")],
                 r#"{"from":"paperclip"}"#,
             )
         }
-    });
+    })
+}
 
+fn record(seen: &Seen, request: &Request) {
+    let uri = request.uri();
+    seen.lock().unwrap().push((
+        request.method().to_string(),
+        format!("{}?{}", uri.path(), uri.query().unwrap_or_default()),
+        request.headers().clone(),
+    ));
+}
+
+async fn serve_upstream(app: Router) -> SocketAddr {
+    let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = upstream.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+    address
+}
+
+async fn start_proxy(upstream: SocketAddr, seen: Seen) -> Setup {
+    let dir = TempDir::new();
+    let state = dir.path().to_path_buf();
+    fs::create_dir(runfile::dir(&state)).unwrap();
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let proxy = listener.local_addr().unwrap();
-    write_config(&state, upstream_addr, proxy);
-    let server = Proxy::open(&state).unwrap();
-    tokio::spawn(async move { server.serve(listener, std::future::pending()).await });
+    write_config(&state, upstream, proxy);
+    serve_proxy(&state, listener);
 
     Setup {
         _dir: dir,
         state,
         proxy,
-        upstream: upstream_addr,
+        upstream,
         seen,
     }
+}
+
+fn serve_proxy(state: &Path, listener: TcpListener) {
+    let server = Proxy::open(state).unwrap();
+    tokio::spawn(async move { server.serve(listener, std::future::pending()).await });
 }
 
 fn write_config(state: &Path, upstream: SocketAddr, proxy: SocketAddr) {
@@ -92,15 +119,21 @@ fn write_config(state: &Path, upstream: SocketAddr, proxy: SocketAddr) {
     fs::write(state.join("config.json"), config.to_string()).unwrap();
 }
 
-/// One raw HTTP/1.1 request, so a test controls every header, also Host.
-async fn send(proxy: SocketAddr, head: &str, body: &str) -> (u16, String) {
-    let request = format!(
+fn request(head: &str, body: &str) -> String {
+    format!(
         "{head}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
-    );
+    )
+}
+
+/// One raw HTTP/1.1 request, so a test controls every header, also Host.
+async fn send(proxy: SocketAddr, head: &str, body: &str) -> (u16, String) {
     let exchange = async {
         let mut stream = TcpStream::connect(proxy).await.unwrap();
-        stream.write_all(request.as_bytes()).await.unwrap();
+        stream
+            .write_all(request(head, body).as_bytes())
+            .await
+            .unwrap();
         let mut reply = String::new();
         stream.read_to_string(&mut reply).await.unwrap();
         reply
@@ -116,7 +149,7 @@ fn run_key() -> String {
 }
 
 fn signed_key(signature: &str) -> String {
-    let part = |text: &str| URL_SAFE_NO_PAD.encode(text);
+    let part = |text: &str| common::base64url(text.as_bytes());
     format!(
         "{}.{}.{}",
         part(r#"{"alg":"HS256","typ":"JWT"}"#),
@@ -124,6 +157,16 @@ fn signed_key(signature: &str) -> String {
         part(signature),
     )
 }
+
+/// A new issue of the run, made with the run's bearer.
+fn create_head(proxy: SocketAddr) -> String {
+    format!(
+        "POST /api/companies/{COMPANY}/issues HTTP/1.1\r\nHost: {proxy}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json",
+        run_key()
+    )
+}
+
+const CHILD: &str = r#"{"title":"child"}"#;
 
 fn run_file(state: &Path) -> PathBuf {
     runfile::path(state, RUN).unwrap()
@@ -258,25 +301,19 @@ async fn issue_write_stops_when_the_run_has_ended() {
 async fn twenty_first_issue_of_a_run_is_refused_also_after_a_restart() {
     let setup = setup().await;
     write_run(&run_file(&setup.state), json!(null));
-    let create = format!(
-        "POST /api/companies/{COMPANY}/issues HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json",
-        setup.proxy,
-        run_key()
-    );
-    let body = r#"{"title":"child"}"#;
+    let create = create_head(setup.proxy);
 
     let forged = create.replace(&run_key(), &signed_key("forged"));
-    assert_eq!(send(setup.proxy, &forged, body).await.0, 401);
+    assert_eq!(send(setup.proxy, &forged, CHILD).await.0, 401);
     for _ in 0..20 {
-        assert_eq!(send(setup.proxy, &create, body).await.0, 200);
+        assert_eq!(send(setup.proxy, &create, CHILD).await.0, 200);
     }
 
     // A new flow-proxy on the same state, as after a restart; the agent still sends the old Host.
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let restarted = listener.local_addr().unwrap();
-    let server = Proxy::open(&setup.state).unwrap();
-    tokio::spawn(async move { server.serve(listener, std::future::pending()).await });
-    let (status, reply) = send(restarted, &create, body).await;
+    serve_proxy(&setup.state, listener);
+    let (status, reply) = send(restarted, &create, CHILD).await;
 
     assert_eq!(status, 429, "{reply}");
     assert_eq!(
@@ -284,4 +321,60 @@ async fn twenty_first_issue_of_a_run_is_refused_also_after_a_restart() {
         21,
         "the 21st create never reached Paperclip"
     );
+}
+
+/// A Paperclip that tells the test when a create arrives and answers it only when `answer` opens,
+/// as Paperclip goes on with a create after its caller has gone.
+fn held_paperclip(
+    seen: Seen,
+    arrived: mpsc::UnboundedSender<()>,
+    answer: watch::Receiver<bool>,
+) -> Router {
+    Router::new().fallback(move |request: Request| {
+        let (seen, arrived, mut answer) = (seen.clone(), arrived.clone(), answer.clone());
+        async move {
+            record(&seen, &request);
+            arrived.send(()).unwrap();
+            answer.wait_for(|open| *open).await.unwrap();
+            (StatusCode::CREATED, r#"{"id":"made"}"#)
+        }
+    })
+}
+
+/// m10: a create that reached Paperclip counts also when the agent's client leaves before the
+/// answer, because Paperclip may still make the issue.
+#[tokio::test]
+async fn a_create_whose_client_leaves_still_counts() {
+    let (arrived, mut arrivals) = mpsc::unbounded_channel();
+    let (answer, held) = watch::channel(false);
+    let seen = Seen::default();
+    let upstream = serve_upstream(held_paperclip(seen.clone(), arrived, held)).await;
+    let setup = start_proxy(upstream, seen).await;
+    write_run(&run_file(&setup.state), json!(null));
+    let create = create_head(setup.proxy);
+
+    for _ in 0..20 {
+        let mut client = TcpStream::connect(setup.proxy).await.unwrap();
+        client
+            .write_all(request(&create, CHILD).as_bytes())
+            .await
+            .unwrap();
+        timeout(DEADLINE, arrivals.recv())
+            .await
+            .expect("the create reached Paperclip");
+
+        // The client leaves. The proxy closes the connection once it sees that, so the read ends
+        // after the proxy has dropped its handler of this request.
+        client.shutdown().await.unwrap();
+        let mut reply = Vec::new();
+        let _ = timeout(DEADLINE, client.read_to_end(&mut reply))
+            .await
+            .expect("the proxy closed the connection");
+        assert!(reply.is_empty(), "{}", String::from_utf8_lossy(&reply));
+    }
+    answer.send(true).unwrap();
+
+    let (status, reply) = send(setup.proxy, &create, CHILD).await;
+    assert_eq!(status, 429, "{reply}");
+    assert_eq!(setup.seen.lock().unwrap().len(), 20);
 }

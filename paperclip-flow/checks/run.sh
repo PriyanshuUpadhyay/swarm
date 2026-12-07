@@ -49,9 +49,11 @@ LIVE_HOME="$(realpath "$HOME")"
 # The scratch Paperclip runs outside loopback.sb (see the start step), so this guard is its only
 # fence from the owner's real home: the scratch root must lie in the repo and not be a link, and
 # every home, data and config folder that the server gets must resolve inside it, also past a
-# symlink. Nothing is made before the guard has passed.
+# symlink. Nothing is made before the guard has passed. A path with a `..` part is refused: its
+# missing folders stay text here, but `mkdir -p` would follow the `..` out of the root.
 resolve() {
     local path="$1" rest=""
+    [[ "/$path/" != *"/../"* ]] || return 1
     while [[ ! -e "$path" && ! -L "$path" ]]; do
         rest="/${path##*/}$rest"
         path="$(dirname "$path")"
@@ -70,7 +72,7 @@ DATA="$ROOT/data"
 PIDFILE="$ROOT/run/paperclip.pid"
 if [[ -n "${STAGE0_DATA:-}" ]]; then
     DATA="$(resolve "$STAGE0_DATA" 2>/dev/null)" || DATA=
-    [[ "$DATA" == "$ROOT/"* ]] || { echo "STAGE0_DATA must be under $ROOT." >&2; exit 2; }
+    [[ "$DATA" == "$ROOT/"* ]] || { echo "STAGE0_DATA must be under $ROOT, with no .. part." >&2; exit 2; }
     PIDFILE="$DATA/paperclip.pid"
 fi
 DEPLOYMENT_MODE="${STAGE0_DEPLOYMENT_MODE:-local_trusted}"

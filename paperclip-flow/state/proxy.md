@@ -47,10 +47,12 @@ refuses the write (fail closed). An unreadable file is a fault on swarm's side, 
 `Retry-After: 5`, and a client may try again; the other refusals are final.
 
 **New issues.** One run may create at most 20 issues through the proxy (owner decision of
-2026-12-04). A `POST /api/companies/:id/issues` that passes the checks above takes a place while it
-is with Paperclip. It counts only when Paperclip makes the issue: a 2xx answer, or no answer within
-the call limit (the issue may exist). Any other answer gives the place back, so a create with a
-forged or unsigned token, which Paperclip refuses, cannot use up another run's limit. A create is
+2026-12-04). A `POST /api/companies/:id/issues` that passes the checks above takes a place once the
+proxy has its whole body, and keeps it while the create is with Paperclip. It counts only when
+Paperclip makes the issue: a 2xx answer, or no answer within the call limit (the issue may exist).
+The call and its count go on when the agent's client leaves before the answer, because Paperclip
+may still make the issue. Any other answer gives the place back, so a create with a forged or
+unsigned token, which Paperclip refuses, is not counted in another run's limit. A create is
 refused with 429 when the counted issues and the places taken reach 20. The limit never resets while
 the run lives, so `Retry-After` is the seconds until the run's own time limit ends
 (`deadline_unix_secs` of the run file, at least 1); a run file with no deadline gets no
@@ -60,6 +62,11 @@ one change at a time. If it cannot write the count after Paperclip made an issue
 gets Paperclip's answer, the count is one short, and the log says
 `flow-proxy: swarm proxy: issue count unavailable: a made issue was not counted`. Open routes do
 not check the run file; Paperclip refuses new gateway sessions for a run that is not active.
+
+Limit: the proxy does not check the token's signature, so a create with a forged token that names
+a live run holds a place until Paperclip refuses it, which is Paperclip's answer time. A client on
+loopback that sends many such creates at once can make a real create of that run get 429 in that
+time, and the 429's `Retry-After` runs to the end of the run.
 
 **What goes to Paperclip.** The method, path and query, and only the request headers
 `Authorization`, `Content-Type`, `Accept`, `X-Paperclip-Run-Id` and
@@ -165,7 +172,9 @@ fails. The value goes on `security -i`'s stdin, never in argv, a file or a log.
     Each run, `--rotate` too, makes a new read key and revokes the old one.
 
 **A run that stops part way.** Each step can run again, so the same command repairs it; no item
-needs a change by hand. A login stored before a failed sign-up signs up on the next run. An account
+needs a change by hand. A login stored before a failed sign-up signs up on the next run. A stored
+login whose password Paperclip refuses also gets 401 at sign-in, and then its sign-up fails; the
+error names both causes. An account
 that is not yet an admin or a member gets the grant on the next run, while the bridge key is in
 Keychain. A key that a failed run made, but did not store, is revoked by name on the next good run.
 A failure after step 8 says that the new key is stored; run the command again to revoke the old

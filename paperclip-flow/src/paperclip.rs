@@ -26,7 +26,8 @@ pub fn admission_deadline() -> Instant {
 }
 
 pub const BOARD_KEY_ENV: &str = "FLOW_BOARD_KEY";
-pub(crate) const READ_KEY: &str = "swarm-flow-read-key";
+/// The Keychain item of the key that `swarm serve` reads the board with.
+pub const READ_KEY: &str = "swarm-flow-read-key";
 pub const LEAD_RESULT_KEY: &str = "flow-lead-result";
 
 #[derive(Debug)]
@@ -487,13 +488,22 @@ pub fn path_id(id: &str) -> io::Result<&str> {
     }
 }
 
+/// `loopback_origin` with an explicit, non-zero port: `http://IP:PORT` or `http://localhost:PORT`.
+/// flow-proxy needs it, because it must not take port 80 for a missing port.
+pub(crate) fn explicit_loopback_origin(url: &str) -> Option<SocketAddr> {
+    let authority = http_authority(url)?;
+    let explicit_port =
+        authority.parse::<SocketAddr>().is_ok() || authority.starts_with("localhost:");
+    loopback_address(authority).filter(|address| explicit_port && address.port() != 0)
+}
+
 /// The authority of a plain `http://` origin, with no trailing `/`.
 pub(crate) fn http_authority(url: &str) -> Option<&str> {
     let authority = url.strip_prefix("http://")?;
     Some(authority.strip_suffix('/').unwrap_or(authority))
 }
 
-pub(crate) fn loopback_address(authority: &str) -> Option<SocketAddr> {
+fn loopback_address(authority: &str) -> Option<SocketAddr> {
     if let Ok(address) = authority.parse::<SocketAddr>() {
         return address.ip().is_loopback().then_some(address);
     }

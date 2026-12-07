@@ -3,7 +3,7 @@ use super::*;
 /// A codex login whose access token, a JWT, expires in `secs` seconds.
 fn codex_login(secs: u64) -> String {
     let exp = format!("{{\"exp\":{}}}", runfile::unix_secs() + secs);
-    let token = format!("eyJhbGciOiJub25lIn0.{}.", base64url(exp.as_bytes()));
+    let token = format!("eyJhbGciOiJub25lIn0.{}.", common::base64url(exp.as_bytes()));
     json!({"auth_mode": "chatgpt", "tokens": {"access_token": token, "refresh_token": "r"}})
         .to_string()
 }
@@ -16,21 +16,6 @@ fn pi_login(secs: u64) -> String {
         "other": {"type": "api_key", "key": "k"},
     })
     .to_string()
-}
-
-fn base64url(bytes: &[u8]) -> String {
-    const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let mut text = String::new();
-    for chunk in bytes.chunks(3) {
-        let mut value = 0_u32;
-        for (index, byte) in chunk.iter().enumerate() {
-            value |= u32::from(*byte) << (16 - 8 * index);
-        }
-        for index in 0..=chunk.len() {
-            text.push(LETTERS[(value >> (18 - 6 * index) & 63) as usize] as char);
-        }
-    }
-    text
 }
 
 #[test]
