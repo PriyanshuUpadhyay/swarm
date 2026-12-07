@@ -103,8 +103,7 @@ pub(crate) fn spawn_gated(gated: Gated) -> Result<(Child, UnixStream), &'static 
             });
 
         if let Err(error) = sent {
-            let _ = child.kill();
-            let _ = child.wait();
+            let _ = reap(&mut child);
             return Err(report_start_error(
                 "command could not start: the agent user did not take the command",
                 error,

@@ -27,7 +27,7 @@ mod timing;
 #[path = "wrap/tree.rs"]
 mod tree;
 
-use args::{Args, check_agent_user, parse, usage};
+use args::{Args, parse, state_of_check_agent_user, usage};
 use commands::{
     EXEC_GATED, FLOW_STOPPED, Gated, StartError, catch_stop_signals, exec_gated, find_member,
     open_gate, spawn_gated, spawn_unless_stopped, stop_and_reap,
@@ -108,7 +108,7 @@ fn main() -> ExitCode {
     }
 
     let args: Vec<_> = args.collect();
-    if let Some(state) = check_agent_user(&args) {
+    if let Some(state) = state_of_check_agent_user(&args) {
         return report_agent_user(&state);
     }
 

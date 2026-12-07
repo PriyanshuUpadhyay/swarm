@@ -343,8 +343,10 @@ impl Checked {
 /// run lock.
 pub(super) fn prepare(checked: Checked, command: &[OsString]) -> Result<Boundary, Refusal> {
     let places = &checked.places;
-    let home = agent_dir(&places.home())?;
-    let tmp = agent_dir(&places.tmp())?;
+    // `check` made the work folder, the first agent folder, before the clone into it.
+    let [_, home, tmp] = runfile::agent_folders(&places.run);
+    let home = agent_dir(&home)?;
+    let tmp = agent_dir(&tmp)?;
     // git refuses a repo that another user owns, and the owner made the copy; the agent's git
     // and the bundle step read this file through HOME.
     let refuse_config = || (NO_BOUNDARY, "the agent's git settings could not be made");

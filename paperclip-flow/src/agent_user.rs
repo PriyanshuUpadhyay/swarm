@@ -14,7 +14,7 @@ mod rights;
 
 use crate::{group, runfile};
 use payload::exec;
-pub use payload::{Payload, report_exec_error, write_payload};
+pub use payload::{report_exec_error, write_payload};
 pub use rights::{Rights, grant};
 use std::{
     ffi::{CStr, CString, OsStr, OsString},
@@ -54,7 +54,8 @@ const SUDO: &str = "/usr/bin/sudo";
 /// The `admin` group, whose members may become root.
 const ADMIN_GID: u32 = 80;
 /// How long one sweep may take: sudo's start and group::stop_boxed. A kill switch holds the run's
-/// lock for a sweep and a group stop, so lock::STATE_LOCK_WAIT is longer than both.
+/// lock for a sweep and a group stop, so a run's lock waits longer than both (runfile.rs asserts
+/// it for RUN_LOCK_WAIT).
 pub(crate) const SWEEP_LIMIT: Duration = Duration::from_secs(15);
 /// The agent may leave a large tree, such as `node_modules`.
 const REMOVE_LIMIT: Duration = Duration::from_secs(600);
@@ -77,30 +78,28 @@ enum RunOp {
     Remove,
 }
 
-/// Each op and its name in the sudoers rule, which `agent-user.sh` writes from the same names.
-const OPS: [(Op, &str); 3] = [
-    (Op::Exec, "exec"),
-    (Op::Run(RunOp::Sweep), "sweep"),
-    (Op::Run(RunOp::Remove), "remove"),
-];
+/// Every op. The match in `name` names each variant, so a new one fails to build until it has a
+/// name; add it here too, so that parse and the facts list it.
+const OPS: [Op; 3] = [Op::Exec, Op::Run(RunOp::Sweep), Op::Run(RunOp::Remove)];
 
 impl Op {
+    /// The op's name in the sudoers rule, which `agent-user.sh` writes from the same names.
     fn name(self) -> &'static str {
-        OPS.iter()
-            .find(|(op, _)| *op == self)
-            .map_or("unknown", |(_, name)| *name)
+        match self {
+            Op::Exec => "exec",
+            Op::Run(RunOp::Sweep) => "sweep",
+            Op::Run(RunOp::Remove) => "remove",
+        }
     }
 
     fn parse(name: &OsStr) -> Option<Self> {
-        OPS.iter()
-            .find(|(_, op_name)| name == *op_name)
-            .map(|(op, _)| *op)
+        OPS.into_iter().find(|op| name == op.name())
     }
 }
 
 /// The facts that `agent-user.sh` states too, one per line, for its check.
 pub fn facts() -> String {
-    let ops: Vec<_> = OPS.iter().map(|(_, name)| *name).collect();
+    let ops: Vec<_> = OPS.into_iter().map(Op::name).collect();
     format!(
         "user {AGENT_USER}\nflag {AS_AGENT}\nops {}\ngate-fd {GATE_FD}\nadmin-gid {ADMIN_GID}\nwrap {INSTALLED_WRAP}",
         ops.join(" ")
@@ -216,7 +215,7 @@ pub fn sweep(run: &Path) -> io::Result<()> {
 /// Empty the run's `home`, `tmp` and `work` as the agent user, so the owner's
 /// `runfile::remove_home` can remove the rest: the owner cannot empty a folder that the agent
 /// made.
-pub fn remove(run: &Path) -> io::Result<()> {
+fn remove(run: &Path) -> io::Result<()> {
     on_agent_side(RunOp::Remove, run, REMOVE_LIMIT)
 }
 
@@ -280,6 +279,7 @@ fn on_agent_side(op: RunOp, run: &Path, limit: Duration) -> io::Result<()> {
     let mut command = Command::new(&argv[0]);
     command.args(&argv[1..]).env_clear().current_dir("/");
     let (status, _) = group::output_until(&mut command, Instant::now() + limit, MAX_OUTPUT)?;
+
     let name = Op::Run(op).name();
     match status.code() {
         Some(0) => Ok(()),

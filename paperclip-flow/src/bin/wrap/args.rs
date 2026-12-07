@@ -28,7 +28,7 @@ pub(super) fn usage() -> String {
 }
 
 /// The state folder of `--state-dir DIR --check-agent-user`.
-pub(super) fn check_agent_user(args: &[OsString]) -> Option<PathBuf> {
+pub(super) fn state_of_check_agent_user(args: &[OsString]) -> Option<PathBuf> {
     match args {
         [flag, state, check] if flag == STATE_DIR && check == CHECK_AGENT_USER => {
             Some(PathBuf::from(state))

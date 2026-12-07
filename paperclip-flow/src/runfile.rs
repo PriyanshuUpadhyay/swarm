@@ -283,8 +283,9 @@ pub(crate) fn stop_claimed(state: &Path, run_id: &str) -> io::Result<bool> {
     }
 }
 
-/// How long a wait for a run's lock lasts: longer than the longest hold, the kill switch's box
-/// sweep and then its group stop, so the wrapper that waits behind it still settles its run.
+/// How long a wait for a run's lock lasts: longer than the longest hold of a live run, the kill
+/// switch's box sweep and then its group stop, so the wrapper that waits behind it still settles
+/// its run. flow-watchdog's longer hold comes after the run settled.
 const RUN_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 const _: () = assert!(
     RUN_LOCK_WAIT.as_secs()

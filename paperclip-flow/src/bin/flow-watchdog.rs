@@ -470,11 +470,7 @@ fn inspect(state: &Path, path: &Path) -> io::Result<()> {
         // first; sudo then ends with its command, and an empty group proves the stop.
         (true, trigger)
     } else {
-        match group::stop_verified(run.pgid, &run.group_members) {
-            Ok(true) => (true, trigger),
-            Ok(false) => (false, UNPROVEN),
-            Err(error) => (false, report_stop_error(error)),
-        }
+        stop_outcome(group::stop_verified(run.pgid, &run.group_members), trigger)
     };
 
     if pending_cleanup {
@@ -555,6 +551,15 @@ fn quarantine(state: &Path, path: &Path, _guard: LockedRun) -> io::Result<()> {
     fs::rename(path, runfile::invalid_path(path))?;
     eprintln!("{PROGRAM}: {UNREADABLE} ({})", io::ErrorKind::InvalidData);
     Ok(())
+}
+
+/// Whether a group stop is proved, and the cause to record for the run.
+fn stop_outcome(stopped: Result<bool, StopError>, trigger: &'static str) -> (bool, &'static str) {
+    match stopped {
+        Ok(true) => (true, trigger),
+        Ok(false) => (false, UNPROVEN),
+        Err(error) => (false, report_stop_error(error)),
+    }
 }
 
 fn report_stop_error(error: StopError) -> &'static str {
