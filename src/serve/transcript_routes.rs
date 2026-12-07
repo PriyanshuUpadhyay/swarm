@@ -15,6 +15,7 @@ use swarm::providers::Provider;
 #[path = "subagent.rs"]
 mod subagent;
 
+#[derive(Clone)]
 pub(super) struct Log {
     pub(super) path: PathBuf,
     pub(super) format: Provider,

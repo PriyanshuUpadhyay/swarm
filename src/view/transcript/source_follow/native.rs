@@ -1,5 +1,5 @@
 //! Native complete-line follow reuses the domain framer and provider context.
-use super::super::source::{NativeContext, NativeSnapshot, normalize_line};
+use super::super::source::{LineEvents, NativeContext, normalize_line};
 use super::*;
 
 #[derive(Debug)]
@@ -16,11 +16,7 @@ impl NativeStream {
             context: NativeContext::new(format, &format.session_id_from_path(path)),
         }
     }
-    pub fn advance(
-        &mut self,
-        source_id: &str,
-        work: &mut dyn Work,
-    ) -> Result<NativeSnapshot, SourceError> {
+    pub fn advance(&mut self, work: &mut dyn Work) -> Result<Vec<LineEvents>, SourceError> {
         let end = file::length(&self.file, work)?;
         let start = self.framer.read_end_byte();
         let mut lines = Vec::new();
@@ -32,11 +28,6 @@ impl NativeStream {
                 })
             })?;
         }
-        Ok(NativeSnapshot {
-            source_id: source_id.into(),
-            read_end_byte: self.framer.read_end_byte(),
-            complete_end_byte: self.framer.complete_end_byte(),
-            lines,
-        })
+        Ok(lines)
     }
 }

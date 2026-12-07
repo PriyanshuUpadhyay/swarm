@@ -14,7 +14,7 @@ fn launch_fixture() -> Fixture {
 
 fn test_launch(fixture: &Fixture, session: &str) -> std::process::Command {
     let home = fixture.app.root.parent().unwrap();
-    let mut launch = std::process::Command::new(fixture.app.sources.worker_cli.as_ref().unwrap());
+    let mut launch = std::process::Command::new(real_cli());
     launch
         .env_clear()
         .env("HOME", home)

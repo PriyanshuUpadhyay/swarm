@@ -26,6 +26,12 @@ pub struct LineEvents {
     pub events: Vec<NormalizedEvent>,
 }
 
+impl LineEvents {
+    pub fn row_inputs(&self) -> Option<Vec<Value>> {
+        self.events.iter().map(NormalizedEvent::row_input).collect()
+    }
+}
+
 /// A provider event whose copied input keeps OLD's exact numeric tokens.
 #[derive(Clone, Debug, Serialize)]
 #[serde(transparent)]

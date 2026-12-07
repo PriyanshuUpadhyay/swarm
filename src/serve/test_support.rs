@@ -73,11 +73,11 @@ pub(super) fn worker_child(test: &str) -> std::process::Command {
     command
         .args(["--exact", test, "--nocapture"])
         .env_clear()
-        .env(WORKER_ENV, real_worker());
+        .env(WORKER_ENV, real_cli());
     command
 }
 
-fn real_worker() -> &'static Path {
+pub(super) fn real_cli() -> &'static Path {
     static WORKER: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     WORKER.get_or_init(|| {
         let Some(path) = std::env::var_os(WORKER_ENV).map(PathBuf::from) else {
@@ -153,8 +153,7 @@ impl Fixture {
     pub(super) fn at(dir: PathBuf) -> Self {
         let root = dir.join("home/.swarm");
         std::fs::create_dir_all(&root).unwrap();
-        let worker = real_worker();
-        let executable = swarm::adapter::shell_line(&[worker.to_string_lossy().into_owned()]);
+        let executable = swarm::adapter::shell_line(&[real_cli().to_string_lossy().into_owned()]);
         std::fs::create_dir_all(root.join("adapters")).unwrap();
         // Adapter callbacks must run the CLI, not this unit test harness.
         std::fs::write(
@@ -179,11 +178,7 @@ impl Fixture {
         swarm::store::add_agent(&connection, &session, "worker", "chat").unwrap();
 
         let (actions, action_queue) = mpsc::channel(64);
-        let mut sources = source_backend::Sources::default();
-        sources.worker_cli = Some(worker.to_path_buf());
-
         let app = Arc::new(Server {
-            sources,
             root,
             flow_clock: None,
             flow_paperclip: Default::default(),
@@ -425,7 +420,7 @@ pub(super) fn synthetic_event(number: usize, tools_only: bool) -> Value {
         json!({"type":if number.is_multiple_of(4) {"user_message_chunk"} else {"agent_message_chunk"},"text":format!("message-{number}"),"meta":{"uuid":format!("message-{number}")}})
     }
 }
-pub(super) fn reference_delta(state: &mut LiveRows, key: &str) -> Value {
+pub(super) fn reference_delta(state: &mut ReaderRows, key: &str) -> Value {
     let rows = state.rows_full();
     let previous: HashMap<_, _> = state.last_rows.iter().map(|row| (&row.id, row)).collect();
     let upsert: Vec<_> = rows

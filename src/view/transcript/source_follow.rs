@@ -1,6 +1,8 @@
 //! Physical framing and the single held-file boundary for transcript readers.
 
-use super::source::{NativeFormat, SnapshotError, Work};
+use super::source::{
+    EndPolicy, LineEvents, NativeFormat, SnapshotError, SnapshotReader, SourceMeta, Work,
+};
 use std::fs::File;
 
 mod file;
@@ -8,6 +10,36 @@ mod legacy;
 mod native;
 pub use legacy::ingest_log_line;
 pub use native::NativeStream;
+
+pub fn read_window(
+    source: &File,
+    path: &str,
+    format: NativeFormat,
+    start: u64,
+    end: u64,
+    work: &mut dyn Work,
+) -> Result<Vec<LineEvents>, SourceError> {
+    if start > end
+        || end > file::length(source, work)?
+        || !file::boundary(source, start, work)?
+        || !file::boundary(source, end, work)?
+    {
+        return Err(SourceError::InvalidRange);
+    }
+    let mut reader = SnapshotReader::with_open_path(
+        SourceMeta {
+            source_id: String::new(),
+        },
+        start,
+        EndPolicy::CompleteLines,
+        format,
+        path,
+    );
+    file::read_chunks(source, start, end, work, |chunk, work| {
+        Ok(reader.push(chunk, work)?)
+    })?;
+    Ok(reader.finish_native(work)?.lines)
+}
 
 #[derive(Debug)]
 pub enum SourceError {

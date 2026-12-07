@@ -49,7 +49,7 @@ fn cold_row_cache_keeps_only_four_keys() {
     let fixture = Fixture::new();
     let mut hub = fixture.app.hub.lock().unwrap();
     for number in 0..12 {
-        hub.cache_rows(format!("chat-{number}"), LiveRows::empty(0, false));
+        hub.cache_rows(format!("chat-{number}"), ReaderRows::empty(0, false));
     }
     assert_eq!(hub.row_cache.len(), 4);
     assert_eq!(hub.row_cache[0].0, "chat-8");

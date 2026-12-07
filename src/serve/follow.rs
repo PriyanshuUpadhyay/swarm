@@ -1,6 +1,8 @@
 //! Server follow.
 
 use super::*;
+use std::time::Instant;
+use view::{source::Work, source_follow::NativeStream};
 
 pub(super) async fn flush_transcript(
     app: &Weak<Server>,
@@ -135,7 +137,6 @@ pub(super) async fn flush_transcript(
 
 pub(super) async fn follow(
     app: Weak<Server>,
-    rust: Arc<source_backend::Lease>,
     entry: SubscriptionKey,
     log: Log,
     generation: String,
@@ -152,8 +153,20 @@ pub(super) async fn follow(
             generation.clone(),
             stop.clone(),
         ));
-        let source = std::fs::File::open(&log.path)?;
-        native_follow(&app, &entry, &generation, &source, rust, &mut stop).await
+        let from = entry.from;
+        let (source, stream) = transcript_read(
+            ReadDeadline(Instant::now() + TRANSCRIPT_BUDGET),
+            move |_| {
+                let (source, format) = open_transcript(&log)?;
+                let clone = source.try_clone().map_err(|_| invalid_transcript())?;
+                let from = from.min(source.metadata().map_err(|_| invalid_transcript())?.len());
+                let stream = NativeStream::new(clone, from, format, &log.path.to_string_lossy());
+                Ok((source, stream))
+            },
+        )
+        .await
+        .map_err(|_| std::io::Error::other("transcript follower ended"))?;
+        native_follow(&app, &entry, &generation, &source, stream, &mut stop).await
     }
     .await;
     if let Err(err) = result {
@@ -188,11 +201,9 @@ async fn native_follow(
     entry: &SubscriptionKey,
     generation: &str,
     source: &std::fs::File,
-    rust: Arc<source_backend::Lease>,
+    mut stream: NativeStream,
     stop: &mut watch::Receiver<bool>,
 ) -> std::io::Result<()> {
-    use swarm::view::transcript::worker_protocol::v2::Operation;
-    let mut from = Some(entry.from);
     let mut timer = tokio::time::interval(Duration::from_millis(16));
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -200,10 +211,16 @@ async fn native_follow(
             biased;
             _ = stop.changed() => return Ok(()),
             _ = timer.tick() => {
-                // Follow runs inline in the worker, so finish this bounded read before stopping.
-                let payload = rust.read(Operation::Follow { from: from.take() }).await
-                    .map_err(|_| std::io::Error::other("transcript follower ended"))?;
-                let mut batches = source_backend::lines(&payload).map_err(|_| std::io::Error::other("invalid transcript output"))?.into_iter().map(|(_,end,events)| (end,events)).collect();
+                let (next, mut batches) = transcript_read(ReadDeadline(Instant::now() + TRANSCRIPT_BUDGET), move |work| {
+                    let lines = stream.advance(work).map_err(|_| invalid_transcript())?;
+                    let batches = lines.into_iter().map(|line| {
+                        work.check().map_err(|_| invalid_transcript())?;
+                        let events = line.row_inputs().ok_or_else(invalid_transcript)?;
+                        Ok((line.end_byte, events))
+                    }).collect::<Result<Vec<_>, _>>()?;
+                    Ok((stream, batches))
+                }).await.map_err(|_| std::io::Error::other("transcript follower ended"))?;
+                stream = next;
                 flush_transcript(app, &entry.key, generation, &mut batches, source).await?;
             }
         }

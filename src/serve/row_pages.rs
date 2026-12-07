@@ -21,17 +21,6 @@ pub(super) async fn find_rows(
     .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "find task failed"))?
 }
 
-// Source positions come from the held log's Rust worker.
-pub(super) async fn read_row_window(
-    app: &App,
-    key: &str,
-    log: &Log,
-    start: u64,
-    end: u64,
-) -> Result<LiveRows, ApiError> {
-    source_backend::window(app, key, log, start, end, false).await
-}
-
 pub(super) fn row_offsets(
     path: &Path,
     tail: u16,
@@ -239,7 +228,7 @@ async fn load_segment(
         .joins
         .iter()
         .any(|(source, _)| source == &segment.session);
-    let model = |state: &LiveRows| needs_model.then(|| state.first_model()).flatten();
+    let model = |state: &ReaderRows| needs_model.then(|| state.first_model()).flatten();
 
     let cached_page = if !before {
         let hub = app.hub.lock().unwrap();
@@ -281,11 +270,11 @@ async fn load_segment(
         None
     };
     let recovery = if let Some((start, end)) = recovery {
-        Some(read_row_window(app, &key, log, start, end).await?)
+        Some(read_row_window(log, start, end, false).await?)
     } else {
         None
     };
-    let page = source_backend::window(app, &key, log, start, end, true).await?;
+    let page = read_row_window(log, start, end, true).await?;
     let page = {
         let mut hub = app.hub.lock().unwrap();
         let active = hub

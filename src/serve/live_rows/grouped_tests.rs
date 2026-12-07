@@ -25,19 +25,11 @@ async fn synthetic_provider_logs_match_full_rebuild() {
                 swarm::providers::Provider::Claude
             },
         };
-        let mut state = LiveRows::empty(0, codex);
+        let mut state = ReaderRows::empty(0, codex);
         let mut start = 0;
         for line in &lines {
             let end = start + line.len() as u64 + 1;
-            let page = read_row_window(
-                &fixture.app,
-                &format!("{}:chair", fixture.session),
-                &log,
-                start,
-                end,
-            )
-            .await
-            .unwrap();
+            let page = read_row_window(&log, start, end, false).await.unwrap();
             state.ingest(
                 start,
                 end,
@@ -50,15 +42,7 @@ async fn synthetic_provider_logs_match_full_rebuild() {
             row_frame("chat", state.delta());
             start = end;
         }
-        let mut full = read_row_window(
-            &fixture.app,
-            &format!("{}:chair", fixture.session),
-            &log,
-            0,
-            start,
-        )
-        .await
-        .unwrap();
+        let mut full = read_row_window(&log, 0, start, false).await.unwrap();
         full.shown = state.shown.clone();
         assert_eq!(state.rows(), full.rows_full());
         assert_eq!(

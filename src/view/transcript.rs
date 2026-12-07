@@ -21,7 +21,6 @@ mod shell;
 pub mod source;
 pub mod source_follow;
 mod state;
-pub mod worker_protocol;
 
 pub use checklist::TodoItem;
 pub use events::row;
