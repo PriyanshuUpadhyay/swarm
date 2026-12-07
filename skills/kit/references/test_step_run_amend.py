@@ -68,6 +68,8 @@ def test_amend_within_the_owner_budget(tmp):
     # A writing step goes back to the owner, and so does a step whose plan check fails.
     out = run("amend", folder, "| 06-docs | build | the docs | `docs/` | voice | the docs |")
     assert out.returncode == 1 and "an amended step writes none" in out.stderr, out
+    out = run("amend", folder, "| 06-seats | build | a verdict | none | run-workers | more eyes |")
+    assert out.returncode == 1 and "cannot start workers (run-workers)" in out.stderr, out
     before = plan.read_text(encoding="utf-8")
     out = run("amend", folder, "| 06-docs | nope | the docs | none | voice | the docs |")
     assert out.returncode == 1 and "amend refused" in out.stderr and "nope" in out.stderr and plan.read_text(encoding="utf-8") == before, out

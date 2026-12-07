@@ -158,19 +158,6 @@ def test_page_guards():
     assert "(not in the kit)" in plan_page.skill_blocks([], {"no-such": ("Offered", "x")})
 
 
-def test_amend_adds_deep_search_outside_research():
-    text = research_plan().replace("Preset: research\n", "").replace("\n| Block | Status", "\nAmend: 1\n\n| Block | Status")
-    out, folder = chart(text)
-    assert out.returncode == 0, out.stderr
-    import test_plan_chart
-    test_plan_chart.approve(folder)
-    start = [sys.executable, "-I", KIT / "blocks" / "plan-review" / "scripts" / "start_plan.py", folder]
-    assert subprocess.run(start, capture_output=True, text=True).returncode == 0
-    row = "| 06-more | local | more search | none | deep-search | a gap |"
-    out = subprocess.run([sys.executable, "-I", STEP_RUN, "amend", folder, row, "--before", "04-report"], capture_output=True, text=True)
-    assert out.returncode == 0, out.stderr
-
-
 def test_chart_without_fold_and_clean_errors():
     out, folder = chart(research_plan().replace("<details>\n", "").replace("</details>\n", ""))
     assert out.returncode == 0, out.stderr
@@ -225,7 +212,7 @@ def test_kit_update_keeps_the_approval_and_amend_adds_a_brief():
     assert "## Brief (approved in plan.md)\n### Amended · 06-probe" in (folder / "06-probe.md").read_text(encoding="utf-8")
     row = "| 07-more | local | more search | none | sources | a gap |"
     out = subprocess.run([sys.executable, "-I", STEP_RUN, "amend", folder, row, "--before", "04-report"], capture_output=True, text=True)
-    assert "cannot add deep-search to a research plan" in out.stderr, out.stderr
+    assert "an amended step cannot start workers (deep-search)" in out.stderr, out.stderr
     # A plan.md with CRLF line ends keeps its approval: the page and the start hash the same text.
     plan.write_bytes(plan.read_bytes().replace(b"\n", b"\r\n"))
     assert subprocess.run([sys.executable, "-I", plan_chart.__file__, plan], capture_output=True).returncode == 0

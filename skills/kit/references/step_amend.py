@@ -81,9 +81,9 @@ def add(folder, row, before):
         raise SystemExit("an amended step writes none; a write or a scope change goes back to the owner")
     from block_resolver import resolve_blocks
     loads = resolve_blocks(None, {name: blocks}, "default", blocks_dir=Path(__file__).resolve().parents[1] / "blocks", pack=False)
-    if "deep-search" in loads[name] and plan_chart.research(plan):
-        # Its brief needs seed searches, which the owner sees before a search runs.
-        raise SystemExit("an amended step cannot add deep-search to a research plan; ask the owner")
+    if workers := [b for b in plan_chart.WORKERS if b in loads[name]]:
+        # The owner approved which steps start workers in `## Approve allows`; a deep-search brief also needs seed searches.
+        raise SystemExit(f"an amended step cannot start workers ({', '.join(workers)}); ask the owner")
     if (folder / f"{name}.md").exists():
         raise SystemExit(f"step {name} exists")
     end = head + 2
