@@ -259,17 +259,13 @@ pub(crate) fn spawn_agent(
     // session's seats on the same server.
     let panes = session_seat_panes(connection, &session_id)?;
     // ADR 0131: a chair of the app's adapter runs on a headless host of its own, so its chat
-    // needs no tmux, unless the owner chose tmux. A chair under `SWARM_CHILD_HOST=pty` keeps the
-    // host of ADR 0126 inside its tmux pane.
-    let pty_host = if agent_id == "orchestrator"
-        && current_adapter == "tmux-swarm"
-        && env::var("SWARM_CHILD_HOST").is_err()
-        && chat_on_pty(root)
-    {
-        Some(ensure_pty_host(&session)?.to_string_lossy().into_owned())
-    } else {
-        None
-    };
+    // needs no tmux, unless the owner chose tmux.
+    let pty_host =
+        if agent_id == "orchestrator" && current_adapter == "tmux-swarm" && chat_on_pty(root) {
+            Some(ensure_pty_host(&session)?.to_string_lossy().into_owned())
+        } else {
+            None
+        };
     let mut vars = vec![
         ("session_id", session.as_str()),
         ("agent_id", agent_id),
@@ -322,21 +318,13 @@ pub(crate) fn spawn_agent(
         };
         // tmux answers no OSC 7501 probe, so a CLI that sends reports gets a terminal that does
         // when the pane feeds `swarm status-feed`; Codex sends none (ADR 0123).
-        // A chair launched with `SWARM_CHILD_HOST=pty` hosts its children on PTYs its shim owns,
-        // whatever its provider (ADR 0126).
-        let host = agent_id == "orchestrator"
-            && env::var("SWARM_CHILD_HOST").is_ok_and(|host| host == "pty");
         // A chair on its own host needs no shim: the host answers the probe and feeds the store,
         // and a shim would drop the host from the chair's env (ADR 0131).
         let child = if adapter.spawn.contains("SWARM_FEED")
             && pty_host.is_none()
-            && (host || matches!(provider, Provider::Claude | Provider::Agy | Provider::Pi))
+            && matches!(provider, Provider::Claude | Provider::Agy | Provider::Pi)
         {
-            let mut pty = vec![exe, "pty".into()];
-            if host {
-                pty.push("--host".into());
-            }
-            pty.push("--".into());
+            let pty = [exe, "pty".into(), "--".into()];
             format!("{} {child}", swarm::adapter::shell_line(&pty))
         } else {
             child

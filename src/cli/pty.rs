@@ -115,11 +115,10 @@ extern "C" fn copy_size(_: libc::c_int) {
 }
 
 /// Runs `command` on a new PTY and returns its exit code, 128 + its signal, or 127 when it
-/// cannot start. Bytes pass through unchanged in both directions. With `host`, it also hosts the
-/// chair's child agents until `command` exits.
-pub(crate) fn pty(command: &[String], host: bool) -> i32 {
+/// cannot start. Bytes pass through unchanged in both directions.
+pub(crate) fn pty(command: &[String]) -> i32 {
     let Some((program, args)) = command.split_first() else {
-        eprintln!("usage: swarm pty [--host] -- <cmd> [args...]");
+        eprintln!("usage: swarm pty -- <cmd> [args...]");
         return 2;
     };
     let (mut master_fd, mut slave_fd) = (-1, -1);
@@ -160,24 +159,13 @@ pub(crate) fn pty(command: &[String], host: bool) -> i32 {
         eprintln!("swarm pty: {}", std::io::Error::last_os_error());
         return 127;
     };
-    // Without a host the chair still runs, and its children open tmux panes as before.
-    let child_host = host
-        .then(|| {
-            super::pty_host::Host::start()
-                .inspect_err(|error| eprintln!("swarm pty: no child host: {error}"))
-                .ok()
-        })
-        .flatten();
     let stdio = || slave.try_clone().map(std::process::Stdio::from);
     let child = match (stdio(), stdio(), stdio()) {
         (Ok(stdin), Ok(stdout), Ok(stderr)) => {
             let mut child = std::process::Command::new(program);
             child.args(args).stdin(stdin).stdout(stdout).stderr(stderr);
-            // An inherited host is another chair's, so a chair with no host of its own drops it.
-            match &child_host {
-                Some(child_host) => child.env("SWARM_PTY_HOST", child_host.socket()),
-                None => child.env_remove("SWARM_PTY_HOST"),
-            };
+            // An inherited host belongs to another chair.
+            child.env_remove("SWARM_PTY_HOST");
             // SAFETY: the closure calls only setsid and ioctl, which are async-signal-safe.
             unsafe {
                 child.pre_exec(|| {
@@ -267,8 +255,6 @@ pub(crate) fn pty(command: &[String], host: bool) -> i32 {
     let status = child.wait();
     // A process the CLI left behind can keep the terminal open, so the last output gets a moment.
     let _ = finished.recv_timeout(std::time::Duration::from_secs(1));
-    // Its children end with the chair (ADR 0126).
-    drop(child_host);
     if raw_mode {
         // SAFETY: restores the termios read above.
         unsafe { libc::tcsetattr(0, libc::TCSANOW, &saved) };
