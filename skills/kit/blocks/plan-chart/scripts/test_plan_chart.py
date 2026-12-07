@@ -83,6 +83,18 @@ def test_good_plan():
     assert (folder / "run" / "02-read.md").read_text(encoding="utf-8").splitlines()[2] == "Writes: none"
 
 
+def test_approve_allows_comes_from_the_step_table():
+    out, folder = chart(PLAN)
+    assert out.returncode == 0, out.stderr
+    md = (folder / "plan.md").read_text(encoding="utf-8")
+    assert "- 03-tokens may edit `DESIGN.md`.\n- 04-build may edit `web/src/`, `DESIGN.md`.\n" in md, md
+    assert "- 05-reply starts workers (change-review).\n" in md, md
+    # A second run writes the same bytes, so the section is never doubled.
+    again = subprocess.run([sys.executable, "-I", SCRIPT, folder / "plan.md"], capture_output=True, text=True)
+    assert again.returncode == 0 and (folder / "plan.md").read_text(encoding="utf-8") == md, again.stderr
+    assert ">Approve allows</h2>" in (folder / "plan.html").read_text(encoding="utf-8")
+
+
 def test_an_offered_block_that_no_step_loads_is_listed_apart():
     out, folder = chart(PLAN + "| html-diagram | Offered | a drawn flow may help the owner later |\n")
     assert out.returncode == 0, out.stderr

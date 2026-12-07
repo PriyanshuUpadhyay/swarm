@@ -37,6 +37,8 @@ from plan_page import inline, parents, render  # noqa: E402,F401 (inline, parent
 from plan_rules import check_briefs, check_layout, check_ledger, check_page, check_writes, conflicts  # noqa: E402
 
 START, END = "<!-- plan-chart:start -->", "<!-- plan-chart:end -->"
+ALLOWS_START, ALLOWS_END = "<!-- approve-allows:start -->", "<!-- approve-allows:end -->"
+WORKERS = ("web-search", "change-review", "run-workers")  # the blocks whose step starts worker seats
 HEAD = re.compile(r"\|\s*File\s*\|\s*Needs\s*\|\s*Holds\s*\|(\s*Writes\s*\|)?\s*Blocks?\s*\|\s*Why\s*\|")  # Blocks: step_run.py links the block rules in each step
 OPTIONAL = re.compile(r"\s*\(optional\)$")
 
@@ -204,6 +206,31 @@ def put_chart(plan, chart):
         plan.write_text(new, encoding="utf-8")
 
 
+def allows(rows):
+    """The `## Approve allows` section from the step table: the paths each step may edit, and the steps that start workers."""
+    selected = resolve_blocks(None, {r[0]: r[3] for r in rows}, "default", blocks_dir=KIT / "blocks", pack=False)
+    edits = [f"- {r[0]} may edit {', '.join(f'`{p}`' for p in r[5])}." for r in rows if r[5]]
+    starts = [f"- {r[0]} starts workers ({', '.join(b for b in WORKERS if b in selected[r[0]])})." for r in rows
+              if any(b in selected[r[0]] for b in WORKERS)]
+    lines = (edits or ["- No step edits repository files; each writes only its run folder."]) + (starts or ["- No step starts workers."])
+    return "\n".join(["## Approve allows", "", *lines]) + "\n"
+
+
+def put_allows(plan, section):
+    """Write the Approve allows section between its markers: in place of the old one, else above `## Done when`, else
+    at the end, so the approved plan.md holds what the owner saw."""
+    text = plan.read_text(encoding="utf-8")
+    block = f"{ALLOWS_START}\n{section}{ALLOWS_END}"
+    if ALLOWS_START in text and ALLOWS_END in text:
+        new = text[:text.index(ALLOWS_START)] + block + text[text.index(ALLOWS_END) + len(ALLOWS_END):]
+    elif (at := text.find("\n## Done when\n")) >= 0:
+        new = text[:at + 1] + block + "\n\n" + text[at + 1:]
+    else:
+        new = text.rstrip("\n") + "\n\n" + block + "\n"
+    if new != text:
+        plan.write_text(new, encoding="utf-8")
+
+
 def page(plan):
     """The plan.html text for plan.md as it is now. It carries the hash of plan.md, which start_plan.py checks, so the
     review of plan.html alone also binds plan.md."""
@@ -266,6 +293,7 @@ def main(argv):
         check_briefs(body, rows, uses, skip_optional=True)
     render(text, rows, ledger)  # its refusals, such as an unsafe html fence, come before plan.md is written
     put_chart(plan, mermaid(rows, uses))
+    put_allows(plan, allows(rows))
     plan.with_suffix(".html").write_text(page(plan), encoding="utf-8")
     print(plan.with_suffix(".html"))
 
