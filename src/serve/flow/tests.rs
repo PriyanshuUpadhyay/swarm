@@ -113,19 +113,28 @@ async fn flow_setup_writes_only_its_field_and_keeps_the_rest() {
 async fn flow_setup_keeps_a_secret_out_of_the_error_log() {
     const TOKEN: &str = "xapp-made-up-secret-4321";
     let fixture = crate::serve::test_support::Fixture::new();
-    // A bad workspace ID: the step fails before Keychain, and the error is logged.
-    let body = json!({"step": "slack", "workspace_id": "bad id", "channel_ids": ["C1"],
+    let absolute = format!("http://127.0.0.1:{}/api/flow/setup", fixture.app.port);
+    // A bad workspace ID fails before Keychain, a list field given a string fails in serde, whose
+    // text quotes the value, and an absolute-form target reaches the same handler.
+    let bad_id = json!({"step": "slack", "workspace_id": "bad id", "channel_ids": ["C1"],
         "app_token": TOKEN});
+    let wrong_type = json!({"step": "slack", "workspace_id": "w", "channel_ids": TOKEN,
+        "app_token": "x"});
 
-    let refused = crate::serve::test_support::post_route(&fixture.app, "/api/flow/setup", body)
-        .await
-        .unwrap_err();
-    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    for (route, body) in [
+        ("/api/flow/setup", bad_id.clone()),
+        (absolute.as_str(), bad_id),
+        ("/api/flow/setup", wrong_type),
+    ] {
+        let refused = crate::serve::test_support::post_route(&fixture.app, route, body)
+            .await
+            .unwrap_err();
+        assert!(refused.status.is_client_error(), "{route}");
+        assert!(!refused.body.to_string().contains(TOKEN), "{route}");
+    }
     let log = std::fs::read_to_string(fixture.app.root.join("errors.jsonl")).unwrap();
-    assert!(
-        log.contains("/api/flow/setup") && !log.contains(TOKEN),
-        "{log}"
-    );
+    assert_eq!(log.lines().count(), 3, "{log}");
+    assert!(!log.contains(TOKEN), "{log}");
 }
 
 #[test]
@@ -148,6 +157,7 @@ async fn flow_push_answer_starts_the_watchdog_once() {
     std::fs::create_dir_all(&bin).unwrap();
 
     // The stand-in takes the claim over as flow-watchdog does, so serve's end check leaves it.
+    // It reads the state folder and the run from the places that the next test pins.
     let watchdog = bin.join("flow-watchdog");
     std::fs::write(
         &watchdog,
@@ -177,4 +187,18 @@ mv "$f.tmp" "$f"
         .unwrap_err();
     assert_eq!(again.status, StatusCode::CONFLICT);
     assert_eq!(again.body["code"], "push_running");
+}
+
+#[test]
+fn flow_push_passes_the_state_folder_the_answer_and_the_run() {
+    let state = std::path::Path::new("/state");
+    let args = |approve| {
+        super::owner::watchdog_command(std::path::Path::new("/bin/w"), state, approve, "r1")
+            .get_args()
+            .map(|arg| arg.to_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(args(true), ["--state-dir", "/state", "approve-push", "r1"]);
+    assert_eq!(args(false), ["--state-dir", "/state", "refuse-push", "r1"]);
 }

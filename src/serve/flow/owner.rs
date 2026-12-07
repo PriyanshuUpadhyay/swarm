@@ -19,7 +19,7 @@ const SETUP_READ: Duration = Duration::from_secs(5);
 pub(in crate::serve) async fn setup_read(State(app): State<App>) -> Result<Json<Value>, ApiError> {
     tokio::task::spawn_blocking(move || {
         let state = state_dir(&app);
-        let env = Env::for_state(&state);
+        let env = setup_env(&state);
         let rows = setup::read(&state, &env, &app.flow_setup, Instant::now() + SETUP_READ);
         Json(json!({"rows": rows.iter().map(setup::Row::to_json).collect::<Vec<_>>()}))
     })
@@ -141,7 +141,16 @@ pub(in crate::serve) async fn setup_write(
     State(app): State<App>,
     body: Result<Json<SetupRequest>, JsonRejection>,
 ) -> Result<Json<Value>, ControlError> {
-    let step = payload(body)?.step();
+    // serde's rejection text quotes the wrong value, which can be a pasted secret.
+    let step = body
+        .map_err(|rejection| {
+            ControlError::Reply(error(
+                rejection.status(),
+                "The setup request has a missing, unknown or wrong-typed field.",
+            ))
+        })?
+        .0
+        .step();
     let limit = if matches!(step, Step::Edge | Step::Tunnel) {
         PROBES
     } else {
@@ -150,7 +159,7 @@ pub(in crate::serve) async fn setup_write(
 
     let checks = app.clone();
     mutate(app, move |state, _| {
-        let env = Env::for_state(state);
+        let env = setup_env(state);
         let notice = setup::act(
             state,
             &env,
@@ -162,6 +171,18 @@ pub(in crate::serve) async fn setup_write(
         Ok(notice.map(|notice| json!({"notice": notice})))
     })
     .await
+}
+
+/// The setup programs. A unit test reads and writes only a keychain file in its own state
+/// folder, never the owner's login keychain; `keychain::store` refuses a file that is missing.
+fn setup_env(state: &Path) -> Env {
+    #[cfg(test)]
+    return Env {
+        keychain: Some(state.join("test.keychain-db")),
+        ..Env::for_state(state)
+    };
+    #[cfg(not(test))]
+    Env::for_state(state)
 }
 
 fn setup_error(failure: SetupError) -> ControlError {
@@ -181,6 +202,31 @@ fn setup_error(failure: SetupError) -> ControlError {
 pub(in crate::serve) struct PushRequest {
     run_id: String,
     approve: bool,
+}
+
+/// `flow-watchdog --state-dir <state> approve-push|refuse-push <run>`, apart from serve.
+pub(super) fn watchdog_command(
+    watchdog: &Path,
+    state: &Path,
+    approve: bool,
+    run_id: &str,
+) -> std::process::Command {
+    let verb = if approve {
+        paperclip_flow::cli::APPROVE_PUSH
+    } else {
+        paperclip_flow::cli::REFUSE_PUSH
+    };
+    let mut command = std::process::Command::new(watchdog);
+    command
+        .arg(paperclip_flow::cli::STATE_DIR)
+        .arg(state)
+        .args([verb, run_id])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        // Its own group, so a signal to serve's group does not stop a push.
+        .process_group(0);
+    command
 }
 
 /// Start flow-watchdog's answer to a held push and return at once: a push can take minutes
@@ -221,29 +267,26 @@ pub(in crate::serve) async fn push(
             ));
         }
 
-        let verb = if body.approve {
-            paperclip_flow::cli::APPROVE_PUSH
-        } else {
-            paperclip_flow::cli::REFUSE_PUSH
-        };
-        let started = std::process::Command::new(&watchdog)
-            .arg(paperclip_flow::cli::STATE_DIR)
-            .arg(state)
-            .args([verb, body.run_id.as_str()])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            // Its own group, so a signal to serve's group does not stop a push.
-            .process_group(0)
-            .spawn();
+        let started = watchdog_command(&watchdog, state, body.approve, &body.run_id).spawn();
 
         match started {
             Ok(mut child) => {
                 let (state, run_id) = (state.to_owned(), body.run_id);
                 std::thread::spawn(move || {
-                    let status = child.wait();
-                    let ended = format!("flow-watchdog ended before the push started ({status:?})");
-                    let _ = push_answer::fail_serve_claim(&state, &run_id, &ended);
+                    // The owner reads this line on the entry.
+                    let status = child.wait().map_or_else(
+                        |_| "its exit status could not be read".to_owned(),
+                        |status| status.to_string(),
+                    );
+                    let ended = format!(
+                        "flow-watchdog ended before the push started ({status}). Answer the push again."
+                    );
+                    if let Err(cause) = push_answer::fail_serve_claim(&state, &run_id, &ended) {
+                        eprintln!(
+                            "swarm serve: could not record the failed push answer of {run_id} ({})",
+                            cause.kind()
+                        );
+                    }
                 });
                 Ok(None)
             }

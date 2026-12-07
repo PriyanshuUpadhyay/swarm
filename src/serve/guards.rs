@@ -130,6 +130,13 @@ pub(super) async fn record_errors(app: &App, request: Request, next: Next) -> Re
     let request_limit = if rows_find { ROWS_FIND_LIMIT } else { LIMIT };
     let method = request.method().to_string();
     let uri = request.uri().to_string();
+    // The router matches the path, so an absolute-form target (`http://host/api/keys`) reaches
+    // the same handler. A key write or a Flow setup step (a Slack token, a Linear signing secret)
+    // holds a secret, and a reply can quote it (serde names a wrong-typed value).
+    let secret = ["/api/keys", "/api/flow/setup"]
+        .iter()
+        .any(|route| request.uri().path().starts_with(route));
+
     let json_body = request
         .headers()
         .get(header::CONTENT_TYPE)
@@ -163,16 +170,19 @@ pub(super) async fn record_errors(app: &App, request: Request, next: Next) -> Re
     } else {
         (request, None)
     };
+
     let response = next.run(request).await;
     if !(response.status().is_client_error() || response.status().is_server_error()) {
         return response;
     }
+
     let (parts, body) = response.into_parts();
     let reply = axum::body::to_bytes(body, LIMIT).await.unwrap_or_default();
     let value = |bytes: &[u8]| {
         serde_json::from_slice(bytes)
             .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(bytes).into_owned()))
     };
+
     append_error(
         &app.root,
         json!({
@@ -180,10 +190,10 @@ pub(super) async fn record_errors(app: &App, request: Request, next: Next) -> Re
             "method": method,
             "uri": uri,
             "status": parts.status.as_u16(),
-            "reply": value(&reply),
-            // Search snapshots can hold 16 MiB of cached output, and a key write or a Flow setup
-            // step (a Slack token, a Linear signing secret) holds a secret. Keep them out of error logs.
-            "request": if rows_find || uri.starts_with("/api/keys") || uri.starts_with("/api/flow/setup") {
+            "reply": if secret { None } else { Some(value(&reply)) },
+            // Search snapshots can hold 16 MiB of cached output. Keep them and secrets out of
+            // error logs.
+            "request": if rows_find || secret {
                 None
             } else {
                 sent.as_deref().map(value)
