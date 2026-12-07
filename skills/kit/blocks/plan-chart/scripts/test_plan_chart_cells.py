@@ -28,7 +28,9 @@ def test_an_implement_plan_needs_a_brief_for_each_middle_step():
 """
     chosen = ["requirements", "decision-with-default", "checked-units", "change-review", "done-when-evidence",
               "voice", "voice-reply"]
-    head = "# Plan: add a flag\n\nPreset: implement\n\nDone when: the flag works.\n\n- the flag lists ids\n\nEvidence:\n- a test\n\n"
+    head = ("# Plan: add a flag\n\nPreset: implement\n\n## What changes\n\nBefore: no flag.\nAfter: `--ids` lists ids.\n\n"
+            "## The work, drawn\n\nNo picture: one flag.\n\n"
+            "Done when: the flag works.\n\n- the flag lists ids\n\nEvidence:\n- a test\n\n")
     brief = "## Steps\n\n### 1 · Build it\n\nStep: `03-build`\n\n- Edit `src/a.rs:10`; test `t_flag` asserts the ids.\n- Result: one commit.\n\n"
     out, folder = chart(head + table + ledger(chosen))
     assert out.returncode == 1 and 'step 03-build has no brief under "## Steps"' in out.stderr, out

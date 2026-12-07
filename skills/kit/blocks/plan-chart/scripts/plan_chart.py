@@ -34,7 +34,7 @@ import step_run  # noqa: E402
 from block_resolver import resolve_blocks  # noqa: E402
 from step_brief import fences  # noqa: E402
 from plan_page import inline, parents, render  # noqa: E402,F401 (inline, parents: callers read them here)
-from plan_rules import check_briefs, check_layout, check_ledger, check_writes, conflicts  # noqa: E402
+from plan_rules import check_briefs, check_layout, check_ledger, check_page, check_writes, conflicts  # noqa: E402
 
 START, END = "<!-- plan-chart:start -->", "<!-- plan-chart:end -->"
 HEAD = re.compile(r"\|\s*File\s*\|\s*Needs\s*\|\s*Holds\s*\|(\s*Writes\s*\|)?\s*Blocks?\s*\|\s*Why\s*\|")  # Blocks: step_run.py links the block rules in each step
@@ -258,6 +258,8 @@ def main(argv):
     if text.count(START) != text.count(END) or text.count(START) > 1 or START in text and text.index(END) < text.index(START):
         raise SystemExit(f"plan.md needs the chart markers {START} and {END} once each and in that order, or neither")
     body = text.split(START)[0] + text.split(END)[-1] if START in text else text
+    if not chat_preset(plan):  # a chat preset shows its chart in the reply, with no page to approve
+        check_page(body)
     if research(plan):
         check_layout(body, rows, uses)
     elif preset_of(plan) == KIT / "skills" / "implement" / "SKILL.md":

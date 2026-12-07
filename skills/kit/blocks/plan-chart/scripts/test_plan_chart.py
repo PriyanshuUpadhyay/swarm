@@ -28,6 +28,15 @@ def ledger(chosen=CHOSEN):
 
 PLAN = """# Plan: add dark mode to settings
 
+## What changes
+
+Before: the settings page is light only.
+After: the settings page follows the system dark setting.
+
+## The work, drawn
+
+No picture: one page changes its colors.
+
 Done when: the settings page has a dark theme.
 
 - the page shows dark colors from `tokens.css`
@@ -212,6 +221,11 @@ def test_defects_stop():
          "the step table has no Writes column"),
         (PLAN.replace("| none | local-research |", "| `DESIGN.md/` | local-research |"),
          "steps 02-read and 03-tokens both write DESIGN.md/; order them with Needs"),
+        # The page shows what the owner judges: what changes, and a picture of the work or the reason for none.
+        (PLAN.replace("## What changes", "## What moves"), 'plan.md has no "## What changes" section'),
+        (PLAN.replace("## The work, drawn", "## Drawn"), 'plan.md has no "## The work, drawn" section'),
+        (PLAN.replace("No picture: one page changes its colors.", ""), '"## The work, drawn" has no picture and no "No picture'),
+        (PLAN.replace("No picture: one page changes its colors.", "*Answers: what?*\n\n```mermaid\nflowchart LR\n" + "".join(f"  n{i}[x] --> n{i + 1}[y]\n" for i in range(6)) + "```"), "the picture of the work has 7 boxes"),
     ]
     for text, error in cases:
         out, _ = chart(text)

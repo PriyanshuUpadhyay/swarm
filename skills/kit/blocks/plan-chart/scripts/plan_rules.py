@@ -143,6 +143,25 @@ def check_layout(text, rows, uses):
             raise SystemExit(f"the diagram that starts `{first}` has {count} nodes; split it to 10 or fewer")
 
 
+def check_page(text):
+    """SystemExit when plan.md lacks what the owner judges: `## What changes` (`## What you will get` for research), and
+    under `## The work, drawn` a picture of at most 6 boxes or a `No picture: <reason>` line. `text` is plan.md without
+    the step chart that plan_chart.py writes."""
+    heads = {m[1] for m in re.finditer(r"^## (.+?)\s*$", text, re.M)}
+    if not heads & {"What changes", "What you will get"}:
+        raise SystemExit('plan.md has no "## What changes" section ("## What you will get" for research); '
+                         "show one concrete case, before and after")
+    part = text.split("\n## The work, drawn\n", 1)[1].split("\n## ", 1)[0] if "The work, drawn" in heads else None
+    if part is None:
+        raise SystemExit('plan.md has no "## The work, drawn" section; draw the subject there, or write "No picture: <reason>"')
+    drawn = [body for lang, _, body in fences(part) if lang in ("mermaid", "html")]
+    if not drawn and not re.search(r"^No picture: \S", part, re.M):
+        raise SystemExit('"## The work, drawn" has no picture and no "No picture: <reason>" line')
+    for body in drawn:
+        if (count := nodes(body)) > 6:  # an html fence counts 0, as nodes() reads only Mermaid
+            raise SystemExit(f"the picture of the work has {count} boxes; keep it to 6 or fewer")
+
+
 def nodes(fence):
     """The node count of a Mermaid diagram: participants, or ids defined with a label."""
     # ponytail: counts ids given a label only; a node that is never given a label is missed.
