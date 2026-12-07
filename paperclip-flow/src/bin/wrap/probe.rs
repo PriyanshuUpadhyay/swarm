@@ -52,7 +52,7 @@ pub(super) fn probe(params: &[OsString], cwd: &Path) -> Result<(), Refusal> {
             AGENT_USER_MISSING
         }
         Ok(Some(status)) => match status.code() {
-            Some(SANDBOX_APPLY_FAILED) => SANDBOX_NESTED,
+            Some(SANDBOX_OS_ERROR) => SANDBOX_NOT_STARTED,
             Some(code) if code == i32::from(agent_user::CANNOT_EXECUTE) => {
                 "sandbox-exec could not start in the run's work folder"
             }
@@ -61,12 +61,15 @@ pub(super) fn probe(params: &[OsString], cwd: &Path) -> Result<(), Refusal> {
         Ok(None) => "sandbox start did not finish in time",
         Err(_) => "sandbox-exec could not be run",
     };
+
     Err((NO_BOUNDARY, cause))
 }
 
-/// sandbox-exec's exit (EX_OSERR) when the kernel refuses its profile, as inside another sandbox.
-const SANDBOX_APPLY_FAILED: i32 = 71;
-const SANDBOX_NESTED: &str = "sandbox cannot start; flow-wrap may itself run inside a sandbox";
+/// sandbox-exec's exit (EX_OSERR) when the kernel refuses its profile, as inside another sandbox,
+/// and also when execvp of its command fails, such as when the profile refuses to run it.
+const SANDBOX_OS_ERROR: i32 = 71;
+const SANDBOX_NOT_STARTED: &str = "sandbox could not apply its profile or start its command; \
+     flow-wrap may itself run inside a sandbox";
 
 /// `flow-wrap --check-agent-user`: the run start's probe, in a scratch run folder under `homes`
 /// that is removed in two passes after it, as a run's is.

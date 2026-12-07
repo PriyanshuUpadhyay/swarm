@@ -67,7 +67,8 @@ fn missing_boundary_part_refuses_the_start() {
     refused("work-holds-state", WRAP, &holds_state, &temp, state_term);
     refused("work-in-state", WRAP, &inside_state, &temp, state_term);
 
-    let cause = "sandbox cannot start; flow-wrap may itself run inside a sandbox";
+    let cause = "sandbox could not apply its profile or start its command; flow-wrap may itself \
+                 run inside a sandbox";
     refused("nested-sandbox", nested, &work, &owner, cause);
 
     refused("linked-worktree", WRAP, &linked, &owner, not_clone);
