@@ -322,11 +322,7 @@ pub(crate) fn list_agents_from(
                 Err(error) => eprintln!("swarm: {error}"),
             }
         }
-        let state_detail = row
-            .state
-            .as_ref()
-            .and_then(AgentState::detail)
-            .map(str::to_owned);
+
         let state_kind = matches!(state, Some(AgentState::Waiting { .. }))
             .then(|| row.state.as_ref().and_then(AgentState::kind))
             .flatten();
@@ -335,30 +331,14 @@ pub(crate) fn list_agents_from(
         {
             tag_permission_prompt(root, session_id, &row.id, prompt)?;
         }
-        agents.push(swarm::bus::Agent {
-            id: row.id,
-            role: row.role,
-            pane: row.pane,
-            provider: row.provider,
-            created_at: row.created_at,
-            alive,
-            state,
-            state_at_s: row.state_at,
-            state_source: row.state_source,
-            state_detail,
-            state_kind,
-            log: row.log.map(resolved_agent_log),
-            prompt,
-            usage_limit,
-            queue,
-            profile: row.profile,
-            runner: row.runner,
-            model: row.model,
-            effort: row.effort,
-            account: row.account,
-            cost_usd: row.cost_usd,
-            tokens: row.tokens,
-        });
+        let mut agent = swarm::bus::Agent::from_store(row, alive);
+        agent.state = state;
+        agent.state_kind = state_kind;
+        agent.log = agent.log.map(resolved_agent_log);
+        agent.prompt = prompt;
+        agent.usage_limit = usage_limit;
+        agent.queue = queue;
+        agents.push(agent);
     }
     // The app runs no `swarm sweep`, so its listing also settles rings and reports lost messages
     // and stalls, after its state writes. The app kills the listing at 20 s, so none of its rings

@@ -12,7 +12,7 @@ mod tests {
         let connection = open(Path::new(":memory:")).unwrap();
         let session = create_session(
             &connection,
-            "lane",
+            TalkMode::Lane,
             Path::new("/w"),
             Some(("pi", "c1")),
             None,
@@ -160,8 +160,16 @@ mod tests {
     #[test]
     fn agent_ids_are_unique_per_session() {
         let connection = open(Path::new(":memory:")).unwrap();
-        let first = create_session(&connection, "lane", Path::new("/first"), None, None).unwrap();
-        let second = create_session(&connection, "lane", Path::new("/second"), None, None).unwrap();
+        let first =
+            create_session(&connection, TalkMode::Lane, Path::new("/first"), None, None).unwrap();
+        let second = create_session(
+            &connection,
+            TalkMode::Lane,
+            Path::new("/second"),
+            None,
+            None,
+        )
+        .unwrap();
         add_agent(&connection, &first, ORCHESTRATOR, "orchestrator").unwrap();
         add_agent(&connection, &second, ORCHESTRATOR, "orchestrator").unwrap();
         set_pane(&connection, &first, ORCHESTRATOR, "%1").unwrap();
@@ -202,10 +210,22 @@ mod tests {
     #[test]
     fn a_chair_pane_finds_its_newest_session_and_no_archived_one() {
         let mut connection = open(Path::new(":memory:")).unwrap();
-        let older =
-            create_session(&connection, "lane", Path::new("/older"), None, Some("tmux")).unwrap();
-        let newer =
-            create_session(&connection, "lane", Path::new("/newer"), None, Some("tmux")).unwrap();
+        let older = create_session(
+            &connection,
+            TalkMode::Lane,
+            Path::new("/older"),
+            None,
+            Some("tmux"),
+        )
+        .unwrap();
+        let newer = create_session(
+            &connection,
+            TalkMode::Lane,
+            Path::new("/newer"),
+            None,
+            Some("tmux"),
+        )
+        .unwrap();
         for session in [&older, &newer] {
             add_agent(&connection, session, ORCHESTRATOR, "orchestrator").unwrap();
         }
@@ -230,13 +250,25 @@ mod tests {
     #[test]
     fn an_orchestrator_pane_moves_only_within_one_adapter() {
         let connection = open(Path::new(":memory:")).unwrap();
-        let tmux =
-            create_session(&connection, "lane", Path::new("/tmux"), None, Some("tmux")).unwrap();
-        let same =
-            create_session(&connection, "lane", Path::new("/same"), None, Some("tmux")).unwrap();
+        let tmux = create_session(
+            &connection,
+            TalkMode::Lane,
+            Path::new("/tmux"),
+            None,
+            Some("tmux"),
+        )
+        .unwrap();
+        let same = create_session(
+            &connection,
+            TalkMode::Lane,
+            Path::new("/same"),
+            None,
+            Some("tmux"),
+        )
+        .unwrap();
         let solo = create_session(
             &connection,
-            "lane",
+            TalkMode::Lane,
             Path::new("/solo"),
             None,
             Some("tmux-swarm"),
@@ -359,7 +391,16 @@ mod tests {
         assert!(!answered(&connection, SESSION, CODER).unwrap());
         let root = temp_root("summary");
         let send = |connection: &mut Connection, sender, recipient, kind| {
-            send_message(connection, &root, SESSION, sender, recipient, kind, "x").unwrap();
+            send_message(
+                connection,
+                &root,
+                SESSION,
+                sender,
+                recipient,
+                &Kind::parse(kind),
+                "x",
+            )
+            .unwrap();
         };
         send(&mut connection, CODER, ORCHESTRATOR, "summary");
         send(&mut connection, ORCHESTRATOR, CODER, "ask");

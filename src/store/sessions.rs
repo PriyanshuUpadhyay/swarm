@@ -4,7 +4,7 @@ use super::*;
 
 pub fn create_session(
     connection: &Connection,
-    talk_mode: &str,
+    talk_mode: TalkMode,
     cwd: &Path,
     chair: Option<(&str, &str)>,
     adapter: Option<&str>,
@@ -15,7 +15,14 @@ pub fn create_session(
     connection.execute(
         "INSERT INTO session (id, talk_mode, cwd, adapter, chair_provider, chair_id)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        (&id, talk_mode, cwd, adapter, chair_provider, chair_id),
+        (
+            &id,
+            talk_mode.as_str(),
+            cwd,
+            adapter,
+            chair_provider,
+            chair_id,
+        ),
     )?;
     Ok(id)
 }
@@ -280,7 +287,7 @@ pub fn set_sessions_archived(
 #[derive(Debug)]
 pub struct SessionRow {
     pub id: String,
-    pub talk_mode: String,
+    pub talk_mode: Option<TalkMode>,
     pub adapter: Option<String>,
     pub cwd: String,
     pub created_at: i64,
@@ -325,7 +332,7 @@ pub fn sessions_with_archived(
     let rows = statement.query_map((include_archived, ARCHIVED_SESSIONS_LIMIT), |row| {
         Ok(SessionRow {
             id: row.get(0)?,
-            talk_mode: row.get(1)?,
+            talk_mode: TalkMode::parse(&row.get::<_, String>(1)?),
             adapter: row.get(2)?,
             cwd: row.get(3)?,
             created_at: row.get(4)?,
@@ -367,11 +374,19 @@ mod tests {
     #[test]
     fn creates_sessions_with_unique_uuid_v7_ids() {
         let connection = seed();
-        let relay = create_session(&connection, "relay", Path::new("/relay"), None, None).unwrap();
-        let open_id = create_session(&connection, "open", Path::new("/open"), None, None).unwrap();
+        let relay = create_session(
+            &connection,
+            TalkMode::Relay,
+            Path::new("/relay"),
+            None,
+            None,
+        )
+        .unwrap();
+        let open_id =
+            create_session(&connection, TalkMode::Open, Path::new("/open"), None, None).unwrap();
         assert_eq!(uuid::Uuid::parse_str(&relay).unwrap().get_version_num(), 7);
         assert_ne!(relay, open_id);
-        assert!(create_session(&connection, "loud", Path::new("/loud"), None, None).is_err());
+
         let count: i64 = connection
             .query_row("SELECT count(*) FROM session", [], |r| r.get(0))
             .unwrap();
@@ -381,7 +396,8 @@ mod tests {
     #[test]
     fn an_agy_chair_log_names_its_conversation() {
         let connection = open(Path::new(":memory:")).unwrap();
-        let session = create_session(&connection, "lane", Path::new("/w"), None, None).unwrap();
+        let session =
+            create_session(&connection, TalkMode::Lane, Path::new("/w"), None, None).unwrap();
         set_chair_provider(&connection, &session, crate::providers::Provider::Agy).unwrap();
         let log = |id: &str| {
             // A folder above the home may be named `brain` too; the conversation folder is the last one.
@@ -413,7 +429,7 @@ mod tests {
         let connection = open(Path::new(":memory:")).unwrap();
         let session = create_session(
             &connection,
-            "lane",
+            TalkMode::Lane,
             Path::new("/w"),
             Some(("claude", "a")),
             None,

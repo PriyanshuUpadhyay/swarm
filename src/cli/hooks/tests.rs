@@ -14,8 +14,9 @@ mod cases {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let mut connection = swarm::store::open(&root.join("swarm.db")).unwrap();
-        let chat = swarm::store::create_session(&connection, "lane", &root, None, None).unwrap();
-        let done = Some(swarm::store::notice_kind::DONE);
+        let chat =
+            swarm::store::create_session(&connection, TalkMode::Lane, &root, None, None).unwrap();
+        let done = Some(&swarm::message::NoticeKind::Done);
         swarm::store::add_notice(&connection, Some(&chat), None, done, "Chat", "Done.").unwrap();
         swarm::store::add_notice(&connection, None, None, done, "Build", "Done.").unwrap();
 
@@ -203,7 +204,7 @@ mod cases {
                 &session,
                 ORCHESTRATOR,
                 CODER,
-                "ask",
+                &Kind::Ask,
                 "task",
             )
             .unwrap();

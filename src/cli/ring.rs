@@ -1,6 +1,7 @@
 //! CLI ring.
 
 use swarm::agent_state::AgentState;
+use swarm::message::Delivery;
 use swarm::providers::Provider;
 
 #[cfg(test)]
@@ -50,37 +51,11 @@ pub(crate) fn unix_now() -> Result<i64, std::time::SystemTimeError> {
         .as_secs() as i64)
 }
 
-/// What one ring proved (ADR 0041), stored on `message.delivery`.
+/// A question holds the ring without typing or recording delivery.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Delivery {
-    /// The recipient's own report, from its hook or its host record, showed a turn after the ring.
-    Hook,
-    /// The recipient's screen showed a turn or a question after the ring. A busy CLI queues or
-    /// steers the ring and fires no turn-start hook (ADR 0038), so this is its only proof.
-    Screen,
-    /// The recipient read its messages after the ring, though no hook or screen shows a turn now:
-    /// a short turn can end between two listing passes, and its `done` hides its turn start.
-    Seen,
-    /// No proof came before the ring's deadline.
-    Unconfirmed,
-    /// No proof can come: the pane's CLI is unknown.
-    Unchecked,
-    /// Nothing was typed, because the recipient waits on a question. It is not stored: the ring
-    /// is undone, and a later pass rings again once the question is gone.
+pub(crate) enum RingResult {
+    Delivered(Delivery),
     Held,
-}
-
-impl Delivery {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Delivery::Hook => "hook",
-            Delivery::Screen => "screen",
-            Delivery::Seen => "seen",
-            Delivery::Unconfirmed => "unconfirmed",
-            Delivery::Unchecked => "unchecked",
-            Delivery::Held => "held",
-        }
-    }
 }
 
 /// Whether a ring waits for its proof (ADR 0041). The app kills `agents --json` at 20 s, so the
@@ -106,7 +81,7 @@ pub(crate) fn ring_pane(
     agent_id: &str,
     pane: &str,
     proof: Proof,
-) -> Result<Option<Delivery>, Box<dyn std::error::Error>> {
+) -> Result<Option<RingResult>, Box<dyn std::error::Error>> {
     let text = ring_text(root);
     let provider = swarm::store::provider_of(connection, session_id, agent_id)?;
 
@@ -129,7 +104,7 @@ pub(crate) fn ring_pane(
     if waits_on_question(
         connection, &adapter, session_id, agent_id, provider, pane, &read,
     ) {
-        return Ok(Some(Delivery::Held));
+        return Ok(Some(RingResult::Held));
     }
     if proof == Proof::Wait {
         match provider {
@@ -165,7 +140,7 @@ pub(crate) fn ring_pane(
                 rung_at,
             ) {
                 Ok(None) => {}
-                Ok(delivery) => return Ok(delivery),
+                Ok(Some(delivery)) => return Ok(Some(RingResult::Delivered(delivery))),
                 // A store error proves nothing either way, so the ring keeps no result and a
                 // later sweep or listing pass settles it.
                 Err(error) => {
@@ -175,7 +150,7 @@ pub(crate) fn ring_pane(
             }
         }
         if std::time::Instant::now() + RING_POLL >= deadline {
-            return Ok(Some(Delivery::Unconfirmed));
+            return Ok(Some(RingResult::Delivered(Delivery::Unconfirmed)));
         }
     }
 }
@@ -310,21 +285,24 @@ pub(crate) fn ring_and_record(
         .and_then(|adapter| ring_pane(connection, &adapter, root, session_id, agent, pane, proof))
         .unwrap_or_else(|error| {
             eprintln!("swarm: ring failed: {error}");
-            (proof == Proof::Wait).then_some(Delivery::Unconfirmed)
+            (proof == Proof::Wait).then_some(RingResult::Delivered(Delivery::Unconfirmed))
         })?;
-    if delivery == Delivery::Held {
-        if let Err(error) = swarm::store::hold_ring(connection, session_id, seqs, rung_at) {
-            eprintln!("swarm: held ring not stored: {error}");
+    let delivery = match delivery {
+        RingResult::Delivered(delivery) => delivery,
+        RingResult::Held => {
+            if let Err(error) = swarm::store::hold_ring(connection, session_id, seqs, rung_at) {
+                eprintln!("swarm: held ring not stored: {error}");
+            }
+            return None;
         }
-        return None;
-    }
+    };
     if delivery == Delivery::Unconfirmed {
         eprintln!(
             "swarm: {agent} started no turn within {} s; ring unconfirmed",
             RING_TIMEOUT.as_secs()
         );
     }
-    match swarm::store::set_delivery(connection, session_id, seqs, rung_at, delivery.as_str()) {
+    match swarm::store::set_delivery(connection, session_id, seqs, rung_at, delivery) {
         Ok(stored) => stored.then_some(delivery),
         Err(error) => {
             eprintln!("swarm: ring result not stored: {error}");

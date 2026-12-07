@@ -1,8 +1,7 @@
 //! The agent CLIs swarm can launch, and what each one accepts. This module is the only place that
 //! names a provider in launch metadata (ids, models, efforts, login); other code matches on
-//! `Provider` where it can, so a new variant shows those places. Code that reads a provider's own file
-//! format (hook payloads, screens, chair logs, trust files) and the plugin install steps still
-//! dispatch by provider name in their own modules, so a new variant needs a check there too.
+//! `Provider` so a new variant shows those places. Provider-native file and plugin protocols
+//! keep their own names at their boundaries.
 
 #![deny(
     clippy::wildcard_enum_match_arm,
@@ -13,23 +12,18 @@
     clippy::cognitive_complexity
 )]
 
+use crate::str_enum;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Provider {
-    Claude,
-    Codex,
-    Agy,
-    Pi,
-}
-
-impl std::fmt::Display for Provider {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(self.id())
+str_enum::str_enum!(
+    pub enum Provider {
+        Claude = "claude",
+        Codex = "codex",
+        Agy = "agy",
+        Pi = "pi",
     }
-}
+);
 
 /// A provider name read from a record. Unknown names keep their original spelling.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -165,20 +159,9 @@ impl Provider {
         Provider::Pi,
     ];
 
-    pub fn parse(name: &str) -> Option<Provider> {
-        Provider::ALL
-            .into_iter()
-            .find(|provider| provider.id() == name)
-    }
-
-    /// The provider's id, which is also the name of its CLI on PATH.
+    /// The provider's id is also the name of its CLI on PATH.
     pub fn id(self) -> &'static str {
-        match self {
-            Provider::Claude => "claude",
-            Provider::Codex => "codex",
-            Provider::Agy => "agy",
-            Provider::Pi => "pi",
-        }
+        self.as_str()
     }
 
     pub fn info(self) -> Info {

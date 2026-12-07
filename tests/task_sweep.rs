@@ -208,10 +208,22 @@ fn sweep_protects_new_locked_missing_current_and_live_worktrees() {
             format!("self = true\nspawn = true\nring = true\nlist = {list}\nclose = true\ncapture = true\n")).unwrap();
     }
     let connection = swarm::store::open(&hub.root.join("swarm.db")).unwrap();
-    let live =
-        swarm::store::create_session(&connection, "lane", &live_cwd, None, Some("live")).unwrap();
-    let uncertain =
-        swarm::store::create_session(&connection, "lane", &unknown, None, Some("unknown")).unwrap();
+    let live = swarm::store::create_session(
+        &connection,
+        swarm::message::TalkMode::Lane,
+        &live_cwd,
+        None,
+        Some("live"),
+    )
+    .unwrap();
+    let uncertain = swarm::store::create_session(
+        &connection,
+        swarm::message::TalkMode::Lane,
+        &unknown,
+        None,
+        Some("unknown"),
+    )
+    .unwrap();
     for session in [&live, &uncertain] {
         swarm::store::add_agent(&connection, session, "coder", "code").unwrap();
         swarm::store::set_pane(&connection, session, "coder", "live-pane").unwrap();

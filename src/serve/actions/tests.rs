@@ -186,7 +186,7 @@ async fn a_session_send_finishes_while_another_session_action_is_running() {
     let connection = swarm::store::open(&fixture.app.root.join("swarm.db")).unwrap();
     let other = swarm::store::create_session(
         &connection,
-        "lane",
+        swarm::message::TalkMode::Lane,
         Path::new(env!("CARGO_MANIFEST_DIR")),
         None,
         Some("fixture"),

@@ -87,16 +87,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0017.sql"),
 ];
 
-/// ADR 0147: the kinds of a notice row. The HUD decodes the same words (`Inbox.swift`).
-pub mod notice_kind {
-    pub const DONE: &str = "done";
-    /// A chair reply that ends with a question, or a board decision that waits for the owner.
-    pub const ASKS: &str = "asks";
-    pub const FAILED: &str = "failed";
-    pub const WAITING: &str = "waiting";
-    /// The Settings test notice, which checks macOS delivery.
-    pub const TEST: &str = "test";
-}
+pub use crate::message::{Delivery, Kind, NoticeKind, StallKind, TalkMode};
 
 #[derive(serde::Serialize)]
 pub struct Notice {
@@ -105,8 +96,8 @@ pub struct Notice {
     pub agent_id: Option<String>,
     pub title: String,
     pub body: String,
-    /// One of `notice_kind`, and more may come; None for an old row.
-    pub kind: Option<String>,
+    /// The kind of notice; more may come; None for an old row.
+    pub kind: Option<NoticeKind>,
 }
 
 impl Notice {
@@ -117,7 +108,7 @@ impl Notice {
             agent_id: row.get(2)?,
             title: row.get(3)?,
             body: row.get(4)?,
-            kind: row.get(5)?,
+            kind: row.get::<_, Option<String>>(5)?.map(NoticeKind::parse),
         })
     }
 }
@@ -129,13 +120,13 @@ pub fn add_notice(
     connection: &Connection,
     session: Option<&str>,
     agent: Option<&str>,
-    kind: Option<&str>,
+    kind: Option<&NoticeKind>,
     title: &str,
     body: &str,
 ) -> rusqlite::Result<()> {
     connection.execute(
         "INSERT INTO notice (session_id, agent_id, kind, title, body) VALUES (?1, ?2, ?3, ?4, ?5)",
-        rusqlite::params![session, agent, kind, title, body],
+        rusqlite::params![session, agent, kind.map(NoticeKind::as_sql), title, body],
     )?;
     crate::hud::signal_changed();
     Ok(())
@@ -169,7 +160,6 @@ pub fn notice_inbox(
     connection: &Connection,
     limit: usize,
 ) -> rusqlite::Result<(Vec<Notice>, usize)> {
-    use notice_kind::{ASKS, DONE, FAILED};
     let mut query = connection.prepare(&format!(
         "SELECT {NOTICE_COLUMNS}, count(*) OVER () AS total FROM notice
          WHERE id IN (SELECT max(id) FROM notice
@@ -182,10 +172,18 @@ pub fn notice_inbox(
 
     let mut total = 0;
     let rows = query
-        .query_map(rusqlite::params![limit as i64, DONE, ASKS, FAILED], |row| {
-            total = row.get::<_, i64>("total")? as usize;
-            Notice::from_row(row)
-        })?
+        .query_map(
+            rusqlite::params![
+                limit as i64,
+                NoticeKind::Done.as_sql(),
+                NoticeKind::Asks.as_sql(),
+                NoticeKind::Failed.as_sql()
+            ],
+            |row| {
+                total = row.get::<_, i64>("total")? as usize;
+                Notice::from_row(row)
+            },
+        )?
         .collect::<rusqlite::Result<_>>()?;
     Ok((rows, total))
 }
@@ -336,7 +334,7 @@ mod tests {
     fn the_inbox_counts_every_unseen_chat_past_its_limit() {
         let connection = seed();
         for session in [SESSION, OTHER_SESSION] {
-            let done = Some(notice_kind::DONE);
+            let done = Some(&NoticeKind::Done);
             add_notice(&connection, Some(session), None, done, "Chat", "Done.").unwrap();
         }
 

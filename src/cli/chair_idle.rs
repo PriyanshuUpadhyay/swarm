@@ -88,7 +88,7 @@ mod tests {
             &session,
             ORCHESTRATOR,
             CODER,
-            "ask",
+            &swarm::message::Kind::Ask,
             "task",
         )
         .unwrap();

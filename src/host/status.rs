@@ -111,7 +111,7 @@ pub fn program_status(body: &str, seen_work: bool) -> Option<AgentState> {
     Some(match *pairs.get("state")? {
         "working" => AgentState::Working,
         "blocked" => {
-            let kind = pairs.get("kind").and_then(|kind| WaitKind::from_sql(kind));
+            let kind = pairs.get("kind").and_then(|kind| WaitKind::parse(kind));
             // AGY reports auth while it signs itself in. Do not show an owner's question.
             if kind == Some(WaitKind::Auth) {
                 return None;

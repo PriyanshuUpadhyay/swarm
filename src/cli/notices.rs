@@ -331,7 +331,7 @@ fn send_test() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
         &connection,
         None,
         None,
-        Some(swarm::store::notice_kind::TEST),
+        Some(&NoticeKind::Test),
         TEST_NOTICE_TITLE,
         "This is a test notice from Swarm.",
     )?;

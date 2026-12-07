@@ -88,8 +88,14 @@ fn answer_types_the_reply_only_when_the_codex_input_box_shows() {
     std::fs::write(&log, format!("{CALL}\n")).unwrap();
     std::fs::write(root.join("adapters/fake.conf"), "self = true\nspawn = true\nring = printf '%s' \"$SWARM_TEXT\" >> \"$HOME/typed\"\nlist = printf pane\nclose = true\ncapture = cat \"$HOME/screen\"\nscreen = cat \"$HOME/screen\"\nkey = printf '%s' \"$SWARM_KEY\" >> \"$HOME/keys\"\n").unwrap();
     let connection = swarm::store::open(&root.join("swarm.db")).unwrap();
-    let session =
-        swarm::store::create_session(&connection, "lane", &home, None, Some("fake")).unwrap();
+    let session = swarm::store::create_session(
+        &connection,
+        swarm::message::TalkMode::Lane,
+        &home,
+        None,
+        Some("fake"),
+    )
+    .unwrap();
     swarm::store::add_agent(&connection, &session, "coder", "code").unwrap();
     swarm::store::set_pane(&connection, &session, "coder", "pane").unwrap();
     swarm::store::set_provider(&connection, &session, "coder", Provider::Codex).unwrap();

@@ -9,6 +9,7 @@
     clippy::cognitive_complexity
 )]
 
+use crate::str_enum;
 use serde::Serialize;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -94,56 +95,17 @@ impl Serialize for AgentState {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum WaitKind {
-    Permission,
-    Question,
-    Auth,
-}
-
-impl WaitKind {
-    pub fn as_sql(self) -> &'static str {
-        match self {
-            Self::Permission => "permission",
-            Self::Question => "question",
-            Self::Auth => "auth",
-        }
+str_enum::str_enum!(
+    pub enum WaitKind {
+        Permission = "permission",
+        Question = "question",
+        Auth = "auth",
     }
-
-    pub fn from_sql(kind: &str) -> Option<Self> {
-        match kind {
-            "permission" => Some(Self::Permission),
-            "question" => Some(Self::Question),
-            "auth" => Some(Self::Auth),
-            _ => None,
-        }
+);
+str_enum::str_enum!(
+    pub enum Source {
+        Hook = "hook",
+        Host = "host",
+        Screen = "screen",
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Source {
-    Hook,
-    Host,
-    Screen,
-}
-
-impl Source {
-    pub fn as_sql(self) -> &'static str {
-        match self {
-            Self::Hook => "hook",
-            Self::Host => "host",
-            Self::Screen => "screen",
-        }
-    }
-
-    pub fn from_sql(source: &str) -> Option<Self> {
-        match source {
-            "hook" => Some(Self::Hook),
-            "host" => Some(Self::Host),
-            "screen" => Some(Self::Screen),
-            _ => None,
-        }
-    }
-}
+);

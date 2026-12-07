@@ -8,7 +8,9 @@ fn a_session_whose_adapter_is_gone_keeps_history_but_reports_no_live_panes() {
     assert!(swarm(&home, &[], &["init"]).status.success());
     let db = swarm::store::open(&home.join(".swarm/swarm.db")).unwrap();
     let name = "gone";
-    let session = swarm::store::create_session(&db, "lane", &home, None, Some(name)).unwrap();
+    let session =
+        swarm::store::create_session(&db, swarm::message::TalkMode::Lane, &home, None, Some(name))
+            .unwrap();
     swarm::store::add_agent(&db, &session, "orchestrator", "orchestrator").unwrap();
     swarm::store::set_pane(&db, &session, "orchestrator", "old-pane").unwrap();
     let output = swarm(&home, &[], &["sessions", "--json"]);

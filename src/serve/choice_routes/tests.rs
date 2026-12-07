@@ -170,7 +170,7 @@ async fn opening_a_chat_marks_its_notice_rows_seen() {
     let workspace = env!("CARGO_MANIFEST_DIR");
     refresh_tree(&fixture.app).unwrap();
     let db = swarm::store::open(&fixture.app.root.join("swarm.db")).unwrap();
-    let done = Some(swarm::store::notice_kind::DONE);
+    let done = Some(&swarm::message::NoticeKind::Done);
     swarm::store::add_notice(&db, Some(&fixture.session), None, done, "Chat", "Done.").unwrap();
     assert_eq!(swarm::store::notice_inbox(&db, 20).unwrap().0.len(), 1);
 

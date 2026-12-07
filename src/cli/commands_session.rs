@@ -21,6 +21,8 @@ pub(crate) fn commands_session(
         _ => None,
     };
     if let Some((talk_mode, chair)) = session_new {
+        let talk_mode = TalkMode::parse(talk_mode)
+            .ok_or_else(|| format!("swarm: unknown talk mode {talk_mode}"))?;
         let adapter = adapter_name();
         let session = swarm::store::create_session(
             connection,

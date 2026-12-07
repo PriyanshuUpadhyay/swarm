@@ -82,7 +82,7 @@ mod cases {
             &session,
             ORCHESTRATOR,
             CODER,
-            "ask",
+            &Kind::Ask,
             "task",
         )
         .unwrap();
@@ -129,7 +129,7 @@ mod cases {
             &session,
             ORCHESTRATOR,
             CODER,
-            "ask",
+            &Kind::Ask,
             "task",
         )
         .unwrap();
@@ -202,7 +202,7 @@ mod cases {
         let mut connection = swarm::store::open(std::path::Path::new(":memory:")).unwrap();
         let session = swarm::store::create_session(
             &connection,
-            "lane",
+            TalkMode::Lane,
             std::path::Path::new("/test"),
             None,
             Some("fake"),
@@ -220,7 +220,7 @@ mod cases {
             &session,
             CODER,
             &chair,
-            "summary",
+            &Kind::Summary,
             "done",
         )
         .unwrap();
@@ -237,7 +237,7 @@ mod cases {
         let mut connection = swarm::store::open(std::path::Path::new(":memory:")).unwrap();
         let session = swarm::store::create_session(
             &connection,
-            "lane",
+            TalkMode::Lane,
             std::path::Path::new("/test"),
             None,
             None,
@@ -253,7 +253,7 @@ mod cases {
             &session,
             CODER,
             ORCHESTRATOR,
-            "summary",
+            &Kind::Summary,
             "done",
         )
         .unwrap_err()
@@ -275,7 +275,7 @@ mod cases {
         let mut connection = swarm::store::open(std::path::Path::new(":memory:")).unwrap();
         let session = swarm::store::create_session(
             &connection,
-            "lane",
+            TalkMode::Lane,
             std::path::Path::new("/test"),
             None,
             None,
@@ -292,7 +292,7 @@ mod cases {
                 &session,
                 sender,
                 recipient,
-                "ask",
+                &Kind::Ask,
                 "hi",
             )
             .unwrap_err()

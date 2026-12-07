@@ -37,7 +37,7 @@ mod cases {
         let connection = swarm::store::open(std::path::Path::new(":memory:")).unwrap();
         let session = swarm::store::create_session(
             &connection,
-            "lane",
+            TalkMode::Lane,
             std::path::Path::new("/test"),
             None,
             None,
@@ -67,8 +67,10 @@ mod cases {
     #[test]
     fn session_archive_can_be_listed_and_reversed() {
         let (home, connection, first) = stop_fixture("archive-list", None);
-        let second = swarm::store::create_session(&connection, "lane", &home, None, None).unwrap();
-        let active = swarm::store::create_session(&connection, "lane", &home, None, None).unwrap();
+        let second =
+            swarm::store::create_session(&connection, TalkMode::Lane, &home, None, None).unwrap();
+        let active =
+            swarm::store::create_session(&connection, TalkMode::Lane, &home, None, None).unwrap();
         let archived = session_command(&home, &["session", "archive", &first, &second]);
         assert!(archived.status.success());
         let normal = session_command(&home, &["sessions", "--json"]);
@@ -161,7 +163,7 @@ mod cases {
         let connection = swarm::store::open(std::path::Path::new(":memory:")).unwrap();
         let first = swarm::store::create_session(
             &connection,
-            "lane",
+            TalkMode::Lane,
             std::path::Path::new("/first"),
             None,
             None,
@@ -169,7 +171,7 @@ mod cases {
         .unwrap();
         let second = swarm::store::create_session(
             &connection,
-            "lane",
+            TalkMode::Lane,
             std::path::Path::new("/second"),
             None,
             None,

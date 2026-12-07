@@ -27,8 +27,14 @@ fn all_agent_listings_match_each_sessions_adapter_and_fields() {
         .as_secs() as i64;
     let mut expected = serde_json::Map::new();
     for name in ["live", "dead", "failed"] {
-        let session =
-            swarm::store::create_session(&connection, "lane", &home, None, Some(name)).unwrap();
+        let session = swarm::store::create_session(
+            &connection,
+            swarm::message::TalkMode::Lane,
+            &home,
+            None,
+            Some(name),
+        )
+        .unwrap();
         std::fs::create_dir_all(home.join("sessions").join(&session)).unwrap();
         for (id, pane) in [
             ("coder", format!("{name}-pane")),
@@ -78,8 +84,14 @@ fn all_agent_listings_match_each_sessions_adapter_and_fields() {
     // a stored adapter that does not exist lists as ended, and one with no adapter is left out.
     let mut gone = String::new();
     for adapter in [None, Some(" "), Some("missing"), Some("dead")] {
-        let session =
-            swarm::store::create_session(&connection, "lane", &home, None, adapter).unwrap();
+        let session = swarm::store::create_session(
+            &connection,
+            swarm::message::TalkMode::Lane,
+            &home,
+            None,
+            adapter,
+        )
+        .unwrap();
         swarm::store::add_agent(&connection, &session, "coder", "code").unwrap();
         if adapter == Some("dead") {
             swarm::store::set_sessions_archived(&mut connection, &[session], true).unwrap();
@@ -87,7 +99,14 @@ fn all_agent_listings_match_each_sessions_adapter_and_fields() {
             gone = session;
         }
     }
-    swarm::store::create_session(&connection, "lane", &home, None, Some("live")).unwrap();
+    swarm::store::create_session(
+        &connection,
+        swarm::message::TalkMode::Lane,
+        &home,
+        None,
+        Some("live"),
+    )
+    .unwrap();
     let output = swarm(
         &home,
         &[

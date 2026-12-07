@@ -116,7 +116,7 @@ fn wrap_up(
                 session_id,
                 &orchestrator,
                 id,
-                "wrap-up",
+                &Kind::WrapUp,
                 &ask,
                 Proof::Later,
             ) {
@@ -179,7 +179,7 @@ fn wrap_up(
             session_id,
             id,
             &orchestrator,
-            "summary",
+            &Kind::Summary,
             &note,
             Proof::Later,
         ) {
@@ -207,7 +207,7 @@ pub(crate) fn finish(
             session_id,
             agent,
             &orchestrator,
-            "summary",
+            &Kind::Summary,
             body,
         )?;
         // Close polls message history for the reply. Mark it read before any delivery pass can ring it.
@@ -224,7 +224,7 @@ pub(crate) fn finish(
         session_id,
         agent,
         &orchestrator,
-        "summary",
+        &Kind::Summary,
         body,
     )
 }

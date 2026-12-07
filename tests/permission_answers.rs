@@ -25,9 +25,14 @@ impl Fixture {
         fs::write(root.join("adapters/fixture.conf"),
             "self = printf worker-pane\nspawn = true\nring = true\nlist = printf 'worker-pane sh\\n'\nclose = true\ncapture = cat \"$HOME/screen\"\nscreen = cat \"$HOME/screen\"\nkey = printf '%s\\n' \"$SWARM_KEY\" >> \"$HOME/keys\"\n").unwrap();
         let connection = swarm::store::open(&root.join("swarm.db")).unwrap();
-        let session =
-            swarm::store::create_session(&connection, "lane", &home, None, Some("fixture"))
-                .unwrap();
+        let session = swarm::store::create_session(
+            &connection,
+            swarm::message::TalkMode::Lane,
+            &home,
+            None,
+            Some("fixture"),
+        )
+        .unwrap();
         swarm::store::add_agent(&connection, &session, "worker", "chat").unwrap();
         swarm::store::set_provider(&connection, &session, "worker", Provider::Claude).unwrap();
         swarm::store::set_pane(&connection, &session, "worker", "worker-pane").unwrap();

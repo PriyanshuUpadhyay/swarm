@@ -41,7 +41,7 @@ pub(super) fn client(keys: &[(&str, u64)]) -> Client {
 pub(super) fn new_test_session(db: &rusqlite::Connection, chair: Option<(&str, &str)>) -> String {
     swarm::store::create_session(
         db,
-        "lane",
+        swarm::message::TalkMode::Lane,
         Path::new(env!("CARGO_MANIFEST_DIR")),
         chair,
         Some("tmux-swarm"),
@@ -131,7 +131,7 @@ impl Fixture {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let chat = swarm::store::create_session(
             &swarm::store::open(&self.app.root.join("swarm.db")).unwrap(),
-            "lane",
+            swarm::message::TalkMode::Lane,
             &root.join("src"),
             Some(("claude", "inner")),
             Some("tmux-swarm"),

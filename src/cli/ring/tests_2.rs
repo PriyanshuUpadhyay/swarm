@@ -23,7 +23,7 @@ mod cases {
             &session,
             ORCHESTRATOR,
             CODER,
-            "ask",
+            &Kind::Ask,
             "task",
         )
         .unwrap();
@@ -93,7 +93,7 @@ mod cases {
             &session,
             CODER,
             ORCHESTRATOR,
-            "summary",
+            &Kind::Summary,
             "done",
         )
         .unwrap();
@@ -144,7 +144,7 @@ mod cases {
             &session,
             CODER,
             ORCHESTRATOR,
-            "summary",
+            &Kind::Summary,
             "done",
         )
         .unwrap();
@@ -154,7 +154,7 @@ mod cases {
             &session,
             ORCHESTRATOR,
             "reviewer",
-            "ask",
+            &Kind::Ask,
             "review",
         )
         .unwrap();
@@ -204,7 +204,7 @@ mod cases {
             &session,
             CODER,
             ORCHESTRATOR,
-            "summary",
+            &Kind::Summary,
             "done",
         )
         .unwrap();
@@ -257,7 +257,7 @@ mod cases {
             &session,
             CODER,
             ORCHESTRATOR,
-            "summary",
+            &Kind::Summary,
             "done",
         )
         .unwrap();
@@ -311,7 +311,7 @@ mod cases {
                 "fake",
                 &session,
                 CODER,
-                "stall:silent:0",
+                &Kind::parse("stall:silent:0"),
                 "coder sent nothing back",
                 Proof::Wait,
             )
@@ -355,7 +355,7 @@ mod cases {
             &session,
             ORCHESTRATOR,
             CODER,
-            "ask",
+            &Kind::Ask,
             "task",
         )
         .unwrap();
@@ -434,7 +434,7 @@ mod cases {
             &session,
             CODER,
             ORCHESTRATOR,
-            "summary",
+            &Kind::Summary,
             "done",
         )
         .unwrap();
@@ -466,7 +466,7 @@ mod cases {
         let mut connection = swarm::store::open(std::path::Path::new(":memory:")).unwrap();
         let session = swarm::store::create_session(
             &connection,
-            "lane",
+            TalkMode::Lane,
             std::path::Path::new("/test"),
             None,
             None,
@@ -490,7 +490,7 @@ mod cases {
             &session,
             CODER,
             ORCHESTRATOR,
-            "summary",
+            &Kind::Summary,
             "done",
         )
         .unwrap();

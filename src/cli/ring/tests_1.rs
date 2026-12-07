@@ -12,7 +12,8 @@ mod cases {
         let root =
             std::env::temp_dir().join(format!("swarm-ring-deadline-{}", uuid::Uuid::now_v7()));
         let mut connection = swarm::store::open(std::path::Path::new(":memory:")).unwrap();
-        let session = swarm::store::create_session(&connection, "lane", &root, None, None).unwrap();
+        let session =
+            swarm::store::create_session(&connection, TalkMode::Lane, &root, None, None).unwrap();
         swarm::store::add_agent(&connection, &session, ORCHESTRATOR, "chair").unwrap();
         swarm::store::add_agent(&connection, &session, CODER, "code").unwrap();
         swarm::store::send_message(
@@ -21,7 +22,7 @@ mod cases {
             &session,
             ORCHESTRATOR,
             CODER,
-            "ask",
+            &Kind::Ask,
             "one",
         )
         .unwrap();
@@ -71,7 +72,8 @@ mod cases {
         patient_rings();
         let root = std::env::temp_dir().join(format!("swarm-claude-ring-{}", uuid::Uuid::now_v7()));
         let mut connection = swarm::store::open(std::path::Path::new(":memory:")).unwrap();
-        let session = swarm::store::create_session(&connection, "lane", &root, None, None).unwrap();
+        let session =
+            swarm::store::create_session(&connection, TalkMode::Lane, &root, None, None).unwrap();
         swarm::store::add_agent(&connection, &session, ORCHESTRATOR, "chair").unwrap();
         swarm::store::add_agent(&connection, &session, CODER, "code").unwrap();
         swarm::store::set_provider(&connection, &session, CODER, Provider::Claude).unwrap();
@@ -81,7 +83,7 @@ mod cases {
             &session,
             ORCHESTRATOR,
             CODER,
-            "ask",
+            &Kind::Ask,
             "one",
         )
         .unwrap();
@@ -154,7 +156,7 @@ mod cases {
             Proof::Wait,
         )
         .unwrap();
-        assert_eq!(delivery, Some(Delivery::Screen));
+        assert_eq!(delivery, Some(RingResult::Delivered(Delivery::Screen)));
         assert_eq!(
             std::fs::read_to_string(dir.join("log")).unwrap(),
             "read\nread\nread\nring\nread\nEnter\nread\n"
@@ -181,7 +183,7 @@ mod cases {
         let mut connection = swarm::store::open(std::path::Path::new(":memory:")).unwrap();
         let session = swarm::store::create_session(
             &connection,
-            "lane",
+            TalkMode::Lane,
             std::path::Path::new("/test"),
             None,
             None,
@@ -198,7 +200,7 @@ mod cases {
             &session,
             ORCHESTRATOR,
             CODER,
-            "ask",
+            &Kind::Ask,
             "first",
         )
         .unwrap();
@@ -209,7 +211,7 @@ mod cases {
             &session,
             ORCHESTRATOR,
             CODER,
-            "ask",
+            &Kind::Ask,
             "second",
         )
         .unwrap();
@@ -228,7 +230,7 @@ mod cases {
             &session,
             ORCHESTRATOR,
             CODER,
-            "ask",
+            &Kind::Ask,
             "third",
         )
         .unwrap();
@@ -243,7 +245,7 @@ mod cases {
             &session,
             ORCHESTRATOR,
             CODER,
-            "ask",
+            &Kind::Ask,
             "fourth",
         )
         .unwrap();
@@ -350,7 +352,7 @@ mod cases {
             &session,
             ORCHESTRATOR,
             CODER,
-            "ask",
+            &Kind::Ask,
             "task",
         )
         .unwrap();
@@ -394,7 +396,7 @@ mod cases {
             &session,
             ORCHESTRATOR,
             CODER,
-            "ask",
+            &Kind::Ask,
             "task",
         )
         .unwrap();

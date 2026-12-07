@@ -36,7 +36,7 @@ async fn tree_catalog_keeps_every_chat_when_sidebar_is_capped_or_folded() {
     for i in 0..6 {
         let session = swarm::store::create_session(
             &connection,
-            "lane",
+            swarm::message::TalkMode::Lane,
             workspace,
             Some(("claude", &format!("catalog-{i}"))),
             Some("tmux-swarm"),

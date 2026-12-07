@@ -15,7 +15,7 @@ pub fn send_message(
     session_id: &str,
     sender_id: &str,
     recipient_id: &str,
-    kind: &str,
+    kind: &Kind,
     body: &str,
 ) -> Result<i64, Box<dyn std::error::Error>> {
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -31,7 +31,7 @@ pub fn insert_message(
     session_id: &str,
     sender_id: &str,
     recipient_id: &str,
-    kind: &str,
+    kind: &Kind,
     body: &str,
 ) -> Result<i64, Box<dyn std::error::Error>> {
     let seq: i64 = tx.query_row(
@@ -48,7 +48,14 @@ pub fn insert_message(
     tx.execute(
         "INSERT INTO message (session_id, seq, sender_id, recipient_id, kind, body_path)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        (session_id, seq, sender_id, recipient_id, kind, &body_path),
+        (
+            session_id,
+            seq,
+            sender_id,
+            recipient_id,
+            kind.to_string(),
+            &body_path,
+        ),
     )?;
     let file = root.join(&body_path);
     std::fs::create_dir_all(file.parent().ok_or("body path has no parent")?)?;
@@ -60,7 +67,7 @@ pub fn insert_message(
 pub struct Pending {
     pub seq: i64,
     pub sender_id: String,
-    pub kind: String,
+    pub kind: Kind,
     pub body_path: String,
 }
 
@@ -89,7 +96,7 @@ pub fn inbox(
         Ok(Pending {
             seq: r.get(0)?,
             sender_id: r.get(1)?,
-            kind: r.get(2)?,
+            kind: Kind::parse(&r.get::<_, String>(2)?),
             body_path: r.get(3)?,
         })
     })?;
@@ -101,11 +108,11 @@ pub struct MessageRow {
     pub seq: i64,
     pub sender: String,
     pub recipient: String,
-    pub kind: String,
+    pub kind: Kind,
     pub body_path: String,
     pub created_at: i64,
     pub read: bool,
-    pub delivery: Option<String>,
+    pub delivery: Option<Delivery>,
 }
 
 pub fn messages(
@@ -129,11 +136,14 @@ pub fn messages(
             seq: row.get(0)?,
             sender: row.get(1)?,
             recipient: row.get(2)?,
-            kind: row.get(3)?,
+            kind: Kind::parse(&row.get::<_, String>(3)?),
             body_path: row.get(4)?,
             created_at: row.get(5)?,
             read: row.get(6)?,
-            delivery: row.get(7)?,
+            delivery: row
+                .get::<_, Option<String>>(7)?
+                .as_deref()
+                .and_then(Delivery::parse),
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -197,21 +207,26 @@ pub fn route(
     session_id: &str,
     sender: &str,
     recipient: &str,
-    kind: &str,
-) -> Result<(String, String), Box<dyn std::error::Error>> {
-    let mode: String = connection.query_row(
+    kind: &Kind,
+) -> Result<(String, Kind), Box<dyn std::error::Error>> {
+    let mode = connection.query_row(
         "SELECT talk_mode FROM session WHERE id = ?1",
         [session_id],
-        |r| r.get(0),
+        |r| Ok(TalkMode::parse(&r.get::<_, String>(0)?)),
     )?;
     let orchestrator = orchestrator_of(connection, session_id)?;
-    if mode == "open" || sender == orchestrator || recipient == orchestrator {
-        return Ok((recipient.to_string(), kind.to_string()));
+    if mode == Some(TalkMode::Open) || sender == orchestrator || recipient == orchestrator {
+        return Ok((recipient.to_owned(), kind.clone()));
     }
-    if mode == "lane" {
-        return Err(format!("lane: {sender} cannot message {recipient}").into());
+    match mode {
+        Some(TalkMode::Open | TalkMode::Relay) | None => Ok((
+            orchestrator,
+            Kind::Relay {
+                to: recipient.to_owned(),
+            },
+        )),
+        Some(TalkMode::Lane) => Err(format!("lane: {sender} cannot message {recipient}").into()),
     }
-    Ok((orchestrator, format!("relay:{recipient}")))
 }
 
 pub fn ack(
@@ -261,7 +276,7 @@ mod tests {
             SESSION,
             ORCHESTRATOR,
             CODER,
-            "note",
+            &Kind::Note,
             "hello",
         )
         .unwrap();
@@ -285,7 +300,7 @@ mod tests {
                 SESSION,
                 ORCHESTRATOR,
                 OUTSIDER,
-                "note",
+                &Kind::Note,
                 "x"
             )
             .is_err()
@@ -307,7 +322,7 @@ mod tests {
             SESSION,
             ORCHESTRATOR,
             CODER,
-            "note",
+            &Kind::Note,
             "one",
         )
         .unwrap();
@@ -317,7 +332,7 @@ mod tests {
             SESSION,
             CODER,
             ORCHESTRATOR,
-            "note",
+            &Kind::Note,
             "reply",
         )
         .unwrap();
@@ -327,19 +342,19 @@ mod tests {
             SESSION,
             ORCHESTRATOR,
             CODER,
-            "ask",
+            &Kind::Ask,
             "two",
         )
         .unwrap();
 
         let pending = inbox(&connection, SESSION, CODER).unwrap();
-        let seen: Vec<(i64, &str, &str, &str)> = pending
+        let seen: Vec<(i64, &str, String, &str)> = pending
             .iter()
             .map(|m| {
                 (
                     m.seq,
                     m.sender_id.as_str(),
-                    m.kind.as_str(),
+                    m.kind.to_string(),
                     m.body_path.as_str(),
                 )
             })
@@ -350,13 +365,13 @@ mod tests {
                 (
                     0,
                     ORCHESTRATOR,
-                    "note",
+                    "note".to_owned(),
                     format!("runs/{SESSION}/0.txt").as_str()
                 ),
                 (
                     2,
                     ORCHESTRATOR,
-                    "ask",
+                    "ask".to_owned(),
                     format!("runs/{SESSION}/2.txt").as_str()
                 )
             ]
@@ -396,7 +411,7 @@ mod tests {
             SESSION,
             ORCHESTRATOR,
             CODER,
-            "note",
+            &Kind::Note,
             "one",
         )
         .unwrap();
@@ -406,7 +421,7 @@ mod tests {
             SESSION,
             ORCHESTRATOR,
             CODER,
-            "note",
+            &Kind::Note,
             "two",
         )
         .unwrap();
@@ -437,20 +452,25 @@ mod tests {
                 )
                 .unwrap()
         };
-        assert!(route(&connection, SESSION, CODER, "reviewer", "ask").is_err());
+        assert!(route(&connection, SESSION, CODER, "reviewer", &Kind::Ask).is_err());
         assert_eq!(
-            route(&connection, SESSION, CODER, ORCHESTRATOR, "ask").unwrap(),
-            (ORCHESTRATOR.into(), "ask".into())
+            route(&connection, SESSION, CODER, ORCHESTRATOR, &Kind::Ask).unwrap(),
+            (ORCHESTRATOR.into(), Kind::Ask)
         );
         set_mode("relay");
         assert_eq!(
-            route(&connection, SESSION, CODER, "reviewer", "ask").unwrap(),
-            (ORCHESTRATOR.into(), "relay:reviewer".into())
+            route(&connection, SESSION, CODER, "reviewer", &Kind::Ask).unwrap(),
+            (
+                ORCHESTRATOR.into(),
+                Kind::Relay {
+                    to: "reviewer".into()
+                }
+            )
         );
         set_mode("open");
         assert_eq!(
-            route(&connection, SESSION, CODER, "reviewer", "ask").unwrap(),
-            ("reviewer".into(), "ask".into())
+            route(&connection, SESSION, CODER, "reviewer", &Kind::Ask).unwrap(),
+            ("reviewer".into(), Kind::Ask)
         );
     }
 }

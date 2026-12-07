@@ -419,7 +419,14 @@ fn host_context_names_the_seat_and_its_stored_role() {
     let home = scratch("host-context-seat");
     assert!(swarm(&home, &[], &["init"], "").status.success());
     let connection = swarm::store::open(&home.join(".swarm/swarm.db")).unwrap();
-    let session = swarm::store::create_session(&connection, "lane", &home, None, None).unwrap();
+    let session = swarm::store::create_session(
+        &connection,
+        swarm::message::TalkMode::Lane,
+        &home,
+        None,
+        None,
+    )
+    .unwrap();
     swarm::store::add_agent(&connection, &session, "rev-1", "review.check").unwrap();
     let seat = [
         ("SWARM_ADAPTER", "tmux-swarm"),

@@ -59,9 +59,9 @@ pub fn set_state(
             session_id,
             agent_id,
             state.as_sql(),
-            source.as_sql(),
+            source.as_str(),
             state.detail(),
-            state.kind().map(WaitKind::as_sql),
+            state.kind().map(WaitKind::as_str),
             now,
         ),
     )?;
@@ -138,9 +138,9 @@ pub fn set_screen_state(
             state.detail(),
             now,
             read.state.map(AgentState::as_sql),
-            read.source.map(Source::as_sql),
+            read.source.map(Source::as_str),
             read.at,
-            read.state.and_then(AgentState::kind).map(WaitKind::as_sql),
+            read.state.and_then(AgentState::kind).map(WaitKind::as_str),
         ),
     )?;
 
@@ -254,7 +254,7 @@ mod tests {
                 SESSION,
                 CODER,
                 &AgentState::Waiting {
-                    kind: Some(WaitKind::from_sql(kind).unwrap()),
+                    kind: Some(WaitKind::parse(kind).unwrap()),
                     detail: Some("prompt".to_owned()),
                 },
                 Source::Hook,
@@ -267,7 +267,7 @@ mod tests {
                     .state
                     .as_ref()
                     .and_then(AgentState::kind)
-                    .map(WaitKind::as_sql),
+                    .map(WaitKind::as_str),
                 Some(kind)
             );
             assert_eq!(
@@ -282,9 +282,7 @@ mod tests {
                     &AgentState::from_sql(screen_state, None, None).unwrap(),
                     110,
                     ReadState {
-                        state: Some(&AgentState::waiting(Some(
-                            WaitKind::from_sql(kind).unwrap()
-                        ))),
+                        state: Some(&AgentState::waiting(Some(WaitKind::parse(kind).unwrap()))),
                         source: Some(Source::Hook),
                         at: Some(100)
                     },
@@ -327,7 +325,7 @@ mod tests {
                 .state
                 .as_ref()
                 .and_then(AgentState::kind)
-                .map(WaitKind::as_sql),
+                .map(WaitKind::as_str),
             Some("permission")
         );
 
@@ -505,7 +503,7 @@ mod tests {
                     .state
                     .as_ref()
                     .and_then(AgentState::kind)
-                    .map(WaitKind::as_sql),
+                    .map(WaitKind::as_str),
                 Some("question")
             );
         }

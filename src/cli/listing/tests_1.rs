@@ -36,7 +36,8 @@ mod cases {
         ).unwrap();
         let mut connection = swarm::store::open(&root.join("swarm.db")).unwrap();
         let session =
-            swarm::store::create_session(&connection, "lane", &root, None, Some("fake")).unwrap();
+            swarm::store::create_session(&connection, TalkMode::Lane, &root, None, Some("fake"))
+                .unwrap();
         swarm::store::add_agent(&connection, &session, ORCHESTRATOR, "chair").unwrap();
         swarm::store::add_agent(&connection, &session, CODER, "code").unwrap();
         swarm::store::set_pane(&connection, &session, CODER, "pane").unwrap();
@@ -47,7 +48,7 @@ mod cases {
             &session,
             ORCHESTRATOR,
             CODER,
-            "ask",
+            &Kind::Ask,
             "one",
         )
         .unwrap();
@@ -97,7 +98,8 @@ mod cases {
                 "self = true\nspawn = true\nring = true\nlist = {list}\nclose = true\ncapture = true\nscreen = {screen}\n"
             )).unwrap();
             let session =
-                swarm::store::create_session(&connection, "lane", &root, None, Some(name)).unwrap();
+                swarm::store::create_session(&connection, TalkMode::Lane, &root, None, Some(name))
+                    .unwrap();
             swarm::store::add_agent(&connection, &session, "coder", "code").unwrap();
             swarm::store::set_pane(&connection, &session, "coder", "pane").unwrap();
             // The hung sessions run first, so they cannot starve the healthy session behind them.
@@ -135,9 +137,14 @@ mod cases {
         let mut connection = swarm::store::open(&root.join("swarm.db")).unwrap();
         let mut ids = Vec::new();
         for _ in 0..3 {
-            let session =
-                swarm::store::create_session(&connection, "lane", &root, None, Some("fake"))
-                    .unwrap();
+            let session = swarm::store::create_session(
+                &connection,
+                TalkMode::Lane,
+                &root,
+                None,
+                Some("fake"),
+            )
+            .unwrap();
             swarm::store::add_agent(&connection, &session, CODER, "code").unwrap();
             swarm::store::set_pane(&connection, &session, CODER, "pane").unwrap();
             ids.push(session);
@@ -164,9 +171,14 @@ mod cases {
         let mut live = String::new();
         // The live session lists first; an even split would give it 1/21 of the budget.
         for index in 0..21 {
-            let session =
-                swarm::store::create_session(&connection, "lane", &root, None, Some("fake"))
-                    .unwrap();
+            let session = swarm::store::create_session(
+                &connection,
+                TalkMode::Lane,
+                &root,
+                None,
+                Some("fake"),
+            )
+            .unwrap();
             swarm::store::add_agent(&connection, &session, CODER, "code").unwrap();
             let pane = if index == 0 { "pane" } else { "closed" };
             swarm::store::set_pane(&connection, &session, CODER, pane).unwrap();
@@ -323,7 +335,7 @@ mod cases {
             &session,
             ORCHESTRATOR,
             CODER,
-            "ask",
+            &Kind::Ask,
             "task",
         )
         .unwrap();
@@ -382,7 +394,7 @@ mod cases {
             &session,
             CODER,
             ORCHESTRATOR,
-            "summary",
+            &Kind::Summary,
             "done",
         )
         .unwrap();
@@ -426,7 +438,7 @@ mod cases {
             &session,
             CODER,
             ORCHESTRATOR,
-            "summary",
+            &Kind::Summary,
             "done",
         )
         .unwrap();

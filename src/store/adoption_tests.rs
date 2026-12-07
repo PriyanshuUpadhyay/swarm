@@ -38,12 +38,12 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-        let delivery: Vec<Option<String>> = messages(&connection, SESSION, -1)
+        let delivery: Vec<Option<Delivery>> = messages(&connection, SESSION, -1)
             .unwrap()
             .into_iter()
             .map(|message| message.delivery)
             .collect();
-        assert_eq!(delivery, [Some("unchecked".to_string()), None]);
+        assert_eq!(delivery, [Some(Delivery::Unchecked), None]);
     }
 
     /// `swarm send` takes any kind, so an older database can hold two hand-sent messages of one
@@ -70,7 +70,7 @@ mod tests {
         let kept: Vec<(i64, String)> = messages(&connection, SESSION, -1)
             .unwrap()
             .into_iter()
-            .map(|message| (message.seq, message.kind))
+            .map(|message| (message.seq, message.kind.to_string()))
             .collect();
         assert_eq!(
             kept,
@@ -83,7 +83,7 @@ mod tests {
             SESSION,
             CODER,
             ORCHESTRATOR,
-            "stall:x",
+            &Kind::parse("stall:x"),
             "again",
         );
         let _ = std::fs::remove_dir_all(&root);

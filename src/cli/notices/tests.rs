@@ -51,7 +51,7 @@ fn the_inbox_drops_a_wait_whose_pane_is_gone() {
     for pane in ["%1", "%2"] {
         let session = swarm::store::create_session(
             &connection,
-            "lane",
+            TalkMode::Lane,
             std::path::Path::new("/test"),
             Some(("claude", "chair-id")),
             Some("fake"),
@@ -94,7 +94,7 @@ fn the_inbox_lists_a_chat_whose_child_still_works() {
     let connection = swarm::store::open(std::path::Path::new(":memory:")).unwrap();
     let session = swarm::store::create_session(
         &connection,
-        "lane",
+        TalkMode::Lane,
         std::path::Path::new("/work/lane"),
         Some(("claude", "chair-id")),
         None,

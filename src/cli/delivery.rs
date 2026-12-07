@@ -15,7 +15,7 @@ pub(crate) fn deliver(
     session_id: &str,
     sender: &str,
     recipient: &str,
-    kind: &str,
+    kind: &Kind,
     body: &str,
 ) -> Result<i64, Box<dyn std::error::Error>> {
     deliver_with(
@@ -43,7 +43,7 @@ pub(crate) fn deliver_with(
     session_id: &str,
     sender: &str,
     recipient: &str,
-    kind: &str,
+    kind: &Kind,
     body: &str,
     proof: Proof,
 ) -> Result<i64, Box<dyn std::error::Error>> {
@@ -181,7 +181,13 @@ pub(crate) fn settle_rings(
     let chair = swarm::store::orchestrator_of(connection, session_id)?;
     let now = unix_now()?;
     let text = ring_text(root);
-    for (agent, rung_at, seqs, lost) in swarm::store::unsettled_rings(connection, session_id)? {
+    for swarm::store::Ring {
+        recipient: agent,
+        at: rung_at,
+        seqs,
+        lost,
+    } in swarm::store::unsettled_rings(connection, session_id)?
+    {
         // The app drops the listing's stderr, so the chair's own last ring is left to `swarm
         // sweep`, whose line can name it (ADR 0041).
         if proof == Proof::Later && agent == chair && lost.is_some() {
@@ -235,8 +241,7 @@ pub(crate) fn settle_rings(
         let Some(delivery) = proven.or(late.then_some(Delivery::Unconfirmed)) else {
             continue;
         };
-        let stored =
-            swarm::store::set_delivery(connection, session_id, &seqs, rung_at, delivery.as_str())?;
+        let stored = swarm::store::set_delivery(connection, session_id, &seqs, rung_at, delivery)?;
         if let (true, Delivery::Unconfirmed, Some(seq), true) =
             (stored, delivery, lost, agent == chair)
         {
@@ -264,7 +269,7 @@ pub(crate) fn report_lost(
             adapter_name,
             session_id,
             &agent,
-            &format!("unconfirmed:{seq}"),
+            &Kind::parse(&format!("unconfirmed:{seq}")),
             &lost_body(&agent, seq),
             proof,
         ) {
@@ -284,7 +289,7 @@ pub(crate) fn report_stalls(
     proof: Proof,
 ) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     let mut lines = Vec::new();
-    for (agent, what, seq) in swarm::store::stalls(connection, session_id)? {
+    for swarm::store::Stall { agent, what, seq } in swarm::store::stalls(connection, session_id)? {
         let body = match what {
             swarm::store::StallKind::Unacked => {
                 format!("{agent} is done but has not acked message {seq}")
@@ -304,8 +309,7 @@ pub(crate) fn report_stalls(
                 )
             }
         };
-        let what = what.as_str();
-        let kind = format!("stall:{what}:{seq}");
+        let kind = Kind::Stall { what, seq };
         if report(
             connection,
             root,

@@ -3,6 +3,7 @@ use crate::managed::{
     Conflict, ConflictKind, Edit, FilePlan, Kind, Writer, json_object, json_text, read_json_object,
     read_optional, read_text, refuse_read_only, retried,
 };
+use crate::message::{Delivery, Kind as MessageKind, TalkMode};
 use crate::providers::{Provider, StoredProvider};
 
 use serde::Serialize;
@@ -94,13 +95,13 @@ pub struct Message {
     pub seq: i64,
     pub sender: String,
     pub recipient: String,
-    pub kind: String,
+    pub kind: MessageKind,
     pub body: Option<String>,
     pub created_at: i64,
     pub read: bool,
     /// What the last ring proved: `hook`, `screen`, `seen`, `unconfirmed`, or `unchecked`; null until a
     /// ring ends. More values may come (ADR 0041).
-    pub delivery: Option<String>,
+    pub delivery: Option<Delivery>,
 }
 
 #[derive(Debug, Serialize)]
@@ -111,7 +112,7 @@ pub struct MessageList {
 #[derive(Debug, Serialize)]
 pub struct Session {
     pub id: String,
-    pub talk_mode: String,
+    pub talk_mode: Option<TalkMode>,
     pub adapter: Option<String>,
     pub cwd: String,
     pub created_at: i64,

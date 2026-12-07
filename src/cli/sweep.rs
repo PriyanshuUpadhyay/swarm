@@ -22,7 +22,7 @@ pub(crate) fn report_dead(
             session_id,
             child,
             &orchestrator,
-            "summary",
+            &Kind::Summary,
             note,
         )?;
     }
@@ -116,7 +116,7 @@ pub(crate) fn report(
     adapter_name: &str,
     session_id: &str,
     subject: &str,
-    kind: &str,
+    kind: &Kind,
     body: &str,
     proof: Proof,
 ) -> bool {
@@ -226,7 +226,7 @@ mod tests {
         let mut connection = swarm::store::open(std::path::Path::new(":memory:")).unwrap();
         let session = swarm::store::create_session(
             &connection,
-            "lane",
+            TalkMode::Lane,
             std::path::Path::new("/test"),
             None,
             None,
@@ -241,7 +241,7 @@ mod tests {
             &session,
             ORCHESTRATOR,
             CODER,
-            "ask",
+            &Kind::Ask,
             "one",
         )
         .unwrap();
@@ -251,7 +251,7 @@ mod tests {
             &session,
             ORCHESTRATOR,
             CODER,
-            "ask",
+            &Kind::Ask,
             "two",
         )
         .unwrap();
@@ -310,7 +310,7 @@ mod tests {
         let mut connection = swarm::store::open(std::path::Path::new(":memory:")).unwrap();
         let session = swarm::store::create_session(
             &connection,
-            "lane",
+            TalkMode::Lane,
             std::path::Path::new("/test"),
             None,
             None,
@@ -451,7 +451,7 @@ mod tests {
         let mut connection = swarm::store::open(std::path::Path::new(":memory:")).unwrap();
         let session = swarm::store::create_session(
             &connection,
-            "lane",
+            TalkMode::Lane,
             std::path::Path::new("/test"),
             None,
             None,
@@ -467,7 +467,7 @@ mod tests {
             &session,
             CODER,
             ORCHESTRATOR,
-            "summary",
+            &Kind::Summary,
             "done",
         )
         .unwrap();
@@ -490,7 +490,7 @@ mod tests {
         let mut connection = swarm::store::open(std::path::Path::new(":memory:")).unwrap();
         let session = swarm::store::create_session(
             &connection,
-            "lane",
+            TalkMode::Lane,
             std::path::Path::new("/test"),
             None,
             None,

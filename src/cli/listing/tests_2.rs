@@ -34,9 +34,14 @@ mod cases {
         // The live session runs first and needs more than an even share of the budget, 1 s.
         for index in 0..50 {
             let adapter = if index == 0 { "live" } else { "failed" };
-            let session =
-                swarm::store::create_session(&connection, "lane", &root, None, Some(adapter))
-                    .unwrap();
+            let session = swarm::store::create_session(
+                &connection,
+                TalkMode::Lane,
+                &root,
+                None,
+                Some(adapter),
+            )
+            .unwrap();
             swarm::store::add_agent(&connection, &session, CODER, "code").unwrap();
             swarm::store::set_pane(&connection, &session, CODER, "pane").unwrap();
             connection
@@ -88,7 +93,8 @@ mod cases {
         .unwrap();
         let mut connection = swarm::store::open(&root.join("swarm.db")).unwrap();
         let session =
-            swarm::store::create_session(&connection, "lane", &root, None, Some("kept")).unwrap();
+            swarm::store::create_session(&connection, TalkMode::Lane, &root, None, Some("kept"))
+                .unwrap();
         swarm::store::add_agent(&connection, &session, CODER, "code").unwrap();
         swarm::store::set_pane(&connection, &session, CODER, "%1").unwrap();
         swarm::store::set_provider(&connection, &session, CODER, Provider::Claude).unwrap();
@@ -140,7 +146,8 @@ mod cases {
         .unwrap();
         let mut connection = swarm::store::open(&root.join("swarm.db")).unwrap();
         let session =
-            swarm::store::create_session(&connection, "lane", &root, None, Some("down")).unwrap();
+            swarm::store::create_session(&connection, TalkMode::Lane, &root, None, Some("down"))
+                .unwrap();
         swarm::store::add_agent(&connection, &session, CODER, "code").unwrap();
         swarm::store::set_pane(&connection, &session, CODER, "%1").unwrap();
         let mut cache = ListingCache::default();
@@ -228,7 +235,7 @@ mod cases {
             &session,
             ORCHESTRATOR,
             CODER,
-            "ask",
+            &Kind::Ask,
             "task",
         )
         .unwrap();
@@ -238,7 +245,7 @@ mod cases {
             &session,
             ORCHESTRATOR,
             CODER,
-            "ask",
+            &Kind::Ask,
             "more",
         )
         .unwrap();
@@ -283,10 +290,11 @@ mod cases {
     fn session_archived_listing_keeps_active_rows_and_limits_archives_in_archive_order() {
         let (home, connection, first_active) = stop_fixture("archive-limit", None);
         let second_active =
-            swarm::store::create_session(&connection, "lane", &home, None, None).unwrap();
+            swarm::store::create_session(&connection, TalkMode::Lane, &home, None, None).unwrap();
         let mut archived_ids = Vec::new();
         for index in 0..55 {
-            let id = swarm::store::create_session(&connection, "lane", &home, None, None).unwrap();
+            let id = swarm::store::create_session(&connection, TalkMode::Lane, &home, None, None)
+                .unwrap();
             connection
                 .execute(
                     "UPDATE session SET archived_at = ?1, created_at = ?2 WHERE id = ?3",
@@ -324,7 +332,7 @@ mod cases {
         let connection = swarm::store::open(&db).unwrap();
         let session = swarm::store::create_session(
             &connection,
-            "lane",
+            TalkMode::Lane,
             std::path::Path::new("/test"),
             None,
             None,

@@ -21,7 +21,7 @@ mod tests {
             provider,
             state.as_ref(),
             state_at,
-            source.and_then(Source::from_sql),
+            source.and_then(Source::parse),
             screen,
             now,
         );

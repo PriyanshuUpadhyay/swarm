@@ -43,7 +43,8 @@ mod fixtures {
         )
         .unwrap();
         let connection = swarm::store::open(std::path::Path::new(":memory:")).unwrap();
-        let session = swarm::store::create_session(&connection, "lane", &root, None, None).unwrap();
+        let session =
+            swarm::store::create_session(&connection, TalkMode::Lane, &root, None, None).unwrap();
         swarm::store::add_agent(&connection, &session, ORCHESTRATOR, "orchestrator").unwrap();
         swarm::store::add_agent(&connection, &session, CODER, "coder").unwrap();
         swarm::store::set_pane(&connection, &session, CODER, "%2").unwrap();
@@ -70,6 +71,7 @@ mod fixtures {
             .find(|message| message.seq == seq)
             .unwrap()
             .delivery
+            .map(|proof| proof.as_str().to_owned())
     }
 
     pub(crate) fn send_task(
@@ -84,7 +86,7 @@ mod fixtures {
             session,
             ORCHESTRATOR,
             CODER,
-            "ask",
+            &Kind::Ask,
             "task",
         )
         .unwrap()
@@ -111,7 +113,7 @@ mod fixtures {
             .unwrap()
             .into_iter()
             .filter(|message| message.recipient == ORCHESTRATOR)
-            .map(|message| (message.sender, message.kind))
+            .map(|message| (message.sender, message.kind.to_string()))
             .collect()
     }
 
@@ -139,7 +141,8 @@ mod fixtures {
         let home = std::env::temp_dir().join(format!("swarm-stop-{tag}-{}", std::process::id()));
         std::fs::create_dir_all(home.join(".swarm")).unwrap();
         let connection = swarm::store::open(&home.join(".swarm/swarm.db")).unwrap();
-        let session = swarm::store::create_session(&connection, "lane", &home, None, None).unwrap();
+        let session =
+            swarm::store::create_session(&connection, TalkMode::Lane, &home, None, None).unwrap();
         swarm::store::add_agent(&connection, &session, CODER, "coder").unwrap();
         if let Some(text) = log {
             let path = home.join("chat.jsonl");

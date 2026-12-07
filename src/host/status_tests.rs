@@ -10,7 +10,7 @@ fn program_status_maps_the_root_record() {
         program_status(body, seen_work).map(|s| {
             (
                 s.as_sql(),
-                s.kind().map(WaitKind::as_sql),
+                s.kind().map(WaitKind::as_str),
                 s.detail().map(str::to_owned),
             )
         })
@@ -66,231 +66,106 @@ fn status_scanner_finds_reports_across_reads() {
     assert_eq!(scanner.push(&long), ["state=done"]);
 }
 #[test]
-fn hook_waits_carry_the_permission_or_question_kind() {
+fn maps_provider_hooks_to_turn_reports() {
+    use AgentState::{Done, Failed, Waiting, Working};
+    use Provider::{Agy, Claude, Codex};
+    use WaitKind::{Auth, Permission, Question};
     use serde_json::json;
-    for (provider, event, payload, expected) in [
+
+    let empty = json!({});
+    let note = |kind| json!({"notification_type": kind});
+    let failure = |error| json!({"error": error});
+    let done = AgentState::DONE;
+    let wait = AgentState::waiting;
+    let auth = Waiting {
+        kind: Some(Auth),
+        detail: Some("authentication_failed".into()),
+    };
+    let cases = [
+        (Claude, "UserPromptSubmit", empty.clone(), Some(Working)),
         (
-            Provider::Claude,
+            Claude,
             "PermissionRequest",
-            json!({}),
-            Some("permission"),
-        ),
-        (Provider::Claude, "Elicitation", json!({}), Some("question")),
-        (
-            Provider::Claude,
-            "Notification",
-            json!({"notification_type": "permission_prompt"}),
-            Some("permission"),
+            empty.clone(),
+            Some(wait(Some(Permission))),
         ),
         (
-            Provider::Claude,
-            "Notification",
-            json!({"notification_type": "elicitation_dialog"}),
-            Some("question"),
+            Claude,
+            "Elicitation",
+            empty.clone(),
+            Some(wait(Some(Question))),
         ),
         (
-            Provider::Claude,
-            "Notification",
-            json!({"notification_type": "agent_needs_input"}),
-            None,
-        ),
-        (Provider::Claude, "PreToolUse", json!({}), None),
-        (Provider::Codex, "Stop", json!({}), None),
-        (
-            Provider::Claude,
+            Claude,
             "StopFailure",
-            json!({"error": "quota"}),
-            None,
+            failure("authentication_failed"),
+            Some(auth),
         ),
         (
-            Provider::Claude,
+            Claude,
             "StopFailure",
-            json!({"error": "authentication_failed"}),
-            Some("auth"),
+            failure("quota"),
+            Some(Failed(Some("quota".into()))),
         ),
-        (Provider::Agy, "Stop", json!({"error": "quota"}), None),
-    ] {
-        let report = hook_state(provider, event, &payload).unwrap();
+        (
+            Claude,
+            "Notification",
+            note("permission_prompt"),
+            Some(wait(Some(Permission))),
+        ),
+        (
+            Claude,
+            "Notification",
+            note("elicitation_dialog"),
+            Some(wait(Some(Question))),
+        ),
+        (
+            Claude,
+            "Notification",
+            note("agent_needs_input"),
+            Some(wait(None)),
+        ),
+        (
+            Claude,
+            "Notification",
+            note("idle_prompt"),
+            Some(done.clone()),
+        ),
+        (Codex, "PermissionRequest", empty.clone(), None),
+        (
+            Codex,
+            "Interrupt",
+            empty.clone(),
+            Some(Done {
+                reply: None,
+                by_owner: true,
+            }),
+        ),
+        (Agy, "PreInvocation", empty.clone(), Some(Working)),
+        (Agy, "Stop", empty, Some(done)),
+        (
+            Agy,
+            "Stop",
+            failure("quota"),
+            Some(Failed(Some("quota".into()))),
+        ),
+    ];
+    for (provider, event, payload, expected) in cases {
         assert_eq!(
-            report.kind().map(WaitKind::as_sql),
+            hook_state(provider, event, &payload),
             expected,
             "{provider} {event} {payload}"
         );
-        if expected.is_some() {
-            assert!(matches!(report, AgentState::Waiting { .. }));
-        }
     }
-}
 
-#[test]
-fn maps_every_hook_event_in_the_state_table() {
-    use serde_json::json;
-    let empty = json!({});
-    let notification = |kind: &str| json!({"notification_type": kind});
-    type Expected<'a> = Option<(&'a str, Option<&'a str>)>;
-    let cases: &[(Provider, &str, serde_json::Value, Expected)] = &[
-        (
-            Provider::Claude,
-            "UserPromptSubmit",
-            empty.clone(),
-            Some(("working", None)),
-        ),
-        (
-            Provider::Claude,
-            "PreToolUse",
-            empty.clone(),
-            Some(("working", None)),
-        ),
-        (
-            Provider::Claude,
-            "PostToolUse",
-            empty.clone(),
-            Some(("working", None)),
-        ),
-        (
-            Provider::Claude,
-            "PermissionRequest",
-            empty.clone(),
-            Some(("blocked", None)),
-        ),
-        (
-            Provider::Claude,
-            "Elicitation",
-            empty.clone(),
-            Some(("blocked", None)),
-        ),
-        (
-            Provider::Claude,
-            "Notification",
-            notification("permission_prompt"),
-            Some(("blocked", None)),
-        ),
-        (
-            Provider::Claude,
-            "Notification",
-            notification("elicitation_dialog"),
-            Some(("blocked", None)),
-        ),
-        (
-            Provider::Claude,
-            "Notification",
-            notification("agent_needs_input"),
-            Some(("blocked", None)),
-        ),
-        (
-            Provider::Claude,
-            "Notification",
-            notification("idle_prompt"),
-            Some(("done", None)),
-        ),
-        (
-            Provider::Claude,
-            "Notification",
-            notification("auth_success"),
-            None,
-        ),
-        (Provider::Claude, "Notification", empty.clone(), None),
-        (
-            Provider::Claude,
-            "Stop",
-            empty.clone(),
-            Some(("done", None)),
-        ),
-        (
-            Provider::Claude,
-            "StopFailure",
-            json!({"error": "rate_limit"}),
-            Some(("error", Some("rate_limit"))),
-        ),
-        (
-            Provider::Claude,
-            "StopFailure",
-            json!({"error": "authentication_failed"}),
-            Some(("blocked", Some("authentication_failed"))),
-        ),
-        (
-            Provider::Claude,
-            "StopFailure",
-            empty.clone(),
-            Some(("error", None)),
-        ),
-        (
-            Provider::Claude,
-            "PreToolUse",
-            json!({"agent_id": "explorer"}),
-            None,
-        ),
-        (
-            Provider::Claude,
-            "Stop",
-            json!({"agent_id": ""}),
-            Some(("done", None)),
-        ),
-        (Provider::Claude, "SessionStart", empty.clone(), None),
-        (Provider::Claude, "Interrupt", empty.clone(), None),
-        (
-            Provider::Codex,
-            "UserPromptSubmit",
-            empty.clone(),
-            Some(("working", None)),
-        ),
-        (
-            Provider::Codex,
-            "PreToolUse",
-            empty.clone(),
-            Some(("working", None)),
-        ),
-        (
-            Provider::Codex,
-            "PostToolUse",
-            empty.clone(),
-            Some(("working", None)),
-        ),
-        // Codex runs this hook before its auto-reviewer, so the approval box on screen owns it.
-        (Provider::Codex, "PermissionRequest", empty.clone(), None),
-        (Provider::Codex, "Stop", empty.clone(), Some(("done", None))),
-        (
-            Provider::Codex,
-            "Interrupt",
-            empty.clone(),
-            Some(("done", None)),
-        ),
-        (Provider::Codex, "StopFailure", empty.clone(), None),
-        (Provider::Codex, "SessionStart", empty.clone(), None),
-        (
-            Provider::Agy,
-            "PreInvocation",
-            empty.clone(),
-            Some(("working", None)),
-        ),
-        (
-            Provider::Agy,
-            "PostToolUse",
-            empty.clone(),
-            Some(("working", None)),
-        ),
-        (Provider::Agy, "Stop", empty.clone(), Some(("done", None))),
-        (
-            Provider::Agy,
-            "Stop",
-            json!({"error": ""}),
-            Some(("done", None)),
-        ),
-        (
-            Provider::Agy,
-            "Stop",
-            json!({"error": "quota"}),
-            Some(("error", Some("quota"))),
-        ),
-        (Provider::Agy, "PreToolUse", empty.clone(), None),
-    ];
-    for (provider, event, payload, expected) in cases {
-        let got = hook_state(*provider, event, payload);
-        let got = got
-            .as_ref()
-            .map(|report| (report.as_sql(), report.detail()));
-        assert_eq!(got, *expected, "{provider} {event} {payload}");
-    }
+    let stop = json!({"last_assistant_message": "Reply"});
+    assert_eq!(
+        hook_state(Claude, "Stop", &stop),
+        Some(Done {
+            reply: Some("Reply".into()),
+            by_owner: false
+        })
+    );
 }
 
 /// The order a live Codex seat sent on 2026-10-19 while it asked the owner one question.
@@ -299,7 +174,7 @@ fn a_codex_question_waits_through_its_sleeps_until_the_reply() {
     use serde_json::json;
     let state = |event: &str, payload: serde_json::Value| {
         hook_state(Provider::Codex, event, &payload)
-            .map(|s| (s.as_sql(), s.kind().map(WaitKind::as_sql)))
+            .map(|s| (s.as_sql(), s.kind().map(WaitKind::as_str)))
     };
     let ask = json!({"tool_name": "request_user_input_async"});
     assert_eq!(

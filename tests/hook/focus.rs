@@ -65,7 +65,14 @@ fn focus_names_missing_panes_adapters_and_verbs() {
     let home = scratch("focus-errors");
     assert!(swarm(&home, &[], &["init"], "").status.success());
     let connection = swarm::store::open(&home.join(".swarm/swarm.db")).unwrap();
-    let session = swarm::store::create_session(&connection, "lane", &home, None, None).unwrap();
+    let session = swarm::store::create_session(
+        &connection,
+        swarm::message::TalkMode::Lane,
+        &home,
+        None,
+        None,
+    )
+    .unwrap();
     swarm::store::add_agent(&connection, &session, "coder", "coder").unwrap();
     let focused = swarm(&home, &[], &["focus", &session, "coder"], "");
     assert!(!focused.status.success(), "{focused:?}");
@@ -101,8 +108,14 @@ fn focus_retries_the_chair_and_raises_the_clients_app() {
     let home = scratch("focus-chair");
     assert!(swarm(&home, &[], &["init"], "").status.success());
     let connection = swarm::store::open(&home.join(".swarm/swarm.db")).unwrap();
-    let session =
-        swarm::store::create_session(&connection, "lane", &home, None, Some("tmux")).unwrap();
+    let session = swarm::store::create_session(
+        &connection,
+        swarm::message::TalkMode::Lane,
+        &home,
+        None,
+        Some("tmux"),
+    )
+    .unwrap();
     for (agent, role, pane) in [
         ("coder", "coder", "closed"),
         ("chair", "orchestrator", "chair-pane"),

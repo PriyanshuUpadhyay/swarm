@@ -2,6 +2,7 @@
 
 use std::env;
 use swarm::agent_state::{AgentState, Source, WaitKind};
+use swarm::message::{Delivery, Kind, NoticeKind, TalkMode};
 use swarm::providers::Provider;
 
 #[cfg(feature = "serve")]

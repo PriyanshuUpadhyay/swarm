@@ -103,7 +103,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                 &session_id,
                 &agent_id,
                 recipient,
-                kind,
+                &Kind::parse(kind),
                 &body,
             )?;
             println!("{seq}");

@@ -367,7 +367,7 @@ pub fn agents(
         let kind = row
             .get::<_, Option<String>>(9)?
             .as_deref()
-            .and_then(WaitKind::from_sql);
+            .and_then(WaitKind::parse);
         let detail = row.get(8)?;
         Ok(AgentRow {
             id: row.get(0)?,
@@ -382,7 +382,7 @@ pub fn agents(
             state_source: row
                 .get::<_, Option<String>>(7)?
                 .as_deref()
-                .and_then(Source::from_sql),
+                .and_then(Source::parse),
             log: row.get(10)?,
             profile: row.get(11)?,
             runner: row.get(12)?,

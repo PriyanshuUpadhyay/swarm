@@ -1,7 +1,6 @@
 //! Owner notices: the rows a state change adds, the helper that posts them, and the rows due.
 
 use super::*;
-use swarm::store::notice_kind;
 
 /// A turn shorter than this posts no done notice, because the owner most likely watched it
 /// (ADR 0147).
@@ -41,9 +40,9 @@ pub(crate) fn notice_chair_done(
         .map(str::to_owned)
         .or_else(|| log.as_deref().and_then(swarm::view::discovery::last_reply));
     let kind = if reply.as_deref().is_some_and(ends_with_question) {
-        notice_kind::ASKS
+        NoticeKind::Asks
     } else {
-        notice_kind::DONE
+        NoticeKind::Done
     };
     let body = reply
         .as_deref()
@@ -72,7 +71,7 @@ pub(crate) fn notice_failed(
         session,
         agent,
         log.as_deref(),
-        notice_kind::FAILED,
+        NoticeKind::Failed,
         &body,
     )
 }
@@ -96,7 +95,7 @@ pub(crate) fn notice_blocked(
         session,
         agent,
         log.as_deref(),
-        notice_kind::WAITING,
+        NoticeKind::Waiting,
         what,
     )
 }
@@ -124,7 +123,7 @@ fn add_chat_notice(
     session: &str,
     agent: &str,
     log: Option<&str>,
-    kind: &str,
+    kind: NoticeKind,
     body: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let title = chat_title(connection, session, agent, log)?;
@@ -132,7 +131,7 @@ fn add_chat_notice(
         connection,
         Some(session),
         Some(agent),
-        Some(kind),
+        Some(&kind),
         &title,
         body,
     )?;
@@ -345,8 +344,8 @@ pub(crate) fn due_notices(
         // The done switch mutes every other row: a question or a failure needs the owner, and the
         // Settings test notice checks macOS delivery.
         let must_post = matches!(
-            row.kind.as_deref(),
-            Some(notice_kind::ASKS | notice_kind::FAILED | notice_kind::TEST)
+            row.kind.as_ref(),
+            Some(NoticeKind::Asks | NoticeKind::Failed | NoticeKind::Test)
         );
 
         if waiting || must_post || on("done") {

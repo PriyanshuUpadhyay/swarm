@@ -356,8 +356,14 @@ fn answer_accepts_the_id_that_the_listing_shows_for_a_tall_question() {
     std::fs::write(&log, LOG).unwrap();
     std::fs::write(root.join("adapters/fake.conf"), "self = true\nspawn = true\nring = true\nlist = printf pane\nclose = true\ncapture = cat \"$HOME/screen\"\nscreen = cat \"$HOME/screen\"\nkey = printf '%s' \"$SWARM_KEY\" >> \"$HOME/keys\"\n").unwrap();
     let connection = swarm::store::open(&root.join("swarm.db")).unwrap();
-    let session =
-        swarm::store::create_session(&connection, "lane", &home, None, Some("fake")).unwrap();
+    let session = swarm::store::create_session(
+        &connection,
+        swarm::message::TalkMode::Lane,
+        &home,
+        None,
+        Some("fake"),
+    )
+    .unwrap();
     swarm::store::add_agent(&connection, &session, "coder", "code").unwrap();
     swarm::store::set_pane(&connection, &session, "coder", "pane").unwrap();
     swarm::store::set_provider(&connection, &session, "coder", Provider::Claude).unwrap();

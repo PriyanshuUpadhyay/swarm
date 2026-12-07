@@ -71,7 +71,7 @@ impl Server {
         let connection = swarm::store::open(&root.join("swarm.db")).unwrap();
         let session = swarm::store::create_session(
             &connection,
-            "lane",
+            swarm::message::TalkMode::Lane,
             &source,
             Some(("claude", "synthetic")),
             Some("tmux-swarm"),

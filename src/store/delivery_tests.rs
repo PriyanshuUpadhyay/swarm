@@ -17,7 +17,7 @@ mod tests {
             SESSION,
             ORCHESTRATOR,
             CODER,
-            "ask",
+            &Kind::Ask,
             "old",
         )
         .unwrap();
@@ -27,7 +27,7 @@ mod tests {
             SESSION,
             ORCHESTRATOR,
             CODER,
-            "ask",
+            &Kind::Ask,
             "new",
         )
         .unwrap();
@@ -80,7 +80,7 @@ mod tests {
             SESSION,
             ORCHESTRATOR,
             CODER,
-            "ask",
+            &Kind::Ask,
             "task",
         )
         .unwrap();
@@ -118,7 +118,7 @@ mod tests {
             SESSION,
             ORCHESTRATOR,
             CODER,
-            "ask",
+            &Kind::Ask,
             "task",
         )
         .unwrap();
@@ -129,19 +129,34 @@ mod tests {
                 [first_ring],
             )
             .unwrap();
-        let delivery = |connection: &Connection| {
-            messages(connection, SESSION, -1).unwrap()[0]
-                .delivery
-                .clone()
-        };
+        let delivery =
+            |connection: &Connection| messages(connection, SESSION, -1).unwrap()[0].delivery;
 
         let second_ring = unix_now();
         rering(&connection, SESSION, CODER, 60, second_ring).unwrap();
-        assert!(!set_delivery(&connection, SESSION, &[ask], first_ring, "unconfirmed").unwrap());
+        assert!(
+            !set_delivery(
+                &connection,
+                SESSION,
+                &[ask],
+                first_ring,
+                Delivery::Unconfirmed
+            )
+            .unwrap()
+        );
         assert_eq!(delivery(&connection), None);
-        assert!(set_delivery(&connection, SESSION, &[ask], second_ring, "screen").unwrap());
-        assert!(!set_delivery(&connection, SESSION, &[ask], second_ring, "unconfirmed").unwrap());
-        assert_eq!(delivery(&connection).as_deref(), Some("screen"));
+        assert!(set_delivery(&connection, SESSION, &[ask], second_ring, Delivery::Screen).unwrap());
+        assert!(
+            !set_delivery(
+                &connection,
+                SESSION,
+                &[ask],
+                second_ring,
+                Delivery::Unconfirmed
+            )
+            .unwrap()
+        );
+        assert_eq!(delivery(&connection), Some(Delivery::Screen));
     }
 
     /// One ring's result is one write over every message it rang. Of two passes that settle a
@@ -173,7 +188,7 @@ mod tests {
                 .execute("UPDATE message SET delivery = NULL", [])
                 .unwrap();
             let start = std::sync::Arc::new(std::sync::Barrier::new(2));
-            let passes = ["hook", "unconfirmed"].map(|delivery| {
+            let passes = [Delivery::Hook, Delivery::Unconfirmed].map(|delivery| {
                 let (db, start) = (db.clone(), start.clone());
                 std::thread::spawn(move || {
                     let connection = open(&db).unwrap();
@@ -209,7 +224,7 @@ mod tests {
                 SESSION,
                 CODER,
                 ORCHESTRATOR,
-                kind,
+                &Kind::parse(kind),
                 "body",
             )
         };
@@ -222,13 +237,11 @@ mod tests {
             messages(&connection, SESSION, -1).unwrap()[0].delivery,
             None
         );
-        assert!(set_delivery(&connection, SESSION, &[ask], rung_at, "maybe").is_err());
-        set_delivery(&connection, SESSION, &[ask], rung_at, "hook").unwrap();
+
+        set_delivery(&connection, SESSION, &[ask], rung_at, Delivery::Hook).unwrap();
         assert_eq!(
-            messages(&connection, SESSION, -1).unwrap()[0]
-                .delivery
-                .as_deref(),
-            Some("hook")
+            messages(&connection, SESSION, -1).unwrap()[0].delivery,
+            Some(Delivery::Hook)
         );
         send(&mut connection, "stall:unacked:0").unwrap();
         assert!(send(&mut connection, "stall:unacked:0").is_err());
@@ -247,7 +260,16 @@ mod tests {
         let root = temp_root("stalls");
         let run = |connection: &Connection, sql: &str| connection.execute_batch(sql).unwrap();
         let send = |connection: &mut Connection, from: &str, to: &str, kind: &str| {
-            send_message(connection, &root, SESSION, from, to, kind, "body").unwrap()
+            send_message(
+                connection,
+                &root,
+                SESSION,
+                from,
+                to,
+                &Kind::parse(kind),
+                "body",
+            )
+            .unwrap()
         };
         set_pane(&connection, SESSION, CODER, "%2").unwrap();
         set_pane(&connection, SESSION, ORCHESTRATOR, "%1").unwrap();
@@ -285,7 +307,11 @@ mod tests {
         .unwrap();
         assert_eq!(
             stalls(&connection, SESSION).unwrap(),
-            [(CODER.to_string(), StallKind::Unacked, ask)]
+            [Stall {
+                agent: CODER.to_owned(),
+                what: StallKind::Unacked,
+                seq: ask
+            }]
         );
         send(
             &mut connection,
@@ -299,7 +325,11 @@ mod tests {
         ack(&connection, SESSION, ask, CODER).unwrap();
         assert_eq!(
             stalls(&connection, SESSION).unwrap(),
-            [(CODER.to_string(), StallKind::Silent, ask)]
+            [Stall {
+                agent: CODER.to_owned(),
+                what: StallKind::Silent,
+                seq: ask
+            }]
         );
         send(
             &mut connection,
@@ -341,7 +371,7 @@ mod tests {
             SESSION,
             ORCHESTRATOR,
             CODER,
-            "ask",
+            &Kind::Ask,
             "body",
         )
         .unwrap();
@@ -372,7 +402,11 @@ mod tests {
         .unwrap();
         assert_eq!(
             stalls(&connection, SESSION).unwrap(),
-            [(CODER.to_string(), StallKind::Unacked, ask)]
+            [Stall {
+                agent: CODER.to_owned(),
+                what: StallKind::Unacked,
+                seq: ask
+            }]
         );
         let _ = std::fs::remove_dir_all(&root);
     }
