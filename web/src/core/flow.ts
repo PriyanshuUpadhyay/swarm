@@ -113,7 +113,26 @@ export type FlowNeed = {
   resolving?: true;
   stop_claimed?: true;
   stop_settled?: true;
+  /** The owner's answer to a held push, while its file exists. */
+  push?: FlowPush;
+  /** "Start again" made this new task. */
+  restarted_issue_key?: string;
+  /** When flow-watchdog declines an ask-first request. */
+  deadline_unix_secs?: number | null;
 };
+
+export type FlowPush = { state: "pushing" | "failed"; at_unix_secs: number; error: string | null };
+
+export type SetupRow = {
+  id: string;
+  state: "ok" | "needs_action" | "waiting" | "down" | "unavailable";
+  detail: string;
+  since_unix_secs: number | null;
+  action: { step: string; label: string } | null;
+};
+
+/** One `POST /api/flow/setup` body: the row's step and its fields. */
+export type SetupStep = { step: string } & Record<string, string | string[]>;
 
 export type FlowEvent = {
   at_unix_secs: number;
@@ -156,16 +175,44 @@ export type FlowControl =
   | { kind: "stop" }
   | { kind: "turn-on" }
   | { kind: "stop-run"; run_id: string }
-  | { kind: "resolve"; id: string; choice: ResolveChoice };
+  | { kind: "resolve"; id: string; choice: ResolveChoice }
+  | { kind: "push"; run_id: string; approve: boolean }
+  | { kind: "ask"; id: string; approve: boolean }
+  | { kind: "start-again"; run_id: string };
 export type FlowControlResult = FlowSnapshot & {
   report?: {
     groups_stopped: string[];
     not_proved: string[];
     pause: "paused" | "sent_unconfirmed" | "not_sent" | "failed";
-  } | { notice: string };
+  } | { notice: string } | { new_issue_key: string; notice?: string };
 };
 
 export const isOpenNeed = (need: FlowNeed) => need.handled_unix_secs === null && need.newer_run_id === null;
+
+const HELD_PUSH = ["ci_change", "no_remote", "needs_fork"];
+const RESTARTABLE = ["stopped", "wrapper_gone", "failed"];
+export type NeedAction = "resolve" | "stop-run" | "handled" | "approve-push" | "refuse-push" | "ask-approve" | "ask-decline" | "start-again";
+
+/** The answers of an open entry besides "handled". */
+function openActions(need: FlowNeed, run: FlowRun | undefined, pushing: boolean): NeedAction[] {
+  if (need.kind === "source_closed" && run?.state === "working") return ["stop-run"];
+  if (HELD_PUSH.includes(need.kind)) return pushing ? [] : ["approve-push", "refuse-push"];
+  if (RESTARTABLE.includes(need.kind) && run?.settled) return ["start-again"];
+  return [];
+}
+
+/** The buttons of a Needs-you row. `handled` is "Keep working", "Mark as handled" or "Undo". */
+export function needActions(need: FlowNeed, run?: FlowRun): NeedAction[] {
+  const open = isOpenNeed(need);
+  if (need.kind === "wake_unknown") return open && !need.resolving ? ["resolve"] : [];
+  if (need.kind === "ask_first") return open ? ["ask-approve", "ask-decline"] : [];
+  const pushing = need.push?.state === "pushing";
+  const actions = open ? openActions(need, run, pushing) : [];
+  // A restart or a newer run has no Undo; a running push answer is not handled by hand.
+  const stopDone = !need.stop_claimed || need.stop_settled;
+  const replaced = need.newer_run_id !== null || need.restarted_issue_key !== undefined;
+  return stopDone && !replaced && !pushing ? [...actions, "handled"] : actions;
+}
 export const flowCount = (count: number) => count.toLocaleString("en-US");
 
 export function flowBlockers(snapshot: FlowSnapshot) {

@@ -2,7 +2,7 @@ import { AlarmClockIcon, ChevronRightIcon, ExternalLinkIcon, TriangleAlertIcon }
 import type { ReactNode } from "react";
 import { Button } from "../components/ui/button";
 import { formatAge } from "../core/age";
-import { flowCount, isOpenNeed, type FlowEvent, type FlowNeed, type FlowNotices, type FlowRun, type FlowRunState } from "../core/flow";
+import { flowCount, isOpenNeed, needActions, type FlowEvent, type FlowNeed, type FlowNotices, type FlowRun, type FlowRunState, type NeedAction } from "../core/flow";
 import { copyText } from "./copy";
 import { plural } from "./cut-line";
 import { StatusGlyph, type Status } from "./status";
@@ -122,17 +122,19 @@ export function Notices({ notices, readError, busy, turnOn }: {
   </>;
 }
 
-export function NeedRow({ need, run, now, busy, waits, setHandled, resolve, stopRun }: {
+export function NeedRow({ need, run, now, busy, waits, setHandled, act }: {
   need: FlowNeed; run?: FlowRun; now: number; busy: string | null; waits?: number;
   setHandled: (need: FlowNeed, handled: boolean) => Promise<void>;
-  resolve: (id: string, trigger: HTMLButtonElement) => void;
-  stopRun: (id: string, trigger: HTMLButtonElement) => void;
+  act: (action: NeedAction, need: FlowNeed, trigger: HTMLButtonElement) => void;
 }) {
   const open = isOpenNeed(need);
-  const unknown = need.kind === "wake_unknown";
-  const sourceClosed = open && need.kind === "source_closed";
-  const keepWorking = sourceClosed && !need.stop_claimed;
+  const actions = needActions(need, run);
+  const keepWorking = open && need.kind === "source_closed" && !need.stop_claimed;
   const link = run?.paperclip_url;
+  const button = (action: NeedAction, label: string, failed = false) => actions.includes(action) &&
+    <Button key={action} variant="outline" size="sm" className={`aria-disabled:opacity-50 ${failed ? "text-failed hover:text-failed" : ""}`}
+      aria-disabled={busy !== null} data-flow-need-action
+      onClick={(event) => { if (busy === null) act(action, need, event.currentTarget); }}>{label}</Button>;
 
   return <li className={rowBody}>
     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
@@ -142,22 +144,28 @@ export function NeedRow({ need, run, now, busy, waits, setHandled, resolve, stop
       <span className="ml-auto text-xs text-muted-foreground">{formatAge(now - need.at_unix_secs)}</span>
     </div>
     <p className="mt-1">
-      <span className="text-muted-foreground">{need.kind === "tree_limit" ? "Tree limit reached" : words(need.kind)}</span>
+      <span className="text-muted-foreground">{need.kind === "tree_limit" ? "Tree limit reached" : need.kind === "ask_first" ? "Asks first" : words(need.kind)}</span>
       {need.cause && ` · ${need.cause}`}
       {open && !!waits && <span className="text-waiting"> · {plural(waits, "task")} {waits === 1 ? "waits" : "wait"} on this</span>}
     </p>
     {need.command_result && <p className={`mt-1 text-muted-foreground ${dataText}`}>Command: {need.command_result}</p>}
     {need.newer_run_id && <p className="mt-1 text-muted-foreground">Replaced by <code className={dataText}>{need.newer_run_id}</code></p>}
+    {need.restarted_issue_key && <p className="mt-1 text-muted-foreground">Started again as <code className={dataText}>{need.restarted_issue_key}</code></p>}
+    {open && need.kind === "ask_first" && need.deadline_unix_secs != null && <p className="mt-1 text-xs text-muted-foreground">
+      {need.deadline_unix_secs > now ? `Declined in ${formatAge(need.deadline_unix_secs - now)} without an answer` : "Past its deadline; Flow declines it at the next check"}
+    </p>}
+    {open && need.push?.state === "failed" && <p className={`mt-1 text-failed ${dataText}`}>Push answer failed: {need.push.error ?? "no error text"}</p>}
     <div className="mt-2 flex flex-wrap items-center gap-2 empty:hidden">
-      {open && unknown && (need.resolving ? <span role="status" className="text-muted-foreground">Resolving…</span>
-        : <Button variant="outline" size="sm" disabled={busy !== null} data-flow-need-action
-          onClick={(event) => resolve(need.id, event.currentTarget)}>Resolve</Button>)}
-      {sourceClosed && run?.state === "working" && <Button variant="outline" size="sm"
-        className="text-failed hover:text-failed aria-disabled:opacity-50" aria-disabled={busy !== null}
-        data-flow-need-action onClick={(event) => { if (busy === null) stopRun(run.run_id, event.currentTarget); }}>
-        Stop…
-      </Button>}
-      {!unknown && (!need.stop_claimed || need.stop_settled) && need.newer_run_id === null && <Button variant="outline" size="sm" className="aria-disabled:opacity-50"
+      {open && need.kind === "wake_unknown" && need.resolving && <span role="status" className="text-muted-foreground">Resolving…</span>}
+      {open && need.push?.state === "pushing" && <span role="status" className="text-muted-foreground">Pushing…</span>}
+      {button("resolve", "Resolve")}
+      {button("stop-run", "Stop…", true)}
+      {button("ask-approve", busy === "ask" ? "Saving…" : "Approve")}
+      {button("ask-decline", "Decline…", true)}
+      {button("approve-push", "Approve push…")}
+      {button("refuse-push", "Refuse push…", true)}
+      {button("start-again", "Start again…")}
+      {actions.includes("handled") && <Button variant="outline" size="sm" className="aria-disabled:opacity-50"
         aria-disabled={busy !== null} data-flow-need-action onClick={() => void setHandled(need, open)}>
         {busy === need.id ? "Saving…" : keepWorking ? "Keep working" : open ? "Mark as handled" : "Undo"}
       </Button>}

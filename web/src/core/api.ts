@@ -1,7 +1,7 @@
 // HTTP client for `swarm serve`. The page saves the token in local storage (ADR 0088).
 
 import { imagePaths } from "./images";
-import { FLOW_ERROR, type FlowControl, type FlowControlResult, type FlowErrorCode, type FlowSnapshot, type HandledRequest, type ResolveOffer } from "./flow";
+import { FLOW_ERROR, type FlowControl, type FlowControlResult, type FlowErrorCode, type FlowSnapshot, type HandledRequest, type ResolveOffer, type SetupRow, type SetupStep } from "./flow";
 import type { ChoiceOp, TreeName, TreeView, TabsView } from "./nav";
 
 export type Session = {
@@ -294,10 +294,20 @@ export class Api {
   }
 
   flowControl(control: FlowControl, signal: AbortSignal): Promise<FlowControlResult> {
-    const body = control.kind === "stop-run" ? { run_id: control.run_id }
+    const body = control.kind === "stop-run" || control.kind === "start-again" ? { run_id: control.run_id }
       : control.kind === "resolve" ? { id: control.id, choice: control.choice }
+      : control.kind === "push" ? { run_id: control.run_id, approve: control.approve }
+      : control.kind === "ask" ? { id: control.id, approve: control.approve }
       : {};
     return this.post<FlowControlResult>(`/api/flow/${control.kind}`, body, signal);
+  }
+
+  flowSetup(signal: AbortSignal): Promise<{ rows: SetupRow[] }> {
+    return this.json("/api/flow/setup", { signal });
+  }
+
+  flowSetupStep(body: SetupStep, signal: AbortSignal): Promise<FlowControlResult> {
+    return this.post<FlowControlResult>("/api/flow/setup", body, signal);
   }
 
   resolveOffer(id: string, signal: AbortSignal): Promise<ResolveOffer> {

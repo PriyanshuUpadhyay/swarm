@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { changesLayout, flowBlockers, type FlowNeed, type FlowSnapshot, type FlowSource } from "./flow";
+import { changesLayout, flowBlockers, needActions, type FlowNeed, type FlowRun, type FlowSnapshot, type FlowSource } from "./flow";
 
 const empty: FlowSnapshot = {
   version: 1, now_unix_secs: 360, day_start_unix_secs: 0, config: null, stopped: null,
@@ -39,4 +39,32 @@ it("links an open blocker in Needs you with the task that waits on it", () => {
   expect(blockers.blockedBy.get("child")).toEqual([{ issue_id: "blocker", issue_key: "EX-41", status: "cancelled" }]);
   expect(blockers.needs.has("blocker")).toBe(true);
   expect(blockers.waits.get("blocker")).toEqual(new Set(["child"]));
+});
+
+it("offers each Phase 3 answer only where it applies", () => {
+  const need = (kind: string, more: Partial<FlowNeed> = {}): FlowNeed => ({
+    id: `r1:${kind}`, kind, issue_id: "issue", run_id: "r1", issue_key: "EX-7", cause: "cause",
+    command_result: null, exit_code: null, at_unix_secs: 1, handled_unix_secs: null, newer_run_id: null, ...more,
+  });
+  const working: FlowRun = {
+    run_id: "r1", issue_id: "issue", issue_key: "EX-7", issue_title: null, parent_issue_id: null, project_id: null,
+    repo: null, base_branch: null, base_commit: null, workspace: null, start_unix_secs: 1, cmd_started_unix_secs: 1,
+    deadline_unix_secs: null, cost_usd: null, publish_started_unix_secs: null, settled: null, state: "working", paperclip_url: null,
+  };
+  const settled: FlowRun = { ...working, state: "stopped", settled: {
+    outcome: "stopped", cause: "owner stop", command_result: "killed", publish_result: null, exit_code: null,
+    paperclip_status: "blocked", at_unix_secs: 2,
+  } };
+
+  expect(needActions(need("ci_change"))).toEqual(["approve-push", "refuse-push", "handled"]);
+  expect(needActions(need("needs_fork", { push: { state: "pushing", at_unix_secs: 1, error: null } }))).toEqual([]);
+  expect(needActions(need("no_remote", { push: { state: "failed", at_unix_secs: 1, error: "push failed" } })))
+    .toEqual(["approve-push", "refuse-push", "handled"]);
+  expect(needActions(need("ask_first"))).toEqual(["ask-approve", "ask-decline"]);
+  expect(needActions(need("ask_first", { handled_unix_secs: 2 }))).toEqual([]);
+  expect(needActions(need("stopped"), settled)).toEqual(["start-again", "handled"]);
+  expect(needActions(need("failed"), working)).toEqual(["handled"]);
+  expect(needActions(need("cost_limit"), settled)).toEqual(["handled"]);
+  expect(needActions(need("stopped", { handled_unix_secs: 2, restarted_issue_key: "EX-8" }), settled)).toEqual([]);
+  expect(needActions(need("wake_unknown"))).toEqual(["resolve"]);
 });

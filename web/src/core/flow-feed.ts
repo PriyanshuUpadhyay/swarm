@@ -1,5 +1,5 @@
 import type { Api } from "./api";
-import { isOpenNeed, type FlowControl, type FlowSnapshot, type HandledRequest } from "./flow";
+import { isOpenNeed, type FlowControl, type FlowSnapshot, type HandledRequest, type SetupStep } from "./flow";
 
 const OPEN_POLL_MS = 5_000;
 const CLOSED_POLL_MS = 30_000;
@@ -10,6 +10,12 @@ const WRITE_TIMEOUT_MS = 15_000;
 // Stop-run can wait on two locks and then on process settlement.
 const CONTROL_TIMEOUT_MS = 40_000;
 export const STOP_TIMEOUT_MS = 60_000;
+// The server reads Paperclip for the setup rows within 5 s.
+const SETUP_READ_TIMEOUT_MS = 10_000;
+// Make keys signs in to Paperclip twice and may wait out its sign-in rate limit.
+const KEYS_TIMEOUT_MS = 90_000;
+// Three 10 s edge probes, or the tunnel start.
+const PROBE_TIMEOUT_MS = 50_000;
 
 type Update = "read" | "write" | "failure";
 
@@ -73,6 +79,16 @@ export class FlowFeed {
     clearTimeout(this.timer);
     // read reports request failures to subscribers and schedules the next poll.
     void this.read(lifetime);
+  }
+
+  readSetup(signal: AbortSignal) {
+    return this.api.flowSetup(AbortSignal.any([signal, AbortSignal.timeout(SETUP_READ_TIMEOUT_MS)]));
+  }
+
+  setupStep(body: SetupStep, signal: AbortSignal) {
+    const timeout = body.step === "keys" ? KEYS_TIMEOUT_MS
+      : body.step === "edge" || body.step === "tunnel" ? PROBE_TIMEOUT_MS : WRITE_TIMEOUT_MS;
+    return this.write((deadline) => this.api.flowSetupStep(body, deadline), signal, timeout);
   }
 
   resolveOffer(id: string, signal: AbortSignal) {

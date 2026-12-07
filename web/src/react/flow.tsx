@@ -1,26 +1,41 @@
 import { useRef, useState } from "react";
 import { Button } from "../components/ui/button";
 import type { App } from "../core/app";
-import { flowBlockers, flowNotices, isOpenNeed, type FlowNeed } from "../core/flow";
+import { flowBlockers, flowNotices, isOpenNeed, type FlowNeed, type NeedAction } from "../core/flow";
 import { FlowControlDialog, type FlowDialog } from "./flow-control-dialog";
 import { Count, Events, NeedRow, Notices, RunRow, SectionNote, dataText, focusRing, panel, rowList, sectionHead } from "./flow-rows";
+import { FlowSetup } from "./flow-setup";
 import { TaskTree } from "./flow-tree";
 import { useFlow } from "./use-flow";
 
 export function Flow({ app }: { app: App }) {
   const { snapshot, readError, busy, rowsWaiting, lists, title, holdRows, setHandled, control } = useFlow(app.flow);
   const [dialog, setDialog] = useState<FlowDialog | null>(null);
+  const [setupBusy, setSetupBusy] = useState(false);
   const trigger = useRef<HTMLButtonElement | null>(null);
   function openDialog(next: FlowDialog, element: HTMLButtonElement) {
     trigger.current = element;
     setDialog(next);
   }
-  const needActions = {
-    setHandled,
-    resolve: (id: string, element: HTMLButtonElement) => openDialog({ kind: "resolve", id }, element),
-    stopRun: (run_id: string, element: HTMLButtonElement) => openDialog({ kind: "stop-run", run_id }, element),
-  };
+  function act(action: NeedAction, need: FlowNeed, element: HTMLButtonElement) {
+    const run = runs.get(need.run_id);
+    switch (action) {
+      case "resolve": return openDialog({ kind: "resolve", id: need.id }, element);
+      case "stop-run": return openDialog({ kind: "stop-run", run_id: need.run_id }, element);
+      case "ask-approve": return void control({ kind: "ask", id: need.id, approve: true });
+      case "ask-decline": return openDialog({ kind: "ask", id: need.id, cause: need.cause }, element);
+      case "approve-push":
+      case "refuse-push":
+        return openDialog({ kind: "push", run_id: need.run_id, approve: action === "approve-push", fork: need.kind === "needs_fork" }, element);
+      case "start-again":
+        return openDialog({ kind: "start-again", run_id: need.run_id, key: need.issue_key ?? need.run_id, child: !!run?.parent_issue_id }, element);
+      case "handled": return void setHandled(need, isOpenNeed(need));
+    }
+  }
+  const needActions = { setHandled, act };
   const notices = snapshot && flowNotices(snapshot);
+  const setupPanel = snapshot && <FlowSetup feed={app.flow} now={snapshot.now_unix_secs} notSetUp={!snapshot.config}
+    busy={setupBusy || busy !== null} setBusy={setSetupBusy} />;
   const header = notices?.layout.header;
 
   const open = snapshot?.needs?.filter(isOpenNeed) ?? [];
@@ -48,12 +63,14 @@ export function Flow({ app }: { app: App }) {
 
       <div className="mx-auto grid max-w-[1360px] gap-4 px-4 py-4 sm:px-6">
         {!snapshot && !readError && <p role="status" className="text-muted-foreground">Loading Flow…</p>}
+        {snapshot && !snapshot.config && setupPanel}
         <Notices notices={notices} readError={readError} busy={busy !== null}
           turnOn={(element) => openDialog({ kind: "turn-on" }, element)} />
 
         {snapshot && <>
           <p role="status" className="min-h-4 text-xs text-muted-foreground">{rowsWaiting ? "Updates will show shortly." : ""}</p>
           <div ref={lists} className="grid min-w-0 gap-4">
+            {snapshot.config && setupPanel}
             <div className="grid min-w-0 items-start gap-4 xl:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]">
               <section {...holdRows} className={panel} aria-labelledby="flow-needs-title">
                 <div className={sectionHead}>

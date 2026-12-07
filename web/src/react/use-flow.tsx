@@ -151,6 +151,8 @@ export function useFlow(feed: FlowFeed) {
           : "Paperclip pause was not confirmed.";
         const groups = not_proved.length ? ` Groups not confirmed: ${not_proved.join(", ")}.` : "";
         toast(`Flow stopped. ${paperclip}${groups}`);
+      } else if (action.kind === "start-again" && next.report && "new_issue_key" in next.report) {
+        toast(`Started again as ${next.report.new_issue_key}.${next.report.notice ? ` ${next.report.notice}.` : ""}`);
       } else if (action.kind === "turn-on" && next.report && "notice" in next.report) {
         toast(next.report.notice);
       }
@@ -177,6 +179,11 @@ export function useFlow(feed: FlowFeed) {
 
 function controlFailure(kind: FlowControl["kind"], error: unknown) {
   const status = error instanceof ApiError ? error.status : undefined;
+  // These routes answer in plain words: a missing entry, a running push, Paperclip's refusal.
+  const answers = kind === "push" || kind === "ask" || kind === "start-again";
+  if (answers && error instanceof ApiError && (error.status < 500 || error.status === 502 || (kind === "push" && error.status === 503))) {
+    return error.message;
+  }
   if (status === 503) return "Flow is busy. Try again.";
   if (kind === "stop" && error instanceof ApiError && error.code === FLOW_ERROR.invalidConfiguration) {
     return "Invalid Flow configuration. Flow stays stopped.";
