@@ -1,5 +1,5 @@
 use super::{DiffPreview, TextPreview, ToolActivity};
-use super::{builder, fold_rows, queue};
+use super::{fold_rows, queue};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -25,13 +25,11 @@ mod state;
 pub use checklist::TodoItem;
 pub use events::row;
 pub(super) use events::{pi_child_facts, subagent_run};
+pub use reader_rows::is_collapsed;
 pub use records::Record;
 pub(super) use shell::shell_row;
 pub use shell::{clean_shell, command_output_text, shell_output_text, shell_run, strip_terminal};
-pub use state::{
-    ChatUsage, UsageState, clear_boundary, model_fact, queued, usage, view_rows,
-    view_rows_with_context,
-};
+pub use state::{ChatUsage, UsageState, clear_boundary, model_fact, queued, usage};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -378,5 +376,3 @@ fn peer_text(text: &str) -> String {
         .map(|body| body.trim().into())
         .unwrap_or_else(|| text.into())
 }
-
-pub use super::builder::{is_collapsed, rows};

@@ -164,11 +164,7 @@ async fn read_handoff_log(log: &Log) -> Result<Vec<Row>, ApiError> {
         .map_err(|e| error(StatusCode::CONFLICT, &e.to_string()))?
         .1;
     let state = read_row_window(log, 0, end, false).await?;
-    Ok(view::rows(
-        &state.records.values().cloned().collect::<Vec<_>>(),
-        false,
-        state.is_codex,
-    ))
+    Ok(state.unfolded_rows())
 }
 
 /// The chair's row of `swarm agents --json` for the chat `call` names, or null when it has none.

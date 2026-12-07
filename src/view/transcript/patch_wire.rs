@@ -137,8 +137,8 @@ pub fn row_patches(rows: &[Row]) -> BTreeMap<String, Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::builder;
     use super::super::records::Record;
+    use crate::view::transcript::reader_rows::ReaderRows;
     use serde_json::json;
 
     #[test]
@@ -156,7 +156,7 @@ mod tests {
             .enumerate()
             .map(|(index, event)| Record::new(event, format!("raw-{index}"), false))
             .collect();
-        let rows = builder::rows(&records, false, false);
+        let rows = ReaderRows::from_records(records, false, false).unfolded_rows();
         let steps: Vec<_> = rows.iter().filter(|row| row.tool.is_some()).collect();
         let patches = super::row_patches(&rows);
         let entry =

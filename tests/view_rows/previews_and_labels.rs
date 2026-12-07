@@ -282,7 +282,7 @@ fn previews_bound_wire_bytes_and_keep_full_counts() {
         false,
     );
     assert!(records[1].event["content"].as_str().unwrap().len() < 12000);
-    let rows = transcript::rows(&records, false, false);
+    let rows = ReaderRows::from_records(records, false, false).unfolded_rows();
     let preview = tool(&rows[0]).output.as_ref().unwrap();
     assert_eq!(preview.full_lines, 100000);
     assert_eq!(preview.full_bytes, huge.len());

@@ -1,6 +1,6 @@
 //! Codex mirror and thought joins, and turn rollback replay.
-use super::super::transcript::{
-    CODEX_MIRROR, CONTEXT_COMPACTED, Record, RowKind, meta, row, string,
+use crate::view::transcript::{
+    CODEX_MIRROR, CONTEXT_COMPACTED, Record, RowKind, is_collapsed, meta, row, string,
 };
 use std::collections::HashMap;
 
@@ -15,7 +15,7 @@ pub(crate) fn needs_join(record: &Record) -> bool {
         || mirror_kind(record)
 }
 
-pub(super) fn thought_parts(
+pub(in crate::view::transcript) fn thought_parts(
     records: &[Record],
     scopes: &[usize],
     joined: &std::collections::HashSet<usize>,
@@ -26,8 +26,7 @@ pub(super) fn thought_parts(
     let mut thoughts = HashMap::<(usize, usize, &str), Vec<usize>>::new();
     for (index, record) in records.iter().enumerate() {
         if !joined.contains(&index)
-            && row(record)
-                .is_some_and(|row| row.kind != RowKind::Thought && !super::is_collapsed(&row))
+            && row(record).is_some_and(|row| row.kind != RowKind::Thought && !is_collapsed(&row))
         {
             step += 1;
         }
@@ -69,7 +68,7 @@ pub(super) fn thought_parts(
     parts
 }
 
-pub(super) fn rolled_back(records: &[Record]) -> Vec<Record> {
+pub(in crate::view::transcript) fn rolled_back(records: &[Record]) -> Vec<Record> {
     let mut turns: Vec<Vec<usize>> = Vec::new();
     let mut current = Vec::new();
     let mut explicit = false;
@@ -109,7 +108,7 @@ pub(super) fn rolled_back(records: &[Record]) -> Vec<Record> {
         current.push(index);
         visible |= !matches!(kind, "session_info" | "turn_ended")
             && row(record).is_some_and(|row| {
-                !super::is_collapsed(&row) && row.system_kind.as_deref() != Some("system")
+                !is_collapsed(&row) && row.system_kind.as_deref() != Some("system")
             });
 
         if kind == "turn_ended" {
@@ -130,7 +129,10 @@ pub(super) fn rolled_back(records: &[Record]) -> Vec<Record> {
         .collect()
 }
 
-pub(super) fn mirror_parts(records: &[Record], scopes: &[usize]) -> HashMap<usize, Vec<usize>> {
+pub(in crate::view::transcript) fn mirror_parts(
+    records: &[Record],
+    scopes: &[usize],
+) -> HashMap<usize, Vec<usize>> {
     let mut parts = HashMap::<usize, Vec<usize>>::new();
     let mut identities = HashMap::<(usize, &str, &str, &str, &str), Vec<usize>>::new();
     let mut texts = HashMap::<(usize, &str, &str, &str, &str), Vec<usize>>::new();

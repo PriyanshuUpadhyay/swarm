@@ -65,12 +65,12 @@ fn two_hundred_fifty_grouped_reads_make_three_stable_folds() {
         })
         .collect::<Vec<_>>();
 
-    let rows = view::view_rows(&records, false, false, &HashSet::new());
+    let rows = ReaderRows::from_records(records.iter().cloned(), false, false).rows();
 
     assert_eq!(
         rows.iter().map(|row| row.steps.len()).collect::<Vec<_>>(),
         [100, 100, 50]
     );
-    let first = view::view_rows(&records[..100], false, false, &HashSet::new());
+    let first = ReaderRows::from_records(records.into_iter().take(100), false, false).rows();
     assert_eq!(rows[0].id, first[0].id);
 }

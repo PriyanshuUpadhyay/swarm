@@ -416,7 +416,7 @@ pub fn row(record: &Record) -> Option<Row> {
         ),
         // A page marker is the tool's own window bound, not a log record.
         "page" => return None,
-        // A group mark joins its tool call in the builder.
+        // A group mark joins its tool call in ReaderRows.
         "tool_group" | "pi_child_results" => return None,
         // A new event type shows as its JSON until the view learns it.
         _ => {
@@ -440,17 +440,17 @@ pub fn row(record: &Record) -> Option<Row> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::{ToolState, builder};
     use super::*;
+    use crate::view::ToolState;
+    use crate::view::transcript::reader_rows::ReaderRows;
     use serde_json::json;
 
     fn rows_of(events: Vec<Value>) -> Vec<Row> {
-        let records: Vec<_> = events
+        let records = events
             .into_iter()
             .enumerate()
-            .map(|(index, event)| Record::new(event, format!("raw-{index}"), false))
-            .collect();
-        builder::rows(&records, false, false)
+            .map(|(index, event)| Record::new(event, format!("raw-{index}"), false));
+        ReaderRows::from_records(records, false, false).unfolded_rows()
     }
 
     #[test]

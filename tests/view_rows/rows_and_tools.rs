@@ -452,8 +452,8 @@ fn call_id_stays_fixed_when_an_older_result_precedes_it() {
         "raw-100-0".into(),
         false,
     );
-    let initial = transcript::view_rows(std::slice::from_ref(&call), true, false, &HashSet::new());
-    let joined = transcript::view_rows(&[output, call], true, false, &HashSet::new());
+    let initial = ReaderRows::from_records([call.clone()], true, false).rows();
+    let joined = ReaderRows::from_records([output, call], true, false).rows();
     assert_eq!(initial[0].id, joined[0].id);
     assert_eq!(joined[0].id, "ordered:call@raw-500-0");
     assert_eq!(tool(&joined[0]).state, ToolState::Finished);

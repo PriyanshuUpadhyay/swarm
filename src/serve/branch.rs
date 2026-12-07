@@ -195,7 +195,7 @@ pub(super) async fn branch_chat(
         }
     };
     let rows = handoff_rows(&app, old).await?;
-    // The page's row id ends with `@<anchor>`, which the rows stream adds (view_rows_with_context).
+    // The page's row id ends with `@<anchor>`, which the transcript reader adds.
     let anchor = body.row.rsplit_once('@').map_or("", |(_, anchor)| anchor);
     let mut users = rows.iter().filter(|row| row.kind == view::RowKind::User);
     let first = users.clone().next().map(|row| row.anchor_source_id.clone());
