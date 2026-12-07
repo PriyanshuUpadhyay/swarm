@@ -443,7 +443,7 @@ export class Changes {
   sendBlocked(): string | null {
     const chat = this.app.view.openId;
     if (!chat) return "Open a chat in this workspace to send comments.";
-    return this.app.chair(chat).disabled;
+    return this.app.composing.chair(chat).disabled;
   }
 
   /** Sends every draft as one message through the composer's send; the drafts clear once it went. */
@@ -459,7 +459,7 @@ export class Changes {
         op: "message", comments: comments.map(({ path, lines, quoted, text }) => ({ path, lines, quoted, text })),
       });
       if (ws !== this.workspace || ws !== this.app.view.workspace || chat !== this.app.view.openId || this.sendBlocked()) return;
-      const sent = await this.app.send(chat, text, text, false);
+      const sent = await this.app.composing.send(chat, text, text, false);
       if (sent) {
         const left = (this.drafts.get(ws) ?? []).filter((c) => !comments.includes(c));
         this.drafts.set(ws, left);

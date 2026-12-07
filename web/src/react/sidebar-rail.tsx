@@ -34,7 +34,7 @@ export function SidebarRail({ app, flowCount }: { app: App; flowCount: number | 
 
   return (
     <nav aria-label="Chat rail" className="sidebar-rail" data-testid="sidebar-rail" data-loaded={String(loaded)}>
-      <button type="button" aria-label="Home" title="Home" onClick={() => app.showHome()}><Glyph aria-hidden /></button>
+      <button type="button" aria-label="Home" title="Home" onClick={() => app.navigation.showHome()}><Glyph aria-hidden /></button>
       <button type="button" aria-label="New chat" title="New chat (⌘N)" onClick={() => app.newChat.open()}><PlusIcon aria-hidden /></button>
       <FlowLink app={app} count={flowCount} iconOnly />
       {notice && <div className="mt-1 text-muted-foreground" role="status" title={notice}>
@@ -48,13 +48,13 @@ export function SidebarRail({ app, flowCount }: { app: App; flowCount: number | 
           if (!session) return null;
           return (
             <button key={row.id} type="button" aria-label={row.title} title={row.title} data-testid="rail-chat" data-session={session}
-              aria-current={(!flow && openId === session) || undefined} onClick={() => app.openChat(session)}>
+              aria-current={(!flow && openId === session) || undefined} onClick={() => app.navigation.openChat(session)}>
               <StatusGlyph status={row.status ?? "ended"} />
             </button>
           );
         })}
       </div>
-      {hidden > 0 && <button type="button" className="text-xs tabular-nums" aria-label={overflowLabel} title={overflowLabel} onClick={() => app.setPalette(true)}>
+      {hidden > 0 && <button type="button" className="text-xs tabular-nums" aria-label={overflowLabel} title={overflowLabel} onClick={() => app.actions.setPalette(true)}>
         <span className="max-w-full truncate">+{hidden}</span>
       </button>}
     </nav>

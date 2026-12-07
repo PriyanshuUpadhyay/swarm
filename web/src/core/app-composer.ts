@@ -124,7 +124,14 @@ export class AppComposer {
     } catch { return []; }
   }
 
-  /** The box calls this on each edit; it does not render. */
+  /** An edit can change which composer actions are enabled. */
+  editDraft(sessionId: string, text: string, picks?: readonly SkillPick[]) {
+    const empty = this.draft(sessionId) === "";
+    this.setDraft(sessionId, text, picks);
+    if (empty !== (text === "")) this.app.notify();
+  }
+
+  /** Saves a draft without notifying listeners. */
   setDraft(sessionId: string, text: string, picks?: readonly SkillPick[]) {
     const next = picks ? validPicks(text, picks) : editPicks(this.draft(sessionId), text, this.draftPicks(sessionId));
     const from = this.draftSources.get(sessionId) ?? this.movedDraft(sessionId)?.from;

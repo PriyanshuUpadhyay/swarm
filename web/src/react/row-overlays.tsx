@@ -65,7 +65,7 @@ export function RowMenu({ app, listRef }: { app: App; listRef: RefObject<HTMLDiv
 
   if (!row) return null;
   const r = row.row;
-  const group = app.view.marked.has(row.id) ? app.markedChats() : [];
+  const group = app.view.marked.has(row.id) ? app.sidebar.markedChats() : [];
   if (group.length > 1)
     return (
       <ContextMenuContent onCloseAutoFocus={onClose} onEscapeKeyDown={onClose} onPointerDownOutside={onClose} data-testid="row-menu">
@@ -80,7 +80,7 @@ export function RowMenu({ app, listRef }: { app: App; listRef: RefObject<HTMLDiv
         <ContextMenuItem onSelect={() => void copy(group.join("\n"), "session ids")}>
           <CopyIcon /> Copy session ids
         </ContextMenuItem>
-        <ContextMenuItem onSelect={() => app.clearMarked()}>Clear selection</ContextMenuItem>
+        <ContextMenuItem onSelect={() => app.sidebar.clearMarked()}>Clear selection</ContextMenuItem>
       </ContextMenuContent>
     );
   const actions = rowActions(app, row);

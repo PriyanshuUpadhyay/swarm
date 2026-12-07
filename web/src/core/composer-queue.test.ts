@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { Api, Row, RowPage, Snapshot } from "./api";
+import type { Api, Row, RowPage } from "./api";
 import { App } from "./app";
 import { paneId } from "./app-types";
 import { chair, session } from "./chat-fixtures";
@@ -18,20 +18,20 @@ describe("pull-back through the app", () => {
       post: async () => ({ outcome: "alreadySent", text: null }),
     } as unknown as Api;
     const app = new App(api);
-    (app as unknown as { applySnapshot(s: Snapshot): void }).applySnapshot({
+    app.streaming.applySnapshot({
       version: 1, sessions: [session(), session({ id: "other" })], agents: { chat: [chair({ state: "working" })], other: [chair({ state: "working" })] },
     });
-    app.openChat("chat");
+    app.navigation.openChat("chat");
     await settle();
-    app.openChat("other");
+    app.navigation.openChat("other");
     await settle();
 
     vi.useFakeTimers();
     try {
-      await app.pullBack("chat");
+      await app.composing.pullBack("chat");
       expect(app.composing.input("chat").alreadySent).toBe(true);
       vi.advanceTimersByTime(1000);
-      await app.pullBack("other");
+      await app.composing.pullBack("other");
       expect(app.composing.input("other").alreadySent).toBe(true);
 
       vi.advanceTimersByTime(1000);
@@ -55,20 +55,20 @@ describe("pull-back through the app", () => {
       },
     } as unknown as Api;
     const app = new App(api);
-    (app as unknown as { applySnapshot(s: Snapshot): void }).applySnapshot({ version: 1, sessions: [session()], agents: { chat: [chair({ state: "working" })] } });
-    app.openChat("chat");
+    app.streaming.applySnapshot({ version: 1, sessions: [session()], agents: { chat: [chair({ state: "working" })] } });
+    app.navigation.openChat("chat");
     await settle();
     expect(app.view.composer!.queued).toBe(1);
-    app.setDraft("chat", "and the docs");
-    await app.pullBack("chat");
+    app.composing.editDraft("chat", "and the docs");
+    await app.composing.pullBack("chat");
     expect(posts).toEqual([{ path: "/api/chat/pull-back", body: { session: "chat", agent: "chair" } }]);
-    expect(app.draft("chat")).toBe("fix the typo\nand the docs");
+    expect(app.composing.draft("chat")).toBe("fix the typo\nand the docs");
     expect(app.view.composer!.state.banner).toBeNull();
 
     // A box the server could not confirm keeps the draft and shows why.
     outcome = { outcome: "unconfirmed", text: null };
-    await app.pullBack("chat");
-    expect(app.draft("chat")).toBe("fix the typo\nand the docs");
+    await app.composing.pullBack("chat");
+    expect(app.composing.draft("chat")).toBe("fix the typo\nand the docs");
     expect(app.view.composer!.state.banner?.text).toMatch(/Could not confirm/);
   });
 });
@@ -82,37 +82,37 @@ describe("pi's queue back in the draft", () => {
     );
     // pi's screen cuts and joins the lines, so only the typed texts come back exact.
     snapshot({ provider: "pi", state: "working", queue: [{ mode: "steering", text: "steer one", id: "queue-0", detail: "Steering", images: [] }, { mode: "steering", text: "steer two second line", id: "queue-1", detail: "Steering", images: [] }] });
-    app.openChat("chat");
+    app.navigation.openChat("chat");
     await settle();
-    expect(app.chair("chat").pullBack).toBe(true);
+    expect(app.composing.chair("chat").pullBack).toBe(true);
     expect(app.view.composer!.queued).toBe(2);
-    await app.send("chat", "steer one");
-    await app.send("chat", "steer two\nsecond line");
+    await app.composing.send("chat", "steer one");
+    await app.composing.send("chat", "steer two\nsecond line");
     expect(app.chats.get("chat")!.typed.length).toBe(2);
-    app.setDraft("chat", "and the docs");
-    await app.pullBack("chat");
+    app.composing.editDraft("chat", "and the docs");
+    await app.composing.pullBack("chat");
     expect(posts.at(-1)).toEqual({ path: "/api/chat/pull-back", body: { session: "chat", agent: "chair" } });
     // The box held only the typed texts, so their exact texts come back, line breaks and all.
-    expect(app.draft("chat")).toBe("steer one\nsteer two\nsecond line\nand the docs");
+    expect(app.composing.draft("chat")).toBe("steer one\nsteer two\nsecond line\nand the docs");
     expect(app.chats.get("chat")!.typed.length).toBe(0);
 
     // A stop: pi puts the queue back in its box, the server empties it, and the draft takes it.
     // pi took "steer three" just before the stop, so only "steer four" was in the box.
-    app.setDraft("chat", "");
-    await app.send("chat", "steer three");
-    await app.send("chat", "steer four");
+    app.composing.editDraft("chat", "");
+    await app.composing.send("chat", "steer three");
+    await app.composing.send("chat", "steer four");
     held = "steer four";
-    await app.interrupt("chat");
-    expect(app.draft("chat")).toBe("steer four");
+    await app.composing.interrupt("chat");
+    expect(app.composing.draft("chat")).toBe("steer four");
     expect(app.chats.get("chat")!.typed.map((t) => t.text)).toEqual(["steer three"]);
     app.chats.get("chat")!.typed = [];
 
     // A box that was not emptied keeps its rows, so the text is never in two places.
     box = "unknown";
-    app.setDraft("chat", "");
-    await app.send("chat", "steer five");
-    await app.interrupt("chat");
-    expect(app.draft("chat")).toBe("");
+    app.composing.editDraft("chat", "");
+    await app.composing.send("chat", "steer five");
+    await app.composing.interrupt("chat");
+    expect(app.composing.draft("chat")).toBe("");
   });
 });
 
@@ -121,30 +121,30 @@ describe("what pi's box held goes to the draft", () => {
     let held = "hook";
     const { app, snapshot } = harness(undefined, (path) => (path === "/api/chat/interrupt" ? { ok: true, box: "cleared", held } : null));
     snapshot({ provider: "pi", state: "working" });
-    app.openChat("chat");
+    app.navigation.openChat("chat");
     await settle();
     // "ok" is inside "hook" but is not a message the box held.
-    await app.send("chat", "ok");
-    await app.send("chat", "hook");
-    await app.interrupt("chat");
+    await app.composing.send("chat", "ok");
+    await app.composing.send("chat", "hook");
+    await app.composing.interrupt("chat");
     expect(app.chats.get("chat")!.typed.map((t) => t.text)).toEqual(["ok"]);
-    expect(app.draft("chat")).toBe("hook");
+    expect(app.composing.draft("chat")).toBe("hook");
 
     // A note typed in pi's own box comes back with the queue.
     app.chats.get("chat")!.typed = [];
-    app.setDraft("chat", "");
-    await app.send("chat", "steer one");
+    app.composing.editDraft("chat", "");
+    await app.composing.send("chat", "steer one");
     held = "my note steer one";
-    await app.interrupt("chat");
-    expect(app.draft("chat")).toBe("my note steer one");
+    await app.composing.interrupt("chat");
+    expect(app.composing.draft("chat")).toBe("my note steer one");
     expect(app.chats.get("chat")!.typed.length).toBe(0);
 
     // Whitespace alone is nothing to restore.
-    app.setDraft("chat", "");
-    await app.send("chat", "steer two");
+    app.composing.editDraft("chat", "");
+    await app.composing.send("chat", "steer two");
     held = "  \n ";
-    await app.interrupt("chat");
-    expect(app.draft("chat")).toBe("");
+    await app.composing.interrupt("chat");
+    expect(app.composing.draft("chat")).toBe("");
     expect(app.chats.get("chat")!.typed.length).toBe(1);
   });
 });
@@ -155,39 +155,39 @@ describe("which typed texts pi's box held", () => {
     const stopped = new Promise<unknown>((r) => (release = () => r({ ok: true, box: "cleared", held: "one two" })));
     const { app, snapshot } = harness(undefined, (path) => (path === "/api/chat/interrupt" ? stopped : null));
     snapshot({ provider: "pi", state: "working" });
-    app.openChat("chat");
+    app.navigation.openChat("chat");
     await settle();
-    await app.send("chat", "one");
-    await app.send("chat", "two");
-    const stop = app.interrupt("chat");
-    await app.send("chat", "three");
+    await app.composing.send("chat", "one");
+    await app.composing.send("chat", "two");
+    const stop = app.composing.interrupt("chat");
+    await app.composing.send("chat", "three");
     release();
     await stop;
-    expect(app.draft("chat")).toBe("one\ntwo");
+    expect(app.composing.draft("chat")).toBe("one\ntwo");
     expect(app.chats.get("chat")!.typed.map((t) => t.text)).toEqual(["three"]);
   });
 
   it("takes the newest texts, so 'ok' taken by pi is not mistaken for part of 'ok then'", async () => {
     const { app, snapshot } = harness(undefined, (path) => (path === "/api/chat/interrupt" ? { ok: true, box: "cleared", held: "ok then" } : null));
     snapshot({ provider: "pi", state: "working" });
-    app.openChat("chat");
+    app.navigation.openChat("chat");
     await settle();
-    await app.send("chat", "ok");
-    await app.send("chat", "ok then");
-    await app.interrupt("chat");
+    await app.composing.send("chat", "ok");
+    await app.composing.send("chat", "ok then");
+    await app.composing.interrupt("chat");
     // pi took "ok" before the stop. Only "ok then" came back, once.
-    expect(app.draft("chat")).toBe("ok then");
+    expect(app.composing.draft("chat")).toBe("ok then");
     expect(app.chats.get("chat")!.typed.map((t) => t.text)).toEqual(["ok"]);
   });
 
   it("does not take 'ok' for part of what the owner typed in pi's own box", async () => {
     const { app, snapshot } = harness(undefined, (path) => (path === "/api/chat/interrupt" ? { ok: true, box: "cleared", held: "hook" } : null));
     snapshot({ provider: "pi", state: "working" });
-    app.openChat("chat");
+    app.navigation.openChat("chat");
     await settle();
-    await app.send("chat", "ok");
-    await app.interrupt("chat");
-    expect(app.draft("chat")).toBe("hook");
+    await app.composing.send("chat", "ok");
+    await app.composing.interrupt("chat");
+    expect(app.composing.draft("chat")).toBe("hook");
     expect(app.chats.get("chat")!.typed.map((t) => t.text)).toEqual(["ok"]);
   });
 
@@ -195,12 +195,12 @@ describe("which typed texts pi's box held", () => {
     const url = `https://example.com/${"a".repeat(URL_TAIL)}`;
     const { app, snapshot } = harness(undefined, (path) => (path === "/api/chat/interrupt" ? { ok: true, box: "cleared", held: `${url.slice(0, WRAP_AT)} ${url.slice(WRAP_AT)} y` } : null));
     snapshot({ provider: "pi", state: "working" });
-    app.openChat("chat");
+    app.navigation.openChat("chat");
     await settle();
-    await app.send("chat", url);
-    await app.send("chat", "y");
-    await app.interrupt("chat");
-    expect(app.draft("chat")).toBe(`${url}\ny`);
+    await app.composing.send("chat", url);
+    await app.composing.send("chat", "y");
+    await app.composing.interrupt("chat");
+    expect(app.composing.draft("chat")).toBe(`${url}\ny`);
     expect(app.chats.get("chat")!.typed.length).toBe(0);
   });
 
@@ -208,11 +208,11 @@ describe("which typed texts pi's box held", () => {
     const url = `https://example.com/${"a".repeat(URL_TAIL)}`;
     const { app, snapshot } = harness(undefined, (path) => (path === "/api/chat/interrupt" ? { ok: true, box: "cleared", held: `${url.slice(0, WRAP_AT)} ${url.slice(WRAP_AT)}` } : null));
     snapshot({ provider: "pi", state: "working" });
-    app.openChat("chat");
+    app.navigation.openChat("chat");
     await settle();
-    await app.send("chat", url);
-    await app.interrupt("chat");
-    expect(app.draft("chat")).toBe(url);
+    await app.composing.send("chat", url);
+    await app.composing.interrupt("chat");
+    expect(app.composing.draft("chat")).toBe(url);
     expect(app.chats.get("chat")!.typed.length).toBe(0);
   });
 
@@ -222,12 +222,12 @@ describe("which typed texts pi's box held", () => {
     const held = paste.split("\n").slice(-8).join(" ");
     const { app, snapshot } = harness(undefined, (path) => (path === "/api/chat/pull-back" ? { outcome: "pulled", text: null, held } : null));
     snapshot({ provider: "pi", state: "working", queue: [{ mode: "steering", text: "line 0 of the pasted block", id: "queue-0", detail: "Steering", images: [] }] });
-    app.openChat("chat");
+    app.navigation.openChat("chat");
     await settle();
-    await app.send("chat", "an earlier message that pi took");
-    await app.send("chat", paste);
-    await app.pullBack("chat");
-    expect(app.draft("chat")).toBe(paste);
+    await app.composing.send("chat", "an earlier message that pi took");
+    await app.composing.send("chat", paste);
+    await app.composing.pullBack("chat");
+    expect(app.composing.draft("chat")).toBe(paste);
     expect(app.chats.get("chat")!.typed.map((t) => t.text)).toEqual(["an earlier message that pi took"]);
   });
 });
@@ -236,17 +236,17 @@ describe("pi child's queue back in its draft", () => {
   it("moves the child's typed texts to the child's draft on the header Stop", async () => {
     const { app, posts, snapshot } = harness(undefined, (path) => (path === "/api/chat/interrupt" ? { ok: true, box: "cleared", held: "steer one" } : null));
     snapshot({ provider: "claude", state: "done" }, [{ id: "worker", role: "code.routine", state: "working", alive: true, pane: "%2", provider: "pi", log: "/logs/worker.jsonl" }]);
-    app.openChat("chat");
-    app.setPaneVisible("worker", true);
+    app.navigation.openChat("chat");
+    app.panes.setPaneVisible("worker", true);
     await settle();
     const worker = paneId("chat", "worker");
-    await app.send(worker, "steer one");
+    await app.composing.send(worker, "steer one");
     expect(app.chats.get(worker)!.typed.length).toBe(1);
-    await app.stopPane("worker");
+    await app.panes.stopPane("worker");
     expect(posts.at(-1)).toEqual({ path: "/api/chat/interrupt", body: { session: "chat", agent: "worker" } });
-    expect(app.draft(worker)).toBe("steer one");
+    expect(app.composing.draft(worker)).toBe("steer one");
     expect(app.chats.get(worker)!.typed.length).toBe(0);
-    expect(app.draft("chat")).toBe("");
+    expect(app.composing.draft("chat")).toBe("");
   });
 });
 
@@ -254,11 +254,11 @@ describe("a Claude send on its way to the log", () => {
   it("is not a queue that Up pulls back, so Up recalls the prompt", async () => {
     const { app, posts, snapshot } = harness(undefined, () => ({ outcome: "pulled", text: "" }));
     snapshot({ provider: "claude", state: "done" });
-    app.openChat("chat");
+    app.navigation.openChat("chat");
     await settle();
-    await app.send("chat", "recall me");
+    await app.composing.send("chat", "recall me");
     expect(app.view.composer!.queued).toBe(0);
-    await app.pullBack("chat");
+    await app.composing.pullBack("chat");
     expect(posts.map((p) => p.path)).not.toContain("/api/chat/pull-back");
   });
 });

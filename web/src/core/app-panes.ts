@@ -63,7 +63,7 @@ export class AppPanes {
     const finds = chat.id === (this.app.findId ?? this.app.openId);
     const find = finds ? this.app.find : NO_FIND;
     const full = this.app.reading.fullDetail;
-    const draftEmpty = this.app.draft(chat.id) === "";
+    const draftEmpty = this.app.composing.draft(chat.id) === "";
     const sig = [chat.version, chat.state, chat.error, chat.loaded, chat.loadingOlder, find, this.app.snapshot, this.app.inputRev, hasLog, full, draftEmpty];
     if (chat.memo && sig.every((v, i) => v === chat.memo!.sig[i])) return chat.memo.pane;
     if (chat.built?.version !== chat.version || chat.built.full !== full) chat.built = { version: chat.version, full, lines: this.app.reading.build(chat) };

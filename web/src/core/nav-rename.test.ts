@@ -46,32 +46,32 @@ function harness() {
 describe("Rename chat prefill", () => {
   it("uses the tab title when a chat has no sidebar row", () => {
     const { app } = harness();
-    app.renameChat(session);
+    app.actions.renameChat(session);
     expect(app.view.asking?.value).toBe("Fix the hidden chat");
   });
 
   it("keeps the sidebar title ahead of the tab title", () => {
     const { app } = harness();
     app.tree = tree;
-    app.renameChat(session);
+    app.actions.renameChat(session);
     expect(app.view.asking?.value).toBe("Saved sidebar name");
   });
 
   it("uses the short id when the chat has neither a row nor a tab", () => {
     const { app } = harness();
     app.tabs = null;
-    app.renameChat(session);
+    app.actions.renameChat(session);
     expect(app.view.asking?.value).toBe("12345678");
   });
 
   it("keeps the rename write and empty-name clear for a chat with no sidebar row", async () => {
     const { app, writes } = harness();
-    app.renameChat(session);
+    app.actions.renameChat(session);
     app.view.asking!.save("");
     await app.writes;
     expect(writes).toEqual([{ op: "rename_chat", workspace, chat: session, name: "" }]);
-    app.ask(null);
-    app.renameChat("unknown");
+    app.actions.ask(null);
+    app.actions.renameChat("unknown");
     expect(app.view.asking).toBeNull();
   });
 });

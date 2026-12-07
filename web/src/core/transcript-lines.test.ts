@@ -87,8 +87,8 @@ describe("find", () => {
     const h = findHarness();
     await h.open();
     expect(ids(h.app.view.lines)).toEqual(["run"]);
-    h.app.openFind();
-    h.app.setFindQuery("parser");
+    h.app.reading.openFind();
+    h.app.reading.setFindQuery("parser");
     expect(await waitFor(() => !!h.sent("parser")), "the browser sends POST /api/rows").toBe(true);
     const request = h.sent("parser")!.body;
     expect(request.version).toBe(1);

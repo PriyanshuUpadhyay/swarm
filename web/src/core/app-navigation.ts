@@ -1,13 +1,19 @@
 import { ApiError } from "./api";
 import { measure, type PerfKind } from "./perf";
 import { chatFromPath, chatPath, FLOW_PATH, resolveChat, shortId } from "./route";
-import { chatRows, currentRow, navRows, shareTree, workspaceOf, workspaceRow, workspaceSection, type ChoiceOp, type Tabs } from "./nav";
+import { chatRows, currentRow, navRows, workspaceOf, workspaceRow, workspaceSection, type ChoiceOp, type Tab, type Tabs } from "./nav";
 import { message, markable } from "./app-types";
 import type { App } from "./app";
 
-type NavRead = { workspace: string; writeSeq: number; navSeq: number };
+import { loadNav, readCloseStrip, type NavRead } from "./app-nav-read";
+
+const closeKey = (workspace: string, id: string) => JSON.stringify([workspace, id]);
 
 export class AppNavigation {
+  private closes: Promise<void> = Promise.resolve();
+  private readonly queuedExplicit = new Set<string>();
+  private closing: string | null = null;
+
   private keyboardFollow: { session: string; row: string } | null = null;
   // A fresh strip can still list an archived chat until the server prunes it.
   private leftChat: string | null = null;
@@ -76,7 +82,7 @@ export class AppNavigation {
       do {
         this.app.snapshotAgain = false;
         try {
-          const [snap, read] = await Promise.all([this.app.api.snapshot(), this.loadNav()]);
+          const [snap, read] = await Promise.all([this.app.api.snapshot(), loadNav(this.app)]);
           this.app.streaming.applySnapshot(snap);
           this.afterNav(read);
           this.app.error = null;
@@ -89,31 +95,6 @@ export class AppNavigation {
       this.app.snapshotBusy = null;
     })();
     return this.app.snapshotBusy;
-  }
-
-  /** Reads the tree and strip, with the sequences that show whether the strip is still fresh. */
-  async loadNav(): Promise<NavRead | null> {
-    const seq = this.app.writeSeq;
-    const navSeq = this.app.navSeq;
-    const name = this.app.treeName;
-    const workspace = this.app.workspace;
-    const [tree, archivedTree, tabs] = await Promise.all([
-      this.app.api.tree("workspaces"),
-      name === "archived" ? this.app.api.tree("archived") : null,
-      // An unknown workspace is a 404; the strip stays empty.
-      workspace ? this.app.api.tabs(workspace).catch(() => null) : null,
-    ]);
-    if (name !== this.app.treeName) return null;
-    // A write that landed while these were in flight holds the newer revision and folds.
-    if (this.app.writing === 0 && seq === this.app.writeSeq) {
-      this.app.revision = tree.revision;
-      this.app.folds.clear();
-    }
-    this.app.tree = shareTree(this.app.tree, tree);
-    if (archivedTree) this.app.archivedTree = shareTree(this.app.archivedTree, archivedTree);
-    if (tabs && workspace === this.app.workspace) this.app.tabs = tabs.view;
-    this.app.rows = navRows(this.app.treeName === "archived" ? this.app.archivedTree : this.app.tree, this.app.folds);
-    return tabs ? { workspace: tabs.view.workspace, writeSeq: seq, navSeq } : null;
   }
 
   /** After each tree: the first one restores the owner's last chat. A chat is marked seen only when
@@ -303,5 +284,125 @@ export class AppNavigation {
     const i = this.app.workspace ? list.indexOf(this.app.workspace) : -1;
     const next = i < 0 ? (delta < 0 ? list.length - 1 : 0) : (i + delta + list.length) % list.length;
     if (list[next] !== this.app.workspace) void this.selectWorkspace(list[next], e);
+  }
+
+  /** Sessions of closed tabs, the last closed at the end, for ⇧⌘T. */
+  closedTabs: string[] = [];
+
+  private stripTabs(): Tab[] {
+    const tabs = this.app.tabs;
+    return tabs && tabs.workspace === this.app.workspace ? tabs.tabs.filter((t) => t.pending === null) : [];
+  }
+
+  /** ⌘1-8 pick a tab by strip order; ⌘9 picks the last. */
+  pickChat(n: number, e?: KeyboardEvent) {
+    const tabs = this.stripTabs();
+    const tab = n === 9 ? tabs.at(-1) : tabs.at(n - 1);
+    if (tab && tab.session !== this.app.openId) this.openChat(tab.session, e);
+  }
+
+  /** ⇧⌘] / ⇧⌘[ step through the tabs, wrapping (PaneSearch.step). */
+  stepChat(delta: number, e?: KeyboardEvent) {
+    const tabs = this.stripTabs();
+    if (!tabs.length) return;
+    const i = tabs.findIndex((t) => t.session === this.app.openId);
+    const next = i < 0 ? (delta < 0 ? tabs.length - 1 : 0) : (i + (delta % tabs.length) + tabs.length) % tabs.length;
+    if (tabs[next].session !== this.app.openId) this.openChat(tabs[next].session, e);
+  }
+
+  /** Records a successful archive beside closed tabs, with the same restore action for Undo. */
+  rememberArchived(sessions: string[]) {
+    this.closedTabs = [...this.closedTabs.filter((session) => !sessions.includes(session)), ...sessions];
+    this.app.notice(sessions.length === 1 ? "Chat archived." : "Chats archived.", false, {
+      label: "Undo", run: () => { for (const session of sessions) this.app.sidebar.unarchive(session); },
+    });
+  }
+
+  /** ⇧⌘T reopens the last closed tab, as a browser does. A chat archived since its tab closed
+   *  is unarchived. With no closed tab, the archived chats list opens. */
+  reopenTab() {
+    const session = this.closedTabs.pop();
+    if (!session) return this.app.life.openClosed();
+    if (this.app.listsChat(session)) return this.openChat(session);
+    this.app.sidebar.unarchive(session);
+  }
+
+  /** ⌃Tab / ⌃⇧Tab go back and forth in the workspace's tab history. Cycling keeps the history
+   *  order, or repeated presses would only toggle two chats. */
+  stepRecent(delta: number, e?: KeyboardEvent) {
+    const strip = this.app.tabs?.workspace === this.app.workspace ? this.app.tabs : null;
+    const key = delta < 0 ? strip?.previousRecent : strip?.nextRecent;
+    const tab = strip?.tabs.find((t) => t.id === key && t.pending === null);
+    if (tab && tab.session !== this.app.openId) this.openChat(tab.session, e, { history: false });
+  }
+
+  /** ⌘W and a tab's ×. Closing the open tab shows the chat the server picks, else the landing.
+   *  While a start or the composer is on screen, ⌘W acts on it, and never on the chat behind it.
+   *  Flow has no tab to close. */
+  closeTab(key?: string): Promise<void> {
+    if (this.app.life.state.confirm) return Promise.resolve();
+    // A start's view draws over a hidden composer, so the start on screen goes first.
+    const start = key ? null : this.app.newChat.shown();
+    if (start) {
+      if (start.error) this.app.newChat.dismiss(start.id);
+      return Promise.resolve();
+    }
+    const composer = key ? null : this.app.newChat.composing();
+    if (composer) {
+      this.app.newChat.close(composer.text);
+      return Promise.resolve();
+    }
+    if (this.app.surface === "flow") return Promise.resolve();
+
+    const workspace = this.app.workspace;
+    const tab = key ? this.stripTabs().find((t) => t.id === key) : undefined;
+    if (key && (!workspace || !tab?.canHide)) return Promise.resolve();
+    return this.queueTabClose(workspace && tab ? { workspace, tab } : undefined);
+  }
+
+  private queueTabClose(explicit?: { workspace: string; tab: Tab }): Promise<void> {
+    const target = explicit ? closeKey(explicit.workspace, explicit.tab.id) : null;
+    if (target && (this.closing === target || this.queuedExplicit.has(target))) return Promise.resolve();
+    if (target) this.queuedExplicit.add(target);
+
+    const run = this.closes.then(() => this.closeTabNow(explicit)).finally(() => {
+      this.closing = null;
+      if (target) this.queuedExplicit.delete(target);
+    });
+    this.closes = run.catch(() => {});
+    return run;
+  }
+
+  private async closeTabNow(explicit?: { workspace: string; tab: Tab }) {
+    // Repeated shortcuts follow the visible tab. An explicit × keeps its own target.
+    if (!explicit && this.app.surface === "flow") return;
+    const workspace = explicit?.workspace ?? this.app.workspace;
+    const strip = this.app.tabs;
+    const tab = strip && strip.workspace === workspace
+      ? strip.tabs.find((t) => t.pending === null && (explicit ? t.id === explicit.tab.id : t.session === this.app.openId))
+      : explicit?.tab;
+    if (!workspace || !tab?.canHide) return;
+    this.closing = closeKey(workspace, tab.id);
+
+    const wasOpen = tab.session === this.app.openId;
+    const seq = wasOpen && this.app.surface !== "flow" ? ++this.app.navSeq : this.app.navSeq;
+    if (!(await this.choose({ op: "close_tab", workspace, chat: tab.id }))) return;
+    this.closedTabs = [...this.closedTabs.filter((s) => s !== tab.session), tab.session];
+    if (!wasOpen) return;
+
+    this.finishTabClose(workspace, tab.session, seq, await readCloseStrip(this.app, workspace));
+  }
+
+  private finishTabClose(workspace: string, session: string, seq: number, next: Tabs | null) {
+    if (this.app.openId !== session || this.app.workspace !== workspace) return;
+    const keepSurface = this.app.surface === "flow";
+    if (seq !== this.app.navSeq && !keepSurface) return;
+    if (next) this.app.tabs = next;
+    if (next?.selectedChat) return this.openChat(next.selectedChat, undefined, { keepSurface });
+
+    if (keepSurface) this.app.replacedBehindFlow ??= session;
+    this.app.panes.leavePanes("");
+    this.app.openId = null;
+    this.app.notify();
   }
 }

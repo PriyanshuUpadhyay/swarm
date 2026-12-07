@@ -2,24 +2,21 @@
 
 import { Api, type RowFrame, type Snapshot } from "./api";
 import { installKeys, Registry } from "./commands";
-import { canBranch, type AgentInput, type Answer, type Prompt } from "./composer";
 import { whenPainted } from "./perf";
 import { focusOpenedChat, keepFocus } from "./focus";
 import { chatFromPath, FLOW_PATH } from "./route";
-import { type Direction, type PaneCell } from "./panes";
+import { type PaneCell } from "./panes";
 import { type HistoryEntry } from "./history";
-import { scopedRowId, type Line } from "./transcript";
 import { Lifecycle } from "./lifecycle";
-import { type CommandList, type SkillPick } from "./slash";
+import { type SkillPick } from "./slash";
 import { Settings } from "./settings";
 import { Skills } from "./skills";
 import { Notices } from "./notices";
 import { Notes } from "./notes";
 import { NewChat } from "./new-chat";
-import { chatRows, type ChoiceOp, type NavRow, type PaletteItem, type Tabs, type TreeName, type TreeView } from "./nav";
+import { chatRows, type NavRow, type Tabs, type TreeName, type TreeView } from "./nav";
 import { type Chat, type Input, type Find, type Strip, type View, type Reader, type Ask, NO_FIND, NO_CELLS } from "./app-types";
 import { AppNavigation } from "./app-navigation";
-import { AppTabs } from "./app-tabs";
 import { AppSidebar } from "./app-sidebar";
 import { AppReader } from "./app-reader";
 import { AppComposer } from "./app-composer";
@@ -30,7 +27,6 @@ import { FlowFeed } from "./flow-feed";
 
 export class App {
   readonly navigation = new AppNavigation(this);
-  readonly tabActions = new AppTabs(this);
   readonly sidebar = new AppSidebar(this);
   readonly reading = new AppReader(this);
   readonly composing = new AppComposer(this);
@@ -115,7 +111,9 @@ export class App {
   visible = new Set<string>();
   cellsMemo: { snapshot: Snapshot | null; openId: string | null; cells: PaneCell[] } | null = null;
   strip: Strip = { cells: NO_CELLS, panes: new Map(), focused: null, zoomed: null, reveal: null, revealSeq: 0 };
-  readers = new Map<string, Reader>();
+  unarchiving = new Set<string>();
+  images = new Map<string, Promise<string>>();
+  readers = new Map<string | undefined, Reader>();
   /** Shows a short message to the owner; the view layer sets it (a toast). */
   notice: (text: string, error?: boolean, action?: { label: string; run: () => void }) => void = () => {};
   /** The server refused the token. */
@@ -164,13 +162,6 @@ export class App {
     };
   }
 
-  // ---- snapshot, tree and tabs ----
-
-  /** Reads the snapshot, tree and tabs again, after a write outside the choices. */
-  refresh(): Promise<void> {
-    return this.navigation.refreshSnapshot();
-  }
-
   shownChat() {
     return this.surface === "chats" ? this.openId : null;
   }
@@ -188,249 +179,5 @@ export class App {
   /** A session's snapshot row and its agents. */
   agentsOf(session: string) {
     return { info: this.snapshot?.sessions.find((s) => s.id === session), agents: this.snapshot?.agents[session] ?? [] };
-  }
-
-  applySnapshot(snap: Snapshot) {
-    return this.streaming.applySnapshot(snap);
-  }
-
-  choose(op: ChoiceOp): Promise<boolean> {
-    return this.navigation.choose(op);
-  }
-
-  toggle(id: string) {
-    return this.sidebar.toggle(id);
-  }
-
-  unarchiving = new Set<string>();
-
-  unarchive(session: string) {
-    return this.sidebar.unarchive(session);
-  }
-
-  clickRow(id: string, pick: "toggle" | "range" | null = null) {
-    return this.sidebar.clickRow(id, pick);
-  }
-
-  pin(workspace: string) {
-    return this.sidebar.pin(workspace);
-  }
-
-  setTreeName(name: TreeName) {
-    return this.sidebar.setTreeName(name);
-  }
-
-  showHome() {
-    return this.navigation.showHome();
-  }
-
-  selectWorkspace(path: string, e?: KeyboardEvent) {
-    return this.navigation.selectWorkspace(path, e);
-  }
-
-  markedChats(): string[] {
-    return this.sidebar.markedChats();
-  }
-
-  clearMarked() {
-    return this.sidebar.clearMarked();
-  }
-
-  leaveChat(session: string) {
-    return this.navigation.leaveChat(session);
-  }
-
-  leaveWorkspace(workspace: string) {
-    return this.navigation.leaveWorkspace(workspace);
-  }
-
-  chatTitle(session: string): string {
-    return this.navigation.chatTitle(session);
-  }
-
-  openBlocked(e?: KeyboardEvent) {
-    return this.actions.openBlocked(e);
-  }
-
-  /** Sessions of closed tabs, the last closed at the end, for ⇧⌘T. */
-  closedTabs: string[] = [];
-
-  openChat(sessionId: string, e?: KeyboardEvent, opts: Parameters<AppNavigation["openChat"]>[2] = {}) {
-    return this.navigation.openChat(sessionId, e, opts);
-  }
-
-  reader(id: string): Reader {
-    return this.reading.reader(id);
-  }
-
-  toggleLine(line: Line, id?: string) {
-    return this.reading.toggleLine(line, id);
-  }
-
-  loadFull(previewId: string, id?: string) {
-    return this.reading.loadFull(previewId, id);
-  }
-
-  images = new Map<string, Promise<string>>();
-
-  imageUrl = (path: string): Promise<string> => this.reading.imageUrl(path);
-
-  fullText(previewId: string, id?: string): Promise<string> {
-    return this.reading.fullText(previewId, id);
-  }
-
-  loadOlder(id?: string) {
-    return this.reading.loadOlder(id);
-  }
-
-  openFind() {
-    return this.reading.openFind();
-  }
-
-  closeFind() {
-    return this.reading.closeFind();
-  }
-
-  setFindQuery(query: string) {
-    return this.reading.setFindQuery(query);
-  }
-
-  stepFind(dir: number) {
-    return this.reading.stepFind(dir);
-  }
-
-  chair(id: string): AgentInput {
-    return this.composing.chair(id);
-  }
-
-  draft(sessionId: string): string {
-    return this.composing.draft(sessionId);
-  }
-
-  draftPicks(sessionId: string): SkillPick[] {
-    return this.composing.draftPicks(sessionId);
-  }
-
-  setDraft(sessionId: string, text: string, picks?: readonly SkillPick[]) {
-    const empty = this.draft(sessionId) === "";
-    this.composing.setDraft(sessionId, text, picks);
-    if (empty !== (text === "")) this.notify();
-  }
-
-  history(sessionId: string): string[] {
-    return this.composing.history(sessionId);
-  }
-
-  stashed(sessionId: string): string {
-    return this.composing.stashed(sessionId);
-  }
-
-  setStash(sessionId: string, text: string) {
-    return this.composing.setStash(sessionId, text);
-  }
-
-  reuse(sessionId: string, text: string) {
-    return this.composing.reuse(sessionId, text);
-  }
-
-  send(sessionId: string, text: string, draftText = text, owner = true): Promise<boolean> {
-    return this.composing.send(sessionId, text, draftText, owner);
-  }
-
-  menuCommands(sessionId: string): Promise<CommandList> {
-    return this.composing.menuCommands(sessionId);
-  }
-
-  menuFiles(sessionId: string): Promise<CommandList> {
-    return this.composing.menuFiles(sessionId);
-  }
-
-  interrupt(sessionId: string) {
-    return this.composing.interrupt(sessionId);
-  }
-
-  answer(sessionId: string, prompt: Prompt, answer: Answer) {
-    return this.composing.answer(sessionId, prompt, answer);
-  }
-
-  dismissBanner(sessionId: string) {
-    return this.composing.dismissBanner(sessionId);
-  }
-
-  pullBack(sessionId: string) {
-    return this.composing.pullBack(sessionId);
-  }
-
-  setPaneVisible(agent: string, visible: boolean) {
-    return this.panes.setPaneVisible(agent, visible);
-  }
-
-  focusPane(agent: string) {
-    return this.panes.focusPane(agent);
-  }
-
-  paneFocused(agent: string | null) {
-    return this.panes.paneFocused(agent);
-  }
-
-  movePaneFocus(direction: Direction): boolean {
-    return this.panes.movePaneFocus(direction);
-  }
-
-  toggleZoom(agent?: string) {
-    return this.panes.toggleZoom(agent);
-  }
-
-  stopPane(agent: string): Promise<void> {
-    return this.panes.stopPane(agent);
-  }
-
-  closePane(agent: string): Promise<void> {
-    return this.panes.closePane(agent);
-  }
-
-  /** Branch from here on a user row of the open chat. */
-  branch(row: string) {
-    if (!this.openId) return;
-    const source = this.reading.open?.rows.find((r) => r.id === row)?.source_session;
-    const scoped = source ? scopedRowId(row) : null;
-    void this.actions.branch(source ?? this.openId, scoped?.local ?? row);
-  }
-
-  canBranchFrom(session: string): boolean {
-    return canBranch(this.composing.chair(session));
-  }
-
-  /** The Esc Esc picker of the open chat's messages to branch from. */
-  setBranchPicker(open: boolean) {
-    return this.actions.setBranchPicker(open);
-  }
-
-  setPalette(open: boolean) {
-    return this.actions.setPalette(open);
-  }
-
-  ask(ask: Ask | null) {
-    return this.actions.ask(ask);
-  }
-
-  renameChat(session: string) {
-    return this.actions.renameChat(session);
-  }
-
-  renameWorkspace(path: string) {
-    return this.actions.renameWorkspace(path);
-  }
-
-  renameProject(path: string, title: string) {
-    return this.actions.renameProject(path, title);
-  }
-
-  paletteItems(): PaletteItem[] {
-    return this.actions.paletteItems();
-  }
-
-  flush() {
-    return this.streaming.flush();
   }
 }

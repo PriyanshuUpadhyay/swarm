@@ -283,7 +283,7 @@ function NewChatComposer({ app, initial, place: firstPlace, text: firstText, run
       <h1 className="text-center font-display text-display font-normal">What should we work on?</h1>
       <div className="grid min-w-0 gap-3">
         <div className="grid gap-2 rounded-2xl border border-border bg-surface p-3 has-[textarea:focus-visible]:ring-2 has-[textarea:focus-visible]:ring-ring">
-          <ImageThumbs paths={imagePaths(text)} load={app.imageUrl} remove={(path) => prompt.change(text.split(path).join("").replace(/  +/g, " "))} />
+          <ImageThumbs paths={imagePaths(text)} load={app.reading.imageUrl} remove={(path) => prompt.change(text.split(path).join("").replace(/  +/g, " "))} />
           <div className="relative grid">
             <textarea
               ref={box}

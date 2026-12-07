@@ -146,7 +146,7 @@ export type View = Pane & {
   strip: Strip;
 };
 
-/** What a transcript's rows call. `App` is the reader of the chair's chat; `App.reader` gives a child's. */
+/** What the rows in a chair or child transcript call. */
 export type Reader = {
   toggleLine(line: Line): void;
   loadFull(previewId: string): Promise<void>;
@@ -154,7 +154,7 @@ export type Reader = {
   /** A pasted image's preview URL, or a local image that a reply names. */
   imageUrl(path: string): Promise<string>;
   loadOlder(): Promise<void>;
-  retryRows?(): Promise<void>;
+  retryRows(): Promise<void>;
   setFindQuery(query: string): void;
   stepFind(dir: number): void;
   closeFind(): void;

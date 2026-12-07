@@ -76,12 +76,12 @@ export function TabStrip({ app }: { app: App }) {
     const start = startOf(tab);
     if (start) return app.newChat.view(start);
     app.newChat.hide();
-    if (tab.session !== openId) app.openChat(tab.session);
+    if (tab.session !== openId) app.navigation.openChat(tab.session);
   };
   const close = (tab: Tab) => {
     const start = startOf(tab);
     if (start) app.newChat.dismiss(start);
-    else void app.tabActions.closeTab(tab.id);
+    else void app.navigation.closeTab(tab.id);
   };
 
   const onClick = (e: MouseEvent) => {
@@ -90,7 +90,7 @@ export function TabStrip({ app }: { app: App }) {
     const action = (e.target as Element).closest("[data-action]")?.getAttribute("data-action");
     if (action === "close") return close(tab);
     show(tab);
-    if (action === "children" && tab.children?.firstBlocked) app.focusPane(tab.children.firstBlocked);
+    if (action === "children" && tab.children?.firstBlocked) app.panes.focusPane(tab.children.firstBlocked);
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -133,7 +133,7 @@ export function TabStrip({ app }: { app: App }) {
       if (!tab || startOf(tab) || !chat || !tabs || tab.id === chat) return;
       e.preventDefault();
       setDropTarget(null);
-      void app.choose({ op: "move_tab", workspace: tabs.workspace, chat, target: tab.id });
+      void app.navigation.choose({ op: "move_tab", workspace: tabs.workspace, chat, target: tab.id });
     },
     onDragLeave: (e: DragEvent) => {
       if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropTarget(null);
@@ -303,14 +303,14 @@ function TabMenu({ app, tabs, scroller }: { app: App; tabs: Tabs | null; scrolle
   );
   return (
     <ContextMenuContent data-testid="tab-menu">
-      <ContextMenuItem onSelect={() => app.renameChat(tab.session)}>
+      <ContextMenuItem onSelect={() => app.actions.renameChat(tab.session)}>
         <PencilIcon /> Rename chat…
       </ContextMenuItem>
       <ContextMenuItem onSelect={() => app.life.openSwitchModel(tab.session)}>Switch model…</ContextMenuItem>
-      <ContextMenuItem disabled={!left} onSelect={() => left && void app.choose({ op: "step_tab", workspace, chat: tab.id, target: left })}>
+      <ContextMenuItem disabled={!left} onSelect={() => left && void app.navigation.choose({ op: "step_tab", workspace, chat: tab.id, target: left })}>
         Move Left
       </ContextMenuItem>
-      <ContextMenuItem disabled={!right} onSelect={() => right && void app.choose({ op: "step_tab", workspace, chat: tab.id, target: right })}>
+      <ContextMenuItem disabled={!right} onSelect={() => right && void app.navigation.choose({ op: "step_tab", workspace, chat: tab.id, target: right })}>
         Move Right
       </ContextMenuItem>
       <ContextMenuItem onSelect={() => void copy(tab.session, "session id")}>
@@ -319,7 +319,7 @@ function TabMenu({ app, tabs, scroller }: { app: App; tabs: Tabs | null; scrolle
       {later("Reveal folder in Finder", "S6")}
       {later("Open in Terminal", "S6")}
       <ContextMenuSeparator />
-      <ContextMenuItem disabled={!tab.canHide} onSelect={() => void app.tabActions.closeTab(tab.id)}>
+      <ContextMenuItem disabled={!tab.canHide} onSelect={() => void app.navigation.closeTab(tab.id)}>
         Close tab
       </ContextMenuItem>
       <ContextMenuItem disabled={!tab.canClose} onSelect={() => void app.life.endChat(tab.session, false)}>

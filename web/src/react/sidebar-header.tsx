@@ -15,7 +15,7 @@ export function SidebarHeader({ app, needsCount }: { app: App; needsCount: numbe
       <div className="flex items-center gap-0.5">
         <Tooltip>
           <TooltipTrigger asChild>
-            <Button variant="ghost" size="sm" className="text-md font-semibold" data-testid="home-button" onClick={() => app.showHome()}>
+            <Button variant="ghost" size="sm" className="text-md font-semibold" data-testid="home-button" onClick={() => app.navigation.showHome()}>
               <Glyph aria-hidden />
               Swarm
             </Button>
@@ -44,7 +44,7 @@ export function SidebarHeader({ app, needsCount }: { app: App; needsCount: numbe
         </Tooltip>
       </div>
       <Button type="button" onClick={() => app.newChat.open()}>New chat</Button>
-      <button type="button" className="search-box" aria-label="Search" onClick={() => app.setPalette(true)}>
+      <button type="button" className="search-box" aria-label="Search" onClick={() => app.actions.setPalette(true)}>
         <SearchIcon />
         <span className="flex-1 text-left">Search…</span>
         <Kbd>⌘K</Kbd>

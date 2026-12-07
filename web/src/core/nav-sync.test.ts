@@ -59,7 +59,7 @@ function harness(options: { tree?: TreeView; tabs?: () => Promise<TabsView>; sna
 describe("sync after a fresh strip read", () => {
   it("opens the selected chat with no sidebar row from a workspace landing without writing choices", async () => {
     const { app, writes } = harness();
-    await app.refresh();
+    await app.navigation.refreshSnapshot();
     expect(app.view.openId).toBe("next");
     expect(writes).toEqual([]);
   });
@@ -68,7 +68,7 @@ describe("sync after a fresh strip read", () => {
     const { app, writes } = harness({ tree: { ...tree, selectedRow: workspace } });
     app.restored = false;
     app.workspace = null;
-    await app.refresh();
+    await app.navigation.refreshSnapshot();
     expect(app.view.workspace).toBe(workspace);
     expect(app.view.openId).toBe("next");
     expect(writes).toEqual([]);
@@ -77,7 +77,7 @@ describe("sync after a fresh strip read", () => {
   it("opens the strip selected chat after the open chat's tab closes elsewhere", async () => {
     const { app, writes } = harness();
     app.openId = "old";
-    await app.refresh();
+    await app.navigation.refreshSnapshot();
     expect(app.view.openId).toBe("next");
     expect(writes).toEqual([]);
   });
@@ -85,20 +85,20 @@ describe("sync after a fresh strip read", () => {
   it.each<Tab["pending"]>([null, "starting", "failed", "closing"])("keeps the open chat when its tab is present with pending %s", async (pending) => {
     const { app } = harness({ tabs: async () => reply(strip([tab("next"), tab("old", pending)])) });
     app.openId = "old";
-    await app.refresh();
+    await app.navigation.refreshSnapshot();
     expect(app.view.openId).toBe("old");
   });
 
   it.each([null, "old"])("keeps open chat %s when the strip has no selected chat", async (open) => {
     const { app } = harness({ tabs: async () => reply(strip([], null)) });
     app.openId = open;
-    await app.refresh();
+    await app.navigation.refreshSnapshot();
     expect(app.view.openId).toBe(open);
   });
 
   it.each([{ name: "an empty strip", tabs: [] }, { name: "a strip with another chat", tabs: [tab("other")] }])("keeps the workspace landing when selectedChat has no tab in $name", async ({ tabs }) => {
     const { app, writes } = harness({ tabs: async () => reply(strip(tabs, "old")) });
-    await app.refresh();
+    await app.navigation.refreshSnapshot();
     expect(app.view.openId).toBeNull();
     expect(writes).toEqual([]);
   });
@@ -106,10 +106,10 @@ describe("sync after a fresh strip read", () => {
   it("does not restore a chat left after archive while a fresh strip still lists it", async () => {
     const { app, writes } = harness({ tabs: async () => reply(strip([tab("old")], "old")) });
     app.openId = "old";
-    app.leaveChat("old");
-    await app.refresh();
+    app.navigation.leaveChat("old");
+    await app.navigation.refreshSnapshot();
     expect(app.view.openId).toBeNull();
-    await app.refresh();
+    await app.navigation.refreshSnapshot();
     expect(app.view.openId).toBeNull();
     expect(writes).toEqual([]);
   });
@@ -117,33 +117,33 @@ describe("sync after a fresh strip read", () => {
   it.each([true, false])("an explicit openChat clears the left chat record with write %s", async (write) => {
     const { app } = harness({ tabs: async () => reply(strip([tab("old")], "old")) });
     app.openId = "old";
-    app.leaveChat("old");
+    app.navigation.leaveChat("old");
     app.snapshot = snapshot;
-    app.openChat("old", undefined, { write });
+    app.navigation.openChat("old", undefined, { write });
     expect(app.view.openId).toBe("old");
     await app.writes;
-    app.openChat("other", undefined, { write: false });
-    await app.refresh();
+    app.navigation.openChat("other", undefined, { write: false });
+    await app.navigation.refreshSnapshot();
     expect(app.view.openId).toBe("old");
   });
 
   it("does not sync the Archived view", async () => {
     const { app } = harness({ tree: { ...tree, view: "archived" } });
     app.treeName = "archived";
-    await app.refresh();
+    await app.navigation.refreshSnapshot();
     expect(app.view.openId).toBeNull();
   });
 
   it("does not use a cached strip when the workspace read fails", async () => {
     const { app } = harness({ tabs: async () => { throw new ApiError(404, "unknown workspace"); } });
     app.tabs = strip();
-    await app.refresh();
+    await app.navigation.refreshSnapshot();
     expect(app.view.openId).toBeNull();
   });
 
   it("does not use a strip for a different workspace", async () => {
     const { app } = harness({ tabs: async () => reply({ ...strip(), workspace: "/r/elsewhere" }) });
-    await app.refresh();
+    await app.navigation.refreshSnapshot();
     expect(app.view.openId).toBeNull();
   });
 
@@ -151,7 +151,7 @@ describe("sync after a fresh strip read", () => {
     const { app } = harness();
     app.workspace = null;
     app.tabs = strip();
-    await app.refresh();
+    await app.navigation.refreshSnapshot();
     expect(app.view.openId).toBeNull();
   });
 
@@ -159,8 +159,8 @@ describe("sync after a fresh strip read", () => {
     const tabs = deferred<TabsView>();
     const { app, writes } = harness({ tabs: () => tabs.promise });
     app.snapshot = snapshot;
-    const refreshing = app.refresh();
-    app.openChat("other", undefined, { write: false });
+    const refreshing = app.navigation.refreshSnapshot();
+    app.navigation.openChat("other", undefined, { write: false });
     tabs.resolve(reply(strip()));
     await refreshing;
     expect(app.view.openId).toBe("other");
@@ -170,8 +170,8 @@ describe("sync after a fresh strip read", () => {
   it("does not sync a read overtaken by a successful choice write", async () => {
     const tabs = deferred<TabsView>();
     const { app } = harness({ tabs: () => tabs.promise });
-    const refreshing = app.refresh();
-    await app.choose({ op: "pin", workspace });
+    const refreshing = app.navigation.refreshSnapshot();
+    await app.navigation.choose({ op: "pin", workspace });
     tabs.resolve(reply(strip()));
     await refreshing;
     expect(app.view.openId).toBeNull();
@@ -180,8 +180,8 @@ describe("sync after a fresh strip read", () => {
   it("does not sync while a choice write is in flight", async () => {
     const choice = deferred<{ revision: string; version: number }>();
     const { app } = harness({ choice: () => choice.promise });
-    const writing = app.choose({ op: "pin", workspace });
-    await app.refresh();
+    const writing = app.navigation.choose({ op: "pin", workspace });
+    await app.navigation.refreshSnapshot();
     expect(app.view.openId).toBeNull();
     choice.resolve({ revision: "rev-2", version: 2 });
     await writing;
@@ -192,9 +192,9 @@ describe("sync after a fresh strip read", () => {
     const view = strip();
     const { app } = harness({ snapshot: () => snap.promise, tabs: async () => reply(view) });
     app.snapshot = snapshot;
-    const refreshing = app.refresh();
+    const refreshing = app.navigation.refreshSnapshot();
     await vi.waitFor(() => expect(app.tabs).toBe(view));
-    app.openChat("other", undefined, { write: false });
+    app.navigation.openChat("other", undefined, { write: false });
     snap.resolve(snapshot);
     await refreshing;
     expect(app.view.openId).toBe("other");
@@ -204,9 +204,9 @@ describe("sync after a fresh strip read", () => {
     const snap = deferred<Snapshot>();
     const view = strip();
     const { app } = harness({ snapshot: () => snap.promise, tabs: async () => reply(view) });
-    const refreshing = app.refresh();
+    const refreshing = app.navigation.refreshSnapshot();
     await vi.waitFor(() => expect(app.tabs).toBe(view));
-    await app.choose({ op: "pin", workspace });
+    await app.navigation.choose({ op: "pin", workspace });
     snap.resolve(snapshot);
     await refreshing;
     expect(app.view.openId).toBeNull();
@@ -216,8 +216,8 @@ describe("sync after a fresh strip read", () => {
     const tabs = deferred<TabsView>();
     const { app } = harness({ tabs: () => tabs.promise });
     app.tabs = strip();
-    const refreshing = app.refresh();
-    app.showHome();
+    const refreshing = app.navigation.refreshSnapshot();
+    app.navigation.showHome();
     tabs.resolve(reply(strip()));
     await refreshing;
     expect(app.view.workspace).toBeNull();

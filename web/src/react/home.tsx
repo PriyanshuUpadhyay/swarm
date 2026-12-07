@@ -97,7 +97,7 @@ export function Home({ app }: { app: App }) {
               key={r.session}
               data-testid="recent-chat"
               title={r.workspacePath}
-              onClick={() => app.openChat(r.session)}
+              onClick={() => app.navigation.openChat(r.session)}
               className="flex min-h-9 items-center gap-3 border-b border-border px-1 py-1.5 text-left hover:bg-hover"
             >
               <span className="grid w-4 place-items-center">{r.status && <StatusGlyph status={r.status} />}</span>
@@ -143,7 +143,7 @@ export function WorkspaceLanding({ app }: { app: App }) {
       {composerInPage(view) && <ComposerPage app={app} />}
       <p className="text-muted-foreground">{view.tabs?.tabs.some((tab) => tab.pending === null) ? "Pick a tab, or start a new chat." : "This workspace has no open chats."}</p>
       {chats.length > 0 && <div className="grid w-full max-w-lg gap-1 px-4" aria-label="Workspace chats">
-        {chats.map((chat) => <button key={chat.session} data-testid="workspace-chat" onClick={() => app.openChat(chat.session)}
+        {chats.map((chat) => <button key={chat.session} data-testid="workspace-chat" onClick={() => app.navigation.openChat(chat.session)}
           className="flex items-center gap-3 rounded px-2 py-2 text-left hover:bg-hover">
           {chat.status && <StatusGlyph status={chat.status} />}<span className="min-w-0 flex-1 truncate">{chat.title}</span>
           <span className="text-xs text-muted-foreground">{chat.age}</span>
@@ -159,7 +159,7 @@ export function WorkspaceLanding({ app }: { app: App }) {
 export function AskDialog({ app }: { app: App }) {
   const ask = useSyncExternalStore(app.subscribe, () => app.view.asking);
   return (
-    <Dialog open={ask !== null} onOpenChange={(o) => !o && app.ask(null)}>
+    <Dialog open={ask !== null} onOpenChange={(o) => !o && app.actions.ask(null)}>
       {ask && (
         <DialogContent className="w-[min(400px,calc(100vw-32px))] p-4" aria-describedby={undefined}>
           <AskBody app={app} key={ask.title + ask.value} />
@@ -174,7 +174,7 @@ function AskBody({ app }: { app: App }) {
   const [name, setName] = useState(ask.value);
   // An empty rename clears the saved name.
   const save = () => {
-    app.ask(null);
+    app.actions.ask(null);
     if (name.trim() !== ask.value.trim()) ask.save(name.trim());
   };
   return (
@@ -195,7 +195,7 @@ function AskBody({ app }: { app: App }) {
         onFocus={(e) => e.target.select()}
       />
       <div className="flex justify-end gap-2">
-        <Button type="button" variant="ghost" size="sm" onClick={() => app.ask(null)}>
+        <Button type="button" variant="ghost" size="sm" onClick={() => app.actions.ask(null)}>
           Cancel
         </Button>
         <Button type="submit" size="sm" data-testid="ask-save">

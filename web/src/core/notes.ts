@@ -218,7 +218,7 @@ export class Notes {
 
   /** True when the chat's message box holds text, so a move of the notes asks first. */
   boxHasText(chat: string): boolean {
-    return this.app.draft(chat).trim() !== "";
+    return this.app.composing.draft(chat).trim() !== "";
   }
 
   /** Puts every note of the chat in its message box as one message, and ends annotate mode. The
@@ -227,7 +227,7 @@ export class Notes {
     const notes = this.list(chat);
     if (!notes.length) return;
     const text = noteMessage(notes);
-    const draft = this.app.draft(chat);
+    const draft = this.app.composing.draft(chat);
     if (how === "append" && draft.trim()) this.app.composing.replaceDraft(chat, `${draft.trimEnd()}\n\n${text}`);
     else this.app.composing.reuse(chat, text);
     this.app.panes.revealChat();

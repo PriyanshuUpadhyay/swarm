@@ -17,8 +17,8 @@ const shown = (h: ReturnType<typeof findHarness>) =>
 async function search(query: string) {
   const h = findHarness();
   await h.open();
-  h.app.openFind();
-  h.app.setFindQuery(query);
+  h.app.reading.openFind();
+  h.app.reading.setFindQuery(query);
   return h;
 }
 
@@ -33,7 +33,7 @@ describe("find waits for the server", () => {
   it("drops the answer of an older query and keeps the newest", async () => {
     const h = await search("parser");
     expect(await waitFor(() => !!h.sent("parser")), "the first query is sent").toBe(true);
-    h.app.setFindQuery("read");
+    h.app.reading.setFindQuery("read");
     expect(await waitFor(() => !!h.sent("read")), "the second query is sent").toBe(true);
     h.sent("read")!.answer(matchesReply(HAND_READ));
     expect(await waitFor(() => h.app.view.find.matches.length === 1), "the newest answer is applied").toBe(true);

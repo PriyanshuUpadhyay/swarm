@@ -13,8 +13,10 @@ function fakeApp(ids: string[], later: string[] = []) {
   let listed = ids;
   const app = {
     chatIds: () => listed,
-    navigation: { refreshSnapshot: async () => (calls.push("refresh"), (listed = [...ids, ...later])) },
-    openChat: (id: string) => calls.push(`open ${id}`),
+    navigation: {
+      refreshSnapshot: async () => (calls.push("refresh"), (listed = [...ids, ...later])),
+      openChat: (id: string) => calls.push(`open ${id}`),
+    },
   };
   return { stream: new AppStream(app as unknown as App), calls };
 }

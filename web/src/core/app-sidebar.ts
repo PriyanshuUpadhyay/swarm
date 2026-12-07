@@ -69,7 +69,7 @@ export class AppSidebar {
     this.app.unarchiving.add(session);
     this.app.life
       .reopen(session)
-      .then(() => { this.app.closedTabs = this.app.closedTabs.filter((id) => id !== session); })
+      .then(() => { this.app.navigation.closedTabs = this.app.navigation.closedTabs.filter((id) => id !== session); })
       .catch((err) => this.app.notice(`Unarchive failed: ${message(err)}`, true))
       .finally(() => this.app.unarchiving.delete(session));
   }

@@ -49,7 +49,7 @@ export async function archiveWorkspace(a: WorkspaceActions, workspace: string) {
     action: "Archive Workspace",
     run: async () => {
       await run();
-      a.app.leaveWorkspace(workspace);
+      a.app.navigation.leaveWorkspace(workspace);
     },
   });
 }
@@ -70,7 +70,7 @@ export async function deleteWorkspace(a: WorkspaceActions, workspace: string) {
     cancelFirst: true,
     run: async () => {
       await a.api.post("/api/workspace/delete", { workspace });
-      a.app.leaveWorkspace(workspace);
+      a.app.navigation.leaveWorkspace(workspace);
     },
   });
 }

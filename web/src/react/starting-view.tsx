@@ -61,7 +61,7 @@ function NextMessage({ app, start }: { app: App; start: Starting }) {
 
   return (
     <div className="grid gap-1.5">
-      <ImageThumbs paths={imagePaths(start.draft)} load={app.imageUrl} remove={(path) => box.change(start.draft.split(path).join("").replace(/  +/g, " "))} />
+      <ImageThumbs paths={imagePaths(start.draft)} load={app.reading.imageUrl} remove={(path) => box.change(start.draft.split(path).join("").replace(/  +/g, " "))} />
       <textarea
         rows={3}
         aria-label="Next message"

@@ -42,7 +42,7 @@ async function harness(reply: (body: Op) => Promise<Response> = async () => Resp
   const app = {
     api, view: { workspace: "A", openId: "chat" },
     subscribe: (fn: () => void) => { callbacks.push(fn); return () => {}; },
-    chair: () => ({ disabled: null }), send: vi.fn(async (..._args: unknown[]) => true), notice: vi.fn(),
+    composing: { chair: () => ({ disabled: null }), send: vi.fn(async (..._args: unknown[]) => true) }, notice: vi.fn(),
   };
   const changes = new Changes(app as unknown as App);
   changes.show("changes");
@@ -102,13 +102,13 @@ describe("diff clients and draft state", () => {
     // The fixed two-comment reply differs from the local one-draft formatter.
     const { changes, app, posts } = await harness(async (body) => Response.json(body.op === "message" ? { message: hand.message } : range));
     await changes.addComment(4, 4, editor.text);
-    app.send.mockImplementation(() => sent.promise);
+    app.composing.send.mockImplementation(() => sent.promise);
     const pending = changes.sendComments();
     await drain();
     await changes.addComment(4, 4, "New draft");
     sent.resolve(true);
     await pending;
-    expect({ messagePosts: posts.filter((p) => p.body.op === "message"), sends: app.send.mock.calls, comments: changes.view.comments.map(draft), sending: changes.view.sending }).toEqual({ messagePosts: [{ method: "POST", path: "/api/changes/comment-range", body: { op: "message", comments: [hand.comments[0]] } }], sends: [["chat", hand.message, hand.message, false]], comments: [{ ...hand.comments[0], text: "New draft" }], sending: false });
+    expect({ messagePosts: posts.filter((p) => p.body.op === "message"), sends: app.composing.send.mock.calls, comments: changes.view.comments.map(draft), sending: changes.view.sending }).toEqual({ messagePosts: [{ method: "POST", path: "/api/changes/comment-range", body: { op: "message", comments: [hand.comments[0]] } }], sends: [["chat", hand.message, hand.message, false]], comments: [{ ...hand.comments[0], text: "New draft" }], sending: false });
   });
 
   it("keeps drafts and clears sending after a send failure or a changed destination", async () => {
@@ -121,14 +121,14 @@ describe("diff clients and draft state", () => {
         return kind === "destination" ? wait.promise : Response.json({ message: hand.message });
       });
       await changes.addComment(4, 4, editor.text);
-      if (kind === "send-false") app.send.mockResolvedValue(false);
-      if (kind === "send-throw") app.send.mockRejectedValue(new Error("offline"));
+      if (kind === "send-false") app.composing.send.mockResolvedValue(false);
+      if (kind === "send-throw") app.composing.send.mockRejectedValue(new Error("offline"));
       app.notice.mockClear();
       const pending = changes.sendComments();
       if (kind === "destination") { app.view.openId = "other-chat"; wait.resolve(Response.json({ message: hand.message })); }
       let rejected = false;
       try { await pending; } catch { rejected = true; }
-      got.push({ kind, comments: changes.view.comments.map(draft), sending: changes.view.sending, rejected, sent: app.send.mock.calls.length > 0, noticed: app.notice.mock.calls.length > 0 });
+      got.push({ kind, comments: changes.view.comments.map(draft), sending: changes.view.sending, rejected, sent: app.composing.send.mock.calls.length > 0, noticed: app.notice.mock.calls.length > 0 });
     }
     expect(got).toEqual(cases.map((kind) => ({ kind, comments: [hand.comments[0]], sending: false, rejected: false, sent: kind.startsWith("send-"), noticed: kind !== "destination" })));
   });

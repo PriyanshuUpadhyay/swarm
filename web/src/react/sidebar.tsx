@@ -45,11 +45,11 @@ function WorkspaceList({ app }: { app: App }) {
     const row = el && rows.find((r) => r.id === el.dataset.id);
     if (!row) return;
     const action = (e.target as Element).closest("[data-action]")?.getAttribute("data-action");
-    if (action === "toggle") app.toggle(row.id);
-    else if (action === "unarchive") app.unarchive(archivedSession(row.id));
+    if (action === "toggle") app.sidebar.toggle(row.id);
+    else if (action === "unarchive") app.sidebar.unarchive(archivedSession(row.id));
     else if (action === "new-chat" && row.row) app.newChat.open(row.row.id);
     else if (action === "new-chat-project") app.newChat.open(row.section.path ?? undefined);
-    else app.clickRow(row.id, e.metaKey || e.ctrlKey ? "toggle" : e.shiftKey ? "range" : null);
+    else app.sidebar.clickRow(row.id, e.metaKey || e.ctrlKey ? "toggle" : e.shiftKey ? "range" : null);
   };
 
 
@@ -90,7 +90,7 @@ function WorkspaceList({ app }: { app: App }) {
         </div>
       )}
       <div className="flex shrink-0 flex-wrap items-center gap-x-1 border-t border-border px-2 py-1.5">
-        <Button variant="ghost" size="sm" data-testid="archive-toggle" onClick={() => app.setTreeName(archive ? "workspaces" : "archived")}>
+        <Button variant="ghost" size="sm" data-testid="archive-toggle" onClick={() => app.sidebar.setTreeName(archive ? "workspaces" : "archived")}>
           <ArchiveRestoreIcon />
           {archive ? "Back to chats" : "Archive"}
           {!archive && tree?.archivedStatus && <StatusGlyph status={tree.archivedStatus} />}

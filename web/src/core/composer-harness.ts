@@ -1,5 +1,5 @@
 // The composer tests' app harness, shared by composer.test.ts and composer-queue.test.ts.
-import { ApiError, type Agent, type Api, type Row, type RowPage, type Snapshot } from "./api";
+import { ApiError, type Agent, type Api, type Row, type RowPage } from "./api";
 import { App } from "./app";
 import { chair, session } from "./chat-fixtures";
 
@@ -18,7 +18,7 @@ export function harness(fail?: (path: string) => string | null, reply: (path: st
   const api = { rows: async () => page, action: post, post } as unknown as Api;
   const app = new App(api);
   const snapshot = (agent: Partial<Agent> = {}, children: Agent[] = []) =>
-    (app as unknown as { applySnapshot(s: Snapshot): void }).applySnapshot({ version: 1, sessions: [session()], agents: { chat: [chair(agent), ...children] } });
+    app.streaming.applySnapshot({ version: 1, sessions: [session()], agents: { chat: [chair(agent), ...children] } });
   return { app, posts, snapshot };
 }
 

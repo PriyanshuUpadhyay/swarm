@@ -35,7 +35,7 @@ export function BranchPicker({ app }: { app: App }) {
   return (
     <CommandDialog
       open={open}
-      onOpenChange={(o) => app.setBranchPicker(o)}
+      onOpenChange={(o) => app.actions.setBranchPicker(o)}
       onCloseAutoFocus={(e) => {
         // Esc gives the keys back to the text box, not to the page behind the dialog. A picked row
         // opens the Branch dialog, which keeps the keys until it is gone.
@@ -67,7 +67,7 @@ export function BranchPicker({ app }: { app: App }) {
             {list.state === "ready" && <CommandEmpty>No messages</CommandEmpty>}
             {list.state === "ready" &&
               list.messages.map((m) => (
-                <CommandItem key={m.row} value={m.row} keywords={[m.text]} onSelect={() => app.branch(m.row)}>
+                <CommandItem key={m.row} value={m.row} keywords={[m.text]} onSelect={() => app.actions.branchFrom(m.row)}>
                   <span className="truncate">{m.text.replace(/\s+/g, " ")}</span>
                 </CommandItem>
               ))}
@@ -83,7 +83,7 @@ export function BranchPicker({ app }: { app: App }) {
 export function Palette({ app }: { app: App }) {
   const open = useSyncExternalStore(app.subscribe, () => app.view.paletteOpen);
   return (
-    <CommandDialog open={open} onOpenChange={(o) => app.setPalette(o)}>
+    <CommandDialog open={open} onOpenChange={(o) => app.actions.setPalette(o)}>
       {open && <PaletteBody app={app} />}
     </CommandDialog>
   );
@@ -95,11 +95,11 @@ function PaletteBody({ app }: { app: App }) {
   const snapshot = useSyncExternalStore(app.subscribe, () => app.snapshot);
   const openId = useSyncExternalStore(app.subscribe, () => app.view.openId);
   const [query, setQuery] = useState("");
-  const items = useMemo(() => app.paletteItems(), [app, tree, snapshot, openId]);
+  const items = useMemo(() => app.actions.paletteItems(), [app, tree, snapshot, openId]);
   const sections = paletteSections(items, query);
   const run = (item: PaletteItem) => {
     if (item.disabledReason) return;
-    app.setPalette(false);
+    app.actions.setPalette(false);
     item.run();
   };
   return (

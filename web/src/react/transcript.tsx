@@ -27,7 +27,7 @@ export function ChatView({ app }: { app: App }) {
   const view = useSyncExternalStore(app.subscribe, () => app.view);
   return (
     <>
-      <Transcript app={app} view={view} empty={view.openId ? "No messages yet. Send the first one below." : undefined} />
+      <Transcript app={app.reading.reader()} view={view} empty={view.openId ? "No messages yet. Send the first one below." : undefined} />
       {view.composer && <ChatInput app={app} composer={view.composer} />}
     </>
   );
@@ -37,7 +37,7 @@ export function ChatView({ app }: { app: App }) {
 export function PaneBody({ app, pane, empty }: { app: App; pane: Pane; empty: string }) {
   return (
     <>
-      <Transcript app={app.reader(pane.id)} view={pane} testid="pane-transcript" empty={empty} />
+      <Transcript app={app.reading.reader(pane.id)} view={pane} testid="pane-transcript" empty={empty} />
       {pane.composer && <ChatInput app={app} composer={pane.composer} />}
     </>
   );
@@ -213,7 +213,7 @@ function Transcript({ app, view, testid = "transcript", empty }: { app: Reader; 
             {chatState === "error" && (
               <ChatState icon={<TriangleAlertIcon className="size-5 text-failed" />} title="Could not load this chat">
                 <span className="font-mono text-xs break-all">{view.chatError}</span>
-                <button type="button" className="t-link" onClick={() => void (testid === "transcript" ? (app as App).reading.retryRows() : app.retryRows?.())}>Retry</button>
+                <button type="button" className="t-link" onClick={() => void app.retryRows()}>Retry</button>
               </ChatState>
             )}
             {chatState === "ready" && (

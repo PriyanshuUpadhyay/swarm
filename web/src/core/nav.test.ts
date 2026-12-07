@@ -124,14 +124,14 @@ describe("owner choices", () => {
     const app = new App(api);
     const notices: string[] = [];
     app.notice = (text) => notices.push(text);
-    return { app, writes, notices, load: () => app.refresh(), reads: () => treeReads };
+    return { app, writes, notices, load: () => app.navigation.refreshSnapshot(), reads: () => treeReads };
   }
 
   it("writes one at a time, each on the revision the last write returned", async () => {
     const { app, writes, load } = harness();
     await load();
-    const a = app.choose({ op: "pin", workspace: "/r/app" });
-    const b = app.choose({ op: "collapse", id: "pinned" });
+    const a = app.navigation.choose({ op: "pin", workspace: "/r/app" });
+    const b = app.navigation.choose({ op: "collapse", id: "pinned" });
     expect(await Promise.all([a, b])).toEqual([true, true]);
     expect(writes).toEqual([
       { revision: "rev-1", op: "pin" },
@@ -144,7 +144,7 @@ describe("owner choices", () => {
     await load();
     const before = reads();
     const header = app.view.rows.find((r) => r.id === "pinned")!;
-    app.toggle(header.id);
+    app.sidebar.toggle(header.id);
     expect(app.view.rows.find((r) => r.id === "pinned")!.expanded).toBe(false);
     expect(app.view.rows.map((r) => r.id)).not.toContain("/r/web");
     await new Promise((r) => setTimeout(r, 10));
@@ -174,7 +174,7 @@ describe("a new chat", () => {
     } as unknown as Api;
     const app = new App(api);
     app.notice = () => {};
-    await app.refresh();
+    await app.navigation.refreshSnapshot();
     await app.actions.startChat("/r/app");
     await app.newChat.onFrame("chat-start", { start: "s1", step: "done", state: "completed", session: "new" });
     expect(reads).toBeGreaterThan(2);
@@ -202,23 +202,23 @@ describe("a chat started from the tab strip", () => {
     } as unknown as Api;
     const app = new App(api);
     app.notice = () => {};
-    await app.refresh();
+    await app.navigation.refreshSnapshot();
     await app.actions.startChat("/r/app");
     await app.newChat.onFrame("chat-start", { start: "s1", step: "done", state: "completed", session: "new" });
     expect(writes.find((w) => w.op === "open_tab")).toEqual({ op: "open_tab", workspace: "/r/app", chat: "new" });
-    await app.refresh();
-    await app.tabActions.closeTab("new");
+    await app.navigation.refreshSnapshot();
+    await app.navigation.closeTab("new");
     await new Promise((r) => setTimeout(r, 0));
     expect(actions).toEqual([]);
     expect(writes.find((w) => w.op === "close_tab")).toMatchObject({ chat: "new" });
 
     // ⇧⌘T brings the closed tab back. The chat is still listed here, so it only opens.
     writes.length = 0;
-    app.tabActions.reopenTab();
+    app.navigation.reopenTab();
     await new Promise((r) => setTimeout(r, 0));
     expect(writes.find((w) => w.op === "open_tab")).toMatchObject({ chat: "new" });
     // With no closed tab left, the archived list opens.
-    app.tabActions.reopenTab();
+    app.navigation.reopenTab();
     expect(app.life.state.closed).toBe(true);
   });
 });
@@ -232,20 +232,20 @@ describe("picked chats", () => {
       action: async (path: string, body: unknown) => void actions.push({ path, body }),
     } as unknown as Api;
     const app = new App(api);
-    await app.refresh();
+    await app.navigation.refreshSnapshot();
 
-    app.clickRow("chat:site", "toggle");
-    app.clickRow("chat:docs", "range");
-    expect(app.markedChats()).toEqual(["site", "fix", "docs"]);
-    app.clickRow("chat:fix", "toggle");
-    app.clickRow("/r/app", "toggle");
-    expect(app.markedChats()).toEqual(["site", "docs"]);
+    app.sidebar.clickRow("chat:site", "toggle");
+    app.sidebar.clickRow("chat:docs", "range");
+    expect(app.sidebar.markedChats()).toEqual(["site", "fix", "docs"]);
+    app.sidebar.clickRow("chat:fix", "toggle");
+    app.sidebar.clickRow("/r/app", "toggle");
+    expect(app.sidebar.markedChats()).toEqual(["site", "docs"]);
     expect(app.view.openId).toBeNull();
 
-    app.life.endChats(app.markedChats(), true);
+    app.life.endChats(app.sidebar.markedChats(), true);
     await new Promise((r) => setTimeout(r, 0));
     expect(actions).toEqual([{ path: "/api/sessions/archive", body: { ids: ["site", "docs"] } }]);
-    app.clearMarked();
+    app.sidebar.clearMarked();
     expect(app.view.marked.size).toBe(0);
   });
 
@@ -257,23 +257,23 @@ describe("picked chats", () => {
       action: async () => {},
     } as unknown as Api;
     const app = new App(api);
-    const refresh = () => app.refresh();
+    const refresh = () => app.navigation.refreshSnapshot();
     await refresh();
 
-    app.clickRow("chat:fix", "toggle");
-    app.clickRow("chat:docs", "toggle");
+    app.sidebar.clickRow("chat:fix", "toggle");
+    app.sidebar.clickRow("chat:docs", "toggle");
     // docs is archived: the next tree lists fix only, and the selected row resets to the header.
     current = tree([section("pinned", "pinned", [web, webChat]), section("/r/app", "project", [appMain, fixRows, fixChild, appFeature])]);
     await refresh();
     expect([...app.view.marked]).toEqual(["chat:fix"]);
     current = sample;
     await refresh();
-    expect(app.markedChats()).toEqual(["fix"]);
+    expect(app.sidebar.markedChats()).toEqual(["fix"]);
 
-    app.clearMarked();
-    app.clickRow("pinned");
-    app.clickRow("chat:docs", "range");
-    expect(app.markedChats()).toEqual(["docs"]);
+    app.sidebar.clearMarked();
+    app.sidebar.clickRow("pinned");
+    app.sidebar.clickRow("chat:docs", "range");
+    expect(app.sidebar.markedChats()).toEqual(["docs"]);
   });
 });
 

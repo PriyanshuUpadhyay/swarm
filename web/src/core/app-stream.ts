@@ -232,7 +232,7 @@ export class AppStream {
   /** ADR 0102: a notice click opens its chat. A chat newer than the snapshot is read first. */
   async show(session: string) {
     if (!this.app.chatIds().includes(session)) await this.app.navigation.refreshSnapshot();
-    if (this.app.chatIds().includes(session)) this.app.openChat(session);
+    if (this.app.chatIds().includes(session)) this.app.navigation.openChat(session);
   }
 
   /** Applies all buffered row frames once per animation frame. Only the open chat renders. */

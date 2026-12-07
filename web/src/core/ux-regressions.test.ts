@@ -27,7 +27,7 @@ function changeHarness(reply?: (url: string) => Promise<Response>) {
     if (url === "/api/changes/comment-range") return Response.json({ lines: "line 1", quoted: ["+new"] });
     return reply?.(url) ?? Response.json(url.startsWith("/api/changes/diff") ? { ...file, patch, display: { lines: [{ kind: "hunk", text: "@@ -1 +1 @@" }, { kind: "del", text: "old", old: 1, quote: "-old" }, { kind: "add", text: "new", new: 1, quote: "+new" }] } } : url.startsWith("/api/pr") ? { pullRequest: null, checks: [] } : list);
   }) as typeof fetch);
-  const app = { view: { workspace: "A", openId: "chat" }, api, subscribe: (fn: () => void) => callbacks.push(fn), chair: () => ({ disabled: null }), send: async () => true, notice: () => {} };
+  const app = { view: { workspace: "A", openId: "chat" }, api, subscribe: (fn: () => void) => callbacks.push(fn), composing: { chair: () => ({ disabled: null }), send: async () => true }, notice: () => {} };
   const changes = new Changes(app as unknown as App);
   return { app, changes, workspace: (id: string) => { app.view.workspace = id; callbacks.forEach((fn) => fn()); } };
 }
@@ -42,16 +42,16 @@ describe("chat UX regressions", () => {
     Object.assign(chat, { state: "ready", older: 10 });
     let noticed = false;
     app.subscribe(() => { if (chat.loadingOlder) noticed = true; });
-    const loading = app.loadOlder();
+    const loading = app.reading.loadOlder();
     expect(noticed).toBe(true);
     slow.resolve(page());
     await loading;
     chat.older = 10;
     app.api.rows = async () => { throw new Error("offline"); };
-    await app.loadOlder();
+    await app.reading.loadOlder();
     expect(app.view.chatError).toContain("offline");
     app.api.rows = async () => page();
-    await app.loadOlder();
+    await app.reading.loadOlder();
     expect(app.view.chatError).toBeNull();
   });
 
@@ -100,7 +100,7 @@ describe("chat UX regressions", () => {
     const sync = vi.spyOn(app.streaming, "syncSubscriptions");
     // makeView normally prunes panes absent from the snapshot; inspect state before that render.
     vi.spyOn(app, "notify").mockImplementation(() => {});
-    app.focusPane("second");
+    app.panes.focusPane("second");
     expect(app.pane.zoomed).toBe("second");
     expect(sync).toHaveBeenCalled();
   });

@@ -1,6 +1,6 @@
 
 
-import type { Usage } from "./composer";
+import { canBranch, type Usage } from "./composer";
 import { FoldChoices, LIVE_THOUGHT, cut, lines, mergeRows, noteBody, noteDisplay, noteFind, noteImages, notePatch, partsOf, sourceLocator, wantsLayout, type Line } from "./transcript";
 import { ApiError, hasLinkedHistory, type Row, type RowPage } from "./api";
 import { TAIL, LRU_SIZE, type FullText, type Chat, type Find, type Reader, paneId } from "./app-types";
@@ -158,8 +158,8 @@ export class AppReader {
     return id === undefined ? this.open : this.app.chats.get(id);
   }
 
-  /** The transcript calls of one child's chat. */
-  reader(id: string): Reader {
+  /** Transcript calls for a child when `id` is set, or for the open chair. */
+  reader(id?: string): Reader {
     let r = this.app.readers.get(id);
     if (!r) {
       r = {
@@ -169,6 +169,10 @@ export class AppReader {
         imageUrl: this.imageUrl,
         loadOlder: () => this.loadOlder(id),
         retryRows: () => this.retryRows(id),
+        ...(id === undefined ? {
+          canBranchFrom: (session) => canBranch(this.app.composing.chair(session)),
+          branch: (row) => this.app.actions.branchFrom(row),
+        } : {}),
         setFindQuery: (query) => this.setFindQuery(query),
         stepFind: (dir) => this.stepFind(dir),
         closeFind: () => this.closeFind(),

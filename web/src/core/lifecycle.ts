@@ -96,7 +96,7 @@ export class Lifecycle {
         }
       }
       this.set({ project: null, importChoice: null });
-      await this.app.refresh();
+      await this.app.navigation.refreshSnapshot();
       return null;
     } catch (err) {
       if (mode === "create" && err instanceof ApiError && err.status === 409) this.set({ existing: path });
@@ -118,7 +118,7 @@ export class Lifecycle {
   }
 
   async saveSetupScript(project: string, script: string): Promise<boolean> {
-    const saved = await this.app.choose({ op: "setup_script", project, setup_script: script });
+    const saved = await this.app.navigation.choose({ op: "setup_script", project, setup_script: script });
     if (saved && this.state.setupScript?.project === project) this.set({ setupScript: null });
     return saved;
   }
@@ -184,8 +184,8 @@ export class Lifecycle {
       }
       if (archive) {
         await this.api.action("/api/sessions/archive", { ids: sessions });
-        this.app.tabActions.rememberArchived(sessions);
-        for (const session of sessions) this.app.leaveChat(session);
+        this.app.navigation.rememberArchived(sessions);
+        for (const session of sessions) this.app.navigation.leaveChat(session);
       }
     };
 
@@ -194,12 +194,12 @@ export class Lifecycle {
     if (!agents) return this.runAction(run);
     // An agent whose turn is over still has an open pane; only a working or blocked one is "running".
     const busy = sessions.flatMap((s) => this.app.agentsOf(s).agents).filter((a) => a.alive && (a.state === "working" || a.state === "blocked")).length;
-    return this.ask({ ...endConfirm(sessions.length, this.app.chatTitle(sessions[0]), archive, agents, busy), run });
+    return this.ask({ ...endConfirm(sessions.length, this.app.navigation.chatTitle(sessions[0]), archive, agents, busy), run });
   }
 
   openSwitchModel(session: string, limitPicker?: LimitPicker) {
     // The run chip's popover lives in the open chat's composer.
-    if (this.app.openId !== session) this.app.openChat(session);
+    if (this.app.openId !== session) this.app.navigation.openChat(session);
     // A settled switch's result stays only until its chat's popover opens again.
     const { [session]: h, ...rest } = this.state.handoffs;
     this.set({ switchModel: session, limitPicker, handoffs: h && !isSettled(h.phase) ? this.state.handoffs : rest });
@@ -310,10 +310,10 @@ export class Lifecycle {
 
       const { [old]: _, ...rest } = this.state.handoffs;
       this.set({ handoffs: rest, ...(this.state.switchModel === old ? { switchModel: null } : {}) });
-      await this.app.refresh();
+      await this.app.navigation.refreshSnapshot();
       // The owner may have left the chat during the handoff or the refresh.
       if (this.state.switchModel === null && this.app.openId === old) {
-        this.app.openChat(done.session, undefined, { keepSurface: true });
+        this.app.navigation.openChat(done.session, undefined, { keepSurface: true });
       }
       return true;
     } catch (err) {
@@ -356,7 +356,7 @@ export class Lifecycle {
           ...(run?.account ? { account: run.account } : {}),
         });
 
-        await this.app.refresh();
+        await this.app.navigation.refreshSnapshot();
       }
 
       this.clearRunPick("endedRun", session);
@@ -417,13 +417,13 @@ export class Lifecycle {
     // The server's tree shows the chat again about a second later. A chat from another adapter
     // loses its import when archived (ADR 0085), so import it again.
     for (let i = 0; i < 20; i++) {
-      await this.app.refresh();
+      await this.app.navigation.refreshSnapshot();
       if (this.app.listsChat(session)) break;
       const imported = (await this.importableChats()).find((c) => c.id === session);
       if (imported) return this.importChat(imported);
       await sleep(250);
     }
-    this.app.openChat(session);
+    this.app.navigation.openChat(session);
   }
 
   // ---- Import chats ----
@@ -439,10 +439,10 @@ export class Lifecycle {
   /** Lists a chat from another adapter in the sidebar, then opens it. A refused write shows its
    *  notice and keeps the dialog. */
   async importChat(chat: ImportableChat) {
-    if (!(await this.app.choose({ op: "import_chat", workspace: chat.workspace, chat: chat.id }))) return;
+    if (!(await this.app.navigation.choose({ op: "import_chat", workspace: chat.workspace, chat: chat.id }))) return;
     this.set({ imports: false });
-    await this.app.refresh();
-    this.app.openChat(chat.id);
+    await this.app.navigation.refreshSnapshot();
+    this.app.navigation.openChat(chat.id);
   }
 
   // ---- confirm ----
@@ -469,7 +469,7 @@ export class Lifecycle {
       this.set({ confirm: null });
       this.confirmDone = null;
     }
-    await this.app.refresh();
+    await this.app.navigation.refreshSnapshot();
     done?.();
     return null;
   }
@@ -481,8 +481,8 @@ export class Lifecycle {
     } catch (err) {
       return this.app.notice(message(err), true);
     }
-    if (leaveChat) this.app.leaveChat(leaveChat);
-    if (leaveWorkspace) this.app.leaveWorkspace(leaveWorkspace);
-    await this.app.refresh();
+    if (leaveChat) this.app.navigation.leaveChat(leaveChat);
+    if (leaveWorkspace) this.app.navigation.leaveWorkspace(leaveWorkspace);
+    await this.app.navigation.refreshSnapshot();
   }
 }

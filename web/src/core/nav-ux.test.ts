@@ -61,7 +61,7 @@ describe("navigation UX", () => {
     app.workspace = "/other";
     const choose = vi.spyOn(app.navigation, "choose").mockResolvedValue(true);
 
-    app.openChat("two");
+    app.navigation.openChat("two");
 
     expect({ selected: app.selected, expansion: choose.mock.calls.find(([op]) => op.op === "expand")?.[0] })
       .toEqual({ selected: project.id, expansion: { op: "expand", id: project.collapseId } });
@@ -70,7 +70,7 @@ describe("navigation UX", () => {
     const app = harness();
     app.restored = true;
     app.sidebar.setTreeName("archived");
-    await app.refresh();
+    await app.navigation.refreshSnapshot();
     expect(app.tree?.view).toBe("workspaces");
     expect(app.rows).toEqual([]);
     expect(paletteSources(app.tree, app.snapshot)).toHaveLength(1);
@@ -106,8 +106,8 @@ describe("navigation UX", () => {
   });
   it("disables palette actions whose command cannot run and checks again on execution", () => {
     const app = harness();
-    app.setPalette(true);
-    const find = app.paletteItems().find((item) => item.id === "action:find.open")!;
+    app.actions.setPalette(true);
+    const find = app.actions.paletteItems().find((item) => item.id === "action:find.open")!;
     expect(find.disabledReason).toBeTruthy();
     app.reading.openFind = vi.fn();
     find.run();
@@ -115,7 +115,7 @@ describe("navigation UX", () => {
   });
   it("lists shortcut commands in the palette", () => {
     const app = harness();
-    const items = app.paletteItems();
+    const items = app.actions.paletteItems();
     expect(items.find((item) => item.id === "action:recent.closed")?.shortcut).toBe("Shift+Meta+T");
     expect(app.registry.list().find((item) => item.id === "chat.9")?.chord).toBe("Meta+9");
   });

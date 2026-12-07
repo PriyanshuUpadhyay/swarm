@@ -25,7 +25,7 @@ export function ChatInput({ app, composer }: { app: App; composer: Composer }) {
     // Sample before disabling the textarea can move focus. This decision belongs to this prompt.
     const focused = document.activeElement;
     const own = focused?.matches('[data-testid="composer"]') && root.current?.contains(focused);
-    const hasDraft = !!app.draft(id).trim();
+    const hasDraft = !!app.composing.draft(id).trim();
     setArrival({ chat: id, prompt: promptId, activeDraft: !!own && hasDraft });
     if (!hasDraft && (own || (!agent.who && (!focused || focused === document.body)))) {
       const card = root.current?.querySelector<HTMLElement>('[data-testid="prompt-card"]');
@@ -89,7 +89,7 @@ function ChatBanner({ app, sessionId, banner }: { app: App; sessionId: string; b
       <span className="min-w-0 flex-1 self-center font-mono text-sm leading-[18px] break-words whitespace-pre-wrap">{banner.text}</span>
       {failed && <>
         <Button variant="outline" size="sm" onClick={banner.retry}>Retry</Button>
-        <Button variant="ghost" size="sm" onClick={() => app.dismissBanner(sessionId)}>Dismiss</Button>
+        <Button variant="ghost" size="sm" onClick={() => app.composing.dismissBanner(sessionId)}>Dismiss</Button>
       </>}
     </div>
   );

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Agent, Api, FindSnapshot, Row, RowFrame, RowPage, Session, Snapshot, SubscribeKey } from "./api";
+import type { Agent, Api, FindSnapshot, Row, RowPage, Session, SubscribeKey } from "./api";
 import { App } from "./app";
 import { paneId } from "./app-types";
 import { attachCommand, chatWidth, columns, columnWidth, MAX_SPLIT_CHATS, movePane, paneCells, paneStatus, saveSplit, splitShare } from "./panes";
@@ -123,16 +123,15 @@ function harness(agents: Agent[] = [chair, agent("reviewer", { created_at: 1 }),
     subscribe: async (_stream: string, keys: SubscribeKey[]) => void subscriptions.push(keys.map((k) => k.key).sort()),
   } as unknown as Api;
   const app = new App(api);
-  const inner = app as unknown as { applySnapshot(s: Snapshot): void; notify(): void; streamId: string; pending: Map<string, RowFrame[]>; flush(): void };
-  inner.streamId = "stream";
+  app.streamId = "stream";
   const snapshot = (list = agents, s = session()) => {
-    inner.applySnapshot({ version: 1, sessions: [s], agents: { chat: list } });
-    inner.notify();
+    app.streaming.applySnapshot({ version: 1, sessions: [s], agents: { chat: list } });
+    app.notify();
   };
   snapshot();
   const frame = (key: string, id: string, text: string) => {
-    inner.pending.set(key, [{ key, upsert: [row(id, text)], end_offset: 20 }]);
-    inner.flush();
+    app.pending.set(key, [{ key, upsert: [row(id, text)], end_offset: 20 }]);
+    app.streaming.flush();
   };
   return { app, rowCalls, posts, subscriptions, snapshot, frame };
 }
@@ -143,22 +142,22 @@ const texts = (lines: { row: Row }[]) => lines.map((l) => l.row.text);
 describe("child columns", () => {
   it("shows one cell per child and loads a column's rows only when it shows", async () => {
     const { app, rowCalls, subscriptions } = harness();
-    app.openChat("chat");
+    app.navigation.openChat("chat");
     await settle();
     expect(app.view.strip.cells.map((c) => c.id)).toEqual(["reviewer", "tester"]);
     expect(rowCalls).toEqual(["chair"]);
     expect(app.view.strip.panes.get("reviewer")!.chatState).toBe("loading");
 
-    app.setPaneVisible("reviewer", true);
+    app.panes.setPaneVisible("reviewer", true);
     await settle();
     expect(rowCalls).toEqual(["chair", "reviewer"]);
     expect(texts(app.view.strip.panes.get("reviewer")!.lines)).toEqual(["reviewer says hello"]);
     expect(subscriptions.at(-1)).toEqual(["chat:chair", "chat:reviewer"]);
 
     // A column that scrolls out of view stops following its log, and keeps its rows.
-    app.setPaneVisible("reviewer", false);
+    app.panes.setPaneVisible("reviewer", false);
     expect(subscriptions.at(-1)).toEqual(["chat:chair"]);
-    app.setPaneVisible("reviewer", true);
+    app.panes.setPaneVisible("reviewer", true);
     await settle();
     expect(rowCalls).toEqual(["chair", "reviewer"]);
     expect(subscriptions.at(-1)).toEqual(["chat:chair", "chat:reviewer"]);
@@ -166,8 +165,8 @@ describe("child columns", () => {
 
   it("puts a child's stream rows in its own column, not in the chat", async () => {
     const { app, frame } = harness();
-    app.openChat("chat");
-    app.setPaneVisible("reviewer", true);
+    app.navigation.openChat("chat");
+    app.panes.setPaneVisible("reviewer", true);
     await settle();
     frame("chat:reviewer", "review-note", "found one bug");
     expect(texts(app.view.strip.panes.get("reviewer")!.lines)).toEqual(["reviewer says hello", "found one bug"]);
@@ -180,8 +179,8 @@ describe("child columns", () => {
   it("waits for the hooks to report a child's log before it loads the column", async () => {
     const quiet = agent("reviewer", { log: null });
     const { app, rowCalls, snapshot } = harness([chair, quiet]);
-    app.openChat("chat");
-    app.setPaneVisible("reviewer", true);
+    app.navigation.openChat("chat");
+    app.panes.setPaneVisible("reviewer", true);
     await settle();
     expect(app.view.strip.panes.get("reviewer")!.chatState).toBe("none");
     expect(rowCalls).toEqual(["chair"]);
@@ -194,14 +193,14 @@ describe("child columns", () => {
   it("types, answers and stops in the child, and closes it by its id", async () => {
     const question = { id: "prompt-hash", question: "Run the tests?", choices: ["Yes", "No"] };
     const { app, posts } = harness([chair, agent("reviewer", { state: "blocked", prompt: question }), agent("tester", { state: "working" })]);
-    app.openChat("chat");
+    app.navigation.openChat("chat");
     await settle();
     const reviewer = app.view.strip.panes.get("reviewer")!.composer!;
     expect(reviewer.agent).toMatchObject({ who: "reviewer", prompt: question, disabled: "The agent is asking a question. Answer it above first." });
-    await app.answer(reviewer.id, question, 1);
-    await app.send(paneId("chat", "tester"), "check the parser");
-    await app.stopPane("tester");
-    await app.closePane("tester");
+    await app.composing.answer(reviewer.id, question, 1);
+    await app.composing.send(paneId("chat", "tester"), "check the parser");
+    await app.panes.stopPane("tester");
+    await app.panes.closePane("tester");
     expect(posts).toEqual([
       { path: "/api/chat/answer", body: { session: "chat", agent: "reviewer", prompt_id: "prompt-hash", choice: 1 } },
       { path: "/api/chat/send", body: { session: "chat", agent: "tester", text: "check the parser" } },
@@ -215,7 +214,7 @@ describe("child columns", () => {
 
   it("says why a blocked child cannot take input, also before its card is read", async () => {
     const { app } = harness([chair, agent("asking", { state: "blocked" })]);
-    app.openChat("chat");
+    app.navigation.openChat("chat");
     await settle();
     const input = (id: string) => app.view.strip.panes.get(id)!.composer!.agent;
     expect(input("asking").disabled).toBe("The agent is asking a question. Answer it above first.");
@@ -226,7 +225,7 @@ describe("a new chat", () => {
   it("waits for the chair's log, then loads it", async () => {
     const { app, rowCalls, snapshot } = harness();
     snapshot(undefined, session({ chair_log: null }));
-    app.openChat("chat");
+    app.navigation.openChat("chat");
     await settle();
     expect(rowCalls).not.toContain("chair");
     expect(app.view.chatState).toBe("none");
@@ -240,33 +239,33 @@ describe("a new chat", () => {
 describe("pane focus and zoom", () => {
   it("moves focus from the chat to the panes and back, and bumps the reveal each time", async () => {
     const { app } = harness();
-    app.openChat("chat");
+    app.navigation.openChat("chat");
     await settle();
     const before = app.view.strip.revealSeq;
-    expect(app.movePaneFocus("right")).toBe(true);
+    expect(app.panes.movePaneFocus("right")).toBe(true);
     expect(app.view.strip).toMatchObject({ focused: "reviewer", reveal: "reviewer", revealSeq: before + 1 });
-    app.movePaneFocus("down");
+    app.panes.movePaneFocus("down");
     expect(app.view.strip.focused).toBe("tester");
-    expect(app.movePaneFocus("left")).toBe(false);
+    expect(app.panes.movePaneFocus("left")).toBe(false);
     expect(app.view.strip).toMatchObject({ focused: null, reveal: null, revealSeq: before + 3 });
     // A click focuses a pane and does not scroll the strip.
-    app.paneFocused("tester");
+    app.panes.paneFocused("tester");
     expect(app.view.strip).toMatchObject({ focused: "tester", reveal: null, revealSeq: before + 3 });
   });
 
   it("zooms the focused pane, follows only that pane, and unzooms on the same key", async () => {
     const { app, subscriptions } = harness();
-    app.openChat("chat");
-    app.setPaneVisible("reviewer", true);
-    app.setPaneVisible("tester", true);
+    app.navigation.openChat("chat");
+    app.panes.setPaneVisible("reviewer", true);
+    app.panes.setPaneVisible("tester", true);
     await settle();
-    app.toggleZoom();
+    app.panes.toggleZoom();
     expect(app.view.strip.zoomed).toBeNull();
-    app.focusPane("tester");
-    app.toggleZoom();
+    app.panes.focusPane("tester");
+    app.panes.toggleZoom();
     expect(app.view.strip).toMatchObject({ zoomed: "tester", focused: "tester" });
     expect(subscriptions.at(-1)).toEqual(["chat:chair", "chat:tester"]);
-    app.toggleZoom();
+    app.panes.toggleZoom();
     expect(app.view.strip.zoomed).toBeNull();
     expect(subscriptions.at(-1)).toEqual(["chat:chair", "chat:reviewer", "chat:tester"]);
   });
@@ -277,18 +276,18 @@ describe("pane focus and zoom", () => {
     g.requestAnimationFrame = () => 0;
     g.document = { querySelector: () => null };
     try {
-      app.openChat("chat");
-      app.setPaneVisible("reviewer", true);
+      app.navigation.openChat("chat");
+      app.panes.setPaneVisible("reviewer", true);
       await settle();
-      app.paneFocused("reviewer");
-      app.openFind();
-      app.setFindQuery("hello");
+      app.panes.paneFocused("reviewer");
+      app.reading.openFind();
+      app.reading.setFindQuery("hello");
       await settle();
       const pane = app.view.strip.panes.get("reviewer")!;
       expect(pane.find.matches.map((m) => m.id)).toEqual(["reviewer-first"]);
       expect(app.view.find.open).toBe(false);
-      app.paneFocused(null);
-      app.openFind();
+      app.panes.paneFocused(null);
+      app.reading.openFind();
       await settle();
       expect(app.view.find.matches.map((m) => m.id)).toEqual(["chair-first"]);
       expect(app.view.strip.panes.get("reviewer")!.find.open).toBe(false);
@@ -300,11 +299,11 @@ describe("pane focus and zoom", () => {
 
   it("frees a chat's columns when another chat opens", async () => {
     const { app, subscriptions } = harness();
-    app.openChat("chat");
-    app.setPaneVisible("reviewer", true);
+    app.navigation.openChat("chat");
+    app.panes.setPaneVisible("reviewer", true);
     await settle();
-    app.focusPane("reviewer");
-    app.openChat("other");
+    app.panes.focusPane("reviewer");
+    app.navigation.openChat("other");
     await settle();
     expect(app.view.strip).toMatchObject({ cells: [], focused: null });
     expect(subscriptions.at(-1)).toEqual(["chat:chair", "other:chair"]);

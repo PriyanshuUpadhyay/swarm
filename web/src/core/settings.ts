@@ -216,13 +216,13 @@ export class Settings {
   }
 
   async setPref(key: string, value: Extract<import("./nav").ChoiceOp, { op: "pref" }>["value"]): Promise<boolean> {
-    const saved = await this.app.choose({ op: "pref", key, value });
-    if (saved && (key === "favoriteModels" || key === "newChatModel" || key === "switchCarry")) await this.app.refresh();
+    const saved = await this.app.navigation.choose({ op: "pref", key, value });
+    if (saved && (key === "favoriteModels" || key === "newChatModel" || key === "switchCarry")) await this.app.navigation.refreshSnapshot();
     return saved;
   }
 
   mute(project: string, muted: boolean): Promise<boolean> {
-    return this.app.choose({ op: "mute_project", project, muted });
+    return this.app.navigation.choose({ op: "mute_project", project, muted });
   }
 
   // ---- profiles ----

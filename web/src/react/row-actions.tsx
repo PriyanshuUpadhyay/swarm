@@ -26,7 +26,7 @@ export function rowActions(app: App, row: NavRow): (RowAction | typeof SEP)[] {
   const fold: RowAction | false = row.expanded !== null && {
     label: row.expanded ? "Collapse" : "Expand",
     icon: row.expanded ? ChevronsDownUpIcon : ChevronsUpDownIcon,
-    run: () => app.toggle(row.id),
+    run: () => app.sidebar.toggle(row.id),
     menuOnly: true,
   };
   let list: (RowAction | typeof SEP | false | undefined)[] = [];
@@ -34,14 +34,14 @@ export function rowActions(app: App, row: NavRow): (RowAction | typeof SEP)[] {
     const { path, title } = row.section;
     list = [
       !archive && !!path && { label: "New Chat…", icon: PlusIcon, disabled: !canStartIn(app.view.tree, path), run: () => app.newChat.open(path) },
-      { label: "Rename Project…", icon: PencilIcon, run: () => app.renameProject(path ?? "", title) },
+      { label: "Rename Project…", icon: PencilIcon, run: () => app.actions.renameProject(path ?? "", title) },
       !archive && !!path && { label: "Setup script…", icon: TerminalIcon, run: () => app.life.editSetupScript(path, title) },
       !!path && { label: "Remove Project…", icon: FolderMinusIcon, run: () => app.life.removeProject(path, title) },
       SEP,
       fold,
     ];
   } else if (!r) list = [fold];
-  else if (r?.kind === "archived-chat") list = [{ label: "Unarchive chat", icon: ArchiveRestoreIcon, run: () => app.unarchive(archivedSession(r.id)) }];
+  else if (r?.kind === "archived-chat") list = [{ label: "Unarchive chat", icon: ArchiveRestoreIcon, run: () => app.sidebar.unarchive(archivedSession(r.id)) }];
   else if (r?.kind === "chat" && !r.archived) {
     list = chatActions(app, r.selection?.chat ?? undefined, fold);
     const path = r.selection?.workspace;
@@ -69,9 +69,9 @@ function workspaceActions(app: App, path: string, row: NavRow, menuOnly = false)
   return [
     { label: "New Chat…", icon: PlusIcon, disabled: !facts?.newChatEnabled, menuOnly, run: () => app.newChat.open(path) },
     row.row?.pinned
-      ? { label: "Unpin workspace", icon: PinOffIcon, menuOnly, run: () => void app.choose({ op: "unpin", workspace: path }) }
-      : { label: "Pin workspace", icon: PinIcon, menuOnly, run: () => void app.pin(path) },
-    { label: "Rename workspace…", icon: PencilIcon, menuOnly, run: () => app.renameWorkspace(path) },
+      ? { label: "Unpin workspace", icon: PinOffIcon, menuOnly, run: () => void app.navigation.choose({ op: "unpin", workspace: path }) }
+      : { label: "Pin workspace", icon: PinIcon, menuOnly, run: () => void app.sidebar.pin(path) },
+    { label: "Rename workspace…", icon: PencilIcon, menuOnly, run: () => app.actions.renameWorkspace(path) },
     { label: "Archive workspace", icon: ArchiveIcon, menuOnly, run: () => void app.life.archiveWorkspace(path) },
     { label: "Remove worktree…", icon: Trash2Icon, menuOnly, run: () => void app.life.deleteWorkspace(path) },
     facts?.missing === true && { label: "Prune worktree…", menuOnly, run: () => void app.life.pruneWorkspace(path, project) },
@@ -82,11 +82,11 @@ function workspaceActions(app: App, path: string, row: NavRow, menuOnly = false)
 
 function chatActions(app: App, session: string | undefined, fold: RowAction | false = false): (RowAction | typeof SEP | false)[] {
   return [
-    { label: "Rename chat…", icon: PencilIcon, disabled: !session, run: () => session && app.renameChat(session) },
+    { label: "Rename chat…", icon: PencilIcon, disabled: !session, run: () => session && app.actions.renameChat(session) },
     { label: "End chat…", icon: SquareIcon, disabled: !session, run: () => session && void app.life.endChat(session, false) },
     { label: "Archive chat", icon: ArchiveIcon, disabled: !session, run: () => session && void app.life.endChat(session, true) },
     SEP,
-    !!session && { label: "Open chat", icon: MessageSquareIcon, run: () => app.openChat(session), menuOnly: true },
+    !!session && { label: "Open chat", icon: MessageSquareIcon, run: () => app.navigation.openChat(session), menuOnly: true },
     fold,
     !!session && { label: "Copy session id", icon: CopyIcon, run: () => void copy(session, "session id") },
   ];

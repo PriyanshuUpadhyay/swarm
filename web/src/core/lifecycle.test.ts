@@ -18,18 +18,20 @@ function fakeApp(post: (path: string, body: Record<string, unknown>) => Promise<
       action: async (path: string, body: Record<string, unknown>) => void calls.push(`${path} ${JSON.stringify(body)}`),
       get: async () => ({ chats: importable }),
     },
-    choose: async (op: Record<string, unknown>) => (calls.push(`choose ${JSON.stringify(op)}`), true),
-    tabActions: { rememberArchived: () => {} },
+    navigation: {
+      choose: async (op: Record<string, unknown>) => (calls.push(`choose ${JSON.stringify(op)}`), true),
+      rememberArchived: () => {},
+      refreshSnapshot: async () => {},
+      openChat: (session: string) => calls.push(`open ${session}`),
+      chatTitle: () => "Fix the sidebar",
+      leaveChat: (session: string) => calls.push(`leave ${session}`),
+      leaveWorkspace: () => {},
+    },
     notice: (text: string) => calls.push(`notice ${text}`),
-    refresh: async () => {},
     listsChat: (session: string) => !importable.some((c) => c.id === session),
-    openChat: (session: string) => calls.push(`open ${session}`),
     agentsOf: () => ({ info: { id: "chat-1", chair_id: null }, agents }),
-    chatTitle: () => "Fix the sidebar",
-    leaveChat: (session: string) => calls.push(`leave ${session}`),
-    leaveWorkspace: () => {},
   };
-  return { life: new Lifecycle(app as unknown as App), calls };
+  return { life: new Lifecycle(app as unknown as App), calls, app };
 }
 
 describe("reopen", () => {
@@ -82,7 +84,7 @@ describe("chats", () => {
     });
     app.snapshot = { version: 1, agents: {}, sessions: [ended] };
     const post = vi.spyOn(app.api, "post").mockResolvedValue({ session: "new" });
-    vi.spyOn(app, "refresh").mockResolvedValue(undefined);
+    vi.spyOn(app.navigation, "refreshSnapshot").mockResolvedValue(undefined);
     return { app, post };
   }
 
@@ -183,7 +185,7 @@ describe("chats", () => {
     const app = new App(new Api("test"));
     vi.spyOn(app.api, "post").mockResolvedValue({ session: "chat-1" });
     // The owner opens chat-2 while the list reloads, after the server answered.
-    vi.spyOn(app, "refresh").mockImplementation(async () => void (app.openId = "chat-2"));
+    vi.spyOn(app.navigation, "refreshSnapshot").mockImplementation(async () => void (app.openId = "chat-2"));
     app.openId = "chat-1";
 
     expect(await app.life.switchModel("chat-1", "claude", "sonnet", null, null, "resume")).toBe(true);
@@ -197,7 +199,7 @@ describe("chats", () => {
     app.openId = "old";
     let done!: (value: { session: string }) => void;
     vi.spyOn(app.api, "post").mockImplementation(() => new Promise((resolve) => { done = resolve; }));
-    vi.spyOn(app, "refresh").mockResolvedValue(undefined);
+    vi.spyOn(app.navigation, "refreshSnapshot").mockResolvedValue(undefined);
 
     const handoff = app.life.switchModel("old", "codex", "gpt-5", null);
     app.navigation.showFlow();
@@ -282,23 +284,23 @@ describe("linked chat draft and notes", () => {
   it("does not append the original draft again after a failed move, an edit, and reload", () => {
     mockStorage();
     const tab = new App(new Api("test"));
-    tab.setDraft("root", "Earlier draft");
-    tab.setDraft("leaf", "Later draft");
+    tab.composing.editDraft("root", "Earlier draft");
+    tab.composing.editDraft("leaf", "Later draft");
     blocked = true;
     tab.streaming.applySnapshot(linked);
-    expect(tab.draft("leaf")).toBe("Earlier draft\n\nLater draft");
+    expect(tab.composing.draft("leaf")).toBe("Earlier draft\n\nLater draft");
 
     blocked = false;
-    tab.setDraft("leaf", "Changed the earlier part\n\nLater draft");
+    tab.composing.editDraft("leaf", "Changed the earlier part\n\nLater draft");
     const reload = new App(new Api("test"));
     reload.streaming.applySnapshot(linked);
-    expect(reload.draft("leaf")).toBe("Changed the earlier part\n\nLater draft");
+    expect(reload.composing.draft("leaf")).toBe("Changed the earlier part\n\nLater draft");
   });
 
   it("keeps a draft edit made by an older page after the move", () => {
     mockStorage();
     const tab = new App(new Api("test"));
-    tab.setDraft("root", "Earlier draft");
+    tab.composing.editDraft("root", "Earlier draft");
     tab.streaming.applySnapshot(linked);
 
     const picks = [{ start: 0, insert: "/skill:review" }];
@@ -307,7 +309,7 @@ describe("linked chat draft and notes", () => {
     localStorage.setItem(PICKS_PREFIX + "leaf", JSON.stringify(picks));
     const reload = new App(new Api("test"));
     reload.streaming.applySnapshot(linked);
-    expect(reload.draft("leaf")).toBe(edited);
+    expect(reload.composing.draft("leaf")).toBe(edited);
     expect(reload.composing.draftPicks("leaf")).toEqual(picks);
   });
 
@@ -375,13 +377,12 @@ describe("linked chat reader", () => {
 
 describe("setup script save", () => {
   it("keeps the editor after a refused write and closes it only after success", async () => {
-    const { life } = fakeApp(async () => ({}));
-    const app = (life as unknown as { app: { choose: () => Promise<boolean> } }).app;
+    const { app, life } = fakeApp(async () => ({}));
     life.editSetupScript("/repo", "Repo");
-    app.choose = async () => false;
+    app.navigation.choose = async () => false;
     expect(await life.saveSetupScript("/repo", "keep this draft")).toBe(false);
     expect(life.state.setupScript?.project).toBe("/repo");
-    app.choose = async () => true;
+    app.navigation.choose = async () => true;
     expect(await life.saveSetupScript("/repo", "keep this draft")).toBe(true);
     expect(life.state.setupScript).toBeNull();
   });
