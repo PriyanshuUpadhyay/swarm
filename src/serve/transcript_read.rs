@@ -94,14 +94,6 @@ pub(super) async fn read_row_window(
             work,
         )
         .map_err(|_| invalid_transcript())?;
-        let lines = lines
-            .into_iter()
-            .map(|line| {
-                work.check().map_err(|_| invalid_transcript())?;
-                let events = line.row_inputs().ok_or_else(invalid_transcript)?;
-                Ok((line.start_byte, line.end_byte, events))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
         Ok((lines, file, log, format))
     })
     .await?;
@@ -109,7 +101,7 @@ pub(super) async fn read_row_window(
         && start > 0
         && lines
             .iter()
-            .flat_map(|(_, _, events)| events)
+            .flat_map(|line| &line.events)
             .any(|event| view::model_fact(event).is_some())
     {
         transcript_read(deadline, move |work| {
@@ -126,8 +118,8 @@ pub(super) async fn read_row_window(
         if let Some(model) = model {
             state.seed_model(model);
         }
-        for (start, end, events) in lines {
-            state.ingest(start, end, &events);
+        for line in lines {
+            state.ingest(line.start_byte, line.end_byte, &line.events);
         }
         state
     })
@@ -159,7 +151,7 @@ fn model_before(
         )
         .ok()?;
         for line in lines.iter().rev() {
-            if let Some(model) = line.row_inputs()?.iter().rev().find_map(view::model_fact) {
+            if let Some(model) = line.events.iter().rev().find_map(view::model_fact) {
                 return Some(model.to_owned());
             }
         }

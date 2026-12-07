@@ -1,15 +1,14 @@
 //! Native Codex question payloads retain source order until a reader knows the call order.
+#![deny(
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants,
+    clippy::unwrap_used,
+    clippy::expect_used
+)]
 
-use super::claude_json::{self, Object};
-use super::{SnapshotError, Work};
-use serde::Serialize;
-use serde_json::{Value, json, value::RawValue};
-
-#[derive(Clone, Debug, Serialize)]
-pub(super) struct Answer {
-    pub(super) question: String,
-    answer: String,
-}
+use super::native_json::{Fields, object};
+use super::{Answer, Question, QuestionOption, SnapshotError, Work};
+use serde_json::Value;
 
 #[derive(Debug)]
 pub(super) enum QuestionOutput {
@@ -18,7 +17,7 @@ pub(super) enum QuestionOutput {
     Answers(Vec<Answer>),
 }
 
-pub(super) fn media_type(part: &Object<'_>) -> String {
+pub(super) fn media_type(part: &Value) -> String {
     let media = part.text("media_type");
     if !media.is_empty() {
         return media;
@@ -33,17 +32,17 @@ pub(super) fn media_type(part: &Object<'_>) -> String {
 }
 
 pub(super) fn questions(
-    raw: &RawValue,
+    raw: &Value,
     work: &mut dyn Work,
-) -> Result<(Value, Vec<String>), SnapshotError> {
-    let items = Object::parse(raw)
+) -> Result<(Vec<Question>, Vec<String>), SnapshotError> {
+    let items = object(raw)
         .and_then(|obj| obj.array("questions"))
         .unwrap_or_default();
     let mut questions = Vec::new();
     let mut ids = Vec::new();
     for raw in items {
         work.check()?;
-        let Some(item) = Object::parse(raw) else {
+        let Some(item) = object(raw) else {
             ids.push(String::new());
             continue;
         };
@@ -51,21 +50,33 @@ pub(super) fn questions(
         let mut options = Vec::new();
         for raw in item.array("options").unwrap_or_default() {
             work.check()?;
-            if let Ok(label) = serde_json::from_str::<String>(raw.get()) {
-                options.push(json!({"label": label, "description": ""}));
-            } else if let Some(option) = Object::parse(raw) {
-                options.push(json!({"label": option.text("label"), "description": option.text("description")}));
+            if let Some(label) = raw.as_str() {
+                options.push(QuestionOption {
+                    label: label.into(),
+                    description: String::new(),
+                });
+            } else if let Some(option) = object(raw) {
+                options.push(QuestionOption {
+                    label: option.text("label"),
+                    description: option.text("description"),
+                });
             }
         }
         let text = item.text("question");
-        questions.push(json!({
-            "question": if text.is_empty() { item.text("title") } else { text },
-            "header": item.text("header"), "multi_select": false, "options": options,
-        }));
+        questions.push(Question {
+            question: if text.is_empty() {
+                item.text("title")
+            } else {
+                text
+            },
+            header: item.text("header"),
+            multi_select: false,
+            options,
+        });
     }
     // OLD stores newline-joined IDs, including an empty entry for an empty list.
     let ids = ids.join("\n").split('\n').map(str::to_owned).collect();
-    Ok((questions.into(), ids))
+    Ok((questions, ids))
 }
 
 pub(super) fn reply(
@@ -79,15 +90,12 @@ pub(super) fn reply(
     else {
         return Ok(None);
     };
-    let Ok(raw) = serde_json::from_str::<&RawValue>(body) else {
+    let Ok(raw) = serde_json::from_str::<Value>(body) else {
         return Ok(None);
     };
-    if !claude_json::valid(raw, work)? {
-        return Ok(None);
-    }
-    let items = if raw.get().starts_with('{') {
-        vec![raw]
-    } else if let Some(items) = claude_json::array(raw) {
+    let items = if raw.is_object() {
+        std::slice::from_ref(&raw)
+    } else if let Some(items) = raw.as_array() {
         items
     } else {
         return Ok(None);
@@ -99,27 +107,18 @@ pub(super) fn reply(
     let mut answers = Vec::new();
     for raw in items {
         work.check()?;
-        let Some(item) = Object::parse(raw) else {
+        let Some(item) = object(raw) else {
             return Ok(None);
         };
         let encoded_id = item.text("questionItemId");
-        let Ok(id) = serde_json::from_str::<&RawValue>(&encoded_id) else {
+        let Ok(id) = serde_json::from_str::<Value>(&encoded_id) else {
             return Ok(None);
         };
-        if !claude_json::valid(id, work)? {
-            return Ok(None);
-        }
-        let Some(id) = claude_json::array(id) else {
-            return Ok(None);
-        };
-        let Some(id) = id
-            .get(1)
-            .and_then(|raw| serde_json::from_str::<String>(raw.get()).ok())
-        else {
+        let Some(id) = id[1].as_str() else {
             return Ok(None);
         };
         if call_id.is_empty() {
-            call_id = id;
+            call_id = id.into();
         }
         answers.push(Answer {
             question: item.text("question"),
@@ -136,31 +135,28 @@ pub(super) fn output(text: &str, work: &mut dyn Work) -> Result<QuestionOutput, 
     if !text.starts_with("{\"answers\":") {
         return Ok(QuestionOutput::None);
     }
-    let Ok(raw) = serde_json::from_str::<&RawValue>(text) else {
+    let Ok(raw) = serde_json::from_str::<Value>(text) else {
         return Ok(QuestionOutput::None);
     };
-    if !claude_json::valid(raw, work)? {
-        return Ok(QuestionOutput::None);
-    }
-    let Some(object) = Object::parse(raw) else {
+    let Some(record) = object(&raw) else {
         return Ok(QuestionOutput::None);
     };
-    if object.fields().count() != 1 {
+    if record.fields().count() != 1 {
         return Ok(QuestionOutput::None);
     }
-    let Some(answers) = object.object("answers") else {
+    let Some(answers) = record.object("answers") else {
         return Ok(QuestionOutput::None);
     };
     let mut result = Vec::new();
     for (id, raw) in answers.fields() {
         work.check()?;
-        let Some(picked) = Object::parse(raw).and_then(|obj| obj.array("answers")) else {
+        let Some(picked) = object(raw).and_then(|obj| obj.array("answers")) else {
             return Ok(QuestionOutput::None);
         };
         let mut parts = Vec::new();
         for raw in picked {
             work.check()?;
-            let Ok(text) = serde_json::from_str::<String>(raw.get()) else {
+            let Some(text) = raw.as_str() else {
                 return Ok(QuestionOutput::None);
             };
             parts.push(text);

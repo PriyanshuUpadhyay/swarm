@@ -1,9 +1,9 @@
 //! Pure, independent provider snapshots with physical source positions.
 
+pub use super::event::NormalizedEvent;
 use super::source_follow::{PhysicalFramer, PhysicalLine};
 use super::{Row, reader_rows::ReaderRows};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, value::RawValue};
 
 #[derive(Debug, Serialize)]
 pub struct SourceMeta {
@@ -25,52 +25,13 @@ pub struct LineEvents {
     pub events: Vec<NormalizedEvent>,
 }
 
-impl LineEvents {
-    pub fn row_inputs(&self) -> Option<Vec<Value>> {
-        self.events.iter().map(NormalizedEvent::row_input).collect()
-    }
-}
-
-/// A provider event whose copied input keeps OLD's exact numeric tokens.
-#[derive(Clone, Debug, Serialize)]
-#[serde(transparent)]
-pub struct NormalizedEvent(Box<RawValue>);
-
-impl NormalizedEvent {
-    pub(crate) fn new(value: &impl Serialize) -> Self {
-        // Callers construct only JSON fields and validated raw numeric tokens, with no I/O.
-        Self(serde_json::value::to_raw_value(value).expect("normalized event is valid JSON"))
-    }
-
-    pub(crate) fn row_input(&self) -> Option<Value> {
-        let mut de = serde_json::Deserializer::from_str(self.0.get());
-        // Canonical events contain only shallow fields and input already bounded to 255.
-        // Keep that private depth policy while retaining the row consumer's number parser.
-        de.disable_recursion_limit();
-        Value::deserialize(&mut de).ok()
-    }
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RowProjectionError {
-    UnrepresentableNumber,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(untagged)]
-pub enum RowProjection {
-    Rows(Vec<Row>),
-    Unavailable { error: RowProjectionError },
-}
-
 #[derive(Debug, Serialize)]
 pub struct Snapshot {
     pub source_id: String,
     pub read_end_byte: u64,
     pub complete_end_byte: u64,
     pub lines: Vec<LineEvents>,
-    pub rows: RowProjection,
+    pub rows: Vec<Row>,
 }
 
 #[derive(Debug, Serialize)]
@@ -140,27 +101,6 @@ impl NativeFormat {
     pub(crate) fn is_codex(self) -> bool {
         self == Self::Codex
     }
-
-    pub(crate) fn parse_facts<'a>(
-        self,
-        line: &'a [u8],
-        work: &mut dyn Work,
-    ) -> Result<NativeFacts<'a>, SnapshotError> {
-        match self {
-            Self::Claude => super::normalize::claude_line(line, work).map(NativeFacts::Claude),
-            Self::Codex => super::normalize::codex::parse_fact(line, work).map(NativeFacts::Codex),
-            Self::Agy => super::normalize::agy::parse_fact(line, work).map(NativeFacts::Agy),
-            Self::Pi => super::normalize::pi::parse_fact(line, work).map(NativeFacts::Pi),
-        }
-    }
-}
-
-#[derive(Debug)]
-pub(crate) enum NativeFacts<'a> {
-    Claude(Vec<NormalizedEvent>),
-    Codex(super::normalize::codex::Fact<'a>),
-    Agy(super::normalize::agy::Fact),
-    Pi(super::normalize::pi::Fact),
 }
 
 #[derive(Debug)]
@@ -175,7 +115,7 @@ impl NativeContext {
     pub(crate) fn new(format: NativeFormat, session_id: &str) -> Self {
         match format {
             NativeFormat::Claude => Self::Claude,
-            NativeFormat::Codex => Self::Codex(super::normalize::codex::ReaderContext::new()),
+            NativeFormat::Codex => Self::Codex(super::normalize::codex::ReaderContext::default()),
             NativeFormat::Agy => Self::Agy(session_id.to_owned()),
             NativeFormat::Pi => Self::Pi(session_id.to_owned()),
         }
@@ -190,18 +130,22 @@ impl NativeContext {
         }
     }
 
-    pub(crate) fn project(
+    fn normalize(
         &mut self,
-        facts: &NativeFacts<'_>,
+        line: &[u8],
         work: &mut dyn Work,
     ) -> Result<Vec<NormalizedEvent>, SnapshotError> {
-        work.check()?;
-        match (self, facts) {
-            (Self::Claude, NativeFacts::Claude(events)) => Ok(events.clone()),
-            (Self::Codex(context), NativeFacts::Codex(fact)) => context.project(fact, work),
-            (Self::Agy(session_id), NativeFacts::Agy(fact)) => fact.project(session_id, work),
-            (Self::Pi(session_id), NativeFacts::Pi(fact)) => fact.project(session_id, work),
-            _ => unreachable!("reader context and facts belong to the same bound format"),
+        match self {
+            Self::Claude => super::normalize::claude_line(line, work),
+            Self::Codex(context) => {
+                context.project(super::normalize::codex::parse_fact(line, work)?, work)
+            }
+            Self::Agy(session_id) => {
+                Ok(super::normalize::agy::parse_fact(line, work)?.project(session_id))
+            }
+            Self::Pi(session_id) => {
+                super::normalize::pi::parse_fact(line, work)?.project(session_id)
+            }
         }
     }
 }
@@ -305,25 +249,15 @@ impl SnapshotReader {
         })
     }
 
-    fn project_rows(&self, work: &mut dyn Work) -> Result<RowProjection, SnapshotError> {
+    fn project_rows(&self, work: &mut dyn Work) -> Result<Vec<Row>, SnapshotError> {
         let mut state = ReaderRows::empty(self.start_byte, self.context.format().is_codex());
         for line in &self.lines {
-            let mut events = Vec::new();
-            for event in &line.events {
-                work.check()?;
-                let Some(input) = event.row_input() else {
-                    return Ok(RowProjection::Unavailable {
-                        error: RowProjectionError::UnrepresentableNumber,
-                    });
-                };
-                events.push(input);
-            }
             work.check()?;
-            state.ingest(line.start_byte, line.end_byte, &events);
+            state.ingest(line.start_byte, line.end_byte, &line.events);
         }
         let rows = state.rows();
         work.check()?;
-        Ok(RowProjection::Rows(rows))
+        Ok(rows)
     }
 }
 
@@ -332,13 +266,10 @@ pub(crate) fn normalize_line(
     context: &mut NativeContext,
     work: &mut dyn Work,
 ) -> Result<LineEvents, SnapshotError> {
-    let facts = context
-        .format()
-        .parse_facts(line.content_from(line.start_byte), work)?;
     Ok(LineEvents {
         start_byte: line.start_byte,
         end_byte: line.end_byte,
         terminated: line.terminated,
-        events: context.project(&facts, work)?,
+        events: context.normalize(line.content_from(line.start_byte), work)?,
     })
 }

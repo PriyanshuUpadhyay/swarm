@@ -177,8 +177,9 @@ pub(super) async fn tool_output(
                 .finish_native(work)
                 .map_err(|_| invalid_transcript())?
                 .lines
-                .first()
-                .and_then(view::source::LineEvents::row_inputs)
+                .into_iter()
+                .next()
+                .map(|line| line.events)
                 .ok_or_else(invalid_transcript)
         },
     )
@@ -187,20 +188,14 @@ pub(super) async fn tool_output(
         let event = events
             .get(index)
             .ok_or_else(|| error(StatusCode::NOT_FOUND, "unknown tool output"))?;
-        let text = match (view::string(event, "type"), component.as_str()) {
-            ("tool_call_update", "output") => view::strip_terminal(view::string(event, "content")),
-            ("tool_diff", "diff") => {
-                swarm::view::diff_patch(
-                    &serde_json::from_value::<swarm::view::Diff>(event.clone())
-                        .map_err(|_| error(StatusCode::NOT_FOUND, "unknown tool output"))?,
-                    true,
-                )
-                .0
-            }
-            ("system_message", "output") => match view::string(event, "kind") {
-                "shell_output" => view::shell_output_text(view::string(event, "text")),
-                "command_output" => view::command_output_text(view::string(event, "text")),
-                _ => view::string(event, "text").to_owned(),
+        use view::event::Event;
+        let text = match (&event.event, component.as_str()) {
+            (Event::ToolCallUpdate(update), "output") => view::strip_terminal(&update.content),
+            (Event::ToolDiff(diff), "diff") => swarm::view::diff_patch(diff, true).0,
+            (Event::SystemMessage { kind, text }, "output") => match kind.as_str() {
+                "shell_output" => view::shell_output_text(text),
+                "command_output" => view::command_output_text(text),
+                _ => text.clone(),
             },
             // A record row: an ignored, unknown or bookkeeping event.
             (_, "output") => view::record_text(event),

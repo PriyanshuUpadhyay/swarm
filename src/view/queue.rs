@@ -1,26 +1,26 @@
-use serde_json::Value;
+use super::transcript::event::NormalizedEvent;
 
 pub fn is_owner(text: &str) -> bool {
     !text.starts_with("<task-notification") && !text.starts_with("<agent-message")
 }
 
-fn apply(event: &Value, queue: &mut Vec<(String, bool)>) {
-    if event["type"] != "queue_operation" {
+fn apply(event: &NormalizedEvent, queue: &mut Vec<(String, bool)>) {
+    let Some((operation, content)) = event.event.queue_op() else {
         return;
-    }
-    match event["operation"].as_str() {
-        Some("enqueue") => {
-            if let Some(text) = event["content"].as_str() {
+    };
+    match operation {
+        "enqueue" => {
+            if let Some(text) = content {
                 queue.push((text.into(), false));
             }
         }
-        Some("dequeue") if !queue.is_empty() => {
+        "dequeue" if !queue.is_empty() => {
             queue.remove(0);
         }
-        Some("remove" | "popAll") => {
+        "remove" | "popAll" => {
             if let Some(index) = queue
                 .iter()
-                .position(|(text, _)| Some(text.as_str()) == event["content"].as_str())
+                .position(|(text, _)| Some(text.as_str()) == content)
             {
                 queue.remove(index);
             }
@@ -29,7 +29,7 @@ fn apply(event: &Value, queue: &mut Vec<(String, bool)>) {
     }
 }
 
-pub fn replay<'a>(events: impl IntoIterator<Item = &'a Value>) -> Vec<String> {
+pub fn replay<'a>(events: impl IntoIterator<Item = &'a NormalizedEvent>) -> Vec<String> {
     let mut queue = Vec::new();
     for event in events {
         apply(event, &mut queue);
@@ -66,7 +66,7 @@ pub enum PullBack {
 impl PullBack {
     pub fn decide<'a>(
         queue: &[String],
-        after: impl IntoIterator<Item = &'a Value>,
+        after: impl IntoIterator<Item = &'a NormalizedEvent>,
         past_deadline: bool,
     ) -> Self {
         let mut open = queue
@@ -76,10 +76,7 @@ impl PullBack {
         let mut popped = Vec::new();
         for event in after {
             apply(event, &mut open);
-            if event["type"] == "queue_operation"
-                && event["operation"] == "popAll"
-                && let Some(text) = event["content"].as_str()
-            {
+            if let Some(("popAll", Some(text))) = event.event.queue_op() {
                 popped.push(text.to_owned());
             }
         }

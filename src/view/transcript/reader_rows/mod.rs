@@ -8,8 +8,8 @@
 
 use super::{self as view, Record, Row};
 use joins::{JoinIndex, Kind};
-use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use view::event::{Event, NormalizedEvent};
 use view::normalize::codex::rows as codex;
 
 mod delta;
@@ -118,7 +118,7 @@ impl ReaderRows {
         }
         state
     }
-    pub fn ingest(&mut self, start: u64, end: u64, events: &[Value]) {
+    pub fn ingest(&mut self, start: u64, end: u64, events: &[NormalizedEvent]) {
         self.start = self.start.min(start);
         self.end = self.end.max(end);
         for (index, event) in events.iter().enumerate() {
@@ -139,25 +139,23 @@ impl ReaderRows {
     }
     fn update_queue(&mut self, key: Position) {
         let record = &self.records[&key];
-        let event = &record.event;
-        if event["type"] != "queue_operation"
-            || self.queue_cursor.is_some_and(|cursor| key <= cursor)
-        {
+        let Some((operation, content)) = record.event.event.queue_op() else {
+            return;
+        };
+        if self.queue_cursor.is_some_and(|cursor| key <= cursor) {
             return;
         }
         self.queue_cursor = Some(key);
         self.queue_dirty = true;
-        match view::string(event, "operation") {
-            "enqueue" if event["content"].is_string() => self.pending_queue.push(record.clone()),
+        match operation {
+            "enqueue" if content.is_some() => self.pending_queue.push(record.clone()),
             "dequeue" if !self.pending_queue.is_empty() => {
                 self.pending_queue.remove(0);
             }
             "remove" | "popAll" => {
-                if let Some(index) = self
-                    .pending_queue
-                    .iter()
-                    .position(|record| record.event["content"] == event["content"])
-                {
+                if let Some(index) = self.pending_queue.iter().position(|record| {
+                    record.event.event.queue_op().and_then(|(_, text)| text) == content
+                }) {
                     self.pending_queue.remove(index);
                 }
             }
@@ -184,19 +182,19 @@ impl ReaderRows {
         };
         view::state::track_model(record, &mut self.model);
         let event = &self.records[&position].event;
-        let event_type = view::string(event, "type");
+        let kind = &event.event;
         // Rebuild only a batch with a join participant, including a later canonical copy.
         self.rebuild |= (self.is_codex && codex::needs_join(&self.records[&position]))
-            || event_type == "pi_child_results";
+            || matches!(kind, Event::PiChildResults { .. });
 
-        if joins::starts_scope(event_type, self.saw_tool) {
+        if joins::starts_scope(kind, self.saw_tool) {
             self.scope_start = position;
             self.saw_tool = false;
             self.anchors.clear();
             self.unmatched.clear();
             self.shell_outputs.clear();
         }
-        if matches!(event_type, "turn_started" | "turn_ended") {
+        if matches!(kind, Event::TurnStarted | Event::TurnEnded { .. }) {
             self.context.0 = true;
         }
         let mut row = view::row(&self.records[&position]);
@@ -221,7 +219,7 @@ impl ReaderRows {
             }
             row.collapsed = view::is_collapsed(row);
         }
-        let shell_output = view::string(event, "kind") == "shell_output";
+        let shell_output = kind.system_kind() == "shell_output";
         let target = joins::references(event)
             .find_map(|key| self.anchors.find(0, key, event))
             .filter(|key| !shell_output || !self.shell_outputs.contains(key));
@@ -237,10 +235,10 @@ impl ReaderRows {
             self.rebuild |= self.unmatched.contains(&(key.0, key.1.to_owned()));
             self.rebuild |= self.anchors.insert(0, key, position, event);
         }
-        if joins::is_tool_event(event_type) {
+        if joins::is_tool_event(kind) {
             self.saw_tool = true;
         }
-        if event_type == "turn_ended" {
+        if matches!(kind, Event::TurnEnded { .. }) {
             self.rebuild = true;
             self.scope_start = position;
             self.saw_tool = false;
@@ -248,9 +246,9 @@ impl ReaderRows {
             self.unmatched.clear();
             self.shell_outputs.clear();
         }
-        if matches!(view::string(event, "kind"), "skill_body" | "injected")
+        if matches!(kind.system_kind(), "skill_body" | "injected")
             && target.is_some_and(|key| {
-                view::string(&self.records[&key].event, "type") == "system_message"
+                matches!(self.records[&key].event.event, Event::SystemMessage { .. })
             })
         {
             self.context.1 = true;
@@ -277,15 +275,15 @@ impl ReaderRows {
             return;
         }
         let Some(row) = row else {
-            if matches!(event_type, "turn_started" | "page")
+            if matches!(kind, Event::TurnStarted | Event::Page)
                 && let Some((&id, _)) = self.chunks.last_key_value()
             {
                 self.add_to_chunk(id, position);
             }
             return;
         };
-        let step =
-            crate::view::is_step(&row) || (event_type == "tool_call" && !row.kind.is_checklist());
+        let step = crate::view::is_step(&row)
+            || (matches!(kind, Event::ToolCall(_)) && !row.kind.is_checklist());
         let prose = matches!(
             row.kind,
             view::RowKind::User | view::RowKind::Assistant | view::RowKind::Thought

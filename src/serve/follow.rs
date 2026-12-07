@@ -2,13 +2,13 @@
 
 use super::*;
 use std::time::Instant;
-use view::{source::Work, source_follow::NativeStream};
+use view::{event::NormalizedEvent, source_follow::NativeStream};
 
 pub(super) async fn flush_transcript(
     app: &Weak<Server>,
     key: &str,
     generation: &str,
-    batches: &mut Vec<(u64, Vec<Value>)>,
+    batches: &mut Vec<(u64, Vec<NormalizedEvent>)>,
     source: &std::fs::File,
 ) -> std::io::Result<()> {
     if batches.is_empty() {
@@ -213,11 +213,7 @@ async fn native_follow(
             _ = timer.tick() => {
                 let (next, mut batches) = transcript_read(ReadDeadline(Instant::now() + TRANSCRIPT_BUDGET), move |work| {
                     let lines = stream.advance(work).map_err(|_| invalid_transcript())?;
-                    let batches = lines.into_iter().map(|line| {
-                        work.check().map_err(|_| invalid_transcript())?;
-                        let events = line.row_inputs().ok_or_else(invalid_transcript)?;
-                        Ok((line.end_byte, events))
-                    }).collect::<Result<Vec<_>, _>>()?;
+                    let batches = lines.into_iter().map(|line| (line.end_byte, line.events)).collect();
                     Ok((stream, batches))
                 }).await.map_err(|_| std::io::Error::other("transcript follower ended"))?;
                 stream = next;

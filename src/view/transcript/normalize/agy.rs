@@ -1,111 +1,35 @@
 //! Owned AGY line facts keep native event order and bounded numeric inputs.
+#![deny(
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants,
+    clippy::unwrap_used,
+    clippy::expect_used
+)]
 
-use super::claude_input::{self, Input};
-use super::claude_json::{self, Object};
-use super::claude_meta::ring;
-use super::{NormalizedEvent, SnapshotError, Work};
-use serde::ser::SerializeMap;
-use serde::{Serialize, Serializer};
-use serde_json::{Value, json, value::RawValue};
+use super::claude_meta::{event, ring};
+use super::native_json::{Fields, object};
+use super::{Event, Meta, NormalizedEvent, SnapshotError, ToolCall, ToolCallUpdate, Work};
+use serde_json::Value;
 
-#[derive(Debug)]
-pub(crate) struct Fact {
-    events: Vec<Template>,
-}
-
-#[derive(Clone, Debug)]
-struct Meta {
-    uuid: String,
-    timestamp: String,
-}
-
-#[derive(Debug)]
-struct Template {
-    kind: &'static str,
-    fields: Value,
-    meta: Option<Meta>,
-    input: Option<Input>,
-}
+#[derive(Debug, Default)]
+pub(crate) struct Fact(Vec<NormalizedEvent>);
 
 impl Fact {
-    pub(crate) fn project(
-        &self,
-        session_id: &str,
-        work: &mut dyn Work,
-    ) -> Result<Vec<NormalizedEvent>, SnapshotError> {
-        work.check()?;
-        let mut events = Vec::with_capacity(self.events.len());
-        for template in &self.events {
-            work.check()?;
-            events.push(NormalizedEvent::new(&Projected {
-                template,
-                session_id,
-            }));
-        }
-        Ok(events)
+    pub(crate) fn project(mut self, session_id: &str) -> Vec<NormalizedEvent> {
+        super::set_session(&mut self.0, session_id);
+        self.0
     }
 
-    fn push(&mut self, kind: &'static str, meta: &Option<Meta>, fields: Value) {
-        self.events.push(Template {
-            kind,
-            fields,
-            meta: meta.clone(),
-            input: None,
-        });
+    fn push(&mut self, event_kind: Event, meta: &Option<Meta>) {
+        self.0.push(event(meta, event_kind));
     }
 
     fn unknown(&mut self, meta: &Option<Meta>, line: &[u8]) {
-        self.push(
-            "unknown",
-            meta,
-            json!({"raw": String::from_utf8_lossy(line)}),
-        );
+        self.0.push(super::claude_meta::unknown(line, meta));
     }
 
     fn ignored(&mut self, meta: &Option<Meta>, kind: &str, line: &[u8]) {
-        self.push(
-            "ignored",
-            meta,
-            json!({"kind": kind, "raw": String::from_utf8_lossy(line)}),
-        );
-    }
-}
-
-struct Projected<'a> {
-    template: &'a Template,
-    session_id: &'a str,
-}
-
-impl Serialize for Projected<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        #[derive(Serialize)]
-        struct Metadata<'a> {
-            session_id: &'a str,
-            uuid: &'a str,
-            timestamp: &'a str,
-            parent_uuid: Option<&'a str>,
-            source_tool_use_id: Option<&'a str>,
-        }
-
-        let mut map = serializer.serialize_map(None)?;
-        map.serialize_entry("type", self.template.kind)?;
-        if let Value::Object(fields) = &self.template.fields {
-            for (key, value) in fields {
-                map.serialize_entry(key, value)?;
-            }
-        }
-        if let Some(input) = &self.template.input {
-            map.serialize_entry("input", input)?;
-        }
-        let meta = self.template.meta.as_ref().map(|meta| Metadata {
-            session_id: self.session_id,
-            uuid: &meta.uuid,
-            timestamp: &meta.timestamp,
-            parent_uuid: None,
-            source_tool_use_id: None,
-        });
-        map.serialize_entry("meta", &meta)?;
-        map.end()
+        self.0.push(super::claude_meta::ignored(kind, line, meta));
     }
 }
 
@@ -126,19 +50,9 @@ pub(crate) fn session_id_from_path(path: &str) -> String {
 
 pub(crate) fn parse_fact(line: &[u8], work: &mut dyn Work) -> Result<Fact, SnapshotError> {
     work.check()?;
-    let mut fact = Fact { events: Vec::new() };
-    let raw = std::str::from_utf8(line)
-        .ok()
-        .and_then(|text| serde_json::from_str::<&RawValue>(text).ok());
-    let Some(raw) = raw else {
-        fact.unknown(&None, line);
-        return Ok(fact);
-    };
-    if !claude_json::valid(raw, work)? {
-        fact.unknown(&None, line);
-        return Ok(fact);
-    }
-    let Some(record) = Object::parse(raw) else {
+    let mut fact = Fact::default();
+    let raw = serde_json::from_slice::<Value>(line).ok();
+    let Some(record) = raw.as_ref().and_then(object) else {
         fact.unknown(&None, line);
         return Ok(fact);
     };
@@ -152,6 +66,7 @@ pub(crate) fn parse_fact(line: &[u8], work: &mut dyn Work) -> Result<Fact, Snaps
     let meta = Some(Meta {
         uuid: step_index.to_string(),
         timestamp,
+        ..Meta::default()
     });
     let (Some(kind), Some(status), Some(_source)) = (
         record.optional_text("type"),
@@ -168,16 +83,25 @@ pub(crate) fn parse_fact(line: &[u8], work: &mut dyn Work) -> Result<Fact, Snaps
             None => fact.unknown(&meta, line),
         },
         "PLANNER_RESPONSE" => {
-            planner(&mut fact, &meta, &record, step_index, &status, line, work)?;
+            planner(&mut fact, &meta, record, step_index, &status, line, work)?;
         }
-        "ERROR_MESSAGE" => fact.push("error", &meta, json!({"message": record.text("error")})),
-        "SYSTEM_MESSAGE" | "CHECKPOINT" => fact.push(
-            "system_message",
+        "ERROR_MESSAGE" => fact.push(
+            Event::Error {
+                message: record.text("error"),
+            },
             &meta,
-            json!({
-                "kind": if kind == "CHECKPOINT" { "compaction" } else { "system" },
-                "text": record.text("content"),
-            }),
+        ),
+        "SYSTEM_MESSAGE" | "CHECKPOINT" => fact.push(
+            Event::SystemMessage {
+                kind: (if kind == "CHECKPOINT" {
+                    "compaction"
+                } else {
+                    "system"
+                })
+                .into(),
+                text: record.text("content"),
+            },
+            &meta,
         ),
         "EPHEMERAL_MESSAGE" | "CONVERSATION_HISTORY" | "DIRECTORY_RULES" => {
             fact.ignored(&meta, &kind, line);
@@ -198,12 +122,13 @@ pub(crate) fn parse_fact(line: &[u8], work: &mut dyn Work) -> Result<Fact, Snaps
                 }
             };
             fact.push(
-                "tool_call_update",
-                &meta,
-                json!({
-                    "tool_call_id": step_index.to_string(),
-                    "status": state, "content": content,
+                Event::ToolCallUpdate(ToolCallUpdate {
+                    tool_call_id: step_index.to_string(),
+                    status: state.into(),
+                    content,
+                    ..ToolCallUpdate::default()
                 }),
+                &meta,
             );
         }
         _ => fact.unknown(&meta, line),
@@ -226,18 +151,22 @@ fn user_input(fact: &mut Fact, meta: &Option<Meta>, content: &str) {
     }
     if ring(text) {
         fact.push(
-            "system_message",
+            Event::SystemMessage {
+                kind: "swarm_ring".into(),
+                text: text.into(),
+            },
             meta,
-            json!({"kind": "swarm_ring", "text": text}),
         );
     } else {
-        fact.push("user_message_chunk", meta, json!({"text": text}));
+        fact.push(Event::UserMessageChunk { text: text.into() }, meta);
     }
     if !context.is_empty() {
         fact.push(
-            "system_message",
+            Event::SystemMessage {
+                kind: "context".into(),
+                text: context.into(),
+            },
             meta,
-            json!({"kind": "context", "text": context}),
         );
     }
 }
@@ -245,7 +174,7 @@ fn user_input(fact: &mut Fact, meta: &Option<Meta>, content: &str) {
 fn planner(
     fact: &mut Fact,
     meta: &Option<Meta>,
-    record: &Object<'_>,
+    record: &Value,
     step_index: i64,
     status: &str,
     line: &[u8],
@@ -254,15 +183,19 @@ fn planner(
     let mut has_unknown = false;
     let mut replied = false;
     let mut has_tool_call = false;
-    for (field, event_kind) in [
-        ("thinking", "agent_thought_chunk"),
-        ("content", "agent_message_chunk"),
-    ] {
+    for field in ["thinking", "content"] {
         work.check()?;
-        if record.non_null(field).is_some() {
+        if record.get(field).filter(|value| !value.is_null()).is_some() {
             if let Some(text) = record.optional_text(field) {
                 if !text.is_empty() {
-                    fact.push(event_kind, meta, json!({"text": text}));
+                    fact.push(
+                        if field == "thinking" {
+                            Event::AgentThoughtChunk { text }
+                        } else {
+                            Event::AgentMessageChunk { text }
+                        },
+                        meta,
+                    );
                     replied |= field == "content";
                 }
             } else {
@@ -270,11 +203,11 @@ fn planner(
             }
         }
     }
-    if let Some(raw) = record.non_null("tool_calls") {
-        if let Some(calls) = claude_json::array(raw) {
+    if let Some(raw) = record.get("tool_calls").filter(|value| !value.is_null()) {
+        if let Some(calls) = raw.as_array() {
             for (index, call) in calls.iter().enumerate() {
                 work.check()?;
-                let Some(call) = Object::parse(call) else {
+                let Some(call) = object(call) else {
                     has_unknown = true;
                     continue;
                 };
@@ -283,31 +216,28 @@ fn planner(
                     has_unknown = true;
                     continue;
                 };
-                if !input.get().starts_with('{') {
+                if !input.is_object() {
                     has_unknown = true;
                     continue;
                 }
-                let Some(input) = claude_input::parse(input, 255, work)? else {
-                    has_unknown = true;
-                    continue;
-                };
-                let call_id = index
+                let Some(call_id) = index
                     .checked_add(1)
                     .and_then(|number| i64::try_from(number).ok())
-                    .and_then(|offset| step_index.checked_add(offset));
-                let Some(call_id) = call_id else {
+                    .and_then(|offset| step_index.checked_add(offset))
+                else {
                     has_unknown = true;
                     continue;
                 };
-                fact.events.push(Template {
-                    kind: "tool_call",
-                    fields: json!({
-                        "tool_call_id": call_id.to_string(), "name": name,
-                        "status": "pending",
+                fact.push(
+                    Event::ToolCall(ToolCall {
+                        tool_call_id: call_id.to_string(),
+                        name,
+                        status: "pending".into(),
+                        input: input.clone(),
+                        ..ToolCall::default()
                     }),
-                    meta: meta.clone(),
-                    input: Some(input),
-                });
+                    meta,
+                );
                 has_tool_call = true;
             }
         } else {
@@ -316,13 +246,15 @@ fn planner(
     }
     if has_unknown {
         fact.unknown(meta, line);
-    } else if fact.events.is_empty() {
+    } else if fact.0.is_empty() {
         fact.ignored(meta, "PLANNER_RESPONSE", line);
     } else if replied && !has_tool_call && status == "DONE" {
         fact.push(
-            "turn_ended",
+            Event::TurnEnded {
+                duration_ms: None,
+                reason: "completed".into(),
+            },
             meta,
-            json!({"duration_ms": null, "reason": "completed"}),
         );
     }
     Ok(())

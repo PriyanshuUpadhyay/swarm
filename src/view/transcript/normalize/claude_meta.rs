@@ -1,44 +1,48 @@
 //! Claude metadata and text classification from the provider record.
+#![deny(
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants,
+    clippy::unwrap_used,
+    clippy::expect_used
+)]
 
-use super::NormalizedEvent;
-use super::claude_json::Object;
-use serde_json::{Value, json};
+use super::native_json::Fields;
+use super::{Event, Meta, NormalizedEvent};
+use serde_json::Value;
 
-pub(super) fn meta(rec: &Object<'_>) -> Value {
-    json!({
-        "session_id": rec.text("sessionId"), "uuid": rec.text("uuid"),
-        "timestamp": rec.text("timestamp"), "parent_uuid": rec.optional_text("parentUuid"),
-        "source_tool_use_id": rec.optional_text("sourceToolUseID"),
+pub(super) fn meta(rec: &Value) -> Option<Meta> {
+    Some(Meta {
+        session_id: rec.text("sessionId"),
+        uuid: rec.text("uuid"),
+        timestamp: rec.text("timestamp"),
+        parent_uuid: rec.optional_text("parentUuid"),
+        source_tool_use_id: rec.optional_text("sourceToolUseID"),
     })
 }
 
-fn event_value(kind: &str, meta: &Value, fields: Value) -> Value {
-    let mut result = serde_json::Map::new();
-    result.insert("type".into(), kind.into());
-    if let Value::Object(fields) = fields {
-        result.extend(fields);
+pub(super) fn event(meta: &Option<Meta>, event: Event) -> NormalizedEvent {
+    NormalizedEvent {
+        meta: meta.clone(),
+        ..event.into()
     }
-    result.insert("meta".into(), meta.clone());
-    Value::Object(result)
 }
 
-pub(super) fn event(kind: &str, meta: &Value, fields: Value) -> NormalizedEvent {
-    NormalizedEvent::new(&event_value(kind, meta, fields))
-}
-
-pub(super) fn unknown(line: &[u8], meta: &Value) -> NormalizedEvent {
+pub(super) fn unknown(line: &[u8], meta: &Option<Meta>) -> NormalizedEvent {
     event(
-        "unknown",
         meta,
-        json!({"raw": String::from_utf8_lossy(line)}),
+        Event::Unknown {
+            raw: String::from_utf8_lossy(line).into_owned(),
+        },
     )
 }
 
-pub(super) fn ignored(kind: &str, line: &[u8], meta: &Value) -> NormalizedEvent {
+pub(super) fn ignored(kind: &str, line: &[u8], meta: &Option<Meta>) -> NormalizedEvent {
     event(
-        "ignored",
         meta,
-        json!({"kind": kind, "raw": String::from_utf8_lossy(line)}),
+        Event::Ignored {
+            kind: kind.into(),
+            raw: String::from_utf8_lossy(line).into_owned(),
+        },
     )
 }
 
@@ -61,7 +65,7 @@ fn starts(text: &str, prefixes: &[&str]) -> bool {
     prefixes.iter().any(|prefix| text.starts_with(prefix))
 }
 
-pub(super) fn text_kind(rec: &Object<'_>, text: &str) -> &'static str {
+pub(super) fn text_kind(rec: &Value, text: &str) -> &'static str {
     if rec.boolean("isCompactSummary") == Some(true) {
         return "compact_summary";
     }
@@ -121,38 +125,30 @@ pub(super) fn text_kind(rec: &Object<'_>, text: &str) -> &'static str {
 }
 
 pub(super) fn text_event(
-    meta: &Value,
-    rec: &Object<'_>,
+    meta: &Option<Meta>,
+    rec: &Value,
     is_user: bool,
     text: &str,
 ) -> NormalizedEvent {
     if is_user {
         let kind = text_kind(rec, text);
         if !kind.is_empty() {
-            return event("system_message", meta, json!({"kind": kind, "text": text}));
+            return event(
+                meta,
+                Event::SystemMessage {
+                    kind: kind.into(),
+                    text: text.into(),
+                },
+            );
         }
     }
+    let text = text.into();
     event(
+        meta,
         if is_user {
-            "user_message_chunk"
+            Event::UserMessageChunk { text }
         } else {
-            "agent_message_chunk"
+            Event::AgentMessageChunk { text }
         },
-        meta,
-        json!({"text": text}),
-    )
-}
-
-pub(super) fn usage(meta: &Value, kind: &str) -> Value {
-    event_value(
-        "usage",
-        meta,
-        json!({
-            "source": "claude", "kind": kind, "context_tokens": null,
-            "context_capacity_tokens": null, "input_tokens": null, "output_tokens": null,
-            "cache_read_tokens": null, "cache_write_tokens": null,
-            "session_input_tokens": null, "session_output_tokens": null,
-            "cost_usd": null, "cost_completeness": "unknown",
-        }),
     )
 }

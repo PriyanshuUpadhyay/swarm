@@ -154,7 +154,13 @@ mod tests {
             .into_iter()
             .chain(call("c2", "git diff"))
             .enumerate()
-            .map(|(index, event)| Record::new(event, format!("raw-{index}"), false))
+            .map(|(index, event)| {
+                Record::new(
+                    serde_json::from_value(event).unwrap(),
+                    format!("raw-{index}"),
+                    false,
+                )
+            })
             .collect();
         let rows = ReaderRows::from_records(records, false, false).unfolded_rows();
         let steps: Vec<_> = rows.iter().filter(|row| row.tool.is_some()).collect();

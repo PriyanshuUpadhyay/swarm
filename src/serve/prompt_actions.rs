@@ -100,8 +100,12 @@ pub(super) async fn last_prompt(log: &Log) -> Result<String, ApiError> {
     Ok(state
         .records
         .values()
-        .filter(|record| record.event["type"] == "user_message_chunk")
-        .filter_map(|record| record.event["text"].as_str())
+        .filter_map(|record| {
+            let view::event::Event::UserMessageChunk { text } = &record.event.event else {
+                return None;
+            };
+            Some(text.as_str())
+        })
         .next_back()
         .unwrap_or_default()
         .to_owned())

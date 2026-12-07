@@ -420,13 +420,6 @@ fn bounded_preview() {
     assert_eq!(full.lines().filter(|line| *line == "+new").count(), 204);
 }
 #[test]
-fn unknown_diff() {
-    let raw = json!({"type":"tool_diff","tool_call_id":"x","path":"a","hunks":"invalid"});
-    let rows = build(vec![raw.clone()]);
-    assert_eq!(kinds(&rows), [RowKind::Notice]);
-    assert_eq!(rows[0].text, raw.to_string());
-}
-#[test]
 fn tool_label() {
     let rows = build(vec![call(
         "edit",
@@ -443,12 +436,12 @@ fn tool_label() {
 #[test]
 fn call_id_stays_fixed_when_an_older_result_precedes_it() {
     let call = Record::new(
-        call("ordered", "Read", json!({})),
+        normalized(call("ordered", "Read", json!({}))),
         "raw-500-0".into(),
         false,
     );
     let output = Record::new(
-        update("ordered", "completed", "done"),
+        normalized(update("ordered", "completed", "done")),
         "raw-100-0".into(),
         false,
     );
@@ -583,7 +576,11 @@ fn pi_background_children_update_an_earlier_group_without_a_reload() {
     );
 
     let mut live = ReaderRows::empty(100, false);
-    live.ingest(100, 200, &initial);
+    live.ingest(
+        100,
+        200,
+        &initial.into_iter().map(normalized).collect::<Vec<_>>(),
+    );
     let children = |upsert: &[Row]| {
         let run = upsert.iter().find_map(|row| row.subagent.as_ref()).unwrap();
         serde_json::to_value(run).unwrap()["children"].clone()
@@ -596,7 +593,11 @@ fn pi_background_children_update_an_earlier_group_without_a_reload() {
             r#"{"type":"custom_message","id":"d","customType":"swarm-pi-subagents","details":{"v":1,"callId":"batch","results":[{"slot":2,"state":"failed"},{"slot":1,"state":"done"}]}}"#,
         ],
     );
-    live.ingest(200, 300, &settled);
+    live.ingest(
+        200,
+        300,
+        &settled.into_iter().map(normalized).collect::<Vec<_>>(),
+    );
 
     assert_eq!(
         children(&live.delta().upsert),

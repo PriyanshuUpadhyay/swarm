@@ -61,7 +61,11 @@ fn two_hundred_fifty_grouped_reads_make_three_stable_folds() {
                 "name":"Read", "input":{"file_path":format!("file-{number}")},
                 "status":"in_progress", "group":"read_search", "group_part":"read"
             });
-            Record::new(event, format!("raw-{number}-0"), false)
+            Record::new(
+                serde_json::from_value(event).unwrap(),
+                format!("raw-{number}-0"),
+                false,
+            )
         })
         .collect::<Vec<_>>();
 

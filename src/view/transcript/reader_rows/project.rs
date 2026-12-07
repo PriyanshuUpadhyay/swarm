@@ -13,8 +13,7 @@ use super::{
 use crate::view::{TextPreview, ToolActivity, ToolState, tool};
 use view::normalize::codex::rows as codex;
 use view::{
-    RECORD, RowKind, TodoItem, UNMAPPED, checklist, meta, pi_child_facts, row, shell_row, string,
-    subagent_run,
+    RECORD, RowKind, TodoItem, UNMAPPED, checklist, pi_child_facts, row, shell_row, subagent_run,
 };
 
 pub(super) fn project(
@@ -27,7 +26,7 @@ pub(super) fn project(
     let records = if is_codex
         && records
             .iter()
-            .any(|record| string(&record.event, "type") == "thread_rolled_back")
+            .any(|record| matches!(record.event.event, Event::ThreadRolledBack { .. }))
     {
         replay = codex::rolled_back(records);
         replay.as_slice()
@@ -38,7 +37,7 @@ pub(super) fn project(
     let mut saw_tool = false;
     let mut scopes = Vec::with_capacity(records.len());
     for record in records {
-        let event_type = string(&record.event, "type");
+        let event_type = &record.event.event;
         if starts_scope(event_type, saw_tool) {
             scope += 1;
             saw_tool = false;
@@ -47,7 +46,7 @@ pub(super) fn project(
         if is_tool_event(event_type) {
             saw_tool = true;
         }
-        if event_type == "turn_ended" {
+        if matches!(event_type, Event::TurnEnded { .. }) {
             scope += 1;
             saw_tool = false;
         }
@@ -69,8 +68,8 @@ pub(super) fn project(
         if let Some(key) = joins::anchor(event) {
             anchors.insert(scopes[index], key, index, event);
         }
-        if string(event, "type") == "turn_ended" {
-            endings.insert(scopes[index], string(event, "reason"));
+        if let Event::TurnEnded { reason, .. } = &event.event {
+            endings.insert(scopes[index], reason.as_str());
         }
     }
 
@@ -81,14 +80,13 @@ pub(super) fn project(
     let mut activity = HashMap::<usize, Vec<usize>>::new();
     for (index, record) in records.iter().enumerate() {
         let event = &record.event;
-        let agent_id = string(event, "agent_thread_id");
-        if string(event, "type") == "tool_call_update"
-            && !agent_id.is_empty()
-            && let Some(call) = anchors.find(
-                scopes[index],
-                (Kind::Tool, string(event, "tool_call_id")),
-                event,
-            )
+        if let Event::ToolCallUpdate(update) = &event.event
+            && let Some(agent_id) = update
+                .agent_thread_id
+                .as_deref()
+                .filter(|id| !id.is_empty())
+            && let Some(call) =
+                anchors.find(scopes[index], (Kind::Tool, &update.tool_call_id), event)
         {
             anchors.insert(0, (Kind::Agent, agent_id), call, event);
         }
@@ -106,27 +104,28 @@ pub(super) fn project(
         }
         let event = &record.event;
         let scope = scopes[index];
-        let kind = string(event, "kind");
-        let event_type = string(event, "type");
-        let target = if event_type == "subagent_activity" {
-            anchors.find(0, (Kind::Agent, string(event, "agent_thread_id")), event)
+        let target = if let Event::SubagentActivity {
+            agent_thread_id, ..
+        } = &event.event
+        {
+            anchors.find(0, (Kind::Agent, agent_thread_id), event)
         } else {
             joins::references(event).find_map(|key| anchors.find(scope, key, event))
         }
         .filter(|target| {
-            event_type != "system_message"
-                || kind != "shell_output"
-                || !attached.contains_key(target)
+            event.event.system_kind() != "shell_output" || !attached.contains_key(target)
         });
         if let Some(target) = target {
-            match event_type {
-                "subagent_activity" => activity.entry(target).or_default().push(index),
-                "tool_call_update" => updates.entry(target).or_default().push(index),
-                "tool_diff" => diffs.entry(target).or_default().push(index),
-                "tool_group" => {
-                    groups.insert(target, index);
-                }
-                _ => attached.entry(target).or_default().push(index),
+            if matches!(event.event, Event::SubagentActivity { .. }) {
+                activity.entry(target).or_default().push(index);
+            } else if matches!(event.event, Event::ToolCallUpdate(_)) {
+                updates.entry(target).or_default().push(index);
+            } else if matches!(event.event, Event::ToolDiff(_)) {
+                diffs.entry(target).or_default().push(index);
+            } else if matches!(event.event, Event::ToolGroup { .. }) {
+                groups.insert(target, index);
+            } else {
+                attached.entry(target).or_default().push(index);
             }
         }
         if target.is_some() {
@@ -145,29 +144,31 @@ pub(super) fn project(
             continue;
         }
         let event = &record.event;
-        if matches!(string(event, "type"), "turn_started" | "turn_ended") {
+        if matches!(event.event, Event::TurnStarted | Event::TurnEnded { .. }) {
             prompt_expected = true;
         }
         let Some(mut row) = row(record) else {
             continue;
         };
         for part in thought_parts.get(&index).into_iter().flatten() {
-            let text = string(&records[*part].event, "text");
+            let text = records[*part].event.event.text();
             if !row.text.is_empty() && !text.is_empty() {
                 row.text.push('\n');
             }
             row.text.push_str(text);
         }
-        if (string(event, "type") == "image" && string(event, "text").is_empty()
+        if (matches!(event.event, Event::Image { .. }) && event.event.text().is_empty()
             || matches!(
-                string(event, "type"),
-                "agent_thought_chunk" | "user_message_chunk" | "agent_message_chunk"
+                event.event,
+                Event::AgentThoughtChunk { .. }
+                    | Event::UserMessageChunk { .. }
+                    | Event::AgentMessageChunk { .. }
             ) && row.text.is_empty())
             && let Some(text) = mirror_parts
                 .get(&index)
                 .into_iter()
                 .flatten()
-                .map(|index| string(&records[*index].event, "text"))
+                .map(|index| records[*index].event.event.text())
                 .find(|text| !text.is_empty())
         {
             row.text = text.into();
@@ -177,14 +178,22 @@ pub(super) fn project(
             .and_then(|updates| updates.last())
             .map(|index| &records[*index]);
 
-        if row.kind == RowKind::TodoList && checklist::is_task_change(string(event, "name")) {
-            let created_id = last_update.and_then(|update| update.event["task_id"].as_str());
+        let update = last_update.and_then(|record| {
+            let Event::ToolCallUpdate(update) = &record.event.event else {
+                return None;
+            };
+            Some(update)
+        });
+        if let Event::ToolCall(call) = &event.event
+            && row.kind == RowKind::TodoList
+            && checklist::is_task_change(&call.name)
+        {
             checklist::apply_task(
                 &mut tasks,
-                string(event, "name"),
-                &event["input"],
-                string(event, "tool_call_id"),
-                created_id,
+                &call.name,
+                &call.input,
+                &call.tool_call_id,
+                update.and_then(|update| update.task_id.as_deref()),
             );
             row.todo = tasks.iter().map(|(_, item)| item.clone()).collect();
             row.text = checklist::summary(&row.todo);
@@ -197,10 +206,10 @@ pub(super) fn project(
             }
             prompt_expected = false;
         }
-        if string(event, "type") == "tool_call" && !row.kind.is_checklist() {
-            let final_status = last_update
-                .map(|record| string(&record.event, "status"))
-                .unwrap_or_else(|| string(event, "status"));
+        if let Event::ToolCall(call) = &event.event
+            && !row.kind.is_checklist()
+        {
+            let final_status = update.map_or(call.status.as_str(), |update| &update.status);
             let state = match final_status {
                 "failed" => ToolState::Failed,
                 "interrupted" => ToolState::Interrupted,
@@ -217,8 +226,8 @@ pub(super) fn project(
                     }
                 },
             };
-            let input = event["input"].clone();
-            let name = string(event, "name");
+            let input = call.input.clone();
+            let name = call.name.as_str();
             let command = tool::command(&input, name);
             let path = tool::path(&input);
             let state = if is_codex
@@ -231,15 +240,22 @@ pub(super) fn project(
                 state
             };
             if row.kind == RowKind::Subagent {
-                let state = activity
-                    .get(&index)
-                    .and_then(|items| items.last())
-                    .map_or(state, |index| {
-                        tool::subagent_state(string(&records[*index].event, "kind"), state)
-                    });
+                let state =
+                    activity
+                        .get(&index)
+                        .and_then(|items| items.last())
+                        .map_or(state, |index| {
+                            if let Event::SubagentActivity { kind, .. } =
+                                &records[*index].event.event
+                            {
+                                tool::subagent_state(kind, state)
+                            } else {
+                                state
+                            }
+                        });
 
                 row.subagent = Some(subagent_run(
-                    event,
+                    call,
                     state,
                     last_update.and_then(|record| record.text_preview.clone()),
                     child_facts.get(&index).copied().unwrap_or_default(),
@@ -265,22 +281,25 @@ pub(super) fn project(
                     command,
                     path,
                     duration_seconds: last_update.and_then(|record| {
-                        tool::duration(meta(event, "timestamp"), meta(&record.event, "timestamp"))
+                        tool::duration(event.timestamp(), record.event.timestamp())
                     }),
                     skill_body: None,
                 });
-                let mark = groups
-                    .get(&index)
-                    .map_or(event, |index| &records[*index].event);
-                row.group = string(mark, "group").into();
-                row.group_part = string(mark, "group_part").into();
+                if let Some(&index) = groups.get(&index)
+                    && let Event::ToolGroup { group, .. } = &records[index].event.event
+                {
+                    row.group.clone_from(group);
+                } else {
+                    row.group = call.group.clone().unwrap_or_default();
+                    row.group_part = call.group_part.clone().unwrap_or_default();
+                }
             }
         }
         for source in attached.get(&index).into_iter().flatten() {
             let child = &records[*source];
             let event = &child.event;
-            let text = string(event, "text");
-            match string(event, "kind") {
+            let text = event.event.text();
+            match event.event.system_kind() {
                 "shell_output" => {
                     let Some(mut run) = child.shell.clone() else {
                         continue;

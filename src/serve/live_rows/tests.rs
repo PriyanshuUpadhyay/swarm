@@ -5,6 +5,11 @@ include!("../../../tests/serve/legacy_body.rs");
 use super::*;
 use crate::serve::test_support::*;
 use swarm::view::transcript::source_follow::ingest_log_line;
+use view::event::{Event, NormalizedEvent};
+
+fn normalized(event: Value) -> NormalizedEvent {
+    serde_json::from_value(event).unwrap()
+}
 
 #[test]
 fn overlapping_log_windows_keep_one_record_per_source_event() {
@@ -19,7 +24,7 @@ fn overlapping_log_windows_keep_one_record_per_source_event() {
         json!({"type":"usage","kind":"context","context_tokens":80,"context_capacity_tokens":100}),
         json!({"type":"tool_call","tool_call_id":"ask","name":"AskUserQuestion","input":{}}),
         json!({"type":"elicitation","tool_call_id":"ask","questions":[{"question":"Which?","header":"Pick","options":[{"label":"One","description":"First"}]}]}),
-    ];
+    ].map(normalized);
     let mut live = ReaderRows::empty(0, false);
     let mut reference = ReaderRows::empty(0, false);
     reference.ingest(start, end, &events);
@@ -38,7 +43,8 @@ fn an_empty_thought_is_one_row_and_a_repeated_window_adds_no_second() {
     let events = [
         json!({"type":"agent_thought_chunk","text":"","meta":{"uuid":"think"}}),
         json!({"type":"agent_message_chunk","text":"done","meta":{"uuid":"answer"}}),
-    ];
+    ]
+    .map(normalized);
     let mut state = ReaderRows::empty(0, false);
     state.ingest(0, 10, &events);
     state.ingest(0, 10, &events);
@@ -58,7 +64,7 @@ fn source_positions_skip_fragments_and_preserve_identical_lines() {
     std::fs::write(&fixture.log, line.repeat(2)).unwrap();
     let source = std::fs::File::open(&fixture.log).unwrap();
     let end = line.len() as u64;
-    let events = [json!({"type":"unknown","raw":"same"})];
+    let events = [json!({"type":"unknown","raw":"same"})].map(normalized);
     let mut state = ReaderRows::empty(0, false);
     ingest_log_line(&mut state, &source, 1, end, &events);
     assert!(state.records.is_empty());
@@ -198,13 +204,13 @@ fn live_chunks_match_full_frames_for_claude_and_codex() {
             json!({"type":"turn_ended","reason":"completed"}),
             json!({"type":"tool_call","tool_call_id":"hidden-101","name":"Read","input":{}}),
         ]);
-        for (index, event) in events.into_iter().enumerate() {
+        for (index, event) in events.into_iter().map(normalized).enumerate() {
             incremental.ingest(
                 index as u64 + 1,
                 index as u64 + 2,
                 std::slice::from_ref(&event),
             );
-            if event["type"] == "queue_operation" {
+            if matches!(event.event, Event::QueueOperation { .. }) {
                 assert!(!incremental.rebuild, "a queue edit rebuilt the open turn");
             }
             reference.ingest(index as u64 + 1, index as u64 + 2, &[event]);
@@ -229,13 +235,14 @@ fn trimmed_history_has_the_same_live_frames() {
     let first = [
         json!({"type":"queue_operation","operation":"enqueue","content":"pending"}),
         json!({"type":"usage","kind":"context","context_tokens":80,"context_capacity_tokens":100}),
-    ];
+    ]
+    .map(normalized);
     live.ingest(0, 1, &first);
     reference.ingest(0, 1, &first);
     row_frame("chat", live.delta());
     reference_delta(&mut reference, "chat");
     for index in 0..2400 {
-        let event = synthetic_event(index, false);
+        let event = normalized(synthetic_event(index, false));
         live.ingest(
             index as u64 + 1,
             index as u64 + 2,
@@ -262,18 +269,20 @@ fn row_frames_report_changed_usage_and_clear_it() {
     let mut state = ReaderRows::empty(0, false);
     let usage =
         json!({"type":"usage","kind":"context","context_tokens":80,"context_capacity_tokens":100});
-    state.ingest(0, 1, &[usage]);
+    state.ingest(0, 1, &[normalized(usage)]);
     let payload: Value = serde_json::from_str(&row_frame("chat", state.delta()).data).unwrap();
     assert_eq!(payload["usage"]["remaining_percent"], 20);
     let payload: Value = serde_json::from_str(&row_frame("chat", state.delta()).data).unwrap();
     assert!(payload.get("usage").is_none());
-    state.ingest(1, 2, &[json!({"type":"usage","kind":"context","context_tokens":90,"context_capacity_tokens":100})]);
+    state.ingest(1, 2, &[normalized(json!({"type":"usage","kind":"context","context_tokens":90,"context_capacity_tokens":100}))]);
     let payload: Value = serde_json::from_str(&row_frame("chat", state.delta()).data).unwrap();
     assert_eq!(payload["usage"]["remaining_percent"], 10);
     state.ingest(
         2,
         3,
-        &[json!({"type":"system_message","kind":"compaction"})],
+        &[normalized(
+            json!({"type":"system_message","kind":"compaction"}),
+        )],
     );
     let payload: Value = serde_json::from_str(&row_frame("chat", state.delta()).data).unwrap();
     assert!(payload.get("usage").unwrap().is_null());
@@ -283,7 +292,7 @@ fn row_frames_report_changed_usage_and_clear_it() {
 fn failed_source_reads_fall_back_to_page_positions() {
     let fixture = Fixture::new();
     let source = std::fs::File::create(&fixture.log).unwrap();
-    let events = [json!({"type":"user_message_chunk","text":"fallback"})];
+    let events = [json!({"type":"user_message_chunk","text":"fallback"})].map(normalized);
     let mut state = ReaderRows::empty(1, false);
     ingest_log_line(&mut state, &source, 1, 9, &events);
     assert_eq!(state.records[&(1, 0)].event, events[0]);
@@ -305,7 +314,7 @@ fn live_task_checklist_matches_the_stored_rows_and_shows_only_the_newest() {
         created("c2", "2"),
         json!({"type":"tool_call","tool_call_id":"u1","name":"TaskUpdate","status":"pending","input":{"taskId":"1","status":"completed"}}),
         json!({"type":"tool_call_update","tool_call_id":"u1","status":"completed","content":"ok"}),
-    ];
+    ].map(normalized);
 
     // Start above 0, so each frame builds only its dirty chunks unless a full build is forced.
     let mut live = ReaderRows::empty(1, false);

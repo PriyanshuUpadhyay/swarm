@@ -2,7 +2,7 @@
 
 use super::super::reader_rows::ReaderRows;
 use super::*;
-use serde_json::Value;
+use crate::view::transcript::event::NormalizedEvent;
 
 struct Unbounded;
 impl Work for Unbounded {
@@ -16,7 +16,7 @@ pub fn ingest_log_line(
     source: &File,
     start: u64,
     end: u64,
-    events: &[Value],
+    events: &[NormalizedEvent],
 ) {
     if events.is_empty() {
         state.ingest(start, end, events);

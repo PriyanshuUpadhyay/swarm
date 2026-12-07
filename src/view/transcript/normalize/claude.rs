@@ -1,51 +1,87 @@
 //! Normalizes all Claude record branches, without expanding unused source trees.
+#![deny(
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants,
+    clippy::unwrap_used,
+    clippy::expect_used
+)]
 
-use super::claude_input::Input;
-use super::claude_json::{self, Object};
-use super::claude_meta::{event, ignored, meta, ring, text_event, text_kind, unknown, usage};
-use super::{NormalizedEvent, SnapshotError, Work};
-use serde::ser::SerializeMap;
-use serde::{Serialize, Serializer};
-use serde_json::{Value, json, value::RawValue};
+use super::claude_meta::{event, ignored, meta, ring, text_event, text_kind, unknown};
+use super::native_json::{Fields, object};
+use super::{Event, Meta, NormalizedEvent, SnapshotError, Usage, Work};
+use serde_json::Value;
 
 pub(super) fn line(
     line: &[u8],
     work: &mut dyn Work,
 ) -> Result<Vec<NormalizedEvent>, SnapshotError> {
     work.check()?;
-    let Ok(text) = std::str::from_utf8(line) else {
-        return Ok(vec![unknown(line, &Value::Null)]);
+    let Ok(rec) = serde_json::from_slice::<Value>(line) else {
+        return Ok(vec![unknown(line, &None)]);
     };
-    let Ok(raw) = serde_json::from_str::<&RawValue>(text) else {
-        return Ok(vec![unknown(line, &Value::Null)]);
+    let Some(rec) = object(&rec) else {
+        return Ok(vec![unknown(line, &None)]);
     };
-    if !claude_json::valid(raw, work)? {
-        return Ok(vec![unknown(line, &Value::Null)]);
-    }
-    let Some(rec) = Object::parse(raw) else {
-        return Ok(vec![unknown(line, &Value::Null)]);
-    };
-    let meta = meta(&rec);
+    let meta = meta(rec);
     let kind = rec.text("type");
     let mut events = Vec::new();
     match kind.as_str() {
-        "attachment" => events.push(attachment(&rec, &meta, line)),
-        "ai-title" | "custom-title" => events.push(event("session_info", &meta, json!({
-            "kind": "title", "value": rec.text(if kind == "ai-title" {"aiTitle"} else {"customTitle"}),
-        }))),
-        "agent-name" => events.push(event("session_info", &meta, json!({"kind":"agent_name", "value":rec.text("agentName")}))),
-        "system" => events.push(system(&rec, &meta, line)),
-        "cost-state" => events.push(cost(&rec, &meta)),
-        "queue-operation" => events.push(event("queue_operation", &meta, json!({
-            "operation": rec.text("operation"), "content": rec.optional_text("content"), "reason":rec.optional_text("reason"),
-        }))),
-        "last-prompt" | "atis-latch" | "mode" | "permission-mode" | "file-history-snapshot"
-        | "file-history-delta" | "pr-link" | "bridge-session" | "frame-link" | "history-suppression"
-        | "artifact-autoreact-ledger" | "artifact-comment-monitor" | "continued-in"
-        | "worktree-state" | "relocated" | "api-request" | "api-request-blob" | "api-request-shape"
-        | "tools-used" | "session-owner" => events.push(ignored(&kind, line, &meta)),
-        "" if ["sid", "from", "to", "ts"].iter().all(|key| rec.get(key).is_some()) => events.push(ignored("session-link", line, &meta)),
-        "user" | "assistant" => messages(&rec, &meta, kind == "user", line, &mut events, work)?,
+        "attachment" => events.push(attachment(rec, &meta, line)),
+        "ai-title" | "custom-title" => events.push(event(
+            &meta,
+            Event::SessionInfo {
+                kind: "title".into(),
+                value: rec.text(if kind == "ai-title" {
+                    "aiTitle"
+                } else {
+                    "customTitle"
+                }),
+            },
+        )),
+        "agent-name" => events.push(event(
+            &meta,
+            Event::SessionInfo {
+                kind: "agent_name".into(),
+                value: rec.text("agentName"),
+            },
+        )),
+        "system" => events.push(system(rec, &meta, line)),
+        "cost-state" => events.push(cost(rec, &meta)),
+        "queue-operation" => events.push(event(
+            &meta,
+            Event::QueueOperation {
+                operation: rec.text("operation"),
+                content: rec.optional_text("content"),
+                reason: rec.optional_text("reason"),
+            },
+        )),
+        "last-prompt"
+        | "atis-latch"
+        | "mode"
+        | "permission-mode"
+        | "file-history-snapshot"
+        | "file-history-delta"
+        | "pr-link"
+        | "bridge-session"
+        | "frame-link"
+        | "history-suppression"
+        | "artifact-autoreact-ledger"
+        | "artifact-comment-monitor"
+        | "continued-in"
+        | "worktree-state"
+        | "relocated"
+        | "api-request"
+        | "api-request-blob"
+        | "api-request-shape"
+        | "tools-used"
+        | "session-owner" => events.push(ignored(&kind, line, &meta)),
+        "" if ["sid", "from", "to", "ts"]
+            .iter()
+            .all(|key| rec.get(key).is_some()) =>
+        {
+            events.push(ignored("session-link", line, &meta))
+        }
+        "user" | "assistant" => messages(rec, &meta, kind == "user", line, &mut events, work)?,
         _ => events.push(unknown(line, &meta)),
     }
     if events.is_empty() {
@@ -54,40 +90,25 @@ pub(super) fn line(
     Ok(events)
 }
 
-fn cost(rec: &Object<'_>, meta: &Value) -> NormalizedEvent {
-    let mut value = usage(meta, "cost");
-    value["cost_completeness"] = json!(match rec.boolean("hasUnknownModelCost") {
-        Some(true) => "partial",
-        Some(false) => "complete",
-        None => "unknown",
-    });
-    let cost = Input::Scalar(json!(rec.nonnegative_number("totalCostUSD")));
-    NormalizedEvent::new(&CostUsage {
-        fields: value.as_object().expect("usage event is an object"),
-        cost,
-    })
-}
-
-struct CostUsage<'a> {
-    fields: &'a serde_json::Map<String, Value>,
-    cost: Input,
-}
-
-impl Serialize for CostUsage<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(Some(self.fields.len()))?;
-        for (key, value) in self.fields {
-            if key == "cost_usd" {
-                map.serialize_entry(key, &self.cost)?;
-            } else {
-                map.serialize_entry(key, value)?;
+fn cost(rec: &Value, meta: &Option<Meta>) -> NormalizedEvent {
+    event(
+        meta,
+        Event::Usage(Usage {
+            source: "claude".into(),
+            kind: "cost".into(),
+            cost_completeness: match rec.boolean("hasUnknownModelCost") {
+                Some(true) => "partial",
+                Some(false) => "complete",
+                None => "unknown",
             }
-        }
-        map.end()
-    }
+            .into(),
+            cost_usd: rec["totalCostUSD"].as_f64().filter(|cost| *cost >= 0.0),
+            ..Usage::default()
+        }),
+    )
 }
 
-fn attachment(rec: &Object<'_>, meta: &Value, line: &[u8]) -> NormalizedEvent {
+fn attachment(rec: &Value, meta: &Option<Meta>, line: &[u8]) -> NormalizedEvent {
     let Some(attachment) = rec.object("attachment") else {
         return unknown(line, meta);
     };
@@ -95,20 +116,23 @@ fn attachment(rec: &Object<'_>, meta: &Value, line: &[u8]) -> NormalizedEvent {
     match kind.as_str() {
         "hook_success" | "hook_non_blocking_error" | "hook_blocking_error" | "hook_cancelled" => {
             event(
-                "hook_result",
                 meta,
-                json!({
-                    "kind":kind, "hook_event":attachment.text("hookEvent"), "hook_name":attachment.text("hookName"),
-                    "tool_call_id":attachment.text("toolUseID"), "exit_code":attachment.integer("exitCode"),
-                }),
+                Event::HookResult {
+                    kind,
+                    hook_event: attachment.text("hookEvent"),
+                    hook_name: attachment.text("hookName"),
+                    tool_call_id: attachment.text("toolUseID"),
+                    exit_code: attachment.integer("exitCode"),
+                },
             )
         }
         "hook_permission_decision" => event(
-            "permission_decision",
             meta,
-            json!({
-                "hook_event":attachment.text("hookEvent"), "tool_call_id":attachment.text("toolUseID"), "decision":attachment.text("decision"),
-            }),
+            Event::PermissionDecision {
+                hook_event: attachment.text("hookEvent"),
+                tool_call_id: attachment.text("toolUseID"),
+                decision: attachment.text("decision"),
+            },
         ),
         "queued_command" => {
             let human = attachment
@@ -116,15 +140,28 @@ fn attachment(rec: &Object<'_>, meta: &Value, line: &[u8]) -> NormalizedEvent {
                 .is_some_and(|origin| origin.text("kind") == "human");
             let prompt = attachment.text("prompt");
             event(
-                "system_message",
                 meta,
-                json!({"kind":if ring(&prompt) {"swarm_ring"} else if human {"queued_prompt"} else {&kind}, "text":prompt}),
+                Event::SystemMessage {
+                    kind: (if ring(&prompt) {
+                        "swarm_ring"
+                    } else if human {
+                        "queued_prompt"
+                    } else {
+                        &kind
+                    })
+                    .into(),
+                    text: prompt,
+                },
             )
         }
         "model" => event(
-            "session_info",
             meta,
-            json!({"kind":"model", "value":attachment.object("identity").map_or(String::new(), |obj| obj.text("modelId"))}),
+            Event::SessionInfo {
+                kind: "model".into(),
+                value: attachment
+                    .object("identity")
+                    .map_or(String::new(), |obj| obj.text("modelId")),
+            },
         ),
         "total_tokens_reminder"
         | "hook_additional_context"
@@ -166,13 +203,15 @@ fn attachment(rec: &Object<'_>, meta: &Value, line: &[u8]) -> NormalizedEvent {
     }
 }
 
-fn system(rec: &Object<'_>, meta: &Value, line: &[u8]) -> NormalizedEvent {
+fn system(rec: &Value, meta: &Option<Meta>, line: &[u8]) -> NormalizedEvent {
     let kind = rec.text("subtype");
     match kind.as_str() {
         "turn_duration" => event(
-            "turn_ended",
             meta,
-            json!({"duration_ms":rec.integer("durationMs"), "reason":"completed"}),
+            Event::TurnEnded {
+                duration_ms: rec.integer("durationMs"),
+                reason: "completed".into(),
+            },
         ),
         "compact_boundary"
         | "away_summary"
@@ -197,9 +236,15 @@ fn system(rec: &Object<'_>, meta: &Value, line: &[u8]) -> NormalizedEvent {
                 &kind
             };
             event(
-                "system_message",
                 meta,
-                json!({"kind":label, "text":if content.is_empty() {rec.text("summary")} else {content}}),
+                Event::SystemMessage {
+                    kind: label.into(),
+                    text: if content.is_empty() {
+                        rec.text("summary")
+                    } else {
+                        content
+                    },
+                },
             )
         }
         "api_error" => {
@@ -219,15 +264,15 @@ fn system(rec: &Object<'_>, meta: &Value, line: &[u8]) -> NormalizedEvent {
             {
                 message = format!("{message} (retry {attempt} of {max})");
             }
-            event("error", meta, json!({"message":message}))
+            event(meta, Event::Error { message })
         }
         _ => unknown(line, meta),
     }
 }
 
 fn messages(
-    rec: &Object<'_>,
-    meta: &Value,
+    rec: &Value,
+    meta: &Option<Meta>,
     is_user: bool,
     line: &[u8],
     events: &mut Vec<NormalizedEvent>,
@@ -240,9 +285,11 @@ fn messages(
         let model = message.text("model");
         if !model.is_empty() && model != "<synthetic>" {
             events.push(event(
-                "session_info",
                 meta,
-                json!({"kind":"model", "value":model}),
+                Event::SessionInfo {
+                    kind: "model".into(),
+                    value: model.clone(),
+                },
             ));
         }
         if model != "<synthetic>"
@@ -253,13 +300,20 @@ fn messages(
                 .zip(tokens.token("cache_read_input_tokens"))
                 .zip(tokens.token("cache_creation_input_tokens"))
                 .and_then(|((input, read), write)| input.checked_add(read)?.checked_add(write));
-            let mut value = usage(meta, "context");
-            value["context_tokens"] = json!(input);
-            value["input_tokens"] = json!(input);
-            value["output_tokens"] = json!(tokens.token("output_tokens"));
-            value["cache_read_tokens"] = json!(tokens.token("cache_read_input_tokens"));
-            value["cache_write_tokens"] = json!(tokens.token("cache_creation_input_tokens"));
-            events.push(NormalizedEvent::new(&value));
+            events.push(event(
+                meta,
+                Event::Usage(Usage {
+                    source: "claude".into(),
+                    kind: "context".into(),
+                    cost_completeness: "unknown".into(),
+                    context_tokens: input,
+                    input_tokens: input,
+                    output_tokens: tokens.token("output_tokens"),
+                    cache_read_tokens: tokens.token("cache_read_input_tokens"),
+                    cache_write_tokens: tokens.token("cache_creation_input_tokens"),
+                    ..Usage::default()
+                }),
+            ));
         }
     }
     if is_user && let Some(content) = message.optional_text("content") {
@@ -269,16 +323,16 @@ fn messages(
         return Ok(());
     };
     let mut count = 0;
-    for raw in &content {
+    for raw in content {
         work.check()?;
-        if Object::parse(raw).is_some_and(|block| block.text("type") == "tool_result") {
+        if object(raw).is_some_and(|block| block.text("type") == "tool_result") {
             count += 1;
         }
     }
     let mut has_unknown = false;
     for raw in content {
         work.check()?;
-        let Some(block) = Object::parse(raw) else {
+        let Some(block) = object(raw) else {
             if !has_unknown {
                 events.push(unknown(line, meta));
                 has_unknown = true;
@@ -288,15 +342,50 @@ fn messages(
         let kind = block.text("type");
         match kind.as_str() {
             "text" => events.push(text_event(meta, rec, is_user, &block.text("text"))),
-            "image" => events.push(event("image", meta, json!({"role":if is_user {"user"} else {"agent"}, "media_type":block.object("source").map_or(String::new(), |source| source.text("media_type"))}))),
-            "fallback" if !is_user => events.push(event("system_message", meta, json!({"kind":"model_fallback", "text":format!("{} -> {}", block.object("from").map_or(String::new(), |from| from.text("model")), block.object("to").map_or(String::new(), |to| to.text("model")))}))),
+            "image" => events.push(event(
+                meta,
+                Event::Image {
+                    role: (if is_user { "user" } else { "agent" }).into(),
+                    media_type: block
+                        .object("source")
+                        .map_or(String::new(), |source| source.text("media_type")),
+                    text: None,
+                },
+            )),
+            "fallback" if !is_user => events.push(event(
+                meta,
+                Event::SystemMessage {
+                    kind: "model_fallback".into(),
+                    text: format!(
+                        "{} -> {}",
+                        block
+                            .object("from")
+                            .map_or(String::new(), |from| from.text("model")),
+                        block
+                            .object("to")
+                            .map_or(String::new(), |to| to.text("model"))
+                    ),
+                },
+            )),
             "thinking" => {
                 let thought = block.text("thinking");
-                events.push(event("agent_thought_chunk", meta, json!({"text":thought})));
+                events.push(event(meta, Event::AgentThoughtChunk { text: thought }));
             }
-            "tool_use" if !is_user => super::claude_tools::call(&block, meta, line, events, &mut has_unknown, work)?,
-            "tool_result" if is_user => super::claude_tools::result(&block, rec, meta, line, count, events, &mut has_unknown, work)?,
-            _ if !has_unknown => { events.push(unknown(line, meta)); has_unknown = true; }
+            "tool_use" if !is_user => super::claude_tools::call(block, meta, events, work)?,
+            "tool_result" if is_user => super::claude_tools::result(
+                block,
+                rec,
+                meta,
+                line,
+                count,
+                events,
+                &mut has_unknown,
+                work,
+            )?,
+            _ if !has_unknown => {
+                events.push(unknown(line, meta));
+                has_unknown = true;
+            }
             _ => (),
         }
     }

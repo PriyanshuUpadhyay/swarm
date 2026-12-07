@@ -7,7 +7,7 @@
 )]
 
 use super::*;
-use view::{chip, meta, string};
+use view::chip;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Kind {
@@ -35,7 +35,7 @@ impl<P: Copy + PartialEq> JoinIndex<P> {
         scope: usize,
         (kind, id): Key<'_>,
         at: P,
-        event: &Value,
+        event: &NormalizedEvent,
     ) -> bool {
         let items = self
             .0
@@ -47,20 +47,23 @@ impl<P: Copy + PartialEq> JoinIndex<P> {
         if kind != Kind::Agent || !items.iter().any(|(position, _, _)| *position == at) {
             items.push((
                 at,
-                meta(event, "session_id").into(),
-                string(event, "name") == "Skill",
+                event.session_id().into(),
+                matches!(&event.event, Event::ToolCall(call) if call.name == "Skill"),
             ));
         }
         already_present
     }
-    pub(super) fn find(&self, scope: usize, (kind, id): Key<'_>, event: &Value) -> Option<P> {
+    pub(super) fn find(
+        &self,
+        scope: usize,
+        (kind, id): Key<'_>,
+        event: &NormalizedEvent,
+    ) -> Option<P> {
         if id.is_empty() {
             return None;
         }
-        let session = meta(event, "session_id");
-        let needs_skill = kind == Kind::Tool
-            && string(event, "type") == "system_message"
-            && string(event, "kind") == "injected";
+        let session = event.session_id();
+        let needs_skill = kind == Kind::Tool && event.event.system_kind() == "injected";
         let mut matches =
             self.0
                 .get(&(scope, kind))?
@@ -75,45 +78,58 @@ impl<P: Copy + PartialEq> JoinIndex<P> {
     }
 }
 
-pub(super) fn anchor(event: &Value) -> Option<Key<'_>> {
-    match (string(event, "type"), string(event, "kind")) {
-        ("tool_call", _) => Some((Kind::Tool, string(event, "tool_call_id"))),
-        ("system_message", "shell_input") => Some((Kind::Shell, meta(event, "uuid"))),
-        ("system_message", "command") if chip(string(event, "text")).is_some() => {
-            Some((Kind::Command, meta(event, "uuid")))
-        }
+pub(super) fn anchor(event: &NormalizedEvent) -> Option<Key<'_>> {
+    if let Event::ToolCall(call) = &event.event {
+        return Some((Kind::Tool, &call.tool_call_id));
+    }
+    match event.event.system_kind() {
+        "shell_input" => Some((Kind::Shell, event.uuid())),
+        "command" if chip(event.event.text()).is_some() => Some((Kind::Command, event.uuid())),
         _ => None,
     }
 }
 
-pub(super) fn references(event: &Value) -> impl Iterator<Item = Key<'_>> {
-    let command = || (Kind::Command, meta(event, "parent_uuid"));
-    let tool = || (Kind::Tool, meta(event, "source_tool_use_id"));
-    let keys = match (string(event, "type"), string(event, "kind")) {
-        ("tool_call_update" | "tool_diff" | "tool_group", _) => {
-            [Some((Kind::Tool, string(event, "tool_call_id"))), None]
+pub(super) fn references(event: &NormalizedEvent) -> impl Iterator<Item = Key<'_>> {
+    let parent = event.parent_uuid();
+    let command = (Kind::Command, parent);
+    let tool = (Kind::Tool, event.source_tool_use_id());
+    let call_id = if let Event::ToolCallUpdate(update) = &event.event {
+        Some(update.tool_call_id.as_str())
+    } else if let Event::ToolDiff(diff) = &event.event {
+        Some(diff.tool_call_id.as_str())
+    } else if let Event::ToolGroup { tool_call_id, .. } = &event.event {
+        Some(tool_call_id.as_str())
+    } else {
+        None
+    };
+    let keys = if let Some(id) = call_id {
+        [Some((Kind::Tool, id)), None]
+    } else {
+        match event.event.system_kind() {
+            "shell_output" => [Some((Kind::Shell, parent)), None],
+            "command_output" => [Some(command), None],
+            "skill_body" => [Some(command), Some(tool)],
+            "injected"
+                if !["<system-reminder>", "<local-command-caveat>"]
+                    .iter()
+                    .any(|prefix| event.event.text().trim_start().starts_with(prefix)) =>
+            {
+                [Some(command), Some(tool)]
+            }
+            _ => [None, None],
         }
-        ("system_message", "shell_output") => {
-            [Some((Kind::Shell, meta(event, "parent_uuid"))), None]
-        }
-        ("system_message", "command_output") => [Some(command()), None],
-        ("system_message", "skill_body") => [Some(command()), Some(tool())],
-        ("system_message", "injected")
-            if !["<system-reminder>", "<local-command-caveat>"]
-                .iter()
-                .any(|prefix| string(event, "text").trim_start().starts_with(prefix)) =>
-        {
-            [Some(command()), Some(tool())]
-        }
-        _ => [None, None],
     };
     keys.into_iter().flatten().filter(|(_, id)| !id.is_empty())
 }
 
-pub(super) fn starts_scope(kind: &str, saw_tool: bool) -> bool {
-    matches!(kind, "page" | "turn_started") || kind == "user_message_chunk" && saw_tool
+pub(super) fn starts_scope(event: &Event, saw_tool: bool) -> bool {
+    matches!(event, Event::Page | Event::TurnStarted)
+        || saw_tool && matches!(event, Event::UserMessageChunk { .. })
 }
 
-pub(super) fn is_tool_event(kind: &str) -> bool {
-    matches!(kind, "tool_call" | "tool_call_update" | "tool_diff")
+pub(super) fn is_tool_event(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::ToolCall(_) | Event::ToolCallUpdate(_) | Event::ToolDiff(_)
+    )
 }

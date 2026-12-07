@@ -8,11 +8,14 @@ use std::{
 use swarm::view::transcript::{self as transcript, Record, Row, RowKind, reader_rows::ReaderRows};
 use swarm::view::{self, DiffPreview, TextPreview, ToolState};
 
+fn normalized(event: Value) -> transcript::event::NormalizedEvent {
+    serde_json::from_value(event).unwrap()
+}
 fn records(events: Vec<Value>, codex: bool) -> Vec<Record> {
     events
         .into_iter()
         .enumerate()
-        .map(|(index, event)| Record::new(event, format!("raw-{index}"), codex))
+        .map(|(index, event)| Record::new(normalized(event), format!("raw-{index}"), codex))
         .collect()
 }
 fn build(events: Vec<Value>) -> Vec<Row> {

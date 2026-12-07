@@ -1,17 +1,32 @@
 //! Codex mirror and thought joins, and turn rollback replay.
+#![deny(
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants,
+    clippy::unwrap_used,
+    clippy::expect_used
+)]
+
 use crate::view::transcript::{
-    CODEX_MIRROR, CONTEXT_COMPACTED, Record, RowKind, is_collapsed, meta, row, string,
+    CONTEXT_COMPACTED, Record, RowKind,
+    event::{Event, NormalizedEvent},
+    is_collapsed, row,
 };
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    mem::{Discriminant, discriminant},
+};
 
 pub(crate) fn needs_join(record: &Record) -> bool {
     let event = &record.event;
-    event[CODEX_MIRROR] == true
+    event.codex_mirror
         || matches!(
-            string(event, "type"),
-            "agent_thought_part" | "thread_rolled_back" | "tool_call_update" | "tool_diff"
+            event.event,
+            Event::AgentThoughtPart { .. }
+                | Event::ThreadRolledBack { .. }
+                | Event::ToolCallUpdate(_)
+                | Event::ToolDiff(_)
         )
-        || string(event, "type") == "system_message" && string(event, "kind") == "compaction"
+        || event.event.system_kind() == "compaction"
         || mirror_kind(record)
 }
 
@@ -32,9 +47,10 @@ pub(in crate::view::transcript) fn thought_parts(
         }
         steps.push(step);
 
-        if string(&record.event, "type") == "agent_thought_chunk" && !joined.contains(&index) {
+        if matches!(record.event.event, Event::AgentThoughtChunk { .. }) && !joined.contains(&index)
+        {
             thoughts
-                .entry((scopes[index], step, meta(&record.event, "session_id")))
+                .entry((scopes[index], step, record.event.session_id()))
                 .or_default()
                 .push(index);
         }
@@ -42,15 +58,11 @@ pub(in crate::view::transcript) fn thought_parts(
 
     let mut parts = HashMap::<usize, Vec<usize>>::new();
     for (index, record) in records.iter().enumerate() {
-        if string(&record.event, "type") != "agent_thought_part" {
+        if !matches!(record.event.event, Event::AgentThoughtPart { .. }) {
             continue;
         }
         let entries = thoughts
-            .entry((
-                scopes[index],
-                steps[index],
-                meta(&record.event, "session_id"),
-            ))
+            .entry((scopes[index], steps[index], record.event.session_id()))
             .or_default();
 
         let target = entries
@@ -76,17 +88,14 @@ pub(in crate::view::transcript) fn rolled_back(records: &[Record]) -> Vec<Record
     let mut removed = std::collections::HashSet::new();
     for (index, record) in records.iter().enumerate() {
         let event = &record.event;
-        let kind = string(event, "type");
-        if kind == "thread_rolled_back" {
+        let kind = &event.event;
+        if let Event::ThreadRolledBack { num_turns } = kind {
             if visible || explicit {
                 turns.push(std::mem::take(&mut current));
             }
             current.clear();
 
-            let count = event["num_turns"]
-                .as_u64()
-                .and_then(|count| usize::try_from(count).ok())
-                .unwrap_or(usize::MAX);
+            let count = usize::try_from(*num_turns).unwrap_or(usize::MAX);
             let keep = turns.len().saturating_sub(count);
             removed.extend(turns.drain(keep..).flatten());
             visible = false;
@@ -94,24 +103,26 @@ pub(in crate::view::transcript) fn rolled_back(records: &[Record]) -> Vec<Record
             continue;
         }
 
-        if kind == "turn_started"
-            || kind == "page"
-            || kind == "user_message_chunk" && !explicit && visible && event[CODEX_MIRROR] != true
+        if matches!(kind, Event::TurnStarted | Event::Page)
+            || matches!(kind, Event::UserMessageChunk { .. })
+                && !explicit
+                && visible
+                && !event.codex_mirror
         {
             if visible || explicit {
                 turns.push(std::mem::take(&mut current));
             }
             current.clear();
-            explicit = kind == "turn_started";
+            explicit = matches!(kind, Event::TurnStarted);
             visible = false;
         }
         current.push(index);
-        visible |= !matches!(kind, "session_info" | "turn_ended")
+        visible |= !matches!(kind, Event::SessionInfo { .. } | Event::TurnEnded { .. })
             && row(record).is_some_and(|row| {
                 !is_collapsed(&row) && row.system_kind.as_deref() != Some("system")
             });
 
-        if kind == "turn_ended" {
+        if matches!(kind, Event::TurnEnded { .. }) {
             if visible || explicit {
                 turns.push(std::mem::take(&mut current));
             }
@@ -134,20 +145,22 @@ pub(in crate::view::transcript) fn mirror_parts(
     scopes: &[usize],
 ) -> HashMap<usize, Vec<usize>> {
     let mut parts = HashMap::<usize, Vec<usize>>::new();
-    let mut identities = HashMap::<(usize, &str, &str, &str, &str), Vec<usize>>::new();
-    let mut texts = HashMap::<(usize, &str, &str, &str, &str), Vec<usize>>::new();
-    let mut idless_texts = HashMap::<(usize, &str, &str, &str, &str), Vec<usize>>::new();
+    let mut identities =
+        HashMap::<(usize, &str, Discriminant<Event>, &str, &str), Vec<usize>>::new();
+    let mut texts = HashMap::<(usize, &str, Discriminant<Event>, &str, &str), Vec<usize>>::new();
+    let mut idless_texts =
+        HashMap::<(usize, &str, Discriminant<Event>, &str, &str), Vec<usize>>::new();
     for (index, record) in records.iter().enumerate() {
         let event = &record.event;
 
-        if event[CODEX_MIRROR] == true || !mirror_kind(record) {
+        if event.codex_mirror || !mirror_kind(record) {
             continue;
         }
         let base = (
             scopes[index],
-            meta(event, "session_id"),
-            string(event, "type"),
-            string(event, "kind"),
+            event.session_id(),
+            discriminant(&event.event),
+            mirror_label(&event.event),
         );
 
         let id = item_id(event);
@@ -158,7 +171,7 @@ pub(in crate::view::transcript) fn mirror_parts(
                 .push(index);
         }
 
-        let key = (base.0, base.1, base.2, base.3, string(event, "text"));
+        let key = (base.0, base.1, base.2, base.3, event.event.text());
         texts.entry(key).or_default().push(index);
         if id.is_empty() {
             idless_texts.entry(key).or_default().push(index);
@@ -169,13 +182,13 @@ pub(in crate::view::transcript) fn mirror_parts(
     for (index, record) in records.iter().enumerate() {
         let event = &record.event;
         let id = item_id(event);
-        if string(event, "type") == "image" && event[CODEX_MIRROR] == true && !id.is_empty() {
+        if matches!(event.event, Event::Image { .. }) && event.codex_mirror && !id.is_empty() {
             identities
                 .entry((
                     scopes[index],
-                    meta(event, "session_id"),
-                    "image",
-                    string(event, "kind"),
+                    event.session_id(),
+                    discriminant(&event.event),
+                    mirror_label(&event.event),
                     id,
                 ))
                 .or_insert_with(|| vec![index]);
@@ -184,14 +197,14 @@ pub(in crate::view::transcript) fn mirror_parts(
 
     for (index, record) in records.iter().enumerate() {
         let event = &record.event;
-        if event[CODEX_MIRROR] != true || !mirror_kind(record) {
+        if !event.codex_mirror || !mirror_kind(record) {
             continue;
         }
         let base = (
             scopes[index],
-            meta(event, "session_id"),
-            string(event, "type"),
-            string(event, "kind"),
+            event.session_id(),
+            discriminant(&event.event),
+            mirror_label(&event.event),
         );
 
         let id = item_id(event);
@@ -199,12 +212,14 @@ pub(in crate::view::transcript) fn mirror_parts(
             .get(&(base.0, base.1, base.2, base.3, id))
             .filter(|_| !id.is_empty());
         let text = if id.is_empty() { &texts } else { &idless_texts };
-        let key = (base.0, base.1, base.2, base.3, string(event, "text"));
+        let key = (base.0, base.1, base.2, base.3, event.event.text());
 
         let candidates = identity.or_else(|| {
             if matches!(
-                base.2,
-                "tool_call" | "subagent_activity" | "elicitation_result"
+                event.event,
+                Event::ToolCall(_)
+                    | Event::SubagentActivity { .. }
+                    | Event::ElicitationResult { .. }
             ) {
                 None
             } else {
@@ -218,7 +233,7 @@ pub(in crate::view::transcript) fn mirror_parts(
             .or_else(|| {
                 // Codex can give a user message's completion a different ID from its response item.
                 let previous = index.checked_sub(1)?;
-                (base.2 == "user_message_chunk"
+                (matches!(event.event, Event::UserMessageChunk { .. })
                     && texts.get(&key)?.binary_search(&previous).is_ok())
                 .then_some(previous)
             });
@@ -231,16 +246,18 @@ pub(in crate::view::transcript) fn mirror_parts(
     let mut group: Vec<usize> = Vec::new();
     for (index, record) in records.iter().enumerate() {
         let event = &record.event;
-        if string(event, "type") == "system_message" && string(event, "kind") == "compaction" {
-            if group.first().is_some_and(|&first| {
-                meta(&records[first].event, "session_id") != meta(event, "session_id")
-            }) {
+        if event.event.system_kind() == "compaction" {
+            if group
+                .first()
+                .is_some_and(|&first| records[first].event.session_id() != event.session_id())
+            {
                 join_compactions(records, &mut group, &mut parts);
             }
             group.push(index);
-        } else if !(matches!(string(event, "type"), "ignored" | "usage" | "session_info")
-            || string(event, "type") == "system_message"
-                && matches!(string(event, "kind"), "developer" | "context"))
+        } else if !(matches!(
+            event.event,
+            Event::Ignored { .. } | Event::Usage(_) | Event::SessionInfo { .. }
+        ) || matches!(event.event.system_kind(), "developer" | "context"))
         {
             join_compactions(records, &mut group, &mut parts);
         }
@@ -258,11 +275,11 @@ fn join_compactions(
     let target = group.iter().copied().max_by_key(|&index| {
         let event = &records[index].event;
 
-        let text = string(event, "text");
+        let text = event.event.text();
         (
             !text.is_empty() && text != CONTEXT_COMPACTED,
             !text.is_empty(),
-            event[CODEX_MIRROR] != true,
+            !event.codex_mirror,
         )
     });
 
@@ -275,13 +292,15 @@ fn join_compactions(
 }
 
 fn mirror_kind(record: &Record) -> bool {
-    let event = &record.event;
-
-    match string(event, "type") {
-        "tool_call" | "elicitation_result" => true,
-        "system_message" => string(event, "kind") != "compaction",
-        "agent_thought_part" => false,
-        _ => row(record).is_some_and(|row| {
+    let event = &record.event.event;
+    if matches!(event, Event::ToolCall(_) | Event::ElicitationResult { .. }) {
+        true
+    } else if let Event::SystemMessage { kind, .. } = event {
+        kind != "compaction"
+    } else if matches!(event, Event::AgentThoughtPart { .. }) {
+        false
+    } else {
+        row(record).is_some_and(|row| {
             matches!(
                 row.kind,
                 RowKind::User
@@ -289,15 +308,30 @@ fn mirror_kind(record: &Record) -> bool {
                     | RowKind::Thought
                     | RowKind::Subagent
                     | RowKind::ProposedPlan
-            ) || row.kind == RowKind::Notice && string(event, "type") == "image"
-        }),
+            ) || row.kind == RowKind::Notice && matches!(event, Event::Image { .. })
+        })
     }
 }
 
-fn item_id(event: &serde_json::Value) -> &str {
-    match string(event, "type") {
-        "tool_call" | "elicitation_result" => string(event, "tool_call_id"),
-        "subagent_activity" => string(event, "agent_thread_id"),
-        _ => meta(event, "uuid"),
+fn mirror_label(event: &Event) -> &str {
+    if let Event::SubagentActivity { kind, .. } = event {
+        kind
+    } else {
+        event.system_kind()
+    }
+}
+
+fn item_id(event: &NormalizedEvent) -> &str {
+    if let Event::ToolCall(call) = &event.event {
+        &call.tool_call_id
+    } else if let Event::ElicitationResult { tool_call_id, .. } = &event.event {
+        tool_call_id
+    } else if let Event::SubagentActivity {
+        agent_thread_id, ..
+    } = &event.event
+    {
+        agent_thread_id
+    } else {
+        event.uuid()
     }
 }

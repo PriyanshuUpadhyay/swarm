@@ -1,7 +1,8 @@
 //! Which tool calls each agent CLI draws as one group, so the chat groups the same calls.
 //! pi and AGY get no group here: pi draws every call alone, and AGY's rule is not known yet.
 
-use super::claude_json::Object;
+use super::native_json::Fields;
+use serde_json::Value;
 
 /// Claude Code's `collapsed_read_search` group (2.1.329, default view).
 pub(super) const READ_SEARCH: &str = "read_search";
@@ -10,7 +11,7 @@ pub(super) const EXPLORE: &str = "explore";
 
 /// The part of a Claude read/search group that a call counts as: "read", "search", or "list".
 /// MCP calls also collapse in Claude Code, but their label is not confirmed, so they stay alone.
-pub(super) fn claude_part(name: &str, input: Option<&Object<'_>>) -> Option<&'static str> {
+pub(super) fn claude_part(name: &str, input: Option<&Value>) -> Option<&'static str> {
     match name {
         "Read" => Some("read"),
         "Grep" | "Glob" => Some("search"),
@@ -119,7 +120,7 @@ fn segments(command: &str) -> Option<Vec<&str>> {
 }
 
 /// Codex explores when every parsed command is a read, a file list, or a search.
-pub(super) fn codex_explores(parsed: &[Object<'_>]) -> bool {
+pub(super) fn codex_explores(parsed: &[&Value]) -> bool {
     !parsed.is_empty()
         && parsed
             .iter()

@@ -1,5 +1,5 @@
-use serde_json::{Value, json};
 use swarm::providers::Provider;
+use swarm::view::transcript::event::{Event, NormalizedEvent};
 use swarm::view::{
     claude_text,
     queue::{self, PullBack},
@@ -8,19 +8,24 @@ const ADD_TEST: &str = "add a test for the empty case";
 const KEEP_NAME: &str = "keep the old name";
 const TASK_NOTIFICATION: &str = "<task-notification>\n<task-id>t1</task-id>";
 const AGENT_MESSAGE: &str = "<agent-message from=\"coder\">done</agent-message>";
-fn op(operation: &str, content: Option<&str>) -> Value {
-    json!({"type":"queue_operation","operation":operation,"content":content})
+fn op(operation: &str, content: Option<&str>) -> NormalizedEvent {
+    Event::QueueOperation {
+        operation: operation.into(),
+        content: content.map(str::to_owned),
+        reason: None,
+    }
+    .into()
 }
 fn texts(values: &[&str]) -> Vec<String> {
     values.iter().map(|x| (*x).into()).collect()
 }
-fn pending(events: &[Value]) -> Vec<String> {
+fn pending(events: &[NormalizedEvent]) -> Vec<String> {
     queue::replay(events)
         .into_iter()
         .filter(|text| queue::is_owner(text))
         .collect()
 }
-fn decide(values: &[&str], events: &[Value], deadline: bool) -> PullBack {
+fn decide(values: &[&str], events: &[NormalizedEvent], deadline: bool) -> PullBack {
     PullBack::decide(&texts(values), events, deadline)
 }
 fn pulled(owner: &[&str], popped: &[&str]) -> PullBack {
@@ -33,7 +38,7 @@ fn pulled(owner: &[&str], popped: &[&str]) -> PullBack {
 /// What the composer queue holds after its log is replayed, one row per operation.
 #[test]
 fn replaying_the_queue_log_leaves_the_owners_pending_text() {
-    let mut rows: Vec<(Vec<Value>, Vec<&str>)> = Vec::new();
+    let mut rows: Vec<(Vec<NormalizedEvent>, Vec<&str>)> = Vec::new();
     // remove drops the first equal text
     rows.push((
         vec![
@@ -84,7 +89,7 @@ fn replaying_the_queue_log_leaves_the_owners_pending_text() {
         vec![
             op("enqueue", Some(ADD_TEST)),
             op("reorder", Some(ADD_TEST)),
-            json!({"type":"user_message_chunk","text":ADD_TEST}),
+            Event::UserMessageChunk { text: ADD_TEST.into() }.into(),
         ],
         vec![ADD_TEST],
     ));
@@ -104,7 +109,7 @@ fn replaying_the_queue_log_leaves_the_owners_pending_text() {
 fn a_pull_back_decision_follows_the_queue_log() {
     let notification = "<task-notification>a\nb";
     let sent = || PullBack::AlreadySent { popped: vec![] };
-    let mut rows: Vec<(Vec<&str>, Vec<Value>, bool, PullBack)> = Vec::new();
+    let mut rows: Vec<(Vec<&str>, Vec<NormalizedEvent>, bool, PullBack)> = Vec::new();
     rows.push((
         vec![ADD_TEST, KEEP_NAME],
         vec![op("popAll", Some(ADD_TEST)), op("popAll", Some(KEEP_NAME))],

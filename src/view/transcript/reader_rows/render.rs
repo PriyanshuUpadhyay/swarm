@@ -149,8 +149,8 @@ impl ReaderRows {
                         .range(first..=last)
                         .filter(|(_, record)| {
                             matches!(
-                                view::string(&record.event, "type"),
-                                "page" | "turn_started" | "turn_ended"
+                                record.event.event,
+                                Event::Page | Event::TurnStarted | Event::TurnEnded { .. }
                             )
                         })
                         .map(|(key, _)| *key),

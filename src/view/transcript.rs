@@ -6,6 +6,7 @@ use serde_json::Value;
 pub(super) mod checklist;
 pub mod display_comments;
 mod display_patch;
+pub mod event;
 mod events;
 pub mod find_matches;
 pub mod find_wire;
@@ -109,7 +110,6 @@ pub const RECORD: &str = "record";
 /// `Row.system_kind` of a record no parser maps; the web counts these rows (ADR 0139).
 pub const UNMAPPED: &str = "unmapped";
 
-pub(crate) const CODEX_MIRROR: &str = "codex_mirror";
 pub(crate) const CONTEXT_COMPACTED: &str = "Context compacted";
 
 /// Absent fields have the same meaning as null, false, or an empty array.
@@ -292,18 +292,15 @@ impl Row {
         }
     }
 }
-/// A log record for an ignored or unknown line, or bookkeeping that the view reads elsewhere.
-/// The server keeps its collapsed row; the web skips it in the transcript and search (ADR 0099).
-fn is_record(event: &Value) -> bool {
-    matches!(
-        string(event, "type"),
-        "ignored" | "unknown" | "usage" | "queue_operation" | "turn_started" | "thread_rolled_back"
-    ) || (string(event, "type") == "session_info" && string(event, "kind") == "agent_name")
-}
 /// The whole record: the source line of an ignored or unknown event, else the event itself.
 /// JSON is pretty-printed, so the record reads as lines.
-pub fn record_text(event: &Value) -> String {
-    let raw = string(event, "raw");
+pub fn record_text(event: &event::NormalizedEvent) -> String {
+    let raw =
+        if let event::Event::Ignored { raw, .. } | event::Event::Unknown { raw } = &event.event {
+            raw.as_str()
+        } else {
+            ""
+        };
     if raw.is_empty() {
         return serde_json::to_string_pretty(event).unwrap_or_default();
     }
@@ -324,11 +321,8 @@ pub fn is_active(rows: &[Row]) -> bool {
 pub fn string<'a>(event: &'a Value, field: &str) -> &'a str {
     event[field].as_str().unwrap_or("")
 }
-pub(super) fn meta<'a>(event: &'a Value, field: &str) -> &'a str {
-    event["meta"][field].as_str().unwrap_or("")
-}
 fn key(record: &Record, kind: &str) -> String {
-    let uuid = meta(&record.event, "uuid");
+    let uuid = record.event.uuid();
     if uuid.is_empty() {
         format!("event-{}", record.source_id)
     } else {

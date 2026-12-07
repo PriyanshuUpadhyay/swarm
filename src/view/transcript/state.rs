@@ -1,24 +1,30 @@
 //! Usage, queue, and transcript view state.
+#![deny(
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants,
+    clippy::unwrap_used,
+    clippy::expect_used
+)]
 
-use super::{Record, Row, RowKind, key, meta, string};
+use super::event::{Event, NormalizedEvent};
+use super::{Record, Row, RowKind, key};
 use serde::Serialize;
-use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ChatUsage {
-    pub context: Option<Value>,
+    pub context: Option<NormalizedEvent>,
     pub context_timestamp: String,
     pub context_notice: String,
     pub remaining_percent: Option<i64>,
 }
 #[derive(Clone, Default)]
 pub struct UsageState {
-    context: Option<Value>,
+    context: Option<NormalizedEvent>,
     model: Option<String>,
     reported: bool,
 }
 impl UsageState {
-    pub fn ingest(&mut self, event: &Value) {
+    pub fn ingest(&mut self, event: &NormalizedEvent) {
         if let Some(model) = model_fact(event) {
             if self.model.as_ref().is_some_and(|old| old != model) {
                 self.context = None;
@@ -27,13 +33,13 @@ impl UsageState {
             return;
         }
 
-        match (string(event, "type"), string(event, "kind")) {
-            ("usage", "context") => {
-                self.context = Some(event.clone());
-                self.reported = true;
-            }
-            ("system_message", "compaction") => self.context = None,
-            _ => (),
+        if let Event::Usage(usage) = &event.event
+            && usage.kind == "context"
+        {
+            self.context = Some(event.clone());
+            self.reported = true;
+        } else if event.event.system_kind() == "compaction" {
+            self.context = None;
         }
     }
     pub fn has_report(&self) -> bool {
@@ -41,9 +47,12 @@ impl UsageState {
     }
     pub fn value(&self) -> Option<ChatUsage> {
         let context = self.context.as_ref()?;
-        let remaining_percent = context["context_tokens"]
-            .as_i64()
-            .zip(context["context_capacity_tokens"].as_i64())
+        let Event::Usage(usage) = &context.event else {
+            return None;
+        };
+        let remaining_percent = usage
+            .context_tokens
+            .zip(usage.context_capacity_tokens)
             .and_then(|(used, capacity)| {
                 (capacity > 0).then(|| {
                     ((capacity.saturating_sub(used).max(0) as f64 / capacity as f64) * 100.0)
@@ -52,8 +61,8 @@ impl UsageState {
             });
         Some(ChatUsage {
             context: Some(context.clone()),
-            context_timestamp: meta(context, "timestamp").into(),
-            context_notice: if context["context_tokens"].is_null() {
+            context_timestamp: context.timestamp().into(),
+            context_notice: if usage.context_tokens.is_none() {
                 "Context tokens were not reported.".into()
             } else {
                 String::new()
@@ -72,13 +81,12 @@ pub fn usage(records: &[Record]) -> Option<ChatUsage> {
 pub fn queued(records: &[Record]) -> Vec<Row> {
     let mut queue: Vec<(&Record, &str)> = Vec::new();
     for record in records {
-        let event = &record.event;
-        if string(event, "type") != "queue_operation" {
+        let Some((operation, content)) = record.event.event.queue_op() else {
             continue;
-        }
-        match string(event, "operation") {
+        };
+        match operation {
             "enqueue" => {
-                if let Some(text) = event["content"].as_str() {
+                if let Some(text) = content {
                     queue.push((record, text));
                 }
             }
@@ -90,7 +98,7 @@ pub fn queued(records: &[Record]) -> Vec<Row> {
             "remove" | "popAll" => {
                 if let Some(index) = queue
                     .iter()
-                    .position(|(_, text)| *text == string(event, "content"))
+                    .position(|(_, text)| *text == content.unwrap_or(""))
                 {
                     queue.remove(index);
                 }
@@ -105,9 +113,8 @@ pub fn queued(records: &[Record]) -> Vec<Row> {
 }
 
 pub(super) fn queued_row(record: &Record) -> Option<Row> {
-    let text = record.event["content"]
-        .as_str()
-        .filter(|text| super::queue::is_owner(text))?;
+    let (_, text) = record.event.event.queue_op()?;
+    let text = text.filter(|text| super::queue::is_owner(text))?;
     let mut row = Row::new(RowKind::Queued, text.into(), key(record, "queued"));
     row.source_ids.push(record.source_id.clone());
     Some(row)
@@ -115,12 +122,8 @@ pub(super) fn queued_row(record: &Record) -> Option<Row> {
 pub fn clear_boundary(records: &[Record], rows: &mut Vec<Row>, at_log_start: bool) {
     if !at_log_start
         || !records.iter().take(30).any(|record| {
-            let event = &record.event;
-            (string(event, "type") == "hook_result"
-                && string(event, "hook_name") == "SessionStart:clear")
-                || (string(event, "type") == "system_message"
-                    && string(event, "kind") == "command"
-                    && string(event, "text").contains("<command-name>/clear</command-name>"))
+            matches!(&record.event.event, Event::HookResult { hook_name, .. } if hook_name == "SessionStart:clear")
+                || matches!(&record.event.event, Event::SystemMessage { kind, text } if kind == "command" && text.contains("<command-name>/clear</command-name>"))
         })
     {
         return;
@@ -146,16 +149,14 @@ pub fn clear_boundary(records: &[Record], rows: &mut Vec<Row>, at_log_start: boo
     );
     divider.detail = records
         .first()
-        .map(|record| meta(&record.event, "timestamp").into());
+        .map(|record| record.event.timestamp().into());
     rows.insert(0, divider);
 }
-fn model_value(event: &Value) -> Option<&str> {
-    (string(event, "type") == "session_info" && string(event, "kind") == "model")
-        .then(|| string(event, "value"))
-}
-
-pub fn model_fact(event: &Value) -> Option<&str> {
-    model_value(event).filter(|model| !model.trim().is_empty())
+pub fn model_fact(event: &NormalizedEvent) -> Option<&str> {
+    let Event::SessionInfo { kind, value } = &event.event else {
+        return None;
+    };
+    (kind == "model" && !value.trim().is_empty()).then_some(value)
 }
 
 // Outer None means no edit; Some(None) clears a prior marker that is no longer valid.

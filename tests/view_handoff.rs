@@ -10,7 +10,7 @@ fn rows(events: Vec<Value>) -> Vec<Row> {
         events
             .into_iter()
             .enumerate()
-            .map(|(i, e)| Record::new(e, i.to_string(), false)),
+            .map(|(i, e)| Record::new(serde_json::from_value(e).unwrap(), i.to_string(), false)),
         false,
         false,
     )

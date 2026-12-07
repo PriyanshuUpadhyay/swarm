@@ -1,24 +1,30 @@
 //! Pi text blocks, images, and literal skill expansion.
+#![deny(
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants,
+    clippy::unwrap_used,
+    clippy::expect_used
+)]
 
-use super::claude_json::{self, Object};
+use super::native_json::{Fields, object};
 use super::pi::Fact;
-use super::{SnapshotError, Work};
-use serde_json::{json, value::RawValue};
+use super::{Event, SnapshotError, Work};
+use serde_json::Value;
 
 pub(super) fn join_text(
-    content: Option<&RawValue>,
+    content: Option<&Value>,
     work: &mut dyn Work,
 ) -> Result<String, SnapshotError> {
     let Some(content) = content else {
         return Ok(String::new());
     };
-    if let Ok(text) = serde_json::from_str::<String>(content.get()) {
-        return Ok(text);
+    if let Some(text) = content.as_str() {
+        return Ok(text.into());
     }
     let mut parts = Vec::new();
-    for raw in claude_json::array(content).unwrap_or_default() {
+    for raw in content.as_array().into_iter().flatten() {
         work.check()?;
-        if let Some(block) = Object::parse(raw)
+        if let Some(block) = object(raw)
             && block.text("type") == "text"
         {
             parts.push(block.text("text"));
@@ -29,19 +35,20 @@ pub(super) fn join_text(
 
 pub(super) fn append_images(
     fact: &mut Fact,
-    content: Option<&RawValue>,
+    content: Option<&Value>,
     role: &str,
     work: &mut dyn Work,
 ) -> Result<(), SnapshotError> {
-    for raw in content.and_then(claude_json::array).unwrap_or_default() {
+    for raw in content.and_then(Value::as_array).into_iter().flatten() {
         work.check()?;
-        if let Some(block) = Object::parse(raw)
+        if let Some(block) = object(raw)
             && block.text("type") == "image"
         {
-            fact.push(
-                "image",
-                json!({"role": role, "media_type": block.text("mimeType")}),
-            );
+            fact.push(Event::Image {
+                role: role.into(),
+                media_type: block.text("mimeType"),
+                text: None,
+            });
         }
     }
     Ok(())
@@ -90,15 +97,13 @@ pub(super) fn append_skill(
         _ => after.to_owned(),
     };
     fact.push(
-        "system_message",
-        json!({
-            "kind": "command",
-            "text": format!("<command-message>{name}</command-message>\n<command-name>/skill:{name}</command-name>\n<command-args>{words}</command-args>"),
-        }),
+        Event::SystemMessage { kind: "command".into(), text: format!("<command-message>{name}</command-message>\n<command-name>/skill:{name}</command-name>\n<command-args>{words}</command-args>") },
     );
     fact.push_with_meta(
-        "system_message",
-        json!({"kind": "skill_body", "text": &rest[..body_len]}),
+        Event::SystemMessage {
+            kind: "skill_body".into(),
+            text: rest[..body_len].into(),
+        },
         fact.child_meta(),
     );
     Ok(true)

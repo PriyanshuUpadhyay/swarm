@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::serve::test_support::*;
+use view::event::Event;
 
 #[tokio::test]
 async fn row_followers_replay_late_subscribers_and_stop_after_the_last_reference() {
@@ -88,7 +89,10 @@ async fn a_page_end_without_a_newline_keeps_the_follower() {
             rows_changed: watch::channel(()).0,
         },
     );
-    let event = json!({"type":"user_message_chunk","text":"fallback"});
+    let event = Event::UserMessageChunk {
+        text: "fallback".into(),
+    }
+    .into();
     let mut batches = vec![(end - 1, vec![event])];
     flush_transcript(
         &Arc::downgrade(&fixture.app),
@@ -104,9 +108,8 @@ async fn a_page_end_without_a_newline_keeps_the_follower() {
         let follower = &hub.followers[key];
         assert_eq!(follower.generation, generation);
         assert_eq!(follower.from, end - 1);
-        assert_eq!(
-            follower.rows.as_ref().unwrap().records[&(1, 0)].event["text"],
-            "fallback"
+        assert!(
+            matches!(&follower.rows.as_ref().unwrap().records[&(1, 0)].event.event, Event::UserMessageChunk { text } if text == "fallback")
         );
     }
     let mut batches = vec![(end, vec![])];
@@ -127,7 +130,12 @@ async fn a_page_end_without_a_newline_keeps_the_follower() {
         .unwrap();
     let mut batches = vec![(
         end + 5,
-        vec![json!({"type":"user_message_chunk","text":"next"})],
+        vec![
+            Event::UserMessageChunk {
+                text: "next".into(),
+            }
+            .into(),
+        ],
     )];
     flush_transcript(
         &Arc::downgrade(&fixture.app),
@@ -141,8 +149,7 @@ async fn a_page_end_without_a_newline_keeps_the_follower() {
     let hub = fixture.app.hub.lock().unwrap();
     let follower = &hub.followers[key];
     assert_eq!(follower.from, end + 5);
-    assert_eq!(
-        follower.rows.as_ref().unwrap().records[&(end, 0)].event["text"],
-        "next"
+    assert!(
+        matches!(&follower.rows.as_ref().unwrap().records[&(end, 0)].event.event, Event::UserMessageChunk { text } if text == "next")
     );
 }

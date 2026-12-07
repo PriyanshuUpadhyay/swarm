@@ -1,15 +1,20 @@
 //! Tool inputs keep scoped raw numbers; output actions defer question state to the reader.
+#![deny(
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants,
+    clippy::unwrap_used,
+    clippy::expect_used
+)]
 
-use super::claude_input::{self, Input};
-use super::claude_json::{self, Object};
-use super::codex_facts::{Action, Fact, Template};
+use super::codex_facts::{Action, Fact};
 use super::codex_questions::{self, QuestionOutput};
-use super::{SnapshotError, Work};
-use serde_json::{Value, json, value::RawValue};
+use super::native_json::{Fields, object};
+use super::{Event, SnapshotError, ToolCallUpdate, Work};
+use serde_json::{Value, json};
 
 pub(super) fn append(
     fact: &mut Fact<'_>,
-    payload: &Object<'_>,
+    payload: &Value,
     kind: &str,
     work: &mut dyn Work,
 ) -> Result<bool, SnapshotError> {
@@ -39,46 +44,31 @@ pub(super) fn append(
                 } else {
                     "pending"
                 },
-                Input::Scalar(json!({"cmd":command,"cwd":action.text("working_directory")})),
+                json!({"cmd":command,"cwd":action.text("working_directory")}),
             );
         }
 
         "web_search_call" | "tool_search_call" => {
             let web = kind == "web_search_call";
-            let raw = payload.get(if web { "action" } else { "arguments" });
-            let input = match raw {
-                Some(raw) => claude_input::parse(raw, 255, work)?,
-                None => Some(Input::Scalar(Value::Null)),
-            };
-
-            if let Some(input) = input {
-                fact.call(
-                    &payload.text("call_id"),
-                    if web { "web_search" } else { "tool_search" },
-                    if web { "completed" } else { "pending" },
-                    input,
-                );
-            } else {
-                fact.push_unknown();
-            }
+            fact.call(
+                &payload.text("call_id"),
+                if web { "web_search" } else { "tool_search" },
+                if web { "completed" } else { "pending" },
+                payload[if web { "action" } else { "arguments" }].clone(),
+            );
         }
-
         "tool_search_output" => {
-            let input = match payload.get("tools") {
-                Some(raw) => claude_input::parse(raw, 255, work)?,
-                None => Some(Input::Scalar(Value::Null)),
-            };
-            if let Some(input) = input {
-                let mut content = String::new();
-                if !matches!(&input, Input::Scalar(Value::Null)) {
-                    write_tool_list(&input, &mut content, work)?;
-                }
-                fact.push("tool_call_update", json!({
-                    "tool_call_id": payload.text("call_id"), "status": "completed", "content": content,
-                }));
-            } else {
-                fact.push_unknown();
-            }
+            let value = &payload["tools"];
+            fact.push(Event::ToolCallUpdate(ToolCallUpdate {
+                tool_call_id: payload.text("call_id"),
+                status: "completed".into(),
+                content: if value.is_null() {
+                    String::new()
+                } else {
+                    tool_list(value)
+                },
+                ..ToolCallUpdate::default()
+            }));
         }
 
         "function_call" | "custom_tool_call" => {
@@ -95,39 +85,32 @@ pub(super) fn append(
                 return Ok(true);
             };
 
-            let raw = serde_json::from_str::<&RawValue>(&text).ok();
-            let raw = match raw {
-                Some(raw) if claude_json::valid(raw, work)? => Some(raw),
-                _ => None,
-            };
-            let input = match raw {
-                Some(raw) => claude_input::parse(raw, 255, work)?,
-                None => Some(Input::Scalar(Value::String(text.clone()))),
-            };
-
-            let Some(input) = input else {
-                fact.push_unknown();
-                return Ok(true);
-            };
+            let raw = serde_json::from_str::<Value>(&text).ok();
             if matches!(
                 name.as_str(),
                 "request_user_input" | "request_user_input_async"
             ) {
-                let (questions, ids) = match raw {
+                let (questions, ids) = match &raw {
                     Some(raw) => codex_questions::questions(raw, work)?,
-                    None => (json!([]), vec![String::new()]),
+                    None => (Vec::new(), vec![String::new()]),
                 };
-                let event = Template::new(
-                    "elicitation",
-                    json!({"tool_call_id": call_id, "questions": questions}),
-                );
+                let event = Event::Elicitation {
+                    tool_call_id: call_id.clone(),
+                    questions,
+                }
+                .into();
                 fact.actions.push(Action::Open {
                     call_id,
                     ids,
                     event,
                 });
             } else {
-                fact.call(&call_id, &name, "pending", input);
+                fact.call(
+                    &call_id,
+                    &name,
+                    "pending",
+                    raw.unwrap_or(Value::String(text)),
+                );
             }
         }
 
@@ -144,51 +127,29 @@ pub(super) fn append(
     Ok(true)
 }
 
-// The tool list is JSON inside a string, so OLD's positional float spelling is observable.
-fn write_tool_list(
-    input: &Input,
-    content: &mut String,
-    work: &mut dyn Work,
-) -> Result<(), SnapshotError> {
-    work.check()?;
-
-    match input {
-        Input::Scalar(_) => {
-            content.push_str(&serde_json::to_string(input).expect("validated tool list scalar"));
-        }
-        Input::Number(raw) => content.push_str(raw.get()),
-        Input::Array(items) => {
-            content.push('[');
-
-            for (index, item) in items.iter().enumerate() {
-                if index != 0 {
-                    content.push(',');
-                }
-                write_tool_list(item, content, work)?;
-            }
-            content.push(']');
-        }
-        Input::Object(fields) => {
-            content.push('{');
-
-            for (index, (key, value)) in fields.iter().enumerate() {
-                if index != 0 {
-                    content.push(',');
-                }
-                content.push_str(&serde_json::to_string(key).expect("valid tool list key"));
-                content.push(':');
-                write_tool_list(value, content, work)?;
-            }
-            content.push('}');
+// A tool result uses text, so preserve its original non-exponent float spelling.
+fn tool_list(value: &Value) -> String {
+    use serde::Serialize;
+    struct ToolList;
+    impl serde_json::ser::Formatter for ToolList {
+        fn write_f64<W: ?Sized + std::io::Write>(
+            &mut self,
+            writer: &mut W,
+            value: f64,
+        ) -> std::io::Result<()> {
+            write!(writer, "{value}")
         }
     }
-
-    Ok(())
+    let mut serializer = serde_json::Serializer::with_formatter(Vec::new(), ToolList);
+    if value.serialize(&mut serializer).is_err() {
+        return String::new();
+    }
+    String::from_utf8(serializer.into_inner()).unwrap_or_default()
 }
 
 pub(super) fn output(
     fact: &mut Fact<'_>,
-    payload: &Object<'_>,
+    payload: &Value,
     is_function: bool,
     id_field: &str,
     work: &mut dyn Work,
@@ -199,25 +160,29 @@ pub(super) fn output(
         return Ok(());
     };
     let mut tail = Vec::new();
-    let (content, question) = if let Ok(text) = serde_json::from_str::<String>(raw.get()) {
+    let (content, question) = if let Some(text) = raw.as_str() {
         let question = if is_function {
-            codex_questions::output(&text, work)?
+            codex_questions::output(text, work)?
         } else {
             QuestionOutput::None
         };
-        (text, question)
-    } else if let Some(parts) = claude_json::array(raw) {
+        (text.into(), question)
+    } else if let Some(parts) = raw.as_array() {
         let mut text = String::new();
         let mut has_unknown = false;
         for raw in parts {
             work.check()?;
-            if let Some(part) = Object::parse(raw) {
+            if let Some(part) = object(raw) {
                 let kind = part.text("type");
                 if kind == "input_image" {
-                    tail.push(Template::new(
-                        "image",
-                        json!({"role": "tool", "media_type": codex_questions::media_type(&part)}),
-                    ));
+                    tail.push(
+                        Event::Image {
+                            role: "tool".into(),
+                            media_type: codex_questions::media_type(part),
+                            text: None,
+                        }
+                        .into(),
+                    );
                     continue;
                 }
                 if matches!(kind.as_str(), "text" | "input_text")
@@ -239,12 +204,13 @@ pub(super) fn output(
         return Ok(());
     };
 
-    let event = Template::new(
-        "tool_call_update",
-        json!({
-            "tool_call_id": call_id, "status": "completed", "content": content,
-        }),
-    );
+    let event = Event::ToolCallUpdate(ToolCallUpdate {
+        tool_call_id: call_id.clone(),
+        status: "completed".into(),
+        content,
+        ..ToolCallUpdate::default()
+    })
+    .into();
     fact.actions.push(Action::Output {
         call_id,
         question,
