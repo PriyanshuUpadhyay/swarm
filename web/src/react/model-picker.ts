@@ -1,8 +1,9 @@
 import type { KeyboardEvent } from "react";
+import { isComposing } from "../core/focus";
 
 /** Both model pickers keep Apply separate from choosing a result. */
 export function modelPickerKey(e: KeyboardEvent, query: string) {
-  if (e.nativeEvent.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (isComposing(e.nativeEvent) || e.metaKey || e.ctrlKey || e.altKey) return;
   const buttons = [...e.currentTarget.querySelectorAll<HTMLButtonElement>("button[data-model-id]")];
   if (!buttons.length) return;
   const index = buttons.indexOf(document.activeElement as HTMLButtonElement);

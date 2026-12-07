@@ -1,7 +1,8 @@
 import type { ComponentProps } from "react";
 import type { App } from "../core/app";
 import { imagePaths, type Draft } from "../core/images";
-import { dragOverFiles, dropImage, pasteImage } from "./composer-image";
+import { isComposing } from "../core/focus";
+import { pasteImage } from "./composer-image";
 import { ImageThumbs } from "./images";
 import type { useSlashMenu } from "./slash-menu-state";
 
@@ -15,10 +16,8 @@ export function PromptBox({ app, draft, slash, onKeyDown, ...props }: ComponentP
     onSelect={slash && ((e) => slash.setCaret(e.currentTarget.selectionStart))}
     onFocus={slash && (() => slash.setFocused(true))}
     onBlur={slash && (() => slash.setFocused(false))}
-    onKeyDown={(e) => { if (!slash || !e.nativeEvent.isComposing) onKeyDown?.(e); }}
+    onKeyDown={(e) => { if (!slash || !isComposing(e.nativeEvent)) onKeyDown?.(e); }}
     onPaste={(e) => pasteImage(e, app, draft)}
-    onDragOver={dragOverFiles}
-    onDrop={(e) => dropImage(e, app, draft)}
   />;
 }
 

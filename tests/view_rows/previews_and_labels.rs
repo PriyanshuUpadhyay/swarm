@@ -315,3 +315,18 @@ fn previews_bound_wire_bytes_and_keep_full_counts() {
         json!({"id":"user","body":{"kind":"user"},"turn":"none","text":"hello","order":[0,0]})
     );
 }
+#[test]
+fn a_waiting_tool_carries_its_start_time_until_the_result_arrives() {
+    let mut start = call("t1", "Bash", json!({"command":"sleep 5"}));
+    start["meta"] = json!({"timestamp":"2026-12-07T10:00:00Z"});
+    let waiting = build(vec![start.clone()]);
+    assert_eq!(
+        tool(&waiting[0]).started_at.as_deref(),
+        Some("2026-12-07T10:00:00Z")
+    );
+    let done = build(vec![start.clone(), update("t1", "completed", "ok")]);
+    assert_eq!(tool(&done[0]).started_at, None);
+    // A stamp with no zone would read as local time on the page, so it is not sent.
+    start["meta"] = json!({"timestamp":"2026-12-07T10:00:00"});
+    assert_eq!(tool(&build(vec![start])[0]).started_at, None);
+}

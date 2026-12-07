@@ -4,6 +4,7 @@ import { parsePatchFiles, type CodeViewDiffItem } from "@pierre/diffs";
 import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type RefObject } from "react";
 import type { App } from "../core/app";
 import { type Changes, type DiffComment, type FileDiff, type Load } from "../core/changes";
+import { isComposing } from "../core/focus";
 import { Button } from "../components/ui/button";
 import { SurfaceFind } from "./surface-find";
 import { textRangeAt, textRanges, paintRanges } from "./find-text";
@@ -302,7 +303,7 @@ function CommentBox({ label, text, onChange, onAdd, onCancel, onEscape }: {
 
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+          if (e.key === "Enter" && !e.shiftKey && !isComposing(e.nativeEvent)) {
             e.preventDefault();
             void add();
           } else if (e.key === "Escape") {

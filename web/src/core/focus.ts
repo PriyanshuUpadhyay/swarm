@@ -5,6 +5,10 @@ import { whenPainted } from "./perf";
 const SIDEBAR = '[data-testid="sidebar"], [data-testid="recent"]';
 const CHAT = ".strip-chat";
 
+/** True while an IME composes, and for the Enter that ends it: Safari and WKWebView send that
+ *  keydown with isComposing false and keyCode 229. */
+export const isComposing = (e: { isComposing: boolean; keyCode: number }) => e.isComposing || e.keyCode === 229;
+
 /** The place to type in a chat page or a pane: its question card, else its composer, else its
  *  transcript. A child's card in the chat page's Asking list is not the chat's own. */
 export function inputOf(scope: Element): HTMLElement | null {

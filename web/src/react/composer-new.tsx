@@ -16,6 +16,7 @@ import { Kbd } from "../components/ui/kbd";
 import { hasPendingImage } from "../core/images";
 import { pick, toSend, type MenuRow } from "../core/slash";
 import type { Draft } from "../core/images";
+import { DROP_RING, dropFiles } from "./composer-image";
 import { Chip, ProjectMenu, RunMenu } from "./composer-new-parts";
 import { CliMark } from "./cli-mark";
 import { PreviewCard, usePreview } from "./composer-new-preview";
@@ -285,7 +286,7 @@ function NewChatComposer({ app, initial, place: firstPlace, text: firstText, run
     <div className={`grid w-full min-w-0 gap-3 ${overlay ? "max-w-[min(680px,calc(100vw-32px))]" : "max-w-[min(680px,calc(100%-32px))]"}`} data-testid="new-chat-composer" data-cwd={target.cwd} data-overlay={overlay || undefined} onKeyDown={onKeyDown}>
       <h1 className="text-center font-display text-display font-normal">What should we work on?</h1>
       <div className="grid min-w-0 gap-3">
-        <div className="grid gap-2 rounded-2xl border border-border bg-surface p-3 has-[textarea:focus-visible]:ring-2 has-[textarea:focus-visible]:ring-ring">
+        <div className={`grid gap-2 rounded-2xl border border-border bg-surface p-3 has-[textarea:focus-visible]:ring-2 has-[textarea:focus-visible]:ring-ring ${DROP_RING}`} {...dropFiles(app, imageDraft)}>
           <PromptImages app={app} text={text} change={prompt.change} />
           <div className="relative grid">
             <PromptBox app={app} draft={imageDraft} slash={slash}

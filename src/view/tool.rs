@@ -35,6 +35,9 @@ pub struct ToolActivity {
     pub path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration_seconds: Option<f64>,
+    /// When a tool that still waits for its result began, so a page can show the time it has run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i64>,
     pub header_title: String,
@@ -277,7 +280,8 @@ pub fn duration_label(seconds: f64) -> String {
     }
     format!("{}m {}s", whole / 60, whole % 60)
 }
-fn timestamp(text: &str) -> Option<f64> {
+/// Seconds since the epoch of an RFC 3339 stamp; None without a zone (`Z` or an offset).
+pub(crate) fn timestamp(text: &str) -> Option<f64> {
     let date = text.get(..10)?;
     let mut components = date.split('-').map(str::parse::<i64>);
     let mut year = components.next()?.ok()?;

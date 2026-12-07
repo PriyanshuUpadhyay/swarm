@@ -1,4 +1,5 @@
 // Command registry. One global keydown listener and the ⌘K palette both read it.
+import { isComposing } from "./focus";
 
 export type Command = {
   id: string;
@@ -99,7 +100,7 @@ const OVER_DIALOGS = new Set(["palette", "palette.alt"]);
  *  dialog, as Escape does. */
 export function installKeys(registry: Registry, target: Window = window): () => void {
   const onKey = (e: KeyboardEvent) => {
-    if (e.isComposing) return;
+    if (isComposing(e)) return;
     const dialog = openDialog(target.document);
     if (dialog) {
       if (e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && eventKey(e) === "w") {

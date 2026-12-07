@@ -1,16 +1,17 @@
 import { ArrowDownIcon, ChevronDownIcon, ChevronUpIcon, MessageSquareDashedIcon, TriangleAlertIcon, XIcon } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Virtualizer, type VirtualizerHandle } from "virtua";
 import type { Row } from "../core/api";
 import { PROMPT_JUMP, SENT, type Pane, type Reader } from "../core/app-types";
 import { type App } from "../core/app";
 import { canBranch } from "../core/composer";
+import { leftByHand, scrollsUp } from "../core/scroll";
 import { promptIndex, type Line } from "../core/transcript";
 import { ContextMenu, ContextMenuTrigger } from "../components/ui/context-menu";
 import { Kbd } from "../components/ui/kbd";
 import { ChatInput } from "./chat-input";
 import { copyText } from "./copy";
-import { focusInputOf } from "../core/focus";
+import { focusInputOf, isComposing } from "../core/focus";
 import { SourcePopover, TranscriptMenu, type Source } from "./transcript-overlays";
 import { useTranscriptNotes } from "./transcript-notes";
 import { setSplit } from "./transcript-output";
@@ -18,6 +19,7 @@ import { setWrap } from "./patch-body";
 import { findLine } from "./patch-find";
 import { paintRanges, textRanges } from "./find-text";
 import { LineView } from "./transcript-row";
+import { AgentLive } from "./transcript-tool";
 
 const readingPlaces = new Map<string, { row: string; offset: number; bottom: boolean }>();
 
@@ -50,6 +52,14 @@ function Transcript({ app, view, testid = "transcript", empty }: { app: Reader; 
   const scrollRef = useRef<HTMLDivElement>(null);
   const handle = useRef<VirtualizerHandle>(null);
   const atBottom = useRef(true);
+
+  // The reader scrolled up by hand: stays set until the real bottom, a jump, or another chat.
+  const userLeft = useRef(false);
+  const lastInput = useRef(0);
+  const lastOffset = useRef(0);
+  const pointerHeld = useRef(false);
+  const inheritedLive = useContext(AgentLive);
+
   const [away, setAway] = useState(false);
   const [source, setSource] = useState<Source | null>(null);
   const [shownMessages] = useState(() => new Set<string>());
@@ -64,6 +74,7 @@ function Transcript({ app, view, testid = "transcript", empty }: { app: Reader; 
   useLayoutEffect(() => {
     if (chatState !== "ready") return;
     const place = readingPlaces.get(openId);
+    userLeft.current = false;
     atBottom.current = place?.bottom ?? true;
     setAway(!atBottom.current);
     const index = place && !place.bottom ? lines.findIndex((l) => l.id === place.row) : -1;
@@ -124,11 +135,17 @@ function Transcript({ app, view, testid = "transcript", empty }: { app: Reader; 
 
   const onScroll = (offset: number) => {
     const h = handle.current;
+    const box = scrollRef.current;
     if (!h) return;
-    atBottom.current = offset + h.viewportSize >= h.scrollSize - 8;
+    const end = offset + h.viewportSize;
+    // The real bottom of the element: virtua's scrollSize leaves out the head and the padding.
+    const atRealBottom = !!box && box.scrollTop + box.clientHeight >= box.scrollHeight - 1;
+    userLeft.current = leftByHand(userLeft.current, { offset, lastOffset: lastOffset.current, now: performance.now(), lastInput: lastInput.current, held: pointerHeld.current, atRealBottom });
+    lastOffset.current = offset;
+    atBottom.current = !userLeft.current && end >= h.scrollSize - 8;
     const first = h.findItemIndex(offset);
-    const el = scrollRef.current?.querySelector<HTMLElement>(`[data-index="${first}"]`);
-    if (lines[first]) readingPlaces.set(openId, { row: lines[first].id, offset: el && scrollRef.current ? el.getBoundingClientRect().top - scrollRef.current.getBoundingClientRect().top : 0, bottom: atBottom.current });
+    const el = box?.querySelector<HTMLElement>(`[data-index="${first}"]`);
+    if (lines[first]) readingPlaces.set(openId, { row: lines[first].id, offset: el && box ? el.getBoundingClientRect().top - box.getBoundingClientRect().top : 0, bottom: atBottom.current });
     setAway(!atBottom.current && h.scrollSize - offset - h.viewportSize > 400);
     if (offset < 400) void app.loadOlder();
   };
@@ -159,6 +176,7 @@ function Transcript({ app, view, testid = "transcript", empty }: { app: Reader; 
   }, [testid, lines]);
 
   const jump = () => {
+    userLeft.current = false;
     atBottom.current = true;
     setAway(false);
     handle.current?.scrollToIndex(lines.length - 1, { align: "end" });
@@ -197,7 +215,23 @@ function Transcript({ app, view, testid = "transcript", empty }: { app: Reader; 
             data-state={chatState}
             onClickCapture={notes.onClickCapture}
             onClick={onClick}
-            onKeyDown={notes.onKeyDown}
+            onWheel={(e) => { if (e.deltaY < 0) lastInput.current = performance.now(); }}
+            onTouchMove={() => { lastInput.current = performance.now(); }}
+            onPointerDown={() => {
+              // A scrollbar drag sends no wheel or key, so a held pointer counts as the reader's input.
+              // A touch pan ends in pointercancel and a native drag in dragend, not pointerup. One press
+              // holds one set of listeners.
+              pointerHeld.current = true;
+              const stop = new AbortController();
+              const release = () => { pointerHeld.current = false; stop.abort(); };
+              window.addEventListener("pointerup", release, { signal: stop.signal });
+              window.addEventListener("pointercancel", release, { signal: stop.signal });
+              window.addEventListener("dragend", release, { signal: stop.signal });
+            }}
+            onKeyDown={(e) => {
+              notes.onKeyDown(e);
+              if (scrollsUp(e)) lastInput.current = performance.now();
+            }}
           >
             {chatState === "none" &&
               (empty ? (
@@ -219,39 +253,41 @@ function Transcript({ app, view, testid = "transcript", empty }: { app: Reader; 
             {chatState === "ready" && (
               <>
                 <Head app={app} view={view} />
-                <Virtualizer
-                  key={openId}
-                  ref={handle}
-                  scrollRef={scrollRef}
-                  startMargin={HEAD_HEIGHT}
-                  data={lines}
-                  shift={view.shift}
-                  onScroll={onScroll}
-                >
-                  {(line: Line, index: number) => {
-                    const id = `${openId}\0${line.id}`;
-                    const row = line.row;
-                    // Queue wire IDs name positions. A changed queue creates new row objects.
-                    const cutState = row.kind === "queued"
-                      ? { key: row, shown: shownQueue.has(row), reveal: () => shownQueue.add(row) }
-                      : { key: id, shown: shownMessages.has(id), reveal: () => shownMessages.add(id) };
+                <AgentLive.Provider value={view.composer ? view.composer.agent.works : inheritedLive}>
+                  <Virtualizer
+                    key={openId}
+                    ref={handle}
+                    scrollRef={scrollRef}
+                    startMargin={HEAD_HEIGHT}
+                    data={lines}
+                    shift={view.shift}
+                    onScroll={onScroll}
+                  >
+                    {(line: Line, index: number) => {
+                      const id = `${openId}\0${line.id}`;
+                      const row = line.row;
+                      // Queue wire IDs name positions. A changed queue creates new row objects.
+                      const cutState = row.kind === "queued"
+                        ? { key: row, shown: shownQueue.has(row), reveal: () => shownQueue.add(row) }
+                        : { key: id, shown: shownMessages.has(id), reveal: () => shownMessages.add(id) };
 
-                    return <LineView
-                      key={line.id}
-                      app={app}
-                      line={line}
-                      cutState={cutState}
-                      index={index}
-                      full={view.full}
-                      // An unreachable agent shows no text box, so its rows offer no Reuse.
-                      composerId={view.composer && !view.composer.agent.unreachable ? view.composer.id : undefined}
-                      branches={!!view.composer && canBranch(view.composer.agent)}
-                      match={line.id === current ? "current" : undefined}
-                      queueStart={!!view.composer?.agent.pullBack && row.kind === "queued" && lines[index - 1]?.row.kind !== "queued"}
-                      showQueueHint={canPullBack}
-                    />;
-                  }}
-                </Virtualizer>
+                      return <LineView
+                        key={line.id}
+                        app={app}
+                        line={line}
+                        cutState={cutState}
+                        index={index}
+                        full={view.full}
+                        // An unreachable agent shows no text box, so its rows offer no Reuse.
+                        composerId={view.composer && !view.composer.agent.unreachable ? view.composer.id : undefined}
+                        branches={!!view.composer && canBranch(view.composer.agent)}
+                        match={line.id === current ? "current" : undefined}
+                        queueStart={!!view.composer?.agent.pullBack && row.kind === "queued" && lines[index - 1]?.row.kind !== "queued"}
+                        showQueueHint={canPullBack}
+                      />;
+                    }}
+                  </Virtualizer>
+                </AgentLive.Provider>
                 {notes.layer}
               </>
             )}
@@ -290,7 +326,7 @@ function FindBar({ app, view, listRef }: { app: Reader; view: Pane; listRef: Rea
   const { find } = view;
   const count = find.pending ? "Searching..." : find.error ? find.error : find.query.trim() ? (find.matches.length ? `${find.matches.length - find.index} of ${find.matches.length}` : "No matches") : "";
   const onKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "Enter") {
+    if (e.key === "Enter" && !isComposing(e.nativeEvent)) {
       e.preventDefault();
       app.stepFind(e.shiftKey ? -1 : 1);
     } else if (e.key === "Escape") {

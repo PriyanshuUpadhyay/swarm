@@ -55,6 +55,15 @@ describe("chair input", () => {
     expect(asking.prompt).toEqual(waitingPrompt);
   });
 
+  it("works while its turn or a background task runs, and not once its pane closes", () => {
+    const works = (extra: Parameters<typeof chair>[0], adapter?: null) => agentInput(session(adapter === null ? { adapter } : {}), [chair(extra)]).works;
+    expect(works({ state: "working" })).toBe(true);
+    expect(works({ state: "done", background: 1 })).toBe(true);
+    expect(works({ state: "working" }, null)).toBe(true);
+    expect(works({ state: "working", alive: false })).toBe(false);
+    expect(agentInput(session(), []).works).toBe(false);
+  });
+
   it("offers Branch only on an idle chair of a CLI that can branch", () => {
     const input = (extra: Parameters<typeof chair>[0]) => agentInput(session(), [chair({ provider: "claude", state: "done", ...extra })]);
     expect(canBranch(input({}))).toBe(true);

@@ -2,6 +2,7 @@
 // SwarmSessionInteraction, ChatUsage). Pure, so vitest covers them.
 
 import type { Agent, Display, Session, UsageLimit } from "./api";
+import { paneStatus } from "./panes";
 import type { Meter } from "./settings-types";
 import type { Profile } from "./settings-types";
 
@@ -62,6 +63,9 @@ export type AgentInput = {
   /** An unreachable chair whose own CLI session can start again in this chat (ADR 0107). */
   resumable: boolean;
   running: boolean;
+  /** The agent works, as every status surface shows it (paneStatus): its turn runs, or a background
+   *  task runs after it. False for a closed pane or a missing agent. */
+  works: boolean;
   waiting: boolean;
   usageLimit?: UsageLimit;
   turnStartTimeS?: number;
@@ -119,6 +123,7 @@ export function agentInput(session: Session | undefined, agents: readonly Agent[
     unreachable,
     resumable: unreachable && !child && provider !== null && typeof session?.chair_id === "string",
     running: agent?.state === "working",
+    works: !!agent && paneStatus(agent) === "working",
     waiting,
     usageLimit: !child && !waiting && agent?.alive === true && !unreachable ? agent.usage_limit ?? undefined : undefined,
     turnStartTimeS: agent?.turn_start_time_s,

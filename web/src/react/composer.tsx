@@ -7,6 +7,7 @@ import { historyStep, type Browse } from "../core/history";
 import { canBranch, canPullQueued, inputTarget, outgoing, sendKeyOf, sends, usageLabel, usageTitle } from "../core/composer";
 import { editPicks, menuAt, pick, picksAndSends, skillFirst, skillNames, toSend, type MenuRow, type SkillPick } from "../core/slash";
 import { Button } from "../components/ui/button";
+import { DROP_RING, dropFiles } from "./composer-image";
 import { PromptBox, PromptImages } from "./prompt-box";
 import { RunChip } from "./run-chip";
 import { SlashMenu } from "./slash-menu";
@@ -227,7 +228,8 @@ export function ComposerBox({ app, composer, lockDraft }: { app: App; composer: 
     <div>
       <div
         data-testid="composer-box"
-        className="relative rounded-2xl border border-border bg-surface focus-within:border-ring has-[textarea:disabled]:opacity-70"
+        className={`relative rounded-2xl border border-border bg-surface focus-within:border-ring has-[textarea:disabled]:opacity-70 ${DROP_RING}`}
+        {...dropFiles(app, { read: () => app.composing.draft(sessionId), change })}
       >
         {open && menu && (
           <SlashMenu id={listId} menu={menu} rows={rows} current={current} list={slash.shownList} select={slash.setSelected} choose={choose} />

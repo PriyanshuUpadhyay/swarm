@@ -1,16 +1,26 @@
 // Tool cards, shell runs, and their status glyphs.
-import { CheckIcon, CircleHelpIcon, CircleIcon, CircleStopIcon, XIcon } from "lucide-react";
+import { CheckIcon, CircleHelpIcon, CircleStopIcon, XIcon } from "lucide-react";
+import { createContext, useContext } from "react";
 import type { ToolState } from "../core/api";
-import { duration, showsDiff } from "../core/transcript";
+import { duration, liveTime, showsDiff } from "../core/transcript";
+import { Glyph } from "./glyph";
+import { useSecond } from "./clock";
 import { DiffView, OutputBox, ShownDiff, plural } from "./transcript-output";
 import type { Ctx } from "./transcript-row";
 
+/** False while the chat's agent does not work: its turn ended, it waits for the owner, or its pane is
+ *  gone. A waiting tool then shows a still mark and no clock, because motion means an agent works
+ *  (docs/design/foundations.md). A pane with no composer takes the value from around it. */
+export const AgentLive = createContext(true);
+
 export function StatusGlyph({ state }: { state: ToolState }) {
+  const live = useContext(AgentLive);
   const label = STATE_LABEL[state];
   const cls = "glyph-slot";
   switch (state) {
     case "waiting":
-      return <CircleIcon aria-label={label} className={`${cls} fill-current text-working`} />;
+      // A tool that cannot move on is in an unknown state, which DESIGN shows unlit (components.md).
+      return <Glyph form={live ? "working" : "unlit"} size={12} label={label} className={cls} />;
     case "finished":
       return <CheckIcon aria-label={label} className={`${cls} text-done`} />;
     case "failed":
@@ -30,7 +40,14 @@ const STATE_LABEL: Record<ToolState, string> = {
   unreported: "No result",
 };
 
+/** The time a running tool has taken; only this span re-renders each second. */
+function LiveTime({ startedAt }: { startedAt: string }) {
+  const time = liveTime(startedAt, useSecond());
+  return time ? <span className="num text-xs text-muted-foreground" data-testid="tool-live-time">{time}</span> : null;
+}
+
 function ToolCard({ app, line, full }: Ctx) {
+  const agentLive = useContext(AgentLive);
   const t = line.row.tool!;
   const counts = t.diffs?.length ? t.diffs.reduce((a, d) => [a[0] + d.added, a[1] + d.removed], [0, 0]) : null;
   const result = [t.exit_code !== undefined ? `exit ${t.exit_code}` : "", t.duration_seconds !== undefined ? duration(t.duration_seconds) : ""].filter(Boolean).join(" · ");
@@ -45,6 +62,7 @@ function ToolCard({ app, line, full }: Ctx) {
             <span className="text-done">+{counts[0]}</span> <span className="text-failed">−{counts[1]}</span>
           </span>
         )}
+        {agentLive && !result && t.started_at && <LiveTime startedAt={t.started_at} />}
         {result && <span className={`num text-xs ${t.state === "failed" ? "text-failed" : "text-muted-foreground"}`}>{result}</span>}
       </button>
       {line.preview && (

@@ -4,6 +4,7 @@
 import { message } from "../core/app-types";
 import { LoaderCircleIcon } from "lucide-react";
 import { useEffect, useState, type KeyboardEvent } from "react";
+import { isComposing } from "../core/focus";
 import type { App } from "../core/app";
 import type { Issue, NewOptions } from "../core/lifecycle-state";
 import type { Place, Target } from "../core/new-chat-places";
@@ -122,6 +123,7 @@ function BranchPicker({ label, testid, branches, open, value, onChange }: { labe
   const q = query.trim().toLowerCase();
   const shown = q ? branches.filter((b) => b.toLowerCase().includes(q)) : branches;
   const onKeyDown = (e: KeyboardEvent) => {
+    if (isComposing(e.nativeEvent)) return;
     const at = shown.indexOf(value);
     const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
     if (step && shown.length) onChange(shown[Math.min(shown.length - 1, Math.max(0, at + step))]);

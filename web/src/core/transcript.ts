@@ -294,6 +294,15 @@ export function duration(seconds: number): string {
   return `${m}m ${Math.round(seconds - m * 60)}s`;
 }
 
+/** The whole time from an RFC 3339 `startedAt` to `now` (ms), as "3s", "12s" or "1m 5s"; undefined
+ *  when the start does not parse. `duration` alone prints "3.0s" below ten seconds. */
+export function liveTime(startedAt: string, now: number): string | undefined {
+  const start = Date.parse(startedAt);
+  if (Number.isNaN(start)) return undefined;
+  const seconds = Math.max(0, Math.floor((now - start) / 1000));
+  return seconds < 10 ? `${seconds}s` : duration(seconds);
+}
+
 /** Where `token` stands as its own word in `text`, or -1. */
 export function wordAt(text: string, token: string): number {
   for (let i = text.indexOf(token); i >= 0; i = text.indexOf(token, i + 1)) {

@@ -2,6 +2,7 @@
 
 import { ArrowDownIcon, ArrowUpIcon, XIcon } from "lucide-react";
 import { useEffect, useState } from "react";
+import { isComposing } from "../core/focus";
 import type { App } from "../core/app";
 import type { ModelInfo } from "../core/run-catalog";
 import type { Profile, ProviderInfo, Runner } from "../core/settings-types";
@@ -101,7 +102,7 @@ function MinUsage({ app, value }: { app: App; value: number }) {
           disabled={busy}
           onChange={(e) => { setSaved(false); setText(e.target.value.replace(/\D/g, "")); }}
           onBlur={save}
-          onKeyDown={(e) => e.key === "Enter" && save()}
+          onKeyDown={(e) => e.key === "Enter" && !isComposing(e.nativeEvent) && save()}
         />
         %
         <span id="usage-range" className="text-xs text-muted-foreground">{!valid ? "Enter 0 to 100." : saved ? "Saved" : "0 to 100"}</span>

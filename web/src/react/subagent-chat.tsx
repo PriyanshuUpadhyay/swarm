@@ -8,7 +8,7 @@ import { closeSubagent, currentSubagent, openSubagent, subagentAgent, subscribeS
 import { Dialog, DialogContent, DialogTitle } from "../components/ui/dialog";
 import { CutLine } from "./cut-line";
 import { PaneBody } from "./transcript";
-import { StatusGlyph } from "./transcript-tool";
+import { AgentLive, StatusGlyph } from "./transcript-tool";
 
 /** How often an open child chat reads its log again until its last row ends the turn, since it
  *  follows no stream. */
@@ -74,6 +74,11 @@ export function SubagentRow({ run, title, sourceSession }: { run: SubagentRun; t
 }
 
 /** The child chat in a dialog, with a bar that says it runs on its own. */
+/** The subagent's tools move only while the chair that ran it works, also on a background task after
+ *  its turn. A subagent from an earlier session of a continued chat follows that session's chair. */
+const chairWorks = (app: App, parent: { id: string } | undefined, sourceSession: string | undefined) =>
+  parent ? app.composing.chair(sourceSession ?? parent.id).works : true;
+
 export function SubagentOverlay({ app }: { app: App }) {
   const open = useSyncExternalStore(subscribeSubagent, currentSubagent);
   const parent = open ? app.chats.get(open.chatId) : undefined;
@@ -81,6 +86,7 @@ export function SubagentOverlay({ app }: { app: App }) {
   const sessionId = open?.sourceSession ?? parent?.sessionId;
   // Select the cached snapshot; deriving a new pane in getSnapshot would schedule another render.
   useSyncExternalStore(app.subscribe, () => app.state);
+  const parentWorks = chairWorks(app, parent, open?.sourceSession);
   const child = sessionId && agent ? app.chats.get(paneId(sessionId, agent)) : undefined;
   const pane = child && app.panes.paneView(child, true);
 
@@ -133,7 +139,11 @@ export function SubagentOverlay({ app }: { app: App }) {
           <DialogTitle className="truncate text-sm font-medium">{open.title}</DialogTitle>
           <span className="ml-auto text-muted-foreground">Runs on its own</span>
         </div>
-        {pane && <PaneBody app={app} pane={{ ...pane, composer: null }} empty="This subagent has no messages." />}
+        {pane && (
+          <AgentLive.Provider value={parentWorks}>
+            <PaneBody app={app} pane={{ ...pane, composer: null }} empty="This subagent has no messages." />
+          </AgentLive.Provider>
+        )}
       </DialogContent>
     </Dialog>
   );

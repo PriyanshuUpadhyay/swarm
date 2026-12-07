@@ -287,6 +287,12 @@ pub(super) fn project(
                     duration_seconds: last_update.and_then(|record| {
                         tool::duration(event.timestamp(), record.event.timestamp())
                     }),
+                    // Only a stamp with a zone: a page reads a zone-less one as local time.
+                    started_at: Some(event.timestamp())
+                        .filter(|stamp| {
+                            state == ToolState::Waiting && tool::timestamp(stamp).is_some()
+                        })
+                        .map(str::to_owned),
                     skill_body: None,
                 });
                 let (group, group_part) = if let Some(&index) = groups.get(&index)

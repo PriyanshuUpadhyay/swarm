@@ -9,6 +9,7 @@ import type { Starting, StartStep } from "../core/new-chat";
 import { Button } from "../components/ui/button";
 import { Kbd } from "../components/ui/kbd";
 import type { Draft } from "../core/images";
+import { DROP_RING, dropFiles } from "./composer-image";
 import { PromptBox, PromptImages } from "./prompt-box";
 
 export function StartingView({ app, start }: { app: App; start: Starting }) {
@@ -60,7 +61,7 @@ function NextMessage({ app, start }: { app: App; start: Starting }) {
   const box: Draft = { read: () => app.newChat.state.starts[start.id]?.draft ?? "", change: (next) => app.newChat.setDraft(start.id, next) };
 
   return (
-    <div className="grid gap-1.5">
+    <div className={`grid gap-1.5 rounded-lg ${DROP_RING}`} {...dropFiles(app, box)}>
       <PromptImages app={app} text={start.draft} change={box.change} />
       <PromptBox app={app} draft={box}
         rows={3}

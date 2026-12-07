@@ -55,6 +55,7 @@ export type ToolActivity = {
   command?: string;
   path?: string;
   duration_seconds?: number;
+  started_at?: string;
   exit_code?: number;
   header_title: string;
   skill_body?: TextPreview;
