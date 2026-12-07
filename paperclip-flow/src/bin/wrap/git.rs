@@ -4,8 +4,8 @@
 
 use super::{
     commands::{TOKEN_FD, stop_signalled},
-    publish::hidden,
-    start_env::{XDG_CONFIG_HOME, setting},
+    start_env::{HOME, XDG_CONFIG_HOME, setting},
+    text::hidden,
 };
 use paperclip_flow::group;
 use std::{
@@ -43,10 +43,10 @@ const FIND_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_OUTPUT: u64 = 4096;
 /// The list of the files that a run's commits change.
 const MAX_CHANGED: u64 = 4 << 20;
-/// The git identity of a run when the owner's global config has no usable one.
+/// The git identity of a run when the owner's git config has no usable one.
 const NAME: &str = "swarm flow";
 const EMAIL: &str = "flow@swarm.invalid";
-/// One read of a key of the owner's global git config.
+/// One read of a key of the owner's git config.
 const IDENTITY_TIMEOUT: Duration = Duration::from_secs(2);
 /// The longest name or email that a run takes from the owner's config.
 const MAX_IDENTITY: usize = 256;
@@ -135,45 +135,84 @@ pub(super) fn program() -> &'static Path {
 }
 
 /// The author and committer of the agent's commits and of the bundle step's commit (owner
-/// decision m22): the owner's global `user.name` and `user.email`, read outside the box, because
-/// the agent's git cannot read the owner's config. When either one is unset, empty, unreadable,
-/// longer than MAX_IDENTITY bytes or holds a `hidden` character, both are swarm's identity.
-pub(super) fn identity(owner_home: &Path) -> [(&'static str, String); 4] {
-    let read = |key| owner_config(owner_home, key);
-    let (name, email) = match (read("user.name"), read("user.email")) {
-        (Some(name), Some(email)) => (name, email),
-        _ => (NAME.to_owned(), EMAIL.to_owned()),
-    };
-    [
-        ("GIT_AUTHOR_NAME", name.clone()),
-        ("GIT_COMMITTER_NAME", name),
-        ("GIT_AUTHOR_EMAIL", email.clone()),
-        ("GIT_COMMITTER_EMAIL", email),
-    ]
+/// decision m22).
+pub(super) struct Identity {
+    name: String,
+    email: String,
 }
 
-/// A key of the owner's global git config only: no system config, and no repo config, as it runs
-/// in `/`.
-fn owner_config(home: &Path, key: &str) -> Option<String> {
+impl Identity {
+    /// The `GIT_*` names that give git the identity, because the agent's git cannot read the
+    /// owner's config.
+    pub(super) fn env(&self) -> [(&'static str, &str); 4] {
+        [
+            ("GIT_AUTHOR_NAME", &self.name),
+            ("GIT_COMMITTER_NAME", &self.name),
+            ("GIT_AUTHOR_EMAIL", &self.email),
+            ("GIT_COMMITTER_EMAIL", &self.email),
+        ]
+    }
+}
+
+/// The `user.name` and `user.email` that the owner's git uses to commit in the trusted clone,
+/// read outside the box before the agent starts. When either one is unset, unreadable or not
+/// `usable`, both are swarm's identity, and one line names the cause.
+pub(super) fn identity(owner_home: &Path, trusted: &Path) -> Identity {
+    let read = |key| owner_config(owner_home, trusted, key);
+    let owner = read("user.name").and_then(|name| {
+        Ok(Identity {
+            name,
+            email: read("user.email")?,
+        })
+    });
+    owner.unwrap_or_else(|cause| {
+        eprintln!("flow-wrap: commits use {NAME} <{EMAIL}>, because {cause}");
+        Identity {
+            name: NAME.to_owned(),
+            email: EMAIL.to_owned(),
+        }
+    })
+}
+
+/// A key as `git config --get` reads it in the trusted clone: the owner's `~/.gitconfig` and
+/// `$XDG_CONFIG_HOME/git/config` with their `include.path` and `includeIf` sections, and the
+/// clone's own config, but no system config. It runs outside the box, because only swarm writes
+/// the trusted clone, never the agent, and `git config --get` runs no hook or other program.
+fn owner_config(home: &Path, trusted: &Path, key: &str) -> Result<String, String> {
     let mut command = Command::new(program());
     command
-        .current_dir("/")
-        .args(["config", "--global", "--get", key])
+        .current_dir(trusted)
+        .args(["config", "--get", key])
         .env_clear()
-        .env("HOME", home)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_TERMINAL_PROMPT", "0");
+        .env(HOME, home)
+        .env("GIT_CONFIG_NOSYSTEM", "1");
     if let Some(config) = setting(XDG_CONFIG_HOME) {
         command.env(XDG_CONFIG_HOME, config);
     }
 
     let run = group::output_until(&mut command, Instant::now() + IDENTITY_TIMEOUT, MAX_OUTPUT);
-    one_value(run, "git config of the owner's identity")
-        .ok()
-        .flatten()
-        .filter(|value| {
-            !value.is_empty() && value.len() <= MAX_IDENTITY && !value.chars().any(hidden)
-        })
+    match one_value(run, "git config") {
+        Ok(Some(value)) => usable(&value)
+            .map(|()| value)
+            .map_err(|why| format!("{key} {why}")),
+        Ok(None) => Err(format!("{key} is not set")),
+        Err(error) => Err(format!("{key} could not be read ({error})")),
+    }
+}
+
+/// A name or email that git takes and that a terminal shows as it is, or why not.
+fn usable(value: &str) -> Result<(), &'static str> {
+    if value.len() > MAX_IDENTITY {
+        Err("is longer than 256 bytes")
+    } else if value.chars().any(hidden) {
+        Err("holds a control or format character")
+    } else if !value.chars().any(char::is_alphanumeric) {
+        // git strips characters such as `;`, `<` and `>` from the ends and refuses a commit
+        // whose name has nothing left.
+        Err("has no letter or digit")
+    } else {
+        Ok(())
+    }
 }
 
 /// Run git in `dir` with the fixed config and nothing else from flow-wrap's environment.
@@ -388,5 +427,36 @@ mod tests {
         assert!(is_bundle(&real));
         assert!(!is_bundle(&gitdir));
         assert!(!is_bundle(&link));
+    }
+
+    /// Owner decision m22: the identity is the one that the owner's git commits with in the
+    /// trusted clone, also when an `includeIf` for the clone's folder sets it.
+    #[test]
+    fn identity_is_the_one_git_commits_with_in_the_clone() {
+        let state = TestState::new();
+        let root = std::fs::canonicalize(&state.0).unwrap();
+        paperclip_flow::scratch_git::git(&root, &["init", "-q", "work"]).unwrap();
+        let (home, work) = (root.join("home"), root.join("work"));
+        std::fs::create_dir(&home).unwrap();
+        std::fs::write(home.join("work.inc"), "[user]\n\temail = me@work.example\n").unwrap();
+        let config = format!(
+            "[user]\n\tname = Owner\n\temail = me@personal.example\n\
+             [includeIf \"gitdir:{}/\"]\n\tpath = work.inc\n",
+            work.display()
+        );
+        std::fs::write(home.join(".gitconfig"), config).unwrap();
+
+        let identity = identity(&home, &work);
+        assert_eq!(identity.env()[0], ("GIT_AUTHOR_NAME", "Owner"));
+        assert_eq!(identity.env()[2], ("GIT_AUTHOR_EMAIL", "me@work.example"));
+    }
+
+    /// A name that git strips to nothing makes git refuse the commit, so swarm's is used.
+    #[test]
+    fn only_a_name_git_can_commit_with_is_usable() {
+        for value in [";", "<>", " ,, ", ""] {
+            assert_eq!(usable(value), Err("has no letter or digit"), "{value:?}");
+        }
+        assert_eq!(usable("Owner Name"), Ok(()));
     }
 }

@@ -82,8 +82,7 @@ fn route<'a>(method: &Method, path: &'a str) -> Option<Route<'a>> {
         ("POST", ["tool-gateway", "sessions"])
         | ("GET", ["tool-gateway", "tools"])
         | ("POST", ["tool-gateway", "tools", "call"])
-        | ("GET", ["agents", "me"])
-        | ("GET", ["agents", "me", "inbox-lite"]) => Route::Open,
+        | ("GET", ["agents", "me"]) => Route::Open,
 
         ("GET", ["issues", issue])
         | ("GET", ["issues", issue, "comments"])

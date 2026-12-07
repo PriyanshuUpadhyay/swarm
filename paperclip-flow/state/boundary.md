@@ -119,11 +119,17 @@ the owner's user can read each other's tokens.
   stays in the run home, so cargo's registry cache is writable.
   The git identity is `GIT_AUTHOR_NAME`, `GIT_COMMITTER_NAME`, `GIT_AUTHOR_EMAIL` and
   `GIT_COMMITTER_EMAIL`, because the agent's git cannot read the owner's git config (owner
-  decision m22). Before it takes a lock, outside the box, flow-wrap reads the owner's global
-  `user.name` and `user.email` (`git config --global --get` in `/`, with `GIT_CONFIG_NOSYSTEM=1`,
-  the owner's `HOME` and `XDG_CONFIG_HOME`, 2 s each). When either one is unset, empty or
-  unreadable, is longer than 256 bytes, or holds a control or format character, both are
-  `swarm flow` and `flow@swarm.invalid`. The bundle step gets the same four names.
+  decision m22). Before it takes a lock and before the agent starts, outside the box, flow-wrap
+  reads `user.name` and `user.email` as the owner's git does when it commits in the trusted
+  clone: `git config --get` in the trusted clone, with `GIT_CONFIG_NOSYSTEM=1` and only the
+  owner's `HOME` and `XDG_CONFIG_HOME`, 2 s each. So it reads `~/.gitconfig`,
+  `$XDG_CONFIG_HOME/git/config`, their `include.path` and `includeIf` sections and the clone's
+  own config, but no system config. This read may run outside the box, because only swarm
+  writes the trusted clone, never the agent, and `git config --get` runs no hook or other
+  program. When either one is unset or unreadable, is longer than 256 bytes, holds a control or
+  format character, or has no letter or digit (git strips a value such as `;` or `<>` to
+  nothing and refuses the commit), both are `swarm flow` and `flow@swarm.invalid`, and flow-wrap
+  logs one line with the cause. The bundle step gets the same four names.
 - **Work folder.** It is the folder that Paperclip starts flow-wrap in: the trusted clone, which
   the agent gets a copy of and the push writes. It must be inside the owner's home, so a system
   or tool folder such as `/opt/homebrew`, `/usr/local` or `/Applications` is refused. It may not

@@ -138,8 +138,8 @@ pub(super) struct Checked {
     folder: RunFolder,
     /// The copy's commit before the agent starts.
     base: Option<String>,
-    /// The git identity of the agent and the bundle step, as `GIT_*` names and values.
-    identity: [(&'static str, String); 4],
+    /// The git identity of the agent and the bundle step.
+    identity: git::Identity,
 }
 
 pub(super) fn port(url: &str) -> Option<u16> {
@@ -178,8 +178,9 @@ fn proxy<'a>(start: &Start<'a>) -> Result<(&'a str, u16), Refusal> {
 }
 
 /// The place and proxy checks, the agent's copy of the trusted clone in a new run folder, and
-/// then the login check and the profile probe. The copy's own HEAD is the base that the bundle leaves out, so a trusted clone that moves meanwhile
-/// cannot make the two differ.
+/// then the login check, the profile probe and the read of the owner's git identity, which runs
+/// git outside the box (see `git::identity`). The copy's own HEAD is the base that the bundle
+/// leaves out, so a trusted clone that moves meanwhile cannot make the two differ.
 pub(super) fn check(start: Start) -> Result<Checked, Refusal> {
     let places = places(&start)?;
     let (proxy_url, paperclip) = proxy(&start)?;
@@ -204,7 +205,7 @@ pub(super) fn check(start: Start) -> Result<Checked, Refusal> {
 
     let paths = (proxy_url, &places);
     probe(&agent_params(paths, paperclip, &login))?;
-    let identity = git::identity(&places.owner);
+    let identity = git::identity(&places.owner, &places.work);
 
     Ok(Checked {
         places,
@@ -354,7 +355,7 @@ pub(super) fn prepare(checked: Checked, command: &[OsString]) -> Result<Boundary
 
     let identity = checked
         .identity
-        .iter()
+        .env()
         .map(|(name, value)| (OsString::from(name), OsString::from(value)));
     let env: Vec<_> = passed_env
         .chain(

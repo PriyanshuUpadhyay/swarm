@@ -131,7 +131,9 @@ pub mod pi {
     include!("pi_provider.rs");
 }
 
-/// The git login and network names that only flow-wrap's push gets (owner decision m12).
+/// The git login and network names that only flow-wrap's push gets (owner decision m12). The
+/// agent and the bundle step get no `GIT_AUTHOR_*` or `GIT_COMMITTER_*` value of flow-wrap's own
+/// environment, but flow-wrap gives them the run's git identity in those names (m22).
 pub mod publish_env {
     pub const SSH_AUTH_SOCK: &str = "SSH_AUTH_SOCK";
     pub const GH_TOKEN: &str = "GH_TOKEN";

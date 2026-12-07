@@ -37,7 +37,7 @@ Routes (`:id` is a lowercase UUID; a query string passes):
 | POST | `/api/tool-gateway/sessions` | open |
 | GET | `/api/tool-gateway/tools` | open |
 | POST | `/api/tool-gateway/tools/call` | open |
-| GET | `/api/agents/me`, `/api/agents/me/inbox-lite` | open |
+| GET | `/api/agents/me` | open |
 | GET | `/api/issues/:id`, `/api/issues/:id/comments`, `/api/issues/:id/heartbeat-context` | open |
 | PATCH | `/api/issues/:id` | issue write |
 | POST | `/api/issues/:id/comments` | issue write |
@@ -55,6 +55,11 @@ refuses the write (fail closed). An unreadable file is a fault on swarm's side, 
 when `:id` equals the run file's `issue_id` (owner decision m21). It is not a new issue and takes no
 place in the run's limit. Other routes that the Paperclip skill names, such as release, documents,
 interactions, agent management and secrets, stay refused.
+
+**Inbox.** `GET /api/agents/me/inbox-lite` stays refused (owner decision m21). It lists each
+open issue assigned to the run's agent, and PATCH and comments pass for any issue while the run is
+active, so with it a run could find and change a queued issue of the same agent, which that
+issue's next run reads as its task.
 
 **New issues.** One run may create at most 20 issues through the proxy (owner decision of
 2026-12-04). A `POST /api/companies/:id/issues` that passes the checks above takes a place once the

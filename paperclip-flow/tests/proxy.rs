@@ -246,6 +246,8 @@ async fn rule_change_and_missing_bearer_never_reach_paperclip() {
     let rule_changes = [
         format!("PATCH /api/companies/{COMPANY}/tool-policies/{ISSUE}"),
         format!("POST /api/companies/{COMPANY}/agents"),
+        // It would list the agent's queued issues, which an issue write could change (m21).
+        "GET /api/agents/me/inbox-lite".to_owned(),
     ]
     .map(|line| {
         let head = format!("{line} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {key}");

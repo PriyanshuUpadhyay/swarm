@@ -18,6 +18,8 @@ mod publish;
 mod start_env;
 #[path = "wrap/supervise.rs"]
 mod supervise;
+#[path = "wrap/text.rs"]
+mod text;
 #[path = "wrap/timing.rs"]
 mod timing;
 #[path = "wrap/tree.rs"]
