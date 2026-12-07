@@ -212,5 +212,6 @@ a space, and the password. Use that sign-in to invite a person, then keep the lo
 it again every 30 s. So `scripts/launchd.sh install` (also with `--dry-run`) runs
 `flow-proxy --state-dir DIR --check-config` after it installs the binaries and before it changes
 any job. That reads `config.json` exactly as a start does; on any refusal, install stops with exit 1
-and shows flow-proxy's reason. No code writes `agent_api_url`: add it to `config.json` by hand
-(the `http://IP:PORT` where flow-proxy listens).
+and shows flow-proxy's reason. The `proxy` row of the Flow page's Setup panel writes
+`agent_api_url` (the `http://IP:PORT` where flow-proxy listens), after the `paperclip` and `company`
+rows; `state/runs.md`, "Setup in progress", names that writer.

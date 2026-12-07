@@ -15,7 +15,7 @@ const SETUP_READ_TIMEOUT_MS = 10_000;
 // Make keys signs in to Paperclip twice and may wait out its sign-in rate limit.
 const KEYS_TIMEOUT_MS = 90_000;
 // Three 10 s edge probes, or the tunnel start.
-const PROBE_TIMEOUT_MS = 50_000;
+const PROBE_TIMEOUT_MS = 40_000;
 
 type Update = "read" | "write" | "failure";
 

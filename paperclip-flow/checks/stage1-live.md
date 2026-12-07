@@ -4,140 +4,121 @@ Do not use this checklist until the Track E review is approved and the stage-0
 gate has passed. Each numbered step that writes outside scratch needs the
 owner's approval at that time. Record each result and its proof. Do not
 enable automation writes to Slack, Linear or GitHub. Only the owner makes
-the pilot fixture changes below. Do not run a real agent CLI.
+the pilot fixture changes below. Do not run a real agent CLI until Phase 1b
+and 1c have landed.
 
-1. **Paperclip company and grant.** Open the owner's Paperclip at its loopback
-   address. Create a company used only by Flow and a project for the one approved
-   Thine repo. Create one process-adapter agent. Add a Block rule to the
-   company's tool-access policies to deny the broad default grant for that agent. Read the
-   saved policy back under Company → Tools → Policies. Before the first
-   webhook wake, use a manually started, script-only Paperclip run for that
-   agent. In the run, use its assigned bearer and run ID with
-   `POST /api/tool-gateway/sessions` and `{"runId":"<run ID>"}`. Use the returned
-   token in the `x-paperclip-tool-gateway-token` header for
+Each setup step is a row of the Setup panel at the top of the Flow page
+(`state/page-api.md`, "Setup, push, ask-first and Start again routes"). The
+panel writes `config.json` and `receiver.json` and puts each secret in
+Keychain; no step here edits those files by hand. No secret goes in shell
+history, argv, a state file, a plist or the check record. A secret field in
+a setup dialog is a password field, and its value goes only to Keychain.
+
+1. **Paperclip address and mode (row `paperclip`).** Choose "Save address"
+   and give the loopback API address of the owner's Paperclip. The row must
+   read back `ok` as `<deploymentMode> at <address>`. Record only the
+   `deploymentMode`. Keep Paperclip in `local_trusted` until step 5.
+
+2. **Company, project and trusted clone (row `company`).** Choose "Create
+   company", while Paperclip is still `local_trusted`. The trusted clone is a
+   full git clone in the owner home with a remote `origin` that the owner's
+   ssh-agent or gh login can push to. Each run that changes something pushes
+   only the branch `flow/<run_id>` there, never `main` and never forced (owner
+   decision m15). The row must read back the company name and status, the
+   project, the clone folder and `origin owner/repo`. Record the company and
+   project IDs.
+
+3. **flow-proxy and the jobs (rows `proxy` and `jobs`).** Choose "Save
+   address" in the `proxy` row and give the loopback `http://IP:PORT` where
+   flow-proxy will listen. This row comes after rows 1 and 2, because
+   `scripts/launchd.sh install` runs `flow-proxy --check-config`, which needs
+   `project_id`, `paperclip_api_url` and `agent_api_url`. Then the `jobs` row
+   shows "Show steps": with approval, run
+   `paperclip-flow/scripts/launchd.sh install` from this checkout. It
+   installs the locked binaries under `$HOME/.swarm/flow-bin` and loads
+   `flow-receiver`, `flow-watchdog` and `flow-proxy`. The `jobs` row must read
+   back `ok`. Also check
+   `launchctl print gui/$(id -u)/io.github.priyanshuupadhyay.swarm.flow-receiver`
+   and the matching `flow-watchdog` and `flow-proxy` jobs: the stable binary,
+   `--state-dir`, no credential, and a running process. The flow-proxy job
+   must listen on the `agent_api_url` port
+   (`lsof -nP -iTCP:<port> -sTCP:LISTEN`), and the `proxy` row must read back
+   `ok`. Read `watchdog.json` twice across one 15 s tick: its time must
+   advance. With approval, use `launchctl kill SIGKILL
+   gui/$(id -u)/io.github.priyanshuupadhyay.swarm.flow-receiver`; record a new
+   PID after the 30 s throttle. After an approved log out and log in, verify
+   the three jobs again. Paperclip and the tunnel are not managed by these
+   LaunchAgents.
+
+4. **Agent, routine and trigger (row `routine`).** Choose "Create agent and
+   routine". The row makes one process-adapter agent that runs
+   `$HOME/.swarm/flow-bin/bin/flow-wrap` with `/usr/bin/true`, a routine with
+   concurrency `always_enqueue`, activity gate `always` and webhook signing
+   mode `bearer`, and its trigger. The trigger bearer goes only to Keychain
+   (`swarm-flow-trigger-bearer`), and flow-receiver restarts. Record the agent,
+   routine and trigger public IDs and the policy values that the row reads
+   back. Prove the Keychain item without printing it:
+   `/usr/bin/security find-generic-password -s swarm-flow-trigger-bearer >/dev/null`.
+
+5. **Keys (row `keys`) and the deny probe.** Choose "Make keys" in
+   `local_trusted`: it stores the one-time bridge key. Then, outside swarm and
+   one time, switch Paperclip to `authenticated` and restart it (see
+   `state/proxy.md`); record the command that this install needed. Choose
+   "Make keys" again: it makes the board key and the read key and stores both
+   with their logins in Keychain (`swarm-flow-board-key`,
+   `swarm-flow-read-key`, `swarm-flow-admin-login`, `swarm-flow-read-login`).
+   The row must read back `ok`, "Board and read keys stored".
+
+   Then the deny probe. Add a Block rule to the company's tool-access policies
+   to deny the broad default grant for the Flow agent. Read the saved policy
+   back under Company → Tools → Policies. Use a manually started, script-only
+   Paperclip run for that agent. In the run, use its assigned bearer and run
+   ID with `POST /api/tool-gateway/sessions` and `{"runId":"<run ID>"}`. Use
+   the returned token in the `x-paperclip-tool-gateway-token` header for
    `POST /api/tool-gateway/tools/call` with
    `{"tool":"<known read-only tool from that grant>","parameters":{},"timeoutMs":8000}`.
    Use a harmless tool that accepts an empty object, or supply its required
    read-only parameters. Do not print either bearer or pass it in argv.
    Record HTTP **403** and `reasonCode: deny_policy_block`. A policy preview,
-   a missing-credential 401, or a tool call that ran is not proof. Restore
-   the script agent command to the wrapper in step 2 after the probe. If
-   the deny cannot be proved, stop here.
+   a missing-credential 401, or a tool call that ran is not proof. If the
+   deny cannot be proved, stop here.
 
-2. **Script agent and routine.** In the Flow company, set the pilot agent's
-   command to the absolute
-   `$HOME/.swarm/flow-bin/bin/flow-wrap` path and its arguments to
-   `--state-dir <absolute home>/.swarm/flow --time-limit-secs 1800 -- /usr/bin/true`.
-   Use that agent as the assignee of one routine in the Flow project. Set its
-   concurrency policy to `always_enqueue`, its activity gate to `always` and
-   its webhook signing mode to `bearer`. Read the routine back and record the
-   company, project, routine ID and trigger public ID, and the policy values.
-   The public ID is in the fire URL; it is not the trigger row ID. Keep the
-   bearer only in memory until it is in Keychain.
-   The Flow project's workspace folder is the trusted clone: a full git
-   clone in the owner home with a remote `origin` that the owner's ssh-agent
-   or gh login can push to. Each run that changes something pushes only the
-   branch `flow/<run_id>` there, never `main` and never forced (owner
-   decision m15). A run whose commits change a CI file, or a clone with no
-   `origin`, pushes nothing and waits in Needs-you; answer it with
-   `flow-watchdog --state-dir <absolute home>/.swarm/flow approve-push <run_id>`
-   or `refuse-push <run_id>`, and record the branch that appears on the remote.
+6. **Slack, Linear and Cloudflare (rows `slack`, `linear`, `edge`).** Each
+   dialog shows its guide and copy buttons.
+   - Slack: create the app from the manifest in the dialog (Socket Mode on,
+     bot scope `channels:history` only, event `message.channels`), make an
+     app-level token with `connections:write` only, install the app only in
+     the pilot workspace and invite the bot to the approved public channel.
+     Save the workspace ID, the channel IDs and the app token. The row must
+     read `listening` after the receiver restart. The bot-scope gate stays a
+     manual check: call `POST https://slack.com/api/auth.test` with the
+     temporary bot bearer, supplied to curl in its standard-input config, and
+     record the `x-oauth-scopes` header. A `chat:write` or any other bot
+     `*:write` scope fails the gate. Do not save the bot token.
+   - Linear: make one webhook for Issues and only for the approved team, at
+     `https://<linear-host>/linear`. Save the IDs, the public host and the
+     signing secret. Leave the webhook disabled until the `edge` row passes.
+     Record the scope and URL, not the signing secret.
+   - Cloudflare: with approval, run the two lines that the Linear dialog
+     shows (`expose define flow-linear <linear-host> 39010 no`, and the
+     `expose.paths` line `<linear-host> ^/linear$`). The installed helper can
+     return 1 after it writes a non-gated entry; read back the one entry
+     instead of defining it again. In the zone's
+     [Cloudflare WAF custom rules](https://developers.cloudflare.com/waf/custom-rules/create-dashboard/),
+     add the Block rule whose expression the dialog shows, and confirm deploy
+     separately. The rule is needed because the tunnel path rule does not
+     check the method. Run `$HOME/.local/bin/expose flow-linear`, or "Start
+     tunnel" in the `edge` row. Choose "Check edge": `GET /linear` and
+     `POST /api/health` must be refused at the edge, and `POST /linear` with
+     an invalid signature must get the receiver's 401. Also check that the
+     generated ingress for this host has only the `^/linear$` path to
+     `http://localhost:39010` and a `http_status:404` fallback, with no
+     Paperclip or serve mapping.
 
-3. **Credentials and state files.** Check the owner's mode with
-   `curl --fail http://127.0.0.1:<port>/api/health` and record only
-   `deploymentMode`. In `local_trusted`, add no board/read key. For
-   `authenticated`, if approved, follow `state/proxy.md` (`flow-watchdog
-   paperclip-auth`, once before the switch and once after it): it makes the
-   board key for company pause/resume and a read key of a viewer account for
-   routine and board reads, and stores both with their logins
-   (`swarm-flow-admin-login`, `swarm-flow-read-login`) in Keychain. Do not put any secret in history, argv, a
-   state file, a plist, or the check record. Use macOS Keychain Access to save
-   each item as a generic password and allow `/usr/bin/security` in its Access
-   Control list. The services are `swarm-flow-linear-secret`,
-   `swarm-flow-slack-app-token`, and `swarm-flow-trigger-bearer`; optional
-   authenticated services are `swarm-flow-board-key`, `swarm-flow-read-key` and
-   their two login items.
-   For each item, prove presence without printing its value:
-   `/usr/bin/security find-generic-password -s <service> >/dev/null`.
+7. **Box probe (row `box`) `[waits 1c]`.** The row shows "Waits on Phase 1c"
+   until Phase 1c lands. Do not run this step before then.
 
-   Write `$HOME/.swarm/flow/config.json` from
-   `paperclip-flow/tests/fixtures/state/config.json`. Set the approved
-   `repo`, `base_branch`, `project_id`, `company_id`, `paperclip_web_url`
-   and loopback `paperclip_api_url`. Keep the `tree_task_limit` seed (12 in
-   the example fixture) until Track F adds its enforcement.
-   Write `receiver.json` from the adjacent fixture. Replace all fake values
-   with approved organization, team, trigger-label and terminal-state IDs from
-   Linear; and the approved Slack workspace and public channel IDs. Set
-   `paperclip_api_url`, `routine_id`, `routine_trigger_id` and loopback
-   `listen`. Read both files back and verify IDs, origin and the absence of
-   credentials. Do not use a public address for either origin.
-
-4. **Slack grants and Linear hook.** In the Slack App dashboard, enable Socket
-   Mode and make an app-level token with `connections:write` only. In OAuth &
-   Permissions, set only the read bot scope `channels:history`; in Event
-   Subscriptions, select `message.channels`. Install it only in the pilot
-   workspace and invite the bot to the approved public channel. Read the app
-   token's grants in Basic Information. Separately call `POST
-   https://slack.com/api/auth.test` with the temporary bot bearer, supplied to
-   curl in its standard-input config, and record the `x-oauth-scopes` header.
-   A `chat:write` or any other bot `*:write` scope fails the gate. Do not save
-   the bot token; the receiver uses only the app-level token.
-
-   In Linear Settings → API → Webhooks, create one webhook for Issues and only
-   for the approved team, at `https://<linear-host>/linear`. Use the signing
-   secret in Keychain. Leave the webhook disabled until the tunnel and jobs
-   below pass. Record the scope and URL, not the signing secret.
-
-5. **Tunnel and method rule.** With approval, use
-   `$HOME/.local/bin/expose define flow-linear "$FLOW_HOST" 39010 no`,
-   where `FLOW_HOST` is the owner-approved host and the receiver binds to
-   port 39010. The installed helper can return 1 after writing a non-gated
-   entry; read back the one entry instead of defining it again. Add this line
-   to `$HOME/.cloudflared/expose.paths`: `<linear-host> ^/linear$`. In the zone's
-   [Cloudflare WAF custom rules](https://developers.cloudflare.com/waf/custom-rules/create-dashboard/),
-   create a Block rule with this expression:
-   `(http.host eq "<linear-host>" and (http.request.method ne "POST" or http.request.uri.path ne "/linear"))`.
-   Confirm deploy separately. The rule is needed because the tunnel path rule
-   does not check the method. Run `$HOME/.local/bin/expose flow-linear`.
-   Read back the generated ingress for this host:
-
-   ```yaml
-   - hostname: <linear-host>
-     path: "^/linear$"
-     service: http://localhost:39010
-   - hostname: <linear-host>
-     service: http_status:404
-   ```
-
-   Use `curl -sS -o /dev/null -w '%{http_code}\n' "https://$FLOW_HOST/linear"`
-   (GET) and
-   `curl -sS -o /dev/null -w '%{http_code}\n' -X POST "https://$FLOW_HOST/api/health"`.
-   Both must be denied at the edge. Also probe `POST /api/flow` and
-   `POST /linear/`; neither must reach the receiver. Check the ingress has no
-   Paperclip or serve mapping for this host. When the jobs are up, only
-   `POST /linear` with an invalid signature should reach the receiver and get
-   its 401. Use the WAF configuration and ingress together as proof.
-
-6. **LaunchAgents.** Install has three jobs: `flow-receiver`, `flow-watchdog`
-   and `flow-proxy`. First check that `config.json` has `agent_api_url`, the
-   loopback `http://IP:PORT` where flow-proxy listens (by hand;
-   `state/proxy.md`, "Install order"). Without a value that flow-proxy
-   can use, install stops with exit 1, prints flow-proxy's reason and changes
-   no job. From this checkout, run
-   `paperclip-flow/scripts/launchd.sh install` after approval. This installs the
-   locked binaries under `$HOME/.swarm/flow-bin` and loads each job.
-   `launchctl print gui/$(id -u)/io.github.priyanshuupadhyay.swarm.flow-receiver`
-   and the matching `flow-watchdog` and `flow-proxy` jobs must show the stable binary,
-   `--state-dir`, no credential, and a running process. The flow-proxy job
-   must listen on the `agent_api_url` port (`lsof -nP -iTCP:<port> -sTCP:LISTEN`). Read `sources.json`:
-   both configured sources should reach `listening`. Read `watchdog.json` twice
-   across one 15 s tick: its time must advance. With approval, use `launchctl kill SIGKILL
-   gui/$(id -u)/io.github.priyanshuupadhyay.swarm.flow-receiver`; record a new PID
-   and restored listening state after the 30 s throttle. After an approved log
-   out and log in, verify the three jobs again. Paperclip and the tunnel are not
-   managed by these LaunchAgents.
-
-7. **Wakes and filters.** Enable the Linear webhook and add the approved label
+8. **Wakes and filters.** Enable the Linear webhook and add the approved label
    to a pilot issue. Check its delivery in `events.jsonl` (`waking`, then one
    `run_started`), exactly one routine run with its issue, and a wrapper
    outcome of `done`. Verify the issue's project and record the delivery,
@@ -164,7 +145,7 @@ the pilot fixture changes below. Do not run a real agent CLI.
    A missing value for the edit is a finding to record. Confirm the thread
    reply and edit do not start a second run.
 
-8. **Overlapping wakes and stop.** With approval, change the script agent's
+9. **Overlapping wakes and stop.** With approval, change the script agent's
    CMD temporarily to `/bin/sleep 45`. Label two different pilot issues
    while the first CMD is still working. Before either finishes, record two
    different routine-run IDs and two different issues; neither may coalesce.
@@ -179,14 +160,41 @@ the pilot fixture changes below. Do not run a real agent CLI.
    `/usr/bin/true`. Record any queued or in-flight behavior that the live check
    observed, without assuming that all later Paperclip versions do the same.
 
-9. **Final secret and status check.** In a local check that never prints secret
-   values, compare the Keychain values against the state files, the three
-   plists, the three job logs, `ps -axww -o command` and the three `launchctl print` results.
-   Record counts of matches by surface, not values; all must be zero. If the
-   receiver or Mac was down, record whether Linear retried, whether its
-   timestamp was fresh, and whether the receiver accepted the retry. Do not
-   claim Linear always retries. The same user's processes can still read the
-   login Keychain; that risk needs a new check before stage 3a.
+10. **A held push.** With approval, use a scratch repo with a scratch remote
+    as the trusted clone for this step (row `company` of a scratch company, or
+    the pilot project's workspace pointed at the scratch clone). A run whose
+    commits change `.github/workflows/x.yml` parks as `ci_change`. Choose
+    "Approve push…", then "Approve push": the row shows "Pushing…", then the
+    entry closes and `flow/<run_id>` is on the scratch remote. For a second
+    such run, choose "Refuse push…": `refs/flow/<run_id>` is gone from the
+    trusted clone and nothing is pushed. Record the branch names only.
+
+11. **Ask-first.** With approval, give one harmless tool an ask-first rule in
+    the Flow company. Within one flow-watchdog tick (15 s) of a request, the Needs-you list shows an
+    `Asks first` entry with the time left. "Approve" runs the tool and wakes
+    the agent. For a second request, "Decline…" closes the entry, and a repeat
+    decline call answers 409 `ask_not_pending`. Leave a third request alone:
+    after the 1800 s default deadline, flow-watchdog declines it with
+    `swarm: no answer within 30 min`, and the entry moves to Handled. Record
+    the request IDs and outcomes only.
+
+12. **Start again.** With approval, change the CMD to `/bin/sleep 45`, start a
+    run, and stop it with "Stop…". Wait until the old issue is `blocked` and
+    the run is settled. Choose "Start again…", then "Start again". Record one
+    new issue, one new run for it, and no run for the old issue in 60 s. The
+    old entry is in Handled with "Started again as <new key>" and no Undo.
+    Restore `/usr/bin/true`.
+
+13. **Final secret and status check.** In a local check that never prints
+    secret values, compare the Keychain values against the state files
+    (with `config.lock`, `push-answers/` and `restarts/`), the three plists,
+    the three job logs, the serve log, `ps -axww -o command` and the three
+    `launchctl print` results. Record counts of matches by surface, not
+    values; all must be zero. If the receiver or Mac was down, record whether
+    Linear retried, whether its timestamp was fresh, and whether the receiver
+    accepted the retry. Do not claim Linear always retries. The same user's
+    processes can still read the login Keychain; that risk needs a new check
+    before stage 3a.
 
 ## Verify Resolve on a lost reply
 
