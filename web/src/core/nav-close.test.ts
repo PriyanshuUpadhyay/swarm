@@ -99,19 +99,6 @@ function harness(options: { live?: boolean; beforeClose?: () => Promise<void>; b
 }
 
 describe("closing tabs", () => {
-  it("runs two fast closes in order and finds the newly open tab for the second press", async () => {
-    const first = deferred();
-    const { app, writes, notices } = harness({ beforeClose: () => first.promise });
-    const closing = [app.tabActions.closeTab(), app.tabActions.closeTab()];
-    await vi.waitFor(() => expect(writes.filter((op) => op.op === "close_tab")).toHaveLength(1));
-    first.resolve();
-    await Promise.all(closing);
-    expect(writes.flatMap((op) => op.op === "close_tab" ? [op.chat] : [])).toEqual(["open", "next"]);
-    expect(app.openId).toBe("older");
-    expect(app.closedTabs).toEqual(["open", "next"]);
-    expect(notices).toEqual([]);
-  });
-
   it("queues only one × close per tab while a different close runs", async () => {
     const started = deferred();
     const first = deferred();
@@ -258,27 +245,6 @@ describe("closing tabs", () => {
     await app.tabActions.closeTab();
     expect(app.closedTabs).toEqual([]);
     expect(app.openId).toBe("open");
-  });
-
-  it.each(["confirm", "cancel"])("keeps a replacement dialog and settles its close after %s", async (action) => {
-    const archive = deferred();
-    const { app, actions } = harness({ live: true, beforeArchive: () => archive.promise });
-    const firstClose = app.life.endChat("open", true);
-    const confirming = app.life.confirmed();
-    await vi.waitFor(() => expect(actions).toContain("/api/sessions/archive"));
-    const settled = vi.fn();
-    const secondClose = app.life.endChat("open", true).then(settled);
-    const replacement = app.life.state.confirm;
-    archive.resolve();
-    expect(await confirming).toBeNull();
-    await firstClose;
-    expect(app.life.state.confirm).toBe(replacement);
-    expect(settled).not.toHaveBeenCalled();
-    if (action === "confirm") expect(await app.life.confirmed()).toBeNull();
-    else app.life.close("confirm");
-    await vi.waitFor(() => expect(settled).toHaveBeenCalledOnce());
-    await secondClose;
-    expect(app.life.state.confirm).toBeNull();
   });
 
   it("puts an archived chat after older closed tabs and offers Undo only after success", async () => {

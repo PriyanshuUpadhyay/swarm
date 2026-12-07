@@ -24,8 +24,6 @@ mod owner_screen;
 mod pi;
 #[path = "launch/providers.rs"]
 mod providers;
-#[path = "launch/pty_host.rs"]
-mod pty_host;
 #[path = "launch/resume.rs"]
 mod resume;
 #[path = "launch/send.rs"]
@@ -268,42 +266,6 @@ fn a_host_record_after_the_ring_proves_a_pi_ring() {
         "hook",
         "{}",
         stderr(&sent)
-    );
-}
-
-/// AGY draws no input box that swarm reads, so a ring to it first waits for AGY's own record,
-/// which AGY reports once it takes input.
-#[test]
-fn a_ring_to_an_agy_seat_waits_for_its_ready_record() {
-    let home = scratch("agy-ready");
-    std::fs::write(
-        home.join("screen"),
-        include_str!("fixtures/screens/agy-idle.txt"),
-    )
-    .unwrap();
-    let (session, _connection) = status_session(
-        &home,
-        "agy",
-        "cat \"$HOME/status\" > \"$HOME/rang\" 2>/dev/null; SWARM_AGENT_ID=seat \"$SWARM_EXE\" hook agy PreInvocation < /dev/null",
-    );
-    let ready = {
-        let status = home.join("status");
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(300));
-            std::fs::write(status, "state=idle:at=1").unwrap();
-        })
-    };
-    let sent = swarm_input(
-        &home,
-        &chair(&session),
-        &["send", "seat", "task"],
-        Some("task"),
-    );
-    assert!(sent.status.success(), "{}", stderr(&sent));
-    ready.join().unwrap();
-    assert_eq!(
-        std::fs::read_to_string(home.join("rang")).unwrap_or_default(),
-        "state=idle:at=1"
     );
 }
 

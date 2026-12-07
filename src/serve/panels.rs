@@ -155,7 +155,3 @@ pub(super) async fn workspace_fetch(
     .await
     .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "fetch task failed"))?
 }
-
-#[cfg(test)]
-#[path = "panels/tests.rs"]
-mod tests;

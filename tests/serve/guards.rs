@@ -78,7 +78,7 @@ fn bearer_host_origin_and_body_guards_run_on_the_real_server() {
         assert_eq!(too_large.0, 413);
     }
     assert_eq!(server.request("GET", "/api/unknown", "", "", false).0, 401);
-    super::s6b_changes::comment_guards(&server);
+    comment_guards(&server);
 }
 
 /// The shell's Dock badge (ADR 0077) counts the chats that wait, and the owner can turn it off.
@@ -135,4 +135,40 @@ fn a_refused_key_write_keeps_its_value_out_of_the_error_log() {
     let log = fs::read_to_string(server.dir.join("home/.swarm/errors.jsonl")).unwrap();
     assert!(log.contains("/api/keys"));
     assert!(!log.contains("secret-in-body"));
+}
+
+fn comment_guards(server: &Server) {
+    let path = "/api/changes/comment-range";
+    let headers = "Content-Type: application/json\r\n";
+    let valid = r#"{"op":"range","patch":"@@ -1 +1 @@\n+x","from":1,"to":1}"#;
+    let mut got = Vec::new();
+    let (status, challenge, _) = server.request("POST", path, headers, valid, false);
+    got.push(json!({"status":status,"challenge":challenge.to_ascii_lowercase().contains("www-authenticate: bearer")}));
+    got.push(json!(
+        server
+            .request(
+                "POST",
+                path,
+                &format!("{headers}Origin: https://evil.test\r\n"),
+                valid,
+                true
+            )
+            .0
+    ));
+    for body in [
+        "{",
+        r#"{"op":"range","patch":"x","from":0,"to":0,"extra":true}"#,
+        r#"{"op":"range","patch":"x","from":-1,"to":0}"#,
+        r#"{"op":"range","patch":"x","from":0.5,"to":0}"#,
+        r#"{"op":"message","comments":[],"extra":true}"#,
+        r#"{"op":"message","comments":[{"path":"p","lines":"line 1","quoted":[],"text":"x","extra":true}]}"#,
+    ] {
+        got.push(json!(server.request("POST", path, headers, body, true).0));
+    }
+    let large = json!({"op":"message","comments":[{"path":"p","lines":"line 1","quoted":[],"text":"x".repeat(65536)}]}).to_string();
+    got.push(json!(server.request("POST", path, headers, &large, true).0));
+    assert_eq!(
+        json!(got),
+        json!([{"status":401,"challenge":true},403,400,400,400,400,400,400,413])
+    );
 }

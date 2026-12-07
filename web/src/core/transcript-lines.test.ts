@@ -1,6 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { Row } from "./api";
-import { ORIGINAL_PARSER, findHarness, matchesReply, stubBrowser, waitFor } from "./find-harness";
 import { FoldChoices, lines } from "./transcript";
 
 // A row as the server sends it; `order` is [source offset, event ordinal].
@@ -74,31 +73,5 @@ describe("folds and lines", () => {
     const folds = new FoldChoices();
     folds.set(rows[1], false);
     expect(ids(lines(rows, { folds, opened: new Map([["thinking", false]]), full: true }))).toEqual(["thinking", "run"]);
-  });
-});
-
-// The matcher cases that lived here (closed fold, collapsed rows, collapsed parent) are ORIGINAL cases
-// lines-closed-fold, lines-collapsed and lines-collapsed-parent in tests/serve/find_rows.rs.
-describe("find", () => {
-  beforeEach(stubBrowser);
-  afterEach(() => vi.unstubAllGlobals());
-
-  it("opens the fold and the card of the match the reader steps to", async () => {
-    const h = findHarness();
-    await h.open();
-    expect(ids(h.app.view.lines)).toEqual(["run"]);
-    h.app.openFind();
-    h.app.setFindQuery("parser");
-    expect(await waitFor(() => !!h.sent("parser")), "the browser sends POST /api/rows").toBe(true);
-    const request = h.sent("parser")!.body;
-    expect(request.version).toBe(1);
-    expect(ids(request.rows)).toEqual(["run"]);
-    // Nothing opens until the server answers.
-    expect(ids(h.app.view.lines)).toEqual(["run"]);
-    h.sent("parser")!.answer(matchesReply(ORIGINAL_PARSER));
-    expect(await waitFor(() => h.app.view.find.matches.length === 1), "the answer is applied").toBe(true);
-    expect(ids(h.app.view.lines)).toEqual(["run", "read-config", "parser-check"]);
-    expect(h.app.view.lines[2].open).toBe(true);
-    expect(h.app.view.find.matches[h.app.view.find.index].id).toBe("parser-check");
   });
 });

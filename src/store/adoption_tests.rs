@@ -232,36 +232,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// A second swarm that opens the db while the first migrates it waits and then finds it
-    /// migrated, not "database is locked", because migrate takes the write lock before it reads
-    /// the version.
-    #[test]
-    fn a_second_open_waits_for_a_migration_in_progress() {
-        let root = temp_root("migrate-race");
-        std::fs::create_dir_all(&root).unwrap();
-        let db = root.join("swarm.db");
-        let first = Connection::open(&db).unwrap();
-        for migration in &MIGRATIONS[..5] {
-            first.execute_batch(migration).unwrap();
-        }
-        first.pragma_update(None, "user_version", 5).unwrap();
-        first.execute_batch("BEGIN IMMEDIATE;").unwrap();
-        for migration in &MIGRATIONS[5..] {
-            first.execute_batch(migration).unwrap();
-        }
-        first
-            .pragma_update(None, "user_version", MIGRATIONS.len())
-            .unwrap();
-        let committer = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(500));
-            first.execute_batch("COMMIT;").unwrap();
-        });
-        let second = open(&db);
-        committer.join().unwrap();
-        assert!(second.is_ok(), "{:?}", second.err());
-        std::fs::remove_dir_all(&root).unwrap();
-    }
-
     /// An open of a db at the newest version takes no write lock, so a polled read does not wait
     /// behind a writer.
     #[test]

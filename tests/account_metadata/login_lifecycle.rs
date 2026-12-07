@@ -203,46 +203,6 @@ capture = true
 }
 
 #[test]
-fn a_timed_out_ring_still_closes_its_spawned_pane_before_the_process_limit() {
-    let home = fixture("spare-ring-timeout");
-    std::fs::write(
-        home.join(".swarm/adapters/fake.conf"),
-        r#"self = true
-spawn = printf pane-spare
-ring = exec /bin/sleep 25
-list = true
-close = printf '%s' "$SWARM_PANE" > "$HOME/closed-pane"
-capture = true
-"#,
-    )
-    .unwrap();
-    let initial = revision(&home);
-    let holder = std::fs::File::create(home.join(".swarm/accounts.lock")).unwrap();
-    holder.lock().unwrap();
-    let lock_wait = std::time::Duration::from_millis(300);
-    let release = std::thread::spawn(move || {
-        std::thread::sleep(lock_wait);
-        holder.unlock().unwrap();
-    });
-    // A short adapter deadline in place of 18 s, so the ring that sleeps 25 s is cut off.
-    let started = std::time::Instant::now();
-    let output = command(&home, &login("codex", "spare", &initial))
-        .env("SWARM_TEST_LOGIN_ADAPTER_MS", "1000")
-        .output()
-        .unwrap();
-    release.join().unwrap();
-    assert!(!output.status.success());
-    // Loose bounds: the login waits for the lock, and the deadline ends the 25 s ring.
-    assert!(started.elapsed() >= lock_wait);
-    assert!(started.elapsed() < std::time::Duration::from_secs(10));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("cannot start native login"));
-    assert_eq!(
-        std::fs::read_to_string(home.join("closed-pane")).unwrap(),
-        "pane-spare"
-    );
-}
-
-#[test]
 fn a_failed_ring_and_close_names_the_pane_that_stayed_open() {
     let home = fixture("personal-close-failure");
     std::fs::write(

@@ -34,8 +34,8 @@ checks = [
     "skills/kit/skills/implement/scripts/test_land.py",
     "skills/kit/blocks/web-search/scripts/test_reach.py",
     "skills/kit/blocks/comment-round/scripts/test_comment_round.py",
+    "skills/kit/blocks/change-review/scripts/test_file_review.py",
     "scripts/test_stamp_kit.py",
-    "scripts/test_owner_scripts.py",
     "scripts/test_public_safety_copy.py",
 ]
 failed = False

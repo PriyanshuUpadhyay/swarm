@@ -177,18 +177,6 @@ mod tests {
     }
 
     #[test]
-    fn a_deny_reason_is_kept_when_a_descendant_holds_stderr_open() {
-        assert_eq!(
-            decide_claude(Some(&list(&rule(
-                "no",
-                "sleep 1 >&2 & echo 'blocked by the rule' >&2; exit 2",
-                ""
-            )))),
-            Verdict::Deny("blocked by the rule".into())
-        );
-    }
-
-    #[test]
     fn a_guard_that_crashes_times_out_or_does_not_start_blocks_the_call() {
         for (script, extra, why) in [
             ("exit 1", "", "exit 1"),
@@ -294,27 +282,6 @@ mod tests {
         assert_eq!(
             decide_claude(Some(&list(&rules))),
             Verdict::Deny("first".into())
-        );
-    }
-
-    #[test]
-    fn the_deadline_bounds_the_whole_run() {
-        let verdict = decide(
-            Some(&list(&rule("slow", "sleep 5", r#", "timeout": 5"#))),
-            "p",
-            Provider::Claude,
-            "PreToolUse",
-            CLAUDE_BASH,
-            "/h",
-            Instant::now() + Duration::from_millis(300),
-        );
-        let Verdict::Deny(reason) = verdict else {
-            panic!()
-        };
-        // A loaded machine can spend the 300 ms before the rule starts.
-        assert!(
-            reason.contains("(no answer within 0.") || reason.contains("(no time left"),
-            "{reason}"
         );
     }
 

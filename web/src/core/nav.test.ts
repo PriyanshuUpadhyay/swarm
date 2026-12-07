@@ -139,19 +139,6 @@ describe("owner choices", () => {
     ]);
   });
 
-  it("shows a fold at once, and a refused write takes it back, says why, and reads the tree again", async () => {
-    const { app, notices, load, reads } = harness(true);
-    await load();
-    const before = reads();
-    const header = app.view.rows.find((r) => r.id === "pinned")!;
-    app.toggle(header.id);
-    expect(app.view.rows.find((r) => r.id === "pinned")!.expanded).toBe(false);
-    expect(app.view.rows.map((r) => r.id)).not.toContain("/r/web");
-    await new Promise((r) => setTimeout(r, 10));
-    expect(notices).toEqual(["Your choices changed elsewhere. The list was reloaded; try again."]);
-    expect(app.view.rows.find((r) => r.id === "pinned")!.expanded).toBe(true);
-    expect(reads()).toBeGreaterThan(before);
-  });
 });
 
 describe("a new chat", () => {

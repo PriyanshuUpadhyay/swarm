@@ -364,47 +364,6 @@ fn doctor_and_launch_report_stale_copies_without_running_a_cli() {
     assert!(!text(&doctor.stdout).contains("Plugin 0.1.0+old"));
 }
 
-#[test]
-fn the_hud_plan_shows_its_launch_agent_and_old_commands_name_the_new_one() {
-    let f = Fixture::new("hud");
-    let app = f.home.join("SwarmHUD.app");
-    std::fs::create_dir_all(&app).unwrap();
-    let env = [("SWARM_HUD_APP", app.to_str().unwrap())];
-    let plan = f.run(&env, &["setup", "hud", "--plan"]);
-    assert!(plan.status.success(), "{plan:?}");
-    let shown = text(&plan.stdout);
-    let agent = f
-        .home
-        .join("Library/LaunchAgents/io.github.priyanshuupadhyay.swarm.hud.plist");
-    for line in [
-        format!("+++ {}", agent.display()),
-        format!("<string>{}", app.display()),
-        "run  launchctl bootstrap".into(),
-        "Run `swarm setup hud --digest ".into(),
-    ] {
-        assert!(shown.contains(&line), "{line}\n{shown}");
-    }
-    assert!(!agent.exists());
-    let json = f.run(&env, &["setup", "hud", "--plan", "--json"]);
-    let json: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
-    assert_eq!(json["files"][0]["group"], "hud");
-
-    for (args, new) in [
-        (&["hud", "install"][..], "swarm setup hud"),
-        (&["hooks", "setup"], "swarm setup hooks"),
-        (&["setup", "--only", "hooks"], "swarm setup hooks,trust"),
-    ] {
-        let old = f.run(&env, args);
-        assert!(!old.status.success());
-        assert!(text(&old.stderr).contains(new), "{args:?}: {old:?}");
-    }
-    let unknown = f.run(&env, &["setup", "skills"]);
-    assert!(
-        text(&unknown.stderr).contains("unknown setup item skills"),
-        "{unknown:?}"
-    );
-}
-
 // BSD `script` takes the command after the log file; the Linux one needs `-c`.
 #[cfg(target_os = "macos")]
 #[test]

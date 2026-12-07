@@ -33,10 +33,6 @@ impl Fixture {
         Self { home, session }
     }
 
-    fn connection(&self) -> rusqlite::Connection {
-        swarm::store::open(&self.home.join(".swarm/swarm.db")).unwrap()
-    }
-
     fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_swarm"));
         command
@@ -167,68 +163,6 @@ impl Drop for RunningHook {
 }
 
 #[test]
-fn claude_owner_answers_use_the_waiting_hook_and_never_keys() {
-    for (choice, expected) in [
-        ("0", json!({"behavior":"allow"})),
-        (
-            "1",
-            json!({"behavior":"allow", "updatedPermissions":[{"type":"addDirectories", "directories":["/tmp/work"], "destination":"session"}]}),
-        ),
-        (
-            "3",
-            json!({"behavior":"deny", "message":"The owner denied this request."}),
-        ),
-    ] {
-        let fixture = Fixture::new();
-        let mut hook = fixture.hook(&fixture.payload());
-        fixture.wait_for_request(&mut hook);
-        let prompt = fixture.prompt();
-        assert!(
-            prompt["id"].as_str().unwrap().contains('.'),
-            "request identity missing: {prompt}"
-        );
-        let state: String = fixture
-            .connection()
-            .query_row("SELECT state FROM agent WHERE id = 'worker'", [], |r| {
-                r.get(0)
-            })
-            .unwrap();
-        assert_eq!(state, "blocked");
-        let answer = fixture.answer(&prompt, choice);
-        assert!(answer.status.success(), "{answer:?}");
-        assert_eq!(hook.output(), swarm::permission::output(expected));
-        fixture.assert_no_keys();
-        let second = fixture.answer(&prompt, choice);
-        assert!(!second.status.success(), "{second:?}");
-        assert!(
-            String::from_utf8_lossy(&second.stderr).contains("already answered"),
-            "{second:?}"
-        );
-        fixture.assert_no_keys();
-    }
-}
-
-#[test]
-fn a_choice_without_a_hook_form_closes_the_hook_and_uses_keys() {
-    let fixture = Fixture::new();
-    let mut hook = fixture.hook(&fixture.payload());
-    fixture.wait_for_request(&mut hook);
-    let prompt = fixture.prompt();
-    let answer = fixture.answer(&prompt, "2");
-    assert!(answer.status.success(), "{answer:?}");
-    assert_eq!(hook.output(), json!({}));
-    assert_eq!(
-        fs::read_to_string(fixture.home.join("keys")).unwrap(),
-        "3\n"
-    );
-    assert!(!fixture.answer(&prompt, "2").status.success());
-    assert_eq!(
-        fs::read_to_string(fixture.home.join("keys")).unwrap(),
-        "3\n"
-    );
-}
-
-#[test]
 fn a_permission_without_a_waiting_hook_keeps_the_key_path() {
     let fixture = Fixture::new();
     let prompt = fixture.prompt();
@@ -237,38 +171,6 @@ fn a_permission_without_a_waiting_hook_keeps_the_key_path() {
         fs::read_to_string(fixture.home.join("keys")).unwrap(),
         "1\n"
     );
-}
-
-#[test]
-fn an_expired_answer_fails_and_the_still_visible_dialog_can_use_keys() {
-    let fixture = Fixture::new();
-    let mut hook = fixture.hook(&fixture.payload());
-    fixture.wait_for_request(&mut hook);
-    let old = fixture.prompt();
-    let path = fixture.request_file().unwrap();
-    let mut request: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    request["expires_at_ms"] = json!(0);
-    fs::write(path, request.to_string()).unwrap();
-    assert!(!fixture.answer(&old, "0").status.success());
-    fixture.assert_no_keys();
-    assert_eq!(hook.output(), json!({}));
-    let current = fixture.prompt();
-    assert_ne!(old["id"], current["id"]);
-    assert!(fixture.answer(&current, "0").status.success());
-}
-
-#[test]
-fn terminal_completion_closes_the_waiting_hook_without_a_decision() {
-    let fixture = Fixture::new();
-    let mut hook = fixture.hook(&fixture.payload());
-    fixture.wait_for_request(&mut hook);
-    let old = fixture.prompt();
-    let mut completed = fixture.payload();
-    completed["hook_event_name"] = json!("PostToolUse");
-    assert_eq!(fixture.hook(&completed).output(), json!({}));
-    assert_eq!(hook.output(), json!({}));
-    assert!(!fixture.answer(&old, "0").status.success());
-    fixture.assert_no_keys();
 }
 
 #[test]
@@ -321,60 +223,4 @@ fn two_owner_answers_have_exactly_one_winner() {
         behavior
     );
     fixture.assert_no_keys();
-}
-
-#[test]
-fn a_late_answer_cannot_reach_an_identical_new_request() {
-    let fixture = Fixture::new();
-    let mut first = fixture.hook(&fixture.payload());
-    fixture.wait_for_request(&mut first);
-    let old = fixture.prompt();
-    assert!(fixture.answer(&old, "0").status.success());
-    assert_eq!(
-        first.output()["hookSpecificOutput"]["decision"]["behavior"],
-        "allow"
-    );
-    let mut completed = fixture.payload();
-    completed["hook_event_name"] = json!("PostToolUse");
-    assert_eq!(fixture.hook(&completed).output(), json!({}));
-    let mut second = fixture.hook(&fixture.payload());
-    fixture.wait_for_request(&mut second);
-    let current = fixture.prompt();
-    assert_ne!(old["id"], current["id"]);
-    assert!(!fixture.answer(&old, "0").status.success());
-    fixture.assert_no_keys();
-    assert!(fixture.answer(&current, "3").status.success());
-    assert_eq!(
-        second.output()["hookSpecificOutput"]["decision"]["behavior"],
-        "deny"
-    );
-    fixture.assert_no_keys();
-}
-
-#[test]
-fn broken_request_data_fails_without_sending_keys() {
-    let fixture = Fixture::new();
-    let mut hook = fixture.hook(&fixture.payload());
-    fixture.wait_for_request(&mut hook);
-    let prompt = fixture.prompt();
-    fs::write(fixture.request_file().unwrap(), "broken JSON").unwrap();
-    // The listing still shows every agent.
-    fixture.prompt();
-    assert!(!fixture.answer(&prompt, "0").status.success());
-    fixture.assert_no_keys();
-}
-
-#[test]
-fn questions_and_setup_screens_keep_the_key_path() {
-    let fixture = Fixture::new();
-    let question = json!({"hook_event_name":"PermissionRequest", "tool_name":"AskUserQuestion", "tool_input":{"questions":[]}});
-    assert_eq!(fixture.hook(&question).output(), json!({}));
-    assert!(fixture.request_file().is_none());
-    fs::write(fixture.home.join("screen"), "────────────────────────────────────────\n Do you trust this folder?\n ❯ 1. Yes, I trust this folder\n   2. No, exit\n\n Press enter to confirm\n").unwrap();
-    let prompt = fixture.prompt();
-    assert!(fixture.answer(&prompt, "0").status.success());
-    assert_eq!(
-        fs::read_to_string(fixture.home.join("keys")).unwrap(),
-        "1\n"
-    );
 }

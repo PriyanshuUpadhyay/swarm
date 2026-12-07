@@ -57,7 +57,7 @@ fn names() -> String {
         .join(", ")
 }
 
-/// `SWARM_SECURITY_CMD` is the stand-in the web e2e server sets, so no case reaches the real Keychain.
+/// `SWARM_SECURITY_CMD` is a test's stand-in, so no test reaches the real Keychain.
 fn security() -> String {
     std::env::var("SWARM_SECURITY_CMD").unwrap_or_else(|_| "security".into())
 }

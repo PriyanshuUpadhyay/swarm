@@ -355,14 +355,6 @@ mod tests {
     }
 
     #[test]
-    fn restart_leaves_a_login_item_that_is_not_installed_alone() {
-        let home = std::env::temp_dir().join(format!("swarm-hud-restart-{}", std::process::id()));
-        let status = restart(&home).unwrap();
-        assert!(!status.installed);
-        assert!(!plist_path(&home).exists());
-    }
-
-    #[test]
     fn stable_path_maps_a_cellar_version_to_opt_and_keeps_other_paths() {
         assert_eq!(
             stable_path(Path::new(

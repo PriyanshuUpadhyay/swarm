@@ -5,6 +5,7 @@ reversals supersede, never edit. Add one row, newest first, with each new record
 
 | #    | Title                                                                | Tier | Status     | Date       | Refs                    |
 |------|----------------------------------------------------------------------|------|------------|------------|-------------------------|
+| 0178 | Tests follow the TDD rule, and slow, timed and e2e tests are removed | 2 | accepted | 2026-12-07 | →0134 →0172 |
 | 0177 | An agent that waits on the owner asks with the CLI question tool | 2 | accepted | 2026-12-07 | →0154 →0170 →0175 |
 | 0176 | Sidebar chats keep their start order | 2 | accepted | 2026-12-01 | ↑0166 →0164 |
 | 0175 | Align ends on a confirmed playback | 2 | accepted | 2026-11-30 | |

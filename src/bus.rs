@@ -322,7 +322,7 @@ const CODEX_STATE_EVENTS: [&str; 6] = [
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::managed::{changed_error, with_lock};
+    use crate::managed::changed_error;
 
     fn role(provider: &str) -> crate::config::Runner {
         crate::config::Runner {

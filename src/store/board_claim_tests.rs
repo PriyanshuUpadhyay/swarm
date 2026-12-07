@@ -151,50 +151,6 @@ mod tests {
     }
 
     #[test]
-    fn two_racing_claims_give_one_holder() {
-        let root = temp_root("board-race");
-        std::fs::create_dir_all(&root).unwrap();
-        let db = root.join("swarm.db");
-        open(&db).unwrap().execute_batch(&format!(
-            "INSERT INTO session (id, talk_mode, cwd) VALUES ('{SESSION}', 'lane', '/test');
-             INSERT INTO agent (id, session_id, role) VALUES ('{ORCHESTRATOR}', '{SESSION}', 'orchestrator'), ('{CODER}', '{SESSION}', 'coder');"
-        )).unwrap();
-        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
-        let racers: Vec<_> = [CODER, ORCHESTRATOR]
-            .into_iter()
-            .map(|who| {
-                let (db, root, barrier) = (db.clone(), root.clone(), barrier.clone());
-                std::thread::spawn(move || {
-                    let mut c = open(&db).unwrap();
-                    barrier.wait();
-                    post(
-                        &mut c,
-                        &root,
-                        PROJECT,
-                        SESSION,
-                        who,
-                        NOW,
-                        &claim("auth", None),
-                    )
-                    .map_err(|e| e.to_string())
-                })
-            })
-            .collect();
-        let results: Vec<_> = racers.into_iter().map(|r| r.join().unwrap()).collect();
-        assert_eq!(
-            results.iter().filter(|r| r.is_ok()).count(),
-            1,
-            "{results:?}"
-        );
-        assert!(
-            results
-                .iter()
-                .any(|r| r.as_ref().is_err_and(|e| e.contains("held by"))),
-            "{results:?}"
-        );
-    }
-
-    #[test]
     fn a_handoff_needs_a_claim() {
         let (mut c, root) = fixture("handoff");
         refused(

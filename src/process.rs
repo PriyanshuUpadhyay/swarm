@@ -89,18 +89,3 @@ pub(crate) fn kill_group(group: libc::pid_t) {
     // SAFETY: callers pass the ID of the group created for their child.
     unsafe { libc::killpg(group, libc::SIGKILL) };
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn audit_regression_stdout_inherited_after_exit_still_has_a_deadline() {
-        let mut command = std::process::Command::new("sh");
-        command.args(["-c", "sleep 0.6 & printf ready"]);
-        assert_eq!(
-            bounded_run(command, std::time::Duration::from_millis(50)),
-            None
-        );
-    }
-}

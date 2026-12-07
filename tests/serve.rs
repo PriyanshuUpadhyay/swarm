@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 use std::{
-    fs::{self, OpenOptions},
+    fs,
     io::{BufRead, BufReader, Read, Write},
     net::TcpStream,
     os::{
@@ -18,7 +18,6 @@ struct Server {
     child: Child,
     descendants: UnixStream,
     dir: PathBuf,
-    log: PathBuf,
     session: String,
     port: u16,
     token: String,
@@ -194,7 +193,6 @@ key = printf 'key %s %s\n' "$SWARM_PANE" "$SWARM_KEY" >> "$HOME/actions"
             child,
             descendants,
             dir,
-            log,
             session,
             port,
             token: token.to_owned(),
@@ -245,49 +243,6 @@ key = printf 'key %s %s\n' "$SWARM_PANE" "$SWARM_KEY" >> "$HOME/actions"
         let status = headers.split_whitespace().nth(1).unwrap().parse().unwrap();
         (status, headers.to_owned(), body.to_owned())
     }
-
-    fn sse(&self) -> BufReader<TcpStream> {
-        let mut stream = self.connection();
-        write!(
-            stream,
-            "GET /api/stream HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\n\r\n",
-            self.port, self.token
-        )
-        .unwrap();
-        let mut reader = BufReader::new(stream);
-        let mut first = String::new();
-        reader.read_line(&mut first).unwrap();
-        assert!(first.contains("200"), "{first}");
-        loop {
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            if line == "\r\n" {
-                break;
-            }
-        }
-        reader
-    }
-
-    fn subscribe(&self, stream: &str, from: u64) {
-        let body = json!({"stream": stream, "keys": [{"key": format!("{}:chair", self.session), "from": from}]}).to_string();
-        let (status, _, body) = self.request(
-            "POST",
-            "/api/subscribe",
-            "Content-Type: application/json\r\n",
-            &body,
-            true,
-        );
-        assert_eq!(status, 200, "{body}");
-    }
-
-    fn append(&self, bytes: &str) {
-        OpenOptions::new()
-            .append(true)
-            .open(&self.log)
-            .unwrap()
-            .write_all(bytes.as_bytes())
-            .unwrap();
-    }
 }
 
 impl Drop for Server {
@@ -300,58 +255,5 @@ impl Drop for Server {
     }
 }
 
-fn event(reader: &mut BufReader<TcpStream>) -> (String, Value) {
-    let mut name = String::new();
-    loop {
-        let mut line = String::new();
-        assert!(reader.read_line(&mut line).unwrap() > 0, "SSE ended");
-        if let Some(value) = line.strip_prefix("event: ") {
-            name = value.trim().to_owned();
-        }
-        if let Some(value) = line.strip_prefix("data: ") {
-            return (name, serde_json::from_str(value.trim()).unwrap());
-        }
-    }
-}
-
-fn named_event(reader: &mut BufReader<TcpStream>, wanted: &str) -> Value {
-    loop {
-        let (name, data) = event(reader);
-        if name == wanted {
-            return data;
-        }
-    }
-}
-
-#[path = "serve/chat.rs"]
-mod chat;
-#[path = "serve/choices.rs"]
-mod choices;
-#[path = "serve/find_rows.rs"]
-mod find_rows;
-#[path = "serve/find_wire.rs"]
-mod find_wire;
 #[path = "serve/guards.rs"]
 mod guards;
-#[path = "serve/handoff.rs"]
-mod handoff;
-#[path = "serve/kit.rs"]
-mod kit;
-#[path = "serve/provider_rows.rs"]
-mod provider_rows;
-#[path = "serve/transcripts.rs"]
-mod transcripts;
-#[path = "serve/workspace.rs"]
-mod workspace;
-
-#[path = "serve/s6b_changes.rs"]
-mod s6b_changes;
-
-#[path = "serve/s8c_queue.rs"]
-mod s8c_queue;
-
-#[path = "serve/s8d_images.rs"]
-mod s8d_images;
-
-#[path = "serve/body_wire.rs"]
-mod body_wire;

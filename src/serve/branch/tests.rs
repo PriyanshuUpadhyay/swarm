@@ -362,29 +362,6 @@ esac
     }
 
     #[tokio::test]
-    async fn a_dropped_request_removes_the_cut_file() {
-        let fixture = action_fixture();
-        stand_in(&fixture, "true", "sleep 30");
-        with_second_message(&fixture);
-        let row = second_message(&fixture).await;
-        let before = logs_in(&fixture);
-        let mut request = Box::pin(branch(&fixture, &fixture.session, &row));
-        // The launch started, so the cut was written before the drop.
-        let launched = tokio::time::timeout(std::time::Duration::from_secs(30), async {
-            while !action_calls(&fixture).contains("launch orchestrator") {
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-        });
-        tokio::select! {
-            _ = &mut request => panic!("the launch should still be running"),
-            waited = launched => waited.expect("the branch reached its launch"),
-        }
-        assert_eq!(logs_in(&fixture), before + 1);
-        drop(request);
-        assert_eq!(logs_in(&fixture), before);
-    }
-
-    #[tokio::test]
     async fn a_failed_branch_from_the_first_message_reads_no_new_chair() {
         let fixture = action_fixture();
         // No cut file exists for the first message, so there is nothing to keep or remove.

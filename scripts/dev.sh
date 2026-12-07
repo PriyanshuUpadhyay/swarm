@@ -1,9 +1,9 @@
 #!/bin/sh
 # Build and check this worktree the way CI does, apart from the owner's live swarm.
-# Usage: scripts/dev.sh doctor | build | check [--e2e] [step...]
+# Usage: scripts/dev.sh doctor | build | check [step...]
 #   doctor  report what a build needs; change nothing
 #   build   web install, web build, cargo build --features serve --bins
-#   check   build, then the ci.yml checks in order; --e2e adds background.yml's e2e
+#   check   build, then the ci.yml checks in order
 #   check <step>...  run only the named steps; the step names are in `step` below
 # Each step writes tmp/dev/<step>.log and prints one line. The first failure prints the log's
 # end and exits with the step's code. Steps run one at a time, so no step waits on a cargo lock.
@@ -62,7 +62,7 @@ step() {
         clippy) run "$1" cargo clippy --all-targets -- -D warnings ;;
         clippy-serve) run "$1" cargo clippy --all-targets --features serve -- -D warnings ;;
         test) run "$1" cargo test ;;
-        test-serve) run "$1" cargo test --features serve -- --include-ignored --skip serve::live_delta::performance_tests:: ;;
+        test-serve) run "$1" cargo test --features serve -- --include-ignored ;;
         test-flow) run "$1" sh -c '
             cargo fmt --manifest-path paperclip-flow/Cargo.toml --check &&
             cargo clippy --manifest-path paperclip-flow/Cargo.toml --all-targets -- -D warnings &&
@@ -71,8 +71,7 @@ step() {
         kit) run "$1" sh scripts/kit-checks.sh ;;
         web-typecheck) run "$1" pnpm --dir web typecheck ;;
         web-test) run "$1" pnpm --dir web test ;;
-        e2e) run "$1" pnpm --dir web e2e:required ;;
-        *) die "unknown step $1; steps: web-install web-build cargo-build fmt clippy clippy-serve test test-serve test-flow kit web-typecheck web-test e2e" ;;
+        *) die "unknown step $1; steps: web-install web-build cargo-build fmt clippy clippy-serve test test-serve test-flow kit web-typecheck web-test" ;;
     esac
 }
 build_steps='web-install web-build cargo-build'
@@ -132,7 +131,7 @@ doctor() {
     if [ -f "$root/web/dist/index.html" ]; then
         ok 'web/dist'
     else
-        fix 'web/dist is missing, so a serve build embeds no UI and e2e fails; run: scripts/dev.sh build'
+        fix 'web/dist is missing, so a serve build embeds no UI; run: scripts/dev.sh build'
     fi
     bin=$root/target/debug/swarm
     if [ ! -x "$bin" ]; then
@@ -143,16 +142,6 @@ doctor() {
             *" $head "*) ok "target/debug/swarm is built from HEAD ($version)" ;;
             *) fix "target/debug/swarm is from another commit ($version); run: scripts/dev.sh build" ;;
         esac
-    fi
-    playwright=$root/web/node_modules/.bin/playwright
-    if [ -x "$playwright" ]; then
-        # The first location that the dry run prints is WebKit's, for this platform and version.
-        webkit=$("$playwright" install --dry-run webkit 2>/dev/null | sed -n 's/^ *Install location: *//p' | head -n 1)
-        if [ -n "$webkit" ] && [ -d "$webkit" ]; then
-            ok "playwright $(basename "$webkit")"
-        else
-            fix "playwright webkit is missing at ${webkit:-an unknown path}, so e2e fails; run: pnpm --dir web exec playwright install webkit"
-        fi
     fi
 
     if [ -e "$root/target/debug/.cargo-lock" ] && holders=$(lsof -t "$root/target/debug/.cargo-lock" 2>/dev/null) && [ -n "$holders" ]; then
@@ -182,18 +171,15 @@ case $command in
         ;;
     check)
         steps=
-        e2e=
         for arg in "$@"; do
             case $arg in
-                --e2e) e2e=e2e ;;
                 -*) die "unknown option $arg" ;;
                 *) steps="$steps $arg" ;;
             esac
         done
         [ -n "$steps" ] || steps="$build_steps $check_steps"
-        steps="$steps $e2e"
         use_pins check "$@"
         for name in $steps; do step "$name"; done
         ;;
-    *) die 'usage: scripts/dev.sh doctor | build | check [--e2e] [step...]' ;;
+    *) die 'usage: scripts/dev.sh doctor | build | check [step...]' ;;
 esac

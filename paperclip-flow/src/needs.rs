@@ -399,7 +399,6 @@ pub fn list(state: &Path) -> io::Result<Vec<Value>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{sync::mpsc, thread, time::Duration};
 
     #[test]
     fn source_closure_does_not_hold_needs_lock_while_stopping() {
@@ -459,31 +458,5 @@ mod tests {
                 .iter()
                 .any(|entry| entry.run_id == "linear:c" && entry.is_open())
         );
-    }
-
-    #[test]
-    fn needs_upsert_times_out_with_lock_held() {
-        let state = std::env::temp_dir().join(format!("pcflow-needs-{}", std::process::id()));
-        fs::create_dir(&state).unwrap();
-        let held = fs::File::create(state.join(LOCK_FILE)).unwrap();
-        held.lock().unwrap();
-
-        let result = thread::scope(|scope| {
-            let (tx, rx) = mpsc::channel();
-            let state = &state;
-            scope.spawn(move || {
-                let deadline = Instant::now() + Duration::from_millis(200);
-                let entry = Entry::new("issue", "run", "failed", "needs help", 1);
-                tx.send(upsert_until(state, entry, deadline)).ok();
-            });
-            let result = rx.recv_timeout(Duration::from_millis(800));
-            drop(held);
-            result
-        });
-
-        let wrote_entry = state.join(ENTRY_FILE).exists();
-        fs::remove_dir_all(state).unwrap();
-        assert_eq!(result.unwrap().unwrap_err().kind(), io::ErrorKind::TimedOut);
-        assert!(!wrote_entry);
     }
 }

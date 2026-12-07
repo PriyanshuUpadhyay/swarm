@@ -136,7 +136,3 @@ pub(super) fn failure_text(output: &std::process::Output) -> String {
     };
     text.trim().to_string()
 }
-
-#[cfg(test)]
-#[path = "cli_process/tests.rs"]
-mod tests;

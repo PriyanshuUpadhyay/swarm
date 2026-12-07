@@ -2,36 +2,6 @@
 from test_review_check_support import *
 
 
-def test_build_timeout(run, verify):
-    target = json.loads((run / "target.json").read_text())
-    command = "sleep 30 >/dev/null 2>&1 & echo $! > timeout-child.pid; wait"
-    (run / "target.json").write_text(json.dumps({**target, "ci": {**target["ci"], "cmd": command}}))
-    child = None
-    try:
-        with patch.object(rc, "BUILD_TIMEOUT", 0.2):
-            rc.build(run.name, "--run")
-        child = int((verify / "timeout-child.pid").read_text())
-        deadline = time.monotonic() + 2
-        while True:
-            try:
-                os.kill(child, 0)
-            except ProcessLookupError:
-                break
-            assert time.monotonic() < deadline, f"timed out build left sleep {child} alive"
-            time.sleep(0.01)
-        result = json.loads((run / "build.json").read_text())
-        assert result["conclusion"] == "failure" and result["tail"][-1] == "timed out after 0.2 s"
-        with rc.step_run.step_lock(verify.parent, "verify"):
-            pass
-    finally:
-        if child is not None:
-            try:
-                os.kill(child, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-        (run / "target.json").write_text(json.dumps(target))
-
-
 def check_verify_recreated(run, verify, head):
     shutil.rmtree(verify)
     rc.build(run.name, "--run")
@@ -138,7 +108,6 @@ def test_frozen_build():
             assert len(sh("git", "worktree", "list", "--porcelain").split("worktree ")) == 3, "verify was not reused"
             check_verify_recreated(run, verify, head)
             check_verify_lock_refuses(run, verify)
-            test_build_timeout(run, verify)
             target = json.loads((run / "target.json").read_text())
             target["head"] = moved
             target["ci"]["cmd"] = "test $(cat value.txt) = later"

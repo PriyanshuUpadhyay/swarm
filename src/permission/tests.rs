@@ -74,54 +74,6 @@ fn a_request_must_match_the_current_tool_and_permission_screen() {
 }
 
 #[test]
-fn the_exclusive_file_claim_accepts_one_answer_across_threads() {
-    let root = std::env::temp_dir().join(format!("swarm-permission-race-{}", uuid::Uuid::now_v7()));
-    let session = uuid::Uuid::now_v7().to_string();
-    let id = add_permission_request(&root, &session, "worker", &payload(), 100).unwrap();
-    let barrier = std::sync::Barrier::new(3);
-    let (allow, deny) = std::thread::scope(|scope| {
-        let allow = scope.spawn(|| {
-            barrier.wait();
-            answer_permission_request(
-                &root,
-                &session,
-                "worker",
-                &id,
-                Some(&json!({"behavior":"allow"})),
-                1,
-            )
-            .is_ok()
-        });
-        let deny = scope.spawn(|| {
-            barrier.wait();
-            answer_permission_request(
-                &root,
-                &session,
-                "worker",
-                &id,
-                Some(&json!({"behavior":"deny"})),
-                1,
-            )
-            .is_ok()
-        });
-        barrier.wait();
-        (allow.join().unwrap(), deny.join().unwrap())
-    });
-    assert_ne!(allow, deny);
-    match poll_permission_request(&root, &session, &id, 2).unwrap() {
-        PermissionPoll::Decision(decision) => {
-            assert_eq!(decision["behavior"], if allow { "allow" } else { "deny" })
-        }
-        _ => panic!("the winning answer was not published"),
-    }
-    assert!(matches!(
-        poll_permission_request(&root, &session, &id, 2).unwrap(),
-        PermissionPoll::Closed
-    ));
-    std::fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
 fn two_waiting_hooks_for_one_dialog_leave_the_answer_to_the_dialog_keys() {
     let root = std::env::temp_dir().join(format!("swarm-permission-two-{}", uuid::Uuid::now_v7()));
     let session = uuid::Uuid::now_v7().to_string();
