@@ -47,6 +47,10 @@ impl Host {
         host
     }
 
+    fn socket(&self) -> &Path {
+        &self.socket
+    }
+
     /// `swarm pty <verb>` with the vars the adapter runtime exports.
     fn verb(&self, verb: &str, vars: &[(&str, &str)]) -> std::process::Output {
         let mut command = Command::new(env!("CARGO_BIN_EXE_swarm"));

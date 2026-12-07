@@ -177,6 +177,7 @@ fn a_chair_under_a_host_launches_drives_and_closes_a_pty_seat() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+#[test]
 fn an_app_chair_runs_on_a_headless_host_and_its_children_end_with_it() {
     let home = scratch("pty-headless");
     // The chair and the seat report working, as Claude does, and the chair notes its host.
