@@ -20,8 +20,13 @@ serve calls, with the board key (no key in `local_trusted`) and one 10 s deadlin
    into the record, because the cancel clears it.
    `GET /api/companies/<co>/heartbeat-runs?agentId=<assignee>&limit=1000`, rows of the old issue
    (`issueId`, `contextSnapshot.issueId` or `contextSnapshot.taskId`): none may be `queued`,
-   `scheduled_retry` or `running`. An answer that cannot prove it, such as one that is not a list
-   or a full page of 1000 (Paperclip's largest), stops Start again before the cancel.
+   `scheduled_retry` or `running`. The list is newest first by `createdAt`, with no further page
+   and no issue filter, and a run of the old issue is never older than the issue. A full page of
+   1000 (Paperclip's largest) proves it only when its oldest run is older than the old issue's
+   `createdAt`. An answer that cannot prove it, such as one that is not a list or a full page of
+   newer runs, stops Start again before the cancel. `GET /api/issues/<id>/live-runs` is not
+   used: it matches the `issueId` column only (some runs carry the issue in
+   `contextSnapshot` alone) and leaves out `scheduled_retry`.
 3. `PATCH /api/issues/<old>` `{"status":"cancelled","assigneeAgentId":null}`: 2xx with `status:
    "cancelled"`, else nothing is created.
 4. `POST /api/companies/<co>/issues` with the old title, description, project, parent and

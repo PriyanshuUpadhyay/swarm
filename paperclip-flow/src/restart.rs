@@ -8,7 +8,7 @@ use crate::{
     paperclip::{Client, Response, issue, path_id},
     paperclip_auth::BOARD_KEY,
     read_json,
-    runfile::{self, Config, unix_secs},
+    runfile::{self, Config, iso_unix_secs, unix_secs},
     write_json,
 };
 use serde_json::{Value, json};
@@ -21,8 +21,8 @@ use std::{
 const FOLDER: &str = "restarts";
 /// Paperclip's heartbeat run statuses of a run that has not ended.
 const LIVE_RUN: [&str; 3] = ["queued", "scheduled_retry", "running"];
-/// Paperclip's largest page of an agent's runs, newest first (HEARTBEAT_RUN_LIST_MAX_LIMIT). A
-/// full page may hide an older live run, so it counts as not proved.
+/// Paperclip's largest page of an agent's runs, newest first by `createdAt`
+/// (HEARTBEAT_RUN_LIST_MAX_LIMIT); the list has no further page and no issue filter.
 const RUNS_LIMIT: usize = 1000;
 const CANCELLED: &str = "cancelled";
 
@@ -74,6 +74,29 @@ impl From<io::Error> for RestartError {
             Self::State(error)
         }
     }
+}
+
+/// Whether `runs`, an agent's newest runs, hold a live run of the issue `old`; `None` when the
+/// answer cannot prove it: not a list, or a full page whose oldest run is not older than the
+/// issue. A run of the issue is never older than the issue, so such a page holds all of them.
+fn old_run_live(runs: &Value, old: &str, issue_created: &Value) -> Option<bool> {
+    let runs = runs.as_array()?;
+    if runs.len() >= RUNS_LIMIT {
+        let created = |time: &Value| time.as_str().and_then(iso_unix_secs);
+        let oldest = runs.iter().map(|run| created(&run["createdAt"])).min()??;
+        (oldest < created(issue_created)?).then_some(())?;
+    }
+
+    let of_old = |run: &Value| {
+        let context = &run["contextSnapshot"];
+        [&run["issueId"], &context["issueId"], &context["taskId"]]
+            .iter()
+            .any(|id| **id == old)
+    };
+    Some(
+        runs.iter()
+            .any(|run| of_old(run) && LIVE_RUN.iter().any(|status| run["status"] == *status)),
+    )
 }
 
 fn record_path(state: &Path, run_id: &str) -> PathBuf {
@@ -160,30 +183,17 @@ pub fn start_again(
         },
     };
 
-    // 2. No live run of the old issue: a cancel would cancel it too. An answer that cannot prove
-    // it, such as one that is not a list or a full page, stops here.
+    // 2. No live run of the old issue: a cancel would cancel it too.
     let path =
         format!("/api/companies/{company}/heartbeat-runs?agentId={assignee}&limit={RUNS_LIMIT}");
     let runs = client
         .request_until("GET", &path, None, &[], deadline)
         .and_then(Response::require_success)
         .map_err(|_| failed("Reading the runs of"))?;
-    let runs = runs
-        .as_array()
-        .filter(|runs| runs.len() < RUNS_LIMIT)
-        .ok_or_else(|| failed("Reading the runs of"))?;
-
-    let of_old = |run: &Value| {
-        let context = &run["contextSnapshot"];
-        [&run["issueId"], &context["issueId"], &context["taskId"]]
-            .iter()
-            .any(|id| **id == old.as_str())
-    };
-    if runs
-        .iter()
-        .any(|run| of_old(run) && LIVE_RUN.iter().any(|status| run["status"] == *status))
-    {
-        return Err(RestartError::RunLive);
+    match old_run_live(&runs, &old, &task["createdAt"]) {
+        Some(false) => (),
+        Some(true) => return Err(RestartError::RunLive),
+        None => return Err(failed("Reading the runs of")),
     }
 
     // 3. Cancel first, and confirm it: a create next to an open old issue would be deduplicated.
@@ -328,4 +338,35 @@ fn mark(state: &Path, entry_id: &str, id: &str, key: &str) -> io::Result<()> {
         },
     )
     .map(drop)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    #[test]
+    fn a_full_page_of_runs_proves_only_when_it_reaches_past_the_issue() {
+        let issue_created = json!("2026-12-08T10:00:00.000Z");
+        let page = |oldest: &str| {
+            let mut runs =
+                vec![json!({"status": "succeeded", "createdAt": "2026-12-08T11:00:00Z"}); 999];
+            runs.push(json!({"status": "succeeded", "createdAt": oldest}));
+            Value::from(runs)
+        };
+
+        assert_eq!(
+            super::old_run_live(&page("2026-12-08T09:59:59Z"), "i", &issue_created),
+            Some(false)
+        );
+        assert_eq!(
+            super::old_run_live(&page("2026-12-08T10:00:00Z"), "i", &issue_created),
+            None
+        );
+        assert_eq!(
+            super::old_run_live(&page("not a time"), "i", &issue_created),
+            None
+        );
+        let live = json!([{"contextSnapshot": {"taskId": "i"}, "status": "scheduled_retry"}]);
+        assert_eq!(super::old_run_live(&live, "i", &Value::Null), Some(true));
+    }
 }

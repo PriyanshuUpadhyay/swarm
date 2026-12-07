@@ -26,32 +26,26 @@ pub(crate) fn iso_unix_secs(text: &str) -> Option<u64> {
 
     let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
     let (hour, minute, second) = (number(11..13)?, number(14..16)?, number(17..19)?);
+
+    const MONTH_DAYS: [i64; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
     let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-    let month_days = [
-        31,
-        if leap { 29 } else { 28 },
-        31,
-        30,
-        31,
-        30,
-        31,
-        31,
-        30,
-        31,
-        30,
-        31,
-    ];
-    let days_in_month = *month_days.get(usize::try_from(month - 1).ok()?)?;
+    let days_in_month =
+        MONTH_DAYS.get(usize::try_from(month - 1).ok()?)? + i64::from(month == 2 && leap);
     if !(1..=days_in_month).contains(&day) || hour > 23 || minute > 59 || second > 60 {
         return None;
     }
 
-    // An optional fraction, then `Z` or an offset `+HH:MM` that is added to UTC.
+    // An optional fraction of at least one digit, then `Z` or an offset `+HH:MM` that is added
+    // to UTC.
     let rest = &text[19..];
     let rest = match rest.strip_prefix('.') {
-        Some(fraction) => fraction.trim_start_matches(|c: char| c.is_ascii_digit()),
+        Some(fraction) => {
+            let after = fraction.trim_start_matches(|c: char| c.is_ascii_digit());
+            (after.len() < fraction.len()).then_some(after)?
+        }
         None => rest,
     };
+
     let offset = match rest {
         "Z" => 0,
         _ if rest.len() == 6 && rest.as_bytes()[3] == b':' => {
@@ -62,6 +56,9 @@ pub(crate) fn iso_unix_secs(text: &str) -> Option<u64> {
                 b'-' => -1,
                 _ => return None,
             };
+            if hours > 23 || minutes > 59 {
+                return None;
+            }
             sign * (hours * 3600 + minutes * 60)
         }
         _ => return None,
@@ -85,10 +82,14 @@ mod tests {
         assert_eq!(read("1970-01-01T00:00:00.000Z"), Some(0));
         assert_eq!(read("2026-12-08T10:00:05Z"), Some(1_796_724_005));
         assert_eq!(read("2026-12-08T15:30:05.123+05:30"), Some(1_796_724_005));
+        assert_eq!(read("2028-02-29T00:00:00Z"), Some(1_835_395_200));
         for text in [
             "2026-12-08 10:00:05Z",
             "2026-12-08T-1:00:00Z",
             "2026-02-30T10:00:00Z",
+            "2026-12-08T10:00:00+24:00",
+            "2026-12-08T10:00:00+23:60",
+            "2026-12-08T10:00:00.Z",
         ] {
             assert_eq!(read(text), None, "{text}");
         }

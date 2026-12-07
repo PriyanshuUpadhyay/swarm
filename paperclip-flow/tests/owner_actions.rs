@@ -211,18 +211,25 @@ fn stopped_run(state: &Path) {
     needs::upsert(state, entry).unwrap();
 }
 
+/// The old issue as Paperclip answers it: blocked, in the Flow company and project.
+fn old_issue() -> Value {
+    json!({
+        "id": OLD, "companyId": COMPANY, "projectId": PROJECT, "status": "blocked",
+        "title": "Fix the import", "description": "text", "parentId": "lead-A",
+        "assigneeAgentId": "agent-A",
+    })
+}
+
 fn restart_paperclip(created: (u16, Value)) -> (String, Calls) {
+    let runs = json!([{"issueId": OLD, "status": "failed"}]);
+    restart_paperclip_with(old_issue(), runs, created)
+}
+
+fn restart_paperclip_with(issue: Value, runs: Value, created: (u16, Value)) -> (String, Calls) {
     fake_paperclip(move |method, path, _| match (method, path) {
-        ("GET", "/api/issues/issue-old") => (
-            200,
-            json!({
-                "id": OLD, "companyId": COMPANY, "projectId": PROJECT, "status": "blocked",
-                "title": "Fix the import", "description": "text", "parentId": "lead-A",
-                "assigneeAgentId": "agent-A",
-            }),
-        ),
+        ("GET", "/api/issues/issue-old") => (200, issue.clone()),
         ("GET", "/api/companies/company-A/heartbeat-runs?agentId=agent-A&limit=1000") => {
-            (200, json!([{"issueId": OLD, "status": "failed"}]))
+            (200, runs.clone())
         }
 
         ("PATCH", "/api/issues/issue-old") => (200, json!({"id": OLD, "status": "cancelled"})),
@@ -285,6 +292,45 @@ fn start_again_never_takes_a_title_dedupe_as_success() {
     assert!(matches!(error, RestartError::Paperclip(_)), "{error:?}");
     let entry = &needs::list(dir.path()).unwrap()[0];
     assert!(entry["handled_unix_secs"].is_null());
+}
+
+#[test]
+fn start_again_cancels_nothing_outside_the_flow_project_or_on_an_unreadable_run_list() {
+    let mut other_company = old_issue();
+    other_company["companyId"] = "company-B".into();
+    let mut other_project = old_issue();
+    other_project["projectId"] = "project-B".into();
+    let runs = json!([]);
+    let cases = [
+        (other_company, runs.clone(), "wrong project"),
+        (other_project, runs, "wrong project"),
+        (
+            old_issue(),
+            json!({"error": "busy"}),
+            "Reading the runs of ENG-7 failed in Paperclip",
+        ),
+    ];
+
+    for (issue, runs, said) in cases {
+        let dir = TempDir::new();
+        stopped_run(dir.path());
+        let (url, calls) = restart_paperclip_with(issue, runs, (201, json!({"id": "issue-new"})));
+        configured(dir.path(), &url);
+
+        let error = restart::start_again(dir.path(), "r1", deadline())
+            .err()
+            .unwrap();
+        let shown = match error {
+            RestartError::WrongProject => "wrong project".to_owned(),
+            other => other.to_string(),
+        };
+        assert_eq!(shown, said);
+        let calls = calls.lock().unwrap();
+        assert!(
+            calls.iter().all(|(method, ..)| method == "GET"),
+            "{calls:?}"
+        );
+    }
 }
 
 #[test]
