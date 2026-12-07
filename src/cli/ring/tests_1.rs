@@ -11,17 +11,18 @@ mod cases {
         patient_rings();
         let root = std::env::temp_dir().join(format!("swarm-claude-ring-{}", uuid::Uuid::now_v7()));
         let mut connection = swarm::store::open(std::path::Path::new(":memory:")).unwrap();
-        let session = swarm::store::create_session(&connection, "lane", &root, None, None).unwrap();
+        let session =
+            swarm::store::create_session(&connection, TalkMode::Lane, &root, None, None).unwrap();
         swarm::store::add_agent(&connection, &session, ORCHESTRATOR, "chair").unwrap();
         swarm::store::add_agent(&connection, &session, CODER, "code").unwrap();
-        swarm::store::set_provider(&connection, &session, CODER, "claude").unwrap();
+        swarm::store::set_provider(&connection, &session, CODER, Provider::Claude).unwrap();
         swarm::store::send_message(
             &mut connection,
             &root,
             &session,
             ORCHESTRATOR,
             CODER,
-            "ask",
+            &Kind::Ask,
             "one",
         )
         .unwrap();
@@ -44,16 +45,9 @@ mod cases {
         )
         .unwrap();
         adapter.deadline = Some(std::time::Instant::now());
-        rering_if_due(
-            &mut connection,
-            &root,
-            &adapter,
-            &session,
-            CODER,
-            screen.to_str().unwrap(),
-            Proof::Wait,
-        )
-        .unwrap();
+        Bus::new(&mut connection, &root, &adapter, &session)
+            .rering_if_due(CODER, screen.to_str().unwrap(), Proof::Wait)
+            .unwrap();
         assert_eq!(std::fs::read_to_string(&log).unwrap(), "ring\nEnter\n");
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -63,7 +57,7 @@ mod cases {
     #[test]
     fn a_ring_to_claude_waits_for_the_input_box_and_presses_enter_until_it_sends() {
         patient_rings();
-        let (dir, connection, session) =
+        let (dir, mut connection, session) =
             ring_session("ring-pane", Some("claude"), "", "$ claude\n");
         let box_rows = |text: &str| format!("────\n❯ {text}\n────\n");
         std::fs::write(dir.join("empty"), box_rows("")).unwrap();
@@ -84,17 +78,10 @@ mod cases {
             ),
         )
         .unwrap();
-        let delivery = ring_pane(
-            &connection,
-            &adapter,
-            &dir,
-            &session,
-            CODER,
-            "%2",
-            Proof::Wait,
-        )
-        .unwrap();
-        assert_eq!(delivery, Some(Delivery::Screen));
+        let delivery = Bus::new(&mut connection, &dir, &adapter, &session)
+            .ring_pane(CODER, "%2", Proof::Wait)
+            .unwrap();
+        assert_eq!(delivery, Some(RingResult::Delivered(Delivery::Screen)));
         assert_eq!(
             std::fs::read_to_string(dir.join("log")).unwrap(),
             "read\nread\nread\nring\nread\nEnter\nread\n"
@@ -121,7 +108,7 @@ mod cases {
         let mut connection = swarm::store::open(std::path::Path::new(":memory:")).unwrap();
         let session = swarm::store::create_session(
             &connection,
-            "lane",
+            TalkMode::Lane,
             std::path::Path::new("/test"),
             None,
             None,
@@ -131,66 +118,38 @@ mod cases {
         swarm::store::add_agent(&connection, &session, CODER, "coder").unwrap();
         swarm::store::set_pane(&connection, &session, CODER, "%2").unwrap();
 
-        let first = deliver(
-            &mut connection,
-            &root,
-            "fake",
-            &session,
-            ORCHESTRATOR,
-            CODER,
-            "ask",
-            "first",
-        )
-        .unwrap();
-        let second = deliver(
-            &mut connection,
-            &root,
-            "fake",
-            &session,
-            ORCHESTRATOR,
-            CODER,
-            "ask",
-            "second",
-        )
-        .unwrap();
+        let first = Bus::named(&mut connection, &root, "fake", &session)
+            .deliver(ORCHESTRATOR, CODER, &Kind::Ask, "first", Proof::Wait)
+            .unwrap();
+        let second = Bus::named(&mut connection, &root, "fake", &session)
+            .deliver(ORCHESTRATOR, CODER, &Kind::Ask, "second", Proof::Wait)
+            .unwrap();
         assert_eq!((first, second), (0, 1));
         let ring = format!("%2:{}\n", ring_text(&root));
         assert_eq!(std::fs::read_to_string(&ring_log).unwrap(), ring);
 
-        ack(&mut connection, &root, "fake", &session, CODER, first).unwrap();
+        Bus::named(&mut connection, &root, "fake", &session)
+            .ack(CODER, first)
+            .unwrap();
         assert_eq!(std::fs::read_to_string(&ring_log).unwrap(), ring.repeat(2));
-        ack(&mut connection, &root, "fake", &session, CODER, second).unwrap();
+        Bus::named(&mut connection, &root, "fake", &session)
+            .ack(CODER, second)
+            .unwrap();
         assert_eq!(std::fs::read_to_string(&ring_log).unwrap(), ring.repeat(2));
-        deliver(
-            &mut connection,
-            &root,
-            "fake",
-            &session,
-            ORCHESTRATOR,
-            CODER,
-            "ask",
-            "third",
-        )
-        .unwrap();
+        Bus::named(&mut connection, &root, "fake", &session)
+            .deliver(ORCHESTRATOR, CODER, &Kind::Ask, "third", Proof::Wait)
+            .unwrap();
         assert_eq!(std::fs::read_to_string(&ring_log).unwrap(), ring.repeat(3));
 
         // The coder listed "third" but has not acked it, so "fourth" is news and must ring.
         swarm::store::inbox(&connection, &session, CODER).unwrap();
-        deliver(
-            &mut connection,
-            &root,
-            "fake",
-            &session,
-            ORCHESTRATOR,
-            CODER,
-            "ask",
-            "fourth",
-        )
-        .unwrap();
+        Bus::named(&mut connection, &root, "fake", &session)
+            .deliver(ORCHESTRATOR, CODER, &Kind::Ask, "fourth", Proof::Wait)
+            .unwrap();
         assert_eq!(std::fs::read_to_string(&ring_log).unwrap(), ring.repeat(4));
     }
 
-    /// A working screen after the ring proves it. A pane with no provider and no Herdr status
+    /// A working screen after the ring proves it. A pane with no provider and no status report
     /// cannot prove a ring, so it is stored as unchecked with no wait.
     #[test]
     fn a_working_screen_proves_a_ring_and_a_pane_with_no_reader_is_unchecked() {
@@ -239,7 +198,7 @@ mod cases {
             &session,
             ORCHESTRATOR,
             CODER,
-            "ask",
+            &Kind::Ask,
             "task",
         )
         .unwrap();
@@ -253,28 +212,16 @@ mod cases {
             deadline: Some(std::time::Instant::now()),
             ..swarm::adapter::load(&root, "fake").unwrap()
         };
-        settle_rings(
-            &mut connection,
-            &root,
-            &adapter,
-            &session,
-            Proof::Later,
-            &mut Vec::new(),
-        )
-        .unwrap();
+        Bus::new(&mut connection, &root, &adapter, &session)
+            .settle_rings(Proof::Later, &mut Vec::new())
+            .unwrap();
         assert_eq!(delivery_of(&connection, &session, ask), None);
 
         // A pass with time reads the working screen that a busy CLI shows (ADR 0038).
         let adapter = swarm::adapter::load(&root, "fake").unwrap();
-        settle_rings(
-            &mut connection,
-            &root,
-            &adapter,
-            &session,
-            Proof::Later,
-            &mut Vec::new(),
-        )
-        .unwrap();
+        Bus::new(&mut connection, &root, &adapter, &session)
+            .settle_rings(Proof::Later, &mut Vec::new())
+            .unwrap();
         assert_eq!(
             delivery_of(&connection, &session, ask).as_deref(),
             Some("screen")

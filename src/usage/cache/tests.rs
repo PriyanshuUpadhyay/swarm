@@ -20,7 +20,7 @@ fn audit_regression_usage_does_not_follow_a_home_to_a_new_login() {
     };
 
     let mut meter = status_meter(
-        "claude",
+        Provider::Claude,
         Some(&account),
         "fresh",
         ReasonCode::NoCachedUsage,
@@ -50,7 +50,7 @@ fn audit_regression_usage_does_not_follow_a_home_to_a_new_login() {
         ..account.clone()
     };
     let meters = meters_from_cache(
-        "claude",
+        Provider::Claude,
         &[account, unknown, unavailable],
         1000,
         Ok(Some(cache)),

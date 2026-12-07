@@ -23,11 +23,12 @@ fn a_pi_chair_is_named_at_launch_and_gets_the_host_contract() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, "").unwrap();
     }
-    std::fs::create_dir_all(home.join(".config/agent-routing")).unwrap();
+    std::fs::create_dir_all(home.join(".swarm")).unwrap();
     std::fs::write(
-        home.join(".config/agent-routing/roles.json"),
-        r#"{"routes": {"pi.chair": ["pi-haiku"]},
-            "runners": {"pi-haiku": {"provider": "pi", "model": "anthropic/claude-haiku-5-5", "effort": "low"}}}"#,
+        home.join(".swarm/profiles.json"),
+        r#"{"version":1,"profiles":[
+            {"name":"chat","runners":[{"provider":"claude","model":"opus","effort":"high"}]},
+            {"name":"pi.chair","runners":[{"provider":"pi","model":"anthropic/claude-haiku-5-5","effort":"low"}]}]}"#,
     )
     .unwrap();
     // The app's adapter, with verbs that touch no tmux server.
@@ -198,11 +199,12 @@ fn a_pi_version_outside_the_supported_range_warns_in_doctor_and_launch() {
 fn a_pi_seat_gets_its_seat_block_in_the_system_prompt() {
     let home = scratch("pi-seat");
     tool(&home, "pi", "true");
-    std::fs::create_dir_all(home.join(".config/agent-routing")).unwrap();
+    std::fs::create_dir_all(home.join(".swarm")).unwrap();
     std::fs::write(
-        home.join(".config/agent-routing/roles.json"),
-        r#"{"routes": {"pi.seat": ["pi-haiku"]},
-            "runners": {"pi-haiku": {"provider": "pi", "model": "anthropic/claude-haiku-5-5", "effort": "low"}}}"#,
+        home.join(".swarm/profiles.json"),
+        r#"{"version":1,"profiles":[
+            {"name":"chat","runners":[{"provider":"claude","model":"opus","effort":"high"}]},
+            {"name":"pi.seat","runners":[{"provider":"pi","model":"anthropic/claude-haiku-5-5","effort":"low"}]}]}"#,
     )
     .unwrap();
     std::fs::create_dir_all(home.join(".swarm/adapters")).unwrap();

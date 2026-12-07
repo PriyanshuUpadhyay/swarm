@@ -1,7 +1,7 @@
-import { hasLinkedHistory, sleep, snapshotReceivedAt, type Display, type Row, type RowFrame, type Snapshot, type SubscribeKey } from "./api";
+import { decodeRow, hasLinkedHistory, sleep, snapshotReceivedAt, type Display, type Row, type WireRowFrame, type Snapshot, type SubscribeKey } from "./api";
 import type { Usage } from "./composer";
 import { readSse, type SseEvent } from "./sse";
-import { bodyModeOf, displayOf, imagesOf, mergeRows, noteBody, noteDisplay, noteFind, noteImages, notePatch, units } from "./transcript";
+import { mergeRows, units } from "./transcript";
 import { MAX_KEYS, type Chat, paneId } from "./app-types";
 import type { App } from "./app";
 
@@ -20,8 +20,8 @@ export class AppStream {
   constructor(private readonly app: App) {}
 
   applySnapshot(snap: Snapshot) {
-    const previous = this.app.snapshot;
-    this.app.snapshot = snap;
+    const previous = this.app.draft.snapshot;
+    this.app.draft.snapshot = snap;
     this.app.snapshotReceivedAt = snapshotReceivedAt(snap) ?? performance.now();
 
 
@@ -50,25 +50,19 @@ export class AppStream {
         kind: "queued",
         text: q.text,
         detail: q.detail,
-        order: [Number.MAX_SAFE_INTEGER, i],
+        order: [Number.MAX_SAFE_INTEGER, i], display: q.display, body_mode: q.body, images: q.images,
       }));
       const previous = chat.queue;
       // A shorter queue can shift messages into the positions of ones that left.
       const growsOrStays = queue.length >= previous.length;
       queue.forEach((row, i) => {
         const old = previous[i];
-        const item = items[i];
         if (growsOrStays && old && old.id === row.id && old.text === row.text && old.detail === row.detail
-          && JSON.stringify(item.images ?? []) === JSON.stringify(imagesOf(old))
-          && JSON.stringify(item.display ?? null) === JSON.stringify(displayOf(old) ?? null)
-          && (item.body ?? null) === bodyModeOf(old)) {
+          && JSON.stringify(row.images ?? []) === JSON.stringify(old.images ?? [])
+          && JSON.stringify(row.display ?? null) === JSON.stringify(old.display ?? null)
+          && (row.body_mode ?? null) === (old.body_mode ?? null)) {
           queue[i] = old;
-          return;
         }
-
-        noteImages([row], { [row.id]: item.images ?? [] });
-        noteBody([row], { [row.id]: item.body ?? null });
-        if (item.display !== undefined) noteDisplay([row], item.display === null ? {} : { [row.id]: item.display });
       });
 
       if (queue.length === previous.length && queue.every((row, i) => row === previous[i])) continue;
@@ -80,7 +74,6 @@ export class AppStream {
     // A linked chat already has a reader when the leaf's native log first becomes available.
     if (hasLinkedHistory(snap)) this.syncSubscriptions();
     for (const id of this.app.visible) this.app.panes.loadPane(id);
-    if (this.app.liveAll) void this.loadAllForLive();
   }
 
   // ---- stream ----
@@ -95,7 +88,7 @@ export class AppStream {
       this.app.streamId = null;
       this.app.sentKeys = "";
       if (!signal.aborted) {
-        this.app.reconnecting = true;
+        this.app.draft.reconnecting = true;
         this.app.notify();
         await sleep(1000);
       }
@@ -113,8 +106,8 @@ export class AppStream {
     switch (e.event) {
       case "hello":
         if (typeof data.stream !== "string" || typeof data.build !== "string") return;
-        this.app.lastStreamUpdate = Date.now();
-        this.app.reconnecting = false;
+        this.app.draft.lastStreamUpdate = Date.now();
+        this.app.draft.reconnecting = false;
         // A frame sent while the stream was down is lost, so live text could be stale.
         for (const chat of this.app.chats.values()) {
           chat.liveBody = undefined;
@@ -133,12 +126,13 @@ export class AppStream {
         void this.app.newChat.recheck();
         break;
       case "snapshot":
-        if (typeof data.version === "number") this.app.lastStreamUpdate = Date.now();
-        if (data.version !== this.app.snapshot?.version) void this.app.navigation.refreshSnapshot();
+        if (typeof data.version === "number") this.app.draft.lastStreamUpdate = Date.now();
+        if (data.version !== this.app.draft.snapshot?.version) void this.app.navigation.refreshSnapshot();
         break;
       case "rows": {
-        const frame = data as unknown as RowFrame;
-        if (typeof frame.key === "string" && Number.isSafeInteger(frame.end_offset)) this.app.lastStreamUpdate = Date.now();
+        const wire = data as unknown as WireRowFrame;
+        const frame = { ...wire, upsert: wire.upsert?.map(decodeRow) };
+        if (typeof frame.key === "string" && Number.isSafeInteger(frame.end_offset)) this.app.draft.lastStreamUpdate = Date.now();
         const slot = this.app.pending.get(frame.key);
         if (slot) slot.push(frame);
         else this.app.pending.set(frame.key, [frame]);
@@ -146,7 +140,7 @@ export class AppStream {
         break;
       }
       case "live": {
-        if (typeof data.key === "string") this.app.lastStreamUpdate = Date.now();
+        if (typeof data.key === "string") this.app.draft.lastStreamUpdate = Date.now();
         // Each new watcher sends its first read, often a null that changes nothing. A redraw then
         // would follow the end before a reader's scroll up registers.
         const slot = this.app.pending.get(String(data.key));
@@ -155,7 +149,7 @@ export class AppStream {
         break;
       }
       case "reset":
-        if (typeof data.key === "string") this.app.lastStreamUpdate = Date.now();
+        if (typeof data.key === "string") this.app.draft.lastStreamUpdate = Date.now();
         void this.reset(String(data.key));
         break;
       case "reload":
@@ -233,7 +227,7 @@ export class AppStream {
   /** ADR 0102: a notice click opens its chat. A chat newer than the snapshot is read first. */
   async show(session: string) {
     if (!this.app.chatIds().includes(session)) await this.app.navigation.refreshSnapshot();
-    if (this.app.chatIds().includes(session)) this.app.openChat(session);
+    if (this.app.chatIds().includes(session)) this.app.navigation.openChat(session);
   }
 
   /** Applies all buffered row frames once per animation frame. Only the open chat renders. */
@@ -249,24 +243,23 @@ export class AppStream {
           this.applyLive(f.live);
           continue;
         }
-        noteDisplay(f.upsert ?? [], f.display);
-        noteBody(f.upsert ?? [], f.body);
-        notePatch(f.upsert ?? [], f.patch);
-        noteFind(f.upsert ?? [], f.find);
-        noteImages(f.upsert ?? [], f.images);
+
+
+
+
+
         chat.rows = mergeRows(chat.rows, f.upsert, f.remove);
         chat.end = Math.max(chat.end, Number(f.end_offset));
         // Absent usage leaves the shown value; null clears it.
         if (f.usage !== undefined) {
           chat.usage = f.usage as Usage;
-          this.app.inputRev++;
-          if (chat.sessionId === this.app.openId) render = true;
+          if (chat.sessionId === this.app.draft.openId) render = true;
         }
       }
       if (chat.rows !== before) {
         chat.version++;
         chat.shift = false;
-        if (chat.sessionId === this.app.openId) render = true;
+        if (chat.sessionId === this.app.draft.openId) render = true;
       }
     }
     this.app.pending.clear();
@@ -286,28 +279,19 @@ export class AppStream {
     await this.app.reading.loadTail(chat);
     this.app.sentKeys = "";
     this.syncSubscriptions();
-    if (chat.sessionId === this.app.openId) this.app.notify();
+    if (chat.sessionId === this.app.draft.openId) this.app.notify();
   }
 
-  async loadAllForLive() {
-    const fresh = (this.app.snapshot?.sessions ?? []).filter((s) => !this.app.chats.has(s.id)).map((s) => this.app.reading.newChat(s.id));
-    if (!fresh.length) return;
-    await Promise.all(fresh.map((c) => this.app.reading.loadTail(c)));
-    this.syncSubscriptions();
-    if (fresh.some((c) => c.sessionId === this.app.openId)) this.app.notify();
-  }
-
-  /** Sends the full key set when it changes. Live mode holds every session; otherwise the LRU. */
+  /** Sends the full key set when it changes. */
   syncSubscriptions() {
     if (!this.app.streamId) return;
-    const chairs = this.app.liveAll ? [...this.app.chats.values()].filter((c) => c.agent === "chair").map((c) => c.id) : this.app.lru;
     // A zoomed pane covers the strip, so only it follows its log.
-    const panes = this.app.pane.zoomed && this.app.openId ? [paneId(this.app.openId, this.app.pane.zoomed)] : this.app.visible;
+    const panes = this.app.draft.strip.zoomed && this.app.draft.openId ? [paneId(this.app.draft.openId, this.app.draft.strip.zoomed)] : this.app.visible;
     const keys: SubscribeKey[] = [];
-    for (const id of [...chairs, ...panes]) {
+    for (const id of [...this.app.lru, ...panes]) {
       const chat = this.app.chats.get(id);
-      const awaitingLog = chat?.agent === "chair" && hasLinkedHistory(this.app.snapshot, chat.sessionId) && !this.app.panes.chairHasLog(chat.sessionId);
-      if (chat?.state === "ready" && !awaitingLog) keys.push({ key: chat.key, from: chat.end, view: "rows" });
+      const awaitingLog = chat?.agent === "chair" && hasLinkedHistory(this.app.draft.snapshot, chat.sessionId) && !this.app.panes.chairHasLog(chat.sessionId);
+      if (chat?.state === "ready" && !awaitingLog) keys.push({ key: chat.key, from: chat.end });
       if (keys.length === MAX_KEYS) break;
     }
     const sig = keys.map((k) => k.key).sort().join(",");

@@ -15,7 +15,7 @@ const tree = {
 } as unknown as TreeView;
 
 /** An App stand-in on the hub's fix worktree, with the fields that a test adds. */
-const stub = <T extends object>(extra: T) => ({ navSeq: 1, view: { tree, workspace: "/hub/wt/fix", openId: null }, notice: (_text: string) => {}, ...extra });
+const stub = <T extends object>(extra: T) => ({ navSeq: 1, draft: { tree }, state: { tree, workspace: "/hub/wt/fix", openId: null }, notice: (_text: string) => {}, ...extra });
 
 describe("new chat composer", () => {
   it("posts the prompt, place and run, shows the steps, then opens the chat and sends queued text", async () => {
@@ -350,7 +350,7 @@ describe("new chat composer", () => {
     const notices: string[] = [];
     const gone = { path: "/gone", folder: true, title: "gone" };
     const app = stub({ notice: (text: string) => notices.push(text) });
-    app.view = { ...app.view, tree: { ...tree, projects: [...tree.projects, gone], workspaces: {
+    app.state = { ...app.state, tree: { ...tree, projects: [...tree.projects, gone], workspaces: {
       ...tree.workspaces, "/gone": folderFacts("/gone", "gone", { newChatEnabled: false }),
     } } };
     const chats = new NewChat(app as unknown as App);

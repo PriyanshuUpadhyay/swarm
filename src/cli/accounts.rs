@@ -112,22 +112,8 @@ pub(crate) fn select_account(
     }
 }
 
-pub(crate) fn run_cli(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+pub(crate) fn run_cli(provider: Provider, requested: &str, extra: &[String]) -> CliResult {
     use std::os::unix::process::CommandExt;
-    let (options, extra) = match args.iter().position(|arg| arg == "--") {
-        Some(index) => (&args[..index], &args[index + 1..]),
-        None => (args, &[][..]),
-    };
-    let (provider, requested) = match options {
-        [provider] => (provider, "auto"),
-        // `--account` with no name opens the menu.
-        [provider, flag] if flag == "--account" => (provider, "menu"),
-        [provider, flag, account] if flag == "--account" => (provider, account.as_str()),
-        _ => return Err(USAGE.into()),
-    };
-    let provider = Provider::parse(provider)
-        .filter(|provider| provider.has_accounts())
-        .ok_or("swarm: run requires claude or codex")?;
     let accounts = pick_accounts(
         provider,
         account_pick_deadline(),
@@ -165,52 +151,20 @@ pub(crate) fn run_cli(args: &[String]) -> Result<(), Box<dyn std::error::Error>>
 /// The account `swarm run` would use, for a shell wrapper such as `pi` that starts the CLI itself.
 /// `clear` names the account variables to unset first; `name` is null when the CLI keeps its own
 /// login. `--session ID` or `--last [--all]` picks the Codex account that holds that session.
-pub(crate) fn account_pick(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    let mut options = std::collections::BTreeMap::new();
-    let mut flags = std::collections::BTreeSet::new();
-    let mut arguments = args.iter();
-    while let Some(flag) = arguments.next() {
-        if ["--json", "--last", "--all"].contains(&flag.as_str()) {
-            if !flags.insert(flag.as_str()) {
-                return Err(USAGE.into());
-            }
-            continue;
-        }
-        if !["--provider", "--account", "--model", "--session"].contains(&flag.as_str()) {
-            return Err(USAGE.into());
-        }
-        let value = arguments.next().ok_or(USAGE)?;
-        if options.insert(flag.as_str(), value.as_str()).is_some() {
-            return Err(USAGE.into());
-        }
-    }
-    let provider = options
-        .get("--provider")
-        .and_then(|name| Provider::parse(name))
-        .filter(|provider| provider.has_accounts())
-        .ok_or("swarm: accounts pick needs claude or codex")?;
+pub(crate) fn account_pick(args: AccountPickArgs) -> CliResult {
     use swarm::profiles::native::CodexSession;
-    let session = match (options.get("--session"), flags.contains("--last")) {
-        (Some(id), false) if !flags.contains("--all") => Some(CodexSession::Id(id.to_string())),
-        (None, true) => Some(CodexSession::Last(
-            (!flags.contains("--all"))
-                .then(std::env::current_dir)
-                .transpose()?,
-        )),
-        (None, false) if !flags.contains("--all") => None,
-        _ => return Err(USAGE.into()),
+    let provider = args.provider;
+    let session = if args.last {
+        Some(CodexSession::Last(
+            (!args.all).then(env::current_dir).transpose()?,
+        ))
+    } else {
+        args.session.map(CodexSession::Id)
     };
-    if !flags.contains("--json") || session.is_some() && options.contains_key("--account") {
-        return Err(USAGE.into());
-    }
     if session.is_some() && provider != Provider::Codex {
         return Err("swarm: --session and --last pick only codex accounts".into());
     }
-    let mut requested = options
-        .get("--account")
-        .copied()
-        .unwrap_or("auto")
-        .to_string();
+    let mut requested = args.account.unwrap_or_else(|| "auto".into());
     let accounts = pick_accounts(
         provider,
         account_pick_deadline(),
@@ -219,7 +173,7 @@ pub(crate) fn account_pick(args: &[String]) -> Result<(), Box<dyn std::error::Er
     if requested == "menu" {
         requested = ask_account(
             accounts.as_ref().map_err(Clone::clone),
-            options.get("--model").copied(),
+            args.model.as_deref(),
         )?;
     }
     if let Some(session) = &session {
@@ -240,7 +194,7 @@ pub(crate) fn account_pick(args: &[String]) -> Result<(), Box<dyn std::error::Er
     let account = select_account(
         provider,
         &requested,
-        options.get("--model").copied(),
+        args.model.as_deref(),
         swarm::config::min_usage_left_pct(),
         accounts.as_ref().map_err(Clone::clone),
     )?;
@@ -253,45 +207,16 @@ pub(crate) fn account_pick(args: &[String]) -> Result<(), Box<dyn std::error::Er
     }))
 }
 
-pub(crate) fn account_login(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+pub(crate) fn account_login(args: AccountLogin) -> CliResult {
     if swarm::host::is_worker(|name| env::var(name).ok()) {
         return Err("swarm: only the owner or orchestrator can open a login pane".into());
     }
-    let mut options = std::collections::BTreeMap::new();
-    let mut json = false;
-    let mut arguments = args.iter();
-    while let Some(flag) = arguments.next() {
-        if flag == "--json" && !json {
-            json = true;
-            continue;
-        }
-        if !["--provider", "--name", "--revision", "--cwd"].contains(&flag.as_str()) {
-            return Err("swarm: invalid accounts login option".into());
-        }
-        let value = arguments
-            .next()
-            .ok_or("swarm: missing accounts login value")?;
-        if options.insert(flag.as_str(), value.as_str()).is_some() {
-            return Err("swarm: duplicate accounts login option".into());
-        }
-    }
-    if !json {
-        return Err("swarm: accounts login requires --json".into());
-    }
-    let provider = options
-        .get("--provider")
-        .and_then(|name| Provider::parse(name))
-        .filter(|provider| provider.has_accounts())
-        .ok_or("swarm: login needs claude or codex")?;
-    let name = options.get("--name").ok_or("swarm: login needs --name")?;
-    let expected = options
-        .get("--revision")
-        .ok_or("swarm: login needs --revision")?;
-    let cwd = options
-        .get("--cwd")
-        .map_or_else(env::current_dir, |value| {
-            Ok(std::path::PathBuf::from(value))
-        })?;
+    let (provider, name, expected) = (
+        args.provider,
+        args.name.as_str(),
+        args.revision.revision.as_str(),
+    );
+    let cwd = args.cwd.map_or_else(env::current_dir, Ok)?;
     if !cwd.is_absolute() || !cwd.is_dir() {
         return Err("swarm: --cwd must be an existing absolute directory".into());
     }
@@ -313,12 +238,7 @@ pub(crate) fn account_login(args: &[String]) -> Result<(), Box<dyn std::error::E
         .collect();
     let attempt = uuid::Uuid::now_v7().simple().to_string();
     let pane_name = format!("login-{}-{label}-{}", provider.id(), &attempt[16..]);
-    let mut session = env::var("SWARM_SESSION_ID").unwrap_or_default();
-    let panes = if adapter.name == "herdr" {
-        login_seat_panes(&adapter, &mut session)?
-    } else {
-        String::new()
-    };
+    let session = env::var("SWARM_SESSION_ID").unwrap_or_default();
 
     let home = swarm::paths::home()?;
     let pane = adapter
@@ -329,7 +249,6 @@ pub(crate) fn account_login(args: &[String]) -> Result<(), Box<dyn std::error::E
                 ("session_id", &session),
                 ("home", &home),
                 ("adapter", &adapter.name),
-                ("panes", &panes),
             ],
         )
         .map_err(|_| "swarm: account registered; cannot open login pane")?;
@@ -381,37 +300,13 @@ pub(crate) fn account_login(args: &[String]) -> Result<(), Box<dyn std::error::E
     )
 }
 
-fn login_seat_panes(
-    adapter: &swarm::adapter::Adapter,
-    session: &mut String,
-) -> Result<String, Box<dyn std::error::Error>> {
-    let db = swarm::paths::sqlite_db()?;
-    if !db.try_exists()? {
-        return Ok(String::new());
-    }
-    let connection =
-        rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-
-    if session.is_empty()
-        && let Ok(pane) = adapter.run("self", &[])
-        && let Some((id, _)) = swarm::store::orchestrator_at_pane(&connection, &pane)?
-        && swarm::store::adapter_of(&connection, &id)?.as_deref() == Some(&adapter.name)
-    {
-        *session = id;
-    }
-    if session.is_empty() {
-        return Ok(String::new());
-    }
-    super::spawn::session_seat_panes(&connection, &valid_session_id(session)?)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn the_account_menu_lists_each_account_and_reads_a_number_a_name_or_enter() {
-        let mut list = swarm::profiles::empty_accounts("claude");
+        let mut list = swarm::profiles::empty_accounts(Provider::Claude);
         for (name, pct, auth) in [
             ("work", Some(87), swarm::profiles::AuthState::SignedIn),
             ("personal", None, swarm::profiles::AuthState::SignedOut),

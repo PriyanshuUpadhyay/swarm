@@ -1,4 +1,13 @@
 // Usage meter types and reason codes.
+#![deny(
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::too_many_lines,
+    clippy::cognitive_complexity
+)]
+
 use super::*;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -8,7 +17,7 @@ pub struct Usage {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UsageMeter {
-    pub provider: String,
+    pub provider: crate::providers::StoredProvider,
     pub account: Option<String>,
     pub label: String,
     pub window: Option<String>,

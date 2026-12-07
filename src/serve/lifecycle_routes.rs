@@ -1,7 +1,6 @@
 //! Server lifecycle routes.
 
 use super::*;
-#[derive(Deserialize)]
 pub(super) enum LifecycleAction {
     Options(ProjectPath),
     Impact(WorkspacePath),
@@ -23,57 +22,29 @@ pub(super) fn lifecycle_error(err: lifecycle::Error) -> ApiError {
     };
     error(status, &err.to_string())
 }
-pub(super) async fn lifecycle_read(
+pub(super) fn life_read<T: serde::de::DeserializeOwned + 'static>(
+    make: fn(T) -> LifecycleAction,
+) -> MethodRouter<App> {
+    get(move |state, query| read_lifecycle(state, make, query))
+}
+
+pub(super) async fn read_lifecycle<T: serde::de::DeserializeOwned>(
     State(app): State<App>,
-    uri: Uri,
+    make: fn(T) -> LifecycleAction,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, ApiError> {
-    let value = serde_json::to_value(query).unwrap();
-    let action = match uri.path() {
-        "/api/workspace/new-options" => LifecycleAction::Options(
-            serde_json::from_value(value)
-                .map_err(|e| error(StatusCode::BAD_REQUEST, &e.to_string()))?,
-        ),
-        _ => LifecycleAction::Impact(
-            serde_json::from_value(value)
-                .map_err(|e| error(StatusCode::BAD_REQUEST, &e.to_string()))?,
-        ),
-    };
+    let action = make(decode(json!(query))?);
     enqueue_action(&app, Action::Lifecycle(action))
         .await
         .map(Json)
 }
-pub(super) async fn lifecycle_write(
-    State(app): State<App>,
-    uri: Uri,
-    body: Result<Json<Value>, JsonRejection>,
-) -> Result<Json<Value>, ApiError> {
-    let Json(body) = body.map_err(|e| {
-        error(
-            if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
-                e.status()
-            } else {
-                StatusCode::BAD_REQUEST
-            },
-            &e.body_text(),
-        )
-    })?;
-    let kind = match uri.path() {
-        "/api/workspace/new" => "New",
-        "/api/workspace/archive" => "Archive",
-        "/api/workspace/restore" => "Restore",
-        "/api/workspace/delete" => "Delete",
-        "/api/workspace/prune" => "Prune",
-        "/api/project/create" => "Create",
-        "/api/project/import" => "Import",
-        _ => "Remove",
-    };
-    let action = serde_json::from_value(json!({kind:body}))
-        .map_err(|e| error(StatusCode::BAD_REQUEST, &e.to_string()))?;
-    enqueue_action(&app, Action::Lifecycle(action))
-        .await
-        .map(Json)
+
+pub(super) fn life_write<T: serde::de::DeserializeOwned + 'static>(
+    make: fn(T) -> LifecycleAction,
+) -> MethodRouter<App> {
+    post_action(move |body| Action::Lifecycle(make(body)), false)
 }
+
 /// The tree from the store and the owner's choices. With `recheck_projects`, the git project
 /// catalog is read again (about 7 git runs, 110 ms here), as a write or a chat start needs; a read
 /// uses the catalog that `augment` renews every 10 s, when the folders change, and after a write.
@@ -82,13 +53,7 @@ pub(super) fn fresh_lifecycle_tree(
     recheck_projects: bool,
 ) -> Result<(tree::Tree, choices_store::Saved), ApiError> {
     let saved = choices_store::load(&app.root, true).map_err(choice_error)?;
-    let mut snapshot = snapshot_value(app)
-        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
-    let mut discovery = app.tree_cache.lock().unwrap().discovery.clone();
-    if recheck_projects {
-        discovery.forget_catalog();
-    }
-    discovery.augment(&mut snapshot, &saved.owner, discovery::now());
+    let (snapshot, discovery) = discover_tree_snapshot(app, &saved.owner, recheck_projects)?;
     let tree = tree::build(&snapshot, &saved.owner);
     let mut cache = app.tree_cache.lock().unwrap();
     cache.discovery = discovery;
@@ -139,7 +104,7 @@ pub(super) async fn workspace_live_targets(
         let call = action_session(app, id)?.args(&["agents", "--json"]);
         let result = run_cli(app, call, None)
             .await
-            .map_err(|e| e.1.0.to_string())
+            .map_err(|e| e.body.0.to_string())
             .and_then(|s| {
                 serde_json::from_str::<Value>(&s)
                     .map_err(|e| e.to_string())
@@ -185,14 +150,7 @@ pub(super) async fn apply_lifecycle_action(
     action: LifecycleAction,
 ) -> Result<(Value, Option<String>), ApiError> {
     let cloned = app.clone();
-    let (tree, saved) = tokio::task::spawn_blocking(move || fresh_lifecycle_tree(&cloned, true))
-        .await
-        .map_err(|_| {
-            error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "lifecycle tree task failed",
-            )
-        })??;
+    let (tree, saved) = blocking(move || fresh_lifecycle_tree(&cloned, true)).await??;
     let target = match &action {
         LifecycleAction::Impact(p) | LifecycleAction::Archive(p) | LifecycleAction::Delete(p) => {
             let (project, workspace) =
@@ -207,26 +165,9 @@ pub(super) async fn apply_lifecycle_action(
                 lifecycle::checked_path(&app.root, common, true).map_err(lifecycle_error)?;
             }
             if matches!(action, LifecycleAction::Delete(_)) {
-                if !lifecycle::can_delete(project, workspace) {
-                    return Err(error(
-                        StatusCode::BAD_REQUEST,
-                        "This worktree cannot be removed",
-                    ));
-                }
+                let allowed = lifecycle::can_delete(project, workspace);
                 let path = p.workspace.clone();
-                let blocker =
-                    tokio::task::spawn_blocking(move || lifecycle::removal_blocker(&path))
-                        .await
-                        .map_err(|_| {
-                            error(
-                                StatusCode::INTERNAL_SERVER_ERROR,
-                                "delete inspection failed",
-                            )
-                        })?
-                        .map_err(lifecycle_error)?;
-                if let Some(blocker) = blocker {
-                    return Err(error(StatusCode::CONFLICT, &blocker));
-                }
+                blocking(move || check_removal(&path, allowed)).await??;
             }
             Some(workspace.clone())
         }
@@ -252,11 +193,8 @@ pub(super) async fn apply_lifecycle_action(
         None
     };
     let cloned = app.clone();
-    let result = tokio::task::spawn_blocking(move || {
-        apply_lifecycle(&cloned, action, &tree, &saved, targets.len())
-    })
-    .await
-    .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "lifecycle task failed"))??;
+    let result =
+        blocking(move || apply_lifecycle(&cloned, action, &tree, &saved, targets.len())).await??;
     let setup = setup.filter(|_| result["created"] == true);
     Ok((result, setup))
 }

@@ -19,7 +19,7 @@ export function useBackground() {
 
 /** The chat and Cmd+J share the same two polling reads, also while the panel is closed. */
 export function BackgroundLists({ app, session, children }: { app: App; session: string; children: ReactNode }) {
-  const snapshot = useSyncExternalStore(app.subscribe, () => app.snapshot);
+  const snapshot = useSyncExternalStore(app.subscribe, () => app.state.snapshot);
   const [tasks, setTasks] = useState<ReadRows<BackgroundTask>>({ session, rows: [] });
   const [shells, setShells] = useState<ReadRows<WorkspaceShell>>({ session, rows: [] });
 

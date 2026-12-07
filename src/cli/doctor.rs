@@ -145,12 +145,7 @@ pub(crate) fn stale_plugin_copies(home: &std::path::Path) -> Vec<swarm::plugin::
 /// `swarm doctor [--json]`, also `swarm setup [--json]`: the rows of `setup_rows`, then each thing
 /// swarm ships or runs. Once it can read HOME and the swarm home it exits 0, so the page can show
 /// every row.
-pub(crate) fn doctor(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    let json = match args {
-        [] => false,
-        [flag] if flag == "--json" => true,
-        _ => return Err("usage: swarm doctor [--json]".into()),
-    };
+pub(crate) fn doctor(json: bool) -> Result<(), Box<dyn std::error::Error>> {
     let home = std::path::PathBuf::from(env_var("HOME")?);
     let mut items = setup_rows(&home, &HookFiles::of(&home)?)?;
     if installed("pi") {

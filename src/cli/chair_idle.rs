@@ -1,5 +1,7 @@
 //! CLI chair idle.
 
+use swarm::agent_state::AgentState;
+
 /// Whether the chair's pane reads idle with no question on it. A ring's Enter typed over a
 /// question, such as a permission prompt, would answer it.
 pub(crate) fn chair_idle(
@@ -24,15 +26,15 @@ pub(crate) fn chair_idle(
     };
     Ok(screen.is_some_and(|screen| {
         swarm::screen::agent_prompt(
-            provider.as_deref(),
+            provider,
             &screen,
             capture,
             log.as_deref().map(std::path::Path::new),
         )
         .is_none()
             && matches!(
-                swarm::screen::read_pane(provider.as_deref(), &screen, capture),
-                Some((swarm::screen::ScreenState::Idle, _))
+                swarm::screen::read_pane(provider, &screen),
+                Some(AgentState::Idle)
             )
     }))
 }
@@ -86,7 +88,7 @@ mod tests {
             &session,
             ORCHESTRATOR,
             CODER,
-            "ask",
+            &swarm::message::Kind::Ask,
             "task",
         )
         .unwrap();
@@ -95,10 +97,8 @@ mod tests {
             &connection,
             &session,
             CODER,
-            "done",
-            "hook",
-            None,
-            None,
+            &AgentState::DONE,
+            swarm::agent_state::Source::Hook,
             crate::cli::unix_now().unwrap(),
         )
         .unwrap();

@@ -39,7 +39,6 @@ pub(super) async fn stream(State(app): State<App>) -> Sse<Events> {
         queue: VecDeque::new(),
         waker: None,
         keys: HashMap::new(),
-        row_keys: HashSet::new(),
     };
     client.push(Frame::new(
         "hello",
@@ -85,8 +84,6 @@ pub(super) struct Subscription {
 pub(super) struct SubscriptionKey {
     pub(super) key: String,
     pub(super) from: u64,
-    #[serde(default)]
-    pub(super) view: Option<String>,
 }
 
 pub(super) async fn subscribe(
@@ -101,9 +98,6 @@ pub(super) async fn subscribe(
         let mut unique = HashSet::new();
         let mut keys = Vec::new();
         for mut entry in body.keys {
-            if entry.view.as_deref().is_some_and(|view| view != "rows") {
-                return Err(error(StatusCode::BAD_REQUEST, "unknown transcript view"));
-            }
             let (session, agent) = entry
                 .key
                 .split_once(':')
@@ -131,9 +125,6 @@ pub(super) async fn subscribe(
     let (id, keys) = keys;
     let mut seeds = HashMap::new();
     for (entry, log) in &keys {
-        if entry.view.as_deref() != Some("rows") {
-            continue;
-        }
         let known = {
             let hub = app.hub.lock().unwrap();
             hub.followers
@@ -150,19 +141,12 @@ pub(super) async fn subscribe(
                     .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "rows seed task failed"))?
                     .map_err(|_| error(StatusCode::NOT_FOUND, "transcript log unavailable"))?;
 
-            let mut seed = source_backend::window(&app, &entry.key, log, start, end, true).await?;
+            let mut seed = read_row_window(log, start, end, true).await?;
             seed.last_rows = seed.rows();
             let previous = seed.last_rows.clone();
             seed.prepare(previous);
             seeds.insert(entry.key.clone(), seed);
         }
-    }
-    let mut sources = HashMap::new();
-    for (entry, log) in &keys {
-        sources.insert(
-            entry.key.clone(),
-            source_backend::acquire(&app, &entry.key, log).await?,
-        );
     }
     let mut launch = Vec::new();
     let mut wait = Vec::new();
@@ -176,18 +160,9 @@ pub(super) async fn subscribe(
             .iter()
             .map(|(entry, _)| (entry.key.clone(), entry.from))
             .collect();
-        client.row_keys = keys
-            .iter()
-            .filter(|(entry, _)| entry.view.as_deref() == Some("rows"))
-            .map(|(entry, _)| entry.key.clone())
-            .collect();
         client.queue.retain(|frame| frame.key.is_none());
         hub.prune();
         for (entry, log) in keys {
-            let needs_rows = hub
-                .streams
-                .values()
-                .any(|client| client.row_keys.contains(&entry.key));
             let active_seed = hub
                 .followers
                 .get(&entry.key)
@@ -201,7 +176,6 @@ pub(super) async fn subscribe(
                 })
                 .or_else(|| seeds.remove(&entry.key));
             if let Some(follower) = hub.followers.get_mut(&entry.key)
-                && needs_rows
                 && follower.rows.is_none()
             {
                 follower.rows = seed.clone();
@@ -233,24 +207,23 @@ pub(super) async fn subscribe(
                     rendering_rows: false,
                     rows_version: 0,
                     rows_changed: watch::channel(()).0,
-                    rows: if needs_rows {
-                        seed.or_else(|| Some(LiveRows::empty(entry.from, log.format == "codex")))
-                    } else {
-                        None
-                    },
+                    rows: seed.or_else(|| {
+                        Some(ReaderRows::empty(
+                            entry.from,
+                            log.format == swarm::providers::Provider::Codex,
+                        ))
+                    }),
                 },
             );
-            let source = sources.remove(&entry.key).unwrap();
-            launch.push((entry, log, generation, receiver, done_sender, source));
+            launch.push((entry, log, generation, receiver, done_sender));
         }
     }
     for mut done in wait {
         let _ = done.wait_for(|finished| *finished).await;
     }
-    for (entry, log, generation, stop, done, source) in launch {
+    for (entry, log, generation, stop, done) in launch {
         tokio::spawn(follow(
             Arc::downgrade(&app),
-            source,
             entry,
             log,
             generation,

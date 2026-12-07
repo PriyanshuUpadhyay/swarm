@@ -54,8 +54,8 @@ export class AppComposer {
   chair(id: string): AgentInput {
     const { session, agent } = this.target(id);
     return agentInput(
-      this.app.snapshot?.sessions.find((s) => s.id === session),
-      this.app.snapshot?.agents[session],
+      this.app.draft.snapshot?.sessions.find((s) => s.id === session),
+      this.app.draft.snapshot?.agents[session],
       agent === "chair" ? null : agent,
     );
   }
@@ -63,7 +63,7 @@ export class AppComposer {
   input(id: string): Input {
     let input = this.app.inputs.get(id);
     if (!input) {
-      input = { sending: false, stopping: false, pulling: false, answering: null, alreadySent: false, banner: null, draftRev: 0 };
+      input = { busy: "idle", stopping: false, answering: null, alreadySent: false, banner: null, draftRev: 0 };
       this.app.inputs.set(id, input);
     }
     return input;
@@ -71,8 +71,7 @@ export class AppComposer {
 
   update(id: string, change: Partial<Input>) {
     Object.assign(this.input(id), change);
-    this.app.inputRev++;
-    if (this.target(id).session === this.app.openId) this.app.notify();
+    if (this.target(id).session === this.app.draft.openId) this.app.notify();
   }
 
   /** Each chat keeps its draft, also across a reload (ComposerDraftStore). */
@@ -94,6 +93,7 @@ export class AppComposer {
         const mirrorBefore = typeof draft.mirrorBefore === "string" || draft.mirrorBefore === null ? draft.mirrorBefore : undefined;
         return { from: draft.from, text: draft.text, picks: validPicks(draft.text, draft.picks), mirrorBefore };
       }
+      return undefined;
     } catch { return undefined; }
   }
 
@@ -123,7 +123,14 @@ export class AppComposer {
     } catch { return []; }
   }
 
-  /** The box calls this on each edit; it does not render. */
+  /** An edit can change which composer actions are enabled. */
+  editDraft(sessionId: string, text: string, picks?: readonly SkillPick[]) {
+    const empty = this.draft(sessionId) === "";
+    this.setDraft(sessionId, text, picks);
+    if (empty !== (text === "")) this.app.notify();
+  }
+
+  /** Saves a draft without notifying listeners. */
   setDraft(sessionId: string, text: string, picks?: readonly SkillPick[]) {
     const next = picks ? validPicks(text, picks) : editPicks(this.draft(sessionId), text, this.draftPicks(sessionId));
     const from = this.draftSources.get(sessionId) ?? this.movedDraft(sessionId)?.from;
@@ -173,7 +180,7 @@ export class AppComposer {
   /** History is per workspace, so a new chat recalls the prompts of the workspace's other chats. */
   historyKey(sessionId: string): string {
     const session = this.target(sessionId).session;
-    const info = this.app.snapshot?.sessions.find((s) => s.id === session);
+    const info = this.app.draft.snapshot?.sessions.find((s) => s.id === session);
     return HISTORY_PREFIX + (info?.workspace || info?.cwd || session);
   }
 
@@ -252,13 +259,13 @@ export class AppComposer {
     const st = this.input(sessionId);
     const out = outgoing(text);
     // A send typed while Up and C-u presses run would be cut or garbled.
-    if (!out || st.sending || st.pulling || chair.disabled) return false;
+    if (!out || st.busy !== "idle" || chair.disabled) return false;
     const typed = submission(out);
     const chat = this.app.chats.get(sessionId);
     const ok = await this.act(
       sessionId,
-      { sending: true },
-      { sending: false },
+      { busy: "send" },
+      { busy: "idle" },
       () => this.app.api.action("/api/chat/send", { ...this.target(sessionId), text: typed }),
       () => void this.send(sessionId, text, draftText, owner),
     );
@@ -342,7 +349,7 @@ export class AppComposer {
     const chat = this.app.chats.get(sessionId);
     const st = this.input(sessionId);
     const chair = this.chair(sessionId);
-    if (!chat || !chair.pullBack || chair.disabled || st.pulling || st.sending) return;
+    if (!chat || !chair.pullBack || chair.disabled || st.busy !== "idle") return;
     if (!chat.queue.length && !chat.rows.some((r) => r.kind === "queued")) return;
     // pi's reply holds no text, because its screen joins lines; the typed texts are exact.
     const typed = chat.typed;
@@ -350,8 +357,8 @@ export class AppComposer {
     const result: { pulled: string | null; held?: string | null } = { pulled: null };
     await this.act(
       sessionId,
-      { pulling: true, alreadySent: false },
-      { pulling: false },
+      { busy: "pull", alreadySent: false },
+      { busy: "idle" },
       async () => {
         const done = await this.app.api.post<{ outcome: "pulled" | "alreadySent" | "unconfirmed"; text: string | null; held?: string | null }>("/api/chat/pull-back", this.target(sessionId));
         if (done.outcome === "unconfirmed") throw new Error("Could not confirm the pull-back. Check the agent's input box.");

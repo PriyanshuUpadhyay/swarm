@@ -1,6 +1,15 @@
 //! Agent state reports and guarded screen updates.
 
+#![deny(
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::cognitive_complexity
+)]
+
 use super::*;
+use crate::agent_state::{AgentState, Source, WaitKind};
 
 /// Record an agent's reported state; `now` is unix seconds. The table's CHECKs refuse unknown
 /// states, sources, and invalid block kinds. A kindless block keeps the kind of an existing block;
@@ -10,19 +19,16 @@ use super::*;
 /// session holds no such agent.
 ///
 /// An agent's own `done` does not replace its own `error`: a turn that an API error ends
-/// (Claude `StopFailure`) is followed about 60 s later by Claude's `idle_prompt`, and in Rex by
-/// an `idle` report, which would hide the failure. The next turn starts with `working`.
-#[allow(clippy::too_many_arguments)]
+/// (Claude `StopFailure`) can be followed by an idle report that would hide the failure.
+/// The next turn starts with `working`.
 pub fn set_state(
     connection: &Connection,
     session_id: &str,
     agent_id: &str,
-    state: &str,
-    source: &str,
-    detail: Option<&str>,
-    kind: Option<&str>,
+    state: &AgentState,
+    source: Source,
     now: i64,
-) -> Result<Option<Option<String>>, Box<dyn std::error::Error>> {
+) -> Result<Option<Option<AgentState>>, Box<dyn std::error::Error>> {
     use rusqlite::OptionalExtension;
     let transaction =
         rusqlite::Transaction::new_unchecked(connection, TransactionBehavior::Immediate)?;
@@ -49,12 +55,25 @@ pub fn set_state(
                     AND state IS 'error' AND state_source IN ('hook', 'host'))",
             turn_at_sql("?7")
         ),
-        (session_id, agent_id, state, source, detail, kind, now),
+        (
+            session_id,
+            agent_id,
+            state.as_sql(),
+            source.as_str(),
+            state.detail(),
+            state.kind().map(WaitKind::as_str),
+            now,
+        ),
     )?;
 
     transaction.commit()?;
     // A turn reports `working` at each tool call; only a change of state moves the HUD.
-    if old.as_deref() != Some(state) || state == "blocked" {
+    let old = old
+        .as_deref()
+        .and_then(|name| AgentState::from_sql(name, None, None));
+    if !old.as_ref().is_some_and(|old| old.same_report(state))
+        || matches!(state, AgentState::Waiting { .. })
+    {
         crate::hud::signal_changed();
     }
     Ok(Some(old))
@@ -87,13 +106,13 @@ pub fn turn_at(
         .flatten())
 }
 
-/// The report a listing read for one agent: (state, state_source, state_at, state_kind).
-pub type ReadState<'a> = (
-    Option<&'a str>,
-    Option<&'a str>,
-    Option<i64>,
-    Option<&'a str>,
-);
+/// The stored report a listing read before it checked the screen.
+#[derive(Default)]
+pub struct ReadState<'a> {
+    pub state: Option<&'a AgentState>,
+    pub source: Option<Source>,
+    pub at: Option<i64>,
+}
 
 /// A screen check's write, applied only while the row still holds the report it read: a hook
 /// that lands between the listing's read and this write keeps its newer report, also within the
@@ -103,13 +122,10 @@ pub fn set_screen_state(
     connection: &Connection,
     session_id: &str,
     agent_id: &str,
-    state: &str,
-    detail: Option<&str>,
+    state: &AgentState,
     now: i64,
     read: ReadState<'_>,
 ) -> Result<bool, Box<dyn std::error::Error>> {
-    let (read_state, read_source, read_at, read_kind) = read;
-
     let changed = connection.execute(
         &format!("UPDATE agent SET state = ?3, state_source = 'screen', state_detail = ?4, state_kind = NULL, state_at = ?5,
             turn_at = {}
@@ -118,17 +134,17 @@ pub fn set_screen_state(
         (
             session_id,
             agent_id,
-            state,
-            detail,
+            state.as_sql(),
+            state.detail(),
             now,
-            read_state,
-            read_source,
-            read_at,
-            read_kind,
+            read.state.map(AgentState::as_sql),
+            read.source.map(Source::as_str),
+            read.at,
+            read.state.and_then(AgentState::kind).map(WaitKind::as_str),
         ),
     )?;
 
-    if changed == 1 && read_state != Some(state) {
+    if changed == 1 && !read.state.is_some_and(|old| old.same_report(state)) {
         crate::hud::signal_changed();
     }
     Ok(changed == 1)
@@ -153,18 +169,17 @@ pub fn mark_sent(
 mod tests {
     use super::super::tests::*;
     use super::*;
+    use crate::agent_state::{AgentState, Source, WaitKind};
 
     #[test]
-    fn sets_state_only_for_one_agent_and_refuses_unknown_values() {
+    fn sets_state_only_for_one_agent() {
         let connection = seed();
         set_state(
             &connection,
             SESSION,
             CODER,
-            "error",
-            "hook",
-            Some("rate_limit"),
-            None,
+            &AgentState::Failed(Some("rate_limit".to_owned())),
+            Source::Hook,
             42,
         )
         .unwrap();
@@ -172,8 +187,11 @@ mod tests {
 
         let coder = rows.iter().find(|row| row.id == CODER).unwrap();
         let orchestrator = rows.iter().find(|row| row.id == ORCHESTRATOR).unwrap();
-        assert_eq!(coder.state.as_deref(), Some("error"));
-        assert_eq!(coder.state_detail.as_deref(), Some("rate_limit"));
+        assert_eq!(coder.state.as_ref().map(AgentState::as_sql), Some("error"));
+        assert_eq!(
+            coder.state.as_ref().and_then(AgentState::detail),
+            Some("rate_limit")
+        );
         assert_eq!(orchestrator.state, None);
 
         assert_eq!(
@@ -181,10 +199,8 @@ mod tests {
                 &connection,
                 SESSION,
                 ORCHESTRATOR,
-                "done",
-                "hook",
-                None,
-                None,
+                &AgentState::DONE,
+                Source::Hook,
                 42
             )
             .unwrap(),
@@ -195,68 +211,38 @@ mod tests {
                 &connection,
                 SESSION,
                 "ghost",
-                "blocked",
-                "hook",
-                None,
-                None,
+                &AgentState::waiting(None),
+                Source::Hook,
                 42
             )
             .unwrap(),
             None
         );
-        assert!(
-            set_state(
-                &connection,
-                SESSION,
-                CODER,
-                "asleep",
-                "hook",
-                None,
-                None,
-                42
-            )
-            .is_err()
-        );
-
-        assert!(set_state(&connection, SESSION, CODER, "done", "guess", None, None, 42).is_err());
-
-        {
-            let connection = seed();
-
-            for (state, kind) in [("done", "permission"), ("blocked", "unknown")] {
-                let refused = set_state(
-                    &connection,
-                    SESSION,
-                    CODER,
-                    state,
-                    "hook",
-                    None,
-                    Some(kind),
-                    100,
-                )
-                .is_err();
-
-                assert!(refused);
-                assert_eq!(agents(&connection, SESSION).unwrap()[0].state, None);
-            }
-        }
     }
 
     #[test]
     fn an_idle_report_after_an_api_error_keeps_the_failure() {
         let connection = seed();
-        let set = |state, detail| {
-            set_state(&connection, SESSION, CODER, state, "hook", detail, None, 42).unwrap();
+        let set = |state: &str, detail: Option<&str>| {
+            set_state(
+                &connection,
+                SESSION,
+                CODER,
+                &AgentState::from_sql(state, None, detail.map(str::to_owned)).unwrap(),
+                Source::Hook,
+                42,
+            )
+            .unwrap();
             let rows = agents(&connection, SESSION).unwrap();
             let coder = rows.into_iter().find(|row| row.id == CODER).unwrap();
-            (coder.state, coder.state_detail)
+            coder.state
         };
         set("error", Some("server_error"));
         assert_eq!(
             set("done", None),
-            (Some("error".into()), Some("server_error".into()))
+            Some(AgentState::Failed(Some("server_error".into())))
         );
-        assert_eq!(set("working", None).0.as_deref(), Some("working"));
+        assert_eq!(set("working", None), Some(AgentState::Working));
     }
 
     #[test]
@@ -267,31 +253,48 @@ mod tests {
                 &connection,
                 SESSION,
                 CODER,
-                "blocked",
-                "hook",
-                Some("prompt"),
-                Some(kind),
+                &AgentState::Waiting {
+                    kind: Some(WaitKind::parse(kind).unwrap()),
+                    detail: Some("prompt".to_owned()),
+                },
+                Source::Hook,
                 100,
             )
             .unwrap();
             let coder = &agents(&connection, SESSION).unwrap()[0];
-            assert_eq!(coder.state_kind.as_deref(), Some(kind));
-            assert_eq!(coder.state_detail.as_deref(), Some("prompt"));
+            assert_eq!(
+                coder
+                    .state
+                    .as_ref()
+                    .and_then(AgentState::kind)
+                    .map(WaitKind::as_str),
+                Some(kind)
+            );
+            assert_eq!(
+                coder.state.as_ref().and_then(AgentState::detail),
+                Some("prompt")
+            );
             assert!(
                 set_screen_state(
                     &connection,
                     SESSION,
                     CODER,
-                    screen_state,
-                    None,
+                    &AgentState::from_sql(screen_state, None, None).unwrap(),
                     110,
-                    (Some("blocked"), Some("hook"), Some(100), Some(kind)),
+                    ReadState {
+                        state: Some(&AgentState::waiting(Some(WaitKind::parse(kind).unwrap()))),
+                        source: Some(Source::Hook),
+                        at: Some(100)
+                    },
                 )
                 .unwrap()
             );
             let coder = &agents(&connection, SESSION).unwrap()[0];
-            assert_eq!(coder.state_kind, None);
-            assert_eq!(coder.state.as_deref(), Some(screen_state));
+            assert_eq!(coder.state.as_ref().and_then(AgentState::kind), None);
+            assert_eq!(
+                coder.state.as_ref().map(AgentState::as_sql),
+                Some(screen_state)
+            );
         }
     }
 
@@ -302,10 +305,8 @@ mod tests {
             &connection,
             SESSION,
             CODER,
-            "blocked",
-            "hook",
-            None,
-            Some("permission"),
+            &AgentState::waiting(Some(WaitKind::Permission)),
+            Source::Hook,
             100,
         )
         .unwrap();
@@ -313,18 +314,18 @@ mod tests {
             &connection,
             SESSION,
             CODER,
-            "blocked",
-            "hook",
-            None,
-            None,
+            &AgentState::waiting(None),
+            Source::Hook,
             101,
         )
         .unwrap();
 
         assert_eq!(
             agents(&connection, SESSION).unwrap()[0]
-                .state_kind
-                .as_deref(),
+                .state
+                .as_ref()
+                .and_then(AgentState::kind)
+                .map(WaitKind::as_str),
             Some("permission")
         );
 
@@ -332,28 +333,36 @@ mod tests {
             &connection,
             SESSION,
             CODER,
-            "working",
-            "hook",
-            None,
-            None,
+            &AgentState::Working,
+            Source::Hook,
             102,
         )
         .unwrap();
 
-        assert_eq!(agents(&connection, SESSION).unwrap()[0].state_kind, None);
+        assert_eq!(
+            agents(&connection, SESSION).unwrap()[0]
+                .state
+                .as_ref()
+                .and_then(AgentState::kind),
+            None
+        );
         set_state(
             &connection,
             SESSION,
             CODER,
-            "blocked",
-            "hook",
-            None,
-            None,
+            &AgentState::waiting(None),
+            Source::Hook,
             103,
         )
         .unwrap();
 
-        assert_eq!(agents(&connection, SESSION).unwrap()[0].state_kind, None);
+        assert_eq!(
+            agents(&connection, SESSION).unwrap()[0]
+                .state
+                .as_ref()
+                .and_then(AgentState::kind),
+            None
+        );
         {
             let connection = seed();
 
@@ -361,20 +370,26 @@ mod tests {
                 &connection,
                 SESSION,
                 CODER,
-                "blocked",
-                "hook",
-                None,
-                Some("permission"),
+                &AgentState::waiting(Some(WaitKind::Permission)),
+                Source::Hook,
                 100,
             )
             .unwrap();
 
-            set_state(&connection, SESSION, CODER, "done", "hook", None, None, 110).unwrap();
+            set_state(
+                &connection,
+                SESSION,
+                CODER,
+                &AgentState::DONE,
+                Source::Hook,
+                110,
+            )
+            .unwrap();
 
             let coder = &agents(&connection, SESSION).unwrap()[0];
 
-            assert_eq!(coder.state.as_deref(), Some("done"));
-            assert_eq!(coder.state_kind, None);
+            assert_eq!(coder.state.as_ref().map(AgentState::as_sql), Some("done"));
+            assert_eq!(coder.state.as_ref().and_then(AgentState::kind), None);
         }
     }
 
@@ -385,10 +400,8 @@ mod tests {
             &connection,
             SESSION,
             CODER,
-            "working",
-            "hook",
-            None,
-            None,
+            &AgentState::Working,
+            Source::Hook,
             100,
         )
         .unwrap();
@@ -398,17 +411,19 @@ mod tests {
             &connection,
             SESSION,
             CODER,
-            "blocked",
-            "hook",
-            None,
-            None,
+            &AgentState::waiting(None),
+            Source::Hook,
             105,
         )
         .unwrap();
 
-        let read = (Some("working"), Some("hook"), Some(100), None);
+        let read = ReadState {
+            state: Some(&AgentState::Working),
+            source: Some(Source::Hook),
+            at: Some(100),
+        };
         let written =
-            set_screen_state(&connection, SESSION, CODER, "done", None, 110, read).unwrap();
+            set_screen_state(&connection, SESSION, CODER, &AgentState::DONE, 110, read).unwrap();
         assert!(!written);
         let coder = agents(&connection, SESSION)
             .unwrap()
@@ -416,14 +431,32 @@ mod tests {
             .find(|row| row.id == CODER)
             .unwrap();
 
-        assert_eq!(coder.state.as_deref(), Some("blocked"));
-        assert_eq!(coder.state_source.as_deref(), Some("hook"));
-        let latest = (Some("blocked"), Some("hook"), Some(105), None);
-        assert!(set_screen_state(&connection, SESSION, CODER, "done", None, 111, latest).unwrap());
-        let unset = (None, None, None, None);
+        assert_eq!(
+            coder.state.as_ref().map(AgentState::as_sql),
+            Some("blocked")
+        );
+        assert_eq!(coder.state_source, Some(Source::Hook));
+        let waiting = AgentState::waiting(None);
+        let latest = ReadState {
+            state: Some(&waiting),
+            source: Some(Source::Hook),
+            at: Some(105),
+        };
+        assert!(
+            set_screen_state(&connection, SESSION, CODER, &AgentState::DONE, 111, latest).unwrap()
+        );
+        let unset = ReadState::default();
 
         assert!(
-            set_screen_state(&connection, SESSION, ORCHESTRATOR, "done", None, 112, unset).unwrap()
+            set_screen_state(
+                &connection,
+                SESSION,
+                ORCHESTRATOR,
+                &AgentState::DONE,
+                112,
+                unset
+            )
+            .unwrap()
         );
         {
             let connection = seed();
@@ -432,35 +465,47 @@ mod tests {
                 &connection,
                 SESSION,
                 CODER,
-                "blocked",
-                "hook",
-                None,
-                Some("permission"),
+                &AgentState::waiting(Some(WaitKind::Permission)),
+                Source::Hook,
                 100,
             )
             .unwrap();
 
-            let read = (Some("blocked"), Some("hook"), Some(100), Some("permission"));
+            let waiting = AgentState::waiting(Some(WaitKind::Permission));
+            let read = ReadState {
+                state: Some(&waiting),
+                source: Some(Source::Hook),
+                at: Some(100),
+            };
 
             set_state(
                 &connection,
                 SESSION,
                 CODER,
-                "blocked",
-                "hook",
-                None,
-                Some("question"),
+                &AgentState::waiting(Some(WaitKind::Question)),
+                Source::Hook,
                 100,
             )
             .unwrap();
 
             assert!(
-                !set_screen_state(&connection, SESSION, CODER, "done", None, 100, read).unwrap()
+                !set_screen_state(&connection, SESSION, CODER, &AgentState::DONE, 100, read)
+                    .unwrap()
             );
 
             let coder = &agents(&connection, SESSION).unwrap()[0];
-            assert_eq!(coder.state.as_deref(), Some("blocked"));
-            assert_eq!(coder.state_kind.as_deref(), Some("question"));
+            assert_eq!(
+                coder.state.as_ref().map(AgentState::as_sql),
+                Some("blocked")
+            );
+            assert_eq!(
+                coder
+                    .state
+                    .as_ref()
+                    .and_then(AgentState::kind)
+                    .map(WaitKind::as_str),
+                Some("question")
+            );
         }
         {
             let connection = seed();
@@ -469,10 +514,9 @@ mod tests {
                 &connection,
                 SESSION,
                 CODER,
-                "working",
-                None,
+                &AgentState::Working,
                 100,
-                (None, None, None, None),
+                ReadState::default(),
             )
             .unwrap();
 
@@ -481,17 +525,20 @@ mod tests {
                 &connection,
                 SESSION,
                 CODER,
-                "blocked",
-                "hook",
-                None,
-                None,
+                &AgentState::waiting(None),
+                Source::Hook,
                 100,
             )
             .unwrap();
 
-            let read = (Some("working"), Some("screen"), Some(100), None);
+            let read = ReadState {
+                state: Some(&AgentState::Working),
+                source: Some(Source::Screen),
+                at: Some(100),
+            };
             assert!(
-                !set_screen_state(&connection, SESSION, CODER, "done", None, 100, read).unwrap()
+                !set_screen_state(&connection, SESSION, CODER, &AgentState::DONE, 100, read)
+                    .unwrap()
             );
             let coder = agents(&connection, SESSION)
                 .unwrap()
@@ -499,7 +546,10 @@ mod tests {
                 .find(|row| row.id == CODER)
                 .unwrap();
 
-            assert_eq!(coder.state.as_deref(), Some("blocked"));
+            assert_eq!(
+                coder.state.as_ref().map(AgentState::as_sql),
+                Some("blocked")
+            );
         }
     }
 
@@ -511,10 +561,11 @@ mod tests {
             &connection,
             SESSION,
             CODER,
-            "blocked",
-            "hook",
-            Some("quota"),
-            Some("permission"),
+            &AgentState::Waiting {
+                kind: Some(WaitKind::Permission),
+                detail: Some("quota".to_owned()),
+            },
+            Source::Hook,
             42,
         )
         .unwrap();
@@ -526,14 +577,8 @@ mod tests {
             .unwrap();
         assert_eq!(coder.pane, None);
         assert_eq!(
-            (
-                coder.state,
-                coder.state_at,
-                coder.state_source,
-                coder.state_detail,
-                coder.state_kind
-            ),
-            (None, None, None, None, None)
+            (coder.state, coder.state_at, coder.state_source),
+            (None, None, None)
         );
     }
 }

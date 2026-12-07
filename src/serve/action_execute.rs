@@ -14,16 +14,14 @@ pub(super) fn action_target(
     } else {
         agent
     };
-    let connection = read_connection(&app.root)
-        .map_err(|err| error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()))?;
+    let connection = read_connection(&app.root)?;
     let exists = connection
         .query_row(
             "SELECT 1 FROM agent WHERE session_id = ?1 AND id = ?2",
             (session, agent),
             |_| Ok(()),
         )
-        .optional()
-        .map_err(|err| error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()))?
+        .optional()?
         .is_some();
     if !exists {
         return Err(error(StatusCode::NOT_FOUND, "unknown session or agent"));
@@ -38,184 +36,155 @@ pub(super) fn action_target(
 }
 
 pub(super) async fn execute_action(app: &App, action: Action) -> Result<Value, ApiError> {
-    let default_call = || CliCall {
-        args: Vec::new(),
-        cwd: app.root.clone(),
-        session: None,
-        adapter: "tmux-swarm".into(),
-    };
-    let interrupt = matches!(action, Action::Interrupt(_));
-    let archive = matches!(action, Action::Archive(_));
-    let mut archived_folders = Vec::new();
-    let mut archived_ids = Vec::new();
-    let (call, text) = match action {
-        Action::Send(body) => {
-            if body.text.trim().is_empty() {
-                return Err(error(StatusCode::BAD_REQUEST, "swarm: empty text"));
-            }
+    match action {
+        Action::Send(body) => send(app, body).await,
+        Action::Interrupt(body) => interrupt(app, body).await,
+        Action::Close(body) => {
             let (call, agent) = action_target(app, &body.session, &body.agent)?;
-            let text = if action_provider(app, &body.session, &agent)?.as_deref() == Some("claude")
-            {
-                claude_text::cleaned(&body.text)
-            } else {
-                body.text
-            };
-            if text.trim().is_empty() {
-                return Err(error(StatusCode::BAD_REQUEST, "swarm: empty text"));
-            }
-            // The prompt goes at once; the model can take seconds to name the branch (ADR 0158).
-            tokio::spawn(name_chat_worktree(
-                app.clone(),
-                call.cwd.clone(),
-                text.clone(),
-            ));
-            (call.args(&["type", &agent]), Some(text))
+            // The app closes at once; only an orchestrator's `swarm close` waits for a wrap-up.
+            run_ok(app, call.args(&["close", "--now", &agent]), None).await
         }
-        Action::Interrupt(body) if interrupt_clears_box(app, &body)? => {
-            return interrupt_claude(app, body).await;
-        }
-        Action::Interrupt(body) if interrupt_empties_pi(app, &body)? => {
-            return interrupt_pi(app, body).await;
-        }
-        Action::Interrupt(body) | Action::Close(body) => {
-            let (call, agent) = action_target(app, &body.session, &body.agent)?;
-            if interrupt {
-                (call.args(&["interrupt", &agent]), None)
-            } else {
-                // The app closes at once; only an orchestrator's `swarm close` waits for a wrap-up.
-                (call.args(&["close", "--now", &agent]), None)
-            }
-        }
-        Action::Key(body) => {
-            if !matches!(body.key.as_str(), "Up" | "C-u") {
-                return Err(error(
-                    StatusCode::BAD_REQUEST,
-                    "only Up and C-u are allowed",
-                ));
-            }
-            let (call, agent) = action_target(app, &body.session, &body.agent)?;
-            (call.args(&["key", &agent, &body.key]), None)
-        }
-        Action::Answer(body) => {
-            if body.prompt_id.trim().is_empty() || body.prompt_id.contains('\0') {
-                return Err(error(StatusCode::BAD_REQUEST, "prompt_id required"));
-            }
-            let (call, agent) = action_target(app, &body.session, &body.agent)?;
-            match (body.choice, body.text) {
-                (Some(choice), None) => (
-                    call.args(&["answer", &agent, &body.prompt_id, &choice.to_string()]),
-                    None,
-                ),
-                (None, Some(text)) => (
-                    call.args(&["answer", &agent, &body.prompt_id, "--text"]),
-                    Some(text),
-                ),
-                _ => {
-                    return Err(error(
-                        StatusCode::BAD_REQUEST,
-                        "give choice or text, not both",
-                    ));
-                }
-            }
-        }
-        Action::Archive(body) | Action::Unarchive(body) => {
-            let verb = if archive { "archive" } else { "unarchive" };
-            if body.ids.is_empty() {
-                return Err(error(StatusCode::BAD_REQUEST, "session ids required"));
-            }
-            for id in &body.ids {
-                archived_folders.push(action_session(app, id)?.cwd);
-            }
-            archived_ids.clone_from(&body.ids);
-            let mut call = default_call().args(&["session", verb]);
-            call.args.extend(body.ids);
-            (call, None)
-        }
+        Action::Answer(body) => answer(app, body).await,
+        Action::Archive(body) => set_archived(app, body, true).await,
+        Action::Unarchive(body) => set_archived(app, body, false).await,
+        Action::Archived => archived(app).await,
         Action::Choices(body) => {
             let app = app.clone();
-            return tokio::task::spawn_blocking(move || apply_choice(&app, body))
-                .await
-                .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "choice task failed"))?;
+            blocking(move || apply_choice(&app, body)).await?
         }
-        Action::Lifecycle(action) => return execute_lifecycle(app, action).await,
-        Action::UsageRefresh(body) => return refresh_usage(app, &body.provider).await,
+        Action::Lifecycle(action) => execute_lifecycle(app, action).await,
+        Action::UsageRefresh(provider) => refresh_usage(app, provider).await,
         Action::Hud(body) if body.on => {
-            let call = home_call(app, &["setup", "hud", "--yes"]);
-            run_cli(app, call, None).await?;
-            return hud_cli(app, "status").await;
+            run_cli(app, home_call(app, &["setup", "hud", "--yes"]), None).await?;
+            hud_cli(app, "status").await
         }
-        Action::Hud(_) => return hud_cli(app, "uninstall").await,
-        Action::Setup(body) => return run_setup_write(app, body).await,
-        Action::Import(body) => return run_conductor_write(app, body).await,
-        Action::Owner(write) => return run_owner_write(app, write).await,
+        Action::Hud(_) => hud_cli(app, "uninstall").await,
+        Action::Setup(body) => run_setup_write(app, body).await,
+        Action::Owner(write) => run_owner_write(app, write).await,
         Action::RefreshView => {
             let app = app.clone();
-            return tokio::task::spawn_blocking(move || refresh_tree(&app))
-                .await
-                .map_err(|_| {
-                    error(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "tree refresh task failed",
-                    )
-                })?;
+            blocking(move || refresh_tree(&app)).await?
         }
-        Action::PullBack(body) => return pull_back(app, body).await,
-        Action::New(body) => return new_chat(app, body).await,
-        Action::Resume(body) => return resume_chat(app, body).await,
-        Action::Continue(body) => return execute_continue(app, body).await,
-        Action::Archived => {
-            let output = run_cli(
-                app,
-                default_call().args(&["sessions", "--json", "--archived"]),
-                None,
-            )
-            .await?;
-            let mut value: Value = serde_json::from_str(&output).map_err(|_| {
-                error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "swarm returned invalid JSON",
-                )
-            })?;
-            let sessions = value["sessions"].as_array_mut().ok_or_else(|| {
-                error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "swarm returned invalid sessions",
-                )
-            })?;
-            sessions.retain(|session| !session["archivedAt"].is_null());
-            let app = app.clone();
-            let titles = tokio::task::spawn_blocking(move || {
-                let saved = choices_store::load(&app.root, false).map_err(choice_error)?;
-                let mut snapshot = snapshot_value(&app)
-                    .map_err(|err| error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()))?;
-                app.tree_cache.lock().unwrap().discovery.augment(
-                    &mut snapshot,
-                    &saved.owner,
-                    discovery::now(),
-                );
-                Ok::<_, ApiError>(archived_titles(&snapshot, &saved.owner))
-            })
-            .await
-            .map_err(|_| {
-                error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "archive title task failed",
-                )
-            })??;
-            for session in sessions {
-                if let Some(title) = session["id"].as_str().and_then(|id| titles.get(id)) {
-                    session["title"] = json!(title);
-                }
-            }
-            value["ok"] = json!(true);
-            return Ok(value);
+        Action::PullBack(body) => pull_back(app, body).await,
+        Action::New(body) => new_chat(app, body).await,
+        Action::Resume(body) => resume_chat(app, body).await,
+        Action::Continue(body) => execute_continue(app, body).await,
+    }
+}
+
+async fn run_ok(app: &App, call: CliCall, stdin: Option<String>) -> Result<Value, ApiError> {
+    run_cli(app, call, stdin).await?;
+    Ok(json!({"ok": true}))
+}
+
+async fn send(app: &App, body: SendAction) -> Result<Value, ApiError> {
+    let empty = || error(StatusCode::BAD_REQUEST, "swarm: empty text");
+    if body.text.trim().is_empty() {
+        return Err(empty());
+    }
+    let (call, agent) = action_target(app, &body.session, &body.agent)?;
+    let text = if action_provider(app, &body.session, &agent)?
+        == Some(swarm::providers::Provider::Claude)
+    {
+        claude_text::cleaned(&body.text)
+    } else {
+        body.text
+    };
+    if text.trim().is_empty() {
+        return Err(empty());
+    }
+    // The prompt goes at once; the model can take seconds to name the branch (ADR 0158).
+    tokio::spawn(name_chat_worktree(
+        app.clone(),
+        call.cwd.clone(),
+        text.clone(),
+    ));
+    run_ok(app, call.args(&["type", &agent]), Some(text)).await
+}
+
+async fn answer(app: &App, body: AnswerAction) -> Result<Value, ApiError> {
+    if body.prompt_id.trim().is_empty() || body.prompt_id.contains('\0') {
+        return Err(error(StatusCode::BAD_REQUEST, "prompt_id required"));
+    }
+    let (call, agent) = action_target(app, &body.session, &body.agent)?;
+    let (choice, stdin) = match (body.choice, body.text) {
+        (Some(choice), None) => (choice.to_string(), None),
+        (None, Some(text)) => ("--text".into(), Some(text)),
+        _ => {
+            return Err(error(
+                StatusCode::BAD_REQUEST,
+                "give choice or text, not both",
+            ));
         }
     };
-    run_cli(app, call, text).await?;
-    if archive {
-        drop_unnamed_chats(app, archived_folders, archived_ids).await;
+    run_ok(
+        app,
+        call.args(&["answer", &agent, &body.prompt_id, &choice]),
+        stdin,
+    )
+    .await
+}
+
+fn session_command(app: &App, args: &[&str]) -> CliCall {
+    let mut call = home_call(app, args);
+    call.default_adapter();
+    call
+}
+
+async fn set_archived(app: &App, body: SessionAction, archive: bool) -> Result<Value, ApiError> {
+    if body.ids.is_empty() {
+        return Err(error(StatusCode::BAD_REQUEST, "session ids required"));
     }
-    Ok(json!({"ok": true}))
+    let folders = body
+        .ids
+        .iter()
+        .map(|id| action_session(app, id).map(|call| call.cwd))
+        .collect::<Result<_, _>>()?;
+    let verb = if archive { "archive" } else { "unarchive" };
+    let mut call = session_command(app, &["session", verb]);
+    call.args.extend(body.ids.iter().cloned());
+    let reply = run_ok(app, call, None).await?;
+    if archive {
+        drop_unnamed_chats(app, folders, body.ids).await;
+    }
+    Ok(reply)
+}
+
+async fn archived(app: &App) -> Result<Value, ApiError> {
+    let call = session_command(app, &["sessions", "--json", "--archived"]);
+    let output = run_cli(app, call, None).await?;
+    let mut value: Value = serde_json::from_str(&output).map_err(|_| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "swarm returned invalid JSON",
+        )
+    })?;
+    let sessions = value["sessions"].as_array_mut().ok_or_else(|| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "swarm returned invalid sessions",
+        )
+    })?;
+    sessions.retain(|session| !session["archivedAt"].is_null());
+    let app = app.clone();
+    let titles = blocking(move || {
+        let saved = choices_store::load(&app.root, false).map_err(choice_error)?;
+        let mut snapshot = snapshot_value(&app)?;
+        app.tree_cache.lock().unwrap().discovery.augment(
+            &mut snapshot,
+            &saved.owner,
+            discovery::now(),
+        );
+        Ok::<_, ApiError>(archived_titles(&snapshot, &saved.owner))
+    })
+    .await??;
+    for session in sessions {
+        if let Some(title) = session["id"].as_str().and_then(|id| titles.get(id)) {
+            session["title"] = json!(title);
+        }
+    }
+    value["ok"] = json!(true);
+    Ok(value)
 }
 
 fn archived_titles(snapshot: &Value, owner: &choices::OwnerChoices) -> BTreeMap<String, String> {

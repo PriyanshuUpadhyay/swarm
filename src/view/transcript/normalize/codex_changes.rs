@@ -1,27 +1,33 @@
 //! Saved Codex file changes join the patch call; no file is read or changed here.
+#![deny(
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants,
+    clippy::unwrap_used,
+    clippy::expect_used
+)]
 
-use super::claude_json::Object;
 use super::codex_facts::{Fact, status};
-use super::{SnapshotError, Work};
+use super::native_json::{Fields, object};
+use super::{Event, ToolCallUpdate};
 use crate::view::DiffHunk;
-use serde_json::json;
+use serde_json::Value;
 
-pub(super) fn append(
-    fact: &mut Fact<'_>,
-    payload: &Object<'_>,
-    id_field: &str,
-    work: &mut dyn Work,
-) -> Result<(), SnapshotError> {
+pub(super) fn append(fact: &mut Fact<'_>, payload: &Value, id_field: &str) {
     let id = payload.text(id_field);
-    fact.push("tool_call_update", json!({
-        "tool_call_id": id, "status": status(payload),
-        "content": ([payload.text("stdout"), payload.text("stderr")].into_iter().filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n")),
+    fact.push(Event::ToolCallUpdate(ToolCallUpdate {
+        tool_call_id: id.clone(),
+        status: (status(payload)).into(),
+        content: [payload.text("stdout"), payload.text("stderr")]
+            .into_iter()
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        ..ToolCallUpdate::default()
     }));
 
     if let Some(changes) = payload.object("changes") {
         for (path, raw) in changes.fields() {
-            work.check()?;
-            let Some(change) = Object::parse(raw) else {
+            let Some(change) = object(raw) else {
                 fact.push_unknown();
                 continue;
             };
@@ -43,25 +49,25 @@ pub(super) fn append(
                         }]
                     })
                 }
-                "update" => unified(&change.text("unified_diff"), work)?,
+                "update" => unified(&change.text("unified_diff")),
                 _ => None,
             };
 
             let moved = change.optional_text("move_path");
-            let old_path = moved.as_ref().map(|_| path);
+            let old_path = moved.as_ref().map(|_| path.to_owned());
             let path = moved.as_deref().unwrap_or(path);
             if let Some(hunks) = hunks {
-                fact.push(
-                    "tool_diff",
-                    json!({"tool_call_id":id,"path":path,"old_path":old_path,"hunks":hunks}),
-                );
+                fact.push(Event::ToolDiff(crate::view::Diff {
+                    tool_call_id: id.clone(),
+                    path: path.into(),
+                    old_path,
+                    hunks,
+                }));
             } else {
                 fact.push_unknown();
             }
         }
     }
-
-    Ok(())
 }
 
 fn range(text: &str, prefix: char) -> Option<(i64, i64)> {
@@ -71,16 +77,13 @@ fn range(text: &str, prefix: char) -> Option<(i64, i64)> {
     (start >= 0 && count >= 0).then_some((start, count))
 }
 
-fn unified(text: &str, work: &mut dyn Work) -> Result<Option<Vec<DiffHunk>>, SnapshotError> {
+fn unified(text: &str) -> Option<Vec<DiffHunk>> {
     let mut hunks = Vec::new();
     let mut hunk: Option<(i64, i64, i64, i64, Vec<String>)> = None;
     for line in text.lines() {
-        work.check()?;
         if let Some(header) = line.strip_prefix("@@ ") {
             if let Some(previous) = hunk.take() {
-                let Some(value) = finish(previous) else {
-                    return Ok(None);
-                };
+                let value = finish(previous)?;
                 hunks.push(value);
             }
 
@@ -89,17 +92,15 @@ fn unified(text: &str, work: &mut dyn Work) -> Result<Option<Vec<DiffHunk>>, Sna
                 .next()
                 .and_then(|old| range(old, '-'))
                 .zip(fields.next().and_then(|new| range(new, '+')));
-            let Some(((old_start, old_lines), (new_start, new_lines))) = parsed else {
-                return Ok(None);
-            };
+            let ((old_start, old_lines), (new_start, new_lines)) = parsed?;
 
             if fields.next() != Some("@@") {
-                return Ok(None);
+                return None;
             }
             hunk = Some((old_start, old_lines, new_start, new_lines, Vec::new()));
         } else if let Some((_, _, _, _, lines)) = &mut hunk {
             if !line.starts_with([' ', '+', '-']) && line != "\\ No newline at end of file" {
-                return Ok(None);
+                return None;
             }
             lines.push(line.into());
         } else if !["diff ", "--- ", "+++ ", "index "]
@@ -107,17 +108,15 @@ fn unified(text: &str, work: &mut dyn Work) -> Result<Option<Vec<DiffHunk>>, Sna
             .any(|prefix| line.starts_with(prefix))
             && !line.is_empty()
         {
-            return Ok(None);
+            return None;
         }
     }
 
     if let Some(previous) = hunk {
-        let Some(value) = finish(previous) else {
-            return Ok(None);
-        };
+        let value = finish(previous)?;
         hunks.push(value);
     }
-    Ok((!hunks.is_empty()).then_some(hunks))
+    (!hunks.is_empty()).then_some(hunks)
 }
 
 fn finish(

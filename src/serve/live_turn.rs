@@ -50,7 +50,8 @@ pub(super) async fn watch_turn(
     };
     let adapter = Arc::new(adapter);
     // pi's extension writes the streaming message to this file, so its live row needs no screen.
-    let pi_file = (provider == "pi").then(|| swarm::bus::pi_live_file(&root, &session, &agent));
+    let pi_file = (provider == swarm::providers::Provider::Pi)
+        .then(|| swarm::bus::pi_live_file(&root, &session, &agent));
     let Some(server) = app.upgrade() else {
         return;
     };
@@ -95,15 +96,18 @@ pub(super) async fn watch_turn(
                     return;
                 }
                 live_agents(&hub.agents[&session])
-                    .find(|row| row["id"] == agent.as_str() && row["state"] == "working")
+                    .find(|row| {
+                        row["id"] == agent.as_str()
+                            && swarm::agent_state::AgentState::from_wire(&row["state"])
+                                == Some(swarm::agent_state::AgentState::Working)
+                    })
                     .and_then(|row| row["pane"].as_str().map(str::to_string))
             };
             drop(server);
             let live = match pane {
                 // A failed or slow read keeps the shown text, so the row does not blink.
                 Some(pane) => {
-                    let (adapter, provider, file) =
-                        (adapter.clone(), provider.clone(), pi_file.clone());
+                    let (adapter, provider, file) = (adapter.clone(), provider, pi_file.clone());
                     let read = tokio::task::spawn_blocking(move || match file {
                         Some(file) => {
                             Some(pi_live(&std::fs::read_to_string(file).unwrap_or_default()))
@@ -111,7 +115,7 @@ pub(super) async fn watch_turn(
                         None => {
                             let rows = adapter.capture_within(&[("pane", &pane)], CAPTURE)?;
                             Some(Live {
-                                text: swarm::screen::turn_text(&provider, &rows),
+                                text: swarm::screen::turn_text(provider, &rows),
                                 thinking: None,
                             })
                         }
@@ -204,7 +208,7 @@ pub(super) async fn watch_turn(
             }
             if let Some(frame) = frame {
                 for client in hub.streams.values_mut() {
-                    if client.row_keys.contains(&key) {
+                    if client.keys.contains_key(&key) {
                         client.push(frame.clone());
                     }
                 }

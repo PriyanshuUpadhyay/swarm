@@ -5,37 +5,13 @@ use super::*;
 /// The first 12 hex digits of the SHA-256 of the bytes a listing was made from.
 pub fn revision(bytes: &[u8]) -> String {
     use sha2::Digest;
-    sha2::Sha256::digest(bytes)
-        .iter()
-        .take(6)
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    crate::short_hash(&sha2::Sha256::digest(bytes).into(), 6)
 }
 
 pub fn path() -> Result<PathBuf, String> {
     crate::paths::root_dir()
         .map(|root| root.join("profiles.json"))
         .map_err(|error| error.to_string())
-}
-
-/// The old agent-routing file: `$AGENT_ROUTING_CONFIG`, else under `$XDG_CONFIG_HOME`, else under
-/// `~/.config`. An explicit path that is missing is an error, never a fall-through.
-fn old_path() -> Result<PathBuf, String> {
-    if let Ok(path) = std::env::var("AGENT_ROUTING_CONFIG") {
-        let path = PathBuf::from(path);
-        return match path.exists() {
-            true => Ok(path),
-            false => Err(format!(
-                "AGENT_ROUTING_CONFIG names a missing file: {}",
-                path.display()
-            )),
-        };
-    }
-    let config_home = match std::env::var("XDG_CONFIG_HOME") {
-        Ok(dir) => PathBuf::from(dir),
-        Err(_) => PathBuf::from(std::env::var("HOME").map_err(|_| "HOME not set")?).join(".config"),
-    };
-    Ok(config_home.join("agent-routing/roles.json"))
 }
 
 /// Reads `path`, or None when nothing is there. A link to a missing file is an error, so a moved
@@ -54,34 +30,19 @@ fn read(path: &Path) -> Result<Option<Vec<u8>>, String> {
     }
 }
 
-/// The profiles and the bytes they came from. The first read with no file imports the old
-/// config and writes the result; with no old config either, it is the built-in default.
+/// The stored profiles and their bytes, or the bundled defaults when there is no file.
 pub fn load() -> Result<(Config, Vec<u8>), String> {
     let path = path()?;
-    if let Some(bytes) = read(&path)? {
-        return loaded(&path, bytes);
+    match read(&path)? {
+        Some(bytes) => loaded(&path, bytes),
+        None => Ok((built_in(), DEFAULT.as_bytes().to_vec())),
     }
-    let old = old_path()?;
-    let Some(bytes) = read(&old)? else {
-        return Ok((built_in(), DEFAULT.as_bytes().to_vec()));
-    };
-    let value: Value =
-        serde_json::from_slice(&bytes).map_err(|error| format!("{}: {error}", old.display()))?;
-    let config = import(&value, &old.to_string_lossy())?;
-    with_profile_lock(&path, || {
-        if let Some(bytes) = read(&path)? {
-            return loaded(&path, bytes);
-        }
-        let bytes = write(&path, &config)?;
-        Ok((config, bytes))
-    })
 }
 
 fn loaded(path: &Path, bytes: Vec<u8>) -> Result<(Config, Vec<u8>), String> {
     let text =
         std::str::from_utf8(&bytes).map_err(|error| format!("{}: {error}", path.display()))?;
     let config = parse(text).map_err(|error| format!("{}: {error}", path.display()))?;
-    warn_if_old_is_newer(path, &config);
     Ok((config, bytes))
 }
 
@@ -92,32 +53,6 @@ fn with_profile_lock<T>(
     let parent = path.parent().ok_or("profiles path has no folder")?;
     std::fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
     crate::managed::with_lock(&path.with_extension("lock"), change)
-}
-
-/// The import runs once, so a later edit to the old file changes nothing; say so rather than
-/// lose it without a word.
-fn warn_if_old_is_newer(path: &Path, config: &Config) {
-    let Some(from) = config
-        .imported
-        .as_ref()
-        .map(|imported| PathBuf::from(&imported.from))
-    else {
-        return;
-    };
-    let modified = |path: &Path| {
-        std::fs::metadata(path)
-            .and_then(|meta| meta.modified())
-            .ok()
-    };
-    if let (Some(old), Some(new)) = (modified(&from), modified(path))
-        && old > new
-    {
-        eprintln!(
-            "swarm: {} changed after import; {} is the source now",
-            from.display(),
-            path.display()
-        );
-    }
 }
 
 pub fn listing() -> Result<Listing, String> {
@@ -255,13 +190,8 @@ pub(super) fn write(path: &Path, config: &Config) -> Result<Vec<u8>, String> {
         std::fs::create_dir_all(path.parent().ok_or("profiles path has no folder")?).map_err(at)?;
         path.to_path_buf()
     };
-    let temp = target.with_extension(format!("{}.tmp", std::process::id()));
-    std::fs::write(&temp, &text)
-        .and_then(|()| std::fs::rename(&temp, &target))
-        .map_err(|error| {
-            let _ = std::fs::remove_file(&temp);
-            format!("{}: {error}", target.display())
-        })?;
+    crate::paths::write_atomic(&target, &text)
+        .map_err(|error| format!("{}: {error}", target.display()))?;
     prune_backups(path);
     Ok(text.into_bytes())
 }

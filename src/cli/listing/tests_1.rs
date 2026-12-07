@@ -19,9 +19,14 @@ mod cases {
         let mut connection = swarm::store::open(&root.join("swarm.db")).unwrap();
         let mut ids = Vec::new();
         for _ in 0..3 {
-            let session =
-                swarm::store::create_session(&connection, "lane", &root, None, Some("fake"))
-                    .unwrap();
+            let session = swarm::store::create_session(
+                &connection,
+                TalkMode::Lane,
+                &root,
+                None,
+                Some("fake"),
+            )
+            .unwrap();
             swarm::store::add_agent(&connection, &session, CODER, "code").unwrap();
             swarm::store::set_pane(&connection, &session, CODER, "pane").unwrap();
             ids.push(session);
@@ -52,10 +57,8 @@ mod cases {
             &connection,
             &session,
             CODER,
-            "blocked",
-            "hook",
-            None,
-            Some("permission"),
+            &AgentState::waiting(Some(WaitKind::Permission)),
+            Source::Hook,
             now - 50,
         )
         .unwrap();
@@ -90,10 +93,8 @@ mod cases {
             &connection,
             &session,
             CODER,
-            "blocked",
-            "hook",
-            None,
-            Some("permission"),
+            &AgentState::waiting(Some(WaitKind::Permission)),
+            Source::Hook,
             now - 20,
         )
         .unwrap();
@@ -114,8 +115,8 @@ mod cases {
             .into_iter()
             .find(|row| row.id == CODER)
             .unwrap();
-        assert_eq!(coder.state.as_deref(), Some("done"));
-        assert_eq!(coder.state_kind, None);
+        assert_eq!(coder.state.as_ref().map(AgentState::as_sql), Some("done"));
+        assert_eq!(coder.state.as_ref().and_then(AgentState::kind), None);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -137,10 +138,8 @@ mod cases {
             &connection,
             &session,
             ORCHESTRATOR,
-            "working",
-            "hook",
-            None,
-            None,
+            &AgentState::Working,
+            Source::Hook,
             now - 20,
         )
         .unwrap();
@@ -177,7 +176,7 @@ mod cases {
             &session,
             CODER,
             ORCHESTRATOR,
-            "summary",
+            &Kind::Summary,
             "done",
         )
         .unwrap();
@@ -214,14 +213,14 @@ mod cases {
             include_str!("../../../tests/fixtures/screens/claude-idle.txt"),
         );
         swarm::store::set_pane(&connection, &session, ORCHESTRATOR, "%1").unwrap();
-        swarm::store::set_provider(&connection, &session, ORCHESTRATOR, "claude").unwrap();
+        swarm::store::set_provider(&connection, &session, ORCHESTRATOR, Provider::Claude).unwrap();
         let summary = swarm::store::send_message(
             &mut connection,
             &root,
             &session,
             CODER,
             ORCHESTRATOR,
-            "summary",
+            &Kind::Summary,
             "done",
         )
         .unwrap();

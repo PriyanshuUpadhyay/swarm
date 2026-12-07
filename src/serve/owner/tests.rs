@@ -18,13 +18,7 @@ printf '{"revision":"next"}\n'
 "#,
     )
     .unwrap();
-    let write = |route: &'static str, body: Value| {
-        owner_write(
-            State(fixture.app.clone()),
-            Uri::from_static(route),
-            Ok(Json(body)),
-        )
-    };
+    let write = |route: &'static str, body: Value| call_action(&fixture, route, body);
     let last_call = || action_calls(&fixture).lines().last().unwrap().to_owned();
     let root = fixture.app.root.to_str().unwrap().to_owned();
     for (body, args) in [
@@ -90,7 +84,7 @@ printf '{"revision":"next"}\n'
         "next"
     );
     assert!(last_call().ends_with("|accounts reset --revision r3 --json"));
-    let status = |result: Result<Json<Value>, ApiError>| result.unwrap_err().0;
+    let status = |result: Result<Json<Value>, ApiError>| result.unwrap_err().status;
     assert_eq!(
         status(write("/api/roles", json!({"revision":"stale","op":"reset"})).await),
         StatusCode::CONFLICT

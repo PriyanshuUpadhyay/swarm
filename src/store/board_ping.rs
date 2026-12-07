@@ -10,7 +10,10 @@ pub const BOARD_SENDER: &str = "board";
 /// Stores the messages that post B-n rings. The text is fixed words, agent ids, and the post id,
 /// never agent text, so a ping cannot carry an instruction. Board rows skip the talk-mode route,
 /// because the refusals above already gate them.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "A context struct is to replace these parameters."
+)]
 pub(super) fn board_pings(
     tx: &Connection,
     root: &Path,
@@ -58,7 +61,7 @@ pub(super) fn board_pings(
                 tx,
                 Some(session_id),
                 Some(author),
-                Some(notice_kind::ASKS),
+                Some(&NoticeKind::Asks),
                 "swarm: a decision waits for you",
                 &format!("B-{n}: {}", new.subject.trim()),
             )?;
@@ -71,7 +74,7 @@ pub(super) fn board_pings(
             continue;
         }
         board_sender(tx, &to_session)?;
-        let kind = format!("board:{kind}");
+        let kind = Kind::Board(kind.to_owned());
         let seq = insert_message(tx, root, &to_session, BOARD_SENDER, &to_agent, &kind, &text)?;
         pings.push(Ping {
             session_id: to_session,

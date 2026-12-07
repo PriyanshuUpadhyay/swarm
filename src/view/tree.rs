@@ -1,13 +1,29 @@
-mod ordering;
 mod projects;
-pub use ordering::{StatusCount, natural_cmp, order_workspaces, status_counts};
-pub use projects::build;
+pub use projects::{build, order_workspaces};
 
 use super::{choices::OwnerChoices, tabs::TabStrip};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct StatusCount {
+    pub status: AgentStatus,
+    pub count: usize,
+}
+/// Counts only live agents, so a closed chat shows no badge (ADR 0083).
+pub fn status_counts(statuses: impl IntoIterator<Item = AgentStatus>) -> Vec<StatusCount> {
+    let mut counts = BTreeMap::new();
+    for status in statuses.into_iter().filter(|s| *s != AgentStatus::Ended) {
+        *counts.entry(status).or_insert(0) += 1;
+    }
+    counts
+        .into_iter()
+        .rev()
+        .map(|(status, count)| StatusCount { status, count })
+        .collect()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -19,15 +35,16 @@ pub enum AgentStatus {
     Blocked,
 }
 impl AgentStatus {
-    pub fn new(alive: Option<bool>, state: Option<&str>) -> Self {
+    pub fn new(alive: Option<bool>, state: Option<crate::agent_state::AgentState>) -> Self {
         if alive == Some(false) {
             return Self::Ended;
         }
+        use crate::agent_state::AgentState;
         match state {
-            Some("working") => Self::Working,
-            Some("blocked") => Self::Blocked,
-            Some("error") => Self::Error,
-            _ => Self::Done,
+            Some(AgentState::Working) => Self::Working,
+            Some(AgentState::Waiting { .. }) => Self::Blocked,
+            Some(AgentState::Failed(_)) => Self::Error,
+            Some(AgentState::Idle | AgentState::Done { .. }) | None => Self::Done,
         }
     }
     /// An agent whose turn is done still works while a background task it started runs; the
@@ -36,9 +53,12 @@ impl AgentStatus {
         if agent["pane"].is_null() {
             return Self::Ended;
         }
-        match Self::new(agent["alive"].as_bool(), agent["state"].as_str()) {
-            Self::Done if agent["background"].as_u64().is_some_and(|n| n > 0) => Self::Working,
-            status => status,
+        let state = crate::agent_state::AgentState::from_wire(&agent["state"]);
+        let status = Self::new(agent["alive"].as_bool(), state);
+        if status == Self::Done && agent["background"].as_u64().is_some_and(|n| n > 0) {
+            Self::Working
+        } else {
+            status
         }
     }
     pub fn text(self) -> &'static str {
@@ -183,7 +203,6 @@ impl Workspace {
                 .filter(|c| c.state_order() == 0)
                 .map(|c| c.key.clone())
                 .collect(),
-            groups: Vec::new(),
         }
     }
     pub fn status(&self) -> Option<AgentStatus> {
@@ -457,7 +476,8 @@ fn chats(sessions: Vec<Value>, snapshot: &Value, owner: &OwnerChoices) -> (Vec<C
         // has nothing to show (ADR 0083).
         let readable = current["chair_provider"]
             .as_str()
-            .is_some_and(|format| super::transcript::LOG_FORMATS.contains(&format));
+            .and_then(crate::providers::Provider::parse)
+            .is_some();
         let closed_without_log = known
             && nonblank(current["chair_log"].as_str()).is_none()
             && agents

@@ -1,14 +1,25 @@
 //! Retained transcript rows shared by source readers and server adapters.
+#![deny(
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants,
+    clippy::unwrap_used,
+    clippy::expect_used
+)]
 
-use super::{self as view, Record, Row};
-use serde_json::Value;
+use super::{self as view, Record, Row, RowBody, TurnMark};
+use joins::{JoinIndex, Kind};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use view::event::{Event, NormalizedEvent};
+use view::normalize::codex::rows as codex;
 
 mod delta;
+mod joins;
 mod pages;
+mod project;
 mod render;
 pub use delta::RowDelta;
 pub use pages::RowPage;
+pub use project::is_collapsed;
 
 pub type Position = (u64, usize);
 pub const ROW_RECORD_LIMIT: usize = 2000;
@@ -39,8 +50,8 @@ pub struct ReaderRows {
     contexts: HashMap<Position, (bool, bool)>,
     scope_start: Position,
     saw_tool: bool,
-    anchors: HashMap<String, Vec<Position>>,
-    unmatched: HashSet<String>,
+    anchors: JoinIndex<Position>,
+    unmatched: HashSet<(Kind, String)>,
     shell_outputs: HashSet<Position>,
     pub(super) next_chunk: usize,
     pub(super) tail_steps: usize,
@@ -82,7 +93,7 @@ impl ReaderRows {
             contexts: HashMap::new(),
             scope_start: (from, 0),
             saw_tool: false,
-            anchors: HashMap::new(),
+            anchors: JoinIndex::new(),
             unmatched: HashSet::new(),
             shell_outputs: HashSet::new(),
             next_chunk: 0,
@@ -95,7 +106,19 @@ impl ReaderRows {
             queue_dirty: false,
         }
     }
-    pub fn ingest(&mut self, start: u64, end: u64, events: &[Value]) {
+    pub fn from_records(
+        records: impl IntoIterator<Item = Record>,
+        has_older: bool,
+        is_codex: bool,
+    ) -> Self {
+        let start = u64::from(has_older);
+        let mut state = Self::empty(start, is_codex);
+        for (index, record) in records.into_iter().enumerate() {
+            state.insert_record((start, index), record);
+        }
+        state
+    }
+    pub fn ingest(&mut self, start: u64, end: u64, events: &[NormalizedEvent]) {
         self.start = self.start.min(start);
         self.end = self.end.max(end);
         for (index, event) in events.iter().enumerate() {
@@ -116,25 +139,23 @@ impl ReaderRows {
     }
     fn update_queue(&mut self, key: Position) {
         let record = &self.records[&key];
-        let event = &record.event;
-        if event["type"] != "queue_operation"
-            || self.queue_cursor.is_some_and(|cursor| key <= cursor)
-        {
+        let Some((operation, content)) = record.event.event.queue_op() else {
+            return;
+        };
+        if self.queue_cursor.is_some_and(|cursor| key <= cursor) {
             return;
         }
         self.queue_cursor = Some(key);
         self.queue_dirty = true;
-        match view::string(event, "operation") {
-            "enqueue" if event["content"].is_string() => self.pending_queue.push(record.clone()),
+        match operation {
+            "enqueue" if content.is_some() => self.pending_queue.push(record.clone()),
             "dequeue" if !self.pending_queue.is_empty() => {
                 self.pending_queue.remove(0);
             }
             "remove" | "popAll" => {
-                if let Some(index) = self
-                    .pending_queue
-                    .iter()
-                    .position(|record| record.event["content"] == event["content"])
-                {
+                if let Some(index) = self.pending_queue.iter().position(|record| {
+                    record.event.event.queue_op().and_then(|(_, text)| text) == content
+                }) {
                     self.pending_queue.remove(index);
                 }
             }
@@ -156,153 +177,67 @@ impl ReaderRows {
             .map(str::to_owned)
     }
     fn append(&mut self, position: Position) {
-        view::state::track_model(self.records.get_mut(&position).unwrap(), &mut self.model);
+        let Some(record) = self.records.get_mut(&position) else {
+            unreachable!("append requires an ingested record");
+        };
+        view::state::track_model(record, &mut self.model);
         let event = &self.records[&position].event;
-        let event_type = view::string(event, "type");
+        let kind = &event.event;
         // Rebuild only a batch with a join participant, including a later canonical copy.
-        self.rebuild |= (self.is_codex
-            && crate::view::builder::codex::needs_join(&self.records[&position]))
-            || event_type == "pi_child_results";
+        self.rebuild |= (self.is_codex && codex::needs_join(&self.records[&position]))
+            || matches!(kind, Event::PiChildResults { .. });
 
-        if crate::view::builder::starts_scope(event_type, self.saw_tool) {
+        if joins::starts_scope(kind, self.saw_tool) {
             self.scope_start = position;
             self.saw_tool = false;
             self.anchors.clear();
             self.unmatched.clear();
             self.shell_outputs.clear();
         }
-        if matches!(event_type, "turn_started" | "turn_ended") {
+        if matches!(kind, Event::TurnStarted | Event::TurnEnded { .. }) {
             self.context.0 = true;
         }
         let mut row = view::row(&self.records[&position]);
         if let Some(row) = &mut row {
             if self.is_codex
-                && (row.kind == view::RowKind::User
-                    || row.system_kind.as_deref() == Some("swarm_ring"))
+                && (row.kind() == view::RowKind::User || row.system_kind() == Some("swarm_ring"))
             {
-                if row.kind == view::RowKind::User && !self.context.0 {
-                    row.arrives_mid_turn = true;
+                if row.kind() == view::RowKind::User && !self.context.0 {
+                    row.turn = TurnMark::MidTurn;
                 }
                 self.context.0 = false;
             }
-            if row.system_kind.as_deref() == Some("swarm_ring") && !self.context.1 {
-                row.starts_turn = true;
+            if row.system_kind() == Some("swarm_ring") && !self.context.1 {
+                row.turn = TurnMark::Starts;
             }
             if row.opens_turn() {
                 self.context.1 = true;
             }
-            if row.ends_turn {
+            if row.ends_turn() {
                 self.context.1 = false;
             }
             row.collapsed = view::is_collapsed(row);
         }
-        let reference = match event_type {
-            "tool_call_update" | "tool_diff" => {
-                Some(format!("tool:{}", view::string(event, "tool_call_id")))
+        let shell_output = kind.system_kind() == "shell_output";
+        let target = joins::references(event)
+            .find_map(|key| self.anchors.find(0, key, event))
+            .filter(|key| !shell_output || !self.shell_outputs.contains(key));
+        if let Some(target) = target {
+            if shell_output {
+                self.shell_outputs.insert(target);
             }
-            "system_message" => match view::string(event, "kind") {
-                "shell_output" => Some(format!(
-                    "shell:{}",
-                    event["meta"]["parent_uuid"].as_str().unwrap_or("")
-                )),
-                "command_output" | "skill_body" | "injected" => {
-                    let kind = view::string(event, "kind");
-                    let text = view::string(event, "text").trim_start();
-                    if kind == "injected"
-                        && ["<system-reminder>", "<local-command-caveat>"]
-                            .iter()
-                            .any(|prefix| text.starts_with(prefix))
-                    {
-                        None
-                    } else {
-                        let command = format!(
-                            "command:{}",
-                            event["meta"]["parent_uuid"].as_str().unwrap_or("")
-                        );
-                        if self.anchors.contains_key(&command) {
-                            Some(command)
-                        } else if kind != "command_output" {
-                            let tool = format!(
-                                "tool:{}",
-                                event["meta"]["source_tool_use_id"].as_str().unwrap_or("")
-                            );
-                            if kind != "injected"
-                                || self.anchors.get(&tool).is_some_and(|anchors| {
-                                    anchors.iter().any(|key| {
-                                        view::string(&self.records[key].event, "name") == "Skill"
-                                    })
-                                })
-                            {
-                                Some(tool)
-                            } else {
-                                None
-                            }
-                        } else {
-                            Some(command)
-                        }
-                    }
-                }
-                _ => None,
-            },
-            _ => None,
-        };
-        let reference =
-            reference.filter(|id| id.split_once(':').is_some_and(|(_, id)| !id.is_empty()));
-        let target = reference
-            .as_ref()
-            .and_then(|id| self.anchors.get(id))
-            .and_then(|anchors| {
-                let session = event["meta"]["session_id"].as_str().unwrap_or("");
-                let mut matches = anchors.iter().filter(|key| {
-                    let anchor = self.records[key].event["meta"]["session_id"]
-                        .as_str()
-                        .unwrap_or("");
-                    (session.is_empty() || anchor.is_empty() || session == anchor)
-                        && (view::string(event, "kind") != "injected"
-                            || !reference.as_ref().is_some_and(|id| id.starts_with("tool:"))
-                            || view::string(&self.records[key].event, "name") == "Skill")
-                });
-                let first = matches.next()?;
-                matches.next().is_none().then_some(*first)
-            });
-        let target = target.filter(|key| {
-            view::string(event, "kind") != "shell_output" || !self.shell_outputs.contains(key)
-        });
-        if view::string(event, "kind") == "shell_output"
-            && let Some(key) = target
-        {
-            self.shell_outputs.insert(key);
+        } else {
+            self.unmatched
+                .extend(joins::references(event).map(|(kind, id)| (kind, id.to_owned())));
         }
-        if target.is_none()
-            && let Some(reference) = &reference
-        {
-            self.unmatched.insert(reference.clone());
+        if let Some(key) = joins::anchor(event) {
+            self.rebuild |= self.unmatched.contains(&(key.0, key.1.to_owned()));
+            self.rebuild |= self.anchors.insert(0, key, position, event);
         }
-        let anchor = match event_type {
-            "tool_call" => Some(format!("tool:{}", view::string(event, "tool_call_id"))),
-            "system_message" if view::string(event, "kind") == "shell_input" => Some(format!(
-                "shell:{}",
-                event["meta"]["uuid"].as_str().unwrap_or("")
-            )),
-            "system_message" if row.as_ref().is_some_and(|row| row.command.is_some()) => Some(
-                format!("command:{}", event["meta"]["uuid"].as_str().unwrap_or("")),
-            ),
-            _ => None,
-        };
-        if let Some(anchor) = anchor {
-            if self.unmatched.contains(&anchor) {
-                self.rebuild = true;
-            }
-            let anchors = self.anchors.entry(anchor).or_default();
-            if !anchors.is_empty() {
-                self.rebuild = true;
-            }
-            anchors.push(position);
-        }
-        if crate::view::builder::is_tool_event(event_type) {
+        if joins::is_tool_event(kind) {
             self.saw_tool = true;
         }
-        if event_type == "turn_ended" {
+        if matches!(kind, Event::TurnEnded { .. }) {
             self.rebuild = true;
             self.scope_start = position;
             self.saw_tool = false;
@@ -310,9 +245,9 @@ impl ReaderRows {
             self.unmatched.clear();
             self.shell_outputs.clear();
         }
-        if matches!(view::string(event, "kind"), "skill_body" | "injected")
+        if matches!(kind.system_kind(), "skill_body" | "injected")
             && target.is_some_and(|key| {
-                view::string(&self.records[&key].event, "type") == "system_message"
+                matches!(self.records[&key].event.event, Event::SystemMessage { .. })
             })
         {
             self.context.1 = true;
@@ -320,7 +255,7 @@ impl ReaderRows {
         // A checklist hides the older ones and replays task changes over every record, and a
         // task's id arrives with its call's result, so each of them needs a full build to make the
         // live rows equal to the stored rows.
-        let is_todo_list = |row: &Row| row.kind == view::RowKind::TodoList;
+        let is_todo_list = |row: &Row| row.kind() == view::RowKind::TodoList;
         if row.as_ref().is_some_and(is_todo_list)
             || target
                 .and_then(|key| view::row(&self.records[&key]))
@@ -334,29 +269,25 @@ impl ReaderRows {
             return;
         }
         if let Some(target) = target.and_then(|key| self.record_chunks.get(&key).copied()) {
-            self.chunks.get_mut(&target).unwrap().records.push(position);
-            self.record_chunks.insert(position, target);
-            self.dirty.insert(target);
+            self.add_to_chunk(target, position);
             self.last_prose = None;
             return;
         }
         let Some(row) = row else {
-            if matches!(event_type, "turn_started" | "page")
+            if matches!(kind, Event::TurnStarted | Event::Page)
                 && let Some((&id, _)) = self.chunks.last_key_value()
             {
-                self.chunks.get_mut(&id).unwrap().records.push(position);
-                self.record_chunks.insert(position, id);
-                self.dirty.insert(id);
+                self.add_to_chunk(id, position);
             }
             return;
         };
-        let step =
-            crate::view::is_step(&row) || (event_type == "tool_call" && !row.kind.is_checklist());
+        let step = crate::view::is_step(&row)
+            || (matches!(kind, Event::ToolCall(_)) && !row.kind().is_checklist());
         let prose = matches!(
-            row.kind,
+            row.kind(),
             view::RowKind::User | view::RowKind::Assistant | view::RowKind::Thought
         )
-        .then(|| (row.kind, row.id.clone()));
+        .then(|| (row.kind(), row.id.clone()));
         let merges = prose.is_some() && self.last_prose == prose;
         let new_chunk = self.chunks.is_empty()
             || (!merges
@@ -376,10 +307,10 @@ impl ReaderRows {
             );
             self.tail_steps = 0;
         }
-        let id = *self.chunks.last_key_value().unwrap().0;
-        self.chunks.get_mut(&id).unwrap().records.push(position);
-        self.record_chunks.insert(position, id);
-        self.dirty.insert(id);
+        let Some((&id, _)) = self.chunks.last_key_value() else {
+            unreachable!("a live row requires a chunk");
+        };
+        self.add_to_chunk(id, position);
         if step {
             if !merges {
                 self.tail_steps += 1;
@@ -388,5 +319,13 @@ impl ReaderRows {
             self.tail_steps = 0;
         }
         self.last_prose = prose;
+    }
+    fn add_to_chunk(&mut self, id: usize, position: Position) {
+        let Some(chunk) = self.chunks.get_mut(&id) else {
+            unreachable!("live record references a missing chunk");
+        };
+        chunk.records.push(position);
+        self.record_chunks.insert(position, id);
+        self.dirty.insert(id);
     }
 }

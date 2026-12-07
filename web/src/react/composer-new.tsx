@@ -8,18 +8,19 @@ import { LoaderCircleIcon } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import type { App } from "../core/app";
 import { cliName, levelWord, profileRun, sameRun, sendKeyOf, type Run } from "../core/composer";
-import { type Profile } from "../core/lifecycle";
-import { DEFAULT_ROLE, defaultPlace, defaultRun, type ComposerRun, placeLabel, placeReady, defaultTarget, targets, type Place, type Target } from "../core/new-chat";
+import { type Profile } from "../core/settings-types";
+import { DEFAULT_ROLE, defaultRun, type ComposerRun } from "../core/new-chat";
+import { defaultPlace, placeLabel, placeReady, defaultTarget, targets, type Place, type Target } from "../core/new-chat-places";
 import { Button } from "../components/ui/button";
 import { Kbd } from "../components/ui/kbd";
-import { hasPendingImage, imagePaths } from "../core/images";
+import { hasPendingImage } from "../core/images";
 import { pick, toSend, type MenuRow } from "../core/slash";
-import { dragOverFiles, dropImage, pasteImage, type Draft } from "./composer-image";
+import type { Draft } from "../core/images";
 import { Chip, ProjectMenu, RunMenu } from "./composer-new-parts";
 import { CliMark } from "./cli-mark";
 import { PreviewCard, usePreview } from "./composer-new-preview";
-import { ImageThumbs } from "./images";
-import { message } from "./lifecycle-shared";
+import { PromptBox, PromptImages } from "./prompt-box";
+import { message } from "../core/app-types";
 import { PlacePanel } from "./place-lists";
 import { PRESSED_PILL, runModel } from "./run-picker";
 import { SlashMenu } from "./slash-menu";
@@ -35,8 +36,8 @@ export function useNewChat<T>(app: App, read: () => T): T {
 export function ComposerPage({ app }: { app: App }) {
   const composer = useNewChat(app, () => app.newChat.composing());
   const unsent = useNewChat(app, () => app.newChat.state.unsent);
-  const tree = useSyncExternalStore(app.subscribe, () => app.view.tree);
-  const workspace = useSyncExternalStore(app.subscribe, () => app.view.workspace);
+  const tree = useSyncExternalStore(app.subscribe, () => app.state.tree);
+  const workspace = useSyncExternalStore(app.subscribe, () => app.state.workspace);
   const list = targets(tree, composer?.cwd ?? workspace);
   const target = (composer && list.find((t) => t.cwd === composer.cwd)) || defaultTarget(list, tree, workspace);
   if (!target) return null;
@@ -46,7 +47,7 @@ export function ComposerPage({ app }: { app: App }) {
 /** The overlay over an open chat, while ⌘N or a "+" has it open. */
 export function ComposerOverlay({ app }: { app: App }) {
   const composer = useNewChat(app, () => app.newChat.composing());
-  const tree = useSyncExternalStore(app.subscribe, () => app.view.tree);
+  const tree = useSyncExternalStore(app.subscribe, () => app.state.tree);
   if (!composer) return null;
   const target = targets(tree, composer.cwd).find((t) => t.cwd === composer.cwd) ?? null;
   if (!target) return null;
@@ -89,7 +90,7 @@ function Overlay({ app, target, place, text, run }: { app: App; target: Target; 
 type Menu = "project" | "place" | "run" | null;
 
 function NewChatComposer({ app, initial, place: firstPlace, text: firstText, run: firstRun, focus, overlay = false }: { app: App; initial: Target; place: Place; text: string; run: ComposerRun | null; focus: boolean; overlay?: boolean }) {
-  const tree = useSyncExternalStore(app.subscribe, () => app.view.tree);
+  const tree = useSyncExternalStore(app.subscribe, () => app.state.tree);
   const [cwd, setCwd] = useState(initial.cwd);
   const list = targets(tree, cwd);
   const target = list.find((t) => t.cwd === cwd) ?? initial;
@@ -126,7 +127,7 @@ function NewChatComposer({ app, initial, place: firstPlace, text: firstText, run
 
   const profile = Array.isArray(profiles) ? (profiles.find((p) => p.name === role) ?? profiles[0]) : undefined;
   const base = profileRun(profile);
-  const appDefault = explicitProfile ? null : defaultRun(app.view.tree?.prefs);
+  const appDefault = explicitProfile ? null : defaultRun(app.state.tree?.prefs);
   const shown = run ?? appDefault ?? base;
   // The run on screen now, for a step that ends after an await.
   const shownNow = useRef(shown);
@@ -237,7 +238,6 @@ function NewChatComposer({ app, initial, place: firstPlace, text: firstText, run
 
   // The prompt's own keys, before the composer's: the open `/` menu, then the project arrows.
   const onPromptKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.nativeEvent.isComposing) return;
     const plain = !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey;
     const arrow = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
     const command = e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey;
@@ -248,7 +248,7 @@ function NewChatComposer({ app, initial, place: firstPlace, text: firstText, run
     } else if (slash.row && e.key === "Enter" && plain) {
       insert(slash.row);
       done = true;
-    } else if (e.key === "Enter" && plain && sendKeyOf(app.view.tree?.prefs) === "return") {
+    } else if (e.key === "Enter" && plain && sendKeyOf(app.state.tree?.prefs) === "return") {
       // In Return mode a bare Return starts the chat; ⇧Return adds a line, and ⌘Return starts it from anywhere.
       void send();
       done = true;
@@ -286,30 +286,21 @@ function NewChatComposer({ app, initial, place: firstPlace, text: firstText, run
       <h1 className="text-center font-display text-display font-normal">What should we work on?</h1>
       <div className="grid min-w-0 gap-3">
         <div className="grid gap-2 rounded-2xl border border-border bg-surface p-3 has-[textarea:focus-visible]:ring-2 has-[textarea:focus-visible]:ring-ring">
-          <ImageThumbs paths={imagePaths(text)} load={app.imageUrl} remove={(path) => prompt.change(text.split(path).join("").replace(/  +/g, " "))} />
+          <PromptImages app={app} text={text} change={prompt.change} />
           <div className="relative grid">
-            <textarea
+            <PromptBox app={app} draft={imageDraft} slash={slash}
               ref={box}
               rows={overlay ? 4 : 5}
               data-testid="new-chat-prompt"
               aria-label="First prompt"
               placeholder="Describe the task…"
               className="min-h-[96px] w-full resize-none bg-transparent text-md outline-none"
-              aria-autocomplete="list"
-              aria-controls={slash.open ? slash.listId : undefined}
-              aria-activedescendant={slash.open && slash.rows.length ? `${slash.listId}-${slash.current}` : undefined}
               value={text}
               onChange={(e) => {
                 prompt.change(e.target.value);
                 slash.setCaret(e.target.selectionStart);
               }}
-              onSelect={(e) => slash.setCaret(e.currentTarget.selectionStart)}
-              onFocus={() => slash.setFocused(true)}
-              onBlur={() => slash.setFocused(false)}
               onKeyDown={onPromptKey}
-              onPaste={(e) => pasteImage(e, app, imageDraft)}
-              onDragOver={dragOverFiles}
-              onDrop={(e) => dropImage(e, app, imageDraft)}
             />
             {/* Under the box, because the overlay sits near the window's top. */}
             {slash.open && slash.menu && <SlashMenu id={slash.listId} menu={slash.menu} rows={slash.rows} current={slash.current} list={slash.shownList} below select={slash.setSelected} choose={insert} />}

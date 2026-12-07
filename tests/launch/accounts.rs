@@ -234,12 +234,12 @@ fn an_auto_launch_warns_when_a_trust_file_cannot_be_edited_and_a_named_one_stops
 #[test]
 fn roles_check_uses_fable_models_and_reads_native_accounts_once_per_provider() {
     let (home, session, cwd) = account_launch_fixture("fable-role-fallback");
-    std::fs::create_dir_all(home.join(".config/agent-routing")).unwrap();
+    std::fs::create_dir_all(home.join(".swarm")).unwrap();
     std::fs::write(
-        home.join(".config/agent-routing/roles.json"),
-        r#"{"routes":{"review.scope":["claude-fable","claude-sonnet"]},"runners":{
-            "claude-fable":{"provider":"claude","model":"fable","effort":"high"},
-            "claude-sonnet":{"provider":"claude","model":"sonnet","effort":"high"}}}"#,
+        home.join(".swarm/profiles.json"),
+        r#"{"version":1,"profiles":[
+            {"name":"chat","runners":[{"provider":"claude","model":"opus","effort":"high"}]},
+            {"name":"review.scope","runners":[{"provider":"claude","model":"fable","effort":"high"},{"provider":"claude","model":"sonnet","effort":"high"}]}]}"#,
     )
     .unwrap();
     fable_launch_cache(&home, 100, 100);

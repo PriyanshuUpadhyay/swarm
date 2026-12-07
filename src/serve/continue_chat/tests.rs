@@ -14,7 +14,7 @@ fn launch_fixture() -> Fixture {
 
 fn test_launch(fixture: &Fixture, session: &str) -> std::process::Command {
     let home = fixture.app.root.parent().unwrap();
-    let mut launch = std::process::Command::new(fixture.app.sources.worker_cli.as_ref().unwrap());
+    let mut launch = std::process::Command::new(real_cli());
     launch
         .env_clear()
         .env("HOME", home)
@@ -65,7 +65,6 @@ fn cli_default_launch_rejects_an_explicit_model() {
         "{}",
         String::from_utf8_lossy(&output.stdout)
     );
-    assert!(String::from_utf8_lossy(&output.stderr).contains("usage: swarm"));
 }
 
 #[tokio::test]
@@ -171,7 +170,7 @@ fn ended_file_carry() -> (Fixture, ContinueChat) {
 
     let body = ContinueChat {
         old_session: fixture.session.clone(),
-        provider: "codex".into(),
+        provider: Provider::Codex.into(),
         model: Some("gpt-5".into()),
         account: None,
         effort: None,
@@ -209,8 +208,8 @@ async fn file_carry_keeps_the_error_from_an_unreadable_older_log() {
 
         body.old_session = leaf;
         let err = prepare_ended_file(&fixture, &body).await.unwrap_err();
-        assert_eq!(err.0, StatusCode::CONFLICT);
-        assert_eq!(err.1.0["error"], expected);
+        assert_eq!(err.status, StatusCode::CONFLICT);
+        assert_eq!(err.body.0["error"], expected);
         assert!(!fixture.app.root.join("handoffs").exists());
     }
 }
@@ -224,8 +223,8 @@ async fn idle_guard_reports_a_stored_log_read_failure() {
     let err = require_idle(&fixture.app, &fixture.session, &chair)
         .await
         .unwrap_err();
-    assert_eq!(err.0, StatusCode::NOT_FOUND);
-    assert_eq!(err.1.0["error"], "transcript log unavailable");
+    assert_eq!(err.status, StatusCode::NOT_FOUND);
+    assert_eq!(err.body.0["error"], "transcript log unavailable");
 }
 
 #[tokio::test]

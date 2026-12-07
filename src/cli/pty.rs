@@ -114,70 +114,81 @@ extern "C" fn copy_size(_: libc::c_int) {
     }
 }
 
+/// Open both ends close-on-exec; an inherited master would keep a closed pane alive.
+pub(crate) fn open_pty(size: Option<&mut libc::winsize>) -> std::io::Result<(OwnedFd, OwnedFd)> {
+    let (mut master, mut slave) = (-1, -1);
+    // SAFETY: openpty writes two fds; the name pointer and termp may be null.
+    if unsafe {
+        libc::openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            size.map_or(std::ptr::null_mut(), |size| size),
+        )
+    } != 0
+    {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: both fds are open and owned here alone.
+    unsafe {
+        libc::fcntl(master, libc::F_SETFD, libc::FD_CLOEXEC);
+        libc::fcntl(slave, libc::F_SETFD, libc::FD_CLOEXEC);
+        Ok((OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)))
+    }
+}
+
+pub(crate) struct RawTerminal(libc::termios);
+
+impl Drop for RawTerminal {
+    fn drop(&mut self) {
+        // SAFETY: restores the stdin termios read before setting raw mode.
+        unsafe {
+            libc::tcsetattr(0, libc::TCSANOW, &self.0);
+        }
+    }
+}
+
+pub(crate) fn raw_terminal() -> Option<RawTerminal> {
+    let mut saved: libc::termios = unsafe { std::mem::zeroed() };
+    // SAFETY: tcgetattr fills a local termios; cfmakeraw and tcsetattr read it.
+    (unsafe { libc::tcgetattr(0, &mut saved) } == 0 && {
+        let mut attrs = saved;
+        unsafe { libc::cfmakeraw(&mut attrs) };
+        (unsafe { libc::tcsetattr(0, libc::TCSANOW, &attrs) }) == 0
+    })
+    .then(|| RawTerminal(saved))
+}
+
 /// Runs `command` on a new PTY and returns its exit code, 128 + its signal, or 127 when it
-/// cannot start. Bytes pass through unchanged in both directions. With `host`, it also hosts the
-/// chair's child agents until `command` exits.
-pub(crate) fn pty(command: &[String], host: bool) -> i32 {
+/// cannot start. Bytes pass through unchanged in both directions.
+pub(crate) fn pty(command: &[String]) -> i32 {
     let Some((program, args)) = command.split_first() else {
-        eprintln!("usage: swarm pty [--host] -- <cmd> [args...]");
+        eprintln!("usage: swarm pty -- <cmd> [args...]");
         return 2;
     };
-    let (mut master_fd, mut slave_fd) = (-1, -1);
     let mut size: libc::winsize = unsafe { std::mem::zeroed() };
     // SAFETY: TIOCGWINSZ writes a winsize; on a non-terminal stdin it fails and size stays zero,
     // which openpty treats as no size.
     let sized = unsafe { libc::ioctl(0, libc::TIOCGWINSZ, &mut size) } == 0;
-    // SAFETY: openpty writes two fds; the name pointer may be null, and termp is null for defaults.
-    if unsafe {
-        libc::openpty(
-            &mut master_fd,
-            &mut slave_fd,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            if sized {
-                &mut size
-            } else {
-                std::ptr::null_mut()
-            },
-        )
-    } != 0
-    {
-        eprintln!("swarm pty: openpty: {}", std::io::Error::last_os_error());
-        return 127;
-    }
-    // SAFETY: openpty succeeded, so both fds are open and owned here alone. openpty does not set
-    // close-on-exec, and a CLI that inherits its own master is never hung up when this process
-    // dies, so it would outlive its pane.
-    let (master, slave) = unsafe {
-        libc::fcntl(master_fd, libc::F_SETFD, libc::FD_CLOEXEC);
-        libc::fcntl(slave_fd, libc::F_SETFD, libc::FD_CLOEXEC);
-        (
-            OwnedFd::from_raw_fd(master_fd),
-            OwnedFd::from_raw_fd(slave_fd),
-        )
+    let (master, slave) = match open_pty(sized.then_some(&mut size)) {
+        Ok(pair) => pair,
+        Err(error) => {
+            eprintln!("swarm pty: openpty: {error}");
+            return 127;
+        }
     };
     let (Ok(input), Ok(output)) = (master.try_clone(), master.try_clone()) else {
         eprintln!("swarm pty: {}", std::io::Error::last_os_error());
         return 127;
     };
-    // Without a host the chair still runs, and its children open tmux panes as before.
-    let child_host = host
-        .then(|| {
-            super::pty_host::Host::start()
-                .inspect_err(|error| eprintln!("swarm pty: no child host: {error}"))
-                .ok()
-        })
-        .flatten();
     let stdio = || slave.try_clone().map(std::process::Stdio::from);
     let child = match (stdio(), stdio(), stdio()) {
         (Ok(stdin), Ok(stdout), Ok(stderr)) => {
             let mut child = std::process::Command::new(program);
             child.args(args).stdin(stdin).stdout(stdout).stderr(stderr);
-            // An inherited host is another chair's, so a chair with no host of its own drops it.
-            match &child_host {
-                Some(child_host) => child.env("SWARM_PTY_HOST", child_host.socket()),
-                None => child.env_remove("SWARM_PTY_HOST"),
-            };
+            // An inherited host belongs to another chair.
+            child.env_remove("SWARM_PTY_HOST");
             // SAFETY: the closure calls only setsid and ioctl, which are async-signal-safe.
             unsafe {
                 child.pre_exec(|| {
@@ -212,13 +223,7 @@ pub(crate) fn pty(command: &[String], host: bool) -> i32 {
         copy_size(0);
     }
     // Raw mode, so each key reaches the CLI as it is typed and Ctrl-C reaches it as a byte.
-    let mut saved: libc::termios = unsafe { std::mem::zeroed() };
-    // SAFETY: tcgetattr fills a local termios; cfmakeraw and tcsetattr read it.
-    let raw_mode = unsafe { libc::tcgetattr(0, &mut saved) } == 0 && {
-        let mut attrs = saved;
-        unsafe { libc::cfmakeraw(&mut attrs) };
-        (unsafe { libc::tcsetattr(0, libc::TCSANOW, &attrs) }) == 0
-    };
+    let raw = raw_terminal();
     std::thread::spawn(move || {
         let mut input = std::fs::File::from(input);
         let _ = std::io::copy(&mut std::io::stdin().lock(), &mut input);
@@ -267,12 +272,7 @@ pub(crate) fn pty(command: &[String], host: bool) -> i32 {
     let status = child.wait();
     // A process the CLI left behind can keep the terminal open, so the last output gets a moment.
     let _ = finished.recv_timeout(std::time::Duration::from_secs(1));
-    // Its children end with the chair (ADR 0126).
-    drop(child_host);
-    if raw_mode {
-        // SAFETY: restores the termios read above.
-        unsafe { libc::tcsetattr(0, libc::TCSANOW, &saved) };
-    }
+    drop(raw);
     match status {
         Ok(status) => status
             .code()

@@ -35,16 +35,20 @@ fn a_missing_listing_keeps_the_last_live_prompt_until_a_new_listing() {
         )
         .unwrap();
     swarm::store::set_pane(&connection, &fixture.session, "worker", "pane").unwrap();
-    swarm::store::set_provider(&connection, &fixture.session, "worker", "claude").unwrap();
+    swarm::store::set_provider(
+        &connection,
+        &fixture.session,
+        "worker",
+        swarm::providers::Provider::Claude,
+    )
+    .unwrap();
     let state_at = discovery::now();
     swarm::store::set_state(
         &connection,
         &fixture.session,
         "worker",
-        "working",
-        "hook",
-        None,
-        None,
+        &swarm::agent_state::AgentState::Working,
+        swarm::agent_state::Source::Hook,
         state_at,
     )
     .unwrap();
@@ -100,7 +104,13 @@ fn a_pi_listing_carries_its_screen_queue_and_a_missing_listing_keeps_it() {
         )
         .unwrap();
     swarm::store::set_pane(&connection, &fixture.session, "worker", "pane").unwrap();
-    swarm::store::set_provider(&connection, &fixture.session, "worker", "pi").unwrap();
+    swarm::store::set_provider(
+        &connection,
+        &fixture.session,
+        "worker",
+        swarm::providers::Provider::Pi,
+    )
+    .unwrap();
     let mut previous = BTreeMap::new();
     let listings = all_agent_listings(&mut connection, root, Duration::from_secs(30)).unwrap();
     let first = agent_snapshot(&connection, &listings, &mut previous);
@@ -117,10 +127,8 @@ fn a_pi_listing_carries_its_screen_queue_and_a_missing_listing_keeps_it() {
         &connection,
         &fixture.session,
         "worker",
-        "done",
-        "hook",
-        None,
-        None,
+        &swarm::agent_state::AgentState::DONE,
+        swarm::agent_state::Source::Hook,
         discovery::now() + 1,
     )
     .unwrap();
@@ -156,7 +164,13 @@ fn a_queued_message_carries_its_display_and_a_missing_listing_keeps_it() {
         )
         .unwrap();
     swarm::store::set_pane(&connection, &fixture.session, "worker", "pane").unwrap();
-    swarm::store::set_provider(&connection, &fixture.session, "worker", "pi").unwrap();
+    swarm::store::set_provider(
+        &connection,
+        &fixture.session,
+        "worker",
+        swarm::providers::Provider::Pi,
+    )
+    .unwrap();
     let mut previous = BTreeMap::new();
     let listings = all_agent_listings(&mut connection, root, Duration::from_secs(30)).unwrap();
     let first = agent_snapshot(&connection, &listings, &mut previous);
@@ -202,10 +216,11 @@ fn cached_waiting_worker() -> (Fixture, rusqlite::Connection, BTreeMap<String, V
         &connection,
         &fixture.session,
         "worker",
-        "blocked",
-        "hook",
-        Some("Choose"),
-        None,
+        &swarm::agent_state::AgentState::Waiting {
+            kind: None,
+            detail: Some("Choose".to_owned()),
+        },
+        swarm::agent_state::Source::Hook,
         100,
     )
     .unwrap();
@@ -244,10 +259,11 @@ fn a_missed_listing_keeps_hook_changes_and_drops_the_old_prompt() {
         &connection,
         &fixture.session,
         "worker",
-        "blocked",
-        "hook",
-        Some("New detail"),
-        Some("permission"),
+        &swarm::agent_state::AgentState::Waiting {
+            kind: Some(swarm::agent_state::WaitKind::Permission),
+            detail: Some("New detail".to_owned()),
+        },
+        swarm::agent_state::Source::Hook,
         200,
     )
     .unwrap();
@@ -262,8 +278,15 @@ fn a_missed_listing_keeps_hook_changes_and_drops_the_old_prompt() {
 
 fn set_worker_states(connection: &rusqlite::Connection, session: &str, states: &[(&str, i64)]) {
     for &(state, at) in states {
-        swarm::store::set_state(connection, session, "worker", state, "hook", None, None, at)
-            .unwrap();
+        swarm::store::set_state(
+            connection,
+            session,
+            "worker",
+            &swarm::agent_state::AgentState::from_sql(state, None, None).unwrap(),
+            swarm::agent_state::Source::Hook,
+            at,
+        )
+        .unwrap();
     }
 }
 
@@ -350,10 +373,8 @@ fn a_missed_listing_keeps_the_resolved_state_when_the_stored_timestamp_is_unchan
         &connection,
         &fixture.session,
         "worker",
-        "working",
-        "hook",
-        None,
-        None,
+        &swarm::agent_state::AgentState::Working,
+        swarm::agent_state::Source::Hook,
         100,
     )
     .unwrap();
@@ -401,10 +422,8 @@ fn an_answered_stored_state_drops_a_cached_prompt() {
         &connection,
         &fixture.session,
         "worker",
-        "working",
-        "hook",
-        None,
-        None,
+        &swarm::agent_state::AgentState::Working,
+        swarm::agent_state::Source::Hook,
         200,
     )
     .unwrap();

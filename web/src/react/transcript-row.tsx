@@ -2,8 +2,8 @@
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon, CircleStopIcon, CopyIcon, FileCodeIcon, GitBranchIcon, MailIcon, PencilIcon, XIcon } from "lucide-react";
 import { useState } from "react";
 import type { Row, TextPreview } from "../core/api";
-import type { FullText, Reader } from "../core/app";
-import { duration, imagesOf, isCliJoin, LIVE_THOUGHT, paintBodyOf, UNMAPPED, wordAt, type Line } from "../core/transcript";
+import type { FullText, Reader } from "../core/app-types";
+import { duration, isCliJoin, LIVE_THOUGHT, paintBodyOf, wordAt, type Line } from "../core/transcript";
 import { fold, type FoldLevel } from "../core/fold-display";
 import { Kbd } from "../components/ui/kbd";
 import { copyText } from "./copy";
@@ -93,7 +93,7 @@ function MessageCut({ line: { row }, cutState, match, thought }: Pick<Ctx, "line
 }
 
 function isQueued(row: Row): boolean {
-  return row.kind === "queued" || row.system_kind === "queued_prompt";
+  return row.kind === "queued" || row.queued_prompt === true;
 }
 
 // The level each reply is read at, by row id. Rows remount as the transcript scrolls, so a
@@ -132,55 +132,38 @@ function FoldableBody({ row }: { row: Row }) {
 function RowBody(ctx: Ctx) {
   const { app, line } = ctx;
   const { row } = line;
-  if (row.kind === "fold") return <FoldLine app={app} line={line} />;
-  if (row.kind === "todoList") return <TodoRow row={row} />;
-  if (row.kind === "proposedPlan") return <PlanRow row={row} />;
-  if (row.subagent) return <SubagentRow run={row.subagent} title={row.text} sourceSession={row.source_session} />;
-  if (row.kind === "model_change") return isCliJoin(row)
+  switch (row.kind) {
+    case "fold": return <FoldLine app={app} line={line} />;
+    case "todoList": return <TodoRow row={row} />;
+    case "proposedPlan": return <PlanRow row={row} />;
+    case "subagent":
+      if (row.subagent) return <SubagentRow run={row.subagent} title={row.text} sourceSession={row.source_session} />;
+      break;
+    case "model_change": return isCliJoin(row)
     ? <div className="divider" data-testid="model-change"><span className="min-w-0 text-center break-words">{row.text}</span></div>
     : <div className="quiet" data-testid="model-change">{row.text}</div>;
-  if (row.tool) return <ToolCard {...ctx} />;
-  if (row.kind === "divider")
+    case "divider":
     return (
       <div className="divider">
         <span>{row.text}</span>
         {row.detail && <span className="text-muted-foreground">{row.detail}</span>}
       </div>
     );
-  if (row.system_kind === UNMAPPED)
+    case "unmapped":
     return (
       <div className="quiet" data-testid="unmapped">
         <Disclosure app={app} line={line} title={row.text}>
           <div className="grid gap-1">
-            {(row.steps ?? []).map((step) => step.output && <OutputBox key={step.id} app={app} preview={step.output} full={ctx.full} title="Unmapped record" />)}
+            {row.steps?.map((step) => step.output && <OutputBox key={step.id} app={app} entry={step.patch?.[step.output.id]} preview={step.output} full={ctx.full} title="Unmapped record" />)}
           </div>
         </Disclosure>
       </div>
     );
-  if (row.system_kind === "swarm_ring")
-    return (
-      <div className="quiet">
-        <MailIcon className="size-3.5" /> New swarm message
-      </div>
-    );
-  // Every provider marks the cut as kind compaction; pi's row holds the whole summary, and Claude
-  // sends its summary as a separate compact_summary row.
-  if (row.system_kind === "compaction" || row.system_kind === "compact_summary")
-    return row.text.includes("\n") ? (
-      <Disclosure app={app} line={line} title={row.system_kind === "compaction" ? "Context compacted" : "Compaction summary"}>
-        <MdBody row={row} />
-      </Disclosure>
-    ) : (
-      <div className="quiet">Context compacted</div>
-    );
-  if (row.shell) return <ShellRow {...ctx} />;
-  if (row.command)
-    return (
-      <Bubble row={row}>
-        <CommandChip row={row} />
-      </Bubble>
-    );
-  if (row.kind === "user" || row.kind === "queued") {
+    case "shell":
+      if (row.shell) return <ShellRow {...ctx} />;
+      break;
+    case "user":
+    case "queued": {
     const composerId = ctx.composerId;
     return (
       <Bubble
@@ -190,11 +173,13 @@ function RowBody(ctx: Ctx) {
         branch={row.kind === "user" && app.branch && (row.source_session ? app.canBranchFrom?.(row.source_session) : ctx.branches) ? () => app.branch?.(row.id) : undefined}
       >
         <MessageCut {...ctx} />
-        <ImageThumbs paths={imagesOf(row)} load={app.imageUrl} />
+        <ImageThumbs paths={row.images ?? []} load={app.imageUrl} />
       </Bubble>
     );
   }
-  if (row.ends_turn) {
+    case "notice":
+    case "result": {
+    if (row.turn !== "ends") break;
     const interrupted = row.kind === "notice" || row.text === "aborted";
     const title = row.kind === "notice" ? "Interrupted by you" : interrupted ? "Turn interrupted" : "Turn finished";
     return (
@@ -204,7 +189,7 @@ function RowBody(ctx: Ctx) {
       </div>
     );
   }
-  if (row.kind === "assistant")
+    case "assistant":
     return (
       <div className="msg">
         <CopyMessage row={row} />
@@ -213,8 +198,6 @@ function RowBody(ctx: Ctx) {
         <FoldableBody row={row} />
       </div>
     );
-  const label = <div className="row-label">{LABEL[row.kind] ?? row.kind}</div>;
-  switch (row.kind) {
     case "thought":
       if (row.id === LIVE_THOUGHT) return (
         <div className="thought live-thought" data-testid="thought-text">
@@ -231,14 +214,15 @@ function RowBody(ctx: Ctx) {
         </Disclosure>
       );
     case "diff":
-      return row.diff ? <DiffView app={app} diff={row.diff} full={ctx.full} /> : null;
+      return row.diff ? <DiffView app={app} entry={row.patch?.[row.diff.id]} diff={row.diff} full={ctx.full} /> : null;
     case "toolResult":
       return (
         <div className="grid gap-1">
-          <OutputBox app={app} preview={row.output ?? textPreview(row)} full={ctx.full} title={row.tool_status === "interrupted" ? "Interrupted tool result" : row.tool_status === "failed" ? "Failed tool result" : "Tool result"} />
+          <OutputBox app={app} entry={row.output && row.patch?.[row.output.id]} preview={row.output ?? textPreview(row)} full={ctx.full} title={row.status === "interrupted" ? "Interrupted tool result" : row.status === "failed" ? "Failed tool result" : "Tool result"} />
         </div>
       );
     case "toolUse":
+      if (row.tool) return <ToolCard {...ctx} />;
       return (
         <Disclosure app={app} line={line} title={row.text} mono>
           <pre className="plain">{row.detail}</pre>
@@ -253,21 +237,43 @@ function RowBody(ctx: Ctx) {
         </div>
       );
     case "system":
+      if (row.system_kind === "swarm_ring")
+    return (
+      <div className="quiet">
+        <MailIcon className="size-3.5" /> New swarm message
+      </div>
+    );
+  // Every provider marks the cut as kind compaction; pi's row holds the whole summary, and Claude
+  // sends its summary as a separate compact_summary row.
+  if (row.system_kind === "compaction" || row.system_kind === "compact_summary")
+    return row.text.includes("\n") ? (
+      <Disclosure app={app} line={line} title={row.system_kind === "compaction" ? "Context compacted" : "Compaction summary"}>
+        <MdBody row={row} />
+      </Disclosure>
+    ) : (
+      <div className="quiet">Context compacted</div>
+    );
+      if (row.command)
+    return (
+      <Bubble row={row}>
+        <CommandChip row={row} />
+      </Bubble>
+    );
       if (row.text.split("\n", 4).length > 3)
         return (
           <Disclosure app={app} line={line} title={row.text.slice(0, row.text.indexOf("\n"))} mono>
             <pre className="plain">{row.output?.text ?? row.text}</pre>
           </Disclosure>
         );
-    // falls through
-    default:
-      return (
-        <div className="grid gap-0.5">
-          {label}
-          <div className="whitespace-pre-wrap text-muted-foreground">{row.text}</div>
-        </div>
-      );
+      break;
   }
+  const label = <div className="row-label">{LABEL[row.kind] ?? row.kind}</div>;
+  return (
+    <div className="grid gap-0.5">
+      {label}
+      <div className="whitespace-pre-wrap text-muted-foreground">{row.text}</div>
+    </div>
+  );
 }
 
 /** A row with only text: its own preview, so Show full output still works without a server id. */

@@ -2,7 +2,7 @@
 use super::*;
 
 /// The command a provider hook runs to report agent state (ADR 0021).
-pub fn state_hook_command(provider: &str) -> Result<String, String> {
+pub fn state_hook_command(provider: Provider) -> Result<String, String> {
     Ok(format!("{} hook {provider}", quoted_exe()?))
 }
 
@@ -17,7 +17,7 @@ pub fn hook_args(
     match provider {
         Provider::Claude => {
             let handler = |command: String| serde_json::json!({"hooks": [{"type": "command", "command": command, "timeout": STATE_HOOK_TIMEOUT}]});
-            let state = state_hook_command(provider.id())?;
+            let state = state_hook_command(provider)?;
             let mut hooks = serde_json::Map::new();
             for event in CLAUDE_STATE_EVENTS {
                 let mut group = handler(state.clone());
@@ -30,7 +30,7 @@ pub fn hook_args(
             // also records its new session id.
             let mut start = vec![handler(state)];
             if agent_id == "orchestrator" {
-                start.insert(0, handler(chair_hook_command(provider.id())?));
+                start.insert(0, handler(chair_hook_command(provider)?));
             }
             hooks.insert("SessionStart".into(), start.into());
             Ok(vec![
@@ -158,7 +158,7 @@ pub fn agy_guard_present(path: &std::path::Path) -> bool {
 }
 
 /// Whether a Claude `settings.json` or a Codex `hooks.json` runs swarm's guard command anywhere.
-pub fn guard_registered(path: &std::path::Path, provider: &str) -> bool {
+pub fn guard_registered(path: &std::path::Path, provider: Provider) -> bool {
     read_json_object(path).is_ok_and(|(_, value)| {
         crate::guard::EVENTS.iter().any(|event| {
             value["hooks"][event].as_array().is_some_and(|groups| {
@@ -172,11 +172,11 @@ pub fn guard_registered(path: &std::path::Path, provider: &str) -> bool {
 
 /// The command a guard registration runs. It is `swarm` on PATH, not a session's link, because
 /// a chair that the owner started by hand has no swarm session (ADR 0040).
-pub fn guard_command(provider: &str, event: &str) -> String {
+pub fn guard_command(provider: Provider, event: &str) -> String {
     format!("swarm guard {provider} {event}")
 }
 
-fn guard_handler(provider: &str, event: &str) -> serde_json::Value {
+fn guard_handler(provider: Provider, event: &str) -> serde_json::Value {
     serde_json::json!({"type": "command", "command": guard_command(provider, event), "timeout": crate::guard::REGISTRATION_TIMEOUT})
 }
 
@@ -191,7 +191,7 @@ fn agy_guard_group() -> serde_json::Value {
         .iter()
         .map(|event| {
             let group =
-                serde_json::json!([{"matcher": "*", "hooks": [guard_handler("agy", event)]}]);
+                serde_json::json!([{"matcher": "*", "hooks": [guard_handler(Provider::Agy, event)]}]);
             (event.to_string(), group)
         })
         .collect();
@@ -201,7 +201,7 @@ fn agy_guard_group() -> serde_json::Value {
 /// The plan for the guard registration in a Claude `settings.json` or a Codex `hooks.json`, which
 /// share one shape. A group with no matcher is added to each guard event that has no handler
 /// running swarm's guard command; every other group stays as it is.
-pub fn guard_hooks_plan(path: &std::path::Path, provider: &str) -> Result<FilePlan, String> {
+pub fn guard_hooks_plan(path: &std::path::Path, provider: Provider) -> Result<FilePlan, String> {
     let (before, mut value) = read_json_object(path)?;
     let file = path.display().to_string();
     let had_hooks = value.get("hooks").is_some();
@@ -282,10 +282,10 @@ pub fn guard_hooks_plan(path: &std::path::Path, provider: &str) -> Result<FilePl
 /// The group that `guard_hooks_plan` adds to `event` in a Claude `settings.json` or a Codex
 /// `hooks.json`. A Codex group must stay last, because Codex keys hook trust by place: groups
 /// after it would move when it goes and lose their trust.
-pub fn guard_group_edit(path: &std::path::Path, provider: &str, event: &str) -> Edit {
+pub fn guard_group_edit(path: &std::path::Path, provider: Provider, event: &str) -> Edit {
     let group = serde_json::json!({"hooks": [guard_handler(provider, event)]});
     Edit {
-        last: provider == "codex",
+        last: provider == Provider::Codex,
         ..Edit::new(
             Writer::HooksGuard,
             path,

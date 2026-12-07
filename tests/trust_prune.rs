@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+mod common;
+
+use common::{Home, cli::swarm_command};
+use std::path::Path;
 use swarm::{bus, managed};
 
 // Keep subprocess cases apart from direct zero-wait lock checks, so they do not depend on
@@ -6,7 +9,7 @@ use swarm::{bus, managed};
 static FIXTURE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 struct Fixture {
-    home: PathBuf,
+    home: Home,
     store: rusqlite::Connection,
     _guard: std::sync::MutexGuard<'static, ()>,
 }
@@ -16,10 +19,7 @@ impl Fixture {
         let guard = FIXTURE_LOCK
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let home = std::env::temp_dir().join(format!("swarm-trust-prune-{}", uuid::Uuid::now_v7()));
-        std::fs::create_dir_all(home.join(".swarm")).unwrap();
-        let home = std::fs::canonicalize(home).unwrap();
-        std::fs::write(home.join(".swarm/swarm-home"), "swarm\n").unwrap();
+        let home = Home::marked("trust-prune");
         let store = swarm::store::open(&home.join(".swarm/swarm.db")).unwrap();
         std::fs::write(
             home.join(".swarm/trust-prune-version"),
@@ -61,12 +61,6 @@ impl Fixture {
             .into_iter()
             .map(|entry| entry.state)
             .collect()
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.home);
     }
 }
 
@@ -190,13 +184,9 @@ fn claude_revert_restores_the_value_before_swarm_trusted_it() {
 }
 
 fn cli(fixture: &Fixture, args: &[&str]) -> std::process::Output {
-    std::process::Command::new(env!("CARGO_BIN_EXE_swarm"))
-        .env_clear()
-        .env("HOME", &fixture.home)
-        .env("SWARM_HOME", &fixture.home)
+    swarm_command(&fixture.home, args)
         .env("PATH", "/usr/bin:/bin")
         .current_dir(&fixture.home)
-        .args(args)
         .output()
         .unwrap()
 }

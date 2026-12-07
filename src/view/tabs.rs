@@ -5,63 +5,6 @@ use std::collections::{BTreeMap, BTreeSet};
 #[serde(default)]
 pub struct TabStrip {
     pub open: Vec<String>,
-    pub groups: Vec<TabGroup>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TabGroup {
-    pub id: String,
-    pub name: String,
-    #[serde(deserialize_with = "color")]
-    pub color: String,
-    #[serde(default)]
-    pub members: Vec<String>,
-    #[serde(default)]
-    pub folded: bool,
-}
-
-fn color<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<String, D::Error> {
-    let value = String::deserialize(decoder)?;
-    Ok(if valid_color(&value) {
-        value
-    } else {
-        "grey".into()
-    })
-}
-
-pub fn valid_color(color: &str) -> bool {
-    matches!(
-        color,
-        "grey" | "blue" | "green" | "yellow" | "orange" | "red" | "purple" | "pink"
-    )
-}
-
-#[derive(Clone, Debug)]
-pub enum Grouping {
-    New {
-        id: String,
-        name: String,
-        color: String,
-        tab: String,
-    },
-    Add {
-        tab: String,
-        group: String,
-    },
-    Remove(String),
-    Rename {
-        group: String,
-        name: String,
-    },
-    Color {
-        group: String,
-        color: String,
-    },
-    Fold {
-        group: String,
-        folded: bool,
-    },
-    Delete(String),
 }
 
 impl TabStrip {
@@ -95,18 +38,7 @@ impl TabStrip {
         if index >= self.open.len() || source == index {
             return self.clone();
         }
-        let target_group = self
-            .groups
-            .iter()
-            .find(|g| g.members.contains(&self.open[index]))
-            .map(|g| g.id.clone());
         let mut strip = self.clone();
-        for group in &mut strip.groups {
-            group.members.retain(|k| k != key);
-            if Some(&group.id) == target_group.as_ref() {
-                group.members.push(key.into());
-            }
-        }
         strip.open.remove(source);
         strip.open.insert(index, key.into());
         strip.pruned(&self.open.iter().cloned().collect())
@@ -117,47 +49,11 @@ impl TabStrip {
         pending: &BTreeSet<String>,
     ) -> BTreeMap<String, (Option<String>, Option<String>)> {
         let keys: Vec<_> = self.open.iter().filter(|k| !pending.contains(*k)).collect();
-        let mut groups = BTreeMap::new();
-        for group in &self.groups {
-            for key in &group.members {
-                groups.entry(key).or_insert(&group.id);
-            }
-        }
-        let mut bounds: BTreeMap<&String, (usize, usize)> = BTreeMap::new();
-        for (i, key) in keys.iter().enumerate() {
-            if let Some(group) = groups.get(key) {
-                bounds
-                    .entry(group)
-                    .and_modify(|b| b.1 = i)
-                    .or_insert((i, i));
-            }
-        }
         keys.iter()
             .enumerate()
             .map(|(i, key)| {
-                let (left, right) = if let Some(range) = groups.get(key).and_then(|g| bounds.get(g))
-                {
-                    (
-                        (i > range.0).then(|| (*keys[i - 1]).clone()),
-                        (i < range.1).then(|| (*keys[i + 1]).clone()),
-                    )
-                } else {
-                    let left = (i > 0).then(|| {
-                        let start = groups
-                            .get(&keys[i - 1])
-                            .and_then(|g| bounds.get(g))
-                            .map_or(i - 1, |b| b.0);
-                        (*keys[start]).clone()
-                    });
-                    let right = (i + 1 < keys.len()).then(|| {
-                        let end = groups
-                            .get(&keys[i + 1])
-                            .and_then(|g| bounds.get(g))
-                            .map_or(i + 1, |b| b.1);
-                        (*keys[end]).clone()
-                    });
-                    (left, right)
-                };
+                let left = (i > 0).then(|| keys[i - 1].clone());
+                let right = keys.get(i + 1).map(|key| (*key).clone());
                 ((*key).clone(), (left, right))
             })
             .collect()
@@ -185,114 +81,7 @@ impl TabStrip {
         strip
             .open
             .retain(|k| listed.contains(k) && seen.insert(k.clone()));
-        let mut grouped = BTreeSet::new();
-        strip.groups = self
-            .groups
-            .iter()
-            .filter_map(|group| {
-                let mut group = group.clone();
-                group.members = strip
-                    .open
-                    .iter()
-                    .filter(|k| group.members.contains(k) && grouped.insert((*k).clone()))
-                    .cloned()
-                    .collect();
-                (!group.members.is_empty()).then_some(group)
-            })
-            .collect();
-        let mut emitted = BTreeSet::new();
-        strip.open = strip
-            .open
-            .iter()
-            .flat_map(
-                |key| match strip.groups.iter().find(|g| g.members.contains(key)) {
-                    Some(group) if emitted.insert(group.id.clone()) => group.members.clone(),
-                    Some(_) => Vec::new(),
-                    None => vec![key.clone()],
-                },
-            )
-            .collect();
         strip
-    }
-
-    pub fn grouping(&self, action: Grouping) -> Self {
-        let mut strip = self.clone();
-        match action {
-            Grouping::New {
-                id,
-                name,
-                color,
-                tab,
-            } => {
-                let name = name.trim();
-                if name.is_empty()
-                    || !self.open.contains(&tab)
-                    || self.groups.iter().any(|g| g.id == id)
-                {
-                    return self.clone();
-                }
-                strip = strip.grouping(Grouping::Remove(tab.clone()));
-                strip.groups.push(TabGroup {
-                    id,
-                    name: name.into(),
-                    color,
-                    members: vec![tab],
-                    folded: false,
-                });
-            }
-            Grouping::Add { tab, group } => {
-                let Some(original) = self.groups.iter().find(|g| g.id == group) else {
-                    return self.clone();
-                };
-                if !self.open.contains(&tab) || original.members.contains(&tab) {
-                    return self.clone();
-                }
-                strip = strip.grouping(Grouping::Remove(tab.clone()));
-                let Some(last) = original.members.last() else {
-                    return self.clone();
-                };
-                strip.open.retain(|k| k != &tab);
-                let index = strip
-                    .open
-                    .iter()
-                    .position(|k| k == last)
-                    .map_or(strip.open.len(), |i| i + 1);
-                strip.open.insert(index, tab.clone());
-                strip
-                    .groups
-                    .iter_mut()
-                    .find(|g| g.id == group)
-                    .unwrap()
-                    .members
-                    .push(tab);
-            }
-            Grouping::Remove(key) => {
-                for group in &mut strip.groups {
-                    group.members.retain(|k| k != &key);
-                }
-            }
-            Grouping::Rename { group, name } => {
-                if !name.trim().is_empty()
-                    && let Some(g) = strip.groups.iter_mut().find(|g| g.id == group)
-                {
-                    g.name = name.trim().into();
-                }
-            }
-            Grouping::Color { group, color } => {
-                if valid_color(&color)
-                    && let Some(g) = strip.groups.iter_mut().find(|g| g.id == group)
-                {
-                    g.color = color;
-                }
-            }
-            Grouping::Fold { group, folded } => {
-                if let Some(g) = strip.groups.iter_mut().find(|g| g.id == group) {
-                    g.folded = folded;
-                }
-            }
-            Grouping::Delete(id) => strip.groups.retain(|g| g.id != id),
-        }
-        strip.pruned(&self.open.iter().cloned().collect())
     }
 
     pub fn selection_after_close<'a>(&'a self, history: &'a [String]) -> Option<&'a str> {
@@ -344,7 +133,6 @@ pub struct ChatTab {
     pub can_hide: bool,
     pub pending: Option<String>,
     pub fields: Vec<super::fields::FieldValue>,
-    pub group: Option<TabGroup>,
     pub children: Option<ChildCount>,
 }
 #[derive(Clone, Debug, Serialize)]
@@ -356,18 +144,11 @@ pub struct ChildCount {
     pub text: String,
 }
 #[derive(Clone, Debug, Serialize)]
-pub struct TabRun {
-    pub id: String,
-    pub group: Option<TabGroup>,
-    pub tabs: Vec<String>,
-}
-#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TabsView {
     pub workspace: String,
     pub tabs: Vec<ChatTab>,
     pub strip: TabStrip,
-    pub runs: Vec<TabRun>,
     pub history: Vec<String>,
     pub selected_chat: Option<String>,
     pub previous_recent: Option<String>,
@@ -423,7 +204,6 @@ pub fn view(
                 p.state.clone()
             }),
             fields: Vec::new(),
-            group: None,
             children: None,
         })
         .collect();
@@ -457,11 +237,6 @@ pub fn view(
                 cache.get(workspace),
             )
             .values(&owner.fields.tab),
-            group: strip
-                .groups
-                .iter()
-                .find(|g| g.members.contains(key))
-                .cloned(),
             children: (!children.is_empty()).then(|| ChildCount {
                 count: children.len(),
                 blocked: blocked.len(),
@@ -481,24 +256,6 @@ pub fn view(
             }),
         });
     }
-    let mut runs: Vec<TabRun> = Vec::new();
-    for tab in &tabs {
-        if let Some(group) = &tab.group
-            && let Some(last) = runs.last_mut()
-            && last.group.as_ref().is_some_and(|g| g.id == group.id)
-        {
-            last.tabs.push(tab.id.clone());
-            continue;
-        }
-        runs.push(TabRun {
-            id: tab
-                .group
-                .as_ref()
-                .map_or_else(|| format!("tab:{}", tab.id), |g| format!("group:{}", g.id)),
-            group: tab.group.clone(),
-            tabs: vec![tab.id.clone()],
-        });
-    }
     let selected = super::navigation::selected_chat(tree, owner, state, workspace);
     let current = selected.map(|c| c.key.as_str());
     let history = state
@@ -514,7 +271,6 @@ pub fn view(
         step_targets: strip.step_targets(&pending),
         selected_chat: selected.map(|c| c.id.clone()),
         tabs,
-        runs,
         strip,
         history,
     })

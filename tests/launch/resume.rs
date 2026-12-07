@@ -1,6 +1,7 @@
 // A chair resumed in its chat on a new run, and a new chair in an old chat (ADR 0110).
 
 use super::*;
+use swarm::providers::Provider;
 
 /// A model switch resumes the chair's own session on the new model and effort (ADR 0110).
 #[test]
@@ -128,7 +129,7 @@ fn a_new_agy_chair_forgets_the_old_conversation() {
         .to_string();
     {
         let connection = swarm::store::open(&home.join(".swarm/swarm.db")).unwrap();
-        swarm::store::set_chair_provider(&connection, &session, "agy").unwrap();
+        swarm::store::set_chair_provider(&connection, &session, Provider::Agy).unwrap();
         let old = "/h/.gemini/antigravity-cli/brain/90f7dfab-e45b-43ed-87d0-1b6497513ac7/x.jsonl";
         swarm::store::set_chair_log(&connection, &session, std::path::Path::new(old)).unwrap();
     }

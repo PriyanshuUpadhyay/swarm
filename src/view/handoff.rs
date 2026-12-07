@@ -3,16 +3,22 @@ use serde_json::Value;
 
 pub const REQUEST: &str = "Write a compact handoff summary for the next agent. Include the goal, decisions, work done, open tasks, and essential file paths. Do not start new work.";
 
-pub fn ready(session: &Value, provider: &str) -> bool {
-    session["chair_provider"] == provider && session["chair_id"].is_string()
+pub fn ready(session: &Value, provider: crate::providers::Provider) -> bool {
+    session["chair_provider"] == provider.id() && session["chair_id"].is_string()
 }
 
 /// An AGY chair learns its conversation id only from a turn's hook, so before the summary it is
 /// ready when `agents --json` reads its pane as idle at the prompt.
 pub fn agy_ready(agents: &Value) -> bool {
     agents["agents"].as_array().is_some_and(|list| {
-        list.iter()
-            .any(|a| a["id"] == "orchestrator" && a["alive"] == true && a["state"] == "done")
+        list.iter().any(|a| {
+            a["id"] == "orchestrator"
+                && a["alive"] == true
+                && matches!(
+                    crate::agent_state::AgentState::from_wire(&a["state"]),
+                    Some(crate::agent_state::AgentState::Done { .. })
+                )
+        })
     })
 }
 
@@ -21,15 +27,15 @@ pub fn summary_turn(rows: &[Row], baseline: usize) -> Option<Option<String>> {
     let added = rows.get(baseline..)?;
     let question = added
         .iter()
-        .position(|r| r.kind == RowKind::User && r.text.contains(REQUEST))?;
-    let end = question + added[question..].iter().position(|r| r.ends_turn)?;
-    if added[end].kind != RowKind::Result || added[end].text != "completed" {
+        .position(|r| r.kind() == RowKind::User && r.text.contains(REQUEST))?;
+    let end = question + added[question..].iter().position(|r| r.ends_turn())?;
+    if added[end].kind() != RowKind::Result || added[end].text != "completed" {
         return Some(None);
     }
     let answer = added[question..end]
         .iter()
         .rev()
-        .find(|r| r.kind == RowKind::Assistant)
+        .find(|r| r.kind() == RowKind::Assistant)
         .map_or("", |r| r.text.trim());
     Some((!answer.is_empty()).then(|| answer.chars().take(12_000).collect()))
 }
@@ -41,7 +47,7 @@ pub fn chat_text(rows: &[Row]) -> Option<String> {
 
     for row in rows {
         let body = row.text.trim();
-        match row.kind {
+        match row.kind() {
             RowKind::User => {
                 synthetic = body == REQUEST
                     || body.starts_with(SUMMARY_HEADING)

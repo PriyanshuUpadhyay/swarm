@@ -22,7 +22,7 @@ async fn menu_folder(app: &App, cwd: String) -> Result<String, ApiError> {
     }
 
     let app = app.clone();
-    tokio::task::spawn_blocking(move || {
+    blocking(move || {
         let target = chat_target(&app, &cwd, false)?;
         if target.worktree_only.is_some() {
             return Err(error(
@@ -32,8 +32,7 @@ async fn menu_folder(app: &App, cwd: String) -> Result<String, ApiError> {
         }
         Ok(cwd)
     })
-    .await
-    .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "cwd check failed"))?
+    .await?
 }
 
 /// `GET /api/chat/new-commands?cwd=&provider=`: the `/` menu rows that `provider` offers in
@@ -67,7 +66,5 @@ pub(in crate::serve) async fn new_chat_files(
     Query(query): Query<NewFilesQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let cwd = menu_folder(&app, query.cwd).await?;
-    tokio::task::spawn_blocking(move || Json(commands::folder_files(&cwd)))
-        .await
-        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "file list task failed"))
+    blocking(move || Json(commands::folder_files(&cwd))).await
 }

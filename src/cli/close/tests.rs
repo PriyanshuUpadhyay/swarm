@@ -9,7 +9,7 @@ fn a_wrap_up_reply_needs_every_heading() {
     let mut connection = swarm::store::open(std::path::Path::new(":memory:")).unwrap();
     let session = swarm::store::create_session(
         &connection,
-        "lane",
+        TalkMode::Lane,
         std::path::Path::new("/test"),
         None,
         None,
@@ -24,8 +24,16 @@ fn a_wrap_up_reply_needs_every_heading() {
 
     assert!(check(&connection, "a plain reply").is_ok());
     let send = |connection: &mut rusqlite::Connection, sender, recipient, kind| {
-        swarm::store::send_message(connection, &root, &session, sender, recipient, kind, "x")
-            .unwrap();
+        swarm::store::send_message(
+            connection,
+            &root,
+            &session,
+            sender,
+            recipient,
+            &Kind::parse(kind),
+            "x",
+        )
+        .unwrap();
     };
     send(&mut connection, ORCHESTRATOR, CODER, "wrap-up");
     let refused = check(&connection, &full.replace("## Why\n", "")).unwrap_err();
@@ -53,7 +61,8 @@ fn closing(name: &str) -> (std::path::PathBuf, rusqlite::Connection, String) {
     )
     .unwrap();
     let connection = swarm::store::open(&root.join("swarm.db")).unwrap();
-    let session = swarm::store::create_session(&connection, "lane", &root, None, None).unwrap();
+    let session =
+        swarm::store::create_session(&connection, TalkMode::Lane, &root, None, None).unwrap();
     swarm::store::add_agent(&connection, &session, ORCHESTRATOR, "orchestrator").unwrap();
     swarm::store::add_agent(&connection, &session, CODER, "coder").unwrap();
     swarm::store::set_pane(&connection, &session, ORCHESTRATOR, "%1").unwrap();
@@ -122,7 +131,7 @@ fn reply(root: &std::path::Path, session: &str, texts: Vec<String>) -> std::thre
                 &session,
                 CODER,
                 ORCHESTRATOR,
-                "summary",
+                &Kind::Summary,
                 &text,
             )
             .unwrap();

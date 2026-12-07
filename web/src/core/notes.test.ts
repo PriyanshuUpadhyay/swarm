@@ -72,13 +72,13 @@ describe("Notes.toBox", () => {
   it("puts the notes under the box's text, removes them and ends annotate mode", () => {
     store("");
     const { app } = harness();
-    app.setDraft("chat", "my own words");
+    app.composing.editDraft("chat", "my own words");
     app.notes.setMode(true);
     const added = app.notes.add("chat", { kind: "item", rowId: "a1", quote: "C · Margin notes" })!;
     app.notes.setText("chat", added.id, "Pick C");
 
     app.notes.toBox("chat", "append");
-    expect(app.draft("chat")).toBe("my own words\n\nNotes on your reply (1):\n\n1. > C · Margin notes\n\n   Pick C");
+    expect(app.composing.draft("chat")).toBe("my own words\n\nNotes on your reply (1):\n\n1. > C · Margin notes\n\n   Pick C");
     expect(app.notes.list("chat")).toEqual([]);
     expect(app.notes.annotating()).toBe(false);
   });

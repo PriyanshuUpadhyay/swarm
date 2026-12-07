@@ -68,9 +68,7 @@ pub(super) async fn chat_files(
     Query(query): Query<CommandsQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let (call, _) = action_target(&app, &query.session, &query.agent)?;
-    tokio::task::spawn_blocking(move || Json(folder_files(&call.cwd.to_string_lossy())))
-        .await
-        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "file list task failed"))
+    blocking(move || Json(folder_files(&call.cwd.to_string_lossy()))).await
 }
 
 /// The files git tracks or would add under `cwd`, at most `FILES_CAP`, as the `@` menu's reply.
@@ -134,7 +132,7 @@ pub(super) fn menu_entry(
         Ok(value) => (now + COMMANDS_RETRY, value),
         Err(err) => (
             now + COMMANDS_RETRY,
-            json!({"commands": [], "note": err.1.0["error"]}),
+            json!({"commands": [], "note": err.body.0["error"]}),
         ),
     }
 }

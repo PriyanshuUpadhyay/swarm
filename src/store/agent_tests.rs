@@ -12,7 +12,7 @@ mod tests {
         let connection = open(Path::new(":memory:")).unwrap();
         let session = create_session(
             &connection,
-            "lane",
+            TalkMode::Lane,
             Path::new("/w"),
             Some(("pi", "c1")),
             None,
@@ -27,7 +27,13 @@ mod tests {
         ] {
             add_agent(&connection, &session, id, "code").unwrap();
             if let Some(provider) = provider {
-                set_provider(&connection, &session, id, provider).unwrap();
+                set_provider(
+                    &connection,
+                    &session,
+                    id,
+                    crate::providers::Provider::parse(provider).unwrap(),
+                )
+                .unwrap();
             }
             if let Some(pane) = pane {
                 set_pane(&connection, &session, id, pane).unwrap();
@@ -39,10 +45,8 @@ mod tests {
                 &connection,
                 &session,
                 id,
-                "working",
-                "hook",
-                None,
-                None,
+                &crate::agent_state::AgentState::Working,
+                crate::agent_state::Source::Hook,
                 now,
             )
             .unwrap();
@@ -52,10 +56,8 @@ mod tests {
             &connection,
             &session,
             "c",
-            "working",
-            "hook",
-            None,
-            None,
+            &crate::agent_state::AgentState::Working,
+            crate::agent_state::Source::Hook,
             now - 601,
         )
         .unwrap();
@@ -63,31 +65,33 @@ mod tests {
             &connection,
             &session,
             "c",
-            "blocked",
-            "hook",
-            None,
-            Some("question"),
+            &crate::agent_state::AgentState::waiting(Some(crate::agent_state::WaitKind::Question)),
+            crate::agent_state::Source::Hook,
             now,
         )
         .unwrap();
         assert_eq!(
-            agents_by_provider(&running_agents(&connection).unwrap(), "blocked")
-                .into_iter()
-                .collect::<Vec<_>>(),
+            agents_by_provider(
+                &running_agents(&connection).unwrap(),
+                &crate::agent_state::AgentState::waiting(None)
+            )
+            .into_iter()
+            .collect::<Vec<_>>(),
             [("codex".to_string(), 1)]
         );
         set_state(
             &connection,
             &session,
             "c",
-            "working",
-            "hook",
-            None,
-            None,
+            &crate::agent_state::AgentState::Working,
+            crate::agent_state::Source::Hook,
             now - 601,
         )
         .unwrap();
-        let working = agents_by_provider(&running_agents(&connection).unwrap(), "working");
+        let working = agents_by_provider(
+            &running_agents(&connection).unwrap(),
+            &crate::agent_state::AgentState::Working,
+        );
         assert_eq!(
             working.into_iter().collect::<Vec<_>>(),
             [("claude".to_string(), 2), ("pi".to_string(), 1)]
@@ -96,10 +100,8 @@ mod tests {
             &connection,
             &session,
             "c",
-            "blocked",
-            "hook",
-            None,
-            Some("question"),
+            &crate::agent_state::AgentState::waiting(Some(crate::agent_state::WaitKind::Question)),
+            crate::agent_state::Source::Hook,
             // A wait sends no reports, so an old one still counts.
             now - 601,
         )
@@ -116,10 +118,8 @@ mod tests {
             &connection,
             &session,
             "a",
-            "working",
-            "hook",
-            None,
-            None,
+            &crate::agent_state::AgentState::Working,
+            crate::agent_state::Source::Hook,
             now - 10,
         )
         .unwrap();
@@ -131,7 +131,7 @@ mod tests {
                 .map(|agent| (
                     agent.id.as_str(),
                     agent.provider.as_str(),
-                    agent.state.as_str()
+                    agent.state.as_sql()
                 ))
                 .collect::<Vec<_>>(),
             [
@@ -160,16 +160,36 @@ mod tests {
     #[test]
     fn agent_ids_are_unique_per_session() {
         let connection = open(Path::new(":memory:")).unwrap();
-        let first = create_session(&connection, "lane", Path::new("/first"), None, None).unwrap();
-        let second = create_session(&connection, "lane", Path::new("/second"), None, None).unwrap();
+        let first =
+            create_session(&connection, TalkMode::Lane, Path::new("/first"), None, None).unwrap();
+        let second = create_session(
+            &connection,
+            TalkMode::Lane,
+            Path::new("/second"),
+            None,
+            None,
+        )
+        .unwrap();
         add_agent(&connection, &first, ORCHESTRATOR, "orchestrator").unwrap();
         add_agent(&connection, &second, ORCHESTRATOR, "orchestrator").unwrap();
         set_pane(&connection, &first, ORCHESTRATOR, "%1").unwrap();
         set_pane(&connection, &second, ORCHESTRATOR, "%2").unwrap();
-        set_provider(&connection, &second, ORCHESTRATOR, "codex").unwrap();
+        set_provider(
+            &connection,
+            &second,
+            ORCHESTRATOR,
+            crate::providers::Provider::Codex,
+        )
+        .unwrap();
         let second_agents = agents(&connection, &second).unwrap();
         let second_agent = &second_agents[0];
-        assert_eq!(second_agent.provider.as_deref(), Some("codex"));
+        assert_eq!(
+            second_agent
+                .provider
+                .as_ref()
+                .map(crate::providers::StoredProvider::as_str),
+            Some("codex")
+        );
         assert!(second_agent.created_at > 0);
         assert!(add_agent(&connection, &second, ORCHESTRATOR, "orchestrator").is_err());
         assert!(add_agent(&connection, "missing", "ghost", "coder").is_err());
@@ -192,18 +212,18 @@ mod tests {
         let mut connection = open(Path::new(":memory:")).unwrap();
         let older = create_session(
             &connection,
-            "lane",
+            TalkMode::Lane,
             Path::new("/older"),
             None,
-            Some("herdr"),
+            Some("tmux"),
         )
         .unwrap();
         let newer = create_session(
             &connection,
-            "lane",
+            TalkMode::Lane,
             Path::new("/newer"),
             None,
-            Some("herdr"),
+            Some("tmux"),
         )
         .unwrap();
         for session in [&older, &newer] {
@@ -230,13 +250,25 @@ mod tests {
     #[test]
     fn an_orchestrator_pane_moves_only_within_one_adapter() {
         let connection = open(Path::new(":memory:")).unwrap();
-        let tmux =
-            create_session(&connection, "lane", Path::new("/tmux"), None, Some("tmux")).unwrap();
-        let same =
-            create_session(&connection, "lane", Path::new("/same"), None, Some("tmux")).unwrap();
+        let tmux = create_session(
+            &connection,
+            TalkMode::Lane,
+            Path::new("/tmux"),
+            None,
+            Some("tmux"),
+        )
+        .unwrap();
+        let same = create_session(
+            &connection,
+            TalkMode::Lane,
+            Path::new("/same"),
+            None,
+            Some("tmux"),
+        )
+        .unwrap();
         let solo = create_session(
             &connection,
-            "lane",
+            TalkMode::Lane,
             Path::new("/solo"),
             None,
             Some("tmux-swarm"),
@@ -359,7 +391,16 @@ mod tests {
         assert!(!answered(&connection, SESSION, CODER).unwrap());
         let root = temp_root("summary");
         let send = |connection: &mut Connection, sender, recipient, kind| {
-            send_message(connection, &root, SESSION, sender, recipient, kind, "x").unwrap();
+            send_message(
+                connection,
+                &root,
+                SESSION,
+                sender,
+                recipient,
+                &Kind::parse(kind),
+                "x",
+            )
+            .unwrap();
         };
         send(&mut connection, CODER, ORCHESTRATOR, "summary");
         send(&mut connection, ORCHESTRATOR, CODER, "ask");

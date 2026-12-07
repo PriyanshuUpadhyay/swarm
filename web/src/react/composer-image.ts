@@ -1,3 +1,4 @@
+import { message } from "../core/app-types";
 import type { ClipboardEvent, DragEvent } from "react";
 import type { App } from "../core/app";
 import { insertPendingImage, finishPendingImage, type Draft } from "../core/images";
@@ -22,7 +23,7 @@ function attach(image: File, el: HTMLTextAreaElement, app: App, { read, change }
     (path) => change(finishPendingImage(read(), marker, path)),
     (err: unknown) => {
       change(finishPendingImage(read(), marker, ""));
-      app.notice(`Could not attach the image: ${err instanceof Error ? err.message : String(err)}`, true);
+      app.notice(`Could not attach the image: ${message(err)}`, true);
     },
   );
 }

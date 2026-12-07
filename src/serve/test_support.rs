@@ -6,7 +6,6 @@ pub(super) fn client(keys: &[(&str, u64)]) -> Client {
     Client {
         queue: VecDeque::new(),
         waker: None,
-        row_keys: HashSet::new(),
         keys: keys
             .iter()
             .map(|(key, from)| (key.to_string(), *from))
@@ -17,7 +16,7 @@ pub(super) fn client(keys: &[(&str, u64)]) -> Client {
 pub(super) fn new_test_session(db: &rusqlite::Connection, chair: Option<(&str, &str)>) -> String {
     swarm::store::create_session(
         db,
-        "lane",
+        swarm::message::TalkMode::Lane,
         Path::new(env!("CARGO_MANIFEST_DIR")),
         chair,
         Some("tmux-swarm"),
@@ -44,7 +43,7 @@ pub(super) struct Fixture {
 
 const WORKER_ENV: &str = "SWARM_TEST_WORKER";
 
-fn real_worker() -> &'static Path {
+pub(super) fn real_cli() -> &'static Path {
     static WORKER: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     WORKER.get_or_init(|| {
         let Some(path) = std::env::var_os(WORKER_ENV).map(PathBuf::from) else {
@@ -98,7 +97,7 @@ impl Fixture {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let chat = swarm::store::create_session(
             &swarm::store::open(&self.app.root.join("swarm.db")).unwrap(),
-            "lane",
+            swarm::message::TalkMode::Lane,
             &root.join("src"),
             Some(("claude", "inner")),
             Some("tmux-swarm"),
@@ -120,8 +119,7 @@ impl Fixture {
     pub(super) fn at(dir: PathBuf) -> Self {
         let root = dir.join("home/.swarm");
         std::fs::create_dir_all(&root).unwrap();
-        let worker = real_worker();
-        let executable = swarm::adapter::shell_line(&[worker.to_string_lossy().into_owned()]);
+        let executable = swarm::adapter::shell_line(&[real_cli().to_string_lossy().into_owned()]);
         std::fs::create_dir_all(root.join("adapters")).unwrap();
         // Adapter callbacks must run the CLI, not this unit test harness.
         std::fs::write(
@@ -146,11 +144,7 @@ impl Fixture {
         swarm::store::add_agent(&connection, &session, "worker", "chat").unwrap();
 
         let (actions, action_queue) = mpsc::channel(64);
-        let mut sources = source_backend::Sources::default();
-        sources.worker_cli = Some(worker.to_path_buf());
-
         let app = Arc::new(Server {
-            sources,
             root,
             flow_clock: None,
             flow_paperclip: Default::default(),
@@ -231,11 +225,6 @@ case "$1 $2" in
     '--digest f00d') echo 'swarm: ~/.claude/skills/x changed after the link plan; swarm leaves it' >&2; exit 1 ;;
     '--digest cafe') echo 'swarm: ~/.codex/config.toml changed while swarm edited it; run the command again' >&2; exit 1 ;;
   esac ;;
-  'import conductor') case "$3 $4" in
-    '--json ') printf '%s\n' '{{"digest":"ab12","chats":[],"skipped":[]}}' ;;
-    '--digest dead') echo 'swarm: Conductor or swarm changed after the plan; check the plan again' >&2; exit 1 ;;
-    '--digest beef') echo 'swarm: no Conductor database at /x' >&2; exit 1 ;;
-  esac ;;
   *) if [ "$1" = type ]; then cat > "$SWARM_HOME/text"; fi ;;
 esac
 "#)).unwrap();
@@ -251,12 +240,40 @@ pub(super) async fn call_action(
     route: &str,
     body: Value,
 ) -> Result<Json<Value>, ApiError> {
-    chat_action(
-        State(fixture.app.clone()),
-        route.parse().unwrap(),
-        Ok(Json(body)),
-    )
-    .await
+    post_route(&fixture.app, route, body).await
+}
+
+pub(super) async fn post_route(
+    app: &App,
+    route: &str,
+    body: Value,
+) -> Result<Json<Value>, ApiError> {
+    async fn send(
+        mut router: impl axum::ServiceExt<Request, Response = Response, Error = Infallible>,
+        request: Request,
+    ) -> Response {
+        router.call(request).await.unwrap()
+    }
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(route)
+        .header(header::HOST, format!("127.0.0.1:{}", app.port))
+        .header(header::AUTHORIZATION, format!("Bearer {}", app.token))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(HttpBody::from(body.to_string()))
+        .unwrap();
+    let response = send(router(app.clone()), request).await;
+    let (parts, body) = response.into_parts();
+    let value =
+        serde_json::from_slice(&axum::body::to_bytes(body, usize::MAX).await.unwrap()).unwrap();
+    if parts.status.is_success() {
+        Ok(Json(value))
+    } else {
+        Err(ApiError {
+            status: parts.status,
+            body: Json(value),
+        })
+    }
 }
 
 /// Calls `/api/chat/new` and waits for its start to end. Returns the `done` frame, which names
@@ -365,7 +382,7 @@ pub(super) fn row_texts(page: &Value) -> Vec<String> {
         .as_array()
         .unwrap()
         .iter()
-        .filter(|row| row["kind"] == "user")
+        .filter(|row| row["body"]["kind"] == "user")
         .map(|row| row["text"].as_str().unwrap().into())
         .collect()
 }
@@ -378,10 +395,10 @@ pub(super) fn synthetic_event(number: usize, tools_only: bool) -> Value {
         json!({"type":if number.is_multiple_of(4) {"user_message_chunk"} else {"agent_message_chunk"},"text":format!("message-{number}"),"meta":{"uuid":format!("message-{number}")}})
     }
 }
-pub(super) fn reference_delta(state: &mut LiveRows, key: &str) -> Value {
+pub(super) fn reference_delta(state: &mut ReaderRows, key: &str) -> Value {
     let rows = state.rows_full();
     let previous: HashMap<_, _> = state.last_rows.iter().map(|row| (&row.id, row)).collect();
-    let upsert: Vec<_> = rows
+    let mut upsert: Vec<_> = rows
         .iter()
         .filter(|row| previous.get(&row.id).is_none_or(|old| *old != *row))
         .cloned()
@@ -394,11 +411,8 @@ pub(super) fn reference_delta(state: &mut LiveRows, key: &str) -> Value {
         .map(|row| &row.id)
         .collect();
     let usage = view::usage(&state.records.values().cloned().collect::<Vec<_>>());
-    let display = view::markdown::row_displays(&upsert);
-    let patch = view::patch_wire::row_patches(&upsert);
-    let find = view::find_wire::row_finds(&upsert);
-    let images = view::image_paths::row_images(&upsert);
-    let mut payload = json!({"key":key,"upsert":upsert,"remove":remove,"end_offset":state.end,"display":display,"patch":patch,"find":find,"images":images});
+    upsert.iter_mut().for_each(Row::paint);
+    let mut payload = json!({"key":key,"upsert":upsert,"remove":remove,"end_offset":state.end});
     if usage != state.last_usage {
         payload["usage"] = json!(usage);
     }

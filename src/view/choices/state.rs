@@ -33,8 +33,6 @@ pub struct OwnerChoices {
     #[serde(deserialize_with = "null_default")]
     pub project_defaults: BTreeMap<String, Value>,
     #[serde(deserialize_with = "null_default")]
-    pub workspace_order: BTreeMap<String, Vec<String>>,
-    #[serde(deserialize_with = "null_default")]
     pub tabs: BTreeMap<String, TabStrip>,
     /// Chat keys from another adapter that the owner imported, so the app lists them (ADR 0085).
     #[serde(deserialize_with = "null_default")]
@@ -62,7 +60,6 @@ impl Default for OwnerChoices {
             removed_projects: Default::default(),
             plain_folders: Default::default(),
             project_defaults: Default::default(),
-            workspace_order: Default::default(),
             tabs: Default::default(),
             imported: Default::default(),
             fields: Default::default(),
@@ -101,7 +98,6 @@ impl OwnerChoices {
         self.project_names.remove(path);
         self.plain_folders.remove(path);
         self.project_defaults.remove(path);
-        self.workspace_order.remove(path);
         self.tabs.retain(|k, _| !removed.contains(k));
     }
 }

@@ -3,10 +3,12 @@
 // column to split it; a double-click resets (ADR 0026). One context menu serves every pane header
 // (decision 3).
 
+import { message, readStore, writeStore } from "../core/app-types";
 import { CopyIcon, Maximize2Icon, Minimize2Icon, PowerIcon, SquareIcon, TerminalIcon } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
-import type { App, Pane, Strip } from "../core/app";
+import type { App } from "../core/app";
+import type { Pane, Strip } from "../core/app-types";
 import { attachCommand, chatWidth, columns, columnWidth, midTurn, saveSplit, splitShare, waitingMessage, type PaneCell, type PaneWidths } from "../core/panes";
 import { Button } from "../components/ui/button";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuLabel, ContextMenuTrigger } from "../components/ui/context-menu";
@@ -15,7 +17,6 @@ import { PromptCard } from "./prompt-card";
 import { copyText } from "./copy";
 import { showError } from "./errors";
 import { StatusGlyph } from "./status";
-import { store } from "./store";
 import { SubagentOverlay } from "./subagent-chat";
 import { ChatView, PaneBody } from "./transcript";
 import { inputOf } from "../core/focus";
@@ -27,7 +28,7 @@ const GRIP = 7;
 
 function readWidths(): PaneWidths {
   try {
-    return JSON.parse(store.getItem(WIDTHS_KEY) ?? "{}") ?? {};
+    return JSON.parse(readStore(WIDTHS_KEY) ?? "{}") ?? {};
   } catch {
     return {};
   }
@@ -35,11 +36,11 @@ function readWidths(): PaneWidths {
 
 type Action = { title: string; label: string; icon: React.ReactNode; disabled?: boolean; run: () => void };
 
-const failed = (err: unknown) => showError(err instanceof Error ? err.message : String(err));
+const failed = (err: unknown) => showError(message(err));
 
 export function PaneStrip({ app }: { app: App }) {
-  const strip = useSyncExternalStore(app.subscribe, () => app.view.strip);
-  const openId = useSyncExternalStore(app.subscribe, () => app.view.openId);
+  const strip = useSyncExternalStore(app.subscribe, () => app.state.strip);
+  const openId = useSyncExternalStore(app.subscribe, () => app.state.openId);
   const { cells } = strip;
   const hasPanes = cells.length > 0;
   const scroller = useRef<HTMLDivElement>(null);
@@ -50,7 +51,7 @@ export function PaneStrip({ app }: { app: App }) {
   const [closing, setClosing] = useState<string | null>(null);
   const cols = columns(cells.length).map((col) => col.map((i) => cells[i]));
 
-  const save = () => store.setItem(WIDTHS_KEY, JSON.stringify(widths.current));
+  const save = () => writeStore(WIDTHS_KEY, JSON.stringify(widths.current));
   const main = () => scroller.current?.clientWidth ?? 0;
   /** The chat page's width with the columns there are now, for a drag that starts from it. */
   const chatNow = () => chatWidth(main(), widths.current.chat, cols.length * columnWidth(main(), widths.current.column));
@@ -58,7 +59,10 @@ export function PaneStrip({ app }: { app: App }) {
   const layout = () => {
     const el = scroller.current;
     if (!el) return;
-    if (!hasPanes) return el.style.removeProperty("--chat-w");
+    if (!hasPanes) {
+      el.style.removeProperty("--chat-w");
+      return;
+    }
     el.style.setProperty("--chat-w", `${chatNow() - GRIP}px`);
     el.style.setProperty("--col-w", `${columnWidth(main(), widths.current.column) - GRIP}px`);
   };
@@ -130,13 +134,13 @@ export function PaneStrip({ app }: { app: App }) {
     const zoomed = strip.zoomed === cell.id;
     const list: Action[] = [
       // stopPane never rejects: a failure shows in the child's banner.
-      { title: "Stop", label: `Stop ${cell.id}`, icon: <SquareIcon className="fill-current" />, disabled: !cell.inTurn, run: () => void app.stopPane(cell.id) },
+      { title: "Stop", label: `Stop ${cell.id}`, icon: <SquareIcon className="fill-current" />, disabled: !cell.inTurn, run: () => void app.panes.stopPane(cell.id) },
       {
         title: "Close agent…",
         label: `Close agent ${cell.id}`,
         icon: <PowerIcon />,
         // Only a child in a turn asks first (SwarmAgentCell.requiresCloseConfirmation).
-        run: () => (midTurn(cell.status) ? setClosing(cell.id) : void app.closePane(cell.id).catch(failed)),
+        run: () => (midTurn(cell.status) ? setClosing(cell.id) : void app.panes.closePane(cell.id).catch(failed)),
       },
       { title: "Copy id", label: `Copy id of ${cell.id}`, icon: <CopyIcon />, run: () => void copyText(cell.id, "agent id") },
       { title: "Copy attach command", label: `Copy attach command for ${cell.id}`, icon: <TerminalIcon />, run: () => void copyText(attachCommand(cell.id), "attach command") },
@@ -144,7 +148,7 @@ export function PaneStrip({ app }: { app: App }) {
         title: zoomed ? "Return to the strip (⇧⌘↩)" : "Zoom pane (⇧⌘↩)",
         label: `${zoomed ? "Unzoom" : "Zoom"} ${cell.id}`,
         icon: zoomed ? <Minimize2Icon /> : <Maximize2Icon />,
-        run: () => app.toggleZoom(cell.id),
+        run: () => app.panes.toggleZoom(cell.id),
       },
     ];
     return list;
@@ -187,7 +191,7 @@ export function PaneStrip({ app }: { app: App }) {
       {/* A zoomed pane fills this box, over the strip. */}
       <div className="relative min-h-0 flex-1">
         <div ref={scroller} className="strip" data-panes={hasPanes} data-testid="strip">
-          <section inert={!!strip.zoomed} className="strip-chat" onPointerDownCapture={() => app.paneFocused(null)} onFocusCapture={() => app.paneFocused(null)}>
+          <section inert={!!strip.zoomed} className="strip-chat" onPointerDownCapture={() => app.panes.paneFocused(null)} onFocusCapture={() => app.panes.paneFocused(null)}>
             <Asking app={app} strip={strip} />
             <ChatView app={app} />
             <SubagentOverlay app={app} />
@@ -273,7 +277,7 @@ export function PaneStrip({ app }: { app: App }) {
             <Button
               variant="destructive"
               onClick={() => {
-                void app.closePane(closing!).catch(failed);
+                void app.panes.closePane(closing!).catch(failed);
                 setClosing(null);
               }}
             >
@@ -299,7 +303,7 @@ function Asking({ app, strip }: { app: App; strip: Strip }) {
     <div className="max-h-[40%] shrink-0 overflow-y-auto px-6 pt-3" data-testid="asking">
       <div className="mx-auto grid max-w-[820px] gap-2">
         {asking.map(({ cell, pane, prompt, state }) => (
-          <PromptCard key={cell.id} app={app} sessionId={pane.id} who={cell.id} prompt={prompt} state={state} showColumn={() => app.focusPane(cell.id)} />
+          <PromptCard key={cell.id} app={app} sessionId={pane.id} who={cell.id} prompt={prompt} state={state} showColumn={() => app.panes.focusPane(cell.id)} />
         ))}
       </div>
     </div>
@@ -387,14 +391,14 @@ function PaneView({ app, cell, pane, focused, zoomed, actions }: { app: App; cel
   const ref = useRef<HTMLElement>(null);
   // Only a column on screen follows its log.
   useEffect(() => {
-    const observer = new IntersectionObserver((entries) => app.setPaneVisible(cell.id, entries[entries.length - 1].isIntersecting));
+    const observer = new IntersectionObserver((entries) => app.panes.setPaneVisible(cell.id, entries[entries.length - 1].isIntersecting));
     observer.observe(ref.current!);
     return () => {
       observer.disconnect();
-      app.setPaneVisible(cell.id, false);
+      app.panes.setPaneVisible(cell.id, false);
     };
   }, [app, cell.id]);
-  const focus = () => app.paneFocused(cell.id);
+  const focus = () => app.panes.paneFocused(cell.id);
   return (
     <section
       ref={ref}
@@ -403,7 +407,7 @@ function PaneView({ app, cell, pane, focused, zoomed, actions }: { app: App; cel
       data-pane={cell.id}
       data-status={cell.status}
       data-focused={focused}
-      inert={!!app.view.strip.zoomed && !zoomed}
+      inert={!!app.state.strip.zoomed && !zoomed}
       data-zoomed={zoomed}
       aria-label={`Agent ${cell.id}`}
       onPointerDownCapture={focus}

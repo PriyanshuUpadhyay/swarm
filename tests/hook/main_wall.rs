@@ -3,47 +3,7 @@ use super::*;
 #[test]
 fn shell_writes_warn_and_pass_while_edit_tools_stay_denied() {
     let home = scratch("main-wall");
-    let bare = home.join(".bare");
-    let main = home.join("wt/main");
-    let git = |args: &[&str]| {
-        let output = clean(Path::new("/usr/bin/git"), &home)
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{output:?}");
-    };
-    git(&["init", "-q", "--bare", bare.to_str().unwrap()]);
-    git(&[
-        "-C",
-        bare.to_str().unwrap(),
-        "symbolic-ref",
-        "HEAD",
-        "refs/heads/main",
-    ]);
-    git(&[
-        "--git-dir",
-        bare.to_str().unwrap(),
-        "worktree",
-        "add",
-        "-q",
-        "--orphan",
-        "-b",
-        "main",
-        main.to_str().unwrap(),
-    ]);
-    std::fs::write(main.join("a.txt"), "a\n").unwrap();
-    git(&["-C", main.to_str().unwrap(), "add", "a.txt"]);
-    git(&[
-        "-C",
-        main.to_str().unwrap(),
-        "-c",
-        "user.name=t",
-        "-c",
-        "user.email=t@t",
-        "commit",
-        "-qm",
-        "a",
-    ]);
+    let main = common::git::git_hub(&home, "a.txt", "a\n");
     let list = home.join(".swarm/guards.json");
     std::fs::write(&list, r#"{"rules": []}"#).unwrap();
 
@@ -56,7 +16,7 @@ fn shell_writes_warn_and_pass_while_edit_tools_stay_denied() {
                         else { serde_json::json!({"CommandLine": "echo b > a.txt"}) }
                 }})
             } else if provider == "codex" {
-                serde_json::json!({"cwd": home,
+                serde_json::json!({"cwd": &*home,
                     "tool_name": if edit { "apply_patch" } else { "exec_command" },
                     "tool_input": if edit { serde_json::json!({"input": format!("*** Begin Patch\n*** Update File: {}\n@@\n-a\n+b\n*** End Patch", main.join("a.txt").display())}) }
                         else { serde_json::json!({"cmd": ["bash", "-lc", "echo b > a.txt"], "workdir": main}) }

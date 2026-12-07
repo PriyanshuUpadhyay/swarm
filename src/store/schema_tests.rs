@@ -19,7 +19,7 @@ mod tests {
             &connection,
             Some("session"),
             Some("chair"),
-            Some("done"),
+            Some(&NoticeKind::Done),
             "Done",
             "body",
         )
@@ -43,15 +43,18 @@ mod tests {
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
         assert_eq!(version, MIGRATIONS.len() as i64);
-        let old = create_session(&connection, "lane", Path::new("/work"), None, None).unwrap();
-        let new = create_session(&connection, "lane", Path::new("/work"), None, None).unwrap();
+        let old =
+            create_session(&connection, TalkMode::Lane, Path::new("/work"), None, None).unwrap();
+        let new =
+            create_session(&connection, TalkMode::Lane, Path::new("/work"), None, None).unwrap();
         continue_session(&connection, &new, &old).unwrap();
         assert_eq!(
             sessions(&connection).unwrap()[0].continuation_of.as_deref(),
             Some(old.as_str())
         );
         assert!(continue_session(&connection, &old, &new).is_err());
-        let branch = create_session(&connection, "lane", Path::new("/work"), None, None).unwrap();
+        let branch =
+            create_session(&connection, TalkMode::Lane, Path::new("/work"), None, None).unwrap();
         branch_session(&connection, &branch, &old, Some(("pi", "b-orchestrator"))).unwrap();
         let row = sessions(&connection).unwrap().remove(0);
         assert_eq!(row.branch_of.as_deref(), Some(old.as_str()));
@@ -83,17 +86,21 @@ mod tests {
             &connection,
             SESSION,
             CODER,
-            "blocked",
-            "hook",
-            None,
-            None,
+            &crate::agent_state::AgentState::waiting(None),
+            crate::agent_state::Source::Hook,
             1_700,
         )
         .unwrap();
         let coder = &agents(&connection, SESSION).unwrap()[0];
-        assert_eq!(coder.state.as_deref(), Some("blocked"));
+        assert_eq!(
+            coder
+                .state
+                .as_ref()
+                .map(crate::agent_state::AgentState::as_sql),
+            Some("blocked")
+        );
         assert_eq!(coder.state_at, Some(1_700));
-        assert_eq!(coder.state_source.as_deref(), Some("hook"));
+        assert_eq!(coder.state_source, Some(crate::agent_state::Source::Hook));
     }
 
     #[test]
@@ -186,8 +193,23 @@ mod tests {
                 ),
             ]
         );
-        set_state(&connection, SESSION, CODER, "done", "host", None, None, 11).unwrap();
-        assert!(set_state(&connection, SESSION, CODER, "done", "guess", None, None, 12).is_err());
+        set_state(
+            &connection,
+            SESSION,
+            CODER,
+            &crate::agent_state::AgentState::DONE,
+            crate::agent_state::Source::Host,
+            11,
+        )
+        .unwrap();
+        assert!(
+            connection
+                .execute(
+                    "UPDATE agent SET state_source = 'guess' WHERE id = ?1",
+                    [CODER]
+                )
+                .is_err()
+        );
         assert!(
             connection
                 .execute(
@@ -253,7 +275,7 @@ mod tests {
         connection
             .execute_batch(
                 "INSERT INTO session (id, talk_mode, cwd, adapter) VALUES ('solo', 'lane', '/t', 'tmux-solo');
-                 INSERT INTO session (id, talk_mode, cwd, adapter) VALUES ('herdr', 'lane', '/t', 'herdr');",
+                 INSERT INTO session (id, talk_mode, cwd, adapter) VALUES ('plain', 'lane', '/t', 'tmux');",
             )
             .unwrap();
         migrate(&mut connection).unwrap();
@@ -264,7 +286,7 @@ mod tests {
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
-        assert_eq!(adapters, ["herdr", "tmux-swarm"]);
+        assert_eq!(adapters, ["tmux", "tmux-swarm"]);
         let version: i64 = connection
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();

@@ -10,21 +10,16 @@ const VERSION_FILE: &str = "trust-prune-version";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Handle the private child command before scheduling, so the child cannot start itself again.
-pub(crate) fn trust_maintenance(args: &[String]) -> bool {
-    if args == [COMMAND, "schedule-upgrade"] {
-        schedule_upgrade_cleanup();
-        return true;
+pub(crate) fn trust_maintenance(reason: super::TrustMaintenance) {
+    use super::TrustMaintenance::*;
+    let after_upgrade = match reason {
+        ScheduleUpgrade => return schedule_upgrade_cleanup(),
+        Upgrade => true,
+        UiExit => false,
+    };
+    if let Err(error) = cleanup(after_upgrade) {
+        eprintln!("swarm: trust cleanup skipped: {error}");
     }
-    if let [cmd, reason] = args
-        && cmd == COMMAND
-        && (reason == "upgrade" || reason == "ui-exit")
-    {
-        if let Err(error) = cleanup(reason == "upgrade") {
-            eprintln!("swarm: trust cleanup skipped: {error}");
-        }
-        return true;
-    }
-    false
 }
 
 pub(crate) fn schedule_upgrade_cleanup() {

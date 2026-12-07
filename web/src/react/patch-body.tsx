@@ -1,7 +1,7 @@
 // The shared patch box and layout choice for tool cards and Markdown fences.
+import { readStore, writeStore } from "../core/app-types";
 import { Suspense, lazy, useEffect, useSyncExternalStore, type ReactNode } from "react";
 import type { PatchInfo, PatchLineWire } from "../core/api";
-import { store } from "./store";
 
 /** One on/off diff choice: saved in the store, mirrored on <html> for static Markdown buttons. */
 type Pref = { key: string; attr: "diffSplit" | "diffWrap"; now: boolean; subs: Set<() => void>; subscribe: (f: () => void) => () => void };
@@ -9,12 +9,12 @@ type Pref = { key: string; attr: "diffSplit" | "diffWrap"; now: boolean; subs: S
 // Plain module-level functions: the React Compiler hoists a getter out of a hook made in a closure.
 function pref(key: string, attr: Pref["attr"]): Pref {
   const subs = new Set<() => void>();
-  return { key, attr, now: store.getItem(key) === "1", subs, subscribe: (f) => (subs.add(f), () => subs.delete(f)) };
+  return { key, attr, now: readStore(key) === "1", subs, subscribe: (f) => (subs.add(f), () => subs.delete(f)) };
 }
 
 function setPref(p: Pref, v: boolean) {
   p.now = v;
-  store.setItem(p.key, v ? "1" : "0");
+  writeStore(p.key, v ? "1" : "0");
   if (typeof document !== "undefined") document.documentElement.dataset[p.attr] = v ? "1" : "0";
   p.subs.forEach((f) => f());
 }

@@ -172,13 +172,13 @@ fn queue_replay_keeps_owner_messages_and_sent_rows() {
     let records = records(events, false);
     let queued = transcript::queued(&records);
     assert_eq!(texts(&queued), ["keep the old name"]);
-    let rows = transcript::rows(&records, false, false);
+    let rows = ReaderRows::from_records(records, false, false).unfolded_rows();
     let user: Vec<_> = rows.iter().filter(|row| !row.collapsed).collect();
     assert_eq!(user.len(), 1);
-    assert!(user[0].arrives_mid_turn);
+    assert!(user[0].arrives_mid_turn());
     assert_eq!(
         rows.iter()
-            .filter(|row| row.system_kind.as_deref() == Some("record"))
+            .filter(|row| row.system_kind() == Some("record"))
             .count(),
         5
     );
@@ -215,7 +215,7 @@ fn clear_boundary_removes_only_preamble() {
         ],
         false,
     );
-    let mut rows = transcript::rows(&records, false, false);
+    let mut rows = ReaderRows::from_records(records.iter().cloned(), false, false).unfolded_rows();
     transcript::clear_boundary(&records, &mut rows, true);
     assert_eq!(
         kinds(&rows),
@@ -263,13 +263,12 @@ fn bookkeeping_records_are_collapsed_rows_with_their_source() {
     assert_eq!(rows.len(), 6);
     assert!(
         rows.iter()
-            .all(|row| row.collapsed && row.system_kind.as_deref() == Some("record"))
+            .all(|row| row.collapsed && row.system_kind() == Some("record"))
     );
     assert_eq!(rows[0].text, "ignored · attachment/credential_org");
     assert!(
         rows[0]
-            .output
-            .as_ref()
+            .output()
             .unwrap()
             .text
             .contains("\"organizationUuid\": \"org-1\"")
@@ -328,7 +327,8 @@ fn codex_question_shows_its_question_and_answer_without_a_stray_result() {
         )
         .remove(0),
     );
-    let rows: Vec<_> = transcript::rows(&records(events, true), false, true)
+    let rows: Vec<_> = ReaderRows::from_records(records(events, true), false, true)
+        .unfolded_rows()
         .into_iter()
         .filter(|row| !row.collapsed)
         .collect();
@@ -355,7 +355,9 @@ fn cancelled_codex_question_keeps_its_tool_output() {
         r#"{"type":"response_item","payload":{"type":"function_call","name":"request_user_input","arguments":"{\"questions\":[{\"question\":\"Red or blue?\",\"options\":[{\"label\":\"Red\",\"description\":\"\"}]}]}","call_id":"call-b"}}"#,
         r#"{"type":"response_item","payload":{"type":"function_call_output","call_id":"call-b","output":"request_user_input was cancelled before receiving a response"}}"#,
     ];
-    let rows = transcript::rows(&records(inline_fixture("codex", &LINES), true), false, true);
+    let rows =
+        ReaderRows::from_records(records(inline_fixture("codex", &LINES), true), false, true)
+            .unfolded_rows();
     assert_eq!(
         texts(&rows),
         vec![
@@ -373,7 +375,8 @@ fn open_codex_async_question_hides_its_accepted_output() {
         r#"{"type":"response_item","payload":{"type":"function_call_output","call_id":"call-a","output":"{\"accepted\":true}"}}"#,
     ];
     let rows: Vec<_> =
-        transcript::rows(&records(inline_fixture("codex", &LINES), true), false, true)
+        ReaderRows::from_records(records(inline_fixture("codex", &LINES), true), false, true)
+            .unfolded_rows()
             .into_iter()
             .filter(|row| !row.collapsed)
             .collect();
@@ -385,8 +388,8 @@ fn unknown_record_is_unmapped_and_ignored_is_not() {
         json!({"type":"ignored","kind":"mode","raw":"{\"type\":\"mode\"}"}),
         json!({"type":"unknown","raw":"{\"type\":\"brand-new\"}"}),
     ]);
-    let kinds: Vec<_> = rows.iter().map(|row| row.system_kind.as_deref()).collect();
+    let kinds: Vec<_> = rows.iter().map(|row| row.system_kind()).collect();
     assert_eq!(kinds, [Some("record"), Some("unmapped")]);
     assert!(rows.iter().all(|row| row.collapsed));
-    assert!(rows[1].output.as_ref().unwrap().text.contains("brand-new"));
+    assert!(rows[1].output().unwrap().text.contains("brand-new"));
 }

@@ -1,3 +1,6 @@
+mod common;
+
+use common::{Home, cli::swarm_command};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::process::Command;
@@ -10,9 +13,7 @@ fn explicit_swarm_home_works_without_a_usable_home() {
         ("unset", None),
         ("not-utf8", Some(OsStr::from_bytes(b"/tmp/\xff"))),
     ] {
-        let swarm_home =
-            std::env::temp_dir().join(format!("swarm-home-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&swarm_home);
+        let swarm_home = Home::new(name);
         let mut command = Command::new(env!("CARGO_BIN_EXE_swarm"));
         command
             .env_clear()
@@ -31,8 +32,8 @@ fn explicit_swarm_home_works_without_a_usable_home() {
 /// An empty SWARM_HOME is an error, not the current folder, so a typo never makes a `./.swarm`.
 #[test]
 fn empty_swarm_home_is_an_error() {
-    let cwd = scratch("empty-cwd");
-    let home = scratch("empty-home");
+    let cwd = Home::new("empty-cwd");
+    let home = Home::new("empty-home");
     let output = Command::new(env!("CARGO_BIN_EXE_swarm"))
         .env_clear()
         .env("HOME", &home)
@@ -55,7 +56,7 @@ fn empty_swarm_home_is_an_error() {
 /// it keeps its data in a branch folder and never migrates the release's `~/.swarm` (ADR 0027).
 #[test]
 fn a_dev_build_never_uses_home() {
-    let home = scratch("dev-home");
+    let home = Home::new("dev-home");
     let version = Command::new(env!("CARGO_BIN_EXE_swarm"))
         .arg("--version")
         .output()
@@ -80,19 +81,9 @@ fn a_dev_build_never_uses_home() {
     std::fs::remove_dir_all(&home).unwrap();
 }
 
-fn scratch(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("swarm-home-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
 fn swarm(home: &std::path::Path, args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_swarm"))
-        .env_clear()
-        .env("HOME", home)
-        .env("SWARM_HOME", home)
-        .args(args)
+    swarm_command(home, args)
+        .env_remove("PATH")
         .output()
         .unwrap()
 }
@@ -115,7 +106,7 @@ fn snapshot(dir: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
 /// Another tool's `~/.swarm` (ADR 0036): swarm writes nothing in it and says why.
 #[test]
 fn init_refuses_a_swarm_folder_that_another_tool_made() {
-    let notes = scratch("other-tool-notes");
+    let notes = Home::new("other-tool-notes");
     std::fs::create_dir_all(notes.join(".swarm/cache")).unwrap();
     std::fs::write(
         notes.join(".swarm/cache/notes.txt"),
@@ -123,7 +114,7 @@ fn init_refuses_a_swarm_folder_that_another_tool_made() {
     )
     .unwrap();
     // Another tool's SQLite file that has swarm's name but not swarm's tables.
-    let database = scratch("other-tool-database");
+    let database = Home::new("other-tool-database");
     std::fs::create_dir_all(database.join(".swarm")).unwrap();
     rusqlite::Connection::open(database.join(".swarm/swarm.db"))
         .unwrap()
@@ -148,14 +139,14 @@ fn init_refuses_a_swarm_folder_that_another_tool_made() {
 /// An empty folder is claimed, and a home from a swarm older than the marker is adopted.
 #[test]
 fn init_claims_an_empty_home_and_adopts_an_older_swarms_home() {
-    let empty = scratch("empty");
+    let empty = Home::new("empty");
     std::fs::create_dir_all(empty.join(".swarm")).unwrap();
     let output = swarm(&empty, &["init"]);
     assert!(output.status.success(), "{output:?}");
     assert!(empty.join(".swarm/swarm-home").is_file());
     std::fs::remove_dir_all(&empty).unwrap();
 
-    let older = scratch("older");
+    let older = Home::new("older");
     assert!(swarm(&older, &["init"]).status.success());
     std::fs::remove_file(older.join(".swarm/swarm-home")).unwrap();
     let db = std::fs::read(older.join(".swarm/swarm.db")).unwrap();
@@ -171,7 +162,7 @@ fn init_claims_an_empty_home_and_adopts_an_older_swarms_home() {
 /// build from claiming `~/.swarm` as its home later.
 #[test]
 fn every_build_locks_one_trust_lock_and_main_still_claims_the_folder() {
-    let home = scratch("shared-lock");
+    let home = Home::new("shared-lock");
     let branch_home = home.join("branch");
     let output = Command::new(env!("CARGO_BIN_EXE_swarm"))
         .env_clear()

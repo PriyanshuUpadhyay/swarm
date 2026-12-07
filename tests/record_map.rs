@@ -1,6 +1,6 @@
 //! The record-end guard from ADR 0139. Fixtures use public provider snapshots.
 use serde_json::Value;
-use swarm::view::transcript::source::{NativeFormat, RowProjection};
+use swarm::view::transcript::source::NativeFormat;
 use swarm::view::transcript::{Row, RowKind};
 
 mod common;
@@ -9,12 +9,9 @@ mod common;
 mod fixtures;
 #[path = "record_map/mapping.rs"]
 mod mapping;
-#[path = "record_map/readers.rs"]
-mod readers;
 
 use fixtures::fixture;
 use mapping::{End, Part, RECORD_MAP};
-use readers::{reader_kinds, readers};
 
 fn snapshot(cli: &str, lines: &[Value]) -> swarm::view::transcript::source::Snapshot {
     common::snapshot(NativeFormat::from_name(cli).unwrap(), "map", "", lines)
@@ -22,23 +19,12 @@ fn snapshot(cli: &str, lines: &[Value]) -> swarm::view::transcript::source::Snap
 
 fn all_rows(rows: &[Row]) -> Vec<&Row> {
     rows.iter()
-        .flat_map(|row| std::iter::once(row).chain(all_rows(&row.steps)))
+        .flat_map(|row| std::iter::once(row).chain(all_rows(row.steps())))
         .collect()
 }
 
 #[test]
 fn every_named_record_has_an_end_and_each_row_or_part_replays() {
-    for (cli, file, source) in readers() {
-        for kind in reader_kinds(&cli, &file, &source) {
-            assert!(
-                RECORD_MAP
-                    .iter()
-                    .any(|(entry_cli, entry_kind, _)| *entry_cli == cli && *entry_kind == kind),
-                "{cli} reader {file} names {kind:?}, but RECORD_MAP has no end state for it"
-            );
-        }
-    }
-
     for &(cli, kind, end) in RECORD_MAP {
         let input = fixture(cli, kind);
         let snapshot = snapshot(cli, &input);
@@ -47,14 +33,12 @@ fn every_named_record_has_an_end_and_each_row_or_part_replays() {
             "{cli}/{kind} dropped a physical record"
         );
 
-        let RowProjection::Rows(rows) = snapshot.rows else {
-            panic!("{cli}/{kind} cannot project rows")
-        };
+        let rows = snapshot.rows;
         let all = all_rows(&rows);
         let visible: Vec<_> = all
             .iter()
             .copied()
-            .filter(|row| !row.collapsed && row.kind != RowKind::Fold)
+            .filter(|row| !row.collapsed && row.kind() != RowKind::Fold)
             .collect();
 
         let events: Vec<Value> = snapshot
@@ -105,8 +89,7 @@ fn every_named_record_has_an_end_and_each_row_or_part_replays() {
 
         if matches!(end, End::Row | End::Part(_) | End::Hidden) {
             assert!(
-                !all.iter()
-                    .any(|row| row.system_kind.as_deref() == Some("unmapped")),
+                !all.iter().any(|row| row.system_kind() == Some("unmapped")),
                 "{cli}/{kind} is counted as unmapped"
             );
         }

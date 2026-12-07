@@ -13,11 +13,8 @@ fn shell_pair() {
     ]);
     assert_eq!(kinds(&rows), [RowKind::Shell]);
     assert_eq!(rows[0].id, "input:shell");
-    assert_eq!(
-        rows[0].shell.as_ref().unwrap().command.as_deref(),
-        Some("ls")
-    );
-    assert_eq!(rows[0].shell.as_ref().unwrap().output.text, "a & b");
+    assert_eq!(rows[0].shell().unwrap().command.as_deref(), Some("ls"));
+    assert_eq!(rows[0].shell().unwrap().output.text, "a & b");
     assert_eq!(rows[0].text, "$ ls\na & b");
 }
 #[test]
@@ -27,14 +24,11 @@ fn unmatched_shell() {
         "<bash-stdout>/work</bash-stdout>",
         "outside-window",
     )]);
-    assert_eq!(
-        lone[0].shell.as_ref().unwrap().command.as_deref(),
-        Some("pwd")
-    );
-    assert_eq!(lone[0].shell.as_ref().unwrap().output.text, "");
-    assert!(orphan[0].shell.as_ref().unwrap().command.is_none());
-    assert_eq!(orphan[0].shell.as_ref().unwrap().output.text, "/work");
-    assert!(lone[0].starts_turn && orphan[0].starts_turn);
+    assert_eq!(lone[0].shell().unwrap().command.as_deref(), Some("pwd"));
+    assert_eq!(lone[0].shell().unwrap().output.text, "");
+    assert!(orphan[0].shell().unwrap().command.is_none());
+    assert_eq!(orphan[0].shell().unwrap().output.text, "/work");
+    assert!(lone[0].starts_turn() && orphan[0].starts_turn());
 }
 #[test]
 fn duplicate_shell_inputs() {
@@ -46,13 +40,13 @@ fn duplicate_shell_inputs() {
     assert_eq!(kinds(&rows), [RowKind::Shell; 3]);
     assert_eq!(
         rows.iter()
-            .map(|row| row.shell.as_ref().unwrap().command.as_deref())
+            .map(|row| row.shell().unwrap().command.as_deref())
             .collect::<Vec<_>>(),
         [Some("first"), Some("second"), None]
     );
     assert_eq!(
         rows.iter()
-            .map(|row| row.shell.as_ref().unwrap().output.text.as_str())
+            .map(|row| row.shell().unwrap().output.text.as_str())
             .collect::<Vec<_>>(),
         ["", "", "which one"]
     );
@@ -68,7 +62,7 @@ fn cut_command_has_no_chip() {
             "command",
         ),
     ]);
-    assert!(rows.iter().all(|row| row.command.is_none()));
+    assert!(rows.iter().all(|row| row.command().is_none()));
     assert_eq!(
         texts(&rows),
         [
@@ -83,14 +77,14 @@ fn pi_skill_message_to_command() {
     let line = r#"{"type":"message","id":"u1","parentId":"a0","timestamp":"t","message":{"role":"user","content":[{"type":"text","text":"<skill name=\"plan\" location=\"/s/plan/SKILL.md\">\nReferences are relative to /s/plan.\n\n# Plan\n</skill>\n\nfix this now"}]}}"#;
     let rows = build(inline_fixture("pi", &[line]));
     assert_eq!(kinds(&rows), [RowKind::System]);
-    let chip = rows[0].command.as_ref().unwrap();
+    let chip = rows[0].command().unwrap();
     assert_eq!(chip.name, "/skill:plan");
     assert_eq!(chip.arguments, "fix this now");
     assert_eq!(
         chip.skill_body.as_ref().unwrap().text,
         "References are relative to /s/plan.\n\n# Plan"
     );
-    assert!(rows[0].starts_turn);
+    assert!(rows[0].starts_turn());
 }
 #[test]
 fn skill_body_to_command() {
@@ -106,15 +100,15 @@ fn skill_body_to_command() {
     ]);
     assert_eq!(kinds(&rows), [RowKind::System]);
     assert_eq!(rows[0].text, command);
-    assert_eq!(rows[0].system_kind.as_deref(), Some("command"));
-    let chip = rows[0].command.as_ref().unwrap();
+    assert_eq!(rows[0].system_kind(), Some("command"));
+    let chip = rows[0].command().unwrap();
     assert_eq!(chip.name, "/flow");
     assert_eq!(chip.arguments, "start\nthe chat");
     assert_eq!(
         chip.skill_body.as_ref().unwrap().text,
         "Base directory for this skill: /skills/flow"
     );
-    assert!(rows[0].starts_turn);
+    assert!(rows[0].starts_turn());
 }
 #[test]
 fn skill_body_to_tool() {
@@ -178,7 +172,7 @@ fn unlinked_skill_body() {
         "outside-window",
     )]);
     assert_eq!(kinds(&rows), [RowKind::System]);
-    assert_eq!(rows[0].system_kind.as_deref(), Some("skill_body"));
+    assert_eq!(rows[0].system_kind(), Some("skill_body"));
     assert!(!rows[0].collapsed);
 }
 #[test]
@@ -198,11 +192,11 @@ fn model_command_output() {
         ),
     ]);
     assert_eq!(rows.len(), 1);
-    let chip = rows[0].command.as_ref().unwrap();
+    let chip = rows[0].command().unwrap();
     assert_eq!(chip.name, "/model");
     assert_eq!(chip.arguments, "sonnet");
     assert_eq!(chip.output.as_ref().unwrap().text, "Set model to sonnet");
-    assert!(!rows[0].starts_turn);
+    assert!(!rows[0].starts_turn());
     assert!(!transcript::is_active(&rows));
 }
 #[test]
@@ -223,14 +217,7 @@ fn bundled_skill_body_to_command() {
         [RowKind::User, RowKind::Result, RowKind::System]
     );
     assert_eq!(
-        rows[2]
-            .command
-            .as_ref()
-            .unwrap()
-            .skill_body
-            .as_ref()
-            .unwrap()
-            .text,
+        rows[2].command().unwrap().skill_body.as_ref().unwrap().text,
         "Review target: the changes"
     );
     assert!(transcript::is_active(&rows));
@@ -251,8 +238,8 @@ fn reminder_under_command_stays_hidden() {
             system("injected", reminder, "reminder", "command"),
         ]);
         assert_eq!(kinds(&rows), [RowKind::System; 2]);
-        assert!(rows[0].command.as_ref().unwrap().skill_body.is_none());
-        assert!(!rows[0].starts_turn);
+        assert!(rows[0].command().unwrap().skill_body.is_none());
+        assert!(!rows[0].starts_turn());
         assert!(rows[1].collapsed);
     }
 }
@@ -280,14 +267,7 @@ fn two_skill_bodies_join() {
     ]);
     assert_eq!(rows.len(), 1);
     assert_eq!(
-        rows[0]
-            .command
-            .as_ref()
-            .unwrap()
-            .skill_body
-            .as_ref()
-            .unwrap()
-            .text,
+        rows[0].command().unwrap().skill_body.as_ref().unwrap().text,
         "Base directory for this skill: /skills/flow\n\nReview target: the changes"
     );
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { takeToken, type Api, type Row, type RowPage, type Snapshot } from "./api";
+import { takeToken, type Api, type Row, type RowPage } from "./api";
 import { App } from "./app";
 import { eventKey, installKeys, parseChord, Registry } from "./commands";
 import { paletteSections, type TreeView } from "./nav";
@@ -9,28 +9,29 @@ import { SseParser } from "./sse";
 import { FoldChoices, lines, mergeRows, promptIndex, wordAt } from "./transcript";
 
 // A row as the server sends it; `order` is [source offset, event ordinal].
-const row = (id: string, offset: number, extra: Partial<Row> = {}): Row => ({ id, kind: "assistant", text: id, order: [offset, 0], ...extra });
+const row = (id: string, offset: number, kind: "assistant" | "user" | "queued" | "toolResult" = "assistant"): Row =>
+  kind === "user" || kind === "toolResult" ? { id, kind, text: id, order: [offset, 0] } : { id, kind, text: id, order: [offset, 0] };
 const tool = (id: string, offset: number, state: "finished" | "failed" = "finished"): Row =>
-  row(id, offset, { kind: "toolUse", tool: { name: "Bash", input: {}, state, header_title: id } });
+  ({ id, text: id, order: [offset, 0], kind: "toolUse", tool: { name: "Bash", input: {}, state, header_title: id } });
 const ids = (rows: { id: string }[]) => rows.map((r) => r.id);
 
 describe("row merge", () => {
   it("replaces a known row in place, appends a newer one, and puts an older one by order", () => {
     const first = [row("question", 10), row("answer", 20)];
-    const merged = mergeRows(first, [row("answer", 20, { text: "longer answer" }), row("follow-up", 30), row("preamble", 5)]);
+    const merged = mergeRows(first, [{ ...row("answer", 20), text: "longer answer" }, row("follow-up", 30), row("preamble", 5)]);
     expect(ids(merged)).toEqual(["preamble", "question", "answer", "follow-up"]);
     expect(merged[2].text).toBe("longer answer");
     expect(merged[1]).toBe(first[0]);
   });
 
   it("places by offset, then by event ordinal, and keeps queued rows last", () => {
-    const merged = mergeRows([row("queued-prompt", 1, { kind: "queued" })], [row("second-event", 40, { order: [40, 1] }), row("first-event", 40)]);
+    const merged = mergeRows([row("queued-prompt", 1, "queued")], [{ ...row("second-event", 40), order: [40, 1] }, row("first-event", 40)]);
     expect(ids(merged)).toEqual(["first-event", "second-event", "queued-prompt"]);
   });
 
   it("removes rows by id, and keeps a row that the same frame upserts again", () => {
-    const orphanResult = row("orphan-result", 50, { kind: "toolResult" });
-    const merged = mergeRows([orphanResult, row("answer", 60)], [tool("joined-call", 40), row("answer", 60, { text: "same id" })], ["orphan-result", "answer"]);
+    const orphanResult = row("orphan-result", 50, "toolResult");
+    const merged = mergeRows([orphanResult, row("answer", 60)], [tool("joined-call", 40), { ...row("answer", 60), text: "same id" }], ["orphan-result", "answer"]);
     expect(ids(merged)).toEqual(["joined-call", "answer"]);
     expect(merged[1].text).toBe("same id");
   });
@@ -117,24 +118,24 @@ describe("chat LRU", () => {
     } as unknown as Api;
     const settle = () => new Promise((r) => setTimeout(r, 0));
     const app = new App(api);
-    app.openChat("first");
+    app.navigation.openChat("first");
     await settle();
-    await app.loadOlder();
-    app.toggleLine(app.view.lines[1]);
-    expect(app.view.lines.map((l) => [l.id, l.open])).toEqual([
+    await app.reading.loadOlder();
+    app.reading.toggleLine(app.state.chair.lines[1]);
+    expect(app.state.chair.lines.map((l) => [l.id, l.open])).toEqual([
       ["first-old", false],
       ["first-cat", false],
     ]);
 
     for (const id of ["second", "third", "fourth", "fifth"]) {
-      app.openChat(id);
+      app.navigation.openChat(id);
       await settle();
     }
-    app.openChat("first");
+    app.navigation.openChat("first");
     await settle();
 
     expect(fetched.filter((f) => f.startsWith("first"))).toEqual(["first tail", "first before 100", "first tail"]);
-    expect(app.view.lines.map((l) => [l.id, l.open])).toEqual([["first-cat", true]]);
+    expect(app.state.chair.lines.map((l) => [l.id, l.open])).toEqual([["first-cat", true]]);
   });
 });
 
@@ -180,44 +181,44 @@ describe("prompt history", () => {
     const app = new App(api);
     const session = (id: string, workspace: string) => ({ id, cwd: `/w/${workspace}`, created_at: 0, chair_provider: "codex", adapter: "tmux", project: "p", workspace });
     const chair = { id: "orchestrator", role: "orchestrator", state: "idle", alive: true, pane: "%1", provider: "codex" };
-    (app as unknown as { applySnapshot(s: Snapshot): void }).applySnapshot({
+    app.streaming.applySnapshot({
       version: 1,
       sessions: [session("a", "main"), session("b", "main"), session("c", "other")],
       agents: { a: [chair], b: [chair], c: [chair] },
     });
 
     refuse = true;
-    expect(await app.send("a", "not sent")).toBe(false);
+    expect(await app.composing.send("a", "not sent")).toBe(false);
     refuse = false;
-    expect(await app.send("a", "  run the tests  ")).toBe(true);
+    expect(await app.composing.send("a", "  run the tests  ")).toBe(true);
 
-    expect(app.history("b")).toEqual(["run the tests"]);
-    expect(app.history("c")).toEqual([]);
+    expect(app.composing.history("b")).toEqual(["run the tests"]);
+    expect(app.composing.history("c")).toEqual([]);
     // A second tab on the workspace adds to the stored list and does not overwrite it.
     const tab = new App(api);
-    (tab as unknown as { applySnapshot(s: Snapshot): void }).applySnapshot({ version: 1, sessions: [session("a", "main")], agents: { a: [chair] } });
-    tab.history("a");
-    expect(await app.send("a", "from the first tab")).toBe(true);
-    expect(await tab.send("a", "from the second tab")).toBe(true);
-    expect(tab.history("a")).toEqual(["from the second tab", "from the first tab", "run the tests"]);
+    tab.streaming.applySnapshot({ version: 1, sessions: [session("a", "main")], agents: { a: [chair] } });
+    tab.composing.history("a");
+    expect(await app.composing.send("a", "from the first tab")).toBe(true);
+    expect(await tab.composing.send("a", "from the second tab")).toBe(true);
+    expect(tab.composing.history("a")).toEqual(["from the second tab", "from the first tab", "run the tests"]);
     // Text that code composes, such as the diff comments, is not the owner's prompt.
-    expect(await app.send("a", "Review comments on the diff (1):", undefined, false)).toBe(true);
-    expect(app.history("a")).toEqual(["from the first tab", "run the tests"]);
+    expect(await app.composing.send("a", "Review comments on the diff (1):", undefined, false)).toBe(true);
+    expect(app.composing.history("a")).toEqual(["from the first tab", "run the tests"]);
 
-    app.setDraft("b", "half typed");
-    app.reuse("b", "run the tests");
-    expect(app.draft("b")).toBe("run the tests");
-    expect(app.stashed("b")).toBe("half typed");
+    app.composing.editDraft("b", "half typed");
+    app.composing.reuse("b", "run the tests");
+    expect(app.composing.draft("b")).toBe("run the tests");
+    expect(app.composing.stashed("b")).toBe("half typed");
 
     // \u2318K lists the prompts only for a query.
-    app.openChat("b");
-    const sections = (q: string) => paletteSections(app.paletteItems(), q).map((s) => [s.title, s.items.map((i) => i.title)]);
+    app.navigation.openChat("b");
+    const sections = (q: string) => paletteSections(app.actions.paletteItems(), q).map((s) => [s.title, s.items.map((i) => i.title)]);
     expect(sections("tests")).toContainEqual(["Prompts", ["run the tests"]]);
     // A long first line is cut by whole characters, so an emoji at the cut is not split.
-    expect(await app.send("b", `${"x".repeat(119)}\u{1f600} tail`)).toBe(true);
-    expect(app.paletteItems().find((i) => i.group === "prompt")?.title).toBe(`${"x".repeat(119)}\u{1f600}`);
+    expect(await app.composing.send("b", `${"x".repeat(119)}\u{1f600} tail`)).toBe(true);
+    expect(app.actions.paletteItems().find((i) => i.group === "prompt")?.title).toBe(`${"x".repeat(119)}\u{1f600}`);
     // Every kept prompt is a search target, not only the newest ones.
-    for (let i = 0; i < 60; i++) expect(await app.send("b", `filler ${i}`)).toBe(true);
+    for (let i = 0; i < 60; i++) expect(await app.composing.send("b", `filler ${i}`)).toBe(true);
     expect(sections("tests")).toContainEqual(["Prompts", ["run the tests"]]);
     expect(sections("").flatMap(([, titles]) => titles)).not.toContain("run the tests");
     vi.unstubAllGlobals();
@@ -235,28 +236,28 @@ describe("openBlocked", () => {
     const workspace = folderFacts("p", "w");
     const gone = folderFacts("p", "gone", { archived: true });
     const catalog = { chats: [], workspaces: { w: workspace, gone }, projects: [], sections: [] };
-    (app as unknown as { tree: TreeView }).tree = { ...catalog, view: "workspaces" } as unknown as TreeView;
-    (app as unknown as { applySnapshot(s: Snapshot): void }).applySnapshot({
+    app.draft.tree = { ...catalog, view: "workspaces" } as unknown as TreeView;
+    app.streaming.applySnapshot({
       version: 1,
       sessions: [session("archived", "gone"), session("no-pane"), session("asks")],
       agents: { archived: [chair("%2")], "no-pane": [chair(null)], asks: [chair("%1")] },
     });
-    app.openBlocked();
-    expect(app.view.openId).toBe("asks");
+    app.actions.openBlocked();
+    expect(app.state.openId).toBe("asks");
 
     // The Archived view lists only archived workspaces, and the tree is null before it loads.
     for (const tree of [{ ...catalog, view: "archived" }, null]) {
-      app.openChat("no-pane");
-      (app as unknown as { tree: TreeView | null }).tree = tree as unknown as TreeView | null;
-      app.openBlocked();
-      expect(app.view.openId).toBe("asks");
+      app.navigation.openChat("no-pane");
+      app.draft.tree = tree as unknown as TreeView | null;
+      app.actions.openBlocked();
+      expect(app.state.openId).toBe("asks");
     }
   });
 });
 
 describe("promptIndex", () => {
   it("finds the owner's prompt before or after a line, and -1 past the ends", () => {
-    const ls = lines([row("u1", 1, { kind: "user" }), row("a1", 2), row("a2", 3), row("u2", 4, { kind: "user" }), row("a3", 5)], { folds: new FoldChoices(), opened: new Map() });
+    const ls = lines([row("u1", 1, "user"), row("a1", 2), row("a2", 3), row("u2", 4, "user"), row("a3", 5)], { folds: new FoldChoices(), opened: new Map() });
     expect(promptIndex(ls, 2, -1)).toBe(0);
     expect(promptIndex(ls, 0, 1)).toBe(3);
     expect(promptIndex(ls, 3, 1)).toBe(-1);

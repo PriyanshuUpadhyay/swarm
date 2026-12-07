@@ -5,7 +5,7 @@ use super::*;
 /// the same `hooks.state` table stays byte for byte. Revert of all gives the owner's file back.
 #[test]
 fn a_revert_removes_only_swarms_key_and_keeps_the_owners_key_in_the_same_table() {
-    let home = scratch("revert-one");
+    let home = Home::new("revert-one");
     let owners = "model = \"o3\"\n\n[hooks.state.\"/owner/config.toml:stop:0:0\"]\ntrusted_hash = \"sha256:owner\"\n";
     write(&home, ".codex/config.toml", owners);
     assert!(swarm(&home, &["setup", "hooks", "--yes"]).status.success());
@@ -68,7 +68,7 @@ fn a_revert_removes_only_swarms_key_and_keeps_the_owners_key_in_the_same_table()
 /// key, the value found, and the fix, and writes no file.
 #[test]
 fn a_revert_refuses_an_item_the_owner_changed_and_names_it() {
-    let home = scratch("revert-changed");
+    let home = Home::new("revert-changed");
     assert!(swarm(&home, &["setup", "hooks", "--yes"]).status.success());
     let codex = home.join(".codex/config.toml");
     let stop = stop_entry(&listing(&home));
@@ -127,7 +127,7 @@ fn a_revert_refuses_an_item_the_owner_changed_and_names_it() {
 /// group with an owner's group after it is a conflict, because Codex keys trust by place.
 #[test]
 fn a_guard_revert_takes_its_trust_key_and_keeps_the_owners_groups() {
-    let home = scratch("revert-guard");
+    let home = Home::new("revert-guard");
     write(&home, ".swarm/guards.json", RULES);
     let owner_group = r#"{"matcher": "Bash", "hooks": [{"type": "command", "command": "owner-guard", "timeout": 3}]}"#;
     let owner_settings = format!(r#"{{"hooks": {{"PreToolUse": [{owner_group}]}}}}"#);
@@ -189,25 +189,23 @@ fn a_guard_revert_takes_its_trust_key_and_keeps_the_owners_groups() {
 /// guard registration that blocks its own calls is one of them.
 #[test]
 fn a_child_agent_cannot_revert_managed_changes() {
-    let home = scratch("revert-child");
+    let home = Home::new("revert-child");
     assert!(swarm(&home, &["setup", "hooks", "--yes"]).status.success());
     let codex = home.join(".codex/config.toml");
     let set_up = std::fs::read_to_string(&codex).unwrap();
 
-    for (name, value) in [("SWARM_AGENT_ID", "coder"), ("HERDR_AGENT_PANE", "1")] {
-        let revert = Command::new(env!("CARGO_BIN_EXE_swarm"))
-            .env_clear()
-            .env("HOME", &home)
-            .env("SWARM_HOME", &home)
-            .env("PATH", "/usr/bin:/bin")
-            .env(name, value)
-            .current_dir(&home)
-            .args(["managed", "revert", "--all"])
-            .output()
-            .unwrap();
-        assert!(!revert.status.success(), "{revert:?}");
-        assert!(stderr(&revert).contains("child agent"), "{revert:?}");
-    }
+    let revert = Command::new(env!("CARGO_BIN_EXE_swarm"))
+        .env_clear()
+        .env("HOME", &home)
+        .env("SWARM_HOME", &home)
+        .env("PATH", "/usr/bin:/bin")
+        .env("SWARM_AGENT_ID", "coder")
+        .current_dir(&home)
+        .args(["managed", "revert", "--all"])
+        .output()
+        .unwrap();
+    assert!(!revert.status.success(), "{revert:?}");
+    assert!(stderr(&revert).contains("child agent"), "{revert:?}");
     assert_eq!(std::fs::read_to_string(&codex).unwrap(), set_up);
     std::fs::remove_dir_all(&home).unwrap();
 }

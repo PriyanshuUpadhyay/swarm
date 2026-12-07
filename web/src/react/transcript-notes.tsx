@@ -2,7 +2,7 @@
 // A child's column shows its own notes, which live in the main chat and go to its chair.
 
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
-import type { Pane, Reader } from "../core/app";
+import type { Pane, Reader } from "../core/app-types";
 import { REPLY_HANDLE } from "./note-marks";
 import { itemAt, itemQuote, NoteCard, NotesBar, paintNotes, placeCards } from "./notes-margin";
 import type { NoteSpot } from "./transcript-overlays";

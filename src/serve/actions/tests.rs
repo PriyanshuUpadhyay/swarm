@@ -18,11 +18,11 @@ macro_rules! target_route_test {
                 env!("CARGO_MANIFEST_DIR"), $args);
             assert!(calls.contains(&expected), "{calls}");
             body["session"] = json!("unknown");
-            assert_eq!(call_action(&fixture, $route, body.clone()).await.unwrap_err().0, StatusCode::NOT_FOUND);
+            assert_eq!(call_action(&fixture, $route, body.clone()).await.unwrap_err().status, StatusCode::NOT_FOUND);
             body["session"] = json!(fixture.session);
             body["agent"] = json!("unknown");
-            assert_eq!(call_action(&fixture, $route, body).await.unwrap_err().0, StatusCode::NOT_FOUND);
-            assert_eq!(call_action(&fixture, $route, json!({})).await.unwrap_err().0, StatusCode::BAD_REQUEST);
+            assert_eq!(call_action(&fixture, $route, body).await.unwrap_err().status, StatusCode::NOT_FOUND);
+            assert_eq!(call_action(&fixture, $route, json!({})).await.unwrap_err().status, StatusCode::BAD_REQUEST);
             assert_eq!(action_calls(&fixture), calls);
         }
     };
@@ -39,12 +39,6 @@ target_route_test!(
     "/api/chat/interrupt",
     json!({}),
     "interrupt orchestrator"
-);
-target_route_test!(
-    key_route,
-    "/api/chat/key",
-    json!({"key": "Up"}),
-    "key orchestrator Up"
 );
 target_route_test!(
     answer_route,
@@ -67,9 +61,9 @@ macro_rules! session_route_test {
             assert_eq!(call_action(&fixture, $route, json!({"ids": [fixture.session]})).await.unwrap().0, json!({"ok": true}));
             let calls = action_calls(&fixture);
             assert!(calls.contains(&format!("session {} {}", $verb, fixture.session)));
-            assert_eq!(call_action(&fixture, $route, json!({"ids": [fixture.session, "unknown"]})).await.unwrap_err().0, StatusCode::NOT_FOUND);
+            assert_eq!(call_action(&fixture, $route, json!({"ids": [fixture.session, "unknown"]})).await.unwrap_err().status, StatusCode::NOT_FOUND);
             for bad in [json!({}), json!({"ids": []}), json!({"ids": [1]})] {
-                assert_eq!(call_action(&fixture, $route, bad).await.unwrap_err().0, StatusCode::BAD_REQUEST);
+                assert_eq!(call_action(&fixture, $route, bad).await.unwrap_err().status, StatusCode::BAD_REQUEST);
             }
             assert_eq!(action_calls(&fixture), calls);
         }
@@ -100,7 +94,6 @@ async fn invalid_values_fail_before_a_cli_call_and_send_preserves_stdin() {
     let fixture = action_fixture();
     for (route, fields) in [
         ("/api/chat/send", json!({"text": "  "})),
-        ("/api/chat/key", json!({"key": "Escape"})),
         ("/api/chat/answer", json!({"prompt_id": "p", "choice": -1})),
         ("/api/chat/answer", json!({"prompt_id": "", "choice": 0})),
         (
@@ -113,7 +106,7 @@ async fn invalid_values_fail_before_a_cli_call_and_send_preserves_stdin() {
             body[key] = value.clone();
         }
         assert_eq!(
-            call_action(&fixture, route, body).await.unwrap_err().0,
+            call_action(&fixture, route, body).await.unwrap_err().status,
             StatusCode::BAD_REQUEST
         );
     }
@@ -125,7 +118,7 @@ async fn invalid_values_fail_before_a_cli_call_and_send_preserves_stdin() {
         )
         .await
         .unwrap_err()
-        .0,
+        .status,
         StatusCode::BAD_REQUEST
     );
     assert_eq!(action_calls(&fixture), "");

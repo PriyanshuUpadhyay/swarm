@@ -78,7 +78,7 @@ mod cases {
         let connection = swarm::store::open(std::path::Path::new(":memory:")).unwrap();
         let session = swarm::store::create_session(
             &connection,
-            "lane",
+            TalkMode::Lane,
             std::path::Path::new("/test"),
             None,
             None,
@@ -139,7 +139,7 @@ mod cases {
         for (provider, kind) in [("pi", Provider::Pi), ("agy", Provider::Agy)] {
             let session = swarm::store::create_session(
                 &connection,
-                "lane",
+                TalkMode::Lane,
                 std::path::Path::new("/test"),
                 Some((provider, "id-1")),
                 None,
@@ -157,7 +157,7 @@ mod cases {
         let connection = swarm::store::open(std::path::Path::new(":memory:")).unwrap();
         let session = swarm::store::create_session(
             &connection,
-            "lane",
+            TalkMode::Lane,
             std::path::Path::new("/test"),
             Some(("codex", "thread")),
             None,
@@ -232,7 +232,7 @@ mod cases {
         let connection = swarm::store::open(std::path::Path::new(":memory:")).unwrap();
         let session = swarm::store::create_session(
             &connection,
-            "lane",
+            TalkMode::Lane,
             std::path::Path::new("/test"),
             None,
             Some("tmux"),
@@ -268,7 +268,7 @@ mod cases {
         let connection = swarm::store::open(std::path::Path::new(":memory:")).unwrap();
         let session = swarm::store::create_session(
             &connection,
-            "lane",
+            TalkMode::Lane,
             std::path::Path::new("/test"),
             None,
             None,

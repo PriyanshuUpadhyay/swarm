@@ -14,7 +14,7 @@ async fn importable_route_lists_a_chat_from_another_adapter() {
     assert_eq!(listed, json!({"chats": []}));
     connection
         .execute(
-            "UPDATE session SET adapter = 'herdr' WHERE id = ?1",
+            "UPDATE session SET adapter = 'tmux' WHERE id = ?1",
             [&fixture.session],
         )
         .unwrap();
@@ -36,7 +36,7 @@ async fn tree_catalog_keeps_every_chat_when_sidebar_is_capped_or_folded() {
     for i in 0..6 {
         let session = swarm::store::create_session(
             &connection,
-            "lane",
+            swarm::message::TalkMode::Lane,
             workspace,
             Some(("claude", &format!("catalog-{i}"))),
             Some("tmux-swarm"),

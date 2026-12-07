@@ -27,6 +27,7 @@ function rangeAt(nodes: readonly Text[], at: number, length: number): Range | un
     }
     offset += node.length;
   }
+  return undefined;
 }
 
 export function textRangeAt(root: Node, offset: number, length: number): Range | undefined {

@@ -102,7 +102,7 @@ fn valid_source(source: &str) -> bool {
 pub fn body_path(project_id: &str, n: i64) -> String {
     use sha2::Digest;
     let hash = sha2::Sha256::digest(project_id.as_bytes());
-    let hex: String = hash[..8].iter().map(|b| format!("{b:02x}")).collect();
+    let hex = crate::short_hash(&hash.into(), 8);
     format!("boards/{hex}/{n}.md")
 }
 
@@ -120,7 +120,6 @@ pub(super) fn kind_of(
     .ok_or_else(|| format!("swarm: no post B-{n} on this board").into())
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn post(
     connection: &mut Connection,
     root: &Path,

@@ -1,6 +1,18 @@
 //! Classify provider screen rows and read pane status.
 
-use super::{ROWS, ScreenState, pi_composer, prompt};
+#![deny(
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::too_many_lines,
+    clippy::cognitive_complexity
+)]
+
+use crate::agent_state::AgentState;
+use crate::providers::Provider;
+
+use super::{ROWS, pi_composer, prompt};
 
 pub(super) const CLAUDE_SPINNERS: &[char] = &['*', '·', '✢', '✳', '✶', '✻', '✽'];
 
@@ -43,10 +55,10 @@ fn approval(block: Option<usize>, lines: &[&str], idle: impl Fn(usize) -> bool) 
 
 /// The state the bottom rows of a pane show, or None when they show no prompt that needs the
 /// user, no turn in progress, and no idle input prompt.
-pub fn screen_state(provider: &str, rows: &str) -> Option<ScreenState> {
+pub fn screen_state(provider: Provider, rows: &str) -> Option<AgentState> {
     // A folder trust or a question waits on the user as an approval does.
     if prompt(rows).is_some() {
-        return Some(ScreenState::Blocked);
+        return Some(AgentState::waiting(None));
     }
     let lines: Vec<&str> = rows.trim_end().lines().collect();
     let lines = &lines[lines.len().saturating_sub(ROWS)..];
@@ -54,7 +66,7 @@ pub fn screen_state(provider: &str, rows: &str) -> Option<ScreenState> {
     let has = |needles: &[&str]| needles.iter().any(|needle| lower.contains(needle));
     let first = |line: &&str| line.trim_start().chars().next();
     match provider {
-        "claude" => {
+        Provider::Claude => {
             // The input line sits right under the prompt box's top rule.
             let idle_at = |index: usize| {
                 index > 0
@@ -64,24 +76,24 @@ pub fn screen_state(provider: &str, rows: &str) -> Option<ScreenState> {
             let questions = ["do you want to", "waiting for permission"];
             let block = approval_block(lines, &questions, &["esc to cancel"], Some('❯'));
             if approval(block, lines, idle_at) {
-                return Some(ScreenState::Blocked);
+                return Some(AgentState::waiting(None));
             }
             let spinner = lines.iter().any(|line| {
                 first(line).is_some_and(|glyph| CLAUDE_SPINNERS.contains(&glyph))
                     && line.contains('…')
             });
             if spinner || has(&["esc to interrupt"]) {
-                return Some(ScreenState::Working);
+                return Some(AgentState::Working);
             }
             (0..lines.len()).any(idle_at).then(|| {
-                if writing(rows, '❯', "claude") {
-                    ScreenState::Working
+                if writing(rows, '❯', Provider::Claude) {
+                    AgentState::Working
                 } else {
-                    ScreenState::Idle
+                    AgentState::Idle
                 }
             })
         }
-        "codex" => {
+        Provider::Codex => {
             let questions = ["would you like to", "to submit answer"];
             // A request for input has its footer on the question row itself.
             let footers = ["press enter to confirm", "to submit answer"];
@@ -96,27 +108,27 @@ pub fn screen_state(provider: &str, rows: &str) -> Option<ScreenState> {
                         && is_option(lines[index], '›'))
             };
             if approval(block, lines, idle_at) {
-                return Some(ScreenState::Blocked);
+                return Some(AgentState::waiting(None));
             }
             if has(&["esc to interr", "• working ("]) {
-                return Some(ScreenState::Working);
+                return Some(AgentState::Working);
             }
             if !(0..lines.len()).any(idle_at) {
                 return None;
             }
             Some(if codex_failure(lines).is_some() {
-                ScreenState::Error
-            } else if writing(rows, '›', "codex") {
-                ScreenState::Working
+                AgentState::Failed(None)
+            } else if writing(rows, '›', Provider::Codex) {
+                AgentState::Working
             } else {
-                ScreenState::Idle
+                AgentState::Idle
             })
         }
-        "agy" => {
+        Provider::Agy => {
             if has(&["requesting permission for:"])
                 && has(&["do you want to proceed?", "tab amend", "edit command"])
             {
-                return Some(ScreenState::Blocked);
+                return Some(AgentState::waiting(None));
             }
             let spinner = lines.iter().any(|line| {
                 let mut chars = line.trim_start().chars();
@@ -126,15 +138,15 @@ pub fn screen_state(provider: &str, rows: &str) -> Option<ScreenState> {
                     && chars.next() == Some(' ')
             });
             if spinner {
-                return Some(ScreenState::Working);
+                return Some(AgentState::Working);
             }
             // ponytail: AGY's idle prompt was never captured, so any screen without a spinner or
-            // an approval counts as idle, as Herdr decides; add a prompt pattern from a real capture.
-            (!lower.trim().is_empty()).then_some(ScreenState::Idle)
+            // an approval counts as idle; add a prompt pattern from a real capture.
+            (!lower.trim().is_empty()).then_some(AgentState::Idle)
         }
-        "pi" => {
+        Provider::Pi => {
             if super::pi_prompt::pi_dialog(rows) {
-                return Some(ScreenState::Blocked);
+                return Some(AgentState::waiting(None));
             }
             // While a turn runs, the top rule of pi's input box carries a spinner:
             // `── ⠋ Working ──`.
@@ -144,22 +156,21 @@ pub fn screen_state(provider: &str, rows: &str) -> Option<ScreenState> {
                     && line.chars().any(|c| ('\u{2800}'..='\u{28FF}').contains(&c))
             });
             Some(if spinner {
-                ScreenState::Working
+                AgentState::Working
             } else {
-                ScreenState::Idle
+                AgentState::Idle
             })
         }
-        _ => None,
     }
 }
 
 /// The message of a failed turn that the bottom rows show, for the state's detail.
-pub fn failure_detail(provider: &str, rows: &str) -> Option<String> {
+pub fn failure_detail(provider: Provider, rows: &str) -> Option<String> {
     let lines: Vec<&str> = rows.trim_end().lines().collect();
     let lines = &lines[lines.len().saturating_sub(ROWS)..];
     match provider {
-        "codex" => codex_failure(lines),
-        _ => None,
+        Provider::Codex => codex_failure(lines),
+        Provider::Claude | Provider::Agy | Provider::Pi => None,
     }
 }
 
@@ -169,7 +180,7 @@ pub fn failure_detail(provider: &str, rows: &str) -> Option<String> {
 /// is a turn still running. Reads the whole screen, because the echo is above the bottom rows.
 /// ponytail: a CLI version with no end row reads as working once the hook report goes stale;
 /// check the end rows again on a Claude or Codex upgrade.
-fn writing(rows: &str, mark: char, provider: &str) -> bool {
+fn writing(rows: &str, mark: char, provider: Provider) -> bool {
     let lines: Vec<&str> = rows.trim_end().lines().collect();
     let Some(input) = lines
         .iter()
@@ -211,42 +222,12 @@ fn codex_failure(lines: &[&str]) -> Option<String> {
     (!later && !message.starts_with("Conversation interrupted")).then(|| message.to_string())
 }
 
-/// What one screen read shows, with a failure's message. `screen` is the adapter's screen verb
-/// output: Herdr's status JSON or the pane's bottom rows. Herdr's status has no failure, so an
-/// idle Codex pane on Herdr also has its text read through `capture` for the error row; when
-/// that read fails, the pane is unknown. A pane with no known provider has no text patterns, so
-/// only Herdr's status reads.
-pub fn read_pane(
-    provider: Option<&str>,
-    screen: &str,
-    capture: impl FnOnce() -> Option<String>,
-) -> Option<(ScreenState, Option<String>)> {
-    let Some(provider) = provider else {
-        return herdr_state(screen).map(|state| (state, None));
-    };
-    if let Some(state) = herdr_state(screen) {
-        // Only Codex shows a failure as an error row; an idle status needs no text otherwise.
-        if state != ScreenState::Idle || provider != "codex" {
-            return Some((state, None));
-        }
-        // A read that fails or runs late proves nothing, so the pane is unknown, not idle.
-        let text = capture()?;
-        return Some(match failure_detail(provider, &text) {
-            Some(detail) => (ScreenState::Error, Some(detail)),
-            None => (state, None),
-        });
-    }
+/// What one screen read shows, with a failure's message.
+pub fn read_pane(provider: Option<Provider>, screen: &str) -> Option<AgentState> {
+    let provider = provider?;
     let state = screen_state(provider, screen)?;
-    Some((state, failure_detail(provider, screen)))
-}
-
-/// The state of a pane that `herdr agent get` reports, or None for any other output.
-pub fn herdr_state(output: &str) -> Option<ScreenState> {
-    let value: serde_json::Value = serde_json::from_str(output).ok()?;
-    match value["result"]["agent"]["agent_status"].as_str()? {
-        "idle" | "done" => Some(ScreenState::Idle),
-        "working" => Some(ScreenState::Working),
-        "blocked" => Some(ScreenState::Blocked),
-        _ => None,
+    if matches!(state, AgentState::Failed(_)) {
+        return Some(AgentState::Failed(failure_detail(provider, screen)));
     }
+    Some(state)
 }

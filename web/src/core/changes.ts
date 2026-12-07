@@ -2,9 +2,10 @@
 // and diff line comments that go to the open chat's agent as one message. It follows `App`'s
 // workspace and keeps its own view; `App` stays unaware of it.
 
+import { createStore } from "./store";
 import { ApiError } from "./api";
 import type { App } from "./app";
-import { readStore, writeStore } from "./app-types";
+import { message, readStore, writeStore } from "./app-types";
 import { sameRange } from "./changes-range";
 import type { ChangeFile, ChangeList, ChangesView, Check, CommentEditor, DiffComment, FileDiff, FilePreview, Layer, Load, Mode, PrView, Tab } from "./changes-types";
 import type { Command } from "./commands";
@@ -14,7 +15,6 @@ export type { ChangeFile, ChangeList, ChangesView, Check, CommentEditor, DiffCom
 const IDLE = { state: "idle" } as const;
 const LOADING = { state: "loading" } as const;
 const NO_COMMENTS: DiffComment[] = [];
-const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const stringPairs = (v: unknown) => Array.isArray(v) ? v.filter((x): x is [string, string] => Array.isArray(x) && x.length === 2 && x.every((s) => typeof s === "string")) : [];
 
 export const fileKey = (f: Pick<ChangeFile, "path" | "layer">) => `${f.layer}\n${f.path}`;
@@ -40,8 +40,6 @@ export function checkState(c: Check): "passed" | "failed" | "pending" | "skipped
 export const safeUrl = (url: string | undefined) => (url && /^https?:\/\//i.test(url) ? url : null);
 
 export class Changes {
-  view: ChangesView;
-  private listeners = new Set<() => void>();
   private open = false;
   private tab: Tab = "changes";
   private workspace: string | null = null;
@@ -67,6 +65,9 @@ export class Changes {
 
   private editors = new Map<string, CommentEditor>();
   private unfinished = new Map<string, string>();
+  private readonly store = createStore(this.makeView());
+  get view() { return this.store.state; }
+  subscribe = this.store.subscribe;
 
   constructor(private readonly app: App) {
     try {
@@ -82,22 +83,16 @@ export class Changes {
         this.commentSeq = Math.max(0, ...[...this.drafts.values()].flat().map((c) => c.id));
       }
     } catch { /* A bad saved value leaves the panel usable. */ }
-    this.view = this.makeView();
+    this.store.set(this.makeView());
     // Only a workspace change reloads; a rows frame in the chat costs one comparison.
     app.subscribe(() => {
-      if (app.view.workspace !== this.workspace) this.follow();
+      if (app.state.workspace !== this.workspace) this.follow();
     });
   }
 
-  subscribe = (fn: () => void) => {
-    this.listeners.add(fn);
-    return () => this.listeners.delete(fn);
-  };
-
   private notify() {
     writeStore("swarm.changes.v1", JSON.stringify({ open: this.open, tab: this.tab, mode: this.mode, bases: [...this.bases], drafts: [...this.drafts], unfinished: [...this.unfinished] }));
-    this.view = this.makeView();
-    for (const fn of this.listeners) fn();
+    this.store.set(this.makeView());
   }
 
   private makeView(): ChangesView {
@@ -129,7 +124,7 @@ export class Changes {
   private follow() {
     this.seq.list++;
     this.seq.pr++;
-    this.workspace = this.app.view.workspace;
+    this.workspace = this.app.state.workspace;
     this.list = IDLE;
     this.pr = IDLE;
     this.clearFile();
@@ -157,7 +152,7 @@ export class Changes {
     const wasOpen = this.open;
     this.open = true;
     this.tab = tab;
-    if (this.workspace !== this.app.view.workspace) this.follow();
+    if (this.workspace !== this.app.state.workspace) this.follow();
     else if (!wasOpen || (tab === "changes" ? this.list : this.pr).state === "idle") this.reload();
     else this.notify();
     const list = tab === "changes" ? '[data-testid="changes-list"]' : '[data-testid="pr-panel"]';
@@ -401,7 +396,7 @@ export class Changes {
 
     try {
       const range = await this.app.api.post<{ lines: string; quoted: string[] }>("/api/changes/comment-range", { op: "range", ...(rangePatch ? { patch: rangePatch, from: 0, to: rangePatch.split("\n").length } : { patch: d.patch, from, to }) });
-      if (ws !== this.workspace || ws !== this.app.view.workspace) return false;
+      if (ws !== this.workspace || ws !== this.app.state.workspace) return false;
       if (seq !== this.seq.diff || this.view.diff.state !== "ready" || this.view.diff.data !== d) {
         this.app.notice("Could not add the comment. The diff changed. Try again.", true);
         return false;
@@ -441,15 +436,15 @@ export class Changes {
 
   /** Why the drafts cannot go now, or null. They go to the open chat's chair. */
   sendBlocked(): string | null {
-    const chat = this.app.view.openId;
+    const chat = this.app.state.openId;
     if (!chat) return "Open a chat in this workspace to send comments.";
-    return this.app.chair(chat).disabled;
+    return this.app.composing.chair(chat).disabled;
   }
 
   /** Sends every draft as one message through the composer's send; the drafts clear once it went. */
   async sendComments() {
     const ws = this.workspace;
-    const chat = this.app.view.openId;
+    const chat = this.app.state.openId;
     const comments = ws ? this.drafts.get(ws) : undefined;
     if (!ws || !chat || !comments?.length || this.sending || this.sendBlocked()) return;
     this.sending = true;
@@ -458,8 +453,8 @@ export class Changes {
       const { message: text } = await this.app.api.post<{ message: string }>("/api/changes/comment-range", {
         op: "message", comments: comments.map(({ path, lines, quoted, text }) => ({ path, lines, quoted, text })),
       });
-      if (ws !== this.workspace || ws !== this.app.view.workspace || chat !== this.app.view.openId || this.sendBlocked()) return;
-      const sent = await this.app.send(chat, text, text, false);
+      if (ws !== this.workspace || ws !== this.app.state.workspace || chat !== this.app.state.openId || this.sendBlocked()) return;
+      const sent = await this.app.composing.send(chat, text, text, false);
       if (sent) {
         const left = (this.drafts.get(ws) ?? []).filter((c) => !comments.includes(c));
         this.drafts.set(ws, left);
@@ -474,7 +469,7 @@ export class Changes {
   }
 
   commands(): Command[] {
-    const ws = () => this.app.view.workspace !== null;
+    const ws = () => this.app.state.workspace !== null;
     return [
       { id: "changes.show", title: "Show Changes", chord: "Alt+Meta+I", when: ws, run: () => this.toggle("changes") },
       { id: "pr.show", title: "Show Pull Request", chord: "Alt+Meta+P", when: ws, run: () => this.toggle("pr") },

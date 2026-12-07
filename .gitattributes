@@ -1,1 +1,3 @@
 ui/Sources/SwarmHUD/MascotSheets.swift linguist-generated
+# ESLint writes this baseline with --suppress-all and --prune-suppressions.
+web/eslint-suppressions.json linguist-generated

@@ -11,7 +11,7 @@ export function NoticesStatus({ app }: { app: App }) {
     <p role="status" className="text-sm">{health ? `${health.state}: ${health.reason}` : state.health.state === "error" ? state.health.error : "Reading macOS notification status…"}</p>
     {health?.steps.map((step) => <p key={step} className="text-xs text-muted-foreground">{step}</p>)}
     <div className="flex flex-wrap gap-2">
-      {health?.action && health.action !== "test" && <Button size="sm" variant="outline" disabled={!!state.pending} onClick={() => void app.notices.fix(health.action!)}>{health.action === "allow" ? "Allow notices" : health.action === "focus" ? "Open Focus settings" : "Open Notification settings"}</Button>}
+      {health?.action && health.action !== "test" && <Button size="sm" variant="outline" disabled={!!state.pending} onClick={() => void app.notices.fix(health.action!)}>{health.action === "allow" ? "Allow notices" : "Open Notification settings"}</Button>}
       <Button size="sm" variant="outline" disabled={!!state.pending} onClick={() => void app.notices.fix("test")}>Send a test notice</Button>
     </div>
   </section>;

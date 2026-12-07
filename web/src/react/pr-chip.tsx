@@ -1,4 +1,4 @@
-import { plural } from "../core/lifecycle-state";
+import { plural } from "../core/count";
 import type { LineTotals, PrChoice, PrFact } from "../core/nav";
 import { openPrChoices, PrCiMark, PrList, prUrl } from "./pr-list";
 
@@ -25,7 +25,7 @@ export function PrChip({ pr, choices, branch, tabIndex }: { pr: PrFact | null | 
 export function BranchDiff({ diff }: { diff: LineTotals | null | undefined }) {
   if (!diff || ![diff.addedLines, diff.removedLines].every((n) => Number.isSafeInteger(n) && n >= 0)) return null;
   return (
-    <span className="branch-diff" aria-label={`${plural(diff.addedLines, "line")} added, ${plural(diff.removedLines, "line")} removed`}>
+    <span className="branch-diff" aria-label={`${plural(diff.addedLines, "line", false)} added, ${plural(diff.removedLines, "line", false)} removed`}>
       <span className="text-done">+{diff.addedLines}</span>
       <span className="text-failed">−{diff.removedLines}</span>
     </span>

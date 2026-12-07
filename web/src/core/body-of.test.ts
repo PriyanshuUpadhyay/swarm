@@ -18,13 +18,13 @@ describe("served saved body", () => {
     try {
       const source = structuredClone(original);
       const older = [{ id: "older", kind: "assistant", text: "older", order: [5, 0] }];
-      let page: unknown = {
-        rows: source.tail, display: source.display,
-        body: { replaced: "tree", removed: "tree", untouched: "tree", "no-entry": "tree", "later-inline": "plain", "later-block": "plain", "fold-step": "tree" },
-        page: { start_offset: 5, end_offset: 100 }, usage: null,
-      };
+      const display: Record<string, unknown> = source.display;
+      type Saved = { id: string; steps?: Saved[] };
+      const attach = (row: Saved): Saved => Object.assign({}, row, { display: display[row.id],
+        body_mode: row.id.startsWith("later") ? "plain" : "tree", steps: row.steps?.map(attach) });
+      let page: unknown = { rows: source.tail.map(attach), page: { start_offset: 5, end_offset: 100 }, usage: null };
       const app = {
-        chats: new Map(), pending: new Map(), openId: "s", frame: 0,
+        chats: new Map(), pending: new Map(), draft: { openId: "s", strip: { zoomed: null } }, frame: 0,
         composing: { chair: () => ({ queue: [] }) }, notify: () => {},
         api: { rows: async () => structuredClone(page) },
       };
@@ -33,10 +33,10 @@ describe("served saved body", () => {
       const chat = reader.newChat("s");
       await reader.loadTail(chat);
       const originalText = new Map(source.tail.flatMap(r => [r, ...(r.steps ?? [])]).map(r => [r.id, r.text]));
-      stream.onSse({ event: "rows", data: JSON.stringify({ key: "s:chair", upsert: source.upsert, remove: source.remove, display: source.upsertDisplay, body: { replaced: "tree" }, end_offset: 120 }) });
+      stream.onSse({ event: "rows", data: JSON.stringify({ key: "s:chair", upsert: source.upsert.map(({kind, ...row}) => ({ ...row, body: {kind}, display: source.upsertDisplay.replaced, body_mode: "tree" })), remove: source.remove, end_offset: 120 }) });
       vi.advanceTimersByTime(16);
-      // An absent body map cannot authorize this older server's raw Display.
-      page = { rows: older, display: { older: say("older") }, page: { start_offset: 0, end_offset: 5 }, usage: null };
+      // An absent body mode cannot authorize a raw Display.
+      page = { rows: older.map(row => ({ ...row, display: say("older") })), page: { start_offset: 0, end_offset: 5 }, usage: null };
       await reader.loadOlder("s");
       const by = new Map(chat.rows.flatMap(r => [r, ...(r.steps ?? [])]).map(r => [r.id, r]));
       const observed = {
@@ -49,11 +49,9 @@ describe("served saved body", () => {
       // The mode is external input: absent, null and new values mean plain.
       const control = hand.find(c => c.id === "hand-present")!.display!.p as Display;
       const guards: Row[] = ["plain", "missing", "null", "unknown", "tree-without-display"].map((id, i) => ({ id, kind: "assistant", text: "p", order: [200 + i, 0] }));
-      page = {
-        rows: guards, display: Object.fromEntries(guards.filter(r => r.id !== "tree-without-display").map(r => [r.id, control])),
-        body: { plain: "plain", null: null, unknown: "future", "tree-without-display": "tree" },
-        page: { start_offset: 0, end_offset: 300 }, usage: null,
-      };
+      const modes = ["plain", undefined, null, "future", "tree"];
+      page = { rows: guards.map((r, i) => ({ ...r, display: i === 4 ? undefined : control, body_mode: modes[i] })),
+        page: { start_offset: 0, end_offset: 300 }, usage: null };
       const guarded = reader.newChat("g");
       await reader.loadTail(guarded);
       expect({ observed, texts, guards: guarded.rows.map(r => ({ body: paintedBody(r), text: r.text })) }).toEqual({

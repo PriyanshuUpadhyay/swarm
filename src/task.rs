@@ -3,6 +3,7 @@
 //! read-only for agents: each new chat on it gets its own worktree unless it asks to stay there,
 //! and swarm lands and removes that worktree.
 
+use crate::now;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
@@ -27,14 +28,11 @@ fn ref_exists(dir: &Path, reference: &str) -> bool {
 }
 
 fn git(dir: &Path, args: &[&str]) -> Option<String> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .ok()
-        .filter(|output| output.status.success())?;
-    Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    let output = crate::process::git(dir, args).output().ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().into())
 }
 
 /// `path` made absolute against `cwd`, with a leading `~` as the home folder, `.` and `..`
@@ -259,12 +257,6 @@ fn run(program: &Path, dir: &Path, args: &[&str], scrub: bool) -> Result<String,
     } else {
         Err(if stderr.is_empty() { stdout } else { stderr })
     }
-}
-
-fn now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs())
 }
 
 /// The task worktree that holds `cwd`, with its record.

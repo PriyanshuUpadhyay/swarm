@@ -6,6 +6,7 @@ use std::{
     process::{Child, Command, Output, Stdio},
     time::{Duration, Instant},
 };
+use swarm::providers::Provider;
 
 const SCREEN: &str = "────────────────────────────────────────\n Bash command\n\n touch /tmp/work/probe.txt\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and always allow access to /tmp/work from this project\n   3. Yes, and switch to auto mode · auto mode handles these prompts for you\n   4. No\n\n Esc to cancel · Tab to amend\n";
 
@@ -24,11 +25,16 @@ impl Fixture {
         fs::write(root.join("adapters/fixture.conf"),
             "self = printf worker-pane\nspawn = true\nring = true\nlist = printf 'worker-pane sh\\n'\nclose = true\ncapture = cat \"$HOME/screen\"\nscreen = cat \"$HOME/screen\"\nkey = printf '%s\\n' \"$SWARM_KEY\" >> \"$HOME/keys\"\n").unwrap();
         let connection = swarm::store::open(&root.join("swarm.db")).unwrap();
-        let session =
-            swarm::store::create_session(&connection, "lane", &home, None, Some("fixture"))
-                .unwrap();
+        let session = swarm::store::create_session(
+            &connection,
+            swarm::message::TalkMode::Lane,
+            &home,
+            None,
+            Some("fixture"),
+        )
+        .unwrap();
         swarm::store::add_agent(&connection, &session, "worker", "chat").unwrap();
-        swarm::store::set_provider(&connection, &session, "worker", "claude").unwrap();
+        swarm::store::set_provider(&connection, &session, "worker", Provider::Claude).unwrap();
         swarm::store::set_pane(&connection, &session, "worker", "worker-pane").unwrap();
         Self { home, session }
     }

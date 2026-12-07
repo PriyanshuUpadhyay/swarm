@@ -4,7 +4,7 @@ import { ArchiveRestoreIcon, TriangleAlertIcon } from "lucide-react";
 import { useContext, useRef, useSyncExternalStore, type MouseEvent } from "react";
 import type { App } from "../core/app";
 import { archivedSession, currentRow, workspaceRow } from "../core/nav";
-import { canStartIn } from "../core/new-chat";
+import { canStartIn } from "../core/new-chat-places";
 import { Button } from "../components/ui/button";
 import { ContextMenu, ContextMenuTrigger } from "../components/ui/context-menu";
 import { Kbd } from "../components/ui/kbd";
@@ -25,19 +25,19 @@ export function Sidebar({ app, flowCount }: { app: App; flowCount: number | null
 
 function WorkspaceList({ app }: { app: App }) {
   // Only the tree's own fields: a rows frame in an open chat or pane must not render the list.
-  const rows = useSyncExternalStore(app.subscribe, () => app.view.rows);
-  const selected = useSyncExternalStore(app.subscribe, () => app.view.selected);
-  const marked = useSyncExternalStore(app.subscribe, () => app.view.marked);
-  const loaded = useSyncExternalStore(app.subscribe, () => app.view.loaded);
-  const error = useSyncExternalStore(app.subscribe, () => app.view.error);
+  const rows = useSyncExternalStore(app.subscribe, () => app.state.rows);
+  const selected = useSyncExternalStore(app.subscribe, () => app.state.selected);
+  const marked = useSyncExternalStore(app.subscribe, () => app.state.marked);
+  const loaded = useSyncExternalStore(app.subscribe, () => (app.state.tree !== null));
+  const error = useSyncExternalStore(app.subscribe, () => app.state.error);
   const offline = useContext(Offline) && !(error && rows.length > 0);
-  const tree = useSyncExternalStore(app.subscribe, () => app.view.tree);
-  const treeName = useSyncExternalStore(app.subscribe, () => app.view.treeName);
-  const openId = useSyncExternalStore(app.subscribe, () => app.view.openId);
-  const workspace = useSyncExternalStore(app.subscribe, () => app.view.workspace);
+  const tree = useSyncExternalStore(app.subscribe, () => app.state.tree);
+  const treeName = useSyncExternalStore(app.subscribe, () => app.state.treeName);
+  const openId = useSyncExternalStore(app.subscribe, () => app.state.openId);
+  const workspace = useSyncExternalStore(app.subscribe, () => app.state.workspace);
   const listRef = useRef<HTMLDivElement>(null);
   const archive = treeName === "archived";
-  const flow = useSyncExternalStore(app.subscribe, () => app.view.surface === "flow");
+  const flow = useSyncExternalStore(app.subscribe, () => app.state.surface === "flow");
   const current = flow ? null : currentRow(rows, openId, workspace, archive ? null : tree);
 
   const onClick = (e: MouseEvent) => {
@@ -45,11 +45,11 @@ function WorkspaceList({ app }: { app: App }) {
     const row = el && rows.find((r) => r.id === el.dataset.id);
     if (!row) return;
     const action = (e.target as Element).closest("[data-action]")?.getAttribute("data-action");
-    if (action === "toggle") app.toggle(row.id);
-    else if (action === "unarchive") app.unarchive(archivedSession(row.id));
+    if (action === "toggle") app.sidebar.toggle(row.id);
+    else if (action === "unarchive") app.sidebar.unarchive(archivedSession(row.id));
     else if (action === "new-chat" && row.row) app.newChat.open(row.row.id);
     else if (action === "new-chat-project") app.newChat.open(row.section.path ?? undefined);
-    else app.clickRow(row.id, e.metaKey || e.ctrlKey ? "toggle" : e.shiftKey ? "range" : null);
+    else app.sidebar.clickRow(row.id, e.metaKey || e.ctrlKey ? "toggle" : e.shiftKey ? "range" : null);
   };
 
 
@@ -69,7 +69,7 @@ function WorkspaceList({ app }: { app: App }) {
           >
             {rows.map((row) => (
               <RowView key={row.id} row={row} selected={row.id === selected} marked={marked.size ? marked.has(row.id) : null} current={row.id === current}
-                open={!flow && !archive && row.kind === "chat" && row.row?.selection?.chat === openId}
+                open={!flow && !archive && row.kind === "chat" && row.row.selection?.chat === openId}
                 facts={workspaceRow(tree, row.row?.selection?.workspace ?? null)} archive={archive} canNewIn={!row.row && canStartIn(tree, row.section.path)} />
             ))}
             {!loaded && !error && <SidebarSkeleton />}
@@ -90,7 +90,7 @@ function WorkspaceList({ app }: { app: App }) {
         </div>
       )}
       <div className="flex shrink-0 flex-wrap items-center gap-x-1 border-t border-border px-2 py-1.5">
-        <Button variant="ghost" size="sm" data-testid="archive-toggle" onClick={() => app.setTreeName(archive ? "workspaces" : "archived")}>
+        <Button variant="ghost" size="sm" data-testid="archive-toggle" onClick={() => app.sidebar.setTreeName(archive ? "workspaces" : "archived")}>
           <ArchiveRestoreIcon />
           {archive ? "Back to chats" : "Archive"}
           {!archive && tree?.archivedStatus && <StatusGlyph status={tree.archivedStatus} />}

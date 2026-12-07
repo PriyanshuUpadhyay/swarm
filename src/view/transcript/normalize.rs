@@ -2,8 +2,6 @@
 
 pub(super) mod agy;
 mod claude;
-mod claude_input;
-mod claude_json;
 mod claude_meta;
 mod claude_tools;
 pub(super) mod codex;
@@ -14,14 +12,20 @@ mod codex_items;
 mod codex_questions;
 mod codex_tools;
 mod groups;
+mod native_json;
 pub(super) mod pi;
 mod pi_text;
 
-use super::source::{NormalizedEvent, SnapshotError, Work};
+use super::event::{
+    Answer, Event, Meta, NormalizedEvent, Question, QuestionOption, ToolCall, ToolCallUpdate, Usage,
+};
 
-pub(crate) fn claude_line(
-    line: &[u8],
-    work: &mut dyn Work,
-) -> Result<Vec<NormalizedEvent>, SnapshotError> {
-    claude::line(line, work)
+fn set_session(events: &mut [NormalizedEvent], session: &str) {
+    for meta in events.iter_mut().filter_map(|event| event.meta.as_mut()) {
+        meta.session_id.replace_range(.., session);
+    }
+}
+
+pub(crate) fn claude_line(line: &[u8]) -> Vec<NormalizedEvent> {
+    claude::line(line)
 }

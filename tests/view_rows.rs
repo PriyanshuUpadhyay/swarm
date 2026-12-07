@@ -5,18 +5,23 @@ use std::{
     collections::{HashMap, HashSet},
     path::Path,
 };
-use swarm::view::transcript::{self as transcript, Record, Row, RowKind};
+use swarm::view::transcript::{
+    self as transcript, Record, Row, RowBody, RowKind, reader_rows::ReaderRows,
+};
 use swarm::view::{self, DiffPreview, TextPreview, ToolState};
 
+fn normalized(event: Value) -> transcript::event::NormalizedEvent {
+    serde_json::from_value(event).unwrap()
+}
 fn records(events: Vec<Value>, codex: bool) -> Vec<Record> {
     events
         .into_iter()
         .enumerate()
-        .map(|(index, event)| Record::new(event, format!("raw-{index}"), codex))
+        .map(|(index, event)| Record::new(normalized(event), format!("raw-{index}"), codex))
         .collect()
 }
 fn build(events: Vec<Value>) -> Vec<Row> {
-    transcript::rows(&records(events, false), false, false)
+    ReaderRows::from_records(records(events, false), false, false).unfolded_rows()
 }
 fn chunk(kind: &str, text: &str, uuid: &str) -> Value {
     json!({"type": kind, "text":text, "meta":{"uuid":uuid}})
@@ -43,10 +48,10 @@ fn diff(id: &str, path: &str) -> Value {
     json!({"type":"tool_diff","tool_call_id":id,"path":path,"hunks":[{"old_start":1,"old_lines":1,"new_start":1,"new_lines":1,"lines":["-old","+new"]}]})
 }
 fn tool(row: &Row) -> &view::ToolActivity {
-    row.tool.as_ref().unwrap()
+    row.tool().unwrap()
 }
 fn kinds(rows: &[Row]) -> Vec<RowKind> {
-    rows.iter().map(|row| row.kind).collect()
+    rows.iter().map(|row| row.kind()).collect()
 }
 fn texts(rows: &[Row]) -> Vec<&str> {
     rows.iter().map(|row| row.text.as_str()).collect()
@@ -54,7 +59,7 @@ fn texts(rows: &[Row]) -> Vec<&str> {
 fn outputs(rows: &[Row]) -> Vec<&str> {
     rows.iter()
         .filter_map(|row| {
-            row.tool
+            row.tool()
                 .as_ref()?
                 .output
                 .as_ref()
@@ -74,16 +79,15 @@ fn shell_output(output: &str, parent: &str) -> Value {
     system("shell_output", output, "", parent)
 }
 fn translated(format: &str, path: &Path, bytes: &[u8]) -> Vec<Value> {
-    use common::Ready;
     use transcript::source::NativeFormat;
     let mut reader = common::reader(
         NativeFormat::from_name(format).expect("fixture format"),
         "fixture",
         path.to_str().unwrap(),
     );
-    reader.push(bytes, &mut Ready).unwrap();
+    reader.push(bytes, None).unwrap();
     reader
-        .finish_native(&mut Ready)
+        .finish_native(None)
         .unwrap()
         .lines
         .into_iter()

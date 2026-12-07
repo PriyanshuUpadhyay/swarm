@@ -1,13 +1,19 @@
 //! `swarm setup plugin` and `swarm setup hud` as plan items with a digest (ADR 0092).
 
+mod common;
+
+use common::{
+    Home,
+    cli::{clean, tool},
+};
 use std::{
     os::unix::fs::PermissionsExt,
     path::PathBuf,
-    process::{Command, Output, Stdio},
+    process::{Output, Stdio},
 };
 
 struct Fixture {
-    home: PathBuf,
+    home: Home,
     exe: PathBuf,
 }
 
@@ -15,10 +21,8 @@ impl Fixture {
     /// A home with `swarm` linked into `prefix/bin`, a kit in `prefix/libexec/skills/kit`, and
     /// fake `claude` and `pi` on PATH that log each call to `calls`.
     fn new(name: &str) -> Self {
-        let home = std::env::temp_dir().join(format!("swarm-items-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
-        std::fs::create_dir_all(home.join(".swarm")).unwrap();
-        let home = std::fs::canonicalize(home).unwrap();
+        let home = Home::new(name);
+        std::fs::create_dir(home.join(".swarm")).unwrap();
         let kit = home.join("prefix/libexec/skills/kit");
         std::fs::create_dir_all(kit.join(".claude-plugin")).unwrap();
         std::fs::write(kit.join(".claude-plugin/marketplace.json"), "{}").unwrap();
@@ -30,34 +34,17 @@ impl Fixture {
         let exe = home.join("prefix/bin/swarm");
         // A hard link opens no file for write. A copy does, and on Linux another test's fork can hold
         // that write handle while this test runs the file, so exec fails with ETXTBSY.
-        // The home is wiped first, but that wipe ignores its error, so a link from an earlier run
-        // can stay. Removing it keeps the copy below from writing through it into the cargo binary.
-        let _ = std::fs::remove_file(&exe);
         std::fs::hard_link(env!("CARGO_BIN_EXE_swarm"), &exe)
             .or_else(|_| std::fs::copy(env!("CARGO_BIN_EXE_swarm"), &exe).map(drop))
             .unwrap();
-        std::fs::create_dir_all(home.join("bin")).unwrap();
         for cli in ["claude", "pi"] {
-            let path = home.join("bin").join(cli);
-            std::fs::write(
-                &path,
-                format!("#!/bin/sh\necho \"{cli} $*\" >> \"$HOME/calls\"\n"),
-            )
-            .unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            tool(&home, cli, &format!("echo \"{cli} $*\" >> \"$HOME/calls\""));
         }
         Self { home, exe }
     }
 
     fn run(&self, env: &[(&str, &str)], args: &[&str]) -> Output {
-        let mut child = Command::new(&self.exe)
-            .env_clear()
-            .env("HOME", &self.home)
-            .env("SWARM_HOME", &self.home)
-            .env(
-                "PATH",
-                format!("{}:/usr/bin:/bin", self.home.join("bin").display()),
-            )
+        let mut child = clean(&self.exe, &self.home)
             .envs(env.iter().copied())
             .current_dir(&self.home)
             .args(args)
@@ -81,16 +68,26 @@ impl Fixture {
         let link = self.home.join(".claude/skills").join(name);
         std::fs::create_dir_all(link.parent().unwrap()).unwrap();
         let store = swarm::store::open(&self.home.join(".swarm/swarm.db")).unwrap();
-        let plan = swarm::managed::LinkPlan::create(&store, link.clone(), target).unwrap();
-        swarm::managed::apply(&store, &[plan.into()]).unwrap();
-        assert!(link.is_symlink());
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let edit = swarm::managed::Edit::new(
+            swarm::managed::Writer::Skills,
+            &link,
+            swarm::managed::Kind::Symlink,
+            &[],
+            target.to_str().unwrap().into(),
+        );
+        store
+            .execute(
+                "INSERT INTO managed_edit (id, writer, file, kind, path, wrote, created, at_s, off)
+             VALUES (?1, 'skills', ?2, 'symlink', '[]', ?3, 0, 0, 0)",
+                rusqlite::params![
+                    edit.id(),
+                    edit.file.to_str().unwrap(),
+                    edit.wrote.to_string()
+                ],
+            )
+            .unwrap();
         link
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.home);
     }
 }
 
@@ -376,7 +373,7 @@ fn a_terminal_run_asks_and_only_a_yes_applies() {
     // `script` gives the run a terminal. The answer is typed once the question shows, because an
     // end of input that reaches the terminal first reads as no answer.
     let ask = |answer: &str| {
-        let mut child = Command::new("/usr/bin/script")
+        let mut child = std::process::Command::new("/usr/bin/script")
             .args(["-q", "/dev/null"])
             .arg(&f.exe)
             .args(["setup", "plugin"])

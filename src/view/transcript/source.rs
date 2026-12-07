@@ -1,10 +1,10 @@
 //! Pure, independent provider snapshots with physical source positions.
 
+pub use super::event::NormalizedEvent;
 use super::source_follow::{PhysicalFramer, PhysicalLine};
-use super::{Record, Row, view_rows_with_context};
+use super::{Row, reader_rows::ReaderRows};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, value::RawValue};
-use std::collections::HashSet;
+use std::time::Instant;
 
 #[derive(Debug, Serialize)]
 pub struct SourceMeta {
@@ -26,46 +26,13 @@ pub struct LineEvents {
     pub events: Vec<NormalizedEvent>,
 }
 
-/// A provider event whose copied input keeps OLD's exact numeric tokens.
-#[derive(Clone, Debug, Serialize)]
-#[serde(transparent)]
-pub struct NormalizedEvent(Box<RawValue>);
-
-impl NormalizedEvent {
-    pub(crate) fn new(value: &impl Serialize) -> Self {
-        // Callers construct only JSON fields and validated raw numeric tokens, with no I/O.
-        Self(serde_json::value::to_raw_value(value).expect("normalized event is valid JSON"))
-    }
-
-    pub(crate) fn row_input(&self) -> Option<Value> {
-        let mut de = serde_json::Deserializer::from_str(self.0.get());
-        // Canonical events contain only shallow fields and input already bounded to 255.
-        // Keep that private depth policy while retaining the row consumer's number parser.
-        de.disable_recursion_limit();
-        Value::deserialize(&mut de).ok()
-    }
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RowProjectionError {
-    UnrepresentableNumber,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(untagged)]
-pub enum RowProjection {
-    Rows(Vec<Row>),
-    Unavailable { error: RowProjectionError },
-}
-
 #[derive(Debug, Serialize)]
 pub struct Snapshot {
     pub source_id: String,
     pub read_end_byte: u64,
     pub complete_end_byte: u64,
     pub lines: Vec<LineEvents>,
-    pub rows: RowProjection,
+    pub rows: Vec<Row>,
 }
 
 #[derive(Debug, Serialize)]
@@ -95,8 +62,11 @@ impl std::fmt::Display for SnapshotError {
 
 impl std::error::Error for SnapshotError {}
 
-pub trait Work {
-    fn check(&mut self) -> Result<(), SnapshotError>;
+pub fn check_deadline(deadline: Option<Instant>) -> Result<(), SnapshotError> {
+    if deadline.is_some_and(|end| Instant::now() >= end) {
+        return Err(SnapshotError::Deadline);
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -135,27 +105,6 @@ impl NativeFormat {
     pub(crate) fn is_codex(self) -> bool {
         self == Self::Codex
     }
-
-    pub(crate) fn parse_facts<'a>(
-        self,
-        line: &'a [u8],
-        work: &mut dyn Work,
-    ) -> Result<NativeFacts<'a>, SnapshotError> {
-        match self {
-            Self::Claude => super::normalize::claude_line(line, work).map(NativeFacts::Claude),
-            Self::Codex => super::normalize::codex::parse_fact(line, work).map(NativeFacts::Codex),
-            Self::Agy => super::normalize::agy::parse_fact(line, work).map(NativeFacts::Agy),
-            Self::Pi => super::normalize::pi::parse_fact(line, work).map(NativeFacts::Pi),
-        }
-    }
-}
-
-#[derive(Debug)]
-pub(crate) enum NativeFacts<'a> {
-    Claude(Vec<NormalizedEvent>),
-    Codex(super::normalize::codex::Fact<'a>),
-    Agy(super::normalize::agy::Fact),
-    Pi(super::normalize::pi::Fact),
 }
 
 #[derive(Debug)]
@@ -170,7 +119,7 @@ impl NativeContext {
     pub(crate) fn new(format: NativeFormat, session_id: &str) -> Self {
         match format {
             NativeFormat::Claude => Self::Claude,
-            NativeFormat::Codex => Self::Codex(super::normalize::codex::ReaderContext::new()),
+            NativeFormat::Codex => Self::Codex(super::normalize::codex::ReaderContext::default()),
             NativeFormat::Agy => Self::Agy(session_id.to_owned()),
             NativeFormat::Pi => Self::Pi(session_id.to_owned()),
         }
@@ -185,18 +134,14 @@ impl NativeContext {
         }
     }
 
-    pub(crate) fn project(
-        &mut self,
-        facts: &NativeFacts<'_>,
-        work: &mut dyn Work,
-    ) -> Result<Vec<NormalizedEvent>, SnapshotError> {
-        work.check()?;
-        match (self, facts) {
-            (Self::Claude, NativeFacts::Claude(events)) => Ok(events.clone()),
-            (Self::Codex(context), NativeFacts::Codex(fact)) => context.project(fact, work),
-            (Self::Agy(session_id), NativeFacts::Agy(fact)) => fact.project(session_id, work),
-            (Self::Pi(session_id), NativeFacts::Pi(fact)) => fact.project(session_id, work),
-            _ => unreachable!("reader context and facts belong to the same bound format"),
+    fn normalize(&mut self, line: &[u8]) -> Result<Vec<NormalizedEvent>, SnapshotError> {
+        match self {
+            Self::Claude => Ok(super::normalize::claude_line(line)),
+            Self::Codex(context) => Ok(context.project(super::normalize::codex::parse_fact(line))),
+            Self::Agy(session_id) => {
+                Ok(super::normalize::agy::parse_fact(line).project(session_id))
+            }
+            Self::Pi(session_id) => super::normalize::pi::parse_fact(line).project(session_id),
         }
     }
 }
@@ -258,28 +203,28 @@ impl SnapshotReader {
         }
     }
 
-    pub fn push(&mut self, bytes: &[u8], work: &mut dyn Work) -> Result<(), SnapshotError> {
-        self.framer.push(bytes, work, |line, work| {
-            self.lines
-                .push(normalize_line(line, &mut self.context, work)?);
+    pub fn push(&mut self, bytes: &[u8], deadline: Option<Instant>) -> Result<(), SnapshotError> {
+        self.framer.push(bytes, deadline, |line| {
+            self.lines.push(normalize_line(line, &mut self.context)?);
             Ok(())
         })
     }
 
-    fn finish_eof(&mut self, work: &mut dyn Work) -> Result<(), SnapshotError> {
-        work.check()?;
+    fn finish_eof(&mut self, deadline: Option<Instant>) -> Result<(), SnapshotError> {
         if matches!(self.end, EndPolicy::SnapshotEof) {
-            self.framer.eof(work, |line, work| {
-                self.lines
-                    .push(normalize_line(line, &mut self.context, work)?);
+            self.framer.eof(deadline, |line| {
+                self.lines.push(normalize_line(line, &mut self.context)?);
                 Ok(())
             })?;
         }
         Ok(())
     }
 
-    pub fn finish_native(mut self, work: &mut dyn Work) -> Result<NativeSnapshot, SnapshotError> {
-        self.finish_eof(work)?;
+    pub fn finish_native(
+        mut self,
+        deadline: Option<Instant>,
+    ) -> Result<NativeSnapshot, SnapshotError> {
+        self.finish_eof(deadline)?;
         Ok(NativeSnapshot {
             source_id: self.meta.source_id,
             read_end_byte: self.framer.read_end_byte(),
@@ -288,9 +233,13 @@ impl SnapshotReader {
         })
     }
 
-    pub fn finish(mut self, work: &mut dyn Work) -> Result<Snapshot, SnapshotError> {
-        self.finish_eof(work)?;
-        let rows = self.project_rows(work)?;
+    pub fn finish(mut self, deadline: Option<Instant>) -> Result<Snapshot, SnapshotError> {
+        self.finish_eof(deadline)?;
+        let mut state = ReaderRows::empty(self.start_byte, self.context.format().is_codex());
+        for line in &self.lines {
+            state.ingest(line.start_byte, line.end_byte, &line.events);
+        }
+        let rows = state.rows();
         Ok(Snapshot {
             source_id: self.meta.source_id,
             read_end_byte: self.framer.read_end_byte(),
@@ -299,51 +248,16 @@ impl SnapshotReader {
             rows,
         })
     }
-
-    fn project_rows(&self, work: &mut dyn Work) -> Result<RowProjection, SnapshotError> {
-        let mut records = Vec::new();
-        for line in &self.lines {
-            work.check()?;
-            for (ordinal, event) in line.events.iter().enumerate() {
-                work.check()?;
-                let input = event.row_input();
-                work.check()?;
-                let Some(input) = input else {
-                    return Ok(RowProjection::Unavailable {
-                        error: RowProjectionError::UnrepresentableNumber,
-                    });
-                };
-                records.push(Record::new(
-                    input,
-                    format!("raw-{}-{ordinal}", line.start_byte),
-                    self.context.format().is_codex(),
-                ));
-            }
-        }
-        let rows = view_rows_with_context(
-            &records,
-            self.start_byte != 0,
-            self.context.format().is_codex(),
-            &HashSet::new(),
-            None,
-        );
-        work.check()?;
-        Ok(RowProjection::Rows(rows))
-    }
 }
 
 pub(crate) fn normalize_line(
     line: PhysicalLine<'_>,
     context: &mut NativeContext,
-    work: &mut dyn Work,
 ) -> Result<LineEvents, SnapshotError> {
-    let facts = context
-        .format()
-        .parse_facts(line.content_from(line.start_byte), work)?;
     Ok(LineEvents {
         start_byte: line.start_byte,
         end_byte: line.end_byte,
         terminated: line.terminated,
-        events: context.project(&facts, work)?,
+        events: context.normalize(line.content_from(line.start_byte))?,
     })
 }

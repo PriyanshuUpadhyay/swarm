@@ -8,6 +8,7 @@
 
 use super::*;
 use std::io::{BufRead, BufReader};
+use swarm::providers::Provider;
 
 /// Between the parent's agent id and the tool call id in a child chat's agent id.
 pub(super) const MARK: &str = "~sub~";
@@ -65,21 +66,20 @@ pub(super) fn split(agent: &str) -> Option<(&str, &str)> {
 
 pub(super) fn child_log(parent: &Log, call_id: &str) -> Result<Log, ApiError> {
     // Pi's call IDs can contain a pipe; slots after the first add a dot and slot number.
-    if parent.format != "pi" && !plain_id(call_id) {
+    if parent.format != Provider::Pi && !plain_id(call_id) {
         return Err(error(StatusCode::BAD_REQUEST, "bad subagent call id"));
     }
 
-    let path = match parent.format.as_str() {
-        "claude" => claude_child(&parent.path, call_id),
-        "codex" => codex_child(&parent.path, call_id),
-        "agy" => agy_child(&parent.path, call_id),
-        "pi" => pi_child(&parent.path, call_id),
-        _ => None,
+    let path = match parent.format {
+        Provider::Claude => claude_child(&parent.path, call_id),
+        Provider::Codex => codex_child(&parent.path, call_id),
+        Provider::Agy => agy_child(&parent.path, call_id),
+        Provider::Pi => pi_child(&parent.path, call_id),
     };
 
     Ok(Log {
         path: path.ok_or_else(|| error(StatusCode::NOT_FOUND, "no subagent log"))?,
-        format: parent.format.clone(),
+        format: parent.format,
     })
 }
 
@@ -249,11 +249,11 @@ mod tests {
 
         let parent = Log {
             path: dir.join("s1.jsonl"),
-            format: "claude".into(),
+            format: swarm::providers::Provider::Claude,
         };
         let child = child_log(&parent, "toolu_two").unwrap();
         assert!(child.path.ends_with("subagents/agent-a2.jsonl"));
-        assert_eq!(child.format, "claude");
+        assert_eq!(child.format, swarm::providers::Provider::Claude);
 
         assert!(child_log(&parent, "toolu_none").is_err());
         assert!(child_log(&parent, "../x").is_err());
@@ -271,11 +271,11 @@ mod tests {
         std::fs::write(&path, "{}\n").unwrap();
         let log = Log {
             path: parent.clone(),
-            format: "pi".into(),
+            format: swarm::providers::Provider::Pi,
         };
         let child = child_log(&log, "call|id.2").unwrap();
         assert_eq!(child.path, path.canonicalize().unwrap());
-        assert_eq!(child.format, "pi");
+        assert_eq!(child.format, swarm::providers::Provider::Pi);
         std::fs::remove_file(&path).unwrap();
         std::os::unix::fs::symlink(&parent, &path).unwrap();
         assert!(child_log(&log, "call|id.2").is_err());
@@ -311,13 +311,13 @@ mod tests {
 
         let log = Log {
             path: parent,
-            format: "agy".into(),
+            format: swarm::providers::Provider::Agy,
         };
         let child = child_log(&log, "26").unwrap();
         assert!(child.path.ends_with(format!(
             "{child_id}/.system_generated/logs/transcript_full.jsonl"
         )));
-        assert_eq!(child.format, "agy");
+        assert_eq!(child.format, swarm::providers::Provider::Agy);
         assert!(child_log(&log, "27").is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -352,7 +352,7 @@ mod tests {
 
         let log = Log {
             path: parent,
-            format: "codex".into(),
+            format: swarm::providers::Provider::Codex,
         };
         assert!(
             child_log(&log, "call_1")
@@ -365,7 +365,7 @@ mod tests {
 
         let agy = Log {
             path: log.path.clone(),
-            format: "agy".into(),
+            format: swarm::providers::Provider::Agy,
         };
         assert!(child_log(&agy, "call_1").is_err());
         let _ = std::fs::remove_dir_all(&dir);

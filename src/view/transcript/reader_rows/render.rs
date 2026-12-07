@@ -3,6 +3,41 @@
 use super::*;
 
 impl ReaderRows {
+    /// Handoff text uses the joined rows before display folds and byte anchors.
+    pub fn unfolded_rows(&self) -> Vec<Row> {
+        let records = self.records.values().cloned().collect::<Vec<_>>();
+        project::project(&records, self.start > 0, self.is_codex, None)
+    }
+
+    pub(super) fn display_rows(
+        &self,
+        records: &[Record],
+        has_older: bool,
+        context: Option<(bool, bool)>,
+    ) -> Vec<Row> {
+        let mut tracked = std::borrow::Cow::Borrowed(records);
+        let mut model = None;
+        for (index, record) in records.iter().enumerate() {
+            if let Some(edit) = view::state::model_edit(record, &mut model) {
+                tracked.to_mut()[index].prior_model = edit;
+            }
+        }
+        let mut rows = project::project(&tracked, has_older, self.is_codex, context);
+        view::clear_boundary(records, &mut rows, !has_older && context.is_none());
+        rows.iter_mut().for_each(anchor_id);
+        view::fold_rows(rows, &self.shown)
+    }
+
+    pub(super) fn queued_rows(&self) -> impl Iterator<Item = Row> {
+        self.pending_queue
+            .iter()
+            .filter_map(view::state::queued_row)
+            .map(|mut row| {
+                anchor_id(&mut row);
+                row
+            })
+    }
+
     pub fn rows(&self) -> Vec<Row> {
         if !self.initialized || self.rebuild {
             return self.rows_full();
@@ -36,18 +71,18 @@ impl ReaderRows {
     }
     pub fn remember_shown(&mut self, rows: &[Row]) {
         for row in rows {
-            if row.kind != view::RowKind::Fold {
+            if row.kind() != view::RowKind::Fold {
                 self.shown.insert(row.id.clone());
-            } else if row.default_open {
+            } else if row.default_open() {
                 self.shown
-                    .extend(row.steps.iter().map(|row| row.id.clone()));
+                    .extend(row.steps().iter().map(|row| row.id.clone()));
             }
         }
     }
     pub fn prepare(&mut self, rows: Vec<Row>) {
         self.clear_row = rows
             .iter()
-            .find(|row| row.kind == view::RowKind::Divider)
+            .find(|row| row.kind() == view::RowKind::Divider)
             .cloned();
         self.chunks.clear();
         self.record_chunks.clear();
@@ -60,24 +95,24 @@ impl ReaderRows {
         }
         self.last_queued = rows
             .iter()
-            .filter(|row| row.kind == view::RowKind::Queued)
+            .filter(|row| row.kind() == view::RowKind::Queued)
             .cloned()
             .collect();
         for row in rows
             .into_iter()
-            .filter(|row| row.kind != view::RowKind::Queued)
+            .filter(|row| row.kind() != view::RowKind::Queued)
         {
             let step = crate::view::is_step(&row);
             let can_append = step
-                && row.kind != view::RowKind::Fold
+                && row.kind() != view::RowKind::Fold
                 && self.chunks.last_key_value().is_some_and(|(_, chunk)| {
                     chunk.rows.iter().all(crate::view::is_step)
                         && chunk
                             .rows
                             .iter()
                             .map(|row| {
-                                if row.kind == view::RowKind::Fold {
-                                    row.steps.len()
+                                if row.kind() == view::RowKind::Fold {
+                                    row.steps().len()
                                 } else {
                                     1
                                 }
@@ -86,7 +121,7 @@ impl ReaderRows {
                             < crate::view::FOLD_STEP_LIMIT
                 });
             let id = if can_append {
-                *self.chunks.last_key_value().unwrap().0
+                self.next_chunk - 1
             } else {
                 let id = self.next_chunk;
                 self.next_chunk += 1;
@@ -114,8 +149,8 @@ impl ReaderRows {
                         .range(first..=last)
                         .filter(|(_, record)| {
                             matches!(
-                                view::string(&record.event, "type"),
-                                "page" | "turn_started" | "turn_ended"
+                                record.event.event,
+                                Event::Page | Event::TurnStarted | Event::TurnEnded { .. }
                             )
                         })
                         .map(|(key, _)| *key),
@@ -126,7 +161,9 @@ impl ReaderRows {
             for key in &records {
                 self.record_chunks.insert(*key, id);
             }
-            let chunk = self.chunks.get_mut(&id).unwrap();
+            let Some(chunk) = self.chunks.get_mut(&id) else {
+                unreachable!("a row requires the chunk just selected for it");
+            };
             if chunk.records.is_empty() {
                 chunk.context = records
                     .first()
@@ -141,14 +178,14 @@ impl ReaderRows {
             if chunk
                 .rows
                 .iter()
-                .all(|row| row.kind == view::RowKind::Fold || crate::view::is_step(row))
+                .all(|row| row.kind() == view::RowKind::Fold || crate::view::is_step(row))
             {
                 chunk
                     .rows
                     .iter()
                     .map(|row| {
-                        if row.kind == view::RowKind::Fold {
-                            row.steps.len()
+                        if row.kind() == view::RowKind::Fold {
+                            row.steps().len()
                         } else {
                             1
                         }
@@ -165,10 +202,10 @@ impl ReaderRows {
             .find_map(view::row)
             .and_then(|row| {
                 matches!(
-                    row.kind,
+                    row.kind(),
                     view::RowKind::User | view::RowKind::Assistant | view::RowKind::Thought
                 )
-                .then_some((row.kind, row.id))
+                .then_some((row.kind(), row.id))
             });
         self.initialized = true;
         self.rebuild = false;
@@ -188,10 +225,12 @@ impl ReaderRows {
                 if chunk.records.iter().any(|key| *key >= self.scope_start) {
                     break;
                 }
-                let chunk = self.chunks.remove(&id).unwrap();
+                let Some(chunk) = self.chunks.remove(&id) else {
+                    unreachable!("record references a missing chunk");
+                };
                 for row in &chunk.rows {
                     self.shown.remove(&row.id);
-                    for step in &row.steps {
+                    for step in row.steps() {
                         self.shown.remove(&step.id);
                     }
                 }
@@ -205,5 +244,23 @@ impl ReaderRows {
                 self.contexts.remove(&key);
             }
         }
+    }
+}
+
+fn anchor_id(row: &mut Row) {
+    let source = if row.anchor_source_id.is_empty() {
+        row.source_ids.first()
+    } else {
+        Some(&row.anchor_source_id)
+    };
+    if let Some(source) = source {
+        row.id = format!("{}@{source}", row.id.split('#').next().unwrap_or(&row.id));
+        let mut pieces = source.trim_start_matches("raw-").split('-');
+        row.order = std::array::from_fn(|_| {
+            pieces
+                .next()
+                .and_then(|part| part.parse().ok())
+                .unwrap_or(0)
+        });
     }
 }

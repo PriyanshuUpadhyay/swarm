@@ -1,6 +1,8 @@
 //! Server tool output.
 
 use super::*;
+use std::time::Instant;
+use view::source::{EndPolicy, SnapshotReader, SourceMeta};
 
 #[derive(Deserialize)]
 pub(super) struct ToolOutputQuery {
@@ -14,28 +16,30 @@ pub(super) struct ToolOutputQuery {
 pub(super) fn output_locator(rows: &[Row], id: &str) -> Option<String> {
     for row in rows {
         if row.id == id {
-            return row
-                .tool
-                .as_ref()
-                .and_then(|tool| tool.output.as_ref())
-                .map(|output| output.id.clone())
-                .or_else(|| row.diff.as_ref().map(|diff| diff.id.clone()))
-                .or_else(|| {
-                    row.tool
-                        .as_ref()
-                        .and_then(|tool| tool.diffs.first())
-                        .map(|diff| diff.id.clone())
-                })
-                .or_else(|| row.shell.as_ref().map(|shell| shell.output.id.clone()))
-                .or_else(|| {
-                    row.command
-                        .as_ref()
-                        .and_then(|command| command.output.as_ref())
-                        .map(|output| output.id.clone())
-                })
-                .or_else(|| row.output.as_ref().map(|output| output.id.clone()));
+            use view::RowBody;
+            let preview = match &row.body {
+                RowBody::ToolUse {
+                    tool: Some(tool), ..
+                } => tool
+                    .output
+                    .as_ref()
+                    .map(|output| &output.id)
+                    .or_else(|| tool.diffs.first().map(|diff| &diff.id)),
+                RowBody::Diff { diff } => diff.as_ref().map(|diff| &diff.id),
+                RowBody::Shell { shell } => shell.as_ref().map(|shell| &shell.output.id),
+                RowBody::System {
+                    command, output, ..
+                } => command
+                    .as_ref()
+                    .and_then(|command| command.output.as_ref())
+                    .or(output.as_ref())
+                    .map(|output| &output.id),
+                RowBody::ToolResult { output, .. } => output.as_ref().map(|output| &output.id),
+                _ => None,
+            };
+            return preview.cloned();
         }
-        if let Some(id) = output_locator(&row.steps, id) {
+        if let Some(id) = output_locator(row.steps(), id) {
             return Some(id);
         }
     }
@@ -102,27 +106,13 @@ pub(super) async fn tool_output(
             )
         })?
         .map_err(|_| error(StatusCode::NOT_FOUND, "unknown tool output"))?;
-        let mut window = read_row_window(
-            &app,
-            &format!("{}:{}", query.session, query.agent),
-            &log,
-            offset,
-            end,
-        )
-        .await?;
+        let mut window = read_row_window(&log, offset, end, false).await?;
         if output_locator(&window.rows(), &query.row).is_none() {
             let full_end = std::fs::metadata(&log.path)
                 .map_err(|_| error(StatusCode::NOT_FOUND, "unknown tool output"))?
                 .len();
             if end < full_end {
-                window = read_row_window(
-                    &app,
-                    &format!("{}:{}", query.session, query.agent),
-                    &log,
-                    offset,
-                    full_end,
-                )
-                .await?;
+                window = read_row_window(&log, offset, full_end, false).await?;
             }
         }
         query.row = output_locator(&window.rows(), &query.row)
@@ -150,16 +140,9 @@ pub(super) async fn tool_output(
     }
     let component = component.to_owned();
     let log = resolve_log(&app.root, &query.session, &query.agent)?;
-    let source =
-        source_backend::acquire(&app, &format!("{}:{}", query.session, query.agent), &log).await?;
-    let native = source
-        .read(swarm::view::transcript::worker_protocol::v2::Operation::Line { offset })
-        .await;
-    let text = tokio::task::spawn_blocking(move || {
+    let events = transcript_read(Instant::now() + TRANSCRIPT_BUDGET, move |deadline| {
         use std::io::{BufRead, Seek, SeekFrom};
-        let log = resolve_log(&app.root, &query.session, &query.agent)?;
-        let mut file = std::fs::File::open(&log.path)
-            .map_err(|_| error(StatusCode::NOT_FOUND, "transcript log unavailable"))?;
+        let (mut file, format) = open_transcript(&log)?;
         if offset > 0 {
             file.seek(SeekFrom::Start(offset - 1))
                 .map_err(|_| error(StatusCode::NOT_FOUND, "unknown tool output"))?;
@@ -178,27 +161,40 @@ pub(super) async fn tool_output(
         if line.is_empty() {
             return Err(error(StatusCode::NOT_FOUND, "unknown tool output"));
         }
-        let events: Vec<_> = source_backend::lines(&native?)?
+        let mut snapshot = SnapshotReader::with_open_path(
+            SourceMeta {
+                source_id: String::new(),
+            },
+            offset,
+            EndPolicy::SnapshotEof,
+            format,
+            &log.path.to_string_lossy(),
+        );
+        snapshot
+            .push(line.as_bytes(), Some(deadline))
+            .map_err(|_| invalid_transcript())?;
+        snapshot
+            .finish_native(Some(deadline))
+            .map_err(|_| invalid_transcript())?
+            .lines
             .into_iter()
-            .flat_map(|(_, _, events)| events)
-            .collect();
+            .next()
+            .map(|line| line.events)
+            .ok_or_else(invalid_transcript)
+    })
+    .await?;
+    let text = blocking(move || {
         let event = events
             .get(index)
             .ok_or_else(|| error(StatusCode::NOT_FOUND, "unknown tool output"))?;
-        let text = match (view::string(event, "type"), component.as_str()) {
-            ("tool_call_update", "output") => view::strip_terminal(view::string(event, "content")),
-            ("tool_diff", "diff") => {
-                swarm::view::diff_patch(
-                    &serde_json::from_value::<swarm::view::Diff>(event.clone())
-                        .map_err(|_| error(StatusCode::NOT_FOUND, "unknown tool output"))?,
-                    true,
-                )
-                .0
-            }
-            ("system_message", "output") => match view::string(event, "kind") {
-                "shell_output" => view::shell_output_text(view::string(event, "text")),
-                "command_output" => view::command_output_text(view::string(event, "text")),
-                _ => view::string(event, "text").to_owned(),
+        use view::event::Event;
+        let text = match (&event.event, component.as_str()) {
+            (Event::ToolCallUpdate(update), "output") => view::strip_terminal(&update.content),
+            (Event::ToolDiff(diff), "diff") => swarm::view::diff_patch(diff, true).0,
+            (Event::SystemMessage { kind, text }, "output") => match kind.as_str() {
+                "shell_output" => view::shell_output_text(text),
+                "command_output" => view::command_output_text(text),
+                _ => text.clone(),
             },
             // A record row: an ignored, unknown or bookkeeping event.
             (_, "output") => view::record_text(event),
@@ -211,8 +207,7 @@ pub(super) async fn tool_output(
         }
         Ok(Json(body))
     })
-    .await
-    .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "tool output task failed"))??;
+    .await??;
     Ok(text)
 }
 

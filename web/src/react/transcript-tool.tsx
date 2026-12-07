@@ -60,18 +60,18 @@ function ToolCard({ app, line, full }: Ctx) {
       )}
       {line.open && t.output && showsDiff(line.row) ? (
         <div className="card-body card-indent">
-          <ShownDiff app={app} preview={t.output} full={full} />
+          <ShownDiff app={app} entry={line.row.patch?.[t.output.id]} preview={t.output} full={full} />
         </div>
       ) : line.open && (
         <div className="card-body card-indent">
           {t.command && <pre className="plain">{t.command}</pre>}
           {t.path && <div className="font-mono text-xs break-all">{t.path}</div>}
           {t.output ? (
-            <OutputBox app={app} preview={t.output} full={full} title="Output" />
+            <OutputBox app={app} entry={line.row.patch?.[t.output.id]} preview={t.output} full={full} title="Output" />
           ) : (
             <div className="text-muted-foreground">{t.state === "waiting" ? "Waiting for tool result." : "No tool result was recorded."}</div>
           )}
-          {t.diffs?.map((d) => <DiffView key={d.id} app={app} diff={d} full={full} />)}
+          {t.diffs?.map((d) => <DiffView key={d.id} app={app} entry={line.row.patch?.[d.id]} diff={d} full={full} />)}
         </div>
       )}
     </div>
@@ -92,7 +92,7 @@ function ShellRow({ app, line, full }: Ctx) {
       )}
       {run.output.text && (
         <div className="card-indent">
-          <OutputBox app={app} preview={run.output} full={full} title="Output" />
+          <OutputBox app={app} entry={line.row.patch?.[run.output.id]} preview={run.output} full={full} title="Output" />
         </div>
       )}
     </div>

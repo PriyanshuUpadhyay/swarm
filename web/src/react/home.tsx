@@ -5,18 +5,21 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import type { App } from "../core/app";
 import type { Load } from "../core/changes";
 import { recentWork, workspaceRow } from "../core/nav";
-import { hudCard, USAGE_PROVIDERS, type Usage } from "../core/settings";
+import { hudCard } from "../core/settings";
+import { USAGE_PROVIDERS, type Usage } from "../core/settings-types";
 import { Button } from "../components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "../components/ui/dialog";
+import type { Ask } from "../core/app-types";
+import { useDialog } from "./lifecycle-shared";
 import { Input } from "../components/ui/input";
 import { StatusGlyph } from "./status";
 import { NoticesCard } from "./notices";
 import { ComposerPage } from "./composer-new";
-import { composerInPage } from "../core/new-chat";
+import { composerInPage } from "../core/new-chat-places";
 
 export function Home({ app }: { app: App }) {
-  const view = useSyncExternalStore(app.subscribe, () => app.view);
-  const recent = recentWork(view.tree, app.snapshot, 8);
+  const view = useSyncExternalStore(app.subscribe, () => app.state);
+  const recent = recentWork(view.tree, app.state.snapshot, 8);
   const hasProject = (view.tree?.sections.length ?? 0) > 0;
   const hasChat = recent.length > 0;
   const doctor = useSyncExternalStore(app.settings.subscribe, () => app.settings.state.doctor);
@@ -31,7 +34,7 @@ export function Home({ app }: { app: App }) {
   useEffect(() => {
     if (app.settings.state.usage.state === "idle") void app.settings.loadUsage();
   }, [app]);
-  const card = hudCard(hud, view.loaded, view.tree?.prefs.usageHUDAsked);
+  const card = hudCard(hud, view.tree !== null, view.tree?.prefs.usageHUDAsked);
   const answer = (add: boolean) => {
     if (hudPending) return;
     // Fire-and-forget is safe: choose shows a refused write as a notice, and setHud posts its own.
@@ -43,7 +46,7 @@ export function Home({ app }: { app: App }) {
       <div className="flex justify-center pt-8">
         <ComposerPage app={app} />
       </div>
-      {(view.loaded || view.error) && (
+      {(view.tree !== null || view.error) && (
       <div className="mx-auto grid max-w-[760px] gap-8 px-8 py-8">
         <div className="flex gap-2">
           <Button variant="outline" size="sm" onClick={() => app.life.openProject("import")}>
@@ -96,7 +99,7 @@ export function Home({ app }: { app: App }) {
               key={r.session}
               data-testid="recent-chat"
               title={r.workspacePath}
-              onClick={() => app.openChat(r.session)}
+              onClick={() => app.navigation.openChat(r.session)}
               className="flex min-h-9 items-center gap-3 border-b border-border px-1 py-1.5 text-left hover:bg-hover"
             >
               <span className="grid w-4 place-items-center">{r.status && <StatusGlyph status={r.status} />}</span>
@@ -133,16 +136,16 @@ function Step({ done, title, run }: { done: boolean; title: string; run?: () => 
 
 /** A selected workspace with no chat open. */
 export function WorkspaceLanding({ app }: { app: App }) {
-  const view = useSyncExternalStore(app.subscribe, () => app.view);
+  const view = useSyncExternalStore(app.subscribe, () => app.state);
   const row = workspaceRow(view.tree, view.workspace);
-  const chats = recentWork(view.tree, app.snapshot, Infinity).filter((chat) => chat.workspacePath === view.workspace);
+  const chats = recentWork(view.tree, app.state.snapshot, Infinity).filter((chat) => chat.workspacePath === view.workspace);
   return (
     <div className="flex flex-1 flex-col items-center justify-center-safe gap-4 overflow-y-auto py-6" data-testid="workspace-landing">
       <h2 className="text-lg font-semibold">{row?.title ?? view.workspace?.split("/").pop()}</h2>
       {composerInPage(view) && <ComposerPage app={app} />}
       <p className="text-muted-foreground">{view.tabs?.tabs.some((tab) => tab.pending === null) ? "Pick a tab, or start a new chat." : "This workspace has no open chats."}</p>
       {chats.length > 0 && <div className="grid w-full max-w-lg gap-1 px-4" aria-label="Workspace chats">
-        {chats.map((chat) => <button key={chat.session} data-testid="workspace-chat" onClick={() => app.openChat(chat.session)}
+        {chats.map((chat) => <button key={chat.session} data-testid="workspace-chat" onClick={() => app.navigation.openChat(chat.session)}
           className="flex items-center gap-3 rounded px-2 py-2 text-left hover:bg-hover">
           {chat.status && <StatusGlyph status={chat.status} />}<span className="min-w-0 flex-1 truncate">{chat.title}</span>
           <span className="text-xs text-muted-foreground">{chat.age}</span>
@@ -156,24 +159,23 @@ export function WorkspaceLanding({ app }: { app: App }) {
 
 /** The app's one name dialog. */
 export function AskDialog({ app }: { app: App }) {
-  const ask = useSyncExternalStore(app.subscribe, () => app.view.asking);
+  const ask = useDialog(app, "rename");
   return (
-    <Dialog open={ask !== null} onOpenChange={(o) => !o && app.ask(null)}>
+    <Dialog open={ask !== null} onOpenChange={(o) => !o && app.life.close("rename")}>
       {ask && (
         <DialogContent className="w-[min(400px,calc(100vw-32px))] p-4" aria-describedby={undefined}>
-          <AskBody app={app} key={ask.title + ask.value} />
+          <AskBody app={app} ask={ask} key={ask.title + ask.value} />
         </DialogContent>
       )}
     </Dialog>
   );
 }
 
-function AskBody({ app }: { app: App }) {
-  const ask = app.view.asking!;
+function AskBody({ app, ask }: { app: App; ask: Ask }) {
   const [name, setName] = useState(ask.value);
   // An empty rename clears the saved name.
   const save = () => {
-    app.ask(null);
+    app.life.close("rename");
     if (name.trim() !== ask.value.trim()) ask.save(name.trim());
   };
   return (
@@ -194,7 +196,7 @@ function AskBody({ app }: { app: App }) {
         onFocus={(e) => e.target.select()}
       />
       <div className="flex justify-end gap-2">
-        <Button type="button" variant="ghost" size="sm" onClick={() => app.ask(null)}>
+        <Button type="button" variant="ghost" size="sm" onClick={() => app.life.close("rename")}>
           Cancel
         </Button>
         <Button type="submit" size="sm" data-testid="ask-save">

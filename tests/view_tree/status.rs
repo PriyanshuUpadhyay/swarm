@@ -1,12 +1,22 @@
 // Agent status mapping and aggregation tests.
 use super::*;
+use swarm::agent_state::AgentState;
 
 #[test]
 fn agent_status_mapping() {
-    assert_eq!(Status::new(Some(false), Some("working")), Status::Ended);
+    assert_eq!(
+        Status::new(Some(false), Some(AgentState::Working)),
+        Status::Ended
+    );
     for alive in [Some(true), None] {
         for state in [None, Some("compacting"), Some("ended")] {
-            assert_eq!(Status::new(alive, state), Status::Done);
+            assert_eq!(
+                Status::new(
+                    alive,
+                    state.and_then(|state| AgentState::from_sql(state, None, None))
+                ),
+                Status::Done
+            );
         }
     }
     for (state, status) in [
@@ -15,7 +25,10 @@ fn agent_status_mapping() {
         ("done", Status::Done),
         ("error", Status::Error),
     ] {
-        assert_eq!(Status::new(Some(true), Some(state)), status);
+        assert_eq!(
+            Status::new(Some(true), AgentState::from_sql(state, None, None)),
+            status
+        );
     }
 }
 #[test]

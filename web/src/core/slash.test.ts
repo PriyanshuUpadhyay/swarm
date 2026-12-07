@@ -25,19 +25,25 @@ describe("menuAt", () => {
     }
   });
 
-  it("opens mid-draft only after a space or bracket, and never for Codex", () => {
-    expect(menuAt("run /swa", 8, "claude")).toEqual({ opener: "/", start: 4, end: 8, query: "swa" });
-    expect(menuAt("see (/swa", 9, "agy")?.start).toBe(5);
-    expect(menuAt("run /swa", 8, "codex")).toBeNull();
-    expect(menuAt("run /ski", 8, "pi")).toEqual({ opener: "/", start: 4, end: 8, query: "ski" });
-    expect(menuAt("src/main.rs", 11, "claude")).toBeNull();
-  });
-
-  it("closes once the token has a space, and opens $ only for Codex", () => {
-    expect(menuAt("/clear now", 10, "claude")).toBeNull();
-    expect(menuAt("use $res", 8, "codex")).toEqual({ opener: "$", start: 4, end: 8, query: "res" });
-    expect(menuAt("use $res", 8, "claude")).toBeNull();
-    expect(menuAt("costs 5$", 8, "codex")).toBeNull();
+  it("opens only a supported token at the caret", () => {
+    for (const [draft, caret, provider, token] of [
+      ["run /swa", 8, "claude", ["/", 4, 8, "swa"]],
+      ["see (/swa", 9, "agy", ["/", 5, 9, "swa"]],
+      ["run /swa", 8, "codex", null],
+      ["run /ski", 8, "pi", ["/", 4, 8, "ski"]],
+      ["src/main.rs", 11, "claude", null],
+      ["/clear now", 10, "claude", null],
+      ["use $res", 8, "codex", ["$", 4, 8, "res"]],
+      ["use $res", 8, "claude", null],
+      ["costs 5$", 8, "codex", null],
+      ["/clxar more", 3, "claude", ["/", 0, 6, "cl"]],
+      // Up recall sets caret 0; Enter must send the prompt.
+      ["@README.md fix this", 0, "claude", null],
+      ["/plan now", 0, "claude", null],
+    ] as const) {
+      const menu = menuAt(draft, caret, provider);
+      expect(menu && [menu.opener, menu.start, menu.end, menu.query], draft).toEqual(token);
+    }
   });
 
   it("opens @ on a word start for every CLI, with a path query, and offers only files", () => {
@@ -56,16 +62,6 @@ describe("menuAt", () => {
     // A pick inserts the path with a space, and the send key only inserts it.
     expect(pick("read @ma", menu, files.commands[0])).toEqual({ text: "read @src/main.rs ", caret: 18 });
     expect(picksAndSends("@ma", menuAt("@ma", 3, "claude")!)).toBe(false);
-  });
-
-  it("opens no menu with the caret before an opener at the draft's start", () => {
-    // Up recall puts the caret at 0, and Enter must then send the prompt.
-    expect(menuAt("@README.md fix this", 0, "claude")).toBeNull();
-    expect(menuAt("/plan now", 0, "claude")).toBeNull();
-  });
-
-  it("reaches to the end of the word when the caret is inside it", () => {
-    expect(menuAt("/clxar more", 3, "claude")).toEqual({ opener: "/", start: 0, end: 6, query: "cl" });
   });
 });
 
@@ -136,37 +132,29 @@ describe("pick", () => {
 describe("skillFirst", () => {
   const skills = new Set(["/skill:plan", "/skill:x", "/skill:y", "/skill:my_skill"]);
 
-  it("ends a skill token at a newline or the end, and joins its arguments with one space", () => {
-    expect(skillFirst("/skill:plan\nfix this", skills).text).toBe("/skill:plan fix this");
-    expect(skillFirst("fix /skill:plan\nnow", skills).text).toBe("/skill:plan fix /skill:plan\nnow");
-    expect(skillFirst("/skill:plan", skills).text).toBe("/skill:plan");
-  });
-
-  it("puts the first pi skill token at the start, where pi expands it, and keeps it where it was typed", () => {
-    expect(skillFirst("fix this /skill:plan now", skills)).toEqual({ text: "/skill:plan fix this /skill:plan now", extra: [] });
-    expect(skillFirst("tail /skill:plan", skills)).toEqual({ text: "/skill:plan tail /skill:plan", extra: [] });
-    expect(skillFirst("one\n/skill:plan two", skills)).toEqual({ text: "/skill:plan one\n/skill:plan two", extra: [] });
-  });
-
-  it("keeps a draft that starts with a skill, and lists a second skill that stays as text", () => {
-    expect(skillFirst("/skill:plan go", skills)).toEqual({ text: "/skill:plan go", extra: [] });
-    expect(skillFirst("a /skill:x b /skill:y", skills)).toEqual({ text: "/skill:x a /skill:x b /skill:y", extra: ["/skill:y"] });
-    expect(skillFirst("/skill:x and /skill:y", skills)).toEqual({ text: "/skill:x and /skill:y", extra: ["/skill:y"] });
-  });
-
-  it("moves only a skill that pi listed, by the name up to the next space", () => {
-    expect(skillFirst("fix /skill:nosuch now", skills)).toEqual({ text: "fix /skill:nosuch now", extra: [] });
-    expect(skillFirst("use /skill:my_skill here", skills)).toEqual({ text: "/skill:my_skill use /skill:my_skill here", extra: [] });
-    expect(skillFirst("see /skill:x.md", skills)).toEqual({ text: "see /skill:x.md", extra: [] });
-    expect(skillFirst("a/skill:x b", skills)).toEqual({ text: "a/skill:x b", extra: [] });
-  });
-
-  it("leaves a skill inside a code fence or a quote", () => {
+  it("moves the first listed Pi skill and keeps the draft and extra skills", () => {
     const fenced = "see the log\n```\n/skill:plan foo\n```";
-    expect(skillFirst(fenced, skills)).toEqual({ text: fenced, extra: [] });
     const quoted = "about this:\n> + run /skill:plan now";
-    expect(skillFirst(quoted, skills)).toEqual({ text: quoted, extra: [] });
-    expect(skillFirst("```\nx\n```\nthen /skill:plan", skills)).toEqual({ text: "/skill:plan ```\nx\n```\nthen /skill:plan", extra: [] });
+    for (const [draft, text, extra = []] of [
+      ["/skill:plan\nfix this", "/skill:plan fix this"],
+      ["fix /skill:plan\nnow", "/skill:plan fix /skill:plan\nnow"],
+      ["/skill:plan", "/skill:plan"],
+      ["fix this /skill:plan now", "/skill:plan fix this /skill:plan now"],
+      ["tail /skill:plan", "/skill:plan tail /skill:plan"],
+      ["one\n/skill:plan two", "/skill:plan one\n/skill:plan two"],
+      ["/skill:plan go", "/skill:plan go"],
+      ["a /skill:x b /skill:y", "/skill:x a /skill:x b /skill:y", ["/skill:y"]],
+      ["/skill:x and /skill:y", "/skill:x and /skill:y", ["/skill:y"]],
+      ["fix /skill:nosuch now", "fix /skill:nosuch now"],
+      ["use /skill:my_skill here", "/skill:my_skill use /skill:my_skill here"],
+      ["see /skill:x.md", "see /skill:x.md"],
+      ["a/skill:x b", "a/skill:x b"],
+      [fenced, fenced],
+      [quoted, quoted],
+      ["```\nx\n```\nthen /skill:plan", "/skill:plan ```\nx\n```\nthen /skill:plan"],
+    ] as const) {
+      expect(skillFirst(draft, skills), draft).toEqual({ text, extra });
+    }
   });
 });
 
@@ -188,9 +176,9 @@ describe("recorded picks", () => {
   });
 
   it("drops the deleted occurrence when an identical typed token remains", () => {
-    const before = "/skill:plan /skill:plan";
-    expect(editPicks(before, "/skill:plan", [{ start: 0, insert: "/skill:plan" }], { start: 0, end: 12 })).toEqual([]);
-    expect(editPicks(before, "/skill:plan", [{ start: 12, insert: "/skill:plan" }], { start: 0, end: 12 })).toEqual([{ start: 0, insert: "/skill:plan" }]);
+    for (const [start, remaining] of [[0, []], [12, [{ start: 0, insert: "/skill:plan" }]]] as const) {
+      expect(editPicks("/skill:plan /skill:plan", "/skill:plan", [{ start, insert: "/skill:plan" }], { start: 0, end: 12 })).toEqual(remaining);
+    }
   });
 
   it("sends only the first recorded pick as a skill and lists the second as text", () => {

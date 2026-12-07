@@ -6,8 +6,8 @@ description: 'Run a swarm session as the parent: spawn child agent CLIs in panes
 
 # Swarm orchestrator
 
-Needs `swarm` on PATH, `swarm init` run once, and a pane host: tmux (the default), a Herdr pane,
-or the Swarm app, which opens the session for its chair.
+Needs `swarm` on PATH, `swarm init` run once, and a pane host: tmux or the Swarm app. The app opens
+the session for its chair.
 
 ## Session
 

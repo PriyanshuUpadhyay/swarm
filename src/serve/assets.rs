@@ -36,9 +36,9 @@ pub(super) async fn static_file(State(app): State<App>, request: Request) -> Res
     let content_type = content_type(Path::new(relative));
     let length = bytes.len();
     let mut response = Response::new(if request.method() == Method::HEAD {
-        Body::empty()
+        HttpBody::empty()
     } else {
-        Body::from(bytes)
+        HttpBody::from(bytes)
     });
     response
         .headers_mut()

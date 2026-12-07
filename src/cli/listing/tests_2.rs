@@ -11,20 +11,29 @@ mod cases {
         let root = std::env::temp_dir().join(format!("swarm-kept-screen-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(root.join("adapters")).unwrap();
         let (list, reads) = (root.join("list"), root.join("reads"));
+        let idle = root.join("idle");
+        std::fs::write(
+            &idle,
+            include_str!("../../../tests/fixtures/screens/claude-idle.txt"),
+        )
+        .unwrap();
         std::fs::write(
             root.join("adapters").join("kept.conf"),
             format!(
-                "self = true\nspawn = true\nring = true\nlist = cat '{}'\nclose = true\ncapture = true\nscreen = echo >> '{}'; printf '{{\"result\":{{\"agent\":{{\"agent_status\":\"idle\"}}}}}}'\n",
+                "self = true\nspawn = true\nring = true\nlist = cat '{}'\nclose = true\ncapture = true\nscreen = echo >> '{}'; cat '{}'\n",
                 list.display(),
-                reads.display()
+                reads.display(),
+                idle.display()
             ),
         )
         .unwrap();
         let mut connection = swarm::store::open(&root.join("swarm.db")).unwrap();
         let session =
-            swarm::store::create_session(&connection, "lane", &root, None, Some("kept")).unwrap();
+            swarm::store::create_session(&connection, TalkMode::Lane, &root, None, Some("kept"))
+                .unwrap();
         swarm::store::add_agent(&connection, &session, CODER, "code").unwrap();
         swarm::store::set_pane(&connection, &session, CODER, "%1").unwrap();
+        swarm::store::set_provider(&connection, &session, CODER, Provider::Claude).unwrap();
         let mut cache = ListingCache::default();
         let mut list_with = |line: String| {
             std::fs::write(&list, line).unwrap();
@@ -73,7 +82,8 @@ mod cases {
         .unwrap();
         let mut connection = swarm::store::open(&root.join("swarm.db")).unwrap();
         let session =
-            swarm::store::create_session(&connection, "lane", &root, None, Some("down")).unwrap();
+            swarm::store::create_session(&connection, TalkMode::Lane, &root, None, Some("down"))
+                .unwrap();
         swarm::store::add_agent(&connection, &session, CODER, "code").unwrap();
         swarm::store::set_pane(&connection, &session, CODER, "%1").unwrap();
         let mut cache = ListingCache::default();
@@ -91,7 +101,7 @@ mod cases {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// A listing reads every unarchived session, and a restarted tmux or Herdr server can give a
+    /// A listing reads every unarchived session, and a restarted tmux server can give a
     /// stored pane id to another pane. So the listing sends a report only while the adapter lists
     /// the chair's pane.
     #[test]
@@ -116,10 +126,8 @@ mod cases {
             &connection,
             &session,
             CODER,
-            "done",
-            "hook",
-            None,
-            None,
+            &AgentState::DONE,
+            Source::Hook,
             now,
         )
         .unwrap();
@@ -163,7 +171,7 @@ mod cases {
             &session,
             ORCHESTRATOR,
             CODER,
-            "ask",
+            &Kind::Ask,
             "task",
         )
         .unwrap();
@@ -173,7 +181,7 @@ mod cases {
             &session,
             ORCHESTRATOR,
             CODER,
-            "ask",
+            &Kind::Ask,
             "more",
         )
         .unwrap();
@@ -198,10 +206,8 @@ mod cases {
             &connection,
             &session,
             CODER,
-            "done",
-            "hook",
-            None,
-            None,
+            &AgentState::DONE,
+            Source::Hook,
             now,
         )
         .unwrap();
@@ -220,10 +226,11 @@ mod cases {
     fn session_archived_listing_keeps_active_rows_and_limits_archives_in_archive_order() {
         let (home, connection, first_active) = stop_fixture("archive-limit", None);
         let second_active =
-            swarm::store::create_session(&connection, "lane", &home, None, None).unwrap();
+            swarm::store::create_session(&connection, TalkMode::Lane, &home, None, None).unwrap();
         let mut archived_ids = Vec::new();
         for index in 0..55 {
-            let id = swarm::store::create_session(&connection, "lane", &home, None, None).unwrap();
+            let id = swarm::store::create_session(&connection, TalkMode::Lane, &home, None, None)
+                .unwrap();
             connection
                 .execute(
                     "UPDATE session SET archived_at = ?1, created_at = ?2 WHERE id = ?3",
@@ -261,7 +268,7 @@ mod cases {
         let connection = swarm::store::open(&db).unwrap();
         let session = swarm::store::create_session(
             &connection,
-            "lane",
+            TalkMode::Lane,
             std::path::Path::new("/test"),
             None,
             None,
@@ -282,7 +289,7 @@ mod cases {
             &session,
             CODER,
             "code.complex",
-            Some("codex"),
+            Some(Provider::Codex),
             &[],
             Some(swarm::store::LaunchMetadata {
                 runner: &runner,

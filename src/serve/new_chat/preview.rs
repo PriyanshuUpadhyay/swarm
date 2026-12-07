@@ -17,7 +17,7 @@ pub(in crate::serve) async fn new_chat_preview(
         return Err(error(StatusCode::BAD_REQUEST, "absolute cwd required"));
     }
 
-    tokio::task::spawn_blocking(move || {
+    blocking(move || {
         let target = chat_target(&app, &cwd, false)?;
         let project = target.tree_project()?;
         let Some(common) = lifecycle::common(project) else {
@@ -47,6 +47,5 @@ pub(in crate::serve) async fn new_chat_preview(
             "setup": setup,
         })))
     })
-    .await
-    .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "preview task failed"))?
+    .await?
 }

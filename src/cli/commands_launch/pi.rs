@@ -1,6 +1,6 @@
 //! Pi's launch context and explicitly loaded extensions.
 
-use super::{adapter_name, pane_context, pi_packages, pi_version};
+use super::{pane_context, pi_packages, pi_version};
 use std::path::Path;
 
 pub(super) fn launch_args(
@@ -53,7 +53,6 @@ fn extension_args(
         // A native child is a leaf; the hint tests SWARM_AGENT_ID, which the child lacks.
         pane.then(|| pi_dir.join("extensions/composio-hint.ts")),
         picked_codex_account.then(|| pi_dir.join("extensions/codex-profile.ts")),
-        (pane && adapter_name() == "herdr").then(|| pi_dir.join("extensions/herdr-agent-state.ts")),
     ];
 
     for path in installed
@@ -83,11 +82,14 @@ fn extension_args(
 }
 
 /// The native tool sends only a resolved provider/id and a log slot, never arbitrary Pi flags.
-pub(crate) fn child_argv(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+pub(crate) fn child_argv(
+    provider: &str,
+    model: &str,
+    parent: &str,
+    call: &str,
+    slot: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
     use std::{env, fs};
-    let [provider, model, parent, call, slot] = args else {
-        return Err("swarm: invalid Pi child launch request".into());
-    };
     if let Some(reason) = swarm::guard::native_subagent_model_refusal(model) {
         return Err(reason.into());
     }
@@ -100,9 +102,7 @@ pub(crate) fn child_argv(args: &[String]) -> Result<(), Box<dyn std::error::Erro
     if !valid_model_part(provider) || !valid_model_part(model) {
         return Err("swarm: expected an exact Pi provider and model id".into());
     }
-    if env::var("SWARM_AGENT_ID").as_deref() != Ok("orchestrator")
-        || env::var("HERDR_AGENT_PANE").as_deref() == Ok("1")
-    {
+    if env::var("SWARM_AGENT_ID").as_deref() != Ok("orchestrator") {
         return Err("swarm: only a Pi chair can start a native Pi child".into());
     }
     let root = swarm::paths::root_dir()?;
@@ -123,8 +123,12 @@ pub(crate) fn child_argv(args: &[String]) -> Result<(), Box<dyn std::error::Erro
     let parent_dir = dir.parent().ok_or("swarm: missing Pi child log parent")?;
     // Refuse a pre-existing symlink in any component, or an existing slot (never resume a child).
     for folder in [
-        dir.ancestors().nth(3).unwrap(),
-        parent_dir.parent().unwrap(),
+        dir.ancestors()
+            .nth(3)
+            .ok_or("swarm: missing Pi child log root")?,
+        parent_dir
+            .parent()
+            .ok_or("swarm: missing Pi child log parent")?,
         parent_dir,
     ] {
         match fs::create_dir(folder) {
@@ -140,9 +144,9 @@ pub(crate) fn child_argv(args: &[String]) -> Result<(), Box<dyn std::error::Erro
         "--mode".into(),
         "rpc".into(),
         "--provider".into(),
-        provider.clone(),
+        provider.into(),
         "--model".into(),
-        model.clone(),
+        model.into(),
         "--session-dir".into(),
         dir.to_str().ok_or("swarm: invalid log path")?.into(),
         "--append-system-prompt".into(),

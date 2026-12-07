@@ -10,17 +10,17 @@ async fn choices_handler_uses_shared_lane_rejects_stale_and_bumps_version() {
     let first = choices_store::load(&fixture.app.root, true).unwrap();
     let version = fixture.app.hub.lock().unwrap().version;
     let body: choices::ChoiceWrite = serde_json::from_value(json!({"revision": first.revision, "op":"rename_workspace", "workspace":workspace, "name":"New title"})).unwrap();
-    assert!(Action::Choices(body.clone()).lane().is_none());
-    let reply = choice_write(State(fixture.app.clone()), Ok(Json(body.clone())))
+    assert!(Action::Choices(body.clone()).policy().0.is_none());
+    let reply = choice_write(State(fixture.app.clone()), Body(body.clone()))
         .await
         .unwrap()
         .0;
     assert!(reply["version"].as_u64().unwrap() > version);
     let bytes = std::fs::read(fixture.app.root.join("choices.json")).unwrap();
-    let stale = choice_write(State(fixture.app.clone()), Ok(Json(body)))
+    let stale = choice_write(State(fixture.app.clone()), Body(body))
         .await
         .unwrap_err();
-    assert_eq!(stale.0, StatusCode::CONFLICT);
+    assert_eq!(stale.status, StatusCode::CONFLICT);
     assert_eq!(
         std::fs::read(fixture.app.root.join("choices.json")).unwrap(),
         bytes
@@ -145,30 +145,6 @@ async fn tree_handler_keeps_last_good_choices_on_busy_or_invalid_state() {
 }
 
 #[tokio::test]
-async fn old_expand_list_requests_open_the_workspaces_project() {
-    let fixture = action_fixture();
-    let workspace = env!("CARGO_MANIFEST_DIR");
-    refresh_tree(&fixture.app).unwrap();
-    let saved = choices_store::load(&fixture.app.root, true).unwrap();
-    let body = serde_json::from_value(json!({
-        "revision": saved.revision, "op": "expand_list", "workspace": workspace,
-    }))
-    .unwrap();
-    let reply = choice_write(State(fixture.app.clone()), Ok(Json(body)))
-        .await
-        .unwrap();
-
-    let saved = choices_store::load(&fixture.app.root, true).unwrap();
-    assert_eq!(reply.0["revision"], saved.revision);
-    let (tree, _, _) = loaded_tree(&fixture.app).unwrap();
-    let (project, _) = tree.workspace(workspace).unwrap();
-    assert_eq!(
-        saved.state.expanded_lists,
-        std::collections::BTreeSet::from([format!("project:{}", project.path)])
-    );
-}
-
-#[tokio::test]
 async fn expand_list_rejects_an_unknown_project_without_a_write() {
     let fixture = action_fixture();
     refresh_tree(&fixture.app).unwrap();
@@ -178,7 +154,7 @@ async fn expand_list_rejects_an_unknown_project_without_a_write() {
     }))
     .unwrap();
     assert!(
-        choice_write(State(fixture.app.clone()), Ok(Json(body)))
+        choice_write(State(fixture.app.clone()), Body(body))
             .await
             .is_err()
     );
@@ -194,7 +170,7 @@ async fn opening_a_chat_marks_its_notice_rows_seen() {
     let workspace = env!("CARGO_MANIFEST_DIR");
     refresh_tree(&fixture.app).unwrap();
     let db = swarm::store::open(&fixture.app.root.join("swarm.db")).unwrap();
-    let done = Some(swarm::store::notice_kind::DONE);
+    let done = Some(&swarm::message::NoticeKind::Done);
     swarm::store::add_notice(&db, Some(&fixture.session), None, done, "Chat", "Done.").unwrap();
     assert_eq!(swarm::store::notice_inbox(&db, 20).unwrap().0.len(), 1);
 
@@ -204,7 +180,7 @@ async fn opening_a_chat_marks_its_notice_rows_seen() {
         "revision": saved.revision, "op": "selected_chat", "workspace": workspace, "chat": fixture.session,
     }))
     .unwrap();
-    let _reply = choice_write(State(fixture.app.clone()), Ok(Json(body)))
+    let _reply = choice_write(State(fixture.app.clone()), Body(body))
         .await
         .unwrap();
 

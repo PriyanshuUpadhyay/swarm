@@ -2,27 +2,13 @@
 
 use super::*;
 
-/// What stalled a child (ADR 0041).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StallKind {
-    Unacked,
-    Silent,
-    Error,
-}
-
-impl StallKind {
-    /// The name in the report kind `stall:<name>:<seq>` and in the sweep line.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            StallKind::Unacked => "unacked",
-            StallKind::Silent => "silent",
-            StallKind::Error => "error",
-        }
-    }
-}
-
 /// A stalled child, what stalled it, and the message it is about.
-pub type Stall = (String, StallKind, i64);
+#[derive(Debug, PartialEq, Eq)]
+pub struct Stall {
+    pub agent: String,
+    pub what: StallKind,
+    pub seq: i64,
+}
 
 /// The stalls of a session's children that no report names yet, as (agent, what, seq) (ADR
 /// 0041). `unacked`: the child is done, and the oldest message it read but did not ack was read
@@ -93,19 +79,24 @@ pub fn stalls(
         let reported: bool = connection.query_row(
             "SELECT EXISTS (SELECT 1 FROM message
                             WHERE session_id = ?1 AND sender_id = ?2 AND kind = ?3)",
-            (session_id, &agent, format!("stall:{}:{seq}", what.as_str())),
+            (session_id, &agent, Kind::Stall { what, seq }.to_string()),
             |row| row.get(0),
         )?;
         if !reported {
-            found.push((agent, what, seq));
+            found.push(Stall { agent, what, seq });
         }
     }
     Ok(found)
 }
 
-/// A ring that no caller settled: (recipient, rung_at, the messages it rang, the lowest of them
-/// that is unseen after `MAX_RINGS` rings).
-pub type Ring = (String, i64, Vec<i64>, Option<i64>);
+/// A ring that no caller settled, and its lowest unseen seq after `MAX_RINGS` rings.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Ring {
+    pub recipient: String,
+    pub at: i64,
+    pub seqs: Vec<i64>,
+    pub lost: Option<i64>,
+}
 
 /// The rings with no result yet (ADR 0041): the listing's, which it types and leaves, and one whose
 /// caller ended in its wait. One ring rings all its messages in the same second.
@@ -130,11 +121,16 @@ pub fn unsettled_rings(
     for row in rows {
         let (recipient, rung_at, seq, lost) = row?;
         match rings.last_mut() {
-            Some(ring) if ring.0 == recipient && ring.1 == rung_at => {
-                ring.2.push(seq);
-                ring.3 = ring.3.or(lost.then_some(seq));
+            Some(ring) if ring.recipient == recipient && ring.at == rung_at => {
+                ring.seqs.push(seq);
+                ring.lost = ring.lost.or(lost.then_some(seq));
             }
-            _ => rings.push((recipient, rung_at, vec![seq], lost.then_some(seq))),
+            _ => rings.push(Ring {
+                recipient,
+                at: rung_at,
+                seqs: vec![seq],
+                lost: lost.then_some(seq),
+            }),
         }
     }
     Ok(rings)
@@ -215,13 +211,18 @@ pub fn set_delivery(
     session_id: &str,
     seqs: &[i64],
     rung_at: i64,
-    delivery: &str,
+    delivery: Delivery,
 ) -> Result<bool, Box<dyn std::error::Error>> {
     let stored = connection.execute(
         "UPDATE message SET delivery = ?3
          WHERE session_id = ?1 AND seq IN (SELECT value FROM json_each(?2)) AND rung_at = ?4
            AND delivery IS NULL",
-        (session_id, serde_json::to_string(seqs)?, delivery, rung_at),
+        (
+            session_id,
+            serde_json::to_string(seqs)?,
+            delivery.as_str(),
+            rung_at,
+        ),
     )?;
     Ok(stored > 0)
 }

@@ -1,7 +1,7 @@
 
 
-import type { Usage } from "./composer";
-import { FoldChoices, LIVE_THOUGHT, cut, lines, mergeRows, noteBody, noteDisplay, noteFind, noteImages, notePatch, partsOf, sourceLocator, wantsLayout, type Line } from "./transcript";
+import { canBranch, type Usage } from "./composer";
+import { FoldChoices, LIVE_THOUGHT, cut, lines, mergeRows, sourceLocator, type Line } from "./transcript";
 import { ApiError, hasLinkedHistory, type Row, type RowPage } from "./api";
 import { TAIL, LRU_SIZE, type FullText, type Chat, type Find, type Reader, paneId } from "./app-types";
 import type { App } from "./app";
@@ -23,7 +23,7 @@ export class AppReader {
 
   /** The owner's Full chat detail, from `prefs.chatDetail`; absent is Compact. */
   get fullDetail(): boolean {
-    return this.app.tree?.prefs?.chatDetail === "full";
+    return this.app.draft.tree?.prefs?.chatDetail === "full";
   }
 
   build(chat: Chat) {
@@ -37,8 +37,8 @@ export class AppReader {
         && (body.kind === "tree" || (body.kind === "plain_from" && "shown_utf16" in body
           && typeof body.shown_utf16 === "number" && Number.isSafeInteger(body.shown_utf16)
           && body.shown_utf16 >= 0 && chat.liveShown < body.shown_utf16));
-      noteDisplay([row], display === null ? {} : { [row.id]: cut(display, chat.liveShown) });
-      noteBody([row], { [row.id]: tree ? "tree" : "plain" });
+      row.display = display === null ? null : cut(display, chat.liveShown);
+      row.body_mode = tree ? "tree" : "plain";
     }
     const rows = live.length || chat.queue.length ? [...chat.rows, ...live, ...chat.queue] : chat.rows;
     return lines(rows, { folds: chat.folds, opened: chat.opened, full: this.fullDetail });
@@ -80,14 +80,8 @@ export class AppReader {
       kind: "queued",
       text: q.text,
       detail: q.detail,
-      order: [Number.MAX_SAFE_INTEGER, i],
+      order: [Number.MAX_SAFE_INTEGER, i], display: q.display, body_mode: q.body, images: q.images,
     }));
-    chat.queue.forEach((row, i) => {
-      noteImages([row], { [row.id]: queue[i].images ?? [] });
-      noteBody([row], { [row.id]: queue[i].body ?? null });
-      const display = queue[i].display;
-      if (display !== undefined) noteDisplay([row], display === null ? {} : { [row.id]: display });
-    });
     return chat;
   }
 
@@ -104,21 +98,15 @@ export class AppReader {
       opened: new Map<string, boolean>(),
       full: new Map<string, FullText>(),
       built: null,
-      memo: null,
     };
   }
 
   async loadTail(chat: Chat) {
-    const linked = chat.agent === "chair" && hasLinkedHistory(this.app.snapshot, chat.sessionId);
+    const linked = chat.agent === "chair" && hasLinkedHistory(this.app.draft.snapshot, chat.sessionId);
     chat.linkedTail = linked;
     try {
       const page = await this.app.api.rows(chat.sessionId, chat.agent, TAIL);
       if (chat.linkedTail !== linked) return;
-      noteDisplay(page.rows, page.display);
-      noteBody(page.rows, page.body);
-      notePatch(page.rows, page.patch);
-      noteFind(page.rows, page.find);
-      noteImages(page.rows, page.images);
       chat.rows = mergeRows([], page.rows);
       chat.older = nextOlder(page);
       chat.end = page.page.end_offset;
@@ -134,16 +122,10 @@ export class AppReader {
     chat.shift = false;
   }
 
-  /** Marks the chat as recently rendered. Chats past the LRU lose their render caches (and,
-   *  outside live mode, their model too). */
+  /** Marks the chat as recently rendered and drops chats past the LRU. */
   touch(sessionId: string) {
     this.app.lru = [sessionId, ...this.app.lru.filter((id) => id !== sessionId)];
-    for (const old of this.app.lru.slice(LRU_SIZE)) {
-      const chat = this.app.chats.get(old);
-      if (!chat) continue;
-      if (this.app.liveAll) Object.assign(chat, this.freshReaderState());
-      else this.app.chats.delete(old);
-    }
+    for (const old of this.app.lru.slice(LRU_SIZE)) this.app.chats.delete(old);
     this.app.lru = this.app.lru.slice(0, LRU_SIZE);
   }
 
@@ -151,12 +133,12 @@ export class AppReader {
   transcriptPainted(sessionId: string): boolean {
     const el = document.querySelector<HTMLElement>('[data-testid="transcript"]');
     if (!el || el.dataset.chat !== sessionId || el.dataset.state !== "ready") return false;
-    const last = this.app.view.lines.length - 1;
+    const last = this.app.state.chair.lines.length - 1;
     return last < 0 || el.querySelector(`[data-testid="row"][data-index="${last}"]`) !== null;
   }
 
   get open(): Chat | undefined {
-    return this.app.openId ? this.app.chats.get(this.app.openId) : undefined;
+    return this.app.draft.openId ? this.app.chats.get(this.app.draft.openId) : undefined;
   }
 
   /** The chat a reader call is for: `id`, else the open chair's. */
@@ -164,17 +146,21 @@ export class AppReader {
     return id === undefined ? this.open : this.app.chats.get(id);
   }
 
-  /** The transcript calls of one child's chat. */
-  reader(id: string): Reader {
+  /** Transcript calls for a child when `id` is set, or for the open chair. */
+  reader(id?: string): Reader {
     let r = this.app.readers.get(id);
     if (!r) {
       r = {
         toggleLine: (line) => this.toggleLine(line, id),
-        loadFull: (previewId) => this.loadFull(previewId, id),
+        loadFull: (previewId, diff) => this.loadFull(previewId, id, diff),
         fullText: (previewId) => this.fullText(previewId, id),
         imageUrl: this.imageUrl,
         loadOlder: () => this.loadOlder(id),
         retryRows: () => this.retryRows(id),
+        ...(id === undefined ? {
+          canBranchFrom: (session) => canBranch(this.app.composing.chair(session)),
+          branch: (row) => this.app.actions.branchFrom(row),
+        } : {}),
         setFindQuery: (query) => this.setFindQuery(query),
         stepFind: (dir) => this.stepFind(dir),
         closeFind: () => this.closeFind(),
@@ -190,7 +176,7 @@ export class AppReader {
   changed(chat: Chat) {
     chat.version++;
     chat.shift = false;
-    if (chat.sessionId === this.app.openId) this.app.notify();
+    if (chat.sessionId === this.app.draft.openId) this.app.notify();
   }
 
   /** Opens or closes a fold, a tool card, a thought, or a long system row. */
@@ -203,14 +189,14 @@ export class AppReader {
   }
 
   /** Fetches the full text behind a capped preview once and shows it; the LRU drops it. */
-  async loadFull(previewId: string, id?: string) {
+  async loadFull(previewId: string, id?: string, diff = false) {
     const chat = this.chat(id);
     if (!chat || (chat.full.has(previewId) && chat.full.get(previewId)!.state !== "error")) return;
     chat.full = new Map(chat.full).set(previewId, { state: "loading" });
     this.changed(chat);
     let next: FullText;
     try {
-      const { text, patch } = await this.toolOutputOf(chat, previewId, wantsLayout(previewId));
+      const { text, patch } = await this.toolOutputOf(chat, previewId, diff);
       next = { state: "ready", text, lines: text.split("\n"), patch };
     } catch (err) {
       next = { state: "error", error: String(err) };
@@ -267,11 +253,6 @@ export class AppReader {
     try {
       const page = await this.app.api.rows(chat.sessionId, chat.agent, TAIL, chat.older);
       if (chat.linkedTail !== linked) return;
-      noteDisplay(page.rows, page.display);
-      noteBody(page.rows, page.body);
-      notePatch(page.rows, page.patch);
-      noteFind(page.rows, page.find);
-      noteImages(page.rows, page.images);
       chat.rows = mergeRows(chat.rows, page.rows, page.remove);
       chat.older = nextOlder(page);
       chat.version++;
@@ -280,7 +261,7 @@ export class AppReader {
       if (chat.linkedTail === linked) chat.error = String(err);
     } finally {
       chat.loadingOlder = false;
-      if (this.app.openId === chat.sessionId) this.app.notify();
+      if (this.app.draft.openId === chat.sessionId) this.app.notify();
     }
   }
 
@@ -314,11 +295,11 @@ export class AppReader {
       rows.set(row.id, row);
       stack.push(...(row.steps ?? []));
     }
-    const find = Object.fromEntries([...rows].map(([id, row]) => [id, partsOf(row)]));
+    const find = Object.fromEntries([...rows].map(([id, row]) => [id, row.find ?? []]));
     const full = Object.fromEntries([...request.full].flatMap(([id, entry]) => entry.state === "ready" ? [[id, entry.text]] : []));
     const current = () => this.findRequest === request && !request.abort.signal.aborted
       && this.app.find.open && this.app.find.query === request.query
-      && (this.app.findId ?? this.app.openId) === chat.id && this.app.chats.get(chat.id) === chat
+      && (this.app.findId ?? this.app.draft.openId) === chat.id && this.app.chats.get(chat.id) === chat
       && chat.version === request.version && chat.rows === request.rows && chat.full === request.full;
     void this.app.api.findRows({ version: 1, query: request.query, rows: request.rows, find, full }, request.abort.signal).then((reply) => {
       if (!current()) return;
@@ -357,7 +338,7 @@ export class AppReader {
     const surface = document.activeElement?.closest<HTMLElement>("[data-find-surface]");
     if (surface) { surface.dispatchEvent(new Event("swarm:find")); return; }
     if (!this.open) return;
-    this.app.findId = this.app.pane.focused ? paneId(this.app.openId!, this.app.pane.focused) : null;
+    this.app.findId = this.app.draft.strip.focused ? paneId(this.app.draft.openId!, this.app.draft.strip.focused) : null;
     this.app.find = { ...this.app.find, open: true, seq: this.app.find.seq + 1 };
     this.app.notify();
     requestAnimationFrame(() => document.querySelector<HTMLInputElement>('[data-testid="find-input"]')?.select());
@@ -376,7 +357,7 @@ export class AppReader {
 
   /** Find starts at the newest match. Next (+1) goes to the older one, as up the chat; it wraps. */
   stepFind(dir: number) {
-    const chat = this.app.chats.get(this.app.findId ?? this.app.openId ?? "");
+    const chat = this.app.chats.get(this.app.findId ?? this.app.draft.openId ?? "");
     const f = this.app.find;
     if (!chat) return;
     if (!f.open) return this.openFind();

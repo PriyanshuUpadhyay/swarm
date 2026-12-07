@@ -1,23 +1,13 @@
-use std::path::{Path, PathBuf};
+mod common;
+
+use common::{Home, cli::swarm_command};
+use std::path::Path;
 use std::process::{Command, Output};
 
-fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("swarm-managed-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::canonicalize(dir).unwrap()
-}
-
-/// The built binary with only HOME, PATH, and SWARM_HOME set, so no provider config of this Mac
-/// is read and SWARM_HOME pins the data to HOME for a branch build too (ADR 0027).
 fn swarm(home: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_swarm"))
-        .env_clear()
-        .env("HOME", home)
-        .env("SWARM_HOME", home)
+    swarm_command(home, args)
         .env("PATH", "/usr/bin:/bin")
         .current_dir(home)
-        .args(args)
         .output()
         .unwrap()
 }
@@ -47,7 +37,7 @@ fn codex_state_paths() -> Vec<serde_json::Value> {
 /// `swarm` group (ADR 0042).
 #[test]
 fn hooks_setup_records_each_item_it_adds() {
-    let home = scratch("record");
+    let home = Home::new("record");
     let setup = swarm(&home, &["setup", "hooks", "--yes"]);
     assert!(setup.status.success(), "{setup:?}");
 
@@ -106,7 +96,7 @@ const RULES: &str =
 /// a removed one is gone, and items that equal swarm's text with no row are found, not recorded.
 #[test]
 fn managed_list_shows_each_hooks_setup_write_and_its_live_state() {
-    let home = scratch("list");
+    let home = Home::new("list");
     write(&home, ".swarm/guards.json", RULES);
     assert!(swarm(&home, &["setup", "hooks", "--yes"]).status.success());
 
@@ -285,7 +275,7 @@ fn stop_entry(entries: &[serde_json::Value]) -> serde_json::Value {
 /// that `list` finds there are one place, so it has one id and `revert --all` plans the file once.
 #[test]
 fn an_item_under_a_linked_folder_made_by_the_write_has_one_id() {
-    let home = scratch("linked-parent");
+    let home = Home::new("linked-parent");
     std::fs::create_dir_all(home.join("dot/gemini")).unwrap();
     std::os::unix::fs::symlink(home.join("dot/gemini"), home.join(".gemini")).unwrap();
     assert!(swarm(&home, &["setup", "hooks", "--yes"]).status.success());
@@ -314,7 +304,7 @@ fn an_item_under_a_linked_folder_made_by_the_write_has_one_id() {
 #[test]
 fn a_partial_hooks_setup_names_the_files_it_already_wrote() {
     use std::os::unix::fs::PermissionsExt;
-    let home = scratch("partial");
+    let home = Home::new("partial");
     // The write makes AGY's missing config folder, which a read-only parent refuses.
     let agy_dir = home.join(".gemini");
     std::fs::create_dir_all(&agy_dir).unwrap();
@@ -339,7 +329,7 @@ fn a_partial_hooks_setup_names_the_files_it_already_wrote() {
 /// record as `~/.claude/settings.json`.
 #[test]
 fn hooks_setup_guards_the_claude_home_that_claude_config_dir_names() {
-    let home = scratch("claude-config-dir");
+    let home = Home::new("claude-config-dir");
     write(&home, ".swarm/guards.json", RULES);
     let work = home.join("claude-work");
     std::fs::create_dir_all(&work).unwrap();

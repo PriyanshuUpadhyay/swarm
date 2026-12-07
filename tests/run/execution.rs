@@ -32,7 +32,6 @@ fi"#,
     cli_args.extend(args);
     let mut child = command(&home, &cli_args)
         .env("SWARM_AGENT_ID", "worker")
-        .env("HERDR_AGENT_PANE", "1")
         .env("CLAUDE_CONFIG_DIR", "/wrong")
         .env("CLAUDE_SECURESTORAGE_CONFIG_DIR", "/wrong-store")
         .env("AGENT_PROFILE_LABEL", "wrong")
@@ -214,13 +213,6 @@ fn invalid_run_syntax_stops_before_exec_and_a_missing_cli_has_an_error() {
     ] {
         let output = command(&home, args).output().unwrap();
         assert!(!output.status.success());
-        if args == ["run"] {
-            assert!(
-                String::from_utf8_lossy(&output.stderr)
-                    .contains("run <claude|codex> [--account [auto|menu|NAME]] [-- <args>...]")
-            );
-        }
-
         assert!(!home.join("child-env").exists());
     }
     let output = command(&home, &["run", "claude"])

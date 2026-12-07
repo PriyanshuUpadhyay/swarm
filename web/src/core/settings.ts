@@ -3,13 +3,14 @@
 // and `/api/badge` read (ADR 0077). Profiles and accounts go to `swarm roles` and `swarm accounts`
 // with the revision this page read, so a stale page gets a 409 and reloads. Framework-free.
 
+import { message } from "./app-types";
+import { createStore } from "./store";
 import { ApiError } from "./api";
 import type { App } from "./app";
 import type { Load } from "./changes";
 import type { Command } from "./commands";
 
-export * from "./settings-types";
-import type { Doctor, Hud, SetupPlan, Usage, Roles, ProviderInfo, AccountList, KeyList, Runner, ProfileOp, Page, DoctorItem, ConductorPlan } from "./settings-types";
+import type { Doctor, Hud, SetupPlan, Usage, Roles, ProviderInfo, AccountList, KeyList, Runner, ProfileOp, Page, DoctorItem } from "./settings-types";
 import { PAGES, USAGE_PROVIDERS, REFRESH_SECONDS } from "./settings-types";
 
 /** What Set up all runs: each item that needs setup and has no conflict, in row order. A conflict
@@ -41,18 +42,13 @@ export type SettingsState = {
   error: string | null;
   /** The pane a login opened in, where the owner finishes signing in. */
   login: { provider: string; account: string; pane: string } | null;
-  /** A destructive action waiting for a second press. */
-  confirm: { text: string; action: string; run: () => Promise<unknown> } | null;
   doctor: Load<Doctor>;
   plan: Load<SetupPlan>;
   /** A Set up the owner pressed: the files its plan writes, shown until Apply or Cancel. */
   pending: { items: string[]; files: SetupPlan["files"]; commands: NonNullable<SetupPlan["commands"]>; digest: string } | null;
-  /** The Conductor import plan, read only when the owner asks for it. */
-  conductor: Load<ConductorPlan>;
   keys: Load<KeyList>;
 };
 
-const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const CONFLICT = "changed elsewhere. The page was reloaded; try again.";
 
 /** "2h 5m", "3d 4h", "4m": the time to a reset, for a meter row. */
@@ -83,7 +79,7 @@ export function hudCard(hud: Load<Hud>, treeLoaded: boolean, asked: boolean | un
 }
 
 export class Settings {
-  state: SettingsState = {
+  private readonly store = createStore<SettingsState>({
     open: false,
     page: "appearance",
     usage: { state: "idle" },
@@ -98,14 +94,13 @@ export class Settings {
     busy: false,
     error: null,
     login: null,
-    confirm: null,
     doctor: { state: "idle" },
     plan: { state: "idle" },
     pending: null,
-    conductor: { state: "idle" },
     keys: { state: "idle" },
-  };
-  private listeners = new Set<() => void>();
+  });
+  get state() { return this.store.state; }
+  subscribe = this.store.subscribe;
   /** Counts HUD writes, so a read that began before a write cannot overwrite its reply. */
   private hudWrites = 0;
   /** Counts setup reads, so an older doctor reply cannot overwrite a newer one. */
@@ -113,22 +108,15 @@ export class Settings {
 
   constructor(private readonly app: App) {}
 
-  subscribe = (fn: () => void) => {
-    this.listeners.add(fn);
-    return () => this.listeners.delete(fn);
-  };
-
-  private set(change: Partial<SettingsState>) {
-    this.state = { ...this.state, ...change };
-    for (const fn of this.listeners) fn();
-  }
+  private set = this.store.patch;
 
   private get api() {
     return this.app.api;
   }
 
   show(page: Page = this.state.page) {
-    this.set({ open: true, page, error: null, confirm: null, pending: null });
+    this.app.life.close("settingsConfirm");
+    this.set({ open: true, page, error: null, pending: null });
     if (page === "profiles") void this.loadRoles();
     // loadSetup keeps its errors in state.doctor and state.plan, so nothing waits for it.
     if (page === "setup") void this.loadSetup();
@@ -142,7 +130,8 @@ export class Settings {
   }
 
   close() {
-    this.set({ open: false, confirm: null, login: null });
+    this.app.life.close("settingsConfirm");
+    this.set({ open: false, login: null });
   }
 
   // ---- usage ----
@@ -212,7 +201,7 @@ export class Settings {
 
   toggleFavorite(pair: import("./nav").ModelChoice) {
     this.favoriteWrites = this.favoriteWrites.then(async () => {
-      const favorites = this.app.tree?.prefs.favoriteModels ?? [];
+      const favorites = this.app.draft.tree?.prefs.favoriteModels ?? [];
       const same = (item: typeof pair) => item.provider === pair.provider && item.model === pair.model;
       await this.setPref("favoriteModels", favorites.some(same) ? favorites.filter((item) => !same(item)) : [...favorites, pair]);
     });
@@ -220,13 +209,13 @@ export class Settings {
   }
 
   async setPref(key: string, value: Extract<import("./nav").ChoiceOp, { op: "pref" }>["value"]): Promise<boolean> {
-    const saved = await this.app.choose({ op: "pref", key, value });
-    if (saved && (key === "favoriteModels" || key === "newChatModel" || key === "switchCarry")) await this.app.refresh();
+    const saved = await this.app.navigation.choose({ op: "pref", key, value });
+    if (saved && (key === "favoriteModels" || key === "newChatModel" || key === "switchCarry")) await this.app.navigation.refreshSnapshot();
     return saved;
   }
 
   mute(project: string, muted: boolean): Promise<boolean> {
-    return this.app.choose({ op: "mute_project", project, muted });
+    return this.app.navigation.choose({ op: "mute_project", project, muted });
   }
 
   // ---- profiles ----
@@ -286,7 +275,7 @@ export class Settings {
     let pane = "";
     const ok = await this.write(
       async () => {
-        const r = await this.api.post<{ pane: string }>("/api/accounts/login", { provider, name, revision: list.data.revision, workspace: this.app.view.workspace ?? undefined });
+        const r = await this.api.post<{ pane: string }>("/api/accounts/login", { provider, name, revision: list.data.revision, workspace: this.app.state.workspace ?? undefined });
         pane = r.pane;
       },
       "Accounts",
@@ -388,40 +377,10 @@ export class Settings {
     );
   }
 
-  // ---- Conductor import ----
-
-  async loadConductor() {
-    this.set({ conductor: { state: "loading" } });
-    try {
-      this.set({ conductor: { state: "ready", data: await this.api.get<ConductorPlan>("/api/import/conductor") } });
-    } catch (err) {
-      this.set({ conductor: { state: "error", error: message(err) } });
-    }
-  }
-
-  /** Imports the shown plan with its digest, so a chat that changed since the owner saw it is a
-   *  409. */
-  importConductor(): Promise<boolean> {
-    const c = this.state.conductor;
-    if (this.state.busy || c.state !== "ready" || c.data.chats.length === 0) return Promise.resolve(false);
-    const count = c.data.chats.length;
-    const archived = c.data.chats.filter((chat) => !chat.open).length;
-    return this.write(() => this.api.post("/api/import/conductor", { digest: c.data.digest }), "The Conductor import", () => this.loadConductor()).then((ok) => {
-      if (ok) this.app.notice(`Imported ${count} chats; ${archived} are in Archived chats.`);
-      return ok;
-    });
-  }
-
   // ---- shared ----
 
-  ask(text: string, action: string, run: () => Promise<unknown>) {
-    this.set({ confirm: { text, action, run } });
-  }
-
-  async answer(yes: boolean) {
-    const c = this.state.confirm;
-    this.set({ confirm: null });
-    if (yes && c) await c.run();
+  ask(body: string, action: string, run: () => Promise<unknown>) {
+    this.app.life.openDialog({ kind: "settingsConfirm", body, action, run });
   }
 
   /** Runs one owner write. A stale revision reloads the page and says so; any other refusal shows

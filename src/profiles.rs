@@ -1,3 +1,4 @@
+use crate::providers::Provider;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -6,7 +7,7 @@ pub const ACCOUNTS_SCHEMA: &str = "swarm.accounts.v1";
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct AccountList {
-    pub provider: String,
+    pub provider: Provider,
     pub source: Option<String>,
     pub state: String,
     pub revision: String,
@@ -75,9 +76,9 @@ pub enum AuthState {
     Unavailable,
 }
 
-pub fn empty_accounts(provider: &str) -> AccountList {
+pub fn empty_accounts(provider: Provider) -> AccountList {
     AccountList {
-        provider: provider.to_string(),
+        provider,
         source: None,
         state: "no_source".into(),
         revision: crate::config::revision(crate::accounts::BUNDLED.as_bytes()),
@@ -144,7 +145,7 @@ pub fn apply_usage(list: &mut AccountList, meters: &[UsageMeter]) {
 }
 
 fn apply_usage_for_model(list: &mut AccountList, meters: &[UsageMeter], model: Option<&str>) {
-    let fable = list.provider == "claude" && is_fable_model(model);
+    let fable = list.provider == Provider::Claude && is_fable_model(model);
     let now = crate::usage::now_seconds();
     for account in &mut list.accounts {
         if account.usage_state == "no_source" {
@@ -153,17 +154,18 @@ fn apply_usage_for_model(list: &mut AccountList, meters: &[UsageMeter], model: O
         let rows: Vec<_> = meters
             .iter()
             .filter(|meter| {
-                meter.provider == list.provider && meter.account.as_deref() == Some(&account.name)
+                meter.provider.known() == Some(list.provider)
+                    && meter.account.as_deref() == Some(&account.name)
             })
             .collect();
-        account.fable_spent = list.provider == "claude"
+        account.fable_spent = list.provider == Provider::Claude
             && rows.iter().any(|meter| {
                 meter.window.as_deref() == Some("fb")
                     && matches!(meter.state.as_str(), "fresh" | "stale")
                     && meter.used_pct == Some(100)
                     && meter.reset_time_seconds.is_none_or(|reset| reset > now)
             });
-        account.renewable = list.provider == "claude"
+        account.renewable = list.provider == Provider::Claude
             && account.auth_state == AuthState::SignedIn
             && rows.iter().any(|meter| {
                 meter.state == "failed" && meter.reason_code == Some(ReasonCode::TokenExpired)
@@ -171,7 +173,7 @@ fn apply_usage_for_model(list: &mut AccountList, meters: &[UsageMeter], model: O
         let rows: Vec<_> = rows
             .into_iter()
             .filter(|meter| {
-                list.provider != "claude"
+                list.provider != Provider::Claude
                     || meter.window.as_deref() != Some("fb")
                     || (fable && meter.reset_time_seconds.is_none_or(|reset| reset > now))
             })
@@ -324,7 +326,7 @@ mod tests {
 
     fn meter(name: &str, state: &str, used: Option<i64>, code: Option<ReasonCode>) -> UsageMeter {
         UsageMeter {
-            provider: "claude".into(),
+            provider: Provider::Claude.into(),
             account: Some(name.into()),
             label: name.into(),
             window: used.map(|_| "5h".into()),
@@ -342,7 +344,7 @@ mod tests {
     }
 
     fn claude_list(meters: &[UsageMeter]) -> AccountList {
-        let mut list = empty_accounts("claude");
+        let mut list = empty_accounts(Provider::Claude);
         for name in ["alpha", "bravo", "charlie"] {
             list.accounts
                 .push(account(name, AuthState::SignedIn, "missing", None));
@@ -410,7 +412,7 @@ mod tests {
 
     #[test]
     fn named_resolution_rejects_known_signed_out_and_unavailable_authentication() {
-        let mut list = empty_accounts("codex");
+        let mut list = empty_accounts(Provider::Codex);
         list.accounts
             .push(account("work", AuthState::SignedOut, "missing", None));
         assert!(
@@ -426,7 +428,12 @@ mod tests {
         );
     }
 
-    fn model_list(provider: &str, fb: Option<i64>, state: &str, reset: Option<i64>) -> AccountList {
+    fn model_list(
+        provider: Provider,
+        fb: Option<i64>,
+        state: &str,
+        reset: Option<i64>,
+    ) -> AccountList {
         let mut list = empty_accounts(provider);
         list.accounts
             .push(account("work", AuthState::SignedIn, "missing", None));
@@ -461,7 +468,7 @@ mod tests {
     #[test]
     fn fable_auto_refuses_the_only_signed_in_account_with_a_valid_spent_sample() {
         for state in ["fresh", "stale"] {
-            let list = model_list("claude", Some(100), state, None).for_model(Some("best"));
+            let list = model_list(Provider::Claude, Some(100), state, None).for_model(Some("best"));
             assert_eq!(
                 pick_auto(
                     &list.accounts,
@@ -485,7 +492,7 @@ mod tests {
             (Some(100), "fresh", Some(now - 1)),
             (Some(100), "fresh", Some(now)),
         ] {
-            let list = model_list("claude", used, state, reset).for_model(Some("fable"));
+            let list = model_list(Provider::Claude, used, state, reset).for_model(Some("fable"));
             assert!(!list.accounts[0].fable_spent);
             assert_eq!(
                 pick_auto(
@@ -502,14 +509,15 @@ mod tests {
     #[test]
     fn fable_auto_with_no_signed_in_account_has_no_pick() {
         assert_eq!(pick_auto(&[], None, Some("fable"), 5), Ok(None));
-        let mut list = model_list("claude", Some(100), "fresh", None).for_model(Some("fable"));
+        let mut list =
+            model_list(Provider::Claude, Some(100), "fresh", None).for_model(Some("fable"));
         list.accounts[0].auth_state = AuthState::SignedOut;
         assert_eq!(pick_auto(&list.accounts, None, Some("fable"), 5), Ok(None));
     }
 
     #[test]
     fn fable_windows_affect_only_claude_fable_models_and_stay_out_of_json() {
-        let list = model_list("claude", Some(80), "fresh", None);
+        let list = model_list(Provider::Claude, Some(80), "fresh", None);
         for model in ["FABLE", "claude-fable-5-1", "best", "BEST"] {
             let scoped = list.for_model(Some(model));
             assert_eq!(scoped.accounts[0].remaining_pct, Some(20));
@@ -517,9 +525,9 @@ mod tests {
         for model in [None, Some("sonnet"), Some("opus")] {
             assert_eq!(list.for_model(model).accounts[0].remaining_pct, Some(90));
         }
-        let failed = model_list("claude", None, "failed", None);
+        let failed = model_list(Provider::Claude, None, "failed", None);
         assert_eq!(failed.accounts[0].usage_state, "fresh");
-        let codex = model_list("codex", Some(100), "fresh", None).for_model(Some("fable"));
+        let codex = model_list(Provider::Codex, Some(100), "fresh", None).for_model(Some("fable"));
         assert_eq!(codex.accounts[0].remaining_pct, Some(0));
         assert_eq!(
             pick_auto(&codex.accounts, None, Some("fable"), 5),

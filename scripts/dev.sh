@@ -14,8 +14,8 @@ root=$(git -C "$(dirname "$0")/.." rev-parse --show-toplevel)
 
 # A pane exports the owner's live SWARM_HOME, session, agent, adapter and PTY host. Remove them
 # so a test or a dev binary cannot reach that session; a dev build then uses ~/.swarm-<branch>
-# (ADR 0027). The list comes from env, so a new SWARM_ or HERDR_ variable is removed too.
-host_vars=$(env | sed -n 's/^\(SWARM_[A-Za-z0-9_]*\)=.*/\1/p; s/^\(HERDR_[A-Za-z0-9_]*\)=.*/\1/p; s/^\(TMUX\)=.*/\1/p; s/^\(TMUX_PANE\)=.*/\1/p')
+# (ADR 0027). The list comes from env, so a new SWARM_ variable is removed too.
+host_vars=$(env | sed -n 's/^\(SWARM_[A-Za-z0-9_]*\)=.*/\1/p; s/^\(TMUX\)=.*/\1/p; s/^\(TMUX_PANE\)=.*/\1/p')
 for name in $host_vars; do unset "$name"; done
 
 # CI and install-local.sh pin these; Node 24 or another pnpm can build a different web bundle.
@@ -70,12 +70,13 @@ step() {
         ' ;;
         kit) run "$1" sh scripts/kit-checks.sh ;;
         web-typecheck) run "$1" pnpm --dir web typecheck ;;
+        web-lint) run "$1" pnpm --dir web lint ;;
         web-test) run "$1" pnpm --dir web test ;;
-        *) die "unknown step $1; steps: web-install web-build cargo-build fmt clippy clippy-serve test test-serve test-flow kit web-typecheck web-test" ;;
+        *) die "unknown step $1; steps: web-install web-build cargo-build fmt clippy clippy-serve test test-serve test-flow kit web-typecheck web-lint web-test" ;;
     esac
 }
 build_steps='web-install web-build cargo-build'
-check_steps='fmt clippy clippy-serve test test-serve test-flow kit web-typecheck web-test'
+check_steps='fmt clippy clippy-serve test test-serve test-flow kit web-typecheck web-lint web-test'
 
 doctor() {
     ok() { printf 'ok    %s\n' "$*"; }

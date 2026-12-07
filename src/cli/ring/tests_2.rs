@@ -23,7 +23,7 @@ mod cases {
             &session,
             ORCHESTRATOR,
             CODER,
-            "ask",
+            &Kind::Ask,
             "task",
         )
         .unwrap();
@@ -40,11 +40,7 @@ mod cases {
             )
             .unwrap();
         let adapter = swarm::adapter::load(&root, "fake").unwrap();
-        let delivery = ring_and_record(
-            &connection,
-            &root,
-            Ok(adapter.clone()),
-            &session,
+        let delivery = Bus::new(&mut connection, &root, &adapter, &session).ring_and_record(
             CODER,
             "%2",
             &[seq],
@@ -61,15 +57,9 @@ mod cases {
             )
             .unwrap();
         assert!(
-            settle_rings(
-                &mut connection,
-                &root,
-                &adapter,
-                &session,
-                Proof::Wait,
-                &mut Vec::new()
-            )
-            .is_err()
+            Bus::new(&mut connection, &root, &adapter, &session)
+                .settle_rings(Proof::Wait, &mut Vec::new())
+                .is_err()
         );
         assert_eq!(delivery_of(&connection, &session, seq), None);
         std::fs::remove_dir_all(root).unwrap();
@@ -86,14 +76,14 @@ mod cases {
             include_str!("../../../tests/fixtures/screens/agy-idle.txt"),
         );
         swarm::store::set_pane(&connection, &session, ORCHESTRATOR, "%1").unwrap();
-        swarm::store::set_provider(&connection, &session, ORCHESTRATOR, "agy").unwrap();
+        swarm::store::set_provider(&connection, &session, ORCHESTRATOR, Provider::Agy).unwrap();
         swarm::store::send_message(
             &mut connection,
             &root,
             &session,
             CODER,
             ORCHESTRATOR,
-            "summary",
+            &Kind::Summary,
             "done",
         )
         .unwrap();
@@ -112,15 +102,9 @@ mod cases {
             .unwrap();
         let adapter = swarm::adapter::load(&root, "fake").unwrap();
         let mut lines = Vec::new();
-        settle_rings(
-            &mut connection,
-            &root,
-            &adapter,
-            &session,
-            Proof::Wait,
-            &mut lines,
-        )
-        .unwrap();
+        Bus::new(&mut connection, &root, &adapter, &session)
+            .settle_rings(Proof::Wait, &mut lines)
+            .unwrap();
         assert!(lines.is_empty(), "{lines:?}");
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -136,7 +120,7 @@ mod cases {
             include_str!("../../../tests/fixtures/screens/agy-idle.txt"),
         );
         swarm::store::set_pane(&connection, &session, ORCHESTRATOR, "%1").unwrap();
-        swarm::store::set_provider(&connection, &session, ORCHESTRATOR, "agy").unwrap();
+        swarm::store::set_provider(&connection, &session, ORCHESTRATOR, Provider::Agy).unwrap();
         swarm::store::add_agent(&connection, &session, "reviewer", "reviewer").unwrap();
         let summary = swarm::store::send_message(
             &mut connection,
@@ -144,7 +128,7 @@ mod cases {
             &session,
             CODER,
             ORCHESTRATOR,
-            "summary",
+            &Kind::Summary,
             "done",
         )
         .unwrap();
@@ -154,7 +138,7 @@ mod cases {
             &session,
             ORCHESTRATOR,
             "reviewer",
-            "ask",
+            &Kind::Ask,
             "review",
         )
         .unwrap();
@@ -174,14 +158,8 @@ mod cases {
             .unwrap();
         let adapter = swarm::adapter::load(&root, "fake").unwrap();
         let mut lines = Vec::new();
-        let pass = sweep_once(
-            &mut connection,
-            &root,
-            &adapter,
-            &session,
-            ORCHESTRATOR,
-            &mut lines,
-        );
+        let pass = Bus::new(&mut connection, &root, &adapter, &session)
+            .sweep_once(ORCHESTRATOR, &mut lines);
         assert!(pass.is_err());
         assert_eq!(lines, [format!("unconfirmed {ORCHESTRATOR} {summary}")]);
         std::fs::remove_dir_all(root).unwrap();
@@ -204,7 +182,7 @@ mod cases {
             &session,
             CODER,
             ORCHESTRATOR,
-            "summary",
+            &Kind::Summary,
             "done",
         )
         .unwrap();
@@ -224,14 +202,8 @@ mod cases {
             .unwrap();
         let adapter = swarm::adapter::load(&root, "fake").unwrap();
         let mut lines = Vec::new();
-        let pass = sweep_once(
-            &mut connection,
-            &root,
-            &adapter,
-            &session,
-            ORCHESTRATOR,
-            &mut lines,
-        );
+        let pass = Bus::new(&mut connection, &root, &adapter, &session)
+            .sweep_once(ORCHESTRATOR, &mut lines);
         assert!(pass.is_err());
         connection.execute_batch("DROP TABLE temp.agent").unwrap();
         lines.extend(swept(&mut connection, &root, &adapter, &session));
@@ -250,14 +222,14 @@ mod cases {
             include_str!("../../../tests/fixtures/screens/agy-idle.txt"),
         );
         swarm::store::set_pane(&connection, &session, ORCHESTRATOR, "%1").unwrap();
-        swarm::store::set_provider(&connection, &session, ORCHESTRATOR, "agy").unwrap();
+        swarm::store::set_provider(&connection, &session, ORCHESTRATOR, Provider::Agy).unwrap();
         let summary = swarm::store::send_message(
             &mut connection,
             &root,
             &session,
             CODER,
             ORCHESTRATOR,
-            "summary",
+            &Kind::Summary,
             "done",
         )
         .unwrap();
@@ -305,13 +277,9 @@ mod cases {
             )
             .unwrap();
         let send = |connection: &mut rusqlite::Connection| {
-            report(
-                connection,
-                &root,
-                "fake",
-                &session,
+            Bus::named(connection, &root, "fake", &session).report(
                 CODER,
-                "stall:silent:0",
+                &Kind::parse("stall:silent:0"),
                 "coder sent nothing back",
                 Proof::Wait,
             )
@@ -348,14 +316,14 @@ mod cases {
             include_str!("../../../tests/fixtures/screens/claude-idle.txt"),
         );
         swarm::store::set_pane(&connection, &session, ORCHESTRATOR, "%1").unwrap();
-        swarm::store::set_provider(&connection, &session, ORCHESTRATOR, "claude").unwrap();
+        swarm::store::set_provider(&connection, &session, ORCHESTRATOR, Provider::Claude).unwrap();
         let ask = swarm::store::send_message(
             &mut connection,
             &root,
             &session,
             ORCHESTRATOR,
             CODER,
-            "ask",
+            &Kind::Ask,
             "task",
         )
         .unwrap();
@@ -372,10 +340,8 @@ mod cases {
             &connection,
             &session,
             CODER,
-            "done",
-            "hook",
-            None,
-            None,
+            &AgentState::DONE,
+            Source::Hook,
             now,
         )
         .unwrap();
@@ -396,7 +362,7 @@ mod cases {
     #[test]
     fn orchestrator_agent_add_records_self_pane_and_child_finish_rings_it() {
         patient_rings();
-        let root = std::env::temp_dir().join(format!("swarm-chair-test-{}", std::process::id()));
+        let root = Home::new("chair-test");
         let adapters = root.join("adapters");
         let ring_log = root.join("rings");
         std::fs::create_dir_all(&adapters).unwrap();
@@ -411,7 +377,7 @@ mod cases {
         let mut connection = swarm::store::open(std::path::Path::new(":memory:")).unwrap();
         let session = swarm::store::create_session(
             &connection,
-            "lane",
+            TalkMode::Lane,
             std::path::Path::new("/test"),
             None,
             None,
@@ -428,17 +394,9 @@ mod cases {
         )
         .unwrap();
         swarm::store::add_agent(&connection, &session, CODER, "coder").unwrap();
-        deliver(
-            &mut connection,
-            &root,
-            "fake",
-            &session,
-            CODER,
-            ORCHESTRATOR,
-            "summary",
-            "done",
-        )
-        .unwrap();
+        Bus::named(&mut connection, &root, "fake", &session)
+            .deliver(CODER, ORCHESTRATOR, &Kind::Summary, "done", Proof::Wait)
+            .unwrap();
 
         assert_eq!(
             swarm::store::pane_of(&connection, &session, ORCHESTRATOR)

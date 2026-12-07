@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::process::{Command, Stdio};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 pub const MAX_AGE_SECONDS: i64 = 300;
 /// The version of the printed usage format (`docs/usage-format.md`).
@@ -137,7 +137,13 @@ mod tests {
         let meter = |account: &str, used: Option<i64>| UsageMeter {
             account: Some(account.into()),
             used_pct: used,
-            ..status_meter("claude", None, "missing", ReasonCode::NoCachedUsage, None)
+            ..status_meter(
+                Provider::Claude,
+                None,
+                "missing",
+                ReasonCode::NoCachedUsage,
+                None,
+            )
         };
         let emails = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
             pairs
@@ -200,35 +206,46 @@ mod tests {
 
     #[test]
     fn openusage_export_keeps_only_known_windows_and_names_each_failed_account() {
-        let meter =
-            |provider: &str, account: Option<&str>, window: &str, minutes, used, state: &str| {
-                let mut meter = UsageMeter {
-                    provider: provider.into(),
-                    account: account.map(str::to_string),
-                    label: account.unwrap_or(provider).into(),
-                    window: Some(window.into()),
-                    window_minutes: Some(minutes),
-                    used_pct: Some(used),
-                    reset_time_seconds: Some(1_791_003_600),
-                    state: state.into(),
-                    source: None,
-                    reason: None,
-                    reason_code: None,
-                    as_of_seconds: Some(1_791_000_000),
-                    reset_credits: None,
-                    plan: None,
-                };
-                if state == "stale" {
-                    meter.set_reason(ReasonCode::RefreshFailed, None);
-                    meter.as_of_seconds = Some(1_790_990_000);
-                }
-                meter
+        let meter = |provider: Provider,
+                     account: Option<&str>,
+                     window: &str,
+                     minutes,
+                     used,
+                     state: &str| {
+            let mut meter = UsageMeter {
+                provider: provider.into(),
+                account: account.map(str::to_string),
+                label: account.unwrap_or(provider.id()).into(),
+                window: Some(window.into()),
+                window_minutes: Some(minutes),
+                used_pct: Some(used),
+                reset_time_seconds: Some(1_791_003_600),
+                state: state.into(),
+                source: None,
+                reason: None,
+                reason_code: None,
+                as_of_seconds: Some(1_791_000_000),
+                reset_credits: None,
+                plan: None,
             };
-        let mut weekly = meter("claude", Some("default"), "7d", 10080, 10, "fresh");
+            if state == "stale" {
+                meter.set_reason(ReasonCode::RefreshFailed, None);
+                meter.as_of_seconds = Some(1_790_990_000);
+            }
+            meter
+        };
+        let mut weekly = meter(Provider::Claude, Some("default"), "7d", 10080, 10, "fresh");
         weekly.reset_time_seconds = Some(1_791_604_800);
-        let mut fable = meter("claude", Some("work"), "fb", 10080, 100, "stale");
+        let mut fable = meter(Provider::Claude, Some("work"), "fb", 10080, 100, "stale");
         fable.reset_time_seconds = None;
-        let mut codex = meter("codex", Some("default"), "codex:primary", 300, 30, "fresh");
+        let mut codex = meter(
+            Provider::Codex,
+            Some("default"),
+            "codex:primary",
+            300,
+            30,
+            "fresh",
+        );
         codex.as_of_seconds = Some(1_791_000_060);
         let account = |name: &str| Account {
             name: name.into(),
@@ -236,27 +253,34 @@ mod tests {
         };
         let usage = Usage {
             meters: vec![
-                meter("claude", Some("default"), "5h", 300, 42, "fresh"),
+                meter(Provider::Claude, Some("default"), "5h", 300, 42, "fresh"),
                 weekly,
-                meter("claude", Some("work"), "5h", 300, 20, "stale"),
+                meter(Provider::Claude, Some("work"), "5h", 300, 20, "stale"),
                 fable,
                 status_meter(
-                    "claude",
+                    Provider::Claude,
                     Some(&account("broken")),
                     "failed",
                     ReasonCode::ReadFailed,
                     Some("Claude usage read failed"),
                 ),
                 status_meter(
-                    "claude",
+                    Provider::Claude,
                     Some(&account("spare")),
                     "missing",
                     ReasonCode::NoCachedUsage,
                     None,
                 ),
                 codex,
-                meter("codex", Some("default"), "review:primary", 60, 80, "fresh"),
-                status_meter("agy", None, "no_source", ReasonCode::NoSource, None),
+                meter(
+                    Provider::Codex,
+                    Some("default"),
+                    "review:primary",
+                    60,
+                    80,
+                    "fresh",
+                ),
+                status_meter(Provider::Agy, None, "no_source", ReasonCode::NoSource, None),
             ],
         };
         let resource = |used: i64, reset: Option<&str>| {
@@ -352,7 +376,7 @@ mod tests {
             ("failed", ReasonCode::ReloginRequired),
             ("failed", ReasonCode::TokenExpired),
         ] {
-            let stored = status_meter("claude", Some(&work()), state, code, None);
+            let stored = status_meter(Provider::Claude, Some(&work()), state, code, None);
             let cached = normalize_meter(&stored, 1000);
             assert_eq!(cached.reason_code, Some(code));
             assert_eq!(cached.reason.as_deref(), Some(code.text()));

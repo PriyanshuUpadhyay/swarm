@@ -2,10 +2,7 @@
 use super::*;
 
 pub fn now_seconds() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64
+    crate::now() as i64
 }
 
 fn resolved_parent(path: &std::path::Path) -> std::path::PathBuf {
@@ -18,7 +15,7 @@ fn resolved_parent(path: &std::path::Path) -> std::path::PathBuf {
     }
 }
 
-fn cache_path(provider: &str) -> Result<std::path::PathBuf, String> {
+fn cache_path(provider: Provider) -> Result<std::path::PathBuf, String> {
     let root = std::path::PathBuf::from(crate::paths::home().map_err(|error| error.to_string())?)
         .join(".swarm");
     let resolved_root = resolved_parent(&root);
@@ -55,17 +52,17 @@ fn cache_path(provider: &str) -> Result<std::path::PathBuf, String> {
         .map_err(|error| error.to_string())
 }
 
-fn source_for(provider: &str, state: &str) -> Option<String> {
+fn source_for(provider: Provider, state: &str) -> Option<String> {
     match (provider, state) {
         (_, "no_source") => None,
-        ("codex", _) => Some("codex_app_server".into()),
-        ("claude", _) => Some("claude_api".into()),
-        _ => None,
+        (Provider::Codex, _) => Some("codex_app_server".into()),
+        (Provider::Claude, _) => Some("claude_api".into()),
+        (Provider::Agy | Provider::Pi, _) => None,
     }
 }
 
 pub(super) fn status_meter(
-    provider: &str,
+    provider: Provider,
     account: Option<&Account>,
     state: &str,
     code: ReasonCode,
@@ -76,7 +73,7 @@ pub(super) fn status_meter(
         account: account.map(|account| account.name.clone()),
         label: account
             .map(|account| account.name.clone())
-            .unwrap_or_else(|| provider.into()),
+            .unwrap_or_else(|| provider.to_string()),
         window: None,
         window_minutes: None,
         used_pct: None,
@@ -104,7 +101,7 @@ pub fn read(deadline: Instant) -> Result<Usage, String> {
         for_accounts(&claude, now)?,
     ));
     meters.push(status_meter(
-        "agy",
+        Provider::Agy,
         None,
         "no_source",
         ReasonCode::NoSource,
@@ -166,7 +163,7 @@ pub(super) fn fold_twins(emails: &[(String, String)], meters: Vec<UsageMeter>) -
 }
 
 pub(crate) fn for_accounts(list: &AccountList, now: i64) -> Result<Vec<UsageMeter>, String> {
-    Ok(cached_accounts(&list.provider, &list.accounts, now))
+    Ok(cached_accounts(list.provider, &list.accounts, now))
 }
 
 fn login_digest(account: &Account) -> Option<String> {
@@ -181,7 +178,7 @@ fn login_digest(account: &Account) -> Option<String> {
         .map(|key| format!("{:x}", Sha256::digest(key)))
 }
 
-fn cached_accounts(provider: &str, accounts: &[Account], now: i64) -> Vec<UsageMeter> {
+fn cached_accounts(provider: Provider, accounts: &[Account], now: i64) -> Vec<UsageMeter> {
     let stored = match cache_path(provider) {
         Err(_) => Err("refused cache"),
         Ok(path) => match std::fs::read(path) {
@@ -196,7 +193,7 @@ fn cached_accounts(provider: &str, accounts: &[Account], now: i64) -> Vec<UsageM
 }
 
 fn meters_from_cache(
-    provider: &str,
+    provider: Provider,
     accounts: &[Account],
     now: i64,
     stored: Result<Option<Cache>, &str>,
@@ -237,7 +234,7 @@ fn meters_from_cache(
             ));
             continue;
         }
-        if provider == "codex"
+        if provider == Provider::Codex
             && account.auth_state == AuthState::Unavailable
             && cache.as_ref().is_some_and(|cache| {
                 cache.accounts.iter().any(|entry| {
@@ -297,7 +294,10 @@ fn meters_from_cache(
 
 pub(crate) fn normalize_meter(stored: &UsageMeter, now: i64) -> UsageMeter {
     let mut meter = stored.clone();
-    meter.source = source_for(&meter.provider, &meter.state);
+    meter.source = meter
+        .provider
+        .known()
+        .and_then(|provider| source_for(provider, &meter.state));
     let invalid_value = stored
         .used_pct
         .is_some_and(|percent| !(0..=100).contains(&percent))
@@ -373,7 +373,7 @@ pub fn refresh_if_old(
     accounts: &AccountList,
     deadline: Instant,
 ) -> Option<Vec<UsageMeter>> {
-    let age = std::fs::metadata(cache_path(provider.id()).ok()?)
+    let age = std::fs::metadata(cache_path(provider).ok()?)
         .and_then(|metadata| metadata.modified())
         .ok()
         .and_then(|modified| modified.elapsed().ok());
@@ -394,7 +394,7 @@ pub fn refresh_if_old(
 
 fn refresh(provider: Provider, deadline: Instant) -> Result<Usage, String> {
     // The path check comes before the account read, which creates the swarm home.
-    cache_path(provider.id())?;
+    cache_path(provider)?;
     let accounts = crate::profiles::native::identities(provider, deadline)?.accounts;
     // Folded for display only; an automatic pick (refresh_if_old) needs every account's meters.
     let twins = emails(&accounts);
@@ -409,8 +409,8 @@ fn refresh_accounts(
     accounts: Vec<Account>,
     deadline: Instant,
 ) -> Result<Usage, String> {
-    let path = cache_path(provider.id())?;
-    let previous = cached_accounts(provider.id(), &accounts, now_seconds());
+    let path = cache_path(provider)?;
+    let previous = cached_accounts(provider, &accounts, now_seconds());
     let resolved_cache = resolved_parent(&path);
     if accounts.iter().any(|account| {
         resolved_cache.starts_with(resolved_parent(std::path::Path::new(&account.home)))
@@ -453,7 +453,7 @@ fn refresh_accounts(
     for (account, read) in accounts.into_iter().zip(reads) {
         let account_meters = match read {
             None => vec![status_meter(
-                provider.id(),
+                provider,
                 Some(&account),
                 "missing",
                 ReasonCode::NoCredentials,
@@ -479,7 +479,7 @@ fn refresh_accounts(
                         .collect();
                     if retained.is_empty() {
                         vec![status_meter(
-                            provider.id(),
+                            provider,
                             Some(&account),
                             "failed",
                             ReasonCode::ReadFailed,

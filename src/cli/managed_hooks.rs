@@ -5,20 +5,15 @@ use super::*;
 /// `swarm hooks status --json`: whether swarm's own Codex and AGY state hooks and the guard are
 /// set up. `swarm setup hooks` sets them up (ADR 0092). Claude's state hooks need no step, because
 /// `swarm launch` passes them with `--settings`.
-pub(crate) fn hooks(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+pub(crate) fn hooks_status() -> Result<(), Box<dyn std::error::Error>> {
     let codex = swarm::bus::codex_hook_trust(&swarm::bus::shared_hook_command("codex"));
     let has_list = swarm::paths::guards_file()?.exists();
     let files = HookFiles::of(&std::path::PathBuf::from(env_var("HOME")?))?;
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    match args.as_slice() {
-        ["status", "--json"] => print_json(&serde_json::json!({
-            "codex": files.homes.iter().all(|home| swarm::bus::codex_hooks_trusted(home, &codex)),
-            "agy": swarm::bus::agy_hooks_set(&files.agy_hooks),
-            "guard": files.guard_status(has_list),
-        })),
-        ["setup", ..] => Err("swarm: `swarm hooks setup` is now `swarm setup hooks`".into()),
-        _ => Err(USAGE.into()),
-    }
+    print_json(&serde_json::json!({
+        "codex": files.homes.iter().all(|home| swarm::bus::codex_hooks_trusted(home, &codex)),
+        "agy": swarm::bus::agy_hooks_set(&files.agy_hooks),
+        "guard": files.guard_status(has_list),
+    }))
 }
 
 /// The files that `setup hooks` writes: each Codex home, AGY's `hooks.json`, and, for the guard,
@@ -83,8 +78,13 @@ impl HookFiles {
                 });
             }
         }
-        let guarded = self.claude_settings.iter().map(|path| (path, "claude"));
-        for (path, provider) in guarded.chain(self.codex_hooks.iter().map(|path| (path, "codex"))) {
+        let guarded = self
+            .claude_settings
+            .iter()
+            .map(|path| (path, Provider::Claude));
+        for (path, provider) in
+            guarded.chain(self.codex_hooks.iter().map(|path| (path, Provider::Codex)))
+        {
             for event in swarm::guard::EVENTS {
                 items.push(swarm::bus::guard_group_edit(path, provider, event));
             }
@@ -100,14 +100,13 @@ impl HookFiles {
 /// each item swarm wrote outside its home, recorded or found, with its live state, and removing
 /// items that still equal what swarm wrote (ADR 0042). Running `revert` is the consent, as running
 /// `setup` is; `--plan` shows the diff first and `--digest` applies only that plan.
-pub(crate) fn managed(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+pub(crate) fn managed(command: ManagedCommand) -> Result<(), Box<dyn std::error::Error>> {
     let store = swarm::store::open(&swarm::paths::sqlite_db()?)?;
     let found = HookFiles::of(&std::path::PathBuf::from(env_var("HOME")?))?.items();
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    match args.as_slice() {
-        ["list", rest @ ..] if matches!(rest, [] | ["--json"]) => {
+    match command {
+        ManagedCommand::List { json } => {
             let entries = swarm::managed::list(&store, &found)?;
-            if rest.is_empty() {
+            if !json {
                 for entry in &entries {
                     println!(
                         "{}  {}  {}  {}  {}",
@@ -123,47 +122,43 @@ pub(crate) fn managed(args: &[String]) -> Result<(), Box<dyn std::error::Error>>
             let entries: Vec<_> = entries.iter().map(swarm::managed::Entry::json).collect();
             print_json(&serde_json::json!({ "entries": entries }))
         }
-        ["revert", rest @ ..] => {
-            let split = rest
-                .iter()
-                .position(|arg| matches!(*arg, "--plan" | "--digest"))
-                .unwrap_or(rest.len());
-            let (targets, flags) = rest.split_at(split);
-            let target = match targets {
-                ["--all"] => swarm::managed::Target::All,
-                [] => return Err(USAGE.into()),
-                ids if ids.iter().all(|id| !id.starts_with('-')) => {
-                    swarm::managed::Target::Ids(ids.iter().map(|id| id.to_string()).collect())
-                }
-                _ => return Err(USAGE.into()),
+        ManagedCommand::Revert {
+            ids,
+            all,
+            plan,
+            json,
+            digest,
+        } => {
+            let names = if all { "--all".into() } else { ids.join(" ") };
+            let target = if all {
+                swarm::managed::Target::All
+            } else {
+                swarm::managed::Target::Ids(ids)
             };
-            let plan = || swarm::managed::revert_plan(&store, &found, &target);
-            match flags {
-                ["--plan"] => {
+            let changes = || swarm::managed::revert_plan(&store, &found, &target);
+            match (plan, json) {
+                (true, false) => {
                     print!(
                         "{}",
                         swarm::managed::plan_text(
-                            &plan()?,
-                            &format!("swarm managed revert {}", targets.join(" ")),
+                            &changes()?,
+                            &format!("swarm managed revert {}", names),
                             "Swarm has nothing to remove. No file changes."
                         )
                     );
                     Ok(())
                 }
-                ["--plan", "--json"] => print_json(&swarm::managed::plan_json(&plan()?)),
-                [] | ["--digest", _] => {
-                    if let Some(reason) = swarm::bus::revert_refusal(
-                        env::var("SWARM_AGENT_ID").ok().as_deref(),
-                        env::var("HERDR_AGENT_PANE").ok().as_deref(),
-                    ) {
+                (true, true) => print_json(&swarm::managed::plan_json(&changes()?)),
+                (false, _) => {
+                    if let Some(reason) =
+                        swarm::bus::revert_refusal(env::var("SWARM_AGENT_ID").ok().as_deref())
+                    {
                         return Err(reason.into());
                     }
                     let lock = swarm::paths::trust_lock()?;
                     swarm::managed::with_lock(&lock, || {
-                        let plans = plan()?;
-                        if let ["--digest", digest] = flags
-                            && swarm::managed::digest(&plans) != *digest
-                        {
+                        let plans = changes()?;
+                        if digest.is_some_and(|digest| swarm::managed::digest(&plans) != digest) {
                             return Err("swarm: a managed file changed after the plan; check the plan again".into());
                         }
                         for path in swarm::managed::revert(&store, &plans)? {
@@ -173,10 +168,8 @@ pub(crate) fn managed(args: &[String]) -> Result<(), Box<dyn std::error::Error>>
                     })?;
                     Ok(())
                 }
-                _ => Err(USAGE.into()),
             }
         }
-        _ => Err(USAGE.into()),
     }
 }
 
@@ -186,8 +179,11 @@ impl HookFiles {
     /// call.
     pub(crate) fn guard_status(&self, has_list: bool) -> bool {
         let files = || {
-            let claude = self.claude_settings.iter().map(|path| (path, "claude"));
-            claude.chain(self.codex_hooks.iter().map(|path| (path, "codex")))
+            let claude = self
+                .claude_settings
+                .iter()
+                .map(|path| (path, Provider::Claude));
+            claude.chain(self.codex_hooks.iter().map(|path| (path, Provider::Codex)))
         };
         if !has_list {
             return !swarm::bus::agy_guard_present(&self.agy_hooks)
@@ -218,7 +214,7 @@ impl HookFiles {
 pub(crate) fn hook_plans(files: &HookFiles, has_list: bool) -> Vec<swarm::managed::FilePlan> {
     let codex = swarm::bus::codex_hook_trust(&swarm::bus::shared_hook_command("codex"));
     let unreadable = swarm::managed::FilePlan::unreadable;
-    let guard_plan = |path: &std::path::PathBuf, provider: &str| {
+    let guard_plan = |path: &std::path::PathBuf, provider: Provider| {
         swarm::bus::guard_hooks_plan(path, provider)
             .unwrap_or_else(|error| unreadable(path.clone(), error))
     };
@@ -228,13 +224,13 @@ pub(crate) fn hook_plans(files: &HookFiles, has_list: bool) -> Vec<swarm::manage
             files
                 .claude_settings
                 .iter()
-                .map(|path| guard_plan(path, "claude")),
+                .map(|path| guard_plan(path, Provider::Claude)),
         );
         plans.extend(
             files
                 .codex_hooks
                 .iter()
-                .map(|path| guard_plan(path, "codex")),
+                .map(|path| guard_plan(path, Provider::Codex)),
         );
     }
     let codex_plans: Vec<_> = files

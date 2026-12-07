@@ -38,9 +38,9 @@ function liveApp() {
     queue: [], folds: new FoldChoices(), opened: new Map(),
   } as unknown as Chat;
   const app = {
-    chats: new Map([["s", chat]]), pending: new Map(), openId: "s", notify: () => {},
+    chats: new Map([["s", chat]]), pending: new Map(), draft: { openId: "s", strip: { zoomed: null } }, notify: () => {},
     reading: { changed: (c: Chat) => c.version++ }, serverBuild: null, streamId: null,
-    sentKeys: "", lru: [], visible: [], pane: { zoomed: null },
+    sentKeys: "", lru: [], visible: [],
     navigation: { refreshSnapshot: async () => {} },
     newChat: { recheck: async () => {} },
   };
@@ -197,19 +197,20 @@ describe("S8c queue wire", () => {
         { images: [], mode: "follow-up", text: "plain note", id: "served-9", detail: "Kept label", display: null, body: "tree" },
         { images: [], mode: "steering", text: "without display", id: "served-11", detail: "Third label", display: bold, body: "future" },
       ];
-      const app = { chats: new Map(), composing: { chair: () => ({ queue: items }) }, inputs: new Map(), reading: {}, visible: [], liveAll: false };
+      const app = { draft: {}, chats: new Map(), composing: { chair: () => ({ queue: items }) }, inputs: new Map(), reading: {}, visible: [] };
       const reader = new AppReader(app as unknown as App);
       const chat = reader.newChat("s");
-      const first = { rows: chat.queue, bodies: chat.queue.map(paintedBody) };
+      const queue = () => ({ rows: chat.queue.map(({ id, kind, text, detail, order }) => ({ id, kind, text, detail, order })), bodies: chat.queue.map(paintedBody) });
+      const first = queue();
       const stream = new AppStream(app as unknown as App);
       items = frozenQueue.wire.map(q => ({ ...q, detail: `Served ${q.detail}`, body: "tree" })) as typeof items;
       stream.applySnapshot({ version: 2, sessions: [], agents: {} } as Snapshot);
-      const refreshed = { rows: chat.queue, bodies: chat.queue.map(paintedBody) };
+      const refreshed = queue();
       // These snapshots keep ids, text, labels and images; only body changes.
       const modeOnly = ["plain", null, undefined, "future"].map((body, i) => {
         items = items.map(q => ({ ...q, body }));
         stream.applySnapshot({ version: 3 + i, sessions: [], agents: {} } as Snapshot);
-        return { rows: chat.queue, bodies: chat.queue.map(paintedBody) };
+        return queue();
       });
       items = [];
       stream.applySnapshot({ version: 7, sessions: [], agents: {} } as Snapshot);

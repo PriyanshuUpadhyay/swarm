@@ -1,8 +1,10 @@
+use crate::agent_state::{AgentState, Source, WaitKind};
 use crate::managed::{
     Conflict, ConflictKind, Edit, FilePlan, Kind, Writer, json_object, json_text, read_json_object,
     read_optional, read_text, refuse_read_only, retried,
 };
-use crate::providers::Provider;
+use crate::message::{Delivery, Kind as MessageKind, TalkMode};
+use crate::providers::{Provider, StoredProvider};
 
 use serde::Serialize;
 
@@ -11,16 +13,16 @@ pub struct Agent {
     pub id: String,
     pub role: String,
     pub pane: Option<String>,
-    pub provider: Option<String>,
+    pub provider: Option<StoredProvider>,
     pub created_at: i64,
     pub alive: Option<bool>,
     /// `working`, `blocked`, `done`, or `error`, the Program Status Protocol names; null until the first report (ADR 0021).
-    pub state: Option<String>,
+    pub state: Option<AgentState>,
     pub state_at_s: Option<i64>,
     /// `hook`, `host` (the host terminal's program-status record), or `screen`.
-    pub state_source: Option<String>,
+    pub state_source: Option<Source>,
     pub state_detail: Option<String>,
-    pub state_kind: Option<String>,
+    pub state_kind: Option<WaitKind>,
     /// The chat log the agent's provider hooks reported; null until the first report.
     pub log: Option<String>,
     /// The question the agent's screen shows now, if any; `swarm answer` picks a choice.
@@ -48,13 +50,44 @@ pub struct Agent {
     pub tokens: Option<i64>,
 }
 
-pub fn has_live_usage_limit(agent: &serde_json::Value) -> bool {
-    agent["usage_limit"].is_object()
+impl Agent {
+    /// A stored agent before reading its pane. Retired adapters have no live panes.
+    pub fn from_store(row: crate::store::AgentRow, alive: Option<bool>) -> Self {
+        let state_detail = row
+            .state
+            .as_ref()
+            .and_then(AgentState::detail)
+            .map(str::to_owned);
+        let state_kind = row.state.as_ref().and_then(AgentState::kind);
+        Self {
+            id: row.id,
+            role: row.role,
+            pane: row.pane,
+            provider: row.provider,
+            created_at: row.created_at,
+            alive,
+            state: row.state,
+            state_at_s: row.state_at,
+            state_source: row.state_source,
+            state_detail,
+            state_kind,
+            log: row.log,
+            prompt: None,
+            usage_limit: None,
+            queue: None,
+            profile: row.profile,
+            runner: row.runner,
+            model: row.model,
+            effort: row.effort,
+            account: row.account,
+            cost_usd: row.cost_usd,
+            tokens: row.tokens,
+        }
+    }
 }
 
-#[derive(Debug, Serialize)]
-pub struct AgentList {
-    pub agents: Vec<Agent>,
+pub fn has_live_usage_limit(agent: &serde_json::Value) -> bool {
+    agent["usage_limit"].is_object()
 }
 
 #[derive(Debug, Serialize)]
@@ -62,13 +95,13 @@ pub struct Message {
     pub seq: i64,
     pub sender: String,
     pub recipient: String,
-    pub kind: String,
+    pub kind: MessageKind,
     pub body: Option<String>,
     pub created_at: i64,
     pub read: bool,
     /// What the last ring proved: `hook`, `screen`, `seen`, `unconfirmed`, or `unchecked`; null until a
     /// ring ends. More values may come (ADR 0041).
-    pub delivery: Option<String>,
+    pub delivery: Option<Delivery>,
 }
 
 #[derive(Debug, Serialize)]
@@ -79,7 +112,7 @@ pub struct MessageList {
 #[derive(Debug, Serialize)]
 pub struct Session {
     pub id: String,
-    pub talk_mode: String,
+    pub talk_mode: Option<TalkMode>,
     pub adapter: Option<String>,
     pub cwd: String,
     pub created_at: i64,
@@ -291,7 +324,7 @@ fn quoted_exe() -> Result<String, String> {
     Ok(format!("'{exe}'"))
 }
 
-fn chair_hook_command(provider: &str) -> Result<String, String> {
+fn chair_hook_command(provider: Provider) -> Result<String, String> {
     let exe = quoted_exe()?;
     // Both CLI SessionStart payloads include a top-level session_id string.
     Ok(format!(
@@ -324,9 +357,9 @@ mod tests {
     use super::*;
     use crate::managed::changed_error;
 
-    fn role(provider: &str) -> crate::config::Runner {
+    fn role(provider: Provider) -> crate::config::Runner {
         crate::config::Runner {
-            provider: Provider::parse(provider).unwrap(),
+            provider,
             model: "model-1".into(),
             effort: "high".into(),
             sandbox: None,

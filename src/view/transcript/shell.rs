@@ -1,6 +1,7 @@
 //! Shell and command output text and rows.
 
-use super::{Row, RowKind, ShellRun, TextPreview, tagged};
+use super::{Row, ShellRun, TextPreview, tagged};
+use super::{RowBody, TurnMark};
 
 pub fn clean_shell(text: &str) -> String {
     fn decode(text: &str) -> String {
@@ -110,8 +111,7 @@ pub(crate) fn shell_row(run: ShellRun, id: String) -> Row {
     .flatten()
     .collect::<Vec<_>>()
     .join("\n");
-    let mut row = Row::new(RowKind::Shell, text, id);
-    row.shell = Some(run);
-    row.starts_turn = true;
+    let mut row = Row::new(RowBody::Shell { shell: Some(run) }, text, id);
+    row.turn = TurnMark::Starts;
     row
 }

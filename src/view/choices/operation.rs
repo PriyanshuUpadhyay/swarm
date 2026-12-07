@@ -23,10 +23,6 @@ pub enum ChoiceOp {
     Unpin {
         workspace: String,
     },
-    ReorderWorkspace {
-        workspace: String,
-        target: String,
-    },
     Collapse {
         id: String,
     },
@@ -34,8 +30,7 @@ pub enum ChoiceOp {
         id: String,
     },
     ExpandList {
-        id: Option<String>,
-        workspace: Option<String>,
+        id: String,
         expanded: Option<bool>,
     },
     RenameWorkspace {
@@ -77,37 +72,6 @@ pub enum ChoiceOp {
         chat: String,
         target: String,
     },
-    TabGroupCreate {
-        workspace: String,
-        id: String,
-        name: String,
-        color: String,
-        chat: String,
-    },
-    TabGroupRename {
-        workspace: String,
-        group: String,
-        name: String,
-    },
-    TabGroupColor {
-        workspace: String,
-        group: String,
-        color: String,
-    },
-    TabGroupDelete {
-        workspace: String,
-        group: String,
-    },
-    TabGroupFold {
-        workspace: String,
-        group: String,
-        folded: bool,
-    },
-    MoveTabToGroup {
-        workspace: String,
-        chat: String,
-        group: Option<String>,
-    },
     SelectedChat {
         workspace: String,
         chat: Option<String>,
@@ -117,10 +81,6 @@ pub enum ChoiceOp {
     Seen {
         workspace: String,
         chat: String,
-    },
-    RowFields {
-        list: String,
-        fields: Vec<String>,
     },
     /// One owner preference under `prefs`. `apply` checks the key and its allowed values.
     Pref {
@@ -171,23 +131,6 @@ pub fn apply(
             tree.workspace(&workspace).ok_or("unknown workspace")?;
             owner.pinned.remove(&workspace);
         }
-        ChoiceOp::ReorderWorkspace { workspace, target } => {
-            let (project, _) = tree.workspace(&workspace).ok_or("unknown workspace")?;
-            let (other, _) = tree.workspace(&target).ok_or("unknown target workspace")?;
-            if project.id != other.id
-                || workspace == target
-                || owner.archived.contains(&workspace)
-                || owner.archived.contains(&target)
-            {
-                return Err("workspace move must stay in one active project".into());
-            }
-            let mut paths: Vec<_> = project.workspaces.iter().map(|w| w.path.clone()).collect();
-            let start = paths.iter().position(|p| p == &workspace).unwrap();
-            let end = paths.iter().position(|p| p == &target).unwrap();
-            paths.remove(start);
-            paths.insert(end, workspace);
-            owner.workspace_order.insert(project.path.clone(), paths);
-        }
         ChoiceOp::Collapse { id } => {
             validate_fold(tree, &id)?;
             state.fold(&id, true);
@@ -198,29 +141,14 @@ pub fn apply(
             state.fold(&id, false);
         }
 
-        ChoiceOp::ExpandList {
-            id,
-            workspace,
-            expanded,
-        } => {
-            let id = match (id, workspace) {
-                (Some(id), None)
-                    if matches!(id.as_str(), NEEDS_YOU | PINNED)
-                        || id
-                            .strip_prefix("project:")
-                            .is_some_and(|path| tree.projects.iter().any(|p| p.path == path)) =>
-                {
-                    id
-                }
-
-                (None, Some(workspace)) => {
-                    let Some((project, _)) = tree.workspace(&workspace) else {
-                        return Ok(());
-                    };
-                    project.list_id()
-                }
-                _ => return Err("unknown list id".into()),
-            };
+        ChoiceOp::ExpandList { id, expanded } => {
+            if !matches!(id.as_str(), NEEDS_YOU | PINNED)
+                && !id
+                    .strip_prefix("project:")
+                    .is_some_and(|path| tree.projects.iter().any(|p| p.path == path))
+            {
+                return Err("unknown list id".into());
+            }
 
             if expanded.unwrap_or(true) {
                 state.expanded_lists.insert(id);
@@ -337,18 +265,6 @@ pub fn apply(
             }
             state.selected_child = None;
         }
-        ChoiceOp::RowFields { list, fields } => {
-            if fields.iter().any(|f| !super::super::fields::known_field(f)) {
-                return Err("unknown row field".into());
-            }
-            match list.as_str() {
-                "project" => owner.fields.project = fields,
-                "workspace" => owner.fields.workspace = fields,
-                "chat" => owner.fields.chat = fields,
-                "tab" => owner.fields.tab = fields,
-                _ => return Err("unknown row field list".into()),
-            }
-        }
         ChoiceOp::Pref { key, value } => {
             let valid = match key.as_str() {
                 "theme" => matches!(value.as_str(), Some("system" | "light" | "dark")),
@@ -415,7 +331,9 @@ pub fn apply(
 
 impl OwnerChoices {
     pub fn remember_model(&mut self, provider: String, model: String) -> Result<bool, String> {
-        if !valid_recent_names(&provider, &model) {
+        let provider =
+            crate::providers::Provider::parse(&provider).ok_or("invalid value for recentModels")?;
+        if !valid_recent_names(provider, &model) {
             return Err("invalid value for recentModels".into());
         }
         let value = serde_json::json!({ "provider": provider, "model": model });
@@ -446,28 +364,27 @@ fn put_recent(prefs: &mut serde_json::Map<String, Value>, value: Value) -> bool 
     true
 }
 
-fn model_choice(value: &Value) -> Option<(&str, &str)> {
+fn model_choice(value: &Value) -> Option<(crate::providers::Provider, &str)> {
     if value.as_object()?.len() != 2 {
         return None;
     }
 
-    value["provider"].as_str().zip(value["model"].as_str())
+    value["provider"]
+        .as_str()
+        .and_then(crate::providers::Provider::parse)
+        .zip(value["model"].as_str())
 }
 
 fn valid_model_choice(value: &Value) -> bool {
-    model_choice(value).is_some_and(|(provider, model)| valid_model_names(provider, model))
+    model_choice(value).is_some_and(|(_, model)| crate::config::valid_name(model))
 }
 
-fn valid_recent_names(provider: &str, model: &str) -> bool {
-    valid_model_names(provider, model)
+fn valid_recent_names(provider: crate::providers::Provider, model: &str) -> bool {
+    crate::config::valid_name(model)
         // Already-started Pi settings can name an ID with spaces. Recent shows it, but
         // a choice from the browser must still pass the launch's one-word guard.
-        || (provider == "pi" && model.contains(' ') && !model.trim().is_empty()
+        || (provider == crate::providers::Provider::Pi && model.contains(' ') && !model.trim().is_empty()
             && !model.starts_with('-') && !model.chars().any(char::is_control))
-}
-
-fn valid_model_names(provider: &str, model: &str) -> bool {
-    crate::providers::Provider::parse(provider).is_some() && crate::config::valid_name(model)
 }
 
 /// `prefs`, or its `section` object made when absent. A value of another type is refused, not

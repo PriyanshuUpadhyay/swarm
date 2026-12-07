@@ -16,5 +16,5 @@ export function savedStore(): Storage | undefined {
 export function boot(): App | string {
   const token = takeToken(location, history, savedStore());
   if (!token) return NO_TOKEN;
-  return new App(new Api(token), new URLSearchParams(location.search).get("live") === "all");
+  return new App(new Api(token));
 }

@@ -27,7 +27,7 @@ mod cases {
             &session,
             ORCHESTRATOR,
             CODER,
-            "ask",
+            &Kind::Ask,
             "task",
         )
         .unwrap();
@@ -42,10 +42,8 @@ mod cases {
             &connection,
             &session,
             CODER,
-            "done",
-            "hook",
-            None,
-            None,
+            &AgentState::DONE,
+            Source::Hook,
             now,
         )
         .unwrap();
@@ -102,7 +100,7 @@ mod cases {
         let mut connection = swarm::store::open(std::path::Path::new(":memory:")).unwrap();
         let session = swarm::store::create_session(
             &connection,
-            "lane",
+            TalkMode::Lane,
             std::path::Path::new("/test"),
             None,
             Some("fake"),
@@ -113,17 +111,9 @@ mod cases {
         swarm::store::set_pane(&connection, &session, ORCHESTRATOR, "%9").unwrap();
 
         let chair = swarm::store::orchestrator_of(&connection, &session).unwrap();
-        deliver(
-            &mut connection,
-            &root,
-            "fake",
-            &session,
-            CODER,
-            &chair,
-            "summary",
-            "done",
-        )
-        .unwrap();
+        Bus::named(&mut connection, &root, "fake", &session)
+            .deliver(CODER, &chair, &Kind::Summary, "done", Proof::Wait)
+            .unwrap();
 
         assert_eq!(
             std::fs::read_to_string(ring_log).unwrap(),
@@ -137,7 +127,7 @@ mod cases {
         let mut connection = swarm::store::open(std::path::Path::new(":memory:")).unwrap();
         let session = swarm::store::create_session(
             &connection,
-            "lane",
+            TalkMode::Lane,
             std::path::Path::new("/test"),
             None,
             None,
@@ -146,18 +136,10 @@ mod cases {
         swarm::store::add_agent(&connection, &session, ORCHESTRATOR, "orchestrator").unwrap();
         swarm::store::add_agent(&connection, &session, CODER, "coder").unwrap();
 
-        let error = deliver(
-            &mut connection,
-            &root,
-            "fake",
-            &session,
-            CODER,
-            ORCHESTRATOR,
-            "summary",
-            "done",
-        )
-        .unwrap_err()
-        .to_string();
+        let error = Bus::named(&mut connection, &root, "fake", &session)
+            .deliver(CODER, ORCHESTRATOR, &Kind::Summary, "done", Proof::Wait)
+            .unwrap_err()
+            .to_string();
 
         assert!(error.contains("orchestrator"), "{error}");
         assert_eq!(
@@ -175,7 +157,7 @@ mod cases {
         let mut connection = swarm::store::open(std::path::Path::new(":memory:")).unwrap();
         let session = swarm::store::create_session(
             &connection,
-            "lane",
+            TalkMode::Lane,
             std::path::Path::new("/test"),
             None,
             None,
@@ -185,18 +167,10 @@ mod cases {
         swarm::store::set_pane(&connection, &session, ORCHESTRATOR, "%1").unwrap();
 
         for (sender, recipient) in [("ghost", ORCHESTRATOR), (ORCHESTRATOR, "ghost")] {
-            let error = deliver(
-                &mut connection,
-                &root,
-                "fake",
-                &session,
-                sender,
-                recipient,
-                "ask",
-                "hi",
-            )
-            .unwrap_err()
-            .to_string();
+            let error = Bus::named(&mut connection, &root, "fake", &session)
+                .deliver(sender, recipient, &Kind::Ask, "hi", Proof::Wait)
+                .unwrap_err()
+                .to_string();
             assert!(error.contains("ghost"), "{error}");
         }
         assert_eq!(

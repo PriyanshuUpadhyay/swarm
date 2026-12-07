@@ -2,23 +2,13 @@
 
 use super::*;
 
-pub(super) fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("swarm-launch-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("bin")).unwrap();
-    std::fs::create_dir_all(dir.join(".swarm")).unwrap();
-    tool(&dir, "security", "exit 1");
-    // The marker says this home is swarm's, so a test can add adapter files before any command
-    // (ADR 0036).
-    std::fs::write(dir.join(".swarm/swarm-home"), "swarm\n").unwrap();
-    std::fs::canonicalize(dir).unwrap()
-}
+pub(super) use crate::common::cli::tool;
+use crate::common::cli::{adapter, swarm_command};
 
-/// A stand-in for a CLI that swarm calls, placed first on the test's PATH.
-pub(super) fn tool(home: &Path, name: &str, body: &str) {
-    let path = home.join("bin").join(name);
-    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+pub(super) fn scratch(name: &str) -> Home {
+    let home = Home::marked(name);
+    tool(&home, "security", "exit 1");
+    home
 }
 
 /// Runs the built binary with only HOME, PATH, and the given variables set. SWARM_HOME pins the
@@ -33,22 +23,12 @@ pub(super) fn swarm_input(
     args: &[&str],
     body: Option<&str>,
 ) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_swarm"));
+    let mut command = swarm_command(home, args);
+    // Long enough for fake CLIs on a loaded Mac.
     command
-        .env_clear()
-        .env("HOME", home)
-        .env("SWARM_HOME", home)
-        .env(
-            "PATH",
-            format!("{}:/usr/bin:/bin", home.join("bin").display()),
-        )
         .current_dir(home)
-        // The account pick budget a debug build takes, long enough for fake CLIs on a loaded Mac.
         .env("SWARM_TEST_ACCOUNT_PICK_MS", "30000")
-        .args(args);
-    for (name, value) in env {
-        command.env(name, value);
-    }
+        .envs(env.iter().copied());
     if let Some(body) = body {
         let mut child = command
             .stdin(std::process::Stdio::piped())
@@ -88,20 +68,20 @@ pub(super) fn chair(session: &str) -> [(&'static str, &str); 3] {
 pub(super) fn trust_session(home: &Path) -> [(&'static str, String); 3] {
     tool(home, "codex", "true");
     tool(home, "claude", "true");
-    std::fs::create_dir_all(home.join(".config/agent-routing")).unwrap();
+    std::fs::create_dir_all(home.join(".swarm")).unwrap();
     std::fs::write(
-        home.join(".config/agent-routing/roles.json"),
-        r#"{"routes": {"review.deep": ["codex-x"], "chair": ["claude-opus"]},
-            "runners": {"codex-x": {"provider": "codex", "model": "gpt-6-luna", "effort": "high"},
-                        "claude-opus": {"provider": "claude", "model": "opus", "effort": "high"}}}"#,
+        home.join(".swarm/profiles.json"),
+        r#"{"version":1,"profiles":[
+            {"name":"chat","runners":[{"provider":"claude","model":"opus","effort":"high"}]},
+            {"name":"review.deep","runners":[{"provider":"codex","model":"gpt-6-luna","effort":"high"}]},
+            {"name":"chair","runners":[{"provider":"claude","model":"opus","effort":"high"}]}]}"#,
     )
     .unwrap();
-    std::fs::create_dir_all(home.join(".swarm/adapters")).unwrap();
-    std::fs::write(
-        home.join(".swarm/adapters/fake.conf"),
+    adapter(
+        home,
+        "fake",
         "self = printf chair\nspawn = printf pane\nring = true\nlist = true\nclose = true\ncapture = true\n",
-    )
-    .unwrap();
+    );
     let session = swarm(
         home,
         &[("SWARM_ADAPTER", "fake")],
@@ -151,7 +131,7 @@ pub(super) fn fixture_identity() -> String {
     format!("{:x}", Sha256::digest("owner@example.test"))
 }
 
-pub(super) fn account_launch_fixture(role: &str) -> (PathBuf, String, String) {
+pub(super) fn account_launch_fixture(role: &str) -> (Home, String, String) {
     let home = scratch(role);
     std::fs::create_dir_all(home.join(".claude/.profiles/work")).unwrap();
     std::fs::write(home.join(".swarm/consent.json"), r#"{"trust":"standing"}"#).unwrap();

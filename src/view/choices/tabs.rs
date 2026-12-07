@@ -1,4 +1,4 @@
-use super::super::{tabs::Grouping, tree::Tree};
+use super::super::tree::Tree;
 use super::{ChoiceOp, OwnerChoices, ViewState};
 
 pub(super) fn apply_tab(
@@ -11,13 +11,7 @@ pub(super) fn apply_tab(
         ChoiceOp::OpenTab { workspace, .. }
         | ChoiceOp::CloseTab { workspace, .. }
         | ChoiceOp::MoveTab { workspace, .. }
-        | ChoiceOp::StepTab { workspace, .. }
-        | ChoiceOp::TabGroupCreate { workspace, .. }
-        | ChoiceOp::TabGroupRename { workspace, .. }
-        | ChoiceOp::TabGroupColor { workspace, .. }
-        | ChoiceOp::TabGroupDelete { workspace, .. }
-        | ChoiceOp::TabGroupFold { workspace, .. }
-        | ChoiceOp::MoveTabToGroup { workspace, .. } => workspace.clone(),
+        | ChoiceOp::StepTab { workspace, .. } => workspace.clone(),
         _ => return Err("invalid tab operation".into()),
     };
     let (_, entry) = tree.workspace(&workspace).ok_or("unknown workspace")?;
@@ -54,46 +48,6 @@ pub(super) fn apply_tab(
             strip.moving(&key, strip.open.iter().position(|k| k == &target).unwrap())
         }
         ChoiceOp::StepTab { chat, target, .. } => strip.stepping(&open(&chat)?, &open(&target)?),
-        ChoiceOp::TabGroupCreate {
-            id,
-            name,
-            color,
-            chat,
-            ..
-        } => {
-            if !super::super::tabs::valid_color(&color) {
-                return Err("unknown group color".into());
-            }
-            strip.grouping(Grouping::New {
-                id,
-                name,
-                color,
-                tab: open(&chat)?,
-            })
-        }
-        ChoiceOp::TabGroupRename { group, name, .. } => {
-            strip.grouping(Grouping::Rename { group, name })
-        }
-        ChoiceOp::TabGroupColor { group, color, .. } => {
-            if !super::super::tabs::valid_color(&color) {
-                return Err("unknown group color".into());
-            }
-            strip.grouping(Grouping::Color { group, color })
-        }
-        ChoiceOp::TabGroupDelete { group, .. } => strip.grouping(Grouping::Delete(group)),
-        ChoiceOp::TabGroupFold { group, folded, .. } => {
-            strip.grouping(Grouping::Fold { group, folded })
-        }
-        ChoiceOp::MoveTabToGroup { chat, group, .. } => {
-            let tab = open(&chat)?;
-            strip.grouping(group.map_or_else(
-                || Grouping::Remove(tab.clone()),
-                |group| Grouping::Add {
-                    tab: tab.clone(),
-                    group,
-                },
-            ))
-        }
         _ => unreachable!(),
     };
     if let Some(history) = state.tab_history.get_mut(&workspace) {

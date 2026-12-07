@@ -38,9 +38,7 @@ fn commit(
         }
     }
     let failed = |error: rusqlite::Error| format!("swarm: cannot record a managed edit: {error}");
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs() as i64);
+    let now = crate::now() as i64;
     let mut changed = Vec::new();
     let result = (|| {
         for plan in plans {
@@ -100,7 +98,7 @@ fn commit(
                         remove_file(&plan.path, &plan.before)?
                     }
                     Plan::File(plan) => write_text(&plan.path, &plan.before, &plan.after)?,
-                    Plan::Link(plan) => write_link(plan)?,
+                    Plan::Link(plan) => remove_link(plan)?,
                 }
                 changed.push(plan.path().to_path_buf());
             }

@@ -51,7 +51,6 @@ export function Blocks({ app, kit }: { app: App; kit: Kit }) {
   useEffect(() => {
     if (chosen && byId.has(chosen) && !sel) setSel({ id: chosen, where: "list", key: "list" });
     // Only on the first draw: later selections set both.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {

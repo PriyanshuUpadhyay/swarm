@@ -157,7 +157,7 @@ pub(super) async fn record_errors(app: &App, request: Request, next: Next) -> Re
         }
         let bytes = axum::body::Bytes::from(bytes);
         (
-            Request::from_parts(parts, Body::from(bytes.clone())),
+            Request::from_parts(parts, HttpBody::from(bytes.clone())),
             Some(bytes),
         )
     } else {
@@ -187,7 +187,7 @@ pub(super) async fn record_errors(app: &App, request: Request, next: Next) -> Re
             "request_bytes": sent.as_ref().map(|bytes| bytes.len()),
         }),
     );
-    Response::from_parts(parts, Body::from(reply))
+    Response::from_parts(parts, HttpBody::from(reply))
 }
 
 #[derive(Deserialize)]

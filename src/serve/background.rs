@@ -490,7 +490,7 @@ pub(super) async fn background(
     State(app): State<App>,
     Query(query): Query<BackgroundQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let tasks = tokio::task::spawn_blocking(move || {
+    let tasks = blocking(move || {
         let tasks = session_tasks(&app, &query.session);
         tasks
             .iter()
@@ -504,8 +504,7 @@ pub(super) async fn background(
             })
             .collect::<Vec<_>>()
     })
-    .await
-    .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "background read failed"))?;
+    .await?;
     Ok(Json(json!({"tasks": tasks})))
 }
 

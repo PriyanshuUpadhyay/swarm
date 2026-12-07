@@ -1,5 +1,15 @@
 // Bounded provider-log reads and cumulative usage records.
 
+#![deny(
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::too_many_lines
+)]
+
+use crate::providers::Provider;
+
 /// The newest model and cumulative cost in a provider log; None means no source for that field.
 #[derive(Debug, Default)]
 pub struct UsageSnapshot {
@@ -83,7 +93,7 @@ pub fn claude_usage(path: &std::path::Path, saved: &ClaudeLogUsage) -> Option<Cl
             offset += line.len() as u64;
             if let Ok(record) = record {
                 let mut latest = UsageSnapshot::default();
-                read_usage_record("claude", &record, &mut latest);
+                read_usage_record(Provider::Claude, &record, &mut latest);
                 if latest.model.is_some() {
                     snapshot.model = latest.model;
                 }
@@ -189,7 +199,7 @@ fn parse_usage_tail(bytes: &[u8]) -> UsageSnapshot {
         let Ok(record) = serde_json::from_slice::<serde_json::Value>(line) else {
             continue;
         };
-        read_usage_record("codex", &record, &mut snapshot);
+        read_usage_record(Provider::Codex, &record, &mut snapshot);
         if snapshot.tokens.is_some() && snapshot.model.is_some() {
             break;
         }
@@ -197,10 +207,10 @@ fn parse_usage_tail(bytes: &[u8]) -> UsageSnapshot {
     snapshot
 }
 
-fn read_usage_record(provider: &str, record: &serde_json::Value, snapshot: &mut UsageSnapshot) {
+fn read_usage_record(provider: Provider, record: &serde_json::Value, snapshot: &mut UsageSnapshot) {
     let kind = record.get("type").and_then(serde_json::Value::as_str);
     match (provider, kind) {
-        ("claude", Some("cost-state"))
+        (Provider::Claude, Some("cost-state"))
             if snapshot.cost_usd.is_none()
                 && record
                     .get("hasUnknownModelCost")
@@ -212,21 +222,21 @@ fn read_usage_record(provider: &str, record: &serde_json::Value, snapshot: &mut 
                 .and_then(serde_json::Value::as_f64)
                 .filter(|cost| cost.is_finite() && *cost >= 0.0);
         }
-        ("claude", Some("assistant")) if snapshot.model.is_none() => {
+        (Provider::Claude, Some("assistant")) if snapshot.model.is_none() => {
             snapshot.model = real_model(
                 record
                     .pointer("/message/model")
                     .and_then(serde_json::Value::as_str),
             );
         }
-        ("codex", Some("turn_context")) if snapshot.model.is_none() => {
+        (Provider::Codex, Some("turn_context")) if snapshot.model.is_none() => {
             snapshot.model = real_model(
                 record
                     .pointer("/payload/model")
                     .and_then(serde_json::Value::as_str),
             );
         }
-        ("codex", Some("event_msg"))
+        (Provider::Codex, Some("event_msg"))
             if snapshot.tokens.is_none()
                 && record
                     .pointer("/payload/type")
@@ -238,7 +248,7 @@ fn read_usage_record(provider: &str, record: &serde_json::Value, snapshot: &mut 
                 .and_then(serde_json::Value::as_i64)
                 .filter(|tokens| *tokens >= 0);
         }
-        _ => {}
+        (Provider::Claude | Provider::Codex | Provider::Agy | Provider::Pi, _) => {}
     }
 }
 

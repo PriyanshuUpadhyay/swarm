@@ -6,24 +6,14 @@ use std::{fs, net::Ipv4Addr, process::Command as Process, time::Instant};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const PORT: u16 = 4748;
 const WAIT: Duration = Duration::from_secs(5);
-const USAGE: &str = "usage: swarm pages [publish <folder> [--slug <slug>] | stop | --foreground [--port N] [--id <id>]...]";
+use crate::{PagesArgs, PagesCommand};
 
-#[derive(Debug, PartialEq)]
-enum Command {
-    List,
-    Stop,
-    Foreground(u16, Vec<String>),
-    Publish(PathBuf, Option<String>),
-}
-
-pub fn pages(args: &[String]) -> Result<()> {
-    let command = parse(args)?;
+pub fn pages(args: PagesArgs) -> Result<()> {
     let root = swarm::paths::root_dir()?;
     let record = root.join("pages-url");
-    match command {
-        Command::List => {
-            let running =
-                read_record(&record).filter(|(url, pid)| answers(url, *pid, Instant::now() + WAIT));
+    match args.command {
+        None if !args.foreground => {
+            let running = running(&record, Instant::now() + WAIT);
             println!(
                 "{}",
                 running.as_ref().map_or("no shelf runs", |(url, _)| url)
@@ -34,26 +24,27 @@ pub fn pages(args: &[String]) -> Result<()> {
                 println!("{}", list_line(&page));
             }
         }
-        Command::Stop => stop(&record)?,
-        Command::Foreground(port, ids) => {
-            if let Some((url, _)) =
-                read_record(&record).filter(|(url, pid)| answers(url, *pid, Instant::now() + WAIT))
-            {
+        Some(PagesCommand::Stop) => stop(&record)?,
+        None => {
+            if let Some(id) = args.ids.iter().find(|id| !pages_hub::page_id(id)) {
+                return Err(format!("swarm pages: {id} is not a page ID").into());
+            }
+            if let Some((url, _)) = running(&record, Instant::now() + WAIT) {
                 return Err(format!(
                     "swarm pages: a shelf already runs at {url}; run `swarm pages stop` first"
                 )
                 .into());
             }
-            foreground(&root, &record, port, ids)?;
+            foreground(&root, &record, args.port.unwrap_or(PORT), args.ids)?;
         }
-        Command::Publish(folder, slug) => {
+        Some(PagesCommand::Publish { folder, slug }) => {
             let absolute = std::env::current_dir()?.join(folder);
             let source = fs::canonicalize(&absolute)?;
             let slug = slug.unwrap_or_else(|| default_slug(&source));
             // Keep the original path so publish can refuse a symlink at the source itself.
             let published = pages_hub::publish(&root.join("pages"), &absolute, &slug, &today()?)?;
             let deadline = Instant::now() + WAIT;
-            let url = match read_record(&record).filter(|(url, pid)| answers(url, *pid, deadline)) {
+            let url = match running(&record, deadline) {
                 Some((url, _)) => url,
                 None => spawn(&root, &record, deadline)?,
             };
@@ -70,39 +61,6 @@ pub fn pages(args: &[String]) -> Result<()> {
         }
     }
     Ok(())
-}
-
-fn parse(args: &[String]) -> Result<Command> {
-    match args {
-        [] => Ok(Command::List),
-        [verb] if verb == "stop" => Ok(Command::Stop),
-        [flag, rest @ ..] if flag == "--foreground" => {
-            let mut port = PORT;
-            let mut ids = Vec::new();
-            let mut rest = rest.iter();
-            while let Some(option) = rest.next() {
-                let value = rest.next().ok_or(USAGE)?;
-                match option.as_str() {
-                    "--port" => {
-                        port = value
-                            .parse::<u16>()
-                            .ok()
-                            .filter(|port| *port != 0)
-                            .ok_or(USAGE)?;
-                    }
-                    "--id" if pages_hub::page_id(value) => ids.push(value.clone()),
-                    "--id" => return Err(format!("swarm pages: {value} is not a page ID").into()),
-                    _ => return Err(USAGE.into()),
-                }
-            }
-            Ok(Command::Foreground(port, ids))
-        }
-        [verb, folder] if verb == "publish" => Ok(Command::Publish(folder.into(), None)),
-        [verb, folder, flag, slug] if verb == "publish" && flag == "--slug" => {
-            Ok(Command::Publish(folder.into(), Some(slug.clone())))
-        }
-        _ => Err(USAGE.into()),
-    }
 }
 
 fn list_line(page: &pages_hub::Page) -> String {
@@ -153,19 +111,17 @@ fn read_record(record: &Path) -> Option<(String, i32)> {
     Some((url.to_owned(), pid))
 }
 
+fn running(record: &Path, deadline: Instant) -> Option<(String, i32)> {
+    read_record(record).filter(|(url, pid)| answers(url, *pid, deadline))
+}
+
 fn write_record(record: &Path, url: &str, pid: u32) -> Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
     match fs::remove_file(record) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
     }
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(record)?
-        .write_all(format!("{url}\n{pid}\n").as_bytes())?;
+    create_record(record, format!("{url}\n{pid}\n"))?;
     Ok(())
 }
 
@@ -227,17 +183,7 @@ fn foreground(root: &Path, record: &Path, port: u16, ids: Vec<String>) -> Result
     {
         return Err(format!("swarm pages: no page has ID {missing}").into());
     }
-    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).map_err(
-        |error| -> Box<dyn std::error::Error> {
-            if error.kind() == std::io::ErrorKind::AddrInUse {
-                format!("swarm pages: port {port} is in use by another program; pass --port N")
-                    .into()
-            } else {
-                error.into()
-            }
-        },
-    )?;
-    listener.set_nonblocking(true)?;
+    let listener = bind_server(port, "swarm pages")?;
     let url = format!("http://127.0.0.1:{port}/");
     let runtime = tokio::runtime::Runtime::new()?;
     write_record(record, &url, std::process::id())?;
@@ -306,80 +252,38 @@ fn answers(url: &str, pid: i32, deadline: Instant) -> bool {
 }
 
 fn spawn(root: &Path, record: &Path, deadline: Instant) -> Result<String> {
-    use std::os::unix::process::CommandExt;
-    let log_path = root.join("pages.log");
-    let log = owner_log(&log_path)?;
-    let _ = fs::remove_file(record);
-    let mut child = Process::new(std::env::current_exe()?)
-        .args(["pages", "--foreground"])
-        .stdin(std::process::Stdio::null())
-        .stdout(log.try_clone()?)
-        .stderr(log)
-        .process_group(0)
-        .spawn()?;
-    while Instant::now() < deadline {
-        if child.try_wait()?.is_some() {
-            let output = fs::read_to_string(&log_path).unwrap_or_default();
-            return Err(format!(
-                "{} (log: {})",
-                output
-                    .lines()
-                    .last()
-                    .unwrap_or("swarm pages: the shelf exited"),
-                log_path.display()
-            )
-            .into());
-        }
-        if let Some((url, _)) =
-            read_record(record).filter(|(url, pid)| answers(url, *pid, deadline))
-        {
-            return Ok(url);
-        }
-        pause(deadline);
-    }
-    Err(format!(
-        "swarm pages: the shelf did not answer within 5 s; see {}",
-        log_path.display()
+    spawn_daemon(
+        Process::new(std::env::current_exe()?).args(["pages", "--foreground"]),
+        record,
+        &root.join("pages.log"),
+        Some(deadline),
+        "swarm pages: the shelf exited",
+        "swarm pages: the shelf did not answer within 5 s",
+        || {
+            read_record(record)
+                .filter(|(url, pid)| answers(url, *pid, deadline))
+                .map(|(url, _)| url)
+        },
     )
-    .into())
-}
-
-fn pause(deadline: Instant) {
-    std::thread::sleep(
-        deadline
-            .saturating_duration_since(Instant::now())
-            .min(Duration::from_millis(100)),
-    );
 }
 
 fn stop(record: &Path) -> Result<()> {
     let deadline = Instant::now() + WAIT;
-    let Some((url, pid)) = read_record(record).filter(|(url, pid)| answers(url, *pid, deadline))
-    else {
+    let Some((url, pid)) = running(record, deadline) else {
         let _ = fs::remove_file(record);
         println!("no shelf runs");
         return Ok(());
     };
-    // SAFETY: the record has a positive pid and its URL just echoed that pid in a header (ADR 0088).
-    if unsafe { libc::kill(pid, libc::SIGTERM) } != 0 {
-        return Err(format!(
-            "swarm pages: could not stop pid {pid}: {}",
-            std::io::Error::last_os_error()
-        )
-        .into());
-    }
+    stop_pid(pid, "swarm pages")?;
     let port = url_port(&url).unwrap();
-    loop {
-        if std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok() {
-            let _ = fs::remove_file(record);
-            println!("stopped");
-            return Ok(());
-        }
-        if Instant::now() >= deadline {
-            return Err(format!("swarm pages: port {port} is still in use after 5 s").into());
-        }
-        pause(deadline);
+    if !wait_stopped(deadline, || {
+        std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok()
+    }) {
+        return Err(format!("swarm pages: port {port} is still in use after 5 s").into());
     }
+    let _ = fs::remove_file(record);
+    println!("stopped");
+    Ok(())
 }
 
 #[cfg(test)]

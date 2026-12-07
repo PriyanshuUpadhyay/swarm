@@ -19,21 +19,17 @@ async fn synthetic_provider_logs_match_full_rebuild() {
         std::fs::write(&fixture.log, lines.join("\n") + "\n").unwrap();
         let log = Log {
             path: fixture.log.clone(),
-            format: if codex { "codex" } else { "claude" }.into(),
+            format: if codex {
+                swarm::providers::Provider::Codex
+            } else {
+                swarm::providers::Provider::Claude
+            },
         };
-        let mut state = LiveRows::empty(0, codex);
+        let mut state = ReaderRows::empty(0, codex);
         let mut start = 0;
         for line in &lines {
             let end = start + line.len() as u64 + 1;
-            let page = read_row_window(
-                &fixture.app,
-                &format!("{}:chair", fixture.session),
-                &log,
-                start,
-                end,
-            )
-            .await
-            .unwrap();
+            let page = read_row_window(&log, start, end, false).await.unwrap();
             state.ingest(
                 start,
                 end,
@@ -46,15 +42,7 @@ async fn synthetic_provider_logs_match_full_rebuild() {
             row_frame("chat", state.delta());
             start = end;
         }
-        let mut full = read_row_window(
-            &fixture.app,
-            &format!("{}:chair", fixture.session),
-            &log,
-            0,
-            start,
-        )
-        .await
-        .unwrap();
+        let mut full = read_row_window(&log, 0, start, false).await.unwrap();
         full.shown = state.shown.clone();
         assert_eq!(state.rows(), full.rows_full());
         assert_eq!(
@@ -73,16 +61,20 @@ fn two_hundred_fifty_grouped_reads_make_three_stable_folds() {
                 "name":"Read", "input":{"file_path":format!("file-{number}")},
                 "status":"in_progress", "group":"read_search", "group_part":"read"
             });
-            Record::new(event, format!("raw-{number}-0"), false)
+            Record::new(
+                serde_json::from_value(event).unwrap(),
+                format!("raw-{number}-0"),
+                false,
+            )
         })
         .collect::<Vec<_>>();
 
-    let rows = view::view_rows(&records, false, false, &HashSet::new());
+    let rows = ReaderRows::from_records(records.iter().cloned(), false, false).rows();
 
     assert_eq!(
-        rows.iter().map(|row| row.steps.len()).collect::<Vec<_>>(),
+        rows.iter().map(|row| row.steps().len()).collect::<Vec<_>>(),
         [100, 100, 50]
     );
-    let first = view::view_rows(&records[..100], false, false, &HashSet::new());
+    let first = ReaderRows::from_records(records.into_iter().take(100), false, false).rows();
     assert_eq!(rows[0].id, first[0].id);
 }

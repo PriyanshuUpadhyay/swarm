@@ -4,7 +4,7 @@ use super::*;
 #[test]
 fn model_refusal_names_the_accounts_and_models_and_omits_empty_accounts() {
     let listed = model_refusal(
-        "codex",
+        Provider::Codex,
         "missing",
         Some("work"),
         &["personal".into(), "backup".into()],
@@ -19,7 +19,7 @@ fn model_refusal_names_the_accounts_and_models_and_omits_empty_accounts() {
         "{listed}"
     );
     assert!(listed.contains("model-b, model-a"), "{listed}");
-    let own_login = model_refusal("claude", "missing", None, &[], &["opus".into()]);
+    let own_login = model_refusal(Provider::Claude, "missing", None, &[], &["opus".into()]);
     assert!(
         own_login.contains("missing") && own_login.contains("opus"),
         "{own_login}"
@@ -32,7 +32,7 @@ mod tests {
 
     #[test]
     fn builds_each_provider_and_optional_flags() {
-        let mut claude = role("claude");
+        let mut claude = role(Provider::Claude);
         claude.permission = Some("acceptEdits".into());
         let claude_args = argv(
             "orchestrator",
@@ -63,7 +63,7 @@ mod tests {
                 .contains("session chair claude:")
         );
 
-        let mut codex = role("codex");
+        let mut codex = role(Provider::Codex);
         codex.sandbox = Some("workspace-write".into());
         codex.approval = Some("never".into());
         let codex_args = argv(
@@ -116,7 +116,7 @@ mod tests {
             other => panic!("{other} extra Codex args"),
         }
 
-        let mut agy = role("agy");
+        let mut agy = role(Provider::Agy);
         agy.permission = Some("skip".into());
         assert_eq!(
             argv("coder", "coder", &agy, "/home", std::path::Path::new("/")),
@@ -165,7 +165,7 @@ mod tests {
 
     #[test]
     fn pi_reports_its_state_by_osc_7501() {
-        let mut pi = role("pi");
+        let mut pi = role(Provider::Pi);
         pi.model = "anthropic/claude-haiku-5-5".into();
         assert_eq!(
             argv("coder", "coder", &pi, "/home", std::path::Path::new("/")),
@@ -251,7 +251,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("real/.swarm")).unwrap();
         std::os::unix::fs::symlink(dir.join("real"), dir.join("link")).unwrap();
-        let mut codex = role("codex");
+        let mut codex = role(Provider::Codex);
         codex.sandbox = Some("workspace-write".into());
         let args = argv(
             "coder",
@@ -291,7 +291,7 @@ mod tests {
         git(&[
             "-C", &repo_arg, "worktree", "add", "-q", "--orphan", &tree_arg,
         ]);
-        let mut codex = role("codex");
+        let mut codex = role(Provider::Codex);
         codex.sandbox = Some("workspace-write".into());
         let profile = |cwd: &std::path::Path| {
             let args = argv("coder", "coder", &codex, "/home", cwd).unwrap();
@@ -311,7 +311,7 @@ mod tests {
     #[test]
     fn a_codex_chat_on_a_hubs_main_reads_main_and_writes_the_worktrees_beside_it() {
         let dir = crate::task::tests::hub_fixture("launch");
-        let mut codex = role("codex");
+        let mut codex = role(Provider::Codex);
         codex.sandbox = Some("workspace-write".into());
         let args = argv("coder", "coder", &codex, "/home", &dir.join("wt/main")).unwrap();
         let profile = args
@@ -331,7 +331,7 @@ mod tests {
 
     #[test]
     fn only_a_building_codex_seat_may_reach_the_package_hosts() {
-        let mut codex = role("codex");
+        let mut codex = role(Provider::Codex);
         codex.sandbox = Some("workspace-write".into());
         let profile = |role: &str| {
             argv("seat", role, &codex, "/home", std::path::Path::new("/"))
@@ -372,13 +372,13 @@ mod tests {
 
     #[test]
     fn every_launched_agent_reports_state_through_swarm_hook() {
-        let claude_command = state_hook_command("claude").unwrap();
+        let claude_command = state_hook_command(Provider::Claude).unwrap();
         assert!(claude_command.starts_with('\'') && claude_command.ends_with("' hook claude"));
         for agent in ["orchestrator", "coder"] {
             let args = argv(
                 agent,
                 "coder",
-                &role("claude"),
+                &role(Provider::Claude),
                 "/home",
                 std::path::Path::new("/"),
             )
@@ -404,7 +404,7 @@ mod tests {
                 .iter()
                 .map(|group| group["hooks"][0]["command"].as_str().unwrap())
                 .collect();
-            let chair = chair_hook_command("claude").unwrap();
+            let chair = chair_hook_command(Provider::Claude).unwrap();
             let expected = if agent == "orchestrator" {
                 vec![chair.as_str(), claude_command.as_str()]
             } else {
@@ -417,7 +417,7 @@ mod tests {
             let args = argv(
                 agent,
                 "coder",
-                &role("codex"),
+                &role(Provider::Codex),
                 "/home",
                 std::path::Path::new("/"),
             )

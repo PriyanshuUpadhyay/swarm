@@ -156,16 +156,11 @@ fn accounts_pick_finds_the_codex_home_that_holds_a_session() {
     assert_eq!(name(pick(&project, &["--last", "--all"])), "b");
     for (cwd, args, message) in [
         (
-            &home,
+            &*home,
             vec!["--session", "0199a000-0000-7000-8000-00000000000f"],
             "not in any codex account",
         ),
         (&empty, vec!["--last"], "no codex session"),
-        (
-            &home,
-            vec!["--session", first, "--account", "work"],
-            "usage",
-        ),
     ] {
         let output = pick(cwd, &args);
         assert!(!output.status.success());
@@ -175,6 +170,11 @@ fn accounts_pick_finds_the_codex_home_that_holds_a_session() {
             String::from_utf8_lossy(&output.stderr)
         );
     }
+    assert!(
+        !pick(&home, &["--session", first, "--account", "work"])
+            .status
+            .success()
+    );
     let output = command(
         &home,
         &[

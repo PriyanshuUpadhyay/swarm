@@ -14,8 +14,9 @@ mod cases {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let mut connection = swarm::store::open(&root.join("swarm.db")).unwrap();
-        let chat = swarm::store::create_session(&connection, "lane", &root, None, None).unwrap();
-        let done = Some(swarm::store::notice_kind::DONE);
+        let chat =
+            swarm::store::create_session(&connection, TalkMode::Lane, &root, None, None).unwrap();
+        let done = Some(&swarm::message::NoticeKind::Done);
         swarm::store::add_notice(&connection, Some(&chat), None, done, "Chat", "Done.").unwrap();
         swarm::store::add_notice(&connection, None, None, done, "Build", "Done.").unwrap();
 
@@ -53,67 +54,77 @@ mod cases {
 
     #[test]
     fn a_hook_outside_a_swarm_agent_reports_nothing() {
-        let claude = ["claude".to_string()];
+        let claude = ["claude"];
         let waiting = r#"{"hook_event_name":"PermissionRequest"}"#;
         let session = "0199a000-0000-7000-8000-000000000001";
         let no_env = |_: &str| None;
-        assert!(hook_report(&claude, waiting, no_env).unwrap().is_none());
-        let session_only = |name: &str| (name == "SWARM_SESSION_ID").then(|| session.to_string());
         assert!(
-            hook_report(&claude, waiting, session_only)
+            hook_report(Some(claude[0]), None, waiting, no_env)
                 .unwrap()
                 .is_none()
         );
-        assert!(hook_report(&claude, "not json", no_env).unwrap().is_none());
+        let session_only = |name: &str| (name == "SWARM_SESSION_ID").then(|| session.to_string());
+        assert!(
+            hook_report(Some(claude[0]), None, waiting, session_only)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            hook_report(Some(claude[0]), None, "not json", no_env)
+                .unwrap()
+                .is_none()
+        );
 
         let coder = |name: &str| match name {
             "SWARM_SESSION_ID" => Some(session.to_string()),
             "SWARM_AGENT_ID" => Some(CODER.to_string()),
             _ => None,
         };
-        let report = |state, log| {
+        let report = |provider, state, log| {
             Some(HookReport {
                 session: session.to_string(),
                 agent: CODER.to_string(),
                 state,
                 log,
+                provider,
                 usage_provider: None,
             })
         };
         assert_eq!(
-            hook_report(&claude, waiting, coder).unwrap(),
+            hook_report(Some(claude[0]), None, waiting, coder).unwrap(),
             report(
-                Some(swarm::host::HookState {
-                    state: "blocked",
-                    detail: None,
-                    kind: Some("permission"),
-                    reply: None,
-                    stopped_by_owner: false,
-                }),
+                Provider::Claude,
+                Some(AgentState::waiting(Some(WaitKind::Permission))),
                 None
             )
         );
         assert!(
-            hook_report(&claude, r#"{"hook_event_name":"SessionStart"}"#, coder)
-                .unwrap()
-                .is_none()
+            hook_report(
+                Some(claude[0]),
+                None,
+                r#"{"hook_event_name":"SessionStart"}"#,
+                coder
+            )
+            .unwrap()
+            .is_none()
         );
-        assert!(hook_report(&claude, "not json", coder).is_err());
+        assert!(hook_report(Some(claude[0]), None, "not json", coder).is_err());
         let agy_stop = ["agy".to_string(), "Stop".to_string()];
         assert_eq!(
-            hook_report(&agy_stop, r#"{"error":"quota"}"#, coder).unwrap(),
+            hook_report(
+                Some(&agy_stop[0]),
+                Some(&agy_stop[1]),
+                r#"{"error":"quota"}"#,
+                coder
+            )
+            .unwrap(),
             report(
-                Some(swarm::host::HookState {
-                    state: "error",
-                    detail: Some("quota".to_string()),
-                    kind: None,
-                    reply: None,
-                    stopped_by_owner: false,
-                }),
+                Provider::Agy,
+                Some(AgentState::Failed(Some("quota".to_owned()))),
                 None
             )
         );
-        assert!(hook_report(&["gemini".to_string()], waiting, coder).is_err());
+        assert!(hook_report(Some("gemini"), None, waiting, coder).is_err());
     }
 
     #[test]
@@ -133,7 +144,13 @@ mod cases {
         let path = |value: &std::path::Path| serde_json::to_string(value).unwrap();
         let reported = |args: &[&str], payload: String| {
             let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
-            hook_report(&args, &payload, coder).unwrap()
+            hook_report(
+                args.first().map(String::as_str),
+                args.get(1).map(String::as_str),
+                &payload,
+                coder,
+            )
+            .unwrap()
         };
 
         // A start event says nothing about state, yet its log path is kept.
@@ -192,7 +209,7 @@ mod cases {
                 &session,
                 ORCHESTRATOR,
                 CODER,
-                "ask",
+                &Kind::Ask,
                 "task",
             )
             .unwrap();
@@ -205,15 +222,9 @@ mod cases {
             connection.execute(update, []).unwrap();
             std::fs::remove_file(root.join("screen")).unwrap();
             let adapter = swarm::adapter::load(&root, "fake").unwrap();
-            settle_rings(
-                &mut connection,
-                &root,
-                &adapter,
-                &session,
-                Proof::Wait,
-                &mut Vec::new(),
-            )
-            .unwrap();
+            Bus::new(&mut connection, &root, &adapter, &session)
+                .settle_rings(Proof::Wait, &mut Vec::new())
+                .unwrap();
             assert_eq!(
                 delivery_of(&connection, &session, ask).as_deref(),
                 Some(proof)
@@ -253,7 +264,7 @@ mod cases {
     #[test]
     fn a_hook_from_another_cli_than_the_agents_changes_nothing() {
         let (home, connection, session) = stop_fixture("other-cli", Some("{}\n"));
-        swarm::store::set_provider(&connection, &session, CODER, "claude").unwrap();
+        swarm::store::set_provider(&connection, &session, CODER, Provider::Claude).unwrap();
         let stray = home.join("stray.jsonl");
         std::fs::write(&stray, "").unwrap();
         let payload = format!(
@@ -272,7 +283,8 @@ mod cases {
         assert_eq!(
             swarm::store::agents(&connection, &session).unwrap()[0]
                 .state
-                .as_deref(),
+                .as_ref()
+                .map(AgentState::as_sql),
             Some("done")
         );
     }
@@ -285,10 +297,8 @@ mod cases {
             &connection,
             &session,
             CODER,
-            "working",
-            "hook",
-            None,
-            None,
+            &AgentState::Working,
+            Source::Hook,
             1,
         )
         .unwrap();
@@ -296,7 +306,7 @@ mod cases {
         connection.execute_batch("CREATE TRIGGER usage_requires_done BEFORE UPDATE OF usage_state ON agent WHEN NEW.state IS NOT 'done' BEGIN SELECT RAISE(ABORT, 'usage before done'); END;").unwrap();
         run_stop_hook(&home, &session, "claude", "Stop", "{}");
         let agent = &swarm::store::agents(&connection, &session).unwrap()[0];
-        assert_eq!(agent.state.as_deref(), Some("done"));
+        assert_eq!(agent.state, Some(AgentState::DONE));
         assert_eq!(agent.tokens, Some(3));
     }
 
@@ -324,7 +334,7 @@ mod cases {
         let agent = &swarm::store::agents(&connection, &session).unwrap()[0];
         assert_eq!(agent.tokens, Some(128));
         assert_eq!(agent.cost_usd, None);
-        assert_eq!(agent.state.as_deref(), Some("done"));
+        assert_eq!(agent.state, Some(AgentState::DONE));
     }
 
     #[test]
@@ -404,7 +414,7 @@ mod cases {
             assert_eq!(agent.model.as_deref(), Some("kept"));
             assert_eq!(agent.cost_usd, Some(3.0));
             assert_eq!(agent.tokens, Some(5));
-            assert_eq!(agent.state.as_deref(), Some("done"));
+            assert_eq!(agent.state, Some(AgentState::DONE));
         }
     }
 

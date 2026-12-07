@@ -1,28 +1,19 @@
 // Hook-state mappings and terminal status-report tests.
 
 use super::*;
-
-#[test]
-fn a_host_record_needs_its_time() {
-    let record = |body| host_record(body, true).map(|(s, at)| (s.state, s.kind, at));
-    assert_eq!(
-        record("state=working:at=1792408632"),
-        Some(("working", None, 1792408632))
-    );
-    assert_eq!(
-        record("state=blocked:kind=permission:at=5"),
-        Some(("blocked", Some("permission"), 5))
-    );
-    assert_eq!(record("state=working"), None);
-    assert_eq!(record("state=working:at=soon"), None);
-    assert_eq!(record("state=working:at=-5"), None);
-    assert_eq!(record("state=working:id=build:at=5"), None);
-}
+use crate::agent_state::{AgentState, WaitKind};
+use crate::providers::Provider;
 
 #[test]
 fn program_status_maps_the_root_record() {
     let state = |body: &str, seen_work: bool| {
-        program_status(body, seen_work).map(|s| (s.state, s.kind, s.detail))
+        program_status(body, seen_work).map(|s| {
+            (
+                s.as_sql(),
+                s.kind().map(WaitKind::as_str),
+                s.detail().map(str::to_owned),
+            )
+        })
     };
     assert_eq!(
         state("state=working:app=pi", false),
@@ -60,51 +51,6 @@ fn program_status_maps_the_root_record() {
 }
 
 #[test]
-fn a_hook_state_report_reads_back_as_the_same_state() {
-    let report = |state: &'static str, kind: Option<&'static str>| {
-        let hook = HookState {
-            state,
-            detail: None,
-            kind,
-            reply: None,
-            stopped_by_owner: false,
-        };
-        program_status_report("claude", &hook)
-    };
-    assert_eq!(
-        report("blocked", Some("permission")).as_deref(),
-        Some("state=blocked:kind=permission:app=claude")
-    );
-    assert_eq!(report("idle", None), None);
-    for (state, kind) in [
-        ("working", None),
-        ("blocked", Some("permission")),
-        ("blocked", Some("question")),
-        ("blocked", None),
-        ("done", None),
-        ("error", None),
-    ] {
-        let body = report(state, kind).unwrap();
-        let back = program_status(&body, true).unwrap();
-        assert_eq!((back.state, back.kind), (state, kind), "{body}");
-    }
-
-    // A turn that the owner stopped reads back as stopped, so its echo posts no done notice.
-    let stopped = HookState {
-        state: "done",
-        detail: None,
-        kind: None,
-        reply: None,
-        stopped_by_owner: true,
-    };
-    let body = program_status_report("codex", &stopped).unwrap();
-    assert!(
-        program_status(&body, true).unwrap().stopped_by_owner,
-        "{body}"
-    );
-}
-
-#[test]
 fn status_scanner_finds_reports_across_reads() {
     let mut scanner = StatusScanner::default();
     assert!(scanner.push(b"text \x1b]75").is_empty());
@@ -120,193 +66,106 @@ fn status_scanner_finds_reports_across_reads() {
     assert_eq!(scanner.push(&long), ["state=done"]);
 }
 #[test]
-fn hook_waits_carry_the_permission_or_question_kind() {
+fn maps_provider_hooks_to_turn_reports() {
+    use AgentState::{Done, Failed, Waiting, Working};
+    use Provider::{Agy, Claude, Codex};
+    use WaitKind::{Auth, Permission, Question};
     use serde_json::json;
-    for (provider, event, payload, expected) in [
-        ("claude", "PermissionRequest", json!({}), Some("permission")),
-        ("claude", "Elicitation", json!({}), Some("question")),
-        (
-            "claude",
-            "Notification",
-            json!({"notification_type": "permission_prompt"}),
-            Some("permission"),
-        ),
-        (
-            "claude",
-            "Notification",
-            json!({"notification_type": "elicitation_dialog"}),
-            Some("question"),
-        ),
-        (
-            "claude",
-            "Notification",
-            json!({"notification_type": "agent_needs_input"}),
-            None,
-        ),
-        ("claude", "PreToolUse", json!({}), None),
-        ("codex", "Stop", json!({}), None),
-        ("claude", "StopFailure", json!({"error": "quota"}), None),
-        (
-            "claude",
-            "StopFailure",
-            json!({"error": "authentication_failed"}),
-            Some("auth"),
-        ),
-        ("agy", "Stop", json!({"error": "quota"}), None),
-    ] {
-        let report = hook_state(provider, event, &payload).unwrap();
-        assert_eq!(report.kind, expected, "{provider} {event} {payload}");
-        if expected.is_some() {
-            assert_eq!(report.state, "blocked");
-        }
-    }
-}
 
-#[test]
-fn maps_every_hook_event_in_the_state_table() {
-    use serde_json::json;
     let empty = json!({});
-    let notification = |kind: &str| json!({"notification_type": kind});
-    type Expected<'a> = Option<(&'a str, Option<&'a str>)>;
-    let cases: &[(&str, &str, serde_json::Value, Expected)] = &[
+    let note = |kind| json!({"notification_type": kind});
+    let failure = |error| json!({"error": error});
+    let done = AgentState::DONE;
+    let wait = AgentState::waiting;
+    let auth = Waiting {
+        kind: Some(Auth),
+        detail: Some("authentication_failed".into()),
+    };
+    let cases = [
+        (Claude, "UserPromptSubmit", empty.clone(), Some(Working)),
         (
-            "claude",
-            "UserPromptSubmit",
-            empty.clone(),
-            Some(("working", None)),
-        ),
-        (
-            "claude",
-            "PreToolUse",
-            empty.clone(),
-            Some(("working", None)),
-        ),
-        (
-            "claude",
-            "PostToolUse",
-            empty.clone(),
-            Some(("working", None)),
-        ),
-        (
-            "claude",
+            Claude,
             "PermissionRequest",
             empty.clone(),
-            Some(("blocked", None)),
+            Some(wait(Some(Permission))),
         ),
         (
-            "claude",
+            Claude,
             "Elicitation",
             empty.clone(),
-            Some(("blocked", None)),
+            Some(wait(Some(Question))),
         ),
         (
-            "claude",
-            "Notification",
-            notification("permission_prompt"),
-            Some(("blocked", None)),
-        ),
-        (
-            "claude",
-            "Notification",
-            notification("elicitation_dialog"),
-            Some(("blocked", None)),
-        ),
-        (
-            "claude",
-            "Notification",
-            notification("agent_needs_input"),
-            Some(("blocked", None)),
-        ),
-        (
-            "claude",
-            "Notification",
-            notification("idle_prompt"),
-            Some(("done", None)),
-        ),
-        ("claude", "Notification", notification("auth_success"), None),
-        ("claude", "Notification", empty.clone(), None),
-        ("claude", "Stop", empty.clone(), Some(("done", None))),
-        (
-            "claude",
+            Claude,
             "StopFailure",
-            json!({"error": "rate_limit"}),
-            Some(("error", Some("rate_limit"))),
+            failure("authentication_failed"),
+            Some(auth),
         ),
         (
-            "claude",
+            Claude,
             "StopFailure",
-            json!({"error": "authentication_failed"}),
-            Some(("blocked", Some("authentication_failed"))),
+            failure("quota"),
+            Some(Failed(Some("quota".into()))),
         ),
         (
-            "claude",
-            "StopFailure",
+            Claude,
+            "Notification",
+            note("permission_prompt"),
+            Some(wait(Some(Permission))),
+        ),
+        (
+            Claude,
+            "Notification",
+            note("elicitation_dialog"),
+            Some(wait(Some(Question))),
+        ),
+        (
+            Claude,
+            "Notification",
+            note("agent_needs_input"),
+            Some(wait(None)),
+        ),
+        (
+            Claude,
+            "Notification",
+            note("idle_prompt"),
+            Some(done.clone()),
+        ),
+        (Codex, "PermissionRequest", empty.clone(), None),
+        (
+            Codex,
+            "Interrupt",
             empty.clone(),
-            Some(("error", None)),
+            Some(Done {
+                reply: None,
+                by_owner: true,
+            }),
         ),
+        (Agy, "PreInvocation", empty.clone(), Some(Working)),
+        (Agy, "Stop", empty, Some(done)),
         (
-            "claude",
-            "PreToolUse",
-            json!({"agent_id": "explorer"}),
-            None,
-        ),
-        (
-            "claude",
+            Agy,
             "Stop",
-            json!({"agent_id": ""}),
-            Some(("done", None)),
+            failure("quota"),
+            Some(Failed(Some("quota".into()))),
         ),
-        ("claude", "SessionStart", empty.clone(), None),
-        ("claude", "Interrupt", empty.clone(), None),
-        (
-            "codex",
-            "UserPromptSubmit",
-            empty.clone(),
-            Some(("working", None)),
-        ),
-        (
-            "codex",
-            "PreToolUse",
-            empty.clone(),
-            Some(("working", None)),
-        ),
-        (
-            "codex",
-            "PostToolUse",
-            empty.clone(),
-            Some(("working", None)),
-        ),
-        // Codex runs this hook before its auto-reviewer, so the approval box on screen owns it.
-        ("codex", "PermissionRequest", empty.clone(), None),
-        ("codex", "Stop", empty.clone(), Some(("done", None))),
-        ("codex", "Interrupt", empty.clone(), Some(("done", None))),
-        ("codex", "StopFailure", empty.clone(), None),
-        ("codex", "SessionStart", empty.clone(), None),
-        (
-            "agy",
-            "PreInvocation",
-            empty.clone(),
-            Some(("working", None)),
-        ),
-        ("agy", "PostToolUse", empty.clone(), Some(("working", None))),
-        ("agy", "Stop", empty.clone(), Some(("done", None))),
-        ("agy", "Stop", json!({"error": ""}), Some(("done", None))),
-        (
-            "agy",
-            "Stop",
-            json!({"error": "quota"}),
-            Some(("error", Some("quota"))),
-        ),
-        ("agy", "PreToolUse", empty.clone(), None),
-        ("gemini", "Stop", empty.clone(), None),
     ];
     for (provider, event, payload, expected) in cases {
-        let got = hook_state(provider, event, payload);
-        let got = got
-            .as_ref()
-            .map(|report| (report.state, report.detail.as_deref()));
-        assert_eq!(got, *expected, "{provider} {event} {payload}");
+        assert_eq!(
+            hook_state(provider, event, &payload),
+            expected,
+            "{provider} {event} {payload}"
+        );
     }
+
+    let stop = json!({"last_assistant_message": "Reply"});
+    assert_eq!(
+        hook_state(Claude, "Stop", &stop),
+        Some(Done {
+            reply: Some("Reply".into()),
+            by_owner: false
+        })
+    );
 }
 
 /// The order a live Codex seat sent on 2026-10-19 while it asked the owner one question.
@@ -314,7 +173,8 @@ fn maps_every_hook_event_in_the_state_table() {
 fn a_codex_question_waits_through_its_sleeps_until_the_reply() {
     use serde_json::json;
     let state = |event: &str, payload: serde_json::Value| {
-        hook_state("codex", event, &payload).map(|s| (s.state, s.kind))
+        hook_state(Provider::Codex, event, &payload)
+            .map(|s| (s.as_sql(), s.kind().map(WaitKind::as_str)))
     };
     let ask = json!({"tool_name": "request_user_input_async"});
     assert_eq!(

@@ -1,19 +1,72 @@
 //! The agent CLIs swarm can launch, and what each one accepts. This module is the only place that
 //! names a provider in launch metadata (ids, models, efforts, login); other code matches on
-//! `Provider` where it can, so a new variant shows those places. Code that reads a provider's own file
-//! format (hook payloads, screens, chair logs, trust files) and the plugin install steps still
-//! dispatch by provider name in their own modules, so a new variant needs a check there too.
+//! `Provider` so a new variant shows those places. Provider-native file and plugin protocols
+//! keep their own names at their boundaries.
 
+#![deny(
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::too_many_lines,
+    clippy::cognitive_complexity
+)]
+
+use crate::str_enum;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Provider {
-    Claude,
-    Codex,
-    Agy,
-    Pi,
+str_enum::str_enum!(
+    #[derive(clap::ValueEnum)]
+    pub enum Provider {
+        Claude = "claude",
+        Codex = "codex",
+        Agy = "agy",
+        Pi = "pi",
+    }
+);
+
+/// A provider name read from a record. Unknown names keep their original spelling.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum StoredProvider {
+    Known(Provider),
+    Other(String),
+}
+
+impl StoredProvider {
+    pub fn parse(name: String) -> Self {
+        match Provider::parse(&name) {
+            Some(provider) => Self::Known(provider),
+            None => Self::Other(name),
+        }
+    }
+
+    pub fn known(&self) -> Option<Provider> {
+        match self {
+            Self::Known(provider) => Some(*provider),
+            Self::Other(_) => None,
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Known(provider) => provider.id(),
+            Self::Other(name) => name,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for StoredProvider {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer).map(Self::parse)
+    }
+}
+
+impl From<Provider> for StoredProvider {
+    fn from(provider: Provider) -> Self {
+        Self::Known(provider)
+    }
 }
 
 /// One flag a provider takes beside model and effort, as a profile runner field.
@@ -59,7 +112,7 @@ pub struct Model {
 
 #[derive(Debug, PartialEq, Serialize)]
 pub struct ModelList {
-    pub provider: String,
+    pub provider: Provider,
     pub models: Vec<Model>,
 }
 
@@ -107,20 +160,9 @@ impl Provider {
         Provider::Pi,
     ];
 
-    pub fn parse(name: &str) -> Option<Provider> {
-        Provider::ALL
-            .into_iter()
-            .find(|provider| provider.id() == name)
-    }
-
-    /// The provider's id, which is also the name of its CLI on PATH.
+    /// The provider's id is also the name of its CLI on PATH.
     pub fn id(self) -> &'static str {
-        match self {
-            Provider::Claude => "claude",
-            Provider::Codex => "codex",
-            Provider::Agy => "agy",
-            Provider::Pi => "pi",
-        }
+        self.as_str()
     }
 
     pub fn info(self) -> Info {
@@ -168,7 +210,8 @@ impl Provider {
                 Some("openai-codex") => Some(Provider::Codex),
                 _ => None,
             },
-            _ => self.has_accounts().then_some(self),
+            Self::Claude | Self::Codex => Some(self),
+            Self::Agy => None,
         }
     }
 

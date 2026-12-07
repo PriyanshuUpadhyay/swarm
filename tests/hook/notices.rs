@@ -179,10 +179,22 @@ fn notices_due_applies_the_notice_preferences() {
     for folder in [&muted, &open_project] {
         std::fs::create_dir_all(folder).unwrap();
     }
-    let in_muted =
-        swarm::store::create_session(&connection, "lane", &muted.join("wt"), None, None).unwrap();
-    let in_open =
-        swarm::store::create_session(&connection, "lane", &open_project, None, None).unwrap();
+    let in_muted = swarm::store::create_session(
+        &connection,
+        swarm::message::TalkMode::Lane,
+        &muted.join("wt"),
+        None,
+        None,
+    )
+    .unwrap();
+    let in_open = swarm::store::create_session(
+        &connection,
+        swarm::message::TalkMode::Lane,
+        &open_project,
+        None,
+        None,
+    )
+    .unwrap();
     for session in [&in_muted, &in_open] {
         swarm::store::add_agent(&connection, session, "coder", "coder").unwrap();
     }
@@ -192,10 +204,8 @@ fn notices_due_applies_the_notice_preferences() {
         &connection,
         &in_open,
         "coder",
-        "blocked",
-        "hook",
-        None,
-        None,
+        &swarm::agent_state::AgentState::waiting(None),
+        swarm::agent_state::Source::Hook,
         1,
     )
     .unwrap();
@@ -206,7 +216,10 @@ fn notices_due_applies_the_notice_preferences() {
         )
         .unwrap();
     };
-    let add_kind = |session: Option<&str>, agent: Option<&str>, kind, title: &str| {
+    let add_kind = |session: Option<&str>,
+                    agent: Option<&str>,
+                    kind: Option<&swarm::message::NoticeKind>,
+                    title: &str| {
         swarm::store::add_notice(&connection, session, agent, kind, title, "").unwrap();
     };
     let add = |session: Option<&str>, agent: Option<&str>, title: &str| {
@@ -228,24 +241,24 @@ fn notices_due_applies_the_notice_preferences() {
     ));
     add(Some(&in_muted), Some("coder"), "muted");
     add(Some(&in_open), Some("coder"), "waiting");
-    use swarm::store::notice_kind::{ASKS, DONE, FAILED, TEST};
-    add_kind(None, None, Some(DONE), "done");
+    use swarm::message::NoticeKind;
+    add_kind(None, None, Some(&NoticeKind::Done), "done");
     // A shell `swarm notify` and a wait whose agent no longer waits are muted too.
     add(None, None, "notify");
     add(Some(&in_open), Some("ended"), "ended");
 
     // The done switch mutes every other row: a question or a failure needs the owner, and a
     // test notice from Settings checks delivery.
-    for kind in [ASKS, FAILED, TEST] {
-        add_kind(None, None, Some(kind), kind);
+    for kind in [NoticeKind::Asks, NoticeKind::Failed, NoticeKind::Test] {
+        add_kind(None, None, Some(&kind), kind.as_sql());
     }
     assert_eq!(
         due(),
         [
             ("waiting", false),
-            (ASKS, false),
-            (FAILED, false),
-            (TEST, false)
+            ("asks", false),
+            ("failed", false),
+            ("test", false)
         ]
         .map(|(title, sound)| (title.to_string(), sound))
     );

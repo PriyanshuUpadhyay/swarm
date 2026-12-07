@@ -1,15 +1,15 @@
 //! Server prompt actions.
 
 use super::*;
+use swarm::providers::Provider;
 
 pub(super) fn action_provider(
     app: &Server,
     session: &str,
     agent: &str,
-) -> Result<Option<String>, ApiError> {
-    let connection = read_connection(&app.root)
-        .map_err(|err| error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()))?;
-    let result = if agent == "orchestrator" || agent == "chair" {
+) -> Result<Option<Provider>, ApiError> {
+    let connection = read_connection(&app.root)?;
+    let result: rusqlite::Result<Option<String>> = if agent == "orchestrator" || agent == "chair" {
         connection.query_row(
             "SELECT chair_provider FROM session WHERE id = ?1",
             [session],
@@ -22,57 +22,22 @@ pub(super) fn action_provider(
             |row| row.get(0),
         )
     };
-    result.map_err(|err| error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()))
+    result
+        .map(|name| name.as_deref().and_then(Provider::parse))
+        .map_err(ApiError::from)
 }
 
-pub(super) fn interrupt_empties_pi(app: &App, body: &ActionTarget) -> Result<bool, ApiError> {
+pub(super) async fn interrupt(app: &App, body: ActionTarget) -> Result<Value, ApiError> {
     let (call, agent) = action_target(app, &body.session, &body.agent)?;
     let provider = action_provider(app, &body.session, &agent)?;
-    Ok(queue::can_clear_pi_box(provider.as_deref(), &call.adapter))
-}
-
-pub(super) fn interrupt_clears_box(app: &App, body: &ActionTarget) -> Result<bool, ApiError> {
-    let (call, agent) = action_target(app, &body.session, &body.agent)?;
-    let provider = action_provider(app, &body.session, &agent)?;
-    Ok(queue::can_pull_back(provider.as_deref(), &call.adapter))
-}
-
-/// How long the CLI takes to redraw its box after a stop.
-const REDRAW_WAIT: Duration = Duration::from_millis(300);
-
-/// Claude puts a stopped prompt back in its input box, and the next message the app types would
-/// join it. So the box is cleared after the stop, with the presses that clear that prompt.
-pub(super) async fn interrupt_claude(app: &App, body: ActionTarget) -> Result<Value, ApiError> {
-    let (call, agent) = action_target(app, &body.session, &body.agent)?;
-    let log_agent = if agent == "orchestrator" {
-        "chair"
-    } else {
-        &agent
-    };
-    // A first turn can be stopped before its log is stored, and the stop must still run.
-    let prompt = match resolve_log(&app.root, &body.session, log_agent) {
-        Ok(log) => last_prompt(app, &format!("{}:{log_agent}", body.session), &log)
-            .await
-            .unwrap_or_default(),
-        Err(_) => String::new(),
-    };
-    run_cli(app, call.args(&["interrupt", &agent]), None).await?;
-    // Claude puts the prompt back a moment after the stop; a press on an empty box does nothing.
-    tokio::time::sleep(REDRAW_WAIT).await;
-    for index in 0..queue::clear_presses(&[prompt]) {
-        if index > 0 {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        run_cli(app, call.args(&["key", &agent, "C-u"]), None).await?;
+    if queue::can_pull_back(provider, &call.adapter) {
+        return interrupt_claude(app, call, &body.session, &agent).await;
     }
-    Ok(json!({"ok": true}))
-}
-
-/// pi puts its queued messages back in its box on a stop. The app's typed texts hold their exact
-/// text, so the box is only emptied here, and the app moves them to the draft on "cleared".
-pub(super) async fn interrupt_pi(app: &App, body: ActionTarget) -> Result<Value, ApiError> {
-    let (call, agent) = action_target(app, &body.session, &body.agent)?;
     run_cli(app, call.args(&["interrupt", &agent]), None).await?;
+    if !queue::can_clear_pi_box(provider, &call.adapter) {
+        return Ok(json!({"ok": true}));
+    }
+    // pi puts queued messages back in its box on stop. The page holds the original texts.
     tokio::time::sleep(REDRAW_WAIT).await;
     // The stop ran, so a box that cannot be read is not an error of the stop.
     let output = run_cli(app, call.args(&["clear-box", &agent]), None)
@@ -80,6 +45,39 @@ pub(super) async fn interrupt_pi(app: &App, body: ActionTarget) -> Result<Value,
         .unwrap_or_default();
     let (state, held) = cleared_box(&output);
     Ok(json!({"ok": true, "box": state, "held": held}))
+}
+
+/// How long the CLI takes to redraw its box after a stop.
+const REDRAW_WAIT: Duration = Duration::from_millis(300);
+
+/// Claude puts a stopped prompt back in its input box, and the next message the app types would
+/// join it. So the box is cleared after the stop, with the presses that clear that prompt.
+async fn interrupt_claude(
+    app: &App,
+    call: CliCall,
+    session: &str,
+    agent: &str,
+) -> Result<Value, ApiError> {
+    let log_agent = if agent == "orchestrator" {
+        "chair"
+    } else {
+        agent
+    };
+    // A first turn can be stopped before its log is stored, and the stop must still run.
+    let prompt = match resolve_log(&app.root, session, log_agent) {
+        Ok(log) => last_prompt(&log).await.unwrap_or_default(),
+        Err(_) => String::new(),
+    };
+    run_cli(app, call.args(&["interrupt", agent]), None).await?;
+    // Claude puts the prompt back a moment after the stop; a press on an empty box does nothing.
+    tokio::time::sleep(REDRAW_WAIT).await;
+    for index in 0..queue::clear_presses(&[prompt]) {
+        if index > 0 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        run_cli(app, call.args(&["key", agent, "C-u"]), None).await?;
+    }
+    Ok(json!({"ok": true}))
 }
 
 /// `swarm clear-box` prints "empty", or "cleared" and the text the box held, which the screen
@@ -92,15 +90,19 @@ fn cleared_box(output: &str) -> (&'static str, Option<&str>) {
     }
 }
 
-pub(super) async fn last_prompt(app: &App, key: &str, log: &Log) -> Result<String, ApiError> {
+pub(super) async fn last_prompt(log: &Log) -> Result<String, ApiError> {
     let (start, end) = row_offsets(&log.path, 200, None)
         .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "transcript read failed"))?;
-    let state = read_row_window(app, key, log, start, end).await?;
+    let state = read_row_window(log, start, end, false).await?;
     Ok(state
         .records
         .values()
-        .filter(|record| record.event["type"] == "user_message_chunk")
-        .filter_map(|record| record.event["text"].as_str())
+        .filter_map(|record| {
+            let view::event::Event::UserMessageChunk { text } = &record.event.event else {
+                return None;
+            };
+            Some(text.as_str())
+        })
         .next_back()
         .unwrap_or_default()
         .to_owned())
@@ -109,7 +111,7 @@ pub(super) async fn last_prompt(app: &App, key: &str, log: &Log) -> Result<Strin
 pub(super) async fn pull_back(app: &App, body: ActionTarget) -> Result<Value, ApiError> {
     let (call, agent) = action_target(app, &body.session, &body.agent)?;
     let provider = action_provider(app, &body.session, &agent)?;
-    if queue::can_clear_pi_box(provider.as_deref(), &call.adapter) {
+    if queue::can_clear_pi_box(provider, &call.adapter) {
         // The text is the app's own typed texts; the screen joins pi's lines with spaces.
         let output = run_cli(app, call.args(&["clear-box", &agent, "--dequeue"]), None).await?;
         let (state, held) = cleared_box(&output);
@@ -120,7 +122,7 @@ pub(super) async fn pull_back(app: &App, body: ActionTarget) -> Result<Value, Ap
         };
         return Ok(json!({"ok":true,"outcome":outcome,"text":null,"held":held}));
     }
-    if !queue::can_pull_back(provider.as_deref(), &call.adapter) {
+    if !queue::can_pull_back(provider, &call.adapter) {
         return Err(error(
             StatusCode::CONFLICT,
             "Pull-back needs Claude or pi and a tmux adapter.",
@@ -134,8 +136,7 @@ pub(super) async fn pull_back(app: &App, body: ActionTarget) -> Result<Value, Ap
     let log = resolve_log(&app.root, &body.session, log_agent)?;
     let (_, mut end) = row_offsets(&log.path, 1, None)
         .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "transcript read failed"))?;
-    let state =
-        read_row_window(app, &format!("{}:{log_agent}", body.session), &log, 0, end).await?;
+    let state = read_row_window(&log, 0, end, false).await?;
     let pending = queue::replay(state.records.values().map(|record| &record.event));
     let Some(last) = pending.iter().rfind(|text| queue::is_owner(text)) else {
         return Ok(json!({"ok":true,"outcome":"alreadySent","text":null}));
@@ -158,15 +159,7 @@ pub(super) async fn pull_back(app: &App, body: ActionTarget) -> Result<Value, Ap
         // Records that landed before the deadline are read to the end, even on a slow Mac;
         // the deadline only limits the wait for new records.
         if next > end {
-            match read_row_window(
-                app,
-                &format!("{}:{log_agent}", body.session),
-                &log,
-                end,
-                next,
-            )
-            .await
-            {
+            match read_row_window(&log, end, next, false).await {
                 Ok(mut state) => {
                     after.extend(
                         std::mem::take(&mut state.records)

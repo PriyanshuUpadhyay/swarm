@@ -36,8 +36,8 @@ model. Each agent learns its part from a skill: `swarm-orchestrator` for the cha
 `swarm-voice` for a worker. `swarm close` asks a worker for a wrap-up before it closes the pane, and
 a worker that exits without an answer is caught by `swarm sweep`, which tells the chair.
 
-Panes live in [tmux](https://github.com/tmux/tmux) (the default) or in
-[Herdr](https://github.com/herdrdev/herdr). In a Herdr pane, swarm picks Herdr by itself.
+The Swarm app opens panes on its own PTY host by default. You can choose [tmux](https://github.com/tmux/tmux)
+if it is installed, or run Swarm from your own tmux server.
 `swarm ui` opens a chat UI over the same sessions in the Swarm app. The web UI is inside the `swarm`
 binary, and `swarm serve` serves it on 127.0.0.1 (ADR 0075, ADR 0079).
 
@@ -185,7 +185,7 @@ scripts, or private expert packs that `skills/kit/README.md` describes.
 
 ### From a terminal
 
-Start your agent CLI inside tmux, or in a Herdr pane, and ask it to use swarm:
+Start your agent CLI inside tmux and ask it to use swarm:
 
 ```sh
 tmux new -s work
@@ -267,13 +267,8 @@ The variables and data folders are in [docs/environment.md](docs/environment.md)
 
 Agent profiles live in `$SWARM_HOME/.swarm/profiles.json` (ADR 0031). A profile is one role, such
 as `chat` or `code.complex`, with an ordered list of runners. A runner is a provider, a model, an
-effort, and the flags its provider takes. `chat` is always first. With no file, the first read
-imports the old routing file (`$AGENT_ROUTING_CONFIG`, else
-`$XDG_CONFIG_HOME/agent-routing/roles.json`, else `~/.config/agent-routing/roles.json`) and writes
-`profiles.json`. Each route becomes a profile whose runners are the route's runners, then their
-substitutes. The old file is never written, and a later edit to it only prints a warning. With
-neither file, the `default-profiles.json` built into the binary is used and nothing is written until
-the first save. A file that is a broken symlink is an error, never a silent switch to the default.
+effort, and the flags its provider takes. `chat` is always first. With no `profiles.json`, Swarm
+uses the `default-profiles.json` built into the binary. It writes nothing until the first save. A file that is a broken symlink is an error, never a silent switch to the default.
 A save writes through a symlink, so `profiles.json` can live in a dotfiles checkout.
 
 A launch takes the first runner that can run (ADR 0032). It skips a runner whose CLI is not on
@@ -294,9 +289,8 @@ Each command, its caller and its effect are in [docs/commands.md](docs/commands.
 `skills/kit/skills/swarm-voice` is for a child that `swarm launch` started, and
 `skills/kit/skills/swarm-orchestrator` is for the parent. Both ship in the plugin `swarm`, so
 `swarm setup plugin` installs them in each agent CLI. Inside the repo, Claude Code finds them
-through `.claude/skills` and AGY through `.agents/skills`; Codex reads `AGENTS.md`. `demo/herdr.sh` and
-`demo/tmux.sh` each run one live voice on that host: `cargo install --path .` then
-`VOICE=claude|codex|agy sh demo/herdr.sh` from a Herdr pane, or `sh demo/tmux.sh` from inside tmux.
+through `.claude/skills` and AGY through `.agents/skills`; Codex reads `AGENTS.md`.
+To run one live voice, install with `cargo install --path .`, then run `sh demo/tmux.sh` inside tmux.
 
 ## Walkthrough
 

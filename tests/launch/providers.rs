@@ -42,60 +42,6 @@ fn a_non_chat_role_launches_with_a_one_off_model_and_effort() {
 }
 
 #[test]
-fn a_superset_chair_registers_as_orchestrator_on_session_new() {
-    let home = scratch("superset-chair");
-    let superset = [("SUPERSET_TERMINAL_ID", "t1")];
-    let session = swarm(&home, &superset, &["session", "new", "lane"]);
-    assert!(session.status.success(), "{}", stderr(&session));
-    let inbox = swarm(&home, &superset, &["inbox"]);
-    assert!(inbox.status.success(), "{}", stderr(&inbox));
-}
-
-#[test]
-fn a_superset_terminal_counts_as_an_agent_pane_for_the_owner_only_guard() {
-    let home = scratch("superset-guard");
-    let output = swarm(
-        &home,
-        &[("SUPERSET_TERMINAL_ID", "t1")],
-        &["answer", "w1", "p1", "1"],
-    );
-    assert!(!output.status.success());
-    assert!(
-        stderr(&output).contains("only the owner answers"),
-        "{}",
-        stderr(&output)
-    );
-}
-
-#[test]
-fn a_rex_chair_registers_as_orchestrator_on_session_new() {
-    let home = scratch("rex-chair");
-    let rex = [("REX_BLOCK", "block:1"), ("TERM_PROGRAM", "rex")];
-    let session = swarm(&home, &rex, &["session", "new", "lane"]);
-    assert!(session.status.success(), "{}", stderr(&session));
-    let inbox = swarm(&home, &rex, &["inbox"]);
-    assert!(inbox.status.success(), "{}", stderr(&inbox));
-}
-
-#[test]
-fn a_rex_block_counts_as_an_agent_pane_for_the_owner_only_guard() {
-    let home = scratch("rex-guard");
-    let output = swarm(
-        &home,
-        &[("REX_BLOCK", "block:1")],
-        &["answer", "w1", "p1", "1"],
-    );
-    assert!(!output.status.success());
-    assert!(
-        stderr(&output).contains("only the owner answers"),
-        "{}",
-        stderr(&output)
-    );
-}
-
-/// Codex has no per-launch chair hook, so a Codex chair is named at launch, and its first log
-/// gives its thread id. A chat with no chair provider gets no sidebar row and no transcript.
-#[test]
 fn a_codex_chair_is_named_at_launch_and_its_log_gives_the_thread_id() {
     let home = scratch("codex-chair");
     tool(&home, "codex", "true");

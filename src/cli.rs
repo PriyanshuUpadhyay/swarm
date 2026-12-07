@@ -1,6 +1,8 @@
 //! Command dispatch and CLI helpers.
 
 use std::env;
+use swarm::agent_state::{AgentState, Source, WaitKind};
+use swarm::message::{Delivery, Kind, NoticeKind, TalkMode};
 use swarm::providers::Provider;
 
 #[cfg(feature = "serve")]
@@ -39,42 +41,15 @@ pub(crate) use commands_pane::*;
 mod commands_session;
 pub(crate) use commands_session::*;
 
-mod conductor_import;
-pub(crate) use conductor_import::*;
-
 mod context;
 pub(crate) use context::*;
 
 mod delivery;
 pub(crate) use delivery::*;
 
-mod dispatch;
-#[cfg(feature = "serve")]
-mod transcript_worker;
-
-pub(crate) fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    if env::var_os("SWARM_PI_NATIVE_CHILD").is_some()
-        && !matches!(args, [command, ..] if command == "guard")
-    {
-        return Err("swarm: a native Pi child cannot use Swarm commands".into());
-    }
-    #[cfg(feature = "serve")]
-    if let [command, rest @ ..] = args
-        && command == "_transcript-worker"
-    {
-        let status = transcript_worker::run(rest);
-        if status != 0 {
-            std::process::exit(status);
-        }
-        return Ok(());
-    }
-    if let [command, rest @ ..] = args
-        && command == "_pi-child-argv"
-    {
-        return commands_launch::pi::child_argv(rest);
-    }
-    dispatch::run(args)
-}
+mod command;
+pub(crate) use command::Cli;
+pub(crate) use command::*;
 
 mod doctor;
 pub(crate) use doctor::*;

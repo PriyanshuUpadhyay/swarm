@@ -10,7 +10,7 @@ Inside this repo, Claude Code finds them through `.claude/skills` and AGY throug
 
 Before you add a test, read `skills/kit/skills/tdd/SKILL.md` (ADR 0178). It owns when a test is worth adding and what makes a test bad: no slow end-to-end, timed, or mostly-mock tests. When you write or review a test, its shape follows the test rule in `skills/kit/blocks/prove-it-works/SKILL.md` (ADR 0134).
 
-To build and test a worktree, use `scripts/dev.sh`. Do not write the build and test commands yourself. It runs the CI steps in order, writes each log to `tmp/dev/<step>.log`, and removes the pane's `SWARM_*`, `HERDR_*` and `TMUX` variables, so no build or test reaches the owner's live session.
+To build and test a worktree, use `scripts/dev.sh`. Do not write the build and test commands yourself. It runs the CI steps in order, writes each log to `tmp/dev/<step>.log`, and removes the pane's `SWARM_*` and `TMUX` variables, so no build or test reaches the owner's live session.
 
 - In a new worktree, or when a build fails, run `scripts/dev.sh doctor` first. It prints a `fix` command for each missing part.
 - `scripts/dev.sh build` installs and builds the web UI, then runs `cargo build --features serve --bins`.

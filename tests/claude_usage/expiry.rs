@@ -20,7 +20,7 @@ fn an_expired_token_makes_no_request_and_keeps_its_reason_in_a_cached_read() {
         .unwrap()
         .as_millis() as i64;
     security_with_expiry(&home, now_millis - 60_000);
-    let value = usage(&run(
+    let value = json(run(
         &home,
         "http://127.0.0.1:9/unused",
         &["usage", "--refresh", "--provider", "claude", "--json"],
@@ -30,7 +30,7 @@ fn an_expired_token_makes_no_request_and_keeps_its_reason_in_a_cached_read() {
     assert_eq!(value["meters"][0]["reason"], "Token expired");
     assert_eq!(value["meters"][0]["reason_code"], "token_expired");
     assert!(!home.join("curl-args").exists());
-    let cached = usage(&run(
+    let cached = json(run(
         &home,
         "http://127.0.0.1:9/unused",
         &["usage", "--json"],

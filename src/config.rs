@@ -1,11 +1,9 @@
 //! Agent profiles: which runners start each role, in order (ADRs 0031, 0032). The file is
-//! `$SWARM_HOME/.swarm/profiles.json`. With no file, the first read imports the old agent-routing
-//! `roles.json` if one exists, else the built-in `default-profiles.json` is used and nothing is
-//! written.
+//! `$SWARM_HOME/.swarm/profiles.json`. With no file, Swarm uses `default-profiles.json`
+//! without writing anything.
 
 use crate::providers::Provider;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 const DEFAULT: &str = include_str!("../default-profiles.json");
@@ -76,7 +74,7 @@ mod tests {
         Config {
             version: 1,
             min_usage_left_pct: 5,
-            imported: None,
+            _imported: None,
             profiles,
         }
     }
@@ -312,7 +310,6 @@ mod tests {
     fn the_built_in_profiles_are_valid_and_start_with_chat() {
         let built_in = built_in();
         assert_eq!(built_in.profiles[0].name, "chat");
-        assert!(built_in.imported.is_none());
     }
 
     #[test]
@@ -328,7 +325,7 @@ mod tests {
         let broken = Config {
             version: 2,
             min_usage_left_pct: 101,
-            imported: None,
+            _imported: None,
             profiles: vec![
                 Profile {
                     name: "Code".into(),

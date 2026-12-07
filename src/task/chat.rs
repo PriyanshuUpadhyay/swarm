@@ -2,6 +2,7 @@
 //! prompt gives, and its removal when the chat never used it.
 
 use super::*;
+use crate::process::Limit;
 
 /// A chat worktree's placeholder name is this and `CHAT_ID_LEN` hex digits.
 const CHAT_NAME: &str = "chat-";
@@ -68,7 +69,9 @@ fn model_name(prompt: &str) -> Option<String> {
     // The model reads about 4,096 tokens, instructions and reply included, so a long prompt
     // sends only its start; this also keeps the argument far under the system's limit.
     command.arg(prompt.chars().take(MODEL_PROMPT_CHARS).collect::<String>());
-    crate::process::bounded_output(command, MODEL_DEADLINE)
+    crate::process::run(&mut command, Limit::quiet(MODEL_DEADLINE))
+        .ok()?
+        .success_text()
 }
 
 /// The branch name a first prompt gives: its first five ASCII words that are not filler,

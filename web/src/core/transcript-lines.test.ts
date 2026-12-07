@@ -3,15 +3,15 @@ import type { Row } from "./api";
 import { FoldChoices, lines } from "./transcript";
 
 // A row as the server sends it; `order` is [source offset, event ordinal].
-const row = (id: string, offset: number, extra: Partial<Row> = {}): Row => ({ id, kind: "assistant", text: id, order: [offset, 0], ...extra });
-const tool = (id: string, offset: number, state: "finished" | "failed" = "finished"): Row =>
-  row(id, offset, { kind: "toolUse", tool: { name: "Bash", input: {}, state, header_title: id } });
-const fold = (id: string, steps: Row[], extra: Partial<Row> = {}): Row =>
-  row(id, steps[0].order[0], { kind: "fold", text: `${steps.length} commands`, steps, ...extra });
+const row = (id: string, offset: number, kind: "assistant" | "notice" | "thought" = "assistant"): Row => ({ id, kind, text: id, order: [offset, 0] });
+const tool = (id: string, offset: number, state: "finished" | "failed" = "finished"): Extract<Row, { kind: "toolUse" }> =>
+  ({ id, order: [offset, 0], text: id, kind: "toolUse", tool: { name: "Bash", input: {}, state, header_title: id } });
+const fold = (id: string, steps: Row[], extra: Partial<Extract<Row, { kind: "fold" }>> = {}): Row =>
+  ({ id, order: [steps[0].order[0], 0], kind: "fold", text: `${steps.length} commands`, steps, ...extra });
 const ids = (rows: { id: string }[]) => rows.map((r) => r.id);
 
 describe("folds and lines", () => {
-  const steps = [tool("read-config", 100), row("model-notice", 101, { kind: "notice", collapsed: true }), tool("run-tests", 102)];
+  const steps = [tool("read-config", 100), { ...row("model-notice", 101, "notice"), collapsed: true }, tool("run-tests", 102)];
 
   it("draws a closed fold as one line, and an open fold with only visible steps", () => {
     const state = { folds: new FoldChoices(), opened: new Map() };
@@ -20,13 +20,13 @@ describe("folds and lines", () => {
   });
 
   it("skips a collapsed row even when the reader opened it", () => {
-    const record = row("record", 1, { kind: "system", system_kind: "record", collapsed: true });
+    const record = { id: "record", text: "record", order: [1, 0], kind: "system", system_kind: "record", collapsed: true } satisfies Row;
     expect(lines([record], { folds: new FoldChoices(), opened: new Map() })).toEqual([]);
     expect(lines([record], { folds: new FoldChoices(), opened: new Map([["record", true]]) })).toEqual([]);
   });
 
   it("counts records no parser maps in one line at the end, also those inside a fold", () => {
-    const unknown = (id: string, offset: number) => row(id, offset, { kind: "system", system_kind: "unmapped", collapsed: true });
+    const unknown = (id: string, offset: number) => ({ id, text: id, order: [offset, 0], kind: "system", system_kind: "unmapped", collapsed: true } satisfies Row);
     const inFold = fold("run", [tool("read-config", 100), unknown("unknown-in-fold", 101), tool("run-tests", 102)]);
     const rows = [row("reply", 1), unknown("unknown-top", 2), inFold];
     const counted = lines(rows, { folds: new FoldChoices(), opened: new Map() });
@@ -62,7 +62,7 @@ describe("folds and lines", () => {
   it("opens folds and thinking in Full chat detail, previews the last lines of a closed command, and the reader's choice wins", () => {
     const text = ["building", "", ...Array.from({ length: 5 }, (_, i) => `step ${i + 1}`)].join("\n");
     const ran = { ...tool("run-tests", 102), tool: { ...tool("run-tests", 102).tool!, command: "make test", output: { id: "o", text, full_lines: 7, full_bytes: text.length, hidden_lines: 0 } } };
-    const rows = [row("thinking", 1, { kind: "thought" }), fold("run", [tool("read-config", 100), ran])];
+    const rows = [row("thinking", 1, "thought"), fold("run", [tool("read-config", 100), ran])];
     const full = lines(rows, { folds: new FoldChoices(), opened: new Map(), full: true });
     expect(full.map((l) => [l.id, l.open, l.preview])).toEqual([
       ["thinking", true, undefined],

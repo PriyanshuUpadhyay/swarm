@@ -16,7 +16,7 @@ function deferred() {
   return { promise, resolve };
 }
 
-function harness(options: { live?: boolean; beforeClose?: () => Promise<void>; beforeArchive?: () => Promise<void>; beforeTabs?: () => Promise<void>; refuse?: boolean; failArchive?: boolean } = {}) {
+function harness(options: { live?: boolean; beforeClose?: () => Promise<void>; beforeTabs?: () => Promise<void>; refuse?: boolean; failArchive?: boolean } = {}) {
   const writes: ChoiceOp[] = [];
   const actions: string[] = [];
   const notices: string[] = [];
@@ -55,13 +55,13 @@ function harness(options: { live?: boolean; beforeClose?: () => Promise<void>; b
 
   const api = {
     post: vi.fn(),
-    snapshot: async () => snapshot,
-    tree: async () => tree(),
+    snapshot: () => Promise.resolve(snapshot),
+    tree: () => Promise.resolve(tree()),
     tabs: async () => {
       await options.beforeTabs?.();
       return { version: revision, revision: `rev-${revision}`, view: tabs };
     },
-    rows: async () => ({ page: { start_offset: 0, end_offset: 0 }, rows: [], usage: null }),
+    rows: () => Promise.resolve({ page: { start_offset: 0, end_offset: 0 }, rows: [], usage: null }),
 
     choice: async (_revision: string, op: ChoiceOp) => {
       writes.push(op);
@@ -76,22 +76,22 @@ function harness(options: { live?: boolean; beforeClose?: () => Promise<void>; b
       return { revision: `rev-${revision}`, version: revision };
     },
 
-    action: async (path: string) => {
+    action: (path: string) => {
       actions.push(path);
       if (path === "/api/sessions/archive") {
-        await options.beforeArchive?.();
-        if (options.failArchive) throw new ApiError(500, "archive failed");
+        if (options.failArchive) return Promise.reject(new ApiError(500, "archive failed"));
         remove("open");
       }
+      return Promise.resolve();
     },
   } as unknown as Api;
 
   const app = new App(api);
-  app.workspace = workspace;
-  app.openId = "open";
-  app.tabs = tabs;
-  app.tree = tree();
-  app.snapshot = snapshot;
+  app.draft.workspace = workspace;
+  app.draft.openId = "open";
+  app.draft.tabs = tabs;
+  app.draft.tree = tree();
+  app.draft.snapshot = snapshot;
   app.restored = true;
   app.revision = "rev-1";
   app.notice = (text) => notices.push(text);
@@ -106,9 +106,9 @@ describe("closing tabs", () => {
       started.resolve();
       return first.promise;
     } });
-    const closing = app.tabActions.closeTab("older");
+    const closing = app.navigation.closeTab("older");
     await started.promise;
-    const later = [app.tabActions.closeTab("next"), app.tabActions.closeTab("next")];
+    const later = [app.navigation.closeTab("next"), app.navigation.closeTab("next")];
     first.resolve();
     await Promise.all([closing, ...later]);
 
@@ -123,9 +123,9 @@ describe("closing tabs", () => {
       await strip.promise;
       throw new Error("strip unavailable");
     } });
-    const closing = app.tabActions.closeTab();
+    const closing = app.navigation.closeTab();
     await reading.promise;
-    const duplicate = app.tabActions.closeTab("open");
+    const duplicate = app.navigation.closeTab("open");
     strip.resolve();
     await Promise.all([closing, duplicate]);
 
@@ -139,9 +139,9 @@ describe("closing tabs", () => {
       started.resolve();
       return first.promise;
     } });
-    const closing = app.tabActions.closeTab("older");
+    const closing = app.navigation.closeTab("older");
     await started.promise;
-    const later = [app.tabActions.closeTab(), app.tabActions.closeTab("open")];
+    const later = [app.navigation.closeTab(), app.navigation.closeTab("open")];
     first.resolve();
     await Promise.all([closing, ...later]);
 
@@ -153,7 +153,7 @@ describe("closing tabs", () => {
     try {
       const { app, writes } = harness({ beforeTabs: () => new Promise(() => {}) });
       const settled = vi.fn();
-      const closing = Promise.all([app.tabActions.closeTab(), app.tabActions.closeTab("next")]).then(settled);
+      const closing = Promise.all([app.navigation.closeTab(), app.navigation.closeTab("next")]).then(settled);
       await vi.advanceTimersByTimeAsync(4999);
       expect(writes.filter((op) => op.op === "close_tab")).toHaveLength(1);
       expect(settled).not.toHaveBeenCalled();
@@ -169,14 +169,14 @@ describe("closing tabs", () => {
   it("runs only explicit closes queued before Flow opened", async () => {
     const first = deferred();
     const { app, writes } = harness({ beforeClose: () => first.promise });
-    const closing = [app.tabActions.closeTab("older"), app.tabActions.closeTab(), app.tabActions.closeTab("next")];
+    const closing = [app.navigation.closeTab("older"), app.navigation.closeTab(), app.navigation.closeTab("next")];
     app.navigation.showFlow();
     first.resolve();
     await Promise.all(closing);
 
     expect(writes.flatMap((op) => op.op === "close_tab" ? [op.chat] : [])).toEqual(["older", "next"]);
-    expect(app.surface).toBe("flow");
-    expect(app.openId).toBe("open");
+    expect(app.draft.surface).toBe("flow");
+    expect(app.draft.openId).toBe("open");
   }, 1_000);
 
   it("leaves a completed handoff behind Flow when an older tab close finishes", async () => {
@@ -187,27 +187,27 @@ describe("closing tabs", () => {
       return strip.promise;
     } });
     vi.spyOn(app.api, "post").mockResolvedValue({ session: "older" });
-    vi.spyOn(app, "refresh").mockResolvedValue(undefined);
+    vi.spyOn(app.navigation, "refreshSnapshot").mockResolvedValue(undefined);
 
-    const closing = app.tabActions.closeTab("open");
+    const closing = app.navigation.closeTab("open");
     app.navigation.showFlow();
     await reading.promise;
     expect(await app.life.switchModel("open", "codex", "gpt-5", null)).toBe(true);
-    expect(app.openId).toBe("older");
+    expect(app.draft.openId).toBe("older");
     strip.resolve();
     await closing;
 
-    expect(app.surface).toBe("flow");
-    expect(app.openId).toBe("older");
+    expect(app.draft.surface).toBe("flow");
+    expect(app.draft.openId).toBe("older");
   }, 1_000);
 
   it("leaves the nav sequence unchanged when a background tab closes", async () => {
     const { app } = harness();
     const seq = app.navSeq;
-    await app.tabActions.closeTab("older");
+    await app.navigation.closeTab("older");
     expect(app.navSeq).toBe(seq);
-    expect(app.openId).toBe("open");
-    expect(app.closedTabs).toEqual(["older"]);
+    expect(app.draft.openId).toBe("open");
+    expect(app.navigation.closedTabs).toEqual(["older"]);
   });
 
   it("closes a failed start then the composer while Flow is on screen", async () => {
@@ -215,56 +215,57 @@ describe("closing tabs", () => {
     app.navigation.showFlow();
     const start = { id: "s1", cwd: workspace, place: { kind: "here" as const }, from: workspace, title: "New chat", prompt: "", run: { role: "chat", run: null }, steps: [], workspace: null, branch: null, setup: null, error: "failed", queued: [], draft: "" };
     const composer = { cwd: workspace, place: { kind: "here" as const }, text: "Kept", run: null, seq: 1, nav: app.navSeq };
-    app.newChat.state = { composer, unsent: "", starts: { s1: start }, viewing: { id: "s1", nav: app.navSeq } };
+    const state = app.newChat.state;
+    Object.assign(state, { composer, starts: { s1: start }, viewing: { id: "s1", nav: app.navSeq } });
 
-    await app.tabActions.closeTab();
+    await app.navigation.closeTab();
     expect(app.newChat.state.starts).toEqual({});
     expect(app.newChat.composing()?.text).toBe("Kept");
 
-    await app.tabActions.closeTab();
+    await app.navigation.closeTab();
     expect(app.newChat.composing()).toBeNull();
-    expect(app.surface).toBe("flow");
-    expect(app.openId).toBe("open");
+    expect(app.draft.surface).toBe("flow");
+    expect(app.draft.openId).toBe("open");
     expect(writes).toEqual([]);
   });
 
   it("does not queue a bare close pressed on Flow even if Back runs before the queue", async () => {
     const { app, writes } = harness();
     app.navigation.showFlow();
-    const closing = app.tabActions.closeTab();
+    const closing = app.navigation.closeTab();
     app.navigation.followHistory("/chat/open");
     await closing;
 
-    expect(app.surface).toBe("chats");
-    expect(app.openId).toBe("open");
+    expect(app.draft.surface).toBe("chats");
+    expect(app.draft.openId).toBe("open");
     expect(writes).toEqual([]);
   }, 1_000);
 
   it("does not add a refused close to the reopen list", async () => {
     const { app } = harness({ refuse: true });
-    await app.tabActions.closeTab();
-    expect(app.closedTabs).toEqual([]);
-    expect(app.openId).toBe("open");
+    await app.navigation.closeTab();
+    expect(app.navigation.closedTabs).toEqual([]);
+    expect(app.draft.openId).toBe("open");
   });
 
   it("puts an archived chat after older closed tabs and offers Undo only after success", async () => {
     const { app } = harness();
-    app.closedTabs = ["older"];
+    app.navigation.closedTabs = ["older"];
     app.notice = vi.fn();
     await app.life.endChat("open", true);
-    expect(app.closedTabs).toEqual(["older", "open"]);
+    expect(app.navigation.closedTabs).toEqual(["older", "open"]);
     expect(app.notice).toHaveBeenCalledWith("Chat archived.", false, expect.objectContaining({ label: "Undo", run: expect.any(Function) }));
     app.sidebar.unarchive = vi.fn();
-    app.tabActions.reopenTab();
+    app.navigation.reopenTab();
     expect(app.sidebar.unarchive).toHaveBeenCalledWith("open");
   });
 
   it("does not offer Undo or change the reopen list when archive fails", async () => {
     const { app } = harness({ failArchive: true });
-    app.closedTabs = ["older"];
+    app.navigation.closedTabs = ["older"];
     app.notice = vi.fn();
     await app.life.endChat("open", true);
-    expect(app.closedTabs).toEqual(["older"]);
+    expect(app.navigation.closedTabs).toEqual(["older"]);
     expect(app.notice).not.toHaveBeenCalledWith("Chat archived.", false, expect.anything());
   });
 

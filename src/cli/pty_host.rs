@@ -1,7 +1,6 @@
-//! The chair's `swarm pty --host` keeps its child agents on PTYs it owns, with no tmux pane per
-//! child (ADR 0126). The tmux-swarm adapter sends a `pty:` pane's verbs to `swarm pty <verb>`, the
-//! client half here, which talks to the host over a Unix socket. A child dies with the
-//! host, and the owner accepted that.
+//! The headless `swarm pty host` holds the chair and its child agents (ADR 0131).
+//! The tmux-swarm adapter sends a `pty:` pane's verbs to `swarm pty <verb>`, which talks to the
+//! host over a Unix socket. The children end with the host.
 
 mod attach;
 mod client;
@@ -45,6 +44,61 @@ struct Hosted {
     viewers: attach::Viewers,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(tag = "op", rename_all = "lowercase")]
+enum Request {
+    Spawn {
+        cwd: String,
+        env: HashMap<String, String>,
+        feed: String,
+    },
+    List,
+    Write {
+        n: u64,
+        text: String,
+    },
+    Key {
+        n: u64,
+        key: String,
+    },
+    Screen {
+        n: u64,
+    },
+    Capture {
+        n: u64,
+    },
+    Resize {
+        n: u64,
+        #[serde(flatten)]
+        size: TerminalSize,
+    },
+    Close {
+        n: u64,
+    },
+    Attach {
+        n: u64,
+        #[serde(flatten)]
+        size: TerminalSize,
+    },
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct TerminalSize {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rows: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cols: Option<u64>,
+}
+
+impl TerminalSize {
+    fn dimensions(&self) -> (u16, u16) {
+        let read = |value: Option<u64>, default| {
+            value.and_then(|n| u16::try_from(n).ok()).unwrap_or(default)
+        };
+        (read(self.rows, pane::ROWS), read(self.cols, pane::COLS))
+    }
+}
+
 type Children = Arc<Mutex<HashMap<u64, Hosted>>>;
 
 /// A panic in one pane's thread, such as in the parser, must not stop the other panes, the
@@ -53,7 +107,7 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poison| poison.into_inner())
 }
 
-pub(crate) struct Host {
+struct Host {
     socket: std::path::PathBuf,
     /// The bound socket's device and inode. A host that started after this one stopped answering
     /// can own the file at this path, and this host must not remove that one.
@@ -89,9 +143,8 @@ pub(super) fn socket_dir() -> Result<std::path::PathBuf, Box<dyn std::error::Err
 }
 
 impl Host {
-    /// Binds the session's socket and serves it on a thread. The caller sets `SWARM_PTY_HOST` to
-    /// the returned host's socket in the chair's env.
-    pub(crate) fn start() -> Result<Host, Box<dyn std::error::Error>> {
+    /// Binds the session's socket and serves it on a thread.
+    fn start() -> Result<Host, Box<dyn std::error::Error>> {
         use std::os::unix::fs::MetadataExt;
         let session = std::env::var("SWARM_SESSION_ID")
             .map_err(|_| "SWARM_SESSION_ID is not set, so no session owns the children")?;
@@ -160,10 +213,6 @@ impl Host {
             bound: (meta.dev(), meta.ino()),
             children,
         })
-    }
-
-    pub(crate) fn socket(&self) -> &std::path::Path {
-        &self.socket
     }
 }
 
@@ -312,25 +361,21 @@ fn serve(stream: UnixStream, children: &Children, next: &AtomicU64, session: &st
     let _ = stream.set_write_timeout(Some(REQUEST_TIMEOUT));
     let request = read_request(&stream)
         .map_err(|error| error.to_string())
-        .and_then(|line| {
-            serde_json::from_str::<serde_json::Value>(&line).map_err(|error| error.to_string())
-        });
+        .and_then(|line| serde_json::from_str::<Request>(&line).map_err(|error| error.to_string()));
     // A viewer keeps its connection, and the first line of its stream is the reply.
-    if let Ok(request) = &request
-        && request["op"] == "attach"
-    {
-        let error = match stream.try_clone() {
-            Ok(viewer) => match attach::attach(viewer, request, children) {
+    let reply = match request {
+        Ok(Request::Attach { n, size }) => {
+            let attached = stream
+                .try_clone()
+                .map_err(|error| error.to_string())
+                .and_then(|viewer| attach::attach(viewer, n, size, children));
+            match attached {
                 Ok(()) => return,
-                Err(error) => error,
-            },
-            Err(error) => error.to_string(),
-        };
-        let reply = serde_json::json!({"ok": false, "error": error});
-        let _ = writeln!(&stream, "{reply}");
-        return;
-    }
-    let reply = request.and_then(|request| handle(&request, children, next, session));
+                Err(error) => Err(error),
+            }
+        }
+        other => other.and_then(|request| handle(request, children, next, session)),
+    };
     let reply = match reply {
         Ok(out) => serde_json::json!({"ok": true, "out": out}),
         Err(error) => serde_json::json!({"ok": false, "error": error}),
@@ -363,65 +408,56 @@ fn read_request(mut stream: &UnixStream) -> std::io::Result<String> {
 }
 
 fn handle(
-    request: &serde_json::Value,
+    request: Request,
     children: &Children,
     next: &AtomicU64,
     session: &str,
 ) -> Result<String, String> {
-    let text = |key: &str| {
-        request[key]
-            .as_str()
-            .ok_or_else(|| format!("swarm pty: request has no {key}"))
+    use Request::*;
+    let n = match &request {
+        Spawn { cwd, env, feed } => {
+            let n = next.fetch_add(1, Ordering::Relaxed);
+            let pane = format!("pty:{session}:{n}");
+            spawn(&pane, cwd, env, feed, children.clone(), n)
+                .map_err(|error| format!("swarm pty: spawn: {error}"))?;
+            return Ok(pane);
+        }
+        List => {
+            let now = super::unix_now().map_or(0, |now| now as u64);
+            return Ok(lock(children)
+                .iter()
+                .map(|(n, hosted)| {
+                    let active = hosted.activity.load(Ordering::Relaxed).min(now);
+                    format!("pty:{session}:{n} - activity={active}\n")
+                })
+                .collect());
+        }
+        Write { n, .. }
+        | Key { n, .. }
+        | Screen { n }
+        | Capture { n }
+        | Resize { n, .. }
+        | Close { n } => *n,
+        Attach { .. } => return Err("swarm pty: attach requires a viewer connection".into()),
     };
-    let op = text("op")?;
-    if op == "spawn" {
-        let env: HashMap<String, String> = serde_json::from_value(request["env"].clone())
-            .map_err(|error| format!("swarm pty: bad env: {error}"))?;
-        let n = next.fetch_add(1, Ordering::Relaxed);
-        let pane = format!("pty:{session}:{n}");
-        spawn(
-            &pane,
-            text("cwd")?,
-            &env,
-            text("feed")?,
-            children.clone(),
-            n,
-        )
-        .map_err(|error| format!("swarm pty: spawn: {error}"))?;
-        return Ok(pane);
-    }
-    if op == "list" {
-        let now = super::unix_now().map_or(0, |now| now as u64);
-        return Ok(lock(children)
-            .iter()
-            .map(|(n, hosted)| {
-                let active = hosted.activity.load(Ordering::Relaxed).min(now);
-                format!("pty:{session}:{n} - activity={active}\n")
-            })
-            .collect());
-    }
-    let n = request["n"].as_u64().ok_or("swarm pty: request has no n")?;
     let mut children = lock(children);
-    let hosted = children
-        .get(&n)
-        .ok_or_else(|| format!("swarm pty: no pane pty:{session}:{n}"))?;
-    let bytes = match op {
-        "write" => text("text")?.as_bytes().to_vec(),
-        "key" => {
-            let cursor = lock(&hosted.parser).screen().application_cursor();
-            key_bytes(text("key")?, cursor)
-        }
-        "screen" => return Ok(screen(&lock(&hosted.parser))),
-        "capture" => return Ok(capture(&mut lock(&hosted.parser))),
-        "resize" => {
-            attach::resize_op(request, hosted);
+    let missing = || format!("swarm pty: no pane pty:{session}:{n}");
+    if matches!(request, Close { .. }) {
+        hang_up(&children.remove(&n).ok_or_else(missing)?);
+        return Ok(String::new());
+    }
+    let hosted = children.get(&n).ok_or_else(missing)?;
+    let bytes = match request {
+        Write { text, .. } => text.into_bytes(),
+        Key { key, .. } => key_bytes(&key, lock(&hosted.parser).screen().application_cursor()),
+        Screen { .. } => return Ok(screen(&lock(&hosted.parser))),
+        Capture { .. } => return Ok(capture(&mut lock(&hosted.parser))),
+        Resize { size, .. } => {
+            let (rows, cols) = size.dimensions();
+            attach::resize(&hosted.master, &hosted.parser, rows, cols);
             return Ok(String::new());
         }
-        "close" => {
-            hang_up(&children.remove(&n).expect("found above"));
-            return Ok(String::new());
-        }
-        _ => return Err(format!("swarm pty: unknown op {op}")),
+        Spawn { .. } | List | Close { .. } | Attach { .. } => unreachable!(),
     };
     hosted
         .input

@@ -1,6 +1,7 @@
 // Owner answers, keys, and prompt state tests.
 
 use super::*;
+use swarm::providers::Provider;
 
 /// A session with a chair and one child on a fake adapter whose screen is `$HOME/screen` and
 /// whose `key` verb appends to `$HOME/keys`. Its history is the same screen. `key_then` runs after each key, to change the screen.
@@ -13,7 +14,6 @@ pub(super) fn answer_session(home: &Path, key_then: &str) -> String {
         format!(
             "self = printf chair\nspawn = printf pane\nring = true\nlist = printf 'pane claude\\n'\n\
              close = true\ncapture = cat \"$HOME/screen\"\nscreen = cat \"$HOME/screen\"\n\
-             status = cat \"$HOME/status\" 2>/dev/null || true\n\
              key = printf '%s\\n' \"$SWARM_KEY\" >> \"$HOME/keys\"; {key_then}\n"
         ),
     )
@@ -164,7 +164,7 @@ fn the_owner_presses_only_up_and_ctrl_u_in_an_agent_pane() {
     let keys = || std::fs::read_to_string(home.join("keys")).unwrap_or_default();
 
     let mut in_pane = app.to_vec();
-    in_pane.push(("HERDR_PANE_ID", "w1:p2"));
+    in_pane.push(("TMUX_PANE", "%2"));
     let output = swarm(&home, &in_pane, &["key", "seat", "Up"]);
     assert!(
         stderr(&output).contains("only the owner presses keys"),
@@ -187,13 +187,6 @@ fn the_owner_presses_only_up_and_ctrl_u_in_an_agent_pane() {
         assert!(output.status.success(), "{key}: {}", stderr(&output));
     }
     assert_eq!(keys(), "Up\nC-u\n");
-
-    let output = swarm(&home, &app, &["key"]);
-    assert!(
-        stderr(&output).contains("| key <agent_id> <Up|C-u> |"),
-        "{}",
-        stderr(&output)
-    );
 }
 
 #[test]
@@ -201,7 +194,7 @@ fn a_folder_trust_screen_that_nothing_closes_above_gets_a_screen_card() {
     let home = scratch("answer-trust");
     let session = answer_session(&home, "true");
     let connection = swarm::store::open(&home.join(".swarm/swarm.db")).unwrap();
-    swarm::store::set_provider(&connection, &session, "seat", "codex").unwrap();
+    swarm::store::set_provider(&connection, &session, "seat", Provider::Codex).unwrap();
     std::fs::write(home.join("screen"), FOLDER_TRUST).unwrap();
     // No row above proves where the question starts, so it is not read as choices.
     let prompt = listed_prompt(&home, &session);
@@ -253,7 +246,7 @@ fn a_second_answer_to_the_same_pane_is_refused_and_sends_nothing() {
 }
 
 #[test]
-fn a_seat_with_no_provider_shows_the_state_that_herdr_reports() {
+fn a_seat_with_no_provider_has_no_state_from_the_screen() {
     let home = scratch("no-provider");
     let session = answer_session(&home, "true");
     let connection = swarm::store::open(&home.join(".swarm/swarm.db")).unwrap();
@@ -282,12 +275,4 @@ fn a_seat_with_no_provider_shows_the_state_that_herdr_reports() {
     let text = seat(PERMISSION);
     assert_eq!(text["state"], serde_json::Value::Null);
     assert_eq!(text["prompt"], serde_json::Value::Null);
-    // Herdr's status names no provider.
-    let working = seat(r#"{"result":{"agent":{"agent_status":"working"}}}"#);
-    assert_eq!(working["state"], "working");
-    assert_eq!(working["state_source"], "screen");
-    let idle = seat(r#"{"result":{"agent":{"agent_status":"idle"}}}"#);
-    assert_eq!(idle["state"], "done");
-    let blocked = seat(r#"{"result":{"agent":{"agent_status":"blocked"}}}"#);
-    assert_eq!(blocked["state"], "blocked");
 }

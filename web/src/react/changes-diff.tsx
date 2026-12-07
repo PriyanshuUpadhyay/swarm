@@ -8,8 +8,7 @@ import { Button } from "../components/ui/button";
 import { SurfaceFind } from "./surface-find";
 import { textRangeAt, textRanges, paintRanges } from "./find-text";
 import { PIERRE, indexOf, patchText, spotOf } from "./pierre-patch";
-import { plural } from "./changes-shared";
-import { CutLine } from "./cut-line";
+import { CutLine, plural } from "./cut-line";
 
 const ITEM_ID = "patch";
 const DIFF_OPTIONS = {
@@ -249,14 +248,14 @@ function DiffBody({ app, changes, d, comments, expanded, window }: { app: App; c
       </div>
       {(d.is_truncated || (d.hidden_lines ?? 0) > 0) && (
         <div className="border-t border-border px-3 py-1.5 text-xs text-muted-foreground" data-testid="diff-capped">
-          Showing the first {plural(lines.length, "line")} of {plural(d.full_lines ?? lines.length, "line")}.
+          Showing the first {plural(lines.length, "line", null)} of {plural(d.full_lines ?? lines.length, "line", null)}.
           {expanded.state === "error" && <p role="status" className="text-failed">{expanded.error}</p>}
           {!(expanded.state === "error" && expanded.capped) && (
             <CutLine count={d.hidden_lines ? `${d.hidden_lines.toLocaleString()} more` : "More text"} show={() => void changes.expandDiff()} busy={expanded.state === "loading"} />
           )}
         </div>
       )}
-      {!composing && !sel && app.view.openId && <p className="diff-hint">Click a line number to comment; Shift-click picks a range.</p>}
+      {!composing && !sel && app.state.openId && <p className="diff-hint">Click a line number to comment; Shift-click picks a range.</p>}
     </>
   );
 }
@@ -351,7 +350,7 @@ function FileBody({ file }: { file: Load<{ path: string; preview?: { text: strin
       <div className="cpatch" data-testid="file-body">
         <File file={{ name: file.data.path, contents: p.text }} options={FILE_OPTIONS} disableWorkerPool />
       </div>
-      {p.hidden_lines > 0 && <p className="border-t border-border px-3 py-1.5 text-xs text-muted-foreground">Showing the first {plural(shown, "line")} of {plural(p.full_lines, "line")}.</p>}
+      {p.hidden_lines > 0 && <p className="border-t border-border px-3 py-1.5 text-xs text-muted-foreground">Showing the first {plural(shown, "line", null)} of {plural(p.full_lines, "line", null)}.</p>}
     </>
   );
 }

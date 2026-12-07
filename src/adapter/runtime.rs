@@ -74,10 +74,6 @@ impl Adapter {
                 .client
                 .as_ref()
                 .ok_or_else(|| format!("swarm: {} has no client", self.name))?,
-            "run" => self
-                .run_line
-                .as_ref()
-                .ok_or_else(|| format!("swarm: {} has no run", self.name))?,
             _ => return Err(format!("adapter: unknown verb {verb}").into()),
         };
         if let Some(deadline) = self.deadline {
@@ -107,15 +103,6 @@ impl Adapter {
     /// hold the listing up.
     pub fn screen(&self, vars: &[(&str, &str)], timeout: std::time::Duration) -> Option<String> {
         self.read_bounded(self.screen.as_ref()?, vars, timeout).ok()
-    }
-
-    /// The `status` verb's record, or None when the adapter has none, it fails, it takes longer
-    /// than `timeout`, or the agent reported no record.
-    pub fn status(&self, vars: &[(&str, &str)], timeout: std::time::Duration) -> Option<String> {
-        let record = self
-            .read_bounded(self.status.as_ref()?, vars, timeout)
-            .ok()?;
-        Some(record.trim().to_string()).filter(|record| !record.is_empty())
     }
 
     /// The `capture` verb's output under the same limit as `screen`.
@@ -165,49 +152,27 @@ impl Adapter {
             .process_group(0)
             .spawn()?;
         let group = child.id() as i32;
-        let errors = child.stderr.take().map(|mut stderr| {
-            let (sender, receiver) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
+        use crate::process::{all, drain, receive, wait_before};
+        let errors = child.stderr.take().map(|stderr| {
+            drain(stderr, |mut stderr| {
                 let mut text = String::new();
                 let _ = std::io::Read::read_to_string(&mut stderr, &mut text);
-                let _ = sender.send(text);
-            });
-            receiver
+                text
+            })
         });
-        let mut stdout = child.stdout.take().expect("piped stdout");
-        // The read runs apart from the deadline: a child that exits while a grandchild keeps the
-        // pipe open would otherwise block read_to_end past it.
-        let (sender, output) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            let read = std::io::Read::read_to_end(&mut stdout, &mut bytes)
-                .map(|_| String::from_utf8_lossy(&bytes).into_owned());
-            let _ = sender.send(read);
-        });
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break Some(status),
-                Ok(None) if std::time::Instant::now() < deadline => {
-                    std::thread::sleep(std::time::Duration::from_millis(2));
-                }
-                _ => break None,
-            }
-        };
-        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-        let text = match status {
-            Some(status) if status.success() => match output.recv_timeout(remaining) {
-                Ok(read) => read.ok(),
-                Err(_) => {
-                    // Output is complete once the verb exits; stop what holds the pipe.
+        let stdout = child.stdout.take().ok_or("adapter has no stdout")?;
+        let output = drain(stdout, all);
+        let status = wait_before(&mut child, deadline).ok().flatten();
+        let text = status.filter(|status| status.success()).and_then(|_| {
+            receive(&output, deadline)
+                .or_else(|_| {
+                    // The verb exited; stop its descendants so their copies of stdout close.
                     crate::process::kill_group(group);
-                    output
-                        .recv_timeout(std::time::Duration::from_millis(100))
-                        .ok()
-                        .and_then(Result::ok)
-                }
-            },
-            _ => None,
-        };
+                    output.recv_timeout(std::time::Duration::from_millis(100))
+                })
+                .ok()?
+                .ok()
+        });
         crate::process::kill_group(group);
         let _ = child.kill();
         let _ = child.wait();
@@ -215,13 +180,7 @@ impl Adapter {
         match status {
             Some(status) if !status.success() => {
                 let detail = errors
-                    .and_then(|errors| {
-                        errors
-                            .recv_timeout(
-                                deadline.saturating_duration_since(std::time::Instant::now()),
-                            )
-                            .ok()
-                    })
+                    .and_then(|errors| receive(&errors, deadline).ok())
                     .unwrap_or_default();
                 Err(format!("adapter command failed: {}", detail.trim()).into())
             }
@@ -230,7 +189,9 @@ impl Adapter {
                 "adapter read timed out",
             )
             .into()),
-            _ => text.ok_or_else(|| "adapter output unavailable".into()),
+            Some(_) => text
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                .ok_or_else(|| "adapter output unavailable".into()),
         }
     }
 

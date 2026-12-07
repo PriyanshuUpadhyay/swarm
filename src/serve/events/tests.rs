@@ -8,9 +8,9 @@ fn queue_overflow_resets_every_affected_key_and_stays_bounded() {
     let mut stream = client(&[("s:one", 0), ("s:two", 0)]);
     for index in 0..QUEUE_LIMIT {
         let key = if index % 2 == 0 { "s:one" } else { "s:two" };
-        stream.push(Frame::new("transcript", json!({"index": index}), Some(key)));
+        stream.push(Frame::new("rows", json!({"index": index}), Some(key)));
     }
-    stream.push(Frame::new("transcript", json!({}), Some("s:three")));
+    stream.push(Frame::new("rows", json!({}), Some("s:three")));
     assert!(stream.queue.len() <= QUEUE_LIMIT);
     assert_eq!(stream.queue.len(), 3);
     for key in ["s:one", "s:two", "s:three"] {
@@ -49,7 +49,7 @@ fn cold_row_cache_keeps_only_four_keys() {
     let fixture = Fixture::new();
     let mut hub = fixture.app.hub.lock().unwrap();
     for number in 0..12 {
-        hub.cache_rows(format!("chat-{number}"), LiveRows::empty(0, false));
+        hub.cache_rows(format!("chat-{number}"), ReaderRows::empty(0, false));
     }
     assert_eq!(hub.row_cache.len(), 4);
     assert_eq!(hub.row_cache[0].0, "chat-8");

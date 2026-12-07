@@ -1,32 +1,33 @@
 //! Materialized Codex items also occur beside their response-item copies in legacy logs.
+#![deny(
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants,
+    clippy::unwrap_used,
+    clippy::expect_used
+)]
 
-use super::claude_input::{self, Input};
-use super::claude_json::Object;
 use super::codex_facts::{Fact, status};
-use super::{SnapshotError, Work};
+use super::native_json::{Fields, object};
+use super::{Event, ToolCallUpdate};
 use serde_json::{Value, json};
 
-pub(super) fn append(
-    fact: &mut Fact<'_>,
-    payload: &Object<'_>,
-    work: &mut dyn Work,
-) -> Result<(), SnapshotError> {
+pub(super) fn append(fact: &mut Fact<'_>, payload: &Value) {
     let Some(item) = payload.object("item") else {
         fact.push_unknown();
-        return Ok(());
+        return;
     };
     fact.source_kind = format!("item_completed/{}", item.text("type"));
 
     let start = fact.actions.len();
     let id = item.text("id");
-    fact.meta["uuid"] = json!(id);
+    fact.meta.get_or_insert_default().uuid = id.clone();
     match item.text("type").as_str() {
         "Plan" => {
             let text = item.text("text");
             if text.is_empty() {
                 fact.push_ignored("item_completed/Plan");
             } else {
-                fact.push("proposed_plan", json!({"text":text}));
+                fact.push(Event::ProposedPlan { text });
             }
         }
 
@@ -34,14 +35,22 @@ pub(super) fn append(
             let user = item.text("type") == "UserMessage";
             if let Some(parts) = item.array("content") {
                 for part in parts {
-                    work.check()?;
-                    if let Some(part) = Object::parse(part) {
+                    if let Some(part) = object(part) {
                         match part.text("type").as_str() {
                             "text" | "Text" => {
-                                if user { super::codex_facts::user_text(fact,&part.text("text"),work)?; }
-                                else { fact.push("agent_message_chunk",json!({"text":part.text("text")})); }
+                                if user {
+                                    super::codex_facts::user_text(fact, &part.text("text"));
+                                } else {
+                                    fact.push(Event::AgentMessageChunk {
+                                        text: part.text("text"),
+                                    });
+                                }
                             }
-                            "image" | "local_image" => fact.push("image", json!({"role":"user", "media_type":"image", "text":part.text("path")})),
+                            "image" | "local_image" => fact.push(Event::Image {
+                                role: "user".into(),
+                                media_type: "image".into(),
+                                text: Some(part.text("path")),
+                            }),
                             _ => fact.push_unknown(),
                         }
                     } else {
@@ -60,57 +69,47 @@ pub(super) fn append(
             };
 
             if text.is_empty() {
-                fact.push("agent_thought_chunk", json!({"text":""}));
+                fact.push(Event::AgentThoughtChunk { text: "".into() });
             }
             for text in text {
-                fact.push("agent_thought_chunk", json!({"text":text}));
+                fact.push(Event::AgentThoughtChunk { text });
             }
         }
 
         "CommandExecution" => {
             let Some(command) = item.command("command") else {
                 fact.push_unknown();
-                return Ok(());
+                return;
             };
             fact.call(
                 &id,
                 "exec_command",
                 "pending",
-                Input::Scalar(json!({"cmd":command, "cwd":item.text("cwd")})),
+                json!({"cmd":command, "cwd":item.text("cwd")}),
             );
-            super::codex_facts::explore_mark(fact, &item, &id);
-            output(fact, &item, &id, item.text("aggregated_output"));
+            super::codex_facts::explore_mark(fact, item, &id);
+            output(fact, item, &id, item.text("aggregated_output"));
         }
 
         "FunctionCallOutput" => {
-            super::codex_tools::output(fact, &item, true, "id", work)?;
+            super::codex_tools::output(fact, item, true, "id");
         }
-        "FileChange" => super::codex_changes::append(fact, &item, "id", work)?,
-        "SubAgentActivity" => super::codex_facts::subagent_activity(fact, &item),
+        "FileChange" => super::codex_changes::append(fact, item, "id"),
+        "SubAgentActivity" => super::codex_facts::subagent_activity(fact, item),
         "McpToolCall" | "DynamicToolCall" => {
             let name = item.text("tool");
 
-            let input = match item.get("arguments") {
-                Some(raw) => claude_input::parse(raw, 255, work)?,
-                None => Some(Input::Scalar(Value::Null)),
-            };
-            if let Some(input) = input {
-                fact.call(&id, &name, "pending", input);
-            } else {
-                fact.push_unknown();
-            }
+            fact.call(&id, &name, "pending", item["arguments"].clone());
 
-            let content = item
-                .non_null("result")
-                .or_else(|| item.non_null("content_items"))
-                .map_or_else(
-                    || {
-                        item.object("error")
-                            .map_or_else(|| item.text("error"), |error| error.text("message"))
-                    },
-                    |raw| raw.get().into(),
-                );
-            output(fact, &item, &id, content);
+            let saved = saved_item(fact.raw);
+            let content = saved.result.or(saved.content_items).map_or_else(
+                || {
+                    item.object("error")
+                        .map_or_else(|| item.text("error"), |error| error.text("message"))
+                },
+                |raw| raw.get().into(),
+            );
+            output(fact, item, &id, content);
         }
 
         "CollabAgentToolCall" => {
@@ -119,7 +118,7 @@ pub(super) fn append(
                 &id,
                 &name,
                 "pending",
-                Input::Scalar(json!({"message":item.text("prompt")})),
+                json!({"message":item.text("prompt")}),
             );
 
             let agent_id = item
@@ -127,13 +126,19 @@ pub(super) fn append(
                 .unwrap_or_default()
                 .into_iter()
                 .next();
-            let content = item
-                .non_null("agents_states")
-                .map_or(String::new(), |raw| raw.get().into());
-            fact.push("tool_call_update", json!({"tool_call_id":id,"status":status(&item),"content":content,"agent_thread_id":agent_id}));
+            let content = saved_item(fact.raw)
+                .agents_states
+                .map_or_else(String::new, |raw| raw.get().into());
+            fact.push(Event::ToolCallUpdate(ToolCallUpdate {
+                tool_call_id: id,
+                status: (status(item)).into(),
+                content,
+                agent_thread_id: agent_id,
+                ..ToolCallUpdate::default()
+            }));
         }
 
-        "WebSearch" => web_search(fact, &item, &id, work)?,
+        "WebSearch" => web_search(fact, item, &id),
         "Extension" => match item.text("kind").as_str() {
             "clock.sleep" => {
                 let duration = item.token("durationMs").or_else(|| {
@@ -144,17 +149,17 @@ pub(super) fn append(
                 });
                 if let Some(duration) = duration {
                     let duration = crate::view::duration_label(duration as f64 / 1000.0);
-                    fact.push(
-                        "system_message",
-                        json!({"kind":"sleep","text":format!("Waited {duration}")}),
-                    );
+                    fact.push(Event::SystemMessage {
+                        kind: "sleep".into(),
+                        text: format!("Waited {duration}"),
+                    });
                 } else {
                     fact.push_unknown();
                 }
             }
 
-            "web.search" => web_search(fact, &item, &id, work)?,
-            "image_gen.generation" => super::codex_facts::image_generation(fact, &item, "id"),
+            "web.search" => web_search(fact, item, &id),
+            "image_gen.generation" => super::codex_facts::image_generation(fact, item, "id"),
             _ => fact.push_unknown(),
         },
         "EnteredReviewMode" | "ExitedReviewMode" => {
@@ -167,27 +172,27 @@ pub(super) fn append(
         "HookPrompt" => {
             let mut text = Vec::new();
             for raw in item.array("fragments").unwrap_or_default() {
-                work.check()?;
-                if let Some(part) = Object::parse(raw) {
+                if let Some(part) = object(raw) {
                     text.push(part.text("text"));
                 }
             }
-            fact.push(
-                "system_message",
-                json!({"kind":"hook_prompt","text":text.join("\n")}),
-            );
+            fact.push(Event::SystemMessage {
+                kind: "hook_prompt".into(),
+                text: text.join("\n"),
+            });
         }
 
-        "ImageGeneration" => super::codex_facts::image_generation(fact, &item, "id"),
+        "ImageGeneration" => super::codex_facts::image_generation(fact, item, "id"),
         "ImageView" => {
             let text = item
                 .optional_text("saved_path")
                 .or_else(|| item.optional_text("path"))
                 .unwrap_or_default();
-            fact.push(
-                "image",
-                json!({"role":"agent","media_type":"image","text":text}),
-            );
+            fact.push(Event::Image {
+                role: "agent".into(),
+                media_type: "image".into(),
+                text: Some(text),
+            });
         }
 
         "ContextCompaction" => fact.compaction(),
@@ -197,40 +202,60 @@ pub(super) fn append(
         fact.push_unknown();
     }
     fact.mark_mirrors(start);
-
-    Ok(())
 }
 
-fn web_search(
-    fact: &mut Fact<'_>,
-    item: &Object<'_>,
-    id: &str,
-    work: &mut dyn Work,
-) -> Result<(), SnapshotError> {
-    let input = match item.non_null("action") {
-        Some(raw) => claude_input::parse(raw, 255, work)?,
-        None => Some(Input::Scalar(json!({"query":item.text("query")}))),
-    };
-    if let Some(input) = input {
-        fact.call(id, "web_search", "pending", input);
-    } else {
-        fact.push_unknown();
-    }
+fn web_search(fact: &mut Fact<'_>, item: &Value, id: &str) {
+    let input = item
+        .get("action")
+        .filter(|input| !input.is_null())
+        .cloned()
+        .unwrap_or_else(|| json!({"query":item.text("query")}));
+    fact.call(id, "web_search", "pending", input);
     output(
         fact,
         item,
         id,
-        item.non_null("results")
+        saved_item(fact.raw)
+            .results
             .map_or(String::new(), |raw| raw.get().into()),
     );
-
-    Ok(())
 }
 
-fn output(fact: &mut Fact<'_>, item: &Object<'_>, id: &str, content: String) {
-    let mut fields = json!({"tool_call_id":id,"status":status(item),"content":content});
-    if let Some(code) = item.integer("exit_code") {
-        fields["exit_code"] = json!(code);
+fn output(fact: &mut Fact<'_>, item: &Value, id: &str, content: String) {
+    fact.push(Event::ToolCallUpdate(ToolCallUpdate {
+        tool_call_id: id.into(),
+        status: status(item).into(),
+        content,
+        exit_code: item.integer("exit_code"),
+        ..ToolCallUpdate::default()
+    }));
+}
+
+// These values are visible as source text, not normalized tool arguments.
+#[derive(Default, serde::Deserialize)]
+struct SavedItem<'a> {
+    #[serde(borrow)]
+    result: Option<&'a serde_json::value::RawValue>,
+    #[serde(borrow)]
+    content_items: Option<&'a serde_json::value::RawValue>,
+    #[serde(borrow)]
+    agents_states: Option<&'a serde_json::value::RawValue>,
+    #[serde(borrow)]
+    results: Option<&'a serde_json::value::RawValue>,
+}
+
+fn saved_item(line: &[u8]) -> SavedItem<'_> {
+    #[derive(serde::Deserialize)]
+    struct Payload<'a> {
+        #[serde(borrow)]
+        item: SavedItem<'a>,
     }
-    fact.push("tool_call_update", fields);
+    #[derive(serde::Deserialize)]
+    struct ItemLine<'a> {
+        #[serde(borrow)]
+        payload: Payload<'a>,
+    }
+    serde_json::from_slice::<ItemLine<'_>>(line)
+        .map(|line| line.payload.item)
+        .unwrap_or_default()
 }

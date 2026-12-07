@@ -29,10 +29,10 @@ fn tmux() -> std::process::Command {
     command.env("LANG", "en_US.UTF-8");
     for (name, _) in std::env::vars_os() {
         let key = name.to_string_lossy();
-        if ["SWARM_", "CLAUDE", "TMUX", "HERDR_"]
+        if ["SWARM_", "CLAUDE", "TMUX"]
             .iter()
             .any(|prefix| key.starts_with(prefix))
-            || ["AI_AGENT", "SUPERSET_TERMINAL_ID", "REX_BLOCK"].contains(&key.as_ref())
+            || key == "AI_AGENT"
         {
             command.env_remove(name);
         }
@@ -139,15 +139,10 @@ pub(super) fn nested(tree: &tree::Tree, cwd: &str) -> Vec<String> {
         .collect()
 }
 
-/// An error's text, as the page shows it.
-pub(super) fn api_text(err: &ApiError) -> String {
-    err.1.0["error"].as_str().unwrap_or_default().to_owned()
-}
-
 /// The workspace that holds `folder` (the folder itself when none does), and the workspaces
 /// inside it, whose shells are theirs.
 fn workspace(app: &Server, folder: &str) -> Result<(String, Vec<String>), String> {
-    let tree = loaded_tree(app).map_err(|err| api_text(&err))?.0;
+    let tree = loaded_tree(app).map_err(|err| err.text().to_owned())?.0;
     Ok(workspace_in(&tree, folder))
 }
 
@@ -283,7 +278,7 @@ fn kill(id: &str) -> Result<(), String> {
 pub(super) fn close_all(app: &Server, cwd: &str) {
     let _held = lock_shells();
     let shells = loaded_tree(app)
-        .map_err(|err| api_text(&err))
+        .map_err(|err| err.text().to_owned())
         .and_then(|tree| {
             let (path, inner) = close_scope(&tree.0, cwd);
             list_in(&path, &inner)
@@ -345,14 +340,6 @@ pub(super) struct ShellRequest {
     id: Option<String>,
 }
 
-async fn blocking<T: Send + 'static>(
-    run: impl FnOnce() -> Result<T, ApiError> + Send + 'static,
-) -> Result<T, ApiError> {
-    tokio::task::spawn_blocking(run)
-        .await
-        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "shell action failed"))?
-}
-
 pub(super) async fn shells_list(
     State(app): State<App>,
     Query(query): Query<BackgroundQuery>,
@@ -361,7 +348,7 @@ pub(super) async fn shells_list(
         let cwd = session_cwd(&app, &query.session)?;
         list(&app, &cwd).map_err(internal)
     })
-    .await?;
+    .await??;
     Ok(Json(json!({ "shells": shells })))
 }
 
@@ -377,7 +364,7 @@ pub(super) async fn shells_create(
             || create(&cwd),
         )
     })
-    .await?;
+    .await??;
     Ok(Json(json!({ "id": id })))
 }
 
@@ -393,7 +380,7 @@ pub(super) async fn shells_close(
         )?;
         kill(&id).map_err(internal)
     })
-    .await?;
+    .await??;
     Ok(Json(json!({ "ok": true })))
 }
 

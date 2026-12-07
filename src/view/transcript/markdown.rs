@@ -5,54 +5,18 @@ mod normalize_link;
 
 pub mod display;
 
-/// Build display entries for Markdown rows and their steps in painter order.
-/// Later entries replace earlier entries with the same row id.
-pub fn row_displays(rows: &[super::Row]) -> std::collections::BTreeMap<String, display::Display> {
-    use super::RowKind;
-
-    let mut displays = std::collections::BTreeMap::new();
-    let mut pending: Vec<_> = rows.iter().rev().collect();
-    while let Some(row) = pending.pop() {
-        pending.extend(row.steps.iter().rev());
-        let system_kind = row.system_kind.as_deref();
-        let tree = if row.kind == RowKind::Fold
-            || row.tool.is_some()
-            || row.kind == RowKind::Divider
-            || matches!(system_kind, Some("working" | "swarm_ring"))
-        {
-            None
-        } else if matches!(system_kind, Some("compaction" | "compact_summary")) {
-            row.text.contains('\n').then(|| display::display(&row.text))
-        } else if row.shell.is_some() || row.command.is_some() {
-            None
-        } else if matches!(row.kind, RowKind::User | RowKind::Queued) {
-            Some(display::display_with_breaks(&row.text))
-        } else if row.ends_turn {
-            None
-        } else if matches!(row.kind, RowKind::Assistant | RowKind::ProposedPlan) {
-            Some(display::display(&row.text))
-        } else {
-            None
-        };
-        if let Some(Ok(tree)) = tree {
-            displays.insert(row.id.clone(), tree);
-        }
-    }
-    displays
-}
-
-/// Pair each row and step with the painter for its already parsed Display.
-pub fn row_bodies(
-    rows: &[super::Row],
-    displays: &std::collections::BTreeMap<String, display::Display>,
-) -> std::collections::BTreeMap<String, display::BodyMode> {
-    let mut bodies = std::collections::BTreeMap::new();
-    let mut pending: Vec<_> = rows.iter().rev().collect();
-    while let Some(row) = pending.pop() {
-        pending.extend(row.steps.iter().rev());
-        bodies.insert(row.id.clone(), display::body_mode(displays.get(&row.id)));
-    }
-    bodies
+pub(super) fn row_display(row: &super::Row) -> Option<display::Display> {
+    use super::{RowBody, SystemKind};
+    let tree = match &row.body {
+        RowBody::System {
+            system_kind: Some(SystemKind::Compaction | SystemKind::CompactSummary),
+            ..
+        } if row.text.contains('\n') => Some(display::display(&row.text)),
+        RowBody::User { .. } | RowBody::Queued => Some(display::display_with_breaks(&row.text)),
+        RowBody::Assistant | RowBody::ProposedPlan => Some(display::display(&row.text)),
+        _ => None,
+    };
+    tree.and_then(Result::ok)
 }
 
 fn prelude(source: &str) -> std::borrow::Cow<'_, str> {
@@ -70,7 +34,7 @@ fn prelude(source: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-/// Parse CommonMark with tables, strikethrough and autolinks, raw HTML and images off, href hooks and NUL as U+FFFD.
+/// Parse CommonMark with tables, strikethrough and autolinks, raw HTML and images off, HTTP(S) links, and NUL as U+FFFD.
 ///
 /// # Errors
 ///
@@ -92,7 +56,6 @@ pub fn parse(source: &str) -> Result<markdown::mdast::Node, markdown::message::M
                 ..markdown::Constructs::default()
             },
             gfm_strikethrough_single_tilde: false,
-            normalize_link: Some(normalize_link::normalize),
             validate_link: Some(normalize_link::validate),
             ..markdown::ParseOptions::default()
         },

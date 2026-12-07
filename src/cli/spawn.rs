@@ -47,14 +47,17 @@ pub(crate) fn add_agent(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "A context struct is to replace these parameters."
+)]
 pub(crate) fn register_spawned_pane(
     connection: &rusqlite::Connection,
     adapter: &swarm::adapter::Adapter,
     session_id: &str,
     agent_id: &str,
     role: &str,
-    provider: Option<&str>,
+    provider: Option<Provider>,
     vars: &[(&str, &str)],
     launch: Option<swarm::store::LaunchMetadata<'_>>,
     line: impl FnOnce() -> Result<Option<String>, Box<dyn std::error::Error>>,
@@ -77,7 +80,7 @@ pub(crate) fn register_spawned_pane(
         swarm::store::set_provider(connection, session_id, agent_id, provider)?;
     }
     // The launch line is written only after the insert above refused no live id, so a duplicate
-    // spawn leaves the live seat's script alone. A host with `run` makes it the pane's program.
+    // spawn leaves the live seat's script alone.
     let text = match line() {
         Ok(text) => text,
         Err(error) => {
@@ -87,13 +90,7 @@ pub(crate) fn register_spawned_pane(
             return Err(error);
         }
     };
-    let runs = text.is_some() && adapter.run_line.is_some();
-    let mut vars = vars.to_vec();
-    if let Some(text) = text.as_deref().filter(|_| runs) {
-        vars.push(("command", text));
-    }
-    let verb = if runs { "run" } else { "spawn" };
-    let pane = match adapter.run(verb, &vars) {
+    let pane = match adapter.run("spawn", vars) {
         Ok(pane) => pane,
         Err(error) => {
             if !ended {
@@ -106,23 +103,18 @@ pub(crate) fn register_spawned_pane(
     if let Some(launch) = launch {
         swarm::store::set_launch_metadata(connection, session_id, agent_id, role, launch)?;
     }
-    let ring = text.filter(|_| !runs);
-    Ok((pane, ring))
+    Ok((pane, text))
 }
 
 pub(crate) fn list_models(
-    provider: &str,
+    provider: Provider,
 ) -> Result<swarm::providers::ModelList, Box<dyn std::error::Error>> {
-    let models = Provider::parse(provider)
-        .ok_or_else(|| format!("swarm: unsupported model provider {provider}"))?
-        .models(|cli, args| tool_stdout(cli, args).map_err(|error| error.to_string()))?;
+    let models =
+        provider.models(|cli, args| tool_stdout(cli, args).map_err(|error| error.to_string()))?;
     if models.is_empty() {
         return Err(format!("swarm: {provider} returned no models").into());
     }
-    Ok(swarm::providers::ModelList {
-        provider: provider.into(),
-        models,
-    })
+    Ok(swarm::providers::ModelList { provider, models })
 }
 
 /// Where `launch` may pre-trust Codex and AGY for `cwd`; see `swarm::bus::trust_target`.
@@ -228,7 +220,7 @@ pub(crate) fn spawn_agent(
                 }))
         {
             let current_account = account.as_ref().map(|account| account.name.as_str());
-            let other_accounts = load_accounts(provider.id(), account_deadline)
+            let other_accounts = load_accounts(provider, account_deadline)
                 .map(|list| {
                     list.accounts
                         .into_iter()
@@ -239,7 +231,7 @@ pub(crate) fn spawn_agent(
                 .unwrap_or_default();
             let models = models.into_iter().map(|model| model.id).collect::<Vec<_>>();
             return Err(swarm::bus::model_refusal(
-                provider.id(),
+                provider,
                 model,
                 current_account,
                 &other_accounts,
@@ -252,27 +244,19 @@ pub(crate) fn spawn_agent(
     let session = session_id.to_string();
     let home = swarm::paths::home()?;
     let current_adapter = adapter_name();
-    // A host that stacks seats anchors on these, so a seat never lands beside another
-    // session's seats on the same server.
-    let panes = session_seat_panes(connection, &session_id)?;
     // ADR 0131: a chair of the app's adapter runs on a headless host of its own, so its chat
-    // needs no tmux, unless the owner chose tmux. A chair under `SWARM_CHILD_HOST=pty` keeps the
-    // host of ADR 0126 inside its tmux pane.
-    let pty_host = if agent_id == "orchestrator"
-        && current_adapter == "tmux-swarm"
-        && env::var("SWARM_CHILD_HOST").is_err()
-        && chat_on_pty(root)
-    {
-        Some(ensure_pty_host(&session)?.to_string_lossy().into_owned())
-    } else {
-        None
-    };
+    // needs no tmux, unless the owner chose tmux.
+    let pty_host =
+        if agent_id == "orchestrator" && current_adapter == "tmux-swarm" && chat_on_pty(root) {
+            Some(ensure_pty_host(&session)?.to_string_lossy().into_owned())
+        } else {
+            None
+        };
     let mut vars = vec![
         ("session_id", session.as_str()),
         ("agent_id", agent_id),
         ("home", home.as_str()),
         ("adapter", current_adapter.as_str()),
-        ("panes", panes.as_str()),
     ];
     if let Some(socket) = &pty_host {
         vars.push(("pty_host", socket));
@@ -319,21 +303,13 @@ pub(crate) fn spawn_agent(
         };
         // tmux answers no OSC 7501 probe, so a CLI that sends reports gets a terminal that does
         // when the pane feeds `swarm status-feed`; Codex sends none (ADR 0123).
-        // A chair launched with `SWARM_CHILD_HOST=pty` hosts its children on PTYs its shim owns,
-        // whatever its provider (ADR 0126).
-        let host = agent_id == "orchestrator"
-            && env::var("SWARM_CHILD_HOST").is_ok_and(|host| host == "pty");
         // A chair on its own host needs no shim: the host answers the probe and feeds the store,
         // and a shim would drop the host from the chair's env (ADR 0131).
         let child = if adapter.spawn.contains("SWARM_FEED")
             && pty_host.is_none()
-            && (host || matches!(provider, Provider::Claude | Provider::Agy | Provider::Pi))
+            && matches!(provider, Provider::Claude | Provider::Agy | Provider::Pi)
         {
-            let mut pty = vec![exe, "pty".into()];
-            if host {
-                pty.push("--host".into());
-            }
-            pty.push("--".into());
+            let pty = [exe, "pty".into(), "--".into()];
             format!("{} {child}", swarm::adapter::shell_line(&pty))
         } else {
             child
@@ -353,7 +329,7 @@ pub(crate) fn spawn_agent(
         &session_id,
         agent_id,
         role,
-        Some(provider.id()),
+        Some(provider),
         &vars,
         Some(launch),
         line,
@@ -374,19 +350,6 @@ pub(crate) fn spawn_agent(
         eprintln!("model {model}");
     }
     Ok(())
-}
-
-pub(crate) fn session_seat_panes(
-    connection: &rusqlite::Connection,
-    session: &str,
-) -> Result<String, Box<dyn std::error::Error>> {
-    Ok(
-        swarm::store::live_children(connection, session, "orchestrator")?
-            .into_iter()
-            .map(|(_, pane)| pane)
-            .collect::<Vec<_>>()
-            .join(" "),
-    )
 }
 
 #[path = "spawn/run_files.rs"]

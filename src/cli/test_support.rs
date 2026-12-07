@@ -1,7 +1,11 @@
 //! Shared fixtures for CLI tests.
 
+#[path = "../../tests/common/home.rs"]
+mod home;
+
 use super::*;
 pub(super) use fixtures::*;
+pub(crate) use home::Home;
 
 mod fixtures {
     use super::*;
@@ -37,12 +41,19 @@ mod fixtures {
         )
         .unwrap();
         let connection = swarm::store::open(std::path::Path::new(":memory:")).unwrap();
-        let session = swarm::store::create_session(&connection, "lane", &root, None, None).unwrap();
+        let session =
+            swarm::store::create_session(&connection, TalkMode::Lane, &root, None, None).unwrap();
         swarm::store::add_agent(&connection, &session, ORCHESTRATOR, "orchestrator").unwrap();
         swarm::store::add_agent(&connection, &session, CODER, "coder").unwrap();
         swarm::store::set_pane(&connection, &session, CODER, "%2").unwrap();
         if let Some(provider) = provider {
-            swarm::store::set_provider(&connection, &session, CODER, provider).unwrap();
+            swarm::store::set_provider(
+                &connection,
+                &session,
+                CODER,
+                Provider::parse(provider).unwrap(),
+            )
+            .unwrap();
         }
         (root, connection, session)
     }
@@ -58,6 +69,7 @@ mod fixtures {
             .find(|message| message.seq == seq)
             .unwrap()
             .delivery
+            .map(|proof| proof.as_str().to_owned())
     }
 
     pub(crate) fn send_task(
@@ -65,17 +77,9 @@ mod fixtures {
         connection: &mut rusqlite::Connection,
         session: &str,
     ) -> i64 {
-        deliver(
-            connection,
-            root,
-            "fake",
-            session,
-            ORCHESTRATOR,
-            CODER,
-            "ask",
-            "task",
-        )
-        .unwrap()
+        Bus::named(connection, root, "fake", session)
+            .deliver(ORCHESTRATOR, CODER, &Kind::Ask, "task", Proof::Wait)
+            .unwrap()
     }
 
     /// One sweep pass by the chair that must succeed, and its lines.
@@ -86,7 +90,9 @@ mod fixtures {
         session: &str,
     ) -> Vec<String> {
         let mut lines = Vec::new();
-        sweep_once(connection, root, adapter, session, ORCHESTRATOR, &mut lines).unwrap();
+        Bus::new(connection, root, adapter, session)
+            .sweep_once(ORCHESTRATOR, &mut lines)
+            .unwrap();
         lines
     }
 
@@ -99,7 +105,7 @@ mod fixtures {
             .unwrap()
             .into_iter()
             .filter(|message| message.recipient == ORCHESTRATOR)
-            .map(|message| (message.sender, message.kind))
+            .map(|message| (message.sender, message.kind.to_string()))
             .collect()
     }
 
@@ -123,11 +129,12 @@ mod fixtures {
     pub(crate) fn stop_fixture(
         tag: &str,
         log: Option<&str>,
-    ) -> (std::path::PathBuf, rusqlite::Connection, String) {
-        let home = std::env::temp_dir().join(format!("swarm-stop-{tag}-{}", std::process::id()));
+    ) -> (Home, rusqlite::Connection, String) {
+        let home = Home::new(tag);
         std::fs::create_dir_all(home.join(".swarm")).unwrap();
         let connection = swarm::store::open(&home.join(".swarm/swarm.db")).unwrap();
-        let session = swarm::store::create_session(&connection, "lane", &home, None, None).unwrap();
+        let session =
+            swarm::store::create_session(&connection, TalkMode::Lane, &home, None, None).unwrap();
         swarm::store::add_agent(&connection, &session, CODER, "coder").unwrap();
         if let Some(text) = log {
             let path = home.join("chat.jsonl");

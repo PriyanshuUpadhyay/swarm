@@ -27,9 +27,9 @@ function changeHarness(reply?: (url: string) => Promise<Response>) {
     if (url === "/api/changes/comment-range") return Response.json({ lines: "line 1", quoted: ["+new"] });
     return reply?.(url) ?? Response.json(url.startsWith("/api/changes/diff") ? { ...file, patch, display: { lines: [{ kind: "hunk", text: "@@ -1 +1 @@" }, { kind: "del", text: "old", old: 1, quote: "-old" }, { kind: "add", text: "new", new: 1, quote: "+new" }] } } : url.startsWith("/api/pr") ? { pullRequest: null, checks: [] } : list);
   }) as typeof fetch);
-  const app = { view: { workspace: "A", openId: "chat" }, api, subscribe: (fn: () => void) => callbacks.push(fn), chair: () => ({ disabled: null }), send: async () => true, notice: () => {} };
+  const app = { state: { workspace: "A", openId: "chat" }, api, subscribe: (fn: () => void) => callbacks.push(fn), composing: { chair: () => ({ disabled: null }), send: async () => true }, notice: () => {} };
   const changes = new Changes(app as unknown as App);
-  return { app, changes, workspace: (id: string) => { app.view.workspace = id; callbacks.forEach((fn) => fn()); } };
+  return { app, changes, workspace: (id: string) => { app.state.workspace = id; callbacks.forEach((fn) => fn()); } };
 }
 
 describe("chat UX regressions", () => {
@@ -37,32 +37,32 @@ describe("chat UX regressions", () => {
     const slow = deferred<RowPage>();
     let reads = 0;
     const app = new App({ rows: () => ++reads === 1 ? slow.promise : Promise.resolve(page()) } as unknown as Api);
-    app.openId = "chat";
+    app.draft.openId = "chat";
     const chat = app.reading.newChat("chat");
     Object.assign(chat, { state: "ready", older: 10 });
     let noticed = false;
     app.subscribe(() => { if (chat.loadingOlder) noticed = true; });
-    const loading = app.loadOlder();
+    const loading = app.reading.loadOlder();
     expect(noticed).toBe(true);
     slow.resolve(page());
     await loading;
     chat.older = 10;
     app.api.rows = async () => { throw new Error("offline"); };
-    await app.loadOlder();
-    expect(app.view.chatError).toContain("offline");
+    await app.reading.loadOlder();
+    expect(app.state.chair.chatError).toContain("offline");
     app.api.rows = async () => page();
-    await app.loadOlder();
-    expect(app.view.chatError).toBeNull();
+    await app.reading.loadOlder();
+    expect(app.state.chair.chatError).toBeNull();
   });
 
   it("retries the failed transcript read on its reader", async () => {
     const app = new App({ rows: async () => page() } as unknown as Api);
-    app.openId = "chat";
+    app.draft.openId = "chat";
     const chat = app.reading.newChat("chat");
     Object.assign(chat, { state: "error", error: "offline" });
     await app.reading.retryRows("chat");
-    expect(app.view.chatState).toBe("ready");
-    expect(app.view.chatError).toBeNull();
+    expect(app.state.chair.chatState).toBe("ready");
+    expect(app.state.chair.chatError).toBeNull();
   });
 
   it("keeps comments, panel choice and branch base across a new Changes instance", async () => {
@@ -95,13 +95,13 @@ describe("chat UX regressions", () => {
 
   it("moves the zoom target and subscriptions with keyboard pane focus", () => {
     const app = new App({} as Api);
-    app.openId = "chat";
-    app.pane = { focused: "first", zoomed: "first", reveal: null, revealSeq: 0 };
+    app.draft.openId = "chat";
+    app.draft.strip = { ...app.draft.strip, focused: "first", zoomed: "first", reveal: null, revealSeq: 0 };
     const sync = vi.spyOn(app.streaming, "syncSubscriptions");
-    // makeView normally prunes panes absent from the snapshot; inspect state before that render.
+    // Pane refresh normally prunes panes absent from the snapshot; inspect state before that render.
     vi.spyOn(app, "notify").mockImplementation(() => {});
-    app.focusPane("second");
-    expect(app.pane.zoomed).toBe("second");
+    app.panes.focusPane("second");
+    expect(app.draft.strip.zoomed).toBe("second");
     expect(sync).toHaveBeenCalled();
   });
 

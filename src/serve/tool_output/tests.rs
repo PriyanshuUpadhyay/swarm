@@ -16,7 +16,7 @@ async fn full_diff_uses_source_ordinal_and_retains_all_lines() {
         .as_array()
         .unwrap()
         .iter()
-        .find_map(|row| row["diff"]["id"].as_str())
+        .find_map(|row| row["body"]["diff"]["id"].as_str())
         .unwrap();
     let Json(output) = tool_output(
         State(fixture.app.clone()),
@@ -34,9 +34,9 @@ async fn full_diff_uses_source_ordinal_and_retains_all_lines() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|row| row["diff"]["id"] == locator)
+        .find(|row| row["body"]["diff"]["id"] == locator)
         .unwrap();
-    assert_eq!(output["text"], diff["diff"]["patch"]);
+    assert_eq!(output["text"], diff["body"]["diff"]["patch"]);
     assert!(
         output["text"]
             .as_str()

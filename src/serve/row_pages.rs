@@ -21,17 +21,6 @@ pub(super) async fn find_rows(
     .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "find task failed"))?
 }
 
-// Source positions come from the held log's Rust worker.
-pub(super) async fn read_row_window(
-    app: &App,
-    key: &str,
-    log: &Log,
-    start: u64,
-    end: u64,
-) -> Result<LiveRows, ApiError> {
-    source_backend::window(app, key, log, start, end, false).await
-}
-
 pub(super) fn row_offsets(
     path: &Path,
     tail: u16,
@@ -149,7 +138,7 @@ fn segment_page(root: &Path, query: &RowsQuery) -> Result<SegmentPage, ApiError>
         };
         let log = match resolved {
             Ok(log) => Some(log),
-            Err(err) if linked && err.0 == StatusCode::NOT_FOUND => {
+            Err(err) if linked && err.status == StatusCode::NOT_FOUND => {
                 if before.is_some() {
                     return Err(invalid_cursor());
                 }
@@ -239,9 +228,9 @@ async fn load_segment(
         .joins
         .iter()
         .any(|(source, _)| source == &segment.session);
-    let model = |state: &LiveRows| needs_model.then(|| state.first_model()).flatten();
+    let model = |state: &ReaderRows| needs_model.then(|| state.first_model()).flatten();
 
-    let cached_page = if !before {
+    let recovery = {
         let hub = app.hub.lock().unwrap();
         let cached = hub
             .followers
@@ -253,39 +242,23 @@ async fn load_segment(
                     .find(|(cached, _)| cached == &key)
                     .map(|(_, state)| state)
             });
-        cached.and_then(|state| {
-            state
-                .cached_tail(start, end)
-                .map(|page| (page, model(state)))
-        })
-    } else {
-        None
-    };
-    if let Some(page) = cached_page {
-        return Ok(page);
-    }
-
-    let recovery = if before {
-        let hub = app.hub.lock().unwrap();
-        hub.followers
-            .get(&key)
-            .and_then(|follower| follower.rows.as_ref())
-            .or_else(|| {
-                hub.row_cache
-                    .iter()
-                    .find(|(cached, _)| cached == &key)
-                    .map(|(_, state)| state)
-            })
-            .and_then(|state| state.recovery_range())
-    } else {
-        None
+        if before {
+            cached.and_then(ReaderRows::recovery_range)
+        } else {
+            if let Some(state) = cached
+                && let Some(page) = state.cached_tail(start, end)
+            {
+                return Ok((page, model(state)));
+            }
+            None
+        }
     };
     let recovery = if let Some((start, end)) = recovery {
-        Some(read_row_window(app, &key, log, start, end).await?)
+        Some(read_row_window(log, start, end, false).await?)
     } else {
         None
     };
-    let page = source_backend::window(app, &key, log, start, end, true).await?;
+    let page = read_row_window(log, start, end, true).await?;
     let page = {
         let mut hub = app.hub.lock().unwrap();
         let active = hub
@@ -308,7 +281,7 @@ async fn load_segment(
         let subscribed = hub
             .streams
             .values()
-            .any(|client| client.row_keys.contains(&key));
+            .any(|client| client.keys.contains_key(&key));
         let model = model(&state);
         if subscribed && let Some(follower) = hub.followers.get_mut(&key) {
             follower.rows = Some(state);
@@ -331,7 +304,7 @@ async fn render_row_page(
 
     tokio::task::spawn_blocking(move || {
         let (start, end) = if historical {
-            page.rows.retain(|row| row.kind != RowKind::Queued);
+            page.rows.retain(|row| row.kind() != RowKind::Queued);
             for row in &mut page.rows {
                 row.scope_to(&segment.session);
             }
@@ -360,21 +333,12 @@ async fn render_row_page(
             }
         }
 
-        let display = view::markdown::row_displays(&page.rows);
-        let body = view::markdown::row_bodies(&page.rows, &display);
-        let patch = view::patch_wire::row_patches(&page.rows);
-        let find = view::find_wire::row_finds(&page.rows);
-        let images = view::image_paths::row_images(&page.rows);
+        page.rows.iter_mut().for_each(Row::paint);
         Json(json!({
             "page": {"start_offset": start, "end_offset": end, "older_cursor": segment.older_cursor},
             "rows": page.rows,
             "usage": page.usage,
             "remove": page.remove,
-            "display": display,
-            "body": body,
-            "patch": patch,
-            "find": find,
-            "images": images,
         }))
     })
     .await

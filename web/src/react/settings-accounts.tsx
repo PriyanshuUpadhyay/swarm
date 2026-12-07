@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import type { App } from "../core/app";
-import { USAGE_PROVIDERS, type AccountList } from "../core/settings";
+import { USAGE_PROVIDERS, type AccountList } from "../core/settings-types";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { label, Row, Toggle, useSettings, useNow } from "./settings-shared";

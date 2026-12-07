@@ -11,9 +11,10 @@ pub(crate) use owner_notices::*;
 pub(crate) struct HookReport {
     pub(crate) session: String,
     pub(crate) agent: String,
-    pub(crate) state: Option<swarm::host::HookState>,
+    pub(crate) state: Option<AgentState>,
     pub(crate) log: Option<std::path::PathBuf>,
-    pub(crate) usage_provider: Option<String>,
+    pub(crate) provider: Provider,
+    pub(crate) usage_provider: Option<Provider>,
 }
 
 /// The chat log a hook payload names, only when it is an absolute path to an existing `.jsonl`
@@ -33,21 +34,16 @@ pub(crate) fn hook_log(payload: &serde_json::Value) -> Option<std::path::PathBuf
 }
 
 /// What one hook call reports, or None when the caller is no swarm agent or the event says
-/// nothing about state and names no chat log. `args` is `<provider> [event]`; AGY sends no event
-/// name in its payload, so its hook command names the event.
+/// nothing about state and names no chat log. AGY sends no event name in its payload.
 pub(crate) fn hook_report(
-    args: &[String],
+    provider: Option<&str>,
+    event: Option<&str>,
     payload: &str,
     env: impl Fn(&str) -> Option<String>,
 ) -> Result<Option<HookReport>, Box<dyn std::error::Error>> {
-    let (provider, event) = match args {
-        [provider] => (provider, None),
-        [provider, event] => (provider, Some(event.as_str())),
-        _ => return Err(USAGE.into()),
-    };
-    if Provider::parse(provider).is_none() {
-        return Err(USAGE.into());
-    }
+    let provider = provider
+        .and_then(Provider::parse)
+        .ok_or("swarm hook: expected a provider and optional event")?;
     let (Some(session), Some(agent)) = (env("SWARM_SESSION_ID"), env("SWARM_AGENT_ID")) else {
         return Ok(None);
     };
@@ -63,14 +59,16 @@ pub(crate) fn hook_report(
     if state.is_none() && log.is_none() {
         return Ok(None);
     }
-    let usage_provider =
-        (event == "Stop" && state.is_some() && matches!(provider.as_str(), "claude" | "codex"))
-            .then(|| provider.clone());
+    let usage_provider = (event == "Stop"
+        && state.is_some()
+        && matches!(provider, Provider::Claude | Provider::Codex))
+    .then_some(provider);
     Ok(Some(HookReport {
         session: valid_session_id(&session)?,
         agent,
         state,
         log,
+        provider,
         usage_provider,
     }))
 }
@@ -87,47 +85,6 @@ pub(crate) fn read_within<R: std::io::Read + Send + 'static>(
         let _ = sender.send(reader.read_to_string(&mut payload).map(|_| payload));
     });
     text.recv_timeout(limit).ok()?.ok()
-}
-
-/// Writes a hook state to the agent's terminal as an OSC 7501 report. A provider starts its hooks
-/// with no controlling terminal, so the report goes to the nearest ancestor that has one, the
-/// agent CLI. A hook must not fail the turn, so a missing terminal only skips the report.
-pub(crate) fn report_to_terminal(provider: &str, state: &swarm::host::HookState) {
-    use std::io::Write;
-    let Some(body) = swarm::host::program_status_report(provider, state) else {
-        return;
-    };
-    let Some(tty) = ancestor_tty(std::process::id()) else {
-        return;
-    };
-    if let Ok(mut terminal) = std::fs::OpenOptions::new().write(true).open(tty) {
-        let _ = write!(terminal, "\x1b]7501;{body}\x1b\\");
-    }
-}
-
-/// The terminal device of `pid` or its nearest ancestor that has one.
-pub(crate) fn ancestor_tty(mut pid: u32) -> Option<std::path::PathBuf> {
-    let mut seen = std::collections::HashSet::new();
-    while pid > 1 && seen.insert(pid) {
-        let output = std::process::Command::new("ps")
-            .args(["-o", "ppid=,tty=", "-p", &pid.to_string()])
-            .output()
-            .ok()?;
-        if !output.status.success() {
-            return None;
-        }
-        let text = String::from_utf8(output.stdout).ok()?;
-        let mut fields = text.split_whitespace();
-        let parent = fields.next()?.parse().ok()?;
-        match fields.next() {
-            // ps prints `??` (macOS) or `?` (Linux) for a process with no terminal.
-            Some(tty) if !tty.starts_with('?') => {
-                return Some(std::path::Path::new("/dev").join(tty));
-            }
-            _ => pid = parent,
-        }
-    }
-    None
 }
 
 /// The command names of `pid` and its ancestors, nearest first.
@@ -169,7 +126,8 @@ pub(crate) fn nested_run(commands: &[String], cli: &str) -> bool {
 /// State hooks return promptly. Claude's PermissionRequest additionally waits within its longer
 /// registration budget. An error reports no decision, so Claude's own dialog remains usable.
 pub(crate) fn hook(
-    args: &[String],
+    provider: Option<&str>,
+    event: Option<&str>,
 ) -> Result<Option<serde_json::Value>, Box<dyn std::error::Error>> {
     // A caller that is no swarm agent is done before its stdin is read.
     if env::var_os("SWARM_SESSION_ID").is_none() || env::var_os("SWARM_AGENT_ID").is_none() {
@@ -177,13 +135,11 @@ pub(crate) fn hook(
     }
     let payload = read_within(std::io::stdin(), std::time::Duration::from_secs(2))
         .ok_or("swarm hook: stdin did not close within 2 s")?;
-    let Some(report) = hook_report(args, &payload, |name| env::var(name).ok())? else {
+    let Some(report) = hook_report(provider, event, &payload, |name| env::var(name).ok())? else {
         return Ok(None);
     };
     // A nested run speaks for no agent; its log once replaced a chat's own (ADR 0110).
-    if let Some(cli) = args.first()
-        && nested_run(&ancestor_commands(std::process::id()), cli)
-    {
+    if nested_run(&ancestor_commands(std::process::id()), report.provider.id()) {
         return Ok(None);
     }
     let connection = swarm::store::open(&swarm::paths::sqlite_db()?)?;
@@ -194,21 +150,12 @@ pub(crate) fn hook(
     // its hook once wrote its own log over a pi chat's log. Only the agent's own CLI speaks for it.
     // An unknown CLI lets the hook through: a chair with no agent row reads as an error here and
     // must still store its log, and a busy bus fails the writes below anyway.
-    if swarm::store::provider_of(&connection, &report.session, &report.agent)
+    if swarm::store::stored_provider_of(&connection, &report.session, &report.agent)
         .ok()
         .flatten()
-        .is_some_and(|cli| Some(&cli) != args.first())
+        .is_some_and(|cli| cli.known() != Some(report.provider))
     {
         return Ok(None);
-    }
-    // Before the writes, so a busy bus does not lose what the owner sees in the block. Claude Code
-    // and Antigravity send their own OSC 7501 reports in Rex, and a second writer flips the
-    // record's app, so only Codex, which sends none, gets reports from its hook.
-    if let (Some(state), Some(provider)) = (&report.state, args.first())
-        && provider == "codex"
-        && swarm::host::in_rex(|name| env::var(name).ok())
-    {
-        report_to_terminal(provider, state);
     }
     if let Some(log) = &report.log {
         store_log(&connection, &report.session, &report.agent, log)?;
@@ -219,8 +166,8 @@ pub(crate) fn hook(
         serde_json::from_str(&payload)?
     };
     let mut payload = payload;
-    if let [_, event] = args {
-        payload["hook_event_name"] = event.clone().into();
+    if let Some(event) = event {
+        payload["hook_event_name"] = event.into();
     }
     let stored = if let Some(state) = &report.state {
         store_state(
@@ -228,14 +175,14 @@ pub(crate) fn hook(
             &report.session,
             &report.agent,
             state,
-            "hook",
+            Source::Hook,
             unix_now()?,
         )?
     } else {
         false
     };
     // A broken handoff must not discard the state report.
-    if args.first().is_some_and(|provider| provider == "claude") {
+    if report.provider == Provider::Claude {
         swarm::permission::close_permission_requests(
             &root,
             &report.session,
@@ -245,14 +192,12 @@ pub(crate) fn hook(
         )?;
     }
     if stored {
-        if let Some(provider) = &report.usage_provider {
+        if let Some(provider) = report.usage_provider {
             // Store the state before a usage read can wait on the log or bus.
             let _ =
                 swarm::store::update_usage(&connection, &report.session, &report.agent, provider);
         }
-        if args.first().is_some_and(|provider| provider == "claude")
-            && swarm::permission::is_request(&payload)
-        {
+        if report.provider == Provider::Claude && swarm::permission::is_request(&payload) {
             return wait_for_permission(&root, &report.session, &report.agent, &payload);
         }
     }
@@ -282,34 +227,33 @@ pub(crate) fn store_state(
     connection: &rusqlite::Connection,
     session: &str,
     agent: &str,
-    report: &swarm::host::HookState,
-    source: &str,
+    report: &AgentState,
+    source: Source,
     at: i64,
 ) -> Result<bool, Box<dyn std::error::Error>> {
-    // An agent the session does not hold has no row to change, so it gets no notice.
-    let Some(old) = swarm::store::set_state(
-        connection,
-        session,
-        agent,
-        report.state,
-        source,
-        report.detail.as_deref(),
-        report.kind,
-        at,
-    )?
-    else {
+    // A report for a missing agent gets no notice.
+    let Some(old) = swarm::store::set_state(connection, session, agent, report, source, at)? else {
         return Ok(false);
     };
-
-    let busy = matches!(old.as_deref(), Some("working" | "blocked"));
-    if report.state == "blocked" && old.as_deref() != Some("blocked") {
-        notice_blocked(connection, session, agent, report.kind)?;
-    }
-    if report.state == "done" && busy && !report.stopped_by_owner {
-        notice_chair_done(connection, session, agent, report.reply.as_deref(), at)?;
-    }
-    if report.state == "error" && busy {
-        notice_failed(connection, session, agent, report.detail.as_deref())?;
+    let busy = old.as_ref().is_some_and(AgentState::busy);
+    match report {
+        AgentState::Waiting { kind, .. } if !matches!(old, Some(AgentState::Waiting { .. })) => {
+            notice_blocked(connection, session, agent, *kind)?;
+        }
+        AgentState::Done {
+            reply,
+            by_owner: false,
+        } if busy => {
+            notice_chair_done(connection, session, agent, reply.as_deref(), at)?;
+        }
+        AgentState::Failed(detail) if busy => {
+            notice_failed(connection, session, agent, detail.as_deref())?;
+        }
+        AgentState::Working
+        | AgentState::Waiting { .. }
+        | AgentState::Done { .. }
+        | AgentState::Failed(_)
+        | AgentState::Idle => {}
     }
     Ok(true)
 }
@@ -330,10 +274,10 @@ pub(crate) fn status_feed() -> Result<(), Box<dyn std::error::Error>> {
     // CLI under `swarm pty` reports too, but its log comes from its hooks, so it looks for none.
     let mut logged = swarm::paths::sqlite_db()
         .and_then(|db| swarm::store::open(&db))
-        .and_then(|connection| swarm::store::provider_of(&connection, &session, &agent))
+        .and_then(|connection| swarm::store::stored_provider_of(&connection, &session, &agent))
         .ok()
         .flatten()
-        .is_some_and(|provider| provider != "pi");
+        .is_some_and(|provider| provider.known() != Some(Provider::Pi));
     let mut looked: Option<std::time::Instant> = None;
     let mut stdin = std::io::stdin().lock();
     let mut chunk = [0; 8192];
@@ -363,7 +307,7 @@ pub(crate) fn status_feed() -> Result<(), Box<dyn std::error::Error>> {
             let Some(report) = swarm::host::program_status(&body, seen_work) else {
                 continue;
             };
-            seen_work |= report.state == "working";
+            seen_work |= report == AgentState::Working;
             let stored = swarm::paths::sqlite_db()
                 .and_then(|db| swarm::store::open(&db))
                 .and_then(|connection| {
@@ -372,7 +316,14 @@ pub(crate) fn status_feed() -> Result<(), Box<dyn std::error::Error>> {
                         store_log(&connection, &session, &agent, &path)?;
                         logged = true;
                     }
-                    store_state(&connection, &session, &agent, &report, "hook", unix_now()?)
+                    store_state(
+                        &connection,
+                        &session,
+                        &agent,
+                        &report,
+                        Source::Hook,
+                        unix_now()?,
+                    )
                 });
             // The feed must keep reading, or the pane's output backs up; a lost report is the
             // smaller harm, and the next one corrects it.

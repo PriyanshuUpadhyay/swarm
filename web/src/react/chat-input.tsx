@@ -1,7 +1,8 @@
 import { TriangleAlertIcon } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { RunChip, useRunState } from "./run-chip";
-import type { App, Banner, Composer } from "../core/app";
+import type { App } from "../core/app";
+import type { Banner, Composer } from "../core/app-types";
 import { savedCarry, type AgentInput } from "../core/composer";
 import { Button } from "../components/ui/button";
 import { BackgroundLine } from "./background-line";
@@ -24,7 +25,7 @@ export function ChatInput({ app, composer }: { app: App; composer: Composer }) {
     // Sample before disabling the textarea can move focus. This decision belongs to this prompt.
     const focused = document.activeElement;
     const own = focused?.matches('[data-testid="composer"]') && root.current?.contains(focused);
-    const hasDraft = !!app.draft(id).trim();
+    const hasDraft = !!app.composing.draft(id).trim();
     setArrival({ chat: id, prompt: promptId, activeDraft: !!own && hasDraft });
     if (!hasDraft && (own || (!agent.who && (!focused || focused === document.body)))) {
       const card = root.current?.querySelector<HTMLElement>('[data-testid="prompt-card"]');
@@ -61,7 +62,7 @@ function EndedControls({ app, sessionId, chair }: { app: App; sessionId: string;
   const run = state.endedRun?.[sessionId];
   const busy = state.resuming?.[sessionId] === true;
   const canResume = chair.resumable || chair.provider !== null;
-  const saved = savedCarry(app.view.tree?.prefs);
+  const saved = savedCarry(app.state.tree?.prefs);
   const carry = app.life.endedRunCarry(sessionId, run?.provider ?? chair.provider);
   const label = saved === "summary" && carry === "file" ? "Resume with File" : "Resume";
 
@@ -88,7 +89,7 @@ function ChatBanner({ app, sessionId, banner }: { app: App; sessionId: string; b
       <span className="min-w-0 flex-1 self-center font-mono text-sm leading-[18px] break-words whitespace-pre-wrap">{banner.text}</span>
       {failed && <>
         <Button variant="outline" size="sm" onClick={banner.retry}>Retry</Button>
-        <Button variant="ghost" size="sm" onClick={() => app.dismissBanner(sessionId)}>Dismiss</Button>
+        <Button variant="ghost" size="sm" onClick={() => app.composing.dismissBanner(sessionId)}>Dismiss</Button>
       </>}
     </div>
   );

@@ -19,18 +19,12 @@ pub struct Adapter {
     /// Brings the owner to `$SWARM_PANE` in the host (`swarm focus`).
     pub focus: Option<String>,
     pub interrupt: Option<String>,
-    /// Prints a pane's visible rows, or Herdr's JSON for the agent in it (ADR 0021).
+    /// Prints a pane's visible rows (ADR 0021).
     pub screen: Option<String>,
     /// Sends one key name, such as `2`, `Down`, or `Enter`, to a pane (`swarm answer`).
     pub key: Option<String>,
     /// Prints the pid of the host client, for window activation after focus.
     pub client: Option<String>,
-    /// Opens a pane whose program is `$SWARM_COMMAND`, the launch line `spawn` would ring, and
-    /// prints its id. With it, `launch` does not ring the line into a shell.
-    pub run_line: Option<String>,
-    /// Prints the root program-status record of the agent in `$SWARM_PANE` as one OSC 7501 body
-    /// with `:at=<unix seconds>`, the record's own time, or nothing when it reported none.
-    pub status: Option<String>,
 }
 
 /// The adapters this binary carries, which are the ones it is tested against.
@@ -40,13 +34,16 @@ pub struct Adapter {
 /// pane id reached the repository and never reached the machine: `agent add` recorded no pane and
 /// every `type` answered `no pane recorded`. A deployed file is an edit now, and it overrides only
 /// the verbs it names, so one edited verb cannot hold back a fix to any other. See `load`.
-pub const SHIPPED: [(&str, &str); 5] = [
+pub const SHIPPED: [(&str, &str); 2] = [
     ("tmux", include_str!("../adapters/tmux.conf")),
     ("tmux-swarm", include_str!("../adapters/tmux-swarm.conf")),
-    ("herdr", include_str!("../adapters/herdr.conf")),
-    ("superset", include_str!("../adapters/superset.conf")),
-    ("rex", include_str!("../adapters/rex.conf")),
 ];
+
+/// Whether this binary ships the adapter or the machine has a file for it. A session stored with any
+/// other adapter, such as one swarm no longer has, keeps its history and lists as ended.
+pub fn exists(root: &std::path::Path, name: &str) -> bool {
+    shipped(name).is_some() || root.join("adapters").join(format!("{name}.conf")).is_file()
+}
 
 pub fn shipped(name: &str) -> Option<&'static str> {
     SHIPPED
@@ -112,8 +109,6 @@ fn build(name: &str, mut verbs: Verbs) -> Result<Adapter, Box<dyn std::error::Er
         screen: verbs.remove("screen"),
         key: verbs.remove("key"),
         client: verbs.remove("client"),
-        run_line: verbs.remove("run"),
-        status: verbs.remove("status"),
     };
     if let Some(key) = verbs.keys().next() {
         return Err(format!("adapter {name}: unknown key {key}").into());
@@ -132,17 +127,6 @@ pub fn load(root: &std::path::Path, name: &str) -> Result<Adapter, Box<dyn std::
         (Some(base), Ok(text)) => {
             let mut merged = verbs(name, base)?;
             let deployed = verbs(name, &text)?;
-            // `run` stands in for the shipped `spawn` and needs the shipped `list`, which leaves an
-            // ended pane out. A machine's own `spawn` or `list` stays in force unless its file
-            // names `run` too.
-            let changed = |verb: &str| {
-                deployed
-                    .get(verb)
-                    .is_some_and(|line| merged.get(verb) != Some(line))
-            };
-            if (changed("spawn") || changed("list")) && !deployed.contains_key("run") {
-                merged.remove("run");
-            }
             merged.extend(deployed);
             build(name, merged)
         }
@@ -159,7 +143,7 @@ mod tests {
     /// Long enough that only a hung verb meets it, however slowly a loaded machine starts one.
     const LONG: std::time::Duration = std::time::Duration::from_secs(30);
 
-    const FULL: &str = "# herdr\nself = printf '%s' \"$HERDR_PANE_ID\"\nspawn = herdr pane split\nring = herdr pane send-text\nlist = herdr pane list\nclose = herdr pane close\ncapture = herdr pane read\n";
+    const FULL: &str = "# test adapter\nself = printf current\nspawn = printf spawned\nring = printf typed\nlist = printf panes\nclose = true\ncapture = printf rows\n";
 
     #[test]
     fn audit_regression_unreadable_override_does_not_load_shipped_adapter() {
@@ -177,23 +161,23 @@ mod tests {
 
     #[test]
     fn parses_verbs_and_rejects_missing_or_unknown() {
-        let adapter = parse("herdr", FULL).unwrap();
-        assert_eq!(adapter.ring, "herdr pane send-text");
-        assert_eq!(adapter.name, "herdr");
+        let adapter = parse("fake", FULL).unwrap();
+        assert_eq!(adapter.ring, "printf typed");
+        assert_eq!(adapter.name, "fake");
         assert_eq!(adapter.attach, None);
         assert_eq!(adapter.interrupt, None);
         let missing = parse(
-            "herdr",
+            "fake",
             "spawn = a\nring = b\nlist = c\nclose = d\ncapture = e\n",
         )
         .unwrap_err()
         .to_string();
         assert!(missing.contains("self"), "{missing}");
-        let unknown = parse("herdr", &format!("{FULL}dance = d\n"))
+        let unknown = parse("fake", &format!("{FULL}dance = d\n"))
             .unwrap_err()
             .to_string();
         assert!(unknown.contains("dance"), "{unknown}");
-        assert!(parse("herdr", "spawn\n").is_err());
+        assert!(parse("fake", "spawn\n").is_err());
     }
 
     #[test]
@@ -204,37 +188,12 @@ mod tests {
         assert!(parse("fake", FULL).unwrap().attach(&[]).is_err());
     }
 
-    /// The shipped adapters keep the verbs their host supports and no others.
     #[test]
     fn each_shipped_adapter_has_the_verbs_its_host_supports() {
-        let herdr = parse("herdr", shipped("herdr").unwrap()).unwrap();
-        assert!(herdr.attach.is_some());
-        let superset = parse("superset", shipped("superset").unwrap()).unwrap();
-        assert!(
-            superset.attach.is_none() && superset.interrupt.is_none() && superset.key.is_none()
-        );
-        assert!(superset.screen.is_some());
-        assert!(superset.caller.contains("SUPERSET_TERMINAL_ID"));
-        let rex = parse("rex", shipped("rex").unwrap()).unwrap();
-        assert!(rex.attach.is_none() && rex.interrupt.is_some() && rex.key.is_some());
-        assert!(rex.screen.is_some() && rex.status.is_some());
-        assert!(rex.caller.contains("REX_BLOCK"));
-    }
-
-    #[test]
-    fn the_status_verb_is_optional_and_no_record_is_none() {
-        let status = |line: &str| {
-            parse("fake", &format!("{FULL}status = {line}\n"))
-                .unwrap()
-                .status(&[("pane", "%3")], LONG)
-        };
-        assert_eq!(
-            status("printf 'state=working:at=7 %s' \"$SWARM_PANE\"").as_deref(),
-            Some("state=working:at=7 %3")
-        );
-        assert_eq!(status("true"), None);
-        assert_eq!(status("printf 'state=done:at=7'; exit 1"), None);
-        assert_eq!(parse("fake", FULL).unwrap().status(&[], LONG), None);
+        let owned = parse("tmux", shipped("tmux").unwrap()).unwrap();
+        assert!(owned.focus.is_some() && owned.client.is_some());
+        let app = parse("tmux-swarm", shipped("tmux-swarm").unwrap()).unwrap();
+        assert!(app.attach.is_some() && app.key.is_some() && app.screen.is_some());
     }
 
     #[test]
@@ -292,60 +251,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&adapters).unwrap();
 
-        let base = parse("herdr", shipped("herdr").unwrap()).unwrap();
-        assert_eq!(load(&root, "herdr").unwrap().caller, base.caller);
+        let base = parse("tmux-swarm", shipped("tmux-swarm").unwrap()).unwrap();
+        assert_eq!(load(&root, "tmux-swarm").unwrap().caller, base.caller);
 
-        std::fs::write(adapters.join("herdr.conf"), "spawn = python3 split.py\n").unwrap();
-        let merged = load(&root, "herdr").unwrap();
+        std::fs::write(
+            adapters.join("tmux-swarm.conf"),
+            "spawn = python3 split.py\n",
+        )
+        .unwrap();
+        let merged = load(&root, "tmux-swarm").unwrap();
         assert_eq!(merged.spawn, "python3 split.py");
         assert_eq!(merged.caller, base.caller);
         assert_eq!(
-            overrides("herdr", "spawn = python3 split.py\n").unwrap(),
+            overrides("tmux-swarm", "spawn = python3 split.py\n").unwrap(),
             ["spawn"]
         );
         assert!(
-            overrides("herdr", shipped("herdr").unwrap())
+            overrides("tmux-swarm", shipped("tmux-swarm").unwrap())
                 .unwrap()
                 .is_empty()
         );
 
         std::fs::write(adapters.join("own.conf"), FULL).unwrap();
-        assert_eq!(load(&root, "own").unwrap().ring, "herdr pane send-text");
+        assert_eq!(load(&root, "own").unwrap().ring, "printf typed");
         assert!(
             load(&root, "missing")
                 .unwrap_err()
                 .to_string()
                 .contains("missing.conf")
-        );
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// `run` stands in for `spawn` and needs the shipped `list`, so a machine's own `spawn` or
-    /// `list` stays in force: the shipped `run` drops out unless the file names `run` too.
-    #[test]
-    fn a_deployed_spawn_turns_off_the_shipped_run() {
-        let root = std::env::temp_dir().join(format!("swarm-adapter-run-{}", std::process::id()));
-        let adapters = root.join("adapters");
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&adapters).unwrap();
-        assert!(load(&root, "rex").unwrap().run_line.is_some());
-        std::fs::write(adapters.join("rex.conf"), "spawn = own-split\n").unwrap();
-        let edited = load(&root, "rex").unwrap();
-        assert_eq!(edited.spawn, "own-split");
-        assert_eq!(edited.run_line, None);
-        std::fs::write(adapters.join("rex.conf"), "list = own-list\n").unwrap();
-        assert_eq!(load(&root, "rex").unwrap().run_line, None);
-        // A full copy of the shipped file changes nothing, so it keeps the shipped `run`.
-        std::fs::write(adapters.join("rex.conf"), shipped("rex").unwrap()).unwrap();
-        assert!(load(&root, "rex").unwrap().run_line.is_some());
-        std::fs::write(
-            adapters.join("rex.conf"),
-            "spawn = own-split\nrun = own-run\n",
-        )
-        .unwrap();
-        assert_eq!(
-            load(&root, "rex").unwrap().run_line.as_deref(),
-            Some("own-run")
         );
         let _ = std::fs::remove_dir_all(&root);
     }

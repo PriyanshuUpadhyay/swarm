@@ -1,7 +1,12 @@
+mod common;
+
+use common::{
+    Home,
+    cli::{json, swarm_command, tool},
+};
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output};
 
 #[path = "claude_usage/expiry.rs"]
@@ -9,16 +14,8 @@ mod expiry;
 
 const TOKEN: &str = "fake-secret-token-keep-private";
 
-fn tool(home: &Path, name: &str, body: &str) {
-    let path = home.join(name);
-    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-}
-
-fn fixture(name: &str) -> PathBuf {
-    let home =
-        std::env::temp_dir().join(format!("swarm-claude-usage-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&home);
+fn fixture(name: &str) -> Home {
+    let home = Home::new(name);
     std::fs::create_dir_all(home.join(".swarm")).unwrap();
     std::fs::write(
         home.join(".curlrc"),
@@ -49,18 +46,14 @@ fn run(home: &Path, url: &str, args: &[&str]) -> Output {
 }
 
 fn command(home: &Path, url: &str, args: &[&str]) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_swarm"));
+    let mut command = swarm_command(home, args);
     command
-        .env_clear()
-        .env("HOME", home)
-        .env("SWARM_HOME", home)
         .env("USER", "test-owner")
-        .env("SWARM_CLAUDE_CMD", home.join("claude"))
-        .env("SWARM_SECURITY_CMD", home.join("security"))
-        .env("SWARM_CURL_CMD", home.join("curl"))
+        .env("SWARM_CLAUDE_CMD", home.join("bin/claude"))
+        .env("SWARM_SECURITY_CMD", home.join("bin/security"))
+        .env("SWARM_CURL_CMD", home.join("bin/curl"))
         .env("SWARM_CLAUDE_USAGE_URL", url)
-        .env("PATH", "/usr/bin:/bin")
-        .args(args);
+        .env("PATH", "/usr/bin:/bin");
     command
 }
 
@@ -88,17 +81,6 @@ fn server(status: &str, headers: &str, body: &str) -> (String, std::thread::Join
     (url, handle)
 }
 
-fn usage(output: &Output) -> serde_json::Value {
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(!String::from_utf8_lossy(&output.stdout).contains(TOKEN));
-    assert!(!String::from_utf8_lossy(&output.stderr).contains(TOKEN));
-    serde_json::from_slice(&output.stdout).unwrap()
-}
-
 #[test]
 fn redirects_are_not_followed() {
     let home = fixture("redirect");
@@ -112,7 +94,7 @@ fn redirects_are_not_followed() {
         ),
         TOKEN,
     );
-    let value = usage(&run(
+    let value = json(run(
         &home,
         &url,
         &["usage", "--refresh", "--provider", "claude", "--json"],
@@ -126,49 +108,14 @@ fn redirects_are_not_followed() {
 }
 
 #[test]
-fn a_usage_read_does_not_read_the_roles_config() {
+fn usage_works_without_a_valid_profiles_file() {
     let home = fixture("no-roles-read");
-    let roles = home.join(".config/agent-routing/roles.json");
-    std::fs::create_dir_all(roles.parent().unwrap()).unwrap();
-    std::fs::write(
-        &roles,
-        r#"{"routes":{"chat":["claude-opus"]},"runners":{"claude-opus":{"provider":"claude","model":"opus","effort":"high"}}}"#,
-    )
-    .unwrap();
     let profiles = home.join(".swarm/profiles.json");
+    std::fs::write(home.join(".swarm/swarm-home"), "swarm\n").unwrap();
+    std::fs::write(&profiles, "not JSON").unwrap();
+
     let output = run(&home, "http://127.0.0.1:9/unused", &["usage", "--json"]);
-    usage(&output);
-    assert!(!profiles.exists());
-    // The listing reads it: a real import.
-    let listing = run(
-        &home,
-        "http://127.0.0.1:9/unused",
-        &["accounts", "--provider", "claude", "--json"],
-    );
-    assert!(listing.status.success());
-    assert!(profiles.exists());
-    // A config newer than the import: only a reader of it says so.
-    std::fs::File::options()
-        .write(true)
-        .open(&roles)
-        .unwrap()
-        .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(10))
-        .unwrap();
-    for args in [
-        &["usage", "--json"][..],
-        &["usage", "--refresh", "--provider", "claude", "--json"][..],
-    ] {
-        let output = run(&home, "http://127.0.0.1:9/unused", args);
-        assert!(
-            !String::from_utf8_lossy(&output.stderr).contains("changed after import"),
-            "{args:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-    let listing = run(
-        &home,
-        "http://127.0.0.1:9/unused",
-        &["accounts", "--provider", "claude", "--json"],
-    );
-    assert!(String::from_utf8_lossy(&listing.stderr).contains("changed after import"));
+
+    json(&output);
+    assert_eq!(std::fs::read_to_string(profiles).unwrap(), "not JSON");
 }

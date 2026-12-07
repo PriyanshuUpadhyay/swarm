@@ -10,7 +10,7 @@ pub(super) const UI_PORT: u16 = 4747;
 /// token, else start one in the background and wait until it answers. Then open the page and start
 /// the usage HUD when it is not running. `--foreground` serves in this process until Ctrl-C, and
 /// `stop` stops the recorded server.
-pub fn ui(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+pub fn ui(args: crate::UiArgs) -> Result<(), Box<dyn std::error::Error>> {
     open_ui(args, None)
 }
 
@@ -24,7 +24,7 @@ pub fn open_chat(session: &str) -> Result<(), Box<dyn std::error::Error>> {
     if !cfg!(target_os = "macos") {
         return Err("swarm: only macOS opens the app on a click".into());
     }
-    open_ui(&[], Some(session))
+    open_ui(crate::UiArgs::default(), Some(session))
 }
 
 /// A session id that may go into a URL path and a `show` frame as it is: the chair id's shape.
@@ -40,25 +40,25 @@ pub(super) fn chat_url(url: &str, session: &str) -> String {
     }
 }
 
-fn open_ui(args: &[String], chat: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
+fn open_ui(args: crate::UiArgs, chat: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
     let root = swarm::paths::root_dir()?;
     let record = root.join("ui-url");
-    if args.first().map(String::as_str) == Some("stop") {
-        if args.len() > 1 {
-            return Err("usage: swarm ui stop".into());
-        }
+    if matches!(args.command, Some(crate::UiCommand::Stop)) {
         return stop_ui(&record);
     }
-    let foreground = args.first().map(String::as_str) == Some("--foreground");
-    let rest = if foreground { &args[1..] } else { args };
-    let (port, assets, dev_origin) = options(rest)?;
+    let assets = args
+        .server
+        .assets
+        .as_ref()
+        .map(std::fs::canonicalize)
+        .transpose()?;
     if assets.is_none() && WEB_ASSETS.is_empty() {
         return Err("swarm ui: this build has no web UI; run `pnpm --dir web build` and rebuild, or pass --assets DIR".into());
     }
     let started = std::time::Instant::now();
-    let running = recorded(&record).filter(|(url, ..)| answers(url));
+    let running = running_ui(&record);
     let probe_ms = started.elapsed().as_millis();
-    if foreground {
+    if args.foreground {
         if let Some((url, ..)) = running {
             return Err(format!(
                 "swarm ui: a server of this home already runs at {}; run `swarm ui stop` first",
@@ -66,16 +66,21 @@ fn open_ui(args: &[String], chat: Option<&str>) -> Result<(), Box<dyn std::error
             )
             .into());
         }
-        return start(port.unwrap_or(UI_PORT), assets, dev_origin, Some(record));
+        return start(
+            args.server.port.unwrap_or(UI_PORT),
+            assets,
+            args.server.dev_origin,
+            Some(record),
+        );
     }
     let (url, spawned) = match running {
         Some((url, _, build)) if build.as_deref() == Some(BUILD) => (url, false),
         // A server of another build, such as one whose files an upgrade removed, gives way.
         Some(_) => {
             stop_ui(&record)?;
-            (spawn_ui(&root, &record, rest)?, true)
+            (spawn_ui(&root, &record, &args.server)?, true)
         }
-        None => (spawn_ui(&root, &record, rest)?, true),
+        None => (spawn_ui(&root, &record, &args.server)?, true),
     };
     // The URL holds the token, so a notice click, which any caller can run, does not print it.
     if chat.is_none() {
@@ -169,11 +174,14 @@ pub(super) const BUILD: &str = concat!(env!("CARGO_PKG_VERSION"), " ", env!("SWA
 /// The URL, server pid, and server build in `record`: the first line, the second, and the third.
 pub(super) fn recorded(record: &Path) -> Option<(String, Option<i32>, Option<String>)> {
     let text = std::fs::read_to_string(record).ok()?;
-    let mut lines = text.lines();
-    let url = lines.next()?.trim().to_string();
-    let pid = lines.next().and_then(|line| line.trim().parse().ok());
-    let build = lines.next().map(|line| line.trim().to_string());
-    Some((url, pid, build))
+    let mut lines = text.lines().map(str::trim);
+    let url = lines.next()?.to_owned();
+    let pid = lines.next().and_then(|line| line.parse().ok());
+    Some((url, pid, lines.next().map(str::to_owned)))
+}
+
+fn running_ui(record: &Path) -> Option<(String, Option<i32>, Option<String>)> {
+    recorded(record).filter(|(url, ..)| answers(url))
 }
 
 /// The doctor's row for the `swarm ui` server of this home: whether it runs, and with this build.
@@ -181,7 +189,7 @@ pub fn ui_state() -> (&'static str, String) {
     let Ok(root) = swarm::paths::root_dir() else {
         return ("broken", "No swarm home".into());
     };
-    match recorded(&root.join("ui-url")).filter(|(url, ..)| answers(url)) {
+    match running_ui(&root.join("ui-url")) {
         None => (
             "ok",
             "No `swarm ui` server is recorded; `swarm ui` starts one".into(),
@@ -202,71 +210,39 @@ pub(super) fn page_base(url: &str) -> &str {
     url.split_once('#').map_or(url, |(base, _)| base)
 }
 
-/// `path` opened to append, readable by the owner only, because a server prints its URL there,
-/// and the `swarm ui` URL holds the token. `mode` applies only to a new file, so an older log is
-/// narrowed too.
-pub(super) fn owner_log(path: &Path) -> std::io::Result<std::fs::File> {
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    const OWNER_ONLY: u32 = 0o600;
-    let log = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(OWNER_ONLY)
-        .open(path)?;
-    log.set_permissions(std::fs::Permissions::from_mode(OWNER_ONLY))?;
-    Ok(log)
-}
-
 /// Start `swarm ui --foreground` with `args` as a background process whose output goes to
 /// `<root>/ui.log`, and wait until the URL that it records answers.
 pub(super) fn spawn_ui(
     root: &Path,
     record: &Path,
-    args: &[String],
+    args: &crate::ServerArgs,
 ) -> Result<String, Box<dyn std::error::Error>> {
-    use std::os::unix::process::CommandExt;
-    let log_path = root.join("ui.log");
-    let log = owner_log(&log_path)?;
-    let _ = std::fs::remove_file(record);
-    let mut child = std::process::Command::new(std::env::current_exe()?)
-        .arg("ui")
-        .arg("--foreground")
-        .args(args)
-        .env_remove(RELOAD_ONLY)
-        .stdin(std::process::Stdio::null())
-        .stdout(log.try_clone()?)
-        .stderr(log)
-        // Its own process group, so a Ctrl-C in this terminal does not stop it.
-        .process_group(0)
-        .spawn()?;
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
-    while std::time::Instant::now() < deadline {
-        if child.try_wait()?.is_some() {
-            let log = std::fs::read_to_string(&log_path).unwrap_or_default();
-            let last = log.lines().last().unwrap_or("no output");
-            return Err(format!("{last} (log: {})", log_path.display()).into());
-        }
-        if let Some((url, ..)) = recorded(record).filter(|(url, ..)| answers(url)) {
-            return Ok(url);
-        }
-        std::thread::sleep(Duration::from_millis(100));
+    let mut command = std::process::Command::new(std::env::current_exe()?);
+    command.args(["ui", "--foreground"]);
+    if let Some(port) = args.port {
+        command.args(["--port", &port.to_string()]);
     }
-    Err(format!(
-        "swarm ui: the server did not answer within 15 s; see {}",
-        log_path.display()
+    if let Some(assets) = &args.assets {
+        command.arg("--assets").arg(assets);
+    }
+    if let Some(origin) = &args.dev_origin {
+        command.args(["--dev-origin", origin]);
+    }
+    spawn_daemon(
+        command.env_remove(RELOAD_ONLY),
+        record,
+        &root.join("ui.log"),
+        None,
+        "no output",
+        "swarm ui: the server did not answer within 15 s",
+        || running_ui(record).map(|(url, ..)| url),
     )
-    .into())
-}
-
-unsafe extern "C" {
-    fn kill(pid: i32, signal: i32) -> i32;
 }
 
 /// `swarm ui stop`: stop the recorded server only while it still answers with its token, so a pid
 /// that the system gave to another process since is never signalled.
 pub(super) fn stop_ui(record: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    const SIGTERM: i32 = 15;
-    let Some((url, Some(pid), _)) = recorded(record).filter(|(url, ..)| answers(url)) else {
+    let Some((url, Some(pid), _)) = running_ui(record) else {
         let _ = std::fs::remove_file(record);
         if let Some(root) = record.parent() {
             crate::cli::spawn_trust_cleanup(root, "ui-exit");
@@ -274,20 +250,10 @@ pub(super) fn stop_ui(record: &Path) -> Result<(), Box<dyn std::error::Error>> {
         println!("swarm ui: no server of this home is running");
         return Ok(());
     };
-    // SAFETY: kill has no memory preconditions; a gone pid only returns an error.
-    if unsafe { kill(pid, SIGTERM) } != 0 {
-        return Err(format!(
-            "swarm ui: could not stop pid {pid}: {}",
-            std::io::Error::last_os_error()
-        )
-        .into());
-    }
+    stop_pid(pid, "swarm ui")?;
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while answers(&url) {
-        if std::time::Instant::now() >= deadline {
-            return Err(format!("swarm ui: pid {pid} still answers after 5 s").into());
-        }
-        std::thread::sleep(Duration::from_millis(100));
+    if !wait_stopped(deadline, || !answers(&url)) {
+        return Err(format!("swarm ui: pid {pid} still answers after 5 s").into());
     }
     let _ = std::fs::remove_file(record);
     if let Some(root) = record.parent() {

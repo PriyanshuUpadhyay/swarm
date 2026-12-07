@@ -85,7 +85,7 @@ impl LaunchTrust<'_> {
     /// `trust-pending <provider> <dir>` line, each diff, and the command that approves it.
     pub(crate) fn run(
         &self,
-        provider: &str,
+        provider: Provider,
         dir: &std::path::Path,
         files: &[std::path::PathBuf],
         plan: fn(&std::path::Path, &std::path::Path) -> Result<swarm::managed::FilePlan, String>,
@@ -105,7 +105,7 @@ impl LaunchTrust<'_> {
                     "swarm: no consent for folder trust, so swarm wrote nothing; the pane asks instead."
                 );
                 // A Claude seat runs in cwd only when it resumes (`claude_child`).
-                let resume = if provider == "claude" && dir == self.cwd {
+                let resume = if provider == Provider::Claude && dir == self.cwd {
                     " --resume"
                 } else {
                     ""

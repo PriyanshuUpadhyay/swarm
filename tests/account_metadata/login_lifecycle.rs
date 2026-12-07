@@ -96,26 +96,20 @@ fn login_for_a_name_with_an_older_home_reuses_that_home() {
     assert!(!home.join(".swarm/accounts/codex/work").exists());
 }
 
-/// A profile that swarm finds by reference keeps its home when the owner logs in to its name.
-/// A new empty home would hide the profile that is signed in.
+/// A native home found by name is not adopted when no registration exists.
 #[test]
-fn login_for_a_found_profile_reuses_its_home_and_does_not_hide_it() {
+fn login_creates_a_private_home_instead_of_adopting_an_unregistered_native_home() {
     let home = fixture("work-found-profile");
     let found = home.join(".claude/.profiles/work");
     std::fs::create_dir_all(&found).unwrap();
+
     json(run(&home, &login("claude", "work", &revision(&home))));
+
+    let account_home = home.join(".swarm/accounts/claude/work");
     let exec = std::fs::read_to_string(home.join("login-exec")).unwrap();
-    assert_eq!(exec.lines().nth(1), Some(found.to_str().unwrap()), "{exec}");
-    assert!(!home.join(".swarm/accounts/claude/work").exists());
-    let list = json(run(&home, &["accounts", "--provider", "claude", "--json"]));
-    let work: Vec<_> = list["accounts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|account| account["name"] == "work")
-        .collect();
-    assert_eq!(work.len(), 1, "{list}");
-    assert_eq!(work[0]["home"], found.to_str().unwrap());
+    assert_eq!(exec.lines().nth(1), account_home.to_str(), "{exec}");
+    assert!(account_home.is_dir());
+    assert!(found.is_dir());
 }
 
 /// A second login for a registered name makes its folder again, with the private mode.

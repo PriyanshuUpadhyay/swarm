@@ -109,10 +109,14 @@ fn a_thought_inside_a_fold_hides_the_live_thought() {
         swarm::view::transcript::Row::new(kind, text.to_owned(), "fixture".into())
     };
     let mut fold = row(RowKind::Fold, "1 command");
-    fold.steps = vec![
-        row(RowKind::Thought, thinking),
-        row(RowKind::ToolUse, "python3 check.py"),
-    ];
+    fold.body = swarm::view::transcript::RowBody::Fold {
+        fold: None,
+        default_open: false,
+        steps: vec![
+            row(RowKind::Thought, thinking),
+            row(RowKind::ToolUse, "python3 check.py"),
+        ],
+    };
     rows.prepare(vec![row(RowKind::User, "review it"), fold]);
     let mut shown = swarm::view::transcript::live_shown::LiveShown::default();
     let frame = shown
@@ -134,11 +138,18 @@ fn codex_batches_without_joins_keep_the_prepared_tail() {
     rows.ingest(
         1,
         2,
-        &[json!({"type":"agent_thought_part","text":"Read the code"})],
+        &[
+            serde_json::from_value(json!({"type":"agent_thought_part","text":"Read the code"}))
+                .unwrap(),
+        ],
     );
     rows.delta();
 
-    rows.ingest(2, 3, &[json!({"type":"usage"})]);
+    rows.ingest(
+        2,
+        3,
+        &[serde_json::from_value(json!({"type":"usage"})).unwrap()],
+    );
     assert_eq!(rows.tail(1).unwrap()[0].text, "Read the code");
     rows.delta();
     assert_eq!(rows.rows(), rows.rows_full());
@@ -148,7 +159,7 @@ fn codex_batches_without_joins_keep_the_prepared_tail() {
 fn a_codex_result_after_its_mirror_call_keeps_live_rows_equal_to_full_rows() {
     let session = |mut event: Value| {
         event["meta"]["session_id"] = json!("s");
-        event
+        serde_json::from_value(event).unwrap()
     };
     let mut rows = ReaderRows::empty(1, true);
     rows.ingest(1, 2, &[

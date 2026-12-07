@@ -35,7 +35,7 @@ async fn new_chat_route() {
         )
         .await
         .unwrap_err()
-        .0,
+        .status,
         StatusCode::FORBIDDEN
     );
     for bad in [
@@ -48,7 +48,7 @@ async fn new_chat_route() {
             call_action(&fixture, "/api/chat/new", bad)
                 .await
                 .unwrap_err()
-                .0,
+                .status,
             StatusCode::BAD_REQUEST
         );
     }
@@ -99,7 +99,7 @@ async fn an_archived_git_root_can_start_only_in_a_new_worktree() {
     )
     .await
     .unwrap_err();
-    assert_eq!(here.0, StatusCode::CONFLICT);
+    assert_eq!(here.status, StatusCode::CONFLICT);
 
     let files = menu::new_chat_files(
         State(fixture.app.clone()),
@@ -107,9 +107,9 @@ async fn an_archived_git_root_can_start_only_in_a_new_worktree() {
     )
     .await
     .unwrap_err();
-    assert_eq!(files.0, StatusCode::CONFLICT);
+    assert_eq!(files.status, StatusCode::CONFLICT);
     assert_eq!(
-        files.1.0["error"],
+        files.body.0["error"],
         "Files and commands are not listed for an archived workspace."
     );
 
@@ -185,7 +185,7 @@ printf '{"commands":[{"insert":"/swarm:plan"}],"note":null}\n'
     );
     // A folder outside the workspace tree is not read.
     assert_eq!(
-        read("/not-in-snapshot").await.unwrap_err().0,
+        read("/not-in-snapshot").await.unwrap_err().status,
         StatusCode::FORBIDDEN
     );
 }
@@ -210,7 +210,7 @@ async fn resume_chat_route_launches_the_chair_with_resume_in_its_chat() {
     );
     let unknown = json!({"session": uuid::Uuid::now_v7().to_string()});
     let refused = call_action(&fixture, "/api/chat/resume", unknown).await;
-    assert_eq!(refused.unwrap_err().0, StatusCode::NOT_FOUND);
+    assert_eq!(refused.unwrap_err().status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

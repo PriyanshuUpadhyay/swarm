@@ -27,8 +27,6 @@ pub(crate) fn init() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-pub(crate) const USAGE: &str = "usage: swarm --version | init | doctor [--json] | kit (--json | check) | import conductor [--json | --digest <digest>] [--db <path>] | setup [--json] | setup status --json | setup <all|hooks,trust,plugin,pi,hud> [--plan [--json] | --digest <digest> | --yes] [--cwd <dir>] [--consent <standing|ask>] [--resume] | hooks status --json | managed list [--json] | managed revert (<id>... | --all) [--plan [--json] | --digest <digest>] | adapter check <name> | session new <talk_mode> [--chair <claude|codex|pi>:<id>] (cwd: pwd -P) | session chair <claude|codex|pi>:<id> | session continue <new_id> <old_id> | session branch <new_id> <old_id> [<claude|pi>:<id>] | session archive <id>... | session unarchive <id>... | sessions --json [--archived] | agent add <agent_id> <role> | serve [--port N] [--assets DIR] | ui [stop | --foreground] [--port N] [--assets DIR] | pages [publish <folder> [--slug <slug>] | stop | --foreground [--port N] [--id <id>]...] | herdr-split | notify <title> [--body <text>] | hud <uninstall|restart|status> [--json] | keys [--json] | keys set <NAME> (value on stdin) | keys remove <NAME> | notices --json | notices --due | notices --inbox --json | notices seen [--through <id>] <session>... | notices <health|allow|test> --json | notices settings <notifications|focus> | host-context --provider <claude|codex|agy> | hook <claude|codex|agy> [event] | status-feed | pty [--host] -- <cmd> [args...] | pty host | pty <spawn|list|ring|interrupt|key|screen|capture|close|attach> (adapter only) | guard <claude|codex|agy> PreToolUse | task land [<name>] [--merge] [--json] | task drop [<name>] [--force] [--json] | task list [--json] | task sweep [--apply] [--json] | roles --json | roles get <role> [--provider <claude|codex|agy|pi>] | roles check --json | roles save --revision <revision> <profile-json> | roles new <name> --revision <revision> | roles rename <old> <new> --revision <revision> | roles copy <from> <to> --revision <revision> | roles delete <name> --revision <revision> | roles reset --revision <revision> | roles set-min-usage <pct> --revision <revision> | providers --json | models --provider <claude|codex|agy|pi> --json | accounts --provider <claude|codex|agy|pi> --json | accounts login --provider <claude|codex> --name <name> --revision <revision> --json [--cwd <dir>] | accounts reset --revision <revision> --json | accounts pick --provider <claude|codex> [--account <auto|menu|NAME> | --session <id> | --last [--all]] [--model <model>] --json | usage --json | usage --format openusage | working --json | usage --refresh --provider <claude|codex> --json | agents --json [--all] | messages --json [--after <seq>] | run <claude|codex> [--account [auto|menu|NAME]] [-- <args>...] | launch <agent_id> <role> [--provider <claude|codex|agy|pi>] [--model <model>] [--effort <level>] [--account <auto|name>] [--cwd <dir>] [--force] [-- <provider args>...] | launch orchestrator <role> --resume [--model <model>] [--effort <level>] [--account <auto|name>] [--cwd <dir>] | type <agent_id> | answer <agent_id> <prompt_id> (<choice> | --text) | interrupt <agent_id> | key <agent_id> <Up|C-u> | clear-box <agent_id> [--dequeue] | attach <agent_id> | focus <session_id> <agent_id> | close [--now] <agent_id>... | send <recipient> <kind> | commands <agent_id> --json | commands --provider <claude|codex|agy|pi> --json (cwd: pwd) | finish | exited | sweep [--every <secs>] | inbox | ack <seq> | board <post|answer|read|relink> ... (swarm board --help)";
-
 pub(crate) fn env_var(name: &str) -> Result<String, String> {
     env::var(name).map_err(|_| format!("swarm: {name} not set"))
 }
@@ -51,15 +49,9 @@ pub(crate) fn valid_session_id(id: &str) -> Result<String, String> {
 /// Every agent pane has one of these set. It is a guard against a model's mistake, not a trust
 /// boundary.
 pub(crate) fn in_agent_pane() -> bool {
-    [
-        "TMUX_PANE",
-        "SWARM_PTY_PANE",
-        "HERDR_PANE_ID",
-        "SUPERSET_TERMINAL_ID",
-        "REX_BLOCK",
-    ]
-    .iter()
-    .any(|name| env::var_os(name).is_some())
+    ["TMUX_PANE", "SWARM_PTY_PANE"]
+        .iter()
+        .any(|name| env::var_os(name).is_some())
 }
 
 pub(crate) fn adapter_name() -> String {
@@ -185,24 +177,31 @@ pub(crate) fn valid_chair_id(id: &str) -> bool {
 }
 
 pub(crate) fn parse_chair(value: &str) -> Result<Option<(&str, &str)>, String> {
-    let (provider, id) = value.split_once(':').ok_or_else(|| USAGE.to_string())?;
-    if !matches!(provider, "claude" | "codex" | "pi") {
-        return Err(USAGE.to_string());
+    let (provider, id) = value
+        .split_once(':')
+        .ok_or_else(|| "swarm: expected a chair as <claude|codex|pi>:<id>".to_string())?;
+    let provider = Provider::parse(provider)
+        .filter(|provider| session_env(*provider).is_some())
+        .ok_or_else(|| "swarm: expected a chair as <claude|codex|pi>:<id>".to_string())?;
+    Ok(valid_chair_id(id).then_some((provider.id(), id)))
+}
+
+fn session_env(provider: Provider) -> Option<&'static str> {
+    match provider {
+        Provider::Claude => Some("CLAUDE_CODE_SESSION_ID"),
+        Provider::Codex => Some("CODEX_THREAD_ID"),
+        Provider::Pi => Some("PI_SESSION_ID"),
+        Provider::Agy => None,
     }
-    Ok(valid_chair_id(id).then_some((provider, id)))
 }
 
 pub(crate) fn env_chair() -> Option<(String, String)> {
-    for (provider, variable) in [
-        ("claude", "CLAUDE_CODE_SESSION_ID"),
-        ("codex", "CODEX_THREAD_ID"),
-        ("pi", "PI_SESSION_ID"),
-    ] {
-        if let Ok(id) = env::var(variable) {
-            return valid_chair_id(&id).then(|| (provider.to_string(), id));
-        }
-    }
-    None
+    let (provider, id) = Provider::ALL.into_iter().find_map(|provider| {
+        env::var(session_env(provider)?)
+            .ok()
+            .map(|id| (provider, id))
+    })?;
+    valid_chair_id(&id).then(|| (provider.to_string(), id))
 }
 
 pub(crate) fn default_codex_home_with_env(
@@ -350,25 +349,14 @@ pub(crate) const USAGE_PICK_REFRESH_TIMEOUT_SECONDS: u64 = 15;
 pub(crate) const NATIVE_READ_TIMEOUT_SECONDS: u64 = 18;
 const _: () = assert!(NATIVE_READ_TIMEOUT_SECONDS < 20);
 
-/// The native usage and account read deadline. A debug build takes `SWARM_TEST_NATIVE_READ_MS`
-/// instead, so a test of a hung CLI ends in seconds, not after the full 18 s.
 pub(crate) fn native_read_deadline() -> std::time::Instant {
-    test_deadline("SWARM_TEST_NATIVE_READ_MS", NATIVE_READ_TIMEOUT_SECONDS)
+    std::time::Instant::now() + std::time::Duration::from_secs(NATIVE_READ_TIMEOUT_SECONDS)
 }
 
-/// The native login adapter deadline; a debug build takes `SWARM_TEST_LOGIN_ADAPTER_MS` instead.
 pub(crate) fn login_adapter_deadline() -> std::time::Instant {
-    test_deadline("SWARM_TEST_LOGIN_ADAPTER_MS", LOGIN_ADAPTER_TIMEOUT_SECONDS)
+    std::time::Instant::now() + std::time::Duration::from_secs(LOGIN_ADAPTER_TIMEOUT_SECONDS)
 }
 
-fn test_deadline(name: &str, seconds: u64) -> std::time::Instant {
-    let millis = env::var(name)
-        .ok()
-        .filter(|_| cfg!(debug_assertions))
-        .and_then(|millis| millis.parse().ok())
-        .unwrap_or(seconds * 1000);
-    std::time::Instant::now() + std::time::Duration::from_millis(millis)
-}
 pub(crate) const LOGIN_ADAPTER_TIMEOUT_SECONDS: u64 = 18;
 const _: () = assert!(LOGIN_ADAPTER_TIMEOUT_SECONDS < 20);
 pub(crate) const LOGIN_PANE_CLOSE_TIMEOUT_SECONDS: u64 = 1;

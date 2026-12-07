@@ -1,6 +1,6 @@
 //! Sent-message image paths use the original browser match rule without copying row text.
 use super::{Row, RowKind};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
 fn js_whitespace(character: char) -> bool {
     matches!(
@@ -62,20 +62,10 @@ pub fn image_paths(text: &str) -> Vec<String> {
     paths
 }
 
-pub fn row_images(rows: &[Row]) -> BTreeMap<String, Vec<String>> {
-    let mut images = BTreeMap::new();
-    let mut pending: Vec<_> = rows.iter().rev().collect();
-    while let Some(row) = pending.pop() {
-        pending.extend(row.steps.iter().rev());
-        if matches!(row.kind, RowKind::User | RowKind::Queued)
-            && row.shell.is_none()
-            && row.command.is_none()
-        {
-            let paths = image_paths(&row.text);
-            if !paths.is_empty() {
-                images.insert(row.id.clone(), paths);
-            }
-        }
+pub(super) fn row_images(row: &Row) -> Vec<String> {
+    if matches!(row.kind(), RowKind::User | RowKind::Queued) {
+        image_paths(&row.text)
+    } else {
+        Vec::new()
     }
-    images
 }

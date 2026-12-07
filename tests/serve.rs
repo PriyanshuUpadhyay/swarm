@@ -13,6 +13,7 @@ use std::{
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
+use swarm::{message::TalkMode, providers::Provider};
 
 struct Server {
     child: Child,
@@ -69,7 +70,7 @@ impl Server {
         let connection = swarm::store::open(&root.join("swarm.db")).unwrap();
         let session = swarm::store::create_session(
             &connection,
-            "lane",
+            TalkMode::Lane,
             &source,
             Some(("claude", "synthetic")),
             Some("tmux-swarm"),
@@ -77,7 +78,7 @@ impl Server {
         .unwrap();
         swarm::store::set_chair_log(&connection, &session, &log).unwrap();
         swarm::store::add_agent(&connection, &session, "worker", "chat").unwrap();
-        swarm::store::set_provider(&connection, &session, "worker", "claude").unwrap();
+        swarm::store::set_provider(&connection, &session, "worker", Provider::Claude).unwrap();
         swarm::store::set_log(&connection, &session, "worker", &log).unwrap();
         swarm::store::add_notice(
             &connection,
@@ -113,8 +114,11 @@ key = printf 'key %s %s\n' "$SWARM_PANE" "$SWARM_KEY" >> "$HOME/actions"
             fs::write(root.join("adapters/fixture.conf"), adapter).unwrap();
             fs::write(root.join("adapters/tmux-swarm.conf"), adapter).unwrap();
             fs::write(root.join("consent.json"), r#"{"trust":"standing"}"#).unwrap();
-            fs::create_dir_all(home.join(".config/agent-routing")).unwrap();
-            fs::write(home.join(".config/agent-routing/roles.json"), r#"{"routes":{"chat":["fixture"]},"runners":{"fixture":{"provider":"agy","model":"flash"}}}"#).unwrap();
+            fs::write(
+                root.join("profiles.json"),
+                r#"{"version":1,"profiles":[{"name":"chat","runners":[{"provider":"agy","model":"flash","effort":"medium"}]}]}"#,
+            )
+            .unwrap();
             use std::os::unix::fs::PermissionsExt;
             fs::write(bin.join("agy"), "#!/bin/sh\nexit 0\n").unwrap();
             fs::set_permissions(bin.join("agy"), fs::Permissions::from_mode(0o755)).unwrap();
@@ -162,7 +166,6 @@ key = printf 'key %s %s\n' "$SWARM_PANE" "$SWARM_KEY" >> "$HOME/actions"
             )
             // Serve must remove inherited host identity before an owner key/answer call.
             .env("TMUX_PANE", "inherited-pane")
-            .env("HERDR_PANE_ID", "inherited-pane")
             .env("SWARM_SESSION_ID", "inherited-session")
             .env("SWARM_AGENT_ID", "inherited-worker")
             .args(["serve", "--port", "0", "--assets"])

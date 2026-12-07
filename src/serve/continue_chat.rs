@@ -1,6 +1,7 @@
 //! Server continue chat.
 
 use super::*;
+use swarm::providers::{Provider, StoredProvider};
 
 mod carry;
 use carry::prepare_carry;
@@ -9,7 +10,7 @@ use carry::prepare_carry;
 #[serde(deny_unknown_fields)]
 pub(super) struct ContinueChat {
     pub(super) old_session: String,
-    pub(super) provider: String,
+    pub(super) provider: StoredProvider,
     pub(super) model: Option<String>,
     pub(super) account: Option<String>,
     /// Absent keeps the profile's effort for that CLI.
@@ -41,7 +42,7 @@ pub(super) struct HandoffRun {
     pub(super) cancel: watch::Sender<bool>,
 }
 pub(super) fn register_continue(app: &App, body: &ContinueChat) -> Result<(), ApiError> {
-    if swarm::providers::Provider::parse(&body.provider).is_none() {
+    if body.provider.known().is_none() {
         return Err(error(StatusCode::BAD_REQUEST, "unknown provider"));
     }
     if body.carry == Carry::Resume && body.model.is_none() {
@@ -82,18 +83,8 @@ pub(super) fn register_continue(app: &App, body: &ContinueChat) -> Result<(), Ap
 }
 pub(super) async fn continue_chat(
     State(app): State<App>,
-    body: Result<Json<ContinueChat>, JsonRejection>,
+    Body(body): Body<ContinueChat>,
 ) -> Result<Json<Value>, ApiError> {
-    let Json(body) = body.map_err(|e| {
-        error(
-            if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
-                e.status()
-            } else {
-                StatusCode::BAD_REQUEST
-            },
-            &e.body_text(),
-        )
-    })?;
     register_continue(&app, &body)?;
     let old = body.old_session.clone();
     let result = enqueue_action(&app, Action::Continue(body)).await;
@@ -101,7 +92,7 @@ pub(super) async fn continue_chat(
     if result
         .as_ref()
         .err()
-        .is_some_and(|e| e.0 == StatusCode::SERVICE_UNAVAILABLE)
+        .is_some_and(|e| e.status == StatusCode::SERVICE_UNAVAILABLE)
     {
         app.handoffs.lock().unwrap().remove(&old);
     }
@@ -109,18 +100,8 @@ pub(super) async fn continue_chat(
 }
 pub(super) async fn cancel_continue(
     State(app): State<App>,
-    body: Result<Json<CancelContinue>, JsonRejection>,
+    Body(body): Body<CancelContinue>,
 ) -> Result<Json<Value>, ApiError> {
-    let Json(body) = body.map_err(|e| {
-        error(
-            if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
-                e.status()
-            } else {
-                StatusCode::BAD_REQUEST
-            },
-            &e.body_text(),
-        )
-    })?;
     let runs = app.handoffs.lock().unwrap();
     let run = runs
         .get(&body.old_session)
@@ -148,7 +129,7 @@ pub(super) fn continue_phase(app: &App, old: &str, phase: &'static str) -> Resul
 }
 pub(super) async fn handoff_rows(app: &App, old: &str) -> Result<Vec<Row>, ApiError> {
     let log = resolve_log(&app.root, old, "chair").map_err(|_| unreadable_handoff_log())?;
-    read_handoff_log(app, old, &log).await
+    read_handoff_log(&log).await
 }
 
 fn unreadable_handoff_log() -> ApiError {
@@ -158,16 +139,12 @@ fn unreadable_handoff_log() -> ApiError {
     )
 }
 
-async fn read_handoff_log(app: &App, old: &str, log: &Log) -> Result<Vec<Row>, ApiError> {
+async fn read_handoff_log(log: &Log) -> Result<Vec<Row>, ApiError> {
     let end = row_offsets(&log.path, 1, None)
         .map_err(|e| error(StatusCode::CONFLICT, &e.to_string()))?
         .1;
-    let state = read_row_window(app, &format!("{old}:chair"), log, 0, end).await?;
-    Ok(view::rows(
-        &state.records.values().cloned().collect::<Vec<_>>(),
-        false,
-        state.is_codex,
-    ))
+    let state = read_row_window(log, 0, end, false).await?;
+    Ok(state.unfolded_rows())
 }
 
 /// The chair's row of `swarm agents --json` for the chat `call` names, or null when it has none.
@@ -187,7 +164,7 @@ pub(super) async fn chair_agent(app: &App, call: &CliCall) -> Result<Value, ApiE
 }
 
 /// Same CLI: stop the chair and start its own session again on the new run (ADR 0110).
-async fn resume_switch(app: &App, body: &ContinueChat) -> Result<Value, ApiError> {
+async fn resume_switch(app: &App, body: &ContinueChat, cli: Provider) -> Result<Value, ApiError> {
     let old = &body.old_session;
     continue_phase(app, old, "preparing")?;
     let call = action_session(app, old)?;
@@ -199,9 +176,8 @@ async fn resume_switch(app: &App, body: &ContinueChat) -> Result<Value, ApiError
                 [old],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
-        })
-        .map_err(|err| error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()))?;
-    if provider.as_deref() != Some(body.provider.as_str()) {
+        })?;
+    if provider.as_deref().and_then(Provider::parse) != Some(cli) {
         return Err(error(
             StatusCode::CONFLICT,
             "Native resume needs the chat's own CLI.",
@@ -217,8 +193,7 @@ async fn resume_switch(app: &App, body: &ContinueChat) -> Result<Value, ApiError
     }
     // launch takes only the CLI's own levels; a refusal after the close would cost a restart.
     if let Some(effort) = body.effort.as_deref()
-        && !swarm::providers::Provider::parse(&body.provider)
-            .is_some_and(|cli| cli.info().efforts.contains(&effort))
+        && !cli.info().efforts.contains(&effort)
     {
         return Err(error(
             StatusCode::CONFLICT,
@@ -234,7 +209,7 @@ async fn resume_switch(app: &App, body: &ContinueChat) -> Result<Value, ApiError
         continue_phase(app, old, "starting")?;
     }
     let account = resume_account(
-        &body.provider,
+        Some(cli),
         body.account.as_deref(),
         chair["account"].as_str(),
     );
@@ -255,9 +230,9 @@ async fn resume_switch(app: &App, body: &ContinueChat) -> Result<Value, ApiError
             )
             .await
         {
-            let text = |(_, Json(body)): &ApiError| body["error"].as_str().unwrap_or("").to_owned();
+            let text = |err: &ApiError| err.text().to_owned();
             return Err(error(
-                refused.0,
+                refused.status,
                 &format!(
                     "{} The old run did not start again either: {}",
                     text(&refused),
@@ -273,11 +248,11 @@ async fn resume_switch(app: &App, body: &ContinueChat) -> Result<Value, ApiError
 /// The account a resume launches on. A Codex session lives in its account's home, so a switch that
 /// names no account stays there instead of the launch default.
 pub(super) fn resume_account<'a>(
-    provider: &str,
+    provider: Option<Provider>,
     requested: Option<&'a str>,
     current: Option<&'a str>,
 ) -> Option<&'a str> {
-    if provider == "codex" {
+    if provider == Some(Provider::Codex) {
         requested.or(current)
     } else {
         requested
@@ -303,13 +278,14 @@ pub(super) async fn execute_continue_timed(
 ) -> Result<Value, ApiError> {
     let old = &body.old_session;
     let result = async {
+        let provider = body.provider.known().ok_or_else(|| error(StatusCode::BAD_REQUEST, "unknown provider"))?;
         let mut cancelled = app.handoffs.lock().unwrap().get(old).ok_or_else(|| error(StatusCode::CONFLICT, "model switch cancelled"))?.cancel.subscribe();
         if *cancelled.borrow() { return Err(error(StatusCode::CONFLICT, "model switch cancelled")); }
         let mut call = current_source(app, old)?;
 
         call.default_adapter();
         if body.carry == Carry::Resume {
-            let resumed = resume_switch(app, &body).await?;
+            let resumed = resume_switch(app, &body, provider).await?;
             remember_started_model(app, old).await;
             return Ok(resumed);
         }
@@ -319,13 +295,13 @@ pub(super) async fn execute_continue_timed(
             prepared = prepare_carry(app, &body, &call, summary_wait, poll) => prepared?,
         };
         continue_phase(app, old, "starting")?;
-        let started = new_chat_now(app, NewChat { cwd: call.cwd.to_string_lossy().into_owned(), role: None, provider: Some(body.provider.clone()), model: body.model.clone(), account: body.account.clone(), effort: body.effort.clone(), prompt: None, place: Some(Place::Here) }).await?;
+        let started = new_chat_now(app, NewChat { cwd: call.cwd.to_string_lossy().into_owned(), role: None, provider: Some(provider.to_string()), model: body.model.clone(), account: body.account.clone(), effort: body.effort.clone(), prompt: None, place: Some(Place::Here) }).await?;
         let session = started["session"].as_str().unwrap();
         let next = CliCall { args: vec![], cwd: call.cwd.clone(), session: Some(session.into()), adapter: "tmux-swarm".into() };
         let done = async {
             if let Some(first) = first {
                 continue_phase(app, old, "waiting")?;
-                wait_for_carry(app, &next, session, &body.provider, ready_wait, poll).await?;
+                wait_for_carry(app, &next, session, provider, ready_wait, poll).await?;
                 continue_phase(app, old, "delivering")?;
                 run_cli(app, next.args(&["type", "orchestrator"]), Some(first)).await?;
             }
@@ -345,13 +321,13 @@ pub(super) async fn execute_continue_timed(
             Value::Null,
         ),
         Err(e) => (
-            if e.1.0["error"] == "model switch cancelled" {
+            if e.text() == "model switch cancelled" {
                 "cancelled"
             } else {
                 "failed"
             },
             Value::Null,
-            e.1.0["error"].clone(),
+            e.body.0["error"].clone(),
         ),
     };
     app.hub.lock().unwrap().publish(Frame::new("handoff", json!({"old_session":old,"phase":phase,"canCancel":false,"session":session,"error":message}), None));
@@ -363,10 +339,13 @@ async fn require_idle(app: &App, old: &str, chair: &Value) -> Result<(), ApiErro
     // Only a chat with no log yet can skip the transcript check.
     // The fresh listing omits the limit for a prompt, held send, or fresh hook work.
     let limited = swarm::bus::has_live_usage_limit(chair) && chair["prompt"].is_null();
-    let active = if chair["state"] == "working" && !limited {
+    let active = if swarm::agent_state::AgentState::from_wire(&chair["state"])
+        == Some(swarm::agent_state::AgentState::Working)
+        && !limited
+    {
         true
     } else if let Some(log) = resolve_log_if_present(&app.root, old, "chair")? {
-        view::is_active(&read_handoff_log(app, old, &log).await?)
+        view::is_active(&read_handoff_log(&log).await?)
     } else {
         false
     };
@@ -384,14 +363,14 @@ async fn wait_for_carry(
     app: &App,
     next: &CliCall,
     session: &str,
-    provider: &str,
+    provider: Provider,
     wait: Duration,
     poll: Duration,
 ) -> Result<(), ApiError> {
     tokio::time::timeout(wait, async {
         loop {
             tokio::time::sleep(poll).await;
-            let agy = provider == "agy";
+            let agy = provider == Provider::Agy;
             let cmd = if agy { "agents" } else { "sessions" };
 
             let output = run_cli(app, next.args(&[cmd, "--json"]), None).await?;
@@ -429,7 +408,7 @@ async fn chat_file(app: &App, old: &str, text: String) -> Result<std::path::Path
     let dir = app.root.join("handoffs");
     let path = dir.join(format!("{old}.md"));
     let saved = path.clone();
-    tokio::task::spawn_blocking(move || {
+    blocking(move || {
         use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
         std::fs::DirBuilder::new()
             .recursive(true)
@@ -445,8 +424,7 @@ async fn chat_file(app: &App, old: &str, text: String) -> Result<std::path::Path
             text.as_bytes(),
         )
     })
-    .await
-    .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "chat file task failed"))?
+    .await?
     .map_err(|e| {
         error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -483,7 +461,7 @@ async fn only_current_limits_pass_the_switch_working_check() {
         let err = require_idle(&fixture.app, &fixture.session, &chair)
             .await
             .unwrap_err();
-        assert_eq!(err.0, StatusCode::CONFLICT);
+        assert_eq!(err.status, StatusCode::CONFLICT);
     }
 
     // A non-working chair goes to the log check, even when it has a prompt.
@@ -492,8 +470,8 @@ async fn only_current_limits_pass_the_switch_working_check() {
     let err = require_idle(&fixture.app, &fixture.session, &blocked)
         .await
         .unwrap_err();
-    assert_eq!(err.0, StatusCode::NOT_FOUND);
-    assert_eq!(err.1.0["error"], "transcript log unavailable");
+    assert_eq!(err.status, StatusCode::NOT_FOUND);
+    assert_eq!(err.body.0["error"], "transcript log unavailable");
 }
 
 #[cfg(test)]

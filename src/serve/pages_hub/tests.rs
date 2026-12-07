@@ -41,7 +41,7 @@ impl Fixture {
                 port: 4748,
                 only,
             }),
-            request.body(Body::empty()).unwrap(),
+            request.body(HttpBody::empty()).unwrap(),
         )
         .await
     }

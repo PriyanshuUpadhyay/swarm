@@ -1,12 +1,14 @@
 //! Server follow.
 
 use super::*;
+use std::time::Instant;
+use view::{event::NormalizedEvent, source_follow::NativeStream};
 
 pub(super) async fn flush_transcript(
     app: &Weak<Server>,
     key: &str,
     generation: &str,
-    batches: &mut Vec<(u64, Vec<Value>)>,
+    batches: &mut Vec<(u64, Vec<NormalizedEvent>)>,
     source: &std::fs::File,
 ) -> std::io::Result<()> {
     if batches.is_empty() {
@@ -102,35 +104,18 @@ pub(super) async fn flush_transcript(
             return Ok(());
         }
         for client in hub.streams.values_mut() {
-            let row_view = client.row_keys.contains(key);
             let Some(cursor) = client.keys.get_mut(key) else {
                 continue;
             };
-            let mut events = Vec::new();
-            let mut end_offset = *cursor;
-            for (end, batch) in batches.iter() {
-                if *end > end_offset {
-                    if !row_view {
-                        events.extend(batch.iter().cloned());
-                    }
-                    end_offset = *end;
-                }
-            }
-            if end_offset != *cursor {
-                *cursor = end_offset;
-                if row_view {
-                    if let Some(frame) = &row_frame {
-                        client.push(frame.clone());
-                    } else {
-                        client.push(Frame::new("reset", json!({"key": key}), Some(key)));
-                    }
-                    continue;
-                }
-                client.push(Frame::new(
-                    "transcript",
-                    json!({"key": key, "events": events, "end_offset": end_offset}),
-                    Some(key),
-                ));
+            if let Some((end, _)) = batches.last()
+                && *end > *cursor
+            {
+                *cursor = *end;
+                client.push(
+                    row_frame
+                        .clone()
+                        .unwrap_or_else(|| Frame::new("reset", json!({"key": key}), Some(key))),
+                );
             }
         }
         if let Some(follower) = hub.followers.get_mut(key) {
@@ -152,7 +137,6 @@ pub(super) async fn flush_transcript(
 
 pub(super) async fn follow(
     app: Weak<Server>,
-    rust: Arc<source_backend::Lease>,
     entry: SubscriptionKey,
     log: Log,
     generation: String,
@@ -163,16 +147,23 @@ pub(super) async fn follow(
         if *stop.borrow() {
             return Ok(());
         }
-        if entry.view.as_deref() == Some("rows") {
-            tokio::spawn(watch_turn(
-                app.clone(),
-                entry.key.clone(),
-                generation.clone(),
-                stop.clone(),
-            ));
-        }
-        let source = std::fs::File::open(&log.path)?;
-        native_follow(&app, &entry, &generation, &source, rust, &mut stop).await
+        tokio::spawn(watch_turn(
+            app.clone(),
+            entry.key.clone(),
+            generation.clone(),
+            stop.clone(),
+        ));
+        let from = entry.from;
+        let (source, stream) = transcript_read(Instant::now() + TRANSCRIPT_BUDGET, move |_| {
+            let (source, format) = open_transcript(&log)?;
+            let clone = source.try_clone().map_err(|_| invalid_transcript())?;
+            let from = from.min(source.metadata().map_err(|_| invalid_transcript())?.len());
+            let stream = NativeStream::new(clone, from, format, &log.path.to_string_lossy());
+            Ok((source, stream))
+        })
+        .await
+        .map_err(|_| std::io::Error::other("transcript follower ended"))?;
+        native_follow(&app, &entry, &generation, &source, stream, &mut stop).await
     }
     .await;
     if let Err(err) = result {
@@ -207,11 +198,9 @@ async fn native_follow(
     entry: &SubscriptionKey,
     generation: &str,
     source: &std::fs::File,
-    rust: Arc<source_backend::Lease>,
+    mut stream: NativeStream,
     stop: &mut watch::Receiver<bool>,
 ) -> std::io::Result<()> {
-    use swarm::view::transcript::worker_protocol::v2::Operation;
-    let mut from = Some(entry.from);
     let mut timer = tokio::time::interval(Duration::from_millis(16));
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -219,10 +208,12 @@ async fn native_follow(
             biased;
             _ = stop.changed() => return Ok(()),
             _ = timer.tick() => {
-                // Follow runs inline in the worker, so finish this bounded read before stopping.
-                let payload = rust.read(Operation::Follow { from: from.take() }).await
-                    .map_err(|_| std::io::Error::other("transcript follower ended"))?;
-                let mut batches = source_backend::lines(&payload).map_err(|_| std::io::Error::other("invalid transcript output"))?.into_iter().map(|(_,end,events)| (end,events)).collect();
+                let (next, mut batches) = transcript_read(Instant::now() + TRANSCRIPT_BUDGET, move |deadline| {
+                    let lines = stream.advance(Some(deadline)).map_err(|_| invalid_transcript())?;
+                    let batches = lines.into_iter().map(|line| (line.end_byte, line.events)).collect();
+                    Ok((stream, batches))
+                }).await.map_err(|_| std::io::Error::other("transcript follower ended"))?;
+                stream = next;
                 flush_transcript(app, &entry.key, generation, &mut batches, source).await?;
             }
         }

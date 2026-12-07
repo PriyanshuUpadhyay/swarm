@@ -5,72 +5,34 @@
 use super::*;
 use std::time::{Duration, Instant};
 
-const TASK_USAGE: &str = "usage: swarm task (land [<name>] [--merge] | drop [<name>] [--force] | list | sweep [--apply]) [--json]";
 /// A Claude shell call stops at 2 minutes, so land waits less, and running it again keeps waiting.
 const LAND_WAIT: Duration = Duration::from_secs(100);
 
-pub(crate) fn task(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+pub(crate) fn task(command: TaskCommand) -> CliResult {
     let root = swarm::paths::root_dir()?;
     let cwd = env::current_dir()?;
-    let json = match args.iter().filter(|arg| *arg == "--json").count() {
-        0 => false,
-        1 => true,
-        _ => return Err(TASK_USAGE.into()),
-    };
-    let args: Vec<String> = args
-        .iter()
-        .filter(|arg| *arg != "--json")
-        .cloned()
-        .collect();
-    if let [verb, flags @ ..] = args.as_slice()
-        && verb == "sweep"
-    {
-        let apply = match flags {
-            [] => false,
-            [flag] if flag == "--apply" => true,
-            _ => return Err(TASK_USAGE.into()),
-        };
-        let min_age = env::var("SWARM_TEST_SWEEP_MIN_AGE_SECONDS")
-            .ok()
-            .filter(|_| cfg!(debug_assertions))
-            .and_then(|value| value.parse().ok())
-            .unwrap_or(3600);
-        let report = swarm::task::sweep(&root, &cwd, apply, Duration::from_secs(min_age))?;
-        if json {
-            print_json(&report)?;
-        } else {
-            print!("{}", sweep_text(&report, apply));
-        }
-        if report
-            .worktrees
-            .iter()
-            .any(|entry| entry.verdict == "error")
-        {
-            return Err("swarm: some worktrees or task records could not be removed".into());
-        }
-        return Ok(());
-    }
-    let wt = swarm::task::wt_program();
-    let (value, text) = match args.as_slice() {
-        [verb, rest @ ..] if verb == "land" => {
-            let flag_count = |flag: &str| rest.iter().filter(|arg| arg.as_str() == flag).count();
-            let merge = flag_count("--merge") > 0;
-            // A pull request is the default, so `--pr` only names it.
-            let pr = !merge;
-            let names: Vec<_> = rest
-                .iter()
-                .filter(|arg| !matches!(arg.as_str(), "--pr" | "--merge"))
-                .collect();
-            if names.len() > 1
-                || names.first().is_some_and(|name| name.starts_with('-'))
-                || flag_count("--pr") > 1
-                || flag_count("--merge") > 1
-                || (merge && flag_count("--pr") > 0)
-            {
-                return Err(TASK_USAGE.into());
+    let (json, value, text) = match command {
+        TaskCommand::Sweep { apply, json } => {
+            let report = swarm::task::sweep(&root, &cwd, apply, Duration::from_secs(3600))?;
+            if json {
+                print_json(&report)?;
+            } else {
+                print!("{}", sweep_text(&report, apply));
             }
-            let name = names.first().map(|name| name.as_str());
-            let (request, branch) = if pr {
+            if report
+                .worktrees
+                .iter()
+                .any(|entry| entry.verdict == "error")
+            {
+                return Err("swarm: some worktrees or task records could not be removed".into());
+            }
+            return Ok(());
+        }
+        TaskCommand::Land {
+            merge, name, json, ..
+        } => {
+            let name = name.as_deref();
+            let (request, branch) = if !merge {
                 swarm::task::request_pull_request(&root, &cwd, name)?
             } else {
                 swarm::task::request_landing(&root, &cwd, name)?
@@ -90,7 +52,7 @@ pub(crate) fn task(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                         answer["output"].as_str().unwrap_or_default(),
                         answer["next"].as_str().unwrap_or_default()
                     );
-                    break (answer, text);
+                    break (json, answer, text);
                 }
                 if Instant::now() >= deadline {
                     let why = if request.exists() {
@@ -102,23 +64,15 @@ pub(crate) fn task(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                     return Err(format!(
                         "swarm: {why} `swarm task land {}{}` again",
                         branch,
-                        if pr { "" } else { " --merge" }
+                        if !merge { "" } else { " --merge" }
                     )
                     .into());
                 }
                 std::thread::sleep(Duration::from_millis(500));
             }
         }
-        [verb, rest @ ..] if verb == "drop" => {
-            let force = rest.iter().any(|arg| arg == "--force");
-            let names: Vec<_> = rest.iter().filter(|arg| *arg != "--force").collect();
-            if names.len() > 1
-                || names.first().is_some_and(|name| name.starts_with('-'))
-                || rest.len() > names.len() + 1
-            {
-                return Err(TASK_USAGE.into());
-            }
-            let name = names.first().map(|name| name.as_str());
+        TaskCommand::Drop { name, force, json } => {
+            let name = name.as_deref();
             if force && swarm::task::agent_shell() {
                 return Err(format!(
                     "swarm: `--force` is the owner's command, and an agent cannot run it; ask the owner to run `swarm task drop{} --force` in their own terminal",
@@ -126,18 +80,19 @@ pub(crate) fn task(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                 )
                 .into());
             }
-            let task = swarm::task::drop(&root, &wt, &cwd, name, force)?;
+            let task = swarm::task::drop(&root, &swarm::task::wt_program(), &cwd, name, force)?;
             let text = format!(
                 "Dropped {}; removed {}\n",
                 task.branch,
                 home_short(&task.path)
             );
             (
+                json,
                 serde_json::json!({"dropped": task.branch, "path": task.path}),
                 text,
             )
         }
-        [verb] if verb == "list" => {
+        TaskCommand::List { json } => {
             let repo = swarm::task::hub(&cwd)
                 .ok_or("swarm: this folder is not in a worktree hub")?
                 .common
@@ -149,9 +104,8 @@ pub(crate) fn task(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                 .collect();
             tasks.sort_by(|a, b| a.branch.cmp(&b.branch));
             let text = task_list_text(&tasks);
-            (serde_json::json!({"tasks": tasks}), text)
+            (json, serde_json::json!({"tasks": tasks}), text)
         }
-        _ => return Err(TASK_USAGE.into()),
     };
     if json {
         print_json(&value)

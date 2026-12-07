@@ -35,7 +35,7 @@ async fn a_pasted_image_is_saved_private_and_only_an_image_type_is_taken() {
     )
     .await
     .unwrap_err();
-    assert_eq!(refused.0, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    assert_eq!(refused.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
     let empty = chat_image(
         State(fixture.app.clone()),
         typed("image/png"),
@@ -43,7 +43,7 @@ async fn a_pasted_image_is_saved_private_and_only_an_image_type_is_taken() {
     )
     .await
     .unwrap_err();
-    assert_eq!(empty.0, StatusCode::BAD_REQUEST);
+    assert_eq!(empty.status, StatusCode::BAD_REQUEST);
 
     let name = path.file_name().unwrap().to_string_lossy().into_owned();
     let read = |name: &str| {
@@ -57,13 +57,13 @@ async fn a_pasted_image_is_saved_private_and_only_an_image_type_is_taken() {
     // Any other name, such as a path out of uploads, is refused before a read.
     for name in ["../swarm.db", "choices.json", "x.png", "../uploads/a.png"] {
         assert_eq!(
-            read(name).await.unwrap_err().0,
+            read(name).await.unwrap_err().status,
             StatusCode::BAD_REQUEST,
             "{name}"
         );
     }
     let gone = format!("{}.png", uuid::Uuid::now_v7());
-    assert_eq!(read(&gone).await.unwrap_err().0, StatusCode::NOT_FOUND);
+    assert_eq!(read(&gone).await.unwrap_err().status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -88,5 +88,5 @@ async fn a_named_local_image_is_read_only_inside_an_allowed_folder() {
     assert_eq!(shown.headers()[header::CONTENT_TYPE], "image/png");
     let refused = read(outside.join("shot.png")).await.unwrap_err();
     std::fs::remove_dir_all(&outside).unwrap();
-    assert_eq!(refused.0, StatusCode::NOT_FOUND);
+    assert_eq!(refused.status, StatusCode::NOT_FOUND);
 }

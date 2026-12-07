@@ -1,5 +1,16 @@
 //! Read a pane question with the agent's recorded log as a fallback.
 
+#![deny(
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::too_many_lines,
+    clippy::cognitive_complexity
+)]
+
+use crate::providers::Provider;
+
 use super::prompt::{CURSORS, PROMPT_FOOTERS, ROWS_BELOW_FOOTER, numbered_choice, prompt_id};
 use super::{Prompt, whole_prompt};
 use std::io::{Read, Seek, SeekFrom};
@@ -10,32 +21,32 @@ const LOG_TAIL_BYTES: u64 = 256 * 1024;
 /// Whether the pane shows a question or a Pi dialog, readable or not. Such a dialog takes Enter
 /// as its answer, so text and Enter typed into it would choose for the owner.
 pub fn question_open(
-    provider: Option<&str>,
+    provider: Option<Provider>,
     screen: &str,
     history: impl FnOnce() -> Option<String>,
     log: Option<&Path>,
 ) -> bool {
-    (provider == Some("pi") && super::pi_prompt::pi_dialog(screen))
+    (provider == Some(Provider::Pi) && super::pi_prompt::pi_dialog(screen))
         || agent_prompt(provider, screen, history, log).is_some()
 }
 
 /// The screen proves the question is live; the log fills text lost above the pane's top row.
 pub fn agent_prompt(
-    provider: Option<&str>,
+    provider: Option<Provider>,
     screen: &str,
     history: impl FnOnce() -> Option<String>,
     log: Option<&Path>,
 ) -> Option<Prompt> {
-    if provider == Some("pi") && super::pi_prompt::pi_dialog(screen) {
+    if provider == Some(Provider::Pi) && super::pi_prompt::pi_dialog(screen) {
         return super::pi_prompt::pi_prompt(screen, log);
     }
     if let Some(found) = whole_prompt(screen, history) {
         return Some(found);
     }
-    if provider == Some("codex") {
+    if provider == Some(Provider::Codex) {
         return super::codex_question::open_question(log?);
     }
-    if provider != Some("claude") {
+    if provider != Some(Provider::Claude) {
         return None;
     }
     let (tail, cursor) = visible_tail(screen)?;

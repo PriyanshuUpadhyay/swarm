@@ -1,6 +1,10 @@
+mod common;
+
+use common::Home;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use swarm::providers::Provider;
 
 #[path = "launch/account_resume.rs"]
 mod account_resume;
@@ -74,7 +78,13 @@ fn seat_session(home: &Path, provider: &str, ring: &str) -> (String, rusqlite::C
     }
     conf(ring);
     let connection = swarm::store::open(&home.join(".swarm/swarm.db")).unwrap();
-    swarm::store::set_provider(&connection, &session, "seat", provider).unwrap();
+    swarm::store::set_provider(
+        &connection,
+        &session,
+        "seat",
+        Provider::parse(provider).unwrap(),
+    )
+    .unwrap();
     (session, connection)
 }
 
@@ -123,17 +133,6 @@ fn a_send_stores_the_turn_start_hook_as_the_ring_proof() {
     }
 }
 
-/// `seat_session` whose adapter also has a `status` verb that prints `$HOME/status`, the seat's
-/// program-status record, or nothing while that file is missing.
-fn status_session(home: &Path, provider: &str, ring: &str) -> (String, rusqlite::Connection) {
-    let made = seat_session(home, provider, ring);
-    let conf = home.join(".swarm/adapters/fake.conf");
-    let mut text = std::fs::read_to_string(&conf).unwrap();
-    text.push_str("status = cat \"$HOME/status\" 2>/dev/null || true\n");
-    std::fs::write(conf, text).unwrap();
-    made
-}
-
 fn listed_seat(home: &Path, session: &str) -> serde_json::Value {
     let output = swarm(home, &chair(session), &["agents", "--json"]);
     assert!(output.status.success(), "{}", stderr(&output));
@@ -147,95 +146,6 @@ fn listed_seat(home: &Path, session: &str) -> serde_json::Value {
         .clone()
 }
 
-/// A pi seat's state comes from its host record, with the record's own time, ahead of the screen
-/// (ADR 0070). A hooked provider keeps its hook, so a record never replaces it.
-#[test]
-fn a_pi_seat_shows_its_host_record_as_its_state() {
-    let home = scratch("host-pi");
-    std::fs::write(
-        home.join("screen"),
-        include_str!("fixtures/screens/pi-idle.txt"),
-    )
-    .unwrap();
-    let (session, connection) = status_session(&home, "pi", "true");
-    let status = |record: &str| std::fs::write(home.join("status"), record).unwrap();
-    status("state=working:at=100");
-    let seat = listed_seat(&home, &session);
-    assert_eq!(
-        (&seat["state"], &seat["state_source"], &seat["state_at_s"]),
-        (&"working".into(), &"host".into(), &100.into()),
-        "{seat}"
-    );
-    status("state=blocked:kind=question:at=110");
-    let seat = listed_seat(&home, &session);
-    assert_eq!(
-        (&seat["state"], &seat["state_kind"], &seat["state_at_s"]),
-        (&"blocked".into(), &"question".into(), &110.into()),
-        "{seat}"
-    );
-    status("state=done:at=120");
-    let seat = listed_seat(&home, &session);
-    assert_eq!(
-        (&seat["state"], &seat["state_source"], &seat["state_at_s"]),
-        (&"done".into(), &"host".into(), &120.into()),
-        "{seat}"
-    );
-    swarm::store::set_provider(&connection, &session, "seat", "claude").unwrap();
-    std::fs::write(
-        home.join("screen"),
-        include_str!("fixtures/screens/claude-idle.txt"),
-    )
-    .unwrap();
-    status("state=working:at=130");
-    let seat = listed_seat(&home, &session);
-    assert_ne!(seat["state_at_s"], 130, "{seat}");
-}
-
-/// One failed record read is no news: a fresh host state stands, as a fresh hook report does, so
-/// an idle-looking screen does not end a wait and post a second wait notice. A record time ahead
-/// of the clock is no record, so it cannot prove a later ring.
-#[test]
-fn a_failed_record_read_keeps_a_fresh_host_wait_and_a_future_record_is_none() {
-    let home = scratch("host-gap");
-    std::fs::write(
-        home.join("screen"),
-        include_str!("fixtures/screens/pi-idle.txt"),
-    )
-    .unwrap();
-    let (session, _connection) = status_session(&home, "pi", "true");
-    let now = || {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs() as i64
-    };
-    std::fs::write(
-        home.join("status"),
-        format!("state=blocked:kind=question:at={}", now()),
-    )
-    .unwrap();
-    assert_eq!(listed_seat(&home, &session)["state"], "blocked");
-    std::fs::remove_file(home.join("status")).unwrap();
-    let seat = listed_seat(&home, &session);
-    assert_eq!(
-        (&seat["state"], &seat["state_source"]),
-        (&"blocked".into(), &"host".into()),
-        "{seat}"
-    );
-    std::fs::write(
-        home.join("status"),
-        format!("state=working:at={}", now() + 600),
-    )
-    .unwrap();
-    let seat = listed_seat(&home, &session);
-    assert_eq!(
-        (&seat["state"], &seat["state_source"]),
-        (&"blocked".into(), &"host".into()),
-        "{seat}"
-    );
-    assert!(seat["state_at_s"].as_i64().unwrap() <= now(), "{seat}");
-}
-
 /// A pi seat has no hook, so the record its host keeps proves the ring: a turn the record shows
 /// as started at or after the ring.
 #[test]
@@ -246,11 +156,10 @@ fn a_host_record_after_the_ring_proves_a_pi_ring() {
         include_str!("fixtures/screens/pi-idle.txt"),
     )
     .unwrap();
-    std::fs::write(home.join("status"), "state=done:at=1").unwrap();
-    let (session, _connection) = status_session(
+    let (session, _connection) = seat_session(
         &home,
         "pi",
-        "printf 'state=working:at=%s' \"$(date +%s)\" > \"$HOME/status\"",
+        "printf '\\033]7501;state=working:app=pi\\007' | SWARM_AGENT_ID=seat \"$SWARM_EXE\" status-feed",
     );
     let sent = swarm_input(
         &home,
@@ -351,10 +260,8 @@ fn the_agent_listing_rings_no_agent_that_a_fresh_hook_reports_working() {
         &connection,
         &session,
         "seat",
-        "working",
-        "hook",
-        None,
-        None,
+        &swarm::agent_state::AgentState::Working,
+        swarm::agent_state::Source::Hook,
         now - 1,
     )
     .unwrap();

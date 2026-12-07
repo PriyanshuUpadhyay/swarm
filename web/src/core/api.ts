@@ -28,27 +28,6 @@ export function hasLinkedHistory(snapshot: Snapshot | null, id?: string): boolea
 export type Page = { start_offset: number; end_offset: number; older_cursor?: string | null };
 
 // Row wire types from `src/view` (P0-U1). An absent field means null, false or [].
-export type RowKind =
-  | "user"
-  | "assistant"
-  | "thought"
-  | "toolUse"
-  | "subagent"
-  | "toolResult"
-  | "diff"
-  | "question"
-  | "error"
-  | "notice"
-  | "system"
-  | "result"
-  | "shell"
-  | "divider"
-  | "model_change"
-  | "fold"
-  | "queued"
-  | "todoList"
-  | "proposedPlan";
-
 export type ToolState = "waiting" | "finished" | "failed" | "interrupted" | "unreported";
 
 /** `tail` holds the last lines of a cut tool output; absent when `text` already ends with them. */
@@ -105,33 +84,43 @@ export type TodoItem = { text: string; status: "pending" | "in_progress" | "comp
 export type SubagentChild = { call_id: string; description: string; state?: string };
 export type SubagentRun = { call_id: string; other_call_ids?: string[]; children?: SubagentChild[]; agent_type: string; description: string; state: ToolState; result?: TextPreview };
 
-export type Row = {
+type RowCommon = {
   id: string;
-  kind: RowKind;
   text: string;
   detail?: string;
-  diff?: DiffPreview;
-  tool?: ToolActivity;
-  tool_status?: string;
-  system_kind?: string;
-  shell?: ShellRun;
-  command?: CommandChip;
-  subagent?: SubagentRun;
   source_ids?: string[];
   source_session?: string;
-  ends_turn?: boolean;
-  starts_turn?: boolean;
-  arrives_mid_turn?: boolean;
-  /** The server marks rows hidden by the CLI; the chat skips them. */
+  turn?: "none" | "starts" | "ends" | "mid_turn";
   collapsed?: boolean;
-  output?: TextPreview;
-  fold?: FoldSummary;
-  steps?: Row[];
-  todo?: TodoItem[];
-  default_open?: boolean;
-  /** Source byte offset and event ordinal. */
   order: [number, number];
+  display?: Display | null;
+  body_mode?: BodyMode;
+  patch?: Record<string, PatchInfo>;
+  find?: FindPart[];
+  images?: string[];
 };
+
+type Body =
+  | { kind: "user"; queued_prompt?: boolean }
+  | { kind: "assistant" | "thought" | "question" | "error" | "notice" | "result" | "divider" | "model_change" | "queued" | "proposedPlan" }
+  | { kind: "toolUse"; tool?: ToolActivity }
+  | { kind: "subagent"; subagent?: SubagentRun }
+  | { kind: "toolResult"; status?: string; output?: TextPreview }
+  | { kind: "diff"; diff?: DiffPreview }
+  | { kind: "shell"; shell?: ShellRun }
+  | { kind: "system"; system_kind?: string; output?: TextPreview; command?: CommandChip }
+  | { kind: "todoList"; todo: TodoItem[] }
+  | { kind: "fold"; fold?: FoldSummary; default_open?: boolean };
+
+type Keys<T> = T extends object ? keyof T : never;
+type Variant<T, All = T> = T extends object ? T & Partial<Record<Exclude<Keys<All>, keyof T>, never>> : never;
+export type Row = RowCommon & Variant<Body | { kind: "unmapped" }> & { steps?: Row[] };
+export type RowKind = Row["kind"];
+export type WireRow = RowCommon & { body: Body & { steps?: WireRow[] } };
+
+export function decodeRow({ body: { steps, ...body }, ...row }: WireRow): Row {
+  return { ...row, ...body, ...(steps && { steps: steps.map(decodeRow) }) };
+}
 
 // Unknown or absent body modes select plain text.
 export type BodyMode = string | null;
@@ -173,12 +162,14 @@ export type FindSnapshot = { version: 1; query: string; rows: readonly Row[]; fi
 // Keep equal to ROWS_FIND_LIMIT in src/serve/row_pages.rs.
 export const FIND_ROWS_LIMIT_BYTES = 16 * 1024 * 1024;
 
-export type RowPage = { page: Page; rows: Row[]; usage: unknown; remove?: string[]; display?: Record<string, Display>; body?: Record<string, BodyMode> | null; patch?: Record<string, PatchInfo>; find?: Record<string, FindPart[]>; images?: Record<string, string[]> };
+export type RowPage = { page: Page; rows: Row[]; usage: unknown; remove?: string[] };
 
 /** One `rows` stream frame. `usage` is there only when it changed; null clears it. */
-export type RowFrame = { key: string; upsert?: Row[]; remove?: string[]; end_offset: number; usage?: unknown; display?: Record<string, Display>; body?: Record<string, BodyMode> | null; patch?: Record<string, PatchInfo>; find?: Record<string, FindPart[]>; images?: Record<string, string[]> };
+export type RowFrame = { key: string; upsert?: Row[]; remove?: string[]; end_offset: number; usage?: unknown };
 
-export type SubscribeKey = { key: string; from: number; view: "rows" };
+export type WireRowFrame = Omit<RowFrame, "upsert"> & { upsert?: WireRow[] };
+
+export type SubscribeKey = { key: string; from: number };
 
 type Loc = Pick<Location, "hash" | "pathname" | "search">;
 type Hist = Pick<History, "replaceState" | "state">;
@@ -251,7 +242,11 @@ export class Api {
   }
 
   findRows(snapshot: FindSnapshot, signal: AbortSignal): Promise<{ version: 1; matches: FindMatch[] }> {
-    const body = JSON.stringify(snapshot);
+    const body = JSON.stringify(snapshot, function (key, value: unknown) {
+      // Search sends the flat row text and references, not its render data.
+      if ("order" in this && ["display", "body_mode", "patch", "find", "images"].includes(key)) return undefined;
+      return value;
+    });
     if (new TextEncoder().encode(body).byteLength > FIND_ROWS_LIMIT_BYTES) {
       return Promise.reject(new ApiError(413, "find snapshot exceeds size limit"));
     }
@@ -266,11 +261,12 @@ export class Api {
     return snapshot;
   }
 
-  rows(session: string, agent: string, tail: number, before?: number | string): Promise<RowPage> {
+  async rows(session: string, agent: string, tail: number, before?: number | string): Promise<RowPage> {
     const q = new URLSearchParams({ session, agent, tail: String(tail) });
     if (typeof before === "string") q.set("older_cursor", before);
     else if (before !== undefined) q.set("before", String(before));
-    return this.json(`/api/rows?${q}`);
+    const page = await this.json<Omit<RowPage, "rows"> & { rows: WireRow[] }>(`/api/rows?${q}`);
+    return { ...page, rows: page.rows.map(decodeRow) };
   }
 
   /** The full text behind a capped preview: a tool or shell output, or a diff's whole patch. */

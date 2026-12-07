@@ -45,7 +45,7 @@ pub(super) fn fresh_claude(
 ) -> Result<Vec<UsageMeter>, String> {
     if account.invalid_home() {
         return Ok(vec![status_meter(
-            "claude",
+            Provider::Claude,
             Some(account),
             "no_source",
             ReasonCode::NoSource,
@@ -79,7 +79,7 @@ pub(super) fn fresh_claude(
         .is_some_and(|millis| millis < now_seconds().saturating_mul(1000))
     {
         return Ok(vec![status_meter(
-            "claude",
+            Provider::Claude,
             Some(account),
             "failed",
             ReasonCode::TokenExpired,
@@ -137,7 +137,7 @@ pub(super) fn fresh_claude(
     match &bytes[split + 1..] {
         b"401" | b"403" => {
             return Ok(vec![status_meter(
-                "claude",
+                Provider::Claude,
                 Some(account),
                 "failed",
                 ReasonCode::ReloginRequired,
@@ -240,7 +240,7 @@ pub(super) fn claude_windows(
             claude_reset_seconds(&reset).map(Some)
         };
         let mut meter = status_meter(
-            "claude",
+            Provider::Claude,
             Some(account),
             "failed",
             ReasonCode::ReadFailed,

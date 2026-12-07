@@ -71,7 +71,7 @@ system causes them (`SWARM_PANE_STRESS=12`, see ui/README.md).
 Seen 2026-09-30: `swarm launch rc-8ca4dc1-fix3 review.deep` opened a Fable pane, and `swarm send`
 typed the ring into its prompt a few seconds later. The text arrived, but the Enter did not, so the
 seat sat idle with the ring in its input box. `swarm sweep` re-rang and typed the text a second
-time, again with no Enter. Pressing Enter by hand (`herdr pane send-keys wGS:pH Enter`) started the
+time, again with no Enter. Pressing Enter by hand started the
 seat. The Enter probably lands before the new CLI's input box is ready. Fix it so that a ring to a
 pane is known to be submitted, for example by checking the screen for the ring text after Enter and
 pressing Enter again.

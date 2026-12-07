@@ -9,17 +9,14 @@ use super::{
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::{self, Read},
+    io,
     path::Path,
-    process::{Command, Output, Stdio},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    process::{Command, Output},
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 
 pub fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64
+    crate::now() as i64
 }
 
 /// Drain stdout while waiting, and reap the child on timeout.
@@ -45,7 +42,7 @@ pub(super) fn run_before(
     }
     let mut command = Command::new(program);
     command.args(args);
-    match run_command_deadline(&mut command, || deadline, None) {
+    match command_output(&mut command, deadline, None) {
         Ok((output, _)) if output.status.success() => Ok(Some(output.stdout)),
         Err(error) if error.kind() == io::ErrorKind::TimedOut => Err(DeadlineExpired),
         _ => Ok(None),
@@ -53,13 +50,9 @@ pub(super) fn run_before(
 }
 
 pub fn run_command(command: &mut Command, seconds: u64) -> Result<Output, String> {
-    run_command_deadline(
-        command,
-        || Instant::now() + Duration::from_secs(seconds),
-        None,
-    )
-    .map(|(output, _)| output)
-    .map_err(|error| error.to_string())
+    command_output(command, Instant::now() + Duration::from_secs(seconds), None)
+        .map(|(output, _)| output)
+        .map_err(|error| error.to_string())
 }
 
 /// Stops the command at the first byte over `limit`. An overflow can return a killed status.
@@ -68,129 +61,37 @@ pub fn run_command_capped(
     seconds: u64,
     limit: usize,
 ) -> Result<(Output, bool), String> {
-    run_command_deadline(
+    command_output(
         command,
-        || Instant::now() + Duration::from_secs(seconds),
+        Instant::now() + Duration::from_secs(seconds),
         Some(limit),
     )
     .map_err(|error| error.to_string())
 }
 
-fn run_command_deadline(
+pub(crate) fn command_output(
     command: &mut Command,
-    deadline: impl FnOnce() -> Instant,
-    cap: Option<usize>,
-) -> io::Result<(Output, bool)> {
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
-
-    let mut child = command.spawn()?;
-    let mut stdout = child.stdout.take().expect("piped stdout");
-    let mut stderr = child.stderr.take().expect("piped stderr");
-    let (output, receive) = std::sync::mpsc::channel();
-    let out_sender = output.clone();
-
-    let out_read = std::thread::spawn(move || {
-        let read = || -> std::io::Result<_> {
-            let mut bytes = Vec::with_capacity(cap.unwrap_or(0));
-            let overflow = if let Some(cap) = cap {
-                std::io::copy(&mut stdout.by_ref().take(cap as u64), &mut bytes)?;
-                std::io::copy(&mut stdout.take(1), &mut std::io::sink())? != 0
-            } else {
-                stdout.read_to_end(&mut bytes)?;
-                false
-            };
-            Ok((bytes, overflow))
-        };
-        let _ = out_sender.send((true, read()));
-    });
-    let err_read = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = output.send((
-            false,
-            stderr.read_to_end(&mut bytes).map(|_| (bytes, false)),
-        ));
-    });
-
-    let deadline = deadline();
-    let mut stdout = Vec::new();
-    let mut stderr = Vec::new();
-    let mut overflow = false;
-
-    // Only this thread signals the group. Keep the child unreaped until the pipe reads finish.
-    for _ in 0..2 {
-        match receive.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            Ok((true, Ok((bytes, excess)))) => {
-                stdout = bytes;
-                overflow = excess;
-                if overflow {
-                    crate::process::kill_group(child.id() as libc::pid_t);
-                }
-            }
-            Ok((false, Ok((bytes, _)))) => stderr = bytes,
-            other => {
-                stop(&mut child);
-                let message = format!("command output failed: {other:?}");
-                return Err(match other {
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                        io::Error::new(io::ErrorKind::TimedOut, message)
-                    }
-                    _ => io::Error::other(message),
-                });
-            }
-        }
-    }
-
-    let _ = out_read.join();
-    let _ = err_read.join();
-    let status = wait_until(&mut child, deadline)?;
-    Ok((
-        Output {
-            status,
-            stdout,
-            stderr,
-        },
-        overflow,
-    ))
-}
-
-fn wait_until(
-    child: &mut std::process::Child,
     deadline: Instant,
-) -> io::Result<std::process::ExitStatus> {
-    loop {
-        if let Some(status) = child.try_wait()? {
-            return Ok(status);
-        }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            stop(child);
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "command timed out or could not be read",
-            ));
-        }
-        std::thread::sleep(remaining.min(Duration::from_millis(10)));
+    stdout_cap: Option<usize>,
+) -> io::Result<(Output, bool)> {
+    use crate::process::{Limit, Outcome};
+    match crate::process::run(
+        command,
+        Limit {
+            stdout_cap,
+            ..Limit::until(deadline)
+        },
+    )? {
+        Outcome::Exited(output, overflow) => Ok((output, overflow)),
+        Outcome::TimedOut => Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "command timed out or could not be read",
+        )),
     }
 }
 
-fn stop(child: &mut std::process::Child) {
-    crate::process::kill_group(child.id() as libc::pid_t);
-    let _ = child.wait();
-}
 fn git(path: &str, args: &[&str]) -> Option<String> {
-    let mut flags = vec!["-C", path];
-    flags.extend(args);
-    String::from_utf8(run("git", &flags, 5)?)
-        .ok()
-        .map(|s| s.trim().into())
+    crate::process::git_text(path, args, Duration::from_secs(5))
 }
 pub fn resolve(path: &str) -> Option<String> {
     // A nested bare hub takes precedence over Git's surrounding checkout discovery.

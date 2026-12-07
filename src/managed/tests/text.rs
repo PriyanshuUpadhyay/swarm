@@ -1,8 +1,8 @@
 // Lock waits and managed text state and removal tests.
 
 
-    /// A TOML bool keeps its type: a writer that turns `ui.sound.enabled` from true to false, as
-    /// the Herdr switch will, is present while the file says false, and a revert puts true back
+    /// A TOML bool keeps its type: a writer that turns `ui.sound.enabled` from true to false is
+    /// present while the file says false, and a revert puts true back
     /// with every other byte as it was.
     #[test]
     fn a_typed_toml_value_is_recorded_compared_and_set_back() {
@@ -10,13 +10,13 @@
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("config.toml");
-        let owners = "# my herdr\n[ui.sound]\nenabled = true # loud\nvolume = 3\n";
+        let owners = "# my settings\n[ui.sound]\nenabled = true # loud\nvolume = 3\n";
         std::fs::write(&file, owners).unwrap();
         let store = crate::store::open(std::path::Path::new(":memory:")).unwrap();
         let edit = Edit {
             before: Some(true.into()),
             ..Edit::new(
-                Writer::Herdr,
+                Writer::HooksState,
                 &file,
                 Kind::TomlKey,
                 &["ui", "sound", "enabled"],
@@ -34,7 +34,7 @@
         apply(&store, &[plan.into()]).unwrap();
         assert_eq!(state(&edit, false), State::Present);
         let entries = list(&store, &[]).unwrap();
-        assert_eq!(entries[0].json()["writer"], "herdr");
+        assert_eq!(entries[0].json()["writer"], "hooks.state");
         assert_eq!(entries[0].json()["wrote"], false);
         assert_eq!(entries[0].json()["before"], true);
 
@@ -169,7 +169,7 @@
         std::fs::create_dir_all(&dir).unwrap();
         let store = crate::store::open(std::path::Path::new(":memory:")).unwrap();
         let event = crate::guard::EVENTS[0];
-        let group = |provider: &str, file: &std::path::Path| {
+        let group = |provider: crate::providers::Provider, file: &std::path::Path| {
             let command = crate::bus::guard_command(provider, event);
             let wrote = serde_json::json!({"hooks": [{"type": "command", "command": command}]});
             let text = serde_json::json!({"hooks": {event: [wrote]}}).to_string();
@@ -194,8 +194,8 @@
         apply(
             &store,
             &[
-                group("codex", &codex_file).into(),
-                group("claude", &claude_file).into(),
+                group(crate::providers::Provider::Codex, &codex_file).into(),
+                group(crate::providers::Provider::Claude, &claude_file).into(),
             ],
         )
         .unwrap();

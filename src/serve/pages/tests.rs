@@ -1,8 +1,19 @@
 use super::*;
 use std::{fs, os::unix::fs::PermissionsExt};
 
-fn args(values: &[&str]) -> Vec<String> {
-    values.iter().map(|value| (*value).into()).collect()
+use clap::Parser;
+
+fn parse(args: &[&str]) -> Result<PagesArgs> {
+    let cli = crate::Cli::try_parse_from(
+        ["swarm", "pages"]
+            .iter()
+            .copied()
+            .chain(args.iter().copied()),
+    )?;
+    let crate::cli::Command::Pages(args) = cli.command else {
+        return Err("expected Pages".into());
+    };
+    Ok(args)
 }
 
 fn temporary() -> PathBuf {
@@ -13,31 +24,34 @@ fn temporary() -> PathBuf {
 
 #[test]
 fn pages_args_accept_only_the_declared_forms() {
-    assert_eq!(parse(&[]).unwrap(), Command::List);
-    assert_eq!(parse(&args(&["stop"])).unwrap(), Command::Stop);
+    assert!(parse(&[]).unwrap().command.is_none());
+    assert_eq!(parse(&["stop"]).unwrap().command, Some(PagesCommand::Stop));
+    assert!(parse(&["--foreground"]).unwrap().foreground);
     assert_eq!(
-        parse(&args(&["--foreground"])).unwrap(),
-        Command::Foreground(4748, Vec::new())
-    );
-    assert_eq!(
-        parse(&args(&["--foreground", "--port", "9200"])).unwrap(),
-        Command::Foreground(9200, Vec::new())
+        parse(&["--foreground", "--port", "9200"]).unwrap().port,
+        Some(9200)
     );
     let id = uuid::Uuid::new_v4().to_string();
+    let args = parse(&["--foreground", "--id", &id, "--port", "9200"]).unwrap();
+    assert_eq!((args.ids, args.port), (vec![id], Some(9200)));
     assert_eq!(
-        parse(&args(&["--foreground", "--id", &id, "--port", "9200"])).unwrap(),
-        Command::Foreground(9200, vec![id])
+        parse(&["publish", "report"]).unwrap().command,
+        Some(PagesCommand::Publish {
+            folder: "report".into(),
+            slug: None
+        })
     );
     assert_eq!(
-        parse(&args(&["publish", "report"])).unwrap(),
-        Command::Publish("report".into(), None)
+        parse(&["publish", "report", "--slug", "my-page"])
+            .unwrap()
+            .command,
+        Some(PagesCommand::Publish {
+            folder: "report".into(),
+            slug: Some("my-page".into())
+        })
     );
-    assert_eq!(
-        parse(&args(&["publish", "report", "--slug", "my-page"])).unwrap(),
-        Command::Publish("report".into(), Some("my-page".into()))
-    );
-    assert!(parse(&args(&["stop", "extra"])).is_err());
-    assert!(parse(&args(&["--foreground", "--port", "0"])).is_err());
+    assert!(parse(&["stop", "extra"]).is_err());
+    assert!(parse(&["--foreground", "--port", "0"]).is_err());
 }
 
 #[test]

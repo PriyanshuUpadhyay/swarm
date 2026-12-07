@@ -228,17 +228,17 @@ mod tests {
         assert!(created["swarm"].get("PreToolUse").is_none());
         assert!(!set_up(agy_hook_plan(&hooks, false)).unwrap());
 
-        let herdr = r#"{"herdr": {"PreInvocation": [{"command": "herdr-state session", "timeout": 10, "type": "command"}]}}"#;
-        std::fs::write(&hooks, herdr).unwrap();
+        let other_tool = r#"{"other-tool": {"PreInvocation": [{"command": "other-tool-state session", "timeout": 10, "type": "command"}]}}"#;
+        std::fs::write(&hooks, other_tool).unwrap();
         assert!(set_up(agy_hook_plan(&hooks, false)).unwrap());
         let merged: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&hooks).unwrap()).unwrap();
-        let before: serde_json::Value = serde_json::from_str(herdr).unwrap();
-        assert_eq!(merged["herdr"], before["herdr"]);
+        let before: serde_json::Value = serde_json::from_str(other_tool).unwrap();
+        assert_eq!(merged["other-tool"], before["other-tool"]);
         assert_eq!(merged["swarm"], created["swarm"]);
 
         // The owner's own group named `swarm` is a conflict, not replaced (ADR 0036).
-        let owners = r#"{"herdr": {}, "swarm": {"Stop": []}}"#;
+        let owners = r#"{"other-tool": {}, "swarm": {"Stop": []}}"#;
         std::fs::write(&hooks, owners).unwrap();
         let plan = agy_hook_plan(&hooks, false).unwrap();
         assert_eq!(plan.conflicts.len(), 1);
@@ -273,7 +273,7 @@ mod tests {
         // The owner's own timeout for swarm's command stays; nothing is added beside it.
         let owned = r#"{"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "swarm guard claude PreToolUse", "timeout": 30}]}]}}"#;
         std::fs::write(&path, owned).unwrap();
-        let plan = guard_hooks_plan(&path, "claude").unwrap();
+        let plan = guard_hooks_plan(&path, Provider::Claude).unwrap();
         assert_eq!((plan.after == plan.before, plan.conflicts.len()), (true, 0));
         // A handler the CLI would time out before the runner answers is a conflict with its fix.
         for short in [r#", "timeout": 3"#, ""] {
@@ -281,7 +281,7 @@ mod tests {
                 r#"{{"hooks": {{"PreToolUse": [{{"hooks": [{{"type": "command", "command": "swarm guard claude PreToolUse"{short}}}]}}]}}}}"#
             );
             std::fs::write(&path, text).unwrap();
-            let plan = guard_hooks_plan(&path, "claude").unwrap();
+            let plan = guard_hooks_plan(&path, Provider::Claude).unwrap();
             assert_eq!(plan.conflicts.len(), 1, "{short}");
             assert!(
                 plan.conflicts[0]
@@ -291,7 +291,7 @@ mod tests {
         }
         for bad in [r#"{"hooks": []}"#, r#"{"hooks": {"PreToolUse": {}}}"#] {
             std::fs::write(&path, bad).unwrap();
-            assert!(guard_hooks_plan(&path, "claude").is_err(), "{bad}");
+            assert!(guard_hooks_plan(&path, Provider::Claude).is_err(), "{bad}");
         }
         std::fs::remove_dir_all(&root).unwrap();
     }

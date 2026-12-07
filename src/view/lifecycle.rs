@@ -170,22 +170,17 @@ pub fn branch_name(name: &str, prefix: &str) -> Option<String> {
     }
 }
 pub fn git(path: &str, args: &[&str]) -> Result<Output> {
-    let mut command = Command::new("git");
+    let mut command = crate::process::git(path, args);
     command
-        .args(["-C", path])
-        .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("LC_ALL", "C");
-    discovery::run_command(
-        &mut command,
-        if args.first() == Some(&"fetch") {
-            60
-        } else {
-            10
-        },
-    )
-    .map_err(Error::Failed)
+    let seconds = if args.first() == Some(&"fetch") {
+        60
+    } else {
+        10
+    };
+    discovery::run_command(&mut command, seconds).map_err(Error::Failed)
 }
 fn output(output: Output) -> Result<String> {
     if !output.status.success() {
@@ -452,9 +447,6 @@ pub fn forget_workspace(owner: &mut OwnerChoices, state: &mut ViewState, workspa
     owner.names.remove(workspace);
     owner.tabs.remove(workspace);
     owner.project_paths.retain(|path| path != workspace);
-    for order in owner.workspace_order.values_mut() {
-        order.retain(|path| path != workspace);
-    }
     clear_selection(state, workspace);
 }
 

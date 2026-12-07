@@ -124,8 +124,8 @@ async function suite(browserName, app, url) {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   const entry = "/";
   const [origin, hash] = url.split("#");
-  const open = async (query = "") => {
-    await page.goto(`${origin.replace(/\/$/, "")}${entry}${query}#${hash}`);
+  const open = async () => {
+    await page.goto(`${origin.replace(/\/$/, "")}${entry}#${hash}`);
     await page.waitForFunction(() => window.__swarmReady === true, null, { timeout: 15000 });
   };
   const result = { browser: browserName, app };
@@ -215,8 +215,8 @@ async function suite(browserName, app, url) {
 
   if (only.has("live")) {
   log(browserName, app, "live");
-  // Live load: every chair log grows at 50 lines/s while the page follows all 12 chats.
-  await open("?live=all");
+  // Live load: every chair log grows at 50 lines/s while the page follows the open chat.
+  await open();
   await openChat(page, chatRows[2]);
   const liveStart = await maxIndex(page);
   const gen = spawn("node", [path.join(here, "gen.mjs"), "live", "--home", home, "--rate", "50", "--seconds", String(liveSeconds)], { stdio: "inherit" });

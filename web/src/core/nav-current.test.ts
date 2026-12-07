@@ -44,39 +44,39 @@ describe("the sidebar keyboard row", () => {
       choice: async () => ({ revision: "rev-1", version: 1 }),
     } as unknown as Api;
     const app = new App(api);
-    const refresh = () => app.refresh();
+    const refresh = () => app.navigation.refreshSnapshot();
     return { app, refresh, setTree: (next: TreeView) => { current = next; } };
   }
 
   it("follows a chat with no sidebar row to its workspace on open and refresh", async () => {
     const { app, refresh } = harness();
     await refresh();
-    app.openChat("hidden");
-    expect(app.view.selected).toBe("/r/app");
+    app.navigation.openChat("hidden");
+    expect(app.state.selected).toBe("/r/app");
     await refresh();
-    expect(app.view.selected).toBe("/r/app");
+    expect(app.state.selected).toBe("/r/app");
   });
 
   it("uses the visible workspace instead of a chat under its fold", async () => {
     const folded = tree([section("/r/app", "project", [{ ...appMain, expanded: false }, docs])]);
     const { app, refresh } = harness(folded);
     await refresh();
-    app.openChat("docs");
-    expect(app.view.rows.some((r) => r.id === "chat:docs")).toBe(false);
-    expect(app.view.selected).toBe("/r/app");
+    app.navigation.openChat("docs");
+    expect(app.state.rows.some((r) => r.id === "chat:docs")).toBe(false);
+    expect(app.state.selected).toBe("/r/app");
   });
 
   it("keeps the archived keyboard row when an opened live chat has no current row", async () => {
     const archived = row("archived-chat:older", "archived-chat", 1);
     const archivedTree = tree([section("archived", "project", [archived])], "archived");
     const { app, refresh } = harness(archivedTree);
-    app.treeName = "archived";
+    app.draft.treeName = "archived";
     await refresh();
-    app.selected = archived.id;
-    app.openChat("docs");
-    expect(app.view.selected).toBe(archived.id);
+    app.draft.selected = archived.id;
+    app.navigation.openChat("docs");
+    expect(app.state.selected).toBe(archived.id);
     await refresh();
-    expect(app.view.selected).toBe(archived.id);
+    expect(app.state.selected).toBe(archived.id);
   });
 
   it.each(["header", "workspace"])("follows the open chat after its %s expands", async (container) => {
@@ -86,72 +86,72 @@ describe("the sidebar keyboard row", () => {
     ]);
     const { app, refresh, setTree } = harness(folded);
     await refresh();
-    app.workspace = "/r/web";
-    app.openId = "site";
-    app.openChat("docs");
-    expect(app.view.selected).toBe(container === "header" ? "/r" : "/r/app");
+    app.draft.workspace = "/r/web";
+    app.draft.openId = "site";
+    app.navigation.openChat("docs");
+    expect(app.state.selected).toBe(container === "header" ? "/r" : "/r/app");
     await app.writes;
     setTree(tree([section("pinned", "pinned", [web, webChat]), section("/r", "project", [appMain, docs])]));
     await refresh();
-    expect(app.view.rows.some((r) => r.id === "chat:docs")).toBe(true);
-    expect(app.view.selected).toBe("chat:docs");
+    expect(app.state.rows.some((r) => r.id === "chat:docs")).toBe(true);
+    expect(app.state.selected).toBe("chat:docs");
   });
 
   it("keeps the row opened by a manual expand instead of following the chat", async () => {
     const folded = tree([section("/r", "project", [{ ...appMain, expanded: false }, docs])]);
     const { app, refresh, setTree } = harness(folded);
     await refresh();
-    app.workspace = "/r/app";
-    app.openChat("docs");
+    app.draft.workspace = "/r/app";
+    app.navigation.openChat("docs");
     await app.writes;
     await refresh();
-    expect(app.view.selected).toBe("/r/app");
+    expect(app.state.selected).toBe("/r/app");
     app.sidebar.expand();
-    expect(app.view.selected).toBe("/r/app");
+    expect(app.state.selected).toBe("/r/app");
     await app.writes;
     setTree(tree([section("/r", "project", [appMain, docs])]));
     await refresh();
-    expect(app.view.rows.some((r) => r.id === "chat:docs")).toBe(true);
-    expect(app.view.selected).toBe("/r/app");
+    expect(app.state.rows.some((r) => r.id === "chat:docs")).toBe(true);
+    expect(app.state.selected).toBe("/r/app");
   });
 
   it.each(["restore", "keyboard move"])("keeps the keyboard row after expansion for a %s", async (reason) => {
     const folded = tree([section("pinned", "pinned", [web, webChat]), section("/r", "project", [appMain, docs], { expanded: false })]);
     const { app, refresh, setTree } = harness(folded);
     await refresh();
-    app.workspace = "/r/web";
-    app.selected = "/r";
-    app.openChat("docs", undefined, { write: reason !== "restore" });
-    if (reason === "keyboard move") app.selected = "pinned";
-    const selected = app.selected;
+    app.draft.workspace = "/r/web";
+    app.draft.selected = "/r";
+    app.navigation.openChat("docs", undefined, { write: reason !== "restore" });
+    if (reason === "keyboard move") app.draft.selected = "pinned";
+    const selected = app.draft.selected;
     await app.writes;
     setTree(tree([section("pinned", "pinned", [web, webChat]), section("/r", "project", [appMain, docs])]));
     await refresh();
-    expect(app.view.selected).toBe(selected);
+    expect(app.state.selected).toBe(selected);
   });
 
   it("moves a keyboard row that left the list to the open chat's workspace", async () => {
     const { app, refresh, setTree } = harness();
     await refresh();
-    app.openChat("docs");
-    expect(app.view.selected).toBe("chat:docs");
+    app.navigation.openChat("docs");
+    expect(app.state.selected).toBe("chat:docs");
     setTree(tree([section("pinned", "pinned", [web]), section("/r/app", "project", [appMain])]));
     await refresh();
-    expect(app.view.selected).toBe("/r/app");
-    expect(app.view.selected).not.toBe(app.view.rows[0].id);
+    expect(app.state.selected).toBe("/r/app");
+    expect(app.state.selected).not.toBe(app.state.rows[0].id);
   });
 
   it("keeps a visible keyboard row on restore and refresh, and uses the first row without a current row", async () => {
     const { app, refresh, setTree } = harness();
     await refresh();
-    app.openChat("docs", undefined, { write: false });
-    expect(app.view.selected).toBe("pinned");
+    app.navigation.openChat("docs", undefined, { write: false });
+    expect(app.state.selected).toBe("pinned");
     await refresh();
-    expect(app.view.selected).toBe("pinned");
-    app.openChat("docs");
+    expect(app.state.selected).toBe("pinned");
+    app.navigation.openChat("docs");
     setTree(tree([section("pinned", "pinned", [web])]));
     await refresh();
-    expect(app.view.selected).toBe("pinned");
+    expect(app.state.selected).toBe("pinned");
   });
 });
 

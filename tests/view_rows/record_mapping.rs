@@ -5,11 +5,7 @@ use crate::common::{completed, event, response};
 mod patch;
 
 fn assert_mapped(rows: &[Row]) {
-    assert!(
-        !rows
-            .iter()
-            .any(|row| row.system_kind.as_deref() == Some("unmapped"))
-    );
+    assert!(!rows.iter().any(|row| row.system_kind() == Some("unmapped")));
 }
 
 fn codex_rows(lines: Vec<Value>) -> Vec<Row> {
@@ -19,7 +15,7 @@ fn codex_rows(lines: Vec<Value>) -> Vec<Row> {
         .collect::<Vec<_>>()
         .join("\n");
     let events = translated("codex", Path::new(""), bytes.as_bytes());
-    transcript::rows(&records(events, true), false, true)
+    ReaderRows::from_records(records(events, true), false, true).unfolded_rows()
 }
 
 #[test]
@@ -42,7 +38,7 @@ fn codex_user_message_copies_with_different_ids_show_once() {
 
     let messages: Vec<_> = rows
         .iter()
-        .filter(|row| row.kind == RowKind::User && !row.collapsed)
+        .filter(|row| row.kind() == RowKind::User && !row.collapsed)
         .map(|row| (row.text.as_str(), row.source_ids.len()))
         .collect();
     assert_eq!(messages, [(prompt, 2), (prompt, 1)]);
@@ -79,8 +75,7 @@ fn codex_subagent_activity_updates_the_spawn_row() {
                 "{source}, {name}"
             );
             let run = visible[if name == "spawn_agent" { 0 } else { 2 }]
-                .subagent
-                .as_ref()
+                .subagent()
                 .unwrap();
 
             assert_eq!(run.state, expected);
@@ -165,7 +160,7 @@ fn codex_completed_notices_are_visible_and_unknown_items_are_counted() {
     assert_eq!(
         visible
             .iter()
-            .map(|row| row.system_kind.as_deref())
+            .map(|row| row.system_kind())
             .collect::<Vec<_>>(),
         [
             Some("review_mode"),
@@ -179,7 +174,7 @@ fn codex_completed_notices_are_visible_and_unknown_items_are_counted() {
     assert!(visible[3].text.contains("/tmp/picture.png"));
     assert_eq!(
         rows.iter()
-            .filter(|row| row.system_kind.as_deref() == Some("unmapped"))
+            .filter(|row| row.system_kind() == Some("unmapped"))
             .count(),
         2
     );
@@ -381,7 +376,7 @@ fn codex_compaction_records_make_one_compaction_row() {
             event(json!({"type":"context_compacted"})),
         ]);
         assert_eq!(rows.len(), 1, "{kind}");
-        assert_eq!(rows[0].system_kind.as_deref(), Some("compaction"));
+        assert_eq!(rows[0].system_kind(), Some("compaction"));
         assert_eq!(rows[0].text, "Kept the useful context");
         assert!(!rows[0].collapsed);
     }
@@ -406,7 +401,7 @@ fn pi_custom_messages_follow_the_display_flag() {
 
         assert_eq!(
             rows.iter()
-                .any(|row| row.kind == RowKind::Notice && !row.collapsed),
+                .any(|row| row.kind() == RowKind::Notice && !row.collapsed),
             display
         );
     }
@@ -425,7 +420,7 @@ fn provider_context_stays_hidden_and_codex_hook_prompts_are_not_user_turns() {
     assert!(
         claude
             .iter()
-            .all(|row| row.collapsed && row.system_kind.as_deref() == Some("record"))
+            .all(|row| row.collapsed && row.system_kind() == Some("record"))
     );
     let rows = codex_rows(vec![
         response(
@@ -441,8 +436,8 @@ fn provider_context_stays_hidden_and_codex_hook_prompts_are_not_user_turns() {
 
     let visible: Vec<_> = rows.iter().filter(|row| !row.collapsed).collect();
     assert_eq!(visible.len(), 1);
-    assert_eq!(visible[0].kind, RowKind::System);
-    assert_eq!(visible[0].system_kind.as_deref(), Some("hook_prompt"));
+    assert_eq!(visible[0].kind(), RowKind::System);
+    assert_eq!(visible[0].system_kind(), Some("hook_prompt"));
     assert!(!visible[0].opens_turn());
 }
 
@@ -465,7 +460,7 @@ fn codex_bookkeeping_is_hidden_without_an_unmapped_count() {
     let rows = codex_rows(lines);
     assert!(
         rows.iter()
-            .all(|row| row.collapsed && row.system_kind.as_deref() == Some("record"))
+            .all(|row| row.collapsed && row.system_kind() == Some("record"))
     );
 }
 
@@ -480,6 +475,10 @@ fn malformed_or_empty_provider_records_do_not_drop_silently() {
         ("claude", r#"{"type":"assistant"}"#),
         ("claude", r#"{"type":"user","message":{"content":[17]}}"#),
         (
+            "claude",
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"edit","content":"done"}]},"toolUseResult":{"filePath":"file.txt","structuredPatch":"invalid"}}"#,
+        ),
+        (
             "pi",
             r#"{"type":"message","message":{"role":"user","content":[]}}"#,
         ),
@@ -488,8 +487,7 @@ fn malformed_or_empty_provider_records_do_not_drop_silently() {
         assert!(!events.is_empty(), "{line}");
         let rows = build(events);
         assert!(
-            rows.iter()
-                .any(|row| row.system_kind.as_deref() == Some("unmapped")),
+            rows.iter().any(|row| row.system_kind() == Some("unmapped")),
             "{line}"
         );
     }

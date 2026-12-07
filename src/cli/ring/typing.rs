@@ -24,17 +24,15 @@ pub(crate) fn type_text(
     text: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let provider = swarm::store::provider_of(connection, session_id, agent_id)?
-        .filter(|provider| swarm::screen::reads_composer(provider));
+        .filter(|provider| swarm::screen::reads_composer(*provider));
     let vars = [("pane", pane)];
     let read = || {
         adapter
             .capture_within(&vars, PANE_READ_TIMEOUT)
             .unwrap_or_default()
     };
-    let started = provider
-        .as_deref()
-        .is_some_and(|provider| wait_for_input_box(provider, &read));
-    if provider.as_deref() == Some("pi") {
+    let started = provider.is_some_and(|provider| wait_for_input_box(provider, &read));
+    if provider == Some(Provider::Pi) {
         let rows = read();
         // pi draws its folder trust question in its box's place, and Enter there picks a choice.
         if swarm::screen::prompt(&rows).is_some() {
@@ -44,7 +42,7 @@ pub(crate) fn type_text(
         let rows = send_held_ring(adapter, root, pane, rows, &read)?;
         // pi puts its queued messages back in its box on a stop, and the text would join them. An
         // unread box types as before.
-        if swarm::screen::composer("pi", &rows).is_some_and(|held| !held.is_empty()) {
+        if swarm::screen::composer(Provider::Pi, &rows).is_some_and(|held| !held.is_empty()) {
             return Err("swarm: pi's input box holds text, and this send would join it".into());
         }
     }
@@ -54,7 +52,7 @@ pub(crate) fn type_text(
     };
     for _ in 0..RING_ENTER_RETRIES {
         std::thread::sleep(RING_POLL);
-        if !swarm::screen::holds(&provider, &read(), text) {
+        if !swarm::screen::holds(provider, &read(), text) {
             break;
         }
         adapter.run("key", &[("pane", pane), ("key", "Enter")])?;
@@ -75,7 +73,7 @@ fn send_held_ring(
     let ring = squash(&ring_text(root));
     for _ in 0..RING_ENTER_RETRIES {
         let only_ring =
-            swarm::screen::composer("pi", &rows).is_some_and(|held| squash(&held) == ring);
+            swarm::screen::composer(Provider::Pi, &rows).is_some_and(|held| squash(&held) == ring);
         if !only_ring || adapter.key.is_none() {
             break;
         }
@@ -106,7 +104,7 @@ pub(crate) fn clear_box(
         let rows = adapter
             .capture_within(&[("pane", pane)], PANE_READ_TIMEOUT)
             .unwrap_or_default();
-        match swarm::screen::composer("pi", &rows) {
+        match swarm::screen::composer(Provider::Pi, &rows) {
             None => return Err("swarm: pi's input box could not be read".into()),
             Some(held) if held.is_empty() => {
                 return Ok(first.map_or("empty".into(), |held| format!("cleared\n{held}")));

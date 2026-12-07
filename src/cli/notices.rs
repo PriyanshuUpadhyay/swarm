@@ -1,10 +1,8 @@
-//! CLI notice health: whether macOS lets swarm's notices through, and the owner's way to fix it
-//! (ADR 0102).
+//! CLI notice permissions and the owner's way to fix them (ADR 0102).
 
 use super::*;
-
-/// The bundle id in ui/Resources/SwarmNotify-Info.plist.
-const BUNDLE: &str = "io.github.priyanshuupadhyay.swarm.notify";
+use std::time::Duration;
+use swarm::process::{Limit, Outcome, run};
 
 /// The System Settings panes that `swarm notices settings` opens. Fixed here, so a caller names a
 /// pane and never a URL.
@@ -16,51 +14,37 @@ const TEST_NOTICE_TITLE: &str = "Swarm test";
 
 /// `swarm notices health|allow|test --json`, `swarm notices settings <notifications|focus>`, and
 /// the HUD's `swarm notices --inbox --json` and `swarm notices seen` (ADR 0147).
-pub(crate) fn notices_command(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    let json = |rest: &[String]| -> Result<(), Box<dyn std::error::Error>> {
-        match rest {
-            [flag] if flag == "--json" => Ok(()),
-            _ => Err(USAGE.into()),
-        }
-    };
-
-    match args {
-        [flag, rest @ ..] if flag == "--inbox" => {
-            json(rest)?;
+pub(crate) fn notices_command(args: NoticesArgs) -> CliResult {
+    use NoticesCommand::*;
+    match args.command {
+        None if args.inbox => {
             let root = swarm::paths::root_dir()?;
             let connection = swarm::store::open(&swarm::paths::sqlite_db()?)?;
             print_json(&inbox(&root, &connection)?)
         }
 
-        [verb, rest @ ..] if verb == "seen" => {
+        None if args.due => notices_due(),
+        None => print_json(&swarm::store::take_notices(&mut swarm::store::open(
+            &swarm::paths::sqlite_db()?,
+        )?)?),
+        Some(Seen { through, sessions }) => {
             let connection = swarm::store::open(&swarm::paths::sqlite_db()?)?;
-            // Clear names the chats it shows and its newest row, so a row that came after the HUD
-            // drew stays unseen.
-            let (through, rest) = match rest {
-                [flag, id, rest @ ..] if flag == "--through" => (Some(id.parse::<i64>()?), rest),
-                _ => (None, rest),
-            };
-
-            let sessions: Vec<&str> = rest.iter().map(String::as_str).collect();
-            if sessions.is_empty() || sessions.iter().any(|session| session.starts_with('-')) {
-                return Err(USAGE.into());
-            }
+            // Clear names the chats and newest row it shows; a newer row stays unseen.
+            let sessions: Vec<&str> = sessions.iter().map(String::as_str).collect();
             swarm::store::mark_notices_seen(&connection, &sessions, through)?;
             Ok(())
         }
 
-        [verb, rest @ ..] if verb == "health" => {
-            json(rest)?;
-            print_json(&health())
-        }
+        Some(Health(_)) => print_json(&health()),
 
-        [verb, rest @ ..] if verb == "allow" => {
-            json(rest)?;
+        Some(Allow(_)) => {
             // The macOS prompt waits for the owner, so this gives them two minutes.
             if let Some(helper) = helper_executable() {
                 let mut command = std::process::Command::new(helper);
                 command.arg("--authorize");
-                if swarm::process::bounded_output(command, std::time::Duration::from_secs(120))
+                if run(&mut command, Limit::quiet(Duration::from_secs(120)))
+                    .ok()
+                    .and_then(Outcome::success_text)
                     .is_none()
                 {
                     return print_json(&row(
@@ -74,16 +58,11 @@ pub(crate) fn notices_command(args: &[String]) -> Result<(), Box<dyn std::error:
             print_json(&health())
         }
 
-        [verb, rest @ ..] if verb == "test" => {
-            json(rest)?;
-            print_json(&send_test()?)
-        }
-
-        [verb, pane] if verb == "settings" => {
-            let url = match pane.as_str() {
-                "notifications" => NOTIFICATIONS_URL,
-                "focus" => FOCUS_URL,
-                _ => return Err(USAGE.into()),
+        Some(Test(_)) => print_json(&send_test()?),
+        Some(Settings { pane }) => {
+            let url = match pane {
+                SettingsPane::Notifications => NOTIFICATIONS_URL,
+                SettingsPane::Focus => FOCUS_URL,
             };
             let status = std::process::Command::new("open").arg(url).status()?;
             if !status.success() {
@@ -91,8 +70,6 @@ pub(crate) fn notices_command(args: &[String]) -> Result<(), Box<dyn std::error:
             }
             Ok(())
         }
-
-        _ => Err(USAGE.into()),
     }
 }
 
@@ -110,7 +87,9 @@ pub(crate) fn inbox(
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let mut waiting = Vec::new();
     for agent in swarm::store::running_agents(connection)? {
-        if agent.state == "blocked" && pane_open(root, connection, &agent.session, &agent.id)? {
+        if matches!(agent.state, AgentState::Waiting { .. })
+            && pane_open(root, connection, &agent.session, &agent.id)?
+        {
             waiting.push(agent);
         }
     }
@@ -132,18 +111,18 @@ pub(crate) fn inbox(
                     read_screen(
                         &loaded,
                         pane,
-                        Some(&waiting.provider),
+                        waiting.provider.known(),
                         log.as_deref(),
-                        Some("blocked"),
+                        Some(&AgentState::waiting(None)),
                     )
                 })
-                .and_then(|(_, _, prompt, _)| prompt),
+                .and_then(|(_, prompt, _)| prompt),
             _ => None,
         };
 
         let prompt = match prompt {
             Some(mut prompt) => {
-                if waiting.provider == "claude" {
+                if waiting.provider.known() == Some(Provider::Claude) {
                     tag_permission_prompt(root, session, agent, &mut prompt)?;
                 }
                 let mut card = serde_json::json!({
@@ -154,7 +133,7 @@ pub(crate) fn inbox(
                 if prompt.screen {
                     // The pane rows do not fit the HUD, so the card points to the chat (ADR 0159).
                     card["kind"] = "screen".into();
-                } else if waiting.provider == "pi" && prompt.is_pi_plan() {
+                } else if waiting.provider.known() == Some(Provider::Pi) && prompt.is_pi_plan() {
                     card["kind"] = "plan".into();
                 }
                 Some(card)
@@ -167,7 +146,7 @@ pub(crate) fn inbox(
             "agent": agent,
             "adapter": adapter,
             "title": chat_title(connection, session, agent, log.as_deref())?,
-            "kind": row.and_then(|row| row.state_kind),
+            "kind": row.and_then(|row| row.state.and_then(|state| state.kind())),
             "prompt": prompt,
         }));
     }
@@ -192,7 +171,7 @@ fn pane_open(
     connection: &rusqlite::Connection,
     session: &str,
     agent: &str,
-) -> Result<bool, Box<dyn std::error::Error>> {
+) -> CliResult<bool> {
     let (Some(adapter), Some(pane)) = (
         swarm::store::adapter_of(connection, session)?,
         swarm::store::pane_of(connection, session, agent)?,
@@ -208,7 +187,7 @@ fn pane_open(
     Ok(!gone)
 }
 
-/// The notice health: `state` is ok, allow, blocked, held, missing, or unknown, and more may come.
+/// The notice health: `state` is ok, allow, blocked, missing, or unknown, and more may come.
 /// `action` names what the owner's button does, or is null.
 pub(crate) fn health() -> serde_json::Value {
     let Some(helper) = helper_executable() else {
@@ -216,71 +195,16 @@ pub(crate) fn health() -> serde_json::Value {
     };
     let mut command = std::process::Command::new(helper);
     command.arg("--status");
-    let status = swarm::process::bounded_output(command, std::time::Duration::from_secs(5))
+    let status = run(&mut command, Limit::quiet(Duration::from_secs(5)))
+        .ok()
+        .and_then(Outcome::success_text)
         .and_then(|out| serde_json::from_str::<serde_json::Value>(&out).ok())
         .ok_or_else(|| "Could not read the notice permission from the notice helper".to_string());
-    judge(status, newest_notice_held)
+    judge(status)
 }
 
-/// A saved scan is used only for a notice this old, because NotificationCenter logs a Focus hold
-/// just after the post.
-const SETTLED_SECONDS: i64 = 30;
-
-/// `last_notice_held("1h")` without its scan of the unified log (1 to 3 s) when it cannot change:
-/// with no swarm notice posted in the hour there is nothing to judge, and the hold of a posted
-/// notice stays as it was, so the answer is saved with the newest notice's id. A store read that
-/// fails scans as before.
-fn newest_notice_held() -> Result<Option<bool>, String> {
-    let newest = swarm::paths::sqlite_db().ok().and_then(|db| {
-        let connection = swarm::store::open(&db).ok()?;
-        connection
-            .query_row(
-                "SELECT id, unixepoch() - posted_at FROM notice
-                 WHERE posted_at >= unixepoch() - 3600 ORDER BY posted_at DESC, id DESC LIMIT 1",
-                [],
-                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
-            )
-            .map(Some)
-            .or_else(|error| match error {
-                rusqlite::Error::QueryReturnedNoRows => Ok(None),
-                error => Err(error),
-            })
-            .ok()
-    });
-    let Some(newest) = newest else {
-        return last_notice_held("1h");
-    };
-    let Some((id, age)) = newest else {
-        return Ok(None);
-    };
-    let saved_path = swarm::paths::root_dir()
-        .ok()
-        .map(|root| root.join("notice-held.json"));
-    let saved = saved_path
-        .as_ref()
-        .and_then(|path| std::fs::read(path).ok())
-        .and_then(|text| serde_json::from_slice::<serde_json::Value>(&text).ok())
-        .filter(|saved| saved["id"] == id);
-    if let Some(saved) = saved {
-        return Ok(saved["held"].as_bool());
-    }
-    let held = last_notice_held("1h")?;
-    if age >= SETTLED_SECONDS
-        && let Some(path) = saved_path
-    {
-        let text = serde_json::json!({"id": id, "held": held}).to_string();
-        let _ = swarm::store::write_atomic(&path, &text);
-    }
-    Ok(held)
-}
-
-/// The rule, apart from macOS: the helper's `--status` answer (or why it is missing), then whether
-/// a Focus held the newest notice. A failed read is `unknown`, never `ok`.
-/// `held` reads the log only when the permission is fine, so the read stays within 20 s.
-pub(crate) fn judge(
-    status: Result<serde_json::Value, String>,
-    held: impl FnOnce() -> Result<Option<bool>, String>,
-) -> serde_json::Value {
+/// A failed or unrecognized `--status` read is `unknown`, never `ok`.
+pub(crate) fn judge(status: Result<serde_json::Value, String>) -> serde_json::Value {
     let status = match status {
         Ok(status) => status,
         Err(why) => return row("unknown", &why, &[], None),
@@ -331,27 +255,7 @@ pub(crate) fn judge(
             );
         }
     }
-    match held() {
-        Ok(Some(true)) => row(
-            "held",
-            "A Focus, such as Do Not Disturb, held swarm's last notice.",
-            &[
-                "Click Open Focus settings.",
-                "Pick the Focus that is on, such as Do Not Disturb.",
-                "Under Allowed Notifications, add Swarm Notices to the allowed apps.",
-                "Or turn the Focus off in Control Center.",
-                "Come back here and click Send a test notice.",
-            ],
-            Some("focus"),
-        ),
-        Ok(_) => row("ok", "Swarm's notices reach you", &[], None),
-        Err(why) => row(
-            "unknown",
-            &format!("Could not read the notice log, so a Focus hold is unknown: {why}"),
-            &[],
-            None,
-        ),
-    }
+    row("ok", "macOS allows swarm to post notices", &[], None)
 }
 
 /// One health answer.
@@ -359,86 +263,19 @@ fn row(state: &str, reason: &str, steps: &[&str], action: Option<&str>) -> serde
     serde_json::json!({"state": state, "reason": reason, "steps": steps, "action": action})
 }
 
-/// Whether a Focus held the newest swarm notice in the last `window` of the unified log, or None
-/// when no notice was posted in it.
-fn last_notice_held(window: &str) -> Result<Option<bool>, String> {
-    let predicate = format!(
-        r#"(process == "usernoted" AND eventMessage BEGINSWITH "Presenting <NotificationRecord app:\"{BUNDLE}\"") OR (process == "NotificationCenter" AND eventMessage CONTAINS "({BUNDLE}) muted by DND")"#
-    );
-    let mut command = std::process::Command::new("/usr/bin/log");
-    command.args([
-        "show",
-        "--last",
-        window,
-        "--style",
-        "compact",
-        "--predicate",
-        &predicate,
-    ]);
-    let out = swarm::process::bounded_output(command, std::time::Duration::from_secs(15))
-        .ok_or_else(|| "log show failed or took over 15 s".to_string())?;
-    held_in(&out)
-}
-
-/// The outcome of the newest "Presenting" record of the helper: held when NotificationCenter
-/// logged that ident as muted by DND after it. NotificationCenter logs old idents as muted again,
-/// so only the newest presented ident counts. None when no notice was presented; an error when the
-/// record has no ident that this reads, so a changed log text gives `unknown`, not `ok`.
-pub(crate) fn held_in(log: &str) -> Result<Option<bool>, String> {
-    let Some((at, line)) = log
-        .lines()
-        .enumerate()
-        .filter(|(_, line)| line.contains("Presenting <NotificationRecord"))
-        .last()
-    else {
-        return Ok(None);
-    };
-    let ident = line
-        .split("ident:\"")
-        .nth(1)
-        .and_then(|rest| rest.split('"').next())
-        .ok_or("the notice log has a record with no ident")?;
-    let muted = format!("{ident} ({BUNDLE}) muted by DND");
-    Ok(Some(log.lines().skip(at).any(|line| line.contains(&muted))))
-}
-
-/// Adds a test notice, starts the helper, and waits up to 10 s for macOS to present it; then the
-/// health of that notice.
+/// Queues a test notice, starts the helper, and reports its current permissions.
 fn send_test() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let connection = swarm::store::open(&swarm::paths::sqlite_db()?)?;
     swarm::store::add_notice(
         &connection,
         None,
         None,
-        Some(swarm::store::notice_kind::TEST),
+        Some(&NoticeKind::Test),
         TEST_NOTICE_TITLE,
-        "Test notice: swarm's notices reach you.",
+        "This is a test notice from Swarm.",
     )?;
     start_notify_helper();
-    let started = std::time::Instant::now();
-    let mut failed = None;
-    while started.elapsed() < std::time::Duration::from_secs(10) {
-        std::thread::sleep(std::time::Duration::from_secs(1));
-        // One second more than has passed, so the window starts just before the post.
-        let window = format!("{}s", started.elapsed().as_secs() + 1);
-        match last_notice_held(&window) {
-            Ok(Some(_)) => {
-                // NotificationCenter logs a Focus hold just after the post, so wait for it.
-                std::thread::sleep(std::time::Duration::from_secs(2));
-                return Ok(health());
-            }
-            Ok(None) => {}
-            Err(why) => failed = Some(why),
-        }
-    }
-    let reason = match failed {
-        Some(why) => format!("Could not read the notice log, so the test result is unknown: {why}"),
-        None => {
-            "No test notice reached macOS within 10 s. Check that Settings › Notices posts notices."
-                .into()
-        }
-    };
-    Ok(row("unknown", &reason, &[], None))
+    Ok(health())
 }
 
 /// The helper's executable, which `swarm notices` runs directly for `--status` and `--authorize`.

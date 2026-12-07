@@ -1,13 +1,14 @@
 //! Agent usage updates.
 
 use super::*;
+use crate::providers::Provider;
 
 /// Add Claude message usage or copy Codex cumulative usage. NULL fields keep prior values.
 pub fn update_usage(
     connection: &Connection,
     session_id: &str,
     agent_id: &str,
-    provider: &str,
+    provider: Provider,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let stored = connection
         .query_row(
@@ -24,7 +25,7 @@ pub fn update_usage(
     let Some((Some(log), old_state)) = stored else {
         return Ok(());
     };
-    let (snapshot, state) = if provider == "claude" {
+    let (snapshot, state) = if provider == Provider::Claude {
         let mut state: crate::host::UsageState = old_state
             .as_deref()
             .map(serde_json::from_str)
@@ -112,17 +113,17 @@ mod tests {
         let first = assistant_usage("m1", "claude");
         let second = assistant_usage("m2", "claude");
         std::fs::write(&path, format!("{first}\n{second}\n")).unwrap();
-        update_usage(&connection, SESSION, CODER, "claude").unwrap();
+        update_usage(&connection, SESSION, CODER, Provider::Claude).unwrap();
         let next = root.join("next.jsonl");
         std::fs::write(&next, format!("{first}\n")).unwrap();
         set_log(&connection, SESSION, CODER, &next).unwrap();
-        update_usage(&connection, SESSION, CODER, "claude").unwrap();
+        update_usage(&connection, SESSION, CODER, Provider::Claude).unwrap();
         assert_eq!(agents(&connection, SESSION).unwrap()[0].tokens, Some(192));
         set_log(&connection, SESSION, CODER, &path).unwrap();
-        update_usage(&connection, SESSION, CODER, "claude").unwrap();
+        update_usage(&connection, SESSION, CODER, Provider::Claude).unwrap();
         assert_eq!(agents(&connection, SESSION).unwrap()[0].tokens, Some(192));
         std::fs::write(&path, format!("{first}\n")).unwrap();
-        update_usage(&connection, SESSION, CODER, "claude").unwrap();
+        update_usage(&connection, SESSION, CODER, Provider::Claude).unwrap();
         assert_eq!(agents(&connection, SESSION).unwrap()[0].tokens, Some(128));
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -134,14 +135,14 @@ mod tests {
         let path = root.join("chat.jsonl");
         let first = assistant_usage("m1", "claude");
         std::fs::write(&path, format!("{first}\n")).unwrap();
-        update_usage(&connection, SESSION, CODER, "claude").unwrap();
+        update_usage(&connection, SESSION, CODER, Provider::Claude).unwrap();
         let higher = first.replace("\"output_tokens\":4", "\"output_tokens\":300");
         let mut file = std::fs::OpenOptions::new()
             .append(true)
             .open(&path)
             .unwrap();
         writeln!(file, "{higher}\n{higher}\n{first}").unwrap();
-        update_usage(&connection, SESSION, CODER, "claude").unwrap();
+        update_usage(&connection, SESSION, CODER, Provider::Claude).unwrap();
         assert_eq!(agents(&connection, SESSION).unwrap()[0].tokens, Some(360));
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -169,7 +170,7 @@ mod tests {
             filler.repeat(8192)
         );
         std::fs::write(&path, &log).unwrap();
-        update_usage(&connection, SESSION, CODER, "claude").unwrap();
+        update_usage(&connection, SESSION, CODER, Provider::Claude).unwrap();
         let agent = &agents(&connection, SESSION).unwrap()[0];
         assert_eq!(agent.tokens, Some(64));
         assert_eq!(agent.model.as_deref(), Some("claude-launch"));
@@ -186,12 +187,12 @@ mod tests {
         assert!(saved.offset > 0 && saved.offset <= 8 * 1024 * 1024);
         assert!(saved.offset < log.len() as i64);
         assert_eq!(saved.tokens, 64);
-        update_usage(&connection, SESSION, CODER, "claude").unwrap();
+        update_usage(&connection, SESSION, CODER, Provider::Claude).unwrap();
         let agent = &agents(&connection, SESSION).unwrap()[0];
         assert_eq!(agent.tokens, Some(128));
         assert_eq!(agent.model.as_deref(), Some("claude-new"));
         assert_eq!(agent.cost_usd, Some(2.0));
-        update_usage(&connection, SESSION, CODER, "claude").unwrap();
+        update_usage(&connection, SESSION, CODER, Provider::Claude).unwrap();
         assert_eq!(agents(&connection, SESSION).unwrap()[0].tokens, Some(128));
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -209,7 +210,7 @@ mod tests {
         );
         prefix.push_str(&format!("{}\n", "x".repeat(limit - prefix.len() - 81)));
         std::fs::write(&path, format!("{prefix}{second}\n")).unwrap();
-        update_usage(&connection, SESSION, CODER, "claude").unwrap();
+        update_usage(&connection, SESSION, CODER, Provider::Claude).unwrap();
         assert_eq!(agents(&connection, SESSION).unwrap()[0].tokens, Some(64));
         let stored: String = connection
             .query_row(
@@ -223,7 +224,7 @@ mod tests {
             state.logs[&path.to_string_lossy().into_owned()].offset,
             prefix.len() as i64
         );
-        update_usage(&connection, SESSION, CODER, "claude").unwrap();
+        update_usage(&connection, SESSION, CODER, Provider::Claude).unwrap();
         assert_eq!(agents(&connection, SESSION).unwrap()[0].tokens, Some(128));
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -241,7 +242,7 @@ mod tests {
             format!("{huge}\n{}\n", assistant_usage("m1", "claude")),
         )
         .unwrap();
-        update_usage(&connection, SESSION, CODER, "claude").unwrap();
+        update_usage(&connection, SESSION, CODER, Provider::Claude).unwrap();
         let stored: String = connection
             .query_row(
                 "SELECT usage_state FROM agent WHERE session_id = ?1 AND id = ?2",
@@ -252,9 +253,9 @@ mod tests {
         let state: crate::host::UsageState = serde_json::from_str(&stored).unwrap();
         let offset = state.logs[&path.to_string_lossy().into_owned()].offset;
         assert!(offset > 0 && offset <= 8 * 1024 * 1024);
-        update_usage(&connection, SESSION, CODER, "claude").unwrap();
+        update_usage(&connection, SESSION, CODER, Provider::Claude).unwrap();
         assert_eq!(agents(&connection, SESSION).unwrap()[0].tokens, Some(64));
-        update_usage(&connection, SESSION, CODER, "claude").unwrap();
+        update_usage(&connection, SESSION, CODER, Provider::Claude).unwrap();
         assert_eq!(agents(&connection, SESSION).unwrap()[0].tokens, Some(64));
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -320,7 +321,7 @@ mod tests {
             ),
         )
         .unwrap();
-        update_usage(&connection, SESSION, CODER, "claude").unwrap();
+        update_usage(&connection, SESSION, CODER, Provider::Claude).unwrap();
         let agent = &agents(&connection, SESSION).unwrap()[0];
         assert_eq!(agent.cost_usd, None);
         assert_eq!(agent.tokens, Some(64));
@@ -330,7 +331,7 @@ mod tests {
             r#"{"type":"cost-state","totalCostUSD":0,"hasUnknownModelCost":false}"#,
         )
         .unwrap();
-        update_usage(&connection, SESSION, CODER, "claude").unwrap();
+        update_usage(&connection, SESSION, CODER, Provider::Claude).unwrap();
         assert_eq!(agents(&connection, SESSION).unwrap()[0].cost_usd, Some(0.0));
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -351,14 +352,14 @@ mod tests {
             ),
         )
         .unwrap();
-        update_usage(&connection, SESSION, CODER, "claude").unwrap();
+        update_usage(&connection, SESSION, CODER, Provider::Claude).unwrap();
         assert_eq!(agents(&connection, SESSION).unwrap()[0].tokens, Some(64));
         let mut file = std::fs::OpenOptions::new()
             .append(true)
             .open(&path)
             .unwrap();
         writeln!(file, "{}", &second[split..]).unwrap();
-        update_usage(&connection, SESSION, CODER, "claude").unwrap();
+        update_usage(&connection, SESSION, CODER, Provider::Claude).unwrap();
         assert_eq!(agents(&connection, SESSION).unwrap()[0].tokens, Some(128));
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -373,7 +374,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         std::fs::write(&path, format!("{log}\n")).unwrap();
-        update_usage(&connection, SESSION, CODER, "claude").unwrap();
+        update_usage(&connection, SESSION, CODER, Provider::Claude).unwrap();
         let stored: String = connection
             .query_row(
                 "SELECT usage_state FROM agent WHERE session_id = ?1 AND id = ?2",
@@ -391,7 +392,7 @@ mod tests {
             .open(&path)
             .unwrap();
         writeln!(file, "{}", assistant_usage("m65", "claude")).unwrap();
-        update_usage(&connection, SESSION, CODER, "claude").unwrap();
+        update_usage(&connection, SESSION, CODER, Provider::Claude).unwrap();
         assert_eq!(
             agents(&connection, SESSION).unwrap()[0].tokens,
             Some(66 * 64)

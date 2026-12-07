@@ -1,17 +1,17 @@
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "Each test binary uses only some of these helpers."
+)]
+
+pub mod cli;
+pub mod git;
+mod home;
+pub use home::Home;
 
 use serde_json::{Value, json};
 use swarm::view::transcript::source::{
-    EndPolicy, NativeFormat, Snapshot, SnapshotError, SnapshotReader, SourceMeta, Work,
+    EndPolicy, NativeFormat, Snapshot, SnapshotReader, SourceMeta,
 };
-
-pub struct Ready;
-
-impl Work for Ready {
-    fn check(&mut self) -> Result<(), SnapshotError> {
-        Ok(())
-    }
-}
 
 pub fn reader(format: NativeFormat, source_id: &str, path: &str) -> SnapshotReader {
     SnapshotReader::with_open_path(
@@ -34,8 +34,8 @@ pub fn snapshot(format: NativeFormat, source_id: &str, path: &str, lines: &[Valu
         .join("\n")
         + "\n";
 
-    reader.push(text.as_bytes(), &mut Ready).unwrap();
-    reader.finish(&mut Ready).unwrap()
+    reader.push(text.as_bytes(), None).unwrap();
+    reader.finish(None).unwrap()
 }
 
 pub fn response(payload: Value) -> Value {
