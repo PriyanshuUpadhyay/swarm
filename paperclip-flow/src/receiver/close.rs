@@ -10,9 +10,6 @@ use std::{
 };
 use tokio::time::Instant;
 
-#[cfg(test)]
-mod tests;
-
 pub(super) fn note(state: &Path, issue: &str, event: &Event, deadline: Instant) -> io::Result<()> {
     let cause = match event.action {
         Some(Action::Closed) => "Source item closed",

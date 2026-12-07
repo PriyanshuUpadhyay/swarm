@@ -336,7 +336,12 @@ pub(crate) fn client_app(mut pid: u32) -> Option<std::path::PathBuf> {
 /// The 2 s account pick budget. A debug build takes `SWARM_TEST_ACCOUNT_PICK_MS` instead, so an
 /// integration test gives its fake CLIs, which start slowly on a loaded machine, a long budget.
 pub(crate) fn account_pick_deadline() -> std::time::Instant {
-    test_deadline("SWARM_TEST_ACCOUNT_PICK_MS", 2)
+    let millis = env::var("SWARM_TEST_ACCOUNT_PICK_MS")
+        .ok()
+        .filter(|_| cfg!(debug_assertions))
+        .and_then(|millis| millis.parse().ok())
+        .unwrap_or(2000);
+    std::time::Instant::now() + std::time::Duration::from_millis(millis)
 }
 /// The total time for a usage refresh before an automatic pick, including Claude renewal.
 pub(crate) const USAGE_PICK_REFRESH_TIMEOUT_SECONDS: u64 = 15;
@@ -344,25 +349,14 @@ pub(crate) const USAGE_PICK_REFRESH_TIMEOUT_SECONDS: u64 = 15;
 pub(crate) const NATIVE_READ_TIMEOUT_SECONDS: u64 = 18;
 const _: () = assert!(NATIVE_READ_TIMEOUT_SECONDS < 20);
 
-/// The native usage and account read deadline. A debug build takes `SWARM_TEST_NATIVE_READ_MS`
-/// instead, so a test of a hung CLI ends in seconds, not after the full 18 s.
 pub(crate) fn native_read_deadline() -> std::time::Instant {
-    test_deadline("SWARM_TEST_NATIVE_READ_MS", NATIVE_READ_TIMEOUT_SECONDS)
+    std::time::Instant::now() + std::time::Duration::from_secs(NATIVE_READ_TIMEOUT_SECONDS)
 }
 
-/// The native login adapter deadline; a debug build takes `SWARM_TEST_LOGIN_ADAPTER_MS` instead.
 pub(crate) fn login_adapter_deadline() -> std::time::Instant {
-    test_deadline("SWARM_TEST_LOGIN_ADAPTER_MS", LOGIN_ADAPTER_TIMEOUT_SECONDS)
+    std::time::Instant::now() + std::time::Duration::from_secs(LOGIN_ADAPTER_TIMEOUT_SECONDS)
 }
 
-fn test_deadline(name: &str, seconds: u64) -> std::time::Instant {
-    let millis = env::var(name)
-        .ok()
-        .filter(|_| cfg!(debug_assertions))
-        .and_then(|millis| millis.parse().ok())
-        .unwrap_or(seconds * 1000);
-    std::time::Instant::now() + std::time::Duration::from_millis(millis)
-}
 pub(crate) const LOGIN_ADAPTER_TIMEOUT_SECONDS: u64 = 18;
 const _: () = assert!(LOGIN_ADAPTER_TIMEOUT_SECONDS < 20);
 pub(crate) const LOGIN_PANE_CLOSE_TIMEOUT_SECONDS: u64 = 1;

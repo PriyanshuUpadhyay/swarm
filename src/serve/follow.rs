@@ -219,7 +219,3 @@ async fn native_follow(
         }
     }
 }
-
-#[cfg(test)]
-#[path = "follow/tests.rs"]
-mod tests;

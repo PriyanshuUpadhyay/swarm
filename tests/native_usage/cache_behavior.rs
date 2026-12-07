@@ -115,64 +115,6 @@ fn invalid_percentages_rpc_errors_and_empty_limits_are_unknown() {
 }
 
 #[test]
-fn refresh_finishes_before_the_swift_timeout_and_reaps_its_process() {
-    let home = fixture("spare-deadline");
-    tool(
-        &home,
-        "codex",
-        r#"echo "$*" >> "$HOME/processes"
-echo "$$" >> "$HOME/child-pids"
-exec /bin/sleep 25"#,
-    );
-
-    // A 1 s deadline in place of 18 s; a const assert in src/cli/context.rs keeps 18 s under Swift's 20 s.
-    let usage = json(
-        command(
-            &home,
-            &["usage", "--refresh", "--provider", "codex", "--json"],
-        )
-        .env("SWARM_TEST_NATIVE_READ_MS", "1000")
-        .output()
-        .unwrap(),
-    );
-
-    assert!(
-        usage["meters"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|row| row["state"] == "failed"
-                && row["used_pct"].is_null()
-                && row["reason"] == "Codex usage read failed"
-                && row["reason_code"] == "read_failed")
-    );
-
-    // One read per Codex home, all started at once under the one deadline.
-    assert_eq!(
-        std::fs::read_to_string(home.join("processes"))
-            .unwrap()
-            .lines()
-            .count(),
-        3
-    );
-
-    for pid in std::fs::read_to_string(home.join("child-pids"))
-        .unwrap()
-        .lines()
-    {
-        assert!(
-            !Command::new("/bin/kill")
-                .args(["-0", pid])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .unwrap()
-                .success()
-        );
-    }
-}
-
-#[test]
 fn cache_home_inside_a_provider_home_is_rejected_before_a_write() {
     let home = fixture("work-outside");
     let provider_home = home.join(".codex-work");

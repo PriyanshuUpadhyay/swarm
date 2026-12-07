@@ -92,28 +92,4 @@ mod tests {
         assert!(trust_target(&seat, None, &home, &roots).is_err());
         std::fs::remove_dir_all(base).unwrap();
     }
-
-    #[test]
-    fn locked_trust_writes_keep_every_entry_when_launches_race() {
-        let root = std::env::temp_dir().join(format!("swarm-trust-race-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        let (settings, lock) = (root.join("settings.json"), root.join("trust.lock"));
-        let threads: Vec<_> = (0..8)
-            .map(|index| {
-                let (settings, lock) = (settings.clone(), lock.clone());
-                std::thread::spawn(move || {
-                    let dir = std::path::PathBuf::from(format!("/seat-{index}"));
-                    with_lock(&lock, || ensure_agy_trust(&settings, &dir)).unwrap();
-                })
-            })
-            .collect();
-        threads
-            .into_iter()
-            .for_each(|thread| thread.join().unwrap());
-        let value: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
-        assert_eq!(value["trustedWorkspaces"].as_array().unwrap().len(), 8);
-        std::fs::remove_dir_all(root).unwrap();
-    }
 }

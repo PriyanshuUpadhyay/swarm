@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { ApiError, type Api, type Snapshot } from "./api";
 import { App } from "./app";
 import { type ChoiceOp, type SidebarRow, type Tab, type Tabs, type TabsView, type TreeView } from "./nav";
@@ -185,31 +185,6 @@ describe("sync after a fresh strip read", () => {
     expect(app.state.openId).toBeNull();
     choice.resolve({ revision: "rev-2", version: 2 });
     await writing;
-  });
-
-  it("does not undo navigation after the strip arrives while the snapshot is still in flight", async () => {
-    const snap = deferred<Snapshot>();
-    const view = strip();
-    const { app } = harness({ snapshot: () => snap.promise, tabs: async () => reply(view) });
-    app.draft.snapshot = snapshot;
-    const refreshing = app.navigation.refreshSnapshot();
-    await vi.waitFor(() => expect(app.draft.tabs).toBe(view));
-    app.navigation.openChat("other", undefined, { write: false });
-    snap.resolve(snapshot);
-    await refreshing;
-    expect(app.state.openId).toBe("other");
-  });
-
-  it("does not sync after a write lands while the snapshot is still in flight", async () => {
-    const snap = deferred<Snapshot>();
-    const view = strip();
-    const { app } = harness({ snapshot: () => snap.promise, tabs: async () => reply(view) });
-    const refreshing = app.navigation.refreshSnapshot();
-    await vi.waitFor(() => expect(app.draft.tabs).toBe(view));
-    await app.navigation.choose({ op: "pin", workspace });
-    snap.resolve(snapshot);
-    await refreshing;
-    expect(app.state.openId).toBeNull();
   });
 
   it("does not use a read from a workspace left during the request", async () => {

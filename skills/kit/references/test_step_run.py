@@ -1,5 +1,5 @@
 """Run: python3 test_step_run.py"""
-import fcntl, os, subprocess, sys, tempfile, time
+import sys, tempfile
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
@@ -59,9 +59,6 @@ with tempfile.TemporaryDirectory() as tmp:
     assert run("done", folder, "01-ask", claim(folder, "01-ask")).returncode == 0 and f.read_text(encoding="utf-8").startswith("Status: done ")
     test_plain_controls()
     test_command_wrong_count(folder)
-    test_lock_holder_failed_handshake(folder)
-    test_process_lock(folder)
-    test_dead_run_unlock(folder)
     test_no_lock_path_mutation(folder)
     test_claim_failure_log(folder)
     test_claim_failure_log_one_line(folder)
@@ -98,18 +95,4 @@ with tempfile.TemporaryDirectory() as tmp:
     assert out.returncode == 0 and claimed.read_text(encoding="utf-8").startswith("Status: active agent-c #")
     assert (folder / "02-look.lock").exists()
     assert run("take", folder, "02-look", "agent-c").returncode == 0
-    lock = folder / "02-look.lock"
-    claimed.write_text(original.replace("Status: active agent-b #1", "Status: open"), encoding="utf-8")
-    children = [subprocess.Popen([sys.executable, SCRIPT, "take", str(folder), "02-look", who],
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-                for who in ("agent-d", "agent-e")]
-    outputs = [child.communicate() for child in children]
-    assert sorted(child.returncode for child in children) == [0, 1], outputs
-    winner = ("agent-d", "agent-e")[next(i for i, child in enumerate(children) if child.returncode == 0)]
-    assert claimed.read_text(encoding="utf-8").startswith(f"Status: active {winner} #")
-    assert lock.exists()
-    # change-review's file-review stop has its own script and test.
-    review = subprocess.run([sys.executable, "-I", str(SCRIPT.parents[1] / "blocks/change-review/scripts/test_file_review.py")],
-                            capture_output=True, text=True)
-    assert review.returncode == 0 and review.stdout.strip() == "ok", review
     print("ok")

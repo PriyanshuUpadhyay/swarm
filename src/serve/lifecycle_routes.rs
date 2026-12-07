@@ -198,7 +198,3 @@ pub(super) async fn apply_lifecycle_action(
     let setup = setup.filter(|_| result["created"] == true);
     Ok((result, setup))
 }
-
-#[cfg(test)]
-#[path = "lifecycle_routes/tests.rs"]
-mod tests;

@@ -151,30 +151,6 @@ fn git_repo(home: &Path, name: &str) -> PathBuf {
     dir
 }
 
-/// The `open` stand-in's log once it holds `lines` whole lines, or what it holds after 60 s.
-/// swarm starts `open` and does not wait for it, and the deadline only bounds a failing run.
-fn opened(home: &Path, lines: usize) -> Option<String> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    loop {
-        let text = std::fs::read_to_string(home.join("opened")).ok();
-        let whole = text.as_deref().map_or(0, |text| text.matches('\n').count());
-        if whole >= lines || std::time::Instant::now() >= deadline {
-            return text;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-}
-
-/// The `open` arguments that start the notice helper at `helper` for this test's home (ADR 0077).
-fn helper_start(home: &Path, helper: &Path) -> String {
-    format!(
-        "-g {} --env SWARM_HOME={} --env SWARM_BIN={}\n",
-        helper.display(),
-        home.display(),
-        env!("CARGO_BIN_EXE_swarm")
-    )
-}
-
 #[path = "hook/chair_notices.rs"]
 mod chair_notices;
 #[path = "hook/consent.rs"]

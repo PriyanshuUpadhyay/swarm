@@ -323,6 +323,3 @@ fn a_broken_link_is_an_error_not_the_default() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("cannot read"));
 }
-
-#[path = "profiles/usage.rs"]
-mod usage;

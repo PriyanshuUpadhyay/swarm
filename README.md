@@ -163,6 +163,7 @@ as `/skill:<name>`.
 | `pair-programming` (skill) | Write code with you one approved diff of up to about 100 related lines at a time, after a check that the branch is not behind its upstream; the `implement` skill's `pair` mode uses it (ADR 0137) |
 | `simplest-design` (skill) | Propose the design with the fewest parts that meets your needs, with each part traced to a need, existing code reused, and one walked input as proof |
 | `root-cause-analysis` (skill) | Find why a production issue happened from existing data, with one real instance, each claim checked by a quoted query, and what broke named before any fix; private repo sources go in `~/.root-cause-analysis/rules/<repo>.md` |
+| `tdd` (skill) | Fix a bug test-first with one cheap regression test; start it with `/tdd` (ADR 0178) |
 | `socratic-tutor` (skill) | Teach through one question at a time, with a skill map, review, and learner evidence saved in a task file for resume |
 | `code-review` (skill) | Judge a diff with a script verdict, walk a PR into a pending review, or run a cleanup pass; a second seat tries to refute each fix (ADR 0137) |
 | `build` | Pictures, films, and sites drawn by code |
@@ -251,8 +252,8 @@ It changes and restores the formula in `priyanshuupadhyay/tap`, which keeps that
 record and keeps `/opt/homebrew/opt/swarm` as the path for the kit and HUD.
 A plain `brew upgrade` keeps this build until the next release.
 Use `scripts/release.sh resume v<version>` to finish a pushed release after a failure.
-Only the `ci` workflow gates a release. The `background` workflow runs the serve tests with the
-ignored release checks, the Playwright suite with its time budgets, and the empty-HOME launch.
+Only the `ci` workflow gates a release. The `background` workflow runs the serve tests, the
+paperclip-flow tests, and the empty-HOME launch.
 The release script warns when its last run on main failed; fix that before the next release.
 The release script replaces a local build of that tag with the published build.
 See the Homebrew [formula guide](https://docs.brew.sh/Formula-Cookbook) and

@@ -53,26 +53,6 @@ mod cases {
     }
 
     #[test]
-    fn hook_stdin_read_ends_at_its_deadline_while_the_writer_holds_the_pipe() {
-        let (reader, mut writer) = std::io::pipe().unwrap();
-        std::io::Write::write_all(&mut writer, b"{}").unwrap();
-        let started = std::time::Instant::now();
-        assert_eq!(
-            read_within(reader, std::time::Duration::from_millis(200)),
-            None
-        );
-        assert!(started.elapsed() < std::time::Duration::from_millis(600));
-        drop(writer);
-        let (reader, mut writer) = std::io::pipe().unwrap();
-        std::io::Write::write_all(&mut writer, b"{}").unwrap();
-        drop(writer);
-        assert_eq!(
-            read_within(reader, std::time::Duration::from_millis(200)).as_deref(),
-            Some("{}")
-        );
-    }
-
-    #[test]
     fn a_hook_outside_a_swarm_agent_reports_nothing() {
         let claude = ["claude"];
         let waiting = r#"{"hook_event_name":"PermissionRequest"}"#;

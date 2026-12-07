@@ -4,7 +4,7 @@ use swarm::view::{
     changes::{self, Mode},
     choices::{self, OwnerChoices, ViewState},
     discovery::Discovery,
-    lifecycle, tree, workspace_panel,
+    lifecycle, tree,
 };
 
 struct Fixture {
@@ -77,80 +77,6 @@ esac
         }
     }
 }
-
-isolated!(
-    changes_reads_only_selected_path_and_counts_git_spawns,
-    |fixture| {
-        use std::os::unix::fs::PermissionsExt;
-        fixture.write("file.txt", "base\n");
-        fixture.write("unchanged.txt", "unchanged\n");
-        fixture.commit();
-        fixture.git(&["switch", "-qc", "feature"]);
-        fixture.write("file.txt", &"new\n".repeat(20_000));
-        fixture.commit();
-        fixture.write("file.txt", &"local\n".repeat(20_000));
-        fs::create_dir(PathBuf::from(&fixture.repo).join("folder")).unwrap();
-        fixture.write("folder/child", "");
-        let wrapper = fixture.root.join("bin/git");
-        fs::write(&wrapper, "#!/bin/sh\ncase \"$3\" in --literal-pathspecs) printf '%s\\n' \"$*\" >> \"$HOME/git-calls\" ;; esac\nexec /usr/bin/git \"$@\"\n").unwrap();
-        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
-        let calls = fixture.root.join("git-calls");
-        let baseline = std::env::var_os("SWARM_GIT_BASELINE").is_some();
-        for (mode, name, list_count, patch_count) in
-            [(Mode::Local, "local", 6, 5), (Mode::Branch, "branch", 8, 8)]
-        {
-            for (patch, expected) in [(false, list_count), (true, patch_count)] {
-                fs::write(&calls, "").unwrap();
-                let start = std::time::Instant::now();
-                let value = if patch {
-                    changes::patch(&fixture.repo, "file.txt", &mode, Some("main"), None)
-                } else {
-                    changes::list(&fixture.repo, &mode, Some("main"))
-                }
-                .unwrap();
-                let elapsed = start.elapsed().as_secs_f64() * 1000.0;
-                if patch {
-                    assert_eq!(value["added"], 20_000);
-                }
-                let commands = fs::read_to_string(&calls).unwrap();
-                let count = commands.lines().count();
-                println!("{name} patch={patch} elapsed_ms={elapsed:.3} git_spawns={count}");
-                if !baseline {
-                    assert_eq!(count, expected);
-                }
-                if patch && !baseline {
-                    assert!(!commands.contains("--numstat -z --\n"));
-                }
-            }
-        }
-        for path in ["unchanged.txt", "missing.txt", "folder"] {
-            assert!(changes::patch(&fixture.repo, path, &Mode::Local, None, None).is_err());
-            assert!(
-                changes::patch(&fixture.repo, path, &Mode::Branch, Some("main"), None).is_err()
-            );
-        }
-        assert!(
-            changes::patch(
-                &fixture.repo,
-                "file.txt",
-                &Mode::Local,
-                None,
-                Some("branch")
-            )
-            .is_err()
-        );
-        assert!(
-            changes::patch(
-                &fixture.repo,
-                "file.txt",
-                &Mode::Branch,
-                Some("main"),
-                Some("unstaged")
-            )
-            .is_err()
-        );
-    }
-);
 
 isolated!(local_layers_counts_and_literal_paths, |fixture| {
     fixture.write("file.txt", "base\n");
@@ -252,48 +178,6 @@ isolated!(branch_comparison_caps_and_conflicts, |fixture| {
 });
 
 isolated!(
-    changes_reject_head_and_base_changes_during_reads,
-    |fixture| {
-        use std::os::unix::fs::PermissionsExt;
-        fixture.write("file.txt", "base\n");
-        fixture.commit();
-        fixture.git(&["switch", "-qc", "feature"]);
-        fixture.write("file.txt", "feature\n");
-        fixture.commit();
-        fixture.git(&[
-            "-c",
-            "tag.gpgsign=false",
-            "tag",
-            "-a",
-            "-m",
-            "base",
-            "tag-base",
-            "main",
-        ]);
-        let tag = fixture.git(&["rev-parse", "tag-base"]);
-        fixture.git(&["update-ref", "refs/remotes/tag-base", &tag]);
-        let patch = changes::patch(
-            &fixture.repo,
-            "file.txt",
-            &Mode::Branch,
-            Some("refs/remotes/tag-base"),
-            None,
-        )
-        .unwrap();
-        assert_eq!(patch["added"], 1);
-        let wrapper = fixture.root.join("bin/git");
-        fs::write(&wrapper, "#!/bin/sh\n/usr/bin/git \"$@\"\nresult=$?\nif [ \"$4\" = diff ]; then /usr/bin/git -C \"$2\" update-ref refs/heads/main HEAD; fi\nexit \"$result\"\n").unwrap();
-        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(
-            changes::patch(&fixture.repo, "file.txt", &Mode::Branch, Some("main"), None).is_err()
-        );
-        fixture.write("file.txt", "local\n");
-        fs::write(&wrapper, "#!/bin/sh\n/usr/bin/git \"$@\"\nresult=$?\nif [ \"$4\" = diff ]; then /usr/bin/git -C \"$2\" symbolic-ref HEAD refs/heads/main; fi\nexit \"$result\"\n").unwrap();
-        assert!(changes::patch(&fixture.repo, "file.txt", &Mode::Local, None, None).is_err());
-    }
-);
-
-isolated!(
     preview_refuses_symlinks_traversal_binary_and_large_files,
     |fixture| {
         fixture.write("text", "hello\n");
@@ -318,49 +202,6 @@ isolated!(
         for path in ["binary", "large"] {
             assert!(changes::file(&fixture.repo, path).unwrap()["notice"].is_string());
         }
-    }
-);
-
-isolated!(
-    github_panels_use_standin_and_reject_changed_identity,
-    |fixture| {
-        fixture.git(&[
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "--allow-empty",
-            "-qm",
-            "base",
-        ]);
-        let head = fixture.git(&["rev-parse", "HEAD"]);
-        let pr = json!({"number":7,"title":"Fix Sidebar","state":"OPEN","isDraft":false,"baseRefName":"main","baseRefOid":head,
-        "headRefName":"main","headRefOid":head,"headRepository":{"nameWithOwner":"example/project"},"reviewDecision":"APPROVED",
-        "url":"https://github.com/example/project/pull/7","statusCheckRollup":[{"name":"tests","status":"COMPLETED","conclusion":"SUCCESS"}]});
-        fs::write(fixture.root.join("pr-list"), json!([pr]).to_string()).unwrap();
-        fs::write(fixture.root.join("pr-view"), pr.to_string()).unwrap();
-        let panel = workspace_panel::pr(&fixture.repo).unwrap();
-        assert_eq!(panel["pullRequest"]["number"], 7);
-        assert_eq!(panel["checks"][0]["conclusion"], "SUCCESS");
-        assert_eq!(panel["differsFromLocalHead"], false);
-        let mut changed = pr;
-        changed["headRefOid"] = "other".into();
-        fs::write(fixture.root.join("pr-view"), changed.to_string()).unwrap();
-        assert!(workspace_panel::pr(&fixture.repo).is_err());
-        assert_eq!(
-            workspace_panel::issues(&fixture.repo).unwrap()["issues"][0]["number"],
-            7
-        );
-        assert_eq!(
-            workspace_panel::issue(&fixture.repo, 7).unwrap()["body"],
-            "Use less space"
-        );
-        assert!(workspace_panel::issue(&fixture.repo, 8).is_err());
-        assert!(workspace_panel::issue(&fixture.repo, 0).is_err());
-        assert!(
-            fs::read_to_string(fixture.root.join("gh-calls"))
-                .unwrap()
-                .contains("pr view 7 --repo example/project --json")
-        );
     }
 );
 

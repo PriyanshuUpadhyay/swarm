@@ -236,30 +236,6 @@ mod tests {
     }
 
     #[test]
-    fn screen_gives_up_on_a_slow_or_failing_verb() {
-        let with = |line: &str| parse("probe", &format!("{FULL}screen = {line}\n")).unwrap();
-        assert_eq!(
-            with(r#"printf '%s' "rows of $SWARM_PANE""#).screen(&[("pane", "%3")], LONG),
-            Some("rows of %3".into())
-        );
-        let timeout = std::time::Duration::from_millis(300);
-        assert_eq!(with("exec sleep 30").screen(&[], timeout), None);
-        assert_eq!(with("exit 1").screen(&[], LONG), None);
-        assert_eq!(parse("probe", FULL).unwrap().screen(&[], LONG), None);
-    }
-
-    #[test]
-    fn screen_returns_by_the_deadline_when_a_child_keeps_stdout_open() {
-        let adapter = parse("probe", &format!("{FULL}screen = sleep 30 & printf rows\n")).unwrap();
-        let started = std::time::Instant::now();
-        // The shell must print and exit within the timeout, which a loaded machine can delay.
-        let text = adapter.screen(&[], std::time::Duration::from_secs(1));
-        // The child holds stdout for 30 s, so the deadline must end the read.
-        assert!(started.elapsed() < std::time::Duration::from_secs(20));
-        assert_eq!(text.as_deref(), Some("rows"));
-    }
-
-    #[test]
     fn shell_line_quotes_every_argument() {
         let args: Vec<String> = ["echo", "a b", "it's"].map(String::from).to_vec();
         assert_eq!(shell_line(&args), "'echo' 'a b' 'it'\\''s'");

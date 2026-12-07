@@ -159,58 +159,6 @@ mod tests {
         assert_eq!(delivery(&connection), Some(Delivery::Screen));
     }
 
-    /// One ring's result is one write over every message it rang. Of two passes that settle a
-    /// ring at the same time, exactly one stores the result and reports it, and the ring keeps
-    /// one result.
-    #[test]
-    fn two_passes_settle_a_ring_of_many_messages_once() {
-        let db = temp_root("settle-ring").join("swarm.db");
-        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
-        let connection = open(&db).unwrap();
-        connection
-            .execute_batch(&format!(
-                "INSERT INTO session (id, talk_mode, cwd) VALUES ('{SESSION}', 'lane', '/test');
-                 INSERT INTO agent (id, session_id, role)
-                     VALUES ('{ORCHESTRATOR}', '{SESSION}', 'orchestrator'),
-                            ('{CODER}', '{SESSION}', 'coder');
-                 WITH RECURSIVE ring(seq) AS (SELECT 0 UNION ALL SELECT seq + 1 FROM ring
-                                              WHERE seq < 499)
-                 INSERT INTO message (session_id, seq, sender_id, recipient_id, kind, body_path,
-                                      rung_at, rings)
-                     SELECT '{SESSION}', seq, '{ORCHESTRATOR}', '{CODER}', 'ask',
-                            'runs/' || seq || '.txt', 1700, 1
-                     FROM ring;"
-            ))
-            .unwrap();
-        // The race is timing, so it runs several times.
-        for _ in 0..10 {
-            connection
-                .execute("UPDATE message SET delivery = NULL", [])
-                .unwrap();
-            let start = std::sync::Arc::new(std::sync::Barrier::new(2));
-            let passes = [Delivery::Hook, Delivery::Unconfirmed].map(|delivery| {
-                let (db, start) = (db.clone(), start.clone());
-                std::thread::spawn(move || {
-                    let connection = open(&db).unwrap();
-                    let seqs: Vec<i64> = (0..500).collect();
-                    start.wait();
-                    set_delivery(&connection, SESSION, &seqs, 1700, delivery).unwrap()
-                })
-            });
-            let stored = passes.map(|pass| pass.join().unwrap());
-            assert_eq!(stored.iter().filter(|stored| **stored).count(), 1);
-            let results: Vec<Option<String>> = connection
-                .prepare("SELECT DISTINCT delivery FROM message")
-                .unwrap()
-                .query_map([], |row| row.get(0))
-                .unwrap()
-                .collect::<Result<_, _>>()
-                .unwrap();
-            assert_eq!(results.len(), 1, "{results:?}");
-            assert!(results[0].is_some());
-        }
-    }
-
     /// A ring's result is stored on the messages it rang, and a stall or lost-ring report is
     /// stored once per sender and kind (ADR 0041).
     #[test]

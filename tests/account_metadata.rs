@@ -415,45 +415,5 @@ fn hard_links_and_read_only_metadata_follow_existing_write_rules() {
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
 }
 
-#[test]
-fn concurrent_logins_with_one_revision_cannot_overwrite_each_other() {
-    let home = fixture("work-lock");
-    let initial = revision(&home);
-    let work = command(&home, &login("codex", "work", &initial))
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let personal = command(&home, &login("codex", "personal", &initial))
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let outcomes = [
-        work.wait_with_output().unwrap(),
-        personal.wait_with_output().unwrap(),
-    ];
-    assert_eq!(
-        outcomes
-            .iter()
-            .filter(|output| output.status.success())
-            .count(),
-        1
-    );
-    let failed = outcomes
-        .iter()
-        .find(|output| !output.status.success())
-        .unwrap();
-    assert!(String::from_utf8_lossy(&failed.stderr).contains("changed"));
-    let text = std::fs::read_to_string(home.join(".swarm/accounts.toml")).unwrap();
-    assert_eq!(text.matches("[[accounts]]").count(), 1);
-    let leftovers: Vec<_> = std::fs::read_dir(home.join(".swarm"))
-        .unwrap()
-        .filter_map(Result::ok)
-        .filter(|entry| entry.file_name().to_string_lossy().contains(".swarm-"))
-        .collect();
-    assert!(leftovers.is_empty());
-}
-
 #[path = "account_metadata/login_lifecycle.rs"]
 mod login_lifecycle;

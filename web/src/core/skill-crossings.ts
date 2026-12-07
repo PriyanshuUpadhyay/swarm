@@ -1,7 +1,7 @@
 import type { Laid, Placed } from "./skill-layout";
 
-/** Edges that pass through a box that is not one of their ends. The layout test and the e2e both
- *  check the drawn graph with it, so they cannot disagree on what a crossing is. */
+/** Edges that pass through a box that is not one of their ends. The layout test checks the drawn
+ *  graph with it. */
 export function crossings({ boxes, edges }: Pick<Laid, "boxes" | "edges">): string[] {
   const inside = (b: Placed, x: number, y: number) => x > b.x + 1 && x < b.x + b.w - 1 && y > b.y + 1 && y < b.y + b.h - 1;
   const hits: string[] = [];

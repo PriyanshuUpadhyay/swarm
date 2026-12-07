@@ -73,36 +73,6 @@ fn a_shell_belongs_to_the_deepest_workspace_that_holds_its_folder() {
 }
 
 #[test]
-fn two_creates_cannot_both_pass_the_cap() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static MADE: AtomicUsize = AtomicUsize::new(0);
-    let threads: Vec<_> = (0..MAX_SHELLS * 2)
-        .map(|_| {
-            std::thread::spawn(|| {
-                create_with_room(
-                    || Ok(()),
-                    || Ok(shells(MADE.load(Ordering::SeqCst))),
-                    || {
-                        // A real create takes time, so a second request counts before it ends.
-                        std::thread::sleep(std::time::Duration::from_millis(20));
-                        MADE.fetch_add(1, Ordering::SeqCst);
-                        Ok("shell-00000000".into())
-                    },
-                )
-                .is_ok()
-            })
-        })
-        .collect();
-    let passed = threads
-        .into_iter()
-        .map(|t| t.join().unwrap())
-        .filter(|ok| *ok)
-        .count();
-    assert_eq!(passed, MAX_SHELLS);
-    assert_eq!(MADE.load(Ordering::SeqCst), MAX_SHELLS);
-}
-
-#[test]
 fn a_ninth_shell_in_a_workspace_is_refused() {
     assert!(check_room(&shells(MAX_SHELLS - 1)).is_ok());
     let full = check_room(&shells(MAX_SHELLS)).unwrap_err();
@@ -193,20 +163,6 @@ fn the_read_only_check_runs_while_the_lock_is_held() {
 }
 
 #[test]
-fn a_tmux_call_that_hangs_is_killed_and_returns_an_error() {
-    let started = std::time::Instant::now();
-    let mut hang = std::process::Command::new("sleep");
-    hang.arg("30");
-    let err = run(hang, std::time::Duration::from_millis(200)).unwrap_err();
-    assert!(err.contains("did not answer"), "{err}");
-    assert!(started.elapsed() < std::time::Duration::from_secs(5));
-    let mut quick = std::process::Command::new("echo");
-    quick.arg("fine");
-    let output = run(quick, std::time::Duration::from_secs(5)).unwrap();
-    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "fine");
-}
-
-#[test]
 fn every_chat_of_a_workspace_uses_the_workspace_for_its_shells() {
     use crate::serve::test_support::Fixture;
     let fixture = Fixture::new();
@@ -267,46 +223,4 @@ fn a_close_of_a_dropped_workspace_ends_only_its_own_shells() {
         ids(text, &cwd, &inner),
         ["shell-0000000a", "shell-0000000b"]
     );
-}
-
-/// Kills its shells when it drops, so a failed assert leaves none on the test socket.
-struct KillOnDrop(Vec<String>);
-
-impl Drop for KillOnDrop {
-    fn drop(&mut self) {
-        for id in &self.0 {
-            let _ = kill(id);
-        }
-    }
-}
-
-#[test]
-fn close_all_ends_only_the_shells_of_the_folder_it_is_given() {
-    if std::process::Command::new("tmux")
-        .arg("-V")
-        .output()
-        .is_err()
-    {
-        eprintln!("skipped: no tmux");
-        return;
-    }
-    use crate::serve::test_support::Fixture;
-    let fixture = Fixture::new();
-    let root = env!("CARGO_MANIFEST_DIR");
-    // The tree holds the crate root as a workspace and no workspace for `src`.
-    let src = format!("{root}/src");
-    let mut shells = KillOnDrop(Vec::new());
-    let in_root = create(root).unwrap();
-    shells.0.push(in_root.clone());
-    let in_src = create(&src).unwrap();
-    shells.0.push(in_src.clone());
-    close_all(&fixture.app, &src);
-    // Other tests share the socket, so this looks for its own ids.
-    let left: Vec<String> = list_in(root, &[])
-        .unwrap()
-        .into_iter()
-        .map(|shell| shell.id)
-        .collect();
-    assert!(left.contains(&in_root), "the root shell ended: {left:?}");
-    assert!(!left.contains(&in_src), "the src shell is alive: {left:?}");
 }

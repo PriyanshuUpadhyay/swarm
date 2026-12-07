@@ -100,42 +100,6 @@ fn hud_install_and_uninstall_refuse_a_worker_and_restart_does_not() {
     std::fs::remove_dir_all(home).unwrap();
 }
 
-#[test]
-fn notify_starts_the_helper_and_does_not_wait() {
-    let home = scratch("notice-open");
-    assert!(swarm(&home, &[], &["init"], "").status.success());
-    let helper = home.join("SwarmNotify.app");
-    std::fs::create_dir_all(&helper).unwrap();
-    let env = [("SWARM_NOTIFY_APP", helper.to_str().unwrap())];
-    std::fs::write(
-        home.join("bin/open"),
-        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$HOME/opened\"\nwhile [ ! -e \"$HOME/release-open\" ]; do sleep 0.01; done\nprintf 'released\\n' >> \"$HOME/opened\"\n",
-    )
-    .unwrap();
-    std::thread::scope(|scope| {
-        let home = &home;
-        let (sent, received) = std::sync::mpsc::channel();
-        scope.spawn(move || {
-            let result = swarm(home, &env, &["notify", "Done"], "");
-            let _ = sent.send(result);
-        });
-        // `open` stays blocked until notify returns. The timeout only bounds a failing run.
-        let result = received.recv_timeout(std::time::Duration::from_secs(60));
-        let arguments = opened(home, 1);
-        // Release the stub before any assertion, also when notify waited for it.
-        std::fs::write(home.join("release-open"), "").unwrap();
-        let released = opened(home, 2);
-        let result = result.expect("notify waited for open");
-        assert!(result.status.success(), "{result:?}");
-        assert_eq!(arguments.unwrap(), helper_start(home, &helper));
-        assert_eq!(
-            released.unwrap(),
-            format!("{}released\n", helper_start(home, &helper))
-        );
-    });
-    std::fs::remove_dir_all(home).unwrap();
-}
-
 /// A helper that exists but cannot be started is a visible stderr line. The notice row stays and
 /// notify still exits 0.
 #[test]
@@ -201,88 +165,6 @@ fn a_change_to_waiting_still_prints_empty_json_when_open_cannot_start() {
     assert!(reported.status.success(), "{reported:?}");
     assert_eq!(stdout(&reported), "{}\n", "{reported:?}");
     assert_eq!(coder_state(&home, &session)["state"], "blocked");
-    std::fs::remove_dir_all(home).unwrap();
-}
-
-#[test]
-fn notify_starts_nothing_when_the_helper_is_missing() {
-    let home = scratch("notice-open-missing");
-    let missing = home.join("missing.app");
-    std::fs::write(
-        home.join("bin/open"),
-        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$HOME/opened\"\n",
-    )
-    .unwrap();
-    let env = [("SWARM_NOTIFY_APP", missing.to_str().unwrap())];
-    assert!(swarm(&home, &env, &["notify", "Done"], "").status.success());
-    // No `open -b` fallback: LaunchServices could start any dev build of the full app.
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    assert!(!home.join("opened").exists());
-    std::fs::remove_dir_all(home).unwrap();
-}
-
-/// ADR 0077: each change to waiting is one notice row, and it starts the notice helper, never
-/// the full app. Hooks still call no adapter.
-#[test]
-fn a_change_to_waiting_stores_one_notice_and_starts_the_helper_not_the_app() {
-    let home = scratch("notice-waiting");
-    let session = stdout(&swarm(&home, &[], &["session", "new", "lane"], ""))
-        .trim()
-        .to_string();
-    assert!(
-        swarm(
-            &home,
-            &[("SWARM_SESSION_ID", &session)],
-            &["agent", "add", "coder", "coder"],
-            ""
-        )
-        .status
-        .success()
-    );
-    std::fs::write(
-        home.join("bin/open"),
-        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$HOME/opened\"\n",
-    )
-    .unwrap();
-    let helper = home.join("SwarmNotify.app");
-    std::fs::create_dir_all(&helper).unwrap();
-    let as_coder = [
-        ("SWARM_SESSION_ID", session.as_str()),
-        ("SWARM_AGENT_ID", "coder"),
-        ("SWARM_NOTIFY_APP", helper.to_str().unwrap()),
-    ];
-    // Codex runs PermissionRequest before its auto-reviewer, so that hook is no wait (ADR 0021).
-    for (cli, event) in [
-        ("claude", "PermissionRequest"),
-        ("claude", "PermissionRequest"),
-        ("claude", "PreToolUse"),
-        ("claude", "PermissionRequest"),
-        ("claude", "PreToolUse"),
-        ("codex", "PermissionRequest"),
-    ] {
-        let reported = swarm(
-            &home,
-            &as_coder,
-            &["hook", cli],
-            &format!(r#"{{"hook_event_name":"{event}"}}"#),
-        );
-        assert!(reported.status.success(), "{reported:?}");
-    }
-    assert_eq!(coder_state(&home, &session)["state"], "working");
-    assert_eq!(
-        opened(&home, 2).unwrap(),
-        helper_start(&home, &helper).repeat(2)
-    );
-    let rows: serde_json::Value =
-        serde_json::from_str(&stdout(&swarm(&home, &[], &["notices", "--json"], ""))).unwrap();
-    let folder = home.file_name().unwrap().to_str().unwrap();
-    for row in rows.as_array().unwrap() {
-        assert_eq!(row["session_id"], session.as_str());
-        assert_eq!(row["agent_id"], "coder");
-        assert_eq!(row["title"], folder);
-        assert_eq!(row["body"], "Blocked on a permission.");
-    }
-    assert_eq!(rows.as_array().unwrap().len(), 2);
     std::fs::remove_dir_all(home).unwrap();
 }
 

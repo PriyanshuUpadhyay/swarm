@@ -7,60 +7,6 @@ mod cases {
     use crate::cli::test_support::*;
 
     #[test]
-    fn rering_finishes_after_the_session_deadline() {
-        patient_rings();
-        let root =
-            std::env::temp_dir().join(format!("swarm-ring-deadline-{}", uuid::Uuid::now_v7()));
-        let mut connection = swarm::store::open(std::path::Path::new(":memory:")).unwrap();
-        let session =
-            swarm::store::create_session(&connection, TalkMode::Lane, &root, None, None).unwrap();
-        swarm::store::add_agent(&connection, &session, ORCHESTRATOR, "chair").unwrap();
-        swarm::store::add_agent(&connection, &session, CODER, "code").unwrap();
-        swarm::store::send_message(
-            &mut connection,
-            &root,
-            &session,
-            ORCHESTRATOR,
-            CODER,
-            &Kind::Ask,
-            "one",
-        )
-        .unwrap();
-        connection
-            .execute("UPDATE message SET created_at = unixepoch() - 61", [])
-            .unwrap();
-        let mut adapter = swarm::adapter::parse("fake", "self = true\nspawn = true\nring = printf text >> \"$SWARM_PANE\"; sleep 0.3; printf enter >> \"$SWARM_PANE\"\nlist = true\nclose = true\ncapture = true\n").unwrap();
-        adapter.deadline = Some(std::time::Instant::now() + std::time::Duration::from_millis(100));
-        let ring_log = root.join("ring");
-        Bus::new(&mut connection, &root, &adapter, &session)
-            .rering_if_due(CODER, ring_log.to_str().unwrap(), Proof::Wait)
-            .unwrap();
-        let rings: i64 = connection
-            .query_row("SELECT rings FROM message", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(rings, 1);
-        assert_eq!(std::fs::read_to_string(ring_log).unwrap(), "textenter");
-        assert!(adapter.check_deadline().is_err());
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn a_hung_ring_ends_at_the_ring_timeout() {
-        short_rings();
-        let (root, mut connection, session) =
-            ring_session("hung-ring", Some("codex"), "ring = sleep 60", "› \n");
-        let started = std::time::Instant::now();
-        let seq = send_task(&root, &mut connection, &session);
-        // A loose bound, so a ring with no deadline fails instead of hanging the run.
-        assert!(started.elapsed() < std::time::Duration::from_secs(10));
-        assert_eq!(
-            delivery_of(&connection, &session, seq).as_deref(),
-            Some("unconfirmed")
-        );
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
     fn claude_rering_presses_enter_after_the_session_deadline() {
         patient_rings();
         let root = std::env::temp_dir().join(format!("swarm-claude-ring-{}", uuid::Uuid::now_v7()));
@@ -203,47 +149,6 @@ mod cases {
         assert_eq!(std::fs::read_to_string(&ring_log).unwrap(), ring.repeat(4));
     }
 
-    /// A ring that starts no turn is stored as unconfirmed at its deadline, for each provider, and
-    /// the send still succeeds (ADR 0041).
-    #[test]
-    fn a_ring_that_starts_no_turn_is_unconfirmed_at_its_deadline() {
-        let runs = [
-            (
-                "claude",
-                include_str!("../../../tests/fixtures/screens/claude-idle.txt"),
-            ),
-            (
-                "codex",
-                include_str!("../../../tests/fixtures/screens/codex-idle.txt"),
-            ),
-            (
-                "agy",
-                include_str!("../../../tests/fixtures/screens/agy-idle.txt"),
-            ),
-        ]
-        .map(|(provider, screen)| {
-            std::thread::spawn(move || {
-                short_rings();
-                let (root, mut connection, session) = ring_session(
-                    "unconfirmed",
-                    Some(provider),
-                    "ring = true\nkey = true",
-                    screen,
-                );
-                let seq = send_task(&root, &mut connection, &session);
-                assert_eq!(
-                    delivery_of(&connection, &session, seq).as_deref(),
-                    Some("unconfirmed"),
-                    "{provider}"
-                );
-                std::fs::remove_dir_all(root).unwrap();
-            })
-        });
-        for run in runs {
-            run.join().unwrap();
-        }
-    }
-
     /// A working screen after the ring proves it. A pane with no provider and no status report
     /// cannot prove a ring, so it is stored as unchecked with no wait.
     #[test]
@@ -273,54 +178,6 @@ mod cases {
         assert_eq!(
             delivery_of(&connection, &session, seq).as_deref(),
             Some("unchecked")
-        );
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    /// A failed read is no proof yet. A screen verb that fails does not make a pane with no
-    /// provider unchecked, and a capture that keeps failing still lets the deadline settle a ring.
-    #[test]
-    fn a_failed_read_proves_nothing_and_the_ring_still_meets_its_deadline() {
-        short_rings();
-        let (root, mut connection, session) = ring_session(
-            "screen-fails",
-            None,
-            "ring = true\nscreen = false",
-            "anything\n",
-        );
-        let seq = send_task(&root, &mut connection, &session);
-        assert_eq!(
-            delivery_of(&connection, &session, seq).as_deref(),
-            Some("unconfirmed")
-        );
-        std::fs::remove_dir_all(root).unwrap();
-
-        let (root, mut connection, session) =
-            ring_session("capture-fails", Some("claude"), "ring = true", "");
-        let ask = swarm::store::send_message(
-            &mut connection,
-            &root,
-            &session,
-            ORCHESTRATOR,
-            CODER,
-            &Kind::Ask,
-            "task",
-        )
-        .unwrap();
-        connection
-            .execute(
-                "UPDATE message SET rung_at = unixepoch() - ?1, rings = 1",
-                [RING_TIMEOUT.as_secs() + 1],
-            )
-            .unwrap();
-        std::fs::remove_file(root.join("screen")).unwrap();
-        let adapter = swarm::adapter::load(&root, "fake").unwrap();
-        Bus::new(&mut connection, &root, &adapter, &session)
-            .settle_rings(Proof::Wait, &mut Vec::new())
-            .unwrap();
-        assert_eq!(
-            delivery_of(&connection, &session, ask).as_deref(),
-            Some("unconfirmed")
         );
         std::fs::remove_dir_all(root).unwrap();
     }

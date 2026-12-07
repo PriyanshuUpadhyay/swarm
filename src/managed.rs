@@ -297,7 +297,6 @@ pub(crate) fn changed_error(path: &std::path::Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::filesystem::with_lock_within;
     use super::removal::removal;
     use super::*;
 

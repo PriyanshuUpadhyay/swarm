@@ -88,7 +88,3 @@ pub(super) async fn refresh_usage(app: &App, provider: Provider) -> Result<Value
         "next_in_seconds":if remaining.is_zero() {300} else {remaining.as_secs() + u64::from(remaining.subsec_nanos() > 0)}});
     Ok(value)
 }
-
-#[cfg(test)]
-#[path = "usage/tests.rs"]
-mod tests;

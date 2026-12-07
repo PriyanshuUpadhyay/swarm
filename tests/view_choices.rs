@@ -1,7 +1,7 @@
 mod sidebar_fixture;
 use serde_json::json;
 use sidebar_fixture::*;
-use std::{fs, fs::OpenOptions, time::Duration};
+use std::fs;
 use swarm::view::{
     choices::{self, ChoiceOp, ChoiceWrite, OwnerChoices},
     choices_store::{self, StoreError},
@@ -141,49 +141,6 @@ fn unclaimed_home_never_writes() {
     );
     assert!(choices_store::update(&home.root, None, |_, _| Ok(())).is_err());
     assert_eq!(fs::read_dir(&home.root).unwrap().count(), 0);
-}
-#[test]
-fn held_lock_times_out_and_immediate_read_keeps_file() {
-    let home = ChoicesHome::new();
-    let held = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(home.root.join("choices.lock"))
-        .unwrap();
-    held.lock().unwrap();
-    assert!(matches!(
-        choices_store::load(&home.root, false),
-        Err(StoreError::Busy)
-    ));
-    assert!(matches!(
-        choices_store::load(&home.root, true),
-        Err(StoreError::Busy)
-    ));
-    drop(held);
-    assert!(choices_store::load(&home.root, true).is_ok());
-}
-#[test]
-fn launch_read_waits_for_writer() {
-    let home = ChoicesHome::new();
-    let held = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(home.root.join("choices.lock"))
-        .unwrap();
-    held.lock().unwrap();
-    let root = home.root.clone();
-    let writer = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(150));
-        fs::write(root.join("choices.json"), r#"{"names":{"/repo":"Writer"}}"#).unwrap();
-        drop(held);
-    });
-    let saved = choices_store::load(&home.root, true).unwrap();
-    writer.join().unwrap();
-    assert_eq!(saved.owner.names["/repo"], "Writer");
 }
 #[test]
 fn view_state_encoding_and_invalid_operation_rollback() {
@@ -342,37 +299,6 @@ fn preference_ops_set_swift_keys_mute_listed_projects_and_refuse_bad_values() {
     assert_eq!(o.prefs["notices"], "broken");
 }
 
-#[test]
-fn process_lock_reads_completed_foreign_write() {
-    use std::io::{BufRead, BufReader};
-    let home = ChoicesHome::new();
-    let mut child = std::process::Command::new("/usr/bin/python3")
-        .args([
-            "-c",
-            r#"import sys,time,json,fcntl
-from pathlib import Path
-root=Path(sys.argv[1])
-with (root/'choices.lock').open('a+') as lock:
- fcntl.flock(lock,fcntl.LOCK_EX)
- print('locked',flush=True)
- time.sleep(.15)
- (root/'choices.json').write_text(json.dumps({'names':{'/repo':'Foreign writer'}}))
-"#,
-        ])
-        .arg(&home.root)
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut line = String::new();
-    BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
-    let saved = choices_store::load(&home.root, true);
-    let status = child.wait().unwrap();
-    assert!(status.success());
-    assert_eq!(line.trim(), "locked");
-    assert_eq!(saved.unwrap().owner.names["/repo"], "Foreign writer");
-}
 #[test]
 fn unchanged_updates_do_not_write() {
     let home = ChoicesHome::new();

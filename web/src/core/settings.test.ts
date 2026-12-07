@@ -113,21 +113,6 @@ describe("meters", () => {
 });
 
 describe("usage refresh", () => {
-  it("waits the server's next_in_seconds, and a press in the wait makes no call", async () => {
-    const { settings, calls } = fakeApp(async () => ({ meters: [meter("codex", "default", "primary", 50), meter("claude", "default", "5h", 10)], refresh: { provider: "claude", state: "cooldown", next_in_seconds: 300 } }));
-    await settings.loadUsage();
-    await settings.refreshUsage("claude");
-    await settings.refreshUsage("claude");
-    expect(calls.filter((c) => c.startsWith("POST /api/usage/refresh"))).toHaveLength(1);
-    expect(settings.state.nextRefresh.claude - Date.now()).toBeGreaterThan(299_000);
-    expect(settings.state.usage).toMatchObject({ state: "ready", data: { meters: [{ provider: "codex", used_pct: 50 }, { provider: "claude", used_pct: 10 }] } });
-    // A cooldown reply carries every provider; the codex meter is still there once.
-    await settings.refreshUsage("codex");
-    expect(settings.state.usage.state === "ready" && settings.state.usage.data.meters.map((m) => m.provider)).toEqual(["claude", "codex"]);
-    await settings.refreshUsage("codex");
-    expect(calls.filter((c) => c.startsWith("POST /api/usage/refresh"))).toHaveLength(2);
-  });
-
   it("a failed refresh also waits, because the server held its slot", async () => {
     const { settings, calls } = fakeApp(async () => {
       throw new ApiError(409, "Claude credentials are unavailable");

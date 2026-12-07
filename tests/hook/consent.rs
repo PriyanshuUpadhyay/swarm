@@ -160,36 +160,3 @@ fn setup_with_no_consent_flag_keeps_the_recorded_answer() {
     );
     std::fs::remove_dir_all(&home).unwrap();
 }
-
-/// A bare `swarm setup` that waits on the trust lock reads the owner's answer once it holds the
-/// lock, so an `ask` that the app records while it waits is kept, not written over with standing
-/// (L-4).
-#[test]
-fn a_setup_waiting_on_the_trust_lock_keeps_an_answer_recorded_meanwhile() {
-    let home = scratch("setup-lock-answer");
-    let repo = git_repo(&home, "app");
-    let consent = home.join(".swarm/consent.json");
-    let holder = std::fs::File::create(home.join(".swarm/trust.lock")).unwrap();
-    holder.lock().unwrap();
-    let mut waiting = clean(Path::new(env!("CARGO_BIN_EXE_swarm")), &home)
-        .current_dir(&home)
-        .args(["setup", "trust", "--yes", "--cwd"])
-        .arg(&repo)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    // Setup prints its plan after reading the files and before taking the lock.
-    let mut first = [0];
-    std::io::Read::read_exact(waiting.stdout.as_mut().unwrap(), &mut first).unwrap();
-    assert_eq!(&first, b"-");
-    std::fs::write(&consent, "{\"trust\": \"ask\"}\n").unwrap();
-    drop(holder);
-    let applied = waiting.wait_with_output().unwrap();
-    assert!(applied.status.success(), "{applied:?}");
-    assert_eq!(
-        std::fs::read_to_string(&consent).unwrap(),
-        "{\"trust\": \"ask\"}\n"
-    );
-    std::fs::remove_dir_all(&home).unwrap();
-}

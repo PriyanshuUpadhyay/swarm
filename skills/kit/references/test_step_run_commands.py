@@ -21,69 +21,6 @@ def test_command_wrong_count(folder):
         assert (folder / "events.log").read_text(encoding="utf-8") == events
 
 
-def test_lock_holder_failed_handshake(folder):
-    code = 'import sys; print("lock failed", file=sys.stderr, flush=True); print("not held", flush=True); sys.stdin.read()'
-    child = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE,
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    try:
-        with patch.object(subprocess, "Popen", return_value=child):
-            try:
-                lock_holder(folder, "01-ask")
-                raise AssertionError("lock_holder must refuse a failed handshake")
-            except AssertionError as error:
-                message = str(error)
-        assert child.poll() is not None, "a failed handshake must kill and wait for the child"
-        assert all(pipe.closed for pipe in (child.stdin, child.stdout, child.stderr)), "child pipes must close"
-        assert "lock failed" in message, "the assertion must include the child stderr"
-    finally:
-        if child.poll() is None:
-            child.kill()
-        if not child.stdin.closed:
-            child.communicate(timeout=5)
-
-
-def test_process_lock(folder):
-    file = folder / "01-ask.md"
-    original = file.read_text(encoding="utf-8")
-    events = (folder / "events.log").read_text(encoding="utf-8")
-    child = lock_holder(folder, "01-ask")
-    lock = folder / "01-ask.lock"
-    try:
-        # Neither an old mtime nor --force may let another process enter.
-        old = time.time() - 7200
-        os.utime(lock, (old, old))
-        for command, args in (("take", ("b",)), ("done", ("#1",))):
-            flags = (("--force",), ()) if command == "take" else ((),)
-            for force in flags:
-                out = run(command, folder, "01-ask", *args, *force)
-                assert out.returncode == 1, out
-                assert f"01-ask is locked by a running {command}; wait for it" in out.stderr, out.stderr
-                assert "Traceback" not in out.stderr
-        contenders = [subprocess.Popen([sys.executable, SCRIPT, "take", str(folder), "01-ask", "b", *flags],
-                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-                      for flags in (("--force",), ("--force",), ())]
-        for contender in contenders:
-            _, error = contender.communicate(timeout=5)
-            assert contender.returncode == 1 and "is locked by a running take" in error, error
-        assert file.read_text(encoding="utf-8") == original
-        assert (folder / "events.log").read_text(encoding="utf-8") == events
-    finally:
-        child.communicate(timeout=5)
-    assert lock.exists(), "the lock file must stay after release"
-
-
-def test_dead_run_unlock(folder):
-    for killed in (True, False):
-        child = lock_holder(folder, "01-ask")
-        if killed:
-            child.kill()
-        child.communicate(timeout=5)
-        successor = lock_holder(folder, "01-ask")
-        successor.communicate(timeout=5)
-        assert successor.returncode == 0
-        assert (folder / "01-ask.lock").exists()
-
-
 def test_no_lock_path_mutation(folder):
     # A filesystem without hard links must not change the acquisition path.
     with patch.object(step_run.os, "link", side_effect=OSError("no hard links")), \

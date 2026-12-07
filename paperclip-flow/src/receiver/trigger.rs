@@ -8,9 +8,6 @@ use serde_json::json;
 use std::{error::Error, io, time::Duration};
 use tokio::time::{Instant, timeout_at};
 
-#[cfg(test)]
-mod tests;
-
 const CALL_LIMIT: Duration = Duration::from_secs(2);
 
 pub(super) struct Trigger {

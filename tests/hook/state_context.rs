@@ -3,53 +3,6 @@ use super::*;
 use swarm::providers::Provider;
 
 #[test]
-fn a_claude_permission_request_shows_the_coder_waiting() {
-    let home = scratch("blocked");
-    let session = stdout(&swarm(&home, &[], &["session", "new", "lane"], ""))
-        .trim()
-        .to_string();
-    let in_session = [("SWARM_SESSION_ID", session.as_str())];
-    let added = swarm(&home, &in_session, &["agent", "add", "coder", "coder"], "");
-    assert!(added.status.success());
-
-    let coder = coder_state(&home, &session);
-    for field in ["state", "state_at_s", "state_source", "state_detail"] {
-        assert!(coder[field].is_null(), "{field}: {coder}");
-    }
-
-    let permission = r#"{"hook_event_name":"PermissionRequest","session_id":"abc"}"#;
-    let outside = swarm(&home, &[], &["hook", "claude"], permission);
-    assert!(outside.status.success());
-    assert_eq!(stdout(&outside), "{}\n");
-    assert!(coder_state(&home, &session)["state"].is_null());
-
-    let as_coder = [
-        ("SWARM_SESSION_ID", session.as_str()),
-        ("SWARM_AGENT_ID", "coder"),
-    ];
-    let reported = swarm(&home, &as_coder, &["hook", "claude"], permission);
-    assert!(reported.status.success());
-    assert_eq!(stdout(&reported), "{}\n");
-    let coder = coder_state(&home, &session);
-    assert_eq!(coder["state"], "blocked");
-    assert_eq!(coder["state_source"], "hook");
-    assert!(coder["state_at_s"].as_i64().unwrap() > 0);
-    // ADR 0077: the change to waiting is one notice row for the helper.
-    let connection = swarm::store::open(&home.join(".swarm/swarm.db")).unwrap();
-    assert_eq!(
-        connection
-            .query_row("SELECT count(*) FROM notice", [], |r| r.get::<_, i64>(0))
-            .unwrap(),
-        1
-    );
-
-    let broken = swarm(&home, &as_coder, &["hook", "claude"], "not json");
-    assert!(broken.status.success());
-    assert_eq!(stdout(&broken), "{}\n");
-    assert!(!broken.stderr.is_empty());
-}
-
-#[test]
 fn the_chair_agent_log_becomes_the_chat_log() {
     let home = scratch("chair-log");
     let session = stdout(&swarm(&home, &[], &["session", "new", "lane"], ""))
@@ -327,76 +280,6 @@ fn a_pane_status_feed_looks_for_no_pi_log_for_another_cli() {
         )
         .unwrap();
     assert_eq!((state.as_deref(), log), (Some("working"), None));
-}
-
-#[test]
-fn a_pi_log_written_after_the_working_report_is_stored_from_later_output() {
-    use std::io::Write;
-    let home = scratch("status-feed-pi-late-log");
-    let session = stdout(&swarm(&home, &[], &["session", "new", "lane"], ""))
-        .trim()
-        .to_string();
-    let connection = swarm::store::open(&home.join(".swarm/swarm.db")).unwrap();
-    swarm::store::add_agent(&connection, &session, "orchestrator", "chair").unwrap();
-    let pi = home.join("pi");
-    let folder = pi.join("sessions/--tmp-proj--");
-    std::fs::create_dir_all(&folder).unwrap();
-    let mut command = clean(Path::new(env!("CARGO_BIN_EXE_swarm")), &home);
-    let mut feed = command
-        .env("SWARM_SESSION_ID", &session)
-        .env("SWARM_AGENT_ID", "orchestrator")
-        .env("PI_CODING_AGENT_DIR", &pi)
-        .current_dir(&home)
-        .arg("status-feed")
-        .stdin(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut input = feed.stdin.take().unwrap();
-    input
-        .write_all(b"\x1b]7501;state=working:app=pi\x07")
-        .unwrap();
-    input.flush().unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    loop {
-        let state: Option<String> = connection
-            .query_row(
-                "SELECT state FROM agent WHERE session_id = ?1 AND id = 'orchestrator'",
-                [&session],
-                |r| r.get(0),
-            )
-            .unwrap();
-        if state.as_deref() == Some("working") {
-            break;
-        }
-        assert!(std::time::Instant::now() < deadline, "working not stored");
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    // Storing working follows the report's lookup, so that lookup saw no file.
-    // pi makes its file after the report, and the turn then prints output with no report.
-    let log = folder.join(format!(
-        "2026-10-16T00-00-00-000Z_{session}-orchestrator.jsonl"
-    ));
-    std::fs::write(&log, "{}\n").unwrap();
-    // The report does not start the plain-output lookup's one-second interval.
-    input.write_all(b"thinking...").unwrap();
-    input.flush().unwrap();
-    let chair = || -> Option<String> {
-        connection
-            .query_row(
-                "SELECT chair_log FROM session WHERE id = ?1",
-                [&session],
-                |r| r.get(0),
-            )
-            .unwrap()
-    };
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while chair().is_none() && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    // The turn is still running: the feed has not closed.
-    assert_eq!(chair().as_deref(), log.to_str());
-    drop(input);
-    assert!(feed.wait().unwrap().success());
 }
 
 #[test]

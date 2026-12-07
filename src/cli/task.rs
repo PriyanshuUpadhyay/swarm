@@ -13,12 +13,7 @@ pub(crate) fn task(command: TaskCommand) -> CliResult {
     let cwd = env::current_dir()?;
     let (json, value, text) = match command {
         TaskCommand::Sweep { apply, json } => {
-            let min_age = env::var("SWARM_TEST_SWEEP_MIN_AGE_SECONDS")
-                .ok()
-                .filter(|_| cfg!(debug_assertions))
-                .and_then(|value| value.parse().ok())
-                .unwrap_or(3600);
-            let report = swarm::task::sweep(&root, &cwd, apply, Duration::from_secs(min_age))?;
+            let report = swarm::task::sweep(&root, &cwd, apply, Duration::from_secs(3600))?;
             if json {
                 print_json(&report)?;
             } else {

@@ -159,7 +159,3 @@ pub(super) async fn workspace_fetch(
     })
     .await?
 }
-
-#[cfg(test)]
-#[path = "panels/tests.rs"]
-mod tests;

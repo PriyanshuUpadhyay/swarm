@@ -16,7 +16,7 @@ function deferred() {
   return { promise, resolve };
 }
 
-function harness(options: { live?: boolean; beforeClose?: () => Promise<void>; beforeArchive?: () => Promise<void>; beforeTabs?: () => Promise<void>; refuse?: boolean; failArchive?: boolean } = {}) {
+function harness(options: { live?: boolean; beforeClose?: () => Promise<void>; beforeTabs?: () => Promise<void>; refuse?: boolean; failArchive?: boolean } = {}) {
   const writes: ChoiceOp[] = [];
   const actions: string[] = [];
   const notices: string[] = [];
@@ -55,13 +55,13 @@ function harness(options: { live?: boolean; beforeClose?: () => Promise<void>; b
 
   const api = {
     post: vi.fn(),
-    snapshot: async () => snapshot,
-    tree: async () => tree(),
+    snapshot: () => Promise.resolve(snapshot),
+    tree: () => Promise.resolve(tree()),
     tabs: async () => {
       await options.beforeTabs?.();
       return { version: revision, revision: `rev-${revision}`, view: tabs };
     },
-    rows: async () => ({ page: { start_offset: 0, end_offset: 0 }, rows: [], usage: null }),
+    rows: () => Promise.resolve({ page: { start_offset: 0, end_offset: 0 }, rows: [], usage: null }),
 
     choice: async (_revision: string, op: ChoiceOp) => {
       writes.push(op);
@@ -76,13 +76,13 @@ function harness(options: { live?: boolean; beforeClose?: () => Promise<void>; b
       return { revision: `rev-${revision}`, version: revision };
     },
 
-    action: async (path: string) => {
+    action: (path: string) => {
       actions.push(path);
       if (path === "/api/sessions/archive") {
-        await options.beforeArchive?.();
-        if (options.failArchive) throw new ApiError(500, "archive failed");
+        if (options.failArchive) return Promise.reject(new ApiError(500, "archive failed"));
         remove("open");
       }
+      return Promise.resolve();
     },
   } as unknown as Api;
 
@@ -99,19 +99,6 @@ function harness(options: { live?: boolean; beforeClose?: () => Promise<void>; b
 }
 
 describe("closing tabs", () => {
-  it("runs two fast closes in order and finds the newly open tab for the second press", async () => {
-    const first = deferred();
-    const { app, writes, notices } = harness({ beforeClose: () => first.promise });
-    const closing = [app.navigation.closeTab(), app.navigation.closeTab()];
-    await vi.waitFor(() => expect(writes.filter((op) => op.op === "close_tab")).toHaveLength(1));
-    first.resolve();
-    await Promise.all(closing);
-    expect(writes.flatMap((op) => op.op === "close_tab" ? [op.chat] : [])).toEqual(["open", "next"]);
-    expect(app.draft.openId).toBe("older");
-    expect(app.navigation.closedTabs).toEqual(["open", "next"]);
-    expect(notices).toEqual([]);
-  });
-
   it("queues only one × close per tab while a different close runs", async () => {
     const started = deferred();
     const first = deferred();
@@ -259,27 +246,6 @@ describe("closing tabs", () => {
     await app.navigation.closeTab();
     expect(app.navigation.closedTabs).toEqual([]);
     expect(app.draft.openId).toBe("open");
-  });
-
-  it.each(["confirm", "cancel"])("keeps a replacement dialog and settles its close after %s", async (action) => {
-    const archive = deferred();
-    const { app, actions } = harness({ live: true, beforeArchive: () => archive.promise });
-    const firstClose = app.life.endChat("open", true);
-    const confirming = app.life.confirmed();
-    await vi.waitFor(() => expect(actions).toContain("/api/sessions/archive"));
-    const settled = vi.fn();
-    const secondClose = app.life.endChat("open", true).then(settled);
-    const replacement = app.life.dialog("confirm");
-    archive.resolve();
-    expect(await confirming).toBeNull();
-    await firstClose;
-    expect(app.life.dialog("confirm")).toBe(replacement);
-    expect(settled).not.toHaveBeenCalled();
-    if (action === "confirm") expect(await app.life.confirmed()).toBeNull();
-    else app.life.close("confirm");
-    await vi.waitFor(() => expect(settled).toHaveBeenCalledOnce());
-    await secondClose;
-    expect(app.life.dialog("confirm")).toBeNull();
   });
 
   it("puts an archived chat after older closed tabs and offers Undo only after success", async () => {

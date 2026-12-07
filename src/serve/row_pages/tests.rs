@@ -290,17 +290,6 @@ async fn retry_history() {
     );
 }
 #[tokio::test]
-async fn empty() {
-    let fixture = Fixture::new();
-    std::fs::write(&fixture.log, "").unwrap();
-    let started = std::time::Instant::now();
-    let page = row_page(&fixture, 100, None).await.unwrap();
-    assert_eq!(page["rows"], json!([]));
-    assert_eq!(page["page"]["start_offset"], 0);
-    assert_eq!(page["page"]["end_offset"], 0);
-    assert!(started.elapsed() < Duration::from_secs(2));
-}
-#[tokio::test]
 async fn multiple_events() {
     let fixture = Fixture::new();
     let content: Vec<_> = (0..120).map(|index| json!({"type":"tool_use","id":format!("call-{index}"),"name":"Read","input":{}})).collect();

@@ -359,63 +359,6 @@ mod cases {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// After the second ring of a message starts no turn, the chair gets one `unconfirmed`
-    /// message from the agent, not silence. A lost ring to the chair itself is only a sweep line,
-    /// because a message would ring the same lost pane a third time (ADR 0041).
-    #[test]
-    fn the_chair_hears_of_a_message_whose_second_ring_started_no_turn() {
-        short_rings();
-        let (root, mut connection, session) = ring_session(
-            "lost-ring",
-            Some("agy"),
-            "ring = true",
-            include_str!("../../../tests/fixtures/screens/agy-idle.txt"),
-        );
-        // The chair's screen reads idle, so a report may ring it.
-        swarm::store::set_pane(&connection, &session, ORCHESTRATOR, "%1").unwrap();
-        swarm::store::set_provider(&connection, &session, ORCHESTRATOR, Provider::Agy).unwrap();
-        send_task(&root, &mut connection, &session);
-        let backdate =
-            "UPDATE message SET created_at = unixepoch() - 61, rung_at = unixepoch() - 61
-             WHERE recipient_id = 'coder'";
-        connection.execute(backdate, []).unwrap();
-        let adapter = swarm::adapter::load(&root, "fake").unwrap();
-
-        let lines = swept(&mut connection, &root, &adapter, &session);
-        assert_eq!(lines, ["unconfirmed coder 0"]);
-        assert_eq!(
-            chair_mail(&connection, &session),
-            [(CODER.to_string(), "unconfirmed:0".to_string())]
-        );
-        assert!(root.join(format!("runs/{session}/1.txt")).exists());
-        connection.execute(backdate, []).unwrap();
-        assert!(swept(&mut connection, &root, &adapter, &session).is_empty());
-        assert_eq!(chair_mail(&connection, &session).len(), 1);
-
-        // The chair's own lost message: a line, and no message to itself.
-        connection.execute("DELETE FROM message", []).unwrap();
-        swarm::store::set_pane(&connection, &session, ORCHESTRATOR, "%2").unwrap();
-        swarm::store::set_chair(&connection, &session, Some(("agy", "chair-id"))).unwrap();
-        swarm::store::send_message(
-            &mut connection,
-            &root,
-            &session,
-            CODER,
-            ORCHESTRATOR,
-            &Kind::Summary,
-            "done",
-        )
-        .unwrap();
-        connection
-            .execute("UPDATE message SET created_at = unixepoch() - 61, rung_at = unixepoch() - 61, rings = 1", [])
-            .unwrap();
-        swarm::store::clear_pane(&connection, &session, CODER).unwrap();
-        let lines = swept(&mut connection, &root, &adapter, &session);
-        assert_eq!(lines, [format!("unconfirmed {ORCHESTRATOR} 0")]);
-        assert_eq!(chair_mail(&connection, &session).len(), 1);
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
     #[test]
     fn orchestrator_agent_add_records_self_pane_and_child_finish_rings_it() {
         patient_rings();

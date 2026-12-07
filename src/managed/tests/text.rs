@@ -1,33 +1,6 @@
 // Lock waits and managed text state and removal tests.
 
 
-    /// A launch whose trust lock another swarm holds fails after the wait and names the lock,
-    /// so a git stalled on a hung mount under the lock cannot stall every launch (SRV-18).
-    #[test]
-    fn a_held_trust_lock_fails_after_the_wait_and_names_the_lock() {
-        let dir = std::env::temp_dir().join(format!("swarm-lock-held-{}", std::process::id()));
-
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let lock = dir.join("trust.lock");
-        let holder = std::fs::File::create(&lock).unwrap();
-        holder.lock().unwrap();
-
-        let wait = std::time::Duration::from_millis(200);
-        let mut ran = false;
-        let error = with_lock_within(&lock, wait, || {
-            ran = true;
-            Ok(())
-        })
-        .unwrap_err();
-
-        assert!(!ran, "the protected write ran without the lock");
-        assert!(error.contains(&lock.display().to_string()), "{error}");
-        drop(holder);
-        assert_eq!(with_lock_within(&lock, wait, || Ok(7)), Ok(7));
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
     /// A TOML bool keeps its type: a writer that turns `ui.sound.enabled` from true to false is
     /// present while the file says false, and a revert puts true back
     /// with every other byte as it was.

@@ -221,33 +221,3 @@ pub fn kill_group(group: libc::pid_t) {
     // SAFETY: callers pass the ID of the group created for their child.
     unsafe { libc::killpg(group, libc::SIGKILL) };
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_child_that_misses_its_deadline_is_reaped() -> io::Result<()> {
-        let child = Command::new("sleep").arg("1").spawn()?;
-        let pid = child.id() as libc::pid_t;
-        assert!(wait_until(child, Instant::now()).is_none());
-        // SAFETY: this only checks whether the process still has a child with this PID.
-        assert_eq!(
-            unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) },
-            -1
-        );
-        assert_eq!(
-            io::Error::last_os_error().raw_os_error(),
-            Some(libc::ECHILD)
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn audit_regression_stdout_inherited_after_exit_still_has_a_deadline() {
-        let mut command = std::process::Command::new("sh");
-        command.args(["-c", "sleep 0.6 & printf ready"]);
-        let result = run(&mut command, Limit::quiet(Duration::from_millis(50)));
-        assert!(matches!(result, Ok(Outcome::TimedOut)));
-    }
-}

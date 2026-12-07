@@ -17,6 +17,7 @@ metadata:
 - This block answers how a claim was proven. For source agreement, see `blocks/cite-sources/SKILL.md`; for the claim-to-proof map, see `blocks/done-when-evidence/SKILL.md`.
 - Check the real thing. A build, a green lint, a file timestamp, a cached screenshot, a tool's success message, or a worker's summary is a proxy, and a proxy does not prove the change. A receipt is not the new state, so for a file result, open the saved file and read its values.
 - Choose the expected result from the requested behavior, the repository's contracts, and the standards that apply, before you use the code as evidence. Choose failure cases by the test rule below.
+- Whether to add a test at all, and what makes a test bad, is owned by `skills/tdd/SKILL.md` (ADR 0178). Write no test that it calls bad, even when the rule below allows one.
 - The test rule (ADR 0134). It applies to every test an agent writes or a review asks for:
   1. For each behavior, write one test of its main path through its public entry point: a CLI command, an HTTP route, or the function that callers use.
   2. Add a failure test only for a bug that a user hit, or for a guard on auth, data loss, a trust boundary, or the owner gate. A review finding about an input that no real caller sends gets a note, not a test.

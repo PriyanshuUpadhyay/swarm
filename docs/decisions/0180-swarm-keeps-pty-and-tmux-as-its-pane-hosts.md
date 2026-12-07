@@ -9,7 +9,7 @@ informed-by:
   - 'owner: keep plain tmux so a chair can still run in the owner''s own tmux server'
 ---
 
-# 0178. Swarm keeps PTY and tmux as its pane hosts
+# 0180. Swarm keeps PTY and tmux as its pane hosts
 
 ## Decision
 

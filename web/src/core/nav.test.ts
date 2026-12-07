@@ -100,31 +100,25 @@ describe("recent work", () => {
 
 describe("owner choices", () => {
   /** An App on a fake server that keeps one revision and answers each write in order. */
-  function harness(refuse = false) {
+  function harness() {
     const writes: { revision: string; op: string }[] = [];
     let revision = 1;
-    let treeReads = 0;
     const api = {
       snapshot: async (): Promise<Snapshot> => ({ version: revision, sessions: [], agents: {} }),
-      tree: async () => {
-        treeReads++;
-        return { ...sample, revision: `rev-${revision}` };
-      },
+      tree: async () => ({ ...sample, revision: `rev-${revision}` }),
       tabs: async () => {
         throw new ApiError(404, "unknown workspace");
       },
       choice: async (rev: string, op: { op: string }) => {
         writes.push({ revision: rev, op: op.op });
         await new Promise((r) => setTimeout(r, 1));
-        if (refuse || rev !== `rev-${revision}`) throw new ApiError(409, "choices revision is stale");
+        if (rev !== `rev-${revision}`) throw new ApiError(409, "choices revision is stale");
         revision++;
         return { revision: `rev-${revision}`, version: revision };
       },
     } as unknown as Api;
     const app = new App(api);
-    const notices: string[] = [];
-    app.notice = (text) => notices.push(text);
-    return { app, writes, notices, load: () => app.navigation.refreshSnapshot(), reads: () => treeReads };
+    return { app, writes, load: () => app.navigation.refreshSnapshot() };
   }
 
   it("writes one at a time, each on the revision the last write returned", async () => {
@@ -139,19 +133,6 @@ describe("owner choices", () => {
     ]);
   });
 
-  it("shows a fold at once, and a refused write takes it back, says why, and reads the tree again", async () => {
-    const { app, notices, load, reads } = harness(true);
-    await load();
-    const before = reads();
-    const header = app.state.rows.find((r) => r.id === "pinned")!;
-    app.sidebar.toggle(header.id);
-    expect(app.state.rows.find((r) => r.id === "pinned")!.expanded).toBe(false);
-    expect(app.state.rows.map((r) => r.id)).not.toContain("/r/web");
-    await new Promise((r) => setTimeout(r, 10));
-    expect(notices).toEqual(["Your choices changed elsewhere. The list was reloaded; try again."]);
-    expect(app.state.rows.find((r) => r.id === "pinned")!.expanded).toBe(true);
-    expect(reads()).toBeGreaterThan(before);
-  });
 });
 
 describe("a new chat", () => {

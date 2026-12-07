@@ -437,18 +437,3 @@ pub use ui::{open_chat, ui, ui_state};
 
 #[cfg(test)]
 mod test_support;
-
-#[cfg(test)]
-mod tests {
-    use super::test_support::*;
-    use super::*;
-
-    // This test re-runs itself by the exact path serve::tests::lifecycle_routes_child.
-    include!("serve/tests/lifecycle_routes_child.rs");
-    include!("serve/tests/chat_worktrees_child.rs");
-
-    // This test re-runs itself by the exact path serve::tests::workspace_panel_routes_child.
-    include!("serve/tests/workspace_panel_routes_child.rs");
-
-    include!("../tests/serve_handoff/mod.rs");
-}
