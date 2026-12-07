@@ -2,7 +2,6 @@ mod builder;
 pub mod changes;
 pub mod choices;
 pub mod choices_store;
-mod claude_properties;
 pub mod claude_text;
 pub mod discovery;
 pub mod fields;

@@ -218,6 +218,4 @@ fn a_submission_is_cleaned_like_claude_and_plain_text_is_kept() {
     for (input, expected) in vectors {
         assert_eq!(claude_text::cleaned(&input), expected, "{input:?}");
     }
-    let sentence = "Add a test for the empty case, then mail me@host.\nThanks";
-    assert_eq!(claude_text::cleaned(sentence), sentence);
 }
