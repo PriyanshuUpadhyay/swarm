@@ -7,57 +7,56 @@ fn focus_uses_the_stored_adapter_and_pane_outside_a_session() {
     assert!(swarm(&home, &[], &["init"], "").status.success());
     let bin = home.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    {
-        let host = "tmux";
-        std::fs::write(
-            home.join(format!(".swarm/adapters/{host}.conf")),
-            "client = true\n",
-        )
-        .unwrap();
-        let executable = bin.join(host);
-        std::fs::write(
-            &executable,
-            "#!/bin/sh\nfor arg; do printf '<%s>' \"$arg\"; done >> \"$HOME/focus\"\necho >> \"$HOME/focus\"\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(
-            executable,
-            std::os::unix::fs::PermissionsExt::from_mode(0o755),
-        )
-        .unwrap();
-    }
+    let host = "tmux";
+    std::fs::write(
+        home.join(format!(".swarm/adapters/{host}.conf")),
+        "client = true\n",
+    )
+    .unwrap();
+    let executable = bin.join(host);
+    std::fs::write(
+        &executable,
+        "#!/bin/sh\nfor arg; do printf '<%s>' \"$arg\"; done >> \"$HOME/focus\"\necho >> \"$HOME/focus\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        executable,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+
     let path = format!("{}:/usr/bin:/bin", bin.display());
     let connection = swarm::store::open(&home.join(".swarm/swarm.db")).unwrap();
-    for (adapter, pane, expected) in [(
+    let (adapter, pane, expected) = (
         "tmux",
         "%2",
         "<select-window><-t><%2>\n<select-pane><-t><%2>\n",
-    )] {
-        let created = swarm(&home, &[], &["session", "new", "lane"], "");
-        assert!(created.status.success(), "{created:?}");
-        let session = stdout(&created).trim().to_string();
-        let added = swarm(
-            &home,
-            &[("SWARM_SESSION_ID", &session)],
-            &["agent", "add", "coder", "coder"],
-            "",
-        );
-        assert!(added.status.success(), "{added:?}");
-        swarm::store::set_adapter(&connection, &session, adapter).unwrap();
-        swarm::store::set_pane(&connection, &session, "coder", pane).unwrap();
-        let focused = swarm(
-            &home,
-            &[("PATH", &path), ("SWARM_ADAPTER", "wrong")],
-            &["focus", &session, "coder"],
-            "",
-        );
-        assert!(focused.status.success(), "{adapter}: {focused:?}");
-        assert_eq!(
-            std::fs::read_to_string(home.join("focus")).unwrap(),
-            expected
-        );
-        std::fs::remove_file(home.join("focus")).unwrap();
-    }
+    );
+    let created = swarm(&home, &[], &["session", "new", "lane"], "");
+    assert!(created.status.success(), "{created:?}");
+    let session = stdout(&created).trim().to_string();
+    let added = swarm(
+        &home,
+        &[("SWARM_SESSION_ID", &session)],
+        &["agent", "add", "coder", "coder"],
+        "",
+    );
+    assert!(added.status.success(), "{added:?}");
+    swarm::store::set_adapter(&connection, &session, adapter).unwrap();
+    swarm::store::set_pane(&connection, &session, "coder", pane).unwrap();
+    let focused = swarm(
+        &home,
+        &[("PATH", &path), ("SWARM_ADAPTER", "wrong")],
+        &["focus", &session, "coder"],
+        "",
+    );
+    assert!(focused.status.success(), "{adapter}: {focused:?}");
+    assert_eq!(
+        std::fs::read_to_string(home.join("focus")).unwrap(),
+        expected
+    );
+    std::fs::remove_file(home.join("focus")).unwrap();
+
     std::fs::remove_dir_all(&home).unwrap();
 }
 
