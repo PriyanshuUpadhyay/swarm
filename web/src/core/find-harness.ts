@@ -47,11 +47,11 @@ export function findHarness() {
     posts,
     async open() {
       app.navigation.openChat("chat");
-      await waitFor(() => app.view.lines.length > 0);
+      await waitFor(() => app.state.chair.lines.length > 0);
     },
     /** The request for this query, once the browser has sent it. Reading the view stands in for a React render. */
     sent: (query: string) => {
-      void app.view;
+      void app.state;
       return posts.find((p) => p.body.query.trim().toLowerCase() === query);
     },
   };

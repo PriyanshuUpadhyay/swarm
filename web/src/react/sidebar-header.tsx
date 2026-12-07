@@ -57,7 +57,7 @@ export function SidebarHeader({ app, needsCount }: { app: App; needsCount: numbe
 }
 
 export function FlowLink({ app, count, iconOnly = false, ...props }: React.ComponentProps<"a"> & { app: App; count: number | null; iconOnly?: boolean }) {
-  const active = useSyncExternalStore(app.subscribe, () => app.view.surface === "flow");
+  const active = useSyncExternalStore(app.subscribe, () => app.state.surface === "flow");
   const open = (event: MouseEvent<HTMLAnchorElement>) => {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();

@@ -39,8 +39,8 @@ type Action = { title: string; label: string; icon: React.ReactNode; disabled?: 
 const failed = (err: unknown) => showError(err instanceof Error ? err.message : String(err));
 
 export function PaneStrip({ app }: { app: App }) {
-  const strip = useSyncExternalStore(app.subscribe, () => app.view.strip);
-  const openId = useSyncExternalStore(app.subscribe, () => app.view.openId);
+  const strip = useSyncExternalStore(app.subscribe, () => app.state.strip);
+  const openId = useSyncExternalStore(app.subscribe, () => app.state.openId);
   const { cells } = strip;
   const hasPanes = cells.length > 0;
   const scroller = useRef<HTMLDivElement>(null);
@@ -407,7 +407,7 @@ function PaneView({ app, cell, pane, focused, zoomed, actions }: { app: App; cel
       data-pane={cell.id}
       data-status={cell.status}
       data-focused={focused}
-      inert={!!app.view.strip.zoomed && !zoomed}
+      inert={!!app.state.strip.zoomed && !zoomed}
       data-zoomed={zoomed}
       aria-label={`Agent ${cell.id}`}
       onPointerDownCapture={focus}

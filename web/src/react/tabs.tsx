@@ -27,10 +27,10 @@ const startTab = (s: Starting): Tab => ({ id: START + s.id, session: "", title: 
 
 export function TabStrip({ app }: { app: App }) {
   // Only the strip's own fields: a rows frame in the open chat must not render the strip.
-  const tabs = useSyncExternalStore(app.subscribe, () => app.view.tabs);
-  const openId = useSyncExternalStore(app.subscribe, () => app.view.openId);
-  const workspace = useSyncExternalStore(app.subscribe, () => app.view.workspace);
-  const tree = useSyncExternalStore(app.subscribe, () => app.view.tree);
+  const tabs = useSyncExternalStore(app.subscribe, () => app.state.tabs);
+  const openId = useSyncExternalStore(app.subscribe, () => app.state.openId);
+  const workspace = useSyncExternalStore(app.subscribe, () => app.state.workspace);
+  const tree = useSyncExternalStore(app.subscribe, () => app.state.tree);
   const scroller = useRef<HTMLDivElement>(null);
   const dragged = useRef<string | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
@@ -282,7 +282,7 @@ function TabMenu({ app, tabs, scroller }: { app: App; tabs: Tabs | null; scrolle
     if (!el) return;
     const onContextMenu = (e: globalThis.MouseEvent) => {
       const hit = (e.target as Element).closest<HTMLElement>("[data-testid=tab]");
-      const found = hit && app.view.tabs?.tabs.find((t) => t.id === hit.dataset.id);
+      const found = hit && app.state.tabs?.tabs.find((t) => t.id === hit.dataset.id);
       if (found && found.pending === null) setTab(found);
       else {
         e.preventDefault();

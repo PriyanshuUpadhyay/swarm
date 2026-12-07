@@ -40,14 +40,14 @@ async function harness(reply: (body: Op) => Promise<Response> = async () => Resp
     return Response.json(path.startsWith("/api/changes/diff") ? shown : list);
   }) as typeof fetch);
   const app = {
-    api, view: { workspace: "A", openId: "chat" },
+    api, state: { workspace: "A", openId: "chat" },
     subscribe: (fn: () => void) => { callbacks.push(fn); return () => {}; },
     composing: { chair: () => ({ disabled: null }), send: vi.fn(async (..._args: unknown[]) => true) }, notice: vi.fn(),
   };
   const changes = new Changes(app as unknown as App);
   changes.show("changes");
   await drain();
-  return { changes, app, posts, reloadDiff: async () => { shown = { ...diff, patch: hand.patch + "\n+later" }; await changes.select(file, true); }, workspace: (value: string) => { app.view.workspace = value; callbacks.forEach((fn) => fn()); } };
+  return { changes, app, posts, reloadDiff: async () => { shown = { ...diff, patch: hand.patch + "\n+later" }; await changes.select(file, true); }, workspace: (value: string) => { app.state.workspace = value; callbacks.forEach((fn) => fn()); } };
 }
 const draft = (c: DiffComment) => ({ path: c.path, lines: c.lines, quoted: c.quoted, text: c.text });
 
@@ -125,7 +125,7 @@ describe("diff clients and draft state", () => {
       if (kind === "send-throw") app.composing.send.mockRejectedValue(new Error("offline"));
       app.notice.mockClear();
       const pending = changes.sendComments();
-      if (kind === "destination") { app.view.openId = "other-chat"; wait.resolve(Response.json({ message: hand.message })); }
+      if (kind === "destination") { app.state.openId = "other-chat"; wait.resolve(Response.json({ message: hand.message })); }
       let rejected = false;
       try { await pending; } catch { rejected = true; }
       got.push({ kind, comments: changes.view.comments.map(draft), sending: changes.view.sending, rejected, sent: app.composing.send.mock.calls.length > 0, noticed: app.notice.mock.calls.length > 0 });

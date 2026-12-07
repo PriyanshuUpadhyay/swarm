@@ -59,8 +59,8 @@ function Root({ app, changes }: { app: App; changes: Changes }) {
   useEffect(() => followAppearance(app), [app]);
   useEffect(() => watchUpdates(app), [app]);
   const theme = useTheme();
-  const offline = useSyncExternalStore(app.subscribe, () => app.view.reconnecting);
-  const flow = useSyncExternalStore(app.subscribe, () => app.view.surface === "flow");
+  const offline = useSyncExternalStore(app.subscribe, () => app.state.reconnecting);
+  const flow = useSyncExternalStore(app.subscribe, () => app.state.surface === "flow");
   const flowCount = useSyncExternalStore(app.flow.subscribe, app.flow.count);
   const sidebar = usePanelRef();
   const narrow = useSyncExternalStore(subscribeRail, showRail);
@@ -128,15 +128,15 @@ function Root({ app, changes }: { app: App; changes: Changes }) {
 
 /** The open chat, else the selected workspace's landing, else Home; the workspace panel beside it. */
 function Main({ app, changes }: { app: App; changes: Changes }) {
-  const surface = useSyncExternalStore(app.subscribe, () => app.view.surface);
-  const openId = useSyncExternalStore(app.subscribe, () => app.view.openId);
+  const surface = useSyncExternalStore(app.subscribe, () => app.state.surface);
+  const openId = useSyncExternalStore(app.subscribe, () => app.state.openId);
   // A starting chat shows its steps until the owner moves away (ADR 0149).
   const start = useNewChat(app, () => app.newChat.shown());
-  const workspace = useSyncExternalStore(app.subscribe, () => app.view.workspace);
+  const workspace = useSyncExternalStore(app.subscribe, () => app.state.workspace);
   const reconnecting = useContext(Offline);
-  const lastUpdate = useSyncExternalStore(app.subscribe, () => app.view.reconnecting ? app.view.lastStreamUpdate : null);
+  const lastUpdate = useSyncExternalStore(app.subscribe, () => app.state.reconnecting ? app.state.lastStreamUpdate : null);
   // Home and a workspace that takes new chats show the composer in the page; elsewhere ⌘N opens it over the view.
-  const inPage = useSyncExternalStore(app.subscribe, () => composerInPage(app.view));
+  const inPage = useSyncExternalStore(app.subscribe, () => composerInPage(app.state));
 
   return (
     <div className="flex h-full min-w-0 flex-col">

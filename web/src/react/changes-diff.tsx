@@ -255,7 +255,7 @@ function DiffBody({ app, changes, d, comments, expanded, window }: { app: App; c
           )}
         </div>
       )}
-      {!composing && !sel && app.view.openId && <p className="diff-hint">Click a line number to comment; Shift-click picks a range.</p>}
+      {!composing && !sel && app.state.openId && <p className="diff-hint">Click a line number to comment; Shift-click picks a range.</p>}
     </>
   );
 }

@@ -87,11 +87,11 @@ function harness(options: { live?: boolean; beforeClose?: () => Promise<void>; b
   } as unknown as Api;
 
   const app = new App(api);
-  app.workspace = workspace;
-  app.openId = "open";
-  app.tabs = tabs;
-  app.tree = tree();
-  app.snapshot = snapshot;
+  app.draft.workspace = workspace;
+  app.draft.openId = "open";
+  app.draft.tabs = tabs;
+  app.draft.tree = tree();
+  app.draft.snapshot = snapshot;
   app.restored = true;
   app.revision = "rev-1";
   app.notice = (text) => notices.push(text);
@@ -107,7 +107,7 @@ describe("closing tabs", () => {
     first.resolve();
     await Promise.all(closing);
     expect(writes.flatMap((op) => op.op === "close_tab" ? [op.chat] : [])).toEqual(["open", "next"]);
-    expect(app.openId).toBe("older");
+    expect(app.draft.openId).toBe("older");
     expect(app.navigation.closedTabs).toEqual(["open", "next"]);
     expect(notices).toEqual([]);
   });
@@ -188,8 +188,8 @@ describe("closing tabs", () => {
     await Promise.all(closing);
 
     expect(writes.flatMap((op) => op.op === "close_tab" ? [op.chat] : [])).toEqual(["older", "next"]);
-    expect(app.surface).toBe("flow");
-    expect(app.openId).toBe("open");
+    expect(app.draft.surface).toBe("flow");
+    expect(app.draft.openId).toBe("open");
   }, 1_000);
 
   it("leaves a completed handoff behind Flow when an older tab close finishes", async () => {
@@ -206,12 +206,12 @@ describe("closing tabs", () => {
     app.navigation.showFlow();
     await reading.promise;
     expect(await app.life.switchModel("open", "codex", "gpt-5", null)).toBe(true);
-    expect(app.openId).toBe("older");
+    expect(app.draft.openId).toBe("older");
     strip.resolve();
     await closing;
 
-    expect(app.surface).toBe("flow");
-    expect(app.openId).toBe("older");
+    expect(app.draft.surface).toBe("flow");
+    expect(app.draft.openId).toBe("older");
   }, 1_000);
 
   it("leaves the nav sequence unchanged when a background tab closes", async () => {
@@ -219,7 +219,7 @@ describe("closing tabs", () => {
     const seq = app.navSeq;
     await app.navigation.closeTab("older");
     expect(app.navSeq).toBe(seq);
-    expect(app.openId).toBe("open");
+    expect(app.draft.openId).toBe("open");
     expect(app.navigation.closedTabs).toEqual(["older"]);
   });
 
@@ -228,7 +228,8 @@ describe("closing tabs", () => {
     app.navigation.showFlow();
     const start = { id: "s1", cwd: workspace, place: { kind: "here" as const }, from: workspace, title: "New chat", prompt: "", run: { role: "chat", run: null }, steps: [], workspace: null, branch: null, setup: null, error: "failed", queued: [], draft: "" };
     const composer = { cwd: workspace, place: { kind: "here" as const }, text: "Kept", run: null, seq: 1, nav: app.navSeq };
-    app.newChat.state = { composer, unsent: "", starts: { s1: start }, viewing: { id: "s1", nav: app.navSeq } };
+    const state = app.newChat.state;
+    Object.assign(state, { composer, starts: { s1: start }, viewing: { id: "s1", nav: app.navSeq } });
 
     await app.navigation.closeTab();
     expect(app.newChat.state.starts).toEqual({});
@@ -236,8 +237,8 @@ describe("closing tabs", () => {
 
     await app.navigation.closeTab();
     expect(app.newChat.composing()).toBeNull();
-    expect(app.surface).toBe("flow");
-    expect(app.openId).toBe("open");
+    expect(app.draft.surface).toBe("flow");
+    expect(app.draft.openId).toBe("open");
     expect(writes).toEqual([]);
   });
 
@@ -248,8 +249,8 @@ describe("closing tabs", () => {
     app.navigation.followHistory("/chat/open");
     await closing;
 
-    expect(app.surface).toBe("chats");
-    expect(app.openId).toBe("open");
+    expect(app.draft.surface).toBe("chats");
+    expect(app.draft.openId).toBe("open");
     expect(writes).toEqual([]);
   }, 1_000);
 
@@ -257,7 +258,7 @@ describe("closing tabs", () => {
     const { app } = harness({ refuse: true });
     await app.navigation.closeTab();
     expect(app.navigation.closedTabs).toEqual([]);
-    expect(app.openId).toBe("open");
+    expect(app.draft.openId).toBe("open");
   });
 
   it.each(["confirm", "cancel"])("keeps a replacement dialog and settles its close after %s", async (action) => {

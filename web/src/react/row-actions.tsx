@@ -12,7 +12,7 @@ export const ROW = '[data-testid="tree-row"]';
 
 export const rowOf = (app: App, el: Element | null): NavRow | undefined => {
   const id = el?.closest<HTMLElement>(ROW)?.dataset.id;
-  return id ? app.view.rows.find((r) => r.id === id) : undefined;
+  return id ? app.state.rows.find((r) => r.id === id) : undefined;
 };
 
 export const SEP = "-";
@@ -22,7 +22,7 @@ type RowAction = { label: string; icon?: LucideIcon; run: () => void; disabled?:
 /** The actions of one row, for its context menu and its ⌘ bar. SEP marks a menu separator. */
 export function rowActions(app: App, row: NavRow): (RowAction | typeof SEP)[] {
   const r = row.row;
-  const archive = app.view.treeName === "archived";
+  const archive = app.state.treeName === "archived";
   const fold: RowAction | false = row.expanded !== null && {
     label: row.expanded ? "Collapse" : "Expand",
     icon: row.expanded ? ChevronsDownUpIcon : ChevronsUpDownIcon,
@@ -33,7 +33,7 @@ export function rowActions(app: App, row: NavRow): (RowAction | typeof SEP)[] {
   if (!r && row.kind === "project") {
     const { path, title } = row.section;
     list = [
-      !archive && !!path && { label: "New Chat…", icon: PlusIcon, disabled: !canStartIn(app.view.tree, path), run: () => app.newChat.open(path) },
+      !archive && !!path && { label: "New Chat…", icon: PlusIcon, disabled: !canStartIn(app.state.tree, path), run: () => app.newChat.open(path) },
       { label: "Rename Project…", icon: PencilIcon, run: () => app.actions.renameProject(path ?? "", title) },
       !archive && !!path && { label: "Setup script…", icon: TerminalIcon, run: () => app.life.editSetupScript(path, title) },
       !!path && { label: "Remove Project…", icon: FolderMinusIcon, run: () => app.life.removeProject(path, title) },
@@ -62,7 +62,7 @@ export function rowActions(app: App, row: NavRow): (RowAction | typeof SEP)[] {
 }
 
 function workspaceActions(app: App, path: string, row: NavRow, menuOnly = false): (RowAction | false)[] {
-  const tree = app.view.tree;
+  const tree = app.state.tree;
   const facts = workspaceRow(tree, path);
   const project = projectTitle(tree, facts?.projectPath) ?? facts?.projectPath ?? row.section.title;
 

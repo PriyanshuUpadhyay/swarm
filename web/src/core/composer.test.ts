@@ -129,7 +129,7 @@ describe("chat actions", () => {
     expect(await app.composing.send("chat", "/skill:plan fix now", text)).toBe(false);
     expect(app.composing.draftPicks("chat")).toEqual(picks);
     refuse = false;
-    app.view.composer!.state.banner!.retry();
+    app.state.chair.composer!.state.banner!.retry();
     await settle();
     expect(posts.at(-1)!.body.text).toBe("/skill:plan fix now");
     expect(app.composing.draft("chat")).toBe("");
@@ -148,7 +148,7 @@ describe("chat actions", () => {
     await app.composing.send("chat", "/clear");
     expect(posts).toEqual([{ path: "/api/chat/send", body: { session: "chat", agent: "chair", text: "/clear " } }]);
     expect(app.composing.draft("chat")).toBe("");
-    expect(app.view.composer!.state.draftRev).toBe(1);
+    expect(app.state.chair.composer!.state.draftRev).toBe(1);
 
     app.composing.editDraft("chat", "typed after the send");
     await app.composing.send("chat", "earlier text");
@@ -163,7 +163,7 @@ describe("chat actions", () => {
     await settle();
     app.composing.editDraft("chat", "hello there");
     await app.composing.send("chat", "hello there");
-    const banner = app.view.composer!.state.banner!;
+    const banner = app.state.chair.composer!.state.banner!;
     expect(banner.text).toBe("swarm: this chat's pane has closed; start a new chat or switch model");
     expect(app.composing.draft("chat")).toBe("hello there");
     await settle();
@@ -173,7 +173,7 @@ describe("chat actions", () => {
     banner.retry();
     await settle();
     expect(posts).toHaveLength(2);
-    expect(app.view.composer!.state.banner).toBeNull();
+    expect(app.state.chair.composer!.state.banner).toBeNull();
     expect(app.composing.draft("chat")).toBe("");
   });
 
@@ -207,7 +207,7 @@ describe("chat actions", () => {
       { path: "/api/chat/interrupt", body: { session: "chat", agent: "chair" } },
       { path: "/api/chat/answer", body: { session: "chat", agent: "chair", prompt_id: "prompt-hash", choice: 1 } },
     ]);
-    expect(app.view.composer!.state.answering).toEqual({ prompt: "prompt-hash", choice: 1 });
+    expect(app.state.chair.composer!.state.answering).toEqual({ prompt: "prompt-hash", choice: 1 });
   });
 
   it("shows a Codex send only when the log has it, because Codex shows no queue that swarm reads", async () => {
@@ -221,7 +221,7 @@ describe("chat actions", () => {
     app.navigation.openChat("chat");
     await settle();
     await app.composing.send("chat", "also check the docs");
-    expect(app.view.lines.map((l) => [l.row.kind, l.row.text])).toEqual([["user", "hello"]]);
+    expect(app.state.chair.lines.map((l) => [l.row.kind, l.row.text])).toEqual([["user", "hello"]]);
   });
 
   it("shows pi's queue as its screen lists it, and nothing once the screen lists none", async () => {
@@ -239,7 +239,7 @@ describe("chat actions", () => {
     await settle();
     await app.composing.send("chat", "/compact");
     await app.composing.send("chat", "note typed during compaction");
-    const lines = () => app.view.lines.map((l) => [l.row.kind, l.row.text, l.row.detail]);
+    const lines = () => app.state.chair.lines.map((l) => [l.row.kind, l.row.text, l.row.detail]);
     expect(lines()).toEqual([["user", "hello", undefined]]);
     pi({ state: "working", queue: [{ mode: "steering", text: "note typed during compaction", id: "queue-0", detail: "Steering", images: [] }] });
     app.navigation.openChat("chat");
@@ -247,12 +247,12 @@ describe("chat actions", () => {
       ["user", "hello", undefined],
       ["queued", "note typed during compaction", "Steering"],
     ]);
-    expect(app.view.composer!.queued).toBe(1);
+    expect(app.state.chair.composer!.queued).toBe(1);
     // pi took the note straight after the compaction, with no idle pane between.
     pi({ state: "working", queue: [] });
     app.navigation.openChat("chat");
     expect(lines()).toEqual([["user", "hello", undefined]]);
-    expect(app.view.composer!.queued).toBe(0);
+    expect(app.state.chair.composer!.queued).toBe(0);
   });
 
   it("keeps Claude's /compact out of the transcript until Claude logs it", async () => {
@@ -266,7 +266,7 @@ describe("chat actions", () => {
     app.navigation.openChat("chat");
     await settle();
     await app.composing.send("chat", "/compact");
-    expect(app.view.lines.map((l) => [l.row.kind, l.row.text])).toEqual([["user", "hello"]]);
+    expect(app.state.chair.lines.map((l) => [l.row.kind, l.row.text])).toEqual([["user", "hello"]]);
   });
 });
 
@@ -282,10 +282,10 @@ describe("usage from the rows stream", () => {
       app.streaming.flush();
     };
     frame({ usage: { context: { context_tokens: 41_200 }, remaining_percent: 20 } });
-    expect(usageLabel(app.view.composer!.usage)).toBe("Context 20% left");
+    expect(usageLabel(app.state.chair.composer!.usage)).toBe("Context 20% left");
     frame({ upsert: [user("more", "more", 15)] });
-    expect(usageLabel(app.view.composer!.usage)).toBe("Context 20% left");
+    expect(usageLabel(app.state.chair.composer!.usage)).toBe("Context 20% left");
     frame({ usage: null });
-    expect(usageLabel(app.view.composer!.usage)).toBe("Context");
+    expect(usageLabel(app.state.chair.composer!.usage)).toBe("Context");
   });
 });

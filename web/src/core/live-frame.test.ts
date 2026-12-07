@@ -18,7 +18,7 @@ function setup() {
     live: "Previous answer text", liveDisplay: null, liveShown: 20, liveThinking: null, liveEnded: false,
     hideText: false, hideThinking: false, queue: [], folds: new FoldChoices(), opened: new Map(),
   } as unknown as Chat;
-  const app = { chats: new Map([["s", chat]]), pending: new Map(), openId: "s", notify: vi.fn(),
+  const app = { chats: new Map([["s", chat]]), pending: new Map(), draft: { openId: "s", strip: { zoomed: null } }, notify: vi.fn(),
     reading: { changed: (c: Chat) => c.version++ } };
   const stream = new AppStream(app as unknown as App);
   return { chat, stream, reader: new AppReader(app as unknown as App) };

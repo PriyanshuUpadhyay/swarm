@@ -150,7 +150,7 @@ RunChip.Pending = RunSwitchBanner;
 function RunBody({ app, sessionId, chair, ended }: { app: App; sessionId: string; chair: AgentInput; ended: boolean }) {
   const state = useRunState(app);
   const handoff = state.handoffs[sessionId];
-  const saved = useSyncExternalStore(app.subscribe, () => savedCarry(app.view.tree?.prefs), () => savedCarry(app.view.tree?.prefs));
+  const saved = useSyncExternalStore(app.subscribe, () => savedCarry(app.state.tree?.prefs), () => savedCarry(app.state.tree?.prefs));
   const current: Run = { provider: chair.provider ?? "claude", model: chair.model, effort: chair.effort, account: chair.account };
   const selected = state.endedRun?.[sessionId];
   const limit = !ended && !!state.limitPicker;

@@ -120,8 +120,8 @@ describe("chat LRU", () => {
     app.navigation.openChat("first");
     await settle();
     await app.reading.loadOlder();
-    app.reading.toggleLine(app.view.lines[1]);
-    expect(app.view.lines.map((l) => [l.id, l.open])).toEqual([
+    app.reading.toggleLine(app.state.chair.lines[1]);
+    expect(app.state.chair.lines.map((l) => [l.id, l.open])).toEqual([
       ["first-old", false],
       ["first-cat", false],
     ]);
@@ -134,7 +134,7 @@ describe("chat LRU", () => {
     await settle();
 
     expect(fetched.filter((f) => f.startsWith("first"))).toEqual(["first tail", "first before 100", "first tail"]);
-    expect(app.view.lines.map((l) => [l.id, l.open])).toEqual([["first-cat", true]]);
+    expect(app.state.chair.lines.map((l) => [l.id, l.open])).toEqual([["first-cat", true]]);
   });
 });
 
@@ -235,21 +235,21 @@ describe("openBlocked", () => {
     const workspace = folderFacts("p", "w");
     const gone = folderFacts("p", "gone", { archived: true });
     const catalog = { chats: [], workspaces: { w: workspace, gone }, projects: [], sections: [] };
-    (app as unknown as { tree: TreeView }).tree = { ...catalog, view: "workspaces" } as unknown as TreeView;
+    app.draft.tree = { ...catalog, view: "workspaces" } as unknown as TreeView;
     app.streaming.applySnapshot({
       version: 1,
       sessions: [session("archived", "gone"), session("no-pane"), session("asks")],
       agents: { archived: [chair("%2")], "no-pane": [chair(null)], asks: [chair("%1")] },
     });
     app.actions.openBlocked();
-    expect(app.view.openId).toBe("asks");
+    expect(app.state.openId).toBe("asks");
 
     // The Archived view lists only archived workspaces, and the tree is null before it loads.
     for (const tree of [{ ...catalog, view: "archived" }, null]) {
       app.navigation.openChat("no-pane");
-      (app as unknown as { tree: TreeView | null }).tree = tree as unknown as TreeView | null;
+      app.draft.tree = tree as unknown as TreeView | null;
       app.actions.openBlocked();
-      expect(app.view.openId).toBe("asks");
+      expect(app.state.openId).toBe("asks");
     }
   });
 });

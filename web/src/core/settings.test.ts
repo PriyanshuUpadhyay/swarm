@@ -25,7 +25,7 @@ function fakeApp(post: (path: string, body: Record<string, unknown>) => Promise<
         return post(path, body);
       },
     },
-    view: { workspace: "/work/proj" },
+    state: { workspace: "/work/proj" },
     life: { forgetProfiles: () => calls.push("forget profiles") },
     notice: (text: string) => calls.push(`notice ${text}`),
     navigation: { choose: async (op: unknown) => (calls.push(`choose ${JSON.stringify(op)}`), true) },

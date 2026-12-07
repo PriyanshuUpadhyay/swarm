@@ -3,6 +3,7 @@
 // and `/api/badge` read (ADR 0077). Profiles and accounts go to `swarm roles` and `swarm accounts`
 // with the revision this page read, so a stale page gets a 409 and reloads. Framework-free.
 
+import { createStore } from "./store";
 import { ApiError } from "./api";
 import type { App } from "./app";
 import type { Load } from "./changes";
@@ -80,7 +81,7 @@ export function hudCard(hud: Load<Hud>, treeLoaded: boolean, asked: boolean | un
 }
 
 export class Settings {
-  state: SettingsState = {
+  private readonly store = createStore<SettingsState>({
     open: false,
     page: "appearance",
     usage: { state: "idle" },
@@ -100,8 +101,9 @@ export class Settings {
     plan: { state: "idle" },
     pending: null,
     keys: { state: "idle" },
-  };
-  private listeners = new Set<() => void>();
+  });
+  get state() { return this.store.state; }
+  subscribe = this.store.subscribe;
   /** Counts HUD writes, so a read that began before a write cannot overwrite its reply. */
   private hudWrites = 0;
   /** Counts setup reads, so an older doctor reply cannot overwrite a newer one. */
@@ -109,15 +111,7 @@ export class Settings {
 
   constructor(private readonly app: App) {}
 
-  subscribe = (fn: () => void) => {
-    this.listeners.add(fn);
-    return () => this.listeners.delete(fn);
-  };
-
-  private set(change: Partial<SettingsState>) {
-    this.state = { ...this.state, ...change };
-    for (const fn of this.listeners) fn();
-  }
+  private set = this.store.patch;
 
   private get api() {
     return this.app.api;
@@ -208,7 +202,7 @@ export class Settings {
 
   toggleFavorite(pair: import("./nav").ModelChoice) {
     this.favoriteWrites = this.favoriteWrites.then(async () => {
-      const favorites = this.app.tree?.prefs.favoriteModels ?? [];
+      const favorites = this.app.draft.tree?.prefs.favoriteModels ?? [];
       const same = (item: typeof pair) => item.provider === pair.provider && item.model === pair.model;
       await this.setPref("favoriteModels", favorites.some(same) ? favorites.filter((item) => !same(item)) : [...favorites, pair]);
     });
@@ -282,7 +276,7 @@ export class Settings {
     let pane = "";
     const ok = await this.write(
       async () => {
-        const r = await this.api.post<{ pane: string }>("/api/accounts/login", { provider, name, revision: list.data.revision, workspace: this.app.view.workspace ?? undefined });
+        const r = await this.api.post<{ pane: string }>("/api/accounts/login", { provider, name, revision: list.data.revision, workspace: this.app.state.workspace ?? undefined });
         pane = r.pane;
       },
       "Accounts",

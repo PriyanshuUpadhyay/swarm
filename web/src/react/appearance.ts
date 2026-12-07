@@ -5,6 +5,7 @@
 // Zoom is not here: Swarm.app owns it (View › Zoom In), and a browser tab uses the browser's zoom.
 
 import { useSyncExternalStore } from "react";
+import { createStore } from "../core/store";
 import type { App } from "../core/app";
 import { store } from "./store";
 
@@ -14,30 +15,24 @@ function ownerChoice<T extends string>(key: Key, values: readonly T[], fallback:
   const storeKey = `swarm.${key}`;
   const known = (v: unknown): v is T => values.includes(v as T);
   const saved = store.getItem(storeKey);
-  let current = known(saved) ? saved : fallback;
-  const listeners = new Set<() => void>();
+  const choice = createStore(known(saved) ? saved : fallback);
 
-  const apply = () => {
+  const apply = (value = choice.state) => {
     const root = document.documentElement;
-    if (current === fallback) delete root.dataset[key];
-    else root.dataset[key] = current;
+    if (value === fallback) delete root.dataset[key];
+    else root.dataset[key] = value;
   };
   const set = (value: T) => {
-    current = value;
     store.setItem(storeKey, value);
-    apply();
-    for (const fn of listeners) fn();
-  };
-  const subscribe = (fn: () => void) => {
-    listeners.add(fn);
-    return () => listeners.delete(fn);
+    apply(value);
+    choice.set(value);
   };
 
   return {
     apply,
     /** Shows the choice now and saves it as the owner's; a refused write puts the old one back. */
     choose(app: App, value: T) {
-      const before = current;
+      const before = choice.state;
       set(value);
       void app.settings.setPref(key, value).then((ok) => ok || set(before));
     },
@@ -47,17 +42,17 @@ function ownerChoice<T extends string>(key: Key, values: readonly T[], fallback:
     follow(app: App) {
       let seen: T | undefined;
       const off = app.subscribe(() => {
-        const tree = app.view.tree;
+        const tree = app.state.tree;
         if (!tree) return;
         const saved = tree.prefs?.[key];
         const value = known(saved) ? saved : fallback;
         if (value === seen) return;
         seen = value;
-        if (value !== current) set(value);
+        if (value !== choice.state) set(value);
       });
-      return () => void off();
+      return off;
     },
-    useChoice: () => useSyncExternalStore(subscribe, () => current),
+    useChoice: () => useSyncExternalStore(choice.subscribe, () => choice.state),
   };
 }
 

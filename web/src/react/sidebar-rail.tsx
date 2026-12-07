@@ -10,12 +10,12 @@ import { FlowLink } from "./sidebar-header";
 const CHAT_LIMIT = 8; // Same first-list limit as Home's recent chats.
 
 export function SidebarRail({ app, flowCount }: { app: App; flowCount: number | null }) {
-  const tree = useSyncExternalStore(app.subscribe, () => app.view.tree);
-  const rows = useSyncExternalStore(app.subscribe, () => app.view.rows);
-  const loaded = useSyncExternalStore(app.subscribe, () => app.view.loaded);
-  const error = useSyncExternalStore(app.subscribe, () => app.view.error);
-  const openId = useSyncExternalStore(app.subscribe, () => app.view.openId);
-  const flow = useSyncExternalStore(app.subscribe, () => app.view.surface === "flow");
+  const tree = useSyncExternalStore(app.subscribe, () => app.state.tree);
+  const rows = useSyncExternalStore(app.subscribe, () => app.state.rows);
+  const loaded = useSyncExternalStore(app.subscribe, () => (app.state.tree !== null));
+  const error = useSyncExternalStore(app.subscribe, () => app.state.error);
+  const openId = useSyncExternalStore(app.subscribe, () => app.state.openId);
+  const flow = useSyncExternalStore(app.subscribe, () => app.state.surface === "flow");
 
   const catalog = chatRows(tree);
   const byId = new Map(catalog.map((row) => [row.id, row]));

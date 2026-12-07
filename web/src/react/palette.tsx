@@ -14,8 +14,8 @@ type BranchList = { state: "loading" } | { state: "error"; error: string } | { s
 /** Esc Esc in an empty box: every message of the open chat, newest first; one starts a branch.
  *  The server reads the whole chair log, because the page holds only the rows it loaded. */
 export function BranchPicker({ app }: { app: App }) {
-  const open = useSyncExternalStore(app.subscribe, () => app.view.branchPicking);
-  const session = useSyncExternalStore(app.subscribe, () => app.view.openId);
+  const open = useSyncExternalStore(app.subscribe, () => app.state.branchPicking);
+  const session = useSyncExternalStore(app.subscribe, () => app.state.openId);
   const [list, setList] = useState<BranchList>({ state: "loading" });
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
@@ -81,7 +81,7 @@ export function BranchPicker({ app }: { app: App }) {
 /** ⌘K. The app owns open state and the items; jean's fuzzy search ranks them (`rankPalette`);
  *  cmdk only draws the list and moves the selection. */
 export function Palette({ app }: { app: App }) {
-  const open = useSyncExternalStore(app.subscribe, () => app.view.paletteOpen);
+  const open = useSyncExternalStore(app.subscribe, () => app.state.paletteOpen);
   return (
     <CommandDialog open={open} onOpenChange={(o) => app.actions.setPalette(o)}>
       {open && <PaletteBody app={app} />}
@@ -91,9 +91,9 @@ export function Palette({ app }: { app: App }) {
 
 function PaletteBody({ app }: { app: App }) {
   // The items change with the tree, snapshot and open chat, not with transcript rows.
-  const tree = useSyncExternalStore(app.subscribe, () => app.view.tree);
-  const snapshot = useSyncExternalStore(app.subscribe, () => app.snapshot);
-  const openId = useSyncExternalStore(app.subscribe, () => app.view.openId);
+  const tree = useSyncExternalStore(app.subscribe, () => app.state.tree);
+  const snapshot = useSyncExternalStore(app.subscribe, () => app.state.snapshot);
+  const openId = useSyncExternalStore(app.subscribe, () => app.state.openId);
   const [query, setQuery] = useState("");
   const items = useMemo(() => app.actions.paletteItems(), [app, tree, snapshot, openId]);
   const sections = paletteSections(items, query);

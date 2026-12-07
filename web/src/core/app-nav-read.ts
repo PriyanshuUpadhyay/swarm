@@ -9,24 +9,24 @@ const CLOSE_READ_TIMEOUT_MS = 5_000;
 export async function loadNav(app: App): Promise<NavRead | null> {
   const seq = app.writeSeq;
   const navSeq = app.navSeq;
-  const name = app.treeName;
-  const workspace = app.workspace;
+  const name = app.draft.treeName;
+  const workspace = app.draft.workspace;
   const [tree, archivedTree, tabs] = await Promise.all([
     app.api.tree("workspaces"),
     name === "archived" ? app.api.tree("archived") : null,
     // An unknown workspace is a 404; the strip stays empty.
     workspace ? app.api.tabs(workspace).catch(() => null) : null,
   ]);
-  if (name !== app.treeName) return null;
+  if (name !== app.draft.treeName) return null;
   // A write that landed while these were in flight holds the newer revision and folds.
   if (app.writing === 0 && seq === app.writeSeq) {
     app.revision = tree.revision;
     app.folds.clear();
   }
-  app.tree = shareTree(app.tree, tree);
+  app.draft.tree = shareTree(app.draft.tree, tree);
   if (archivedTree) app.archivedTree = shareTree(app.archivedTree, archivedTree);
-  if (tabs && workspace === app.workspace) app.tabs = tabs.view;
-  app.rows = navRows(app.treeName === "archived" ? app.archivedTree : app.tree, app.folds);
+  if (tabs && workspace === app.draft.workspace) app.draft.tabs = tabs.view;
+  app.draft.rows = navRows(app.draft.treeName === "archived" ? app.archivedTree : app.draft.tree, app.folds);
   return tabs ? { workspace: tabs.view.workspace, writeSeq: seq, navSeq } : null;
 }
 

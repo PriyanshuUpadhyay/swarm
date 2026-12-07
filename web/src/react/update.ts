@@ -2,6 +2,7 @@
 // then asks to restart the `swarm ui` server, and the HUD when the upgrade changed it. The page
 // reloads when the new server answers.
 
+import { createStore } from "../core/store";
 import { toast } from "sonner";
 import { ApiError } from "../core/api";
 import type { App } from "../core/app";
@@ -23,18 +24,17 @@ const keep = (step: () => void) => (event: { preventDefault: () => void }) => {
 };
 
 type PendingUpdate = { version: string; hud: boolean };
-let pending: PendingUpdate | null = null;
-const listeners = new Set<() => void>();
+const updates = createStore<PendingUpdate | null>(null);
 let checkNow: (() => Promise<void>) | null = null;
 export const updateStatus = {
-  subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
-  get: () => pending,
-  show: (app: App) => { if (pending) installed(app, pending.version, pending.hud); else void checkNow?.(); },
+  subscribe: updates.subscribe,
+  get: () => updates.state,
+  show: (app: App) => {
+    const pending = updates.state;
+    if (pending) installed(app, pending.version, pending.hud);
+    else void checkNow?.();
+  },
 };
-function remember(version: string, hud: boolean) {
-  pending = { version, hud };
-  for (const listener of listeners) listener();
-}
 
 /** Checks on load and every 6 h until a notice shows. Returns the stop function. */
 export function watchUpdates(app: App): () => void {
@@ -92,7 +92,7 @@ async function upgrade(app: App, latest: string) {
 
 // `hudChanged`: the upgrade changed the HUD, and it still needs its restart.
 function installed(app: App, version: string, hudChanged: boolean, error?: string) {
-  remember(version, hudChanged);
+  updates.set({ version, hud: hudChanged });
   const stale = hudChanged ? "The swarm ui server and the HUD still run" : "The swarm ui server still runs";
   (error ? toast.error : toast.success)(`Swarm ${version} is installed`, {
     ...STAY,

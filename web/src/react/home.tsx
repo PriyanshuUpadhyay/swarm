@@ -16,8 +16,8 @@ import { ComposerPage } from "./composer-new";
 import { composerInPage } from "../core/new-chat-places";
 
 export function Home({ app }: { app: App }) {
-  const view = useSyncExternalStore(app.subscribe, () => app.view);
-  const recent = recentWork(view.tree, app.snapshot, 8);
+  const view = useSyncExternalStore(app.subscribe, () => app.state);
+  const recent = recentWork(view.tree, app.state.snapshot, 8);
   const hasProject = (view.tree?.sections.length ?? 0) > 0;
   const hasChat = recent.length > 0;
   const doctor = useSyncExternalStore(app.settings.subscribe, () => app.settings.state.doctor);
@@ -32,7 +32,7 @@ export function Home({ app }: { app: App }) {
   useEffect(() => {
     if (app.settings.state.usage.state === "idle") void app.settings.loadUsage();
   }, [app]);
-  const card = hudCard(hud, view.loaded, view.tree?.prefs.usageHUDAsked);
+  const card = hudCard(hud, view.tree !== null, view.tree?.prefs.usageHUDAsked);
   const answer = (add: boolean) => {
     if (hudPending) return;
     // Fire-and-forget is safe: choose shows a refused write as a notice, and setHud posts its own.
@@ -44,7 +44,7 @@ export function Home({ app }: { app: App }) {
       <div className="flex justify-center pt-8">
         <ComposerPage app={app} />
       </div>
-      {(view.loaded || view.error) && (
+      {(view.tree !== null || view.error) && (
       <div className="mx-auto grid max-w-[760px] gap-8 px-8 py-8">
         <div className="flex gap-2">
           <Button variant="outline" size="sm" onClick={() => app.life.openProject("import")}>
@@ -134,9 +134,9 @@ function Step({ done, title, run }: { done: boolean; title: string; run?: () => 
 
 /** A selected workspace with no chat open. */
 export function WorkspaceLanding({ app }: { app: App }) {
-  const view = useSyncExternalStore(app.subscribe, () => app.view);
+  const view = useSyncExternalStore(app.subscribe, () => app.state);
   const row = workspaceRow(view.tree, view.workspace);
-  const chats = recentWork(view.tree, app.snapshot, Infinity).filter((chat) => chat.workspacePath === view.workspace);
+  const chats = recentWork(view.tree, app.state.snapshot, Infinity).filter((chat) => chat.workspacePath === view.workspace);
   return (
     <div className="flex flex-1 flex-col items-center justify-center-safe gap-4 overflow-y-auto py-6" data-testid="workspace-landing">
       <h2 className="text-lg font-semibold">{row?.title ?? view.workspace?.split("/").pop()}</h2>
@@ -157,7 +157,7 @@ export function WorkspaceLanding({ app }: { app: App }) {
 
 /** The app's one name dialog. */
 export function AskDialog({ app }: { app: App }) {
-  const ask = useSyncExternalStore(app.subscribe, () => app.view.asking);
+  const ask = useSyncExternalStore(app.subscribe, () => app.state.asking);
   return (
     <Dialog open={ask !== null} onOpenChange={(o) => !o && app.actions.ask(null)}>
       {ask && (
@@ -170,7 +170,7 @@ export function AskDialog({ app }: { app: App }) {
 }
 
 function AskBody({ app }: { app: App }) {
-  const ask = app.view.asking!;
+  const ask = app.state.asking!;
   const [name, setName] = useState(ask.value);
   // An empty rename clears the saved name.
   const save = () => {

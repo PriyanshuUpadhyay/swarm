@@ -53,7 +53,7 @@ describe("live frame", () => {
     const app = {
       chats: new Map([["s", chat]]),
       pending: new Map(),
-      openId: "s",
+      draft: { openId: "s", strip: { zoomed: null } },
       notify: () => {},
       reading: { changed: (c: Chat) => c.version++ },
     };
@@ -94,7 +94,7 @@ describe("live frame", () => {
 describe("live typing", () => {
   function typingApp(live: string) {
     const chat = { id: "s", key: "s:chair", sessionId: "s", state: "ready", rows: [], end: 0, version: 0, shift: false, live, liveShown: live.length, liveThinking: null, liveEnded: false, liveDisplay: null, hideText: false, hideThinking: false, queue: [], folds: new FoldChoices(), opened: new Map() } as unknown as Chat;
-    const app = { chats: new Map([["s", chat]]), pending: new Map(), openId: "s", notify: () => {}, reading: { changed: (c: Chat) => c.version++ } };
+    const app = { chats: new Map([["s", chat]]), pending: new Map(), draft: { openId: "s", strip: { zoomed: null } }, notify: () => {}, reading: { changed: (c: Chat) => c.version++ } };
     return { stream: new AppStream(app as unknown as App), chat, reader: new AppReader(app as unknown as App) };
   }
 
@@ -123,7 +123,7 @@ describe("live typing", () => {
 describe("live frame at turn end", () => {
   it("drops a short spinner text, and a text the log already holds, at once", () => {
     const chat = { id: "s", key: "s:chair", sessionId: "s", state: "ready", rows: [], end: 0, version: 0, shift: false, live: "Working...", liveShown: 10, liveThinking: null, liveEnded: false, liveDisplay: null, hideText: false, hideThinking: false, queue: [], folds: new FoldChoices(), opened: new Map() } as unknown as Chat;
-    const app = { chats: new Map([["s", chat]]), pending: new Map(), openId: "s", notify: () => {}, reading: { changed: (c: Chat) => c.version++ } };
+    const app = { chats: new Map([["s", chat]]), pending: new Map(), draft: { openId: "s", strip: { zoomed: null } }, notify: () => {}, reading: { changed: (c: Chat) => c.version++ } };
     const stream = new AppStream(app as unknown as App);
     stream.onSse({ event: "live", data: JSON.stringify({ key: "s:chair", text: null, thinking: null, display: null, ended: false, hide_text: false, hide_thinking: false }) });
     expect(chat.live).toBeNull();
@@ -135,7 +135,7 @@ describe("live frame at turn end", () => {
 
   it("a frame that changes nothing does not redraw the chat, so a reader who just scrolled up stays there", () => {
     const chat = { id: "s", key: "s:chair", sessionId: "s", state: "ready", rows: [], end: 0, version: 0, shift: false, live: null, liveShown: 0, liveThinking: null, liveEnded: false, liveDisplay: null, hideText: false, hideThinking: false, queue: [], folds: new FoldChoices(), opened: new Map() } as unknown as Chat;
-    const app = { chats: new Map([["s", chat]]), pending: new Map(), openId: "s", notify: () => {}, reading: { changed: (c: Chat) => c.version++ } };
+    const app = { chats: new Map([["s", chat]]), pending: new Map(), draft: { openId: "s", strip: { zoomed: null } }, notify: () => {}, reading: { changed: (c: Chat) => c.version++ } };
     new AppStream(app as unknown as App).onSse({ event: "live", data: JSON.stringify({ key: "s:chair", text: null, thinking: null, display: null, ended: false, hide_text: false, hide_thinking: false }) });
     expect(chat.version).toBe(0);
   });

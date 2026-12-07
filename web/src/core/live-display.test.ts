@@ -38,9 +38,9 @@ function liveApp() {
     queue: [], folds: new FoldChoices(), opened: new Map(),
   } as unknown as Chat;
   const app = {
-    chats: new Map([["s", chat]]), pending: new Map(), openId: "s", notify: () => {},
+    chats: new Map([["s", chat]]), pending: new Map(), draft: { openId: "s", strip: { zoomed: null } }, notify: () => {},
     reading: { changed: (c: Chat) => c.version++ }, serverBuild: null, streamId: null,
-    sentKeys: "", lru: [], visible: [], pane: { zoomed: null },
+    sentKeys: "", lru: [], visible: [],
     navigation: { refreshSnapshot: async () => {} },
     newChat: { recheck: async () => {} },
   };
@@ -197,7 +197,7 @@ describe("S8c queue wire", () => {
         { images: [], mode: "follow-up", text: "plain note", id: "served-9", detail: "Kept label", display: null, body: "tree" },
         { images: [], mode: "steering", text: "without display", id: "served-11", detail: "Third label", display: bold, body: "future" },
       ];
-      const app = { chats: new Map(), composing: { chair: () => ({ queue: items }) }, inputs: new Map(), reading: {}, visible: [] };
+      const app = { draft: {}, chats: new Map(), composing: { chair: () => ({ queue: items }) }, inputs: new Map(), reading: {}, visible: [] };
       const reader = new AppReader(app as unknown as App);
       const chat = reader.newChat("s");
       const first = { rows: chat.queue, bodies: chat.queue.map(paintedBody) };

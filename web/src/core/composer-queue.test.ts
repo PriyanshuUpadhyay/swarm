@@ -58,18 +58,18 @@ describe("pull-back through the app", () => {
     app.streaming.applySnapshot({ version: 1, sessions: [session()], agents: { chat: [chair({ state: "working" })] } });
     app.navigation.openChat("chat");
     await settle();
-    expect(app.view.composer!.queued).toBe(1);
+    expect(app.state.chair.composer!.queued).toBe(1);
     app.composing.editDraft("chat", "and the docs");
     await app.composing.pullBack("chat");
     expect(posts).toEqual([{ path: "/api/chat/pull-back", body: { session: "chat", agent: "chair" } }]);
     expect(app.composing.draft("chat")).toBe("fix the typo\nand the docs");
-    expect(app.view.composer!.state.banner).toBeNull();
+    expect(app.state.chair.composer!.state.banner).toBeNull();
 
     // A box the server could not confirm keeps the draft and shows why.
     outcome = { outcome: "unconfirmed", text: null };
     await app.composing.pullBack("chat");
     expect(app.composing.draft("chat")).toBe("fix the typo\nand the docs");
-    expect(app.view.composer!.state.banner?.text).toMatch(/Could not confirm/);
+    expect(app.state.chair.composer!.state.banner?.text).toMatch(/Could not confirm/);
   });
 });
 
@@ -85,7 +85,7 @@ describe("pi's queue back in the draft", () => {
     app.navigation.openChat("chat");
     await settle();
     expect(app.composing.chair("chat").pullBack).toBe(true);
-    expect(app.view.composer!.queued).toBe(2);
+    expect(app.state.chair.composer!.queued).toBe(2);
     await app.composing.send("chat", "steer one");
     await app.composing.send("chat", "steer two\nsecond line");
     expect(app.chats.get("chat")!.typed.length).toBe(2);
@@ -257,7 +257,7 @@ describe("a Claude send on its way to the log", () => {
     app.navigation.openChat("chat");
     await settle();
     await app.composing.send("chat", "recall me");
-    expect(app.view.composer!.queued).toBe(0);
+    expect(app.state.chair.composer!.queued).toBe(0);
     await app.composing.pullBack("chat");
     expect(posts.map((p) => p.path)).not.toContain("/api/chat/pull-back");
   });

@@ -143,13 +143,13 @@ describe("owner choices", () => {
     const { app, notices, load, reads } = harness(true);
     await load();
     const before = reads();
-    const header = app.view.rows.find((r) => r.id === "pinned")!;
+    const header = app.state.rows.find((r) => r.id === "pinned")!;
     app.sidebar.toggle(header.id);
-    expect(app.view.rows.find((r) => r.id === "pinned")!.expanded).toBe(false);
-    expect(app.view.rows.map((r) => r.id)).not.toContain("/r/web");
+    expect(app.state.rows.find((r) => r.id === "pinned")!.expanded).toBe(false);
+    expect(app.state.rows.map((r) => r.id)).not.toContain("/r/web");
     await new Promise((r) => setTimeout(r, 10));
     expect(notices).toEqual(["Your choices changed elsewhere. The list was reloaded; try again."]);
-    expect(app.view.rows.find((r) => r.id === "pinned")!.expanded).toBe(true);
+    expect(app.state.rows.find((r) => r.id === "pinned")!.expanded).toBe(true);
     expect(reads()).toBeGreaterThan(before);
   });
 });
@@ -178,7 +178,7 @@ describe("a new chat", () => {
     await app.actions.startChat("/r/app");
     await app.newChat.onFrame("chat-start", { start: "s1", step: "done", state: "completed", session: "new" });
     expect(reads).toBeGreaterThan(2);
-    expect(app.view.openId).toBe("new");
+    expect(app.state.openId).toBe("new");
     expect(writes.filter((w) => w.chat === "new").map((w) => w.op)).toContain("open_tab");
   });
 });
@@ -240,13 +240,13 @@ describe("picked chats", () => {
     app.sidebar.clickRow("chat:fix", "toggle");
     app.sidebar.clickRow("/r/app", "toggle");
     expect(app.sidebar.markedChats()).toEqual(["site", "docs"]);
-    expect(app.view.openId).toBeNull();
+    expect(app.state.openId).toBeNull();
 
     app.life.endChats(app.sidebar.markedChats(), true);
     await new Promise((r) => setTimeout(r, 0));
     expect(actions).toEqual([{ path: "/api/sessions/archive", body: { ids: ["site", "docs"] } }]);
     app.sidebar.clearMarked();
-    expect(app.view.marked.size).toBe(0);
+    expect(app.state.marked.size).toBe(0);
   });
 
   it("drops picks that left the tree, and a Shift-click from a header picks only the clicked chat", async () => {
@@ -265,7 +265,7 @@ describe("picked chats", () => {
     // docs is archived: the next tree lists fix only, and the selected row resets to the header.
     current = tree([section("pinned", "pinned", [web, webChat]), section("/r/app", "project", [appMain, fixRows, fixChild, appFeature])]);
     await refresh();
-    expect([...app.view.marked]).toEqual(["chat:fix"]);
+    expect([...app.state.marked]).toEqual(["chat:fix"]);
     current = sample;
     await refresh();
     expect(app.sidebar.markedChats()).toEqual(["fix"]);

@@ -54,8 +54,8 @@ export class AppComposer {
   chair(id: string): AgentInput {
     const { session, agent } = this.target(id);
     return agentInput(
-      this.app.snapshot?.sessions.find((s) => s.id === session),
-      this.app.snapshot?.agents[session],
+      this.app.draft.snapshot?.sessions.find((s) => s.id === session),
+      this.app.draft.snapshot?.agents[session],
       agent === "chair" ? null : agent,
     );
   }
@@ -71,8 +71,7 @@ export class AppComposer {
 
   update(id: string, change: Partial<Input>) {
     Object.assign(this.input(id), change);
-    this.app.inputRev++;
-    if (this.target(id).session === this.app.openId) this.app.notify();
+    if (this.target(id).session === this.app.draft.openId) this.app.notify();
   }
 
   /** Each chat keeps its draft, also across a reload (ComposerDraftStore). */
@@ -181,7 +180,7 @@ export class AppComposer {
   /** History is per workspace, so a new chat recalls the prompts of the workspace's other chats. */
   historyKey(sessionId: string): string {
     const session = this.target(sessionId).session;
-    const info = this.app.snapshot?.sessions.find((s) => s.id === session);
+    const info = this.app.draft.snapshot?.sessions.find((s) => s.id === session);
     return HISTORY_PREFIX + (info?.workspace || info?.cwd || session);
   }
 

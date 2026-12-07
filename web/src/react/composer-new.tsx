@@ -36,8 +36,8 @@ export function useNewChat<T>(app: App, read: () => T): T {
 export function ComposerPage({ app }: { app: App }) {
   const composer = useNewChat(app, () => app.newChat.composing());
   const unsent = useNewChat(app, () => app.newChat.state.unsent);
-  const tree = useSyncExternalStore(app.subscribe, () => app.view.tree);
-  const workspace = useSyncExternalStore(app.subscribe, () => app.view.workspace);
+  const tree = useSyncExternalStore(app.subscribe, () => app.state.tree);
+  const workspace = useSyncExternalStore(app.subscribe, () => app.state.workspace);
   const list = targets(tree, composer?.cwd ?? workspace);
   const target = (composer && list.find((t) => t.cwd === composer.cwd)) || defaultTarget(list, tree, workspace);
   if (!target) return null;
@@ -47,7 +47,7 @@ export function ComposerPage({ app }: { app: App }) {
 /** The overlay over an open chat, while ⌘N or a "+" has it open. */
 export function ComposerOverlay({ app }: { app: App }) {
   const composer = useNewChat(app, () => app.newChat.composing());
-  const tree = useSyncExternalStore(app.subscribe, () => app.view.tree);
+  const tree = useSyncExternalStore(app.subscribe, () => app.state.tree);
   if (!composer) return null;
   const target = targets(tree, composer.cwd).find((t) => t.cwd === composer.cwd) ?? null;
   if (!target) return null;
@@ -90,7 +90,7 @@ function Overlay({ app, target, place, text, run }: { app: App; target: Target; 
 type Menu = "project" | "place" | "run" | null;
 
 function NewChatComposer({ app, initial, place: firstPlace, text: firstText, run: firstRun, focus, overlay = false }: { app: App; initial: Target; place: Place; text: string; run: ComposerRun | null; focus: boolean; overlay?: boolean }) {
-  const tree = useSyncExternalStore(app.subscribe, () => app.view.tree);
+  const tree = useSyncExternalStore(app.subscribe, () => app.state.tree);
   const [cwd, setCwd] = useState(initial.cwd);
   const list = targets(tree, cwd);
   const target = list.find((t) => t.cwd === cwd) ?? initial;
@@ -127,7 +127,7 @@ function NewChatComposer({ app, initial, place: firstPlace, text: firstText, run
 
   const profile = Array.isArray(profiles) ? (profiles.find((p) => p.name === role) ?? profiles[0]) : undefined;
   const base = profileRun(profile);
-  const appDefault = explicitProfile ? null : defaultRun(app.view.tree?.prefs);
+  const appDefault = explicitProfile ? null : defaultRun(app.state.tree?.prefs);
   const shown = run ?? appDefault ?? base;
   // The run on screen now, for a step that ends after an await.
   const shownNow = useRef(shown);

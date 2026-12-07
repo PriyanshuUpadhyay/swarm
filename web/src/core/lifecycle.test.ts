@@ -10,6 +10,7 @@ import { STORE_KEY as NOTES_STORE } from "./notes";
 function fakeApp(post: (path: string, body: Record<string, unknown>) => Promise<unknown>, agents: { id: string; alive: boolean; state?: string }[] = [], importable: { id: string; workspace: string }[] = []) {
   const calls: string[] = [];
   const app = {
+    draft: { snapshot: null },
     api: {
       post: (path: string, body: Record<string, unknown>) => {
         calls.push(`${path} ${JSON.stringify(body)}`);
@@ -82,7 +83,7 @@ describe("chats", () => {
       id: "ended", cwd: "/work", created_at: 1, chair_provider: provider,
       chair_id: provider === "codex" ? null : "native", chair_log: null, workspace: null,
     });
-    app.snapshot = { version: 1, agents: {}, sessions: [ended] };
+    app.draft.snapshot = { version: 1, agents: {}, sessions: [ended] };
     const post = vi.spyOn(app.api, "post").mockResolvedValue({ session: "new" });
     vi.spyOn(app.navigation, "refreshSnapshot").mockResolvedValue(undefined);
     return { app, post };
@@ -112,7 +113,7 @@ describe("chats", () => {
     const { life } = fakeApp(async () => ({}));
     const app = (life as unknown as { app: App }).app;
     const snap = { version: 1, sessions: [{ id: "chat-1" } as Session], agents: {} };
-    app.snapshot = snap;
+    app.draft.snapshot = snap;
     let unreachable = true;
     Object.assign(app, { composing: { chair: () => ({ provider: "claude", unreachable }) } });
     const run = { provider: "claude", model: "sonnet", effort: null, account: null };
@@ -185,18 +186,18 @@ describe("chats", () => {
     const app = new App(new Api("test"));
     vi.spyOn(app.api, "post").mockResolvedValue({ session: "chat-1" });
     // The owner opens chat-2 while the list reloads, after the server answered.
-    vi.spyOn(app.navigation, "refreshSnapshot").mockImplementation(async () => void (app.openId = "chat-2"));
-    app.openId = "chat-1";
+    vi.spyOn(app.navigation, "refreshSnapshot").mockImplementation(async () => void (app.draft.openId = "chat-2"));
+    app.draft.openId = "chat-1";
 
     expect(await app.life.switchModel("chat-1", "claude", "sonnet", null, null, "resume")).toBe(true);
-    expect(app.openId).toBe("chat-2");
+    expect(app.draft.openId).toBe("chat-2");
   });
 
   it("opens the continued chat behind Flow without returning to the old chat on Back", async () => {
     const app = new App(new Api("test"));
-    app.snapshot = { version: 1, agents: {}, sessions: [session({ id: "old" }), session({ id: "next" })] };
+    app.draft.snapshot = { version: 1, agents: {}, sessions: [session({ id: "old" }), session({ id: "next" })] };
     app.restored = true;
-    app.openId = "old";
+    app.draft.openId = "old";
     let done!: (value: { session: string }) => void;
     vi.spyOn(app.api, "post").mockImplementation(() => new Promise((resolve) => { done = resolve; }));
     vi.spyOn(app.navigation, "refreshSnapshot").mockResolvedValue(undefined);
@@ -205,12 +206,12 @@ describe("chats", () => {
     app.navigation.showFlow();
     done({ session: "next" });
     expect(await handoff).toBe(true);
-    expect(app.surface).toBe("flow");
-    expect(app.openId).toBe("next");
+    expect(app.draft.surface).toBe("flow");
+    expect(app.draft.openId).toBe("next");
 
     app.navigation.followHistory("/chat/old");
-    expect(app.surface).toBe("chats");
-    expect(app.openId).toBe("next");
+    expect(app.draft.surface).toBe("chats");
+    expect(app.draft.openId).toBe("next");
   });
 
   it("records the carry, so the progress lists only the steps that run", () => {
@@ -245,7 +246,7 @@ describe("automatic starts", () => {
       requests.push(path);
       return Response.json(path === "/api/chat/new" ? { start: "pending" } : { models: [] });
     }));
-    app.tree = {
+    app.draft.tree = {
       version: 1, revision: "test", view: "workspaces", sections: [], selectedRow: null,
       chats: [], projects: [], workspaces: {},
       archivedStatus: null, choicesError: null, prefs: { newChatModel: { provider: "agy", model: "model-a" } },
@@ -362,16 +363,16 @@ describe("linked chat reader", () => {
     const response = new Promise<Response>((resolve) => { reply = resolve; });
     const app = new App(new Api("test", () => response));
     const chat = app.reading.newChat("leaf");
-    app.openId = chat.id;
+    app.draft.openId = chat.id;
     Object.assign(chat, { loaded: true, state: "ready", older: 12, linkedTail: false });
     const older = app.reading.loadOlder();
-    expect(app.view.loadingOlder).toBe(true);
+    expect(app.state.chair.loadingOlder).toBe(true);
 
     Object.assign(chat, { linkedTail: true, older: "leaf:12" });
     app.notify();
     reply(Response.json({ page: { start_offset: 0, end_offset: 12 }, rows: [], usage: null }));
     await older;
-    expect(app.view.loadingOlder).toBe(false);
+    expect(app.state.chair.loadingOlder).toBe(false);
   });
 });
 

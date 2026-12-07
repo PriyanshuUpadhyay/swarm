@@ -29,7 +29,7 @@ describe("patch wire", () => {
     const chat = { id: "s", key: "s:chair", sessionId: "s", state: "ready", rows: [],
       end: 0, version: 0, shift: false, liveEnded: false } as unknown as Chat;
     const app = {
-      chats: new Map([["s", chat]]), openId: "s", frame: 0, notify: () => {},
+      chats: new Map([["s", chat]]), draft: { openId: "s", strip: { zoomed: null } }, frame: 0, notify: () => {},
       pending: new Map([["s:chair", [{ key: "s:chair", end_offset: 10, upsert: [upsert], patch: { patch: diff } }]]]),
     };
     new AppStream(app as unknown as App).flush();

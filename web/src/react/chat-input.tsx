@@ -62,7 +62,7 @@ function EndedControls({ app, sessionId, chair }: { app: App; sessionId: string;
   const run = state.endedRun?.[sessionId];
   const busy = state.resuming?.[sessionId] === true;
   const canResume = chair.resumable || chair.provider !== null;
-  const saved = savedCarry(app.view.tree?.prefs);
+  const saved = savedCarry(app.state.tree?.prefs);
   const carry = app.life.endedRunCarry(sessionId, run?.provider ?? chair.provider);
   const label = saved === "summary" && carry === "file" ? "Resume with File" : "Resume";
 

@@ -2,6 +2,7 @@
 // composer's place lists, switch model, archive, delete, prune and Archived chats, on the P3a, P3b
 // and S2 routes. Framework-free; the dialogs read `state`, which is a new object after each change.
 
+import { createStore } from "./store";
 import { ApiError, hasLinkedHistory, sleep, type Snapshot } from "./api";
 import type { App } from "./app";
 import { isChair } from "./panes";
@@ -25,8 +26,9 @@ import { archiveWorkspace, deleteWorkspace, pruneWorkspace, type WorkspaceAction
 
 
 export class Lifecycle {
-  state: LifeState = { project: null, importChoice: null, projectPath: "", existing: null, setupScript: null, switchModel: null, handoffs: {}, confirm: null, closed: false, imports: false };
-  private listeners = new Set<() => void>();
+  private readonly store = createStore<LifeState>({ project: null, importChoice: null, projectPath: "", existing: null, setupScript: null, switchModel: null, handoffs: {}, confirm: null, closed: false, imports: false });
+  get state() { return this.store.state; }
+  subscribe = this.store.subscribe;
   /** The CLIs, models and accounts that the run chip and Switch model offer. */
   readonly runs: RunCatalog;
   private roles: Promise<Profile[]> | null = null;
@@ -36,19 +38,14 @@ export class Lifecycle {
     this.runs = new RunCatalog(() => app.api);
   }
 
-  subscribe = (fn: () => void) => {
-    this.listeners.add(fn);
-    return () => this.listeners.delete(fn);
-  };
-
   private setHandoff(h: Handoff, change: Partial<LifeState> = {}) {
     this.set({ ...change, handoffs: { ...this.state.handoffs, [h.old]: h } });
   }
 
   private set(change: Partial<LifeState>) {
-    this.state = { ...this.state, ...change };
-    if (!this.state.switchModel) this.state.limitPicker = null;
-    for (const fn of this.listeners) fn();
+    const next = { ...this.state, ...change };
+    if (!next.switchModel) next.limitPicker = null;
+    this.store.set(next);
   }
 
   private get api() {
@@ -199,13 +196,13 @@ export class Lifecycle {
 
   openSwitchModel(session: string, limitPicker?: LimitPicker) {
     // The run chip's popover lives in the open chat's composer.
-    if (this.app.openId !== session) this.app.navigation.openChat(session);
+    if (this.app.draft.openId !== session) this.app.navigation.openChat(session);
     // A settled switch's result stays only until its chat's popover opens again.
     const { [session]: h, ...rest } = this.state.handoffs;
     this.set({ switchModel: session, limitPicker, handoffs: h && !isSettled(h.phase) ? this.state.handoffs : rest });
   }
 
-  private isCurrentSource(session: string, snapshot = this.app.snapshot) {
+  private isCurrentSource(session: string, snapshot = this.app.draft.snapshot) {
     return snapshot?.sessions.some((s) => s.id === session) && !snapshot.sessions.some((s) => s.continuation_of === session);
   }
 
@@ -249,7 +246,7 @@ export class Lifecycle {
     }
     this.clearRunPick("pendingSwitch", session);
     // switchModel records the failure on the handoff or posts a notice.
-    void this.switchModel(session, run.provider, run.model, run.account, run.effort, outcome === "resume" ? "resume" : limit ? "file" : savedCarry(this.app.tree?.prefs));
+    void this.switchModel(session, run.provider, run.model, run.account, run.effort, outcome === "resume" ? "resume" : limit ? "file" : savedCarry(this.app.draft.tree?.prefs));
   }
 
   dismissSwitch(session: string) {
@@ -258,7 +255,7 @@ export class Lifecycle {
 
   confirmSwitch(session: string) {
     const run = this.state.pendingSwitch?.[session];
-    if (!run || this.app.openId !== session || !this.isCurrentSource(session) || this.app.composing.chair(session).unreachable) {
+    if (!run || this.app.draft.openId !== session || !this.isCurrentSource(session) || this.app.composing.chair(session).unreachable) {
       this.clearRunPick("pendingSwitch", session);
       return;
     }
@@ -269,12 +266,12 @@ export class Lifecycle {
     const chair = this.app.composing.chair(session);
     const { provider, model, effort, account } = chair;
     if (!provider || chair.unreachable) return;
-    const favorites = (this.app.tree?.prefs?.favoriteModels ?? []).filter((m) => m.provider === provider);
+    const favorites = (this.app.draft.tree?.prefs?.favoriteModels ?? []).filter((m) => m.provider === provider);
     if (!favorites.length) return;
 
     try {
       const [{ providers }, { models }] = await Promise.all([this.runs.providers(), this.runs.models(provider)]);
-      if (this.app.openId !== session || this.app.composing.chair(session).model !== model) return;
+      if (this.app.draft.openId !== session || this.app.composing.chair(session).model !== model) return;
       const cli = providers.find((p) => p.id === provider);
       const usable = favorites.flatMap((m) => models.filter((listed) => listed.id === m.model));
       const index = usable.findIndex((m) => m.id === model);
@@ -312,7 +309,7 @@ export class Lifecycle {
       this.set({ handoffs: rest, ...(this.state.switchModel === old ? { switchModel: null } : {}) });
       await this.app.navigation.refreshSnapshot();
       // The owner may have left the chat during the handoff or the refresh.
-      if (this.state.switchModel === null && this.app.openId === old) {
+      if (this.state.switchModel === null && this.app.draft.openId === old) {
         this.app.navigation.openChat(done.session, undefined, { keepSurface: true });
       }
       return true;
@@ -328,8 +325,8 @@ export class Lifecycle {
   endedRunCarry(session: string, provider: string | null): Carry {
     const chair = this.app.composing.chair(session);
     if (provider === chair.provider) return "clean";
-    if (!this.app.panes.chairHasLog(session) && !hasLinkedHistory(this.app.snapshot, session)) return "clean";
-    return endedCarry(savedCarry(this.app.tree?.prefs));
+    if (!this.app.panes.chairHasLog(session) && !hasLinkedHistory(this.app.draft.snapshot, session)) return "clean";
+    return endedCarry(savedCarry(this.app.draft.tree?.prefs));
   }
 
   /** An ended chat starts only on Resume, never while picking its next run. */

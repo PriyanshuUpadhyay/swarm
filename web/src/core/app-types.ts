@@ -2,7 +2,7 @@ import { type Display, type PatchInfo, type Row } from "./api";
 import { type AgentInput, type Usage } from "./composer";
 import { type PaneCell } from "./panes";
 import { FoldChoices, type Line, type Match } from "./transcript";
-import { type NavRow, type Tabs, type TreeName, type TreeView } from "./nav";
+import type { NavRow } from "./nav";
 import { type Notes } from "./notes";
 
 export const TAIL = 200;
@@ -59,7 +59,6 @@ export type Chat = {
    *  because pi's box joins lines and its queue cuts them (ADR 0130). Each is its own object, so a
    *  restore drops the entries it matched and not a text sent while the stop was on its way. */
   typed: { text: string }[];
-  memo: { sig: unknown[]; pane: Pane } | null;
 };
 
 /** A failed chat action: the server's error text, and the same action again. */
@@ -119,31 +118,6 @@ export type Strip = {
   reveal: string | null;
   /** Changes on every reveal, so a repeated reveal still scrolls. */
   revealSeq: number;
-};
-
-/** The chair's chat as `Pane` fields, and the rest of the window. */
-export type View = Pane & {
-  surface: "chats" | "flow";
-  loaded: boolean;
-  reconnecting: boolean;
-  lastStreamUpdate: number | null;
-  tree: TreeView | null;
-  treeName: TreeName;
-  error: string | null;
-  /** The sidebar's lines; `selected` is the keyboard row among them. */
-  rows: NavRow[];
-  selected: string | null;
-  /** Chat rows picked with ⌘-click or Shift-click; the row menu acts on all of them. */
-  marked: ReadonlySet<string>;
-  openId: string | null;
-  /** The workspace whose tabs show; with no chat open, its landing shows. Null is Home. */
-  workspace: string | null;
-  /** The tab strip of `workspace`, once loaded. */
-  tabs: Tabs | null;
-  paletteOpen: boolean;
-  branchPicking: boolean;
-  asking: Ask | null;
-  strip: Strip;
 };
 
 /** What the rows in a chair or child transcript call. */

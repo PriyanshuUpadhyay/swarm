@@ -24,10 +24,10 @@ const readingPlaces = new Map<string, { row: string; offset: number; bottom: boo
 
 /** The chat column: transcript, its empty, loading and error states, and the composer. */
 export function ChatView({ app }: { app: App }) {
-  const view = useSyncExternalStore(app.subscribe, () => app.view);
+  const view = useSyncExternalStore(app.subscribe, () => app.state.chair);
   return (
     <>
-      <Transcript app={app.reading.reader()} view={view} empty={view.openId ? "No messages yet. Send the first one below." : undefined} />
+      <Transcript app={app.reading.reader()} view={view} empty={view.id ? "No messages yet. Send the first one below." : undefined} />
       {view.composer && <ChatInput app={app} composer={view.composer} />}
     </>
   );

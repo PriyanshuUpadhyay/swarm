@@ -24,7 +24,7 @@ describe("served saved body", () => {
         page: { start_offset: 5, end_offset: 100 }, usage: null,
       };
       const app = {
-        chats: new Map(), pending: new Map(), openId: "s", frame: 0,
+        chats: new Map(), pending: new Map(), draft: { openId: "s", strip: { zoomed: null } }, frame: 0,
         composing: { chair: () => ({ queue: [] }) }, notify: () => {},
         api: { rows: async () => structuredClone(page) },
       };

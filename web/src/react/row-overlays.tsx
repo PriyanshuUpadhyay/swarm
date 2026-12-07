@@ -65,7 +65,7 @@ export function RowMenu({ app, listRef }: { app: App; listRef: RefObject<HTMLDiv
 
   if (!row) return null;
   const r = row.row;
-  const group = app.view.marked.has(row.id) ? app.sidebar.markedChats() : [];
+  const group = app.state.marked.has(row.id) ? app.sidebar.markedChats() : [];
   if (group.length > 1)
     return (
       <ContextMenuContent onCloseAutoFocus={onClose} onEscapeKeyDown={onClose} onPointerDownOutside={onClose} data-testid="row-menu">

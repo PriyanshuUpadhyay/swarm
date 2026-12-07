@@ -2,6 +2,7 @@
 // note on it. The notes are browser drafts per chat; one step puts them in the chat's message box.
 // A note on a child agent's column belongs to its main chat and names the agent.
 
+import { createStore } from "./store";
 import { readStore, writeStore } from "./app-types";
 import type { App } from "./app";
 import { scopedRowId } from "./transcript";
@@ -64,9 +65,10 @@ const NO_NOTES: readonly Note[] = [];
 export class Notes {
   private chats: Map<string, Note[]>;
   private seq: number;
+  private readonly store = createStore(undefined);
+  subscribe = this.store.subscribe;
   private saveRefused = false;
   private movedFrom = new Map<string, Set<string>>();
-  private listeners = new Set<() => void>();
   /** The card whose note box takes the caret once it shows. */
   private focusId: number | null = null;
   /** Annotate mode: reply items and whole replies take a click. Not saved. */
@@ -77,15 +79,10 @@ export class Notes {
     this.seq = Math.max(0, ...[...this.chats.values()].flat().map((n) => n.id));
   }
 
-  subscribe = (fn: () => void) => {
-    this.listeners.add(fn);
-    return () => this.listeners.delete(fn);
-  };
-
   /** Tells the views; with `chat`, also saves the notes of that chat. */
   private changed(chat?: string) {
     if (chat !== undefined) this.save(chat);
-    for (const fn of this.listeners) fn();
+    this.store.set(undefined);
   }
 
   /** Writes one chat's notes over the saved value, read again first: another tab can have saved

@@ -23,7 +23,7 @@ export class AppReader {
 
   /** The owner's Full chat detail, from `prefs.chatDetail`; absent is Compact. */
   get fullDetail(): boolean {
-    return this.app.tree?.prefs?.chatDetail === "full";
+    return this.app.draft.tree?.prefs?.chatDetail === "full";
   }
 
   build(chat: Chat) {
@@ -104,12 +104,11 @@ export class AppReader {
       opened: new Map<string, boolean>(),
       full: new Map<string, FullText>(),
       built: null,
-      memo: null,
     };
   }
 
   async loadTail(chat: Chat) {
-    const linked = chat.agent === "chair" && hasLinkedHistory(this.app.snapshot, chat.sessionId);
+    const linked = chat.agent === "chair" && hasLinkedHistory(this.app.draft.snapshot, chat.sessionId);
     chat.linkedTail = linked;
     try {
       const page = await this.app.api.rows(chat.sessionId, chat.agent, TAIL);
@@ -145,12 +144,12 @@ export class AppReader {
   transcriptPainted(sessionId: string): boolean {
     const el = document.querySelector<HTMLElement>('[data-testid="transcript"]');
     if (!el || el.dataset.chat !== sessionId || el.dataset.state !== "ready") return false;
-    const last = this.app.view.lines.length - 1;
+    const last = this.app.state.chair.lines.length - 1;
     return last < 0 || el.querySelector(`[data-testid="row"][data-index="${last}"]`) !== null;
   }
 
   get open(): Chat | undefined {
-    return this.app.openId ? this.app.chats.get(this.app.openId) : undefined;
+    return this.app.draft.openId ? this.app.chats.get(this.app.draft.openId) : undefined;
   }
 
   /** The chat a reader call is for: `id`, else the open chair's. */
@@ -188,7 +187,7 @@ export class AppReader {
   changed(chat: Chat) {
     chat.version++;
     chat.shift = false;
-    if (chat.sessionId === this.app.openId) this.app.notify();
+    if (chat.sessionId === this.app.draft.openId) this.app.notify();
   }
 
   /** Opens or closes a fold, a tool card, a thought, or a long system row. */
@@ -278,7 +277,7 @@ export class AppReader {
       if (chat.linkedTail === linked) chat.error = String(err);
     } finally {
       chat.loadingOlder = false;
-      if (this.app.openId === chat.sessionId) this.app.notify();
+      if (this.app.draft.openId === chat.sessionId) this.app.notify();
     }
   }
 
@@ -316,7 +315,7 @@ export class AppReader {
     const full = Object.fromEntries([...request.full].flatMap(([id, entry]) => entry.state === "ready" ? [[id, entry.text]] : []));
     const current = () => this.findRequest === request && !request.abort.signal.aborted
       && this.app.find.open && this.app.find.query === request.query
-      && (this.app.findId ?? this.app.openId) === chat.id && this.app.chats.get(chat.id) === chat
+      && (this.app.findId ?? this.app.draft.openId) === chat.id && this.app.chats.get(chat.id) === chat
       && chat.version === request.version && chat.rows === request.rows && chat.full === request.full;
     void this.app.api.findRows({ version: 1, query: request.query, rows: request.rows, find, full }, request.abort.signal).then((reply) => {
       if (!current()) return;
@@ -355,7 +354,7 @@ export class AppReader {
     const surface = document.activeElement?.closest<HTMLElement>("[data-find-surface]");
     if (surface) { surface.dispatchEvent(new Event("swarm:find")); return; }
     if (!this.open) return;
-    this.app.findId = this.app.pane.focused ? paneId(this.app.openId!, this.app.pane.focused) : null;
+    this.app.findId = this.app.draft.strip.focused ? paneId(this.app.draft.openId!, this.app.draft.strip.focused) : null;
     this.app.find = { ...this.app.find, open: true, seq: this.app.find.seq + 1 };
     this.app.notify();
     requestAnimationFrame(() => document.querySelector<HTMLInputElement>('[data-testid="find-input"]')?.select());
@@ -374,7 +373,7 @@ export class AppReader {
 
   /** Find starts at the newest match. Next (+1) goes to the older one, as up the chat; it wraps. */
   stepFind(dir: number) {
-    const chat = this.app.chats.get(this.app.findId ?? this.app.openId ?? "");
+    const chat = this.app.chats.get(this.app.findId ?? this.app.draft.openId ?? "");
     const f = this.app.find;
     if (!chat) return;
     if (!f.open) return this.openFind();

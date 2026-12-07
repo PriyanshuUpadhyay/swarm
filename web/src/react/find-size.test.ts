@@ -24,12 +24,12 @@ it("shows Output too large to search without sending a snapshot above 16 MiB", a
     : Response.json(page));
   const app = new App(new Api("token", fetch));
   app.navigation.openChat("chat");
-  expect(await waitFor(() => app.view.chatState === "ready")).toBe(true);
+  expect(await waitFor(() => app.state.chair.chatState === "ready")).toBe(true);
   fetch.mockClear();
   app.reading.openFind();
   app.reading.setFindQuery("needle");
-  expect(await waitFor(() => app.view.find.pending === false)).toBe(true);
-  const shown = renderToStaticMarkup(createElement(PaneBody, { app, pane: app.view, empty: "" })).replace(/<[^>]*>/g, " ");
+  expect(await waitFor(() => app.state.chair.find.pending === false)).toBe(true);
+  const shown = renderToStaticMarkup(createElement(PaneBody, { app, pane: app.state.chair, empty: "" })).replace(/<[^>]*>/g, " ");
   expect(shown).toContain("Output too large to search");
   expect(fetch).not.toHaveBeenCalled();
 });

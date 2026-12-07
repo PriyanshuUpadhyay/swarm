@@ -16,15 +16,15 @@ export class AppActions {
 
   /** ⌘T: a chat in `workspace` itself at once, with no prompt and no new worktree, also on a
    *  hub's main (ADR 0149). It opens when its `chat-start` frames end, if its start is still on screen. */
-  async startChat(workspace = this.app.workspace) {
+  async startChat(workspace = this.app.draft.workspace) {
     const reason = this.newChatReason(workspace);
     if (reason || !workspace) return this.app.notice(reason ?? "Pick a workspace to start a chat.");
     await this.app.newChat.start(workspace, "", { kind: "here" }, { run: null });
   }
 
-  private newChatReason(workspace = this.app.workspace): string | null {
+  private newChatReason(workspace = this.app.draft.workspace): string | null {
     if (!workspace) return "Pick a workspace to start a chat.";
-    const row = workspaceRow(this.app.tree, workspace);
+    const row = workspaceRow(this.app.draft.tree, workspace);
     return row && !row.newChatEnabled ? row.archived ? "This workspace is archived." : "This workspace is read-only." : null;
   }
 
@@ -42,10 +42,10 @@ export class AppActions {
 
   /** Branch from a user row of the open chat or its source session. */
   branchFrom(row: string) {
-    if (!this.app.openId) return;
+    if (!this.app.draft.openId) return;
     const source = this.app.reading.open?.rows.find((r) => r.id === row)?.source_session;
     const scoped = source ? scopedRowId(row) : null;
-    void this.branch(source ?? this.app.openId, scoped?.local ?? row);
+    void this.branch(source ?? this.app.draft.openId, scoped?.local ?? row);
   }
 
   /** Branch from here: a new chat with the conversation before user row `row` of chat `session`,
@@ -65,8 +65,8 @@ export class AppActions {
   }
 
   setBranchPicker(open: boolean) {
-    if (this.app.branchPicking === open) return;
-    this.app.branchPicking = open;
+    if (this.app.draft.branchPicking === open) return;
+    this.app.draft.branchPicking = open;
     this.app.notify();
   }
 
@@ -75,15 +75,15 @@ export class AppActions {
     // Listed chats in sidebar order, then the chats that a collapsed workspace or "… more" hides.
     // Chats of an archived workspace are skipped, as the Dock badge does. The Workspaces view
     // leaves an archived workspace out; the Archived view and a tree not loaded yet mark nothing.
-    const listed = chatRows(this.app.tree).flatMap((r) => (r.selection?.chat ? [r.selection.chat] : []));
+    const listed = chatRows(this.app.draft.tree).flatMap((r) => (r.selection?.chat ? [r.selection.chat] : []));
     const archived = (s: string) => {
-      const row = workspaceRow(this.app.tree, workspaceOf(this.app.tree, this.app.snapshot, s));
-      return row ? row.archived : this.app.tree?.view === "workspaces" && !listed.includes(s);
+      const row = workspaceRow(this.app.draft.tree, workspaceOf(this.app.draft.tree, this.app.draft.snapshot, s));
+      return row ? row.archived : this.app.draft.tree?.view === "workspaces" && !listed.includes(s);
     };
-    const visible = this.app.rows.flatMap((row) => row.kind === "chat" && row.row?.selection?.chat ? [row.row.selection.chat] : []);
+    const visible = this.app.draft.rows.flatMap((row) => row.kind === "chat" && row.row?.selection?.chat ? [row.row.selection.chat] : []);
     const order = [...new Set([...visible, ...listed, ...this.app.chatIds()])].filter((s) => !archived(s));
-    const blocked = (s: string) => (this.app.snapshot?.agents[s] ?? []).some((a) => paneStatus(a) === "blocked");
-    const next = nextBlocked(order, blocked, this.app.openId);
+    const blocked = (s: string) => (this.app.draft.snapshot?.agents[s] ?? []).some((a) => paneStatus(a) === "blocked");
+    const next = nextBlocked(order, blocked, this.app.draft.openId);
     if (next) this.app.navigation.openChat(next, e);
     else this.app.notice("No chat is waiting.");
   }
@@ -91,25 +91,25 @@ export class AppActions {
   // ---- palette and names ----
 
   setPalette(open: boolean) {
-    if (this.app.paletteOpen === open) return;
-    this.app.paletteOpen = open;
+    if (this.app.draft.paletteOpen === open) return;
+    this.app.draft.paletteOpen = open;
     this.app.notify();
   }
 
   /** Asks the owner for a name; the view shows one dialog. */
   ask(ask: Ask | null) {
-    this.app.asking = ask;
+    this.app.draft.asking = ask;
     this.app.notify();
   }
 
   renameChat(session: string) {
-    const workspace = workspaceOf(this.app.tree, this.app.snapshot, session);
+    const workspace = workspaceOf(this.app.draft.tree, this.app.draft.snapshot, session);
     if (!workspace) return;
     this.ask({ title: "Rename chat", value: this.app.navigation.chatTitle(session), save: (name) => void this.app.navigation.choose({ op: "rename_chat", workspace, chat: session, name }) });
   }
 
   renameWorkspace(path: string) {
-    const row = workspaceRow(this.app.tree, path);
+    const row = workspaceRow(this.app.draft.tree, path);
     this.ask({ title: "Rename workspace", value: row?.title ?? "", save: (name) => void this.app.navigation.choose({ op: "rename_workspace", workspace: path, name }) });
   }
 
@@ -144,7 +144,7 @@ export class AppActions {
     items.push(chatAction("reopenChat", "Archived chats", () => this.app.life.openClosed()));
     if (open) items.push(chatAction("switchModel", "Switch model", () => this.app.life.openSwitchModel(open)));
 
-    const sources = paletteSources(this.app.tree, this.app.snapshot);
+    const sources = paletteSources(this.app.draft.tree, this.app.draft.snapshot);
     const chats: PaletteItem[] = [];
     const agents: PaletteItem[] = [];
     for (const w of sources) {
@@ -152,10 +152,10 @@ export class AppActions {
       items.push({ id: `workspace:${w.path}`, title, subtitle: w.facts.branch ?? undefined, group: "workspace", status: w.status, recency: w.at, run: () => void this.app.navigation.selectWorkspace(w.path) });
       for (const c of w.chats) {
         const session = c.selection?.chat!;
-        chats.push({ id: `chat:${session}`, title: c.title, subtitle: title, group: "chat", status: c.status, recency: recency(this.app.snapshot, session), run: () => this.app.navigation.openChat(session) });
+        chats.push({ id: `chat:${session}`, title: c.title, subtitle: title, group: "chat", status: c.status, recency: recency(this.app.draft.snapshot, session), run: () => this.app.navigation.openChat(session) });
 
-        const info = this.app.snapshot?.sessions.find((s) => s.id === session);
-        for (const a of this.app.snapshot?.agents[session] ?? [])
+        const info = this.app.draft.snapshot?.sessions.find((s) => s.id === session);
+        for (const a of this.app.draft.snapshot?.agents[session] ?? [])
           if (info && a.alive && !isChair(a, info))
             agents.push({
               id: `agent:${session}:${a.id}`,
@@ -203,7 +203,7 @@ export class AppActions {
       title,
       chord,
       palette: false,
-      when: () => !this.app.paletteOpen && inTree(),
+      when: () => !this.app.draft.paletteOpen && inTree(),
       run,
     });
 
@@ -224,16 +224,16 @@ export class AppActions {
       { id: "workspace.prev", title: "Previous Workspace", chord: "Ctrl+Meta+ArrowUp", run: (e) => this.app.navigation.stepWorkspace(-1, e) },
       { id: "chat.next", title: "Next Chat", chord: "Shift+Meta+]", run: (e) => this.app.navigation.stepChat(1, e) },
       { id: "chat.prev", title: "Previous Chat", chord: "Shift+Meta+[", run: (e) => this.app.navigation.stepChat(-1, e) },
-      { id: "run.pick", title: "Pick a Model", chord: "Shift+Meta+M", palette: false, when: chat, run: (e) => { if (!e?.repeat) this.app.life.openSwitchModel(this.app.openId!); } },
+      { id: "run.pick", title: "Pick a Model", chord: "Shift+Meta+M", palette: false, when: chat, run: (e) => { if (!e?.repeat) this.app.life.openSwitchModel(this.app.draft.openId!); } },
       // nextFavorite ignores failed catalog reads; pickRun owns any switch failure.
-      { id: "run.favorite", title: "Next Favourite Model", chord: "Ctrl+Meta+M", when: chat, run: (e) => { if (!e?.repeat) void this.app.life.nextFavorite(this.app.openId!); } },
+      { id: "run.favorite", title: "Next Favourite Model", chord: "Ctrl+Meta+M", when: chat, run: (e) => { if (!e?.repeat) void this.app.life.nextFavorite(this.app.draft.openId!); } },
 
       { id: "pane.zoom", title: "Zoom Pane", chord: "Shift+Meta+Enter", when: chat, run: () => this.app.panes.toggleZoom() },
       {
         id: "composer.focus",
         title: "Focus Composer",
         chord: "Meta+L",
-        when: () => this.app.surface === "chats",
+        when: () => this.app.draft.surface === "chats",
         run: () => {
           this.app.panes.revealChat();
           document.querySelector<HTMLElement>('[data-testid="composer"]')?.focus();
@@ -256,16 +256,16 @@ export class AppActions {
           const session = this.app.shownChat();
           return session !== null && !this.app.composing.chair(session).unreachable;
         },
-        run: () => void this.app.composing.interrupt(this.app.openId!),
+        run: () => void this.app.composing.interrupt(this.app.draft.openId!),
       },
 
-      { id: "palette", title: "Search", chord: "Meta+K", palette: false, run: () => this.setPalette(!this.app.paletteOpen) },
-      { id: "palette.alt", title: "Search", chord: "Shift+Meta+P", palette: false, run: () => this.setPalette(!this.app.paletteOpen) },
+      { id: "palette", title: "Search", chord: "Meta+K", palette: false, run: () => this.setPalette(!this.app.draft.paletteOpen) },
+      { id: "palette.alt", title: "Search", chord: "Shift+Meta+P", palette: false, run: () => this.setPalette(!this.app.draft.paletteOpen) },
       { id: "find.next", title: "Find Next", palette: false, chord: "Meta+G", when: chat, run: () => this.app.reading.stepFind(1) },
       { id: "find.prev", title: "Find Previous", palette: false, chord: "Shift+Meta+G", when: chat, run: () => this.app.reading.stepFind(-1) },
       { id: "tab.close", title: "Close Tab", palette: false, chord: "Meta+W", run: () => void this.app.navigation.closeTab() },
       // The palette lists Archive chat with this key, so the command stays out of it.
-      { id: "chat.archive", title: "Archive Chat", chord: "Shift+Meta+W", palette: false, when: chat, run: (e) => void (e?.repeat || this.app.life.endChat(this.app.openId!, true)) },
+      { id: "chat.archive", title: "Archive Chat", chord: "Shift+Meta+W", palette: false, when: chat, run: (e) => void (e?.repeat || this.app.life.endChat(this.app.draft.openId!, true)) },
       { id: "recent.closed", title: "Reopen Closed Tab", chord: "Shift+Meta+T", run: () => this.app.navigation.reopenTab() },
       { id: "recent.prev", title: "Previous Recent Chat", palette: false, chord: "Ctrl+Tab", run: (e) => this.app.navigation.stepRecent(-1, e) },
       { id: "recent.next", title: "Next Recent Chat", palette: false, chord: "Ctrl+Shift+Tab", run: (e) => this.app.navigation.stepRecent(1, e) },
@@ -279,7 +279,7 @@ export class AppActions {
       tree("tree.collapse", "Collapse", "ArrowLeft", (e) => this.app.sidebar.collapse(e)),
       tree("tree.expand", "Expand", "ArrowRight", (e) => this.app.sidebar.expand(e)),
       tree("tree.open", "Open", "Enter", (e) => this.app.sidebar.activate(e)),
-      { ...tree("tree.unmark", "Clear selected chats", "Escape", () => this.app.sidebar.clearMarked()), when: () => !this.app.paletteOpen && inTree() && this.app.marked.size > 0 },
+      { ...tree("tree.unmark", "Clear selected chats", "Escape", () => this.app.sidebar.clearMarked()), when: () => !this.app.draft.paletteOpen && inTree() && this.app.draft.marked.size > 0 },
     );
 
     for (const d of ["left", "right", "up", "down"] as const)

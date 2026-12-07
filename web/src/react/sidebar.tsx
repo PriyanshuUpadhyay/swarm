@@ -25,19 +25,19 @@ export function Sidebar({ app, flowCount }: { app: App; flowCount: number | null
 
 function WorkspaceList({ app }: { app: App }) {
   // Only the tree's own fields: a rows frame in an open chat or pane must not render the list.
-  const rows = useSyncExternalStore(app.subscribe, () => app.view.rows);
-  const selected = useSyncExternalStore(app.subscribe, () => app.view.selected);
-  const marked = useSyncExternalStore(app.subscribe, () => app.view.marked);
-  const loaded = useSyncExternalStore(app.subscribe, () => app.view.loaded);
-  const error = useSyncExternalStore(app.subscribe, () => app.view.error);
+  const rows = useSyncExternalStore(app.subscribe, () => app.state.rows);
+  const selected = useSyncExternalStore(app.subscribe, () => app.state.selected);
+  const marked = useSyncExternalStore(app.subscribe, () => app.state.marked);
+  const loaded = useSyncExternalStore(app.subscribe, () => (app.state.tree !== null));
+  const error = useSyncExternalStore(app.subscribe, () => app.state.error);
   const offline = useContext(Offline) && !(error && rows.length > 0);
-  const tree = useSyncExternalStore(app.subscribe, () => app.view.tree);
-  const treeName = useSyncExternalStore(app.subscribe, () => app.view.treeName);
-  const openId = useSyncExternalStore(app.subscribe, () => app.view.openId);
-  const workspace = useSyncExternalStore(app.subscribe, () => app.view.workspace);
+  const tree = useSyncExternalStore(app.subscribe, () => app.state.tree);
+  const treeName = useSyncExternalStore(app.subscribe, () => app.state.treeName);
+  const openId = useSyncExternalStore(app.subscribe, () => app.state.openId);
+  const workspace = useSyncExternalStore(app.subscribe, () => app.state.workspace);
   const listRef = useRef<HTMLDivElement>(null);
   const archive = treeName === "archived";
-  const flow = useSyncExternalStore(app.subscribe, () => app.view.surface === "flow");
+  const flow = useSyncExternalStore(app.subscribe, () => app.state.surface === "flow");
   const current = flow ? null : currentRow(rows, openId, workspace, archive ? null : tree);
 
   const onClick = (e: MouseEvent) => {

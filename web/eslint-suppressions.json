@@ -566,7 +566,7 @@
   },
   "src/core/app-panes.ts": {
     "@typescript-eslint/no-non-null-assertion": {
-      "count": 4
+      "count": 1
     }
   },
   "src/core/app-reader.ts": {
@@ -632,11 +632,6 @@
     },
     "complexity": {
       "count": 5
-    }
-  },
-  "src/core/app.ts": {
-    "@typescript-eslint/consistent-type-assertions": {
-      "count": 3
     }
   },
   "src/core/background.ts": {
@@ -781,13 +776,13 @@
   },
   "src/core/core.test.ts": {
     "@typescript-eslint/consistent-type-assertions": {
-      "count": 21
+      "count": 17
     },
     "@typescript-eslint/no-non-null-assertion": {
       "count": 4
     },
     "@typescript-eslint/no-unsafe-type-assertion": {
-      "count": 11
+      "count": 9
     },
     "@typescript-eslint/require-await": {
       "count": 4

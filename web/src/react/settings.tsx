@@ -109,7 +109,7 @@ function Banner({ app }: { app: App }) {
 
 /** The owner's prefs from the last tree; a write shows once the tree after it arrives. */
 function usePrefs(app: App): Prefs {
-  return useSyncExternalStore(app.subscribe, () => app.view.tree?.prefs ?? NO_PREFS);
+  return useSyncExternalStore(app.subscribe, () => app.state.tree?.prefs ?? NO_PREFS);
 }
 const NO_PREFS: Prefs = {};
 
@@ -197,7 +197,7 @@ function AppearancePage({ app }: { app: App }) {
 
 /** Where a new chat runs (ADR 0131). PTY needs nothing else, so tmux is offered only when it is installed. */
 function TerminalHostRow({ app, prefs }: { app: App; prefs: Prefs }) {
-  const tmux = useSyncExternalStore(app.subscribe, () => app.view.tree?.tmuxAvailable === true);
+  const tmux = useSyncExternalStore(app.subscribe, () => app.state.tree?.tmuxAvailable === true);
   if (!tmux) return null;
   return (
     <Row title="Terminal host" detail="Where a new chat runs. A running chat stays where it started.">
@@ -225,7 +225,7 @@ const NOTICES: [keyof NonNullable<Prefs["notices"]> & string, string, string][] 
 
 function NotificationsPage({ app }: { app: App }) {
   const prefs = usePrefs(app);
-  const tree = useSyncExternalStore(app.subscribe, () => app.view.tree);
+  const tree = useSyncExternalStore(app.subscribe, () => app.state.tree);
   const notices = prefs.notices ?? {};
   const muted = notices.mutedProjects ?? [];
   const projects = tree?.projects ?? [];

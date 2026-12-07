@@ -20,8 +20,8 @@ export class AppStream {
   constructor(private readonly app: App) {}
 
   applySnapshot(snap: Snapshot) {
-    const previous = this.app.snapshot;
-    this.app.snapshot = snap;
+    const previous = this.app.draft.snapshot;
+    this.app.draft.snapshot = snap;
     this.app.snapshotReceivedAt = snapshotReceivedAt(snap) ?? performance.now();
 
 
@@ -94,7 +94,7 @@ export class AppStream {
       this.app.streamId = null;
       this.app.sentKeys = "";
       if (!signal.aborted) {
-        this.app.reconnecting = true;
+        this.app.draft.reconnecting = true;
         this.app.notify();
         await sleep(1000);
       }
@@ -112,8 +112,8 @@ export class AppStream {
     switch (e.event) {
       case "hello":
         if (typeof data.stream !== "string" || typeof data.build !== "string") return;
-        this.app.lastStreamUpdate = Date.now();
-        this.app.reconnecting = false;
+        this.app.draft.lastStreamUpdate = Date.now();
+        this.app.draft.reconnecting = false;
         // A frame sent while the stream was down is lost, so live text could be stale.
         for (const chat of this.app.chats.values()) {
           chat.liveBody = undefined;
@@ -132,12 +132,12 @@ export class AppStream {
         void this.app.newChat.recheck();
         break;
       case "snapshot":
-        if (typeof data.version === "number") this.app.lastStreamUpdate = Date.now();
-        if (data.version !== this.app.snapshot?.version) void this.app.navigation.refreshSnapshot();
+        if (typeof data.version === "number") this.app.draft.lastStreamUpdate = Date.now();
+        if (data.version !== this.app.draft.snapshot?.version) void this.app.navigation.refreshSnapshot();
         break;
       case "rows": {
         const frame = data as unknown as RowFrame;
-        if (typeof frame.key === "string" && Number.isSafeInteger(frame.end_offset)) this.app.lastStreamUpdate = Date.now();
+        if (typeof frame.key === "string" && Number.isSafeInteger(frame.end_offset)) this.app.draft.lastStreamUpdate = Date.now();
         const slot = this.app.pending.get(frame.key);
         if (slot) slot.push(frame);
         else this.app.pending.set(frame.key, [frame]);
@@ -145,7 +145,7 @@ export class AppStream {
         break;
       }
       case "live": {
-        if (typeof data.key === "string") this.app.lastStreamUpdate = Date.now();
+        if (typeof data.key === "string") this.app.draft.lastStreamUpdate = Date.now();
         // Each new watcher sends its first read, often a null that changes nothing. A redraw then
         // would follow the end before a reader's scroll up registers.
         const slot = this.app.pending.get(String(data.key));
@@ -154,7 +154,7 @@ export class AppStream {
         break;
       }
       case "reset":
-        if (typeof data.key === "string") this.app.lastStreamUpdate = Date.now();
+        if (typeof data.key === "string") this.app.draft.lastStreamUpdate = Date.now();
         void this.reset(String(data.key));
         break;
       case "reload":
@@ -258,14 +258,13 @@ export class AppStream {
         // Absent usage leaves the shown value; null clears it.
         if (f.usage !== undefined) {
           chat.usage = f.usage as Usage;
-          this.app.inputRev++;
-          if (chat.sessionId === this.app.openId) render = true;
+          if (chat.sessionId === this.app.draft.openId) render = true;
         }
       }
       if (chat.rows !== before) {
         chat.version++;
         chat.shift = false;
-        if (chat.sessionId === this.app.openId) render = true;
+        if (chat.sessionId === this.app.draft.openId) render = true;
       }
     }
     this.app.pending.clear();
@@ -285,18 +284,18 @@ export class AppStream {
     await this.app.reading.loadTail(chat);
     this.app.sentKeys = "";
     this.syncSubscriptions();
-    if (chat.sessionId === this.app.openId) this.app.notify();
+    if (chat.sessionId === this.app.draft.openId) this.app.notify();
   }
 
   /** Sends the full key set when it changes. */
   syncSubscriptions() {
     if (!this.app.streamId) return;
     // A zoomed pane covers the strip, so only it follows its log.
-    const panes = this.app.pane.zoomed && this.app.openId ? [paneId(this.app.openId, this.app.pane.zoomed)] : this.app.visible;
+    const panes = this.app.draft.strip.zoomed && this.app.draft.openId ? [paneId(this.app.draft.openId, this.app.draft.strip.zoomed)] : this.app.visible;
     const keys: SubscribeKey[] = [];
     for (const id of [...this.app.lru, ...panes]) {
       const chat = this.app.chats.get(id);
-      const awaitingLog = chat?.agent === "chair" && hasLinkedHistory(this.app.snapshot, chat.sessionId) && !this.app.panes.chairHasLog(chat.sessionId);
+      const awaitingLog = chat?.agent === "chair" && hasLinkedHistory(this.app.draft.snapshot, chat.sessionId) && !this.app.panes.chairHasLog(chat.sessionId);
       if (chat?.state === "ready" && !awaitingLog) keys.push({ key: chat.key, from: chat.end });
       if (keys.length === MAX_KEYS) break;
     }

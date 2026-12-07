@@ -28,9 +28,9 @@ function harness() {
     choice: async () => ({ version: 2, revision: "r2" }),
   } as unknown as Api;
   const app = new App(api);
-  app.tree = tree;
-  app.snapshot = snapshot;
-  app.rows = navRows(tree);
+  app.draft.tree = tree;
+  app.draft.snapshot = snapshot;
+  app.draft.rows = navRows(tree);
   app.revision = "r1";
   return app;
 }
@@ -52,18 +52,18 @@ describe("navigation UX", () => {
   it("selects and expands a chat's project even when another chat from it is in Needs you", () => {
     const app = harness();
     const project = { ...tree.sections[0], expanded: false };
-    app.tree = { ...tree, sections: [
+    app.draft.tree = { ...tree, sections: [
       { ...project, id: "needs-you", kind: "needs-you", path: null, collapseId: "needs-you",
         expanded: true, title: "Needs you", rows: [chat("one")] },
       project,
     ] };
-    app.rows = navRows(app.tree);
-    app.workspace = "/other";
+    app.draft.rows = navRows(app.draft.tree);
+    app.draft.workspace = "/other";
     const choose = vi.spyOn(app.navigation, "choose").mockResolvedValue(true);
 
     app.navigation.openChat("two");
 
-    expect({ selected: app.selected, expansion: choose.mock.calls.find(([op]) => op.op === "expand")?.[0] })
+    expect({ selected: app.draft.selected, expansion: choose.mock.calls.find(([op]) => op.op === "expand")?.[0] })
       .toEqual({ selected: project.id, expansion: { op: "expand", id: project.collapseId } });
   });
   it("keeps live navigation data when the sidebar shows archives", async () => {
@@ -71,17 +71,17 @@ describe("navigation UX", () => {
     app.restored = true;
     app.sidebar.setTreeName("archived");
     await app.navigation.refreshSnapshot();
-    expect(app.tree?.view).toBe("workspaces");
-    expect(app.rows).toEqual([]);
-    expect(paletteSources(app.tree, app.snapshot)).toHaveLength(1);
+    expect(app.draft.tree?.view).toBe("workspaces");
+    expect(app.draft.rows).toEqual([]);
+    expect(paletteSources(app.draft.tree, app.draft.snapshot)).toHaveLength(1);
   });
   it("steps over an empty worktree to the next one with a chat, even if folded", () => {
     const app = harness();
     const empty = "/project/empty";
     const folded = "/project/folded";
-    app.workspace = workspace;
+    app.draft.workspace = workspace;
     const next = chat("folded");
-    app.tree = { ...tree, chats: [...tree.chats, { ...next, selection: { ...next.selection!, workspace: folded } }],
+    app.draft.tree = { ...tree, chats: [...tree.chats, { ...next, selection: { ...next.selection!, workspace: folded } }],
       workspaces: { ...tree.workspaces, [empty]: folderFacts("/project", "Empty"), [folded]: folderFacts("/project", "Folded") } };
     const select = vi.spyOn(app.navigation, "selectWorkspace").mockResolvedValue();
     app.navigation.stepWorkspace(1);
@@ -97,8 +97,8 @@ describe("navigation UX", () => {
   it.each([null, "archived", "read-only"])("explains why New Chat cannot run in %s", async (reason) => {
     const app = harness();
     if (reason) {
-      app.workspace = workspace;
-      app.tree = { ...tree, workspaces: { [workspace]: folderFacts("/project", "Work", { newChatEnabled: false, archived: reason === "archived" }) } };
+      app.draft.workspace = workspace;
+      app.draft.tree = { ...tree, workspaces: { [workspace]: folderFacts("/project", "Work", { newChatEnabled: false, archived: reason === "archived" }) } };
     }
     app.notice = vi.fn();
     await app.actions.startChat();
