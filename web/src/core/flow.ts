@@ -138,6 +138,10 @@ export const FLOW_ERROR = {
   stopClaimed: "stop_claimed",
   superseded: "superseded",
   wakeUnknown: "wake_unknown",
+  pushRunning: "push_running",
+  askNotPending: "ask_not_pending",
+  notBlockedYet: "not_blocked_yet",
+  runLive: "run_live",
 } as const;
 
 export type FlowErrorCode = (typeof FLOW_ERROR)[keyof typeof FLOW_ERROR];

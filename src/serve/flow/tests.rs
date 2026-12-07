@@ -83,3 +83,73 @@ fn flow_handled_lock_timeout_response_tells_the_client_when_to_retry() {
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(response.headers()[header::RETRY_AFTER], "1");
 }
+
+#[tokio::test]
+async fn flow_setup_writes_only_its_field_and_keeps_the_rest() {
+    let fixture = crate::serve::test_support::Fixture::new();
+    let state = fixture.app.root.join("flow");
+    std::fs::create_dir_all(&state).unwrap();
+    let config = json!({"project_id": "p", "repo": "o/r", "base_branch": "main",
+        "paperclip_web_url": "http://127.0.0.1:1", "tree_task_limit": 12, "owner_note": "kept"});
+    std::fs::write(state.join("config.json"), config.to_string()).unwrap();
+
+    let body = json!({"step": "proxy", "agent_api_url": "http://127.0.0.1:39020"});
+    let _ = crate::serve::test_support::post_route(&fixture.app, "/api/flow/setup", body)
+        .await
+        .unwrap();
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(state.join("config.json")).unwrap()).unwrap();
+    assert_eq!(saved["agent_api_url"], "http://127.0.0.1:39020");
+    assert_eq!(saved["owner_note"], "kept");
+
+    let bad = json!({"step": "proxy", "agent_api_url": "http://203.0.113.5:39020"});
+    let refused = crate::serve::test_support::post_route(&fixture.app, "/api/flow/setup", bad)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn flow_push_answer_starts_the_watchdog_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = crate::serve::test_support::Fixture::new();
+    let state = fixture.app.root.join("flow");
+    let bin = fixture.app.root.join("flow-bin/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let watchdog = bin.join("flow-watchdog");
+    std::fs::write(
+        &watchdog,
+        "#!/bin/sh\necho \"$@\" > \"$(dirname \"$0\")/args.tmp\" && mv \"$(dirname \"$0\")/args.tmp\" \"$(dirname \"$0\")/args\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&watchdog, std::fs::Permissions::from_mode(0o700)).unwrap();
+    paperclip_flow::needs::upsert(
+        &state,
+        paperclip_flow::needs::Entry::new("issue", "r1", paperclip_flow::needs::CI_CHANGE, "CI", 1),
+    )
+    .unwrap();
+
+    let body = json!({"run_id": "r1", "approve": true});
+    let answered =
+        crate::serve::test_support::post_route(&fixture.app, "/api/flow/push", body.clone())
+            .await
+            .unwrap();
+    assert_eq!(answered.0["needs"][0]["push"]["state"], "pushing");
+    let again = crate::serve::test_support::post_route(&fixture.app, "/api/flow/push", body)
+        .await
+        .unwrap_err();
+    assert_eq!(again.status, StatusCode::CONFLICT);
+    assert_eq!(again.body["code"], "push_running");
+
+    // The watchdog runs detached; this only waits for its one line, with a hang guard.
+    let args = bin.join("args");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !args.exists() && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let args = std::fs::read_to_string(args).unwrap();
+    assert_eq!(
+        args.trim(),
+        format!("--state-dir {} approve-push r1", state.display())
+    );
+}

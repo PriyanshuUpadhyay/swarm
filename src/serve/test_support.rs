@@ -148,6 +148,7 @@ impl Fixture {
             root,
             flow_clock: None,
             flow_paperclip: Default::default(),
+            flow_setup: Default::default(),
             port: 1,
             ui: true,
             token: "test".into(),

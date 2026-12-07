@@ -1,0 +1,319 @@
+//! Phase 3 owner routes: setup, the held push answer, ask-first answers and Start again
+//! (`paperclip-flow/state/page-api.md`, "Setup, push, ask-first and Start again routes").
+
+use super::*;
+use paperclip_flow::{
+    ask::{self, AskError},
+    needs, push_answer,
+    restart::{self, RestartError},
+    setup::{self, CompanyForm, Env, LinearForm, SetupError, SlackForm, Step},
+};
+use std::{os::unix::process::CommandExt, time::Instant};
+
+/// The deadline of a Paperclip answer or write that the page waits for.
+const WRITE: Duration = Duration::from_secs(10);
+/// The edge probes run three 10 s requests; the tunnel start waits as long.
+const PROBES: Duration = Duration::from_secs(35);
+const SETUP_READ: Duration = Duration::from_secs(5);
+
+pub(in crate::serve) async fn setup_read(State(app): State<App>) -> Result<Json<Value>, ApiError> {
+    tokio::task::spawn_blocking(move || {
+        let state = state_dir(&app);
+        let env = Env::for_state(&state);
+        let rows = setup::read(&state, &env, &app.flow_setup, Instant::now() + SETUP_READ);
+        Json(json!({"rows": rows.iter().map(setup::Row::to_json).collect::<Vec<_>>()}))
+    })
+    .await
+    .map_err(|_| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not read Flow setup",
+        )
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "step", rename_all = "snake_case", deny_unknown_fields)]
+pub(in crate::serve) enum SetupRequest {
+    Paperclip {
+        api_url: String,
+        #[serde(default)]
+        web_url: String,
+    },
+    Company {
+        name: String,
+        clone: String,
+        base_branch: String,
+    },
+    Routine,
+    Proxy {
+        agent_api_url: String,
+    },
+    Keys,
+    Slack {
+        workspace_id: String,
+        channel_ids: Vec<String>,
+        #[serde(default)]
+        app_token: Option<String>,
+    },
+    Linear {
+        organization_id: String,
+        team_id: String,
+        trigger_label_id: String,
+        closed_state_ids: Vec<String>,
+        canceled_state_ids: Vec<String>,
+        public_host: String,
+        #[serde(default)]
+        signing_secret: Option<String>,
+    },
+    Edge,
+    Tunnel,
+}
+
+impl SetupRequest {
+    fn step(self) -> Step {
+        match self {
+            Self::Paperclip { api_url, web_url } => Step::Paperclip { api_url, web_url },
+            Self::Company {
+                name,
+                clone,
+                base_branch,
+            } => Step::Company(CompanyForm {
+                name,
+                clone,
+                base_branch,
+            }),
+            Self::Routine => Step::Routine,
+            Self::Proxy { agent_api_url } => Step::Proxy { agent_api_url },
+            Self::Keys => Step::Keys,
+            Self::Slack {
+                workspace_id,
+                channel_ids,
+                app_token,
+            } => Step::Slack(SlackForm {
+                workspace_id,
+                channel_ids,
+                app_token,
+            }),
+            Self::Linear {
+                organization_id,
+                team_id,
+                trigger_label_id,
+                closed_state_ids,
+                canceled_state_ids,
+                public_host,
+                signing_secret,
+            } => Step::Linear(LinearForm {
+                organization_id,
+                team_id,
+                trigger_label_id,
+                closed_state_ids,
+                canceled_state_ids,
+                public_host,
+                signing_secret,
+            }),
+            Self::Edge => Step::Edge,
+            Self::Tunnel => Step::Tunnel,
+        }
+    }
+}
+
+pub(in crate::serve) async fn setup_write(
+    State(app): State<App>,
+    body: Result<Json<SetupRequest>, JsonRejection>,
+) -> Result<Json<Value>, ControlError> {
+    let step = payload(body)?.step();
+    let limit = if matches!(step, Step::Edge | Step::Tunnel) {
+        PROBES
+    } else {
+        WRITE
+    };
+    let checks = app.clone();
+    mutate(app, move |state, _| {
+        let env = Env::for_state(state);
+        let notice = setup::act(
+            state,
+            &env,
+            &checks.flow_setup,
+            step,
+            Instant::now() + limit,
+        )
+        .map_err(setup_error)?;
+        Ok(notice.map(|notice| json!({"notice": notice})))
+    })
+    .await
+}
+
+fn setup_error(failure: SetupError) -> ControlError {
+    let status = match &failure {
+        SetupError::Invalid(_) => StatusCode::BAD_REQUEST,
+        SetupError::Conflict(_) => StatusCode::CONFLICT,
+        SetupError::Paperclip(_) => StatusCode::BAD_GATEWAY,
+        SetupError::Busy => return ControlError::LockTimeout("Flow setup is busy. Try again."),
+        SetupError::State(_) => {
+            let SetupError::State(cause) = failure else {
+                unreachable!()
+            };
+            return state_error(cause);
+        }
+    };
+    ControlError::Reply(error(status, &failure.to_string()))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::serve) struct PushRequest {
+    run_id: String,
+    approve: bool,
+}
+
+/// Start flow-watchdog's answer to a held push and return at once: a push can take 660 s. serve
+/// claims the answer file first, so a second answer gets 409.
+pub(in crate::serve) async fn push(
+    State(app): State<App>,
+    body: Result<Json<PushRequest>, JsonRejection>,
+) -> Result<Json<Value>, ControlError> {
+    let body = payload(body)?;
+    let watchdog = app.root.join("flow-bin/bin/flow-watchdog");
+    mutate(app, move |state, _| {
+        if needs::held_push(state, &body.run_id)
+            .map_err(state_error)?
+            .is_none()
+        {
+            return Err(ControlError::Reply(error(
+                StatusCode::NOT_FOUND,
+                "No push of this run waits for you",
+            )));
+        }
+        if !watchdog.is_file() {
+            return Err(ControlError::Reply(error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Flow binaries are not installed",
+            )));
+        }
+        if let push_answer::Claim::Running =
+            push_answer::claim(state, &body.run_id, body.approve, None).map_err(state_error)?
+        {
+            return Err(coded_error(
+                StatusCode::CONFLICT,
+                ControlCode::PushRunning,
+                "An answer to this push is already running",
+            ));
+        }
+
+        let verb = if body.approve {
+            paperclip_flow::cli::APPROVE_PUSH
+        } else {
+            paperclip_flow::cli::REFUSE_PUSH
+        };
+        let started = std::process::Command::new(&watchdog)
+            .arg(paperclip_flow::cli::STATE_DIR)
+            .arg(state)
+            .args([verb, body.run_id.as_str()])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            // Its own group, so a signal to serve's group does not stop a push.
+            .process_group(0)
+            .spawn();
+        match started {
+            Ok(mut child) => {
+                std::thread::spawn(move || child.wait());
+                Ok(None)
+            }
+            Err(_) => {
+                let _ = push_answer::fail(state, &body.run_id, "flow-watchdog could not start");
+                Err(ControlError::Reply(error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "flow-watchdog could not start",
+                )))
+            }
+        }
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::serve) struct AskRequest {
+    id: String,
+    approve: bool,
+}
+
+pub(in crate::serve) async fn ask(
+    State(app): State<App>,
+    body: Result<Json<AskRequest>, JsonRejection>,
+) -> Result<Json<Value>, ControlError> {
+    let body = payload(body)?;
+    mutate(app, move |state, _| {
+        ask::answer(state, &body.id, body.approve, Instant::now() + WRITE).map_err(|failure| {
+            match failure {
+                AskError::NotFound => ControlError::Reply(error(
+                    StatusCode::NOT_FOUND,
+                    "No open ask-first request has this ID",
+                )),
+                AskError::NotPending => coded_error(
+                    StatusCode::CONFLICT,
+                    ControlCode::AskNotPending,
+                    "Paperclip no longer holds this request",
+                ),
+                AskError::Paperclip(message) => {
+                    ControlError::Reply(error(StatusCode::BAD_GATEWAY, &message))
+                }
+                AskError::State(cause) => state_error(cause),
+            }
+        })?;
+        Ok(None)
+    })
+    .await
+}
+
+pub(in crate::serve) async fn start_again(
+    State(app): State<App>,
+    body: Result<Json<StopRunRequest>, JsonRejection>,
+) -> Result<Json<Value>, ControlError> {
+    let body = payload(body)?;
+    mutate(app, move |state, _| {
+        let restarted = restart::start_again(state, &body.run_id, Instant::now() + WRITE)
+            .map_err(restart_error)?;
+        let mut report = json!({"new_issue_key": restarted.new_issue_key});
+        if restarted.comment_failed {
+            report["notice"] = "The comment on the old task in Paperclip failed".into();
+        }
+        Ok(Some(report))
+    })
+    .await
+}
+
+fn restart_error(failure: RestartError) -> ControlError {
+    let (code, message) = match failure {
+        RestartError::NotBlockedYet => (
+            ControlCode::NotBlockedYet,
+            "Paperclip has not blocked the task yet. Try again when the run has ended.",
+        ),
+        RestartError::RunLive => (
+            ControlCode::RunLive,
+            "A run of this task is still live in Paperclip",
+        ),
+        RestartError::NotFound => {
+            return ControlError::Reply(error(
+                StatusCode::NOT_FOUND,
+                "No stopped or failed run with this ID waits for you",
+            ));
+        }
+        RestartError::WrongProject => {
+            return ControlError::Reply(error(
+                StatusCode::CONFLICT,
+                "The task is not in the Flow project",
+            ));
+        }
+        RestartError::Paperclip(message) => {
+            return ControlError::Reply(error(StatusCode::BAD_GATEWAY, &message));
+        }
+        RestartError::LockTimeout => {
+            return ControlError::LockTimeout("Needs-you is busy. Try again.");
+        }
+        RestartError::State(cause) => return state_error(cause),
+    };
+    coded_error(StatusCode::CONFLICT, code, message)
+}
