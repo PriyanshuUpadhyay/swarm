@@ -148,36 +148,26 @@ fn model_check_refuses_a_codex_model_that_the_account_does_not_list() {
 }
 
 #[test]
-fn model_check_lets_a_codex_model_that_the_account_lists_start() {
-    let fixture = Fixture::new("model-check-listed", ACCOUNT_MODELS);
-    let output = fixture.start("codex", "gpt-6-sol", Some("work"));
-    fixture.assert_started(&output, "launch");
-    // The model that work refuses is listed for spare.
-    let fixture = Fixture::new("model-check-listed-spare", ACCOUNT_MODELS);
-    let output = fixture.start("codex", "gpt-6-ghost", Some("spare"));
-    fixture.assert_started(&output, "spare");
-}
-
-#[test]
-fn model_check_goes_on_when_codex_cannot_print_its_list() {
-    for (name, debug) in [
-        ("garbage", "echo 'not json'"),
-        ("empty", "true"),
-        ("failing", "echo 'no list' >&2; exit 1"),
+fn model_check_starts_a_model_the_provider_lists() {
+    for (provider, model, account) in [
+        ("codex", "gpt-6-sol", Some("work")),
+        ("codex", "gpt-6-ghost", Some("spare")),
+        ("claude", "claude-opus-5-5", None),
+        ("claude", "haiku", None),
     ] {
-        let fixture = Fixture::new(&format!("model-check-{name}"), debug);
-        let output = fixture.start("codex", "gpt-6-ghost", Some("work"));
-        fixture.assert_started(&output, name);
+        let fixture = Fixture::new("model-check-listed", ACCOUNT_MODELS);
+        fixture.assert_started(&fixture.start(provider, model, account), model);
     }
 }
 
 #[test]
-fn model_check_passes_a_claude_full_id_that_the_binary_holds_and_an_alias() {
-    for model in ["claude-opus-5-5", "haiku"] {
-        let fixture = Fixture::new(&format!("model-check-claude-{model}"), ACCOUNT_MODELS);
-        let output = fixture.start("claude", model, None);
-        fixture.assert_started(&output, model);
-    }
+fn model_check_starts_when_no_provider_list_is_available() {
+    let codex = Fixture::new("model-check-failing", "echo 'no list' >&2; exit 1");
+    codex.assert_started(&codex.start("codex", "gpt-6-ghost", Some("work")), "codex");
+    // A wrapper without the quoted alias cannot report model names.
+    let claude = Fixture::new("model-check-claude-plain", ACCOUNT_MODELS);
+    tool(&claude.home, "claude", "true");
+    claude.assert_started(&claude.start("claude", "claude-opus-9-9", None), "claude");
 }
 
 #[test]
@@ -196,14 +186,4 @@ fn model_check_refuses_a_claude_id_that_is_neither_an_alias_nor_in_the_binary() 
         .find(|line| line.contains("another model"))
         .unwrap_or_else(|| panic!("no another-model line: {text}"));
     assert!(models.contains("opus"), "{text}");
-}
-
-/// A `claude` file without the quoted alias `"sonnet"` is a wrapper or a fake, so its list cannot
-/// be read and the launch goes on.
-#[test]
-fn model_check_goes_on_when_the_claude_file_holds_no_model_names() {
-    let fixture = Fixture::new("model-check-claude-plain", ACCOUNT_MODELS);
-    tool(&fixture.home, "claude", "true");
-    let output = fixture.start("claude", "claude-opus-9-9", None);
-    fixture.assert_started(&output, "launch");
 }

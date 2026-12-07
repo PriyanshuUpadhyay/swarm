@@ -19,12 +19,14 @@ const chair = agent("orchestrator", { role: "orchestrator" });
 
 describe("pane cells", () => {
   it("reads one status per agent: no pane or not alive is ended, and no state is done", () => {
-    expect(paneStatus(agent("reviewer", { alive: false, state: "working" }))).toBe("ended");
-    // `swarm close` clears the pane, and the listing then says nothing about alive.
-    expect(paneStatus(agent("reviewer", { pane: null, alive: null, state: "working" }))).toBe("ended");
-    expect(paneStatus(agent("reviewer"))).toBe("done");
-    expect(paneStatus(agent("reviewer", { alive: null, state: "blocked" }))).toBe("blocked");
-    expect(paneStatus(agent("reviewer", { state: "ended" }))).toBe("done");
+    for (const [fields, status] of [
+      [{ alive: false, state: "working" }, "ended"],
+      // `swarm close` clears the pane, and the listing then says nothing about alive.
+      [{ pane: null, alive: null, state: "working" }, "ended"],
+      [{}, "done"],
+      [{ alive: null, state: "blocked" }, "blocked"],
+      [{ state: "ended" }, "done"],
+    ] as const) expect(paneStatus(agent("reviewer", fields))).toBe(status);
   });
 
   it("lists the children oldest first, then by id, without the chair", () => {
@@ -47,54 +49,35 @@ describe("pane cells", () => {
 
 describe("strip layout", () => {
   it("starts an odd count with one full-height pane and pairs the rest", () => {
-    expect(columns(0)).toEqual([]);
-    expect(columns(1)).toEqual([[0]]);
-    expect(columns(3)).toEqual([[0], [1, 2]]);
-    expect(columns(4)).toEqual([
-      [0, 1],
-      [2, 3],
-    ]);
+    for (const [count, layout] of [[0, []], [1, [[0]]], [3, [[0], [1, 2]]], [4, [[0, 1], [2, 3]]]] as const) {
+      expect(columns(count)).toEqual(layout);
+    }
   });
 
   it("moves focus by place: the chat is left of the first column, and edges hold", () => {
-    expect(movePane(null, 3, "right")).toBe(0);
-    expect(movePane(null, 3, "left")).toBeNull();
-    expect(movePane(null, 0, "right")).toBeNull();
-    expect(movePane(0, 3, "left")).toBeNull();
-    expect(movePane(0, 3, "right")).toBe(1);
-    expect(movePane(1, 3, "down")).toBe(2);
-    expect(movePane(2, 3, "down")).toBe(2);
-    expect(movePane(2, 3, "up")).toBe(1);
-    expect(movePane(2, 3, "right")).toBe(2);
-    // From the lower pane of a column to a one-pane column.
-    expect(movePane(2, 3, "left")).toBe(0);
-    // The same row in the next two-pane column.
-    expect(movePane(1, 4, "right")).toBe(3);
+    for (const [pane, count, arrow, next] of [
+      [null, 3, "right", 0], [null, 3, "left", null], [null, 0, "right", null],
+      [0, 3, "left", null], [0, 3, "right", 1], [1, 3, "down", 2],
+      [2, 3, "down", 2], [2, 3, "up", 1], [2, 3, "right", 2],
+      [2, 3, "left", 0], [1, 4, "right", 3],
+    ] as const) expect(movePane(pane, count, arrow)).toBe(next);
   });
 
-  it("gives the columns the right side and the chat the rest, at least 400, until a drag", () => {
-    expect(chatWidth(1180, null, 440)).toBe(740);
-    expect(chatWidth(2000, null, 667)).toBe(1333);
-    expect(chatWidth(1180, null, 880)).toBe(400);
-  });
-
-  it("a drag leaves room for one column", () => {
-    expect(chatWidth(1000, 800)).toBe(560);
-    expect(chatWidth(1000, 100)).toBe(400);
-    expect(chatWidth(700, 650)).toBe(400);
+  it("reserves room for chat and columns by default and during a drag", () => {
+    for (const [area, drag, reserved, width] of [
+      [1180, null, 440, 740], [2000, null, 667, 1333], [1180, null, 880, 400],
+      [1000, 800, undefined, 560], [1000, 100, undefined, 400], [700, 650, undefined, 400],
+    ] as const) expect(chatWidth(area, drag, reserved)).toBe(width);
   });
 
   it("gives a column a third of the area, at least 440, and a drag up to 90%", () => {
-    expect(columnWidth(1800)).toBe(600);
-    expect(columnWidth(900)).toBe(440);
-    expect(columnWidth(1000, 2000)).toBe(900);
-    expect(columnWidth(1000, 100)).toBe(440);
+    for (const [area, drag, width] of [[1800, undefined, 600], [900, undefined, 440], [1000, 2000, 900], [1000, 100, 440]] as const) {
+      expect(columnWidth(area, drag)).toBe(width);
+    }
   });
 
   it("keeps a split between 25% and 75%", () => {
-    expect(splitShare()).toBe(0.5);
-    expect(splitShare(0.1)).toBe(0.25);
-    expect(splitShare(0.9)).toBe(0.75);
+    for (const [drag, share] of [[undefined, 0.5], [0.1, 0.25], [0.9, 0.75]] as const) expect(splitShare(drag)).toBe(share);
   });
 
   it("saves splits per chat, drops columns no longer shown, and resets one", () => {
