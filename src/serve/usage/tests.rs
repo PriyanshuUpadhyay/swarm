@@ -39,7 +39,7 @@ printf '{"schema":"swarm.usage.v1","meters":[]}\n'
     std::fs::write(fixture.app.root.parent().unwrap().join("fail"), "fail").unwrap();
     let first = request(Provider::Codex).await.unwrap_err();
     let second = request(Provider::Codex).await.unwrap_err();
-    assert_eq!(first.1.0, second.1.0);
+    assert_eq!(first.body.0, second.body.0);
     assert_eq!(
         action_calls(&fixture)
             .matches("usage --refresh --provider codex --json")
@@ -60,7 +60,7 @@ printf '{"schema":"swarm.usage.v1","meters":[]}\n'
         "refreshed"
     );
     assert_eq!(
-        request(Provider::Agy).await.unwrap_err().0,
+        request(Provider::Agy).await.unwrap_err().status,
         StatusCode::BAD_REQUEST
     );
     assert!(Action::UsageRefresh(Provider::Claude).lane().is_none());

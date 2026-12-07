@@ -48,7 +48,7 @@ async fn send_cleans_claude_only_and_refuses_empty_cleaned_text() {
         )
         .await
         .unwrap_err()
-        .0,
+        .status,
         StatusCode::BAD_REQUEST
     );
     assert_eq!(action_calls(&fixture), before);

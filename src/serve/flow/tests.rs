@@ -343,7 +343,10 @@ fn flow_resolve_choices_match_the_page_wire_values() {
 
 #[test]
 fn flow_unproved_group_stop_has_a_distinct_conflict_code() {
-    let super::ControlError::Reply((status, Json(body))) = stop_run_error(StopRunError::NotProved)
+    let super::ControlError::Reply(ApiError {
+        status,
+        body: Json(body),
+    }) = stop_run_error(StopRunError::NotProved)
     else {
         panic!("expected a conflict reply");
     };

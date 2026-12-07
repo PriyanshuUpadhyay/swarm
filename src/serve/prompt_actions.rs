@@ -8,8 +8,7 @@ pub(super) fn action_provider(
     session: &str,
     agent: &str,
 ) -> Result<Option<Provider>, ApiError> {
-    let connection = read_connection(&app.root)
-        .map_err(|err| error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()))?;
+    let connection = read_connection(&app.root)?;
     let result: rusqlite::Result<Option<String>> = if agent == "orchestrator" || agent == "chair" {
         connection.query_row(
             "SELECT chair_provider FROM session WHERE id = ?1",
@@ -25,7 +24,7 @@ pub(super) fn action_provider(
     };
     result
         .map(|name| name.as_deref().and_then(Provider::parse))
-        .map_err(|err| error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()))
+        .map_err(ApiError::from)
 }
 
 pub(super) fn interrupt_empties_pi(app: &App, body: &ActionTarget) -> Result<bool, ApiError> {

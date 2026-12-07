@@ -172,7 +172,7 @@ esac
         )));
 
         let unknown = branch(&fixture, &fixture.session, "user@raw-999999-0").await;
-        assert_eq!(unknown.unwrap_err().0, StatusCode::NOT_FOUND);
+        assert_eq!(unknown.unwrap_err().status, StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]
@@ -320,8 +320,13 @@ esac
         })
         .unwrap();
         let refused = branch(&fixture, &fixture.session, &row).await.unwrap_err();
-        assert_eq!(refused.0, StatusCode::CONFLICT);
-        assert!(refused.1.0["error"].as_str().unwrap().contains("read-only"));
+        assert_eq!(refused.status, StatusCode::CONFLICT);
+        assert!(
+            refused.body.0["error"]
+                .as_str()
+                .unwrap()
+                .contains("read-only")
+        );
         assert!(action_calls(&fixture).is_empty());
     }
 
@@ -330,8 +335,13 @@ esac
         let fixture = action_fixture();
         let inner = fixture.chat_in_archived_workspace();
         let refused = branch(&fixture, &inner, "user@raw-0-0").await.unwrap_err();
-        assert_eq!(refused.0, StatusCode::CONFLICT);
-        assert!(refused.1.0["error"].as_str().unwrap().contains("read-only"));
+        assert_eq!(refused.status, StatusCode::CONFLICT);
+        assert!(
+            refused.body.0["error"]
+                .as_str()
+                .unwrap()
+                .contains("read-only")
+        );
     }
 
     #[tokio::test]
@@ -409,7 +419,7 @@ esac
         let row = second_message(&fixture).await;
         let before = logs_in(&fixture);
         let failed = branch(&fixture, &fixture.session, &row).await.unwrap_err();
-        assert_eq!(failed.0, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(failed.status, StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(logs_in(&fixture), before);
     }
 }

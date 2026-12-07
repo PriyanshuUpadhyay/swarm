@@ -277,7 +277,7 @@ pub(super) async fn call_action(
     chat_action(
         State(fixture.app.clone()),
         route.parse().unwrap(),
-        Ok(Json(body)),
+        Body(body),
     )
     .await
 }
@@ -477,7 +477,7 @@ pub(super) async fn life_post(
     lifecycle_write(
         State(fixture.app.clone()),
         route.parse().unwrap(),
-        Ok(Json(body)),
+        Body(body),
     )
     .await
     .map(|v| v.0)

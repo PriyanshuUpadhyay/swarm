@@ -45,7 +45,7 @@ async fn lifecycle_routes_child() {
     )
     .await
     .unwrap_err();
-    assert_eq!(exists.0, StatusCode::CONFLICT);
+    assert_eq!(exists.status, StatusCode::CONFLICT);
     let options = lifecycle_read(
         State(fixture.app.clone()),
         "/api/workspace/new-options".parse().unwrap(),
@@ -101,7 +101,7 @@ async fn lifecycle_routes_child() {
         call_action(&fixture, "/api/chat/new", json!({"cwd":path}))
             .await
             .unwrap_err()
-            .0,
+            .status,
         StatusCode::CONFLICT
     );
     life_post(
@@ -168,7 +168,7 @@ async fn lifecycle_routes_child() {
         life_post(&fixture, "/api/workspace/delete", json!({"workspace":path}))
             .await
             .unwrap_err()
-            .0,
+            .status,
         StatusCode::CONFLICT
     );
     assert_eq!(action_calls(&fixture), calls);
@@ -278,7 +278,7 @@ esac
         )
         .await
         .unwrap_err()
-        .0,
+        .status,
         StatusCode::CONFLICT
     );
     assert_eq!(
@@ -297,7 +297,7 @@ esac
             life_post(&fixture, &format!("/api/workspace/{route}"), value)
                 .await
                 .unwrap_err()
-                .0,
+                .status,
             StatusCode::FORBIDDEN
         );
     }
@@ -309,7 +309,7 @@ esac
         )
         .await
         .unwrap_err()
-        .0,
+        .status,
         StatusCode::FORBIDDEN
     );
     std::os::unix::fs::symlink(&fixture.app.root, root.join("home-link")).unwrap();
@@ -327,7 +327,7 @@ esac
             life_post(&fixture, &format!("/api/project/{route}"), value)
                 .await
                 .unwrap_err()
-                .0,
+                .status,
             StatusCode::FORBIDDEN
         );
     }
@@ -392,7 +392,7 @@ esac
         .await
         .unwrap_err();
         assert!(
-            failure.1.0["error"]
+            failure.body.0["error"]
                 .as_str()
                 .unwrap()
                 .contains("Fixture git init refused")
@@ -416,7 +416,7 @@ esac
     .await
     .unwrap_err();
     assert!(
-        failure.1.0["error"]
+        failure.body.0["error"]
             .as_str()
             .unwrap()
             .contains("Fixture git init refused")

@@ -78,9 +78,8 @@ pub(super) async fn terminal_ticket(
     State(app): State<App>,
     Json(request): Json<TicketRequest>,
 ) -> Result<Json<Value>, Response> {
-    let target = tokio::task::spawn_blocking(move || target(&app, &request))
+    let target = blocking(move || target(&app, &request))
         .await
-        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "ticket failed"))
         .flatten()
         .map_err(IntoResponse::into_response)?;
     // The oldest pending ticket is gone after TICKET_TTL.

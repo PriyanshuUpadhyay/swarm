@@ -76,7 +76,7 @@ pub(super) fn apply_lifecycle(
             )
             .map_err(choice_error);
             if let Err(err) = recorded {
-                result["notice"] = format!("The workspace at {path} exists, so do not create it again. Swarm could not record it. {}",err.1.0).into();
+                result["notice"] = format!("The workspace at {path} exists, so do not create it again. Swarm could not record it. {}",err.body.0).into();
             }
         }
         LifecycleAction::Archive(p) | LifecycleAction::Restore(p) => {
@@ -259,7 +259,7 @@ pub(super) fn apply_lifecycle(
     if let Err(err) = refresh_tree(app) {
         result["notice"] = format!(
             "Saved, but the workspace list could not refresh. {}",
-            err.1.0
+            err.body.0
         )
         .into();
     }

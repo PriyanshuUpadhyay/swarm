@@ -84,18 +84,8 @@ pub(super) enum OwnerWrite {
 pub(super) async fn owner_write(
     State(app): State<App>,
     uri: Uri,
-    body: Result<Json<Value>, JsonRejection>,
+    Body(body): Body<Value>,
 ) -> Result<Json<Value>, ApiError> {
-    let Json(body) = body.map_err(|e| {
-        error(
-            if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
-                e.status()
-            } else {
-                StatusCode::BAD_REQUEST
-            },
-            &e.body_text(),
-        )
-    })?;
     let kind = match uri.path() {
         "/api/roles" => "Profile",
         "/api/accounts/login" => "Login",
@@ -184,16 +174,13 @@ pub(super) async fn owner_cli(app: &App, args: Vec<String>) -> Result<Value, Api
         session: None,
         adapter: "tmux-swarm".into(),
     };
-    let output = run_cli(app, call, None).await.map_err(|(status, body)| {
-        let stale = body.0["error"]
-            .as_str()
-            .is_some_and(|text| text.contains("changed on disk"));
+    let output = run_cli(app, call, None).await.map_err(|err| {
         // run_cli reports every refusal as 409. Only a stale revision keeps it, so the page
         // reloads on a conflict and shows any other refusal as it is.
-        if status == StatusCode::CONFLICT && !stale {
-            (StatusCode::BAD_REQUEST, body)
+        if err.status == StatusCode::CONFLICT && !err.text().contains("changed on disk") {
+            err.with_status(StatusCode::BAD_REQUEST)
         } else {
-            (status, body)
+            err
         }
     })?;
     serde_json::from_str(&output)

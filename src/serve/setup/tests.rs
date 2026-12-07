@@ -35,7 +35,10 @@ printf '{"schema":"swarm.hud.v1","installed":true,"running":true,"app":"/a/Swarm
     }
     std::fs::write(fixture.app.root.parent().unwrap().join("bad"), "").unwrap();
     assert_eq!(
-        hud_read(State(fixture.app.clone())).await.unwrap_err().0,
+        hud_read(State(fixture.app.clone()))
+            .await
+            .unwrap_err()
+            .status,
         StatusCode::BAD_GATEWAY
     );
 }
@@ -60,7 +63,7 @@ async fn setup_routes_run_the_cli_from_the_home_and_refuse_bad_input_first() {
     assert_eq!(plan(None).await.unwrap().0["digest"], "ab12");
     for bad in ["hooks;rm", "skills"] {
         assert_eq!(
-            plan(Some(bad)).await.unwrap_err().0,
+            plan(Some(bad)).await.unwrap_err().status,
             StatusCode::BAD_REQUEST
         );
     }
@@ -76,7 +79,10 @@ async fn setup_routes_run_the_cli_from_the_home_and_refuse_bad_input_first() {
         json!({"only": "skills", "digest": "ab12"}),
         json!({"only": "all", "digest": "ab12"}),
     ] {
-        assert_eq!(write(body).await.unwrap_err().0, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            write(body).await.unwrap_err().status,
+            StatusCode::BAD_REQUEST
+        );
     }
     for body in [
         json!({"only": "hooks,plugin", "digest": "ab12"}),
@@ -100,13 +106,13 @@ async fn setup_routes_run_the_cli_from_the_home_and_refuse_bad_input_first() {
     let stale = write(json!({"only": "hooks", "digest": "dead"}))
         .await
         .unwrap_err();
-    assert_eq!(stale.0, StatusCode::CONFLICT);
+    assert_eq!(stale.status, StatusCode::CONFLICT);
     let failed = write(json!({"only": "hooks", "digest": "beef"}))
         .await
         .unwrap_err();
-    assert_eq!(failed.0, StatusCode::BAD_REQUEST);
+    assert_eq!(failed.status, StatusCode::BAD_REQUEST);
     assert!(
-        failed.1.0["error"]
+        failed.body.0["error"]
             .as_str()
             .unwrap()
             .contains("cannot write")
@@ -114,11 +120,11 @@ async fn setup_routes_run_the_cli_from_the_home_and_refuse_bad_input_first() {
     let raced = write(json!({"only": "hooks", "digest": "cafe"}))
         .await
         .unwrap_err();
-    assert_eq!(raced.0, StatusCode::CONFLICT);
+    assert_eq!(raced.status, StatusCode::CONFLICT);
     let link = write(json!({"only": "plugin", "digest": "f00d"}))
         .await
         .unwrap_err();
-    assert_eq!(link.0, StatusCode::CONFLICT);
+    assert_eq!(link.status, StatusCode::CONFLICT);
 }
 
 #[test]

@@ -52,7 +52,7 @@ pub(super) fn loaded_tree(
     let snapshot = if cache.snapshot.is_object() {
         cache.snapshot.clone()
     } else {
-        snapshot_value(app).map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?
+        snapshot_value(app)?
     };
     let tree = tree::build(&snapshot, &saved.owner);
     saved.state.record_first_sight(&tree);
@@ -79,7 +79,7 @@ pub(super) async fn tree_view(
         "archived" => true,
         _ => return Err(error(StatusCode::BAD_REQUEST, "unknown tree view")),
     };
-    tokio::task::spawn_blocking(move || {
+    blocking(move || {
         let (tree, saved, cache) = loaded_tree(&app)?;
         let now = discovery::now();
         let sections = tree::sections(&tree, &saved.owner, &saved.state, archive, now, &cache);
@@ -137,14 +137,13 @@ pub(super) async fn tree_view(
             "tmuxAvailable": swarm::paths::on_path("tmux"),
         })))
     })
-    .await
-    .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "tree task failed"))?
+    .await?
 }
 
 /// The chats that run on another adapter and have something to show, newest first (ADR 0085).
 /// The `import_chat` choice lists one.
 pub(super) async fn importable_chats(State(app): State<App>) -> Result<Json<Value>, ApiError> {
-    tokio::task::spawn_blocking(move || {
+    blocking(move || {
         let (tree, _, _) = loaded_tree(&app)?;
         let mut chats: Vec<_> = tree.importable.iter().collect();
         chats.sort_by_key(|(_, c)| std::cmp::Reverse(c.last_activity));
@@ -163,14 +162,13 @@ pub(super) async fn importable_chats(State(app): State<App>) -> Result<Json<Valu
             .collect();
         Ok(Json(json!({ "chats": chats })))
     })
-    .await
-    .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "importable task failed"))?
+    .await?
 }
 
 /// The Dock badge of the shell (ADR 0077): the chats that wait, outside archived workspaces, or 0
 /// when the owner turned the badge off.
 pub(super) async fn badge_view(State(app): State<App>) -> Result<Json<Value>, ApiError> {
-    tokio::task::spawn_blocking(move || {
+    blocking(move || {
         let (tree, saved, _) = loaded_tree(&app)?;
         let count = if saved.owner.prefs["notices"]["badge"] == false {
             0
@@ -185,15 +183,14 @@ pub(super) async fn badge_view(State(app): State<App>) -> Result<Json<Value>, Ap
         };
         Ok(Json(json!({ "count": count })))
     })
-    .await
-    .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "badge task failed"))?
+    .await?
 }
 
 pub(super) async fn tabs_view(
     State(app): State<App>,
     Query(query): Query<TabsQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    tokio::task::spawn_blocking(move || {
+    blocking(move || {
         let (tree, saved, cache) = loaded_tree(&app)?;
         let view = tabs::view(
             &tree,
@@ -210,24 +207,13 @@ pub(super) async fn tabs_view(
             "view": view,
         })))
     })
-    .await
-    .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "tabs task failed"))?
+    .await?
 }
 
 pub(super) async fn choice_write(
     State(app): State<App>,
-    body: Result<Json<choices::ChoiceWrite>, JsonRejection>,
+    Body(body): Body<choices::ChoiceWrite>,
 ) -> Result<Json<Value>, ApiError> {
-    let Json(body) = body.map_err(|e| {
-        error(
-            if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
-                StatusCode::PAYLOAD_TOO_LARGE
-            } else {
-                StatusCode::BAD_REQUEST
-            },
-            &e.body_text(),
-        )
-    })?;
     enqueue_action(&app, Action::Choices(body)).await.map(Json)
 }
 

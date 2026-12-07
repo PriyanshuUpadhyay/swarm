@@ -216,7 +216,7 @@ async fn native_follow(
                     let batches = lines.into_iter().map(|line| {
                         work.check().map_err(|_| invalid_transcript())?;
                         let events = line.row_inputs().ok_or_else(invalid_transcript)?;
-                        Ok((line.end_byte, events))
+                        Ok::<_, ApiError>((line.end_byte, events))
                     }).collect::<Result<Vec<_>, _>>()?;
                     Ok((stream, batches))
                 }).await.map_err(|_| std::io::Error::other("transcript follower ended"))?;

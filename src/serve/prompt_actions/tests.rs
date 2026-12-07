@@ -100,7 +100,7 @@ async fn pull_back_route_refuses_agent_queue_and_unsupported_targets_without_up(
             )
             .await
             .unwrap_err()
-            .0,
+            .status,
             StatusCode::CONFLICT
         );
         assert!(action_calls(&fixture).is_empty());
@@ -122,7 +122,7 @@ async fn pull_back_route_refuses_agent_queue_and_unsupported_targets_without_up(
             )
             .await
             .unwrap_err()
-            .0,
+            .status,
             StatusCode::CONFLICT
         );
         assert!(action_calls(&fixture).is_empty());

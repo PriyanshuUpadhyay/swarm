@@ -54,7 +54,7 @@ pub(super) async fn discard_handoff(app: &App, next: &CliCall, session: &str) {
     if let Err(err) = archive_failed_session(app, next, session).await {
         eprintln!(
             "swarm: failed to archive handoff session {session}: {}",
-            shells::api_text(&err)
+            err.text()
         );
     }
 }
@@ -92,7 +92,7 @@ async fn checked_start(app: &App, body: NewChat) -> Result<(Start, Launch), ApiE
     let snapshot_app = app.clone();
     let allowed_cwd = body.cwd.clone();
 
-    let project_of = tokio::task::spawn_blocking(move || {
+    let project_of = blocking(move || {
         let target = chat_target(&snapshot_app, &allowed_cwd, true)?;
 
         if let Some(common) = &target.worktree_only {
@@ -126,8 +126,7 @@ async fn checked_start(app: &App, body: NewChat) -> Result<(Start, Launch), ApiE
             Some(Place::Issue { number }) => Some((target.project, Worktree::Issue { number })),
         })
     })
-    .await
-    .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "cwd check failed"))??;
+    .await??;
 
     let start = Start {
         app: app.clone(),
@@ -235,15 +234,14 @@ async fn open_session(app: &App, cwd: &str) -> Result<String, ApiError> {
     let root = app.root.clone();
     let cwd = cwd.to_owned();
     // Existing-branch starts may resolve to a different folder than the request named.
-    tokio::task::spawn_blocking(move || {
+    blocking(move || {
         let saved = choices_store::load(&root, true).map_err(choice_error)?;
         if saved.owner.archived.contains(&cwd) {
             return Err(read_only_error("chat"));
         }
         Ok(())
     })
-    .await
-    .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "cwd check failed"))??;
+    .await??;
 
     run_cli(app, call.args(&["init"]), None).await?;
     let output = run_cli(app, call.args(&["session", "new", "lane"]), None).await?;
@@ -277,7 +275,7 @@ async fn forget_chat(app: &App, cwd: &str, session: Option<&str>, branch: &str) 
         if let Err(err) = archive_failed_session(app, &call, session).await {
             eprintln!(
                 "swarm: kept the chat worktree {cwd}, because its session {session} stays: {}",
-                shells::api_text(&err)
+                err.text()
             );
             return;
         }
@@ -317,12 +315,10 @@ async fn start_chair(
     let mut warning = None;
     if own_worktree {
         let (root, path, id) = (app.root.clone(), cwd.to_owned(), session.to_owned());
-        let (_, found) = tokio::task::spawn_blocking(move || {
-            swarm::task::record_chat(&root, Path::new(&path), Some(id))
-        })
-        .await
-        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "chat record task failed"))?
-        .map_err(|err| error(StatusCode::INTERNAL_SERVER_ERROR, &err))?;
+        let (_, found) =
+            blocking(move || swarm::task::record_chat(&root, Path::new(&path), Some(id)))
+                .await?
+                .map_err(|err| error(StatusCode::INTERNAL_SERVER_ERROR, &err))?;
         if let Some(found) = &found {
             eprintln!("swarm: chat worktree {cwd}: {found}");
         }

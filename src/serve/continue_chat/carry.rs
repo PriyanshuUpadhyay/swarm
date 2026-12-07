@@ -29,10 +29,15 @@ pub(super) async fn prepare_carry(
             for row in chain {
                 let log = match resolve_link_log(&row) {
                     Ok(log) => log,
-                    Err((StatusCode::NOT_FOUND, _)) if stored_link_path(&row).is_none() => {
+                    Err(err)
+                        if err.status == StatusCode::NOT_FOUND
+                            && stored_link_path(&row).is_none() =>
+                    {
                         continue;
                     }
-                    Err((StatusCode::NOT_FOUND, body)) => return Err((StatusCode::CONFLICT, body)),
+                    Err(err) if err.status == StatusCode::NOT_FOUND => {
+                        return Err(err.with_status(StatusCode::CONFLICT));
+                    }
                     Err(err) => return Err(err),
                 };
 

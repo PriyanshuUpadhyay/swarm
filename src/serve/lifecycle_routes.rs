@@ -46,18 +46,8 @@ pub(super) async fn lifecycle_read(
 pub(super) async fn lifecycle_write(
     State(app): State<App>,
     uri: Uri,
-    body: Result<Json<Value>, JsonRejection>,
+    Body(body): Body<Value>,
 ) -> Result<Json<Value>, ApiError> {
-    let Json(body) = body.map_err(|e| {
-        error(
-            if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
-                e.status()
-            } else {
-                StatusCode::BAD_REQUEST
-            },
-            &e.body_text(),
-        )
-    })?;
     let kind = match uri.path() {
         "/api/workspace/new" => "New",
         "/api/workspace/archive" => "Archive",
@@ -82,8 +72,7 @@ pub(super) fn fresh_lifecycle_tree(
     recheck_projects: bool,
 ) -> Result<(tree::Tree, choices_store::Saved), ApiError> {
     let saved = choices_store::load(&app.root, true).map_err(choice_error)?;
-    let mut snapshot = snapshot_value(app)
-        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
+    let mut snapshot = snapshot_value(app)?;
     let mut discovery = app.tree_cache.lock().unwrap().discovery.clone();
     if recheck_projects {
         discovery.forget_catalog();
@@ -139,7 +128,7 @@ pub(super) async fn workspace_live_targets(
         let call = action_session(app, id)?.args(&["agents", "--json"]);
         let result = run_cli(app, call, None)
             .await
-            .map_err(|e| e.1.0.to_string())
+            .map_err(|e| e.body.0.to_string())
             .and_then(|s| {
                 serde_json::from_str::<Value>(&s)
                     .map_err(|e| e.to_string())
@@ -185,14 +174,7 @@ pub(super) async fn apply_lifecycle_action(
     action: LifecycleAction,
 ) -> Result<(Value, Option<String>), ApiError> {
     let cloned = app.clone();
-    let (tree, saved) = tokio::task::spawn_blocking(move || fresh_lifecycle_tree(&cloned, true))
-        .await
-        .map_err(|_| {
-            error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "lifecycle tree task failed",
-            )
-        })??;
+    let (tree, saved) = blocking(move || fresh_lifecycle_tree(&cloned, true)).await??;
     let target = match &action {
         LifecycleAction::Impact(p) | LifecycleAction::Archive(p) | LifecycleAction::Delete(p) => {
             let (project, workspace) =
@@ -214,16 +196,9 @@ pub(super) async fn apply_lifecycle_action(
                     ));
                 }
                 let path = p.workspace.clone();
-                let blocker =
-                    tokio::task::spawn_blocking(move || lifecycle::removal_blocker(&path))
-                        .await
-                        .map_err(|_| {
-                            error(
-                                StatusCode::INTERNAL_SERVER_ERROR,
-                                "delete inspection failed",
-                            )
-                        })?
-                        .map_err(lifecycle_error)?;
+                let blocker = blocking(move || lifecycle::removal_blocker(&path))
+                    .await?
+                    .map_err(lifecycle_error)?;
                 if let Some(blocker) = blocker {
                     return Err(error(StatusCode::CONFLICT, &blocker));
                 }
@@ -252,11 +227,8 @@ pub(super) async fn apply_lifecycle_action(
         None
     };
     let cloned = app.clone();
-    let result = tokio::task::spawn_blocking(move || {
-        apply_lifecycle(&cloned, action, &tree, &saved, targets.len())
-    })
-    .await
-    .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "lifecycle task failed"))??;
+    let result =
+        blocking(move || apply_lifecycle(&cloned, action, &tree, &saved, targets.len())).await??;
     let setup = setup.filter(|_| result["created"] == true);
     Ok((result, setup))
 }

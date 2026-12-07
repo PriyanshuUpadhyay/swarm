@@ -7,8 +7,7 @@ pub(super) fn apply_choice(app: &App, body: choices::ChoiceWrite) -> Result<Valu
         if cache.snapshot.is_object() {
             cache.snapshot.clone()
         } else {
-            snapshot_value(app)
-                .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?
+            snapshot_value(app)?
         }
     };
 
@@ -101,8 +100,7 @@ fn mark_chat_seen(app: &App, sessions: &[String]) {
 
 pub(super) fn refresh_tree(app: &App) -> Result<Value, ApiError> {
     let saved = choices_store::load(&app.root, false).map_err(choice_error)?;
-    let mut snapshot = snapshot_value(app)
-        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
+    let mut snapshot = snapshot_value(app)?;
     snapshot.as_object_mut().unwrap().remove("version");
     let mut discovery = app.tree_cache.lock().unwrap().discovery.clone();
     discovery.augment(&mut snapshot, &saved.owner, discovery::now());

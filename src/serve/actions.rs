@@ -127,16 +127,8 @@ impl CliCall {
 pub(super) async fn chat_action(
     State(app): State<App>,
     uri: Uri,
-    body: Result<Json<Value>, JsonRejection>,
+    Body(body): Body<Value>,
 ) -> Result<Json<Value>, ApiError> {
-    let Json(body) = body.map_err(|rejection| {
-        let status = if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
-            StatusCode::PAYLOAD_TOO_LARGE
-        } else {
-            StatusCode::BAD_REQUEST
-        };
-        error(status, &rejection.body_text())
-    })?;
     if !body.is_object() {
         return Err(error(StatusCode::BAD_REQUEST, "JSON object required"));
     }
@@ -267,8 +259,7 @@ pub(super) fn start_action_queue(app: &App, mut queue: mpsc::Receiver<ActionJob>
 }
 
 pub(super) fn action_session(app: &Server, session: &str) -> Result<CliCall, ApiError> {
-    let connection = read_connection(&app.root)
-        .map_err(|err| error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()))?;
+    let connection = read_connection(&app.root)?;
     session_call(&connection, session)
 }
 
@@ -279,8 +270,7 @@ fn session_call(connection: &rusqlite::Connection, session: &str) -> Result<CliC
             [session],
             |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
         )
-        .optional()
-        .map_err(|err| error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()))?;
+        .optional()?;
     let (cwd, adapter) = row.ok_or_else(|| error(StatusCode::NOT_FOUND, "unknown session"))?;
     Ok(CliCall {
         args: Vec::new(),
@@ -291,12 +281,10 @@ fn session_call(connection: &rusqlite::Connection, session: &str) -> Result<CliC
 }
 
 pub(super) fn current_source(app: &App, id: &str) -> Result<CliCall, ApiError> {
-    let connection = read_connection(&app.root)
-        .map_err(|err| error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()))?;
+    let connection = read_connection(&app.root)?;
     let call = session_call(&connection, id)?;
 
-    let (archived, continued) = swarm::store::continuation_source_state(&connection, id)
-        .map_err(|err| error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()))?;
+    let (archived, continued) = swarm::store::continuation_source_state(&connection, id)?;
     if archived {
         return Err(error(
             StatusCode::CONFLICT,

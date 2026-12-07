@@ -102,5 +102,5 @@ printf '{"commands":[{"insert":"/clear"}],"note":null}\n'
         }),
     )
     .await;
-    assert_eq!(unknown.unwrap_err().0, StatusCode::NOT_FOUND);
+    assert_eq!(unknown.unwrap_err().status, StatusCode::NOT_FOUND);
 }

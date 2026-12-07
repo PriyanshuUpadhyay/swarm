@@ -173,9 +173,7 @@ pub(super) async fn branch_chat(
     let old = body.session.as_str();
     let call = action_session(&app, old)?;
     let (checking, cwd) = (app.clone(), call.cwd.to_string_lossy().into_owned());
-    tokio::task::spawn_blocking(move || refuse_read_only_workspace(&checking, &cwd, "chat"))
-        .await
-        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "workspace check failed"))??;
+    blocking(move || refuse_read_only_workspace(&checking, &cwd, "chat")).await??;
     let provider: Option<String> = read_connection(&app.root)
         .and_then(|c| {
             c.query_row(
@@ -309,11 +307,8 @@ async fn cut_guarded(
     provider: Provider,
     id: String,
 ) -> Result<CutFile, ApiError> {
-    tokio::task::spawn_blocking(move || {
-        write_cut(&path, offset, provider, &id).map(|file| CutFile(Some(file)))
-    })
-    .await
-    .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "branch task failed"))?
+    blocking(move || write_cut(&path, offset, provider, &id).map(|file| CutFile(Some(file))))
+        .await?
 }
 
 impl Drop for CutFile {
@@ -361,8 +356,7 @@ fn write_cut(
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(&target)
-        .map_err(|err| error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()))?;
+        .open(&target)?;
     file.write_all(cut.as_bytes()).map_err(|err| {
         let _ = std::fs::remove_file(&target);
         error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string())

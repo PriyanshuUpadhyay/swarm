@@ -11,16 +11,16 @@ async fn choices_handler_uses_shared_lane_rejects_stale_and_bumps_version() {
     let version = fixture.app.hub.lock().unwrap().version;
     let body: choices::ChoiceWrite = serde_json::from_value(json!({"revision": first.revision, "op":"rename_workspace", "workspace":workspace, "name":"New title"})).unwrap();
     assert!(Action::Choices(body.clone()).lane().is_none());
-    let reply = choice_write(State(fixture.app.clone()), Ok(Json(body.clone())))
+    let reply = choice_write(State(fixture.app.clone()), Body(body.clone()))
         .await
         .unwrap()
         .0;
     assert!(reply["version"].as_u64().unwrap() > version);
     let bytes = std::fs::read(fixture.app.root.join("choices.json")).unwrap();
-    let stale = choice_write(State(fixture.app.clone()), Ok(Json(body)))
+    let stale = choice_write(State(fixture.app.clone()), Body(body))
         .await
         .unwrap_err();
-    assert_eq!(stale.0, StatusCode::CONFLICT);
+    assert_eq!(stale.status, StatusCode::CONFLICT);
     assert_eq!(
         std::fs::read(fixture.app.root.join("choices.json")).unwrap(),
         bytes
@@ -154,7 +154,7 @@ async fn expand_list_rejects_an_unknown_project_without_a_write() {
     }))
     .unwrap();
     assert!(
-        choice_write(State(fixture.app.clone()), Ok(Json(body)))
+        choice_write(State(fixture.app.clone()), Body(body))
             .await
             .is_err()
     );
@@ -180,7 +180,7 @@ async fn opening_a_chat_marks_its_notice_rows_seen() {
         "revision": saved.revision, "op": "selected_chat", "workspace": workspace, "chat": fixture.session,
     }))
     .unwrap();
-    let _reply = choice_write(State(fixture.app.clone()), Ok(Json(body)))
+    let _reply = choice_write(State(fixture.app.clone()), Body(body))
         .await
         .unwrap();
 

@@ -99,7 +99,7 @@ pub(super) async fn read_row_window(
             .map(|line| {
                 work.check().map_err(|_| invalid_transcript())?;
                 let events = line.row_inputs().ok_or_else(invalid_transcript)?;
-                Ok((line.start_byte, line.end_byte, events))
+                Ok::<_, ApiError>((line.start_byte, line.end_byte, events))
             })
             .collect::<Result<Vec<_>, _>>()?;
         Ok((lines, file, log, format))

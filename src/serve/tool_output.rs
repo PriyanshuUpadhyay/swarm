@@ -183,7 +183,7 @@ pub(super) async fn tool_output(
         },
     )
     .await?;
-    let text = tokio::task::spawn_blocking(move || {
+    let text = blocking(move || {
         let event = events
             .get(index)
             .ok_or_else(|| error(StatusCode::NOT_FOUND, "unknown tool output"))?;
@@ -213,8 +213,7 @@ pub(super) async fn tool_output(
         }
         Ok(Json(body))
     })
-    .await
-    .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "tool output task failed"))??;
+    .await??;
     Ok(text)
 }
 

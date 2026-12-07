@@ -28,7 +28,7 @@ pub(super) async fn panel_read(
     uri: Uri,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, ApiError> {
-    tokio::task::spawn_blocking(move || {
+    blocking(move || {
         let (tree, _) = fresh_lifecycle_tree(&app, false)?;
         let value = serde_json::to_value(query).unwrap();
         if uri.path() == "/api/issues" {
@@ -98,13 +98,7 @@ pub(super) async fn panel_read(
         };
         result.map(Json).map_err(lifecycle_error)
     })
-    .await
-    .map_err(|_| {
-        error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "workspace read task failed",
-        )
-    })?
+    .await?
 }
 
 #[derive(Deserialize)]
@@ -142,7 +136,7 @@ pub(super) async fn workspace_fetch(
     body: Result<Json<ProjectPath>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let Json(query) = body.map_err(|e| error(StatusCode::BAD_REQUEST, &e.body_text()))?;
-    tokio::task::spawn_blocking(move || {
+    blocking(move || {
         let (tree, _) = fresh_lifecycle_tree(&app, false)?;
         let project = lifecycle::project(&tree, &query.project).map_err(lifecycle_error)?;
         lifecycle::checked_path(&app.root, &query.project, true).map_err(lifecycle_error)?;
@@ -152,8 +146,7 @@ pub(super) async fn workspace_fetch(
         lifecycle::check_git(common, &["fetch", "--prune", "origin"]).map_err(lifecycle_error)?;
         Ok(Json(json!({"ok": true})))
     })
-    .await
-    .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "fetch task failed"))?
+    .await?
 }
 
 #[cfg(test)]

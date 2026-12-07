@@ -14,16 +14,14 @@ pub(super) fn action_target(
     } else {
         agent
     };
-    let connection = read_connection(&app.root)
-        .map_err(|err| error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()))?;
+    let connection = read_connection(&app.root)?;
     let exists = connection
         .query_row(
             "SELECT 1 FROM agent WHERE session_id = ?1 AND id = ?2",
             (session, agent),
             |_| Ok(()),
         )
-        .optional()
-        .map_err(|err| error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()))?
+        .optional()?
         .is_some();
     if !exists {
         return Err(error(StatusCode::NOT_FOUND, "unknown session or agent"));
@@ -124,9 +122,7 @@ pub(super) async fn execute_action(app: &App, action: Action) -> Result<Value, A
         }
         Action::Choices(body) => {
             let app = app.clone();
-            return tokio::task::spawn_blocking(move || apply_choice(&app, body))
-                .await
-                .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "choice task failed"))?;
+            return blocking(move || apply_choice(&app, body)).await?;
         }
         Action::Lifecycle(action) => return execute_lifecycle(app, action).await,
         Action::UsageRefresh(provider) => return refresh_usage(app, provider).await,
@@ -140,14 +136,7 @@ pub(super) async fn execute_action(app: &App, action: Action) -> Result<Value, A
         Action::Owner(write) => return run_owner_write(app, write).await,
         Action::RefreshView => {
             let app = app.clone();
-            return tokio::task::spawn_blocking(move || refresh_tree(&app))
-                .await
-                .map_err(|_| {
-                    error(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "tree refresh task failed",
-                    )
-                })?;
+            return blocking(move || refresh_tree(&app)).await?;
         }
         Action::PullBack(body) => return pull_back(app, body).await,
         Action::New(body) => return new_chat(app, body).await,
@@ -174,10 +163,9 @@ pub(super) async fn execute_action(app: &App, action: Action) -> Result<Value, A
             })?;
             sessions.retain(|session| !session["archivedAt"].is_null());
             let app = app.clone();
-            let titles = tokio::task::spawn_blocking(move || {
+            let titles = blocking(move || {
                 let saved = choices_store::load(&app.root, false).map_err(choice_error)?;
-                let mut snapshot = snapshot_value(&app)
-                    .map_err(|err| error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()))?;
+                let mut snapshot = snapshot_value(&app)?;
                 app.tree_cache.lock().unwrap().discovery.augment(
                     &mut snapshot,
                     &saved.owner,
@@ -185,13 +173,7 @@ pub(super) async fn execute_action(app: &App, action: Action) -> Result<Value, A
                 );
                 Ok::<_, ApiError>(archived_titles(&snapshot, &saved.owner))
             })
-            .await
-            .map_err(|_| {
-                error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "archive title task failed",
-                )
-            })??;
+            .await??;
             for session in sessions {
                 if let Some(title) = session["id"].as_str().and_then(|id| titles.get(id)) {
                     session["title"] = json!(title);

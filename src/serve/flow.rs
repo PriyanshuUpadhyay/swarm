@@ -235,7 +235,10 @@ control_codes! {
 }
 
 fn coded_error(status: StatusCode, code: ControlCode, message: &'static str) -> ControlError {
-    ControlError::Reply((status, Json(json!({"error": message, "code": code}))))
+    ControlError::Reply(ApiError {
+        status,
+        body: Json(json!({"error": message, "code": code})),
+    })
 }
 
 fn resolve_error(failure: ResolveError) -> ControlError {

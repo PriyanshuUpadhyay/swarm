@@ -56,7 +56,7 @@ async fn linked_history_pages_across_logs_without_changing_the_leaf_offsets() {
     assert!(older["body"].get(row["id"].as_str().unwrap()).is_some());
     assert!(older["page"]["older_cursor"].is_null());
     assert_eq!(
-        read(Some("foreign:0".into())).await.unwrap_err().0,
+        read(Some("foreign:0".into())).await.unwrap_err().status,
         StatusCode::BAD_REQUEST
     );
 }
@@ -396,7 +396,7 @@ async fn giant_output_stays_small_and_full_output_is_exact() {
         )
         .await
         .unwrap_err()
-        .0,
+        .status,
         StatusCode::NOT_FOUND
     );
 }

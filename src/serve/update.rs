@@ -224,9 +224,7 @@ pub(super) async fn update_write() -> Result<Json<Value>, ApiError> {
         *LATEST.lock().unwrap() = None;
         Ok(Json(json!({"version": version, "hud": pending})))
     });
-    upgrade
-        .await
-        .map_err(|err| error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()))?
+    upgrade.await?
 }
 
 /// Boot the login item out and load it again, so the HUD runs the app that `opt` names now
@@ -239,8 +237,7 @@ async fn hud_restart() -> Result<(), ApiError> {
     });
     tokio::time::timeout(SHORT_WAIT, restarted)
         .await
-        .map_err(|_| error(StatusCode::GATEWAY_TIMEOUT, "timed out"))?
-        .map_err(|err| error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()))?
+        .map_err(|_| error(StatusCode::GATEWAY_TIMEOUT, "timed out"))??
         .map_err(|err| error(StatusCode::BAD_GATEWAY, &err))?;
     Ok(())
 }
@@ -264,32 +261,30 @@ pub(super) async fn update_restart(State(app): State<App>) -> Result<Json<Value>
         )
     })?;
     let running = lock()?;
-    let fail = |err: std::io::Error| error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string());
     let hud = HUD_CHANGED.load(Ordering::SeqCst);
     if hud {
         let restarted = hud_restart().await;
         // One try only: the server is not touched yet, and the next press restarts it alone.
         HUD_CHANGED.store(false, Ordering::SeqCst);
-        restarted.map_err(|(_, body)| {
-            let err = body["error"].as_str().unwrap_or_default();
+        restarted.map_err(|err| {
+            let err = err.text();
             let message = format!(
                 "the HUD did not restart: {err}; press Restart server again to restart only the server"
             );
             error(StatusCode::BAD_GATEWAY, &message)
         })?;
     }
-    let log = owner_log(&app.root.join("ui.log")).map_err(fail)?;
+    let log = owner_log(&app.root.join("ui.log"))?;
     std::process::Command::new(installed_swarm(prefix))
         .args(["ui", "--port", &app.port.to_string()])
         .env("SWARM_HOME", app.root.parent().expect("swarm home"))
         .env(RELOAD_ONLY, "1")
         .stdin(std::process::Stdio::null())
-        .stdout(log.try_clone().map_err(fail)?)
+        .stdout(log.try_clone()?)
         .stderr(log)
         // Its own process group, so it outlives this server, which it stops.
         .process_group(0)
-        .spawn()
-        .map_err(fail)?;
+        .spawn()?;
     // The new server stops this one, so the lock stays held and a second page cannot start a
     // second `swarm ui`. If it never stops this one, `swarm ui` in a terminal does.
     std::mem::forget(running);
@@ -305,7 +300,7 @@ mod tests {
     async fn a_swarm_serve_server_refuses_a_restart() {
         let mut fixture = Fixture::new();
         Arc::get_mut(&mut fixture.app).unwrap().ui = false;
-        let (status, body) = update_restart(State(fixture.app.clone()))
+        let ApiError { status, body } = update_restart(State(fixture.app.clone()))
             .await
             .unwrap_err();
         assert_eq!(status, StatusCode::CONFLICT);

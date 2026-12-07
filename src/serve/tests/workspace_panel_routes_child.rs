@@ -123,7 +123,7 @@ async fn workspace_panel_routes_child() {
             )
             .await
             .unwrap_err()
-            .0,
+            .status,
             StatusCode::FORBIDDEN
         );
     }
@@ -142,5 +142,5 @@ async fn workspace_panel_routes_child() {
     let refs = lifecycle::references(&source).unwrap();
     assert!(refs.branches.contains(&"origin/remote-only".to_string()), "{refs:?}");
     let outside = root.to_string_lossy().into_owned();
-    assert_eq!(fetch(outside).await.unwrap_err().0, StatusCode::FORBIDDEN);
+    assert_eq!(fetch(outside).await.unwrap_err().status, StatusCode::FORBIDDEN);
 }
