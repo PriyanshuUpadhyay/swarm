@@ -74,10 +74,6 @@ impl Adapter {
                 .client
                 .as_ref()
                 .ok_or_else(|| format!("swarm: {} has no client", self.name))?,
-            "run" => self
-                .run_line
-                .as_ref()
-                .ok_or_else(|| format!("swarm: {} has no run", self.name))?,
             _ => return Err(format!("adapter: unknown verb {verb}").into()),
         };
         if let Some(deadline) = self.deadline {
@@ -107,15 +103,6 @@ impl Adapter {
     /// hold the listing up.
     pub fn screen(&self, vars: &[(&str, &str)], timeout: std::time::Duration) -> Option<String> {
         self.read_bounded(self.screen.as_ref()?, vars, timeout).ok()
-    }
-
-    /// The `status` verb's record, or None when the adapter has none, it fails, it takes longer
-    /// than `timeout`, or the agent reported no record.
-    pub fn status(&self, vars: &[(&str, &str)], timeout: std::time::Duration) -> Option<String> {
-        let record = self
-            .read_bounded(self.status.as_ref()?, vars, timeout)
-            .ok()?;
-        Some(record.trim().to_string()).filter(|record| !record.is_empty())
     }
 
     /// The `capture` verb's output under the same limit as `screen`.

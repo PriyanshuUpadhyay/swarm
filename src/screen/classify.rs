@@ -129,7 +129,7 @@ pub fn screen_state(provider: &str, rows: &str) -> Option<ScreenState> {
                 return Some(ScreenState::Working);
             }
             // ponytail: AGY's idle prompt was never captured, so any screen without a spinner or
-            // an approval counts as idle, as Herdr decides; add a prompt pattern from a real capture.
+            // an approval counts as idle; add a prompt pattern from a real capture.
             (!lower.trim().is_empty()).then_some(ScreenState::Idle)
         }
         "pi" => {
@@ -211,42 +211,9 @@ fn codex_failure(lines: &[&str]) -> Option<String> {
     (!later && !message.starts_with("Conversation interrupted")).then(|| message.to_string())
 }
 
-/// What one screen read shows, with a failure's message. `screen` is the adapter's screen verb
-/// output: Herdr's status JSON or the pane's bottom rows. Herdr's status has no failure, so an
-/// idle Codex pane on Herdr also has its text read through `capture` for the error row; when
-/// that read fails, the pane is unknown. A pane with no known provider has no text patterns, so
-/// only Herdr's status reads.
-pub fn read_pane(
-    provider: Option<&str>,
-    screen: &str,
-    capture: impl FnOnce() -> Option<String>,
-) -> Option<(ScreenState, Option<String>)> {
-    let Some(provider) = provider else {
-        return herdr_state(screen).map(|state| (state, None));
-    };
-    if let Some(state) = herdr_state(screen) {
-        // Only Codex shows a failure as an error row; an idle status needs no text otherwise.
-        if state != ScreenState::Idle || provider != "codex" {
-            return Some((state, None));
-        }
-        // A read that fails or runs late proves nothing, so the pane is unknown, not idle.
-        let text = capture()?;
-        return Some(match failure_detail(provider, &text) {
-            Some(detail) => (ScreenState::Error, Some(detail)),
-            None => (state, None),
-        });
-    }
+/// What one screen read shows, with a failure's message.
+pub fn read_pane(provider: Option<&str>, screen: &str) -> Option<(ScreenState, Option<String>)> {
+    let provider = provider?;
     let state = screen_state(provider, screen)?;
     Some((state, failure_detail(provider, screen)))
-}
-
-/// The state of a pane that `herdr agent get` reports, or None for any other output.
-pub fn herdr_state(output: &str) -> Option<ScreenState> {
-    let value: serde_json::Value = serde_json::from_str(output).ok()?;
-    match value["result"]["agent"]["agent_status"].as_str()? {
-        "idle" | "done" => Some(ScreenState::Idle),
-        "working" => Some(ScreenState::Working),
-        "blocked" => Some(ScreenState::Blocked),
-        _ => None,
-    }
 }

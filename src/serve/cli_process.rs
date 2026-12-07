@@ -38,11 +38,8 @@ pub(super) async fn run_cli_with_timeout(
             "TMUX_PANE",
             "SWARM_PTY_PANE",
             "SWARM_PTY_HOST",
-            "SUPERSET_TERMINAL_ID",
-            "REX_BLOCK",
         ]
         .contains(&key.as_ref())
-            || key.starts_with("HERDR_")
             || key.starts_with("CLAUDE_CODE_")
         {
             command.env_remove(name);

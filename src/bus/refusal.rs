@@ -1,33 +1,24 @@
 // Why a caller may not launch, revert, set up, sweep, or use a model.
 
 /// Why a caller may not launch an agent, or None. A pane `swarm launch` made carries its own
-/// agent id, and only the orchestrator starts children; Herdr marks its own agent panes too.
-pub fn launch_refusal(
-    swarm_agent: Option<&str>,
-    herdr_agent_pane: Option<&str>,
-) -> Option<&'static str> {
-    child_agent(swarm_agent, herdr_agent_pane)
+/// agent id, and only the orchestrator starts children.
+pub fn launch_refusal(swarm_agent: Option<&str>) -> Option<&'static str> {
+    child_agent(swarm_agent)
         .then_some("swarm: a child agent cannot launch agents; ask the orchestrator")
 }
 
 /// Why a caller may not revert the owner's managed changes, or None: the same child panes that
 /// may not launch, because a revert removes the guard registration that blocks their own calls.
-pub fn revert_refusal(
-    swarm_agent: Option<&str>,
-    herdr_agent_pane: Option<&str>,
-) -> Option<&'static str> {
-    child_agent(swarm_agent, herdr_agent_pane).then_some(
+pub fn revert_refusal(swarm_agent: Option<&str>) -> Option<&'static str> {
+    child_agent(swarm_agent).then_some(
         "swarm: a child agent cannot revert the owner's managed changes; ask the orchestrator",
     )
 }
 
 /// Why a caller may not apply `swarm setup`, or None: the same child panes, because an apply
 /// writes the owner's launch consent, so a seat left on `ask` could give itself standing consent.
-pub fn setup_refusal(
-    swarm_agent: Option<&str>,
-    herdr_agent_pane: Option<&str>,
-) -> Option<&'static str> {
-    child_agent(swarm_agent, herdr_agent_pane)
+pub fn setup_refusal(swarm_agent: Option<&str>) -> Option<&'static str> {
+    child_agent(swarm_agent)
         .then_some("swarm: a child agent cannot apply swarm setup; ask the orchestrator")
 }
 
@@ -41,8 +32,8 @@ pub fn sweep_refusal(adapter: &str, every: bool) -> Option<&'static str> {
     )
 }
 
-fn child_agent(swarm_agent: Option<&str>, herdr_agent_pane: Option<&str>) -> bool {
-    swarm_agent.is_some_and(|agent| agent != "orchestrator") || herdr_agent_pane == Some("1")
+fn child_agent(swarm_agent: Option<&str>) -> bool {
+    swarm_agent.is_some_and(|agent| agent != "orchestrator")
 }
 
 /// Fable runs as a child only for review and council seats. The router refuses it too; this is
@@ -81,13 +72,4 @@ pub fn model_refusal(
     }
     message.push_str(&format!("\n  - another model: {}", models.join(", ")));
     message
-}
-
-/// Why this session has no spawn path, from the stderr of `herdr status`, or None. A sandbox that
-/// denies the Herdr socket denies every later `herdr` call too, and a wider sandbox would spend a
-/// user approval on a path this session is not meant to use.
-pub fn socket_refusal(herdr_status_stderr: &str) -> Option<&'static str> {
-    herdr_status_stderr.contains("PermissionDenied").then_some(
-        "swarm: this sandbox denies the Herdr socket, so this session has no spawn path; report that and stop, and do not request a wider sandbox",
-    )
 }

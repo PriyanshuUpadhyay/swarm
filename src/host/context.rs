@@ -2,73 +2,29 @@
 
 use std::io::Write;
 
-use super::{
-    APP_CONTEXT, APP_WORKER_CONTEXT, HERDR_CONTEXT, HERDR_WORKER_CONTEXT, REX_CONTEXT,
-    REX_WORKER_CONTEXT, SUPERSET_CONTEXT, SUPERSET_WORKER_CONTEXT,
-};
+use super::{APP_CONTEXT, APP_WORKER_CONTEXT};
 
-/// Whether this process runs in a Herdr pane.
-fn in_herdr(env: impl Fn(&str) -> Option<String>) -> bool {
-    env("HERDR_ENV").as_deref() == Some("1")
-        && env("HERDR_PANE_ID").is_some_and(|pane| !pane.is_empty())
-}
-
-/// Whether this process runs in a Superset terminal.
-fn in_superset(env: impl Fn(&str) -> Option<String>) -> bool {
-    env("SUPERSET_TERMINAL_ID").is_some_and(|terminal| !terminal.is_empty())
-}
-
-/// Whether this process runs in a Rex block. A tmux started from a Rex block copies `REX_BLOCK`
-/// into every one of its panes, naming the outer block, but sets its own `TERM_PROGRAM`.
-pub fn in_rex(env: impl Fn(&str) -> Option<String>) -> bool {
-    env("REX_BLOCK").is_some_and(|block| !block.is_empty())
-        && env("TERM_PROGRAM").as_deref() == Some("rex")
-}
-
-/// The adapter every pane verb uses: `SWARM_ADAPTER` when set, else `herdr` in a Herdr pane, else
-/// `superset` in a Superset terminal, else `rex` in a Rex block, else `tmux`. So a chair in Herdr,
-/// Superset, or Rex reaches its panes with no variable of its own to keep set.
+/// The adapter every pane verb uses: the explicit name, or the owner's tmux.
 pub fn adapter(env: impl Fn(&str) -> Option<String>) -> String {
-    env("SWARM_ADAPTER").unwrap_or_else(|| {
-        if in_herdr(&env) {
-            "herdr".into()
-        } else if in_superset(&env) {
-            "superset".into()
-        } else if in_rex(&env) {
-            "rex".into()
-        } else {
-            "tmux".into()
-        }
-    })
+    env("SWARM_ADAPTER").unwrap_or_else(|| "tmux".into())
 }
 
-/// The contract for this session, or None outside a visible host. `env` reads one variable.
-/// Herdr wins over Superset and the app's tmux host when they match too, because its pane is the
-/// one on screen. An explicit `SWARM_ADAPTER` other than `superset` skips Superset, so a chair that
-/// names tmux or `tmux-swarm` in a Superset terminal gets that host's contract, as `adapter()` does.
-/// Rex follows the same rule after Superset.
+/// The contract for this session, or None outside the app's host. `env` reads one variable.
 pub fn context(provider: &str, env: impl Fn(&str) -> Option<String>) -> Option<String> {
     let set = |name: &str| env(name).is_some_and(|value| !value.is_empty());
     let is_seat = is_worker(&env);
-    let (chair, worker) = if in_herdr(&env) {
-        (HERDR_CONTEXT, HERDR_WORKER_CONTEXT)
-    } else if in_superset(&env) && env("SWARM_ADAPTER").is_none_or(|name| name == "superset") {
-        (SUPERSET_CONTEXT, SUPERSET_WORKER_CONTEXT)
-    } else if in_rex(&env) && env("SWARM_ADAPTER").is_none_or(|name| name == "rex") {
-        (REX_CONTEXT, REX_WORKER_CONTEXT)
-    } else if env("SWARM_ADAPTER").as_deref() == Some("tmux-swarm")
-        && set("SWARM_SESSION_ID")
-        && (set("TMUX_PANE") || set("SWARM_PTY_PANE"))
+    if env("SWARM_ADAPTER").as_deref() != Some("tmux-swarm")
+        || !set("SWARM_SESSION_ID")
+        || !(set("TMUX_PANE") || set("SWARM_PTY_PANE"))
     {
-        (APP_CONTEXT, APP_WORKER_CONTEXT)
-    } else {
         return (provider == "pi").then(|| runtime_context(provider, is_seat));
-    };
-    let mut context = match is_seat {
-        true => worker.to_string(),
-        false => chair.to_string(),
-    };
-    // A Herdr child pane can be a worker with no swarm id; only a swarm seat gets this block.
+    }
+    let mut context = if is_seat {
+        APP_WORKER_CONTEXT
+    } else {
+        APP_CONTEXT
+    }
+    .to_string();
     // `SWARM_ROLE` is no pane variable: the caller reads it from the store.
     if let Some(agent) =
         env("SWARM_AGENT_ID").filter(|agent| !agent.is_empty() && agent != "orchestrator")
@@ -97,7 +53,6 @@ fn runtime_context(provider: &str, is_seat: bool) -> String {
 /// True in a pane an orchestrator spawned: `swarm launch` names every child but the orchestrator.
 pub fn is_worker(env: impl Fn(&str) -> Option<String>) -> bool {
     env("SWARM_PI_NATIVE_CHILD").is_some()
-        || env("HERDR_AGENT_PANE").as_deref() == Some("1")
         || env("SWARM_AGENT_ID").is_some_and(|agent| agent != "orchestrator")
 }
 

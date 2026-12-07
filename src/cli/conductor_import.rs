@@ -157,10 +157,7 @@ pub(crate) fn import(args: &[String]) -> Result<(), Box<dyn std::error::Error>> 
         }
         return Ok(());
     };
-    if let Some(reason) = swarm::bus::setup_refusal(
-        env::var("SWARM_AGENT_ID").ok().as_deref(),
-        env::var("HERDR_AGENT_PANE").ok().as_deref(),
-    ) {
+    if let Some(reason) = swarm::bus::setup_refusal(env::var("SWARM_AGENT_ID").ok().as_deref()) {
         return Err(reason.into());
     }
     if plan.digest() != digest {

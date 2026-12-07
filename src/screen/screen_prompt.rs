@@ -19,11 +19,8 @@ const SCREEN_ROWS: usize = 200;
 pub fn waits_on_owner(provider: Option<&str>, state: Option<&str>, screen: &str) -> bool {
     let reads_box = provider.filter(|provider| super::reads_composer(provider));
     match (state, reads_box) {
-        // Herdr's `screen` verb prints status JSON, which shows no box.
         (Some("blocked" | "done"), Some(provider)) => {
-            super::herdr_state(screen).is_none()
-                && !screen.trim().is_empty()
-                && !input_box_shown(provider, screen)
+            !screen.trim().is_empty() && !input_box_shown(provider, screen)
         }
         (Some("blocked"), None) => true,
         _ => false,

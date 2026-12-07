@@ -29,10 +29,10 @@ fn tmux() -> std::process::Command {
     command.env("LANG", "en_US.UTF-8");
     for (name, _) in std::env::vars_os() {
         let key = name.to_string_lossy();
-        if ["SWARM_", "CLAUDE", "TMUX", "HERDR_"]
+        if ["SWARM_", "CLAUDE", "TMUX"]
             .iter()
             .any(|prefix| key.starts_with(prefix))
-            || ["AI_AGENT", "SUPERSET_TERMINAL_ID", "REX_BLOCK"].contains(&key.as_ref())
+            || key == "AI_AGENT"
         {
             command.env_remove(name);
         }

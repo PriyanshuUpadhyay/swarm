@@ -70,12 +70,19 @@ mod cases {
         let root = std::env::temp_dir().join(format!("swarm-kept-screen-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(root.join("adapters")).unwrap();
         let (list, reads) = (root.join("list"), root.join("reads"));
+        let idle = root.join("idle");
+        std::fs::write(
+            &idle,
+            include_str!("../../../tests/fixtures/screens/claude-idle.txt"),
+        )
+        .unwrap();
         std::fs::write(
             root.join("adapters").join("kept.conf"),
             format!(
-                "self = true\nspawn = true\nring = true\nlist = cat '{}'\nclose = true\ncapture = true\nscreen = echo >> '{}'; printf '{{\"result\":{{\"agent\":{{\"agent_status\":\"idle\"}}}}}}'\n",
+                "self = true\nspawn = true\nring = true\nlist = cat '{}'\nclose = true\ncapture = true\nscreen = echo >> '{}'; cat '{}'\n",
                 list.display(),
-                reads.display()
+                reads.display(),
+                idle.display()
             ),
         )
         .unwrap();
@@ -84,6 +91,7 @@ mod cases {
             swarm::store::create_session(&connection, "lane", &root, None, Some("kept")).unwrap();
         swarm::store::add_agent(&connection, &session, CODER, "code").unwrap();
         swarm::store::set_pane(&connection, &session, CODER, "%1").unwrap();
+        swarm::store::set_provider(&connection, &session, CODER, "claude").unwrap();
         let mut cache = ListingCache::default();
         let mut list_with = |line: String| {
             std::fs::write(&list, line).unwrap();

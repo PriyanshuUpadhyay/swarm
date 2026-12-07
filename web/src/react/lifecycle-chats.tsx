@@ -97,7 +97,7 @@ function ClosedBody({ app }: { app: App }) {
 function ImportDialog({ app }: { app: App }) {
   const open = useLife(app, "imports");
   return (
-    <Frame open={open} onClose={() => app.life.close("imports")} title="Import chats" description="Chats that a CLI started outside the app, in Herdr, tmux or another host. Import one to list it." testid="import-chats">
+    <Frame open={open} onClose={() => app.life.close("imports")} title="Import chats" description="Chats that started outside the app. Import one to list it." testid="import-chats">
       {open && <ImportBody app={app} />}
     </Frame>
   );

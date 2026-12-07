@@ -31,7 +31,7 @@ pub(crate) fn chair_idle(
         )
         .is_none()
             && matches!(
-                swarm::screen::read_pane(provider.as_deref(), &screen, capture),
+                swarm::screen::read_pane(provider.as_deref(), &screen),
                 Some((swarm::screen::ScreenState::Idle, _))
             )
     }))

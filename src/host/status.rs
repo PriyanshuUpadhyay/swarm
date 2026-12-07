@@ -149,36 +149,6 @@ pub fn program_status(body: &str, seen_work: bool) -> Option<HookState> {
     })
 }
 
-/// The state and time of a host record, the adapter `status` verb's output: an OSC 7501 body
-/// with `:at=<unix seconds>`. A record without its time is None, so an old record never reads as
-/// a turn that started after a ring.
-pub fn host_record(body: &str, seen_work: bool) -> Option<(HookState, i64)> {
-    let at = body
-        .split(':')
-        .find_map(|pair| pair.trim().strip_prefix("at="))
-        .filter(|at| !at.is_empty() && at.bytes().all(|b| b.is_ascii_digit()))?
-        .parse()
-        .ok()?;
-    Some((program_status(body, seen_work)?, at))
-}
-
-/// The OSC 7501 report body for a hook state, the inverse of `program_status`, so a terminal that
-/// speaks the protocol shows a hooked agent's state. A report replaces its whole record, so each
-/// one names the provider as `app`. A failure's detail is left out, because it needs base64.
-pub fn program_status_report(provider: &str, state: &HookState) -> Option<String> {
-    let body = match (state.state, state.kind) {
-        ("working", _) => "state=working".to_string(),
-        ("blocked", Some(kind)) => format!("state=blocked:kind={kind}"),
-        ("blocked", None) => "state=blocked".to_string(),
-        // Idle after work is the protocol's cancelled turn, so a stop reads back as the owner's.
-        ("done", _) if state.stopped_by_owner => "state=idle".to_string(),
-        ("done", _) => "state=done".to_string(),
-        ("error", _) => "state=error".to_string(),
-        _ => return None,
-    };
-    Some(format!("{body}:app={provider}"))
-}
-
 /// Standard or URL-safe base64 with optional padding, decoded as UTF-8.
 pub(crate) fn base64_text(text: &str) -> Option<String> {
     let text = text.trim_end_matches('=');

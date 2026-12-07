@@ -3,23 +3,6 @@
 use super::*;
 
 #[test]
-fn a_host_record_needs_its_time() {
-    let record = |body| host_record(body, true).map(|(s, at)| (s.state, s.kind, at));
-    assert_eq!(
-        record("state=working:at=1792408632"),
-        Some(("working", None, 1792408632))
-    );
-    assert_eq!(
-        record("state=blocked:kind=permission:at=5"),
-        Some(("blocked", Some("permission"), 5))
-    );
-    assert_eq!(record("state=working"), None);
-    assert_eq!(record("state=working:at=soon"), None);
-    assert_eq!(record("state=working:at=-5"), None);
-    assert_eq!(record("state=working:id=build:at=5"), None);
-}
-
-#[test]
 fn program_status_maps_the_root_record() {
     let state = |body: &str, seen_work: bool| {
         program_status(body, seen_work).map(|s| (s.state, s.kind, s.detail))
@@ -57,51 +40,6 @@ fn program_status_maps_the_root_record() {
     );
     // A malformed pair is skipped and the rest still counts.
     assert_eq!(state("junk:state=done", true), Some(("done", None, None)));
-}
-
-#[test]
-fn a_hook_state_report_reads_back_as_the_same_state() {
-    let report = |state: &'static str, kind: Option<&'static str>| {
-        let hook = HookState {
-            state,
-            detail: None,
-            kind,
-            reply: None,
-            stopped_by_owner: false,
-        };
-        program_status_report("claude", &hook)
-    };
-    assert_eq!(
-        report("blocked", Some("permission")).as_deref(),
-        Some("state=blocked:kind=permission:app=claude")
-    );
-    assert_eq!(report("idle", None), None);
-    for (state, kind) in [
-        ("working", None),
-        ("blocked", Some("permission")),
-        ("blocked", Some("question")),
-        ("blocked", None),
-        ("done", None),
-        ("error", None),
-    ] {
-        let body = report(state, kind).unwrap();
-        let back = program_status(&body, true).unwrap();
-        assert_eq!((back.state, back.kind), (state, kind), "{body}");
-    }
-
-    // A turn that the owner stopped reads back as stopped, so its echo posts no done notice.
-    let stopped = HookState {
-        state: "done",
-        detail: None,
-        kind: None,
-        reply: None,
-        stopped_by_owner: true,
-    };
-    let body = program_status_report("codex", &stopped).unwrap();
-    assert!(
-        program_status(&body, true).unwrap().stopped_by_owner,
-        "{body}"
-    );
 }
 
 #[test]

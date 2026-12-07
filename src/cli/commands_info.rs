@@ -175,18 +175,6 @@ pub(crate) fn commands_info(args: &[String]) -> Result<Option<()>, Box<dyn std::
     {
         return notices_command(rest).map(Some);
     }
-    if let [cmd] = args
-        && cmd == "herdr-split"
-    {
-        let orchestrator = env_var("HERDR_PANE_ID")?;
-        let cwd = env::current_dir()?;
-        println!(
-            "{}",
-            swarm::herdr::split(&orchestrator, &cwd.to_string_lossy(), |name| env::var(name)
-                .ok())?
-        );
-        return Ok(Some(()));
-    }
     if let [cmd, flag, provider] = args
         && cmd == "host-context"
         && flag == "--provider"

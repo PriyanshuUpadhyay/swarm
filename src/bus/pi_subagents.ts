@@ -123,7 +123,7 @@ function selectedModel(model: string | undefined, ctx: ExtensionContext) {
 }
 
 export function registerSubagents(pi: ExtensionAPI) {
-  if (process.env.SWARM_AGENT_ID !== "orchestrator" || process.env.HERDR_AGENT_PANE === "1") return;
+  if (process.env.SWARM_AGENT_ID !== "orchestrator") return;
   const active = new Set<Child>();
   let closing = false;
   let cancelEpoch = 0;

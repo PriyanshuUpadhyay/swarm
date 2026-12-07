@@ -419,19 +419,7 @@ fn account_budget_starts_after_the_slow_steps_before_it() {
             ],
         )
     };
-    // Each slow step takes longer than the 0.6 s budget, so a budget that started first runs out.
-    let (home, session, cwd) = account_launch_fixture("personal-herdr-budget");
-    let adapter = std::fs::read(home.join(".swarm/adapters/fake.conf")).unwrap();
-    std::fs::write(home.join(".swarm/adapters/herdr.conf"), adapter).unwrap();
-    tool(
-        &home,
-        "herdr",
-        "test \"$*\" = status || exit 8; /bin/sleep 0.7",
-    );
-    let output = launch(&home, &session, &cwd, "herdr");
-    assert!(output.status.success(), "{}", stderr(&output));
-    assert!(stderr(&output).contains("account work"));
-
+    // A store wait longer than the pick budget must not consume that budget.
     let (home, session, cwd) = account_launch_fixture("spare-store-budget");
     let connection = rusqlite::Connection::open(home.join(".swarm/swarm.db")).unwrap();
     connection

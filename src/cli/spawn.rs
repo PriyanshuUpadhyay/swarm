@@ -80,7 +80,7 @@ pub(crate) fn register_spawned_pane(
         swarm::store::set_provider(connection, session_id, agent_id, provider)?;
     }
     // The launch line is written only after the insert above refused no live id, so a duplicate
-    // spawn leaves the live seat's script alone. A host with `run` makes it the pane's program.
+    // spawn leaves the live seat's script alone.
     let text = match line() {
         Ok(text) => text,
         Err(error) => {
@@ -90,13 +90,7 @@ pub(crate) fn register_spawned_pane(
             return Err(error);
         }
     };
-    let runs = text.is_some() && adapter.run_line.is_some();
-    let mut vars = vars.to_vec();
-    if let Some(text) = text.as_deref().filter(|_| runs) {
-        vars.push(("command", text));
-    }
-    let verb = if runs { "run" } else { "spawn" };
-    let pane = match adapter.run(verb, &vars) {
+    let pane = match adapter.run("spawn", vars) {
         Ok(pane) => pane,
         Err(error) => {
             if !ended {
@@ -109,8 +103,7 @@ pub(crate) fn register_spawned_pane(
     if let Some(launch) = launch {
         swarm::store::set_launch_metadata(connection, session_id, agent_id, role, launch)?;
     }
-    let ring = text.filter(|_| !runs);
-    Ok((pane, ring))
+    Ok((pane, text))
 }
 
 pub(crate) fn list_models(
@@ -255,9 +248,6 @@ pub(crate) fn spawn_agent(
     let session = session_id.to_string();
     let home = swarm::paths::home()?;
     let current_adapter = adapter_name();
-    // A host that stacks seats anchors on these, so a seat never lands beside another
-    // session's seats on the same server.
-    let panes = session_seat_panes(connection, &session_id)?;
     // ADR 0131: a chair of the app's adapter runs on a headless host of its own, so its chat
     // needs no tmux, unless the owner chose tmux.
     let pty_host =
@@ -271,7 +261,6 @@ pub(crate) fn spawn_agent(
         ("agent_id", agent_id),
         ("home", home.as_str()),
         ("adapter", current_adapter.as_str()),
-        ("panes", panes.as_str()),
     ];
     if let Some(socket) = &pty_host {
         vars.push(("pty_host", socket));
@@ -365,19 +354,6 @@ pub(crate) fn spawn_agent(
         eprintln!("model {model}");
     }
     Ok(())
-}
-
-pub(crate) fn session_seat_panes(
-    connection: &rusqlite::Connection,
-    session: &str,
-) -> Result<String, Box<dyn std::error::Error>> {
-    Ok(
-        swarm::store::live_children(connection, session, "orchestrator")?
-            .into_iter()
-            .map(|(_, pane)| pane)
-            .collect::<Vec<_>>()
-            .join(" "),
-    )
 }
 
 #[path = "spawn/run_files.rs"]

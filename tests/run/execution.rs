@@ -32,7 +32,6 @@ fi"#,
     cli_args.extend(args);
     let mut child = command(&home, &cli_args)
         .env("SWARM_AGENT_ID", "worker")
-        .env("HERDR_AGENT_PANE", "1")
         .env("CLAUDE_CONFIG_DIR", "/wrong")
         .env("CLAUDE_SECURESTORAGE_CONFIG_DIR", "/wrong-store")
         .env("AGENT_PROFILE_LABEL", "wrong")

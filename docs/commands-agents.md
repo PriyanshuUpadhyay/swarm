@@ -13,7 +13,7 @@ The caller rules are in [commands.md](commands.md).
 | `type <id>` | session | Read text from stdin and type it into a live agent pane. A closed pane causes an error before any input is sent. |
 | `interrupt <id>` | session | Send the adapter interrupt action to the agent pane. |
 | `attach <id>` | session | Attach to the agent pane when the adapter supports it. |
-| `focus <session_id> <agent_id>` | any | Focus the stored agent pane, retry the chair once if needed, and raise the host app. Exit 1 with `swarm: pane closed` if both panes fail. Herdr, Rex, and tmux support focus; tmux-swarm opens Swarm.app on the chat (ADR 0102); Superset reports `has no focus`. |
+| `focus <session_id> <agent_id>` | any | Focus the stored agent pane, retry the chair once if needed, and raise the host app. Exit 1 with `swarm: pane closed` if both panes fail. Plain tmux focuses the pane. The app adapter opens Swarm.app on the chat (ADR 0102). |
 | `close [--now] <id>...` | session | Send each child a `wrap-up` message, wait up to 120 s for its `finish`, write each reply that has every wrap-up heading to `runs/<session>/<id>.summary.md` and print that path; the same id twice gets one ask, then close each pane and forget it. A child with no reply in time leaves its screen in `runs/<session>/<id>.log` and a note to the orchestrator. `--now` skips the wrap-up. Each closed seat's live board claims are released. The app always closes with `--now` (ADR 0108). |
 | `send <recipient> <kind>` | agent | Store stdin as a message, ring the recipient, print the seq. The ring waits, up to 30 s, for the recipient's turn-start hook, its host record, or a working screen, and presses Enter again while a Claude or Codex input box still holds it. With no proof it warns on stderr and still exits 0 (ADR 0041). |
 | `finish` | agent | Send stdin as a `summary` to the orchestrator, print the seq. While the agent owes a wrap-up, it refuses a body without the lines `## Done`, `## Why`, `## Decisions`, `## Next steps`, and `## Open questions`. In a project, an agent with no board post in this session also gets one stderr line that asks it to post what the next run needs. |
@@ -26,23 +26,9 @@ The caller rules are in [commands.md](commands.md).
 | `board read [B-n] [--work <key>] [--kind <kind>] [--all] [--json]` | any | Print the board: a header with the newest `B-n`, the open asks, live claims, parked decisions, and current findings, each marked stale when a source file changed. `B-n` prints one post, its body between fixed marks, and its replies. `--work <key>` also prints the key's claim: its holder and time left, released, or lease ended. A worker does not get the checker's posts, except one sent to it and an answer to its own ask, nor the posts of a checker in another session whose pane is still open. A checker reads only `B-n`; a list or `--json` is refused to it. With no identity it reads the board of the current folder. |
 | `board relink <old-project-id>` | orchestrator | Copy a moved repo's board into the session folder's empty board. |
 
-The Herdr adapter's spawn verb runs `swarm herdr-split` through `$SWARM_EXE`, the path of the binary
-that runs the verb, so `swarm serve` finds it even with a short `PATH`. A disk adapter's spawn verb must pass
-`SWARM_HOME` and `SWARM_SESSION_ID` to the pane, because the Codex and AGY state hooks find the
-pane's own swarm through them (ADR 0034). The spawn verb also gets `SWARM_PANES`, this session's
-seat panes joined by spaces, so a host that stacks seats anchors only on its own session's panes.
-An adapter may also have a `run` verb. It gets the spawn variables and `SWARM_COMMAND`, the launch
-line with its `swarm exited`, opens a pane that runs that line as its program, and prints the pane
-id. With `run`, `launch` and `spawn` do not ring the line into a shell. The Rex adapter keeps such a
-block open after the line ends, and its `list` verb leaves the ended block out. A deployed file
-that changes `spawn` or `list` turns off the shipped `run` unless it names its own `run`. Do not put
-`run` in a deployed file that an older binary may read, because an older binary refuses a file with
-an unknown verb.
-An adapter may also have a `status` verb, under the same rule. It prints the root program-status
-record of the agent in `SWARM_PANE` as one OSC 7501 body with `:at=<unix seconds>`, the record's own
-time, or nothing. A pi agent's state then comes from that record as `state_source` `host`, the
-second source after hooks (ADR 0070), and a ring to an AGY agent first waits, up to 15 s, for AGY
-to report a record. Rex reads the record from the agent's own reports.
+A disk adapter's spawn verb must pass `SWARM_HOME` and `SWARM_SESSION_ID` to the pane, so provider
+hooks find the pane's own swarm (ADR 0034). Swarm starts the command in the pane after spawn.
+The app's adapter sends OSC 7501 records to `swarm status-feed` to store state from the pane.
 A `list` line may end with `activity=<unix seconds>`, the last time the pane's window printed, as
 the tmux adapters do. The app's listing then reads that pane's screen again only after new output,
 or 10 s after its last read. A `list` that fails waits 30 s before the app runs it again.

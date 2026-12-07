@@ -1,5 +1,6 @@
 //! CLI ring.
 
+#[cfg(test)]
 use super::*;
 
 pub(crate) const RERING_UNSEEN_AFTER_SECS: i64 = 60;
@@ -37,9 +38,6 @@ thread_local! {
 /// over a second to run under load, so tests allow longer.
 pub(crate) const PANE_READ_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(if cfg!(test) { 10 } else { 1 });
-/// How long a read of a pi agent's host record may take.
-const HOST_RECORD_TIMEOUT: std::time::Duration =
-    std::time::Duration::from_millis(if cfg!(test) { 10_000 } else { 300 });
 /// How often a ring reads the pane and the store for its proof.
 pub(crate) const RING_POLL: std::time::Duration = std::time::Duration::from_millis(500);
 /// Now in unix seconds, the unit of `rung_at` and `state_at`.
@@ -62,7 +60,7 @@ pub(crate) enum Delivery {
     Seen,
     /// No proof came before the ring's deadline.
     Unconfirmed,
-    /// No proof can come: the pane's CLI is unknown and its screen is no Herdr status.
+    /// No proof can come: the pane's CLI is unknown.
     Unchecked,
     /// Nothing was typed, because the recipient waits on a question. It is not stored: the ring
     /// is undone, and a later pass rings again once the question is gone.
@@ -135,7 +133,6 @@ pub(crate) fn ring_pane(
             Some(provider) if swarm::screen::reads_composer(provider) => {
                 let _ = wait_for_input_box(provider, &read);
             }
-            Some("agy") if adapter.status.is_some() => wait_for_record(&adapter, pane),
             _ => {}
         }
     }
@@ -155,7 +152,6 @@ pub(crate) fn ring_pane(
                 enters += 1;
             }
         } else {
-            refresh_host(connection, &adapter, session_id, agent_id, provider, pane);
             match ring_proof(
                 connection,
                 session_id,
@@ -217,57 +213,6 @@ fn waits_on_question(
     )
 }
 
-/// Wait until the agent in `pane` reports a program-status record, for at most
-/// `RING_READY_TIMEOUT`. AGY draws no input box that swarm reads, and it reports `idle` once it
-/// takes input, or `blocked` while a dialog, such as folder trust, waits.
-pub(crate) fn wait_for_record(adapter: &swarm::adapter::Adapter, pane: &str) {
-    let ready = std::time::Instant::now() + RING_READY_TIMEOUT;
-    while std::time::Instant::now() < ready {
-        if adapter
-            .status(&[("pane", pane)], PANE_READ_TIMEOUT)
-            .is_some()
-        {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(200));
-    }
-}
-
-/// A pi agent's host record and its time from the adapter's `status` verb (ADR 0070: hooks first,
-/// host records second). Other providers have hooks, so they get None.
-pub(crate) fn host_record_of(
-    adapter: &swarm::adapter::Adapter,
-    provider: Option<&str>,
-    pane: &str,
-    seen_work: bool,
-) -> Option<(swarm::host::HookState, i64)> {
-    if provider != Some("pi") {
-        return None;
-    }
-    let body = adapter.status(&[("pane", pane)], HOST_RECORD_TIMEOUT)?;
-    // A time ahead of this clock would prove every later ring, so such a record is no record.
-    swarm::host::host_record(&body, seen_work)
-        .filter(|(_, at)| unix_now().is_ok_and(|now| *at <= now))
-}
-
-/// Stores a pi agent's host record, so `ring_proof` reads a turn that the record shows. A failed
-/// read or write proves nothing either way, so the next pass reads again.
-pub(crate) fn refresh_host(
-    connection: &rusqlite::Connection,
-    adapter: &swarm::adapter::Adapter,
-    session_id: &str,
-    agent_id: &str,
-    provider: Option<&str>,
-    pane: &str,
-) {
-    let Some((record, at)) = host_record_of(adapter, provider, pane, false) else {
-        return;
-    };
-    if let Err(error) = store_state(connection, session_id, agent_id, &record, "host", at) {
-        eprintln!("swarm: host record not stored: {error}");
-    }
-}
-
 /// Wait until `provider`'s CLI draws its input box, for at most `RING_READY_TIMEOUT`. A question on
 /// screen, such as a folder trust prompt, also ends the wait. True when the first read ends it, so
 /// the CLI was not starting.
@@ -313,16 +258,14 @@ pub(crate) fn ring_proof(
     screen: Option<&str>,
     rung_at: i64,
 ) -> Result<Option<Delivery>, Box<dyn std::error::Error>> {
-    if provider.is_none()
-        && screen.is_some_and(|screen| swarm::screen::herdr_state(screen).is_none())
-    {
+    if provider.is_none() && screen.is_some() {
         return Ok(Some(Delivery::Unchecked));
     }
     if swarm::store::turn_started(connection, session_id, agent_id, rung_at)? {
         return Ok(Some(Delivery::Hook));
     }
     if let Some((swarm::screen::ScreenState::Working | swarm::screen::ScreenState::Blocked, _)) =
-        swarm::screen::read_pane(provider, screen.unwrap_or(rows), || Some(rows.to_string()))
+        swarm::screen::read_pane(provider, screen.unwrap_or(rows))
     {
         return Ok(Some(Delivery::Screen));
     }
