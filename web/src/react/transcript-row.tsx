@@ -259,15 +259,16 @@ function RowBody(ctx: Ctx) {
             <pre className="plain">{row.output?.text ?? row.text}</pre>
           </Disclosure>
         );
-    // falls through
+      break;
     default:
-      return (
-        <div className="grid gap-0.5">
-          {label}
-          <div className="whitespace-pre-wrap text-muted-foreground">{row.text}</div>
-        </div>
-      );
+      break;
   }
+  return (
+    <div className="grid gap-0.5">
+      {label}
+      <div className="whitespace-pre-wrap text-muted-foreground">{row.text}</div>
+    </div>
+  );
 }
 
 /** A row with only text: its own preview, so Show full output still works without a server id. */

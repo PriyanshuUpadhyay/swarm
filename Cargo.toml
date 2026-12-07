@@ -27,3 +27,13 @@ vt100 = "0.16"
 [features]
 # `swarm serve`, the local HTTP server for the web UI. Off by default, so hook calls keep a small CLI.
 serve = ["dep:axum", "dep:tokio", "dep:tokio-stream", "dep:portable-pty", "dep:paperclip-flow"]
+
+# The lint gate for simple, strictly typed code. A lint is set here once it has no hits in the
+# crate. Until then, a module that has been rewritten turns it on with its own #![deny(...)].
+[lints.rust]
+unused_must_use = "deny"
+unfulfilled_lint_expectations = "deny"
+
+[lints.clippy]
+# Each suppression is a reasoned #[expect], so a stale one fails the build.
+allow_attributes_without_reason = "deny"

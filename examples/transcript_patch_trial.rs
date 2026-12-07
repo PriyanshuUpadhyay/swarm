@@ -1,9 +1,13 @@
-// The example includes the whole module but calls only part of it.
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "The example includes the whole module but calls only part of it."
+)]
 #[path = "../src/view/transcript/display_comments.rs"]
 mod display_comments;
-// The example includes the whole module but calls only part of it.
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "The example includes the whole module but calls only part of it."
+)]
 #[path = "../src/view/transcript/display_patch.rs"]
 mod display_patch;
 

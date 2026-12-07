@@ -30,8 +30,6 @@ fn pulled(owner: &[&str], popped: &[&str]) -> PullBack {
 }
 
 /// What the composer queue holds after its log is replayed, one row per operation.
-// One push per row, so a blank line can separate the rows.
-#[allow(clippy::vec_init_then_push)]
 #[test]
 fn replaying_the_queue_log_leaves_the_owners_pending_text() {
     let mut rows: Vec<(Vec<Value>, Vec<&str>)> = Vec::new();
@@ -97,8 +95,10 @@ fn replaying_the_queue_log_leaves_the_owners_pending_text() {
 
 /// The pull-back decision for the owner's text, one row per log, with the Backspace presses a
 /// decision needs to clear the box.
-// One push per row, so a blank line can separate the rows.
-#[allow(clippy::vec_init_then_push)]
+#[expect(
+    clippy::vec_init_then_push,
+    reason = "One push per row, so a blank line can separate the rows."
+)]
 #[test]
 fn a_pull_back_decision_follows_the_queue_log() {
     let notification = "<task-notification>a\nb";

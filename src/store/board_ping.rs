@@ -10,7 +10,10 @@ pub const BOARD_SENDER: &str = "board";
 /// Stores the messages that post B-n rings. The text is fixed words, agent ids, and the post id,
 /// never agent text, so a ping cannot carry an instruction. Board rows skip the talk-mode route,
 /// because the refusals above already gate them.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "A context struct is to replace these parameters."
+)]
 pub(super) fn board_pings(
     tx: &Connection,
     root: &Path,

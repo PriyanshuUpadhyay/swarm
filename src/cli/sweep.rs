@@ -106,7 +106,10 @@ pub(crate) fn chair_lost(chair: &str, seq: i64) -> String {
 /// Send `subject`'s report `kind` to the chair, once: the trigger `message_report` refuses a
 /// second one. Returns whether this call stored it. A failed send only warns, so the pass that
 /// found the report goes on, and the next pass finds the report again.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "A context struct is to replace these parameters."
+)]
 pub(crate) fn report(
     connection: &mut rusqlite::Connection,
     root: &std::path::Path,

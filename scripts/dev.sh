@@ -70,13 +70,14 @@ step() {
         ' ;;
         kit) run "$1" sh scripts/kit-checks.sh ;;
         web-typecheck) run "$1" pnpm --dir web typecheck ;;
+        web-lint) run "$1" pnpm --dir web lint ;;
         web-test) run "$1" pnpm --dir web test ;;
         e2e) run "$1" pnpm --dir web e2e:required ;;
-        *) die "unknown step $1; steps: web-install web-build cargo-build fmt clippy clippy-serve test test-serve test-flow kit web-typecheck web-test e2e" ;;
+        *) die "unknown step $1; steps: web-install web-build cargo-build fmt clippy clippy-serve test test-serve test-flow kit web-typecheck web-lint web-test e2e" ;;
     esac
 }
 build_steps='web-install web-build cargo-build'
-check_steps='fmt clippy clippy-serve test test-serve test-flow kit web-typecheck web-test'
+check_steps='fmt clippy clippy-serve test test-serve test-flow kit web-typecheck web-lint web-test'
 
 doctor() {
     ok() { printf 'ok    %s\n' "$*"; }

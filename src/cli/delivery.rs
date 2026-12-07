@@ -4,7 +4,10 @@ use super::*;
 
 /// Refuse a sender or recipient that is not an agent in the session, and a recipient without a
 /// pane, then store the message and ring it. The bell is a hint (R9), so a ring failure only warns.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "A context struct is to replace these parameters."
+)]
 pub(crate) fn deliver(
     connection: &mut rusqlite::Connection,
     root: &std::path::Path,
@@ -29,7 +32,10 @@ pub(crate) fn deliver(
 }
 
 /// `deliver`, with the ring's proof wait chosen by the caller.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "A context struct is to replace these parameters."
+)]
 pub(crate) fn deliver_with(
     connection: &mut rusqlite::Connection,
     root: &std::path::Path,
@@ -72,7 +78,10 @@ pub(crate) fn deliver_with(
 }
 
 /// Rings a stored message unless the recipient already has a rung unread one.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "A context struct is to replace these parameters."
+)]
 pub(crate) fn ring_stored(
     connection: &rusqlite::Connection,
     root: &std::path::Path,

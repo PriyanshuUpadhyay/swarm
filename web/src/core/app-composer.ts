@@ -94,6 +94,7 @@ export class AppComposer {
         const mirrorBefore = typeof draft.mirrorBefore === "string" || draft.mirrorBefore === null ? draft.mirrorBefore : undefined;
         return { from: draft.from, text: draft.text, picks: validPicks(draft.text, draft.picks), mirrorBefore };
       }
+      return undefined;
     } catch { return undefined; }
   }
 

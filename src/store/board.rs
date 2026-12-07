@@ -120,7 +120,6 @@ pub(super) fn kind_of(
     .ok_or_else(|| format!("swarm: no post B-{n} on this board").into())
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn post(
     connection: &mut Connection,
     root: &Path,

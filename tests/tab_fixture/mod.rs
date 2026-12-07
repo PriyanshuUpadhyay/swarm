@@ -1,4 +1,7 @@
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "Each test binary uses only some of these helpers."
+)]
 use swarm::view::tabs::{TabGroup, TabStrip};
 
 pub fn strip(open: &[&str]) -> TabStrip {

@@ -310,7 +310,14 @@ fn stop_run_error(failure: StopRunError) -> ControlError {
 }
 
 fn flow_clock(
-    #[cfg_attr(not(test), allow(unused_variables))] app: &App,
+    #[cfg_attr(
+        not(test),
+        expect(
+            unused_variables,
+            reason = "Only tests read a fixed Flow clock from the app."
+        )
+    )]
+    app: &App,
 ) -> Result<Clock, ApiError> {
     #[cfg(test)]
     if let Some(clock) = app.flow_clock {

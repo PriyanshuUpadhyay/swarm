@@ -47,7 +47,10 @@ pub(crate) fn add_agent(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "A context struct is to replace these parameters."
+)]
 pub(crate) fn register_spawned_pane(
     connection: &rusqlite::Connection,
     adapter: &swarm::adapter::Adapter,

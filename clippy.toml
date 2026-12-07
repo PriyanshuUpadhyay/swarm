@@ -1,0 +1,9 @@
+# Thresholds for the size and shape lints that the [lints] table in Cargo.toml and the
+# module-level #![deny(...)] attributes turn on.
+cognitive-complexity-threshold = 15
+too-many-lines-threshold = 100
+too-many-arguments-threshold = 7
+max-fn-params-bools = 2
+max-struct-bools = 3
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true

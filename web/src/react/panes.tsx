@@ -58,7 +58,10 @@ export function PaneStrip({ app }: { app: App }) {
   const layout = () => {
     const el = scroller.current;
     if (!el) return;
-    if (!hasPanes) return el.style.removeProperty("--chat-w");
+    if (!hasPanes) {
+      el.style.removeProperty("--chat-w");
+      return;
+    }
     el.style.setProperty("--chat-w", `${chatNow() - GRIP}px`);
     el.style.setProperty("--col-w", `${columnWidth(main(), widths.current.column) - GRIP}px`);
   };

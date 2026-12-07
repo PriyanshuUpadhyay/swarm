@@ -12,7 +12,10 @@ use super::*;
 /// An agent's own `done` does not replace its own `error`: a turn that an API error ends
 /// (Claude `StopFailure`) is followed about 60 s later by Claude's `idle_prompt`, and in Rex by
 /// an `idle` report, which would hide the failure. The next turn starts with `working`.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "A context struct is to replace these parameters."
+)]
 pub fn set_state(
     connection: &Connection,
     session_id: &str,

@@ -339,7 +339,10 @@ pub(crate) fn ring_proof(
 /// chair's own failed ring is still left to the sweep line. A result that this call did not store,
 /// because the write failed or another pass stored first, is None too, so only the pass that
 /// stores a ring's result reports it.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "A context struct is to replace these parameters."
+)]
 pub(crate) fn ring_and_record(
     connection: &rusqlite::Connection,
     root: &std::path::Path,
