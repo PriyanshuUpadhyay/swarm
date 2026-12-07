@@ -27,6 +27,10 @@ def test_research_plan_page():
                  '<div class="chips"><code>Twilio verified caller ID non-Twilio number</code><code>Twilio caller ID per subaccount</code></div>',
                  '<summary>How it runs (for the agent)</summary>', '<div class="chart">flowchart TD'):
         assert part in page, part
+    # What the owner judges comes first; the steps show as one line each, and the plumbing sits in the fold.
+    order = ['id="what-you-will-get"', 'id="the-work-drawn"', 'id="steps-in-short"', "<summary>How it runs", 'id="skill-blocks"']
+    assert [page.index(o) for o in order] == sorted(page.index(o) for o in order), [page.index(o) for o in order]
+    assert "<li>Trace the field in our code</li>" in page, page
     # The approved brief goes into its step file, word for word, without its Step line.
     run = subprocess.run([sys.executable, "-I", STEP_RUN, "start", folder / "run", folder / "plan.md"], capture_output=True, text=True)
     assert run.returncode == 0, run.stderr

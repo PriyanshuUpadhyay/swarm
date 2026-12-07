@@ -254,9 +254,19 @@ def render(text, rows, ledger):
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()  # start_plan.py binds the approved page to this plan.md
     blocks = skill_blocks(rows, ledger)
     old = re.compile(r"^## Blocks considered\n\s*(?:\|.*\n?)+", re.M)  # a plan in the older layout
-    text = (old.sub(lambda _: blocks, text, count=1) if old.search(text)
-            else text.replace("\n## Done when\n", f"\n{blocks}\n## Done when\n", 1) if "\n## Done when\n" in text
-            else f"{text}\n{blocks}")
+    fold = "\n<details>\n<summary>How it runs (for the agent)</summary>\n"
+    if old.search(text):
+        text = old.sub(lambda _: blocks, text, count=1)
+    elif fold in text and "\n</details>" in text[text.index(fold):]:
+        # The skill blocks are plumbing, so they go in the fold; a short list of the steps stays above it.
+        end = text.index("\n</details>", text.index(fold))
+        text = text[:end] + f"\n{blocks}" + text[end:]
+        names = [brief.split("\n", 1)[0].split(" · ", 1)[-1] for brief in briefs(text).values()]
+        if names:
+            short = "## Steps in short\n\n" + "".join(f"{i}. {name}\n" for i, name in enumerate(names, 1))
+            text = text.replace(fold, f"\n{short}{fold}", 1)
+    else:
+        text = f"{text}\n{blocks}"
     body = dress(convert(text))
     title = re.search(r"<h1[^>]*>(.*?)</h1>", body)
     body = body.replace(title[0], "", 1) if title else body
