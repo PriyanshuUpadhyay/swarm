@@ -31,6 +31,8 @@ def test_research_plan_page():
     order = ['id="what-you-will-get"', 'id="the-work-drawn"', 'id="steps-in-short"', "<summary>How it runs", 'id="skill-blocks"']
     assert [page.index(o) for o in order] == sorted(page.index(o) for o in order), [page.index(o) for o in order]
     assert "<li>Trace the field in our code</li>" in page, page
+    assert page.index("<p>Next action: approve") < page.index('<div class="strip">'), "the next action sits under the title"
+    assert "<span>facts</span>" in page and "steps you approve" not in page and "building block<" not in page, page[:3000]
     # The approved brief goes into its step file, word for word, without its Step line.
     run = subprocess.run([sys.executable, "-I", STEP_RUN, "start", folder / "run", folder / "plan.md"], capture_output=True, text=True)
     assert run.returncode == 0, run.stderr

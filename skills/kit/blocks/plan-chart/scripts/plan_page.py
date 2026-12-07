@@ -273,19 +273,21 @@ def render(text, rows, ledger):
     body = re.sub(r"^\s*<p>(Preset: [^<]*)</p>", r'<p class="muted">\1</p>', body)
     lede = re.search(r"(?:^|\n)\s*<p>(.*?)</p>", body.split("<h2", 1)[0])  # a top-level paragraph, not one in a diagram
     body = body.replace(lede[0], "", 1) if lede else body
+    nxt = re.search(r"<p>(Next action: .*?)</p>", body.split("<h2", 1)[0])  # under the title, so the owner sees it first
+    body = body.replace(nxt[0], "", 1) if nxt else body
     nav = "".join(f'<a href="#{i}">{t}</a>' for i, t in re.findall(r'<h2 id="([^"]+)">(.*?)</h2>', body))
-    stats = [(len(re.findall(r"^### Block", text, re.M)), "building blocks"), (len(briefs(text)), "steps you approve"),
+    stats = [(len(re.findall(r"^### Block", text, re.M)), "facts"), (len(briefs(text)), "steps"),
              (sum(s == "Chosen" for s, _ in ledger.values()), "skill blocks used"),
              (sum(s == "Offered" for s, _ in ledger.values()), "skill blocks offered")]
     strip = "".join(f'<div class="card stat"><b>{n}</b><span>{label}</span></div>' for n, label in stats if n)
-    legend = ('<div class="legend"><span style="--c:var(--block)">building block</span><span style="--c:var(--step)">step you '
-              'approve</span><span style="--c:var(--warn)">still to check</span></div>')
+    legend = ('<div class="legend"><span style="--c:var(--block)">fact</span><span style="--c:var(--step)">step</span>'
+              '<span style="--c:var(--warn)">still to check</span></div>')
     heading = title[1] if title else "Plan"
     return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,'
             f'initial-scale=1"><meta name="plan-md-sha256" content="{digest}"><title>{re.sub("<[^>]+>", "", heading)}</title><style>{CSS}</style></head><body><main>'
             f'<nav>{nav}<button class="toggle" title="light or dark" onclick="const r=document.documentElement;'
             "r.dataset.theme=(r.dataset.theme||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'))==='dark'"
             "?'light':'dark'\">◐</button></nav>"
-            f'<h1>{heading}</h1>{f"""<p class="lede">{lede[1]}</p>""" if lede else ""}<div class="strip">{strip}</div>'
+            f'<h1>{heading}</h1>{f"""<p class="lede">{lede[1]}</p>""" if lede else ""}{f"<p>{nxt[1]}</p>" if nxt else ""}<div class="strip">{strip}</div>'
             f"{legend}{body}</main><script>{(ASSETS / 'pele.global.js').read_text(encoding='utf-8')}</script>"
             "<script>document.querySelectorAll('.chart').forEach(c=>pele.mount(c,c.textContent))</script></body></html>\n")
