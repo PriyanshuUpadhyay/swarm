@@ -45,14 +45,18 @@ the pilot fixture changes below. Do not run a real agent CLI.
 
 3. **Credentials and state files.** Check the owner's mode with
    `curl --fail http://127.0.0.1:<port>/api/health` and record only
-   `deploymentMode`. In `local_trusted`, add no board/read key. In
-   `authenticated`, if approved, add separate least-privilege keys for company
-   pause/resume and routine reads. Do not put any secret in history, argv, a
+   `deploymentMode`. In `local_trusted`, add no board/read key. For
+   `authenticated`, if approved, follow `state/proxy.md` (`flow-watchdog
+   paperclip-auth`, once before the switch and once after it): it makes the
+   board key for company pause/resume and a read key of a viewer account for
+   routine and board reads, and stores both with their logins
+   (`swarm-flow-admin-login`, `swarm-flow-read-login`) in Keychain. Do not put any secret in history, argv, a
    state file, a plist, or the check record. Use macOS Keychain Access to save
    each item as a generic password and allow `/usr/bin/security` in its Access
    Control list. The services are `swarm-flow-linear-secret`,
    `swarm-flow-slack-app-token`, and `swarm-flow-trigger-bearer`; optional
-   authenticated services are `swarm-flow-board-key` and `swarm-flow-read-key`.
+   authenticated services are `swarm-flow-board-key`, `swarm-flow-read-key` and
+   their two login items.
    For each item, prove presence without printing its value:
    `/usr/bin/security find-generic-password -s <service> >/dev/null`.
 
@@ -114,17 +118,23 @@ the pilot fixture changes below. Do not run a real agent CLI.
    `POST /linear` with an invalid signature should reach the receiver and get
    its 401. Use the WAF configuration and ingress together as proof.
 
-6. **LaunchAgents.** From this checkout, run
+6. **LaunchAgents.** Install has three jobs: `flow-receiver`, `flow-watchdog`
+   and `flow-proxy`. First check that `config.json` has `agent_api_url`, the
+   loopback `http://IP:PORT` where flow-proxy listens (by hand, after Phase 1
+   lands; `state/proxy.md`, "Install order"). Without a value that flow-proxy
+   can use, install stops with exit 1, prints flow-proxy's reason and changes
+   no job. From this checkout, run
    `paperclip-flow/scripts/launchd.sh install` after approval. This installs the
    locked binaries under `$HOME/.swarm/flow-bin` and loads each job.
    `launchctl print gui/$(id -u)/io.github.priyanshuupadhyay.swarm.flow-receiver`
-   and the matching `flow-watchdog` job must show the stable binary,
-   `--state-dir`, no credential, and a running process. Read `sources.json`:
+   and the matching `flow-watchdog` and `flow-proxy` jobs must show the stable binary,
+   `--state-dir`, no credential, and a running process. The flow-proxy job
+   must listen on the `agent_api_url` port (`lsof -nP -iTCP:<port> -sTCP:LISTEN`). Read `sources.json`:
    both configured sources should reach `listening`. Read `watchdog.json` twice
    across one 15 s tick: its time must advance. With approval, use `launchctl kill SIGKILL
    gui/$(id -u)/io.github.priyanshuupadhyay.swarm.flow-receiver`; record a new PID
    and restored listening state after the 30 s throttle. After an approved log
-   out and log in, verify both jobs again. Paperclip and the tunnel are not
+   out and log in, verify the three jobs again. Paperclip and the tunnel are not
    managed by these LaunchAgents.
 
 7. **Wakes and filters.** Enable the Linear webhook and add the approved label
@@ -170,8 +180,8 @@ the pilot fixture changes below. Do not run a real agent CLI.
    observed, without assuming that all later Paperclip versions do the same.
 
 9. **Final secret and status check.** In a local check that never prints secret
-   values, compare the Keychain values against the state files, the two
-   plists, both job logs, `ps -axww -o command` and both `launchctl print` results.
+   values, compare the Keychain values against the state files, the three
+   plists, the three job logs, `ps -axww -o command` and the three `launchctl print` results.
    Record counts of matches by surface, not values; all must be zero. If the
    receiver or Mac was down, record whether Linear retried, whether its
    timestamp was fresh, and whether the receiver accepted the retry. Do not
@@ -198,7 +208,7 @@ run should start. If the peer cannot be isolated, do not run this check.
 
 If the owner approves rollback, stop Flow in its page first. Disable the
 Linear hook, run `$HOME/.local/bin/expose stop flow-linear`, and use
-`paperclip-flow/scripts/launchd.sh remove`. Check both job labels are gone
+`paperclip-flow/scripts/launchd.sh remove`. Check the three job labels are gone
 and the dedicated hook cannot reach the receiver. Do not remove the edge
 Block rule before ingress is gone. Leave Flow state and logs for review.
 Remove pilot credentials from Keychain only with separate approval.

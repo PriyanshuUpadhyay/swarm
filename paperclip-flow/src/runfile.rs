@@ -12,6 +12,8 @@ use std::{
 mod config;
 mod home;
 mod tree;
+#[cfg(feature = "receiver")]
+pub(crate) use config::invalid_config;
 pub use config::{Config, InvalidConfig};
 pub use home::{
     agent_home, box_marker, home, home_copy, home_is_held, homes, make_home, new_file, remove_home,

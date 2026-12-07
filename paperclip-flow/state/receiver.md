@@ -24,8 +24,10 @@ launchd plist. The receiver reads them at start with `security find-generic-pass
 | `swarm-flow-linear-secret` | receiver: the Linear webhook signing secret |
 | `swarm-flow-slack-app-token` | receiver: the Slack app-level token for Socket Mode |
 | `swarm-flow-trigger-bearer` | receiver: the bearer of the routine trigger, for both sources |
-| `swarm-flow-board-key` | optional; kill switch only, in a Paperclip mode with sign-in |
-| `swarm-flow-read-key` | optional; `swarm serve` Paperclip reads, in a mode with sign-in |
+| `swarm-flow-board-key` | optional; kill switch only, in a Paperclip mode with sign-in; `flow-watchdog paperclip-auth` writes it ([`proxy.md`](proxy.md)) |
+| `swarm-flow-admin-login` | optional; `flow-watchdog paperclip-auth` only, the login of the account that owns the board key ([`proxy.md`](proxy.md)) |
+| `swarm-flow-read-key` | optional; `swarm serve` Paperclip reads, in a mode with sign-in; `flow-watchdog paperclip-auth` writes it ([`proxy.md`](proxy.md)) |
+| `swarm-flow-read-login` | optional; `flow-watchdog paperclip-auth` only, the login of the account that owns the read key ([`proxy.md`](proxy.md)) |
 
 - Not found means not set. Any other read error makes the source that needs the item `not_set_up`
   with `last_error: "credential unreadable"`; the receiver keeps running. The trigger bearer is

@@ -1,11 +1,13 @@
 use paperclip_flow::{
     cli::{
-        AGENT_ID, API_URL, APPROVE_PUSH, FREE, LIST, ONCE, PUSH_APPROVED, PUSH_REFUSED,
-        REFUSE_PUSH, RESOLVE, RUN, STATE_DIR, STOP, TICK_SECS, TURN_ON, is_help,
+        AGENT_ID, API_URL, APPROVE_PUSH, FREE, KEYCHAIN, LIST, ONCE, PAPERCLIP_AUTH, PUSH_APPROVED,
+        PUSH_REFUSED, REFUSE_PUSH, RESOLVE, ROTATE, RUN, STATE_DIR, STOP, TICK_SECS, TURN_ON,
+        is_help,
     },
     group::{self, StopError},
     killswitch, needs,
     paperclip::{BOARD_KEY_ENV, Client, path_id},
+    paperclip_auth,
     resolve::{self, Choice},
     runfile::{self, LockedRun, Outcome, Settlement, field, unix_secs},
 };
@@ -52,6 +54,10 @@ enum Action {
         run_id: String,
         approve: bool,
     },
+    PaperclipAuth {
+        keychain: Option<PathBuf>,
+        rotate: bool,
+    },
 }
 
 fn main() -> ExitCode {
@@ -81,7 +87,7 @@ fn usage() -> String {
         .collect::<Vec<_>>()
         .join(" | ");
     format!(
-        "usage: flow-watchdog {STATE_DIR} DIR <{RUN} [{TICK_SECS} N] | {ONCE} | {LIST} | {STOP} | {TURN_ON} | {RESOLVE} SOURCE DELIVERY_ID ({choices}) | {FREE} ISSUE_ID {API_URL} URL {AGENT_ID} ID | {APPROVE_PUSH} RUN_ID | {REFUSE_PUSH} RUN_ID>"
+        "usage: flow-watchdog {STATE_DIR} DIR <{RUN} [{TICK_SECS} N] | {ONCE} | {LIST} | {STOP} | {TURN_ON} | {RESOLVE} SOURCE DELIVERY_ID ({choices}) | {FREE} ISSUE_ID {API_URL} URL {AGENT_ID} ID | {APPROVE_PUSH} RUN_ID | {REFUSE_PUSH} RUN_ID | {PAPERCLIP_AUTH} [{KEYCHAIN} FILE] [{ROTATE}]>"
     )
 }
 
@@ -144,6 +150,18 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Option<(PathBuf, Action)> 
                 agent: agent?,
             }
         }
+
+        PAPERCLIP_AUTH => {
+            let (mut keychain, mut rotate) = (None, false);
+            while let Some(flag) = args.next() {
+                match flag.to_str()? {
+                    KEYCHAIN if keychain.is_none() => keychain = Some(PathBuf::from(args.next()?)),
+                    ROTATE if !rotate => rotate = true,
+                    _ => return None,
+                }
+            }
+            Action::PaperclipAuth { keychain, rotate }
+        }
         _ => return None,
     };
     args.next().is_none().then_some((state, action))
@@ -205,6 +223,13 @@ fn run(state: &Path, action: Action) -> io::Result<()> {
                 }
             };
             Client::new(&api_url, key.as_deref(), None)?.free(&issue, &agent)
+        }
+
+        Action::PaperclipAuth { keychain, rotate } => {
+            let stored = paperclip_auth::make_board_key(state, rotate, keychain.as_deref())?;
+
+            println!("{}", stored.message());
+            Ok(())
         }
     }
 }

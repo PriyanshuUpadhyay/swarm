@@ -1,45 +1,27 @@
 use paperclip_flow::{
-    cli::{self, STATE_DIR},
+    cli,
     receiver::{Credentials, Receiver},
 };
-use std::{ffi::OsString, io, path::PathBuf, process::ExitCode};
-use tokio::signal::unix::{SignalKind, signal};
+use std::{io, path::Path, process::ExitCode};
+
+const PROGRAM: &str = "flow-receiver";
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let args = std::env::args_os().skip(1).collect::<Vec<_>>();
-    let usage = || format!("usage: flow-receiver {STATE_DIR} DIR");
-    if matches!(args.as_slice(), [arg] if cli::is_help(arg)) {
-        println!("{}", usage());
-        return ExitCode::SUCCESS;
-    }
-    let [flag, dir]: &[OsString] = &args else {
-        eprintln!("{}", usage());
-        return ExitCode::from(2);
+    let dir = match cli::state_dir_only(PROGRAM, None) {
+        Ok((dir, _)) => dir,
+        Err(code) => return code,
     };
-    if flag != STATE_DIR || dir.is_empty() {
-        eprintln!("{}", usage());
-        return ExitCode::from(2);
-    }
 
-    if run(PathBuf::from(dir)).await.is_err() {
-        eprintln!("flow-receiver: could not start or maintain the listener");
+    if run(&dir).await.is_err() {
+        eprintln!("{PROGRAM}: could not start or maintain the listener");
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
 }
 
-async fn run(dir: PathBuf) -> io::Result<()> {
-    let mut terminate = signal(SignalKind::terminate())?;
-    let mut interrupt = signal(SignalKind::interrupt())?;
-
-    let receiver = Receiver::open(&dir, || Ok(Credentials::from_keychain()))?;
-    receiver
-        .serve(async {
-            tokio::select! {
-                _ = terminate.recv() => (),
-                _ = interrupt.recv() => (),
-            }
-        })
-        .await
+async fn run(dir: &Path) -> io::Result<()> {
+    let shutdown = cli::shutdown_signal(PROGRAM)?;
+    let receiver = Receiver::open(dir, || Ok(Credentials::from_keychain()))?;
+    receiver.serve(shutdown).await
 }

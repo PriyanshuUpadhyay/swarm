@@ -18,7 +18,7 @@
     "logDir": "@LOG_DIR@"
   },
   "server": {
-    "deploymentMode": "local_trusted",
+    "deploymentMode": "@DEPLOYMENT_MODE@",
     "exposure": "private",
     "bind": "loopback",
     "port": "@API_PORT@",

@@ -17,10 +17,13 @@ kinds, files and routes, and change only the rules that the decision names.
 
 - **Folder.** `DIR` is `<swarm root>/flow/`, where `<swarm root>` is `$SWARM_HOME` or `~/.swarm`.
   `swarm serve` uses its resolved root, so a dev root stays apart from the owner's state.
-  `flow-wrap`, `flow-watchdog` and `flow-receiver` take `--state-dir DIR`.
+  `flow-wrap`, `flow-watchdog`, `flow-receiver` and `flow-proxy` take `--state-dir DIR`.
 - **JSON files** are written with a temp file and a rename. A file with more than one writer is
   changed only under its lock file, with the 10 s wait of stage 0 (Change 9). No lock is held
-  across an HTTP call, except `kill-switch.lock`, which guards no file data ([`state/runs.md`](state/runs.md#stoppedjson-and-stop-claims), `stopped.json`).
+  across an HTTP call, except two locks that guard no file data: `kill-switch.lock`
+  ([`state/runs.md`](state/runs.md#stoppedjson-and-stop-claims), `stopped.json`) and
+  `paperclip-auth.lock`, which `flow-watchdog paperclip-auth` holds for its whole run and takes
+  with no wait ([`state/proxy.md`](state/proxy.md)).
 - **Unknown fields.** A writer that changes a record keeps the fields it does not know.
 - **Times** are whole seconds in fields that end in `_unix_secs`. Process markers such as
   `wrapper_start_marker` are opaque values, not times.
@@ -40,6 +43,7 @@ kinds, files and routes, and change only the rules that the decision names.
 | `runs/<run_id>.json` | wrapper, watchdog (under `runs/<run_id>.lock`) | wrapper, watchdog, receiver, page | A |
 | `runs/<run_id>.json.settled` | wrapper or watchdog, the first to claim the run | receiver, page | A |
 | `runs/<run_id>.json.invalid` | watchdog (stage-0 Change 13, no change) | none | A |
+| `runs/<run_id>.issues` | flow-proxy ([`state/proxy.md`](state/proxy.md)) | flow-proxy | Phase 2 |
 | `needs-you.json` (+ `needs-you.lock`) | wrapper, watchdog, receiver, serve | page | shared code |
 | `stopped.json` | kill switch (Stop writes it, Turn on removes it) | wrapper, receiver, kill switch, page | A, C, E |
 | `stop-claims/<run_id>.json` | kill switch | wrapper, watchdog | A, E |
@@ -52,6 +56,7 @@ kinds, files and routes, and change only the rules that the decision names.
 | `sources.json` | receiver | page | C |
 | `publish.lock` | wrapper | wrapper | stage 0, no change |
 | `homes/<run_id>/home`, `homes/<run_id>/tmp`, `homes/<run_id>/work`, `homes/<run_id>/out.bundle`, `homes/<run_id>/bundle.err`, `homes/<run_id>/publish` | wrapper makes them before its locks (`work` is its copy of the trusted clone), holds `homes/<run_id>` with a lock on the folder, and removes it when the run settles; watchdog removes the folder of a run with no active record that no wrapper holds; the agent writes inside `home`, `tmp` and `work`, and the bundle step in the agent profile writes `out.bundle` and `bundle.err`; the push writes inside `publish` | `home`, `tmp`, `work`: the agent only; `out.bundle`, `bundle.err`: the wrapper; `publish`: the push | Phase 1 |
+| `paperclip-auth.lock` | `flow-watchdog paperclip-auth` (one run at a time) | none | Phase 2 |
 
 The kill switch and Resolve are library code in `paperclip-flow`. `swarm serve` and the owner
 commands `flow-watchdog --state-dir DIR stop | turn-on | resolve` call the same functions.
@@ -66,6 +71,11 @@ The sections of each file are in four part files:
   `events.jsonl` with Resolve, and `sources.json`.
 - [`state/page-api.md`](state/page-api.md): `GET /api/flow`, `POST /api/flow/handled`, and the kill
   switch and Resolve routes.
+- [`state/proxy.md`](state/proxy.md): `flow-proxy`, which reads `config.json` and the run files, and
+  `flow-watchdog paperclip-auth`, which writes the Keychain items `swarm-flow-board-key`,
+  `swarm-flow-admin-login`, `swarm-flow-read-key`, `swarm-flow-read-login` and
+  `swarm-flow-bridge-key`. That file also says how to get a Paperclip
+  web sign-in in an emergency.
 
 ## Page API in `swarm serve`
 

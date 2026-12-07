@@ -1,5 +1,5 @@
 use super::{Action, Event, Filter, LinearConfig, Receiver, Source, linear_settings, now_ms};
-use crate::paperclip::path_id;
+use crate::{paperclip::path_id, single_header, uuid_shape};
 use axum::{
     body::to_bytes,
     extract::{Request, State},
@@ -53,7 +53,7 @@ fn verified<'a>(
     body: &[u8],
     now: u64,
 ) -> Option<(&'a str, Value)> {
-    let tag = header(headers, "linear-signature")?.as_bytes();
+    let tag = single_header(headers, "linear-signature")?.as_bytes();
     if tag.len() != 64 || !tag.iter().all(u8::is_ascii_hexdigit) {
         return None;
     }
@@ -64,7 +64,7 @@ fn verified<'a>(
     let key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes());
     hmac::verify(&key, body, &decoded).ok()?;
 
-    let delivery = header(headers, "linear-delivery")?;
+    let delivery = single_header(headers, "linear-delivery")?;
     if !delivery_uuid(delivery) {
         return None;
     }
@@ -73,24 +73,11 @@ fn verified<'a>(
     (now.abs_diff(sent) <= FRESHNESS_MS).then_some((delivery, parsed))
 }
 
-fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
-    let mut values = headers.get_all(name).iter();
-    let value = values.next()?.to_str().ok()?;
-    values.next().is_none().then_some(value)
-}
-
+/// A version-4 UUID of any case.
 fn delivery_uuid(id: &str) -> bool {
-    let id = id.as_bytes();
-    id.len() == 36
-        && id[14] == b'4'
-        && matches!(id[19], b'8' | b'9' | b'a' | b'b' | b'A' | b'B')
-        && id.iter().enumerate().all(|(index, byte)| {
-            if matches!(index, 8 | 13 | 18 | 23) {
-                *byte == b'-'
-            } else {
-                byte.is_ascii_hexdigit()
-            }
-        })
+    uuid_shape(id, |byte| byte.is_ascii_hexdigit())
+        && id.as_bytes()[14] == b'4'
+        && matches!(id.as_bytes()[19], b'8' | b'9' | b'a' | b'b' | b'A' | b'B')
 }
 
 fn normalize(config: &LinearConfig, delivery: &str, body: &Value, now: u64) -> Event {

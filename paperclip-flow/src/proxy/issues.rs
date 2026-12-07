@@ -1,0 +1,110 @@
+//! The per-run limit on new issues (owner decision of 2026-12-04, m10).
+
+use super::{ActiveRun, Refusal, refuse, unavailable, with_retry_after};
+use crate::{read_json, runfile, write_json};
+use axum::http::StatusCode;
+use std::{
+    collections::HashMap,
+    io,
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+
+/// The issues one run may create through the proxy.
+const MAX_ISSUES_PER_RUN: u64 = 20;
+/// Next to the run file: `runs/<run_id>.issues` holds `{"created": N}`.
+const ISSUE_COUNT_EXTENSION: &str = "issues";
+const CREATED: &str = "created";
+const COUNT_UNAVAILABLE: &str = "swarm proxy: issue count unavailable";
+const ISSUE_LIMIT: &str =
+    "swarm proxy: this run has reached its limit of 20 new issues; the limit is per run";
+
+#[derive(Default)]
+pub(super) struct IssueLimit {
+    /// Per count file, the creates that are with Paperclip now. The lock also makes each count
+    /// change one at a time, so two creates cannot both take the run's last place.
+    pending: Mutex<HashMap<PathBuf, u64>>,
+}
+
+impl IssueLimit {
+    /// Take a place for one new issue of the run, or refuse it when the issues that Paperclip made
+    /// and the creates still with Paperclip reach the limit. The 429 asks the client to wait until
+    /// the run's time limit ends, because the limit is per run and never resets while it lives.
+    pub(super) fn reserve(&self, run: &ActiveRun) -> Result<Place<'_>, Refusal> {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let path = run.path.with_extension(ISSUE_COUNT_EXTENSION);
+        let created = read_count(&path).map_err(|_| unavailable(COUNT_UNAVAILABLE))?;
+        let waiting = pending.get(&path).copied().unwrap_or(0);
+
+        if created + waiting >= MAX_ISSUES_PER_RUN {
+            let refusal = refuse(StatusCode::TOO_MANY_REQUESTS, ISSUE_LIMIT);
+            return Err(match run.deadline {
+                Some(deadline) => with_retry_after(
+                    refusal,
+                    deadline.saturating_sub(runfile::unix_secs()).max(1),
+                ),
+                None => refusal,
+            });
+        }
+        *pending.entry(path.clone()).or_default() += 1;
+        Ok(Place {
+            limit: self,
+            path,
+            counted: false,
+        })
+    }
+}
+
+/// One create that is with Paperclip. `made` counts it; a drop gives the place back, so a create
+/// that Paperclip refuses, such as one with a forged token, does not use up the run's limit.
+pub(super) struct Place<'a> {
+    limit: &'a IssueLimit,
+    path: PathBuf,
+    counted: bool,
+}
+
+impl Place<'_> {
+    /// Paperclip made the issue: raise the count file and free the place under one lock.
+    pub(super) fn made(mut self) {
+        let mut pending = self.limit.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let written = read_count(&self.path).and_then(|created| {
+            write_json(&self.path, &serde_json::json!({ CREATED: created + 1 }))
+        });
+        if written.is_err() {
+            // The issue exists; only the count is short by one, so the answer stays Paperclip's.
+            eprintln!("flow-proxy: {COUNT_UNAVAILABLE}: a made issue was not counted");
+        }
+
+        release(&mut pending, &self.path);
+        self.counted = true;
+    }
+}
+
+impl Drop for Place<'_> {
+    fn drop(&mut self) {
+        if !self.counted {
+            let mut pending = self.limit.pending.lock().unwrap_or_else(|e| e.into_inner());
+            release(&mut pending, &self.path);
+        }
+    }
+}
+
+fn release(pending: &mut HashMap<PathBuf, u64>, path: &Path) {
+    if let Some(waiting) = pending.get_mut(path) {
+        *waiting -= 1;
+        if *waiting == 0 {
+            pending.remove(path);
+        }
+    }
+}
+
+/// The issues that Paperclip made for the run; no file yet is 0.
+fn read_count(path: &Path) -> io::Result<u64> {
+    match read_json(path) {
+        Ok(count) => count[CREATED]
+            .as_u64()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(0),
+        Err(error) => Err(error),
+    }
+}

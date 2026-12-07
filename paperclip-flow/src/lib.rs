@@ -44,6 +44,76 @@ pub mod cli {
     /// flow-wrap's own modes for flow-watchdog's approve-push and refuse-push.
     pub const PUSH_APPROVED: &str = "--push-approved";
     pub const PUSH_REFUSED: &str = "--push-refused";
+    pub const PAPERCLIP_AUTH: &str = "paperclip-auth";
+    pub const KEYCHAIN: &str = "--keychain";
+    pub const ROTATE: &str = "--rotate";
+    pub const CHECK_CONFIG: &str = "--check-config";
+
+    /// The `DIR` of `PROGRAM --state-dir DIR`, the only form of a listener job, and whether the
+    /// optional `flag` follows it. Help prints the usage and stops with success; any other form
+    /// prints it and stops with code 2.
+    pub fn state_dir_only(
+        program: &str,
+        flag: Option<&str>,
+    ) -> Result<(std::path::PathBuf, bool), std::process::ExitCode> {
+        let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+        let usage = match flag {
+            Some(flag) => format!("usage: {program} {STATE_DIR} DIR [{flag}]"),
+            None => format!("usage: {program} {STATE_DIR} DIR"),
+        };
+
+        match args.as_slice() {
+            [arg] if is_help(arg) => {
+                println!("{usage}");
+                Err(std::process::ExitCode::SUCCESS)
+            }
+
+            [first, dir] if first == STATE_DIR && !dir.is_empty() => Ok((dir.into(), false)),
+
+            // With no flag, a third argument is an error, also one that is not UTF-8.
+            [first, dir, last]
+                if first == STATE_DIR
+                    && !dir.is_empty()
+                    && flag.is_some_and(|flag| last.to_str() == Some(flag)) =>
+            {
+                Ok((dir.into(), true))
+            }
+
+            _ => {
+                eprintln!("{usage}");
+                Err(std::process::ExitCode::from(2))
+            }
+        }
+    }
+
+    /// Ends at the first SIGTERM or SIGINT, so the job can stop gracefully. A second signal ends
+    /// the process at once, so a request that never finishes cannot hold the stop.
+    #[cfg(feature = "receiver")]
+    pub fn shutdown_signal(
+        program: &'static str,
+    ) -> std::io::Result<impl Future<Output = ()> + Send + 'static> {
+        use tokio::signal::unix::{SignalKind, signal};
+
+        let mut terminate = signal(SignalKind::terminate())?;
+        let mut interrupt = signal(SignalKind::interrupt())?;
+
+        let mut next = async move || {
+            tokio::select! {
+                _ = terminate.recv() => (),
+                _ = interrupt.recv() => (),
+            }
+        };
+
+        Ok(async move {
+            next().await;
+
+            tokio::spawn(async move {
+                next().await;
+                eprintln!("{program}: second signal, stopping now");
+                std::process::exit(1);
+            });
+        })
+    }
 }
 
 /// The claude account names that `swarm accounts pick` reads, which flow-wrap keeps across its
@@ -226,6 +296,9 @@ pub mod lock;
 pub mod needs;
 pub mod page;
 pub mod paperclip;
+pub mod paperclip_auth;
+#[cfg(feature = "receiver")]
+pub mod proxy;
 #[cfg(feature = "receiver")]
 pub mod receiver;
 mod receiver_config;
@@ -259,6 +332,27 @@ pub(crate) fn time_left(deadline: Instant) -> io::Result<Duration> {
 
 pub(crate) fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+/// The one value of a header, as text. A missing, repeated or non-text header is `None`.
+#[cfg(feature = "receiver")]
+pub(crate) fn single_header(
+    headers: &axum::http::HeaderMap,
+    name: impl axum::http::header::AsHeaderName,
+) -> Option<&str> {
+    let mut values = headers.get_all(name).iter();
+    let value = values.next()?.to_str().ok()?;
+    values.next().is_none().then_some(value)
+}
+
+/// The 8-4-4-4-12 shape of a UUID: hyphens at 8, 13, 18 and 23, and `hex` for each other byte.
+#[cfg(feature = "receiver")]
+pub(crate) fn uuid_shape(id: &str, hex: impl Fn(u8) -> bool) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(index, byte)| match index {
+            8 | 13 | 18 | 23 => byte == b'-',
+            _ => hex(byte),
+        })
 }
 
 pub(crate) fn read_json(path: &Path) -> io::Result<Value> {

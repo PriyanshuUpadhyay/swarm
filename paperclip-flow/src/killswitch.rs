@@ -206,7 +206,7 @@ fn company(state: &Path, deadline: Instant) -> io::Result<CompanyAccess> {
         return Ok(CompanyAccess::NotConfigured);
     };
     let path = format!("/api/companies/{}", path_id(&id)?);
-    let Some(client) = Client::for_mode(&url, "swarm-flow-board-key", deadline)? else {
+    let Some(client) = Client::for_mode(&url, crate::paperclip_auth::BOARD_KEY, deadline)? else {
         return Ok(CompanyAccess::MissingKey);
     };
 

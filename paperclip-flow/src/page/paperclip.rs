@@ -263,10 +263,7 @@ fn health_failure(error: &io::Error) -> Failure {
 }
 
 fn refused(error: &io::Error) -> bool {
-    error
-        .get_ref()
-        .and_then(|cause| cause.downcast_ref::<HttpStatus>())
-        .is_some_and(|status| matches!(status.0, 401 | 403))
+    matches!(HttpStatus::of(error), Some(401 | 403))
 }
 
 fn unanswered(error: &io::Error) -> bool {

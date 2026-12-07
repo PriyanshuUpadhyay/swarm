@@ -82,10 +82,21 @@ if [ "$action" = install ]; then
     if [ "$dry" != true ]; then
         cargo install --locked --path "$(dirname "$0")/.." --root "$bin_root"
     fi
+
+    # flow-proxy exits 1 on a config.json it cannot use, and KeepAlive would restart it every
+    # 30 s. So the installed flow-proxy reads the config first, and install stops before any job.
+    if [ ! -x "$bin_root/bin/flow-proxy" ]; then
+        printf '%s\n' "launchd.sh: $bin_root/bin/flow-proxy is missing; no job changed" >&2
+        exit 1
+    fi
+    if ! "$bin_root/bin/flow-proxy" --state-dir "$state" --check-config; then
+        printf '%s\n' "launchd.sh: flow-proxy cannot start with $state/config.json; fix it (for example add agent_api_url, the http://IP:PORT where flow-proxy listens) and install again; no job changed" >&2
+        exit 1
+    fi
     mkdir -p -- "$agents" "$logs"
 fi
 
-for job in flow-receiver flow-watchdog; do
+for job in flow-receiver flow-watchdog flow-proxy; do
     label=$label_prefix.$job
     plist=$agents/$label.plist
     if [ "$action" = install ]; then

@@ -1,14 +1,41 @@
-use crate::{group::output_until, invalid};
-use std::{ffi::OsStr, io, process::Command, time::Instant};
+use crate::{group::output_until, invalid, time_left};
+use std::{
+    ffi::OsStr,
+    io::{self, Read, Write},
+    path::Path,
+    process::{Child, Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
 
 const MAX_CREDENTIAL: u64 = 4096;
+/// More items of one service than this means a delete does not take effect.
+const MAX_ITEMS: usize = 16;
+/// `security`'s exit status when no item matches.
+const ITEM_NOT_FOUND: i32 = 44;
+
+fn security() -> Command {
+    Command::new(
+        std::env::var_os("SWARM_SECURITY_CMD").unwrap_or_else(|| "/usr/bin/security".into()),
+    )
+}
 
 /// Read one generic password of Flow's own, at most MAX_CREDENTIAL bytes. The test override
 /// replaces the system command, not its arguments.
 pub fn read(service: &str, deadline: Instant) -> io::Result<Option<String>> {
-    let command =
-        std::env::var_os("SWARM_SECURITY_CMD").unwrap_or_else(|| "/usr/bin/security".into());
-    read_with(&command, service, deadline, MAX_CREDENTIAL)
+    read_in(service, None, deadline)
+}
+
+/// `read`, in one keychain file instead of the search list.
+pub fn read_in(
+    service: &str,
+    keychain: Option<&Path>,
+    deadline: Instant,
+) -> io::Result<Option<String>> {
+    let mut command = security();
+    command.args(["find-generic-password", "-s", service, "-w"]);
+    command.args(keychain);
+    read_command(command, deadline, MAX_CREDENTIAL)
 }
 
 /// Read one generic password of at most `max` bytes with `program`, which takes the arguments of
@@ -21,14 +48,17 @@ pub fn read_with(
 ) -> io::Result<Option<String>> {
     let mut command = Command::new(program);
     command.args(["find-generic-password", "-s", service, "-w"]);
+    read_command(command, deadline, max)
+}
 
+fn read_command(mut command: Command, deadline: Instant, max: u64) -> io::Result<Option<String>> {
     let (status, value) =
         output_until(&mut command, deadline, max).map_err(|error| match error.kind() {
             io::ErrorKind::InvalidData => invalid("credential unreadable"),
             _ => error,
         })?;
     match status.code() {
-        Some(44) => return Ok(None),
+        Some(ITEM_NOT_FOUND) => return Ok(None),
         Some(0) => (),
         _ => return Err(invalid("credential unreadable")),
     }
@@ -36,4 +66,185 @@ pub fn read_with(
     let value = String::from_utf8(value).map_err(|_| invalid("credential unreadable"))?;
     let value = value.trim_end_matches(['\r', '\n']);
     Ok((!value.is_empty()).then(|| value.to_owned()))
+}
+
+/// Make `account`'s item the only generic password of `service`, holding `secret`. The item is
+/// added or changed in place first, and only then are items of other accounts deleted, so a read
+/// never finds no item. The secret goes on `security -i`'s stdin, never in argv. `security -i`
+/// exits 0 also when its command fails, so the caller reads the item back.
+pub fn store(
+    service: &str,
+    account: &str,
+    secret: &str,
+    keychain: Option<&Path>,
+    deadline: Instant,
+) -> io::Result<()> {
+    // `security -i` reads each value in double quotes, which cannot hold `"`, `\` or a line break.
+    let quotable = |value: &str| {
+        !value.is_empty()
+            && !value
+                .chars()
+                .any(|c| matches!(c, '"' | '\\') || c.is_control())
+    };
+
+    if !quotable(service)
+        || !quotable(account)
+        || !quotable(secret)
+        || secret.len() as u64 > MAX_CREDENTIAL
+    {
+        return Err(invalid(
+            "credential has a character or length that Keychain cannot take",
+        ));
+    }
+
+    // With a keychain file that does not exist, `security -i` writes to the default keychain.
+    let path = keychain
+        .map(|keychain| {
+            keychain
+                .to_str()
+                .filter(|path| quotable(path) && keychain.is_file())
+                .ok_or_else(|| invalid("keychain file cannot be used"))
+        })
+        .transpose()?;
+    let mut line =
+        format!("add-generic-password -U -a \"{account}\" -s \"{service}\" -w \"{secret}\"");
+    if let Some(path) = path {
+        line.push_str(&format!(" \"{path}\""));
+    }
+    line.push('\n');
+
+    time_left(deadline)?;
+    let mut child = security()
+        .arg("-i")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let written = child
+        .stdin
+        .take()
+        .expect("piped stdin")
+        .write_all(line.as_bytes());
+
+    let status = wait(&mut child, deadline)?;
+    written?;
+    if !status.success() {
+        return Err(invalid("Keychain refused the item"));
+    }
+
+    for other in other_accounts(service, account, keychain, deadline)? {
+        delete_items(service, Some(&other), keychain, deadline)?;
+    }
+    Ok(())
+}
+
+/// The accounts of `service`'s items other than `account`. `security` has no search that leaves
+/// one account out, so this reads the attribute list of `dump-keychain` (it holds no secret).
+fn other_accounts(
+    service: &str,
+    account: &str,
+    keychain: Option<&Path>,
+    deadline: Instant,
+) -> io::Result<Vec<String>> {
+    time_left(deadline)?;
+    let mut child = security()
+        .arg("dump-keychain")
+        .args(keychain)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+
+    // A large keychain fills the pipe, so a thread reads it while `wait` keeps the deadline.
+    let mut stdout = child.stdout.take().expect("piped stdout");
+    let reader = thread::spawn(move || {
+        let mut text = Vec::new();
+        stdout.read_to_end(&mut text).map(|_| text)
+    });
+    let status = wait(&mut child, deadline)?;
+    let text = reader
+        .join()
+        .map_err(|_| invalid("Keychain list unreadable"))??;
+    if !status.success() {
+        return Err(invalid("Keychain list unreadable"));
+    }
+
+    let mut others = Vec::new();
+    for item in String::from_utf8_lossy(&text).split("keychain: ") {
+        let attribute = |name: &str| {
+            let prefix = format!("\"{name}\"<blob>=");
+            item.lines()
+                .find_map(|line| line.trim().strip_prefix(&prefix))
+        };
+        if attribute("svce") != Some(&format!("\"{service}\"")) {
+            continue;
+        }
+
+        let other = match attribute("acct") {
+            Some("<NULL>") => String::new(),
+            Some(value) => value
+                .strip_prefix('"')
+                .and_then(|value| value.strip_suffix('"'))
+                .ok_or_else(|| {
+                    invalid("Keychain has an item of this service with an unnamed account")
+                })?
+                .to_owned(),
+            None => String::new(),
+        };
+
+        if other != account && !others.contains(&other) {
+            others.push(other);
+        }
+    }
+    Ok(others)
+}
+
+/// Delete every generic password of `service`.
+pub fn delete(service: &str, keychain: Option<&Path>, deadline: Instant) -> io::Result<()> {
+    delete_items(service, None, keychain, deadline)
+}
+
+/// Delete the items of `service`, of one account or of all. `security` deletes one item per call.
+fn delete_items(
+    service: &str,
+    account: Option<&str>,
+    keychain: Option<&Path>,
+    deadline: Instant,
+) -> io::Result<()> {
+    for _ in 0..MAX_ITEMS {
+        time_left(deadline)?;
+        let mut child = security()
+            .args(["delete-generic-password", "-s", service])
+            .args(account.map(|account| ["-a", account]).into_iter().flatten())
+            .args(keychain)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+
+        match wait(&mut child, deadline)?.code() {
+            Some(0) => (),
+            Some(ITEM_NOT_FOUND) => return Ok(()),
+            _ => break,
+        }
+    }
+
+    Err(invalid("credential cannot be deleted"))
+}
+
+fn wait(child: &mut Child, deadline: Instant) -> io::Result<std::process::ExitStatus> {
+    loop {
+        let checked = child
+            .try_wait()
+            .and_then(|status| Ok((status, time_left(deadline)?)));
+        match checked {
+            Ok((Some(status), _)) => return Ok(status),
+            Ok((None, remaining)) => thread::sleep(remaining.min(Duration::from_millis(5))),
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
+            }
+        }
+    }
 }

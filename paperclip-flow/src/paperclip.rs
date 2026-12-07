@@ -6,13 +6,15 @@ use crate::{
 use serde_json::{Value, json};
 use std::{
     fmt,
-    io::{self, BufRead, BufReader, Read, Write},
+    io::{self, Write},
     net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream},
     time::{Duration, Instant},
 };
+use wire::{DeadlineReader, read_response};
+
+mod wire;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
-const MAX_RESPONSE: usize = 4 * 1024 * 1024;
 const RUN_ID_HEADER: &str = "X-Paperclip-Run-Id";
 const ISSUE_ID: &str = "issueId";
 
@@ -90,6 +92,14 @@ impl fmt::Display for HttpStatus {
 
 impl std::error::Error for HttpStatus {}
 
+impl HttpStatus {
+    /// The status of a Paperclip answer outside 2xx that `error` carries.
+    pub(crate) fn of(error: &io::Error) -> Option<u16> {
+        let cause = error.get_ref()?.downcast_ref::<Self>()?;
+        Some(cause.0)
+    }
+}
+
 #[derive(Debug)]
 pub(crate) enum SetupError {
     Origin,
@@ -128,6 +138,13 @@ impl Response {
             Err(io::Error::other(HttpStatus(self.status)))
         }
     }
+}
+
+/// Who sends a request: a plain client, or a board session with `Origin` and maybe a cookie.
+#[derive(Clone, Copy)]
+enum Caller<'a> {
+    Plain,
+    BoardSession { cookie: Option<&'a str> },
 }
 
 impl Client {
@@ -190,6 +207,39 @@ impl Client {
         headers: &[(&str, &str)],
         deadline: Instant,
     ) -> io::Result<Response> {
+        self.send(method, path, body, headers, Caller::Plain, deadline)
+            .map(|(response, _)| response)
+    }
+
+    /// A board-session request: it sends `Origin` (Paperclip's board mutation guard wants it) and
+    /// the session cookie, and returns the `Set-Cookie` values with the response.
+    pub(crate) fn session_request(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+        cookie: Option<&str>,
+        deadline: Instant,
+    ) -> io::Result<(Response, Vec<String>)> {
+        self.send(
+            method,
+            path,
+            body,
+            &[],
+            Caller::BoardSession { cookie },
+            deadline,
+        )
+    }
+
+    fn send(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+        headers: &[(&str, &str)],
+        caller: Caller,
+        deadline: Instant,
+    ) -> io::Result<(Response, Vec<String>)> {
         if !method.bytes().all(|byte| byte.is_ascii_uppercase())
             || method.is_empty()
             || !path.starts_with("/api/")
@@ -223,6 +273,17 @@ impl Client {
             }
             request.push_str(&format!("{name}: {value}\r\n"));
         }
+
+        if let Caller::BoardSession { cookie } = caller {
+            request.push_str(&format!("Origin: http://{}\r\n", self.address));
+            if let Some(cookie) = cookie {
+                if !header_value(cookie) {
+                    return Err(invalid("invalid Paperclip session cookie"));
+                }
+                request.push_str(&format!("Cookie: {cookie}\r\n"));
+            }
+        }
+
         request.push_str("\r\n");
 
         let mut stream = TcpStream::connect_timeout(&self.address, time_left(deadline)?)?;
@@ -408,9 +469,7 @@ fn non_json(error: &io::Error) -> bool {
 
 /// The address of a plain loopback `http` origin, such as `http://127.0.0.1:3100`.
 pub fn loopback_origin(api_url: &str) -> io::Result<SocketAddr> {
-    api_url
-        .strip_prefix("http://")
-        .map(|authority| authority.strip_suffix('/').unwrap_or(authority))
+    http_authority(api_url)
         .and_then(loopback_address)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, SetupError::Origin))
 }
@@ -428,7 +487,13 @@ pub fn path_id(id: &str) -> io::Result<&str> {
     }
 }
 
-fn loopback_address(authority: &str) -> Option<SocketAddr> {
+/// The authority of a plain `http://` origin, with no trailing `/`.
+pub(crate) fn http_authority(url: &str) -> Option<&str> {
+    let authority = url.strip_prefix("http://")?;
+    Some(authority.strip_suffix('/').unwrap_or(authority))
+}
+
+pub(crate) fn loopback_address(authority: &str) -> Option<SocketAddr> {
     if let Ok(address) = authority.parse::<SocketAddr>() {
         return address.ip().is_loopback().then_some(address);
     }
@@ -454,154 +519,10 @@ fn header_value(value: &str) -> bool {
     value.bytes().all(|byte| (32..127).contains(&byte))
 }
 
-struct DeadlineReader {
-    stream: TcpStream,
-    deadline: Instant,
-}
-
-impl Read for DeadlineReader {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.stream
-            .set_read_timeout(Some(time_left(self.deadline)?))?;
-        self.stream.read(buffer)
-    }
-}
-
-fn read_response(stream: impl Read) -> io::Result<Response> {
-    let mut reader = BufReader::new(stream.take((MAX_RESPONSE + 1) as u64));
-    let status_line = line(&mut reader)?;
-    let mut fields = status_line.split_ascii_whitespace();
-    if !matches!(fields.next(), Some("HTTP/1.1" | "HTTP/1.0")) {
-        return Err(invalid("invalid Paperclip HTTP response"));
-    }
-    let status = fields
-        .next()
-        .and_then(|part| part.parse::<u16>().ok())
-        .filter(|status| (200..600).contains(status))
-        .ok_or_else(|| invalid("invalid Paperclip HTTP status"))?;
-    let (length, chunked) = response_headers(&mut reader)?;
-
-    let mut body = Vec::new();
-    if status != 204 && status != 304 {
-        if chunked {
-            if length.is_some() {
-                return Err(invalid("ambiguous Paperclip response length"));
-            }
-            read_chunks(&mut reader, &mut body)?;
-        } else if let Some(length) = length {
-            read_bytes(&mut reader, &mut body, length)?;
-        } else {
-            reader.read_to_end(&mut body)?;
-
-            if reader.into_inner().limit() == 0 {
-                return Err(invalid("Paperclip response too large"));
-            }
-        }
-    }
-
-    let body = if body.is_empty() {
-        Value::Null
-    } else if let Ok(body) = serde_json::from_slice(&body) {
-        body
-    } else if (200..300).contains(&status) {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, NonJsonResponse));
-    } else {
-        Value::Null
-    };
-    Ok(Response { status, body })
-}
-
-fn response_headers(reader: &mut impl BufRead) -> io::Result<(Option<usize>, bool)> {
-    let mut length = None;
-    let mut chunked = false;
-    loop {
-        let line = line(reader)?;
-        if line.is_empty() {
-            return Ok((length, chunked));
-        }
-        let (name, value) = line
-            .split_once(':')
-            .ok_or_else(|| invalid("invalid Paperclip response header"))?;
-
-        if name.eq_ignore_ascii_case(CONTENT_LENGTH) {
-            if length.is_some() {
-                return Err(invalid("duplicate Paperclip Content-Length"));
-            }
-            length = Some(
-                value
-                    .trim()
-                    .parse::<usize>()
-                    .map_err(|_| invalid("invalid Paperclip Content-Length"))?,
-            );
-        }
-
-        if name.eq_ignore_ascii_case("transfer-encoding") {
-            if chunked || !value.trim().eq_ignore_ascii_case("chunked") {
-                return Err(invalid("unsupported Paperclip transfer encoding"));
-            }
-            chunked = true;
-        }
-    }
-}
-
-fn read_chunks(reader: &mut impl BufRead, body: &mut Vec<u8>) -> io::Result<()> {
-    loop {
-        let chunk = line(reader)?;
-        let size = usize::from_str_radix(chunk.split(';').next().unwrap_or_default().trim(), 16)
-            .map_err(|_| invalid("invalid Paperclip chunk size"))?;
-        if size == 0 {
-            return Ok(());
-        }
-
-        read_bytes(reader, body, size)?;
-        if !line(reader)?.is_empty() {
-            return Err(invalid("invalid Paperclip chunk ending"));
-        }
-    }
-}
-
-fn line(reader: &mut impl BufRead) -> io::Result<String> {
-    let mut line = String::new();
-    let size = reader.take(8192).read_line(&mut line).map_err(|error| {
-        if error.kind() == io::ErrorKind::InvalidData {
-            invalid("could not read Paperclip response header")
-        } else {
-            error
-        }
-    })?;
-
-    if size == 0 {
-        return Err(io::ErrorKind::UnexpectedEof.into());
-    }
-    line.truncate(
-        line.strip_suffix("\r\n")
-            .ok_or_else(|| invalid("invalid Paperclip response line"))?
-            .len(),
-    );
-    Ok(line)
-}
-
-fn read_bytes(reader: &mut impl Read, buffer: &mut Vec<u8>, size: usize) -> io::Result<()> {
-    let offset = buffer.len();
-    if size > MAX_RESPONSE - offset {
-        return Err(invalid("Paperclip response too large"));
-    }
-    buffer.resize(offset + size, 0);
-    reader.read_exact(&mut buffer[offset..])
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::net::TcpListener;
-
-    #[test]
-    fn empty_http_reply_is_a_closed_connection() {
-        let Err(error) = read_response(&b""[..]) else {
-            panic!("accepted empty HTTP response");
-        };
-        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
-    }
 
     #[test]
     fn client_requires_loopback_api_origin() {

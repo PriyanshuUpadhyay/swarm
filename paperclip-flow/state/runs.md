@@ -18,8 +18,9 @@ Part of the Flow state contract. [`../STATE.md`](../STATE.md) owns the rules for
 - `agent_api_url` is the address of `flow-proxy`, an `http` loopback origin only. It is the one
   Paperclip address that an agent can reach: flow-wrap passes it to the agent as
   `PAPERCLIP_API_URL`, and the agent profile allows only its port. flow-wrap itself and the
-  kill switch keep calling Paperclip directly. `flow-proxy` reads it through `Config::read`.
-  Only flow-wrap requires it: a start with no `agent_api_url`, or with one that does not answer
+  kill switch keep calling Paperclip directly. `flow-proxy` reads it through `Config::read` and
+  does not start without it ([`proxy.md`](proxy.md)). Of the run steps, only flow-wrap requires
+  it: a start with no `agent_api_url`, or with one that does not answer
   an HTTP request within 2 s, settles `not_started` with kind `no_boundary` (build-plan Decision
   4). Stop, the page and the other readers work without it.
 - `publish_loopback_port` (optional, a port number) is the one loopback port that the push may
@@ -27,12 +28,13 @@ Part of the Flow state contract. [`../STATE.md`](../STATE.md) owns the rules for
   A value that is not a port reads as absent.
 - Optional: `paperclip_api_url` (an `http` loopback origin only) and `company_id` (the Paperclip
   company that only Flow uses). The kill switch needs both for the pause; `swarm serve` needs
-  `paperclip_api_url` for its Paperclip read. Without them, Stop still writes the flag and ends the
+  `paperclip_api_url` for its Paperclip read. `flow-proxy` does not start without
+  `paperclip_api_url`, and `flow-watchdog paperclip-auth` stops without it ([`proxy.md`](proxy.md)). Without them, Stop still writes the flag and ends the
   groups, and the page shows that no pause call was sent and that Paperclip is `not_set_up`.
   A present field with a non-string value is invalid configuration. Stop reports the error and
   leaves the flow stopped.
 - `paperclip_web_url` is for display only. No component calls it. `paperclip_api_url` is the one
-  that serve and the kill switch call.
+  that serve, the kill switch, `flow-proxy` and `paperclip-auth` call.
 - A later stage adds the daily cap (3a).
 
 ## Run file

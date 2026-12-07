@@ -9,6 +9,7 @@ PORTS=(API:33561 POSTGRES:33562 MCP:33563 TELEMETRY:33564)
 
 usage() {
     echo 'Usage: checks/run.sh install|start|stop|all|<check>'
+    echo 'A second scratch Paperclip (start, stop): STAGE0_DATA=DIR under the root, STAGE0_DEPLOYMENT_MODE=local_trusted|authenticated, STAGE0_AUTH_SECRET'
     printf 'Port overrides:'
     local entry
     for entry in "${PORTS[@]}"; do printf ' STAGE0_%s_PORT' "${entry%:*}"; done
@@ -66,6 +67,17 @@ resolved="$(resolve "$ROOT" 2>/dev/null)" || resolved=
 if [[ "$resolved" != "$REPO"/* ]]; then refuse "$ROOT is not inside the repo $REPO."; fi
 ROOT="$resolved"
 DATA="$ROOT/data"
+PIDFILE="$ROOT/run/paperclip.pid"
+if [[ -n "${STAGE0_DATA:-}" ]]; then
+    DATA="$(resolve "$STAGE0_DATA" 2>/dev/null)" || DATA=
+    [[ "$DATA" == "$ROOT/"* ]] || { echo "STAGE0_DATA must be under $ROOT." >&2; exit 2; }
+    PIDFILE="$DATA/paperclip.pid"
+fi
+DEPLOYMENT_MODE="${STAGE0_DEPLOYMENT_MODE:-local_trusted}"
+case "$DEPLOYMENT_MODE" in
+    local_trusted|authenticated) ;;
+    *) echo 'STAGE0_DEPLOYMENT_MODE must be local_trusted or authenticated.' >&2; exit 2 ;;
+esac
 INSTANCE="$DATA/instances/default"
 CONFIG="$INSTANCE/config.json"
 RUN_LOG_BASE_PATH="$INSTANCE/data/run-logs"
@@ -101,7 +113,6 @@ for guarded in "${FOLDERS[@]}" "$ROOT/install" "$NPMRC" "$NPMRC_GLOBAL" "$DATA" 
 done
 mkdir -p "${FOLDERS[@]}" "$INSTANCE"
 PC="$ROOT/install/node_modules/paperclipai/dist/index.js"
-PIDFILE="$ROOT/run/paperclip.pid"
 server=("$NODE" "$PC" run -d "$DATA" -c "$CONFIG")
 
 isol=(/usr/bin/env -i "${scratch_env[@]}" npm_config_userconfig="$NPMRC"
@@ -110,6 +121,8 @@ isol=(/usr/bin/env -i "${scratch_env[@]}" npm_config_userconfig="$NPMRC"
     PAPERCLIP_TELEMETRY_ENDPOINT="http://127.0.0.1:$TELEMETRY_PORT" PAPERCLIP_UPDATE_CHECK=0
     PAPERCLIP_HOME="$DATA" RUN_LOG_BASE_PATH="$RUN_LOG_BASE_PATH"
     HEARTBEAT_SCHEDULER_ENABLED=true HEARTBEAT_SCHEDULER_INTERVAL_MS="$SCHEDULER_INTERVAL_MS")
+# Authenticated mode signs its sessions with this secret.
+if [[ -n "${STAGE0_AUTH_SECRET:-}" ]]; then isol+=(BETTER_AUTH_SECRET="$STAGE0_AUTH_SECRET"); fi
 
 sandbox=(/usr/bin/sandbox-exec -D "STAGE0_ROOT=$ROOT"
     -D "LIVE_PAPERCLIP=$LIVE_HOME/.paperclip" -D "LIVE_CONFIG=$LIVE_HOME/.config")
@@ -155,8 +168,9 @@ case "${1:-}" in
 
         "${loop[@]}" "$NODE" -e '
           const fs = require("node:fs");
-          const [template, config, apiPort, postgresPort, ...places] = process.argv.slice(1);
+          const [template, config, apiPort, postgresPort, mode, ...places] = process.argv.slice(1);
           const markers = Object.fromEntries(places.map(place => place.split(/=(.*)/s, 2)));
+          markers["@DEPLOYMENT_MODE@"] = mode;
           const text = fs.readFileSync(template, "utf8")
             .replaceAll(JSON.stringify("@API_PORT@"), apiPort)
             .replaceAll(JSON.stringify("@POSTGRES_PORT@"), postgresPort)
@@ -165,7 +179,8 @@ case "${1:-}" in
               return JSON.stringify(markers[marker]).slice(1, -1);
             });
           fs.writeFileSync(config, text);
-        ' "$CHECKS/paperclip-config.json" "$CONFIG" "$API_PORT" "$POSTGRES_PORT" "${config_markers[@]}"
+        ' "$CHECKS/paperclip-config.json" "$CONFIG" "$API_PORT" "$POSTGRES_PORT" "$DEPLOYMENT_MODE" \
+            "${config_markers[@]}"
 
         # Disable the package's default /tmp Unix socket before its first start.
         "${loop[@]}" "$NODE" --input-type=module -e '

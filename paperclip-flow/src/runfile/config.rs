@@ -12,8 +12,8 @@ pub struct Config {
     pub tree_task_limit: u64,
     pub paperclip_api_url: Option<String>,
     pub company_id: Option<String>,
-    /// The flow-proxy origin, the only Paperclip address an agent may reach. Only flow-wrap
-    /// needs it and checks it, so Stop, the page and other readers work without it.
+    /// The flow-proxy origin, the only Paperclip address an agent may reach. Only flow-wrap and
+    /// flow-proxy need it and check it, so Stop, the page and other readers work without it.
     pub agent_api_url: Option<String>,
     /// The one loopback port that the publish step may reach, for a push to a local git server.
     pub publish_loopback_port: Option<u16>,
@@ -34,7 +34,7 @@ impl std::fmt::Display for InvalidConfig {
 
 impl std::error::Error for InvalidConfig {}
 
-fn invalid_config(field: Option<&'static str>) -> io::Error {
+pub(crate) fn invalid_config(field: Option<&'static str>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, InvalidConfig(field))
 }
 

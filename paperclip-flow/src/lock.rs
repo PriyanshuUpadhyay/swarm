@@ -14,19 +14,23 @@ pub fn exclusive(path: &Path, deadline: Instant) -> io::Result<File> {
     exclusive_reporting_wait(path, deadline, || {})
 }
 
+/// The lock now, or `None` while another holder has it.
+pub(crate) fn try_exclusive(path: &Path) -> io::Result<Option<File>> {
+    let file = open(path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(error)) => Err(error),
+    }
+}
+
 pub(crate) fn exclusive_reporting_wait(
     path: &Path,
     deadline: Instant,
     on_wait: impl FnOnce(),
 ) -> io::Result<File> {
     let mut on_wait = Some(on_wait);
-    let file = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .mode(0o600)
-        .open(path)?;
+    let file = open(path)?;
 
     loop {
         let remaining = time_left(deadline)?;
@@ -41,4 +45,14 @@ pub(crate) fn exclusive_reporting_wait(
             Err(TryLockError::Error(error)) => return Err(error),
         }
     }
+}
+
+fn open(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .open(path)
 }
