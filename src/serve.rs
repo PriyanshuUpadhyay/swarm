@@ -4,10 +4,10 @@ use axum::{
     Json, Router,
     body::Body as HttpBody,
     extract::{DefaultBodyLimit, FromRequest, Query, Request, State, rejection::JsonRejection},
-    http::{HeaderValue, Method, StatusCode, Uri, header},
+    http::{HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response, Sse, sse::Event},
-    routing::{get, post},
+    routing::{MethodRouter, get, post},
 };
 use rusqlite::OptionalExtension;
 use serde::Deserialize;

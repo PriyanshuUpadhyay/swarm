@@ -212,14 +212,8 @@ if [ "$1" = type ]; then cat > "$SWARM_HOME/text"; fi
 
     let slow_app = fixture.app.clone();
     let slow_body = json!({"session": other, "agent": "worker"});
-    let slow = tokio::spawn(async move {
-        chat_action(
-            State(slow_app),
-            "/api/chat/interrupt".parse().unwrap(),
-            Body(slow_body),
-        )
-        .await
-    });
+    let slow =
+        tokio::spawn(async move { post_route(&slow_app, "/api/chat/interrupt", slow_body).await });
 
     let home = fixture.app.root.parent().unwrap();
     stand_in_started(home).await.unwrap();
@@ -321,23 +315,12 @@ esac
     let ids = json!({"ids": [fixture.session]});
     let archive_ids = ids.clone();
     let archive = tokio::spawn(async move {
-        chat_action(
-            State(archive_app),
-            "/api/sessions/archive".parse().unwrap(),
-            Body(archive_ids),
-        )
-        .await
+        post_route(&archive_app, "/api/sessions/archive", archive_ids).await
     });
     stand_in_started(home).await.unwrap();
     let restore_app = fixture.app.clone();
-    let restore = tokio::spawn(async move {
-        chat_action(
-            State(restore_app),
-            "/api/sessions/unarchive".parse().unwrap(),
-            Body(ids),
-        )
-        .await
-    });
+    let restore =
+        tokio::spawn(async move { post_route(&restore_app, "/api/sessions/unarchive", ids).await });
     let send = tokio::time::timeout(
         Duration::from_secs(30),
         call_action(

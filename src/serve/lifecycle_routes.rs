@@ -1,7 +1,6 @@
 //! Server lifecycle routes.
 
 use super::*;
-#[derive(Deserialize)]
 pub(super) enum LifecycleAction {
     Options(ProjectPath),
     Impact(WorkspacePath),
@@ -23,47 +22,29 @@ pub(super) fn lifecycle_error(err: lifecycle::Error) -> ApiError {
     };
     error(status, &err.to_string())
 }
-pub(super) async fn lifecycle_read(
+pub(super) fn life_read<T: serde::de::DeserializeOwned + 'static>(
+    make: fn(T) -> LifecycleAction,
+) -> MethodRouter<App> {
+    get(move |state, query| read_lifecycle(state, make, query))
+}
+
+pub(super) async fn read_lifecycle<T: serde::de::DeserializeOwned>(
     State(app): State<App>,
-    uri: Uri,
+    make: fn(T) -> LifecycleAction,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, ApiError> {
-    let value = serde_json::to_value(query).unwrap();
-    let action = match uri.path() {
-        "/api/workspace/new-options" => LifecycleAction::Options(
-            serde_json::from_value(value)
-                .map_err(|e| error(StatusCode::BAD_REQUEST, &e.to_string()))?,
-        ),
-        _ => LifecycleAction::Impact(
-            serde_json::from_value(value)
-                .map_err(|e| error(StatusCode::BAD_REQUEST, &e.to_string()))?,
-        ),
-    };
+    let action = make(decode(json!(query))?);
     enqueue_action(&app, Action::Lifecycle(action))
         .await
         .map(Json)
 }
-pub(super) async fn lifecycle_write(
-    State(app): State<App>,
-    uri: Uri,
-    Body(body): Body<Value>,
-) -> Result<Json<Value>, ApiError> {
-    let kind = match uri.path() {
-        "/api/workspace/new" => "New",
-        "/api/workspace/archive" => "Archive",
-        "/api/workspace/restore" => "Restore",
-        "/api/workspace/delete" => "Delete",
-        "/api/workspace/prune" => "Prune",
-        "/api/project/create" => "Create",
-        "/api/project/import" => "Import",
-        _ => "Remove",
-    };
-    let action = serde_json::from_value(json!({kind:body}))
-        .map_err(|e| error(StatusCode::BAD_REQUEST, &e.to_string()))?;
-    enqueue_action(&app, Action::Lifecycle(action))
-        .await
-        .map(Json)
+
+pub(super) fn life_write<T: serde::de::DeserializeOwned + 'static>(
+    make: fn(T) -> LifecycleAction,
+) -> MethodRouter<App> {
+    post_action(move |body| Action::Lifecycle(make(body)), false)
 }
+
 /// The tree from the store and the owner's choices. With `recheck_projects`, the git project
 /// catalog is read again (about 7 git runs, 110 ms here), as a write or a chat start needs; a read
 /// uses the catalog that `augment` renews every 10 s, when the folders change, and after a write.

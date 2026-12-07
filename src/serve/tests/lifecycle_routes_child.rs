@@ -46,9 +46,9 @@ async fn lifecycle_routes_child() {
     .await
     .unwrap_err();
     assert_eq!(exists.status, StatusCode::CONFLICT);
-    let options = lifecycle_read(
+    let options = read_lifecycle(
         State(fixture.app.clone()),
-        "/api/workspace/new-options".parse().unwrap(),
+        LifecycleAction::Options,
         Query(HashMap::from([("project".into(), source.clone())])),
     )
     .await
@@ -66,9 +66,9 @@ async fn lifecycle_routes_child() {
     // No session existed in the new workspace before this start; it waits for the done frame.
     let launch = start_chat(&fixture, json!({"cwd":path})).await.unwrap();
     assert_eq!(launch["workspace"], json!(path));
-    let impact = lifecycle_read(
+    let impact = read_lifecycle(
         State(fixture.app.clone()),
-        "/api/workspace/impact".parse().unwrap(),
+        LifecycleAction::Impact,
         Query(HashMap::from([("workspace".into(), path.clone())])),
     )
     .await
@@ -227,9 +227,9 @@ esac
     );
     std::fs::write(&fixture.app.cli, cli).unwrap();
     std::fs::set_permissions(&fixture.app.cli, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let impact = lifecycle_read(
+    let impact = read_lifecycle(
         State(fixture.app.clone()),
-        "/api/workspace/impact".parse().unwrap(),
+        LifecycleAction::Impact,
         Query(HashMap::from([("workspace".into(), source.clone())])),
     )
     .await

@@ -18,13 +18,7 @@ printf '{"revision":"next"}\n'
 "#,
     )
     .unwrap();
-    let write = |route: &'static str, body: Value| {
-        owner_write(
-            State(fixture.app.clone()),
-            Uri::from_static(route),
-            Body(body),
-        )
-    };
+    let write = |route: &'static str, body: Value| call_action(&fixture, route, body);
     let last_call = || action_calls(&fixture).lines().last().unwrap().to_owned();
     let root = fixture.app.root.to_str().unwrap().to_owned();
     for (body, args) in [

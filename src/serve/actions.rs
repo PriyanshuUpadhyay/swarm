@@ -73,7 +73,6 @@ pub(super) struct ResumeChat {
     pub(super) account: Option<String>,
 }
 
-#[derive(Deserialize)]
 pub(super) enum Action {
     Send(SendAction),
     PullBack(ActionTarget),
@@ -124,29 +123,30 @@ impl CliCall {
     }
 }
 
-pub(super) async fn chat_action(
-    State(app): State<App>,
-    uri: Uri,
-    Body(body): Body<Value>,
-) -> Result<Json<Value>, ApiError> {
-    if !body.is_object() {
-        return Err(error(StatusCode::BAD_REQUEST, "JSON object required"));
-    }
-    let kind = match uri.path() {
-        "/api/chat/send" => "Send",
-        "/api/chat/pull-back" => "PullBack",
-        "/api/chat/interrupt" => "Interrupt",
-        "/api/chat/answer" => "Answer",
-        "/api/agent/close" => "Close",
-        "/api/sessions/archive" => "Archive",
-        "/api/sessions/unarchive" => "Unarchive",
-        "/api/chat/new" => "New",
-        "/api/chat/resume" => "Resume",
-        _ => return Err(error(StatusCode::NOT_FOUND, "unknown action")),
-    };
-    let action = serde_json::from_value(json!({kind: body}))
-        .map_err(|err| error(StatusCode::BAD_REQUEST, &err.to_string()))?;
-    enqueue_action(&app, action).await.map(Json)
+pub(super) fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, ApiError> {
+    serde_json::from_value(value).map_err(|err| error(StatusCode::BAD_REQUEST, &err.to_string()))
+}
+
+pub(super) fn post_action<T: serde::de::DeserializeOwned>(
+    make: impl Fn(T) -> Action + Clone + Send + Sync + 'static,
+    object_only: bool,
+) -> MethodRouter<App> {
+    post(move |State(app): State<App>, Body(body): Body<Value>| {
+        let make = make.clone();
+        async move {
+            if object_only && !body.is_object() {
+                return Err(error(StatusCode::BAD_REQUEST, "JSON object required"));
+            }
+            let action = make(decode(body)?);
+            enqueue_action(&app, action).await.map(Json)
+        }
+    })
+}
+
+pub(super) fn post_chat<T: serde::de::DeserializeOwned + 'static>(
+    make: fn(T) -> Action,
+) -> MethodRouter<App> {
+    post_action(make, true)
 }
 
 pub(super) async fn archived_sessions(State(app): State<App>) -> Result<Json<Value>, ApiError> {

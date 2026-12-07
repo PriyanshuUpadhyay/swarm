@@ -471,7 +471,7 @@ cat "$SWARM_HOME/menu.json"
         assert_eq!(
             menu_read(
                 State(fixture.app.clone()),
-                format!("/api/{route}").parse().unwrap(),
+                route,
                 Query(MenuQuery {
                     provider: provider.map(str::to_owned)
                 })
@@ -493,7 +493,7 @@ cat "$SWARM_HOME/menu.json"
         assert_eq!(
             menu_read(
                 State(fixture.app.clone()),
-                "/api/models".parse().unwrap(),
+                "models",
                 Query(MenuQuery {
                     provider: provider.map(str::to_owned)
                 })
@@ -508,7 +508,7 @@ cat "$SWARM_HOME/menu.json"
     assert_eq!(
         menu_read(
             State(fixture.app.clone()),
-            "/api/roles".parse().unwrap(),
+            "roles",
             Query(MenuQuery { provider: None })
         )
         .await
@@ -522,7 +522,7 @@ cat "$SWARM_HOME/menu.json"
     assert_eq!(
         menu_read(
             State(fixture.app.clone()),
-            "/api/roles".parse().unwrap(),
+            "roles",
             Query(MenuQuery { provider: None })
         )
         .await

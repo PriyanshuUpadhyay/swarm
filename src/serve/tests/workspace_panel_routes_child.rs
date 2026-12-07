@@ -54,7 +54,7 @@ async fn workspace_panel_routes_child() {
     .unwrap();
     let issues = panel_read(
         State(fixture.app.clone()),
-        "/api/issues".parse().unwrap(),
+        Panel::Issues,
         Query(HashMap::from([("project".into(), source.clone())])),
     )
     .await
@@ -83,7 +83,7 @@ async fn workspace_panel_routes_child() {
     assert_eq!(
         panel_read(
             State(fixture.app.clone()),
-            "/api/changes/file".parse().unwrap(),
+            Panel::File,
             Query(params.clone())
         )
         .await
@@ -94,7 +94,7 @@ async fn workspace_panel_routes_child() {
     assert_eq!(
         panel_read(
             State(fixture.app.clone()),
-            "/api/changes/diff".parse().unwrap(),
+            Panel::Diff,
             Query(params)
         )
         .await
@@ -102,14 +102,8 @@ async fn workspace_panel_routes_child() {
         .0["added"],
         1
     );
-    for route in [
-        "/api/changes",
-        "/api/changes/file",
-        "/api/changes/diff",
-        "/api/pr",
-        "/api/issues",
-    ] {
-        let key = if route == "/api/issues" {
+    for route in [Panel::Changes, Panel::File, Panel::Diff, Panel::Pr, Panel::Issues] {
+        let key = if route == Panel::Issues {
             "project"
         } else {
             "workspace"
@@ -118,7 +112,7 @@ async fn workspace_panel_routes_child() {
         assert_eq!(
             panel_read(
                 State(fixture.app.clone()),
-                route.parse().unwrap(),
+                route,
                 Query(params)
             )
             .await

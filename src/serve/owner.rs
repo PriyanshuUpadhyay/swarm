@@ -7,12 +7,15 @@ use super::*;
 pub(super) struct MenuQuery {
     pub(super) provider: Option<String>,
 }
+pub(super) fn menu(command: &'static str) -> MethodRouter<App> {
+    get(move |state, query| menu_read(state, command, query))
+}
+
 pub(super) async fn menu_read(
     State(app): State<App>,
-    uri: Uri,
+    command: &str,
     Query(query): Query<MenuQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let command = uri.path().trim_start_matches("/api/");
     let mut args = vec![command.to_owned()];
     if matches!(command, "models" | "accounts") {
         let provider = query
@@ -75,26 +78,17 @@ pub(super) struct AccountReset {
 }
 /// Profile and account writes (S5). Each runs the `swarm roles` or `swarm accounts` owner with the
 /// revision the page read.
-#[derive(Deserialize)]
 pub(super) enum OwnerWrite {
     Profile(ProfileWrite),
     Login(AccountLogin),
     ResetAccounts(AccountReset),
 }
-pub(super) async fn owner_write(
-    State(app): State<App>,
-    uri: Uri,
-    Body(body): Body<Value>,
-) -> Result<Json<Value>, ApiError> {
-    let kind = match uri.path() {
-        "/api/roles" => "Profile",
-        "/api/accounts/login" => "Login",
-        _ => "ResetAccounts",
-    };
-    let write = serde_json::from_value(json!({ kind: body }))
-        .map_err(|e| error(StatusCode::BAD_REQUEST, &e.to_string()))?;
-    enqueue_action(&app, Action::Owner(write)).await.map(Json)
+pub(super) fn owner_write<T: serde::de::DeserializeOwned + 'static>(
+    make: fn(T) -> OwnerWrite,
+) -> MethodRouter<App> {
+    post_action(move |body| Action::Owner(make(body)), false)
 }
+
 pub(super) async fn run_owner_write(app: &App, write: OwnerWrite) -> Result<Value, ApiError> {
     let flag = |revision: String| ["--revision".to_owned(), revision];
     let args: Vec<String> = match write {
