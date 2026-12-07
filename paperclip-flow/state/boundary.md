@@ -26,16 +26,17 @@ base. It starts the agent there, in a new session with no controlling terminal, 
 cannot open the owner's terminal through `/dev/tty`; the agent profile's work folder is that copy.
 A `PAPERCLIP_WORKSPACE_*` path in the trusted clone names the same place in the copy.
 
-When the command exits 0, flow-wrap first stops every process that is left in the command's
-group, and then every process of the box: a process that the agent moved to its own session
-(`setsid`) left the group but not the box. `homes/<run_id>/box-marker` is an empty file that
+When the command exits 0, flow-wrap stops every process of the box, also one that the agent
+moved to its own session (`setsid`), which left the command's group but not the box. `homes/<run_id>/box-marker` is an empty file that
 flow-wrap makes with the run folder, outside every folder that the agent may change; only this
 run's agent profile may read it, and that profile may not read the run folder itself. So a
 process is in the box when its sandbox may read the marker but not the run folder, whatever the
 agent did to its home. flow-wrap finds them with `proc_listallpids` and the private
 `sandbox_check` call of macOS, kills them, and lists again until none is left (at most 5 s; else
-the run settles `blocked`). A process whose user cannot be read counts as the owner's, and one
-whose sandbox check fails is not killed but keeps the sweep from success. The sweep runs again
+the run settles `blocked`). The sweep runs as the agent user (`flow-wrap --as-agent sweep`,
+[`agent-user.md`](agent-user.md)), and only processes of that user are candidates, by the short process record
+that every user may read; one whose sandbox check fails is not killed but keeps the sweep from
+success. The sweep runs again
 after the bundle step; the take and the push run outside the box, so no process of the box is
 alive while git outside the box takes the agent's work or the push holds the login. A stop
 signal is checked again right before the push starts. The sweep also runs when the run
@@ -73,22 +74,18 @@ Each step records its process group in the run file before it runs: the command,
 step and the push, so Stop and flow-watchdog reach the step that runs. flow-wrap checks for
 SIGTERM and SIGINT between the steps and starts no step after one.
 
-**Known limit: start environments.** Any process of the owner can read
-the environment that another process of the owner started with (`KERN_PROCARGS2`); Seatbelt does
-not check that read, also with no `sysctl` allowed. So flow-wrap starts itself again, as the same
-process, with only the names that it or the agent reads (`FLOW_WRAP_OWN_ENV` marks the restart
-and names the pipe that holds the publish names).
-Paperclip's own secrets, which Paperclip loads from its `.env` file and passes to its children,
-then leave flow-wrap's start environment. But each agent still has its run's
-`PAPERCLIP_API_KEY` and `CLAUDE_CODE_OAUTH_TOKEN` in its start environment, so one agent can read
-another run's key and token. By owner decision (m11, item 2), a separate macOS user for agent
-runs closes this limit; it is Phase 1c and comes before any live use. Until then, runs that share
-the owner's user can read each other's tokens.
+**The agent user (Phase 1c).** Every boxed step, the agent's command and the bundle step, runs
+as the hidden user `_flowagent`, so the agent cannot read the start environment
+(`KERN_PROCARGS2`), the 0600 files or the Keychain of the owner. [`agent-user.md`](agent-user.md)
+owns the user, its sudoers rule, the folder rights, the stops through it, and its known limit.
 
 - **Run folder.** flow-wrap makes `homes/<run_id>/home` and `homes/<run_id>/tmp` (mode 0700) and
   sets the child's `HOME`, `TMPDIR` and `CLAUDE_CODE_TMPDIR` to them, and `PAPERCLIP_API_URL` to
   `agent_api_url`. It removes `homes/<run_id>` when the run settles, and also when it refuses a
-  start after it made the folder, so the state folder does not grow with each run. It first clears
+  start after it made the folder, so the state folder does not grow with each run. The removal
+  has two passes: the owner cannot empty a folder that the agent user made, so `--as-agent
+  remove` first empties `home`, `tmp` and `work`, and then the owner removes the rest; each pass
+  leaves an entry of the other user to the unlink, which the folder's rights allow. It first clears
   each entry's file flags and ACL and gives it owner rights, because the agent may have made one
   user-immutable, undeletable (`chmod +a`) or unreadable, and logs a removal that fails. A process
   that the agent left behind may swap a folder for a link meanwhile, so the removal works on open

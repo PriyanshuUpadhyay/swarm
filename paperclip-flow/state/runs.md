@@ -132,7 +132,9 @@ result into `settled` but keeps the active file (stage-0 Change 7). The watchdog
 `settled`, does its own proved cleanup, and then moves the file. No file is deleted in version 1.
 
 **Owner stop.** The kill switch writes `stop-claims/<run_id>.json`
-(`{"at_unix_secs"}`) under the run lock before it signals a proved group. It writes a claim only
+(`{"at_unix_secs"}`) under the run lock before it signals a proved group. It first stops the
+run's box as the agent user (`flow-wrap --as-agent sweep`, [`agent-user.md`](agent-user.md)), because
+the owner cannot signal those processes; a group that is then empty counts as stopped. It writes a claim only
 for a run with `cmd_started_unix_secs`, as the watchdog uses a claim only then. Claims are never
 removed; a new run has a new `run_id`, so an old claim matches nothing. "Stop" on a
 `source_closed` entry does the same for that one run only: no flag and no pause. It marks that

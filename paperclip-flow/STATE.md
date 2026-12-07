@@ -63,7 +63,7 @@ kinds, files and routes, and change only the rules that the decision names.
 | `events.jsonl` | receiver | receiver, page | C |
 | `sources.json` | receiver | page | C |
 | `publish.lock` | wrapper | wrapper | stage 0, no change |
-| `homes/<run_id>/home`, `homes/<run_id>/tmp`, `homes/<run_id>/work`, `homes/<run_id>/out.bundle`, `homes/<run_id>/bundle.err`, `homes/<run_id>/publish` | wrapper makes them before its locks (`work` is its copy of the trusted clone), holds `homes/<run_id>` with a lock on the folder, and removes it when the run settles; watchdog removes the folder of a run with no active record that no wrapper holds; the agent writes inside `home`, `tmp` and `work`, and the bundle step in the agent profile writes `out.bundle` and `bundle.err`; the push writes inside `publish` | `home`, `tmp`, `work`: the agent only; `out.bundle`, `bundle.err`: the wrapper; `publish`: the push | Phase 1 |
+| `homes/<run_id>/home`, `homes/<run_id>/tmp`, `homes/<run_id>/work`, `homes/<run_id>/out.bundle`, `homes/<run_id>/bundle.err`, `homes/<run_id>/publish` | wrapper makes them before its locks (`work` is its copy of the trusted clone), holds `homes/<run_id>` with a lock on the folder, and removes it when the run settles; watchdog removes the folder of a run with no active record that no wrapper holds; the agent writes inside `home`, `tmp` and `work`, and the bundle step in the agent profile writes `out.bundle` and `bundle.err`; the push writes inside `publish`; the agent user `_flowagent` empties `home`, `tmp` and `work` before the owner removes the rest | the owner owns every folder that the wrapper makes; the agent user owns what it makes inside `home`, `tmp` and `work`, through ACL rights, and may only pass through the run folder; `out.bundle`, `bundle.err`: the wrapper; `publish`: the push | Phase 1, 1c |
 | `paperclip-auth.lock` | `flow-watchdog paperclip-auth` (one run at a time) | none | Phase 2 |
 
 The kill switch and Resolve are library code in `paperclip-flow`. `swarm serve` and the owner
@@ -76,6 +76,7 @@ The sections of each file are in four part files:
 - [`state/owner-actions.md`](state/owner-actions.md): Start again with `restarts/`, and ask-first
   requests.
 - [`state/boundary.md`](state/boundary.md): the agent boundary, with `homes/<run_id>`.
+- [`state/agent-user.md`](state/agent-user.md): the agent user `_flowagent` that runs each boxed step.
 - [`state/push.md`](state/push.md): the publish step, one fixed push outside the box.
 - [`state/receiver.md`](state/receiver.md): `receiver.json` with the Keychain secrets and the routine,
   `events.jsonl` with Resolve, and `sources.json`.

@@ -36,8 +36,11 @@ a setup dialog is a password field, and its value goes only to Keychain.
    shows "Show steps": with approval, run
    `paperclip-flow/scripts/launchd.sh install` from this checkout. It
    installs the locked binaries under `$HOME/.swarm/flow-bin` and loads
-   `flow-receiver`, `flow-watchdog` and `flow-proxy`. The `jobs` row must read
-   back `ok`. Also check
+   `flow-receiver`, `flow-watchdog` and `flow-proxy`. Then, once, run
+   `sudo paperclip-flow/scripts/agent-user.sh install` (admin password once) and
+   `paperclip-flow/scripts/agent-user.sh check`: every row must be `ok`, the last one
+   `agent user: ok` ([`state/agent-user.md`](../state/agent-user.md)).
+   The `jobs` row must read back `ok`. Also check
    `launchctl print gui/$(id -u)/io.github.priyanshuupadhyay.swarm.flow-receiver`
    and the matching `flow-watchdog` and `flow-proxy` jobs: the stable binary,
    `--state-dir`, no credential, and a running process. The flow-proxy job
