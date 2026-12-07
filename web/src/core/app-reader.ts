@@ -134,16 +134,10 @@ export class AppReader {
     chat.shift = false;
   }
 
-  /** Marks the chat as recently rendered. Chats past the LRU lose their render caches (and,
-   *  outside live mode, their model too). */
+  /** Marks the chat as recently rendered and drops chats past the LRU. */
   touch(sessionId: string) {
     this.app.lru = [sessionId, ...this.app.lru.filter((id) => id !== sessionId)];
-    for (const old of this.app.lru.slice(LRU_SIZE)) {
-      const chat = this.app.chats.get(old);
-      if (!chat) continue;
-      if (this.app.liveAll) Object.assign(chat, this.freshReaderState());
-      else this.app.chats.delete(old);
-    }
+    for (const old of this.app.lru.slice(LRU_SIZE)) this.app.chats.delete(old);
     this.app.lru = this.app.lru.slice(0, LRU_SIZE);
   }
 

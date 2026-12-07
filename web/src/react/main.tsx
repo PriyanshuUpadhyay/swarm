@@ -13,11 +13,11 @@ import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "../compone
 import { Toaster } from "../components/ui/sonner";
 import { TooltipProvider } from "../components/ui/tooltip";
 import "../styles.css";
-import { PanelToggles, WorkspacePanel } from "./changes";
+import { PanelToggles, WorkspacePanel } from "./changes-panel";
 import { AskDialog, Home, WorkspaceLanding } from "./home";
 import { ComposerOverlay, useNewChat } from "./composer-new";
 import { StartingView } from "./starting-view";
-import { composerInPage } from "../core/new-chat";
+import { composerInPage } from "../core/new-chat-places";
 import { LifecycleDialogs } from "./lifecycle";
 import { SettingsDialog } from "./settings";
 import { LoadFailed } from "./load-failed";

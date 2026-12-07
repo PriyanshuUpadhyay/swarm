@@ -6,7 +6,8 @@
 import { CopyIcon, Maximize2Icon, Minimize2Icon, PowerIcon, SquareIcon, TerminalIcon } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
-import type { App, Pane, Strip } from "../core/app";
+import type { App } from "../core/app";
+import type { Pane, Strip } from "../core/app-types";
 import { attachCommand, chatWidth, columns, columnWidth, midTurn, saveSplit, splitShare, waitingMessage, type PaneCell, type PaneWidths } from "../core/panes";
 import { Button } from "../components/ui/button";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuLabel, ContextMenuTrigger } from "../components/ui/context-menu";

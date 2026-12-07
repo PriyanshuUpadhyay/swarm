@@ -1,4 +1,4 @@
-export const plural = (n: number, word: string) => `${n.toLocaleString("en-US")} ${word}${n === 1 ? "" : "s"}`;
+export const plural = (n: number, word: string, locale: string | null = "en-US") => `${n.toLocaleString(locale ?? undefined)} ${word}${n === 1 ? "" : "s"}`;
 
 export function sourceLines(text: string): string[] {
   const lines = text.split(/\r\n|[\n\r]/);

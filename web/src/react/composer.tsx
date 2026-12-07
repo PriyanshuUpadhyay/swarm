@@ -1,6 +1,7 @@
 import { ArrowUpIcon, Maximize2Icon, Minimize2Icon } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { SENT, type App, type Composer } from "../core/app";
+import { SENT, type Composer } from "../core/app-types";
+import { type App } from "../core/app";
 import { hasPendingImage, imagePaths } from "../core/images";
 import { historyStep, type Browse } from "../core/history";
 import { canBranch, canPullQueued, inputTarget, outgoing, sends, usageLabel, usageTitle } from "../core/composer";

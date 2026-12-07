@@ -1,7 +1,7 @@
 // Model switch progress, read from the phases the server sends.
 
 import { CheckIcon, CircleIcon, LoaderCircleIcon, XIcon } from "lucide-react";
-import { isSettled, type Handoff } from "../core/lifecycle";
+import { isSettled, type Handoff } from "../core/lifecycle-state";
 
 export function SwitchProgress({ handoff }: { handoff: Handoff }) {
   const running = !isSettled(handoff.phase);

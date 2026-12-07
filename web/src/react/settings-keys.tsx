@@ -3,7 +3,7 @@
 
 import { useState } from "react";
 import type { App } from "../core/app";
-import type { ApiKey } from "../core/settings";
+import type { ApiKey } from "../core/settings-types";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { useSettings } from "./settings-shared";

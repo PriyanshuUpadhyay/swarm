@@ -1,6 +1,7 @@
 import { useContext, useEffect, useEffectEvent, useState } from "react";
 import { Button } from "../components/ui/button";
-import type { App, Composer } from "../core/app";
+import type { App } from "../core/app";
+import type { Composer } from "../core/app-types";
 import { inputTarget } from "../core/composer";
 import { waitText } from "../core/settings";
 import { Glyph } from "./glyph";

@@ -4,7 +4,7 @@
 import { CircleCheckIcon, LoaderCircleIcon, TriangleAlertIcon } from "lucide-react";
 import type { App } from "../core/app";
 import { hasPendingImage, imagePaths } from "../core/images";
-import { setupFailure } from "../core/lifecycle";
+import { setupFailure } from "../core/lifecycle-state";
 import type { Starting, StartStep } from "../core/new-chat";
 import { Button } from "../components/ui/button";
 import { Kbd } from "../components/ui/kbd";

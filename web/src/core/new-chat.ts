@@ -10,8 +10,6 @@ import { setupFrame, type SetupRun } from "./lifecycle-state";
 import { fileRows, type CommandList } from "./slash";
 import { canStartIn, defaultPlace, defaultTarget, targets, type Place, type Preview } from "./new-chat-places";
 
-export * from "./new-chat-places";
-
 /** A start's profile, and a run the owner picked instead of its default; with no role, the
  *  server starts its default profile. */
 export type ComposerRun = { role?: string; run: Run | null };

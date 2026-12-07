@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Api, Row, RowPage, Snapshot } from "./api";
-import { App, paneId } from "./app";
+import { App } from "./app";
+import { paneId } from "./app-types";
 import { chair, session } from "./chat-fixtures";
 import { harness, settle, user } from "./composer-harness";
 

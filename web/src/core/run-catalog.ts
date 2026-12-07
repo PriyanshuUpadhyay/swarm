@@ -1,7 +1,7 @@
 // The CLIs, models and accounts a chat can run on, for the run chip and Switch model.
 
 import type { Api } from "./api";
-import type { AccountList, ProviderInfo } from "./settings";
+import type { AccountList, ProviderInfo } from "./settings-types";
 
 /** One row of `GET /api/models`. `note` is a short line beside the name; `default_effort` the
  *  level the CLI picks for it. */

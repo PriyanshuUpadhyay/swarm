@@ -53,8 +53,6 @@ export type ClosedChat = { title?: string; id: string; cwd: string; archivedAt: 
 /** `GET /api/chats/importable`: a chat on another adapter that the app can show. */
 export type ImportableChat = { id: string; workspace: string; title: string; provider: string | null; lastActivity: number; running: boolean };
 
-export type { Profile } from "./settings-types";
-
 export type LimitPicker = "account" | "model";
 
 export type LifeState = {

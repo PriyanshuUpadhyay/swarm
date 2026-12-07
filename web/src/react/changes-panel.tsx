@@ -8,7 +8,7 @@ import type { App } from "../core/app";
 import { checkState, fileKey, safeUrl, type ChangeFile, type Changes, type Check, type Load, type PrView } from "../core/changes";
 import { Button } from "../components/ui/button";
 import { StatusGlyph, type Status } from "./status";
-import { plural } from "./changes-shared";
+import { plural } from "./cut-line";
 
 // The diff pane carries the Pierre renderer, so it loads when the panel first opens. A failed load,
 // such as one cut off by a reload, says so in the pane instead of breaking the panel.
@@ -129,7 +129,7 @@ function ChangesPanel({ app, changes }: { app: App; changes: Changes }) {
         <span className="flex-1" />
         {list.state === "ready" && (
           <span className="shrink-0 text-xs text-muted-foreground" data-testid="changes-summary">
-            {plural(files.length, "file")} <span className="text-done">+{totals.added.toLocaleString()}</span> <span className="text-failed">−{totals.removed.toLocaleString()}</span>
+            {plural(files.length, "file", null)} <span className="text-done">+{totals.added.toLocaleString()}</span> <span className="text-failed">−{totals.removed.toLocaleString()}</span>
           </span>
         )}
       </div>
@@ -193,7 +193,7 @@ function Drafts({ app, changes, files }: { app: App; changes: Changes; files: Ch
   return (
     <div className="drafts" data-testid="drafts">
       <div className="flex items-center gap-2">
-        <span className="text-xs font-medium">{plural(comments.length, "comment")}</span>
+        <span className="text-xs font-medium">{plural(comments.length, "comment", null)}</span>
         <span className="flex-1" />
         <Button size="sm" variant="outline" data-testid="send-comments" disabled={sending || blocked !== null} title={blocked ?? "Send every comment to the chat's agent as one message"} onClick={() => void changes.sendComments()}>
           <SendIcon /> {sending ? "Sending…" : "Send to agent"}

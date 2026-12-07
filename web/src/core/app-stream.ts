@@ -80,7 +80,6 @@ export class AppStream {
     // A linked chat already has a reader when the leaf's native log first becomes available.
     if (hasLinkedHistory(snap)) this.syncSubscriptions();
     for (const id of this.app.visible) this.app.panes.loadPane(id);
-    if (this.app.liveAll) void this.loadAllForLive();
   }
 
   // ---- stream ----
@@ -289,22 +288,13 @@ export class AppStream {
     if (chat.sessionId === this.app.openId) this.app.notify();
   }
 
-  async loadAllForLive() {
-    const fresh = (this.app.snapshot?.sessions ?? []).filter((s) => !this.app.chats.has(s.id)).map((s) => this.app.reading.newChat(s.id));
-    if (!fresh.length) return;
-    await Promise.all(fresh.map((c) => this.app.reading.loadTail(c)));
-    this.syncSubscriptions();
-    if (fresh.some((c) => c.sessionId === this.app.openId)) this.app.notify();
-  }
-
-  /** Sends the full key set when it changes. Live mode holds every session; otherwise the LRU. */
+  /** Sends the full key set when it changes. */
   syncSubscriptions() {
     if (!this.app.streamId) return;
-    const chairs = this.app.liveAll ? [...this.app.chats.values()].filter((c) => c.agent === "chair").map((c) => c.id) : this.app.lru;
     // A zoomed pane covers the strip, so only it follows its log.
     const panes = this.app.pane.zoomed && this.app.openId ? [paneId(this.app.openId, this.app.pane.zoomed)] : this.app.visible;
     const keys: SubscribeKey[] = [];
-    for (const id of [...chairs, ...panes]) {
+    for (const id of [...this.app.lru, ...panes]) {
       const chat = this.app.chats.get(id);
       const awaitingLog = chat?.agent === "chair" && hasLinkedHistory(this.app.snapshot, chat.sessionId) && !this.app.panes.chairHasLog(chat.sessionId);
       if (chat?.state === "ready" && !awaitingLog) keys.push({ key: chat.key, from: chat.end, view: "rows" });

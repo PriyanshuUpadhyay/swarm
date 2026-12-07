@@ -286,7 +286,7 @@ export class AppNavigation {
       chat = this.app.reading.newChat(sessionId);
       chat.loaded = false;
       this.app.panes.loadChair(chat);
-    } else if (!this.app.liveAll) this.app.streaming.syncSubscriptions();
+    } else this.app.streaming.syncSubscriptions();
     this.app.notify();
     if (this.app.surface === "chats" && (opts.write !== false || typeof document === "undefined" || document.activeElement === document.body)) this.focusOpened(sessionId, e !== undefined && e.key !== "Enter", () => this.app.navSeq === seq && this.app.openId === sessionId);
     if (e) measure(kind, sessionId, e.timeStamp, () => this.app.reading.transcriptPainted(sessionId));

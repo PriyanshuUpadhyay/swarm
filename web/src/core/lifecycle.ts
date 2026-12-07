@@ -13,7 +13,6 @@ import {
   type Confirm,
   type ClosedChat,
   type ImportableChat,
-  type Profile,
   type LifeState,
   type LimitPicker,
   type Handoff,
@@ -21,9 +20,8 @@ import {
   endConfirm,
 } from "./lifecycle-state";
 import { message } from "./app-types";
+import type { Profile } from "./settings-types";
 import { archiveWorkspace, deleteWorkspace, pruneWorkspace, type WorkspaceActions } from "./lifecycle-workspaces";
-
-export * from "./lifecycle-state";
 
 
 export class Lifecycle {

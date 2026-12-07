@@ -53,11 +53,6 @@ pub fn has_live_usage_limit(agent: &serde_json::Value) -> bool {
 }
 
 #[derive(Debug, Serialize)]
-pub struct AgentList {
-    pub agents: Vec<Agent>,
-}
-
-#[derive(Debug, Serialize)]
 pub struct Message {
     pub seq: i64,
     pub sender: String,

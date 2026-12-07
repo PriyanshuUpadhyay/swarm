@@ -4,7 +4,7 @@ import { ArrowDownIcon, ArrowUpIcon, XIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { App } from "../core/app";
 import type { ModelInfo } from "../core/run-catalog";
-import type { Profile, ProviderInfo, Runner } from "../core/settings";
+import type { Profile, ProviderInfo, Runner } from "../core/settings-types";
 import { Button } from "../components/ui/button";
 import { Input, inputClass } from "../components/ui/input";
 import { Row, useSettings } from "./settings-shared";

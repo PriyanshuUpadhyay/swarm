@@ -3,7 +3,7 @@
 import type { KeyboardEvent, Ref } from "react";
 import type { App } from "../core/app";
 import type { Run } from "../core/composer";
-import type { Target } from "../core/new-chat";
+import type { Target } from "../core/new-chat-places";
 import { ErrorLine } from "./lifecycle-shared";
 import { RunPicker, useRunCatalog } from "./run-picker";
 

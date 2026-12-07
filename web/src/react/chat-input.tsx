@@ -1,7 +1,8 @@
 import { TriangleAlertIcon } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { RunChip, useRunState } from "./run-chip";
-import type { App, Banner, Composer } from "../core/app";
+import type { App } from "../core/app";
+import type { Banner, Composer } from "../core/app-types";
 import { savedCarry, type AgentInput } from "../core/composer";
 import { Button } from "../components/ui/button";
 import { BackgroundLine } from "./background-line";

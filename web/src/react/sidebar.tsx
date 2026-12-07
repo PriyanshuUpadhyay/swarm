@@ -4,7 +4,7 @@ import { ArchiveRestoreIcon, TriangleAlertIcon } from "lucide-react";
 import { useContext, useRef, useSyncExternalStore, type MouseEvent } from "react";
 import type { App } from "../core/app";
 import { archivedSession, currentRow, workspaceRow } from "../core/nav";
-import { canStartIn } from "../core/new-chat";
+import { canStartIn } from "../core/new-chat-places";
 import { Button } from "../components/ui/button";
 import { ContextMenu, ContextMenuTrigger } from "../components/ui/context-menu";
 import { Kbd } from "../components/ui/kbd";

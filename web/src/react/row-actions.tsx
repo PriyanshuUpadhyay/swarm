@@ -5,7 +5,7 @@ import { ArchiveIcon, ArchiveRestoreIcon, ChevronsDownUpIcon, ChevronsUpDownIcon
 import { useEffect, useRef, useState, type RefObject } from "react";
 import type { App } from "../core/app";
 import { archivedSession, projectTitle, workspaceRow, type NavRow } from "../core/nav";
-import { canStartIn } from "../core/new-chat";
+import { canStartIn } from "../core/new-chat-places";
 import { copyText as copy } from "./copy";
 
 export const ROW = '[data-testid="tree-row"]';

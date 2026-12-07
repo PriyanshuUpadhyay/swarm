@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { formatAge } from "../core/age";
 import type { App } from "../core/app";
-import type { ClosedChat, ImportableChat } from "../core/lifecycle";
+import type { ClosedChat, ImportableChat } from "../core/lifecycle-state";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { message, useLife, Frame, ErrorLine } from "./lifecycle-shared";

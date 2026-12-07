@@ -1,7 +1,8 @@
 // Usage meters and the refresh wait shown in Settings › Accounts.
 
 import type { App } from "../core/app";
-import { untilText, waitText, type Meter } from "../core/settings";
+import { untilText, waitText } from "../core/settings";
+import { type Meter } from "../core/settings-types";
 import { useSettings } from "./settings-shared";
 
 // ---- meters ----

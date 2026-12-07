@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Agent, Api, FindSnapshot, Row, RowFrame, RowPage, Session, Snapshot, SubscribeKey } from "./api";
-import { App, paneId } from "./app";
+import { App } from "./app";
+import { paneId } from "./app-types";
 import { attachCommand, chatWidth, columns, columnWidth, MAX_SPLIT_CHATS, movePane, paneCells, paneStatus, saveSplit, splitShare } from "./panes";
 
 const session = (extra: Partial<Session> = {}): Session => ({
