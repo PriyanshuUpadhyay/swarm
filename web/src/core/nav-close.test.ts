@@ -269,17 +269,17 @@ describe("closing tabs", () => {
     await vi.waitFor(() => expect(actions).toContain("/api/sessions/archive"));
     const settled = vi.fn();
     const secondClose = app.life.endChat("open", true).then(settled);
-    const replacement = app.life.state.confirm;
+    const replacement = app.life.dialog("confirm");
     archive.resolve();
     expect(await confirming).toBeNull();
     await firstClose;
-    expect(app.life.state.confirm).toBe(replacement);
+    expect(app.life.dialog("confirm")).toBe(replacement);
     expect(settled).not.toHaveBeenCalled();
     if (action === "confirm") expect(await app.life.confirmed()).toBeNull();
     else app.life.close("confirm");
     await vi.waitFor(() => expect(settled).toHaveBeenCalledOnce());
     await secondClose;
-    expect(app.life.state.confirm).toBeNull();
+    expect(app.life.dialog("confirm")).toBeNull();
   });
 
   it("puts an archived chat after older closed tabs and offers Undo only after success", async () => {

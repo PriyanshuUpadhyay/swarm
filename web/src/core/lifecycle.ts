@@ -5,13 +5,12 @@
 import { createStore } from "./store";
 import { ApiError, hasLinkedHistory, sleep, type Snapshot } from "./api";
 import type { App } from "./app";
-import { isChair } from "./panes";
 import { RunCatalog } from "./run-catalog";
 import { chooseModel, endedCarry, savedCarry, switchOutcome, type Carry, type Run, type SwitchCarry } from "./composer";
 import {
   type NewOptions,
   type Issue,
-  type Confirm,
+  type Confirm, type Dialog, isDialog, liveAgents,
   type ClosedChat,
   type ImportableChat,
   type LifeState,
@@ -26,13 +25,12 @@ import { archiveWorkspace, deleteWorkspace, pruneWorkspace, type WorkspaceAction
 
 
 export class Lifecycle {
-  private readonly store = createStore<LifeState>({ project: null, importChoice: null, projectPath: "", existing: null, setupScript: null, switchModel: null, handoffs: {}, confirm: null, closed: false, imports: false });
+  private readonly store = createStore<LifeState>({ dialog: null, switchModel: null, handoffs: {} });
   get state() { return this.store.state; }
   subscribe = this.store.subscribe;
   /** The CLIs, models and accounts that the run chip and Switch model offer. */
   readonly runs: RunCatalog;
   private roles: Promise<Profile[]> | null = null;
-  private confirmDone: (() => void) | null = null;
 
   constructor(private readonly app: App) {
     this.runs = new RunCatalog(() => app.api);
@@ -64,23 +62,35 @@ export class Lifecycle {
     }
   }
 
-  close<K extends keyof LifeState>(key: K) {
-    if (key === "confirm") {
-      this.confirmDone?.();
-      this.confirmDone = null;
-    }
-    this.set({ [key]: key === "closed" || key === "imports" ? false : null } as Partial<LifeState>);
+  dialog<K extends Dialog["kind"]>(kind: K) {
+    const { dialog } = this.state;
+    return isDialog(dialog, kind) ? dialog : null;
+  }
+
+  openDialog(dialog: Dialog | null) {
+    this.dialog("confirm")?.done();
+    this.set({ dialog });
+  }
+
+  close(kind: Dialog["kind"] | "switchModel") {
+    if (kind === "switchModel") this.set({ switchModel: null });
+    else if (this.dialog(kind)) this.openDialog(null);
   }
 
   // ---- projects ----
 
   openProject(mode: "create" | "import", path = "") {
-    this.set({ project: mode, importChoice: null, projectPath: path, existing: null });
+    this.openDialog({ kind: "project", mode, path, importChoice: null, existing: null });
+  }
+
+  private updateProject(change: { existing?: string | null; importChoice?: string }) {
+    const dialog = this.dialog("project");
+    if (dialog) this.set({ dialog: { ...dialog, ...change } });
   }
 
   /** Create (a full destination path and a name) or Import (a path, and later Git or plain folder). */
   async saveProject(mode: "create" | "import", path: string, name: string, as?: "git" | "folder"): Promise<string | null> {
-    this.set({ existing: null });
+    this.updateProject({ existing: null });
     try {
       if (mode === "create") {
         const made = await this.api.post<{ notice?: string | null }>("/api/project/create", { path, name });
@@ -88,15 +98,15 @@ export class Lifecycle {
       } else {
         const done = await this.api.post<{ needsChoice?: boolean }>("/api/project/import", as ? { path, as } : { path });
         if (done.needsChoice) {
-          this.set({ importChoice: path });
+          this.updateProject({ importChoice: path });
           return null;
         }
       }
-      this.set({ project: null, importChoice: null });
+      this.close("project");
       await this.app.navigation.refreshSnapshot();
       return null;
     } catch (err) {
-      if (mode === "create" && err instanceof ApiError && err.status === 409) this.set({ existing: path });
+      if (mode === "create" && err instanceof ApiError && err.status === 409) this.updateProject({ existing: path });
       return message(err);
     }
   }
@@ -111,12 +121,12 @@ export class Lifecycle {
   }
 
   editSetupScript(project: string, title: string) {
-    this.set({ setupScript: { project, title } });
+    this.openDialog({ kind: "setupScript", project, title });
   }
 
   async saveSetupScript(project: string, script: string): Promise<boolean> {
     const saved = await this.app.navigation.choose({ op: "setup_script", project, setup_script: script });
-    if (saved && this.state.setupScript?.project === project) this.set({ setupScript: null });
+    if (saved && this.dialog("setupScript")?.project === project) this.close("setupScript");
     return saved;
   }
 
@@ -154,14 +164,6 @@ export class Lifecycle {
     return this.roles;
   }
 
-  /** The session's live agents, children before the chair, as `/api/agent/close` takes them. */
-  private liveAgents(session: string): string[] {
-    const { info, agents } = this.app.agentsOf(session);
-    const live = agents.filter((a) => a.alive);
-    const chair = (a: (typeof live)[number]) => info !== undefined && isChair(a, info);
-    return [...live.filter((a) => !chair(a)).map((a) => a.id), ...(live.some(chair) ? ["chair"] : [])];
-  }
-
   /** End chat… and Archive chat. Live agents ask first (SwarmSessionCloser); Archive then moves the
    *  chat to Archived chats. */
   endChat(session: string, archive: boolean) {
@@ -170,7 +172,7 @@ export class Lifecycle {
 
   /** End or Archive for the sidebar's selected chats, with one confirm for all of them. */
   async endChats(sessions: string[], archive: boolean): Promise<void> {
-    const live = sessions.map((session) => ({ session, agents: this.liveAgents(session) }));
+    const live = sessions.map((session) => ({ session, agents: liveAgents(this.app, session) }));
     const agents = live.reduce((n, l) => n + l.agents.length, 0);
 
     const run = async () => {
@@ -400,7 +402,7 @@ export class Lifecycle {
   // ---- Archived chats ----
 
   openClosed() {
-    this.set({ closed: true });
+    this.openDialog({ kind: "closed" });
   }
 
   async closedChats(): Promise<ClosedChat[]> {
@@ -410,7 +412,7 @@ export class Lifecycle {
 
   async reopen(session: string) {
     await this.api.action("/api/sessions/unarchive", { ids: [session] });
-    this.set({ closed: false });
+    this.close("closed");
     // The server's tree shows the chat again about a second later. A chat from another adapter
     // loses its import when archived (ADR 0085), so import it again.
     for (let i = 0; i < 20; i++) {
@@ -426,7 +428,7 @@ export class Lifecycle {
   // ---- Import chats ----
 
   openImports() {
-    this.set({ imports: true });
+    this.openDialog({ kind: "imports" });
   }
 
   async importableChats(): Promise<ImportableChat[]> {
@@ -437,7 +439,7 @@ export class Lifecycle {
    *  notice and keeps the dialog. */
   async importChat(chat: ImportableChat) {
     if (!(await this.app.navigation.choose({ op: "import_chat", workspace: chat.workspace, chat: chat.id }))) return;
-    this.set({ imports: false });
+    this.close("imports");
     await this.app.navigation.refreshSnapshot();
     this.app.navigation.openChat(chat.id);
   }
@@ -445,29 +447,24 @@ export class Lifecycle {
   // ---- confirm ----
 
   ask(confirm: Confirm): Promise<void> {
-    this.confirmDone?.();
-    return new Promise((resolve) => {
-      this.confirmDone = resolve;
-      this.set({ confirm });
-    });
+    return new Promise((done) => this.openDialog({ ...confirm, kind: "confirm", done }));
   }
 
   /** The confirm dialog's action. A failure keeps the dialog and shows the server's text. */
   async confirmed(): Promise<string | null> {
-    const c = this.state.confirm;
-    if (!c) return null;
-    const done = this.confirmDone;
+    const c = this.state.dialog;
+    if (c?.kind !== "confirm" && c?.kind !== "settingsConfirm") return null;
+    if (c.kind === "settingsConfirm") this.close(c.kind);
     try {
       await c.run();
     } catch (err) {
       return message(err);
     }
-    if (this.state.confirm === c) {
-      this.set({ confirm: null });
-      this.confirmDone = null;
+    if (c.kind === "confirm") {
+      if (this.state.dialog === c) this.set({ dialog: null });
+      await this.app.navigation.refreshSnapshot();
+      c.done();
     }
-    await this.app.navigation.refreshSnapshot();
-    done?.();
     return null;
   }
 

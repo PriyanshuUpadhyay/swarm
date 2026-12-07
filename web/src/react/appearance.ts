@@ -5,6 +5,7 @@
 // Zoom is not here: Swarm.app owns it (View › Zoom In), and a browser tab uses the browser's zoom.
 
 import { useSyncExternalStore } from "react";
+import { THEME, FONT_SANS, FONT_MONO, type Theme, type FontSans, type FontMono } from "../core/nav";
 import { createStore } from "../core/store";
 import type { App } from "../core/app";
 import { store } from "./store";
@@ -55,13 +56,6 @@ function ownerChoice<T extends string>(key: Key, values: readonly T[], fallback:
     useChoice: () => useSyncExternalStore(choice.subscribe, () => choice.state),
   };
 }
-
-const THEME = ["system", "light", "dark"] as const;
-export type Theme = (typeof THEME)[number];
-const FONT_SANS = ["swarm", "system", "helvetica", "avenir"] as const;
-const FONT_MONO = ["swarm", "system", "menlo", "monaco"] as const;
-export type FontSans = (typeof FONT_SANS)[number];
-export type FontMono = (typeof FONT_MONO)[number];
 
 const theme = ownerChoice<Theme>("theme", THEME, "system");
 export const fontSans = ownerChoice<FontSans>("fontSans", FONT_SANS, "swarm");

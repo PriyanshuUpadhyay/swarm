@@ -41,8 +41,6 @@ export type SettingsState = {
   error: string | null;
   /** The pane a login opened in, where the owner finishes signing in. */
   login: { provider: string; account: string; pane: string } | null;
-  /** A destructive action waiting for a second press. */
-  confirm: { text: string; action: string; run: () => Promise<unknown> } | null;
   doctor: Load<Doctor>;
   plan: Load<SetupPlan>;
   /** A Set up the owner pressed: the files its plan writes, shown until Apply or Cancel. */
@@ -96,7 +94,6 @@ export class Settings {
     busy: false,
     error: null,
     login: null,
-    confirm: null,
     doctor: { state: "idle" },
     plan: { state: "idle" },
     pending: null,
@@ -118,7 +115,8 @@ export class Settings {
   }
 
   show(page: Page = this.state.page) {
-    this.set({ open: true, page, error: null, confirm: null, pending: null });
+    this.app.life.close("settingsConfirm");
+    this.set({ open: true, page, error: null, pending: null });
     if (page === "profiles") void this.loadRoles();
     // loadSetup keeps its errors in state.doctor and state.plan, so nothing waits for it.
     if (page === "setup") void this.loadSetup();
@@ -132,7 +130,8 @@ export class Settings {
   }
 
   close() {
-    this.set({ open: false, confirm: null, login: null });
+    this.app.life.close("settingsConfirm");
+    this.set({ open: false, login: null });
   }
 
   // ---- usage ----
@@ -380,14 +379,8 @@ export class Settings {
 
   // ---- shared ----
 
-  ask(text: string, action: string, run: () => Promise<unknown>) {
-    this.set({ confirm: { text, action, run } });
-  }
-
-  async answer(yes: boolean) {
-    const c = this.state.confirm;
-    this.set({ confirm: null });
-    if (yes && c) await c.run();
+  ask(body: string, action: string, run: () => Promise<unknown>) {
+    this.app.life.openDialog({ kind: "settingsConfirm", body, action, run });
   }
 
   /** Runs one owner write. A stale revision reloads the page and says so; any other refusal shows

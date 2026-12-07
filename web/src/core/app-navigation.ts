@@ -107,7 +107,7 @@ export class AppNavigation {
     if (follow) {
       if (draft.openId !== follow.session || draft.selected !== follow.row) this.keyboardFollow = null;
       else {
-        const chat = draft.rows.find((row) => row.kind === "chat" && row.row?.selection?.chat === follow.session);
+        const chat = draft.rows.find((row) => row.kind === "chat" && row.row.selection?.chat === follow.session);
         if (chat) {
           draft.selected = chat.id;
           this.keyboardFollow = null;
@@ -342,7 +342,7 @@ export class AppNavigation {
    *  While a start or the composer is on screen, ⌘W acts on it, and never on the chat behind it.
    *  Flow has no tab to close. */
   closeTab(key?: string): Promise<void> {
-    if (this.app.life.state.confirm) return Promise.resolve();
+    if (this.app.life.dialog("confirm")) return Promise.resolve();
     // A start's view draws over a hidden composer, so the start on screen goes first.
     const start = key ? null : this.app.newChat.shown();
     if (start) {

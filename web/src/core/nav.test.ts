@@ -219,7 +219,7 @@ describe("a chat started from the tab strip", () => {
     expect(writes.find((w) => w.op === "open_tab")).toMatchObject({ chat: "new" });
     // With no closed tab left, the archived list opens.
     app.navigation.reopenTab();
-    expect(app.life.state.closed).toBe(true);
+    expect(app.life.dialog("closed")).not.toBeNull();
   });
 });
 

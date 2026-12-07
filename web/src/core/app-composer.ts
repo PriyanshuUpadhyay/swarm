@@ -63,7 +63,7 @@ export class AppComposer {
   input(id: string): Input {
     let input = this.app.inputs.get(id);
     if (!input) {
-      input = { sending: false, stopping: false, pulling: false, answering: null, alreadySent: false, banner: null, draftRev: 0 };
+      input = { busy: "idle", stopping: false, answering: null, alreadySent: false, banner: null, draftRev: 0 };
       this.app.inputs.set(id, input);
     }
     return input;
@@ -259,13 +259,13 @@ export class AppComposer {
     const st = this.input(sessionId);
     const out = outgoing(text);
     // A send typed while Up and C-u presses run would be cut or garbled.
-    if (!out || st.sending || st.pulling || chair.disabled) return false;
+    if (!out || st.busy !== "idle" || chair.disabled) return false;
     const typed = submission(out);
     const chat = this.app.chats.get(sessionId);
     const ok = await this.act(
       sessionId,
-      { sending: true },
-      { sending: false },
+      { busy: "send" },
+      { busy: "idle" },
       () => this.app.api.action("/api/chat/send", { ...this.target(sessionId), text: typed }),
       () => void this.send(sessionId, text, draftText, owner),
     );
@@ -349,7 +349,7 @@ export class AppComposer {
     const chat = this.app.chats.get(sessionId);
     const st = this.input(sessionId);
     const chair = this.chair(sessionId);
-    if (!chat || !chair.pullBack || chair.disabled || st.pulling || st.sending) return;
+    if (!chat || !chair.pullBack || chair.disabled || st.busy !== "idle") return;
     if (!chat.queue.length && !chat.rows.some((r) => r.kind === "queued")) return;
     // pi's reply holds no text, because its screen joins lines; the typed texts are exact.
     const typed = chat.typed;
@@ -357,8 +357,8 @@ export class AppComposer {
     const result: { pulled: string | null; held?: string | null } = { pulled: null };
     await this.act(
       sessionId,
-      { pulling: true, alreadySent: false },
-      { pulling: false },
+      { busy: "pull", alreadySent: false },
+      { busy: "idle" },
       async () => {
         const done = await this.app.api.post<{ outcome: "pulled" | "alreadySent" | "unconfirmed"; text: string | null; held?: string | null }>("/api/chat/pull-back", this.target(sessionId));
         if (done.outcome === "unconfirmed") throw new Error("Could not confirm the pull-back. Check the agent's input box.");

@@ -1,3 +1,6 @@
+import type { App } from "./app";
+import { isChair } from "./panes";
+import type { Ask } from "./app-types";
 import type { Run, SwitchCarry } from "./composer";
 
 /** The fields of `GET /api/workspace/new-options` that the place menu reads. */
@@ -35,6 +38,14 @@ export function endConfirm(chats: number, title: string, archive: boolean, agent
   };
 }
 
+/** The session's live agents, children before the chair, as `/api/agent/close` takes them. */
+export function liveAgents(app: App, session: string): string[] {
+  const { info, agents } = app.agentsOf(session);
+  const live = agents.filter((a) => a.alive);
+  const chair = (a: (typeof live)[number]) => info !== undefined && isChair(a, info);
+  return [...live.filter((a) => !chair(a)).map((a) => a.id), ...(live.some(chair) ? ["chair"] : [])];
+}
+
 /** A switch phase after which nothing more runs. */
 export function isSettled(phase: string): boolean {
   return phase === "completed" || phase === "failed" || phase === "cancelled";
@@ -55,15 +66,19 @@ export type ImportableChat = { id: string; workspace: string; title: string; pro
 
 export type LimitPicker = "account" | "model";
 
+export type Dialog =
+  | { kind: "project"; mode: "create" | "import"; path: string; importChoice: string | null; existing: string | null }
+  | { kind: "setupScript"; project: string; title: string }
+  | { kind: "closed" }
+  | { kind: "imports" }
+  | ({ kind: "rename" } & Ask)
+  | ({ kind: "confirm"; done: () => void } & Confirm)
+  | ({ kind: "settingsConfirm" } & Pick<Confirm, "body" | "action" | "run">);
+
+export const isDialog = <K extends Dialog["kind"]>(dialog: Dialog | null, kind: K): dialog is Extract<Dialog, { kind: K }> => dialog?.kind === kind;
+
 export type LifeState = {
-  project: "create" | "import" | null;
-  /** The plain folder that Import asks about: Git or a plain folder. */
-  importChoice: string | null;
-  /** The path that the Project dialog opens with. */
-  projectPath: string;
-  /** The folder that Create found already on disk, so the dialog offers Import. */
-  existing: string | null;
-  setupScript: { project: string; title: string } | null;
+  dialog: Dialog | null;
   /** The chat that Switch model continues. */
   switchModel: string | null;
   limitPicker?: LimitPicker | null;
@@ -73,9 +88,6 @@ export type LifeState = {
   resuming?: Readonly<Record<string, boolean>>;
   /** Each chat's switch, by its session; a switch blocks only its own chat. */
   handoffs: Record<string, Handoff>;
-  confirm: Confirm | null;
-  closed: boolean;
-  imports: boolean;
 };
 
 // ponytail: the start view keeps the last 256 KiB of setup output; a log view if scripts get chatty.

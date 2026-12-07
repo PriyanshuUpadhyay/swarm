@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ApiError } from "./api";
+import { Lifecycle } from "./lifecycle";
 import type { App } from "./app";
 import { hudCard, Settings, setUpAll, untilText, waitText } from "./settings";
 import { type Doctor, type Meter, type SetupPlan } from "./settings-types";
@@ -26,11 +27,13 @@ function fakeApp(post: (path: string, body: Record<string, unknown>) => Promise<
       },
     },
     state: { workspace: "/work/proj" },
-    life: { forgetProfiles: () => calls.push("forget profiles") },
     notice: (text: string) => calls.push(`notice ${text}`),
     navigation: { choose: async (op: unknown) => (calls.push(`choose ${JSON.stringify(op)}`), true) },
   };
-  return { settings: new Settings(app as unknown as App), calls };
+  const testApp = app as unknown as App;
+  const life = new Lifecycle(testApp);
+  vi.spyOn(life, "forgetProfiles").mockImplementation(() => void calls.push("forget profiles"));
+  return { settings: new Settings(Object.assign(testApp, { life })), life, calls };
 }
 
 const item = (id: string, state: "ok" | "setup" | "broken", group: string | null = id) => ({ id, title: id, state, reason: "", group });
@@ -172,11 +175,11 @@ describe("owner writes", () => {
   });
 
   it("resets accounts only after the second press", async () => {
-    const { settings, calls } = fakeApp(async () => ({ revision: "acc-2" }));
+    const { settings, calls, life } = fakeApp(async () => ({ revision: "acc-2" }));
     await settings.loadAccounts("codex");
     settings.resetAccounts();
     expect(calls.some((c) => c.startsWith("POST"))).toBe(false);
-    await settings.answer(true);
+    await life.confirmed();
     expect(calls).toContain('POST /api/accounts/reset {"revision":"acc-1"}');
   });
 

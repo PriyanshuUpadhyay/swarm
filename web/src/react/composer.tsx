@@ -96,7 +96,7 @@ export function ComposerBox({ app, composer, lockDraft }: { app: App; composer: 
   };
   // True while a pi send waits for pi's skill list, which can take the probe's 15 s deadline.
   const [listing, setListing] = useState(false);
-  const canSend = outgoing(text) !== null && !hasPendingImage(text) && !state.sending && !listing && !state.pulling && !chair.disabled;
+  const canSend = outgoing(text) !== null && !hasPendingImage(text) && state.busy === "idle" && !listing && !chair.disabled;
   const canPullBack = canPullQueued(chair, composer.queued, text === "");
   const branchable = canBranch(chair);
   const lastEscape = useRef(-Infinity);
@@ -207,11 +207,11 @@ export function ComposerBox({ app, composer, lockDraft }: { app: App; composer: 
   const showStop = chair.running;
   const chips = chair.provider === "pi" ? picks : [];
   const extraSkills = chair.provider === "pi" ? skillFirst(text, skills, chips).extra : [];
-  const caption = hasPendingImage(text) ? "Uploading image… Send waits for the upload." : state.sending || listing
+  const caption = hasPendingImage(text) ? "Uploading image… Send waits for the upload." : state.busy === "send" || listing
     ? "Sending…"
     : state.stopping
       ? "Stopping…"
-      : state.pulling
+      : state.busy === "pull"
         ? "Pulling back…"
         : state.alreadySent
           ? "Already sent"

@@ -51,17 +51,17 @@ describe("chats", () => {
     const quiet = fakeApp(async () => ({}), [{ id: "orchestrator", alive: false }]);
     quiet.life.endChat("chat-1", true);
     await new Promise((r) => setTimeout(r));
-    expect(quiet.life.state.confirm).toBeNull();
+    expect(quiet.life.dialog("confirm")).toBeNull();
     expect(quiet.calls).toContain('/api/sessions/archive {"ids":["chat-1"]}');
 
     // A chair whose turn is over has an open pane but is not working.
     const idle = fakeApp(async () => ({}), [{ id: "orchestrator", alive: true, state: "done" }]);
     idle.life.endChat("chat-1", true);
-    expect(idle.life.state.confirm).toMatchObject({ body: "Archiving closes its agent. The chat moves to Archived." });
+    expect(idle.life.dialog("confirm")).toMatchObject({ body: "Archiving closes its agent. The chat moves to Archived." });
 
     const busy = fakeApp(async () => ({}), [{ id: "orchestrator", alive: true, state: "working" }, { id: "reviewer", alive: true, state: "blocked" }]);
     busy.life.endChat("chat-1", false);
-    expect(busy.life.state.confirm).toMatchObject({ title: "End “Fix the sidebar”?", body: "2 agents still working. Ending stops them.", action: "End Chat" });
+    expect(busy.life.dialog("confirm")).toMatchObject({ title: "End “Fix the sidebar”?", body: "2 agents still working. Ending stops them.", action: "End Chat" });
     expect(await busy.life.confirmed()).toBeNull();
     expect(busy.calls.filter((c) => c.startsWith("/api/agent/close"))).toEqual([
       '/api/agent/close {"session":"chat-1","agent":"reviewer"}',
@@ -71,7 +71,7 @@ describe("chats", () => {
     // A group of chats asks once, and archives them in one call.
     const group = fakeApp(async () => ({}), [{ id: "orchestrator", alive: true, state: "done" }]);
     group.life.endChats(["chat-1", "chat-2"], true);
-    expect(group.life.state.confirm).toMatchObject({ title: "Archive 2 chats?", body: "Archiving closes their agents. The chats move to Archived.", action: "Archive 2 Chats" });
+    expect(group.life.dialog("confirm")).toMatchObject({ title: "Archive 2 chats?", body: "Archiving closes their agents. The chats move to Archived.", action: "Archive 2 Chats" });
     expect(await group.life.confirmed()).toBeNull();
     expect(group.calls).toContain('/api/sessions/archive {"ids":["chat-1","chat-2"]}');
     expect(group.calls.filter((c) => c.startsWith("leave"))).toEqual(["leave chat-1", "leave chat-2"]);
@@ -382,9 +382,9 @@ describe("setup script save", () => {
     life.editSetupScript("/repo", "Repo");
     app.navigation.choose = async () => false;
     expect(await life.saveSetupScript("/repo", "keep this draft")).toBe(false);
-    expect(life.state.setupScript?.project).toBe("/repo");
+    expect(life.dialog("setupScript")?.project).toBe("/repo");
     app.navigation.choose = async () => true;
     expect(await life.saveSetupScript("/repo", "keep this draft")).toBe(true);
-    expect(life.state.setupScript).toBeNull();
+    expect(life.dialog("setupScript")).toBeNull();
   });
 });

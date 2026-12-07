@@ -3,13 +3,13 @@
 import { TriangleAlertIcon } from "lucide-react";
 import { useSyncExternalStore, type ComponentProps, type ReactNode } from "react";
 import type { App } from "../core/app";
-import type { LifeState } from "../core/lifecycle-state";
+import type { Dialog as DialogState } from "../core/lifecycle-state";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../components/ui/dialog";
 
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
-function useLife<K extends keyof LifeState>(app: App, key: K): LifeState[K] {
-  return useSyncExternalStore(app.life.subscribe, () => app.life.state[key]);
+function useDialog<K extends DialogState["kind"]>(app: App, kind: K) {
+  return useSyncExternalStore(app.life.subscribe, () => app.life.dialog(kind));
 }
 
 /** One dialog frame: a title, an optional line under it, the body, and a footer. */
@@ -61,4 +61,4 @@ function ErrorLine({ text }: { text: string | null }) {
   );
 }
 
-export { message, useLife, Frame, Label, ErrorLine };
+export { message, useDialog, Frame, Label, ErrorLine };

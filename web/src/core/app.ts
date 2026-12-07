@@ -15,7 +15,7 @@ import { Notices } from "./notices";
 import { Notes } from "./notes";
 import { NewChat } from "./new-chat";
 import { chatRows, type NavRow, type Tabs, type TreeName, type TreeView } from "./nav";
-import { type Chat, type Input, type Find, type Pane, type Strip, type Reader, type Ask, NO_FIND, NO_CELLS, NO_PANE } from "./app-types";
+import { type Chat, type Input, type Find, type Pane, type Strip, type Reader, NO_FIND, NO_CELLS, NO_PANE } from "./app-types";
 import { AppNavigation } from "./app-navigation";
 import { AppSidebar } from "./app-sidebar";
 import { AppReader } from "./app-reader";
@@ -38,7 +38,6 @@ type AppState = {
   surface: "chats" | "flow";
   paletteOpen: boolean;
   branchPicking: boolean;
-  asking: Ask | null;
   error: string | null;
   reconnecting: boolean;
   lastStreamUpdate: number | null;
@@ -86,7 +85,6 @@ export class App {
     surface: initialSurface(),
     paletteOpen: false,
     branchPicking: false,
-    asking: null,
     error: null,
     reconnecting: false,
     lastStreamUpdate: null,

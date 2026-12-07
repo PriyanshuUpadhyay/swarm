@@ -47,31 +47,31 @@ describe("Rename chat prefill", () => {
   it("uses the tab title when a chat has no sidebar row", () => {
     const { app } = harness();
     app.actions.renameChat(session);
-    expect(app.state.asking?.value).toBe("Fix the hidden chat");
+    expect(app.life.dialog("rename")?.value).toBe("Fix the hidden chat");
   });
 
   it("keeps the sidebar title ahead of the tab title", () => {
     const { app } = harness();
     app.draft.tree = tree;
     app.actions.renameChat(session);
-    expect(app.state.asking?.value).toBe("Saved sidebar name");
+    expect(app.life.dialog("rename")?.value).toBe("Saved sidebar name");
   });
 
   it("uses the short id when the chat has neither a row nor a tab", () => {
     const { app } = harness();
     app.draft.tabs = null;
     app.actions.renameChat(session);
-    expect(app.state.asking?.value).toBe("12345678");
+    expect(app.life.dialog("rename")?.value).toBe("12345678");
   });
 
   it("keeps the rename write and empty-name clear for a chat with no sidebar row", async () => {
     const { app, writes } = harness();
     app.actions.renameChat(session);
-    app.state.asking!.save("");
+    app.life.dialog("rename")!.save("");
     await app.writes;
     expect(writes).toEqual([{ op: "rename_chat", workspace, chat: session, name: "" }]);
-    app.actions.ask(null);
+    app.life.close("rename");
     app.actions.renameChat("unknown");
-    expect(app.state.asking).toBeNull();
+    expect(app.life.dialog("rename")).toBeNull();
   });
 });

@@ -9,6 +9,8 @@ import { hudCard } from "../core/settings";
 import { USAGE_PROVIDERS, type Usage } from "../core/settings-types";
 import { Button } from "../components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "../components/ui/dialog";
+import type { Ask } from "../core/app-types";
+import { useDialog } from "./lifecycle-shared";
 import { Input } from "../components/ui/input";
 import { StatusGlyph } from "./status";
 import { NoticesCard } from "./notices";
@@ -157,24 +159,23 @@ export function WorkspaceLanding({ app }: { app: App }) {
 
 /** The app's one name dialog. */
 export function AskDialog({ app }: { app: App }) {
-  const ask = useSyncExternalStore(app.subscribe, () => app.state.asking);
+  const ask = useDialog(app, "rename");
   return (
-    <Dialog open={ask !== null} onOpenChange={(o) => !o && app.actions.ask(null)}>
+    <Dialog open={ask !== null} onOpenChange={(o) => !o && app.life.close("rename")}>
       {ask && (
         <DialogContent className="w-[min(400px,calc(100vw-32px))] p-4" aria-describedby={undefined}>
-          <AskBody app={app} key={ask.title + ask.value} />
+          <AskBody app={app} ask={ask} key={ask.title + ask.value} />
         </DialogContent>
       )}
     </Dialog>
   );
 }
 
-function AskBody({ app }: { app: App }) {
-  const ask = app.state.asking!;
+function AskBody({ app, ask }: { app: App; ask: Ask }) {
   const [name, setName] = useState(ask.value);
   // An empty rename clears the saved name.
   const save = () => {
-    app.actions.ask(null);
+    app.life.close("rename");
     if (name.trim() !== ask.value.trim()) ask.save(name.trim());
   };
   return (
@@ -195,7 +196,7 @@ function AskBody({ app }: { app: App }) {
         onFocus={(e) => e.target.select()}
       />
       <div className="flex justify-end gap-2">
-        <Button type="button" variant="ghost" size="sm" onClick={() => app.actions.ask(null)}>
+        <Button type="button" variant="ghost" size="sm" onClick={() => app.life.close("rename")}>
           Cancel
         </Button>
         <Button type="submit" size="sm" data-testid="ask-save">

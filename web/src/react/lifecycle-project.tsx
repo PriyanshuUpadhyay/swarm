@@ -3,8 +3,9 @@
 import { useEffect, useRef, useState } from "react";
 import type { App } from "../core/app";
 import { Button } from "../components/ui/button";
+import type { Dialog } from "../core/lifecycle-state";
 import { Input } from "../components/ui/input";
-import { message, useLife, Frame, Label, ErrorLine } from "./lifecycle-shared";
+import { message, Frame, Label, ErrorLine } from "./lifecycle-shared";
 
 declare global {
   interface Window {
@@ -15,25 +16,26 @@ declare global {
 
 // ---- projects ----
 
-function ProjectDialog({ app }: { app: App }) {
-  const mode = useLife(app, "project");
+type Project = Extract<Dialog, { kind: "project" }>;
+
+function ProjectDialog({ app, project }: { app: App; project: Project }) {
+  const { mode } = project;
   return (
     <Frame
-      open={mode !== null}
+      open
       onClose={() => app.life.close("project")}
       title={mode === "create" ? "Create project" : "Import project"}
       description={mode === "create" ? "Swarm makes the folder, runs git init, and makes a first commit." : "Add a folder that is on this Mac."}
       testid="project-dialog"
     >
-      {mode && <ProjectBody app={app} mode={mode} key={mode} />}
+      <ProjectBody app={app} project={project} key={mode} />
     </Frame>
   );
 }
 
-function ProjectBody({ app, mode }: { app: App; mode: "create" | "import" }) {
-  const choice = useLife(app, "importChoice");
-  const existing = useLife(app, "existing");
-  const [path, setPath] = useState(() => app.life.state.projectPath);
+function ProjectBody({ app, project }: { app: App; project: Project }) {
+  const { mode, importChoice: choice, existing } = project;
+  const [path, setPath] = useState(project.path);
   const [name, setName] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -122,17 +124,16 @@ function ProjectBody({ app, mode }: { app: App; mode: "create" | "import" }) {
   );
 }
 
-function SetupScriptDialog({ app }: { app: App }) {
-  const target = useLife(app, "setupScript");
+function SetupScriptDialog({ app, target }: { app: App; target: Extract<Dialog, { kind: "setupScript" }> }) {
   return (
     <Frame
-      open={target !== null}
+      open
       onClose={() => app.life.close("setupScript")}
-      title={`Setup script for ${target?.title ?? ""}`}
+      title={`Setup script for ${target.title}`}
       description="Runs with /bin/sh in each new workspace of this project. A failure keeps the workspace."
       testid="setup-script-dialog"
     >
-      {target && <SetupScriptBody app={app} project={target.project} key={target.project} />}
+      <SetupScriptBody app={app} project={target.project} key={target.project} />
     </Frame>
   );
 }

@@ -66,9 +66,8 @@ export type Banner = { text: string; retry: () => void };
 
 /** One chat's composer actions in flight. It outlives the chat's rows in the LRU. */
 export type Input = {
-  sending: boolean;
+  busy: "idle" | "send" | "pull";
   stopping: boolean;
-  pulling: boolean;
   /** `choice` is -1 while typed text is sent. */
   answering: { prompt: string; choice: number } | null;
   alreadySent: boolean;
@@ -182,7 +181,7 @@ export const firstLine = (text: string, chars: number) =>
 
 export const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 /** A live chat row, the rows that End and Archive act on. */
-export const markable = (r: NavRow) => r.kind === "chat" && !r.row?.archived && !!r.row?.selection?.chat;
+export const markable = (r: NavRow) => r.kind === "chat" && !r.row.archived && !!r.row.selection?.chat;
 export const readStore = (key: string): string | null => {
   try {
     return localStorage.getItem(key);

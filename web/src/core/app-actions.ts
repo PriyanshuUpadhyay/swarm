@@ -3,7 +3,7 @@ import { type Command } from "./commands";
 import { whenPainted } from "./perf";
 import { isChair, paneStatus } from "./panes";
 import { chatRows, nextBlocked, paletteSources, recency, workspaceOf, workspaceRow, type PaletteItem } from "./nav";
-import { type Ask, PROMPT_JUMP, firstLine } from "./app-types";
+import { PROMPT_JUMP, firstLine } from "./app-types";
 import { scopedRowId } from "./transcript";
 import type { App } from "./app";
 
@@ -80,7 +80,7 @@ export class AppActions {
       const row = workspaceRow(this.app.draft.tree, workspaceOf(this.app.draft.tree, this.app.draft.snapshot, s));
       return row ? row.archived : this.app.draft.tree?.view === "workspaces" && !listed.includes(s);
     };
-    const visible = this.app.draft.rows.flatMap((row) => row.kind === "chat" && row.row?.selection?.chat ? [row.row.selection.chat] : []);
+    const visible = this.app.draft.rows.flatMap((row) => row.kind === "chat" && row.row.selection?.chat ? [row.row.selection.chat] : []);
     const order = [...new Set([...visible, ...listed, ...this.app.chatIds()])].filter((s) => !archived(s));
     const blocked = (s: string) => (this.app.draft.snapshot?.agents[s] ?? []).some((a) => paneStatus(a) === "blocked");
     const next = nextBlocked(order, blocked, this.app.draft.openId);
@@ -96,25 +96,19 @@ export class AppActions {
     this.app.notify();
   }
 
-  /** Asks the owner for a name; the view shows one dialog. */
-  ask(ask: Ask | null) {
-    this.app.draft.asking = ask;
-    this.app.notify();
-  }
-
   renameChat(session: string) {
     const workspace = workspaceOf(this.app.draft.tree, this.app.draft.snapshot, session);
     if (!workspace) return;
-    this.ask({ title: "Rename chat", value: this.app.navigation.chatTitle(session), save: (name) => void this.app.navigation.choose({ op: "rename_chat", workspace, chat: session, name }) });
+    this.app.life.openDialog({ kind: "rename", title: "Rename chat", value: this.app.navigation.chatTitle(session), save: (name) => void this.app.navigation.choose({ op: "rename_chat", workspace, chat: session, name }) });
   }
 
   renameWorkspace(path: string) {
     const row = workspaceRow(this.app.draft.tree, path);
-    this.ask({ title: "Rename workspace", value: row?.title ?? "", save: (name) => void this.app.navigation.choose({ op: "rename_workspace", workspace: path, name }) });
+    this.app.life.openDialog({ kind: "rename", title: "Rename workspace", value: row?.title ?? "", save: (name) => void this.app.navigation.choose({ op: "rename_workspace", workspace: path, name }) });
   }
 
   renameProject(path: string, title: string) {
-    this.ask({ title: "Rename project", value: title, save: (name) => void this.app.navigation.choose({ op: "rename_project", project: path, name }) });
+    this.app.life.openDialog({ kind: "rename", title: "Rename project", value: title, save: (name) => void this.app.navigation.choose({ op: "rename_project", project: path, name }) });
   }
 
   /** The palette's item order: actions, chat actions, workspaces, chats, agents
