@@ -9,7 +9,7 @@ use common::{
 use std::{
     os::unix::fs::PermissionsExt,
     path::PathBuf,
-    process::{Command, Output, Stdio},
+    process::{Output, Stdio},
 };
 
 struct Fixture {
@@ -414,7 +414,7 @@ fn a_terminal_run_asks_and_only_a_yes_applies() {
     // `script` gives the run a terminal. The answer is typed once the question shows, because an
     // end of input that reaches the terminal first reads as no answer.
     let ask = |answer: &str| {
-        let mut child = Command::new("/usr/bin/script")
+        let mut child = std::process::Command::new("/usr/bin/script")
             .args(["-q", "/dev/null"])
             .arg(&f.exe)
             .args(["setup", "plugin"])
