@@ -4,18 +4,18 @@
 // CSS default; "system" follows prefers-color-scheme) and "swarm" for the fonts (the design faces). This browser keeps a copy so the first paint is right.
 // Zoom is not here: Swarm.app owns it (View › Zoom In), and a browser tab uses the browser's zoom.
 
+import { readStore, writeStore } from "../core/app-types";
 import { useSyncExternalStore } from "react";
 import { THEME, FONT_SANS, FONT_MONO, type Theme, type FontSans, type FontMono } from "../core/nav";
 import { createStore } from "../core/store";
 import type { App } from "../core/app";
-import { store } from "./store";
 
 type Key = "theme" | "fontSans" | "fontMono";
 
 function ownerChoice<T extends string>(key: Key, values: readonly T[], fallback: T) {
   const storeKey = `swarm.${key}`;
   const known = (v: unknown): v is T => values.includes(v as T);
-  const saved = store.getItem(storeKey);
+  const saved = readStore(storeKey);
   const choice = createStore(known(saved) ? saved : fallback);
 
   const apply = (value = choice.state) => {
@@ -24,7 +24,7 @@ function ownerChoice<T extends string>(key: Key, values: readonly T[], fallback:
     else root.dataset[key] = value;
   };
   const set = (value: T) => {
-    store.setItem(storeKey, value);
+    writeStore(storeKey, value);
     apply(value);
     choice.set(value);
   };

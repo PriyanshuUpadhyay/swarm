@@ -2,13 +2,12 @@ import { ArrowUpIcon, Maximize2Icon, Minimize2Icon } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { SENT, type Composer } from "../core/app-types";
 import { type App } from "../core/app";
-import { hasPendingImage, imagePaths } from "../core/images";
+import { hasPendingImage } from "../core/images";
 import { historyStep, type Browse } from "../core/history";
 import { canBranch, canPullQueued, inputTarget, outgoing, sends, usageLabel, usageTitle } from "../core/composer";
 import { editPicks, menuAt, pick, picksAndSends, skillFirst, skillNames, toSend, type MenuRow, type SkillPick } from "../core/slash";
 import { Button } from "../components/ui/button";
-import { dragOverFiles, dropImage, pasteImage } from "./composer-image";
-import { ImageThumbs } from "./images";
+import { PromptBox, PromptImages } from "./prompt-box";
 import { RunChip } from "./run-chip";
 import { SlashMenu } from "./slash-menu";
 import { useSlashMenu } from "./slash-menu-state";
@@ -34,7 +33,7 @@ export function ComposerBox({ app, composer, lockDraft }: { app: App; composer: 
     commands: () => app.composing.menuCommands(sessionId),
     files: () => app.composing.menuFiles(sessionId),
   });
-  const { menu, rows, open, current, listId, list, setList, setCaret, setFocused, setDismissed } = slash;
+  const { menu, rows, open, current, listId, list, setList, setCaret, setDismissed } = slash;
   const pickedCaret = useRef<number | null>(null);
   const browse = useRef<Browse | null>(null);
   const [expanded, setExpanded] = useState(false);
@@ -139,7 +138,6 @@ export function ComposerBox({ app, composer, lockDraft }: { app: App; composer: 
   };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.nativeEvent.isComposing) return;
     if (slash.onKeyDown(e, (row) => choose(row, false))) return;
     // As in the ⌘N composer, a plain Return puts the menu's row in the draft.
     const plain = !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey;
@@ -232,7 +230,7 @@ export function ComposerBox({ app, composer, lockDraft }: { app: App; composer: 
         {open && menu && (
           <SlashMenu id={listId} menu={menu} rows={rows} current={current} list={slash.shownList} select={slash.setSelected} choose={choose} />
         )}
-        <ImageThumbs paths={imagePaths(text)} load={app.reading.imageUrl} remove={(path) => change(text.split(path).join("").replace(/  +/g, " "))} />
+        <PromptImages app={app} text={text} change={change} />
         <div className="relative">
           {chips.length > 0 && (
             <div ref={highlights} aria-hidden="true" data-testid="composer-highlights" className="composer-text composer-highlights">
@@ -243,7 +241,7 @@ export function ComposerBox({ app, composer, lockDraft }: { app: App; composer: 
               {text.slice(chips.at(-1)!.start + chips.at(-1)!.insert.length)}{"\n"}
             </div>
           )}
-          <textarea
+          <PromptBox app={app} draft={{ read: () => app.composing.draft(sessionId), change }} slash={slash}
             ref={box}
             rows={2}
             className={cn("block w-full", expanded ? "h-[60vh]" : "max-h-[200px]", "resize-none bg-transparent px-3 pt-2.5 text-md outline-none placeholder:text-muted-foreground", chair.provider === "pi" && "composer-text relative")}
@@ -251,9 +249,6 @@ export function ComposerBox({ app, composer, lockDraft }: { app: App; composer: 
             disabled={lockDraft}
             aria-label={`Message ${target}`}
             placeholder={chair.who ? `Message ${target}` : `Message ${target}. Press ⌘L to focus.`}
-            aria-autocomplete="list"
-            aria-controls={open ? listId : undefined}
-            aria-activedescendant={open && rows.length ? `${listId}-${current}` : undefined}
             value={text}
             onChange={(e) => {
               const edit = nativeEdit.current;
@@ -268,13 +263,7 @@ export function ComposerBox({ app, composer, lockDraft }: { app: App; composer: 
               change(e.target.value, editPicks(text, e.target.value, picks, edit ?? undefined));
               setCaret(e.target.selectionStart);
             }}
-            onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
-            onFocus={() => setFocused(true)}
-            onBlur={() => setFocused(false)}
             onKeyDown={onKeyDown}
-            onPaste={(e) => pasteImage(e, app, { read: () => app.composing.draft(sessionId), change })}
-            onDragOver={dragOverFiles}
-            onDrop={(e) => dropImage(e, app, { read: () => app.composing.draft(sessionId), change })}
             onScroll={(e) => {
               if (!highlights.current) return;
               highlights.current.scrollTop = e.currentTarget.scrollTop;

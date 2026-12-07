@@ -3,6 +3,7 @@
 // and `/api/badge` read (ADR 0077). Profiles and accounts go to `swarm roles` and `swarm accounts`
 // with the revision this page read, so a stale page gets a 409 and reloads. Framework-free.
 
+import { message } from "./app-types";
 import { createStore } from "./store";
 import { ApiError } from "./api";
 import type { App } from "./app";
@@ -48,7 +49,6 @@ export type SettingsState = {
   keys: Load<KeyList>;
 };
 
-const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const CONFLICT = "changed elsewhere. The page was reloaded; try again.";
 
 /** "2h 5m", "3d 4h", "4m": the time to a reset, for a meter row. */

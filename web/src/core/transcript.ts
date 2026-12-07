@@ -2,7 +2,7 @@
 // skips rows the server marks `collapsed`, merges rows by id, places them by `order`, and keeps
 // the reader's open and closed choices.
 
-import { plural } from "./lifecycle-state";
+import { plural } from "./count";
 import type { BodyMode, Block, DiffPreview, Display, FindPart, Inline, PatchInfo, PatchLineWire, Row, TextPreview, TodoItem } from "./api";
 
 const patches = new WeakMap<TextPreview | DiffPreview, PatchInfo>();
@@ -344,7 +344,7 @@ export function lines(rows: readonly Row[], s: LineState): Line[] {
   }
 
   if (unmapped.length) {
-    const text = `${plural(unmapped.length, "item")} this app does not show yet`;
+    const text = `${plural(unmapped.length, "item", false)} this app does not show yet`;
     const row: Row = { id: UNMAPPED, kind: "notice", system_kind: UNMAPPED, text, steps: unmapped, order: [Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER] };
     out.push({ id: row.id, row, fold: null, open: cardOpen(row, s.opened) });
   }

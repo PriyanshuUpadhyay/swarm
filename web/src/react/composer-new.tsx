@@ -13,14 +13,14 @@ import { DEFAULT_ROLE, defaultRun, type ComposerRun } from "../core/new-chat";
 import { defaultPlace, placeLabel, placeReady, defaultTarget, targets, type Place, type Target } from "../core/new-chat-places";
 import { Button } from "../components/ui/button";
 import { Kbd } from "../components/ui/kbd";
-import { hasPendingImage, imagePaths } from "../core/images";
+import { hasPendingImage } from "../core/images";
 import { pick, toSend, type MenuRow } from "../core/slash";
-import { dragOverFiles, dropImage, pasteImage, type Draft } from "./composer-image";
+import type { Draft } from "../core/images";
 import { Chip, ProjectMenu, RunMenu } from "./composer-new-parts";
 import { CliMark } from "./cli-mark";
 import { PreviewCard, usePreview } from "./composer-new-preview";
-import { ImageThumbs } from "./images";
-import { message } from "./lifecycle-shared";
+import { PromptBox, PromptImages } from "./prompt-box";
+import { message } from "../core/app-types";
 import { PlacePanel } from "./place-lists";
 import { PRESSED_PILL, runModel } from "./run-picker";
 import { SlashMenu } from "./slash-menu";
@@ -238,7 +238,6 @@ function NewChatComposer({ app, initial, place: firstPlace, text: firstText, run
 
   // The prompt's own keys, before the composer's: the open `/` menu, then the project arrows.
   const onPromptKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.nativeEvent.isComposing) return;
     const plain = !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey;
     const arrow = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
     const command = e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey;
@@ -283,30 +282,21 @@ function NewChatComposer({ app, initial, place: firstPlace, text: firstText, run
       <h1 className="text-center font-display text-display font-normal">What should we work on?</h1>
       <div className="grid min-w-0 gap-3">
         <div className="grid gap-2 rounded-2xl border border-border bg-surface p-3 has-[textarea:focus-visible]:ring-2 has-[textarea:focus-visible]:ring-ring">
-          <ImageThumbs paths={imagePaths(text)} load={app.reading.imageUrl} remove={(path) => prompt.change(text.split(path).join("").replace(/  +/g, " "))} />
+          <PromptImages app={app} text={text} change={prompt.change} />
           <div className="relative grid">
-            <textarea
+            <PromptBox app={app} draft={imageDraft} slash={slash}
               ref={box}
               rows={overlay ? 4 : 5}
               data-testid="new-chat-prompt"
               aria-label="First prompt"
               placeholder="Describe the task…"
               className="min-h-[96px] w-full resize-none bg-transparent text-md outline-none"
-              aria-autocomplete="list"
-              aria-controls={slash.open ? slash.listId : undefined}
-              aria-activedescendant={slash.open && slash.rows.length ? `${slash.listId}-${slash.current}` : undefined}
               value={text}
               onChange={(e) => {
                 prompt.change(e.target.value);
                 slash.setCaret(e.target.selectionStart);
               }}
-              onSelect={(e) => slash.setCaret(e.currentTarget.selectionStart)}
-              onFocus={() => slash.setFocused(true)}
-              onBlur={() => slash.setFocused(false)}
               onKeyDown={onPromptKey}
-              onPaste={(e) => pasteImage(e, app, imageDraft)}
-              onDragOver={dragOverFiles}
-              onDrop={(e) => dropImage(e, app, imageDraft)}
             />
             {/* Under the box, because the overlay sits near the window's top. */}
             {slash.open && slash.menu && <SlashMenu id={slash.listId} menu={slash.menu} rows={slash.rows} current={slash.current} list={slash.shownList} below select={slash.setSelected} choose={insert} />}

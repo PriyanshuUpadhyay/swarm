@@ -1,6 +1,7 @@
 // The place menu of the new chat composer (ADR 0149): a new worktree, an existing branch, a pull
 // request, an issue, or the folder itself. Its lists replace the old new workspace dialog.
 
+import { message } from "../core/app-types";
 import { LoaderCircleIcon } from "lucide-react";
 import { useEffect, useState, type KeyboardEvent } from "react";
 import type { App } from "../core/app";
@@ -8,7 +9,7 @@ import type { Issue, NewOptions } from "../core/lifecycle-state";
 import type { Place, Target } from "../core/new-chat-places";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
-import { message, ErrorLine } from "./lifecycle-shared";
+import { ErrorLine } from "./lifecycle-shared";
 
 type Kind = Place["kind"];
 

@@ -1,7 +1,7 @@
 import { LoaderCircleIcon, MessageSquareIcon, PlusIcon, TriangleAlertIcon } from "lucide-react";
 import { useSyncExternalStore } from "react";
 import type { App } from "../core/app";
-import { plural } from "../core/lifecycle-state";
+import { plural } from "../core/count";
 import { chatRows } from "../core/nav";
 import { Glyph } from "./glyph";
 import { StatusGlyph } from "./status";
@@ -28,7 +28,7 @@ export function SidebarRail({ app, flowCount }: { app: App; flowCount: number | 
   const current = order.findIndex((row) => row.selection?.chat === openId);
   if (current >= CHAT_LIMIT) shown[CHAT_LIMIT - 1] = order[current];
   const hidden = order.length - shown.length;
-  const overflowLabel = `Search ${plural(hidden, "more chat")}`;
+  const overflowLabel = `Search ${plural(hidden, "more chat", false)}`;
   const notice = error ? (order.length ? "Offline. Showing the last list." : "Could not load the workspaces") :
     tree?.choicesError ? `Choices: ${tree.choicesError}` : !loaded ? "Loading workspaces…" : !order.length ? "No chats" : null;
 

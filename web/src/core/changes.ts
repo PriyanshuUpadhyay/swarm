@@ -5,7 +5,7 @@
 import { createStore } from "./store";
 import { ApiError } from "./api";
 import type { App } from "./app";
-import { readStore, writeStore } from "./app-types";
+import { message, readStore, writeStore } from "./app-types";
 import { sameRange } from "./changes-range";
 import type { ChangeFile, ChangeList, ChangesView, Check, CommentEditor, DiffComment, FileDiff, FilePreview, Layer, Load, Mode, PrView, Tab } from "./changes-types";
 import type { Command } from "./commands";
@@ -15,7 +15,6 @@ export type { ChangeFile, ChangeList, ChangesView, Check, CommentEditor, DiffCom
 const IDLE = { state: "idle" } as const;
 const LOADING = { state: "loading" } as const;
 const NO_COMMENTS: DiffComment[] = [];
-const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const stringPairs = (v: unknown) => Array.isArray(v) ? v.filter((x): x is [string, string] => Array.isArray(x) && x.length === 2 && x.every((s) => typeof s === "string")) : [];
 
 export const fileKey = (f: Pick<ChangeFile, "path" | "layer">) => `${f.layer}\n${f.path}`;

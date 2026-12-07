@@ -1,11 +1,12 @@
 // Project creation, folder import, and project setup scripts.
 
+import { message } from "../core/app-types";
 import { useEffect, useRef, useState } from "react";
 import type { App } from "../core/app";
 import { Button } from "../components/ui/button";
 import type { Dialog } from "../core/lifecycle-state";
 import { Input } from "../components/ui/input";
-import { message, Frame, Label, ErrorLine } from "./lifecycle-shared";
+import { Frame, Label, ErrorLine } from "./lifecycle-shared";
 
 declare global {
   interface Window {

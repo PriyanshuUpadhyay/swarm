@@ -3,6 +3,7 @@
 // column to split it; a double-click resets (ADR 0026). One context menu serves every pane header
 // (decision 3).
 
+import { message, readStore, writeStore } from "../core/app-types";
 import { CopyIcon, Maximize2Icon, Minimize2Icon, PowerIcon, SquareIcon, TerminalIcon } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
@@ -16,7 +17,6 @@ import { PromptCard } from "./prompt-card";
 import { copyText } from "./copy";
 import { showError } from "./errors";
 import { StatusGlyph } from "./status";
-import { store } from "./store";
 import { SubagentOverlay } from "./subagent-chat";
 import { ChatView, PaneBody } from "./transcript";
 import { inputOf } from "../core/focus";
@@ -28,7 +28,7 @@ const GRIP = 7;
 
 function readWidths(): PaneWidths {
   try {
-    return JSON.parse(store.getItem(WIDTHS_KEY) ?? "{}") ?? {};
+    return JSON.parse(readStore(WIDTHS_KEY) ?? "{}") ?? {};
   } catch {
     return {};
   }
@@ -36,7 +36,7 @@ function readWidths(): PaneWidths {
 
 type Action = { title: string; label: string; icon: React.ReactNode; disabled?: boolean; run: () => void };
 
-const failed = (err: unknown) => showError(err instanceof Error ? err.message : String(err));
+const failed = (err: unknown) => showError(message(err));
 
 export function PaneStrip({ app }: { app: App }) {
   const strip = useSyncExternalStore(app.subscribe, () => app.state.strip);
@@ -51,7 +51,7 @@ export function PaneStrip({ app }: { app: App }) {
   const [closing, setClosing] = useState<string | null>(null);
   const cols = columns(cells.length).map((col) => col.map((i) => cells[i]));
 
-  const save = () => store.setItem(WIDTHS_KEY, JSON.stringify(widths.current));
+  const save = () => writeStore(WIDTHS_KEY, JSON.stringify(widths.current));
   const main = () => scroller.current?.clientWidth ?? 0;
   /** The chat page's width with the columns there are now, for a drag that starts from it. */
   const chatNow = () => chatWidth(main(), widths.current.chat, cols.length * columnWidth(main(), widths.current.column));

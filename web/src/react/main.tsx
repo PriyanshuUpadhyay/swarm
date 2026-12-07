@@ -28,17 +28,18 @@ import { Sidebar } from "./sidebar";
 import { SidebarRail } from "./sidebar-rail";
 import { Flow } from "./flow";
 import { BranchBar } from "./branch-bar";
-import { store } from "./store";
 import { TabStrip } from "./tabs";
 import { applyAppearance, chooseTheme, followAppearance, useTheme } from "./appearance";
 import { copyText } from "./copy";
 import { OPEN_BACKGROUND, pickedKey, type OpenBackgroundDetail } from "../core/background";
 import { BackgroundLists } from "./background-line";
 import { Offline } from "./status";
-import { writeStore } from "../core/app-types";
+import { readStore, writeStore } from "../core/app-types";
 import { watchUpdates } from "./update";
 
 // Sidebar side and width stay in this browser until P3b adds their owner choices.
+const storage = { getItem: readStore, setItem: writeStore };
+
 const SIDE_KEY = "swarm.sidebar.side";
 const railMedia = window.matchMedia("(width < 1024px)");
 const subscribeRail = (change: () => void) => {
@@ -64,7 +65,7 @@ function Root({ app, changes }: { app: App; changes: Changes }) {
   const flowCount = useSyncExternalStore(app.flow.subscribe, app.flow.count);
   const sidebar = usePanelRef();
   const narrow = useSyncExternalStore(subscribeRail, showRail);
-  const [side, setSide] = useState(() => store.getItem(SIDE_KEY) === "right" ? "right" : "left");
+  const [side, setSide] = useState(() => readStore(SIDE_KEY) === "right" ? "right" : "left");
   useEffect(() => {
     frame.toggle = () => {
       if (showRail()) return;
@@ -75,11 +76,11 @@ function Root({ app, changes }: { app: App; changes: Changes }) {
     frame.move = () =>
       setSide((s) => {
         const next = s === "left" ? "right" : "left";
-        store.setItem(SIDE_KEY, next);
+        writeStore(SIDE_KEY, next);
         return next;
       });
   }, [sidebar]);
-  const layout = useDefaultLayout({ id: "swarm.layout", storage: store, panelIds: ["side-panel", "main-panel"] });
+  const layout = useDefaultLayout({ id: "swarm.layout", storage, panelIds: ["side-panel", "main-panel"] });
 
   const side_ = (
     <ResizablePanel
@@ -191,7 +192,7 @@ function ReconnectBanner({ lastUpdate }: { lastUpdate: number | null }) {
 
 /** The open chat over the ⌘J panel of its agents and background tasks (ADR 0104). */
 function ChatColumn({ app, openId }: { app: App; openId: string }) {
-  const [open, setOpen] = useState(() => store.getItem(BACKGROUND_KEY) === "1");
+  const [open, setOpen] = useState(() => readStore(BACKGROUND_KEY) === "1");
   const [focusRequest, setFocusRequest] = useState({ session: openId, seq: 0 });
   const [pick, setPick] = useState(0);
   // The chat-end line's Open: show the panel on that task's row.
@@ -199,7 +200,7 @@ function ChatColumn({ app, openId }: { app: App; openId: string }) {
     const onOpen = (e: Event) => {
       const { session, key } = (e as CustomEvent<OpenBackgroundDetail>).detail;
       if (session !== openId) return;
-      store.setItem(BACKGROUND_KEY, "1");
+      writeStore(BACKGROUND_KEY, "1");
       // The panel reads its picked row when it mounts, so a new key remounts it on that row.
       writeStore(pickedKey(session), key);
       setOpen(true);
@@ -211,7 +212,7 @@ function ChatColumn({ app, openId }: { app: App; openId: string }) {
   useEffect(() => {
     backgroundPanel.toggle = () =>
       setOpen((was) => {
-        store.setItem(BACKGROUND_KEY, was ? "0" : "1");
+        writeStore(BACKGROUND_KEY, was ? "0" : "1");
         if (!was) setFocusRequest((n) => ({ session: openId, seq: n.seq + 1 }));
         return !was;
       });
@@ -220,7 +221,7 @@ function ChatColumn({ app, openId }: { app: App; openId: string }) {
     };
   }, [openId]);
   // The ids must be the panels that mount, so each set keeps its own saved layout.
-  const layout = useDefaultLayout({ id: "swarm.background", storage: store, panelIds: open ? ["chat-panel", "background-panel"] : ["chat-panel"] });
+  const layout = useDefaultLayout({ id: "swarm.background", storage, panelIds: open ? ["chat-panel", "background-panel"] : ["chat-panel"] });
   return (
     <BackgroundLists app={app} session={openId}>
       <ResizablePanelGroup orientation="vertical" defaultLayout={layout.defaultLayout} onLayoutChanged={layout.onLayoutChanged}>

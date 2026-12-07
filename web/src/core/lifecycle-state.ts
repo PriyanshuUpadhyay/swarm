@@ -1,3 +1,4 @@
+import { plural } from "./count";
 import type { App } from "./app";
 import { isChair } from "./panes";
 import type { Ask } from "./app-types";
@@ -24,8 +25,6 @@ export type SetupRun = {
   error: string | null;
 };
 
-export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
-
 /** The End or Archive dialog's words for `chats` chats (`title` names the first) with `agents` open
  *  panes, `busy` of them in a turn. */
 export function endConfirm(chats: number, title: string, archive: boolean, agents: number, busy: number): Omit<Confirm, "run"> {
@@ -33,7 +32,7 @@ export function endConfirm(chats: number, title: string, archive: boolean, agent
   const verb = archive ? "Archiving" : "Ending";
   return {
     title: `${archive ? "Archive" : "End"} ${many ? `${chats} chats` : `“${title}”`}?`,
-    body: `${busy ? `${plural(busy, "agent")} still working. ${verb} stops them.` : `${verb} closes ${many ? "their" : "its"} agent${agents > 1 ? "s" : ""}.`}${archive ? (many ? " The chats move to Archived." : " The chat moves to Archived.") : ""}`,
+    body: `${busy ? `${plural(busy, "agent", false)} still working. ${verb} stops them.` : `${verb} closes ${many ? "their" : "its"} agent${agents > 1 ? "s" : ""}.`}${archive ? (many ? " The chats move to Archived." : " The chat moves to Archived.") : ""}`,
     action: `${archive ? "Archive" : "End"} ${many ? `${chats} Chats` : "Chat"}`,
   };
 }

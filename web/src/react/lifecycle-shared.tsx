@@ -6,8 +6,6 @@ import type { App } from "../core/app";
 import type { Dialog as DialogState } from "../core/lifecycle-state";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../components/ui/dialog";
 
-const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
-
 function useDialog<K extends DialogState["kind"]>(app: App, kind: K) {
   return useSyncExternalStore(app.life.subscribe, () => app.life.dialog(kind));
 }
@@ -61,4 +59,4 @@ function ErrorLine({ text }: { text: string | null }) {
   );
 }
 
-export { message, useDialog, Frame, Label, ErrorLine };
+export { useDialog, Frame, Label, ErrorLine };

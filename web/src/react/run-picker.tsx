@@ -9,7 +9,7 @@ import type { ModelInfo } from "../core/run-catalog";
 import type { Account, ProviderInfo } from "../core/settings-types";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
-import { message } from "./lifecycle-shared";
+import { message } from "../core/app-types";
 import { modelPickerKey } from "./model-picker";
 import { meterTone } from "./usage-meters";
 import { CliMark } from "./cli-mark";

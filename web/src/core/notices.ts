@@ -1,5 +1,5 @@
 import { createStore } from "./store";
-import { readStore, writeStore } from "./app-types";
+import { message, readStore, writeStore } from "./app-types";
 import type { App } from "./app";
 import type { Load } from "./changes";
 
@@ -16,7 +16,6 @@ export type NoticesState = {
   fixing: boolean;
 };
 
-const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 /** The states the card shows; `unknown` only after a fix, so a failed fix names its reason. */
 export const CARD_STATES = ["allow", "blocked", "unknown"] as const;

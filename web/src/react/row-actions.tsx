@@ -1,6 +1,7 @@
 // A row's actions, for its right-click menu and for the ⌘ bar that shows them as icons while ⌘ is
 // held over the row.
 
+import { archiveWorkspace, deleteWorkspace, pruneWorkspace } from "../core/lifecycle-workspaces";
 import { ArchiveIcon, ArchiveRestoreIcon, ChevronsDownUpIcon, ChevronsUpDownIcon, CopyIcon, FolderMinusIcon, MessageSquareIcon, PinIcon, PinOffIcon, PencilIcon, PlusIcon, SquareIcon, TerminalIcon, Trash2Icon, type LucideIcon } from "lucide-react";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import type { App } from "../core/app";
@@ -51,7 +52,7 @@ export function rowActions(app: App, row: NavRow): (RowAction | typeof SEP)[] {
   } else if (r?.kind === "workspace" && (r.archived || archive)) {
     list = [
       { label: "Restore workspace", icon: ArchiveRestoreIcon, run: () => app.life.restoreWorkspace(r.id) },
-      { label: "Remove worktree…", icon: Trash2Icon, run: () => void app.life.deleteWorkspace(r.id) },
+      { label: "Remove worktree…", icon: Trash2Icon, run: () => void deleteWorkspace(app, r.id) },
     ];
   } else if (r?.kind === "workspace") {
     list = [...workspaceActions(app, r.id, row), SEP, fold, { label: "Copy path", icon: CopyIcon, run: () => void copy(r.id, "path") }];
@@ -72,9 +73,9 @@ function workspaceActions(app: App, path: string, row: NavRow, menuOnly = false)
       ? { label: "Unpin workspace", icon: PinOffIcon, menuOnly, run: () => void app.navigation.choose({ op: "unpin", workspace: path }) }
       : { label: "Pin workspace", icon: PinIcon, menuOnly, run: () => void app.sidebar.pin(path) },
     { label: "Rename workspace…", icon: PencilIcon, menuOnly, run: () => app.actions.renameWorkspace(path) },
-    { label: "Archive workspace", icon: ArchiveIcon, menuOnly, run: () => void app.life.archiveWorkspace(path) },
-    { label: "Remove worktree…", icon: Trash2Icon, menuOnly, run: () => void app.life.deleteWorkspace(path) },
-    facts?.missing === true && { label: "Prune worktree…", menuOnly, run: () => void app.life.pruneWorkspace(path, project) },
+    { label: "Archive workspace", icon: ArchiveIcon, menuOnly, run: () => void archiveWorkspace(app, path) },
+    { label: "Remove worktree…", icon: Trash2Icon, menuOnly, run: () => void deleteWorkspace(app, path) },
+    facts?.missing === true && { label: "Prune worktree…", menuOnly, run: () => void pruneWorkspace(app, path, project) },
     row.section.folder && { label: "Remove Project…", icon: FolderMinusIcon, menuOnly, run: () => app.life.removeProject(row.section.path ?? "", row.section.title) },
   ];
 }

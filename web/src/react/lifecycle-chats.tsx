@@ -1,12 +1,13 @@
 // Archived chat reopening and external chat import.
 
+import { message } from "../core/app-types";
 import { useEffect, useState } from "react";
 import { formatAge } from "../core/age";
 import type { App } from "../core/app";
 import type { ClosedChat, ImportableChat } from "../core/lifecycle-state";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
-import { message, Frame, ErrorLine } from "./lifecycle-shared";
+import { Frame, ErrorLine } from "./lifecycle-shared";
 
 // ---- Archived chats ----
 

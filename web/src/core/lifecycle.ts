@@ -21,7 +21,6 @@ import {
 } from "./lifecycle-state";
 import { message } from "./app-types";
 import type { Profile } from "./settings-types";
-import { archiveWorkspace, deleteWorkspace, pruneWorkspace, type WorkspaceActions } from "./lifecycle-workspaces";
 
 
 export class Lifecycle {
@@ -377,29 +376,9 @@ export class Lifecycle {
     }
   }
 
-  // ---- workspaces (lifecycle-workspaces.ts) ----
-
-  private get workspaceActions(): WorkspaceActions {
-    return { api: this.api, app: this.app, ask: (c) => this.ask(c), runAction: (run, leave) => this.runAction(run, null, leave) };
-  }
-
-  archiveWorkspace(workspace: string) {
-    return archiveWorkspace(this.workspaceActions, workspace);
-  }
-
   restoreWorkspace(workspace: string) {
     void this.runAction(() => this.api.post("/api/workspace/restore", { workspace }));
   }
-
-  deleteWorkspace(workspace: string) {
-    return deleteWorkspace(this.workspaceActions, workspace);
-  }
-
-  pruneWorkspace(workspace: string, project: string) {
-    return pruneWorkspace(this.workspaceActions, workspace, project);
-  }
-
-  // ---- Archived chats ----
 
   openClosed() {
     this.openDialog({ kind: "closed" });
@@ -469,13 +448,12 @@ export class Lifecycle {
   }
 
   /** Runs an action with no dialog; a failure shows the server's text. */
-  private async runAction(run: () => Promise<unknown>, leaveChat: string | null = null, leaveWorkspace: string | null = null) {
+  async runAction(run: () => Promise<unknown>, leaveWorkspace?: string) {
     try {
       await run();
     } catch (err) {
       return this.app.notice(message(err), true);
     }
-    if (leaveChat) this.app.navigation.leaveChat(leaveChat);
     if (leaveWorkspace) this.app.navigation.leaveWorkspace(leaveWorkspace);
     await this.app.navigation.refreshSnapshot();
   }
