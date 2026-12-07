@@ -22,6 +22,20 @@ pub(super) fn choice_error(err: choices_store::StoreError) -> ApiError {
     error(status, &err.to_string())
 }
 
+pub(super) fn discover_tree_snapshot(
+    app: &Server,
+    owner: &choices::OwnerChoices,
+    refresh_catalog: bool,
+) -> Result<(Value, discovery::Discovery), ApiError> {
+    let mut snapshot = snapshot_value(app)?;
+    let mut discovery = app.tree_cache.lock().unwrap().discovery.clone();
+    if refresh_catalog {
+        discovery.forget_catalog();
+    }
+    discovery.augment(&mut snapshot, owner, discovery::now());
+    Ok((snapshot, discovery))
+}
+
 pub(super) fn loaded_tree(
     app: &Server,
 ) -> Result<

@@ -29,16 +29,7 @@ pub(super) fn start(
         None => new_token()?,
     };
 
-    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).map_err(
-        |error| -> Box<dyn std::error::Error> {
-            if error.kind() == std::io::ErrorKind::AddrInUse {
-                format!("swarm: port {port} is in use by another program; pass --port N").into()
-            } else {
-                error.into()
-            }
-        },
-    )?;
-    listener.set_nonblocking(true)?;
+    let listener = bind_server(port, "swarm")?;
     let port = listener.local_addr()?.port();
     let (actions, action_queue) = mpsc::channel(64);
 
@@ -80,15 +71,8 @@ pub(super) fn start(
     println!("{url}");
     std::io::stdout().flush()?;
     if let Some(record) = record {
-        use std::os::unix::fs::OpenOptionsExt;
-        // The token is the API's only key, so only the owner may read the record.
         let _ = std::fs::remove_file(&record);
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&record)?
-            .write_all(format!("{url}\n{}\n{BUILD}\n", std::process::id()).as_bytes())?;
+        create_record(&record, format!("{url}\n{}\n{BUILD}\n", std::process::id()))?;
     }
 
     let runtime = tokio::runtime::Runtime::new()?;

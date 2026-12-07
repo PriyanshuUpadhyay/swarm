@@ -53,12 +53,7 @@ pub(super) fn fresh_lifecycle_tree(
     recheck_projects: bool,
 ) -> Result<(tree::Tree, choices_store::Saved), ApiError> {
     let saved = choices_store::load(&app.root, true).map_err(choice_error)?;
-    let mut snapshot = snapshot_value(app)?;
-    let mut discovery = app.tree_cache.lock().unwrap().discovery.clone();
-    if recheck_projects {
-        discovery.forget_catalog();
-    }
-    discovery.augment(&mut snapshot, &saved.owner, discovery::now());
+    let (snapshot, discovery) = discover_tree_snapshot(app, &saved.owner, recheck_projects)?;
     let tree = tree::build(&snapshot, &saved.owner);
     let mut cache = app.tree_cache.lock().unwrap();
     cache.discovery = discovery;

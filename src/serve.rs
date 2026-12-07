@@ -340,6 +340,9 @@ use continue_chat::*;
 mod coordinator;
 use coordinator::*;
 
+mod daemon;
+use daemon::*;
+
 mod events;
 use events::*;
 

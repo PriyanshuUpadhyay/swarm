@@ -100,23 +100,11 @@ fn mark_chat_seen(app: &App, sessions: &[String]) {
 
 pub(super) fn refresh_tree(app: &App) -> Result<Value, ApiError> {
     let saved = choices_store::load(&app.root, false).map_err(choice_error)?;
-    let mut snapshot = snapshot_value(app)?;
+    let (mut snapshot, discovery) = discover_tree_snapshot(app, &saved.owner, false)?;
     snapshot.as_object_mut().unwrap().remove("version");
-    let mut discovery = app.tree_cache.lock().unwrap().discovery.clone();
-    discovery.augment(&mut snapshot, &saved.owner, discovery::now());
     let first_tree = tree::build(&snapshot, &saved.owner);
     let mut discovered_owner = saved.owner.clone();
-    for project in &first_tree.projects {
-        if !discovered_owner.project_paths.contains(&project.path)
-            && !discovered_owner
-                .project_paths
-                .contains(&project.launch_directory)
-        {
-            discovered_owner
-                .project_paths
-                .push(project.launch_directory.clone());
-        }
-    }
+    remember_projects(&mut discovered_owner, &first_tree);
     let needs_projects = discovered_owner.project_paths != saved.owner.project_paths;
     let tree = tree::build(&snapshot, &discovered_owner);
     let mut normalized_state = saved.state.clone();
@@ -131,12 +119,8 @@ pub(super) fn refresh_tree(app: &App) -> Result<Value, ApiError> {
         choices_store::update(&app.root, Some(&saved.revision), |owner, state| {
             state.record_first_sight(&tree);
             owner.forget_gone_chats(&tree);
+            remember_projects(owner, &tree);
             for p in &tree.projects {
-                if !owner.project_paths.contains(&p.path)
-                    && !owner.project_paths.contains(&p.launch_directory)
-                {
-                    owner.project_paths.push(p.launch_directory.clone());
-                }
                 for w in &p.workspaces {
                     let strip = owner
                         .tabs
@@ -160,6 +144,15 @@ pub(super) fn refresh_tree(app: &App) -> Result<Value, ApiError> {
     cache.revision = saved.revision.clone();
     cache.saved = Some(saved);
     Ok(json!({"ok":true}))
+}
+
+fn remember_projects(owner: &mut choices::OwnerChoices, tree: &tree::Tree) {
+    let paths = &mut owner.project_paths;
+    for project in &tree.projects {
+        if !paths.contains(&project.path) && !paths.contains(&project.launch_directory) {
+            paths.push(project.launch_directory.clone());
+        }
+    }
 }
 
 pub(super) fn refresh_tree_fields(app: &App, reader: &mut fields::FieldReader) {
