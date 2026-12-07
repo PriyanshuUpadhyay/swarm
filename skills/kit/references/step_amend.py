@@ -127,9 +127,10 @@ def add(folder, row, before):
         at = start + len(kept)
         lines[at:at] = add
 
-    if "## Steps" in lines:
+    heads = plan_chart.headings("\n".join(lines))  # a fenced `## Steps` line is quoted text, not the section
+    if (steps := next((i for i, name in heads if name == "Steps"), None)) is not None:
         # A plan with step briefs gives the new step one too, as plan_chart.py requires of a research plan.
-        at = next((i for i in range(lines.index("## Steps") + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+        at = next((i for i, _ in heads if i > steps), len(lines))
         lines[at:at] = [f"### Amended · {name}", "", f"Step: `{name}`", "", f"- Result: {new[0][2]}", ""]
 
     page = plan.with_suffix(".html")

@@ -302,7 +302,7 @@ def main(argv):
     pair = (text.count(ALLOWS_START), text.count(ALLOWS_END))
     heads = sum(name == ALLOWS_HEAD for _, name in headings(text))
     mine = section(text, ALLOWS_HEAD) or ""
-    if pair not in ((0, 0), (1, 1)) or heads != pair[0] or pair == (1, 1) and not mine.find(ALLOWS_START) < mine.find(ALLOWS_END):
+    if pair not in ((0, 0), (1, 1)) or heads != pair[0] or pair == (1, 1) and not 0 <= mine.find(ALLOWS_START) < mine.find(ALLOWS_END):
         raise SystemExit("plan_chart.py writes `## Approve allows` and its markers; delete only a hand-written heading or a "
                          "lone marker, and run it again")
 

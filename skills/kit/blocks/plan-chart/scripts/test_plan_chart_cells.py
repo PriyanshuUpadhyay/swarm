@@ -96,7 +96,8 @@ def test_approve_allows_sits_above_done_when_and_is_the_script_s_own():
     md = (folder / "plan.md").read_text(encoding="utf-8")
     moved = md.replace(f"## Approve allows\n\n{plan_chart.ALLOWS_START}", plan_chart.ALLOWS_START).replace(
         "\n## Done when\n", "\n## Done when\n\n## Approve allows\n", 1)
-    for text in (PLAN + "\n## Approve allows\n\n- all\n", PLAN + f"\n{plan_chart.ALLOWS_START}\n", moved):
+    inside = md.replace(f"## Approve allows\n\n{plan_chart.ALLOWS_START}", f"{plan_chart.ALLOWS_START}\n## Approve allows")
+    for text in (PLAN + "\n## Approve allows\n\n- all\n", PLAN + f"\n{plan_chart.ALLOWS_START}\n", moved, inside):
         out, _ = chart(text)
         assert out.returncode == 1 and "writes `## Approve allows` and its markers" in out.stderr, out.stderr
 

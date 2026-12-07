@@ -209,7 +209,8 @@ def test_chart_markers_in_order():
 
 
 def test_kit_update_keeps_the_approval_and_amend_adds_a_brief():
-    out, folder = chart(research_plan())
+    quoted = research_plan().replace("## What you will get\n", "## What you will get\n\n```md\n## Steps\n```\n", 1)
+    out, folder = chart(quoted)  # the amend below puts its brief in the real `## Steps`, not the quoted one
     assert out.returncode == 0, out.stderr
     import test_plan_chart
     test_plan_chart.approve(folder)
