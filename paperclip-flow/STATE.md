@@ -8,6 +8,9 @@ version-1 field without an owner-approved change to this contract.
 No release holds the stage-0 shapes (`git tag --contains 050f8011` is empty), so version 1 replaces
 them with no migration.
 
+Phase 3 (owner decision m24, defaults 1-8 A) adds the setup panel, the owner's push answer,
+ask-first requests and "Start again"; it adds files, fields, kinds and routes only.
+
 Wave 2 (owner decision of 2026-12-02 on the wave-2 align round and council) adds the kill switch,
 "Resolve", Keychain secrets, the task tree and Paperclip reads by `swarm serve`. Track E (stage 1)
 and track F (stage 2) build against this revision. The new parts keep version 1: they add fields,
@@ -39,18 +42,21 @@ kinds, files and routes, and change only the rules that the decision names.
 
 | File | Writers | Readers | Track |
 |---|---|---|---|
-| `config.json` | the owner, by hand | wrapper, kill switch, page, flow-proxy, `flow-watchdog paperclip-auth` | A, E, F |
+| `config.json` | the owner by hand, or serve setup under `config.lock` | wrapper, kill switch, page, flow-proxy, `flow-watchdog paperclip-auth`, serve setup | A, E, F, Phase 3 |
+| `config.lock` | serve setup, the one writer of `config.json` and `receiver.json` in swarm ([`state/page-api.md`](state/page-api.md), Setup) | none | Phase 3 |
 | `runs/<run_id>.json` | wrapper, watchdog (under `runs/<run_id>.lock`) | wrapper, watchdog, receiver, page, flow-proxy | A |
 | `runs/<run_id>.json.settled` | wrapper or watchdog, the first to claim the run | receiver, page, flow-proxy | A |
 | `runs/<run_id>.json.invalid` | watchdog (stage-0 Change 13, no change) | none | A |
 | `runs/<run_id>.issues` | flow-proxy ([`state/proxy.md`](state/proxy.md)) | flow-proxy | Phase 2 |
 | `needs-you.json` (+ `needs-you.lock`) | wrapper, watchdog, receiver, serve | page | shared code |
+| `push-answers/<run_id>.json` | `flow-watchdog approve-push` and `refuse-push`; serve writes the first claim ([`state/push.md`](state/push.md), Push answer) | page, serve | Phase 3 |
+| `restarts/<run_id>.json` | Start again (serve) ([`state/owner-actions.md`](state/owner-actions.md)) | Start again | Phase 3 |
 | `stopped.json` | kill switch (Stop writes it, Turn on removes it) | wrapper, receiver, kill switch, page | A, C, E |
 | `stop-claims/<run_id>.json` | kill switch | wrapper, watchdog | A, E |
 | `kill-switch.lock` | kill switch (Stop and Turn on) | none | E |
 | `wake-resolutions/<source>-<delivery_id>.json` | Resolve (serve, `flow-watchdog resolve`) | receiver, which removes it, and page | E |
 | `watchdog.json` | watchdog | page | A |
-| `receiver.json` | the owner, by hand | receiver | C, E |
+| `receiver.json` | the owner by hand, or serve setup under `config.lock` | receiver, serve setup | C, E, Phase 3 |
 | `receiver.lock` | receiver (one receiver for each state folder) | none | C |
 | `events.jsonl` | receiver | receiver, page | C |
 | `sources.json` | receiver | page | C |
@@ -65,12 +71,14 @@ The sections of each file are in four part files:
 
 - [`state/runs.md`](state/runs.md): `config.json`, the run file, `needs-you.json`,
   `stopped.json` with `stop-claims/` and the kill switch, and `watchdog.json`.
+- [`state/owner-actions.md`](state/owner-actions.md): Start again with `restarts/`, and ask-first
+  requests.
 - [`state/boundary.md`](state/boundary.md): the agent boundary, with `homes/<run_id>`.
 - [`state/push.md`](state/push.md): the publish step, one fixed push outside the box.
 - [`state/receiver.md`](state/receiver.md): `receiver.json` with the Keychain secrets and the routine,
   `events.jsonl` with Resolve, and `sources.json`.
-- [`state/page-api.md`](state/page-api.md): `GET /api/flow`, `POST /api/flow/handled`, and the kill
-  switch and Resolve routes.
+- [`state/page-api.md`](state/page-api.md): `GET /api/flow`, `POST /api/flow/handled`, the kill
+  switch and Resolve routes, and the Phase 3 setup, push, ask-first and Start again routes.
 - [`state/proxy.md`](state/proxy.md): `flow-proxy`, which reads `config.json` and the run files, and
   `flow-watchdog paperclip-auth`, which writes the Keychain items `swarm-flow-board-key`,
   `swarm-flow-admin-login`, `swarm-flow-read-key`, `swarm-flow-read-login` and
@@ -85,8 +93,6 @@ is not sent until that file names it.
 ## Not in version 1
 
 - **PR state** (stage 3b).
-- **"Start again"**, also "Start again · continues the tree": it needs its own rule for each kind; a
-  killed run is still freed by hand in Paperclip (owner decision on the stage-0 gate).
 - **A `flow-tree` command** for the lead, loop detection between children, and a Linear URL on a
   tree (wave-2 decision; stage 3a chooses the lead's tool).
 - **Counts over all runs** and run lookup by ID (stage 4).

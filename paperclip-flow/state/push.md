@@ -69,3 +69,24 @@ case forms, such as `http://user:pass@proxy:3128`) refuses the push: the run set
 with a cause that names the setting, and the URL is in no start environment. The run checks it
 right after it takes the agent's work, before the access check, and approve-push checks it
 first, before the access check or the fork.
+
+## Push answer
+
+`push-answers/<run_id>.json` holds the progress of an answer, which may take 660 s, so the page
+does not wait for it:
+
+```json
+{"approve": true, "state": "pushing", "at_unix_secs": 1796150000, "pid": 4242, "error": null}
+```
+
+- `flow-watchdog approve-push` and `refuse-push` claim the file at start: they make it with
+  `create_new`, and a second answer of the same run stops with `a push answer is already
+  running`. A `pushing` file older than 700 s (the 600 s push and the 60 s fork) counts as ended
+  and may be replaced; a `failed` file is replaced.
+- serve's push route writes the claim first, with `pid: null`, and then starts flow-watchdog,
+  which takes over a running claim whose `pid` is null. A second page answer gets 409.
+- Success: the entry is handled, then the file is removed. Failure: `state: "failed"` and
+  `error`, the last line of flow-wrap's stderr (control characters removed, at most 240
+  characters); the entry stays open and a new answer replaces the file.
+- The page shows the file on the open held-push entry as `push` (`state`, `at_unix_secs`,
+  `error`); a `pushing` file past 700 s shows as `failed` with `the push answer did not finish`.

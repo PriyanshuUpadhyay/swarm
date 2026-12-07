@@ -1,6 +1,6 @@
 //! Ask-first requests: a Paperclip tool call that waits for the owner. flow-watchdog's sweep
 //! lists them as Needs-you entries and declines one that waits past its deadline; serve answers
-//! one from the page ([`state/runs.md`](../state/runs.md), "Ask-first requests").
+//! one from the page ([`state/owner-actions.md`](../state/owner-actions.md)).
 
 use crate::{
     invalid,

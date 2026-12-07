@@ -33,6 +33,13 @@ Part of the Flow state contract. [`../STATE.md`](../STATE.md) owns the rules for
   groups, and the page shows that no pause call was sent and that Paperclip is `not_set_up`.
   A present field with a non-string value is invalid configuration. Stop reports the error and
   leaves the flow stopped.
+- `ask_first_deadline_secs` (optional, a whole number from 60 to 86400, default 1800) is how
+  long an ask-first request may wait for the owner; flow-watchdog then declines it (Decision 6 A).
+  Another value is invalid configuration that names the key.
+- **Setup in progress.** A file that is a JSON object with no `project_id` key is setup in
+  progress: the setup panel writes it one row at a time, and its company step adds `project_id`.
+  Every reader treats it as a missing file (Flow is not set up), so the page shows the setup
+  panel, Stop sends no pause, and a start settles `not_started` with kind `no_project`.
 - `paperclip_web_url` is for display only. No component calls it. `paperclip_api_url` is the one
   that serve, the kill switch, `flow-proxy` and `paperclip-auth` call.
 - A later stage adds the daily cap (3a).
@@ -151,6 +158,7 @@ A JSON array, changed only through the shared library functions, under `needs-yo
 | `at_unix_secs` | number | |
 | `handled_unix_secs` | number or null | set by "Mark as handled", cleared by "Undo" (round-3 D5 A) |
 | `newer_run_id` | string or null | a later run of the same issue really started (C-10) |
+| `restarted_issue_id`, `restarted_issue_key` | optional string | "Start again" made this new issue; the entry is handled ([`owner-actions.md`](owner-actions.md)) |
 
 An entry is **open** when `handled_unix_secs` and `newer_run_id` are both null. Else it is in the
 "Handled" fold. An entry with `newer_run_id` has no "Undo".
@@ -172,6 +180,8 @@ An entry is **open** when `handled_unix_secs` and `newer_run_id` are both null. 
 | `no_account` | wrapper | the claude account or its token could not be used; see Agent boundary |
 | `ci_change` | wrapper | the run's commits change a CI file, so nothing was pushed; the cause names the files; `flow-watchdog approve-push` or `refuse-push` answers it (owner decision m15) |
 | `no_remote` | wrapper | the work folder has no remote `origin`; the work waits in `refs/flow/<run_id>`; answered the same way |
+| `needs_fork` | wrapper | the push's GitHub login may not push to `origin`, or its check failed; nothing was pushed; an approval pushes to the owner's fork (owner decision m16) |
+| `ask_first` | watchdog | a Paperclip tool call waits for the owner's approval; `run_id` is `ask:<request id>`, `issue_id` the request's issue, and the cause `asks to run <tool name>`, never its arguments ([`owner-actions.md`](owner-actions.md), Ask-first requests) |
 | `wake_unknown` | receiver | the outcome of a routine wake is not known; `issue_id` is empty; only Resolve closes it ([`receiver.md`](receiver.md), Resolve) |
 
 - **`wake_unknown` has no "Mark as handled".** Handling it would hide the row while the item stays
@@ -182,8 +192,8 @@ An entry is **open** when `handled_unix_secs` and `newer_run_id` are both null. 
   same non-empty `issue_id`, another `run_id`, and no link yet. A failure of this write does not stop
   CMD; the wrapper reports it on stderr. An entry added later for an older run gets the link at once
   if a run file shows a later CMD start for the same issue. A newer run never links
-  `processes_may_remain`, `run_file_unreadable`, `ci_change` or `no_remote` entries: a held push
-  waits for the owner whatever runs later.
+  `processes_may_remain`, `run_file_unreadable`, `ci_change`, `no_remote`, `needs_fork` or
+  `ask_first` entries: a held push or a tool request waits for the owner whatever runs later.
 - A writer returns its error to the caller. The receiver does not record a close as done when this
   write failed.
 
