@@ -1,7 +1,7 @@
 use paperclip_flow::{
     cli::{
-        AGENT_ID, API_URL, FREE, LIST, ONCE, RESOLVE, RUN, STATE_DIR, STOP, TICK_SECS, TURN_ON,
-        is_help,
+        AGENT_ID, API_URL, APPROVE_PUSH, FREE, LIST, ONCE, PUSH_APPROVED, PUSH_REFUSED,
+        REFUSE_PUSH, RESOLVE, RUN, STATE_DIR, STOP, TICK_SECS, TURN_ON, is_help,
     },
     group::{self, StopError},
     killswitch, needs,
@@ -10,13 +10,14 @@ use paperclip_flow::{
     runfile::{self, LockedRun, Outcome, Settlement, field, unix_secs},
 };
 use std::{
+    collections::HashSet,
     env,
     ffi::OsString,
     fs, io,
     path::{Path, PathBuf},
     process::ExitCode,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const PROGRAM: &str = "flow-watchdog";
@@ -27,6 +28,8 @@ const OWNER_STOP_CLEANUP: &str = "owner stop";
 const UNPROVEN: &str = "group identity not proven; processes may remain";
 const UNREADABLE: &str = "run file unreadable; processes may remain";
 const TICK_DEFAULT_SECS: u64 = 15;
+/// A start lock that another process holds is not waited for.
+const START_TRY: Duration = Duration::from_millis(50);
 
 enum Action {
     Run(Duration),
@@ -43,6 +46,11 @@ enum Action {
         issue: String,
         api_url: String,
         agent: String,
+    },
+    /// The owner's answer to a push that flow-wrap held back: approve or refuse.
+    Push {
+        run_id: String,
+        approve: bool,
     },
 }
 
@@ -73,7 +81,7 @@ fn usage() -> String {
         .collect::<Vec<_>>()
         .join(" | ");
     format!(
-        "usage: flow-watchdog {STATE_DIR} DIR <{RUN} [{TICK_SECS} N] | {ONCE} | {LIST} | {STOP} | {TURN_ON} | {RESOLVE} SOURCE DELIVERY_ID ({choices}) | {FREE} ISSUE_ID {API_URL} URL {AGENT_ID} ID>"
+        "usage: flow-watchdog {STATE_DIR} DIR <{RUN} [{TICK_SECS} N] | {ONCE} | {LIST} | {STOP} | {TURN_ON} | {RESOLVE} SOURCE DELIVERY_ID ({choices}) | {FREE} ISSUE_ID {API_URL} URL {AGENT_ID} ID | {APPROVE_PUSH} RUN_ID | {REFUSE_PUSH} RUN_ID>"
     )
 }
 
@@ -83,7 +91,8 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Option<(PathBuf, Action)> 
     }
     let state = PathBuf::from(args.next()?);
 
-    let action = match args.next()?.to_str()? {
+    let action_word = args.next()?;
+    let action = match action_word.to_str()? {
         RUN => {
             let seconds = match args.next() {
                 None => TICK_DEFAULT_SECS,
@@ -101,6 +110,14 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Option<(PathBuf, Action)> 
         LIST => Action::List,
         STOP => Action::Stop,
         TURN_ON => Action::TurnOn,
+        APPROVE_PUSH => Action::Push {
+            approve: true,
+            run_id: args.next()?.into_string().ok()?,
+        },
+        REFUSE_PUSH => Action::Push {
+            approve: false,
+            run_id: args.next()?.into_string().ok()?,
+        },
         RESOLVE => Action::Resolve {
             source: args.next()?.into_string().ok()?,
             delivery_id: args.next()?.into_string().ok()?,
@@ -134,14 +151,17 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Option<(PathBuf, Action)> 
 
 fn run(state: &Path, action: Action) -> io::Result<()> {
     match action {
-        Action::Run(tick) => loop {
-            if let Err(error) = once(state, tick.as_secs()) {
-                eprintln!("flow-watchdog: {error}");
+        Action::Run(tick) => {
+            let mut given_up = HashSet::new();
+            loop {
+                if let Err(error) = once(state, tick.as_secs(), &mut given_up) {
+                    eprintln!("flow-watchdog: {error}");
+                }
+                thread::sleep(tick);
             }
-            thread::sleep(tick);
-        },
+        }
 
-        Action::Once => once(state, TICK_DEFAULT_SECS),
+        Action::Once => once(state, TICK_DEFAULT_SECS, &mut HashSet::new()),
         Action::Stop => {
             println!("{}", killswitch::stop(state)?.to_json());
             Ok(())
@@ -159,6 +179,8 @@ fn run(state: &Path, action: Action) -> io::Result<()> {
             choice,
         } => resolve::request_delivery(state, &source, &delivery_id, choice)
             .map_err(io::Error::other),
+
+        Action::Push { run_id, approve } => answer_push(state, &run_id, approve),
 
         Action::List => {
             for entry in needs::list(state)? {
@@ -187,9 +209,95 @@ fn run(state: &Path, action: Action) -> io::Result<()> {
     }
 }
 
-fn once(state: &Path, tick_secs: u64) -> io::Result<()> {
+/// Approve or refuse the push of a run that Needs-you holds (a CI change, no remote, or no push
+/// access): flow-wrap does the same fixed push, to the remote or the owner's fork, or removes the
+/// run's ref, and the entry is then handled.
+fn answer_push(state: &Path, run_id: &str, approve: bool) -> io::Result<()> {
+    path_id(run_id)?;
+    let entry = needs::held_push(state, run_id)?
+        .ok_or_else(|| io::Error::other("no open push waits for this run"))?;
+
+    let wrap = env::current_exe()?.with_file_name("flow-wrap");
+    let mode = if approve { PUSH_APPROVED } else { PUSH_REFUSED };
+    let status = std::process::Command::new(wrap)
+        .arg(mode)
+        .arg(STATE_DIR)
+        .arg(state)
+        .arg(run_id)
+        .status()?;
+    if !status.success() {
+        return Err(io::Error::other(format!(
+            "flow-wrap {mode} failed ({status})"
+        )));
+    }
+
+    needs::set_handled(state, &entry, true, unix_secs()).map_err(io::Error::other)
+}
+
+/// One tick. A failed scan writes no check, so the watchdog looks dead while it cannot settle
+/// runs. A failed sweep of the run folders still writes it, because the scan settled the runs;
+/// its error is returned after the check.
+fn once(state: &Path, tick_secs: u64, given_up: &mut HashSet<String>) -> io::Result<()> {
     scan(state)?;
-    runfile::write_watchdog_check(state, tick_secs)
+    let swept = sweep_homes(state, given_up);
+    runfile::write_watchdog_check(state, tick_secs)?;
+    swept
+}
+
+/// Remove `homes/<run_id>` of each run with no active record: it settled, or it was never
+/// recorded. A start of flow-wrap holds the run's start lock while it makes the folder, and then
+/// holds the folder until it has removed it, so a folder whose start lock or folder lock is held
+/// is skipped; the sweep holds the start lock itself while it removes a folder. Any process of
+/// the run's box that is still alive is stopped first. This covers a wrapper that died without
+/// its own cleanup, also before a restart of the Mac. A folder that it cannot remove it tries
+/// once and reports once, and it tries again only after a restart, so a stuck folder adds no
+/// line at each tick; the owner removes it by hand.
+fn sweep_homes(state: &Path, given_up: &mut HashSet<String>) -> io::Result<()> {
+    let entries = match fs::read_dir(runfile::homes(state)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        entries => entries?,
+    };
+
+    for entry in entries {
+        let name = entry?.file_name();
+        // A name that is no run ID, such as Finder's `.DS_Store`, is not a run folder.
+        let Some((run_id, home)) = name
+            .to_str()
+            .and_then(|id| Some((id, runfile::home(state, id).ok()?)))
+        else {
+            continue;
+        };
+
+        if given_up.contains(run_id) {
+            continue;
+        }
+        let start = match runfile::start_lock(state, run_id, Instant::now() + START_TRY) {
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => continue,
+            start => start,
+        };
+        if runfile::home_is_held(&home) {
+            continue;
+        }
+
+        let removed = start.and_then(|_start| {
+            let guard = LockedRun::acquire(runfile::path(state, run_id)?)?;
+            if guard.active()?.is_some() {
+                return Ok(());
+            }
+            group::stop_boxed(&home)?;
+            runfile::remove_home(&home)
+        });
+
+        if let Err(error) = removed {
+            eprintln!(
+                "{PROGRAM}: could not remove the run folder of {run_id} ({}); no further try until \
+                 flow-watchdog restarts",
+                error.kind()
+            );
+            given_up.insert(run_id.to_owned());
+        }
+    }
+    Ok(())
 }
 
 fn scan(state: &Path) -> io::Result<()> {

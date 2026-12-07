@@ -12,6 +12,11 @@ pub struct Config {
     pub tree_task_limit: u64,
     pub paperclip_api_url: Option<String>,
     pub company_id: Option<String>,
+    /// The flow-proxy origin, the only Paperclip address an agent may reach. Only flow-wrap
+    /// needs it and checks it, so Stop, the page and other readers work without it.
+    pub agent_api_url: Option<String>,
+    /// The one loopback port that the publish step may reach, for a push to a local git server.
+    pub publish_loopback_port: Option<u16>,
 }
 
 #[derive(Debug)]
@@ -57,6 +62,14 @@ impl Config {
                 .ok_or_else(|| invalid_config(Some("tree_task_limit")))
         };
 
+        // A value that is not a string reads as absent, not as an invalid file: Stop's Paperclip
+        // pause and the page read this file too and must not fail on it. flow-wrap refuses the
+        // start in both cases.
+        let agent_api_url = value["agent_api_url"].as_str().map(str::to_owned);
+        let publish_loopback_port = value["publish_loopback_port"]
+            .as_u64()
+            .and_then(|port| u16::try_from(port).ok());
+
         Ok(Self {
             project_id: field("project_id")?,
             repo: field("repo")?,
@@ -65,6 +78,8 @@ impl Config {
             paperclip_api_url: optional("paperclip_api_url")?,
             company_id: optional("company_id")?,
             tree_task_limit: tree_task_limit()?,
+            agent_api_url,
+            publish_loopback_port,
         })
     }
 }

@@ -1,40 +1,56 @@
+#[path = "wrap/args.rs"]
+mod args;
+#[path = "wrap/boundary.rs"]
+mod boundary;
 #[path = "wrap/commands.rs"]
 mod commands;
+#[path = "wrap/git.rs"]
+mod git;
+#[path = "wrap/login.rs"]
+mod login;
+#[path = "wrap/owner_push.rs"]
+mod owner_push;
+#[path = "wrap/places.rs"]
+mod places;
+#[path = "wrap/publish.rs"]
+mod publish;
+#[path = "wrap/start_env.rs"]
+mod start_env;
+#[path = "wrap/supervise.rs"]
+mod supervise;
+#[path = "wrap/timing.rs"]
+mod timing;
 #[path = "wrap/tree.rs"]
 mod tree;
 
+use args::{Args, parse, usage};
 use commands::{
-    EXEC_GATED, active_record, apply_stop_claim, describe_exit, exec_gated, find_member, open_gate,
-    run_commands, spawn_gated, spawn_unless_stopped, stop_and_reap,
+    EXEC_GATED, FLOW_STOPPED, Gated, StartError, catch_stop_signals, exec_gated, find_member,
+    open_gate, spawn_gated, spawn_unless_stopped, stop_and_reap,
 };
 use paperclip_flow::{
-    cli::{COMMAND_START, PUBLISH, STATE_DIR, TIME_LIMIT_SECS, is_help},
+    cli::{self, is_help},
     group, needs,
     paperclip::{BOARD_KEY_ENV, Client, adapter_env, admission_deadline, issue, path_id},
     runfile::{self, Config, LockedRun, Outcome, RunFile, RunInfo, Settlement, field, unix_secs},
 };
 use serde_json::{Value, json};
 use std::{
-    env,
-    ffi::OsString,
-    fs, io,
-    path::{Path, PathBuf},
-    process::{Child, ExitCode},
+    env, fs, io,
+    path::Path,
+    process::{ExitCode, Stdio},
     thread,
     time::{Duration, Instant},
 };
+use timing::Timing;
 
 const GROUP_NOT_STOPPED: &str = "wrapper could not stop the process group; processes may remain";
 const PROGRAM: &str = "flow-wrap";
 const RUN_ALREADY_RECORDED: &str = "a record for this run already exists";
+const START_RUNNING: &str = "another start of this run is still running";
 const STORE_FAILED: &str = "run file write failed";
-
-struct Args {
-    state: PathBuf,
-    limit: u64,
-    publish: Option<OsString>,
-    command: Vec<OsString>,
-}
+/// How long a start waits for another start of the same run ID.
+const START_LOCK_WAIT: Duration = Duration::from_secs(10);
 
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1).peekable();
@@ -53,12 +69,31 @@ fn main() -> ExitCode {
         return exec_gated(args.collect());
     }
 
+    let publish_env = match start_env::restart_with_own_env() {
+        Ok(publish_env) => publish_env,
+        Err(error) => {
+            eprintln!("flow-wrap: could not start again with its own environment ({error})");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    if let Some(approve) = args.peek().and_then(|arg| match arg.to_str()? {
+        cli::PUSH_APPROVED => Some(true),
+        cli::PUSH_REFUSED => Some(false),
+        _ => None,
+    }) {
+        args.next();
+        catch_stop_signals();
+        return owner_push::owner_push(approve, args, &publish_env);
+    }
+
     let Some(args) = parse(args) else {
         eprintln!("{}", usage());
         return ExitCode::from(2);
     };
 
-    match run(args) {
+    catch_stop_signals();
+    match run(args, &publish_env) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(error) => {
@@ -66,41 +101,6 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
-}
-
-fn usage() -> String {
-    format!(
-        "usage: flow-wrap {STATE_DIR} DIR {TIME_LIMIT_SECS} N [{PUBLISH} COMMAND] {COMMAND_START} CMD [ARGS...]"
-    )
-}
-
-fn parse(mut args: impl Iterator<Item = OsString>) -> Option<Args> {
-    let (mut state, mut limit, mut publish) = (None, None, None);
-
-    while let Some(arg) = args.next() {
-        match arg.to_str()? {
-            STATE_DIR if state.is_none() => state = Some(PathBuf::from(args.next()?)),
-            TIME_LIMIT_SECS if limit.is_none() => {
-                limit = Some(args.next()?.to_str()?.parse().ok()?)
-            }
-            PUBLISH if publish.is_none() => publish = Some(args.next()?),
-            COMMAND_START => {
-                let command: Vec<_> = args.collect();
-                if command.is_empty() {
-                    return None;
-                }
-
-                return Some(Args {
-                    state: state?,
-                    limit: limit?,
-                    publish,
-                    command,
-                });
-            }
-            _ => return None,
-        }
-    }
-    None
 }
 
 fn required(name: &'static str) -> io::Result<String> {
@@ -395,33 +395,65 @@ fn record_refusal(
     stored.map(|_| ())
 }
 
-struct Timing {
-    deadline_unix_secs: u64,
-    deadline: Instant,
-}
-
-impl Timing {
-    fn new(limit: u64) -> io::Result<Self> {
-        let too_large = || io::Error::other("time limit is too large");
-        let start_unix_secs = unix_secs();
-        let deadline_unix_secs = start_unix_secs.checked_add(limit).ok_or_else(too_large)?;
-        let deadline = Instant::now()
-            .checked_add(Duration::from_secs(limit))
-            .ok_or_else(too_large)?;
-        Ok(Self {
-            deadline_unix_secs,
-            deadline,
-        })
-    }
-}
-
-fn run(args: Args) -> io::Result<bool> {
-    let Some(run) = Run::connect(&args.state)? else {
+fn run(args: Args, publish_env: &start_env::PublishEnv) -> io::Result<bool> {
+    let Some(mut run) = Run::connect(&args.state)? else {
         return Ok(false);
     };
     let state = &args.state;
     let path = runfile::path(state, &run.info.run_id)?;
-    let cwd = env::current_dir();
+
+    // One start of a run at a time: a second start with the same run ID waits here until the
+    // first has recorded the run, and then finds its record, so it makes no run folder of its
+    // own and refuses nothing.
+    fs::create_dir_all(runfile::dir(state))?;
+    let start_deadline = Instant::now() + START_LOCK_WAIT;
+    let start_lock = runfile::start_lock(state, &run.info.run_id, start_deadline).map_err(
+        |error| match error.kind() {
+            io::ErrorKind::TimedOut => io::Error::other(START_RUNNING),
+            _ => error,
+        },
+    )?;
+
+    // Records are written whole by a rename, so this read needs no run lock, which another
+    // process may hold for a while.
+    if path.exists() || runfile::settled(&path).exists() {
+        return Err(io::Error::other(RUN_ALREADY_RECORDED));
+    }
+
+    // The boundary checks call the network and start a process, so they run before the run lock.
+    // A refusal is recorded under the locks, as every other start result is.
+    let cwd = env::current_dir()
+        .ok()
+        .filter(|cwd| cwd.to_str().is_some())
+        .ok_or(StartError::Failed(
+            "command could not start: working folder is unavailable",
+        ));
+
+    // A stopped Flow starts no check; spawn_unless_stopped settles the run below.
+    let config = run.info.config.as_ref();
+    let checked = cwd.and_then(|cwd| {
+        if runfile::is_stopped(state) {
+            return Err(StartError::Failed(FLOW_STOPPED));
+        }
+
+        let start = boundary::Start {
+            state,
+            run_id: &run.info.run_id,
+            work: &cwd,
+            agent: args.agent,
+            limit_secs: args.limit,
+            paperclip_url: run.info.api_url.as_deref().unwrap_or_default(),
+            proxy_url: config.and_then(|config| config.agent_api_url.as_deref()),
+            publish_port: config.and_then(|config| config.publish_loopback_port),
+            publish_env,
+            command: &args.command,
+        };
+        let checked = boundary::check(start).map_err(StartError::Refused)?;
+        Ok((cwd, checked))
+    });
+
+    // The checks have their own budgets, so the tree reads get a fresh admission deadline.
+    run.admission_deadline = admission_deadline();
 
     let report_lock_failure = |_: &io::Error| {
         run.report_store_failure(
@@ -460,18 +492,29 @@ fn run(args: Args) -> io::Result<bool> {
         )
     };
 
-    let (cwd, child, mut gate) = match spawn_unless_stopped(state, || {
-        let cwd = cwd
-            .ok()
-            .filter(|cwd| cwd.to_str().is_some())
-            .ok_or("command could not start: working folder is unavailable")?;
-        let (child, gate) = spawn_gated(&args.command, &cwd)?;
-        Ok((cwd, child, gate))
+    // `_folder` removes the run folder when this function returns, after the run has settled.
+    let (cwd, child, mut gate, publish, _folder) = match spawn_unless_stopped(state, || {
+        let (cwd, checked) = checked?;
+        let gated = boundary::prepare(checked, &args.command).map_err(StartError::Refused)?;
+
+        let (child, gate) = spawn_gated(Gated {
+            command: &gated.command,
+            env: &gated.env,
+            cwd: &gated.publish.copy,
+            stdin: Stdio::inherit(),
+            stdout: Stdio::inherit(),
+            stderr: Stdio::inherit(),
+            fds: Vec::new(),
+        })
+        .map_err(StartError::Failed)?;
+
+        Ok((cwd, child, gate, gated.publish, gated.folder))
     }) {
         Ok(spawned) => spawned,
-        Err(result) => {
+
+        Err((result, kind)) => {
             drop(tree_lock);
-            return run.finish(state, guard, run.info.record(None), result, true, None);
+            return run.finish(state, guard, run.info.record(None), result, true, kind);
         }
     };
 
@@ -522,6 +565,7 @@ fn run(args: Args) -> io::Result<bool> {
     }
     drop(tree_lock);
     drop(guard);
+    drop(start_lock);
 
     thread::scope(|scope| {
         let link = thread::Builder::new().spawn_scoped(scope, || {
@@ -540,62 +584,14 @@ fn run(args: Args) -> io::Result<bool> {
             );
         }
 
-        supervise(&run, &args, path, identity, timing.deadline, child)
+        supervise::supervise(
+            &run,
+            &args,
+            &publish,
+            path,
+            identity,
+            timing.deadline,
+            child,
+        )
     })
-}
-
-fn supervise(
-    run: &Run,
-    args: &Args,
-    path: PathBuf,
-    mut identity: RunFile,
-    deadline: Instant,
-    child: Child,
-) -> io::Result<bool> {
-    let state = &args.state;
-    let mut result = Settlement::new(Outcome::Done, "command and publish step completed");
-    let mut publisher = None;
-    let mut reported_stop_claim_error = false;
-
-    if let Err(cause) = run_commands(
-        args,
-        &path,
-        &mut identity,
-        deadline,
-        &mut publisher,
-        &mut result,
-        &mut reported_stop_claim_error,
-    ) {
-        result.outcome = Outcome::Blocked;
-        result.cause = cause;
-    }
-
-    let guard = LockedRun::acquire(path.clone());
-    let stop_during_publish = publisher
-        .as_ref()
-        .is_some_and(|publish| publish.stop_during_publish());
-    let reaped = stop_and_reap(child, publisher);
-    let guard = guard?;
-    let Some(record) = active_record(&guard)? else {
-        return Ok(false);
-    };
-
-    if let Ok((command, publish)) = &reaped {
-        result.command_result = describe_exit(*command);
-        result.exit_code = command.code();
-        if let Some(status) = publish {
-            result.publish_result = Some(describe_exit(*status));
-        }
-    }
-
-    apply_stop_claim(
-        &guard,
-        state,
-        &run.info.run_id,
-        stop_during_publish,
-        &mut result,
-        &mut reported_stop_claim_error,
-    );
-
-    run.finish(state, guard, record, result, reaped.is_ok(), None)
 }

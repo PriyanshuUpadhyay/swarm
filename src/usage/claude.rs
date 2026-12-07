@@ -1,7 +1,9 @@
 // Claude credential reads and usage window parsing.
 use super::*;
 
-pub(crate) fn claude_keychain_service(secure_storage: Option<&str>) -> String {
+/// The Keychain service that holds a claude account's login. `swarm accounts pick` prints it,
+/// so flow-wrap reads the login without its own copy of this rule.
+pub fn claude_keychain_service(secure_storage: Option<&str>) -> String {
     match secure_storage {
         None => "Claude Code-credentials".into(),
         Some(path) => {

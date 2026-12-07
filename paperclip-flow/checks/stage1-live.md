@@ -34,6 +34,14 @@ the pilot fixture changes below. Do not run a real agent CLI.
    company, project, routine ID and trigger public ID, and the policy values.
    The public ID is in the fire URL; it is not the trigger row ID. Keep the
    bearer only in memory until it is in Keychain.
+   The Flow project's workspace folder is the trusted clone: a full git
+   clone in the owner home with a remote `origin` that the owner's ssh-agent
+   or gh login can push to. Each run that changes something pushes only the
+   branch `flow/<run_id>` there, never `main` and never forced (owner
+   decision m15). A run whose commits change a CI file, or a clone with no
+   `origin`, pushes nothing and waits in Needs-you; answer it with
+   `flow-watchdog --state-dir <absolute home>/.swarm/flow approve-push <run_id>`
+   or `refuse-push <run_id>`, and record the branch that appears on the remote.
 
 3. **Credentials and state files.** Check the owner's mode with
    `curl --fail http://127.0.0.1:<port>/api/health` and record only

@@ -16,6 +16,25 @@ use crate::str_enum;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// The claude account names: one list, which paperclip-flow's flow-wrap also keeps across its
+/// environment restart, so that `swarm accounts pick` reads the same account there.
+const CLAUDE_ACCOUNT_ENV: [&str; 3] = include!("../paperclip-flow/src/claude_account_env.rs");
+/// The claude account name that holds an account's login storage folder, which
+/// `Provider::launch_env` writes and `swarm accounts pick` reads back: the list's second entry.
+pub const CLAUDE_STORAGE_ENV: &str = CLAUDE_ACCOUNT_ENV[1];
+/// pi gets a Claude account for claude-bridge and a Codex one for openai-codex.
+const PI_ACCOUNT_ENV: [&str; CLAUDE_ACCOUNT_ENV.len() + 2] = {
+    let mut keys = [""; CLAUDE_ACCOUNT_ENV.len() + 2];
+    let mut index = 0;
+    while index < CLAUDE_ACCOUNT_ENV.len() {
+        keys[index] = CLAUDE_ACCOUNT_ENV[index];
+        index += 1;
+    }
+    keys[index] = "PI_CODEX_HOME";
+    keys[index + 1] = "PI_CODEX_PROFILE";
+    keys
+};
+
 str_enum::str_enum!(
     #[derive(clap::ValueEnum)]
     pub enum Provider {
@@ -226,19 +245,8 @@ impl Provider {
     /// Clear inherited keys before applying an account, including the native default.
     pub fn account_env_keys(self) -> &'static [&'static str] {
         match self {
-            Provider::Claude => &[
-                "CLAUDE_CONFIG_DIR",
-                "CLAUDE_SECURESTORAGE_CONFIG_DIR",
-                "AGENT_PROFILE_LABEL",
-            ],
-            // pi gets a Claude account for claude-bridge and a Codex one for openai-codex.
-            Provider::Pi => &[
-                "CLAUDE_CONFIG_DIR",
-                "CLAUDE_SECURESTORAGE_CONFIG_DIR",
-                "AGENT_PROFILE_LABEL",
-                "PI_CODEX_HOME",
-                "PI_CODEX_PROFILE",
-            ],
+            Provider::Claude => &CLAUDE_ACCOUNT_ENV,
+            Provider::Pi => &PI_ACCOUNT_ENV,
             Provider::Codex => &["CODEX_HOME"],
             Provider::Agy => &[],
         }
@@ -252,7 +260,7 @@ impl Provider {
                 secure_storage_dir(dir, name).map_or_else(BTreeMap::new, |storage| {
                     BTreeMap::from([
                         ("AGENT_PROFILE_LABEL".into(), name.into()),
-                        ("CLAUDE_SECURESTORAGE_CONFIG_DIR".into(), storage),
+                        (CLAUDE_STORAGE_ENV.into(), storage),
                     ])
                 })
             }
@@ -487,18 +495,19 @@ fn agy_models(output: &str) -> Vec<Model> {
         .collect()
 }
 
-/// The pi provider a launch on `model` runs: the model's prefix, or for `default` the
-/// `defaultProvider` in pi's settings. A bare model id names no provider, so it gets none.
+mod pi_run {
+    include!("../paperclip-flow/src/pi_provider.rs");
+}
+
+/// The pi provider a launch on `model` runs, as pi chooses it: the model's prefix, or for
+/// `default`, which passes no `--model`, the default of pi's settings. A bare model id, which pi
+/// searches for, names none.
 fn pi_provider(model: &str) -> Option<String> {
-    if let Some((provider, _)) = model.split_once('/') {
-        return Some(provider.into());
+    let model = (model != "default").then_some(model);
+    match pi_run::pi_provider(None, model, None, || pi_settings().ok_or(())) {
+        Ok(pi_run::PiProvider::Named(provider)) => Some(provider),
+        _ => None,
     }
-    if model != "default" {
-        return None;
-    }
-    pi_settings()?["defaultProvider"]
-        .as_str()
-        .map(str::to_owned)
 }
 
 /// The variables that give pi's openai-codex the Codex account `name` in `home`. The owner's pi

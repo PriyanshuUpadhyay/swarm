@@ -9,6 +9,7 @@ fn accounts_pick_prints_the_account_that_run_would_use() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
+
     for provider in ["claude", "codex"] {
         let path = home.join(if provider == "claude" {
             ".claude/.profiles/work"
@@ -21,6 +22,7 @@ fn accounts_pick_prints_the_account_that_run_would_use() {
             cache.to_string(),
         )
         .unwrap();
+
         let (key, value) = if provider == "codex" {
             ("CODEX_HOME", path.display().to_string())
         } else {
@@ -29,26 +31,33 @@ fn accounts_pick_prints_the_account_that_run_would_use() {
                 format!("{}/.claude-work", home.display()),
             )
         };
+
         for selection in [None, Some("auto"), Some("work")] {
             let mut args = vec!["accounts", "pick", "--provider", provider];
             if let Some(selection) = selection {
                 args.extend(["--account", selection]);
             }
             args.push("--json");
+
             let output = command(&home, &args).output().unwrap();
             assert!(
                 output.status.success(),
                 "{}",
                 String::from_utf8_lossy(&output.stderr)
             );
+
             let picked: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
             assert_eq!(picked["schema"], "swarm.account-pick.v1");
             assert_eq!(picked["name"], "work", "{picked}");
             assert_eq!(picked["home"], path.display().to_string());
             assert_eq!(picked["env"][key], value, "{picked}");
             assert!(picked["clear"].as_array().unwrap().iter().any(|k| k == key));
+            let service =
+                (provider == "claude").then(|| swarm::usage::claude_keychain_service(Some(&value)));
+            assert_eq!(picked["keychain_service"], serde_json::json!(service));
             assert!(!home.join("child-env").exists(), "pick runs no CLI session");
         }
+
         let output = command(
             &home,
             &[
@@ -66,12 +75,14 @@ fn accounts_pick_prints_the_account_that_run_would_use() {
         assert!(!output.status.success());
         assert!(String::from_utf8_lossy(&output.stderr).contains("unknown"));
     }
+
     tool(
         &home,
         "claude",
         "if [ \"$*\" = 'auth status' ]; then exit 1; fi",
     );
     std::fs::remove_file(home.join(".swarm/claude-usage.json")).unwrap();
+
     let output = command(
         &home,
         &["accounts", "pick", "--provider", "claude", "--json"],

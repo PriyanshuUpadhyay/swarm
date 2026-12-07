@@ -1,0 +1,33 @@
+; The publish profile, after base.sb, around swarm's fixed `git push` only (owner decision m15).
+; It runs in the trusted clone (WORK here), which the agent never gets, after flow-wrap fetched
+; the agent's work into it from a bundle, with the git login, so it may write only inside WORK
+; and its own temp folder. git there gets swarm's fixed config in its environment and reads no
+; owner config.
+; Its own parameters:
+;   TMP         the publish step's own temp folder, which the agent cannot reach (read-write)
+;   SSH_AUTH    the real path of the owner's ssh-agent socket, or empty
+;   PUSH        "localhost:<port>" of a local git server to push to, from config.json, or empty
+
+(allow file-read* file-write* (subpath (param "WORK")) (subpath (param "TMP")))
+
+; What ssh reads: flow-wrap adds one read rule for the real path of each file, SSH_0 and on:
+; ~/.ssh/config, the files that its Include lines name, and ~/.ssh/known_hosts. No ssh key: the
+; ssh-agent socket signs.
+
+; Network: any host for the push (a host allowlist is deferred, owner decision m5), DNS, and the
+; ssh-agent socket. No loopback address (127.0.0.1 and ::1), so no local service, but the one
+; local git server that PUSH names, and no other unix socket. A deny of "localhost:*" does not
+; hold after an allow of (remote ip "*:*"), so the allow has no filter and the denies follow it.
+(allow network-outbound)
+(deny network-outbound (remote ip "localhost:*") (subpath "/"))
+(if (not (equal? (param "PUSH") ""))
+  (allow network-outbound (remote tcp (param "PUSH"))))
+(allow network-outbound (literal "/private/var/run/mDNSResponder"))
+(if (not (equal? (param "SSH_AUTH") ""))
+  (allow network-outbound (literal (param "SSH_AUTH"))))
+
+; Explicit denies. Deny-default covers them already; the last matching rule wins, so they hold
+; even when a rule above matches the same place.
+(deny network-outbound (remote tcp (param "PAPERCLIP")))
+(deny file-read* file-write* (subpath (string-append (param "OWNER") "/Library/Keychains")))
+(deny appleevent-send)

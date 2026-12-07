@@ -1,4 +1,4 @@
-use super::{RUN_ALREADY_RECORDED, Run, record_exists, record_refusal};
+use super::{RUN_ALREADY_RECORDED, Run, commands::Refusal, record_exists, record_refusal};
 use paperclip_flow::{
     needs,
     paperclip::parent_id,
@@ -6,8 +6,6 @@ use paperclip_flow::{
 };
 use serde_json::Value;
 use std::{fs, io, path::Path};
-
-type Refusal = (&'static str, &'static str);
 
 pub(super) struct Admitted {
     pub(super) run_lock: LockedRun,

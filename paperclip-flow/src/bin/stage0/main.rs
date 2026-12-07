@@ -1,7 +1,8 @@
-mod board;
 mod fixture;
 mod gateway;
 mod lifecycle;
+mod listen;
+mod live;
 mod scan;
 mod tree;
 
@@ -29,7 +30,8 @@ const API_PORT_ENV: &str = "STAGE0_API_PORT";
 const AGENT_ACTION: &str = "agent";
 const LOG_ENV: &str = "STAGE0_LOG";
 const LOG_EXTENSION: &str = "log";
-const WORK_DIR: &str = "work";
+/// flow-wrap starts an agent only in a work folder inside the owner home, here the scratch home.
+const WORK_DIR: &str = "home/work";
 const RUNNING_STATUS: &str = "running";
 type Result<T> = io::Result<T>;
 
@@ -38,12 +40,11 @@ struct Settings {
     api_port: u16,
     postgres_port: u16,
     mcp_port: u16,
-    board_port: Option<u16>,
     tick_secs: u64,
 }
 
 impl Settings {
-    fn load(board: bool) -> Result<Self> {
+    fn load() -> Result<Self> {
         let tick_ms: u32 = setting("STAGE0_SCHEDULER_INTERVAL_MS")?;
         check(
             tick_ms > 0 && tick_ms.is_multiple_of(1000),
@@ -54,7 +55,6 @@ impl Settings {
             api_port: port(API_PORT_ENV)?,
             postgres_port: port("STAGE0_POSTGRES_PORT")?,
             mcp_port: port("STAGE0_MCP_PORT")?,
-            board_port: board.then(|| port(board::BOARD_PORT)).transpose()?,
             tick_secs: u64::from(tick_ms / 1000),
         })
     }
@@ -115,47 +115,6 @@ fn scratch_nonce() -> std::result::Result<u128, SystemTimeError> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_nanos())
-}
-
-#[derive(Debug)]
-struct Inconclusive(String);
-
-impl std::fmt::Display for Inconclusive {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for Inconclusive {}
-
-fn inconclusive(reason: impl Into<String>) -> io::Error {
-    io::Error::other(Inconclusive(reason.into()))
-}
-
-#[derive(PartialEq, Eq)]
-enum ErrorVerdict {
-    Inconclusive,
-    Fail,
-}
-
-impl std::fmt::Display for ErrorVerdict {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Inconclusive => "INCONCLUSIVE",
-            Self::Fail => "FAIL",
-        })
-    }
-}
-
-fn error_verdict(error: &io::Error) -> ErrorVerdict {
-    if error
-        .get_ref()
-        .is_some_and(|cause| cause.is::<Inconclusive>())
-    {
-        ErrorVerdict::Inconclusive
-    } else {
-        ErrorVerdict::Fail
-    }
 }
 
 fn check(ok: bool, reason: &str) -> Result<()> {
@@ -296,6 +255,7 @@ fn get(client: &Client, path: &str, record: bool) -> Result<Value> {
 }
 
 fn run_one(root: &Path, name: &str, kind: Check, settings: Settings) -> Result<Option<String>> {
+    let live = live::Listing::take()?;
     let mut server = Server::new(root, settings)?;
     let mut fixture = None;
     let result = (|| {
@@ -306,11 +266,6 @@ fn run_one(root: &Path, name: &str, kind: Check, settings: Settings) -> Result<O
 
     let stop = server.stop();
     let cleanup = fixture.as_ref().map(Fixture::cleanup).unwrap_or(Ok(()));
-    let stop_queue = fixture
-        .as_mut()
-        .and_then(|fixture| fixture.queue.as_mut())
-        .map(board::Queue::stop)
-        .unwrap_or(Ok(()));
     let mut detail = None;
     let scan = if matches!(kind, Check::Gateway) {
         scan::gateway_logs(root, fixture.as_ref()).map(|note| detail = Some(note))
@@ -323,18 +278,12 @@ fn run_one(root: &Path, name: &str, kind: Check, settings: Settings) -> Result<O
         ("check", result),
         ("stop", stop),
         ("cleanup", cleanup),
-        ("stop Board", stop_queue),
         ("scan", scan),
+        ("live ~/.paperclip", live.unchanged()),
     ] {
         if let Err(error) = outcome {
             eprintln!("{}", redact(&format!("{name}: {step}: {error}")));
-
-            if first_error.as_ref().is_none_or(|first| {
-                error_verdict(first) == ErrorVerdict::Inconclusive
-                    && error_verdict(&error) == ErrorVerdict::Fail
-            }) {
-                first_error = Some(error);
-            }
+            first_error.get_or_insert(error);
         }
     }
 
@@ -344,7 +293,6 @@ fn run_one(root: &Path, name: &str, kind: Check, settings: Settings) -> Result<O
 fn list_checks() {
     let names: Vec<_> = Check::ALL.iter().map(|(name, _)| *name).collect();
     println!("Available checks: {}", names.join(" "));
-    println!("Board mode also supports {}.", Check::BOARD_ONLY.0);
 }
 
 fn usage() {
@@ -367,41 +315,31 @@ fn main_impl() -> Result<()> {
         }
     }
 
-    if let [_, action, mode, scratch, config] = args.as_slice()
-        && (action == AGENT_ACTION || action == board::BOARD_ACTION)
+    if let [_, action, mode, config] = args.as_slice()
+        && action == AGENT_ACTION
     {
-        return lifecycle::agent(
-            lifecycle::AgentMode::parse(mode)?,
-            Path::new(scratch),
-            config,
-            action == board::BOARD_ACTION,
-        );
+        return lifecycle::agent(lifecycle::AgentMode::parse(mode)?, config);
     }
 
     let [_, mode, root] = args.as_slice() else {
         return Err(io::Error::other("use checks/run.sh"));
     };
-    let board_mode = env::var("STAGE0_BOARD").as_deref() == Ok("1");
-    let Some(checks) = checks_to_run(mode, board_mode) else {
+    let Some(checks) = checks_to_run(mode) else {
         eprintln!("unknown stage-0 check; see checks/run.sh {}", cli::HELP);
         std::process::exit(2);
     };
 
     let root = fs::canonicalize(root)?;
-    let expected = fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join(if board_mode {
-        "../tmp/stage0-board"
-    } else {
-        "../tmp/stage0"
-    }))?;
+    let expected = fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../tmp/stage0"))?;
     check(root == expected, "refusing non-stage-0 state path")?;
-    let settings = Settings::load(board_mode)?;
+    let settings = Settings::load()?;
 
     check(
         Command::new(checks_script())
             .arg("install")
             .status()?
             .success(),
-        "scratch tool install failed; see out/install.log and out/board-install.log (Board mode)",
+        "scratch tool install failed; see out/install.log",
     )?;
     fs::create_dir_all(out_dir(&root))?;
 
@@ -417,7 +355,7 @@ fn main_impl() -> Result<()> {
             Ok(None) => format!("PASS {name}"),
             Err(e) => {
                 failed = true;
-                format!("{} {name}: {e}", error_verdict(&e)).replace(['\r', '\n'], " ")
+                format!("FAIL {name}: {e}").replace(['\r', '\n'], " ")
             }
         };
 
@@ -430,19 +368,9 @@ fn main_impl() -> Result<()> {
     Ok(())
 }
 
-fn checks_to_run(mode: &str, board_mode: bool) -> Option<Vec<(&'static str, Check)>> {
+fn checks_to_run(mode: &str) -> Option<Vec<(&'static str, Check)>> {
     if mode == "all" {
-        return Some(
-            Check::ALL
-                .iter()
-                .copied()
-                .filter(|(_, kind)| !board_mode || !matches!(kind, Check::Tree))
-                .collect(),
-        );
-    }
-
-    if mode == Check::BOARD_ONLY.0 && board_mode {
-        return Some(vec![Check::BOARD_ONLY]);
+        return Some(Check::ALL.to_vec());
     }
 
     Check::ALL
@@ -457,32 +385,5 @@ fn main() {
         let _ = log(&message);
         eprintln!("stage0: {message}");
         std::process::exit(1);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn board_all_excludes_the_standalone_tree_check() {
-        let names = |mode, board| {
-            checks_to_run(mode, board)
-                .unwrap()
-                .into_iter()
-                .map(|(name, _)| name)
-                .collect::<Vec<_>>()
-        };
-
-        let standalone = names("all", false);
-        assert_eq!(names("tree", false), ["tree"]);
-        assert!(standalone.contains(&"tree"));
-        assert_eq!(
-            names("all", true),
-            standalone
-                .into_iter()
-                .filter(|name| *name != "tree")
-                .collect::<Vec<_>>()
-        );
     }
 }

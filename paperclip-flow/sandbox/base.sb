@@ -1,0 +1,99 @@
+(version 1)
+; The deny-default base of both flow-wrap profiles: agent.sb, around the agent command, and
+; publish.sb, around the publish step. flow-wrap puts this text first and one of them after it,
+; and passes every parameter as a real path or a "localhost:<port>" address:
+;   WORK       the task work folder (read-write)
+;   OWNER      the owner's home, for read-only CLI installs
+;   PAPERCLIP  Paperclip's own address, always denied
+;   RUSTUP, MISE  the owner's rustup and mise folders, read-only (RUSTUP_HOME and MISE_DATA_DIR)
+; Built from the 04-boundary v2 profiles and the phase-0 step-1 port rules.
+(deny default)
+
+; Process basics. Children inherit this profile.
+(allow process-exec process-fork)
+(allow signal (target same-sandbox))
+(allow process-info* (target same-sandbox))
+; Only the system facts that runtimes and build tools read. Seatbelt does not check a
+; KERN_PROCARGS2 read of another process of the owner, so this list cannot hide another
+; process's environment (state/boundary.md, known limit). From the Chromium and codex profiles.
+(allow sysctl-read
+  (sysctl-name "hw.activecpu") (sysctl-name "hw.busfrequency_compat") (sysctl-name "hw.byteorder")
+  (sysctl-name "hw.cacheconfig") (sysctl-name "hw.cachelinesize_compat") (sysctl-name "hw.cpufamily")
+  (sysctl-name "hw.cpufrequency") (sysctl-name "hw.cpufrequency_compat") (sysctl-name "hw.cputype")
+  (sysctl-name "hw.l1dcachesize_compat") (sysctl-name "hw.l1icachesize_compat")
+  (sysctl-name "hw.l2cachesize_compat") (sysctl-name "hw.l3cachesize_compat")
+  (sysctl-name "hw.logicalcpu") (sysctl-name "hw.logicalcpu_max") (sysctl-name "hw.machine")
+  (sysctl-name "hw.model") (sysctl-name "hw.memsize") (sysctl-name "hw.ncpu")
+  (sysctl-name "hw.nperflevels") (sysctl-name "hw.packages") (sysctl-name "hw.pagesize")
+  (sysctl-name "hw.pagesize_compat") (sysctl-name "hw.physicalcpu") (sysctl-name "hw.physicalcpu_max")
+  (sysctl-name "hw.tbfrequency_compat") (sysctl-name "hw.vectorunit")
+  (sysctl-name-prefix "hw.optional.arm.") (sysctl-name-prefix "hw.optional.armv8_")
+  (sysctl-name-prefix "hw.perflevel")
+  (sysctl-name "machdep.cpu.brand_string")
+  (sysctl-name "kern.argmax") (sysctl-name "kern.hostname") (sysctl-name "kern.maxfilesperproc")
+  (sysctl-name "kern.maxproc") (sysctl-name "kern.osproductversion") (sysctl-name "kern.osrelease")
+  (sysctl-name "kern.ostype") (sysctl-name "kern.osvariant_status") (sysctl-name "kern.osversion")
+  (sysctl-name "kern.secure_kernel") (sysctl-name "kern.sysv.semmns") (sysctl-name "kern.usrstack64")
+  (sysctl-name "kern.version") (sysctl-name "vm.loadavg")
+  (sysctl-name-prefix "kern.proc.pgrp.") (sysctl-name-prefix "kern.proc.pid.")
+  (sysctl-name-prefix "net.routetable.")
+  ; sysctl(8) and sysctlbyname look names up through the sysctl.* nodes.
+  (sysctl-name-prefix "sysctl."))
+(allow pseudo-tty)
+(allow file-ioctl)
+(allow ipc-posix-shm* ipc-posix-sem)
+(allow system-socket)
+(allow mach-lookup
+  (global-name "com.apple.system.opendirectoryd.libinfo")
+  (global-name "com.apple.system.notification_center")
+  (global-name "com.apple.logd")
+  (global-name "com.apple.diagnosticd")
+  (global-name "com.apple.system.logger")
+  (global-name "com.apple.trustd")
+  (global-name "com.apple.trustd.agent")
+  (global-name "com.apple.SystemConfiguration.configd")
+  (global-name "com.apple.SystemConfiguration.DNSConfiguration")
+  (global-name "com.apple.dnssd.service")
+  (global-name "com.apple.cfprefsd.daemon")
+  (global-name "com.apple.cfprefsd.agent")
+  ; TLS trust settings (rustls native roots in codex) need securityd; no Keychain file is readable.
+  (global-name "com.apple.SecurityServer")
+  (global-name "com.apple.securityd.xpc")
+  (global-name "com.apple.ocspd")
+  (global-name "com.apple.FSEvents"))
+
+; Path lookups may stat any path; content reads are limited below.
+(allow file-read-metadata)
+
+; Read-only: the OS, developer tools, and the agent CLIs' own install folders.
+; The owner's tool folders are read-only, so an agent cannot plant a program that the owner runs later.
+; Of Homebrew and uv only the tool parts: Homebrew's var/ and etc/ hold the data and settings of
+; the owner's local services, and uv's credentials/ holds its logins.
+(allow file-read*
+  (literal "/")
+  (subpath "/usr") (subpath "/bin") (subpath "/sbin") (subpath "/System") (subpath "/Library")
+  (subpath "/private/etc") (subpath "/private/var/db/timezone") (literal "/private/var/db/xcode_select_link")
+  (subpath "/private/var/db/dyld") (subpath "/Applications/Xcode.app")
+  (subpath "/opt/homebrew/bin") (subpath "/opt/homebrew/sbin") (subpath "/opt/homebrew/lib")
+  (subpath "/opt/homebrew/libexec") (subpath "/opt/homebrew/opt") (subpath "/opt/homebrew/Cellar")
+  (subpath "/opt/homebrew/Caskroom") (subpath "/opt/homebrew/share") (subpath "/opt/homebrew/include")
+  (subpath "/opt/homebrew/Frameworks")
+  (subpath (string-append (param "OWNER") "/.local/share/claude"))
+  (subpath (string-append (param "OWNER") "/.local/bin"))
+  (subpath (param "MISE"))
+  (subpath (string-append (param "OWNER") "/.local/share/uv/python"))
+  (subpath (string-append (param "OWNER") "/.local/share/uv/tools"))
+  (subpath (string-append (param "OWNER") "/.pi/agent/install"))
+  (subpath (string-append (param "OWNER") "/.pi/agent/bin"))
+  (subpath (string-append (param "OWNER") "/.cargo/bin"))
+  (subpath (param "RUSTUP"))
+  (subpath (string-append (param "OWNER") "/.bun/bin")))
+
+; Devices: no terminal of the owner. A pty that the agent makes itself from /dev/ptmx carries
+; the pty extension; /dev/tty is the run's own controlling terminal, if it has one.
+(allow file-read* file-write*
+  (literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty") (literal "/dev/ptmx")
+  (literal "/dev/dtracehelper") (subpath "/dev/fd"))
+(allow file-read* (literal "/dev/random") (literal "/dev/urandom") (literal "/dev/autofs_nowait"))
+(allow file-read* file-write*
+  (require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty")))

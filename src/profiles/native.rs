@@ -250,7 +250,7 @@ fn load_inner(
     let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not set")?);
     let active = match provider {
         Provider::Codex => std::env::var_os("CODEX_HOME"),
-        _ => std::env::var_os("CLAUDE_SECURESTORAGE_CONFIG_DIR")
+        _ => std::env::var_os(crate::providers::CLAUDE_STORAGE_ENV)
             .filter(|value| !value.is_empty())
             .or_else(|| std::env::var_os("CLAUDE_CONFIG_DIR")),
     }

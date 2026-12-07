@@ -30,13 +30,19 @@ impl Drop for TempDir {
     }
 }
 
+/// Write a shell script that only the owner can run.
 #[allow(dead_code)] // Some test crates only use TempDir.
-pub fn fake_security(state: &Path, script: &str) -> PathBuf {
+pub fn executable(path: &Path, script: &str) {
     use std::os::unix::fs::PermissionsExt;
 
+    fs::write(path, format!("#!/bin/sh\n{script}")).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[allow(dead_code)] // Some test crates only use TempDir.
+pub fn fake_security(state: &Path, script: &str) -> PathBuf {
     let path = state.join("fake-security");
-    fs::write(&path, format!("#!/bin/sh\n{script}")).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    executable(&path, script);
     path
 }
 

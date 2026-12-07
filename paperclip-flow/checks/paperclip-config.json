@@ -10,7 +10,7 @@
     "embeddedPostgresPort": "@POSTGRES_PORT@",
     "backup": {
       "enabled": false,
-      "dir": "@INSTANCE@/backup"
+      "dir": "@BACKUP_DIR@"
     }
   },
   "logging": {
@@ -26,12 +26,12 @@
   },
   "storage": {
     "localDisk": {
-      "baseDir": "@INSTANCE@/storage"
+      "baseDir": "@STORAGE_DIR@"
     }
   },
   "secrets": {
     "localEncrypted": {
-      "keyFilePath": "@INSTANCE@/secrets/master.key"
+      "keyFilePath": "@KEY_FILE@"
     }
   },
   "telemetry": {

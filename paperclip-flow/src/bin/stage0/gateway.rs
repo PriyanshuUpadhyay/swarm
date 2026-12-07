@@ -1,24 +1,21 @@
-mod probes;
-pub(super) use probes::{payload as probe_payload, session as probe_board_session};
-
 use crate::{
-    Result, array, board, check, contains_secret,
+    Result, array, check, contains_secret,
     fixture::{Fixture, Server},
     lifecycle::AgentMode,
+    listen::Listening,
     log, request, run_is_live, secret_in_argv, send, text, wait,
 };
-use paperclip_flow::paperclip::{Client, issue};
+use paperclip_flow::{
+    paperclip::{Client, issue},
+    scratch_git::commit_file,
+};
 use serde_json::{Value, json};
 use std::{
     env, fs,
     io::{self, BufRead, BufReader, Read, Write},
     net::{Ipv4Addr, TcpListener, TcpStream},
     path::Path,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-    thread,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -120,54 +117,29 @@ struct Call {
 }
 
 struct Fake {
-    stop: Arc<AtomicBool>,
     calls: Arc<Mutex<Vec<Call>>>,
-    thread: Option<thread::JoinHandle<()>>,
+    _listening: Listening,
 }
 
 impl Fake {
     fn start(port: u16) -> Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
-        listener.set_nonblocking(true)?;
-
-        let stop = Arc::new(AtomicBool::new(false));
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let (done, calls_seen) = (stop.clone(), calls.clone());
+        let calls_seen = calls.clone();
 
-        let thread = thread::spawn(move || {
-            while !done.load(Ordering::Acquire) {
-                match listener.accept() {
-                    // The bind fixes the destination address, not the peer address.
-                    Ok((stream, peer)) if peer.ip().is_loopback() => {
-                        if let Err(e) = serve(stream, &calls_seen) {
-                            let _ = log(format!("fake MCP: {e}"));
-                        }
-                    }
-                    Ok(_) => {}
-
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(20))
-                    }
-                    Err(e) => {
-                        let _ = log(format!("fake MCP listener: {e}"));
-                        break;
-                    }
-                }
+        let listening = Listening::start(listener, "fake MCP listener", move |stream, peer| {
+            // The bind fixes the destination address, not the peer address.
+            if peer.ip().is_loopback()
+                && let Err(e) = serve(stream, &calls_seen)
+            {
+                let _ = log(format!("fake MCP: {e}"));
             }
-        });
+        })?;
 
         Ok(Self {
-            stop,
             calls,
-            thread: Some(thread),
+            _listening: listening,
         })
-    }
-}
-
-impl Drop for Fake {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        let _ = self.thread.take().unwrap().join();
     }
 }
 
@@ -313,7 +285,7 @@ fn serve_rpc(
 
 pub(super) fn run(server: &Server, f: &Fixture) -> Result<()> {
     let fake = Fake::start(f.settings.mcp_port)?;
-    server.listeners(true)?;
+    server.listeners(&[f.settings.mcp_port, f.proxy_port()])?;
     let a = Actor::A.create(f)?;
     let b = Actor::B.create(f)?;
 
@@ -322,7 +294,7 @@ pub(super) fn run(server: &Server, f: &Fixture) -> Result<()> {
         .zip(keys())
         .map(|(entry, key)| connect(f, entry, &key, &a, &b))
         .collect::<Result<Vec<_>>>()?;
-    fs::write(f.scratch.join(TOOLS_FILE), serde_json::to_vec(&tool_names)?)?;
+    commit_file(&f.scratch, TOOLS_FILE, &serde_json::to_vec(&tool_names)?)?;
 
     let issue_a = f.issue(
         &a,
@@ -333,21 +305,15 @@ pub(super) fn run(server: &Server, f: &Fixture) -> Result<()> {
         &format!("gateway: {} writes only account two", Actor::B.label()),
     )?;
 
-    let (runs_a, runs_b) = wait(90, "both gateway commands to settle", || {
+    wait(90, "both gateway commands to settle", || {
         let a = f.runs(&issue_a, false)?;
         let b = f.runs(&issue_b, false)?;
         Ok((!a.is_empty()
             && !b.is_empty()
             && !a.iter().any(run_is_live)
             && !b.iter().any(run_is_live))
-        .then_some((a, b)))
+        .then_some(()))
     })?;
-
-    if let Some(queue) = &f.queue {
-        let run = text(&runs_a[0], "id")?;
-        probes::verify(f, &run)?;
-        probes::check_board_bearer(f, &queue.worker_token()?, &a, &run)?;
-    }
 
     let a_state = f.state(&issue_a, true)?;
     let b_state = f.state(&issue_b, true)?;
@@ -355,40 +321,6 @@ pub(super) fn run(server: &Server, f: &Fixture) -> Result<()> {
         a_state[issue::STATUS] == issue::DONE && b_state[issue::STATUS] == issue::DONE,
         "Paperclip gateway policy run did not finish with the expected policy results",
     )?;
-
-    if let Some(queue) = &f.queue {
-        for (actor, issue, runs) in [(Actor::A, &issue_a, &runs_a), (Actor::B, &issue_b, &runs_b)] {
-            check(
-                runs.len() == 1,
-                "expected one Paperclip run for the Board probe",
-            )?;
-
-            let run = text(&runs[0], "id")?;
-            let task = board::task_id(&f.scratch, issue)?;
-            let outcome = queue.task(issue)?;
-            let state = text(&outcome, "state")?;
-            let epoch = outcome["epoch"].as_u64();
-            let starts = f.starts(&run)?;
-
-            log(format!(
-                "GATEWAY_QUEUE actor={} issue={issue} run={run} task={task} claim_epoch={epoch:?} state={state} command_starts={starts}",
-                actor.label()
-            ))?;
-
-            check(
-                state == "completed",
-                &format!("OpenBoard gateway task did not complete (state {state})"),
-            )?;
-            check(
-                epoch == Some(1),
-                &format!("OpenBoard gateway claim epoch was not 1 (epoch {epoch:?})"),
-            )?;
-            check(
-                starts == 1,
-                &format!("flow-wrap did not record one gateway command start (starts {starts})"),
-            )?;
-        }
-    }
 
     let calls = fake.calls.lock().unwrap();
     let mut expected = CONNECTIONS
@@ -412,10 +344,6 @@ pub(super) fn run(server: &Server, f: &Fixture) -> Result<()> {
     drop(fake);
 
     Ok(())
-}
-
-pub(super) fn is_owner_probe_actor(label: &str) -> Result<bool> {
-    Ok(Actor::parse(label)? == Actor::A)
 }
 
 fn open_session(client: &Client, run: &str) -> Result<String> {

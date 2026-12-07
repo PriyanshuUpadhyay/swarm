@@ -1,57 +1,66 @@
-mod adapter_env;
-pub(super) use adapter_env::payload_env_names;
+mod proxy;
+mod server;
+pub(crate) use server::Server;
 
 use crate::{
-    AGENT_ACTION, RUNNING_STATUS, Result, Settings, WORK_DIR, api_url, append_log, array, board,
-    check, checks_script, env_path, get, lifecycle::AgentMode, log, log_path, out_log, run_is_live,
-    scratch_nonce, send, text, wait,
+    AGENT_ACTION, RUNNING_STATUS, Result, Settings, WORK_DIR, api_url, array, check, env_path, get,
+    lifecycle::AgentMode, log, log_path, run_is_live, scan::RUN_LOG_EXTENSION, scratch_nonce, send,
+    text, wait,
 };
 use paperclip_flow::{
     cli, group,
     paperclip::{Client, issue, path_id},
     runfile::{self, RunFile},
+    scratch_git,
 };
 use serde_json::{Value, json};
 use std::{
-    env, fmt, fs,
-    io::{self, Write},
+    env, fs, io,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::{Child, Command, ExitStatus},
+    process::{Child, Command},
     thread,
     time::Duration,
 };
 
 const PAPERCLIP_VERSION: &str = include_str!("../../../checks/paperclip-version");
-pub(super) const STARTS_FILE: &str = "starts";
+/// The line that the boxed agent logs when it starts, which Paperclip keeps in the run's log.
+pub(super) const START_MARK: &str = "stage0 command start";
 pub(super) const SERVER_LOG: &str = "server";
 
 pub(super) fn claim_path(scratch: &Path, run: &str) -> PathBuf {
     scratch.join(format!("claimed-{run}"))
 }
 
-#[derive(Debug)]
-pub(super) struct BoardAdapterEnded {
-    pub run: String,
-    pub payload_started: bool,
+/// The file that releases a held fixture command.
+pub(super) fn finish_path(scratch: &Path, run: &str) -> PathBuf {
+    scratch.join(format!("finish-{run}"))
 }
 
-impl fmt::Display for BoardAdapterEnded {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let phase = if self.payload_started {
-            "after the payload started"
-        } else {
-            "before the payload started"
-        };
-        write!(
-            f,
-            "OpenBoard worker for run {} ended {phase}; see {}",
-            self.run,
-            board::WORKER_LOG
-        )
-    }
+fn git(dir: &Path, args: &[&str]) -> Result<()> {
+    scratch_git::git(dir, args).map(drop)
 }
 
-impl std::error::Error for BoardAdapterEnded {}
+/// The GitHub repo that the scratch work folder's origin names. Its own config sends the push
+/// to a loopback git server, and a stand-in gh says that the owner may push to it (owner
+/// decision m16), so each run pushes its branch there.
+const SCRATCH_REPO: &str = "example/stage0-scratch";
+
+/// A stand-in for gh that flow-wrap runs outside the box: its login token is a fixture, and that
+/// login may push to SCRATCH_REPO. The loopback git server takes the push without a login.
+fn fake_gh(root: &Path) -> Result<PathBuf> {
+    let bin = root.join("gh-bin");
+    fs::create_dir_all(&bin)?;
+    let gh = bin.join("gh");
+    fs::write(
+        &gh,
+        format!(
+            "#!/bin/sh\ncase \"$*\" in\n'auth token --hostname github.com') echo fixture-stage0-token ;;\n'api repos/{SCRATCH_REPO} --jq .permissions.push') echo true ;;\n*) exit 1 ;;\nesac\n"
+        ),
+    )?;
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o700))?;
+    Ok(bin)
+}
 
 pub(super) fn terminate(pid: i32, signal: i32) -> Result<()> {
     check(pid > 1, "refusing to signal an invalid pid")?;
@@ -68,14 +77,6 @@ pub(super) struct Process(Child);
 impl Process {
     pub(super) fn spawn(command: &mut Command) -> Result<Self> {
         command.spawn().map(Self)
-    }
-
-    pub(super) fn pid(&self) -> u32 {
-        self.0.id()
-    }
-
-    pub(super) fn try_wait(&mut self) -> Result<Option<ExitStatus>> {
-        self.0.try_wait()
     }
 
     pub(super) fn stop(&mut self) -> Result<()> {
@@ -96,153 +97,57 @@ impl Drop for Process {
     }
 }
 
-pub(super) struct Server<'a> {
-    root: &'a Path,
-    settings: Settings,
-    child: Option<Process>,
-    client: Client,
-}
-
-impl<'a> Server<'a> {
-    pub(super) fn new(root: &'a Path, settings: Settings) -> Result<Self> {
-        Ok(Self {
-            root,
-            settings,
-            child: None,
-            client: Client::new(&api_url(settings.api_port), None, None)?,
-        })
-    }
-
-    pub(super) fn start(&mut self) -> Result<()> {
-        check(
-            self.child.is_none(),
-            "scratch Paperclip is already owned by this check",
-        )?;
-
-        let out = append_log(out_log(self.root, SERVER_LOG))?;
-        self.child = Some(Process::spawn(
-            Command::new(checks_script())
-                .arg("start")
-                .stdout(out.try_clone()?)
-                .stderr(out),
-        )?);
-
-        wait(60, "Paperclip startup", || {
-            if self.child.as_mut().unwrap().0.try_wait()?.is_some() {
-                return Err(io::Error::other(format!(
-                    "Paperclip exited during startup; see {SERVER_LOG}.{}",
-                    crate::LOG_EXTENSION
-                )));
-            }
-            Ok(get(&self.client, "/api/health", false)
-                .ok()
-                .filter(|v| v["status"] == "ok" && v["startupRecovery"]["phase"] == "ready"))
-        })?;
-
-        check(
-            get(&self.client, "/api/health", true)?["version"] == PAPERCLIP_VERSION.trim(),
-            "unexpected Paperclip version",
-        )?;
-        self.listeners(false)
-    }
-
-    pub(super) fn stop(&mut self) -> Result<()> {
-        if let Some(mut child) = self.child.take() {
-            child.stop()?;
-            let pid_path = env_path("STAGE0_PIDFILE")?;
-            if fs::read_to_string(&pid_path).is_ok_and(|pid| pid.trim() == child.0.id().to_string())
-            {
-                fs::remove_file(pid_path)?;
-            }
-        }
-        Ok(())
-    }
-
-    pub(super) fn listeners(&self, fake: bool) -> Result<()> {
-        let server = self
-            .child
-            .as_ref()
-            .ok_or_else(|| io::Error::other("missing server process"))?
-            .0
-            .id()
-            .to_string();
-
-        let pg = fs::read_to_string(env_path("STAGE0_POSTGRES_PIDFILE")?)?;
-        let pg = pg
-            .lines()
-            .next()
-            .ok_or_else(|| io::Error::other("missing scratch postgres pid"))?;
-
-        let me = std::process::id().to_string();
-        let mut expected = vec![
-            (server.as_str(), self.settings.api_port),
-            (pg, self.settings.postgres_port),
-        ];
-        if fake {
-            expected.push((&me, self.settings.mcp_port));
-        }
-
-        verify_listeners(self.root, &expected)
-    }
-}
-
-pub(super) fn verify_listeners(root: &Path, expected: &[(&str, u16)]) -> Result<()> {
-    let output = Command::new("/usr/sbin/lsof")
-        .args(["-nP", "-iTCP", "-sTCP:LISTEN"])
-        .output()?;
-    check(output.status.success(), "lsof could not inspect listeners")?;
-    let output = String::from_utf8_lossy(&output.stdout);
-
-    let mut out = append_log(out_log(root, "listeners"))?;
-    let mut seen = vec![false; expected.len()];
-
-    for line in output.lines() {
-        let cells: Vec<_> = line.split_whitespace().collect();
-        let Some(pid) = cells.get(1) else { continue };
-        let Some(index) = expected
-            .iter()
-            .position(|(expected_pid, _)| pid == expected_pid)
-        else {
-            continue;
-        };
-        let port = expected[index].1;
-        writeln!(out, "{line}")?;
-
-        let address = cells
-            .iter()
-            .rev()
-            .nth(1)
-            .ok_or_else(|| io::Error::other("invalid lsof row"))?;
-        check(
-            *address == format!("127.0.0.1:{port}") || *address == format!("[::1]:{port}"),
-            "scratch listener is not on its assigned loopback address",
-        )?;
-        seen[index] = true;
-    }
-
-    check(
-        seen.into_iter().all(|found| found),
-        "missing scratch listener evidence",
-    )
-}
-
+/// `scratch` is Paperclip's work folder, the trusted clone: flow-wrap copies it into the run
+/// folder for each run, and the boxed agent reads and writes only its copy (owner decision m13).
+/// `flow_state` is Flow's state folder beside it, which the agent cannot reach.
 pub(super) struct Fixture {
     pub(super) scratch: PathBuf,
+    pub(super) flow_state: PathBuf,
+    proxy: proxy::Proxy,
+    _remote: Process,
     pub(super) settings: Settings,
-    root: PathBuf,
     bin: PathBuf,
     agent_bin: PathBuf,
+    /// The stand-in gh, first on flow-wrap's PATH.
+    gh_bin: PathBuf,
     company: String,
     project: String,
     pub(super) board: Client,
-    pub(super) queue: Option<board::Queue>,
 }
 
 impl Fixture {
     pub(super) fn new(root: &Path, name: &str, settings: Settings) -> Result<Self> {
         let nonce = scratch_nonce().map_err(|_| io::Error::other("invalid clock"))?;
         let scratch = root.join(WORK_DIR).join(format!("{name}-{nonce}"));
+        let flow_state = root.join(WORK_DIR).join(format!("{name}-{nonce}-state"));
+        fs::create_dir_all(root.join(WORK_DIR))?;
         fs::create_dir(&scratch)?;
+        fs::create_dir(&flow_state)?;
+
+        // flow-wrap starts an agent only in a full git clone with a commit, and Paperclip checks
+        // the repo.
+        git(&scratch, &["init", "-q"])?;
+        git(
+            &scratch,
+            &["commit", "-q", "--allow-empty", "-m", "scratch"],
+        )?;
+        let proxy = proxy::Proxy::start(settings.api_port)?;
+
+        // Each run pushes its branch to origin (owner decision m15), a GitHub repo whose URL the
+        // clone's own config sends to a git server on a loopback port that the push profile allows.
+        let remote_root = root.join(WORK_DIR).join(format!("{name}-{nonce}-remote"));
+        fs::create_dir(&remote_root)?;
+        let (daemon, remote_port) = scratch_git::daemon(&remote_root)?;
+        let _remote = Process(daemon);
+        git(
+            &remote_root,
+            &["init", "-q", "--bare", &format!("{SCRATCH_REPO}.git")],
+        )?;
+        let origin = format!("https://github.com/{SCRATCH_REPO}.git");
+        git(&scratch, &["remote", "add", "origin", &origin])?;
+        let route = format!("url.git://127.0.0.1:{remote_port}/.insteadOf");
+        git(&scratch, &["config", &route, "https://github.com/"])?;
+        let gh_bin = fake_gh(&root.join(WORK_DIR).join(format!("{name}-{nonce}-gh")))?;
 
         let board = Client::new(&api_url(settings.api_port), None, None)?;
         let company = send(
@@ -265,37 +170,41 @@ impl Fixture {
         let project = text(&project, "id")?;
         path_id(&project)?;
 
-        fs::write(
-            scratch.join("config.json"),
-            json!({
-                "project_id": project, "repo": "example/stage0-scratch", "base_branch": "main",
-                "paperclip_web_url": api_url(settings.api_port),
-                "tree_task_limit": 2,
-            })
-            .to_string(),
-        )?;
+        let config = json!({
+            "project_id": project, "repo": SCRATCH_REPO, "base_branch": "main",
+            "paperclip_web_url": api_url(settings.api_port),
+            "tree_task_limit": 2,
+            "agent_api_url": proxy.url,
+            "publish_loopback_port": remote_port,
+        })
+        .to_string();
+        // The boxed tree lead reads the one in its copy, because it cannot reach Flow's state.
+        fs::write(flow_state.join("config.json"), &config)?;
+        scratch_git::commit_file(&scratch, "config.json", config.as_bytes())?;
 
-        let agent_bin = env::current_exe()?;
-        let bin = agent_bin
+        let bin = env::current_exe()?
             .parent()
             .ok_or_else(|| io::Error::other("missing bin directory"))?
             .to_path_buf();
+        let agent_bin = boxed_agent(root)?;
 
-        let queue = settings
-            .board_port
-            .map(|port| board::Queue::new(root, &scratch, port))
-            .transpose()?;
         Ok(Self {
             scratch,
+            flow_state,
+            proxy,
+            _remote,
             settings,
-            root: root.to_owned(),
             bin,
             agent_bin,
+            gh_bin,
             company,
             project,
             board,
-            queue,
         })
+    }
+
+    pub(super) fn proxy_port(&self) -> u16 {
+        self.proxy.port
     }
 
     pub(super) fn company_id(&self) -> &str {
@@ -313,8 +222,6 @@ impl Fixture {
         limit: u64,
         config: &str,
     ) -> Result<String> {
-        let env = adapter_env::build(&self.root, self.settings)?;
-
         let agent = send(
             &self.board,
             "POST",
@@ -322,10 +229,10 @@ impl Fixture {
             json!({
                 "name":name,"adapterType":"process","adapterConfig":{
                     "command":self.bin.join("flow-wrap"),
-                    "args":[cli::STATE_DIR, self.scratch, cli::TIME_LIMIT_SECS, limit.to_string(), cli::COMMAND_START,
-                        self.agent_bin, AGENT_ACTION, mode.label(), self.scratch, config],
+                    "args":[cli::STATE_DIR, self.flow_state, cli::TIME_LIMIT_SECS, limit.to_string(), cli::COMMAND_START,
+                        self.agent_bin, AGENT_ACTION, mode.label(), config],
                     "cwd":self.scratch,"timeoutSec":660,"graceSec":1,
-                    "env":env
+                    "env":{"PATH": format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", self.gh_bin.display())}
                 }
             }),
         )?;
@@ -334,39 +241,13 @@ impl Fixture {
     }
 
     pub(super) fn issue(&self, agent: &str, title: &str) -> Result<String> {
-        self.issue_with_queue(agent, title, self.queue.as_ref())
-    }
-
-    pub(super) fn issue_with_queue(
-        &self,
-        agent: &str,
-        title: &str,
-        queue: Option<&board::Queue>,
-    ) -> Result<String> {
-        let body = if queue.is_some() {
-            // Do not wake the adapter until the Board task and issue link are ready.
-            json!({"title":title,(issue::STATUS):"backlog","projectId":self.project})
-        } else {
-            json!({"title":title,(issue::STATUS):issue::TODO,"assigneeAgentId":agent,"projectId":self.project})
-        };
         let issue = send(
             &self.board,
             "POST",
             &format!("{}/issues", self.scope()),
-            body,
+            json!({"title":title,(issue::STATUS):issue::TODO,"assigneeAgentId":agent,"projectId":self.project}),
         )?;
-        let id = text(&issue, "id")?;
-
-        if let Some(queue) = queue {
-            queue.enqueue(&id)?;
-            send(
-                &self.board,
-                "PATCH",
-                &format!("/api/issues/{}", path_id(&id)?),
-                json!({(issue::STATUS):issue::TODO,"assigneeAgentId":agent}),
-            )?;
-        }
-        Ok(id)
+        text(&issue, "id")
     }
 
     pub(super) fn runs(&self, issue: &str, record: bool) -> Result<Vec<Value>> {
@@ -395,7 +276,7 @@ impl Fixture {
                 .env_clear()
                 .args([
                     cli::STATE_DIR,
-                    self.scratch.to_str().unwrap(),
+                    self.flow_state.to_str().unwrap(),
                     cli::RUN,
                     cli::TICK_SECS,
                     &self.settings.tick_secs.to_string(),
@@ -409,7 +290,7 @@ impl Fixture {
         let output = Command::new(self.bin.join("flow-watchdog"))
             .env_clear()
             .arg(cli::STATE_DIR)
-            .arg(&self.scratch)
+            .arg(&self.flow_state)
             .arg(cli::LIST)
             .output()?;
 
@@ -430,18 +311,36 @@ impl Fixture {
     }
 
     pub(super) fn settled(&self, run: &str) -> Result<Option<Value>> {
-        runfile::read_settled(&runfile::path(&self.scratch, run)?)
+        runfile::read_settled(&runfile::path(&self.flow_state, run)?)
     }
 
+    /// The agent's copy of the scratch work folder for `run`, while the run is live.
+    pub(super) fn copy(&self, run: &str) -> Result<PathBuf> {
+        Ok(runfile::home_copy(&runfile::home(&self.flow_state, run)?))
+    }
+
+    /// How often the command of `run` started, from the start lines that Paperclip kept in the
+    /// run's log; the agent's copy is gone once the run settles.
     pub(super) fn starts(&self, run: &str) -> Result<usize> {
-        match fs::read_to_string(self.scratch.join(STARTS_FILE)) {
-            Ok(rows) => Ok(rows
-                .lines()
-                .filter(|l| l.split_whitespace().next() == Some(run))
-                .count()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
-            Err(e) => Err(e),
+        // Paperclip keeps the log of a run in run-logs/<company>/<agent>/<run>.ndjson.
+        let company = env_path("RUN_LOG_BASE_PATH")?.join(&self.company);
+        let agents = match fs::read_dir(company) {
+            Ok(agents) => agents,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+            Err(e) => return Err(e),
+        };
+
+        let mark = format!("{START_MARK} {run}");
+        let mut starts = 0;
+        for agent in agents {
+            match fs::read_to_string(agent?.path().join(run).with_extension(RUN_LOG_EXTENSION)) {
+                Ok(rows) => starts += rows.matches(&mark).count(),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
         }
+
+        Ok(starts)
     }
 
     pub(super) fn observation_secs(&self) -> u64 {
@@ -473,10 +372,6 @@ impl Fixture {
         Ok((starts, rows.len()))
     }
 
-    pub(super) fn checked_out(&self, run: &str) -> Result<bool> {
-        board::checked_out_path(&self.scratch, path_id(run)?).try_exists()
-    }
-
     pub(super) fn read_run_record(&self, path: &Path, issue: &str, run: &str) -> Result<RunFile> {
         let file = RunFile::read(path)?;
         check(
@@ -499,10 +394,10 @@ impl Fixture {
             let rows = self.runs(issue, false)?;
             for row in &rows {
                 let run = text(row, "id")?;
-                let path = runfile::path(&self.scratch, &run)?;
+                let path = runfile::path(&self.flow_state, &run)?;
 
                 if row["status"] == RUNNING_STATUS
-                    && claim_path(&self.scratch, &run).is_file()
+                    && claim_path(&self.copy(&run)?, &run).is_file()
                     && path.is_file()
                 {
                     let file = self.read_run_record(&path, issue, &run)?;
@@ -518,19 +413,6 @@ impl Fixture {
             if !rows.is_empty() && !rows.iter().any(run_is_live) {
                 self.runs(issue, true)?;
 
-                if self.settings.board_port.is_some() {
-                    for row in &rows {
-                        let run = text(row, "id")?;
-                        if self.checked_out(&run)? {
-                            let payload_started = claim_path(&self.scratch, &run).try_exists()?;
-                            return Err(io::Error::other(BoardAdapterEnded {
-                                run,
-                                payload_started,
-                            }));
-                        }
-                    }
-                }
-
                 return Err(io::Error::other(
                     "Paperclip adapter run ended before the command recorded checkout",
                 ));
@@ -540,7 +422,7 @@ impl Fixture {
     }
 
     pub(super) fn cleanup(&self) -> Result<()> {
-        let entries = match fs::read_dir(runfile::dir(&self.scratch)) {
+        let entries = match fs::read_dir(runfile::dir(&self.flow_state)) {
             Ok(entries) => entries,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(e),
@@ -559,7 +441,7 @@ impl Fixture {
                     return Ok(None);
                 }
                 Ok(guard
-                    .verified_active(&self.scratch)?
+                    .verified_active(&self.flow_state)?
                     .map(|(run, _)| (run, guard)))
             });
 
@@ -593,6 +475,19 @@ impl Fixture {
             record,
         )
     }
+}
+
+/// The agent runs inside the profile, which reads programs only from the system and the owner's
+/// CLI folders. Paperclip's HOME is the scratch `home`, so the driver copies itself to
+/// `home/.local/bin`, where the boxed agent can run it.
+fn boxed_agent(root: &Path) -> Result<PathBuf> {
+    let bin = root.join("home/.local/bin");
+    fs::create_dir_all(&bin)?;
+    let agent = bin.join("stage0");
+    let temp = bin.join(format!(".stage0.{}", std::process::id()));
+    fs::copy(env::current_exe()?, &temp)?;
+    fs::rename(temp, &agent)?;
+    Ok(agent)
 }
 
 fn cleanup_wrapper(run: &RunFile) -> Result<()> {

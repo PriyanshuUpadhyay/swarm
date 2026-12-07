@@ -7,14 +7,11 @@
         (define postgres (param "POSTGRES_ADDRESS"))
         (define fake-mcp (param "MCP_ADDRESS"))
         (define telemetry (param "TELEMETRY_ADDRESS"))
-        (define spare (param "SPARE_ADDRESS"))
 
         (allow network-bind network-inbound
-            (local ip paperclip) (local ip postgres) (local ip fake-mcp)
-            (local ip telemetry) (local ip spare))
+            (local ip paperclip) (local ip postgres) (local ip fake-mcp) (local ip telemetry))
         (allow network-outbound
-            (remote ip paperclip) (remote ip postgres) (remote ip fake-mcp)
-            (remote ip telemetry) (remote ip spare))))
+            (remote ip paperclip) (remote ip postgres) (remote ip fake-mcp) (remote ip telemetry))))
 
 (deny mach-lookup (global-name "com.apple.securityd")
     (global-name "com.apple.securityd.xpc") (global-name "com.apple.trustd"))
@@ -30,8 +27,3 @@
 (deny file-write*)
 (allow file-write* (subpath (param "STAGE0_ROOT")) (literal "/dev/null"))
 (deny file-read* (subpath (param "LIVE_PAPERCLIP")) (subpath (param "LIVE_CONFIG")))
-;; The driver captures trusted queue CLI output here; Paperclip and its payloads cannot open it.
-(if (equal? (param "MODE") "paperclip")
-    (begin
-        (deny file-read* file-write* (subpath (param "BOARD_TRANSCRIPT_ROOT")))
-        (deny file-write-unlink (literal (param "BOARD_AUTH_ROOT")))))

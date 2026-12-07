@@ -17,6 +17,17 @@ pub const TREE_LIMIT: &str = "tree_limit";
 pub const TREE_DEPTH_CAUSE: &str = "task is a child of a child";
 pub const WAKE_UNKNOWN: &str = "wake_unknown";
 pub const SOURCE_CLOSED: &str = "source_closed";
+pub const NO_BOUNDARY: &str = "no_boundary";
+pub const NO_ACCOUNT: &str = "no_account";
+/// A run whose commits change CI files: flow-wrap pushed nothing (owner decision m15).
+pub const CI_CHANGE: &str = "ci_change";
+/// A run whose work folder has no remote: its work waits in the trusted clone.
+pub const NO_REMOTE: &str = "no_remote";
+/// A run whose remote the owner's GitHub login cannot push to, or whose access check failed:
+/// flow-wrap pushed nothing, and an approval pushes to the owner's fork (owner decision m16).
+pub const NEEDS_FORK: &str = "needs_fork";
+/// The kinds whose push the owner approves or refuses with flow-watchdog.
+pub const HELD_PUSH: [&str; 3] = [CI_CHANGE, NO_REMOTE, NEEDS_FORK];
 
 pub(crate) fn entry_id(run_id: &str, kind: &str) -> String {
     format!("{run_id}:{kind}")
@@ -70,11 +81,10 @@ impl Entry {
     }
 
     fn can_link_newer(&self) -> bool {
+        let kind = self.kind.as_str();
         self.newer_run_id.is_none()
-            && !matches!(
-                self.kind.as_str(),
-                PROCESSES_MAY_REMAIN | RUN_FILE_UNREADABLE
-            )
+            && !matches!(kind, PROCESSES_MAY_REMAIN | RUN_FILE_UNREADABLE)
+            && !HELD_PUSH.contains(&kind)
     }
 
     fn validate(&self) -> io::Result<()> {
@@ -257,6 +267,16 @@ pub fn set_handled(state: &Path, id: &str, handled: bool, now: u64) -> Result<()
         write_entries(state, entries).map_err(HandledError::Io)?;
     }
     Ok(())
+}
+
+/// The ID of the open entry of `run_id` whose push waits for the owner.
+pub fn held_push(state: &Path, run_id: &str) -> io::Result<Option<String>> {
+    Ok(read_entries(state)?
+        .into_iter()
+        .find(|entry| {
+            entry.run_id == run_id && HELD_PUSH.contains(&entry.kind.as_str()) && entry.is_open()
+        })
+        .map(|entry| entry.id))
 }
 
 pub(crate) fn has_open_wake(state: &Path, id: &str) -> io::Result<bool> {

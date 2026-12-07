@@ -7,13 +7,24 @@ Part of the Flow state contract. [`../STATE.md`](../STATE.md) owns the rules for
 ```json
 {"project_id": "c0ffee00-…", "repo": "thine/thine-app", "base_branch": "develop",
  "paperclip_web_url": "http://127.0.0.1:3100", "tree_task_limit": 12,
+ "agent_api_url": "http://127.0.0.1:39020",
  "paperclip_api_url": "http://127.0.0.1:3100", "company_id": "f10e0000-…"}
 ```
 
-- Required: `project_id`, `repo`, `base_branch`, `paperclip_web_url`, and `tree_task_limit` (a whole
-  number from 1 to 100). A missing or invalid file or key refuses each start with kind `no_project`,
-  and the cause names the key, for example `tree_task_limit`. The example folder and the live setup
-  both hold `tree_task_limit`, so no start needs a second rule for it.
+- Required: `project_id`, `repo`, `base_branch`, `paperclip_web_url`, and `tree_task_limit` (a
+  whole number from 1 to 100). A missing or invalid file or key refuses each start
+  with kind `no_project`, and the cause names the key, for example `tree_task_limit`. The example
+  folder and the live setup both hold `tree_task_limit`, so no start needs a second rule for it.
+- `agent_api_url` is the address of `flow-proxy`, an `http` loopback origin only. It is the one
+  Paperclip address that an agent can reach: flow-wrap passes it to the agent as
+  `PAPERCLIP_API_URL`, and the agent profile allows only its port. flow-wrap itself and the
+  kill switch keep calling Paperclip directly. `flow-proxy` reads it through `Config::read`.
+  Only flow-wrap requires it: a start with no `agent_api_url`, or with one that does not answer
+  an HTTP request within 2 s, settles `not_started` with kind `no_boundary` (build-plan Decision
+  4). Stop, the page and the other readers work without it.
+- `publish_loopback_port` (optional, a port number) is the one loopback port that the push may
+  reach, for a push to a git server on this Mac; with none, the push reaches no loopback address.
+  A value that is not a port reads as absent.
 - Optional: `paperclip_api_url` (an `http` loopback origin only) and `company_id` (the Paperclip
   company that only Flow uses). The kill switch needs both for the pause; `swarm serve` needs
   `paperclip_api_url` for its Paperclip read. Without them, Stop still writes the flag and ends the
@@ -50,9 +61,15 @@ has kind `failed`. If the wrapper cannot take the run lock again after the tree 
 `run file unavailable` the same way as for the first lock. This guard is the spend guard of stage
 2: a refused child starts no command.
 
+**Agent boundary (build-plan Phase 1).** After the tree check, CMD starts only inside the
+agent profile. [`boundary.md`](boundary.md) owns the profile, the run folder, the environment,
+the work folder, the logins and the `no_boundary` and `no_account` refusals.
+
 **Fields.** The stage-0 fields keep their names (`run_id`, `issue_id`, `agent_id`, `api_url`,
 `wrapper_pid`, `pgid`, `leader_start_unix_secs`, `start_unix_secs`, `deadline_unix_secs`,
-`wrapper_start_marker`, `group_members`). Version 1 adds:
+`wrapper_start_marker`, `group_members`). `pgid`, `leader_start_unix_secs` and `group_members`
+name the group of the step that runs now: CMD's, then the bundle step's, then the push's; each
+step records its group before it runs. Version 1 adds:
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -62,10 +79,10 @@ has kind `failed`. If the wrapper cannot take the run lock again after the tree 
 | `project_id` | string or null | the issue's project as Paperclip gives it |
 | `repo`, `base_branch` | string or null | from `config.json` |
 | `base_commit` | null | stage 3a fills it |
-| `workspace` | string or null | CMD's real working folder; null when CMD did not start |
+| `workspace` | string or null | Paperclip's work folder, the trusted clone that CMD's copy came from; null when CMD did not start |
 | `cmd_started_unix_secs` | number or null | when the CMD gate opened; null when CMD did not start |
 | `cost_usd` | null | stage 3a fills it |
-| `publish_started_unix_secs` | number or null | set after the publish lock is held, right before publish runs |
+| `publish_started_unix_secs` | number or null | set after the publish lock is held, when the push starts |
 | `watchdog_cleanup_cause` | optional string, active file only | records proved cleanup and its cause (`owner stop` if CMD had started and an owner stop claim already existed) so the watchdog can retry the same Needs-you write; the Flow page and other readers ignore it |
 | `settled` | object or null | the result; see below |
 
@@ -78,12 +95,13 @@ A run that did not start has null for each process field and for each value it c
 | `outcome` | `done`, `blocked`, `stopped`, or `not_started` |
 | `cause` | one plain line, for example `time limit of 1800 s reached` |
 | `command_result` | one line about CMD only: `exit 0`, `exit 101`, `killed by SIGKILL`, `not started` |
-| `publish_result` | null when no publish ran, else one line such as `exit 0` or `stopped during publish` |
+| `publish_result` | null when no push ran, else one line such as `exit 0`, `stopped during publish`, or `nothing to publish: ...` when the agent changed nothing |
 | `exit_code` | number or null |
+| `push_access` | whether the push's GitHub login may push to `origin`, as the run's one access check found it; null when no check ran. An approval of a held push uses it ([`push.md`](push.md)) |
 | `paperclip_status` | the status that Paperclip confirmed (`done` or `blocked`), or null when none was confirmed |
 | `at_unix_secs` | |
 
-- `done`: CMD and publish exit 0. `blocked`: non-zero exit, signal, time limit, start failure.
+- `done`: CMD exits 0, and the push exits 0 or the agent changed nothing. `blocked`: non-zero exit, signal, time limit, start failure.
   `stopped`: the run has an owner stop claim (below). `not_started`: refused at admission.
 - The wrapper writes Paperclip only for an issue in the configured project. An issue in another
   project, or an issue it could not read, gets no PATCH and no comment.
@@ -148,6 +166,10 @@ An entry is **open** when `handled_unix_secs` and `newer_run_id` are both null. 
 | `run_file_unreadable` | watchdog | stage-0 Change 13; `run_id` is the file stem |
 | `source_closed` | receiver | the source item of a working run was closed, canceled, or lost its label |
 | `tree_limit` | wrapper, from stage 2 | a child past `tree_task_limit`, or a child of a child, was refused |
+| `no_boundary` | wrapper | a part of the agent boundary is missing or unsafe; see Agent boundary |
+| `no_account` | wrapper | the claude account or its token could not be used; see Agent boundary |
+| `ci_change` | wrapper | the run's commits change a CI file, so nothing was pushed; the cause names the files; `flow-watchdog approve-push` or `refuse-push` answers it (owner decision m15) |
+| `no_remote` | wrapper | the work folder has no remote `origin`; the work waits in `refs/flow/<run_id>`; answered the same way |
 | `wake_unknown` | receiver | the outcome of a routine wake is not known; `issue_id` is empty; only Resolve closes it ([`receiver.md`](receiver.md), Resolve) |
 
 - **`wake_unknown` has no "Mark as handled".** Handling it would hide the row while the item stays
@@ -158,7 +180,8 @@ An entry is **open** when `handled_unix_secs` and `newer_run_id` are both null. 
   same non-empty `issue_id`, another `run_id`, and no link yet. A failure of this write does not stop
   CMD; the wrapper reports it on stderr. An entry added later for an older run gets the link at once
   if a run file shows a later CMD start for the same issue. A newer run never links
-  `processes_may_remain` or `run_file_unreadable` entries.
+  `processes_may_remain`, `run_file_unreadable`, `ci_change` or `no_remote` entries: a held push
+  waits for the owner whatever runs later.
 - A writer returns its error to the caller. The receiver does not record a close as done when this
   write failed.
 

@@ -150,7 +150,8 @@ pub(crate) fn run_cli(provider: Provider, requested: &str, extra: &[String]) -> 
 
 /// The account `swarm run` would use, for a shell wrapper such as `pi` that starts the CLI itself.
 /// `clear` names the account variables to unset first; `name` is null when the CLI keeps its own
-/// login. `--session ID` or `--last [--all]` picks the Codex account that holds that session.
+/// login. `keychain_service` names a claude account's Keychain login item, null for codex.
+/// `--session ID` or `--last [--all]` picks the Codex account that holds that session.
 pub(crate) fn account_pick(args: AccountPickArgs) -> CliResult {
     use swarm::profiles::native::CodexSession;
     let provider = args.provider;
@@ -204,6 +205,14 @@ pub(crate) fn account_pick(args: AccountPickArgs) -> CliResult {
         "home": account.as_ref().map(|a| &a.home),
         "env": account.as_ref().map(|a| a.env.clone()).unwrap_or_default(),
         "clear": provider.account_env_keys(),
+        "keychain_service": (provider == Provider::Claude).then(|| {
+            swarm::usage::claude_keychain_service(
+                account
+                    .as_ref()
+                    .and_then(|a| a.env.get(swarm::providers::CLAUDE_STORAGE_ENV))
+                    .map(String::as_str),
+            )
+        }),
     }))
 }
 

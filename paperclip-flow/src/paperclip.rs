@@ -48,12 +48,7 @@ impl std::error::Error for KeychainReadError {
     }
 }
 
-pub mod adapter_env {
-    pub const API_URL: &str = "PAPERCLIP_API_URL";
-    pub const API_KEY: &str = "PAPERCLIP_API_KEY";
-    pub const RUN_ID: &str = "PAPERCLIP_RUN_ID";
-    pub const AGENT_ID: &str = "PAPERCLIP_AGENT_ID";
-}
+pub mod adapter_env;
 
 pub mod issue {
     pub const STATUS: &str = "status";
@@ -137,11 +132,7 @@ impl Response {
 
 impl Client {
     pub fn new(api_url: &str, key: Option<&str>, run_id: Option<&str>) -> io::Result<Self> {
-        let address = api_url
-            .strip_prefix("http://")
-            .map(|authority| authority.strip_suffix('/').unwrap_or(authority))
-            .and_then(loopback_address)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, SetupError::Origin))?;
+        let address = loopback_origin(api_url)?;
 
         let key = key.filter(|key| !key.is_empty());
         if key
@@ -254,10 +245,7 @@ impl Client {
         let health = Self::new(api_url, None, None)?
             .request_until("GET", "/api/health", None, &[], deadline)
             .map_err(|error| {
-                if error
-                    .get_ref()
-                    .is_some_and(|cause| cause.is::<NonJsonResponse>())
-                {
+                if non_json(&error) {
                     io::Error::new(io::ErrorKind::InvalidData, SetupError::Mode)
                 } else {
                     error
@@ -270,6 +258,14 @@ impl Client {
             Some("authenticated") => Ok(DeploymentMode::Authenticated),
             _ => Err(io::Error::new(io::ErrorKind::InvalidData, SetupError::Mode)),
         }
+    }
+
+    /// Whether an HTTP server answers at a loopback origin before the deadline. Any status
+    /// counts, because flow-proxy refuses the routes that it does not pass.
+    pub fn answers(api_url: &str, deadline: Instant) -> bool {
+        let response = Self::new(api_url, None, None)
+            .and_then(|client| client.request_until("GET", "/api/health", None, &[], deadline));
+        response.is_ok() || response.is_err_and(|error| non_json(&error))
     }
 
     pub fn issue_for_run(&self, run_id: &str) -> io::Result<String> {
@@ -401,6 +397,22 @@ pub(crate) fn child_id<'a>(issue: &'a Value, parent: &str) -> io::Result<&'a str
         return Err(invalid("invalid Paperclip child list"));
     }
     path_id(issue["id"].as_str().unwrap_or_default())
+}
+
+/// The server answered, with a body that is not JSON.
+fn non_json(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|cause| cause.is::<NonJsonResponse>())
+}
+
+/// The address of a plain loopback `http` origin, such as `http://127.0.0.1:3100`.
+pub fn loopback_origin(api_url: &str) -> io::Result<SocketAddr> {
+    api_url
+        .strip_prefix("http://")
+        .map(|authority| authority.strip_suffix('/').unwrap_or(authority))
+        .and_then(loopback_address)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, SetupError::Origin))
 }
 
 pub fn path_id(id: &str) -> io::Result<&str> {

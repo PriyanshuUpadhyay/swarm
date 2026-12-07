@@ -51,14 +51,17 @@ kinds, files and routes, and change only the rules that the decision names.
 | `events.jsonl` | receiver | receiver, page | C |
 | `sources.json` | receiver | page | C |
 | `publish.lock` | wrapper | wrapper | stage 0, no change |
+| `homes/<run_id>/home`, `homes/<run_id>/tmp`, `homes/<run_id>/work`, `homes/<run_id>/out.bundle`, `homes/<run_id>/bundle.err`, `homes/<run_id>/publish` | wrapper makes them before its locks (`work` is its copy of the trusted clone), holds `homes/<run_id>` with a lock on the folder, and removes it when the run settles; watchdog removes the folder of a run with no active record that no wrapper holds; the agent writes inside `home`, `tmp` and `work`, and the bundle step in the agent profile writes `out.bundle` and `bundle.err`; the push writes inside `publish` | `home`, `tmp`, `work`: the agent only; `out.bundle`, `bundle.err`: the wrapper; `publish`: the push | Phase 1 |
 
 The kill switch and Resolve are library code in `paperclip-flow`. `swarm serve` and the owner
 commands `flow-watchdog --state-dir DIR stop | turn-on | resolve` call the same functions.
 
-The sections of each file are in three part files:
+The sections of each file are in four part files:
 
-- [`state/runs.md`](state/runs.md): `config.json`, the run file, `needs-you.json`, `stopped.json` with
-  `stop-claims/` and the kill switch, and `watchdog.json`.
+- [`state/runs.md`](state/runs.md): `config.json`, the run file, `needs-you.json`,
+  `stopped.json` with `stop-claims/` and the kill switch, and `watchdog.json`.
+- [`state/boundary.md`](state/boundary.md): the agent boundary, with `homes/<run_id>`.
+- [`state/push.md`](state/push.md): the publish step, one fixed push outside the box.
 - [`state/receiver.md`](state/receiver.md): `receiver.json` with the Keychain secrets and the routine,
   `events.jsonl` with Resolve, and `sources.json`.
 - [`state/page-api.md`](state/page-api.md): `GET /api/flow`, `POST /api/flow/handled`, and the kill

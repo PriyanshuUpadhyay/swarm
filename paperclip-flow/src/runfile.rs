@@ -10,7 +10,13 @@ use std::{
 };
 
 mod config;
+mod home;
+mod tree;
 pub use config::{Config, InvalidConfig};
+pub use home::{
+    agent_home, box_marker, home, home_copy, home_is_held, homes, make_home, new_file, remove_home,
+};
+pub use tree::{lock_tree, tree_run_issues};
 
 const ACTIVE_EXTENSION: &str = "json";
 const SETTLED_EXTENSION: &str = "settled";
@@ -46,6 +52,7 @@ pub mod field {
     pub const PUBLISH_STARTED: &str = "publish_started_unix_secs";
     pub const SETTLED: &str = "settled";
     pub const PAPERCLIP_STATUS: &str = "paperclip_status";
+    pub const PUSH_ACCESS: &str = "push_access";
     pub const WATCHDOG_CLEANUP_CAUSE: &str = "watchdog_cleanup_cause";
 }
 
@@ -88,6 +95,16 @@ pub fn path(state: &Path, run_id: &str) -> io::Result<PathBuf> {
     Ok(dir(state).join(format!("{run_id}.{ACTIVE_EXTENSION}")))
 }
 
+/// The start lock of a run: a start of flow-wrap holds it from before its checks until the run
+/// is recorded or refused, so a second start of the same run ID waits instead of making its own
+/// run folder, and flow-watchdog holds it while it removes a run folder, so it never removes a
+/// folder that a start has made and not yet locked. Run IDs have no dot, so the name is no
+/// other run's file.
+pub fn start_lock(state: &Path, run_id: &str, deadline: Instant) -> io::Result<fs::File> {
+    let run_id = path_id(run_id)?;
+    lock::exclusive(&dir(state).join(format!("{run_id}.start")), deadline)
+}
+
 pub fn is_active(path: &Path) -> bool {
     path.extension().is_some_and(|ext| ext == ACTIVE_EXTENSION)
 }
@@ -103,49 +120,6 @@ pub fn settled(path: &Path) -> PathBuf {
 
 pub fn invalid_path(path: &Path) -> PathBuf {
     path.with_extension(format!("{ACTIVE_EXTENSION}.invalid"))
-}
-
-pub fn lock_tree(state: &Path, parent_id: &str) -> io::Result<fs::File> {
-    let parent_id = path_id(parent_id)?;
-    lock::exclusive(
-        &dir(state).join(format!("{parent_id}.tree.lock")),
-        Instant::now() + lock::STATE_LOCK_WAIT,
-    )
-}
-
-pub fn tree_run_issues(state: &Path, parent_id: &str) -> io::Result<HashSet<String>> {
-    let mut active_paths = HashSet::new();
-    for path in scan(state, true)? {
-        let path = path?;
-        if is_settled(&path) {
-            active_paths.insert(path.with_extension(""));
-        } else {
-            active_paths.insert(path);
-        }
-    }
-
-    let mut issue_ids = HashSet::new();
-    for active in active_paths {
-        let record = tree_run_record(&active)?;
-        if record[field::PARENT_ISSUE_ID] == parent_id && record[field::CMD_STARTED].is_u64() {
-            let id = record[field::ISSUE_ID]
-                .as_str()
-                .ok_or_else(|| invalid(INVALID_RUN_FILE))?;
-            issue_ids.insert(path_id(id)?.to_owned());
-        }
-    }
-    Ok(issue_ids)
-}
-
-fn tree_run_record(active: &Path) -> io::Result<Value> {
-    if let Some(record) = read_settled(active)? {
-        return Ok(record);
-    }
-    if let Some(record) = read_record(active)? {
-        return Ok(record);
-    }
-    // Settlement may have replaced the active file during the read.
-    read_settled(active)?.ok_or_else(|| invalid(INVALID_RUN_FILE))
 }
 
 pub(crate) struct StopFlag {
@@ -254,6 +228,9 @@ pub struct Settlement {
     pub command_result: String,
     pub publish_result: Option<String>,
     pub exit_code: Option<i32>,
+    /// Whether the owner's GitHub login may push to the remote, as the one check of the run
+    /// found it; an approval of a held push uses this answer (owner decision m16).
+    pub push_access: Option<bool>,
 }
 
 impl Settlement {
@@ -264,6 +241,7 @@ impl Settlement {
             command_result: "not started".into(),
             publish_result: None,
             exit_code: None,
+            push_access: None,
         }
     }
 
@@ -283,6 +261,7 @@ impl Settlement {
             "command_result": self.command_result,
             "publish_result": self.publish_result,
             "exit_code": self.exit_code,
+            (field::PUSH_ACCESS): self.push_access,
             (field::PAPERCLIP_STATUS): null,
             "at_unix_secs": unix_secs(),
         })

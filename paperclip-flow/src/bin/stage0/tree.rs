@@ -1,6 +1,6 @@
 use crate::{
-    Result, board, check,
-    fixture::Fixture,
+    Result, check,
+    fixture::{Fixture, finish_path},
     lifecycle::{AgentMode, checkout},
     log, request, send, text, wait,
 };
@@ -21,8 +21,7 @@ const READ_BUDGET: Duration = Duration::from_secs(2);
 const REASON: &str = "The scratch lead found three tasks.";
 
 pub(super) fn run(f: &Fixture) -> Result<()> {
-    check(f.queue.is_none(), "run the tree check without STAGE0_BOARD")?;
-    let config = Config::read(&f.scratch)?;
+    let config = Config::read(&f.flow_state)?;
     let project = config.project_id;
     let limit = config.tree_task_limit as usize;
     check(
@@ -125,7 +124,7 @@ pub(super) fn run(f: &Fixture) -> Result<()> {
         checkout(&f.board, &first, &runner)?.status == 409,
         "second checkout did not get a conflict",
     )?;
-    fs::File::create(board::finish_path(&f.scratch, &held.run_id))?;
+    fs::File::create(finish_path(&f.copy(&held.run_id)?, &held.run_id))?;
     check(
         settled(f, &first, "")?["settled"]["outcome"] == "done",
         "first task did not run",

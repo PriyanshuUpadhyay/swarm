@@ -1,45 +1,120 @@
-use super::{Args, PROGRAM};
+use super::{
+    Args, PROGRAM,
+    boundary::Publish,
+    git::RUN_REF_PREFIX,
+    publish::{self, Bundled, PublishStep, Publisher},
+};
 use paperclip_flow::{
-    group, lock,
-    paperclip::{BOARD_KEY_ENV, adapter_env},
-    runfile,
+    group, runfile,
     runfile::{LockedRun, Outcome, RunFile, Settlement, field, unix_secs},
 };
 use serde_json::{Value, json};
 use std::{
     env,
-    ffi::{OsStr, OsString},
-    fs::File,
+    ffi::OsString,
     io::{self, Write},
     os::{
-        fd::AsRawFd,
+        fd::{AsRawFd, RawFd},
         unix::{
             net::UnixStream,
             process::{CommandExt, ExitStatusExt},
         },
     },
     path::Path,
-    process::{Child, Command, ExitCode, ExitStatus},
+    process::{Child, Command, ExitCode, ExitStatus, Stdio},
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
 pub(super) const EXEC_GATED: &str = "--exec-gated";
 const GATE_OPEN: u8 = b'1';
+// The fixed descriptor numbers that a gated step gets, in one place, because spawn_gated moves
+// each one in turn and two equal numbers would leave only the last: the gate, git's https
+// login for github.com (the push only), and `publish.lock`, so the lock outlives a flow-wrap
+// that dies (the push only).
 const GATE_FD: i32 = 3;
+pub(super) const TOKEN_FD: i32 = 4;
+pub(super) const LOCK_FD: i32 = 5;
 const CANNOT_EXECUTE: u8 = 127;
-const STEP: Duration = Duration::from_millis(100);
-const FLOW_STOPPED: &str = "Not started: flow is stopped";
+pub(super) const STEP: Duration = Duration::from_millis(100);
+pub(super) const FLOW_STOPPED: &str = "Not started: flow is stopped";
+pub(super) const SIGNALLED: &str = "flow-wrap was told to stop (SIGTERM or SIGINT)";
+/// The publish steps' own time limit, from the end of the agent's command: the bundle step,
+/// the fetch and the push share it, so an agent that uses its whole limit still leaves them
+/// time. The run record's deadline adds it.
+pub(super) const PUBLISH_LIMIT: Duration = Duration::from_secs(300);
 const RUN_FILE_UPDATE_FAILED: &str = "run file update failed";
+const NOTHING_TO_PUBLISH: &str = "nothing to publish: the agent changed nothing";
 
+static STOP_SIGNAL: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn note_stop_signal(_: libc::c_int) {
+    STOP_SIGNAL.store(true, Ordering::Relaxed);
+}
+
+/// Paperclip ends a run that hits its timeout with SIGTERM, and an owner presses Ctrl-C during
+/// approve-push. flow-wrap then stops what it started and cleans up; the default action would
+/// end it at once.
+pub(super) fn catch_stop_signals() {
+    for signal in [libc::SIGTERM, libc::SIGINT] {
+        // SAFETY: the handler only stores to an atomic, which is async-signal-safe.
+        unsafe {
+            libc::signal(signal, note_stop_signal as *const () as libc::sighandler_t);
+        }
+    }
+}
+
+pub(super) fn stop_signalled() -> bool {
+    STOP_SIGNAL.load(Ordering::Relaxed)
+}
+
+/// Stop every process of the agent's box, also one that left the command's group (setsid). The
+/// group stop comes first; this finds the rest by their sandbox.
+pub(super) fn stop_box(plan: &Publish) -> io::Result<()> {
+    group::stop_boxed(&plan.run)
+}
+
+/// Stop the agent's group and, if it started, the push step's group, and reap both leaders. Both
+/// stops run before an error of either one returns.
 pub(super) fn stop_and_reap(
     mut child: Child,
     publisher: Option<Publisher>,
 ) -> io::Result<(ExitStatus, Option<ExitStatus>)> {
-    group::stop(&child)?;
-    let publish = publisher
-        .map(|mut publisher| publisher.child.wait())
-        .transpose()?;
-    Ok((child.wait()?, publish))
+    let command = group::stop(&child);
+    let publish = publisher.map(|mut publisher| {
+        let stopped = group::stop(&publisher.child);
+        let _ = publisher.child.kill();
+        stopped.and(publisher.child.wait())
+    });
+
+    command?;
+    Ok((child.wait()?, publish.transpose()?))
+}
+
+/// Why a run did not finish its steps: the cause, and the Needs-you kind when it is not the
+/// usual `failed`.
+pub(super) struct Failure {
+    pub(super) cause: String,
+    pub(super) kind: Option<&'static str>,
+}
+
+impl From<String> for Failure {
+    fn from(cause: String) -> Self {
+        Self { cause, kind: None }
+    }
+}
+
+impl From<&'static str> for Failure {
+    fn from(cause: &'static str) -> Self {
+        cause.to_owned().into()
+    }
+}
+
+fn not_stopped() -> Result<(), String> {
+    if stop_signalled() {
+        return Err(SIGNALLED.into());
+    }
+    Ok(())
 }
 
 pub(super) fn run_commands(
@@ -47,10 +122,10 @@ pub(super) fn run_commands(
     path: &Path,
     record: &mut RunFile,
     deadline: Instant,
-    publish: &mut Option<Publisher>,
+    publish: &mut PublishStep,
     result: &mut Settlement,
     reported_stop_claim_error: &mut bool,
-) -> Result<(), String> {
+) -> Result<(), Failure> {
     result.command_result = "command exit not observed".into();
     let cmd = wait_recorded(path, record, record.pgid, deadline)
         .map_err(|cause| format!("command: {cause}"))?
@@ -59,137 +134,74 @@ pub(super) fn run_commands(
     result.command_result = describe_exit(cmd);
     result.exit_code = cmd.code();
     if !cmd.success() {
-        return Err(format!("command: {}", result.command_result));
+        return Err(format!("command: {}", result.command_result).into());
     }
 
-    if let Some(script) = &args.publish {
-        let running = publish.insert(Publisher::spawn(
-            script,
-            record,
-            &args.state,
-            path,
-            deadline,
-            reported_stop_claim_error,
-        )?);
+    // What the agent left running stops before any publish step: its group, and then each
+    // process of its box that left the group. The bundle step runs in the same box, so the sweep
+    // runs again after it. The take and the push run outside the box, so no process of the box is
+    // alive while the trusted clone takes its work or the push holds the login.
+    let plan = publish.plan;
+    let sweep = || {
+        stop_box(plan)
+            .map_err(|_| "the processes of the agent's box could not be stopped".to_owned())
+    };
+    group::stop(publish.command)
+        .map_err(|_| "command: its other processes could not be stopped".to_owned())?;
+    sweep()?;
+    not_stopped()?;
 
-        result.publish_result = Some("publish exit not observed".into());
-        let status = wait_recorded(path, record, running.child.id() as i32, deadline)
-            .map_err(|cause| format!("publish: {cause}"))?
-            .ok_or_else(|| format!("publish command hit the time limit of {} s", args.limit))?;
+    let run_id = record.run_id.clone();
+    let deadline = Instant::now() + PUBLISH_LIMIT;
+    if publish::bundle(
+        plan,
+        record,
+        path,
+        deadline,
+        &args.state,
+        reported_stop_claim_error,
+    )? == Bundled::NothingNew
+    {
+        result.cause = NOTHING_TO_PUBLISH.into();
+        result.publish_result = Some(NOTHING_TO_PUBLISH.into());
+        return Ok(());
+    }
 
-        let described = describe_exit(status);
-        result.publish_result = Some(described.clone());
-        running.observe_exit(path, &args.state, &record.run_id, reported_stop_claim_error)?;
+    sweep()?;
+    not_stopped()?;
+    let remote = publish::take(plan, &run_id, deadline, result)?;
+    not_stopped()?;
+    let running = publish.running.insert(Publisher::spawn(
+        &plan.push,
+        &remote,
+        record,
+        &args.state,
+        path,
+        deadline,
+        reported_stop_claim_error,
+    )?);
 
-        if !status.success() {
-            return Err(format!("publish command: {described}"));
-        }
+    result.publish_result = Some("push exit not observed".into());
+    let status = wait_recorded(path, record, running.child.id() as i32, deadline)
+        .map_err(|cause| format!("push: {cause}"))?
+        .ok_or_else(|| {
+            format!(
+                "push hit the publish time limit of {} s; the work is kept in {RUN_REF_PREFIX}{run_id}",
+                PUBLISH_LIMIT.as_secs()
+            )
+        })?;
+
+    let described = describe_exit(status);
+    result.publish_result = Some(described.clone());
+    running.observe_exit(path, &args.state, &record.run_id, reported_stop_claim_error)?;
+
+    if !status.success() {
+        return Err(format!("push to {} failed ({described})", remote.name).into());
     }
     Ok(())
 }
 
-pub(super) struct Publisher {
-    child: Child,
-    _lock: File,
-    stop_seen_at_exit: Option<bool>,
-}
-
-impl Publisher {
-    fn spawn(
-        script: &OsStr,
-        run: &RunFile,
-        state: &Path,
-        path: &Path,
-        deadline: Instant,
-        reported_stop_claim_error: &mut bool,
-    ) -> Result<Self, &'static str> {
-        let lock = loop {
-            let end = deadline.min(Instant::now() + STEP);
-            match lock::exclusive(&state.join("publish.lock"), end) {
-                Ok(lock) => break lock,
-                Err(error) if error.kind() == io::ErrorKind::TimedOut => {
-                    let guard = LockedRun::acquire(path.to_path_buf())
-                        .map_err(|_| "run lock unavailable")?;
-                    live_record(&guard, state, &run.run_id, reported_stop_claim_error)?;
-                    if Instant::now() >= deadline {
-                        return Err("publish lock wait hit the time limit");
-                    }
-                }
-                Err(_) => return Err("publish lock could not be acquired"),
-            }
-        };
-
-        let guard = LockedRun::acquire(path.to_path_buf()).map_err(|_| "run lock unavailable")?;
-        let mut record = live_record(&guard, state, &run.run_id, reported_stop_claim_error)?;
-
-        if Instant::now() >= deadline {
-            return Err("publish command hit the time limit before starting");
-        }
-        record[field::PUBLISH_STARTED] = json!(unix_secs());
-        guard
-            .write_active(&record)
-            .map_err(|_| "publish start could not be recorded")?;
-
-        let lock_fd = lock.as_raw_fd();
-        let mut shell = Command::new("/bin/sh");
-        shell
-            .arg("-c")
-            .arg(script)
-            .process_group(run.pgid)
-            .env_remove(adapter_env::API_KEY);
-        // SAFETY: the child only runs fcntl on the lock descriptor held through spawn.
-        unsafe {
-            shell.pre_exec(move || inherit_fd(lock_fd));
-        }
-
-        let child = match shell.spawn() {
-            Ok(child) => child,
-            Err(_) => {
-                record[field::PUBLISH_STARTED] = Value::Null;
-                guard
-                    .write_active(&record)
-                    .map_err(|_| "publish start record could not be cleared")?;
-                return Err("publish command could not start");
-            }
-        };
-        Ok(Self {
-            child,
-            _lock: lock,
-            stop_seen_at_exit: None,
-        })
-    }
-
-    fn observe_exit(
-        &mut self,
-        path: &Path,
-        state: &Path,
-        run_id: &str,
-        reported_stop_claim_error: &mut bool,
-    ) -> Result<(), &'static str> {
-        let guard = LockedRun::acquire(path.to_path_buf()).map_err(|_| "run lock unavailable")?;
-        self.stop_seen_at_exit =
-            Some(guard.owner_stop_claimed(PROGRAM, state, run_id, reported_stop_claim_error));
-        Ok(())
-    }
-
-    pub(super) fn stop_during_publish(&self) -> bool {
-        self.stop_seen_at_exit.unwrap_or(true)
-    }
-}
-
-fn live_record(
-    guard: &LockedRun,
-    state: &Path,
-    run_id: &str,
-    reported_stop_claim_error: &mut bool,
-) -> Result<Value, &'static str> {
-    if guard.owner_stop_claimed(PROGRAM, state, run_id, reported_stop_claim_error) {
-        return Err("stopped by you");
-    }
-    required_active_record(guard)
-}
-
-fn required_active_record(guard: &LockedRun) -> Result<Value, &'static str> {
+pub(super) fn required_active_record(guard: &LockedRun) -> Result<Value, &'static str> {
     active_record(guard)
         .map_err(|_| RUN_FILE_UPDATE_FAILED)?
         .ok_or("no active run record")
@@ -217,14 +229,33 @@ pub(super) fn apply_stop_claim(
     }
 }
 
+/// A refused start: `(kind, cause)`. The run settles `not_started` and starts nothing.
+pub(super) type Refusal = (&'static str, &'static str);
+
+pub(super) enum StartError {
+    /// The command could not start; the run settles `blocked`.
+    Failed(&'static str),
+    /// A boundary check refused the start.
+    Refused(Refusal),
+}
+
 pub(super) fn spawn_unless_stopped<T>(
     state: &Path,
-    spawn: impl FnOnce() -> Result<T, &'static str>,
-) -> Result<T, Settlement> {
+    spawn: impl FnOnce() -> Result<T, StartError>,
+) -> Result<T, (Settlement, Option<&'static str>)> {
     if runfile::is_stopped(state) {
-        return Err(Settlement::new(Outcome::NotStarted, FLOW_STOPPED));
+        return Err((Settlement::new(Outcome::NotStarted, FLOW_STOPPED), None));
     }
-    spawn().map_err(|cause| Settlement::new(Outcome::Blocked, cause))
+    if stop_signalled() {
+        return Err((Settlement::new(Outcome::NotStarted, SIGNALLED), None));
+    }
+    spawn().map_err(|error| match error {
+        StartError::Failed(cause) => (Settlement::new(Outcome::Blocked, cause), None),
+        StartError::Refused((kind, cause)) => {
+            eprintln!("{PROGRAM}: {cause}");
+            (Settlement::new(Outcome::NotStarted, cause), Some(kind))
+        }
+    })
 }
 
 pub(super) fn open_gate(
@@ -243,7 +274,7 @@ pub(super) fn open_gate(
     if runfile::is_stopped(state) {
         return Err(Settlement::new(Outcome::NotStarted, FLOW_STOPPED));
     }
-    gate.write_all(&[GATE_OPEN]).map_err(|_| {
+    release(gate).map_err(|_| {
         Settlement::new(
             Outcome::Blocked,
             "command could not start: startup gate failed",
@@ -271,7 +302,7 @@ pub(super) fn find_member(members: &[group::Member], pid: i32) -> Option<group::
     members.iter().copied().find(|member| member.pid == pid)
 }
 
-fn wait_recorded(
+pub(super) fn wait_recorded(
     path: &Path,
     record: &mut RunFile,
     pid: i32,
@@ -305,6 +336,10 @@ fn wait_recorded(
             return Ok(None);
         }
 
+        if stop_signalled() {
+            return Err(SIGNALLED);
+        }
+
         if let Some(status) = group::wait(pid, deadline.min(Instant::now() + STEP))
             .map_err(|_| "waiting for process exit failed")?
         {
@@ -318,10 +353,29 @@ fn report_start_error(reason: &'static str, error: io::Error) -> &'static str {
     reason
 }
 
-pub(super) fn spawn_gated(
-    command: &[OsString],
-    cwd: &Path,
-) -> Result<(Child, UnixStream), &'static str> {
+/// A process that flow-wrap starts behind the gate, in a new session: the agent's command, the
+/// bundle step and the push. With no controlling terminal it cannot open the owner's terminal
+/// through /dev/tty, and its session leader leads its group, so the group stop reaches it.
+pub(super) struct Gated<'a> {
+    /// The command, with its `sandbox-exec` start.
+    pub(super) command: &'a [OsString],
+    /// Its whole environment.
+    pub(super) env: &'a [(OsString, OsString)],
+    pub(super) cwd: &'a Path,
+    pub(super) stdin: Stdio,
+    pub(super) stdout: Stdio,
+    pub(super) stderr: Stdio,
+    /// Descriptors that it gets at fixed numbers, as `(open descriptor, number)`.
+    pub(super) fds: Vec<(RawFd, RawFd)>,
+}
+
+/// The most descriptors that a gated process gets at fixed numbers, with the gate.
+const MAX_FDS: usize = 3;
+/// Above every fixed number, for the copies made before the moves; low, so a small descriptor
+/// limit still allows it.
+const FD_FLOOR: RawFd = 10;
+
+pub(super) fn spawn_gated(gated: Gated) -> Result<(Child, UnixStream), &'static str> {
     let (gate, receiver) = UnixStream::pair().map_err(|error| {
         report_start_error("command could not start: socket pair failed", error)
     })?;
@@ -332,24 +386,48 @@ pub(super) fn spawn_gated(
         )
     })?;
 
-    let fd = receiver.as_raw_fd();
+    let mut fds = [(-1, -1); MAX_FDS];
+    if gated.fds.len() >= MAX_FDS {
+        return Err("command could not start: too many descriptors");
+    }
+    fds[0] = (receiver.as_raw_fd(), GATE_FD);
+    fds[1..=gated.fds.len()].copy_from_slice(&gated.fds);
+
     let mut child = Command::new(program);
     child
         .arg(EXEC_GATED)
-        .args(command)
-        .current_dir(cwd)
-        .process_group(0)
-        .env_remove(BOARD_KEY_ENV);
+        .args(gated.command)
+        .current_dir(gated.cwd)
+        .env_clear()
+        .envs(gated.env.iter().map(|(name, value)| (name, value)))
+        .stdin(gated.stdin)
+        .stdout(gated.stdout)
+        .stderr(gated.stderr);
 
-    // SAFETY: the child only duplicates a live descriptor with async-signal-safe syscalls.
+    // SAFETY: the child only calls setsid, fcntl and dup2, which are async-signal-safe, on
+    // descriptors that are open through spawn, and touches no memory it allocates.
     unsafe {
         child.pre_exec(move || {
-            if fd == GATE_FD {
-                return inherit_fd(fd);
-            }
-            let result = libc::dup2(fd, GATE_FD);
-            if result == -1 {
+            if libc::setsid() == -1 {
                 return Err(io::Error::last_os_error());
+            }
+
+            // Copy each descriptor above every fixed number first, so no move overwrites a
+            // descriptor that a later move reads. The copies close at exec.
+            let mut copies = [-1; MAX_FDS];
+            for (copy, (fd, _)) in copies.iter_mut().zip(fds) {
+                if fd >= 0 {
+                    *copy = libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, FD_FLOOR);
+                    if *copy == -1 {
+                        return Err(io::Error::last_os_error());
+                    }
+                }
+            }
+
+            for (copy, (_, number)) in copies.into_iter().zip(fds) {
+                if copy >= 0 && libc::dup2(copy, number) == -1 {
+                    return Err(io::Error::last_os_error());
+                }
             }
             Ok(())
         })
@@ -361,12 +439,9 @@ pub(super) fn spawn_gated(
     Ok((child, gate))
 }
 
-fn inherit_fd(fd: i32) -> io::Result<()> {
-    // SAFETY: fcntl takes an integer descriptor and does not need a pointer.
-    if unsafe { libc::fcntl(fd, libc::F_SETFD, 0) } == -1 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
+/// Let a gated process run its command.
+pub(super) fn release(gate: &mut impl Write) -> io::Result<()> {
+    gate.write_all(&[GATE_OPEN])
 }
 
 pub(super) fn exec_gated(command: Vec<OsString>) -> ExitCode {
@@ -400,14 +475,14 @@ pub(super) fn exec_gated(command: Vec<OsString>) -> ExitCode {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    struct TestState(std::path::PathBuf);
+    pub(in super::super) struct TestState(pub(in super::super) std::path::PathBuf);
 
     impl TestState {
-        fn new() -> Self {
+        pub(in super::super) fn new() -> Self {
             static SERIAL: AtomicUsize = AtomicUsize::new(0);
             let path = env::temp_dir().join(format!(
                 "pcflow-wrap-{}-{}",
@@ -431,7 +506,7 @@ mod tests {
         let stopped = state.0.join("stopped.json");
         std::fs::write(&stopped, "{}").unwrap();
         let first = spawn_unless_stopped::<()>(&state.0, || panic!("spawn called while stopped"));
-        assert!(matches!(first, Err(result) if result.outcome == Outcome::NotStarted));
+        assert!(matches!(first, Err((result, None)) if result.outcome == Outcome::NotStarted));
         std::fs::remove_file(&stopped).unwrap();
 
         let path = runfile::path(&state.0, "run").unwrap();
@@ -477,41 +552,5 @@ mod tests {
         };
         assert!(open_gate(&state.0, &guard, &mut record, &state.0, &mut gate).is_ok());
         assert!(gate.opened);
-    }
-
-    #[test]
-    fn owner_stop_after_observed_publish_exit_keeps_publish_result() {
-        let state = TestState::new();
-        let path = runfile::path(&state.0, "run").unwrap();
-        let mut publish = Publisher {
-            child: Command::new("/bin/sh")
-                .args(["-c", "exit 0"])
-                .spawn()
-                .unwrap(),
-            _lock: File::create(state.0.join("publish.lock")).unwrap(),
-            stop_seen_at_exit: None,
-        };
-        let status = publish.child.wait().unwrap();
-        let mut reported_stop_claim_error = false;
-        publish
-            .observe_exit(&path, &state.0, "run", &mut reported_stop_claim_error)
-            .unwrap();
-
-        let guard = LockedRun::acquire(path).unwrap();
-        guard.claim_stop(&state.0, "run").unwrap();
-        let mut result = Settlement::new(Outcome::Done, "finished");
-        result.publish_result = Some(describe_exit(status));
-
-        apply_stop_claim(
-            &guard,
-            &state.0,
-            "run",
-            publish.stop_during_publish(),
-            &mut result,
-            &mut reported_stop_claim_error,
-        );
-        let stored = result.to_json();
-        assert_eq!(stored["outcome"], "stopped");
-        assert_eq!(stored["publish_result"], "exit 0");
     }
 }

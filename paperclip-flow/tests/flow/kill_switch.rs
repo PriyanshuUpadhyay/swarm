@@ -17,6 +17,15 @@ fn stop_repairs_unreadable_flags_and_treats_legacy_flags_as_paused() {
 }
 
 #[test]
+fn stop_works_on_a_config_without_agent_api_url() {
+    let state = State::configured();
+    state.remove_config("agent_api_url");
+
+    paperclip_flow::killswitch::stop(state.path()).unwrap();
+    assert!(runfile::is_stopped(state.path()));
+}
+
+#[test]
 fn turn_on_clears_a_paused_flag_without_a_configured_company() {
     let state = State::configured();
     let flag = state.path().join("stopped.json");
