@@ -6,12 +6,12 @@ const OPENUSAGE_SCHEMA: &str = "openusage.limits.v1";
 /// `swarm usage --format openusage`: cached meters in the OpenUsage `openusage.limits.v1` shape.
 /// The rules are in `docs/usage-format.md`. The output has no token, home path, or email.
 pub fn openusage(usage: &Usage, now: i64) -> Value {
-    let mut accounts: Vec<(&str, &str)> = Vec::new();
+    let mut accounts: Vec<(Provider, &str)> = Vec::new();
     for meter in &usage.meters {
-        let account = (
-            meter.provider.as_str(),
-            meter.account.as_deref().unwrap_or(&meter.label),
-        );
+        let Some(provider) = meter.provider.known() else {
+            continue;
+        };
+        let account = (provider, meter.account.as_deref().unwrap_or(&meter.label));
         if !accounts.contains(&account) {
             accounts.push(account);
         }
@@ -19,14 +19,12 @@ pub fn openusage(usage: &Usage, now: i64) -> Value {
     let mut providers = serde_json::Map::new();
     let mut errors = Vec::new();
     for (provider, account) in accounts {
-        let Some(info) = Provider::parse(provider).map(Provider::info) else {
-            continue;
-        };
+        let info = provider.info();
         let rows: Vec<_> = usage
             .meters
             .iter()
             .filter(|meter| {
-                meter.provider == provider
+                meter.provider.known() == Some(provider)
                     && meter.account.as_deref().unwrap_or(&meter.label) == account
             })
             .collect();
@@ -94,12 +92,12 @@ pub fn openusage(usage: &Usage, now: i64) -> Value {
 
 /// The OpenUsage resource key of a swarm window, or None for a window its table has no key for.
 fn openusage_resource(meter: &UsageMeter) -> Option<&'static str> {
-    match (meter.provider.as_str(), meter.window.as_deref()?) {
-        ("claude", "5h") => Some("session"),
-        ("claude", "7d") => Some("weekly"),
-        ("claude", "fb") => Some("fable"),
+    match (meter.provider.known()?, meter.window.as_deref()?) {
+        (Provider::Claude, "5h") => Some("session"),
+        (Provider::Claude, "7d") => Some("weekly"),
+        (Provider::Claude, "fb") => Some("fable"),
         // Only the main Codex limit; another limit id, such as `review`, has no OpenUsage key.
-        ("codex", "primary" | "secondary" | "codex:primary" | "codex:secondary") => {
+        (Provider::Codex, "primary" | "secondary" | "codex:primary" | "codex:secondary") => {
             match meter.window_minutes? {
                 300 => Some("session"),
                 10080 => Some("weekly"),

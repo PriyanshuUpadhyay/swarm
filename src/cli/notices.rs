@@ -130,7 +130,7 @@ pub(crate) fn inbox(
                     read_screen(
                         &loaded,
                         pane,
-                        Some(&waiting.provider),
+                        waiting.provider.known(),
                         log.as_deref(),
                         Some("blocked"),
                     )
@@ -141,7 +141,7 @@ pub(crate) fn inbox(
 
         let prompt = match prompt {
             Some(mut prompt) => {
-                if waiting.provider == "claude" {
+                if waiting.provider.known() == Some(Provider::Claude) {
                     tag_permission_prompt(root, session, agent, &mut prompt)?;
                 }
                 let mut card = serde_json::json!({
@@ -152,7 +152,7 @@ pub(crate) fn inbox(
                 if prompt.screen {
                     // The pane rows do not fit the HUD, so the card points to the chat (ADR 0159).
                     card["kind"] = "screen".into();
-                } else if waiting.provider == "pi" && prompt.is_pi_plan() {
+                } else if waiting.provider.known() == Some(Provider::Pi) && prompt.is_pi_plan() {
                     card["kind"] = "plan".into();
                 }
                 Some(card)

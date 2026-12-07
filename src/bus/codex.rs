@@ -50,7 +50,7 @@ pub fn codex_guard_trust(home: &std::path::Path, hooks: &str) -> Vec<(String, St
     let file = home.join("hooks.json");
     let mut entries = Vec::new();
     for event in crate::guard::EVENTS {
-        let command = guard_command("codex", event);
+        let command = guard_command(Provider::Codex, event);
         let label = codex_event_label(event);
         let groups = value["hooks"][event].as_array().into_iter().flatten();
         for (group_index, group) in groups.enumerate() {
@@ -183,7 +183,7 @@ pub fn codex_trust_edit(home: &std::path::Path, key: &str, hash: &str, writer: W
         edit.with = crate::guard::EVENTS
             .iter()
             .find(|event| codex_event_label(event) == label)
-            .map(|event| guard_group_edit(&home.join("hooks.json"), "codex", event).id());
+            .map(|event| guard_group_edit(&home.join("hooks.json"), Provider::Codex, event).id());
     }
     edit
 }

@@ -1,5 +1,7 @@
 //! CLI ring.
 
+use swarm::providers::Provider;
+
 #[cfg(test)]
 use super::*;
 
@@ -106,7 +108,7 @@ pub(crate) fn ring_pane(
 ) -> Result<Option<Delivery>, Box<dyn std::error::Error>> {
     let text = ring_text(root);
     let provider = swarm::store::provider_of(connection, session_id, agent_id)?;
-    let provider = provider.as_deref();
+
     // The ring's own deadline replaces a batch deadline, so a ring that starts within the batch
     // still gets the time to send its text and Enter, and to see its proof.
     #[cfg(not(test))]
@@ -186,7 +188,7 @@ fn waits_on_question(
     adapter: &swarm::adapter::Adapter,
     session_id: &str,
     agent_id: &str,
-    provider: Option<&str>,
+    provider: Option<Provider>,
     pane: &str,
     read: &impl Fn() -> String,
 ) -> bool {
@@ -216,7 +218,7 @@ fn waits_on_question(
 /// Wait until `provider`'s CLI draws its input box, for at most `RING_READY_TIMEOUT`. A question on
 /// screen, such as a folder trust prompt, also ends the wait. True when the first read ends it, so
 /// the CLI was not starting.
-pub(crate) fn wait_for_input_box(provider: &str, read: &impl Fn() -> String) -> bool {
+pub(crate) fn wait_for_input_box(provider: Provider, read: &impl Fn() -> String) -> bool {
     let ready = std::time::Instant::now() + RING_READY_TIMEOUT;
     let mut first = true;
     while std::time::Instant::now() < ready {
@@ -253,7 +255,7 @@ pub(crate) fn ring_proof(
     connection: &rusqlite::Connection,
     session_id: &str,
     agent_id: &str,
-    provider: Option<&str>,
+    provider: Option<Provider>,
     rows: &str,
     screen: Option<&str>,
     rung_at: i64,

@@ -75,7 +75,7 @@ mod cases {
             "ring = true",
             include_str!("../../../tests/fixtures/screens/agy-idle.txt"),
         );
-        swarm::store::set_provider(&connection, &session, ORCHESTRATOR, "agy").unwrap();
+        swarm::store::set_provider(&connection, &session, ORCHESTRATOR, Provider::Agy).unwrap();
         let ask = swarm::store::send_message(
             &mut connection,
             &root,

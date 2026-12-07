@@ -1,6 +1,16 @@
 //! Agent records, panes, and provider settings.
 
+#![deny(
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::too_many_lines,
+    clippy::cognitive_complexity
+)]
+
 use super::*;
+use crate::providers::{Provider, StoredProvider};
 
 pub fn add_agent(
     connection: &Connection,
@@ -31,11 +41,11 @@ pub fn set_provider(
     connection: &Connection,
     session_id: &str,
     agent_id: &str,
-    provider: &str,
+    provider: Provider,
 ) -> Result<(), Box<dyn std::error::Error>> {
     connection.execute(
         "UPDATE agent SET provider = ?3 WHERE session_id = ?1 AND id = ?2",
-        (session_id, agent_id, provider),
+        (session_id, agent_id, provider.id()),
     )?;
     Ok(())
 }
@@ -138,7 +148,9 @@ pub fn agents_by_provider(
 ) -> std::collections::BTreeMap<String, i64> {
     let mut counts = std::collections::BTreeMap::new();
     for agent in agents.iter().filter(|agent| agent.state == state) {
-        *counts.entry(agent.provider.clone()).or_insert(0) += 1;
+        *counts
+            .entry(agent.provider.as_str().to_owned())
+            .or_insert(0) += 1;
     }
     counts
 }
@@ -150,7 +162,7 @@ pub struct RunningAgent {
     pub id: String,
     /// An agent id is unique only inside its session.
     pub session: String,
-    pub provider: String,
+    pub provider: StoredProvider,
     pub model: Option<String>,
     pub account: Option<String>,
     pub state: String,
@@ -179,7 +191,7 @@ pub fn running_agents(
         Ok(RunningAgent {
             id: r.get(0)?,
             session: r.get(1)?,
-            provider: r.get(2)?,
+            provider: StoredProvider::parse(r.get(2)?),
             model: r.get(3)?,
             account: r.get(4)?,
             state: r.get(5)?,
@@ -194,7 +206,16 @@ pub fn provider_of(
     connection: &Connection,
     session_id: &str,
     agent_id: &str,
-) -> Result<Option<String>, Box<dyn std::error::Error>> {
+) -> Result<Option<Provider>, Box<dyn std::error::Error>> {
+    Ok(stored_provider_of(connection, session_id, agent_id)?.and_then(|name| name.known()))
+}
+
+/// Hook reports must also reject mismatches with old, unknown provider names.
+pub fn stored_provider_of(
+    connection: &Connection,
+    session_id: &str,
+    agent_id: &str,
+) -> Result<Option<StoredProvider>, Box<dyn std::error::Error>> {
     let provider: Option<String> = connection.query_row(
         "SELECT COALESCE(agent.provider,
                          CASE WHEN agent.role = 'orchestrator' OR agent.id = 'orchestrator'
@@ -204,7 +225,7 @@ pub fn provider_of(
         (session_id, agent_id),
         |r| r.get(0),
     )?;
-    Ok(provider)
+    Ok(provider.map(StoredProvider::parse))
 }
 
 #[derive(Debug)]
@@ -212,7 +233,7 @@ pub struct AgentRow {
     pub id: String,
     pub role: String,
     pub pane: Option<String>,
-    pub provider: Option<String>,
+    pub provider: Option<StoredProvider>,
     pub created_at: i64,
     pub state: Option<String>,
     pub state_at: Option<i64>,
@@ -241,7 +262,7 @@ pub struct ChairRun {
 pub fn previous_chair_run(
     connection: &Connection,
     session_id: &str,
-    provider: &str,
+    provider: Provider,
     resume: bool,
 ) -> rusqlite::Result<Option<ChairRun>> {
     let sql = "SELECT run.model, run.effort FROM session AS s
@@ -253,7 +274,7 @@ pub fn previous_chair_run(
                WHERE s.id = ?1 AND (run.session_id = s.id OR run.model IS NULL)";
 
     connection
-        .query_row(sql, (session_id, provider, resume), |row| {
+        .query_row(sql, (session_id, provider.id(), resume), |row| {
             Ok(ChairRun {
                 model: row.get(0)?,
                 effort: row.get(1)?,
@@ -346,7 +367,7 @@ pub fn agents(
             id: row.get(0)?,
             role: row.get(1)?,
             pane: row.get(2)?,
-            provider: row.get(3)?,
+            provider: row.get::<_, Option<String>>(3)?.map(StoredProvider::parse),
             created_at: row.get(4)?,
             state: row.get(5)?,
             state_at: row.get(6)?,

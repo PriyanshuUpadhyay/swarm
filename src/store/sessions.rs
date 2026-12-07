@@ -182,11 +182,11 @@ pub fn set_chair(
 pub fn set_chair_provider(
     connection: &Connection,
     session_id: &str,
-    provider: &str,
+    provider: crate::providers::Provider,
 ) -> Result<(), Box<dyn std::error::Error>> {
     connection.execute(
         "UPDATE session SET chair_provider = ?2 WHERE id = ?1 AND chair_provider IS NULL",
-        (session_id, provider),
+        (session_id, provider.id()),
     )?;
     Ok(())
 }
@@ -382,7 +382,7 @@ mod tests {
     fn an_agy_chair_log_names_its_conversation() {
         let connection = open(Path::new(":memory:")).unwrap();
         let session = create_session(&connection, "lane", Path::new("/w"), None, None).unwrap();
-        set_chair_provider(&connection, &session, "agy").unwrap();
+        set_chair_provider(&connection, &session, crate::providers::Provider::Agy).unwrap();
         let log = |id: &str| {
             // A folder above the home may be named `brain` too; the conversation folder is the last one.
             format!(

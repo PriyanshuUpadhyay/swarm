@@ -19,7 +19,11 @@ async fn synthetic_provider_logs_match_full_rebuild() {
         std::fs::write(&fixture.log, lines.join("\n") + "\n").unwrap();
         let log = Log {
             path: fixture.log.clone(),
-            format: if codex { "codex" } else { "claude" }.into(),
+            format: if codex {
+                swarm::providers::Provider::Codex
+            } else {
+                swarm::providers::Provider::Claude
+            },
         };
         let mut state = LiveRows::empty(0, codex);
         let mut start = 0;

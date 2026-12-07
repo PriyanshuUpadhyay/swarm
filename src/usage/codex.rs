@@ -5,7 +5,7 @@ pub(super) fn fresh_codex(account: &Account, deadline: Instant) -> Result<Vec<Us
     // Invalid-name rows have no provider environment; do not read the default home for them.
     if account.invalid_home() {
         return Ok(vec![status_meter(
-            "codex",
+            Provider::Codex,
             Some(account),
             "no_source",
             ReasonCode::NoSource,
@@ -16,7 +16,7 @@ pub(super) fn fresh_codex(account: &Account, deadline: Instant) -> Result<Vec<Us
     let identity = server.request(2, "account/read", json!({"refreshToken":false}))?;
     if identity["account"]["type"] == "apiKey" {
         return Ok(vec![status_meter(
-            "codex",
+            Provider::Codex,
             Some(account),
             "no_source",
             ReasonCode::NoSource,
@@ -71,7 +71,7 @@ pub(super) fn normalize_limits(
                     }
                 };
             meters.push(UsageMeter {
-                provider: "codex".into(),
+                provider: Provider::Codex.into(),
                 account: Some(account.name.clone()),
                 label: account.name.clone(),
                 // The fixed wire shape has no limit-id field, so retain it in the window name.
@@ -97,7 +97,7 @@ pub(super) fn normalize_limits(
     }
     if meters.is_empty() {
         meters.push(status_meter(
-            "codex",
+            Provider::Codex,
             Some(account),
             "missing",
             ReasonCode::NoQuotaWindows,

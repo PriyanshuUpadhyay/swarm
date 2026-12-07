@@ -1,11 +1,21 @@
 //! Weak worker registry; requests, followers and row slots own leases.
+#![deny(
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::too_many_lines,
+    clippy::cognitive_complexity
+)]
+
 use super::*;
+use swarm::providers::Provider;
 use swarm::view::transcript::worker_protocol::{
     Binding,
     v2::{Budget, Operation},
 };
 
-type Key = (String, PathBuf, String);
+type Key = (String, PathBuf, Provider);
 #[derive(Default)]
 pub(super) struct Sources {
     held: tokio::sync::Mutex<HashMap<Key, Weak<Lease>>>,
@@ -19,7 +29,7 @@ pub(super) struct Lease {
 pub(super) async fn acquire(app: &App, key: &str, log: &Log) -> Result<Arc<Lease>, ApiError> {
     let mut held = app.sources.held.lock().await;
     held.retain(|_, source| source.strong_count() > 0);
-    let key = (key.to_owned(), log.path.clone(), log.format.clone());
+    let key = (key.to_owned(), log.path.clone(), log.format);
     if let Some(source) = held.get(&key).and_then(Weak::upgrade)
         && !source.source.is_closed()
     {
@@ -37,7 +47,7 @@ pub(super) async fn acquire(app: &App, key: &str, log: &Log) -> Result<Arc<Lease
             source_id: key.0.clone(),
             generation: 1,
         },
-        &log.format,
+        log.format.id(),
         &log.path,
         Duration::from_secs(10),
     )
@@ -135,7 +145,7 @@ pub(super) async fn window(
     let budget = read_budget()?;
     let lines = window_lines(&source, start, end, budget).await?;
 
-    let mut state = LiveRows::empty(start, log.format == "codex");
+    let mut state = LiveRows::empty(start, log.format == Provider::Codex);
     if seed_model
         && lines
             .iter()

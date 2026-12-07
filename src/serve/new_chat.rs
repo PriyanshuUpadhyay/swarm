@@ -461,7 +461,9 @@ pub(super) async fn resume_chat(app: &App, body: ResumeChat) -> Result<Value, Ap
                         let provider: Option<String> = row.get(0)?;
                         let current: Option<String> = row.get(1)?;
                         Ok(resume_account(
-                            provider.as_deref().unwrap_or_default(),
+                            provider
+                                .as_deref()
+                                .and_then(swarm::providers::Provider::parse),
                             None,
                             current.as_deref(),
                         )

@@ -49,7 +49,7 @@ pub fn fable_refusal(agent_id: &str, role: &str, model: &str) -> Option<String> 
 
 /// A model absent from a readable list, with the account and model choices in list order.
 pub fn model_refusal(
-    provider: &str,
+    provider: crate::providers::Provider,
     model: &str,
     account: Option<&str>,
     other_accounts: &[String],

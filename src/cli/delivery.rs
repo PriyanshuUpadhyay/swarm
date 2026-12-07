@@ -188,7 +188,6 @@ pub(crate) fn settle_rings(
             continue;
         }
         let provider = swarm::store::provider_of(connection, session_id, &agent)?;
-        let provider = provider.as_deref();
         // A failed capture hides only the screen: the store's hook and read still prove the ring,
         // and with neither only the deadline settles it.
         let (rows, screen) = match swarm::store::pane_of(connection, session_id, &agent)? {

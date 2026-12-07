@@ -249,7 +249,10 @@ mod tests {
             fixture!("codex-waiting")
         );
         assert_eq!(prompt(&rows), None);
-        assert_eq!(screen_state("codex", &rows), Some(ScreenState::Idle));
+        assert_eq!(
+            screen_state(Provider::Codex, &rows),
+            Some(ScreenState::Idle)
+        );
     }
 
     #[test]

@@ -1,4 +1,5 @@
 use serde_json::{Value, json};
+use swarm::providers::Provider;
 use swarm::view::{
     claude_text,
     queue::{self, PullBack},
@@ -204,10 +205,10 @@ fn a_pull_back_decision_follows_the_queue_log() {
     assert_eq!(PullBack::Unconfirmed.clear_presses(ADD_TEST), 0);
 
     for adapter in ["tmux", "tmux-swarm"] {
-        assert!(queue::can_pull_back(Some("claude"), adapter));
+        assert!(queue::can_pull_back(Some(Provider::Claude), adapter));
     }
-    assert!(!queue::can_pull_back(Some("claude"), "gone"));
-    assert!(!queue::can_pull_back(Some("codex"), "tmux-swarm"));
+    assert!(!queue::can_pull_back(Some(Provider::Claude), "gone"));
+    assert!(!queue::can_pull_back(Some(Provider::Codex), "tmux-swarm"));
 }
 
 #[test]

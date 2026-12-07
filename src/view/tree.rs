@@ -468,7 +468,8 @@ fn chats(sessions: Vec<Value>, snapshot: &Value, owner: &OwnerChoices) -> (Vec<C
         // has nothing to show (ADR 0083).
         let readable = current["chair_provider"]
             .as_str()
-            .is_some_and(|format| super::transcript::LOG_FORMATS.contains(&format));
+            .and_then(crate::providers::Provider::parse)
+            .is_some();
         let closed_without_log = known
             && nonblank(current["chair_log"].as_str()).is_none()
             && agents

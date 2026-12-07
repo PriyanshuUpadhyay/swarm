@@ -54,7 +54,8 @@ pub(super) async fn execute_action(app: &App, action: Action) -> Result<Value, A
                 return Err(error(StatusCode::BAD_REQUEST, "swarm: empty text"));
             }
             let (call, agent) = action_target(app, &body.session, &body.agent)?;
-            let text = if action_provider(app, &body.session, &agent)?.as_deref() == Some("claude")
+            let text = if action_provider(app, &body.session, &agent)?
+                == Some(swarm::providers::Provider::Claude)
             {
                 claude_text::cleaned(&body.text)
             } else {
@@ -128,7 +129,7 @@ pub(super) async fn execute_action(app: &App, action: Action) -> Result<Value, A
                 .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "choice task failed"))?;
         }
         Action::Lifecycle(action) => return execute_lifecycle(app, action).await,
-        Action::UsageRefresh(body) => return refresh_usage(app, &body.provider).await,
+        Action::UsageRefresh(provider) => return refresh_usage(app, provider).await,
         Action::Hud(body) if body.on => {
             let call = home_call(app, &["setup", "hud", "--yes"]);
             run_cli(app, call, None).await?;

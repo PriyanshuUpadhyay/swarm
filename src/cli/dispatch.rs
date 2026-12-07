@@ -76,7 +76,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             _ => return Err("swarm: usage: swarm clear-box <agent> [--dequeue]".into()),
         };
         let session_id = session_id()?;
-        if swarm::store::provider_of(&connection, &session_id, agent_id)?.as_deref() != Some("pi") {
+        if swarm::store::provider_of(&connection, &session_id, agent_id)? != Some(Provider::Pi) {
             return Err("swarm: clear-box reads only pi's input box".into());
         }
         let pane = swarm::store::require_pane(&connection, &session_id, agent_id)?;

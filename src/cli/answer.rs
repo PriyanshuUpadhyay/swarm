@@ -51,7 +51,7 @@ pub(crate) fn answer(
             let pane = [("pane", pane.as_str())];
             let screen = adapter.screen(&pane, std::time::Duration::from_secs(1))?;
             super::read_screen::owner_prompt(
-                provider.as_deref(),
+                provider,
                 agent.state.as_deref(),
                 &screen,
                 || adapter.capture_within(&pane, std::time::Duration::from_secs(1)),
@@ -59,7 +59,7 @@ pub(crate) fn answer(
             )
         };
         let prompt = read().ok_or(format!("swarm: {agent_id} shows no question now"))?;
-        let request = if provider.as_deref() == Some("claude") && !prompt.screen {
+        let request = if provider == Some(Provider::Claude) && !prompt.screen {
             swarm::permission::permission_for_prompt(
                 root,
                 &session,

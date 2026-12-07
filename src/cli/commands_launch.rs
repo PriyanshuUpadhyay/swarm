@@ -42,8 +42,8 @@ pub(crate) fn commands_launch(
             match pair {
                 [flag, value] if flag == "--account" => account = Some(value.as_str()),
                 [flag, value] if flag == "--cwd" => cwd = Some(std::path::PathBuf::from(value)),
-                [flag, value] if flag == "--provider" && Provider::parse(value).is_some() => {
-                    requested_provider = Some(value.as_str())
+                [flag, value] if flag == "--provider" => {
+                    requested_provider = Some(Provider::parse(value).ok_or(USAGE)?)
                 }
                 [flag, value] if flag == "--model" => requested_model = Some(value.as_str()),
                 [flag, value] if flag == "--effort" => effort = Some(value.as_str()),
@@ -94,7 +94,7 @@ pub(crate) fn commands_launch(
         // A plain Resume uses the role runner if it exists. Otherwise keep the last model and
         // level (ADR 0110), or repeat a no-model Pi or AGY start.
         if let Some((provider, _)) = &resume {
-            requested_provider = Some(provider.id());
+            requested_provider = Some(*provider);
         }
 
         let no_runner = |provider: Provider| {
@@ -105,7 +105,7 @@ pub(crate) fn commands_launch(
             })
         };
 
-        let provider = requested_provider.and_then(Provider::parse);
+        let provider = requested_provider;
         let can_repeat_default = matches!(provider, Some(Provider::Pi | Provider::Agy));
         let stored = match provider {
             Some(provider)
@@ -119,7 +119,7 @@ pub(crate) fn commands_launch(
                 swarm::store::previous_chair_run(
                     connection,
                     &session_id()?,
-                    provider.id(),
+                    provider,
                     resume.is_some(),
                 )?
             }
@@ -150,7 +150,7 @@ pub(crate) fn commands_launch(
                 let profile = config
                     .profile(role)
                     .map_err(|error| format!("swarm: {error}"))?;
-                let provider = match requested_provider.and_then(Provider::parse) {
+                let provider = match requested_provider {
                     Some(provider) => provider,
                     None if role == "chat" => {
                         return Err("swarm: a chat --model needs --provider".into());
@@ -280,7 +280,7 @@ pub(crate) fn commands_launch(
             if resume.is_none() {
                 swarm::store::set_chair(connection, &session_id()?, None)?;
             }
-            swarm::store::set_chair_provider(connection, &session_id()?, kind.id())?;
+            swarm::store::set_chair_provider(connection, &session_id()?, kind)?;
         }
         match kind {
             Provider::Codex | Provider::Agy => match trust_target(&cwd, &user_home) {
@@ -291,7 +291,12 @@ pub(crate) fn commands_launch(
                     } else {
                         codex_homes(&user_home)?
                     };
-                    launch_trust.run("codex", &target, &homes, swarm::bus::codex_trust_plan)?;
+                    launch_trust.run(
+                        Provider::Codex,
+                        &target,
+                        &homes,
+                        swarm::bus::codex_trust_plan,
+                    )?;
                 }
                 Ok(target) => {
                     // AGY has no accounts, and its one settings file must take the entry.
@@ -300,7 +305,12 @@ pub(crate) fn commands_launch(
                         ..launch_trust
                     };
                     let settings = vec![agy_settings(&user_home)];
-                    agy.run("agy", &target, &settings, swarm::bus::agy_trust_plan)?;
+                    agy.run(
+                        Provider::Agy,
+                        &target,
+                        &settings,
+                        swarm::bus::agy_trust_plan,
+                    )?;
                 }
                 Err(reason) => eprintln!(
                     "swarm: not pre-trusting for {}: {reason}; its question shows in the chat",
@@ -374,7 +384,7 @@ pub(crate) fn commands_launch(
                 } else {
                     let configs = vec![user_home.join(".claude.json")];
                     launch_trust.run(
-                        "claude",
+                        Provider::Claude,
                         &pane_dir,
                         &configs,
                         swarm::bus::claude_trust_plan,

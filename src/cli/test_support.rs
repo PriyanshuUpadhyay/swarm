@@ -48,7 +48,13 @@ mod fixtures {
         swarm::store::add_agent(&connection, &session, CODER, "coder").unwrap();
         swarm::store::set_pane(&connection, &session, CODER, "%2").unwrap();
         if let Some(provider) = provider {
-            swarm::store::set_provider(&connection, &session, CODER, provider).unwrap();
+            swarm::store::set_provider(
+                &connection,
+                &session,
+                CODER,
+                Provider::parse(provider).unwrap(),
+            )
+            .unwrap();
         }
         (root, connection, session)
     }

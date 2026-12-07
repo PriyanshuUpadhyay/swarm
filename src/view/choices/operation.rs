@@ -330,7 +330,9 @@ pub fn apply(
 
 impl OwnerChoices {
     pub fn remember_model(&mut self, provider: String, model: String) -> Result<bool, String> {
-        if !valid_recent_names(&provider, &model) {
+        let provider =
+            crate::providers::Provider::parse(&provider).ok_or("invalid value for recentModels")?;
+        if !valid_recent_names(provider, &model) {
             return Err("invalid value for recentModels".into());
         }
         let value = serde_json::json!({ "provider": provider, "model": model });
@@ -361,28 +363,27 @@ fn put_recent(prefs: &mut serde_json::Map<String, Value>, value: Value) -> bool 
     true
 }
 
-fn model_choice(value: &Value) -> Option<(&str, &str)> {
+fn model_choice(value: &Value) -> Option<(crate::providers::Provider, &str)> {
     if value.as_object()?.len() != 2 {
         return None;
     }
 
-    value["provider"].as_str().zip(value["model"].as_str())
+    value["provider"]
+        .as_str()
+        .and_then(crate::providers::Provider::parse)
+        .zip(value["model"].as_str())
 }
 
 fn valid_model_choice(value: &Value) -> bool {
-    model_choice(value).is_some_and(|(provider, model)| valid_model_names(provider, model))
+    model_choice(value).is_some_and(|(_, model)| crate::config::valid_name(model))
 }
 
-fn valid_recent_names(provider: &str, model: &str) -> bool {
-    valid_model_names(provider, model)
+fn valid_recent_names(provider: crate::providers::Provider, model: &str) -> bool {
+    crate::config::valid_name(model)
         // Already-started Pi settings can name an ID with spaces. Recent shows it, but
         // a choice from the browser must still pass the launch's one-word guard.
-        || (provider == "pi" && model.contains(' ') && !model.trim().is_empty()
+        || (provider == crate::providers::Provider::Pi && model.contains(' ') && !model.trim().is_empty()
             && !model.starts_with('-') && !model.chars().any(char::is_control))
-}
-
-fn valid_model_names(provider: &str, model: &str) -> bool {
-    crate::providers::Provider::parse(provider).is_some() && crate::config::valid_name(model)
 }
 
 /// `prefs`, or its `section` object made when absent. A value of another type is refused, not

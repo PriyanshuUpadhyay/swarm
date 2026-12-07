@@ -243,13 +243,7 @@ pub(super) fn line_end(file: &File, start: u64, budget: Budget) -> Result<u64> {
 pub(super) async fn execute(text: &str) -> Result<()> {
     let job: Job = serde_json::from_str(text).map_err(|_| Code::BadRequest)?;
     let mut budget = Budget::new(Duration::from_millis(job.remaining_work_ms))?;
-    let format = match job.format.as_str() {
-        "claude" => NativeFormat::Claude,
-        "codex" => NativeFormat::Codex,
-        "agy" => NativeFormat::Agy,
-        "pi" => NativeFormat::Pi,
-        _ => return Err(Code::BadRequest),
-    };
+    let format = NativeFormat::from_name(&job.format).ok_or(Code::BadRequest)?;
     let file = File::from(
         std::io::stdin()
             .as_fd()

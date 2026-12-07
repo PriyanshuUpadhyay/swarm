@@ -1,5 +1,16 @@
 // Provider hook states and terminal program-status reports.
 
+#![deny(
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::too_many_lines,
+    clippy::cognitive_complexity
+)]
+
+use crate::providers::Provider;
+
 #[derive(Debug, PartialEq)]
 pub struct HookState {
     pub state: &'static str,
@@ -15,40 +26,48 @@ pub struct HookState {
 /// The agent state one provider hook event reports, with its detail and wait kind, or None when
 /// the event says nothing about state. `swarm hook` calls this; see ADR 0021 for the table. AGY puts no event
 /// name in its payload, so the caller passes it; Claude and Codex send `hook_event_name`.
-pub fn hook_state(provider: &str, event: &str, payload: &serde_json::Value) -> Option<HookState> {
+pub fn hook_state(
+    provider: Provider,
+    event: &str,
+    payload: &serde_json::Value,
+) -> Option<HookState> {
     let text = |name: &str| payload.get(name).and_then(serde_json::Value::as_str);
     let error = text("error").filter(|error| !error.is_empty());
     let tool = text("tool_name");
     let mut stopped_by_owner = false;
     let (state, kind) = match (provider, event) {
         // An in-process Claude subagent's events are not the pane's state.
-        ("claude", _) if text("agent_id").is_some_and(|id| !id.is_empty()) => return None,
+        (Provider::Claude, _) if text("agent_id").is_some_and(|id| !id.is_empty()) => return None,
         // Codex asks with a tool that returns at once, then waits in `sleep` calls (`clocksleep`
         // before 0.162) until the owner's reply arrives as a UserPromptSubmit, so a sleep keeps
         // the question's state.
-        ("codex", "PreToolUse" | "PostToolUse") if tool == Some("request_user_input_async") => {
+        (Provider::Codex, "PreToolUse" | "PostToolUse")
+            if tool == Some("request_user_input_async") =>
+        {
             ("blocked", Some("question"))
         }
-        ("codex", "PreToolUse" | "PostToolUse") if matches!(tool, Some("sleep" | "clocksleep")) => {
+        (Provider::Codex, "PreToolUse" | "PostToolUse")
+            if matches!(tool, Some("sleep" | "clocksleep")) =>
+        {
             return None;
         }
         // Codex runs this hook before its auto-reviewer, which may approve with no person, and
         // the payload does not say which reviewer decides. The approval box on screen owns the
         // wait, at once (`screen::resolve`).
-        ("codex", "PermissionRequest") => return None,
-        ("claude" | "codex", "UserPromptSubmit" | "PreToolUse" | "PostToolUse") => {
+        (Provider::Codex, "PermissionRequest") => return None,
+        (Provider::Claude | Provider::Codex, "UserPromptSubmit" | "PreToolUse" | "PostToolUse") => {
             ("working", None)
         }
-        ("claude", "PermissionRequest") => ("blocked", Some("permission")),
-        ("claude", "Elicitation") => ("blocked", Some("question")),
-        ("claude" | "codex", "Stop") => ("done", None),
-        ("codex", "Interrupt") => {
+        (Provider::Claude, "PermissionRequest") => ("blocked", Some("permission")),
+        (Provider::Claude, "Elicitation") => ("blocked", Some("question")),
+        (Provider::Claude | Provider::Codex, "Stop") => ("done", None),
+        (Provider::Codex, "Interrupt") => {
             stopped_by_owner = true;
             ("done", None)
         }
         // A credential the owner must fix is a block of kind `auth` in the protocol; any other
         // API error, such as a lost connection, ends the turn as `error`.
-        ("claude", "StopFailure")
+        (Provider::Claude, "StopFailure")
             if matches!(
                 error,
                 Some("authentication_failed" | "oauth_org_not_allowed" | "cloud_credential_error")
@@ -56,16 +75,16 @@ pub fn hook_state(provider: &str, event: &str, payload: &serde_json::Value) -> O
         {
             ("blocked", Some("auth"))
         }
-        ("claude", "StopFailure") => ("error", None),
-        ("claude", "Notification") => match text("notification_type")? {
+        (Provider::Claude, "StopFailure") => ("error", None),
+        (Provider::Claude, "Notification") => match text("notification_type")? {
             "permission_prompt" => ("blocked", Some("permission")),
             "elicitation_dialog" => ("blocked", Some("question")),
             "agent_needs_input" => ("blocked", None),
             "idle_prompt" => ("done", None),
             _ => return None,
         },
-        ("agy", "PreInvocation" | "PostToolUse") => ("working", None),
-        ("agy", "Stop") => match error {
+        (Provider::Agy, "PreInvocation" | "PostToolUse") => ("working", None),
+        (Provider::Agy, "Stop") => match error {
             Some(_) => ("error", None),
             None => ("done", None),
         },

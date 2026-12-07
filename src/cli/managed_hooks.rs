@@ -83,8 +83,13 @@ impl HookFiles {
                 });
             }
         }
-        let guarded = self.claude_settings.iter().map(|path| (path, "claude"));
-        for (path, provider) in guarded.chain(self.codex_hooks.iter().map(|path| (path, "codex"))) {
+        let guarded = self
+            .claude_settings
+            .iter()
+            .map(|path| (path, Provider::Claude));
+        for (path, provider) in
+            guarded.chain(self.codex_hooks.iter().map(|path| (path, Provider::Codex)))
+        {
             for event in swarm::guard::EVENTS {
                 items.push(swarm::bus::guard_group_edit(path, provider, event));
             }
@@ -185,8 +190,11 @@ impl HookFiles {
     /// call.
     pub(crate) fn guard_status(&self, has_list: bool) -> bool {
         let files = || {
-            let claude = self.claude_settings.iter().map(|path| (path, "claude"));
-            claude.chain(self.codex_hooks.iter().map(|path| (path, "codex")))
+            let claude = self
+                .claude_settings
+                .iter()
+                .map(|path| (path, Provider::Claude));
+            claude.chain(self.codex_hooks.iter().map(|path| (path, Provider::Codex)))
         };
         if !has_list {
             return !swarm::bus::agy_guard_present(&self.agy_hooks)
@@ -217,7 +225,7 @@ impl HookFiles {
 pub(crate) fn hook_plans(files: &HookFiles, has_list: bool) -> Vec<swarm::managed::FilePlan> {
     let codex = swarm::bus::codex_hook_trust(&swarm::bus::shared_hook_command("codex"));
     let unreadable = swarm::managed::FilePlan::unreadable;
-    let guard_plan = |path: &std::path::PathBuf, provider: &str| {
+    let guard_plan = |path: &std::path::PathBuf, provider: Provider| {
         swarm::bus::guard_hooks_plan(path, provider)
             .unwrap_or_else(|error| unreadable(path.clone(), error))
     };
@@ -227,13 +235,13 @@ pub(crate) fn hook_plans(files: &HookFiles, has_list: bool) -> Vec<swarm::manage
             files
                 .claude_settings
                 .iter()
-                .map(|path| guard_plan(path, "claude")),
+                .map(|path| guard_plan(path, Provider::Claude)),
         );
         plans.extend(
             files
                 .codex_hooks
                 .iter()
-                .map(|path| guard_plan(path, "codex")),
+                .map(|path| guard_plan(path, Provider::Codex)),
         );
     }
     let codex_plans: Vec<_> = files

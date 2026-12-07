@@ -13,6 +13,7 @@ use std::{
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
+use swarm::providers::Provider;
 
 struct Server {
     child: Child,
@@ -78,7 +79,7 @@ impl Server {
         .unwrap();
         swarm::store::set_chair_log(&connection, &session, &log).unwrap();
         swarm::store::add_agent(&connection, &session, "worker", "chat").unwrap();
-        swarm::store::set_provider(&connection, &session, "worker", "claude").unwrap();
+        swarm::store::set_provider(&connection, &session, "worker", Provider::Claude).unwrap();
         swarm::store::set_log(&connection, &session, "worker", &log).unwrap();
         swarm::store::add_notice(
             &connection,

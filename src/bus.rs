@@ -2,7 +2,7 @@ use crate::managed::{
     Conflict, ConflictKind, Edit, FilePlan, Kind, Writer, json_object, json_text, read_json_object,
     read_optional, read_text, refuse_read_only, retried,
 };
-use crate::providers::Provider;
+use crate::providers::{Provider, StoredProvider};
 
 use serde::Serialize;
 
@@ -11,7 +11,7 @@ pub struct Agent {
     pub id: String,
     pub role: String,
     pub pane: Option<String>,
-    pub provider: Option<String>,
+    pub provider: Option<StoredProvider>,
     pub created_at: i64,
     pub alive: Option<bool>,
     /// `working`, `blocked`, `done`, or `error`, the Program Status Protocol names; null until the first report (ADR 0021).
@@ -316,7 +316,7 @@ fn quoted_exe() -> Result<String, String> {
     Ok(format!("'{exe}'"))
 }
 
-fn chair_hook_command(provider: &str) -> Result<String, String> {
+fn chair_hook_command(provider: Provider) -> Result<String, String> {
     let exe = quoted_exe()?;
     // Both CLI SessionStart payloads include a top-level session_id string.
     Ok(format!(
@@ -349,9 +349,9 @@ mod tests {
     use super::*;
     use crate::managed::{changed_error, with_lock};
 
-    fn role(provider: &str) -> crate::config::Runner {
+    fn role(provider: Provider) -> crate::config::Runner {
         crate::config::Runner {
-            provider: Provider::parse(provider).unwrap(),
+            provider,
             model: "model-1".into(),
             effort: "high".into(),
             sandbox: None,

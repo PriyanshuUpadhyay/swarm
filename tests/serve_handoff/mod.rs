@@ -39,7 +39,7 @@ esac
         .insert("progress".into(), client(&[]));
     let body = ContinueChat {
         old_session: fixture.session.clone(),
-        provider: "codex".into(),
+        provider: swarm::providers::Provider::Codex.into(),
         model: Some("gpt-6-sol".into()),
         account: None,
         effort: None,
@@ -399,12 +399,12 @@ async fn handoff_cancel_during_summary_and_refused_after_starting() {
 async fn handoff_rejects_duplicate_unknown_and_bad_launch_before_cli() {
     let (fixture, mut body) = handoff_fixture();
     // AGY and pi switch too (ADR 0110); only an unknown CLI is refused.
-    body.provider = "gemini".into();
+    body.provider = swarm::providers::StoredProvider::Other("gemini".into());
     assert_eq!(
         register_continue(&fixture.app, &body).unwrap_err().0,
         StatusCode::BAD_REQUEST
     );
-    body.provider = "codex".into();
+    body.provider = swarm::providers::Provider::Codex.into();
     body.model = Some("--option".into());
     assert_eq!(
         register_continue(&fixture.app, &body).unwrap_err().0,
@@ -534,11 +534,11 @@ cat "$SWARM_HOME/menu.json"
 #[test]
 fn a_codex_resume_with_no_account_stays_in_its_account() {
     use super::continue_chat::resume_account;
-    assert_eq!(resume_account("codex", None, Some("work")), Some("work"));
+    assert_eq!(resume_account(Some(swarm::providers::Provider::Codex), None, Some("work")), Some("work"));
     assert_eq!(
-        resume_account("codex", Some("home"), Some("work")),
+        resume_account(Some(swarm::providers::Provider::Codex), Some("home"), Some("work")),
         Some("home")
     );
     // Claude keeps no session in an account home, so no account means the launch default.
-    assert_eq!(resume_account("claude", None, Some("work")), None);
+    assert_eq!(resume_account(Some(swarm::providers::Provider::Claude), None, Some("work")), None);
 }

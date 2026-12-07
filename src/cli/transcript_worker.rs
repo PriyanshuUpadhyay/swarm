@@ -189,7 +189,7 @@ impl Session {
                 if self.held.is_some()
                     || binding.source_id.is_empty()
                     || binding.source_id.len() > MAX_SOURCE_ID_BYTES
-                    || !matches!(format.as_str(), "claude" | "codex" | "agy" | "pi")
+                    || swarm::providers::Provider::parse(&format).is_none()
                     || !Path::new(&path).is_absolute()
                 {
                     return Err(Code::BadRequest);

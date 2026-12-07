@@ -74,7 +74,7 @@ mod cases {
         let session = swarm::store::create_session(&connection, "lane", &root, None, None).unwrap();
         swarm::store::add_agent(&connection, &session, ORCHESTRATOR, "chair").unwrap();
         swarm::store::add_agent(&connection, &session, CODER, "code").unwrap();
-        swarm::store::set_provider(&connection, &session, CODER, "claude").unwrap();
+        swarm::store::set_provider(&connection, &session, CODER, Provider::Claude).unwrap();
         swarm::store::send_message(
             &mut connection,
             &root,

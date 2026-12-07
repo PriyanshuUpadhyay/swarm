@@ -86,7 +86,7 @@ mod cases {
             include_str!("../../../tests/fixtures/screens/agy-idle.txt"),
         );
         swarm::store::set_pane(&connection, &session, ORCHESTRATOR, "%1").unwrap();
-        swarm::store::set_provider(&connection, &session, ORCHESTRATOR, "agy").unwrap();
+        swarm::store::set_provider(&connection, &session, ORCHESTRATOR, Provider::Agy).unwrap();
         swarm::store::send_message(
             &mut connection,
             &root,
@@ -136,7 +136,7 @@ mod cases {
             include_str!("../../../tests/fixtures/screens/agy-idle.txt"),
         );
         swarm::store::set_pane(&connection, &session, ORCHESTRATOR, "%1").unwrap();
-        swarm::store::set_provider(&connection, &session, ORCHESTRATOR, "agy").unwrap();
+        swarm::store::set_provider(&connection, &session, ORCHESTRATOR, Provider::Agy).unwrap();
         swarm::store::add_agent(&connection, &session, "reviewer", "reviewer").unwrap();
         let summary = swarm::store::send_message(
             &mut connection,
@@ -250,7 +250,7 @@ mod cases {
             include_str!("../../../tests/fixtures/screens/agy-idle.txt"),
         );
         swarm::store::set_pane(&connection, &session, ORCHESTRATOR, "%1").unwrap();
-        swarm::store::set_provider(&connection, &session, ORCHESTRATOR, "agy").unwrap();
+        swarm::store::set_provider(&connection, &session, ORCHESTRATOR, Provider::Agy).unwrap();
         let summary = swarm::store::send_message(
             &mut connection,
             &root,
@@ -348,7 +348,7 @@ mod cases {
             include_str!("../../../tests/fixtures/screens/claude-idle.txt"),
         );
         swarm::store::set_pane(&connection, &session, ORCHESTRATOR, "%1").unwrap();
-        swarm::store::set_provider(&connection, &session, ORCHESTRATOR, "claude").unwrap();
+        swarm::store::set_provider(&connection, &session, ORCHESTRATOR, Provider::Claude).unwrap();
         let ask = swarm::store::send_message(
             &mut connection,
             &root,
@@ -407,7 +407,7 @@ mod cases {
         );
         // The chair's screen reads idle, so a report may ring it.
         swarm::store::set_pane(&connection, &session, ORCHESTRATOR, "%1").unwrap();
-        swarm::store::set_provider(&connection, &session, ORCHESTRATOR, "agy").unwrap();
+        swarm::store::set_provider(&connection, &session, ORCHESTRATOR, Provider::Agy).unwrap();
         send_task(&root, &mut connection, &session);
         let backdate =
             "UPDATE message SET created_at = unixepoch() - 61, rung_at = unixepoch() - 61

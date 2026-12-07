@@ -1,6 +1,16 @@
 //! Read an agent pane's bottom rows last, for states its provider's hooks cannot send or when
 //! a hook report is stale or absent, and decide which report to show.
 
+#![deny(
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::cognitive_complexity
+)]
+
+use crate::providers::Provider;
+
 /// How long a hook report is the authority over the screen, in seconds.
 pub const HOOK_AUTHORITY_S: i64 = 10;
 /// How long an owner's send reads as working with no newer report: the CLI picks the prompt up
@@ -59,11 +69,13 @@ pub use usage_limit::{UsageLimit, usage_limit};
 
 /// The states a provider's hooks cannot send. Only these may let a screen read overturn a hook
 /// report younger than `STALE_S`, after the `HOOK_AUTHORITY_S` window.
-pub fn screen_gap(provider: Option<&str>, screen: ScreenState) -> bool {
+pub fn screen_gap(provider: Option<Provider>, screen: ScreenState) -> bool {
     matches!(
         (provider, screen),
-        (Some("codex"), ScreenState::Error | ScreenState::Blocked)
-            | (Some("agy"), ScreenState::Blocked)
+        (
+            Some(Provider::Codex),
+            ScreenState::Error | ScreenState::Blocked
+        ) | (Some(Provider::Agy), ScreenState::Blocked)
             | (_, ScreenState::Idle)
     )
 }
@@ -101,7 +113,7 @@ pub fn fresh_own_report(source: Option<&str>, state_at: Option<i64>, now: i64) -
 /// turn also ends at the idle prompt, but not with an `error` the screen wrote. A `working` or `blocked` report older than `STALE_S` that the
 /// screen does not confirm is shown as no report, and nothing is written for it.
 pub fn resolve(
-    provider: Option<&str>,
+    provider: Option<Provider>,
     state: Option<&str>,
     state_at: Option<i64>,
     source: Option<&str>,
@@ -112,7 +124,7 @@ pub fn resolve(
     // A stored host record reaches resolve only when its read failed.
     // No Codex hook reports its approval box, since its PermissionRequest fires before the
     // auto-reviewer, so the box on screen wins at once (ADR 0021).
-    let codex_approval = provider == Some("codex") && screen == Some(ScreenState::Blocked);
+    let codex_approval = provider == Some(Provider::Codex) && screen == Some(ScreenState::Blocked);
     if fresh_own_report(source, state_at, now) && !codex_approval {
         return (state.map(str::to_string), None);
     }

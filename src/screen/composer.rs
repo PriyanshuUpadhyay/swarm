@@ -1,5 +1,16 @@
 //! Read provider input boxes and detect unsent text.
 
+#![deny(
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::too_many_lines,
+    clippy::cognitive_complexity
+)]
+
+use crate::providers::Provider;
+
 use super::prompt;
 
 /// The text in Claude's input box, the `❯` rows right under the box's top rule, joined; an empty box
@@ -104,34 +115,34 @@ pub fn pi_queue(rows: &str) -> Option<Vec<QueuedMessage>> {
 /// The messages that `provider`'s CLI holds, as its screen lists them, or None when swarm cannot
 /// read that CLI's queue from its screen. Claude logs its queue, and Codex and AGY draw none that
 /// swarm reads.
-pub fn queue(provider: &str, rows: &str) -> Option<Vec<QueuedMessage>> {
+pub fn queue(provider: Provider, rows: &str) -> Option<Vec<QueuedMessage>> {
     match provider {
-        "pi" => pi_queue(rows),
-        _ => None,
+        Provider::Pi => pi_queue(rows),
+        Provider::Claude | Provider::Codex | Provider::Agy => None,
     }
 }
 
 /// Whether swarm can read the input box of `provider`'s CLI. AGY's idle prompt was never
 /// captured, so its box is never read.
-pub fn reads_composer(provider: &str) -> bool {
-    matches!(provider, "claude" | "codex" | "pi")
+pub fn reads_composer(provider: Provider) -> bool {
+    matches!(provider, Provider::Claude | Provider::Codex | Provider::Pi)
 }
 
 /// The text in the input box of `provider`'s CLI, or None while it is not drawn or swarm cannot
 /// read that CLI's box.
-pub fn composer(provider: &str, rows: &str) -> Option<String> {
+pub fn composer(provider: Provider, rows: &str) -> Option<String> {
     match provider {
-        "claude" => claude_composer(rows),
-        "codex" => codex_composer(rows),
-        "pi" => pi_composer(rows),
-        _ => None,
+        Provider::Claude => claude_composer(rows),
+        Provider::Codex => codex_composer(rows),
+        Provider::Pi => pi_composer(rows),
+        Provider::Agy => None,
     }
 }
 
 /// True when the input box of `provider`'s CLI still holds `text` unsent. The box wraps a long
 /// line, so the check ignores whitespace. A question on screen is never a held ring, so an Enter
 /// sent for it would answer the question.
-pub fn holds(provider: &str, rows: &str, text: &str) -> bool {
+pub fn holds(provider: Provider, rows: &str, text: &str) -> bool {
     let squash = |text: &str| text.split_whitespace().collect::<String>();
     prompt(rows).is_none()
         && composer(provider, rows)

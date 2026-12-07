@@ -77,7 +77,8 @@ struct Server {
     /// so two starts with one prompt get two names (ADR 0149).
     worktree_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     // shortcut: the cooldown resets on server restart; seed from cache if restart bursts matter.
-    usage_refresh: Mutex<HashMap<String, (tokio::time::Instant, Option<ApiError>)>>,
+    usage_refresh:
+        Mutex<HashMap<swarm::providers::Provider, (tokio::time::Instant, Option<ApiError>)>>,
     commands: Mutex<HashMap<(String, String), Arc<CommandsSlot>>>,
 }
 

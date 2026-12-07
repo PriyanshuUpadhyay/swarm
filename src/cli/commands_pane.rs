@@ -36,9 +36,12 @@ pub(crate) fn commands_pane(
             .ok_or("swarm: unknown agent")?;
         let provider = agent
             .provider
-            .or(chair_provider.filter(|_| agent_id == "orchestrator"))
-            .as_deref()
-            .and_then(swarm::providers::Provider::parse)
+            .or_else(|| {
+                chair_provider
+                    .filter(|_| agent_id == "orchestrator")
+                    .map(swarm::providers::StoredProvider::parse)
+            })
+            .and_then(|name| name.known())
             .ok_or("swarm: this agent's CLI is unknown")?;
         let account_provider = agent
             .model

@@ -1,14 +1,25 @@
 //! Read a quota warning from the current CLI pane.
 
+#![deny(
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::too_many_lines,
+    clippy::cognitive_complexity
+)]
+
+use crate::providers::Provider;
+
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct UsageLimit {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reset_label: Option<String>,
 }
 
-pub fn usage_limit(provider: &str, rows: &str) -> Option<UsageLimit> {
+pub fn usage_limit(provider: Provider, rows: &str) -> Option<UsageLimit> {
     match provider {
-        "claude" => {
+        Provider::Claude => {
             let lines: Vec<_> = rows.trim_end().lines().rev().take(super::ROWS).collect();
             if lines.iter().any(|line| {
                 let line = line.trim_start();
@@ -38,8 +49,8 @@ pub fn usage_limit(provider: &str, rows: &str) -> Option<UsageLimit> {
             })
         }
 
-        "codex" => codex_limit(rows),
-        _ => None,
+        Provider::Codex => codex_limit(rows),
+        Provider::Agy | Provider::Pi => None,
     }
 }
 
@@ -87,7 +98,7 @@ fn clock_label(clock: &str) -> Option<String> {
 fn codex_limit(rows: &str) -> Option<UsageLimit> {
     // Keep the existing current-failure boundary. Codex pre-wraps the plain error cell
     // for scrollback with no new prefix on the continuation rows.
-    super::failure_detail("codex", rows)?;
+    super::failure_detail(Provider::Codex, rows)?;
 
     let lines: Vec<_> = rows.trim_end().lines().rev().take(super::ROWS).collect();
     let composer = lines
@@ -173,10 +184,10 @@ mod tests {
         let no_reset = "■ You’ve hit your usage limit for example model. Switch to another model now, or try again later.\n\n› Ask Codex to do anything";
 
         for (provider, screen, reset) in [
-            ("claude", claude, Some("18:00 (Asia/Bangkok)")),
-            ("codex", plain, Some("16:00")),
-            ("codex", wrapped, Some("16:00")),
-            ("codex", no_reset, None),
+            (Provider::Claude, claude, Some("18:00 (Asia/Bangkok)")),
+            (Provider::Codex, plain, Some("16:00")),
+            (Provider::Codex, wrapped, Some("16:00")),
+            (Provider::Codex, no_reset, None),
         ] {
             assert_eq!(
                 usage_limit(provider, screen)
@@ -191,8 +202,8 @@ mod tests {
             "❯ Unknown skill: rate-limit-options",
             "❯ Show another report",
         );
-        assert!(usage_limit("claude", &newer_turn).is_none());
+        assert!(usage_limit(Provider::Claude, &newer_turn).is_none());
         let generic = include_str!("../../tests/fixtures/screens/codex-failed.txt");
-        assert!(usage_limit("codex", generic).is_none());
+        assert!(usage_limit(Provider::Codex, generic).is_none());
     }
 }

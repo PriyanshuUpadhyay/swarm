@@ -27,7 +27,13 @@ mod tests {
         ] {
             add_agent(&connection, &session, id, "code").unwrap();
             if let Some(provider) = provider {
-                set_provider(&connection, &session, id, provider).unwrap();
+                set_provider(
+                    &connection,
+                    &session,
+                    id,
+                    crate::providers::Provider::parse(provider).unwrap(),
+                )
+                .unwrap();
             }
             if let Some(pane) = pane {
                 set_pane(&connection, &session, id, pane).unwrap();
@@ -166,10 +172,22 @@ mod tests {
         add_agent(&connection, &second, ORCHESTRATOR, "orchestrator").unwrap();
         set_pane(&connection, &first, ORCHESTRATOR, "%1").unwrap();
         set_pane(&connection, &second, ORCHESTRATOR, "%2").unwrap();
-        set_provider(&connection, &second, ORCHESTRATOR, "codex").unwrap();
+        set_provider(
+            &connection,
+            &second,
+            ORCHESTRATOR,
+            crate::providers::Provider::Codex,
+        )
+        .unwrap();
         let second_agents = agents(&connection, &second).unwrap();
         let second_agent = &second_agents[0];
-        assert_eq!(second_agent.provider.as_deref(), Some("codex"));
+        assert_eq!(
+            second_agent
+                .provider
+                .as_ref()
+                .map(crate::providers::StoredProvider::as_str),
+            Some("codex")
+        );
         assert!(second_agent.created_at > 0);
         assert!(add_agent(&connection, &second, ORCHESTRATOR, "orchestrator").is_err());
         assert!(add_agent(&connection, "missing", "ghost", "coder").is_err());

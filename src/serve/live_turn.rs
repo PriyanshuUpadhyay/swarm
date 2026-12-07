@@ -50,7 +50,8 @@ pub(super) async fn watch_turn(
     };
     let adapter = Arc::new(adapter);
     // pi's extension writes the streaming message to this file, so its live row needs no screen.
-    let pi_file = (provider == "pi").then(|| swarm::bus::pi_live_file(&root, &session, &agent));
+    let pi_file = (provider == swarm::providers::Provider::Pi)
+        .then(|| swarm::bus::pi_live_file(&root, &session, &agent));
     let Some(server) = app.upgrade() else {
         return;
     };
@@ -102,8 +103,7 @@ pub(super) async fn watch_turn(
             let live = match pane {
                 // A failed or slow read keeps the shown text, so the row does not blink.
                 Some(pane) => {
-                    let (adapter, provider, file) =
-                        (adapter.clone(), provider.clone(), pi_file.clone());
+                    let (adapter, provider, file) = (adapter.clone(), provider, pi_file.clone());
                     let read = tokio::task::spawn_blocking(move || match file {
                         Some(file) => {
                             Some(pi_live(&std::fs::read_to_string(file).unwrap_or_default()))
@@ -111,7 +111,7 @@ pub(super) async fn watch_turn(
                         None => {
                             let rows = adapter.capture_within(&[("pane", &pane)], CAPTURE)?;
                             Some(Live {
-                                text: swarm::screen::turn_text(&provider, &rows),
+                                text: swarm::screen::turn_text(provider, &rows),
                                 thinking: None,
                             })
                         }

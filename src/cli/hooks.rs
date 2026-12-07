@@ -13,7 +13,8 @@ pub(crate) struct HookReport {
     pub(crate) agent: String,
     pub(crate) state: Option<swarm::host::HookState>,
     pub(crate) log: Option<std::path::PathBuf>,
-    pub(crate) usage_provider: Option<String>,
+    pub(crate) provider: Provider,
+    pub(crate) usage_provider: Option<Provider>,
 }
 
 /// The chat log a hook payload names, only when it is an absolute path to an existing `.jsonl`
@@ -45,9 +46,7 @@ pub(crate) fn hook_report(
         [provider, event] => (provider, Some(event.as_str())),
         _ => return Err(USAGE.into()),
     };
-    if Provider::parse(provider).is_none() {
-        return Err(USAGE.into());
-    }
+    let provider = Provider::parse(provider).ok_or(USAGE)?;
     let (Some(session), Some(agent)) = (env("SWARM_SESSION_ID"), env("SWARM_AGENT_ID")) else {
         return Ok(None);
     };
@@ -63,14 +62,16 @@ pub(crate) fn hook_report(
     if state.is_none() && log.is_none() {
         return Ok(None);
     }
-    let usage_provider =
-        (event == "Stop" && state.is_some() && matches!(provider.as_str(), "claude" | "codex"))
-            .then(|| provider.clone());
+    let usage_provider = (event == "Stop"
+        && state.is_some()
+        && matches!(provider, Provider::Claude | Provider::Codex))
+    .then_some(provider);
     Ok(Some(HookReport {
         session: valid_session_id(&session)?,
         agent,
         state,
         log,
+        provider,
         usage_provider,
     }))
 }
@@ -140,9 +141,7 @@ pub(crate) fn hook(
         return Ok(None);
     };
     // A nested run speaks for no agent; its log once replaced a chat's own (ADR 0110).
-    if let Some(cli) = args.first()
-        && nested_run(&ancestor_commands(std::process::id()), cli)
-    {
+    if nested_run(&ancestor_commands(std::process::id()), report.provider.id()) {
         return Ok(None);
     }
     let connection = swarm::store::open(&swarm::paths::sqlite_db()?)?;
@@ -153,10 +152,10 @@ pub(crate) fn hook(
     // its hook once wrote its own log over a pi chat's log. Only the agent's own CLI speaks for it.
     // An unknown CLI lets the hook through: a chair with no agent row reads as an error here and
     // must still store its log, and a busy bus fails the writes below anyway.
-    if swarm::store::provider_of(&connection, &report.session, &report.agent)
+    if swarm::store::stored_provider_of(&connection, &report.session, &report.agent)
         .ok()
         .flatten()
-        .is_some_and(|cli| Some(&cli) != args.first())
+        .is_some_and(|cli| cli.known() != Some(report.provider))
     {
         return Ok(None);
     }
@@ -185,7 +184,7 @@ pub(crate) fn hook(
         false
     };
     // A broken handoff must not discard the state report.
-    if args.first().is_some_and(|provider| provider == "claude") {
+    if report.provider == Provider::Claude {
         swarm::permission::close_permission_requests(
             &root,
             &report.session,
@@ -195,14 +194,12 @@ pub(crate) fn hook(
         )?;
     }
     if stored {
-        if let Some(provider) = &report.usage_provider {
+        if let Some(provider) = report.usage_provider {
             // Store the state before a usage read can wait on the log or bus.
             let _ =
                 swarm::store::update_usage(&connection, &report.session, &report.agent, provider);
         }
-        if args.first().is_some_and(|provider| provider == "claude")
-            && swarm::permission::is_request(&payload)
-        {
+        if report.provider == Provider::Claude && swarm::permission::is_request(&payload) {
             return wait_for_permission(&root, &report.session, &report.agent, &payload);
         }
     }
@@ -280,10 +277,10 @@ pub(crate) fn status_feed() -> Result<(), Box<dyn std::error::Error>> {
     // CLI under `swarm pty` reports too, but its log comes from its hooks, so it looks for none.
     let mut logged = swarm::paths::sqlite_db()
         .and_then(|db| swarm::store::open(&db))
-        .and_then(|connection| swarm::store::provider_of(&connection, &session, &agent))
+        .and_then(|connection| swarm::store::stored_provider_of(&connection, &session, &agent))
         .ok()
         .flatten()
-        .is_some_and(|provider| provider != "pi");
+        .is_some_and(|provider| provider.known() != Some(Provider::Pi));
     let mut looked: Option<std::time::Instant> = None;
     let mut stdin = std::io::stdin().lock();
     let mut chunk = [0; 8192];

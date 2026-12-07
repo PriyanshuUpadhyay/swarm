@@ -110,7 +110,7 @@ async fn partial_append_and_overlapping_page_keep_one_question() {
     until_cursor(&fixture.app, "live", &key, end).await;
     let log = Log {
         path: fixture.log.clone(),
-        format: "claude".into(),
+        format: swarm::providers::Provider::Claude,
     };
     let mut reference = read_row_window(
         &fixture.app,

@@ -1,4 +1,5 @@
 use super::*;
+use swarm::providers::Provider;
 
 fn page(server: &Server, path: &str) -> Value {
     let (status, _, body) = server.request("GET", path, "", "", true);
@@ -200,7 +201,7 @@ fn s10e2_body_pairs_merged_cached_steps_sse_and_queue_refresh() {
     };
     fs::write(home.join("screen"), screen("first", "second")).unwrap();
     let connection = swarm::store::open(&home.join(".swarm/swarm.db")).unwrap();
-    swarm::store::set_provider(&connection, &server.session, "orchestrator", "pi").unwrap();
+    swarm::store::set_provider(&connection, &server.session, "orchestrator", Provider::Pi).unwrap();
     drop(connection);
     let initial = ready_queue(&server, &["first", "second"]);
     fs::write(home.join("screen"), screen("second", "first")).unwrap();

@@ -35,7 +35,13 @@ fn a_missing_listing_keeps_the_last_live_prompt_until_a_new_listing() {
         )
         .unwrap();
     swarm::store::set_pane(&connection, &fixture.session, "worker", "pane").unwrap();
-    swarm::store::set_provider(&connection, &fixture.session, "worker", "claude").unwrap();
+    swarm::store::set_provider(
+        &connection,
+        &fixture.session,
+        "worker",
+        swarm::providers::Provider::Claude,
+    )
+    .unwrap();
     let state_at = discovery::now();
     swarm::store::set_state(
         &connection,
@@ -100,7 +106,13 @@ fn a_pi_listing_carries_its_screen_queue_and_a_missing_listing_keeps_it() {
         )
         .unwrap();
     swarm::store::set_pane(&connection, &fixture.session, "worker", "pane").unwrap();
-    swarm::store::set_provider(&connection, &fixture.session, "worker", "pi").unwrap();
+    swarm::store::set_provider(
+        &connection,
+        &fixture.session,
+        "worker",
+        swarm::providers::Provider::Pi,
+    )
+    .unwrap();
     let mut previous = BTreeMap::new();
     let listings = all_agent_listings(&mut connection, root, Duration::from_secs(30)).unwrap();
     let first = agent_snapshot(&connection, &listings, &mut previous);
@@ -156,7 +168,13 @@ fn a_queued_message_carries_its_display_and_a_missing_listing_keeps_it() {
         )
         .unwrap();
     swarm::store::set_pane(&connection, &fixture.session, "worker", "pane").unwrap();
-    swarm::store::set_provider(&connection, &fixture.session, "worker", "pi").unwrap();
+    swarm::store::set_provider(
+        &connection,
+        &fixture.session,
+        "worker",
+        swarm::providers::Provider::Pi,
+    )
+    .unwrap();
     let mut previous = BTreeMap::new();
     let listings = all_agent_listings(&mut connection, root, Duration::from_secs(30)).unwrap();
     let first = agent_snapshot(&connection, &listings, &mut previous);

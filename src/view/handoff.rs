@@ -3,8 +3,8 @@ use serde_json::Value;
 
 pub const REQUEST: &str = "Write a compact handoff summary for the next agent. Include the goal, decisions, work done, open tasks, and essential file paths. Do not start new work.";
 
-pub fn ready(session: &Value, provider: &str) -> bool {
-    session["chair_provider"] == provider && session["chair_id"].is_string()
+pub fn ready(session: &Value, provider: crate::providers::Provider) -> bool {
+    session["chair_provider"] == provider.id() && session["chair_id"].is_string()
 }
 
 /// An AGY chair learns its conversation id only from a turn's hook, so before the summary it is

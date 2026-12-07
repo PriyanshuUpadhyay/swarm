@@ -40,7 +40,7 @@ mod cases {
         swarm::store::add_agent(&connection, &session, ORCHESTRATOR, "chair").unwrap();
         swarm::store::add_agent(&connection, &session, CODER, "code").unwrap();
         swarm::store::set_pane(&connection, &session, CODER, "pane").unwrap();
-        swarm::store::set_provider(&connection, &session, CODER, "claude").unwrap();
+        swarm::store::set_provider(&connection, &session, CODER, Provider::Claude).unwrap();
         swarm::store::send_message(
             &mut connection,
             &root,
@@ -322,7 +322,7 @@ mod cases {
             include_str!("../../../tests/fixtures/screens/claude-idle.txt"),
         );
         swarm::store::set_pane(&connection, &session, ORCHESTRATOR, "%1").unwrap();
-        swarm::store::set_provider(&connection, &session, ORCHESTRATOR, "claude").unwrap();
+        swarm::store::set_provider(&connection, &session, ORCHESTRATOR, Provider::Claude).unwrap();
         let ask = swarm::store::send_message(
             &mut connection,
             &root,
@@ -425,7 +425,7 @@ mod cases {
             include_str!("../../../tests/fixtures/screens/claude-idle.txt"),
         );
         swarm::store::set_pane(&connection, &session, ORCHESTRATOR, "%1").unwrap();
-        swarm::store::set_provider(&connection, &session, ORCHESTRATOR, "claude").unwrap();
+        swarm::store::set_provider(&connection, &session, ORCHESTRATOR, Provider::Claude).unwrap();
         let summary = swarm::store::send_message(
             &mut connection,
             &root,

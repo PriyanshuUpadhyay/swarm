@@ -1,4 +1,5 @@
 use super::*;
+use swarm::providers::Provider;
 
 fn has_assistant_text(page: &Value, text: &str) -> bool {
     page["rows"]
@@ -21,7 +22,7 @@ fn a_pi_log_is_found_by_its_session_id() {
     let chair = format!("{}-orchestrator", server.session);
     swarm::store::set_chair(&connection, &server.session, Some(("pi", &chair))).unwrap();
     swarm::store::add_agent(&connection, &server.session, "piseat", "chat").unwrap();
-    swarm::store::set_provider(&connection, &server.session, "piseat", "pi").unwrap();
+    swarm::store::set_provider(&connection, &server.session, "piseat", Provider::Pi).unwrap();
     for agent in ["chair", "piseat"] {
         let path = format!(
             "/api/rows?session={}&agent={agent}&tail=200",
@@ -106,7 +107,13 @@ fn rows_return_assistant_text_for_codex_and_agy_logs() {
         let path = server.dir.join(format!("{provider}.jsonl"));
         fs::write(&path, log).unwrap();
         swarm::store::add_agent(&connection, &server.session, provider, "chat").unwrap();
-        swarm::store::set_provider(&connection, &server.session, provider, provider).unwrap();
+        swarm::store::set_provider(
+            &connection,
+            &server.session,
+            provider,
+            Provider::parse(provider).unwrap(),
+        )
+        .unwrap();
         swarm::store::set_log(&connection, &server.session, provider, &path).unwrap();
 
         let route = format!(

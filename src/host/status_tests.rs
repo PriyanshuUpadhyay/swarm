@@ -1,6 +1,7 @@
 // Hook-state mappings and terminal status-report tests.
 
 use super::*;
+use crate::providers::Provider;
 
 #[test]
 fn program_status_maps_the_root_record() {
@@ -61,36 +62,46 @@ fn status_scanner_finds_reports_across_reads() {
 fn hook_waits_carry_the_permission_or_question_kind() {
     use serde_json::json;
     for (provider, event, payload, expected) in [
-        ("claude", "PermissionRequest", json!({}), Some("permission")),
-        ("claude", "Elicitation", json!({}), Some("question")),
         (
-            "claude",
+            Provider::Claude,
+            "PermissionRequest",
+            json!({}),
+            Some("permission"),
+        ),
+        (Provider::Claude, "Elicitation", json!({}), Some("question")),
+        (
+            Provider::Claude,
             "Notification",
             json!({"notification_type": "permission_prompt"}),
             Some("permission"),
         ),
         (
-            "claude",
+            Provider::Claude,
             "Notification",
             json!({"notification_type": "elicitation_dialog"}),
             Some("question"),
         ),
         (
-            "claude",
+            Provider::Claude,
             "Notification",
             json!({"notification_type": "agent_needs_input"}),
             None,
         ),
-        ("claude", "PreToolUse", json!({}), None),
-        ("codex", "Stop", json!({}), None),
-        ("claude", "StopFailure", json!({"error": "quota"}), None),
+        (Provider::Claude, "PreToolUse", json!({}), None),
+        (Provider::Codex, "Stop", json!({}), None),
         (
-            "claude",
+            Provider::Claude,
+            "StopFailure",
+            json!({"error": "quota"}),
+            None,
+        ),
+        (
+            Provider::Claude,
             "StopFailure",
             json!({"error": "authentication_failed"}),
             Some("auth"),
         ),
-        ("agy", "Stop", json!({"error": "quota"}), None),
+        (Provider::Agy, "Stop", json!({"error": "quota"}), None),
     ] {
         let report = hook_state(provider, event, &payload).unwrap();
         assert_eq!(report.kind, expected, "{provider} {event} {payload}");
@@ -106,140 +117,164 @@ fn maps_every_hook_event_in_the_state_table() {
     let empty = json!({});
     let notification = |kind: &str| json!({"notification_type": kind});
     type Expected<'a> = Option<(&'a str, Option<&'a str>)>;
-    let cases: &[(&str, &str, serde_json::Value, Expected)] = &[
+    let cases: &[(Provider, &str, serde_json::Value, Expected)] = &[
         (
-            "claude",
+            Provider::Claude,
             "UserPromptSubmit",
             empty.clone(),
             Some(("working", None)),
         ),
         (
-            "claude",
+            Provider::Claude,
             "PreToolUse",
             empty.clone(),
             Some(("working", None)),
         ),
         (
-            "claude",
+            Provider::Claude,
             "PostToolUse",
             empty.clone(),
             Some(("working", None)),
         ),
         (
-            "claude",
+            Provider::Claude,
             "PermissionRequest",
             empty.clone(),
             Some(("blocked", None)),
         ),
         (
-            "claude",
+            Provider::Claude,
             "Elicitation",
             empty.clone(),
             Some(("blocked", None)),
         ),
         (
-            "claude",
+            Provider::Claude,
             "Notification",
             notification("permission_prompt"),
             Some(("blocked", None)),
         ),
         (
-            "claude",
+            Provider::Claude,
             "Notification",
             notification("elicitation_dialog"),
             Some(("blocked", None)),
         ),
         (
-            "claude",
+            Provider::Claude,
             "Notification",
             notification("agent_needs_input"),
             Some(("blocked", None)),
         ),
         (
-            "claude",
+            Provider::Claude,
             "Notification",
             notification("idle_prompt"),
             Some(("done", None)),
         ),
-        ("claude", "Notification", notification("auth_success"), None),
-        ("claude", "Notification", empty.clone(), None),
-        ("claude", "Stop", empty.clone(), Some(("done", None))),
         (
-            "claude",
+            Provider::Claude,
+            "Notification",
+            notification("auth_success"),
+            None,
+        ),
+        (Provider::Claude, "Notification", empty.clone(), None),
+        (
+            Provider::Claude,
+            "Stop",
+            empty.clone(),
+            Some(("done", None)),
+        ),
+        (
+            Provider::Claude,
             "StopFailure",
             json!({"error": "rate_limit"}),
             Some(("error", Some("rate_limit"))),
         ),
         (
-            "claude",
+            Provider::Claude,
             "StopFailure",
             json!({"error": "authentication_failed"}),
             Some(("blocked", Some("authentication_failed"))),
         ),
         (
-            "claude",
+            Provider::Claude,
             "StopFailure",
             empty.clone(),
             Some(("error", None)),
         ),
         (
-            "claude",
+            Provider::Claude,
             "PreToolUse",
             json!({"agent_id": "explorer"}),
             None,
         ),
         (
-            "claude",
+            Provider::Claude,
             "Stop",
             json!({"agent_id": ""}),
             Some(("done", None)),
         ),
-        ("claude", "SessionStart", empty.clone(), None),
-        ("claude", "Interrupt", empty.clone(), None),
+        (Provider::Claude, "SessionStart", empty.clone(), None),
+        (Provider::Claude, "Interrupt", empty.clone(), None),
         (
-            "codex",
+            Provider::Codex,
             "UserPromptSubmit",
             empty.clone(),
             Some(("working", None)),
         ),
         (
-            "codex",
+            Provider::Codex,
             "PreToolUse",
             empty.clone(),
             Some(("working", None)),
         ),
         (
-            "codex",
+            Provider::Codex,
             "PostToolUse",
             empty.clone(),
             Some(("working", None)),
         ),
         // Codex runs this hook before its auto-reviewer, so the approval box on screen owns it.
-        ("codex", "PermissionRequest", empty.clone(), None),
-        ("codex", "Stop", empty.clone(), Some(("done", None))),
-        ("codex", "Interrupt", empty.clone(), Some(("done", None))),
-        ("codex", "StopFailure", empty.clone(), None),
-        ("codex", "SessionStart", empty.clone(), None),
+        (Provider::Codex, "PermissionRequest", empty.clone(), None),
+        (Provider::Codex, "Stop", empty.clone(), Some(("done", None))),
         (
-            "agy",
+            Provider::Codex,
+            "Interrupt",
+            empty.clone(),
+            Some(("done", None)),
+        ),
+        (Provider::Codex, "StopFailure", empty.clone(), None),
+        (Provider::Codex, "SessionStart", empty.clone(), None),
+        (
+            Provider::Agy,
             "PreInvocation",
             empty.clone(),
             Some(("working", None)),
         ),
-        ("agy", "PostToolUse", empty.clone(), Some(("working", None))),
-        ("agy", "Stop", empty.clone(), Some(("done", None))),
-        ("agy", "Stop", json!({"error": ""}), Some(("done", None))),
         (
-            "agy",
+            Provider::Agy,
+            "PostToolUse",
+            empty.clone(),
+            Some(("working", None)),
+        ),
+        (Provider::Agy, "Stop", empty.clone(), Some(("done", None))),
+        (
+            Provider::Agy,
+            "Stop",
+            json!({"error": ""}),
+            Some(("done", None)),
+        ),
+        (
+            Provider::Agy,
             "Stop",
             json!({"error": "quota"}),
             Some(("error", Some("quota"))),
         ),
-        ("agy", "PreToolUse", empty.clone(), None),
-        ("gemini", "Stop", empty.clone(), None),
+        (Provider::Agy, "PreToolUse", empty.clone(), None),
     ];
     for (provider, event, payload, expected) in cases {
-        let got = hook_state(provider, event, payload);
+        let got = hook_state(*provider, event, payload);
         let got = got
             .as_ref()
             .map(|report| (report.state, report.detail.as_deref()));
@@ -252,7 +287,7 @@ fn maps_every_hook_event_in_the_state_table() {
 fn a_codex_question_waits_through_its_sleeps_until_the_reply() {
     use serde_json::json;
     let state = |event: &str, payload: serde_json::Value| {
-        hook_state("codex", event, &payload).map(|s| (s.state, s.kind))
+        hook_state(Provider::Codex, event, &payload).map(|s| (s.state, s.kind))
     };
     let ask = json!({"tool_name": "request_user_input_async"});
     assert_eq!(

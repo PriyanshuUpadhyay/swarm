@@ -56,7 +56,7 @@ pub(crate) fn list_agents(
 pub(crate) struct ListingCache {
     /// Each pane's last screen read, by (adapter, pane, provider): the unix second before the
     /// read started, and what it read.
-    screens: std::collections::HashMap<(String, String, Option<String>), (i64, ListingScreen)>,
+    screens: std::collections::HashMap<(String, String, Option<Provider>), (i64, ListingScreen)>,
     /// When each adapter's `list` last failed. It runs again after LIST_RETRY.
     failed_lists: std::collections::HashMap<String, std::time::Instant>,
 }
@@ -72,13 +72,9 @@ const SCREEN_REUSE_S: i64 = 10;
 fn screen_key(
     adapter: &swarm::adapter::Adapter,
     pane: &str,
-    provider: Option<&str>,
-) -> (String, String, Option<String>) {
-    (
-        adapter.name.clone(),
-        pane.to_string(),
-        provider.map(str::to_string),
-    )
+    provider: Option<Provider>,
+) -> (String, String, Option<Provider>) {
+    (adapter.name.clone(), pane.to_string(), provider)
 }
 
 /// The `activity=<unix s>` token on `pane`'s line of a pane list, the last time its window
@@ -155,9 +151,11 @@ pub(crate) fn list_agents_from(
         .iter()
         .map(|row| {
             if Some(&row.id) == chair.as_ref() {
-                chair_provider.clone()
+                chair_provider
             } else {
-                row.provider.clone()
+                row.provider
+                    .as_ref()
+                    .and_then(swarm::providers::StoredProvider::known)
             }
         })
         .collect();
@@ -174,7 +172,7 @@ pub(crate) fn list_agents_from(
                 let (Some(true), Some(pane)) = (alive, row.pane.as_deref()) else {
                     return Err(Box::new((None, false)));
                 };
-                let provider = provider.as_deref();
+                let provider = *provider;
                 let kept = listing
                     .as_deref()
                     .and_then(|list| pane_activity(list, pane))
@@ -212,10 +210,9 @@ pub(crate) fn list_agents_from(
     });
     for ((row, provider), (screen, fresh)) in rows.iter().zip(&providers).zip(&screens) {
         if let (true, Some(pane), Some(screen)) = (*fresh, row.pane.as_deref(), screen) {
-            cache.screens.insert(
-                screen_key(adapter, pane, provider.as_deref()),
-                (now, screen.clone()),
-            );
+            cache
+                .screens
+                .insert(screen_key(adapter, pane, *provider), (now, screen.clone()));
         }
     }
     // All reads must finish in time; a due ring below can run past their deadline.
@@ -244,7 +241,7 @@ pub(crate) fn list_agents_from(
             (Some("working".to_string()), None)
         } else {
             swarm::screen::resolve(
-                provider.as_deref(),
+                provider,
                 row.state.as_deref(),
                 row.state_at,
                 row.state_source.as_deref(),
@@ -254,7 +251,7 @@ pub(crate) fn list_agents_from(
         };
         // Native child activity overlays an idle Pi pane, without persisting over OSC or
         // overriding a prompt, blocked state, error, or dead pane.
-        let (state, write) = if provider.as_deref() == Some("pi")
+        let (state, write) = if provider == Some(Provider::Pi)
             && alive == Some(true)
             && prompt.is_none()
             && state.as_deref() == Some("done")
@@ -335,7 +332,7 @@ pub(crate) fn list_agents_from(
         let state_kind = row
             .state_kind
             .filter(|_| state.as_deref() == Some("blocked"));
-        if provider.as_deref() == Some("claude")
+        if provider == Some(Provider::Claude)
             && let Some(prompt) = &mut prompt
         {
             tag_permission_prompt(root, session_id, &row.id, prompt)?;

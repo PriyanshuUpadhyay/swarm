@@ -1,13 +1,23 @@
 //! Server transcript routes.
 
+#![deny(
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::too_many_lines,
+    clippy::cognitive_complexity
+)]
+
 use super::*;
+use swarm::providers::Provider;
 
 #[path = "subagent.rs"]
 mod subagent;
 
 pub(super) struct Log {
     pub(super) path: PathBuf,
-    pub(super) format: String,
+    pub(super) format: Provider,
 }
 
 pub(super) fn resolve_log(root: &Path, session: &str, agent: &str) -> Result<Log, ApiError> {
@@ -34,7 +44,9 @@ pub(super) fn resolve_log_if_present(
             |row| {
                 Ok((
                     row.get::<_, Option<String>>(0)?,
-                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(1)?
+                        .as_deref()
+                        .and_then(Provider::parse),
                     row.get::<_, Option<String>>(2)?,
                 ))
             },
@@ -50,8 +62,13 @@ pub(super) fn resolve_log_if_present(
             .into_iter()
             .find(|row| row.id == agent)
             .ok_or_else(|| error(StatusCode::NOT_FOUND, "unknown agent"))?;
-        (row.log, row.provider, Some(format!("{session}-{agent}")))
+        (
+            row.log,
+            row.provider.and_then(|name| name.known()),
+            Some(format!("{session}-{agent}")),
+        )
     };
+
     // A chair's log is found by its id as the snapshot finds it. pi has no hook to report a seat's
     // log; `launch` gave it the id `<session>-<agent>` (ADR 0086).
     // ponytail: each read scans the session folders until a log is stored; store the found path
@@ -65,12 +82,12 @@ pub(super) fn resolve_log_if_present(
         {
             return Some(log);
         }
-        (format.as_deref() == Some("pi"))
+        (format == Some(Provider::Pi))
             .then(|| crate::pi_chair_log(pi_id.as_deref()?))
             .flatten()
             .map(|path| path.to_string_lossy().into_owned())
     });
-    path.map(|path| checked_log(Some(path.into()), format.as_deref()))
+    path.map(|path| checked_log(Some(path.into()), format))
         .transpose()
 }
 
@@ -82,11 +99,11 @@ pub(super) fn stored_link_path(row: &swarm::store::ContinuationLog) -> Option<&P
 }
 
 pub(super) fn resolve_link_log(row: &swarm::store::ContinuationLog) -> Result<Log, ApiError> {
-    let format = row.provider.as_deref();
+    let format = row.provider.as_deref().and_then(Provider::parse);
 
     let path = stored_link_path(row).map(Path::to_path_buf).or_else(|| {
         let id = row.native_id.as_deref()?;
-        if format == Some("pi") {
+        if format == Some(Provider::Pi) {
             return crate::pi_chair_log(id);
         }
 
@@ -94,9 +111,9 @@ pub(super) fn resolve_link_log(row: &swarm::store::ContinuationLog) -> Result<Lo
             return None;
         }
         match format {
-            Some("claude") => crate::claude_chair_log(id),
-            Some("codex") => crate::codex_chair_log(id, &row.days),
-            _ => None,
+            Some(Provider::Claude) => crate::claude_chair_log(id),
+            Some(Provider::Codex) => crate::codex_chair_log(id, &row.days),
+            Some(Provider::Pi | Provider::Agy) | None => None,
         }
     });
 
@@ -107,16 +124,11 @@ fn no_transcript_log() -> ApiError {
     error(StatusCode::NOT_FOUND, "no transcript log")
 }
 
-fn checked_log(path: Option<PathBuf>, format: Option<&str>) -> Result<Log, ApiError> {
+fn checked_log(path: Option<PathBuf>, format: Option<Provider>) -> Result<Log, ApiError> {
     let path = path.ok_or_else(no_transcript_log)?;
-    let format = format
-        .filter(|format| swarm::view::transcript::LOG_FORMATS.contains(format))
-        .ok_or_else(|| error(StatusCode::NOT_FOUND, "no transcript format"))?;
+    let format = format.ok_or_else(|| error(StatusCode::NOT_FOUND, "no transcript format"))?;
     if !path.is_file() {
         return Err(error(StatusCode::NOT_FOUND, "transcript log unavailable"));
     }
-    Ok(Log {
-        path,
-        format: format.to_owned(),
-    })
+    Ok(Log { path, format })
 }

@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use swarm::providers::Provider;
 use swarm::screen::agent_prompt;
 
 const IDLE: &str = include_str!("fixtures/screens/codex-idle.txt");
@@ -23,7 +24,7 @@ fn codex_async_question_reads_from_the_log_until_its_reply_or_turn_end() {
     let log = root.join("rollout.jsonl");
     let read = |lines: &[&str]| {
         std::fs::write(&log, lines.join("\n") + "\n").unwrap();
-        agent_prompt(Some("codex"), IDLE, || None, Some(&log))
+        agent_prompt(Some(Provider::Codex), IDLE, || None, Some(&log))
     };
     let found = read(&[CALL]).expect("the open async question is a prompt");
     assert_eq!(found.question, "Sign in now?");
@@ -91,9 +92,9 @@ fn answer_types_the_reply_only_when_the_codex_input_box_shows() {
         swarm::store::create_session(&connection, "lane", &home, None, Some("fake")).unwrap();
     swarm::store::add_agent(&connection, &session, "coder", "code").unwrap();
     swarm::store::set_pane(&connection, &session, "coder", "pane").unwrap();
-    swarm::store::set_provider(&connection, &session, "coder", "codex").unwrap();
+    swarm::store::set_provider(&connection, &session, "coder", Provider::Codex).unwrap();
     swarm::store::set_log(&connection, &session, "coder", &log).unwrap();
-    let id = agent_prompt(Some("codex"), IDLE, || None, Some(&log))
+    let id = agent_prompt(Some(Provider::Codex), IDLE, || None, Some(&log))
         .unwrap()
         .id;
 

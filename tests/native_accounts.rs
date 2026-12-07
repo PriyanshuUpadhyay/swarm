@@ -170,7 +170,7 @@ fn codex_identity_uses_the_protocol_and_active_named_home_without_yelo() {
 #[test]
 fn cached_windows_choose_least_left_and_match_the_shared_account_fixture() {
     use swarm::profiles::{Account, AuthState, apply_usage, empty_accounts, pick_auto};
-    let mut list = empty_accounts("codex");
+    let mut list = empty_accounts(swarm::providers::Provider::Codex);
     list.state = "ready".into();
     list.source = Some("swarm".into());
     list.revision = "opaque".into();

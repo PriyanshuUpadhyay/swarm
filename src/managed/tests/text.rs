@@ -196,7 +196,7 @@
         std::fs::create_dir_all(&dir).unwrap();
         let store = crate::store::open(std::path::Path::new(":memory:")).unwrap();
         let event = crate::guard::EVENTS[0];
-        let group = |provider: &str, file: &std::path::Path| {
+        let group = |provider: crate::providers::Provider, file: &std::path::Path| {
             let command = crate::bus::guard_command(provider, event);
             let wrote = serde_json::json!({"hooks": [{"type": "command", "command": command}]});
             let text = serde_json::json!({"hooks": {event: [wrote]}}).to_string();
@@ -221,8 +221,8 @@
         apply(
             &store,
             &[
-                group("codex", &codex_file).into(),
-                group("claude", &claude_file).into(),
+                group(crate::providers::Provider::Codex, &codex_file).into(),
+                group(crate::providers::Provider::Claude, &claude_file).into(),
             ],
         )
         .unwrap();

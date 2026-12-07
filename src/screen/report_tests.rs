@@ -27,7 +27,7 @@ mod tests {
         // A hook report 9 s old is the authority, whatever the screen shows.
         assert_eq!(
             resolve(
-                Some("claude"),
+                Some(Provider::Claude),
                 Some("working"),
                 Some(now - 9),
                 Some("hook"),
@@ -39,7 +39,7 @@ mod tests {
         // At 10 s the screen wins: Esc after a permission prompt sends no hook.
         assert_eq!(
             resolve(
-                Some("claude"),
+                Some(Provider::Claude),
                 Some("blocked"),
                 Some(now - 10),
                 Some("hook"),
@@ -51,7 +51,7 @@ mod tests {
         // A screen that agrees writes nothing.
         assert_eq!(
             resolve(
-                Some("claude"),
+                Some(Provider::Claude),
                 Some("blocked"),
                 Some(now - 30),
                 Some("hook"),
@@ -62,7 +62,7 @@ mod tests {
         );
         assert_eq!(
             resolve(
-                Some("claude"),
+                Some(Provider::Claude),
                 Some("error"),
                 Some(now - 30),
                 Some("hook"),
@@ -79,7 +79,7 @@ mod tests {
         // A screen source has no authority window.
         assert_eq!(
             resolve(
-                Some("claude"),
+                Some(Provider::Claude),
                 Some("blocked"),
                 Some(now - 1),
                 Some("screen"),
@@ -93,12 +93,17 @@ mod tests {
     #[test]
     fn only_provider_hook_gaps_overturn_a_recent_report() {
         let now = 1_000;
-        for provider in [None, Some("claude"), Some("codex"), Some("agy")] {
+        for provider in [
+            None,
+            Some(Provider::Claude),
+            Some(Provider::Codex),
+            Some(Provider::Agy),
+        ] {
             for screen in [ScreenState::Idle, ScreenState::Error, ScreenState::Blocked] {
                 let gap = screen == ScreenState::Idle
-                    || (provider == Some("codex") && screen == ScreenState::Error)
-                    || (provider == Some("codex") && screen == ScreenState::Blocked)
-                    || (provider == Some("agy") && screen == ScreenState::Blocked);
+                    || (provider == Some(Provider::Codex) && screen == ScreenState::Error)
+                    || (provider == Some(Provider::Codex) && screen == ScreenState::Blocked)
+                    || (provider == Some(Provider::Agy) && screen == ScreenState::Blocked);
                 assert_eq!(screen_gap(provider, screen), gap);
                 assert_eq!(
                     resolve(
@@ -118,7 +123,7 @@ mod tests {
                 );
                 // A gap cannot replace a hook inside its initial authority window, except a
                 // Codex approval box, which no Codex hook reports (ADR 0021).
-                let at_once = provider == Some("codex") && screen == ScreenState::Blocked;
+                let at_once = provider == Some(Provider::Codex) && screen == ScreenState::Blocked;
                 assert_eq!(
                     resolve(
                         provider,
@@ -147,7 +152,7 @@ mod tests {
         // The screen saw the error row; the retry finished with no hook, the row scrolled away.
         assert_eq!(
             resolve(
-                Some("claude"),
+                Some(Provider::Claude),
                 Some("error"),
                 Some(now - 30),
                 Some("screen"),
@@ -159,7 +164,7 @@ mod tests {
         // A failure the provider reported by hook ends at the same idle prompt; it stays.
         assert_eq!(
             resolve(
-                Some("claude"),
+                Some(Provider::Claude),
                 Some("error"),
                 Some(now - 30),
                 Some("hook"),
@@ -171,7 +176,7 @@ mod tests {
         // The error row still showing keeps the screen's failure.
         assert_eq!(
             resolve(
-                Some("claude"),
+                Some(Provider::Claude),
                 Some("error"),
                 Some(now - 30),
                 Some("screen"),
@@ -188,7 +193,7 @@ mod tests {
         let working = Some(ScreenState::Working);
         assert_eq!(
             resolve(
-                Some("claude"),
+                Some(Provider::Claude),
                 Some("working"),
                 Some(now - 60),
                 Some("hook"),
@@ -202,7 +207,7 @@ mod tests {
             for age in [11, 44, 45] {
                 assert_eq!(
                     resolve(
-                        Some("claude"),
+                        Some(Provider::Claude),
                         Some(state),
                         Some(now - age),
                         Some("hook"),
@@ -215,7 +220,7 @@ mod tests {
             }
             assert_eq!(
                 resolve(
-                    Some("claude"),
+                    Some(Provider::Claude),
                     Some(state),
                     Some(now - 46),
                     Some("hook"),
@@ -228,7 +233,7 @@ mod tests {
         }
         assert_eq!(
             resolve(
-                Some("claude"),
+                Some(Provider::Claude),
                 Some("done"),
                 Some(now - 5),
                 Some("hook"),
@@ -244,7 +249,7 @@ mod tests {
         let now = 1_000;
         assert_eq!(
             resolve(
-                Some("claude"),
+                Some(Provider::Claude),
                 Some("working"),
                 Some(now - 45),
                 Some("hook"),
@@ -255,7 +260,7 @@ mod tests {
         );
         assert_eq!(
             resolve(
-                Some("claude"),
+                Some(Provider::Claude),
                 Some("working"),
                 Some(now - 46),
                 Some("hook"),
@@ -266,7 +271,7 @@ mod tests {
         );
         assert_eq!(
             resolve(
-                Some("claude"),
+                Some(Provider::Claude),
                 Some("blocked"),
                 Some(now - 46),
                 Some("screen"),
@@ -277,7 +282,7 @@ mod tests {
         );
         assert_eq!(
             resolve(
-                Some("claude"),
+                Some(Provider::Claude),
                 Some("blocked"),
                 Some(now - 300),
                 Some("hook"),
@@ -288,7 +293,7 @@ mod tests {
         );
         assert_eq!(
             resolve(
-                Some("claude"),
+                Some(Provider::Claude),
                 Some("done"),
                 Some(now - 300),
                 Some("hook"),
@@ -299,7 +304,7 @@ mod tests {
         );
         assert_eq!(
             resolve(
-                Some("claude"),
+                Some(Provider::Claude),
                 Some("working"),
                 Some(now - 300),
                 Some("hook"),

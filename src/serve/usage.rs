@@ -1,10 +1,11 @@
 //! Server usage.
 
 use super::*;
+use swarm::providers::{Provider, StoredProvider};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct UsageRefresh {
-    pub(super) provider: String,
+    pub(super) provider: StoredProvider,
 }
 pub(super) async fn usage_read(State(app): State<App>) -> Result<Json<Value>, ApiError> {
     read_usage(&app, None).await.map(Json)
@@ -14,20 +15,20 @@ pub(super) async fn usage_refresh(
     body: Result<Json<UsageRefresh>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let Json(body) = body.map_err(|e| error(e.status(), &e.body_text()))?;
-    if !["claude", "codex"].contains(&body.provider.as_str()) {
+    let Some(provider @ (Provider::Claude | Provider::Codex)) = body.provider.known() else {
         return Err(error(
             StatusCode::BAD_REQUEST,
             "Usage refresh supports claude or codex",
         ));
-    }
-    enqueue_action(&app, Action::UsageRefresh(body))
+    };
+    enqueue_action(&app, Action::UsageRefresh(provider))
         .await
         .map(Json)
 }
-pub(super) async fn read_usage(app: &App, refresh: Option<&str>) -> Result<Value, ApiError> {
+pub(super) async fn read_usage(app: &App, refresh: Option<Provider>) -> Result<Value, ApiError> {
     let mut args = vec!["usage", "--json"];
     if let Some(provider) = refresh {
-        args = vec!["usage", "--refresh", "--provider", provider, "--json"];
+        args = vec!["usage", "--refresh", "--provider", provider.id(), "--json"];
     }
     let output = run_cli(
         app,
@@ -50,21 +51,21 @@ pub(super) async fn read_usage(app: &App, refresh: Option<&str>) -> Result<Value
     }
     Ok(value)
 }
-pub(super) async fn refresh_usage(app: &App, provider: &str) -> Result<Value, ApiError> {
+pub(super) async fn refresh_usage(app: &App, provider: Provider) -> Result<Value, ApiError> {
     let (remaining, failure) = {
         let mut refresh = app.usage_refresh.lock().unwrap();
         let now = tokio::time::Instant::now();
         let remaining = refresh
-            .get(provider)
+            .get(&provider)
             .map(|(last, _)| Duration::from_secs(300).saturating_sub(now.duration_since(*last)))
             .unwrap_or_default();
         if remaining.is_zero() {
-            refresh.insert(provider.into(), (now, None));
+            refresh.insert(provider, (now, None));
         }
         (
             remaining,
             refresh
-                .get(provider)
+                .get(&provider)
                 .and_then(|(_, failure)| failure.clone()),
         )
     };
@@ -78,7 +79,7 @@ pub(super) async fn refresh_usage(app: &App, provider: &str) -> Result<Value, Ap
         app.usage_refresh
             .lock()
             .unwrap()
-            .get_mut(provider)
+            .get_mut(&provider)
             .unwrap()
             .1 = Some(err.clone());
     }

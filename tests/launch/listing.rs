@@ -1,6 +1,7 @@
 // Agent listing and failed sweep tests.
 
 use super::*;
+use swarm::providers::Provider;
 
 #[test]
 fn all_agent_listings_match_each_sessions_adapter_and_fields() {
@@ -37,7 +38,7 @@ fn all_agent_listings_match_each_sessions_adapter_and_fields() {
             if !pane.is_empty() {
                 swarm::store::set_pane(&connection, &session, id, &pane).unwrap();
             }
-            swarm::store::set_provider(&connection, &session, id, "claude").unwrap();
+            swarm::store::set_provider(&connection, &session, id, Provider::Claude).unwrap();
             swarm::store::set_log(&connection, &session, id, &log).unwrap();
             swarm::store::set_state(
                 &connection,

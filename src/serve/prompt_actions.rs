@@ -1,15 +1,16 @@
 //! Server prompt actions.
 
 use super::*;
+use swarm::providers::Provider;
 
 pub(super) fn action_provider(
     app: &Server,
     session: &str,
     agent: &str,
-) -> Result<Option<String>, ApiError> {
+) -> Result<Option<Provider>, ApiError> {
     let connection = read_connection(&app.root)
         .map_err(|err| error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()))?;
-    let result = if agent == "orchestrator" || agent == "chair" {
+    let result: rusqlite::Result<Option<String>> = if agent == "orchestrator" || agent == "chair" {
         connection.query_row(
             "SELECT chair_provider FROM session WHERE id = ?1",
             [session],
@@ -22,19 +23,21 @@ pub(super) fn action_provider(
             |row| row.get(0),
         )
     };
-    result.map_err(|err| error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()))
+    result
+        .map(|name| name.as_deref().and_then(Provider::parse))
+        .map_err(|err| error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()))
 }
 
 pub(super) fn interrupt_empties_pi(app: &App, body: &ActionTarget) -> Result<bool, ApiError> {
     let (call, agent) = action_target(app, &body.session, &body.agent)?;
     let provider = action_provider(app, &body.session, &agent)?;
-    Ok(queue::can_clear_pi_box(provider.as_deref(), &call.adapter))
+    Ok(queue::can_clear_pi_box(provider, &call.adapter))
 }
 
 pub(super) fn interrupt_clears_box(app: &App, body: &ActionTarget) -> Result<bool, ApiError> {
     let (call, agent) = action_target(app, &body.session, &body.agent)?;
     let provider = action_provider(app, &body.session, &agent)?;
-    Ok(queue::can_pull_back(provider.as_deref(), &call.adapter))
+    Ok(queue::can_pull_back(provider, &call.adapter))
 }
 
 /// How long the CLI takes to redraw its box after a stop.
@@ -109,7 +112,7 @@ pub(super) async fn last_prompt(app: &App, key: &str, log: &Log) -> Result<Strin
 pub(super) async fn pull_back(app: &App, body: ActionTarget) -> Result<Value, ApiError> {
     let (call, agent) = action_target(app, &body.session, &body.agent)?;
     let provider = action_provider(app, &body.session, &agent)?;
-    if queue::can_clear_pi_box(provider.as_deref(), &call.adapter) {
+    if queue::can_clear_pi_box(provider, &call.adapter) {
         // The text is the app's own typed texts; the screen joins pi's lines with spaces.
         let output = run_cli(app, call.args(&["clear-box", &agent, "--dequeue"]), None).await?;
         let (state, held) = cleared_box(&output);
@@ -120,7 +123,7 @@ pub(super) async fn pull_back(app: &App, body: ActionTarget) -> Result<Value, Ap
         };
         return Ok(json!({"ok":true,"outcome":outcome,"text":null,"held":held}));
     }
-    if !queue::can_pull_back(provider.as_deref(), &call.adapter) {
+    if !queue::can_pull_back(provider, &call.adapter) {
         return Err(error(
             StatusCode::CONFLICT,
             "Pull-back needs Claude or pi and a tmux adapter.",

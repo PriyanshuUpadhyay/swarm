@@ -102,7 +102,7 @@ pub(crate) fn account_states(
 /// line, and `running` adds the line that names the runner that starts.
 pub(crate) fn resolve_role(
     role: &str,
-    provider: Option<&str>,
+    only: Option<Provider>,
     account: Option<&str>,
     running: bool,
 ) -> Result<(swarm::config::Runner, serde_json::Value, Probe), String> {
@@ -110,9 +110,7 @@ pub(crate) fn resolve_role(
     let profile = config
         .profile(role)
         .map_err(|error| format!("swarm: {error}"))?;
-    let only = provider
-        .map(|name| Provider::parse(name).ok_or_else(|| format!("swarm: unknown provider {name}")))
-        .transpose()?;
+
     if let Some(only) = only
         && !profile.runners.iter().any(|runner| runner.provider == only)
     {
@@ -177,16 +175,14 @@ pub(crate) fn resolve_role(
 
 /// A provider counts as installed when an executable file of its name is on PATH, because that
 /// binary is what a pane runs.
-pub(crate) fn installed(provider: &str) -> bool {
-    swarm::paths::on_path(provider)
+pub(crate) fn installed(executable: &str) -> bool {
+    swarm::paths::on_path(executable)
 }
 
 pub(crate) fn load_accounts(
-    provider: &str,
+    provider: Provider,
     deadline: std::time::Instant,
 ) -> Result<swarm::profiles::AccountList, Box<dyn std::error::Error>> {
-    let provider =
-        Provider::parse(provider).ok_or_else(|| format!("swarm: unknown provider {provider}"))?;
     swarm::profiles::native::load(provider, deadline)
         .map_err(|error| format!("swarm: {error}").into())
 }

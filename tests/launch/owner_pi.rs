@@ -1,6 +1,7 @@
 // Owner answers to Pi's question and plan dialogs (ADR 0154).
 
 use super::owner::{answer_session, listed_prompt};
+use swarm::providers::Provider;
 
 use super::*;
 
@@ -23,7 +24,7 @@ fn the_owner_answers_a_pi_question_from_the_notice_inbox() {
          cp \"$HOME/done\" \"$HOME/screen\"; printf '\\033]7501;state=done:app=pi\\007' | SWARM_AGENT_ID=seat \"$SWARM_EXE\" status-feed;; esac",
     );
     let connection = swarm::store::open(&home.join(".swarm/swarm.db")).unwrap();
-    swarm::store::set_provider(&connection, &session, "seat", "pi").unwrap();
+    swarm::store::set_provider(&connection, &session, "seat", Provider::Pi).unwrap();
     let screen = include_str!("../fixtures/screens/pi-question-select.txt");
     std::fs::write(home.join("screen"), screen).unwrap();
     report_wait(&home, &session);
@@ -72,7 +73,7 @@ fn the_owner_answers_a_pi_text_question_with_typed_text() {
         .replace("ring = true", ring);
     std::fs::write(&conf, fake).unwrap();
     let connection = swarm::store::open(&home.join(".swarm/swarm.db")).unwrap();
-    swarm::store::set_provider(&connection, &session, "seat", "pi").unwrap();
+    swarm::store::set_provider(&connection, &session, "seat", Provider::Pi).unwrap();
     let screen = include_str!("../fixtures/screens/pi-question-input.txt");
     std::fs::write(home.join("screen"), screen).unwrap();
     let prompt = listed_prompt(&home, &session);
@@ -111,7 +112,7 @@ fn a_pi_plan_is_answered_from_the_card_with_its_whole_text() {
     let home = scratch("pi-plan");
     let session = answer_session(&home, "true");
     let connection = swarm::store::open(&home.join(".swarm/swarm.db")).unwrap();
-    swarm::store::set_provider(&connection, &session, "seat", "pi").unwrap();
+    swarm::store::set_provider(&connection, &session, "seat", Provider::Pi).unwrap();
     report_wait(&home, &session);
     let screen = include_str!("../fixtures/screens/pi-question-plan.txt");
     std::fs::write(home.join("screen"), screen).unwrap();
@@ -205,7 +206,7 @@ fn a_pi_question_taller_than_the_pane_is_answered_from_the_card() {
     let home = scratch("pi-tall-question");
     let session = answer_session(&home, "true");
     let connection = swarm::store::open(&home.join(".swarm/swarm.db")).unwrap();
-    swarm::store::set_provider(&connection, &session, "seat", "pi").unwrap();
+    swarm::store::set_provider(&connection, &session, "seat", Provider::Pi).unwrap();
     report_wait(&home, &session);
     // The question's top and the dialog's upper rule are above the pane's first row.
     let screen = include_str!("../fixtures/screens/pi-question-select.txt");

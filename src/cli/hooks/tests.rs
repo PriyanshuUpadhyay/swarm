@@ -91,18 +91,20 @@ mod cases {
             "SWARM_AGENT_ID" => Some(CODER.to_string()),
             _ => None,
         };
-        let report = |state, log| {
+        let report = |provider, state, log| {
             Some(HookReport {
                 session: session.to_string(),
                 agent: CODER.to_string(),
                 state,
                 log,
+                provider,
                 usage_provider: None,
             })
         };
         assert_eq!(
             hook_report(&claude, waiting, coder).unwrap(),
             report(
+                Provider::Claude,
                 Some(swarm::host::HookState {
                     state: "blocked",
                     detail: None,
@@ -123,6 +125,7 @@ mod cases {
         assert_eq!(
             hook_report(&agy_stop, r#"{"error":"quota"}"#, coder).unwrap(),
             report(
+                Provider::Agy,
                 Some(swarm::host::HookState {
                     state: "error",
                     detail: Some("quota".to_string()),
@@ -273,7 +276,7 @@ mod cases {
     #[test]
     fn a_hook_from_another_cli_than_the_agents_changes_nothing() {
         let (home, connection, session) = stop_fixture("other-cli", Some("{}\n"));
-        swarm::store::set_provider(&connection, &session, CODER, "claude").unwrap();
+        swarm::store::set_provider(&connection, &session, CODER, Provider::Claude).unwrap();
         let stray = home.join("stray.jsonl");
         std::fs::write(&stray, "").unwrap();
         let payload = format!(

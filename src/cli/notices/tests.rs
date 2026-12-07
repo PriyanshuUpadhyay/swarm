@@ -105,7 +105,7 @@ fn the_inbox_lists_a_chat_whose_child_still_works() {
     for (agent, state) in [("orchestrator", "done"), ("reviewer", "working")] {
         swarm::store::add_agent(&connection, &session, agent, agent).unwrap();
         swarm::store::set_pane(&connection, &session, agent, &format!("%{agent}")).unwrap();
-        swarm::store::set_provider(&connection, &session, agent, "claude").unwrap();
+        swarm::store::set_provider(&connection, &session, agent, Provider::Claude).unwrap();
         let now = swarm::usage::now_seconds();
         swarm::store::set_state(&connection, &session, agent, state, "hook", None, None, now)
             .unwrap();

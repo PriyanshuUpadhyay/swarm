@@ -62,7 +62,13 @@ async fn twelve_row_keys_keep_live_state_and_drop_all_children() {
     for number in 0..12 {
         let agent = format!("worker-{number}");
         swarm::store::add_agent(&connection, &fixture.session, &agent, "chat").unwrap();
-        swarm::store::set_provider(&connection, &fixture.session, &agent, "codex").unwrap();
+        swarm::store::set_provider(
+            &connection,
+            &fixture.session,
+            &agent,
+            swarm::providers::Provider::Codex,
+        )
+        .unwrap();
         swarm::store::set_log(&connection, &fixture.session, &agent, &fixture.log).unwrap();
     }
     drop(connection);
@@ -269,7 +275,13 @@ async fn a_working_pi_chair_streams_its_extension_file_and_not_its_screen() {
         "orchestrator",
     )
     .unwrap();
-    swarm::store::set_provider(&connection, &fixture.session, "orchestrator", "pi").unwrap();
+    swarm::store::set_provider(
+        &connection,
+        &fixture.session,
+        "orchestrator",
+        swarm::providers::Provider::Pi,
+    )
+    .unwrap();
     drop(connection);
     let file = swarm::bus::pi_live_file(&fixture.app.root, &fixture.session, "orchestrator");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -359,7 +371,13 @@ async fn a_working_pi_chair_streams_the_display_of_its_live_text() {
         "orchestrator",
     )
     .unwrap();
-    swarm::store::set_provider(&connection, &fixture.session, "orchestrator", "pi").unwrap();
+    swarm::store::set_provider(
+        &connection,
+        &fixture.session,
+        "orchestrator",
+        swarm::providers::Provider::Pi,
+    )
+    .unwrap();
     drop(connection);
     let file = swarm::bus::pi_live_file(&fixture.app.root, &fixture.session, "orchestrator");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();

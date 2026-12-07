@@ -253,7 +253,8 @@ pub(super) fn recorded(
         edit.last = edit.writer == Writer::HooksGuard
             && edit.kind == Kind::JsonArrayItem
             && edit.path.last().is_some_and(|event| {
-                edit.wrote["hooks"][0]["command"] == crate::bus::guard_command("codex", event)
+                edit.wrote["hooks"][0]["command"]
+                    == crate::bus::guard_command(crate::providers::Provider::Codex, event)
             });
         let state = state(&edit, off);
         entries.push(Entry {

@@ -3,6 +3,7 @@
 //! The files of the workspace stay as they are.
 
 use super::*;
+use swarm::providers::Provider;
 
 const UNREADABLE: &str = "The chat's log has a line that is not JSON, so it cannot be branched";
 const UNKNOWN_MESSAGE: &str = "unknown message";
@@ -184,9 +185,9 @@ pub(super) async fn branch_chat(
             )
         })
         .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "database read failed"))?;
-    let provider = match provider.as_deref() {
-        Some(cli @ ("claude" | "pi")) => cli.to_owned(),
-        _ => {
+    let provider = match provider.as_deref().and_then(Provider::parse) {
+        Some(cli @ (Provider::Claude | Provider::Pi)) => cli,
+        Some(Provider::Codex | Provider::Agy) | None => {
             return Err(error(
                 StatusCode::CONFLICT,
                 "Only a Claude or pi chat can branch",
@@ -230,15 +231,16 @@ pub(super) async fn branch_chat(
         let mut launch = vec!["launch", "orchestrator", "chat"];
         if first.as_deref() == Some(row.anchor_source_id.as_str()) {
             run_cli(&app, new.args(&["session", "branch", &session, old]), None).await?;
-            launch.extend(["--provider", &provider]);
+            launch.extend(["--provider", provider.id()]);
         } else {
-            let id = match provider.as_str() {
+            let id = match provider {
                 // pi's status feed finds a chair's file by this name (hooks.rs).
-                "pi" => format!("{session}-orchestrator"),
-                _ => uuid::Uuid::now_v7().to_string(),
+                Provider::Pi => format!("{session}-orchestrator"),
+                Provider::Claude | Provider::Codex | Provider::Agy => {
+                    uuid::Uuid::now_v7().to_string()
+                }
             };
-            cut_file =
-                Some(cut_guarded(log.path.clone(), offset, provider.clone(), id.clone()).await?);
+            cut_file = Some(cut_guarded(log.path.clone(), offset, provider, id.clone()).await?);
             let chair_arg = format!("{provider}:{id}");
             run_cli(
                 &app,
@@ -304,11 +306,11 @@ impl CutFile {
 async fn cut_guarded(
     path: PathBuf,
     offset: usize,
-    provider: String,
+    provider: Provider,
     id: String,
 ) -> Result<CutFile, ApiError> {
     tokio::task::spawn_blocking(move || {
-        write_cut(&path, offset, &provider, &id).map(|file| CutFile(Some(file)))
+        write_cut(&path, offset, provider, &id).map(|file| CutFile(Some(file)))
     })
     .await
     .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "branch task failed"))?
@@ -323,7 +325,12 @@ impl Drop for CutFile {
 }
 
 /// Writes the cut of the log at `path` next to it, as the file the CLI resumes for `id`.
-fn write_cut(path: &Path, offset: usize, provider: &str, id: &str) -> Result<PathBuf, ApiError> {
+fn write_cut(
+    path: &Path,
+    offset: usize,
+    provider: Provider,
+    id: &str,
+) -> Result<PathBuf, ApiError> {
     use std::io::Write;
     let text = std::fs::read_to_string(path)
         .map_err(|_| error(StatusCode::CONFLICT, "The chat's log could not be read"))?;
@@ -331,7 +338,7 @@ fn write_cut(path: &Path, offset: usize, provider: &str, id: &str) -> Result<Pat
     let dir = path
         .parent()
         .ok_or_else(|| refused("The chat's log has no folder"))?;
-    let (cut, name) = if provider == "pi" {
+    let (cut, name) = if provider == Provider::Pi {
         let parent = path.to_string_lossy();
         // pi names a file `<time>_<id>.jsonl`; the branch keeps the time of the chat it came from.
         let time = path

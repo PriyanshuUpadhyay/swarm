@@ -3,6 +3,7 @@
 
 use super::owner::{answer_session, listed_prompt};
 use super::*;
+use swarm::providers::Provider;
 
 const SCREEN_KEYS: [&str; 4] = ["↑", "↓", "Enter", "Esc"];
 
@@ -17,7 +18,7 @@ fn a_question_cut_at_the_top_of_the_pane_gets_a_screen_card_that_presses_keys() 
         .replace("ring = true", ring);
     std::fs::write(&conf, fake).unwrap();
     let connection = swarm::store::open(&home.join(".swarm/swarm.db")).unwrap();
-    swarm::store::set_provider(&connection, &session, "seat", "claude").unwrap();
+    swarm::store::set_provider(&connection, &session, "seat", Provider::Claude).unwrap();
     // The question's top is above the screen, and no log names it. Claude's hook reported the
     // wait.
     let screen = include_str!("../fixtures/screens/claude-question-top-offscreen.txt");
@@ -86,7 +87,7 @@ fn an_idle_agent_whose_input_box_is_gone_shows_its_picker_as_a_screen_card() {
     let home = scratch("screen-picker");
     let session = answer_session(&home, "true");
     let connection = swarm::store::open(&home.join(".swarm/swarm.db")).unwrap();
-    swarm::store::set_provider(&connection, &session, "seat", "claude").unwrap();
+    swarm::store::set_provider(&connection, &session, "seat", Provider::Claude).unwrap();
     std::fs::write(
         home.join("screen"),
         include_str!("../fixtures/screens/claude-idle.txt"),

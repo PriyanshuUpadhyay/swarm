@@ -404,7 +404,13 @@ mod tests {
             ),
         )
         .unwrap();
-        update_usage(&connection, SESSION, CODER, "claude").unwrap();
+        update_usage(
+            &connection,
+            SESSION,
+            CODER,
+            crate::providers::Provider::Claude,
+        )
+        .unwrap();
         assert_eq!(agents(&connection, SESSION).unwrap()[0].tokens, Some(64));
         let mut file = std::fs::OpenOptions::new()
             .append(true)
@@ -417,8 +423,20 @@ mod tests {
             assistant_usage("stub", "<synthetic>")
         )
         .unwrap();
-        update_usage(&connection, SESSION, CODER, "claude").unwrap();
-        update_usage(&connection, SESSION, CODER, "claude").unwrap();
+        update_usage(
+            &connection,
+            SESSION,
+            CODER,
+            crate::providers::Provider::Claude,
+        )
+        .unwrap();
+        update_usage(
+            &connection,
+            SESSION,
+            CODER,
+            crate::providers::Provider::Claude,
+        )
+        .unwrap();
         let agent = &agents(&connection, SESSION).unwrap()[0];
         assert_eq!(agent.tokens, Some(128));
         assert_eq!(agent.model.as_deref(), Some("claude-first"));

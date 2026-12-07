@@ -42,13 +42,13 @@ fn tmux_adapter(adapter: &str) -> bool {
     matches!(adapter, "tmux" | "tmux-swarm")
 }
 
-pub fn can_pull_back(provider: Option<&str>, adapter: &str) -> bool {
-    provider == Some("claude") && tmux_adapter(adapter)
+pub fn can_pull_back(provider: Option<crate::providers::Provider>, adapter: &str) -> bool {
+    provider == Some(crate::providers::Provider::Claude) && tmux_adapter(adapter)
 }
 
 /// pi's queue comes back with `swarm clear-box`, which reads pi's box on the screen.
-pub fn can_clear_pi_box(provider: Option<&str>, adapter: &str) -> bool {
-    provider == Some("pi") && tmux_adapter(adapter)
+pub fn can_clear_pi_box(provider: Option<crate::providers::Provider>, adapter: &str) -> bool {
+    provider == Some(crate::providers::Provider::Pi) && tmux_adapter(adapter)
 }
 
 #[derive(Debug, PartialEq, Eq)]

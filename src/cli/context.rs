@@ -180,23 +180,28 @@ pub(crate) fn valid_chair_id(id: &str) -> bool {
 
 pub(crate) fn parse_chair(value: &str) -> Result<Option<(&str, &str)>, String> {
     let (provider, id) = value.split_once(':').ok_or_else(|| USAGE.to_string())?;
-    if !matches!(provider, "claude" | "codex" | "pi") {
-        return Err(USAGE.to_string());
+    let provider = Provider::parse(provider)
+        .filter(|provider| session_env(*provider).is_some())
+        .ok_or_else(|| USAGE.to_string())?;
+    Ok(valid_chair_id(id).then_some((provider.id(), id)))
+}
+
+fn session_env(provider: Provider) -> Option<&'static str> {
+    match provider {
+        Provider::Claude => Some("CLAUDE_CODE_SESSION_ID"),
+        Provider::Codex => Some("CODEX_THREAD_ID"),
+        Provider::Pi => Some("PI_SESSION_ID"),
+        Provider::Agy => None,
     }
-    Ok(valid_chair_id(id).then_some((provider, id)))
 }
 
 pub(crate) fn env_chair() -> Option<(String, String)> {
-    for (provider, variable) in [
-        ("claude", "CLAUDE_CODE_SESSION_ID"),
-        ("codex", "CODEX_THREAD_ID"),
-        ("pi", "PI_SESSION_ID"),
-    ] {
-        if let Ok(id) = env::var(variable) {
-            return valid_chair_id(&id).then(|| (provider.to_string(), id));
-        }
-    }
-    None
+    let (provider, id) = Provider::ALL.into_iter().find_map(|provider| {
+        env::var(session_env(provider)?)
+            .ok()
+            .map(|id| (provider, id))
+    })?;
+    valid_chair_id(&id).then(|| (provider.to_string(), id))
 }
 
 pub(crate) fn default_codex_home_with_env(

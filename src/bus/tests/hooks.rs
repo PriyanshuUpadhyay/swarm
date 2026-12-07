@@ -273,7 +273,7 @@ mod tests {
         // The owner's own timeout for swarm's command stays; nothing is added beside it.
         let owned = r#"{"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "swarm guard claude PreToolUse", "timeout": 30}]}]}}"#;
         std::fs::write(&path, owned).unwrap();
-        let plan = guard_hooks_plan(&path, "claude").unwrap();
+        let plan = guard_hooks_plan(&path, Provider::Claude).unwrap();
         assert_eq!((plan.after == plan.before, plan.conflicts.len()), (true, 0));
         // A handler the CLI would time out before the runner answers is a conflict with its fix.
         for short in [r#", "timeout": 3"#, ""] {
@@ -281,7 +281,7 @@ mod tests {
                 r#"{{"hooks": {{"PreToolUse": [{{"hooks": [{{"type": "command", "command": "swarm guard claude PreToolUse"{short}}}]}}]}}}}"#
             );
             std::fs::write(&path, text).unwrap();
-            let plan = guard_hooks_plan(&path, "claude").unwrap();
+            let plan = guard_hooks_plan(&path, Provider::Claude).unwrap();
             assert_eq!(plan.conflicts.len(), 1, "{short}");
             assert!(
                 plan.conflicts[0]
@@ -291,7 +291,7 @@ mod tests {
         }
         for bad in [r#"{"hooks": []}"#, r#"{"hooks": {"PreToolUse": {}}}"#] {
             std::fs::write(&path, bad).unwrap();
-            assert!(guard_hooks_plan(&path, "claude").is_err(), "{bad}");
+            assert!(guard_hooks_plan(&path, Provider::Claude).is_err(), "{bad}");
         }
         std::fs::remove_dir_all(&root).unwrap();
     }

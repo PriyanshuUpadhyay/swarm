@@ -57,7 +57,7 @@ pub(crate) fn register_spawned_pane(
     session_id: &str,
     agent_id: &str,
     role: &str,
-    provider: Option<&str>,
+    provider: Option<Provider>,
     vars: &[(&str, &str)],
     launch: Option<swarm::store::LaunchMetadata<'_>>,
     line: impl FnOnce() -> Result<Option<String>, Box<dyn std::error::Error>>,
@@ -107,18 +107,14 @@ pub(crate) fn register_spawned_pane(
 }
 
 pub(crate) fn list_models(
-    provider: &str,
+    provider: Provider,
 ) -> Result<swarm::providers::ModelList, Box<dyn std::error::Error>> {
-    let models = Provider::parse(provider)
-        .ok_or_else(|| format!("swarm: unsupported model provider {provider}"))?
-        .models(|cli, args| tool_stdout(cli, args).map_err(|error| error.to_string()))?;
+    let models =
+        provider.models(|cli, args| tool_stdout(cli, args).map_err(|error| error.to_string()))?;
     if models.is_empty() {
         return Err(format!("swarm: {provider} returned no models").into());
     }
-    Ok(swarm::providers::ModelList {
-        provider: provider.into(),
-        models,
-    })
+    Ok(swarm::providers::ModelList { provider, models })
 }
 
 /// Where `launch` may pre-trust Codex and AGY for `cwd`; see `swarm::bus::trust_target`.
@@ -224,7 +220,7 @@ pub(crate) fn spawn_agent(
                 }))
         {
             let current_account = account.as_ref().map(|account| account.name.as_str());
-            let other_accounts = load_accounts(provider.id(), account_deadline)
+            let other_accounts = load_accounts(provider, account_deadline)
                 .map(|list| {
                     list.accounts
                         .into_iter()
@@ -235,7 +231,7 @@ pub(crate) fn spawn_agent(
                 .unwrap_or_default();
             let models = models.into_iter().map(|model| model.id).collect::<Vec<_>>();
             return Err(swarm::bus::model_refusal(
-                provider.id(),
+                provider,
                 model,
                 current_account,
                 &other_accounts,
@@ -333,7 +329,7 @@ pub(crate) fn spawn_agent(
         &session_id,
         agent_id,
         role,
-        Some(provider.id()),
+        Some(provider),
         &vars,
         Some(launch),
         line,

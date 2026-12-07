@@ -1,5 +1,7 @@
 //! CLI read screen.
 
+use swarm::providers::Provider;
+
 /// A pane's state, detail, question and queue, read from the screen (ADR 0021, ADR 0130).
 pub(crate) type ScreenRead = (
     swarm::screen::ScreenState,
@@ -20,7 +22,7 @@ const SCREEN_READ: std::time::Duration =
 pub(crate) fn read_screen(
     adapter: &swarm::adapter::Adapter,
     pane: &str,
-    provider: Option<&str>,
+    provider: Option<Provider>,
     log: Option<&str>,
     state: Option<&str>,
 ) -> Option<ScreenRead> {
@@ -30,7 +32,7 @@ pub(crate) fn read_screen(
 pub(crate) fn read_listing_screen(
     adapter: &swarm::adapter::Adapter,
     pane: &str,
-    provider: Option<&str>,
+    provider: Option<Provider>,
     log: Option<&str>,
     state: Option<&str>,
 ) -> Option<ListingScreen> {
@@ -40,7 +42,7 @@ pub(crate) fn read_listing_screen(
 fn read_screen_inner(
     adapter: &swarm::adapter::Adapter,
     pane: &str,
-    provider: Option<&str>,
+    provider: Option<Provider>,
     log: Option<&str>,
     state: Option<&str>,
     read_limit: bool,
@@ -53,7 +55,9 @@ fn read_screen_inner(
     let prompt = owner_prompt(provider, state, &output, capture, log);
     let read = prompt.as_ref().is_some_and(|prompt| !prompt.screen);
     let (state, detail) = match seen {
-        _ if provider == Some("claude") && read => (swarm::screen::ScreenState::Blocked, None),
+        _ if provider == Some(Provider::Claude) && read => {
+            (swarm::screen::ScreenState::Blocked, None)
+        }
         Some(found) => found,
         // A screen card shows that the agent waits on the owner, also on a screen whose state
         // the reader does not know.
@@ -77,7 +81,7 @@ fn read_screen_inner(
 /// waits on the owner (ADR 0159). The listing, the HUD inbox, and `swarm answer` all use this, so
 /// an answer proves it saw the same card.
 pub(crate) fn owner_prompt(
-    provider: Option<&str>,
+    provider: Option<Provider>,
     state: Option<&str>,
     screen: &str,
     capture: impl Fn() -> Option<String>,

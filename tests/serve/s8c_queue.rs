@@ -1,5 +1,6 @@
 include!("legacy_body.rs");
 use super::*;
+use swarm::providers::Provider;
 
 // S8C-QUEUE-V2 T1. A real coordinator reads a private pi screen. The
 // readiness deadline is test configuration; assertions do not measure time.
@@ -55,7 +56,7 @@ fn s8c_snapshot_queue_has_served_labels_and_clears_after_a_version_notice() {
     );
     fs::write(home.join("screen"), two).unwrap();
     let connection = swarm::store::open(&home.join(".swarm/swarm.db")).unwrap();
-    swarm::store::set_provider(&connection, &server.session, "orchestrator", "pi").unwrap();
+    swarm::store::set_provider(&connection, &server.session, "orchestrator", Provider::Pi).unwrap();
     drop(connection);
     let initial = ready_queue(
         &server,

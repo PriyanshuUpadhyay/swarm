@@ -1,25 +1,36 @@
 //! Read the text a running turn shows on screen (ADR 0131).
 
+#![deny(
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::too_many_lines,
+    clippy::cognitive_complexity
+)]
+
+use crate::providers::Provider;
+
 /// The last block of the running turn that `provider`'s CLI draws above its input box, without
 /// its block mark, or None when the block is a tool call, when nothing is drawn yet, when the
 /// screen still shows an ended turn, or when swarm cannot read that CLI. A preview only: the log
 /// stays the record of the turn. AGY draws its answer only at the end of a turn, so its one
 /// spinner row is its preview. pi marks no block, so its text comes from its extension, not here.
-pub fn turn_text(provider: &str, rows: &str) -> Option<String> {
+pub fn turn_text(provider: Provider, rows: &str) -> Option<String> {
     let lines: Vec<&str> = rows.lines().collect();
     // The input box and the echo of a sent message start with the same mark.
     let (bottom, echo, mark) = match provider {
-        "claude" => (
+        Provider::Claude => (
             lines.iter().rposition(|line| line.starts_with('❯'))?,
             '❯',
             "⏺",
         ),
-        "codex" => (
+        Provider::Codex => (
             lines.iter().rposition(|line| line.starts_with('›'))?,
             '›',
             "•",
         ),
-        "agy" => {
+        Provider::Agy => {
             let line = lines.iter().rev().find(|line| {
                 line.chars()
                     .next()
@@ -28,7 +39,7 @@ pub fn turn_text(provider: &str, rows: &str) -> Option<String> {
             let text = line.chars().skip(1).collect::<String>();
             return Some(text.trim().to_string()).filter(|text| !text.is_empty());
         }
-        _ => return None,
+        Provider::Pi => return None,
     };
     // A sent message shows in the box before the CLI echoes it, so the screen still holds the
     // ended turn and the row that closed it.
@@ -86,14 +97,16 @@ pub fn turn_text(provider: &str, rows: &str) -> Option<String> {
 /// `✻ Sautéed for 1s · done 1:34 AM` (its running row has `…`), and Codex's
 /// `Worked for 37s • 12:31 AM`, which Codex 0.162 draws at the end of each live turn (codex-rs
 /// `chatwidget/completion.rs`).
-pub(super) fn ended(provider: &str, line: &str) -> bool {
+pub(super) fn ended(provider: Provider, line: &str) -> bool {
     match provider {
-        "claude" => {
+        Provider::Claude => {
             line.starts_with(super::classify::CLAUDE_SPINNERS)
                 && line.contains(" for ")
                 && !line.contains('…')
         }
-        _ => line.trim_start().starts_with("Worked for "),
+        Provider::Codex | Provider::Agy | Provider::Pi => {
+            line.trim_start().starts_with("Worked for ")
+        }
     }
 }
 

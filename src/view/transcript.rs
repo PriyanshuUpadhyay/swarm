@@ -314,8 +314,6 @@ pub fn record_text(event: &Value) -> String {
         .and_then(|value| serde_json::to_string_pretty(&value))
         .unwrap_or_else(|_| raw.into())
 }
-/// The log formats the transcript tool reads, by provider id.
-pub const LOG_FORMATS: [&str; 4] = ["claude", "codex", "agy", "pi"];
 
 pub fn is_active(rows: &[Row]) -> bool {
     rows.iter()

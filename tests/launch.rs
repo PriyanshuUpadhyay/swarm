@@ -1,6 +1,7 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use swarm::providers::Provider;
 
 #[path = "launch/account_resume.rs"]
 mod account_resume;
@@ -76,7 +77,13 @@ fn seat_session(home: &Path, provider: &str, ring: &str) -> (String, rusqlite::C
     }
     conf(ring);
     let connection = swarm::store::open(&home.join(".swarm/swarm.db")).unwrap();
-    swarm::store::set_provider(&connection, &session, "seat", provider).unwrap();
+    swarm::store::set_provider(
+        &connection,
+        &session,
+        "seat",
+        Provider::parse(provider).unwrap(),
+    )
+    .unwrap();
     (session, connection)
 }
 

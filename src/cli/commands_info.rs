@@ -207,7 +207,9 @@ pub(crate) fn commands_info(args: &[String]) -> Result<Option<()>, Box<dyn std::
     {
         let provider = match rest {
             [] => None,
-            [flag, provider] if flag == "--provider" => Some(provider.as_str()),
+            [flag, name] if flag == "--provider" => Some(
+                Provider::parse(name).ok_or_else(|| format!("swarm: unknown provider {name}"))?,
+            ),
             _ => return Err(USAGE.into()),
         };
         let (_, resolved, _) = resolve_role(role, provider, None, false)?;
@@ -305,6 +307,8 @@ pub(crate) fn commands_info(args: &[String]) -> Result<Option<()>, Box<dyn std::
         && provider_flag == "--provider"
         && json == "--json"
     {
+        let provider = Provider::parse(provider)
+            .ok_or_else(|| format!("swarm: unsupported model provider {provider}"))?;
         return print_json(&list_models(provider)?).map(Some);
     }
     if let [cmd, sub, rest @ ..] = args

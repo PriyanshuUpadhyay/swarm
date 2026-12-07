@@ -89,7 +89,7 @@ pub(super) enum Action {
     Choices(choices::ChoiceWrite),
     RefreshView,
     Lifecycle(LifecycleAction),
-    UsageRefresh(UsageRefresh),
+    UsageRefresh(swarm::providers::Provider),
     Hud(HudWrite),
     Setup(SetupWrite),
     Owner(OwnerWrite),

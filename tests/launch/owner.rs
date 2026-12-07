@@ -1,6 +1,7 @@
 // Owner answers, keys, and prompt state tests.
 
 use super::*;
+use swarm::providers::Provider;
 
 /// A session with a chair and one child on a fake adapter whose screen is `$HOME/screen` and
 /// whose `key` verb appends to `$HOME/keys`. Its history is the same screen. `key_then` runs after each key, to change the screen.
@@ -200,7 +201,7 @@ fn a_folder_trust_screen_that_nothing_closes_above_gets_a_screen_card() {
     let home = scratch("answer-trust");
     let session = answer_session(&home, "true");
     let connection = swarm::store::open(&home.join(".swarm/swarm.db")).unwrap();
-    swarm::store::set_provider(&connection, &session, "seat", "codex").unwrap();
+    swarm::store::set_provider(&connection, &session, "seat", Provider::Codex).unwrap();
     std::fs::write(home.join("screen"), FOLDER_TRUST).unwrap();
     // No row above proves where the question starts, so it is not read as choices.
     let prompt = listed_prompt(&home, &session);

@@ -1,5 +1,6 @@
 // Tests for state context.
 use super::*;
+use swarm::providers::Provider;
 
 #[test]
 fn a_claude_permission_request_shows_the_coder_waiting() {
@@ -293,7 +294,7 @@ fn a_pane_status_feed_looks_for_no_pi_log_for_another_cli() {
         .to_string();
     let connection = swarm::store::open(&home.join(".swarm/swarm.db")).unwrap();
     swarm::store::add_agent(&connection, &session, "coder", "coder").unwrap();
-    swarm::store::set_provider(&connection, &session, "coder", "claude").unwrap();
+    swarm::store::set_provider(&connection, &session, "coder", Provider::Claude).unwrap();
     // A Claude pane under `swarm pty` sends OSC 7501 too, but a pi log with its id is not its log.
     let pi = home.join("pi");
     let folder = pi.join("sessions/--tmp-proj--");

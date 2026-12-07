@@ -91,7 +91,7 @@ mod cases {
             swarm::store::create_session(&connection, "lane", &root, None, Some("kept")).unwrap();
         swarm::store::add_agent(&connection, &session, CODER, "code").unwrap();
         swarm::store::set_pane(&connection, &session, CODER, "%1").unwrap();
-        swarm::store::set_provider(&connection, &session, CODER, "claude").unwrap();
+        swarm::store::set_provider(&connection, &session, CODER, Provider::Claude).unwrap();
         let mut cache = ListingCache::default();
         let mut list_with = |line: String| {
             std::fs::write(&list, line).unwrap();
@@ -349,7 +349,7 @@ mod cases {
             &session,
             CODER,
             "code.complex",
-            Some("codex"),
+            Some(Provider::Codex),
             &[],
             Some(swarm::store::LaunchMetadata {
                 runner: &runner,

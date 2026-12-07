@@ -24,14 +24,14 @@ pub(crate) fn chair_idle(
     };
     Ok(screen.is_some_and(|screen| {
         swarm::screen::agent_prompt(
-            provider.as_deref(),
+            provider,
             &screen,
             capture,
             log.as_deref().map(std::path::Path::new),
         )
         .is_none()
             && matches!(
-                swarm::screen::read_pane(provider.as_deref(), &screen),
+                swarm::screen::read_pane(provider, &screen),
                 Some((swarm::screen::ScreenState::Idle, _))
             )
     }))

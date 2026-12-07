@@ -1,6 +1,17 @@
 //! The screen card: an agent's question that Swarm cannot read as choices, answered with keys
 //! from the chat (ADR 0159).
 
+#![deny(
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::too_many_lines,
+    clippy::cognitive_complexity
+)]
+
+use crate::providers::Provider;
+
 use super::Prompt;
 use super::prompt::prompt_id;
 
@@ -16,8 +27,8 @@ const SCREEN_ROWS: usize = 200;
 /// Its `state` is `blocked`, or idle with a picker such as `/model` open. For a CLI whose input
 /// box Swarm reads, that box must also be gone from its visible `screen`, because a dialog or a
 /// picker draws in its place; so a dialog that closed leaves no card.
-pub fn waits_on_owner(provider: Option<&str>, state: Option<&str>, screen: &str) -> bool {
-    let reads_box = provider.filter(|provider| super::reads_composer(provider));
+pub fn waits_on_owner(provider: Option<Provider>, state: Option<&str>, screen: &str) -> bool {
+    let reads_box = provider.filter(|provider| super::reads_composer(*provider));
     match (state, reads_box) {
         (Some("blocked" | "done"), Some(provider)) => {
             !screen.trim().is_empty() && !input_box_shown(provider, screen)
@@ -29,10 +40,12 @@ pub fn waits_on_owner(provider: Option<&str>, state: Option<&str>, screen: &str)
 
 /// A question's own rows can look like an input box, such as Codex's `› 1. Trust` row, so a
 /// screen with a question on it shows no box.
-fn input_box_shown(provider: &str, screen: &str) -> bool {
+fn input_box_shown(provider: Provider, screen: &str) -> bool {
     match provider {
-        "codex" => super::codex_input_ready(screen),
-        _ => super::prompt(screen).is_none() && super::composer(provider, screen).is_some(),
+        Provider::Codex => super::codex_input_ready(screen),
+        Provider::Claude | Provider::Agy | Provider::Pi => {
+            super::prompt(screen).is_none() && super::composer(provider, screen).is_some()
+        }
     }
 }
 

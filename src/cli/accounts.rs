@@ -381,7 +381,7 @@ mod tests {
 
     #[test]
     fn the_account_menu_lists_each_account_and_reads_a_number_a_name_or_enter() {
-        let mut list = swarm::profiles::empty_accounts("claude");
+        let mut list = swarm::profiles::empty_accounts(Provider::Claude);
         for (name, pct, auth) in [
             ("work", Some(87), swarm::profiles::AuthState::SignedIn),
             ("personal", None, swarm::profiles::AuthState::SignedOut),

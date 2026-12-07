@@ -1,5 +1,16 @@
 //! Classify provider screen rows and read pane status.
 
+#![deny(
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::too_many_lines,
+    clippy::cognitive_complexity
+)]
+
+use crate::providers::Provider;
+
 use super::{ROWS, ScreenState, pi_composer, prompt};
 
 pub(super) const CLAUDE_SPINNERS: &[char] = &['*', '·', '✢', '✳', '✶', '✻', '✽'];
@@ -43,7 +54,7 @@ fn approval(block: Option<usize>, lines: &[&str], idle: impl Fn(usize) -> bool) 
 
 /// The state the bottom rows of a pane show, or None when they show no prompt that needs the
 /// user, no turn in progress, and no idle input prompt.
-pub fn screen_state(provider: &str, rows: &str) -> Option<ScreenState> {
+pub fn screen_state(provider: Provider, rows: &str) -> Option<ScreenState> {
     // A folder trust or a question waits on the user as an approval does.
     if prompt(rows).is_some() {
         return Some(ScreenState::Blocked);
@@ -54,7 +65,7 @@ pub fn screen_state(provider: &str, rows: &str) -> Option<ScreenState> {
     let has = |needles: &[&str]| needles.iter().any(|needle| lower.contains(needle));
     let first = |line: &&str| line.trim_start().chars().next();
     match provider {
-        "claude" => {
+        Provider::Claude => {
             // The input line sits right under the prompt box's top rule.
             let idle_at = |index: usize| {
                 index > 0
@@ -74,14 +85,14 @@ pub fn screen_state(provider: &str, rows: &str) -> Option<ScreenState> {
                 return Some(ScreenState::Working);
             }
             (0..lines.len()).any(idle_at).then(|| {
-                if writing(rows, '❯', "claude") {
+                if writing(rows, '❯', Provider::Claude) {
                     ScreenState::Working
                 } else {
                     ScreenState::Idle
                 }
             })
         }
-        "codex" => {
+        Provider::Codex => {
             let questions = ["would you like to", "to submit answer"];
             // A request for input has its footer on the question row itself.
             let footers = ["press enter to confirm", "to submit answer"];
@@ -106,13 +117,13 @@ pub fn screen_state(provider: &str, rows: &str) -> Option<ScreenState> {
             }
             Some(if codex_failure(lines).is_some() {
                 ScreenState::Error
-            } else if writing(rows, '›', "codex") {
+            } else if writing(rows, '›', Provider::Codex) {
                 ScreenState::Working
             } else {
                 ScreenState::Idle
             })
         }
-        "agy" => {
+        Provider::Agy => {
             if has(&["requesting permission for:"])
                 && has(&["do you want to proceed?", "tab amend", "edit command"])
             {
@@ -132,7 +143,7 @@ pub fn screen_state(provider: &str, rows: &str) -> Option<ScreenState> {
             // an approval counts as idle; add a prompt pattern from a real capture.
             (!lower.trim().is_empty()).then_some(ScreenState::Idle)
         }
-        "pi" => {
+        Provider::Pi => {
             if super::pi_prompt::pi_dialog(rows) {
                 return Some(ScreenState::Blocked);
             }
@@ -149,17 +160,16 @@ pub fn screen_state(provider: &str, rows: &str) -> Option<ScreenState> {
                 ScreenState::Idle
             })
         }
-        _ => None,
     }
 }
 
 /// The message of a failed turn that the bottom rows show, for the state's detail.
-pub fn failure_detail(provider: &str, rows: &str) -> Option<String> {
+pub fn failure_detail(provider: Provider, rows: &str) -> Option<String> {
     let lines: Vec<&str> = rows.trim_end().lines().collect();
     let lines = &lines[lines.len().saturating_sub(ROWS)..];
     match provider {
-        "codex" => codex_failure(lines),
-        _ => None,
+        Provider::Codex => codex_failure(lines),
+        Provider::Claude | Provider::Agy | Provider::Pi => None,
     }
 }
 
@@ -169,7 +179,7 @@ pub fn failure_detail(provider: &str, rows: &str) -> Option<String> {
 /// is a turn still running. Reads the whole screen, because the echo is above the bottom rows.
 /// ponytail: a CLI version with no end row reads as working once the hook report goes stale;
 /// check the end rows again on a Claude or Codex upgrade.
-fn writing(rows: &str, mark: char, provider: &str) -> bool {
+fn writing(rows: &str, mark: char, provider: Provider) -> bool {
     let lines: Vec<&str> = rows.trim_end().lines().collect();
     let Some(input) = lines
         .iter()
@@ -212,7 +222,10 @@ fn codex_failure(lines: &[&str]) -> Option<String> {
 }
 
 /// What one screen read shows, with a failure's message.
-pub fn read_pane(provider: Option<&str>, screen: &str) -> Option<(ScreenState, Option<String>)> {
+pub fn read_pane(
+    provider: Option<Provider>,
+    screen: &str,
+) -> Option<(ScreenState, Option<String>)> {
     let provider = provider?;
     let state = screen_state(provider, screen)?;
     Some((state, failure_detail(provider, screen)))

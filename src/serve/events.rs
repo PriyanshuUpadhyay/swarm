@@ -214,7 +214,12 @@ pub(super) async fn subscribe(
                     rendering_rows: false,
                     rows_version: 0,
                     rows_changed: watch::channel(()).0,
-                    rows: seed.or_else(|| Some(LiveRows::empty(entry.from, log.format == "codex"))),
+                    rows: seed.or_else(|| {
+                        Some(LiveRows::empty(
+                            entry.from,
+                            log.format == swarm::providers::Provider::Codex,
+                        ))
+                    }),
                 },
             );
             let source = sources.remove(&entry.key).unwrap();

@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use swarm::providers::Provider;
 use swarm::screen::{agent_prompt, whole_prompt};
 
 const TALL: &str = include_str!("fixtures/screens/claude-question-top-offscreen.txt");
@@ -19,7 +20,14 @@ fn tall_question_uses_only_a_matching_open_log_question() {
     let log = root.join("question.jsonl");
     std::fs::write(&log, LOG).unwrap();
     assert_eq!(whole_prompt(TALL, || Some(TALL.into())), None);
-    let read = || agent_prompt(Some("claude"), TALL, || Some(TALL.into()), Some(&log));
+    let read = || {
+        agent_prompt(
+            Some(Provider::Claude),
+            TALL,
+            || Some(TALL.into()),
+            Some(&log),
+        )
+    };
     let found = read().expect("the open log question fills the missing screen rows");
     assert_eq!(found.question, QUESTION);
     assert_eq!(found.choices.len(), 6);
@@ -48,8 +56,14 @@ fn tall_question_uses_only_a_matching_open_log_question() {
     assert!(!found.cut);
     assert_eq!(found.cursor, 0);
     assert_eq!(found.keys(1), Some(vec!["2".into()]));
-    assert_eq!(agent_prompt(Some("codex"), TALL, || None, Some(&log)), None);
-    assert_eq!(agent_prompt(Some("claude"), TALL, || None, None), None);
+    assert_eq!(
+        agent_prompt(Some(Provider::Codex), TALL, || None, Some(&log)),
+        None
+    );
+    assert_eq!(
+        agent_prompt(Some(Provider::Claude), TALL, || None, None),
+        None
+    );
 
     std::fs::write(
         &log,
@@ -77,7 +91,7 @@ fn fallback_keeps_empty_descriptions_plain_and_preserves_description_lines() {
     options[1]["description"] = "".into();
     options[2]["description"] = " \tFix all findings.\nRun the full retest.\n".into();
     std::fs::write(&log, format!("{record}\n")).unwrap();
-    let read = || agent_prompt(Some("claude"), TALL, || None, Some(&log)).unwrap();
+    let read = || agent_prompt(Some(Provider::Claude), TALL, || None, Some(&log)).unwrap();
     let found = read();
     assert_eq!(found.choices[0], "Release on the planned date");
     assert_eq!(
@@ -109,7 +123,7 @@ fn fallback_keeps_unusable_descriptions_plain() {
     let root = scratch();
     let log = root.join("question.jsonl");
     std::fs::write(&log, LOG).unwrap();
-    let read = || agent_prompt(Some("claude"), TALL, || None, Some(&log));
+    let read = || agent_prompt(Some(Provider::Claude), TALL, || None, Some(&log));
     let original = read().unwrap();
     let mut expected = serde_json::to_value(&original).unwrap();
     expected["details"][0] = "".into();
@@ -150,7 +164,7 @@ fn fallback_rejects_missing_question_and_non_string_label() {
     for record in [missing, bad_label] {
         std::fs::write(&log, format!("{record}\n")).unwrap();
         assert_eq!(
-            agent_prompt(Some("claude"), TALL, || None, Some(&log)),
+            agent_prompt(Some(Provider::Claude), TALL, || None, Some(&log)),
             None,
             "{record}"
         );
@@ -181,7 +195,12 @@ fn two_question_screen_keeps_the_existing_prompt() {
         ]
     );
     assert_eq!(
-        agent_prompt(Some("claude"), TWO, || None, Some(Path::new("missing-log"))),
+        agent_prompt(
+            Some(Provider::Claude),
+            TWO,
+            || None,
+            Some(Path::new("missing-log"))
+        ),
         Some(before)
     );
 }
@@ -191,7 +210,7 @@ fn fallback_requires_the_live_numbered_tail_and_preserves_cursor_and_hash() {
     let root = scratch();
     let log = root.join("question.jsonl");
     std::fs::write(&log, LOG).unwrap();
-    let read = |screen: &str| agent_prompt(Some("claude"), screen, || None, Some(&log));
+    let read = |screen: &str| agent_prompt(Some(Provider::Claude), screen, || None, Some(&log));
     let found = read(TALL).unwrap();
     let moved = read(&TALL.replace("  3. Fix every", "❯ 3. Fix every")).unwrap();
     assert_eq!(moved.cursor, 2);
@@ -223,7 +242,7 @@ fn fallback_requires_the_live_numbered_tail_and_preserves_cursor_and_hash() {
 fn fallback_uses_the_latest_open_call_and_one_matching_question() {
     let root = scratch();
     let log = root.join("question.jsonl");
-    let read = || agent_prompt(Some("claude"), TALL, || None, Some(&log));
+    let read = || agent_prompt(Some(Provider::Claude), TALL, || None, Some(&log));
     let newer = LOG.replace("release-choice", "newer-choice").replace(
         "Fix critical findings, then release this week",
         "A newer unmatched label",
@@ -255,7 +274,7 @@ fn fallback_uses_the_latest_open_call_and_one_matching_question() {
 fn fallback_reads_only_complete_questions_in_the_capped_log_tail() {
     let root = scratch();
     let log = root.join("question.jsonl");
-    let read = || agent_prompt(Some("claude"), TALL, || None, Some(&log));
+    let read = || agent_prompt(Some(Provider::Claude), TALL, || None, Some(&log));
     let padding = "x".repeat(256 * 1024 + 10);
     std::fs::write(&log, format!("{LOG}{padding}\n")).unwrap();
     assert_eq!(read(), None);
@@ -268,7 +287,7 @@ fn fallback_reads_only_complete_questions_in_the_capped_log_tail() {
     std::fs::write(&log, "{malformed\n").unwrap();
     assert_eq!(read(), None);
     assert_eq!(
-        agent_prompt(Some("claude"), TALL, || None, Some(&root)),
+        agent_prompt(Some(Provider::Claude), TALL, || None, Some(&root)),
         None
     );
     std::fs::remove_dir_all(root).unwrap();
@@ -290,7 +309,12 @@ fn fallback_rejects_a_fifo_without_waiting_for_a_writer() {
     let path = fifo.clone();
     let reader = std::thread::spawn(move || {
         sender
-            .send(agent_prompt(Some("claude"), TALL, || None, Some(&path)))
+            .send(agent_prompt(
+                Some(Provider::Claude),
+                TALL,
+                || None,
+                Some(&path),
+            ))
             .unwrap();
     });
     let result = receiver.recv_timeout(std::time::Duration::from_secs(1));
@@ -336,7 +360,7 @@ fn answer_accepts_the_id_that_the_listing_shows_for_a_tall_question() {
         swarm::store::create_session(&connection, "lane", &home, None, Some("fake")).unwrap();
     swarm::store::add_agent(&connection, &session, "coder", "code").unwrap();
     swarm::store::set_pane(&connection, &session, "coder", "pane").unwrap();
-    swarm::store::set_provider(&connection, &session, "coder", "claude").unwrap();
+    swarm::store::set_provider(&connection, &session, "coder", Provider::Claude).unwrap();
     swarm::store::set_log(&connection, &session, "coder", &log).unwrap();
 
     let output = cli(&home, &session, &["agents", "--json"]);

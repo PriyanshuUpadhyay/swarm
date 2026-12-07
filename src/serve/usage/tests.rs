@@ -19,7 +19,7 @@ printf '{"schema":"swarm.usage.v1","meters":[]}\n'
         usage_read(State(fixture.app.clone())).await.unwrap().0["schema"],
         "swarm.usage.v1"
     );
-    let request = |provider: &str| {
+    let request = |provider: Provider| {
         usage_refresh(
             State(fixture.app.clone()),
             Ok(Json(UsageRefresh {
@@ -27,7 +27,7 @@ printf '{"schema":"swarm.usage.v1","meters":[]}\n'
             })),
         )
     };
-    let (one, two) = tokio::join!(request("claude"), request("claude"));
+    let (one, two) = tokio::join!(request(Provider::Claude), request(Provider::Claude));
     assert_eq!(one.unwrap().0["refresh"]["state"], "refreshed");
     assert_eq!(two.unwrap().0["refresh"]["state"], "cooldown");
     assert_eq!(
@@ -37,8 +37,8 @@ printf '{"schema":"swarm.usage.v1","meters":[]}\n'
         1
     );
     std::fs::write(fixture.app.root.parent().unwrap().join("fail"), "fail").unwrap();
-    let first = request("codex").await.unwrap_err();
-    let second = request("codex").await.unwrap_err();
+    let first = request(Provider::Codex).await.unwrap_err();
+    let second = request(Provider::Codex).await.unwrap_err();
     assert_eq!(first.1.0, second.1.0);
     assert_eq!(
         action_calls(&fixture)
@@ -52,19 +52,16 @@ printf '{"schema":"swarm.usage.v1","meters":[]}\n'
         .usage_refresh
         .lock()
         .unwrap()
-        .get_mut("codex")
+        .get_mut(&Provider::Codex)
         .unwrap()
         .0 = tokio::time::Instant::now() - Duration::from_secs(300);
     assert_eq!(
-        request("codex").await.unwrap().0["refresh"]["state"],
+        request(Provider::Codex).await.unwrap().0["refresh"]["state"],
         "refreshed"
     );
-    assert_eq!(request("agy").await.unwrap_err().0, StatusCode::BAD_REQUEST);
-    assert!(
-        Action::UsageRefresh(UsageRefresh {
-            provider: "claude".into()
-        })
-        .lane()
-        .is_none()
+    assert_eq!(
+        request(Provider::Agy).await.unwrap_err().0,
+        StatusCode::BAD_REQUEST
     );
+    assert!(Action::UsageRefresh(Provider::Claude).lane().is_none());
 }

@@ -241,7 +241,7 @@ fn load_inner(
     include_usage: bool,
 ) -> Result<AccountList, String> {
     let metadata = crate::accounts::load()?;
-    let mut list = super::empty_accounts(provider.id());
+    let mut list = super::empty_accounts(provider);
     list.revision = metadata.revision;
     list.modified = !metadata.accounts.is_empty();
     if !provider.has_accounts() {

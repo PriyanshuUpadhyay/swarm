@@ -1,5 +1,6 @@
 include!("legacy_body.rs");
 use super::*;
+use swarm::providers::Provider;
 
 const QUEUE_READY_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -71,7 +72,7 @@ fn s8d_images_cover_pages_cached_tail_live_rows_and_snapshot_queue() {
         fixture["two"].as_str().unwrap(), fixture["other"].as_str().unwrap()
     )).unwrap();
     let connection = swarm::store::open(&home.join(".swarm/swarm.db")).unwrap();
-    swarm::store::set_provider(&connection, &server.session, "orchestrator", "pi").unwrap();
+    swarm::store::set_provider(&connection, &server.session, "orchestrator", Provider::Pi).unwrap();
     drop(connection);
     let queue = snapshot_queue(&server, &json!([fixture["two"], fixture["other"]]));
     let wire_item = |index: usize, mode: &str, detail: &str, text: &Value, images: Value| {

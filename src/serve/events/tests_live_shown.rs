@@ -44,7 +44,13 @@ async fn pi_turn() -> (Fixture, PathBuf, String) {
         "orchestrator",
     )
     .unwrap();
-    swarm::store::set_provider(&connection, &fixture.session, "orchestrator", "pi").unwrap();
+    swarm::store::set_provider(
+        &connection,
+        &fixture.session,
+        "orchestrator",
+        swarm::providers::Provider::Pi,
+    )
+    .unwrap();
     drop(connection);
     let file = swarm::bus::pi_live_file(&fixture.app.root, &fixture.session, "orchestrator");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
