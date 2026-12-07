@@ -68,15 +68,15 @@ pub mod publish_env {
     pub const GITHUB_TOKEN: &str = "GITHUB_TOKEN";
     /// The names of a proxy URL, which may hold a user and password.
     pub const PROXIES: [&str; 4] = ["HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"];
-    /// The publish names besides PROXIES.
+    /// The names of the hosts that a proxy does not serve.
+    pub const NO_PROXIES: [&str; 2] = ["NO_PROXY", "no_proxy"];
+    /// The publish names besides PROXIES and NO_PROXIES.
     pub const PUBLISH_ONLY: &[&str] = &[
         SSH_AUTH_SOCK,
         GH_TOKEN,
         GITHUB_TOKEN,
         "GIT_ASKPASS",
         "SSH_ASKPASS",
-        "NO_PROXY",
-        "no_proxy",
     ];
     /// The git identity names, such as `GIT_AUTHOR_NAME`.
     pub const PUBLISH_PREFIXES: [&str; 2] = ["GIT_AUTHOR_", "GIT_COMMITTER_"];

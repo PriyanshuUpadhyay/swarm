@@ -42,10 +42,11 @@ impl Push {
     }
 
     /// gh's environment for a call that reaches GitHub for this push: gh_env and the push's own
-    /// proxy names. A proxy with a login refuses the push before any such call.
+    /// proxy names, so the access check and the fork go the way that the push goes. A proxy with
+    /// a login refuses the push before any such call.
     pub(crate) fn gh_env(&self) -> Vec<(&'static str, OsString)> {
         let mut env = gh_env();
-        env.extend(GH_NETWORK.iter().filter_map(|name| {
+        env.extend(PROXIES.iter().chain(&NO_PROXIES).filter_map(|name| {
             let (_, value) = self.env.iter().find(|(key, _)| key == name)?;
             Some((*name, value.clone()))
         }));
@@ -53,13 +54,11 @@ impl Push {
     }
 }
 
-/// Whether a proxy URL holds a user or password: `user:password@` before its host.
+/// Whether a proxy URL holds a user or password: any text before the last `@` ahead of its host.
+/// A password may hold a raw `/`, `?` or `#`, so only that `@` ends it, and any `@` in the value
+/// counts. A value that is not UTF-8 cannot be read, so it counts as a login too.
 fn proxy_has_login(url: &OsStr) -> bool {
-    let url = url.to_string_lossy();
-    let rest = url.split_once("://").map_or(&*url, |(_, rest)| rest);
-    rest.split('/')
-        .next()
-        .is_some_and(|host| host.contains('@'))
+    url.to_str().is_none_or(|url| url.contains('@'))
 }
 
 /// The fixed push in the trusted clone, under the publish profile with `tmp` as its temp folder:
@@ -134,5 +133,27 @@ pub(crate) fn push_plan(
         tmp: tmp.to_owned(),
         proxy_login,
         publish_env: publish_env.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::ffi::OsStrExt;
+
+    #[test]
+    fn proxy_login_is_any_text_before_an_at_sign() {
+        // A raw `/` is not valid in a URL password, but it must not hide the password.
+        for url in [
+            "http://user:pa/ss@proxy:3128",
+            "http://user:pa?ss@proxy:3128",
+            "user@proxy:3128",
+        ] {
+            assert!(proxy_has_login(OsStr::new(url)), "{url}");
+        }
+        assert!(proxy_has_login(OsStr::from_bytes(
+            b"http://\xff/proxy:3128"
+        )));
+        assert!(!proxy_has_login(OsStr::new("http://proxy:3128/")));
     }
 }

@@ -8,7 +8,7 @@ use super::{
     login::{Login, LoginFile, TOKEN_ENV, claude_login, login_file},
     places::{Places, places},
     start_env::{
-        BUNDLE_INHERITED, GH_NETWORK, GH_TOKEN, GITHUB_TOKEN, HOME, MISE_DATA_DIR, PROXIES,
+        BUNDLE_INHERITED, GH_TOKEN, GITHUB_TOKEN, HOME, MISE_DATA_DIR, NO_PROXIES, PROXIES,
         PUSH_INHERITED, PublishEnv, RUSTUP_HOME, TMPDIR, gh_env, passed,
     },
 };
@@ -175,8 +175,8 @@ fn proxy<'a>(start: &Start<'a>) -> Result<(&'a str, u16), Refusal> {
     Ok((url, paperclip))
 }
 
-/// The checks, and then the agent's copy of the trusted clone in a new run folder. The copy's
-/// own HEAD is the base that the bundle leaves out, so a trusted clone that moves meanwhile
+/// The place and proxy checks, the agent's copy of the trusted clone in a new run folder, and
+/// then the login check and the profile probe. The copy's own HEAD is the base that the bundle leaves out, so a trusted clone that moves meanwhile
 /// cannot make the two differ.
 pub(super) fn check(start: Start) -> Result<Checked, Refusal> {
     let places = places(&start)?;

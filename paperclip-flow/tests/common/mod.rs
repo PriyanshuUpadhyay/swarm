@@ -40,13 +40,6 @@ pub fn executable(path: &Path, script: &str) {
 }
 
 #[allow(dead_code)] // Some test crates only use TempDir.
-pub fn fake_security(state: &Path, script: &str) -> PathBuf {
-    let path = state.join("fake-security");
-    executable(&path, script);
-    path
-}
-
-#[allow(dead_code)] // Some test crates only use TempDir.
 pub struct Running(pub Child);
 
 impl Drop for Running {

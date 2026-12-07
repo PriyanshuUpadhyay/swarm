@@ -21,6 +21,7 @@ fn push_token_stays_out_of_every_start_environment() {
     let others: Vec<(String, String)> = publish_env::PUBLISH_ONLY
         .iter()
         .chain(&publish_env::PROXIES)
+        .chain(&publish_env::NO_PROXIES)
         .filter(|name| ![publish_env::SSH_AUTH_SOCK, tokens[0].0, tokens[1].0].contains(name))
         .map(|name| (name.to_string(), format!("fixture-{name}")))
         .chain(publish_env::PUBLISH_PREFIXES.map(|prefix| {
