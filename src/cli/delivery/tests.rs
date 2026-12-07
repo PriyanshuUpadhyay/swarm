@@ -213,17 +213,9 @@ mod cases {
         swarm::store::set_pane(&connection, &session, ORCHESTRATOR, "%9").unwrap();
 
         let chair = swarm::store::orchestrator_of(&connection, &session).unwrap();
-        deliver(
-            &mut connection,
-            &root,
-            "fake",
-            &session,
-            CODER,
-            &chair,
-            &Kind::Summary,
-            "done",
-        )
-        .unwrap();
+        Bus::named(&mut connection, &root, "fake", &session)
+            .deliver(CODER, &chair, &Kind::Summary, "done", Proof::Wait)
+            .unwrap();
 
         assert_eq!(
             std::fs::read_to_string(ring_log).unwrap(),
@@ -246,18 +238,10 @@ mod cases {
         swarm::store::add_agent(&connection, &session, ORCHESTRATOR, "orchestrator").unwrap();
         swarm::store::add_agent(&connection, &session, CODER, "coder").unwrap();
 
-        let error = deliver(
-            &mut connection,
-            &root,
-            "fake",
-            &session,
-            CODER,
-            ORCHESTRATOR,
-            &Kind::Summary,
-            "done",
-        )
-        .unwrap_err()
-        .to_string();
+        let error = Bus::named(&mut connection, &root, "fake", &session)
+            .deliver(CODER, ORCHESTRATOR, &Kind::Summary, "done", Proof::Wait)
+            .unwrap_err()
+            .to_string();
 
         assert!(error.contains("orchestrator"), "{error}");
         assert_eq!(
@@ -285,18 +269,10 @@ mod cases {
         swarm::store::set_pane(&connection, &session, ORCHESTRATOR, "%1").unwrap();
 
         for (sender, recipient) in [("ghost", ORCHESTRATOR), (ORCHESTRATOR, "ghost")] {
-            let error = deliver(
-                &mut connection,
-                &root,
-                "fake",
-                &session,
-                sender,
-                recipient,
-                &Kind::Ask,
-                "hi",
-            )
-            .unwrap_err()
-            .to_string();
+            let error = Bus::named(&mut connection, &root, "fake", &session)
+                .deliver(sender, recipient, &Kind::Ask, "hi", Proof::Wait)
+                .unwrap_err()
+                .to_string();
             assert!(error.contains("ghost"), "{error}");
         }
         assert_eq!(

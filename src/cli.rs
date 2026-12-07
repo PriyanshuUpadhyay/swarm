@@ -47,21 +47,9 @@ pub(crate) use context::*;
 mod delivery;
 pub(crate) use delivery::*;
 
-mod dispatch;
-
-pub(crate) fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    if env::var_os("SWARM_PI_NATIVE_CHILD").is_some()
-        && !matches!(args, [command, ..] if command == "guard")
-    {
-        return Err("swarm: a native Pi child cannot use Swarm commands".into());
-    }
-    if let [command, rest @ ..] = args
-        && command == "_pi-child-argv"
-    {
-        return commands_launch::pi::child_argv(rest);
-    }
-    dispatch::run(args)
-}
+mod command;
+pub(crate) use command::Cli;
+pub(crate) use command::*;
 
 mod doctor;
 pub(crate) use doctor::*;

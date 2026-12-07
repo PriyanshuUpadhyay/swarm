@@ -28,16 +28,9 @@ mod cases {
         )
         .unwrap();
         let adapter = swarm::adapter::load(&root, "fake").unwrap();
-        rering_if_due(
-            &mut connection,
-            &root,
-            &adapter,
-            &session,
-            CODER,
-            "%2",
-            Proof::Later,
-        )
-        .unwrap();
+        Bus::new(&mut connection, &root, &adapter, &session)
+            .rering_if_due(CODER, "%2", Proof::Later)
+            .unwrap();
         assert_eq!(
             std::fs::read_to_string(&rings).unwrap(),
             format!("{}\n", ring_text(&root))

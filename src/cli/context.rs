@@ -27,8 +27,6 @@ pub(crate) fn init() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-pub(crate) const USAGE: &str = "usage: swarm --version | init | doctor [--json] | kit (--json | check) | setup [--json] | setup status --json | setup <all|hooks,trust,plugin,pi,hud> [--plan [--json] | --digest <digest> | --yes] [--cwd <dir>] [--consent <standing|ask>] [--resume] | hooks status --json | managed list [--json] | managed revert (<id>... | --all) [--plan [--json] | --digest <digest>] | adapter check <name> | session new <talk_mode> [--chair <claude|codex|pi>:<id>] (cwd: pwd -P) | session chair <claude|codex|pi>:<id> | session continue <new_id> <old_id> | session branch <new_id> <old_id> [<claude|pi>:<id>] | session archive <id>... | session unarchive <id>... | sessions --json [--archived] | agent add <agent_id> <role> | serve [--port N] [--assets DIR] | ui [stop | --foreground] [--port N] [--assets DIR] | pages [publish <folder> [--slug <slug>] | stop | --foreground [--port N] [--id <id>]...] | notify <title> [--body <text>] | hud <uninstall|restart|status> [--json] | keys [--json] | keys set <NAME> (value on stdin) | keys remove <NAME> | notices --json | notices --due | notices --inbox --json | notices seen [--through <id>] <session>... | notices <health|allow|test> --json | notices settings <notifications|focus> | host-context --provider <claude|codex|agy> | hook <claude|codex|agy> [event] | status-feed | pty -- <cmd> [args...] | pty host | pty <spawn|list|ring|interrupt|key|screen|capture|close|attach> (adapter only) | guard <claude|codex|agy> PreToolUse | task land [<name>] [--merge] | task drop [<name>] [--force] | task list | task sweep [--apply] | roles --json | roles get <role> [--provider <claude|codex|agy|pi>] | roles check --json | roles save --revision <revision> <profile-json> | roles new <name> --revision <revision> | roles rename <old> <new> --revision <revision> | roles copy <from> <to> --revision <revision> | roles delete <name> --revision <revision> | roles reset --revision <revision> | roles set-min-usage <pct> --revision <revision> | providers --json | models --provider <claude|codex|agy|pi> --json | accounts --provider <claude|codex|agy|pi> --json | accounts login --provider <claude|codex> --name <name> --revision <revision> --json [--cwd <dir>] | accounts reset --revision <revision> --json | accounts pick --provider <claude|codex> [--account <auto|menu|NAME> | --session <id> | --last [--all]] [--model <model>] --json | usage --json | usage --format openusage | working --json | usage --refresh --provider <claude|codex> --json | agents --json [--all] | messages --json [--after <seq>] | run <claude|codex> [--account [auto|menu|NAME]] [-- <args>...] | launch <agent_id> <role> [--provider <claude|codex|agy|pi>] [--model <model>] [--effort <level>] [--account <auto|name>] [--cwd <dir>] [--force] [-- <provider args>...] | launch orchestrator <role> --resume [--model <model>] [--effort <level>] [--account <auto|name>] [--cwd <dir>] | type <agent_id> | answer <agent_id> <prompt_id> (<choice> | --text) | interrupt <agent_id> | key <agent_id> <Up|C-u> | clear-box <agent_id> [--dequeue] | attach <agent_id> | focus <session_id> <agent_id> | close [--now] <agent_id>... | send <recipient> <kind> | commands <agent_id> --json | commands --provider <claude|codex|agy|pi> --json (cwd: pwd) | finish | exited | sweep [--every <secs>] | inbox | ack <seq> | board <post|answer|read|relink> ... (swarm board --help)";
-
 pub(crate) fn env_var(name: &str) -> Result<String, String> {
     env::var(name).map_err(|_| format!("swarm: {name} not set"))
 }
@@ -179,10 +177,12 @@ pub(crate) fn valid_chair_id(id: &str) -> bool {
 }
 
 pub(crate) fn parse_chair(value: &str) -> Result<Option<(&str, &str)>, String> {
-    let (provider, id) = value.split_once(':').ok_or_else(|| USAGE.to_string())?;
+    let (provider, id) = value
+        .split_once(':')
+        .ok_or_else(|| "swarm: expected a chair as <claude|codex|pi>:<id>".to_string())?;
     let provider = Provider::parse(provider)
         .filter(|provider| session_env(*provider).is_some())
-        .ok_or_else(|| USAGE.to_string())?;
+        .ok_or_else(|| "swarm: expected a chair as <claude|codex|pi>:<id>".to_string())?;
     Ok(valid_chair_id(id).then_some((provider.id(), id)))
 }
 
@@ -336,12 +336,7 @@ pub(crate) fn client_app(mut pid: u32) -> Option<std::path::PathBuf> {
 /// The 2 s account pick budget. A debug build takes `SWARM_TEST_ACCOUNT_PICK_MS` instead, so an
 /// integration test gives its fake CLIs, which start slowly on a loaded machine, a long budget.
 pub(crate) fn account_pick_deadline() -> std::time::Instant {
-    let millis = env::var("SWARM_TEST_ACCOUNT_PICK_MS")
-        .ok()
-        .filter(|_| cfg!(debug_assertions))
-        .and_then(|millis| millis.parse().ok())
-        .unwrap_or(2000);
-    std::time::Instant::now() + std::time::Duration::from_millis(millis)
+    test_deadline("SWARM_TEST_ACCOUNT_PICK_MS", 2)
 }
 /// A usage refresh before an automatic pick: one CLI start and one quota read per account.
 pub(crate) const USAGE_PICK_REFRESH_TIMEOUT_SECONDS: u64 = 8;

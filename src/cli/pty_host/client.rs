@@ -1,6 +1,6 @@
 //! `swarm pty <verb>`, the client half that the tmux-swarm adapter runs for a `pty:` pane.
 
-use super::{REQUEST_TIMEOUT, socket_dir, socket_of};
+use super::{REQUEST_TIMEOUT, Request, TerminalSize, socket_dir, socket_of};
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::os::unix::net::UnixStream;
@@ -8,13 +8,13 @@ use std::os::unix::net::UnixStream;
 /// One request to the host behind `socket`, and its `out`.
 fn request(
     socket: &std::path::Path,
-    request: serde_json::Value,
+    request: Request,
 ) -> Result<String, Box<dyn std::error::Error>> {
     let stream = UnixStream::connect(socket)
         .map_err(|error| format!("swarm pty: no host at {}: {error}", socket.display()))?;
     stream.set_read_timeout(Some(REQUEST_TIMEOUT))?;
     stream.set_write_timeout(Some(REQUEST_TIMEOUT))?;
-    writeln!(&stream, "{request}")?;
+    write_request(&stream, request)?;
     let mut line = String::new();
     std::io::BufReader::new(&stream).read_line(&mut line)?;
     let reply: serde_json::Value = serde_json::from_str(&line)?;
@@ -25,6 +25,11 @@ fn request(
             .unwrap_or("swarm pty: bad reply")
             .into()),
     }
+}
+
+fn write_request(mut stream: &UnixStream, request: Request) -> crate::CliResult {
+    writeln!(stream, "{}", serde_json::to_string(&request)?)?;
+    Ok(())
 }
 
 /// The session and child number of a `pty:<session>:<n>` pane.
@@ -55,14 +60,14 @@ pub(crate) fn client(verb: &str) -> Result<String, Box<dyn std::error::Error>> {
         let feed = var("FEED");
         return request(
             std::path::Path::new(&var("PTY_HOST")),
-            serde_json::json!({"op": "spawn", "cwd": cwd, "env": env, "feed": feed}),
+            Request::Spawn { cwd, env, feed },
         );
     }
     if verb == "list" {
         // Every live host of this user, as tmux lists every pane on its server.
         let mut out = String::new();
         for entry in std::fs::read_dir(socket_dir()?)?.flatten() {
-            if let Ok(text) = request(&entry.path(), serde_json::json!({"op": "list"})) {
+            if let Ok(text) = request(&entry.path(), Request::List) {
                 out.push_str(&text);
             }
         }
@@ -71,20 +76,23 @@ pub(crate) fn client(verb: &str) -> Result<String, Box<dyn std::error::Error>> {
     let pane = var("PANE");
     let (session, n) = pane_of(&pane)?;
     let socket = socket_of(session)?;
-    let send = |op: &str, field: &str, value: String| {
-        request(&socket, serde_json::json!({"op": op, "n": n, field: value}))
-    };
-    let ask = |op: &str| request(&socket, serde_json::json!({"op": op, "n": n}));
+    let send = |op| request(&socket, op);
+    let key = |key| send(Request::Key { n, key });
     match verb {
         "ring" => {
-            send("write", "text", var("TEXT"))?;
-            // As tmux-swarm's ring: a CLI that reads a fast Enter as part of a paste keeps it.
+            send(Request::Write {
+                n,
+                text: var("TEXT"),
+            })?;
+            // A CLI that reads a fast Enter as part of a paste keeps it.
             std::thread::sleep(std::time::Duration::from_millis(500));
-            send("key", "key", "Enter".into())
+            key("Enter".into())
         }
-        "interrupt" => send("key", "key", "Escape".into()),
-        "key" => send("key", "key", var("KEY")),
-        "screen" | "capture" | "close" => ask(verb),
+        "interrupt" => key("Escape".into()),
+        "key" => key(var("KEY")),
+        "screen" => send(Request::Screen { n }),
+        "capture" => send(Request::Capture { n }),
+        "close" => send(Request::Close { n }),
         "attach" => attach(&socket, n).map(|()| String::new()),
         _ => Err(format!("swarm pty: unknown verb {verb}").into()),
     }
@@ -98,16 +106,19 @@ extern "C" fn note_resize(_: libc::c_int) {
 }
 
 /// This terminal's rows and columns, as `{"rows", "cols"}`, or none on a non-terminal.
-fn terminal_size() -> serde_json::Value {
+fn terminal_size() -> TerminalSize {
     let mut size: libc::winsize = unsafe { std::mem::zeroed() };
     // SAFETY: TIOCGWINSZ writes a local winsize.
     if unsafe { libc::ioctl(0, libc::TIOCGWINSZ, &mut size) } != 0
         || size.ws_row == 0
         || size.ws_col == 0
     {
-        return serde_json::json!({});
+        return TerminalSize::default();
     }
-    serde_json::json!({"rows": size.ws_row, "cols": size.ws_col})
+    TerminalSize {
+        rows: Some(size.ws_row.into()),
+        cols: Some(size.ws_col.into()),
+    }
 }
 
 /// `swarm pty attach`: shows a hosted pane on this terminal and sends it the keys typed here,
@@ -124,13 +135,11 @@ fn attach(socket: &std::path::Path, n: u64) -> Result<(), Box<dyn std::error::Er
         action.sa_flags = libc::SA_RESTART;
         libc::sigaction(libc::SIGWINCH, &action, std::ptr::null_mut());
     }
-    let mut ask = terminal_size();
-    ask["op"] = "attach".into();
-    ask["n"] = n.into();
+    let size = terminal_size();
     // Only the reply is bounded; the viewer then waits on the pane for as long as it shows.
     stream.set_read_timeout(Some(REQUEST_TIMEOUT))?;
     stream.set_write_timeout(Some(REQUEST_TIMEOUT))?;
-    writeln!(&stream, "{ask}")?;
+    write_request(&stream, Request::Attach { n, size })?;
     let mut reader = std::io::BufReader::new(stream.try_clone()?);
     let mut line = String::new();
     reader.read_line(&mut line)?;
@@ -144,22 +153,19 @@ fn attach(socket: &std::path::Path, n: u64) -> Result<(), Box<dyn std::error::Er
             .unwrap_or("swarm pty: bad reply")
             .into());
     }
-    let mut saved: libc::termios = unsafe { std::mem::zeroed() };
-    // SAFETY: tcgetattr fills a local termios; cfmakeraw and tcsetattr read it.
-    let raw_mode = unsafe { libc::tcgetattr(0, &mut saved) } == 0 && {
-        let mut attrs = saved;
-        unsafe { libc::cfmakeraw(&mut attrs) };
-        (unsafe { libc::tcsetattr(0, libc::TCSANOW, &attrs) }) == 0
-    };
+    let _raw = crate::cli::raw_terminal();
     let socket = socket.to_path_buf();
     std::thread::spawn(move || {
         loop {
             std::thread::sleep(std::time::Duration::from_millis(100));
             if RESIZED.swap(false, std::sync::atomic::Ordering::Relaxed) {
-                let mut size = terminal_size();
-                size["op"] = "resize".into();
-                size["n"] = n.into();
-                let _ = request(&socket, size);
+                let _ = request(
+                    &socket,
+                    Request::Resize {
+                        n,
+                        size: terminal_size(),
+                    },
+                );
             }
         }
     });
@@ -190,10 +196,6 @@ fn attach(socket: &std::path::Path, n: u64) -> Result<(), Box<dyn std::error::Er
     let _ = stdout
         .write_all(b"\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?25h")
         .and_then(|()| stdout.flush());
-    if raw_mode {
-        // SAFETY: restores the termios read above.
-        unsafe { libc::tcsetattr(0, libc::TCSANOW, &saved) };
-    }
     Ok(())
 }
 

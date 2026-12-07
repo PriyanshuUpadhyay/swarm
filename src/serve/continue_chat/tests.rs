@@ -65,7 +65,6 @@ fn cli_default_launch_rejects_an_explicit_model() {
         "{}",
         String::from_utf8_lossy(&output.stdout)
     );
-    assert!(String::from_utf8_lossy(&output.stderr).contains("usage: swarm"));
 }
 
 #[tokio::test]

@@ -105,6 +105,7 @@ str_enum::str_enum!(
 );
 
 str_enum::str_enum!(
+    #[derive(clap::ValueEnum)]
     pub enum TalkMode {
         Open = "open",
         Lane = "lane",

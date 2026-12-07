@@ -6,7 +6,7 @@ use super::{Children, Hosted, hang_up, lock};
 use crate::cli::pty::{CHUNK, QUERIES, QueryScanner, Reply};
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::os::fd::{FromRawFd, OwnedFd};
+use std::os::fd::OwnedFd;
 use std::os::unix::process::CommandExt;
 use std::sync::Arc;
 
@@ -64,11 +64,17 @@ pub(super) fn spawn(
         let _ = feed.kill();
         let _ = feed.wait();
     };
-    let (master, slave) = match open_pty() {
+    let mut size = libc::winsize {
+        ws_row: ROWS,
+        ws_col: COLS,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    let (master, slave) = match crate::cli::open_pty(Some(&mut size)) {
         Ok(pair) => pair,
         Err(error) => {
             stop_feed(feed);
-            return Err(error);
+            return Err(error.into());
         }
     };
     let shell = std::env::var("SHELL")
@@ -218,39 +224,5 @@ fn read_pane(
         parser.process(&bytes[done..]);
         shown.extend_from_slice(&bytes[done..]);
         show(viewers, &shown);
-    }
-}
-
-/// A new PTY at tmux's detached size, with both ends closed on exec, so no other child holds
-/// this one's terminal open.
-fn open_pty() -> Result<(OwnedFd, OwnedFd), Box<dyn std::error::Error>> {
-    let (mut master_fd, mut slave_fd) = (-1, -1);
-    let mut size = libc::winsize {
-        ws_row: ROWS,
-        ws_col: COLS,
-        ws_xpixel: 0,
-        ws_ypixel: 0,
-    };
-    // SAFETY: openpty writes two fds; the name pointer and termp may be null.
-    if unsafe {
-        libc::openpty(
-            &mut master_fd,
-            &mut slave_fd,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            &raw mut size,
-        )
-    } != 0
-    {
-        return Err(std::io::Error::last_os_error().into());
-    }
-    // SAFETY: openpty succeeded, so both fds are open and owned here alone.
-    unsafe {
-        libc::fcntl(master_fd, libc::F_SETFD, libc::FD_CLOEXEC);
-        libc::fcntl(slave_fd, libc::F_SETFD, libc::FD_CLOEXEC);
-        Ok((
-            OwnedFd::from_raw_fd(master_fd),
-            OwnedFd::from_raw_fd(slave_fd),
-        ))
     }
 }

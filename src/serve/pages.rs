@@ -6,22 +6,13 @@ use std::{fs, net::Ipv4Addr, process::Command as Process, time::Instant};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const PORT: u16 = 4748;
 const WAIT: Duration = Duration::from_secs(5);
-const USAGE: &str = "usage: swarm pages [publish <folder> [--slug <slug>] | stop | --foreground [--port N] [--id <id>]...]";
+use crate::{PagesArgs, PagesCommand};
 
-#[derive(Debug, PartialEq)]
-enum Command {
-    List,
-    Stop,
-    Foreground(u16, Vec<String>),
-    Publish(PathBuf, Option<String>),
-}
-
-pub fn pages(args: &[String]) -> Result<()> {
-    let command = parse(args)?;
+pub fn pages(args: PagesArgs) -> Result<()> {
     let root = swarm::paths::root_dir()?;
     let record = root.join("pages-url");
-    match command {
-        Command::List => {
+    match args.command {
+        None if !args.foreground => {
             let running =
                 read_record(&record).filter(|(url, pid)| answers(url, *pid, Instant::now() + WAIT));
             println!(
@@ -34,8 +25,11 @@ pub fn pages(args: &[String]) -> Result<()> {
                 println!("{}", list_line(&page));
             }
         }
-        Command::Stop => stop(&record)?,
-        Command::Foreground(port, ids) => {
+        Some(PagesCommand::Stop) => stop(&record)?,
+        None => {
+            if let Some(id) = args.ids.iter().find(|id| !pages_hub::page_id(id)) {
+                return Err(format!("swarm pages: {id} is not a page ID").into());
+            }
             if let Some((url, _)) =
                 read_record(&record).filter(|(url, pid)| answers(url, *pid, Instant::now() + WAIT))
             {
@@ -44,9 +38,9 @@ pub fn pages(args: &[String]) -> Result<()> {
                 )
                 .into());
             }
-            foreground(&root, &record, port, ids)?;
+            foreground(&root, &record, args.port.unwrap_or(PORT), args.ids)?;
         }
-        Command::Publish(folder, slug) => {
+        Some(PagesCommand::Publish { folder, slug }) => {
             let absolute = std::env::current_dir()?.join(folder);
             let source = fs::canonicalize(&absolute)?;
             let slug = slug.unwrap_or_else(|| default_slug(&source));
@@ -70,39 +64,6 @@ pub fn pages(args: &[String]) -> Result<()> {
         }
     }
     Ok(())
-}
-
-fn parse(args: &[String]) -> Result<Command> {
-    match args {
-        [] => Ok(Command::List),
-        [verb] if verb == "stop" => Ok(Command::Stop),
-        [flag, rest @ ..] if flag == "--foreground" => {
-            let mut port = PORT;
-            let mut ids = Vec::new();
-            let mut rest = rest.iter();
-            while let Some(option) = rest.next() {
-                let value = rest.next().ok_or(USAGE)?;
-                match option.as_str() {
-                    "--port" => {
-                        port = value
-                            .parse::<u16>()
-                            .ok()
-                            .filter(|port| *port != 0)
-                            .ok_or(USAGE)?;
-                    }
-                    "--id" if pages_hub::page_id(value) => ids.push(value.clone()),
-                    "--id" => return Err(format!("swarm pages: {value} is not a page ID").into()),
-                    _ => return Err(USAGE.into()),
-                }
-            }
-            Ok(Command::Foreground(port, ids))
-        }
-        [verb, folder] if verb == "publish" => Ok(Command::Publish(folder.into(), None)),
-        [verb, folder, flag, slug] if verb == "publish" && flag == "--slug" => {
-            Ok(Command::Publish(folder.into(), Some(slug.clone())))
-        }
-        _ => Err(USAGE.into()),
-    }
 }
 
 fn list_line(page: &pages_hub::Page) -> String {

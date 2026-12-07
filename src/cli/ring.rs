@@ -6,6 +6,7 @@ use swarm::providers::Provider;
 
 #[cfg(test)]
 use super::*;
+use super::{Bus, CliResult};
 
 pub(crate) const RERING_UNSEEN_AFTER_SECS: i64 = 60;
 
@@ -73,86 +74,188 @@ pub(crate) enum Proof {
 /// Enter again while the box still holds the ring. With `Proof::Later` it skips both waits and
 /// returns None once the ring is typed; a ring that a starting CLI loses is rung again after 60 s,
 /// like any unseen message. A waiting ring also returns None when a store error hides its proof.
-pub(crate) fn ring_pane(
-    connection: &rusqlite::Connection,
-    adapter: &swarm::adapter::Adapter,
-    root: &std::path::Path,
-    session_id: &str,
-    agent_id: &str,
-    pane: &str,
-    proof: Proof,
-) -> Result<Option<RingResult>, Box<dyn std::error::Error>> {
-    let text = ring_text(root);
-    let provider = swarm::store::provider_of(connection, session_id, agent_id)?;
+impl Bus<'_> {
+    pub(crate) fn ring_pane(
+        &self,
+        agent: &str,
+        pane: &str,
+        proof: Proof,
+    ) -> CliResult<Option<RingResult>> {
+        let (connection, session_id, root) = (&*self.conn, self.session, self.root);
+        let adapter = self.adapter()?;
+        let text = ring_text(root);
+        let provider = swarm::store::provider_of(connection, session_id, agent)?;
 
-    // The ring's own deadline replaces a batch deadline, so a ring that starts within the batch
-    // still gets the time to send its text and Enter, and to see its proof.
-    #[cfg(not(test))]
-    let deadline = std::time::Instant::now() + RING_TIMEOUT;
-    #[cfg(test)]
-    let deadline = std::time::Instant::now() + RING_DEADLINE.get();
-    let adapter = swarm::adapter::Adapter {
-        deadline: Some(deadline),
-        ..adapter.clone()
-    };
-    let vars = [("pane", pane)];
-    let read = || {
-        adapter
-            .capture_within(&vars, PANE_READ_TIMEOUT)
-            .unwrap_or_default()
-    };
-    if waits_on_question(
-        connection, &adapter, session_id, agent_id, provider, pane, &read,
-    ) {
-        return Ok(Some(RingResult::Held));
-    }
-    if proof == Proof::Wait {
-        match provider {
-            Some(provider) if swarm::screen::reads_composer(provider) => {
-                let _ = wait_for_input_box(provider, &read);
-            }
-            _ => {}
+        // The ring's own deadline replaces a batch deadline, so a ring that starts within the batch
+        // still gets the time to send its text and Enter, and to see its proof.
+        #[cfg(not(test))]
+        let deadline = std::time::Instant::now() + RING_TIMEOUT;
+        #[cfg(test)]
+        let deadline = std::time::Instant::now() + RING_DEADLINE.get();
+        let adapter = swarm::adapter::Adapter {
+            deadline: Some(deadline),
+            ..adapter.clone()
+        };
+        let vars = [("pane", pane)];
+        let read = || {
+            adapter
+                .capture_within(&vars, PANE_READ_TIMEOUT)
+                .unwrap_or_default()
+        };
+        if waits_on_question(
+            connection, &adapter, session_id, agent, provider, pane, &read,
+        ) {
+            return Ok(Some(RingResult::Held));
         }
-    }
-    let rung_at = unix_now()?;
-    adapter.run("ring", &[("pane", pane), ("text", &text)])?;
-    if proof == Proof::Later {
-        return Ok(None);
-    }
-    let mut enters = 0;
-    loop {
-        std::thread::sleep(RING_POLL);
-        let rows = read();
-        let screen = screen_of(&adapter, &vars, &rows);
-        if provider.is_some_and(|provider| swarm::screen::holds(provider, &rows, &text)) {
-            if enters < RING_ENTER_RETRIES && adapter.key.is_some() {
-                adapter.run("key", &[("pane", pane), ("key", "Enter")])?;
-                enters += 1;
+        if proof == Proof::Wait {
+            match provider {
+                Some(provider) if swarm::screen::reads_composer(provider) => {
+                    let _ = wait_for_input_box(provider, &read);
+                }
+                _ => {}
             }
-        } else {
-            match ring_proof(
-                connection,
-                session_id,
-                agent_id,
-                provider,
-                &rows,
-                screen.as_deref(),
-                rung_at,
-            ) {
-                Ok(None) => {}
-                Ok(Some(delivery)) => return Ok(Some(RingResult::Delivered(delivery))),
-                // A store error proves nothing either way, so the ring keeps no result and a
-                // later sweep or listing pass settles it.
+        }
+        let rung_at = unix_now()?;
+        adapter.run("ring", &[("pane", pane), ("text", &text)])?;
+        if proof == Proof::Later {
+            return Ok(None);
+        }
+        let mut enters = 0;
+        loop {
+            std::thread::sleep(RING_POLL);
+            match self.settle_one(&adapter, agent, Some(pane), provider, rung_at, Proof::Wait) {
+                Ok(RingStep::Held) => {
+                    if enters < RING_ENTER_RETRIES && adapter.key.is_some() {
+                        ring_enter(&adapter, pane)?;
+                        enters += 1;
+                    }
+                }
+                Ok(RingStep::Read(Some(delivery))) => {
+                    return Ok(Some(RingResult::Delivered(delivery)));
+                }
+                Ok(RingStep::Read(None)) => {}
+                // Store errors prove nothing; let a later pass settle the ring.
                 Err(error) => {
                     eprintln!("swarm: ring proof not read: {error}");
                     return Ok(None);
                 }
             }
-        }
-        if std::time::Instant::now() + RING_POLL >= deadline {
-            return Ok(Some(RingResult::Delivered(Delivery::Unconfirmed)));
+            if std::time::Instant::now() + RING_POLL >= deadline {
+                return Ok(Some(RingResult::Delivered(Delivery::Unconfirmed)));
+            }
         }
     }
+
+    pub(crate) fn settle_one(
+        &self,
+        adapter: &swarm::adapter::Adapter,
+        agent: &str,
+        pane: Option<&str>,
+        provider: Option<Provider>,
+        rung_at: i64,
+        proof: Proof,
+    ) -> CliResult<RingStep> {
+        let (rows, screen) = if let Some(pane) = pane {
+            let vars = [("pane", pane)];
+            let rows = adapter.capture_within(&vars, PANE_READ_TIMEOUT);
+            if rows.is_none() && proof == Proof::Later {
+                (String::new(), None)
+            } else {
+                let rows = rows.unwrap_or_default();
+                let screen = screen_of(adapter, &vars, &rows);
+                (rows, screen)
+            }
+        } else {
+            (String::new(), Some(String::new()))
+        };
+        if provider.is_some_and(|p| swarm::screen::holds(p, &rows, &ring_text(self.root))) {
+            return Ok(RingStep::Held);
+        }
+        self.ring_proof(agent, provider, &rows, screen.as_deref(), rung_at)
+            .map(RingStep::Read)
+    }
+
+    /// What the store and the pane prove now about a ring typed at `rung_at`, if anything. The
+    /// caller checks first that the input box no longer holds the ring. A `screen` of None, a failed
+    /// read, proves nothing, so the pane is not taken as one with no reader. A store error is
+    /// returned, not read as no proof, so a late ring is not stored as unconfirmed because of it.
+    fn ring_proof(
+        &self,
+        agent_id: &str,
+        provider: Option<Provider>,
+        rows: &str,
+        screen: Option<&str>,
+        rung_at: i64,
+    ) -> CliResult<Option<Delivery>> {
+        let (connection, session_id) = (&*self.conn, self.session);
+        if provider.is_none() && screen.is_some() {
+            return Ok(Some(Delivery::Unchecked));
+        }
+        if swarm::store::turn_started(connection, session_id, agent_id, rung_at)? {
+            return Ok(Some(Delivery::Hook));
+        }
+        if swarm::screen::read_pane(provider, screen.unwrap_or(rows))
+            .as_ref()
+            .is_some_and(AgentState::busy)
+        {
+            return Ok(Some(Delivery::Screen));
+        }
+        Ok(
+            swarm::store::seen_since(connection, session_id, agent_id, rung_at)?
+                .then_some(Delivery::Seen),
+        )
+    }
+
+    /// Ring and store its proof, if any. Only the caller that writes a result reports it.
+    /// `Later`, a proof read error, or a lost write race leaves reporting to another pass.
+    pub(crate) fn ring_and_record(
+        &self,
+        agent: &str,
+        pane: &str,
+        seqs: &[i64],
+        rung_at: i64,
+        proof: Proof,
+    ) -> Option<Delivery> {
+        let (connection, session_id) = (&*self.conn, self.session);
+        let delivery = self.ring_pane(agent, pane, proof).unwrap_or_else(|error| {
+            eprintln!("swarm: ring failed: {error}");
+            (proof == Proof::Wait).then_some(RingResult::Delivered(Delivery::Unconfirmed))
+        })?;
+        let delivery = match delivery {
+            RingResult::Delivered(delivery) => delivery,
+            RingResult::Held => {
+                if let Err(error) = swarm::store::hold_ring(connection, session_id, seqs, rung_at) {
+                    eprintln!("swarm: held ring not stored: {error}");
+                }
+                return None;
+            }
+        };
+        if delivery == Delivery::Unconfirmed {
+            eprintln!(
+                "swarm: {agent} started no turn within {} s; ring unconfirmed",
+                RING_TIMEOUT.as_secs()
+            );
+        }
+        match swarm::store::set_delivery(connection, session_id, seqs, rung_at, delivery) {
+            Ok(stored) => stored.then_some(delivery),
+            Err(error) => {
+                eprintln!("swarm: ring result not stored: {error}");
+                None
+            }
+        }
+    }
+}
+
+pub(crate) enum RingStep {
+    Held,
+    Read(Option<Delivery>),
+}
+
+pub(crate) fn ring_enter(adapter: &swarm::adapter::Adapter, pane: &str) -> CliResult {
+    if adapter.key.is_some() {
+        adapter.run("key", &[("pane", pane), ("key", "Enter")])?;
+    }
+    Ok(())
 }
 
 /// Whether `agent_id` waits on a question: its stored state is `blocked`, or its pane shows a
@@ -225,89 +328,6 @@ pub(crate) fn screen_of(
     match adapter.screen {
         Some(_) => adapter.screen(vars, PANE_READ_TIMEOUT),
         None => Some(rows.to_string()),
-    }
-}
-
-/// What the store and the pane prove now about a ring typed at `rung_at`, if anything. The
-/// caller checks first that the input box no longer holds the ring. A `screen` of None, a failed
-/// read, proves nothing, so the pane is not taken as one with no reader. A store error is
-/// returned, not read as no proof, so a late ring is not stored as unconfirmed because of it.
-pub(crate) fn ring_proof(
-    connection: &rusqlite::Connection,
-    session_id: &str,
-    agent_id: &str,
-    provider: Option<Provider>,
-    rows: &str,
-    screen: Option<&str>,
-    rung_at: i64,
-) -> Result<Option<Delivery>, Box<dyn std::error::Error>> {
-    if provider.is_none() && screen.is_some() {
-        return Ok(Some(Delivery::Unchecked));
-    }
-    if swarm::store::turn_started(connection, session_id, agent_id, rung_at)? {
-        return Ok(Some(Delivery::Hook));
-    }
-    if swarm::screen::read_pane(provider, screen.unwrap_or(rows))
-        .as_ref()
-        .is_some_and(AgentState::busy)
-    {
-        return Ok(Some(Delivery::Screen));
-    }
-    Ok(
-        swarm::store::seen_since(connection, session_id, agent_id, rung_at)?
-            .then_some(Delivery::Seen),
-    )
-}
-
-/// Ring `agent` for the messages `seqs`, stored as rung at `rung_at`, and store what the ring
-/// proved on them. The bell is a hint (R9), so a failure only warns, and a failed ring is
-/// unconfirmed. With `Proof::Later` a ring, typed or failed, stores nothing and returns None, and
-/// so does a ring whose proof read failed in the store; `settle_rings` stores its proof, so the
-/// chair's own failed ring is still left to the sweep line. A result that this call did not store,
-/// because the write failed or another pass stored first, is None too, so only the pass that
-/// stores a ring's result reports it.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "A context struct is to replace these parameters."
-)]
-pub(crate) fn ring_and_record(
-    connection: &rusqlite::Connection,
-    root: &std::path::Path,
-    adapter: Result<swarm::adapter::Adapter, Box<dyn std::error::Error>>,
-    session_id: &str,
-    agent: &str,
-    pane: &str,
-    seqs: &[i64],
-    rung_at: i64,
-    proof: Proof,
-) -> Option<Delivery> {
-    let delivery = adapter
-        .and_then(|adapter| ring_pane(connection, &adapter, root, session_id, agent, pane, proof))
-        .unwrap_or_else(|error| {
-            eprintln!("swarm: ring failed: {error}");
-            (proof == Proof::Wait).then_some(RingResult::Delivered(Delivery::Unconfirmed))
-        })?;
-    let delivery = match delivery {
-        RingResult::Delivered(delivery) => delivery,
-        RingResult::Held => {
-            if let Err(error) = swarm::store::hold_ring(connection, session_id, seqs, rung_at) {
-                eprintln!("swarm: held ring not stored: {error}");
-            }
-            return None;
-        }
-    };
-    if delivery == Delivery::Unconfirmed {
-        eprintln!(
-            "swarm: {agent} started no turn within {} s; ring unconfirmed",
-            RING_TIMEOUT.as_secs()
-        );
-    }
-    match swarm::store::set_delivery(connection, session_id, seqs, rung_at, delivery) {
-        Ok(stored) => stored.then_some(delivery),
-        Err(error) => {
-            eprintln!("swarm: ring result not stored: {error}");
-            None
-        }
     }
 }
 

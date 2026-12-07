@@ -74,18 +74,26 @@ mod cases {
 
     #[test]
     fn a_hook_outside_a_swarm_agent_reports_nothing() {
-        let claude = ["claude".to_string()];
+        let claude = ["claude"];
         let waiting = r#"{"hook_event_name":"PermissionRequest"}"#;
         let session = "0199a000-0000-7000-8000-000000000001";
         let no_env = |_: &str| None;
-        assert!(hook_report(&claude, waiting, no_env).unwrap().is_none());
-        let session_only = |name: &str| (name == "SWARM_SESSION_ID").then(|| session.to_string());
         assert!(
-            hook_report(&claude, waiting, session_only)
+            hook_report(Some(claude[0]), None, waiting, no_env)
                 .unwrap()
                 .is_none()
         );
-        assert!(hook_report(&claude, "not json", no_env).unwrap().is_none());
+        let session_only = |name: &str| (name == "SWARM_SESSION_ID").then(|| session.to_string());
+        assert!(
+            hook_report(Some(claude[0]), None, waiting, session_only)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            hook_report(Some(claude[0]), None, "not json", no_env)
+                .unwrap()
+                .is_none()
+        );
 
         let coder = |name: &str| match name {
             "SWARM_SESSION_ID" => Some(session.to_string()),
@@ -103,7 +111,7 @@ mod cases {
             })
         };
         assert_eq!(
-            hook_report(&claude, waiting, coder).unwrap(),
+            hook_report(Some(claude[0]), None, waiting, coder).unwrap(),
             report(
                 Provider::Claude,
                 Some(AgentState::waiting(Some(WaitKind::Permission))),
@@ -111,21 +119,32 @@ mod cases {
             )
         );
         assert!(
-            hook_report(&claude, r#"{"hook_event_name":"SessionStart"}"#, coder)
-                .unwrap()
-                .is_none()
+            hook_report(
+                Some(claude[0]),
+                None,
+                r#"{"hook_event_name":"SessionStart"}"#,
+                coder
+            )
+            .unwrap()
+            .is_none()
         );
-        assert!(hook_report(&claude, "not json", coder).is_err());
+        assert!(hook_report(Some(claude[0]), None, "not json", coder).is_err());
         let agy_stop = ["agy".to_string(), "Stop".to_string()];
         assert_eq!(
-            hook_report(&agy_stop, r#"{"error":"quota"}"#, coder).unwrap(),
+            hook_report(
+                Some(&agy_stop[0]),
+                Some(&agy_stop[1]),
+                r#"{"error":"quota"}"#,
+                coder
+            )
+            .unwrap(),
             report(
                 Provider::Agy,
                 Some(AgentState::Failed(Some("quota".to_owned()))),
                 None
             )
         );
-        assert!(hook_report(&["gemini".to_string()], waiting, coder).is_err());
+        assert!(hook_report(Some("gemini"), None, waiting, coder).is_err());
     }
 
     #[test]
@@ -145,7 +164,13 @@ mod cases {
         let path = |value: &std::path::Path| serde_json::to_string(value).unwrap();
         let reported = |args: &[&str], payload: String| {
             let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
-            hook_report(&args, &payload, coder).unwrap()
+            hook_report(
+                args.first().map(String::as_str),
+                args.get(1).map(String::as_str),
+                &payload,
+                coder,
+            )
+            .unwrap()
         };
 
         // A start event says nothing about state, yet its log path is kept.
@@ -217,15 +242,9 @@ mod cases {
             connection.execute(update, []).unwrap();
             std::fs::remove_file(root.join("screen")).unwrap();
             let adapter = swarm::adapter::load(&root, "fake").unwrap();
-            settle_rings(
-                &mut connection,
-                &root,
-                &adapter,
-                &session,
-                Proof::Wait,
-                &mut Vec::new(),
-            )
-            .unwrap();
+            Bus::new(&mut connection, &root, &adapter, &session)
+                .settle_rings(Proof::Wait, &mut Vec::new())
+                .unwrap();
             assert_eq!(
                 delivery_of(&connection, &session, ask).as_deref(),
                 Some(proof)

@@ -14,46 +14,30 @@ const TEST_NOTICE_TITLE: &str = "Swarm test";
 
 /// `swarm notices health|allow|test --json`, `swarm notices settings <notifications|focus>`, and
 /// the HUD's `swarm notices --inbox --json` and `swarm notices seen` (ADR 0147).
-pub(crate) fn notices_command(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    let json = |rest: &[String]| -> Result<(), Box<dyn std::error::Error>> {
-        match rest {
-            [flag] if flag == "--json" => Ok(()),
-            _ => Err(USAGE.into()),
-        }
-    };
-
-    match args {
-        [flag, rest @ ..] if flag == "--inbox" => {
-            json(rest)?;
+pub(crate) fn notices_command(args: NoticesArgs) -> CliResult {
+    use NoticesCommand::*;
+    match args.command {
+        None if args.inbox => {
             let root = swarm::paths::root_dir()?;
             let connection = swarm::store::open(&swarm::paths::sqlite_db()?)?;
             print_json(&inbox(&root, &connection)?)
         }
 
-        [verb, rest @ ..] if verb == "seen" => {
+        None if args.due => notices_due(),
+        None => print_json(&swarm::store::take_notices(&mut swarm::store::open(
+            &swarm::paths::sqlite_db()?,
+        )?)?),
+        Some(Seen { through, sessions }) => {
             let connection = swarm::store::open(&swarm::paths::sqlite_db()?)?;
-            // Clear names the chats it shows and its newest row, so a row that came after the HUD
-            // drew stays unseen.
-            let (through, rest) = match rest {
-                [flag, id, rest @ ..] if flag == "--through" => (Some(id.parse::<i64>()?), rest),
-                _ => (None, rest),
-            };
-
-            let sessions: Vec<&str> = rest.iter().map(String::as_str).collect();
-            if sessions.is_empty() || sessions.iter().any(|session| session.starts_with('-')) {
-                return Err(USAGE.into());
-            }
+            // Clear names the chats and newest row it shows; a newer row stays unseen.
+            let sessions: Vec<&str> = sessions.iter().map(String::as_str).collect();
             swarm::store::mark_notices_seen(&connection, &sessions, through)?;
             Ok(())
         }
 
-        [verb, rest @ ..] if verb == "health" => {
-            json(rest)?;
-            print_json(&health())
-        }
+        Some(Health(_)) => print_json(&health()),
 
-        [verb, rest @ ..] if verb == "allow" => {
-            json(rest)?;
+        Some(Allow(_)) => {
             // The macOS prompt waits for the owner, so this gives them two minutes.
             if let Some(helper) = helper_executable() {
                 let mut command = std::process::Command::new(helper);
@@ -74,16 +58,11 @@ pub(crate) fn notices_command(args: &[String]) -> Result<(), Box<dyn std::error:
             print_json(&health())
         }
 
-        [verb, rest @ ..] if verb == "test" => {
-            json(rest)?;
-            print_json(&send_test()?)
-        }
-
-        [verb, pane] if verb == "settings" => {
-            let url = match pane.as_str() {
-                "notifications" => NOTIFICATIONS_URL,
-                "focus" => FOCUS_URL,
-                _ => return Err(USAGE.into()),
+        Some(Test(_)) => print_json(&send_test()?),
+        Some(Settings { pane }) => {
+            let url = match pane {
+                SettingsPane::Notifications => NOTIFICATIONS_URL,
+                SettingsPane::Focus => FOCUS_URL,
             };
             let status = std::process::Command::new("open").arg(url).status()?;
             if !status.success() {
@@ -91,8 +70,6 @@ pub(crate) fn notices_command(args: &[String]) -> Result<(), Box<dyn std::error:
             }
             Ok(())
         }
-
-        _ => Err(USAGE.into()),
     }
 }
 
@@ -238,7 +215,7 @@ fn pane_open(
     connection: &rusqlite::Connection,
     session: &str,
     agent: &str,
-) -> Result<bool, Box<dyn std::error::Error>> {
+) -> CliResult<bool> {
     let (Some(adapter), Some(pane)) = (
         swarm::store::adapter_of(connection, session)?,
         swarm::store::pane_of(connection, session, agent)?,

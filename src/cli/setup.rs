@@ -73,79 +73,53 @@ pub(crate) fn consent_plan(
 /// the old skill links and each CLI's install command; `hud`, the LaunchAgent. A terminal run shows
 /// the plan and asks; `--yes` or the plan's digest is the owner's consent, so a child pane may plan
 /// but not apply.
-pub(crate) fn setup(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    match args.as_slice() {
-        [] => {
-            doctor(&[])?;
-            let needed = needed_items()?;
-            if needed.is_empty() {
-                println!("\nNothing to set up.");
-            } else {
-                println!(
-                    "\nSet up:    swarm setup {}   (or swarm setup all)",
-                    needed.join(",")
-                );
-            }
-            println!(
-                "Items:     {}\nPlan only: swarm setup <item> --plan",
-                SETUP_ITEMS.join(", ")
-            );
-            return Ok(());
-        }
-        ["--json"] => return doctor(&["--json".into()]),
-        ["status", "--json"] => {
-            let files = HookFiles::of(&std::path::PathBuf::from(env_var("HOME")?))?;
-            let has_list = swarm::paths::guards_file()?.exists();
-            return print_json(&serde_json::json!({
-                "hooks": files.hooks_status(),
-                "guard": files.guard_status(has_list),
-                // The owner answered, standing or ask, so the app does not ask again.
-                "trust": trust_answer().is_some(),
-            }));
-        }
-        _ => {}
-    }
-    if args.contains(&"--only") {
+pub(crate) fn setup(args: &SetupArgs) -> Result<(), Box<dyn std::error::Error>> {
+    if args.only.is_some() {
         return Err(
             "swarm: `--only` is gone; name the items, as in `swarm setup hooks,trust`".into(),
         );
     }
-    let [list, flags @ ..] = args.as_slice() else {
-        return Err(USAGE.into());
-    };
-    let (mut plan, mut json, mut yes, mut digest, mut cwd) = (false, false, false, None, None);
-    let (mut consent, mut resume) = (None, false);
-    let mut rest = flags.iter().copied();
-    while let Some(arg) = rest.next() {
-        match arg {
-            "--plan" => plan = true,
-            "--json" => json = true,
-            "--yes" => yes = true,
-            "--resume" => resume = true,
-            "--digest" | "--cwd" | "--consent" => {
-                let value = Some(rest.next().ok_or(USAGE)?);
-                match arg {
-                    "--digest" => digest = value,
-                    "--cwd" => cwd = value,
-                    _ => consent = value,
-                }
-            }
-            _ => return Err(USAGE.into()),
+    if matches!(args.command, Some(SetupCommand::Status(_))) {
+        let files = HookFiles::of(&std::path::PathBuf::from(env_var("HOME")?))?;
+        return print_json(&serde_json::json!({
+            "hooks": files.hooks_status(),
+            "guard": files.guard_status(swarm::paths::guards_file()?.exists()),
+            // The owner answered, standing or ask, so the app does not ask again.
+            "trust": trust_answer().is_some(),
+        }));
+    }
+    let Some(list) = args.items.as_deref() else {
+        doctor(args.json)?;
+        if args.json {
+            return Ok(());
         }
+        let needed = needed_items()?;
+        if needed.is_empty() {
+            println!("\nNothing to set up.");
+        } else {
+            println!(
+                "\nSet up:    swarm setup {}   (or swarm setup all)",
+                needed.join(",")
+            );
+        }
+        println!(
+            "Items:     {}\nPlan only: swarm setup <item> --plan",
+            SETUP_ITEMS.join(", ")
+        );
+        return Ok(());
+    };
+    let SetupArgs {
+        plan,
+        json,
+        yes,
+        resume,
+        ..
+    } = *args;
+    if json && !plan {
+        return Err("swarm: setup --json with items needs --plan".into());
     }
-    if list.starts_with('-')
-        || (json && !plan)
-        || [plan, yes, digest.is_some()]
-            .iter()
-            .filter(|set| **set)
-            .count()
-            > 1
-        || consent.is_some_and(|answer| ![STANDING, ASK].contains(&answer))
-    {
-        return Err(USAGE.into());
-    }
-    let groups: Vec<&str> = if *list == "all" {
+    let (digest, consent) = (args.digest.as_deref(), args.consent.as_deref());
+    let groups: Vec<&str> = if list == "all" {
         needed_items()?
     } else {
         let named: Vec<&str> = list.split(',').collect();
@@ -169,7 +143,7 @@ pub(crate) fn setup(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     // approves the folder and not standing consent; with no answer yet, setup offers standing.
     // An apply reads it under the trust lock, so an answer recorded while it waits is kept (L-4).
     let answer = || consent.unwrap_or_else(|| trust_answer().unwrap_or(STANDING));
-    let dir = cwd.map_or_else(env::current_dir, |dir| Ok(dir.into()))?;
+    let dir = args.cwd.clone().map_or_else(env::current_dir, Ok)?;
     let dir = std::fs::canonicalize(&dir)
         .map_err(|error| format!("swarm: bad --cwd {}: {error}", dir.display()))?;
     let refusal = swarm::bus::setup_refusal(env::var("SWARM_AGENT_ID").ok().as_deref());
@@ -220,8 +194,11 @@ pub(crate) fn setup(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         }
         // The resolved items, not `all`, so the digest still names the plan shown.
         let mut apply = format!("swarm setup {} --digest {plan_digest}", groups.join(","));
-        if let Some(cwd) = cwd {
-            apply += &format!(" --cwd {}", swarm::adapter::shell_line(&[cwd.into()]));
+        if let Some(cwd) = &args.cwd {
+            apply += &format!(
+                " --cwd {}",
+                swarm::adapter::shell_line(&[cwd.display().to_string()])
+            );
         }
         if let Some(consent) = consent {
             apply += &format!(" --consent {consent}");

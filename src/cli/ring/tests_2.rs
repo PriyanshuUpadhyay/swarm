@@ -40,11 +40,7 @@ mod cases {
             )
             .unwrap();
         let adapter = swarm::adapter::load(&root, "fake").unwrap();
-        let delivery = ring_and_record(
-            &connection,
-            &root,
-            Ok(adapter.clone()),
-            &session,
+        let delivery = Bus::new(&mut connection, &root, &adapter, &session).ring_and_record(
             CODER,
             "%2",
             &[seq],
@@ -61,15 +57,9 @@ mod cases {
             )
             .unwrap();
         assert!(
-            settle_rings(
-                &mut connection,
-                &root,
-                &adapter,
-                &session,
-                Proof::Wait,
-                &mut Vec::new()
-            )
-            .is_err()
+            Bus::new(&mut connection, &root, &adapter, &session)
+                .settle_rings(Proof::Wait, &mut Vec::new())
+                .is_err()
         );
         assert_eq!(delivery_of(&connection, &session, seq), None);
         std::fs::remove_dir_all(root).unwrap();
@@ -112,15 +102,9 @@ mod cases {
             .unwrap();
         let adapter = swarm::adapter::load(&root, "fake").unwrap();
         let mut lines = Vec::new();
-        settle_rings(
-            &mut connection,
-            &root,
-            &adapter,
-            &session,
-            Proof::Wait,
-            &mut lines,
-        )
-        .unwrap();
+        Bus::new(&mut connection, &root, &adapter, &session)
+            .settle_rings(Proof::Wait, &mut lines)
+            .unwrap();
         assert!(lines.is_empty(), "{lines:?}");
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -174,14 +158,8 @@ mod cases {
             .unwrap();
         let adapter = swarm::adapter::load(&root, "fake").unwrap();
         let mut lines = Vec::new();
-        let pass = sweep_once(
-            &mut connection,
-            &root,
-            &adapter,
-            &session,
-            ORCHESTRATOR,
-            &mut lines,
-        );
+        let pass = Bus::new(&mut connection, &root, &adapter, &session)
+            .sweep_once(ORCHESTRATOR, &mut lines);
         assert!(pass.is_err());
         assert_eq!(lines, [format!("unconfirmed {ORCHESTRATOR} {summary}")]);
         std::fs::remove_dir_all(root).unwrap();
@@ -224,14 +202,8 @@ mod cases {
             .unwrap();
         let adapter = swarm::adapter::load(&root, "fake").unwrap();
         let mut lines = Vec::new();
-        let pass = sweep_once(
-            &mut connection,
-            &root,
-            &adapter,
-            &session,
-            ORCHESTRATOR,
-            &mut lines,
-        );
+        let pass = Bus::new(&mut connection, &root, &adapter, &session)
+            .sweep_once(ORCHESTRATOR, &mut lines);
         assert!(pass.is_err());
         connection.execute_batch("DROP TABLE temp.agent").unwrap();
         lines.extend(swept(&mut connection, &root, &adapter, &session));
@@ -305,11 +277,7 @@ mod cases {
             )
             .unwrap();
         let send = |connection: &mut rusqlite::Connection| {
-            report(
-                connection,
-                &root,
-                "fake",
-                &session,
+            Bus::named(connection, &root, "fake", &session).report(
                 CODER,
                 &Kind::parse("stall:silent:0"),
                 "coder sent nothing back",
@@ -483,17 +451,9 @@ mod cases {
         )
         .unwrap();
         swarm::store::add_agent(&connection, &session, CODER, "coder").unwrap();
-        deliver(
-            &mut connection,
-            &root,
-            "fake",
-            &session,
-            CODER,
-            ORCHESTRATOR,
-            &Kind::Summary,
-            "done",
-        )
-        .unwrap();
+        Bus::named(&mut connection, &root, "fake", &session)
+            .deliver(CODER, ORCHESTRATOR, &Kind::Summary, "done", Proof::Wait)
+            .unwrap();
 
         assert_eq!(
             swarm::store::pane_of(&connection, &session, ORCHESTRATOR)

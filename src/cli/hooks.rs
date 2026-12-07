@@ -34,19 +34,16 @@ pub(crate) fn hook_log(payload: &serde_json::Value) -> Option<std::path::PathBuf
 }
 
 /// What one hook call reports, or None when the caller is no swarm agent or the event says
-/// nothing about state and names no chat log. `args` is `<provider> [event]`; AGY sends no event
-/// name in its payload, so its hook command names the event.
+/// nothing about state and names no chat log. AGY sends no event name in its payload.
 pub(crate) fn hook_report(
-    args: &[String],
+    provider: Option<&str>,
+    event: Option<&str>,
     payload: &str,
     env: impl Fn(&str) -> Option<String>,
 ) -> Result<Option<HookReport>, Box<dyn std::error::Error>> {
-    let (provider, event) = match args {
-        [provider] => (provider, None),
-        [provider, event] => (provider, Some(event.as_str())),
-        _ => return Err(USAGE.into()),
-    };
-    let provider = Provider::parse(provider).ok_or(USAGE)?;
+    let provider = provider
+        .and_then(Provider::parse)
+        .ok_or("swarm hook: expected a provider and optional event")?;
     let (Some(session), Some(agent)) = (env("SWARM_SESSION_ID"), env("SWARM_AGENT_ID")) else {
         return Ok(None);
     };
@@ -129,7 +126,8 @@ pub(crate) fn nested_run(commands: &[String], cli: &str) -> bool {
 /// State hooks return promptly. Claude's PermissionRequest additionally waits within its longer
 /// registration budget. An error reports no decision, so Claude's own dialog remains usable.
 pub(crate) fn hook(
-    args: &[String],
+    provider: Option<&str>,
+    event: Option<&str>,
 ) -> Result<Option<serde_json::Value>, Box<dyn std::error::Error>> {
     // A caller that is no swarm agent is done before its stdin is read.
     if env::var_os("SWARM_SESSION_ID").is_none() || env::var_os("SWARM_AGENT_ID").is_none() {
@@ -137,7 +135,7 @@ pub(crate) fn hook(
     }
     let payload = read_within(std::io::stdin(), std::time::Duration::from_secs(2))
         .ok_or("swarm hook: stdin did not close within 2 s")?;
-    let Some(report) = hook_report(args, &payload, |name| env::var(name).ok())? else {
+    let Some(report) = hook_report(provider, event, &payload, |name| env::var(name).ok())? else {
         return Ok(None);
     };
     // A nested run speaks for no agent; its log once replaced a chat's own (ADR 0110).
@@ -168,8 +166,8 @@ pub(crate) fn hook(
         serde_json::from_str(&payload)?
     };
     let mut payload = payload;
-    if let [_, event] = args {
-        payload["hook_event_name"] = event.clone().into();
+    if let Some(event) = event {
+        payload["hook_event_name"] = event.into();
     }
     let stored = if let Some(state) = &report.state {
         store_state(

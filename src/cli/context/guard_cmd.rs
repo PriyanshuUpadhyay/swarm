@@ -1,16 +1,16 @@
 //! `swarm guard`, the tool-call hook every agent CLI runs (ADR 0040).
+#![deny(
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants,
+    clippy::unwrap_used,
+    clippy::expect_used
+)]
 
 use super::*;
 
 /// `swarm guard <provider> <event>`: the rule list's verdict on one tool call, in the CLI's own
 /// reply format (ADR 0040). It never opens the store, so a busy bus cannot slow a tool call.
-pub(crate) fn guard(args: &[String]) -> (String, String, i32) {
-    let [provider, event] = args else {
-        return (String::new(), format!("{USAGE}\n"), 2);
-    };
-    let Some(provider) = Provider::parse(provider) else {
-        return (String::new(), format!("{USAGE}\n"), 2);
-    };
+pub(crate) fn guard(provider: Provider, event: &str) -> (String, String, i32) {
     let deadline = std::time::Instant::now() + swarm::guard::DEADLINE;
     let verdict = match (swarm::paths::guards_file(), env::var("HOME")) {
         (Ok(path), Ok(home)) => {
@@ -110,7 +110,9 @@ fn pi_process_payload(payload: String) -> Result<(Option<String>, bool), String>
             if let (Some(base), Some(cwd)) = (call["cwd"].as_str(), call["tool_input"]["cwd"].as_str()) {
                 let cwd = swarm::task::resolve(std::path::Path::new(base), std::path::Path::new(cwd));
                 call["cwd"] = cwd.to_string_lossy().into_owned().into();
-                call["tool_input"].as_object_mut().unwrap().remove("cwd");
+                if let Some(input) = call["tool_input"].as_object_mut() {
+                    input.remove("cwd");
+                }
             }
             call["tool_name"] = "bash".into();
             Ok((Some(call.to_string()), true))

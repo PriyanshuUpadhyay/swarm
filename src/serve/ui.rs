@@ -10,7 +10,7 @@ pub(super) const UI_PORT: u16 = 4747;
 /// token, else start one in the background and wait until it answers. Then open the page and start
 /// the usage HUD when it is not running. `--foreground` serves in this process until Ctrl-C, and
 /// `stop` stops the recorded server.
-pub fn ui(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+pub fn ui(args: crate::UiArgs) -> Result<(), Box<dyn std::error::Error>> {
     open_ui(args, None)
 }
 
@@ -24,7 +24,7 @@ pub fn open_chat(session: &str) -> Result<(), Box<dyn std::error::Error>> {
     if !cfg!(target_os = "macos") {
         return Err("swarm: only macOS opens the app on a click".into());
     }
-    open_ui(&[], Some(session))
+    open_ui(crate::UiArgs::default(), Some(session))
 }
 
 /// A session id that may go into a URL path and a `show` frame as it is: the chair id's shape.
@@ -40,25 +40,25 @@ pub(super) fn chat_url(url: &str, session: &str) -> String {
     }
 }
 
-fn open_ui(args: &[String], chat: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
+fn open_ui(args: crate::UiArgs, chat: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
     let root = swarm::paths::root_dir()?;
     let record = root.join("ui-url");
-    if args.first().map(String::as_str) == Some("stop") {
-        if args.len() > 1 {
-            return Err("usage: swarm ui stop".into());
-        }
+    if matches!(args.command, Some(crate::UiCommand::Stop)) {
         return stop_ui(&record);
     }
-    let foreground = args.first().map(String::as_str) == Some("--foreground");
-    let rest = if foreground { &args[1..] } else { args };
-    let (port, assets, dev_origin) = options(rest)?;
+    let assets = args
+        .server
+        .assets
+        .as_ref()
+        .map(std::fs::canonicalize)
+        .transpose()?;
     if assets.is_none() && WEB_ASSETS.is_empty() {
         return Err("swarm ui: this build has no web UI; run `pnpm --dir web build` and rebuild, or pass --assets DIR".into());
     }
     let started = std::time::Instant::now();
     let running = recorded(&record).filter(|(url, ..)| answers(url));
     let probe_ms = started.elapsed().as_millis();
-    if foreground {
+    if args.foreground {
         if let Some((url, ..)) = running {
             return Err(format!(
                 "swarm ui: a server of this home already runs at {}; run `swarm ui stop` first",
@@ -66,16 +66,21 @@ fn open_ui(args: &[String], chat: Option<&str>) -> Result<(), Box<dyn std::error
             )
             .into());
         }
-        return start(port.unwrap_or(UI_PORT), assets, dev_origin, Some(record));
+        return start(
+            args.server.port.unwrap_or(UI_PORT),
+            assets,
+            args.server.dev_origin,
+            Some(record),
+        );
     }
     let (url, spawned) = match running {
         Some((url, _, build)) if build.as_deref() == Some(BUILD) => (url, false),
         // A server of another build, such as one whose files an upgrade removed, gives way.
         Some(_) => {
             stop_ui(&record)?;
-            (spawn_ui(&root, &record, rest)?, true)
+            (spawn_ui(&root, &record, &args.server)?, true)
         }
-        None => (spawn_ui(&root, &record, rest)?, true),
+        None => (spawn_ui(&root, &record, &args.server)?, true),
     };
     // The URL holds the token, so a notice click, which any caller can run, does not print it.
     if chat.is_none() {
@@ -222,16 +227,24 @@ pub(super) fn owner_log(path: &Path) -> std::io::Result<std::fs::File> {
 pub(super) fn spawn_ui(
     root: &Path,
     record: &Path,
-    args: &[String],
+    args: &crate::ServerArgs,
 ) -> Result<String, Box<dyn std::error::Error>> {
     use std::os::unix::process::CommandExt;
     let log_path = root.join("ui.log");
     let log = owner_log(&log_path)?;
     let _ = std::fs::remove_file(record);
-    let mut child = std::process::Command::new(std::env::current_exe()?)
-        .arg("ui")
-        .arg("--foreground")
-        .args(args)
+    let mut command = std::process::Command::new(std::env::current_exe()?);
+    command.args(["ui", "--foreground"]);
+    if let Some(port) = args.port {
+        command.args(["--port", &port.to_string()]);
+    }
+    if let Some(assets) = &args.assets {
+        command.arg("--assets").arg(assets);
+    }
+    if let Some(origin) = &args.dev_origin {
+        command.args(["--dev-origin", origin]);
+    }
+    let mut child = command
         .env_remove(RELOAD_ONLY)
         .stdin(std::process::Stdio::null())
         .stdout(log.try_clone()?)

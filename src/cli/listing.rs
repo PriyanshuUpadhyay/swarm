@@ -283,11 +283,7 @@ pub(crate) fn list_agents_from(
         };
         if (idle || (question_gone && held()))
             && let Some(pane) = row.pane.as_deref()
-            && let Err(error) = rering_if_due(
-                connection,
-                root,
-                adapter,
-                session_id,
+            && let Err(error) = Bus::new(connection, root, adapter, session_id).rering_if_due(
                 &row.id,
                 pane,
                 Proof::Later,
@@ -347,14 +343,9 @@ pub(crate) fn list_agents_from(
     // question on the chair's screen, so it waits for a listing that shows the chair's pane idle,
     // the same check as the re-ring above. Rings and settling take seconds, so the chair's screen
     // is read again right before the report.
-    if let Err(error) = settle_rings(
-        connection,
-        root,
-        adapter,
-        session_id,
-        Proof::Later,
-        &mut Vec::new(),
-    ) {
+    if let Err(error) =
+        Bus::new(connection, root, adapter, session_id).settle_rings(Proof::Later, &mut Vec::new())
+    {
         eprintln!("swarm: {error}");
     }
     // The chair's screen is read again only when there is a report to send. A failed query
@@ -371,10 +362,13 @@ pub(crate) fn list_agents_from(
             false
         });
     if chair_still_idle {
-        if let Err(error) = report_lost(connection, root, &adapter.name, session_id, Proof::Later) {
-            eprintln!("swarm: {error}");
-        }
-        if let Err(error) = report_stalls(connection, root, &adapter.name, session_id, Proof::Later)
+        let mut reports = Bus::named(connection, root, &adapter.name, session_id);
+        for error in [
+            reports.report_lost(Proof::Later),
+            reports.report_stalls(Proof::Later),
+        ]
+        .into_iter()
+        .filter_map(Result::err)
         {
             eprintln!("swarm: {error}");
         }

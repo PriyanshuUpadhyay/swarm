@@ -83,17 +83,9 @@ mod fixtures {
         connection: &mut rusqlite::Connection,
         session: &str,
     ) -> i64 {
-        deliver(
-            connection,
-            root,
-            "fake",
-            session,
-            ORCHESTRATOR,
-            CODER,
-            &Kind::Ask,
-            "task",
-        )
-        .unwrap()
+        Bus::named(connection, root, "fake", session)
+            .deliver(ORCHESTRATOR, CODER, &Kind::Ask, "task", Proof::Wait)
+            .unwrap()
     }
 
     /// One sweep pass by the chair that must succeed, and its lines.
@@ -104,7 +96,9 @@ mod fixtures {
         session: &str,
     ) -> Vec<String> {
         let mut lines = Vec::new();
-        sweep_once(connection, root, adapter, session, ORCHESTRATOR, &mut lines).unwrap();
+        Bus::new(connection, root, adapter, session)
+            .sweep_once(ORCHESTRATOR, &mut lines)
+            .unwrap();
         lines
     }
 

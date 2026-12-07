@@ -2,89 +2,64 @@
 
 use super::*;
 
-/// A child ended without `swarm finish`: forget its pane, then send a fallback summary in its
-/// name unless it answered its last message (R19).
-pub(crate) fn report_dead(
-    connection: &mut rusqlite::Connection,
-    root: &std::path::Path,
-    adapter_name: &str,
-    session_id: &str,
-    child: &str,
-    note: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
-    swarm::store::clear_pane(connection, session_id, child)?;
-    if !swarm::store::answered(connection, session_id, child)? {
-        let orchestrator = swarm::store::orchestrator_of(connection, session_id)?;
-        deliver(
-            connection,
-            root,
-            adapter_name,
-            session_id,
-            child,
-            &orchestrator,
-            &Kind::Summary,
-            note,
-        )?;
-    }
-    Ok(())
-}
-
-/// Ring `agent` again when its unseen messages are due for another ring. When their last ring
-/// starts no turn and `agent` is the chair, returns the report line `unconfirmed <agent> <seq>`; a
-/// child's lost message is reported by `report_lost`.
-pub(crate) fn rering_if_due(
-    connection: &mut rusqlite::Connection,
-    root: &std::path::Path,
-    adapter: &swarm::adapter::Adapter,
-    session_id: &str,
-    agent: &str,
-    pane: &str,
-    proof: Proof,
-) -> Result<Option<String>, Box<dyn std::error::Error>> {
-    if !swarm::store::rering_due(connection, session_id, agent, RERING_UNSEEN_AFTER_SECS)? {
-        return Ok(None);
-    }
-    // Read before the ring: once the ring stores `unconfirmed`, no pass finds it again, so an
-    // error after it would drop the chair's line. Only a waiting ring has a result to report.
-    let chair = match proof {
-        Proof::Wait => Some(swarm::store::orchestrator_of(connection, session_id)?),
-        Proof::Later => None,
-    };
-    let rung_at = unix_now()?;
-    let rung = swarm::store::rering(
-        connection,
-        session_id,
-        agent,
-        RERING_UNSEEN_AFTER_SECS,
-        rung_at,
-    )?;
-    // Another pass rang them since `rering_due` read the store.
-    if rung.is_empty() {
-        return Ok(None);
-    }
-    let seqs: Vec<i64> = rung.iter().map(|(seq, _)| *seq).collect();
-    let delivery = ring_and_record(
-        connection,
-        root,
-        Ok(adapter.clone()),
-        session_id,
-        agent,
-        pane,
-        &seqs,
-        rung_at,
-        proof,
-    );
-    eprintln!("swarm: re-ringed {agent}");
-    let lost = rung
-        .iter()
-        .filter(|(_, rings)| *rings >= swarm::store::MAX_RINGS)
-        .map(|(seq, _)| *seq)
-        .min();
-    match (delivery, lost) {
-        (Some(Delivery::Unconfirmed), Some(seq)) if chair.as_deref() == Some(agent) => {
-            Ok(Some(chair_lost(agent, seq)))
+impl Bus<'_> {
+    /// A child ended without `swarm finish`: forget its pane, and send a fallback summary in its
+    /// name if it did not answer its last message (R19).
+    pub(crate) fn report_dead(&mut self, child: &str, note: &str) -> CliResult {
+        let (connection, session_id) = (&*self.conn, self.session);
+        swarm::store::clear_pane(connection, session_id, child)?;
+        if !swarm::store::answered(connection, session_id, child)? {
+            let orchestrator = swarm::store::orchestrator_of(connection, session_id)?;
+            self.deliver(child, &orchestrator, &Kind::Summary, note, Proof::Wait)?;
         }
-        _ => Ok(None),
+        Ok(())
+    }
+
+    /// Ring `agent` again when its unseen messages are due for another ring. When their last ring
+    /// starts no turn and `agent` is the chair, returns the report line `unconfirmed <agent> <seq>`; a
+    /// child's lost message is reported by `report_lost`.
+    pub(crate) fn rering_if_due(
+        &mut self,
+        agent: &str,
+        pane: &str,
+        proof: Proof,
+    ) -> CliResult<Option<String>> {
+        let (connection, session_id) = (&mut *self.conn, self.session);
+        if !swarm::store::rering_due(connection, session_id, agent, RERING_UNSEEN_AFTER_SECS)? {
+            return Ok(None);
+        }
+        // Read before the ring: once the ring stores `unconfirmed`, no pass finds it again, so an
+        // error after it would drop the chair's line. Only a waiting ring has a result to report.
+        let chair = match proof {
+            Proof::Wait => Some(swarm::store::orchestrator_of(connection, session_id)?),
+            Proof::Later => None,
+        };
+        let rung_at = unix_now()?;
+        let rung = swarm::store::rering(
+            connection,
+            session_id,
+            agent,
+            RERING_UNSEEN_AFTER_SECS,
+            rung_at,
+        )?;
+        // Another pass rang them since `rering_due` read the store.
+        if rung.is_empty() {
+            return Ok(None);
+        }
+        let seqs: Vec<i64> = rung.iter().map(|(seq, _)| *seq).collect();
+        let delivery = self.ring_and_record(agent, pane, &seqs, rung_at, proof);
+        eprintln!("swarm: re-ringed {agent}");
+        let lost = rung
+            .iter()
+            .filter(|(_, rings)| *rings >= swarm::store::MAX_RINGS)
+            .map(|(seq, _)| *seq)
+            .min();
+        match (delivery, lost) {
+            (Some(Delivery::Unconfirmed), Some(seq)) if chair.as_deref() == Some(agent) => {
+                Ok(Some(chair_lost(agent, seq)))
+            }
+            _ => Ok(None),
+        }
     }
 }
 
@@ -106,109 +81,54 @@ pub(crate) fn chair_lost(chair: &str, seq: i64) -> String {
 /// Send `subject`'s report `kind` to the chair, once: the trigger `message_report` refuses a
 /// second one. Returns whether this call stored it. A failed send only warns, so the pass that
 /// found the report goes on, and the next pass finds the report again.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "A context struct is to replace these parameters."
-)]
-pub(crate) fn report(
-    connection: &mut rusqlite::Connection,
-    root: &std::path::Path,
-    adapter_name: &str,
-    session_id: &str,
-    subject: &str,
-    kind: &Kind,
-    body: &str,
-    proof: Proof,
-) -> bool {
-    let sent = swarm::store::orchestrator_of(connection, session_id).and_then(|chair| {
-        deliver_with(
-            connection,
-            root,
-            adapter_name,
-            session_id,
-            subject,
-            &chair,
-            kind,
-            body,
-            proof,
-        )
-    });
-    match sent {
-        Ok(_) => true,
-        Err(error) => {
-            let reported = matches!(
-                error.downcast_ref::<rusqlite::Error>(),
-                Some(rusqlite::Error::SqliteFailure(failure, _))
-                    if failure.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER
-            );
-            if !reported {
-                eprintln!("swarm: report {kind} for {subject} not sent: {error}");
+impl Bus<'_> {
+    pub(crate) fn report(&mut self, subject: &str, kind: &Kind, body: &str, proof: Proof) -> bool {
+        let sent = swarm::store::orchestrator_of(self.conn, self.session)
+            .and_then(|chair| self.deliver(subject, &chair, kind, body, proof));
+        match sent {
+            Ok(_) => true,
+            Err(error) => {
+                let reported = matches!(
+                    error.downcast_ref::<rusqlite::Error>(),
+                    Some(rusqlite::Error::SqliteFailure(failure, _))
+                        if failure.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER
+                );
+                if !reported {
+                    eprintln!("swarm: report {kind} for {subject} not sent: {error}");
+                }
+                false
             }
-            false
         }
     }
-}
 
-/// One sweep pass: re-ring unseen messages, the sweeper's own included, and report each child
-/// whose pane is gone, each lost message, and each stall. Adds one line per report to `lines`, for
-/// the sweep's output. A report is sent at once, so its line stays even when a later step fails.
-pub(crate) fn sweep_once(
-    connection: &mut rusqlite::Connection,
-    root: &std::path::Path,
-    adapter: &swarm::adapter::Adapter,
-    session_id: &str,
-    agent_id: &str,
-    lines: &mut Vec<String>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    // A child's ring to the chair can be lost too, and no other sweeper covers the chair.
-    if let Some(pane) = swarm::store::pane_of(connection, session_id, agent_id)? {
-        lines.extend(rering_if_due(
-            connection,
-            root,
-            adapter,
-            session_id,
-            agent_id,
-            &pane,
-            Proof::Wait,
-        )?);
-    }
-    for (child, pane) in swarm::store::live_children(connection, session_id, agent_id)? {
-        if adapter.has_pane(&pane)? {
-            lines.extend(rering_if_due(
-                connection,
-                root,
-                adapter,
-                session_id,
-                &child,
-                &pane,
-                Proof::Wait,
-            )?);
-            continue;
+    /// One sweep pass: re-ring unseen messages, the sweeper's own included, and report each child
+    /// whose pane is gone, each lost message, and each stall. Adds one line per report to `lines`, for
+    /// the sweep's output. A report is sent at once, so its line stays even when a later step fails.
+    pub(crate) fn sweep_once(&mut self, agent_id: &str, lines: &mut Vec<String>) -> CliResult {
+        let session_id = self.session;
+        let adapter_name = self.adapter()?.name.clone();
+        // A child's ring to the chair can be lost too; no other sweeper covers the chair.
+        if let Some(pane) = swarm::store::pane_of(self.conn, session_id, agent_id)? {
+            lines.extend(self.rering_if_due(agent_id, &pane, Proof::Wait)?);
         }
-        let note = format!("agent {child} died without a summary");
-        report_dead(connection, root, &adapter.name, session_id, &child, &note)?;
-        lines.push(format!("dead {child}"));
+        for (child, pane) in swarm::store::live_children(self.conn, session_id, agent_id)? {
+            if self.adapter()?.has_pane(&pane)? {
+                lines.extend(self.rering_if_due(&child, &pane, Proof::Wait)?);
+            } else {
+                Bus::named(self.conn, self.root, &adapter_name, session_id)
+                    .report_dead(&child, &format!("agent {child} died without a summary"))?;
+                lines.push(format!("dead {child}"));
+            }
+        }
+        self.settle_rings(Proof::Wait, lines)?;
+        // A report rings the chair, so like the listing's it waits for a pass that reads the chair idle.
+        if chair_idle(self.conn, self.adapter()?, session_id)? {
+            let mut reports = Bus::named(self.conn, self.root, &adapter_name, session_id);
+            lines.extend(reports.report_lost(Proof::Wait)?);
+            lines.extend(reports.report_stalls(Proof::Wait)?);
+        }
+        Ok(())
     }
-    settle_rings(connection, root, adapter, session_id, Proof::Wait, lines)?;
-    // A report rings the chair, so like the listing's it waits for a pass that reads the chair idle.
-    if !chair_idle(connection, adapter, session_id)? {
-        return Ok(());
-    }
-    lines.extend(report_lost(
-        connection,
-        root,
-        &adapter.name,
-        session_id,
-        Proof::Wait,
-    )?);
-    lines.extend(report_stalls(
-        connection,
-        root,
-        &adapter.name,
-        session_id,
-        Proof::Wait,
-    )?);
-    Ok(())
 }
 
 #[cfg(test)]
@@ -500,7 +420,11 @@ mod tests {
         swarm::store::add_agent(&connection, &session, CODER, "coder").unwrap();
         swarm::store::set_pane(&connection, &session, CODER, "%2").unwrap();
 
-        assert!(report_dead(&mut connection, &root, "fake", &session, CODER, "dead").is_err());
+        assert!(
+            Bus::named(&mut connection, &root, "fake", &session)
+                .report_dead(CODER, "dead")
+                .is_err()
+        );
         assert_eq!(
             swarm::store::pane_of(&connection, &session, CODER).unwrap(),
             None

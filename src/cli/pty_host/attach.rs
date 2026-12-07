@@ -2,7 +2,7 @@
 //! the pane's screen, then its live bytes, and sends its keys and size back.
 
 use super::pane::{COLS, ROWS};
-use super::{Children, Hosted, lock};
+use super::{Children, TerminalSize, lock};
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -42,30 +42,14 @@ pub(super) fn resize(master: &std::fs::File, parser: &Mutex<vt100::Parser>, rows
     unsafe { libc::ioctl(master.as_raw_fd(), libc::TIOCSWINSZ, &size) };
 }
 
-fn size_of(request: &serde_json::Value) -> (u16, u16) {
-    let field = |key: &str, default: u16| {
-        request[key]
-            .as_u64()
-            .and_then(|value| u16::try_from(value).ok())
-            .unwrap_or(default)
-    };
-    (field("rows", ROWS), field("cols", COLS))
-}
-
-/// The `resize` op: one viewer's new size.
-pub(super) fn resize_op(request: &serde_json::Value, hosted: &Hosted) {
-    let (rows, cols) = size_of(request);
-    resize(&hosted.master, &hosted.parser, rows, cols);
-}
-
 /// Serves one viewer on `stream` until it leaves or the pane ends. The last viewer out puts the
 /// pane back at tmux's detached size, as tmux-swarm's attach does.
 pub(super) fn attach(
     stream: UnixStream,
-    request: &serde_json::Value,
+    n: u64,
+    size: TerminalSize,
     children: &Children,
 ) -> Result<(), String> {
-    let n = request["n"].as_u64().ok_or("swarm pty: request has no n")?;
     let (input, viewers, parser, master) = {
         let children = lock(children);
         let hosted = children.get(&n).ok_or("swarm pty: no such pane")?;
@@ -98,7 +82,7 @@ pub(super) fn attach(
             .ok_or("swarm pty: the pane ended")?
             .push((id, queue));
     }
-    let (rows, cols) = size_of(request);
+    let (rows, cols) = size.dimensions();
     resize(&master, &parser, rows, cols);
     std::thread::spawn(move || {
         for bytes in queued {

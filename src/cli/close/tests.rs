@@ -336,15 +336,9 @@ fn a_death_note_is_not_saved_as_the_wrap_up() {
                 assert!(std::time::Instant::now() < deadline, "no wrap-up was sent");
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
-            report_dead(
-                &mut connection,
-                &root,
-                "fake",
-                &session,
-                CODER,
-                "agent coder died",
-            )
-            .unwrap();
+            Bus::named(&mut connection, &root, "fake", &session)
+                .report_dead(CODER, "agent coder died")
+                .unwrap();
         })
     };
 

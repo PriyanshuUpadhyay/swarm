@@ -187,13 +187,6 @@ fn the_owner_presses_only_up_and_ctrl_u_in_an_agent_pane() {
         assert!(output.status.success(), "{key}: {}", stderr(&output));
     }
     assert_eq!(keys(), "Up\nC-u\n");
-
-    let output = swarm(&home, &app, &["key"]);
-    assert!(
-        stderr(&output).contains("| key <agent_id> <Up|C-u> |"),
-        "{}",
-        stderr(&output)
-    );
 }
 
 #[test]

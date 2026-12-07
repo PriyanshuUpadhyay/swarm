@@ -146,5 +146,3 @@ pub(super) fn default_browser() -> Option<String> {
         .as_str()
         .map(str::to_lowercase)
 }
-
-pub(super) type Options = (Option<u16>, Option<PathBuf>, Option<String>);

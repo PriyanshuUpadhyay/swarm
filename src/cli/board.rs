@@ -5,75 +5,13 @@ use super::*;
 use std::collections::BTreeMap;
 use swarm::store::{NewPost, Post, Posted};
 
-pub(crate) const BOARD_USAGE: &str = "usage: swarm board post <ask|finding|decision|claim|handoff> --subject <text> [--to <agent>|<session>/<agent>] [--work <key>] [--lease <secs>] [--generation <n>] [--reply-to B-n] [--supersedes B-n] [--source <path[@blob]|url>]... [--needs-owner] [--relayed] [--idem <key>] (body on stdin) | swarm board answer B-n --source <path[@blob]|url>... [--subject <text>] [--relayed] (body on stdin) | swarm board read [B-n] [--work <key>] [--kind <kind>] [--all] [--json] | swarm board relink <old-project-id>";
-
-#[derive(Default)]
-struct Flags {
-    subject: Option<String>,
-    to: Option<String>,
-    work: Option<String>,
-    lease: Option<i64>,
-    generation: Option<i64>,
-    reply_to: Option<i64>,
-    supersedes: Option<i64>,
-    sources: Vec<String>,
-    needs_owner: bool,
-    relayed: bool,
-    idem: Option<String>,
-    kind: Option<String>,
-    all: bool,
-    json: bool,
-    target: Option<i64>,
-}
-
-fn post_number(text: &str) -> Result<i64, String> {
+pub(crate) fn post_number(text: &str) -> Result<i64, String> {
     text.strip_prefix("B-")
         .unwrap_or(text)
         .parse()
         .ok()
         .filter(|n| *n >= 1)
         .ok_or_else(|| format!("swarm: {text:?} is not a post id like B-7"))
-}
-
-fn parse(args: &[String]) -> Result<Flags, String> {
-    let mut flags = Flags::default();
-    let mut rest = args.iter();
-    while let Some(arg) = rest.next() {
-        let mut value = || {
-            rest.next()
-                .cloned()
-                .ok_or_else(|| format!("swarm: {arg} needs a value"))
-        };
-        let number = |text: String| -> Result<i64, String> {
-            text.parse()
-                .map_err(|_| format!("swarm: {arg} needs a number, not {text:?}"))
-        };
-        match arg.as_str() {
-            "--subject" => flags.subject = Some(value()?),
-            "--to" => flags.to = Some(value()?),
-            "--work" => flags.work = Some(value()?),
-            "--lease" => flags.lease = Some(number(value()?)?),
-            "--generation" => flags.generation = Some(number(value()?)?),
-            "--reply-to" => flags.reply_to = Some(post_number(&value()?)?),
-            "--supersedes" => flags.supersedes = Some(post_number(&value()?)?),
-            "--source" => flags.sources.push(value()?),
-            "--idem" => flags.idem = Some(value()?),
-            "--kind" => flags.kind = Some(value()?),
-            "--needs-owner" => flags.needs_owner = true,
-            "--relayed" => flags.relayed = true,
-            "--all" => flags.all = true,
-            "--json" => flags.json = true,
-            id if flags.target.is_none() && !id.starts_with("--") => {
-                flags.target = Some(post_number(id)?)
-            }
-            other => {
-                return Err(format!(
-                    "swarm: unknown board flag {other:?}\n{BOARD_USAGE}"
-                ));
-            }
-        }
-    }
-    Ok(flags)
 }
 
 pub(crate) fn git(cwd: &str, args: &[&str]) -> Option<String> {
@@ -159,12 +97,12 @@ fn body_from_stdin() -> Result<String, std::io::Error> {
 }
 
 pub(crate) fn board(
-    args: &[String],
+    command: BoardCommand,
     root: &std::path::Path,
     connection: &mut rusqlite::Connection,
-) -> Result<(), Box<dyn std::error::Error>> {
-    match args {
-        [cmd, rest @ ..] if cmd == "read" => {
+) -> CliResult {
+    match command {
+        BoardCommand::Read { flags } => {
             // The owner may read from a plain terminal; an agent reads its session's board.
             let cwd = match identity() {
                 Ok((session, _)) => swarm::store::session_cwd(connection, &session)?
@@ -174,16 +112,15 @@ pub(crate) fn board(
                     .to_string_lossy()
                     .into_owned(),
             };
-            read(connection, root, &project_of(&cwd)?, &cwd, &parse(rest)?)
+            read(connection, root, &project_of(&cwd)?, &cwd, &flags)
         }
-        [cmd, kind, rest @ ..] if cmd == "post" => {
-            if kind == "answer" {
+        BoardCommand::Post { post_kind, flags } => {
+            if post_kind == "answer" {
                 return Err("swarm: answer with `swarm board answer B-n`".into());
             }
-            write(connection, root, kind, parse(rest)?)
+            write(connection, root, &post_kind, flags)
         }
-        [cmd, rest @ ..] if cmd == "answer" => {
-            let mut flags = parse(rest)?;
+        BoardCommand::Answer { mut flags } => {
             let ask = flags
                 .target
                 .take()
@@ -194,7 +131,9 @@ pub(crate) fn board(
                 .get_or_insert_with(|| format!("answer to B-{ask}"));
             write(connection, root, "answer", flags)
         }
-        [cmd, old] if cmd == "relink" => {
+        BoardCommand::Relink {
+            old_project_id: old,
+        } => {
             let (session, agent) = identity()?;
             if swarm::store::orchestrator_of(connection, &session)? != agent {
                 return Err("swarm: only the lead relinks a board".into());
@@ -202,11 +141,10 @@ pub(crate) fn board(
             let cwd = swarm::store::session_cwd(connection, &session)?
                 .ok_or("swarm: this session has no folder")?;
             let to = project_of(&cwd)?;
-            let copied = swarm::store::relink(connection, old, &to)?;
+            let copied = swarm::store::relink(connection, &old, &to)?;
             println!("copied {copied} posts from {old} to {to}");
             Ok(())
         }
-        _ => Err(BOARD_USAGE.into()),
     }
 }
 
@@ -214,8 +152,8 @@ fn write(
     connection: &mut rusqlite::Connection,
     root: &std::path::Path,
     kind: &str,
-    flags: Flags,
-) -> Result<(), Box<dyn std::error::Error>> {
+    flags: BoardFlags,
+) -> CliResult {
     let (session, agent) = identity()?;
     let cwd = swarm::store::session_cwd(connection, &session)?
         .ok_or("swarm: this session has no folder")?;
@@ -254,11 +192,7 @@ fn write(
         for ping in pings {
             if let Some(pane) = swarm::store::pane_of(connection, &ping.session_id, &ping.agent_id)?
             {
-                ring_stored(
-                    connection,
-                    root,
-                    &adapter,
-                    &ping.session_id,
+                Bus::named(connection, root, &adapter, &ping.session_id).ring_stored(
                     &ping.agent_id,
                     &pane,
                     ping.seq,
@@ -336,8 +270,8 @@ fn read(
     root: &std::path::Path,
     project: &str,
     cwd: &str,
-    flags: &Flags,
-) -> Result<(), Box<dyn std::error::Error>> {
+    flags: &BoardFlags,
+) -> CliResult {
     let reader = identity().ok();
     let reader = reader.as_ref().map(|(s, a)| (s.as_str(), a.as_str()));
     if flags.target.is_none() || flags.json {

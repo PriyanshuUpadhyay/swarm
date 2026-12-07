@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 str_enum::str_enum!(
+    #[derive(clap::ValueEnum)]
     pub enum Provider {
         Claude = "claude",
         Codex = "codex",

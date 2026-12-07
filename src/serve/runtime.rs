@@ -7,32 +7,9 @@ use super::*;
 pub(super) static WEB_ASSETS: &[(&str, &[u8])] =
     include!(concat!(env!("OUT_DIR"), "/web_assets.rs"));
 
-pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    let (port, assets, dev_origin) = options(args)?;
-    start(port.unwrap_or(0), assets, dev_origin, None)
-}
-
-pub(super) fn options(args: &[String]) -> Result<Options, Box<dyn std::error::Error>> {
-    let mut port = None;
-    let mut assets = None;
-    let mut dev_origin = None;
-    let mut args = args.iter();
-    while let Some(flag) = args.next() {
-        let value = args
-            .next()
-            .ok_or("usage: swarm serve|ui [stop | --foreground] [--port N] [--assets DIR] [--dev-origin ORIGIN]")?;
-        match flag.as_str() {
-            "--port" => port = Some(value.parse::<u16>()?),
-            "--assets" => assets = Some(std::fs::canonicalize(value)?),
-            "--dev-origin" => dev_origin = Some(value.clone()),
-            _ => {
-                return Err(
-                    "usage: swarm serve|ui [stop | --foreground] [--port N] [--assets DIR] [--dev-origin ORIGIN]".into(),
-                );
-            }
-        }
-    }
-    Ok((port, assets, dev_origin))
+pub fn run(args: crate::ServerArgs) -> Result<(), Box<dyn std::error::Error>> {
+    let assets = args.assets.map(std::fs::canonicalize).transpose()?;
+    start(args.port.unwrap_or(0), assets, args.dev_origin, None)
 }
 
 /// Serves until killed. With `record` (`swarm ui`), uses the home's lasting token and writes the URL

@@ -26,7 +26,7 @@ pub(crate) fn close_agents(
     session_id: &str,
     ids: &[String],
     wait: Option<std::time::Duration>,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> CliResult {
     // Every pane is checked first, so a wrong id closes nothing.
     let mut panes: Vec<(&str, String)> = Vec::new();
     for id in ids {
@@ -94,7 +94,7 @@ fn wrap_up(
     session_id: &str,
     panes: &[(&str, String)],
     wait: std::time::Duration,
-) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+) -> CliResult<Vec<String>> {
     let orchestrator = swarm::store::orchestrator_of(connection, session_id)?;
     let mut failed = Vec::new();
     let ask = format!(
@@ -109,11 +109,7 @@ fn wrap_up(
     for (id, pane) in panes {
         if *id != orchestrator {
             // No ring waits for a turn, so all asks go out at once and the wait below is the bound.
-            match deliver_with(
-                connection,
-                root,
-                &adapter.name,
-                session_id,
+            match Bus::new(connection, root, adapter, session_id).deliver(
                 &orchestrator,
                 id,
                 &Kind::WrapUp,
@@ -172,11 +168,7 @@ fn wrap_up(
         };
         eprintln!("swarm: {note}");
         // The orchestrator's pane runs this command, so its turn cannot start until it returns.
-        if let Err(error) = deliver_with(
-            connection,
-            root,
-            &adapter.name,
-            session_id,
+        if let Err(error) = Bus::new(connection, root, adapter, session_id).deliver(
             id,
             &orchestrator,
             &Kind::Summary,
@@ -196,7 +188,7 @@ pub(crate) fn finish(
     session_id: &str,
     agent: &str,
     body: &str,
-) -> Result<i64, Box<dyn std::error::Error>> {
+) -> CliResult<i64> {
     let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let orchestrator = swarm::store::orchestrator_of(&tx, session_id)?;
 
@@ -217,15 +209,12 @@ pub(crate) fn finish(
     }
 
     tx.commit()?;
-    deliver(
-        connection,
-        root,
-        adapter_name,
-        session_id,
+    Bus::named(connection, root, adapter_name, session_id).deliver(
         agent,
         &orchestrator,
         &Kind::Summary,
         body,
+        Proof::Wait,
     )
 }
 
@@ -235,7 +224,7 @@ fn answers_wrap_up(
     session_id: &str,
     agent: &str,
     body: &str,
-) -> Result<bool, Box<dyn std::error::Error>> {
+) -> CliResult<bool> {
     if !swarm::store::owes_wrap_up(connection, session_id, agent)? {
         return Ok(false);
     }
