@@ -296,8 +296,9 @@ pub(crate) fn report_stalls(
                 let detail = swarm::store::agents(connection, session_id)?
                     .into_iter()
                     .find(|row| row.id == agent)
-                    .and_then(|row| row.state_detail)
-                    .map_or(String::new(), |detail| format!(": {detail}"));
+                    .and_then(|row| row.state)
+                    .and_then(|state| state.detail().map(|detail| format!(": {detail}")))
+                    .unwrap_or_default();
                 format!(
                     "{agent} stopped with an error after message {seq} and does no more work{detail}"
                 )

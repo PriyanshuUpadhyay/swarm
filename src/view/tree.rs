@@ -35,22 +35,26 @@ pub enum AgentStatus {
     Blocked,
 }
 impl AgentStatus {
-    pub fn new(alive: Option<bool>, state: Option<&str>) -> Self {
+    pub fn new(alive: Option<bool>, state: Option<crate::agent_state::AgentState>) -> Self {
         if alive == Some(false) {
             return Self::Ended;
         }
+        use crate::agent_state::AgentState;
         match state {
-            Some("working") => Self::Working,
-            Some("blocked") => Self::Blocked,
-            Some("error") => Self::Error,
-            _ => Self::Done,
+            Some(AgentState::Working) => Self::Working,
+            Some(AgentState::Waiting { .. }) => Self::Blocked,
+            Some(AgentState::Failed(_)) => Self::Error,
+            Some(AgentState::Idle | AgentState::Done { .. }) | None => Self::Done,
         }
     }
     pub fn agent(agent: &Value) -> Self {
         if agent["pane"].is_null() {
             Self::Ended
         } else {
-            Self::new(agent["alive"].as_bool(), agent["state"].as_str())
+            Self::new(
+                agent["alive"].as_bool(),
+                crate::agent_state::AgentState::from_wire(&agent["state"]),
+            )
         }
     }
     pub fn text(self) -> &'static str {

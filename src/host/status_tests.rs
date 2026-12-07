@@ -1,12 +1,19 @@
 // Hook-state mappings and terminal status-report tests.
 
 use super::*;
+use crate::agent_state::{AgentState, WaitKind};
 use crate::providers::Provider;
 
 #[test]
 fn program_status_maps_the_root_record() {
     let state = |body: &str, seen_work: bool| {
-        program_status(body, seen_work).map(|s| (s.state, s.kind, s.detail))
+        program_status(body, seen_work).map(|s| {
+            (
+                s.as_sql(),
+                s.kind().map(WaitKind::as_sql),
+                s.detail().map(str::to_owned),
+            )
+        })
     };
     assert_eq!(
         state("state=working:app=pi", false),
@@ -104,9 +111,13 @@ fn hook_waits_carry_the_permission_or_question_kind() {
         (Provider::Agy, "Stop", json!({"error": "quota"}), None),
     ] {
         let report = hook_state(provider, event, &payload).unwrap();
-        assert_eq!(report.kind, expected, "{provider} {event} {payload}");
+        assert_eq!(
+            report.kind().map(WaitKind::as_sql),
+            expected,
+            "{provider} {event} {payload}"
+        );
         if expected.is_some() {
-            assert_eq!(report.state, "blocked");
+            assert!(matches!(report, AgentState::Waiting { .. }));
         }
     }
 }
@@ -277,7 +288,7 @@ fn maps_every_hook_event_in_the_state_table() {
         let got = hook_state(*provider, event, payload);
         let got = got
             .as_ref()
-            .map(|report| (report.state, report.detail.as_deref()));
+            .map(|report| (report.as_sql(), report.detail()));
         assert_eq!(got, *expected, "{provider} {event} {payload}");
     }
 }
@@ -287,7 +298,8 @@ fn maps_every_hook_event_in_the_state_table() {
 fn a_codex_question_waits_through_its_sleeps_until_the_reply() {
     use serde_json::json;
     let state = |event: &str, payload: serde_json::Value| {
-        hook_state(Provider::Codex, event, &payload).map(|s| (s.state, s.kind))
+        hook_state(Provider::Codex, event, &payload)
+            .map(|s| (s.as_sql(), s.kind().map(WaitKind::as_sql)))
     };
     let ask = json!({"tool_name": "request_user_input_async"});
     assert_eq!(

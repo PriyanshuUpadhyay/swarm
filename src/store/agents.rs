@@ -10,6 +10,7 @@
 )]
 
 use super::*;
+use crate::agent_state::{AgentState, Source, WaitKind};
 use crate::providers::{Provider, StoredProvider};
 
 pub fn add_agent(
@@ -144,10 +145,10 @@ const WORKING_FOR_S: i64 = 600;
 /// that is also printed keeps the counts and the list from disagreeing.
 pub fn agents_by_provider(
     agents: &[RunningAgent],
-    state: &str,
+    state: &AgentState,
 ) -> std::collections::BTreeMap<String, i64> {
     let mut counts = std::collections::BTreeMap::new();
-    for agent in agents.iter().filter(|agent| agent.state == state) {
+    for agent in agents.iter().filter(|agent| agent.state.same_report(state)) {
         *counts
             .entry(agent.provider.as_str().to_owned())
             .or_insert(0) += 1;
@@ -165,7 +166,7 @@ pub struct RunningAgent {
     pub provider: StoredProvider,
     pub model: Option<String>,
     pub account: Option<String>,
-    pub state: String,
+    pub state: AgentState,
 }
 
 /// Blocked first, then by session and id. Not by report time: each tool call reports, so the HUD's
@@ -194,7 +195,8 @@ pub fn running_agents(
             provider: StoredProvider::parse(r.get(2)?),
             model: r.get(3)?,
             account: r.get(4)?,
-            state: r.get(5)?,
+            state: AgentState::from_sql(&r.get::<_, String>(5)?, None, None)
+                .ok_or(rusqlite::Error::InvalidQuery)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -235,11 +237,9 @@ pub struct AgentRow {
     pub pane: Option<String>,
     pub provider: Option<StoredProvider>,
     pub created_at: i64,
-    pub state: Option<String>,
+    pub state: Option<AgentState>,
     pub state_at: Option<i64>,
-    pub state_source: Option<String>,
-    pub state_detail: Option<String>,
-    pub state_kind: Option<String>,
+    pub state_source: Option<Source>,
     /// When the owner last sent it a prompt (`mark_sent`).
     pub sent_at: Option<i64>,
     /// The chat log its provider's hooks reported; kept after the agent ends.
@@ -363,17 +363,26 @@ pub fn agents(
          FROM agent WHERE session_id = ?1 AND role != 'board' ORDER BY id",
     )?;
     let rows = statement.query_map([session_id], |row| {
+        let state: Option<String> = row.get(5)?;
+        let kind = row
+            .get::<_, Option<String>>(9)?
+            .as_deref()
+            .and_then(WaitKind::from_sql);
+        let detail = row.get(8)?;
         Ok(AgentRow {
             id: row.get(0)?,
             role: row.get(1)?,
             pane: row.get(2)?,
             provider: row.get::<_, Option<String>>(3)?.map(StoredProvider::parse),
             created_at: row.get(4)?,
-            state: row.get(5)?,
+            state: state
+                .as_deref()
+                .and_then(|state| AgentState::from_sql(state, kind, detail)),
             state_at: row.get(6)?,
-            state_source: row.get(7)?,
-            state_detail: row.get(8)?,
-            state_kind: row.get(9)?,
+            state_source: row
+                .get::<_, Option<String>>(7)?
+                .as_deref()
+                .and_then(Source::from_sql),
             log: row.get(10)?,
             profile: row.get(11)?,
             runner: row.get(12)?,

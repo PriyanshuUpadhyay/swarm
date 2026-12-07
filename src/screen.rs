@@ -9,6 +9,7 @@
     clippy::cognitive_complexity
 )]
 
+use crate::agent_state::{AgentState, Source};
 use crate::providers::Provider;
 
 /// How long a hook report is the authority over the screen, in seconds.
@@ -21,27 +22,6 @@ pub const SEND_HOLD_S: i64 = 5;
 pub const STALE_S: i64 = 45;
 /// How many bottom rows of a pane the classifier reads.
 pub const ROWS: usize = 15;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ScreenState {
-    /// A spinner or an interrupt hint shows a turn in progress.
-    Working,
-    Blocked,
-    Idle,
-    /// The turn ended on an error row, such as Codex's red `■ message`.
-    Error,
-}
-
-impl ScreenState {
-    pub fn as_state(self) -> &'static str {
-        match self {
-            ScreenState::Working => "working",
-            ScreenState::Blocked => "blocked",
-            ScreenState::Idle => "done",
-            ScreenState::Error => "error",
-        }
-    }
-}
 
 mod classify;
 mod codex_question;
@@ -69,14 +49,14 @@ pub use usage_limit::{UsageLimit, usage_limit};
 
 /// The states a provider's hooks cannot send. Only these may let a screen read overturn a hook
 /// report younger than `STALE_S`, after the `HOOK_AUTHORITY_S` window.
-pub fn screen_gap(provider: Option<Provider>, screen: ScreenState) -> bool {
+pub fn screen_gap(provider: Option<Provider>, screen: &AgentState) -> bool {
     matches!(
         (provider, screen),
         (
             Some(Provider::Codex),
-            ScreenState::Error | ScreenState::Blocked
-        ) | (Some(Provider::Agy), ScreenState::Blocked)
-            | (_, ScreenState::Idle)
+            AgentState::Failed(_) | AgentState::Waiting { .. }
+        ) | (Some(Provider::Agy), AgentState::Waiting { .. })
+            | (_, AgentState::Idle)
     )
 }
 
@@ -86,22 +66,22 @@ pub fn screen_gap(provider: Option<Provider>, screen: ScreenState) -> bool {
 pub fn held_by_send(
     sent_at: Option<i64>,
     state_at: Option<i64>,
-    screen: Option<ScreenState>,
+    screen: Option<&AgentState>,
     now: i64,
 ) -> bool {
     sent_at.is_some_and(|sent| {
         now - sent < SEND_HOLD_S
             && state_at.is_none_or(|at| at < sent)
-            && screen.is_none_or(|screen| screen == ScreenState::Idle)
+            && screen.is_none_or(|screen| screen == &AgentState::Idle)
     })
 }
 
 // A host report has the same authority as a hook (ADR 0070).
-fn is_own_report(source: Option<&str>) -> bool {
-    matches!(source, Some("hook" | "host"))
+fn is_own_report(source: Option<Source>) -> bool {
+    matches!(source, Some(Source::Hook | Source::Host))
 }
 
-pub fn fresh_own_report(source: Option<&str>, state_at: Option<i64>, now: i64) -> bool {
+pub fn fresh_own_report(source: Option<Source>, state_at: Option<i64>, now: i64) -> bool {
     is_own_report(source) && state_at.is_some_and(|at| now - at < HOOK_AUTHORITY_S)
 }
 
@@ -112,41 +92,43 @@ pub fn fresh_own_report(source: Option<&str>, state_at: Option<i64>, now: i64) -
 /// An idle screen agrees with a hook's `error`, because a failed
 /// turn also ends at the idle prompt, but not with an `error` the screen wrote. A `working` or `blocked` report older than `STALE_S` that the
 /// screen does not confirm is shown as no report, and nothing is written for it.
-pub fn resolve(
+pub fn resolve<'screen>(
     provider: Option<Provider>,
-    state: Option<&str>,
+    state: Option<&AgentState>,
     state_at: Option<i64>,
-    source: Option<&str>,
-    screen: Option<ScreenState>,
+    source: Option<Source>,
+    screen: Option<&'screen AgentState>,
     now: i64,
-) -> (Option<String>, Option<&'static str>) {
+) -> (Option<AgentState>, Option<&'screen AgentState>) {
     let age = state_at.map(|at| now - at);
-    // A stored host record reaches resolve only when its read failed.
-    // No Codex hook reports its approval box, since its PermissionRequest fires before the
-    // auto-reviewer, so the box on screen wins at once (ADR 0021).
-    let codex_approval = provider == Some(Provider::Codex) && screen == Some(ScreenState::Blocked);
+    // A stored host record reaches resolve only when its read failed. A Codex approval box
+    // wins at once; the PermissionRequest hook fires before its auto-reviewer.
+    let codex_approval =
+        provider == Some(Provider::Codex) && matches!(screen, Some(AgentState::Waiting { .. }));
     if fresh_own_report(source, state_at, now) && !codex_approval {
-        return (state.map(str::to_string), None);
+        return (state.cloned(), None);
     }
     if is_own_report(source)
         && age.is_some_and(|age| age <= STALE_S)
         && screen.is_some_and(|screen| !screen_gap(provider, screen))
     {
-        return (state.map(str::to_string), None);
+        return (state.cloned(), None);
     }
-    if let Some(screen) = screen {
-        let seen = screen.as_state();
-        // A failed turn also ends at the idle prompt, so an idle screen agrees with a failure a
-        // hook reported. A failure the screen itself saw lasts only while its error row shows.
-        let agrees = state == Some(seen)
-            || (seen == "done" && state == Some("error") && source != Some("screen"));
-        if !agrees {
-            return (Some(seen.to_string()), Some(seen));
-        }
-        return (state.map(str::to_string), None);
+    if let Some(seen) = screen {
+        // An idle prompt also follows a failure the hook reported. A failure the screen
+        // itself saw lasts only while the error row shows.
+        let agrees = state.is_some_and(|state| state.same_report(seen))
+            || (seen == &AgentState::Idle
+                && matches!(state, Some(AgentState::Failed(_)))
+                && source != Some(Source::Screen));
+        return if agrees {
+            (state.cloned(), None)
+        } else {
+            (Some(seen.clone()), Some(seen))
+        };
     }
-    let stale = matches!(state, Some("working" | "blocked")) && age.is_none_or(|age| age > STALE_S);
-    (state.filter(|_| !stale).map(str::to_string), None)
+    let stale = state.is_some_and(AgentState::busy) && age.is_none_or(|age| age > STALE_S);
+    (state.filter(|_| !stale).cloned(), None)
 }
 
 #[cfg(test)]

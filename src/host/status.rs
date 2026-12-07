@@ -9,104 +9,73 @@
     clippy::cognitive_complexity
 )]
 
+use crate::agent_state::{AgentState, WaitKind};
 use crate::providers::Provider;
 
-#[derive(Debug, PartialEq)]
-pub struct HookState {
-    pub state: &'static str,
-    pub detail: Option<String>,
-    pub kind: Option<&'static str>,
-    /// The agent's last reply when the provider's turn end gives it, such as Claude's
-    /// `last_assistant_message`; the done notice quotes it (ADR 0147).
-    pub reply: Option<String>,
-    /// The owner stopped the turn, such as with Esc, so they were there and get no done notice.
-    pub stopped_by_owner: bool,
-}
-
-/// The agent state one provider hook event reports, with its detail and wait kind, or None when
-/// the event says nothing about state. `swarm hook` calls this; see ADR 0021 for the table. AGY puts no event
-/// name in its payload, so the caller passes it; Claude and Codex send `hook_event_name`.
+/// The agent state one provider hook event reports, or None when the event reports no state.
+/// AGY passes the event; Claude and Codex send `hook_event_name`.
 pub fn hook_state(
     provider: Provider,
     event: &str,
     payload: &serde_json::Value,
-) -> Option<HookState> {
+) -> Option<AgentState> {
     let text = |name: &str| payload.get(name).and_then(serde_json::Value::as_str);
     let error = text("error").filter(|error| !error.is_empty());
     let tool = text("tool_name");
-    let mut stopped_by_owner = false;
-    let (state, kind) = match (provider, event) {
+    let done = |by_owner| AgentState::Done {
+        reply: text("last_assistant_message")
+            .filter(|reply| !reply.trim().is_empty())
+            .map(str::to_owned),
+        by_owner,
+    };
+    Some(match (provider, event) {
         // An in-process Claude subagent's events are not the pane's state.
         (Provider::Claude, _) if text("agent_id").is_some_and(|id| !id.is_empty()) => return None,
-        // Codex asks with a tool that returns at once, then waits in `sleep` calls (`clocksleep`
-        // before 0.162) until the owner's reply arrives as a UserPromptSubmit, so a sleep keeps
-        // the question's state.
+        // Codex polls for an answer after the asynchronous question tool. A sleep keeps the wait.
         (Provider::Codex, "PreToolUse" | "PostToolUse")
             if tool == Some("request_user_input_async") =>
         {
-            ("blocked", Some("question"))
+            AgentState::waiting(Some(WaitKind::Question))
         }
         (Provider::Codex, "PreToolUse" | "PostToolUse")
             if matches!(tool, Some("sleep" | "clocksleep")) =>
         {
             return None;
         }
-        // Codex runs this hook before its auto-reviewer, which may approve with no person, and
-        // the payload does not say which reviewer decides. The approval box on screen owns the
-        // wait, at once (`screen::resolve`).
+        // Some approvals go to the auto-reviewer, so only the approval box proves the wait.
         (Provider::Codex, "PermissionRequest") => return None,
         (Provider::Claude | Provider::Codex, "UserPromptSubmit" | "PreToolUse" | "PostToolUse") => {
-            ("working", None)
+            AgentState::Working
         }
-        (Provider::Claude, "PermissionRequest") => ("blocked", Some("permission")),
-        (Provider::Claude, "Elicitation") => ("blocked", Some("question")),
-        (Provider::Claude | Provider::Codex, "Stop") => ("done", None),
-        (Provider::Codex, "Interrupt") => {
-            stopped_by_owner = true;
-            ("done", None)
-        }
-        // A credential the owner must fix is a block of kind `auth` in the protocol; any other
-        // API error, such as a lost connection, ends the turn as `error`.
+        (Provider::Claude, "PermissionRequest") => AgentState::waiting(Some(WaitKind::Permission)),
+        (Provider::Claude, "Elicitation") => AgentState::waiting(Some(WaitKind::Question)),
+        (Provider::Claude | Provider::Codex, "Stop") => done(false),
+        (Provider::Codex, "Interrupt") => done(true),
         (Provider::Claude, "StopFailure")
             if matches!(
                 error,
                 Some("authentication_failed" | "oauth_org_not_allowed" | "cloud_credential_error")
             ) =>
         {
-            ("blocked", Some("auth"))
+            AgentState::Waiting {
+                kind: Some(WaitKind::Auth),
+                detail: error.map(str::to_owned),
+            }
         }
-        (Provider::Claude, "StopFailure") => ("error", None),
+        (Provider::Claude, "StopFailure") => AgentState::Failed(error.map(str::to_owned)),
         (Provider::Claude, "Notification") => match text("notification_type")? {
-            "permission_prompt" => ("blocked", Some("permission")),
-            "elicitation_dialog" => ("blocked", Some("question")),
-            "agent_needs_input" => ("blocked", None),
-            "idle_prompt" => ("done", None),
+            "permission_prompt" => AgentState::waiting(Some(WaitKind::Permission)),
+            "elicitation_dialog" => AgentState::waiting(Some(WaitKind::Question)),
+            "agent_needs_input" => AgentState::waiting(None),
+            "idle_prompt" => done(false),
             _ => return None,
         },
-        (Provider::Agy, "PreInvocation" | "PostToolUse") => ("working", None),
+        (Provider::Agy, "PreInvocation" | "PostToolUse") => AgentState::Working,
         (Provider::Agy, "Stop") => match error {
-            Some(_) => ("error", None),
-            None => ("done", None),
+            Some(error) => AgentState::Failed(Some(error.to_owned())),
+            None => done(false),
         },
-        _ => return None,
-    };
-
-    Some(HookState {
-        state,
-        detail: if state == "error" || kind == Some("auth") {
-            error.map(str::to_string)
-        } else {
-            None
-        },
-        kind,
-        reply: if state == "done" {
-            text("last_assistant_message")
-                .filter(|reply| !reply.trim().is_empty())
-                .map(str::to_string)
-        } else {
-            None
-        },
-        stopped_by_owner,
+        (Provider::Claude | Provider::Codex | Provider::Agy | Provider::Pi, _) => return None,
     })
 }
 
@@ -114,7 +83,7 @@ pub fn hook_state(
 /// (<https://www.superlogical.com/rex/docs/build/program-status>). Only the root record is the
 /// agent's own state. `seen_work` keeps the `idle` an agent reports at start from reading as a
 /// finished turn; after work, `idle` means the owner cancelled it.
-pub fn program_status(body: &str, seen_work: bool) -> Option<HookState> {
+pub fn program_status(body: &str, seen_work: bool) -> Option<AgentState> {
     let mut pairs = std::collections::HashMap::new();
     for pair in body.split(':') {
         let Some((key, value)) = pair.split_once('=') else {
@@ -139,32 +108,23 @@ pub fn program_status(body: &str, seen_work: bool) -> Option<HookState> {
         None => None,
     };
 
-    // An `idle` after work is a turn that the owner stopped.
-    let reported = *pairs.get("state")?;
-    let stopped_by_owner = reported == "idle" && seen_work;
-
-    let (state, kind) = match reported {
-        "working" => ("working", None),
-        "blocked" => match pairs.get("kind").copied() {
-            Some("permission") => ("blocked", Some("permission")),
-            Some("question") => ("blocked", Some("question")),
-            // AGY reports `kind=auth` ("Sign in required") at every start while it signs itself
-            // in, then `idle`; it is no question the owner can answer from a card.
-            Some("auth") => return None,
-            _ => ("blocked", None),
+    Some(match *pairs.get("state")? {
+        "working" => AgentState::Working,
+        "blocked" => {
+            let kind = pairs.get("kind").and_then(|kind| WaitKind::from_sql(kind));
+            // AGY reports auth while it signs itself in. Do not show an owner's question.
+            if kind == Some(WaitKind::Auth) {
+                return None;
+            }
+            AgentState::waiting(kind)
+        }
+        "done" => AgentState::DONE,
+        "idle" if seen_work => AgentState::Done {
+            reply: None,
+            by_owner: true,
         },
-        "done" => ("done", None),
-        "idle" if seen_work => ("done", None),
-        "error" => ("error", None),
+        "error" => AgentState::Failed(message),
         _ => return None,
-    };
-
-    Some(HookState {
-        state,
-        detail: if state == "error" { message } else { None },
-        kind,
-        reply: None,
-        stopped_by_owner,
     })
 }
 

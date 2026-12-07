@@ -203,10 +203,8 @@ mod cases {
             &connection,
             &session,
             CODER,
-            "blocked",
-            "hook",
-            None,
-            Some("permission"),
+            &AgentState::waiting(Some(WaitKind::Permission)),
+            Source::Hook,
             now - 50,
         )
         .unwrap();
@@ -241,10 +239,8 @@ mod cases {
             &connection,
             &session,
             CODER,
-            "blocked",
-            "hook",
-            None,
-            Some("permission"),
+            &AgentState::waiting(Some(WaitKind::Permission)),
+            Source::Hook,
             now - 20,
         )
         .unwrap();
@@ -265,8 +261,8 @@ mod cases {
             .into_iter()
             .find(|row| row.id == CODER)
             .unwrap();
-        assert_eq!(coder.state.as_deref(), Some("done"));
-        assert_eq!(coder.state_kind, None);
+        assert_eq!(coder.state.as_ref().map(AgentState::as_sql), Some("done"));
+        assert_eq!(coder.state.as_ref().and_then(AgentState::kind), None);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -288,10 +284,8 @@ mod cases {
             &connection,
             &session,
             ORCHESTRATOR,
-            "working",
-            "hook",
-            None,
-            None,
+            &AgentState::Working,
+            Source::Hook,
             now - 20,
         )
         .unwrap();

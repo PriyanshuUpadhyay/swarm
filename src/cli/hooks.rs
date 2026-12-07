@@ -11,7 +11,7 @@ pub(crate) use owner_notices::*;
 pub(crate) struct HookReport {
     pub(crate) session: String,
     pub(crate) agent: String,
-    pub(crate) state: Option<swarm::host::HookState>,
+    pub(crate) state: Option<AgentState>,
     pub(crate) log: Option<std::path::PathBuf>,
     pub(crate) provider: Provider,
     pub(crate) usage_provider: Option<Provider>,
@@ -177,7 +177,7 @@ pub(crate) fn hook(
             &report.session,
             &report.agent,
             state,
-            "hook",
+            Source::Hook,
             unix_now()?,
         )?
     } else {
@@ -229,34 +229,33 @@ pub(crate) fn store_state(
     connection: &rusqlite::Connection,
     session: &str,
     agent: &str,
-    report: &swarm::host::HookState,
-    source: &str,
+    report: &AgentState,
+    source: Source,
     at: i64,
 ) -> Result<bool, Box<dyn std::error::Error>> {
-    // An agent the session does not hold has no row to change, so it gets no notice.
-    let Some(old) = swarm::store::set_state(
-        connection,
-        session,
-        agent,
-        report.state,
-        source,
-        report.detail.as_deref(),
-        report.kind,
-        at,
-    )?
-    else {
+    // A report for a missing agent gets no notice.
+    let Some(old) = swarm::store::set_state(connection, session, agent, report, source, at)? else {
         return Ok(false);
     };
-
-    let busy = matches!(old.as_deref(), Some("working" | "blocked"));
-    if report.state == "blocked" && old.as_deref() != Some("blocked") {
-        notice_blocked(connection, session, agent, report.kind)?;
-    }
-    if report.state == "done" && busy && !report.stopped_by_owner {
-        notice_chair_done(connection, session, agent, report.reply.as_deref(), at)?;
-    }
-    if report.state == "error" && busy {
-        notice_failed(connection, session, agent, report.detail.as_deref())?;
+    let busy = old.as_ref().is_some_and(AgentState::busy);
+    match report {
+        AgentState::Waiting { kind, .. } if !matches!(old, Some(AgentState::Waiting { .. })) => {
+            notice_blocked(connection, session, agent, *kind)?;
+        }
+        AgentState::Done {
+            reply,
+            by_owner: false,
+        } if busy => {
+            notice_chair_done(connection, session, agent, reply.as_deref(), at)?;
+        }
+        AgentState::Failed(detail) if busy => {
+            notice_failed(connection, session, agent, detail.as_deref())?;
+        }
+        AgentState::Working
+        | AgentState::Waiting { .. }
+        | AgentState::Done { .. }
+        | AgentState::Failed(_)
+        | AgentState::Idle => {}
     }
     Ok(true)
 }
@@ -310,7 +309,7 @@ pub(crate) fn status_feed() -> Result<(), Box<dyn std::error::Error>> {
             let Some(report) = swarm::host::program_status(&body, seen_work) else {
                 continue;
             };
-            seen_work |= report.state == "working";
+            seen_work |= report == AgentState::Working;
             let stored = swarm::paths::sqlite_db()
                 .and_then(|db| swarm::store::open(&db))
                 .and_then(|connection| {
@@ -319,7 +318,14 @@ pub(crate) fn status_feed() -> Result<(), Box<dyn std::error::Error>> {
                         store_log(&connection, &session, &agent, &path)?;
                         logged = true;
                     }
-                    store_state(&connection, &session, &agent, &report, "hook", unix_now()?)
+                    store_state(
+                        &connection,
+                        &session,
+                        &agent,
+                        &report,
+                        Source::Hook,
+                        unix_now()?,
+                    )
                 });
             // The feed must keep reading, or the pane's output backs up; a lost report is the
             // smaller harm, and the next one corrects it.

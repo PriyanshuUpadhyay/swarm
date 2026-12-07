@@ -1,6 +1,7 @@
 //! Command dispatch and CLI helpers.
 
 use std::env;
+use swarm::agent_state::{AgentState, Source, WaitKind};
 use swarm::providers::Provider;
 
 #[cfg(feature = "serve")]

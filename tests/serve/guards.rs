@@ -105,10 +105,8 @@ fn badge_counts_waiting_chats_and_honours_the_badge_preference() {
         &connection,
         &server.session,
         "worker",
-        "blocked",
-        "hook",
-        None,
-        None,
+        &swarm::agent_state::AgentState::waiting(None),
+        swarm::agent_state::Source::Hook,
         1,
     )
     .unwrap();

@@ -9,9 +9,10 @@
     clippy::cognitive_complexity
 )]
 
+use crate::agent_state::AgentState;
 use crate::providers::Provider;
 
-use super::{ROWS, ScreenState, pi_composer, prompt};
+use super::{ROWS, pi_composer, prompt};
 
 pub(super) const CLAUDE_SPINNERS: &[char] = &['*', '·', '✢', '✳', '✶', '✻', '✽'];
 
@@ -54,10 +55,10 @@ fn approval(block: Option<usize>, lines: &[&str], idle: impl Fn(usize) -> bool) 
 
 /// The state the bottom rows of a pane show, or None when they show no prompt that needs the
 /// user, no turn in progress, and no idle input prompt.
-pub fn screen_state(provider: Provider, rows: &str) -> Option<ScreenState> {
+pub fn screen_state(provider: Provider, rows: &str) -> Option<AgentState> {
     // A folder trust or a question waits on the user as an approval does.
     if prompt(rows).is_some() {
-        return Some(ScreenState::Blocked);
+        return Some(AgentState::waiting(None));
     }
     let lines: Vec<&str> = rows.trim_end().lines().collect();
     let lines = &lines[lines.len().saturating_sub(ROWS)..];
@@ -75,20 +76,20 @@ pub fn screen_state(provider: Provider, rows: &str) -> Option<ScreenState> {
             let questions = ["do you want to", "waiting for permission"];
             let block = approval_block(lines, &questions, &["esc to cancel"], Some('❯'));
             if approval(block, lines, idle_at) {
-                return Some(ScreenState::Blocked);
+                return Some(AgentState::waiting(None));
             }
             let spinner = lines.iter().any(|line| {
                 first(line).is_some_and(|glyph| CLAUDE_SPINNERS.contains(&glyph))
                     && line.contains('…')
             });
             if spinner || has(&["esc to interrupt"]) {
-                return Some(ScreenState::Working);
+                return Some(AgentState::Working);
             }
             (0..lines.len()).any(idle_at).then(|| {
                 if writing(rows, '❯', Provider::Claude) {
-                    ScreenState::Working
+                    AgentState::Working
                 } else {
-                    ScreenState::Idle
+                    AgentState::Idle
                 }
             })
         }
@@ -107,27 +108,27 @@ pub fn screen_state(provider: Provider, rows: &str) -> Option<ScreenState> {
                         && is_option(lines[index], '›'))
             };
             if approval(block, lines, idle_at) {
-                return Some(ScreenState::Blocked);
+                return Some(AgentState::waiting(None));
             }
             if has(&["esc to interr", "• working ("]) {
-                return Some(ScreenState::Working);
+                return Some(AgentState::Working);
             }
             if !(0..lines.len()).any(idle_at) {
                 return None;
             }
             Some(if codex_failure(lines).is_some() {
-                ScreenState::Error
+                AgentState::Failed(None)
             } else if writing(rows, '›', Provider::Codex) {
-                ScreenState::Working
+                AgentState::Working
             } else {
-                ScreenState::Idle
+                AgentState::Idle
             })
         }
         Provider::Agy => {
             if has(&["requesting permission for:"])
                 && has(&["do you want to proceed?", "tab amend", "edit command"])
             {
-                return Some(ScreenState::Blocked);
+                return Some(AgentState::waiting(None));
             }
             let spinner = lines.iter().any(|line| {
                 let mut chars = line.trim_start().chars();
@@ -137,15 +138,15 @@ pub fn screen_state(provider: Provider, rows: &str) -> Option<ScreenState> {
                     && chars.next() == Some(' ')
             });
             if spinner {
-                return Some(ScreenState::Working);
+                return Some(AgentState::Working);
             }
             // ponytail: AGY's idle prompt was never captured, so any screen without a spinner or
             // an approval counts as idle; add a prompt pattern from a real capture.
-            (!lower.trim().is_empty()).then_some(ScreenState::Idle)
+            (!lower.trim().is_empty()).then_some(AgentState::Idle)
         }
         Provider::Pi => {
             if super::pi_prompt::pi_dialog(rows) {
-                return Some(ScreenState::Blocked);
+                return Some(AgentState::waiting(None));
             }
             // While a turn runs, the top rule of pi's input box carries a spinner:
             // `── ⠋ Working ──`.
@@ -155,9 +156,9 @@ pub fn screen_state(provider: Provider, rows: &str) -> Option<ScreenState> {
                     && line.chars().any(|c| ('\u{2800}'..='\u{28FF}').contains(&c))
             });
             Some(if spinner {
-                ScreenState::Working
+                AgentState::Working
             } else {
-                ScreenState::Idle
+                AgentState::Idle
             })
         }
     }
@@ -222,11 +223,11 @@ fn codex_failure(lines: &[&str]) -> Option<String> {
 }
 
 /// What one screen read shows, with a failure's message.
-pub fn read_pane(
-    provider: Option<Provider>,
-    screen: &str,
-) -> Option<(ScreenState, Option<String>)> {
+pub fn read_pane(provider: Option<Provider>, screen: &str) -> Option<AgentState> {
     let provider = provider?;
     let state = screen_state(provider, screen)?;
-    Some((state, failure_detail(provider, screen)))
+    if matches!(state, AgentState::Failed(_)) {
+        return Some(AgentState::Failed(failure_detail(provider, screen)));
+    }
+    Some(state)
 }

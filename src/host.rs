@@ -26,7 +26,7 @@ mod usage;
 
 pub use context::{adapter, contain_worker_history, context, is_worker, render, run_by_pi};
 pub(crate) use status::base64_text;
-pub use status::{HookState, StatusScanner, hook_state, program_status};
+pub use status::{StatusScanner, hook_state, program_status};
 pub use usage::{
     COUNTED_MESSAGES, ClaudeLogUsage, ClaudeUsage, UsageSnapshot, UsageState, claude_usage,
     codex_usage_snapshot,

@@ -11,8 +11,14 @@ pub fn ready(session: &Value, provider: crate::providers::Provider) -> bool {
 /// ready when `agents --json` reads its pane as idle at the prompt.
 pub fn agy_ready(agents: &Value) -> bool {
     agents["agents"].as_array().is_some_and(|list| {
-        list.iter()
-            .any(|a| a["id"] == "orchestrator" && a["alive"] == true && a["state"] == "done")
+        list.iter().any(|a| {
+            a["id"] == "orchestrator"
+                && a["alive"] == true
+                && matches!(
+                    crate::agent_state::AgentState::from_wire(&a["state"]),
+                    Some(crate::agent_state::AgentState::Done { .. })
+                )
+        })
     })
 }
 

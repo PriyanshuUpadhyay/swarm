@@ -353,8 +353,8 @@ pub(crate) fn commands_info(args: &[String]) -> Result<Option<()>, Box<dyn std::
         let agents = swarm::store::running_agents(&connection)?;
         return print_json(&serde_json::json!({
             "schema": "swarm.working.v2",
-            "working": swarm::store::agents_by_provider(&agents, "working"),
-            "blocked": swarm::store::agents_by_provider(&agents, "blocked"),
+            "working": swarm::store::agents_by_provider(&agents, &AgentState::Working),
+            "blocked": swarm::store::agents_by_provider(&agents, &AgentState::waiting(None)),
             "agents": agents,
         }))
         .map(Some);

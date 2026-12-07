@@ -261,10 +261,8 @@ mod tests {
             &connection,
             SESSION,
             CODER,
-            "working",
-            "hook",
-            None,
-            None,
+            &crate::agent_state::AgentState::Working,
+            crate::agent_state::Source::Hook,
             0,
         )
         .unwrap();
@@ -276,7 +274,15 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_secs() as i64;
-        set_state(&connection, SESSION, CODER, "done", "hook", None, None, now).unwrap();
+        set_state(
+            &connection,
+            SESSION,
+            CODER,
+            &crate::agent_state::AgentState::DONE,
+            crate::agent_state::Source::Hook,
+            now,
+        )
+        .unwrap();
         assert_eq!(
             stalls(&connection, SESSION).unwrap(),
             [(CODER.to_string(), StallKind::Unacked, ask)]
@@ -314,10 +320,8 @@ mod tests {
             &connection,
             SESSION,
             ORCHESTRATOR,
-            "done",
-            "hook",
-            None,
-            None,
+            &crate::agent_state::AgentState::DONE,
+            crate::agent_state::Source::Hook,
             now,
         )
         .unwrap();
@@ -350,16 +354,22 @@ mod tests {
             &connection,
             SESSION,
             CODER,
-            "working",
-            "host",
-            None,
-            None,
+            &crate::agent_state::AgentState::Working,
+            crate::agent_state::Source::Host,
             100,
         )
         .unwrap();
         assert!(turn_started(&connection, SESSION, CODER, 100).unwrap());
         assert!(!turn_started(&connection, SESSION, CODER, 101).unwrap());
-        set_state(&connection, SESSION, CODER, "done", "host", None, None, 105).unwrap();
+        set_state(
+            &connection,
+            SESSION,
+            CODER,
+            &crate::agent_state::AgentState::DONE,
+            crate::agent_state::Source::Host,
+            105,
+        )
+        .unwrap();
         assert_eq!(
             stalls(&connection, SESSION).unwrap(),
             [(CODER.to_string(), StallKind::Unacked, ask)]

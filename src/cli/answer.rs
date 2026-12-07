@@ -52,7 +52,7 @@ pub(crate) fn answer(
             let screen = adapter.screen(&pane, std::time::Duration::from_secs(1))?;
             super::read_screen::owner_prompt(
                 provider,
-                agent.state.as_deref(),
+                agent.state.as_ref(),
                 &screen,
                 || adapter.capture_within(&pane, std::time::Duration::from_secs(1)),
                 agent.log.as_deref(),

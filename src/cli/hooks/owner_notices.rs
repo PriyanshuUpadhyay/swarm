@@ -24,7 +24,7 @@ pub(crate) fn notice_chair_done(
 
     if swarm::store::agents(connection, session)?
         .iter()
-        .any(|child| child.id != agent && child.state.as_deref() == Some("working"))
+        .any(|child| child.id != agent && child.state == Some(AgentState::Working))
     {
         return Ok(());
     }
@@ -82,13 +82,13 @@ pub(crate) fn notice_blocked(
     connection: &rusqlite::Connection,
     session: &str,
     agent: &str,
-    kind: Option<&str>,
+    kind: Option<WaitKind>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let what = match kind {
-        Some("permission") => "Blocked on a permission.",
-        Some("question") => "Asked a question.",
-        Some("auth") => "Blocked on a sign-in.",
-        _ => "Blocked on a permission or a question.",
+        Some(WaitKind::Permission) => "Blocked on a permission.",
+        Some(WaitKind::Question) => "Asked a question.",
+        Some(WaitKind::Auth) => "Blocked on a sign-in.",
+        None => "Blocked on a permission or a question.",
     };
     let log = agent_log(connection, session, agent)?;
     add_chat_notice(
@@ -332,12 +332,15 @@ pub(crate) fn due_notices(
             continue;
         }
 
-        let waiting = match (session, row.agent_id.as_deref()) {
-            (Some(session), Some(agent)) => swarm::store::agents(connection, session)?
-                .iter()
-                .any(|found| found.id == agent && found.state.as_deref() == Some("blocked")),
-            _ => false,
-        };
+        let waiting =
+            match (session, row.agent_id.as_deref()) {
+                (Some(session), Some(agent)) => swarm::store::agents(connection, session)?
+                    .iter()
+                    .any(|found| {
+                        found.id == agent && matches!(found.state, Some(AgentState::Waiting { .. }))
+                    }),
+                _ => false,
+            };
 
         // The done switch mutes every other row: a question or a failure needs the owner, and the
         // Settings test notice checks macOS delivery.

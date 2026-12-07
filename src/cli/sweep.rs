@@ -365,10 +365,8 @@ mod tests {
             &connection,
             &session,
             CODER,
-            "done",
-            "hook",
-            None,
-            None,
+            &AgentState::DONE,
+            Source::Hook,
             now,
         )
         .unwrap();
@@ -425,10 +423,8 @@ mod tests {
             &connection,
             &session,
             CODER,
-            "error",
-            "host",
-            Some(detail),
-            None,
+            &AgentState::Failed(Some(detail.to_owned())),
+            Source::Host,
             now,
         )
         .unwrap();

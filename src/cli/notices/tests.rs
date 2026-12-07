@@ -63,10 +63,8 @@ fn the_inbox_drops_a_wait_whose_pane_is_gone() {
             &connection,
             &session,
             "orchestrator",
-            "blocked",
-            "hook",
-            None,
-            None,
+            &AgentState::waiting(None),
+            Source::Hook,
             1,
         )
         .unwrap();
@@ -107,8 +105,15 @@ fn the_inbox_lists_a_chat_whose_child_still_works() {
         swarm::store::set_pane(&connection, &session, agent, &format!("%{agent}")).unwrap();
         swarm::store::set_provider(&connection, &session, agent, Provider::Claude).unwrap();
         let now = swarm::usage::now_seconds();
-        swarm::store::set_state(&connection, &session, agent, state, "hook", None, None, now)
-            .unwrap();
+        swarm::store::set_state(
+            &connection,
+            &session,
+            agent,
+            &AgentState::from_sql(state, None, None).unwrap(),
+            Source::Hook,
+            now,
+        )
+        .unwrap();
     }
 
     let inbox = inbox(&root, &connection).unwrap();

@@ -83,17 +83,21 @@ mod tests {
             &connection,
             SESSION,
             CODER,
-            "blocked",
-            "hook",
-            None,
-            None,
+            &crate::agent_state::AgentState::waiting(None),
+            crate::agent_state::Source::Hook,
             1_700,
         )
         .unwrap();
         let coder = &agents(&connection, SESSION).unwrap()[0];
-        assert_eq!(coder.state.as_deref(), Some("blocked"));
+        assert_eq!(
+            coder
+                .state
+                .as_ref()
+                .map(crate::agent_state::AgentState::as_sql),
+            Some("blocked")
+        );
         assert_eq!(coder.state_at, Some(1_700));
-        assert_eq!(coder.state_source.as_deref(), Some("hook"));
+        assert_eq!(coder.state_source, Some(crate::agent_state::Source::Hook));
     }
 
     #[test]
@@ -186,8 +190,23 @@ mod tests {
                 ),
             ]
         );
-        set_state(&connection, SESSION, CODER, "done", "host", None, None, 11).unwrap();
-        assert!(set_state(&connection, SESSION, CODER, "done", "guess", None, None, 12).is_err());
+        set_state(
+            &connection,
+            SESSION,
+            CODER,
+            &crate::agent_state::AgentState::DONE,
+            crate::agent_state::Source::Host,
+            11,
+        )
+        .unwrap();
+        assert!(
+            connection
+                .execute(
+                    "UPDATE agent SET state_source = 'guess' WHERE id = ?1",
+                    [CODER]
+                )
+                .is_err()
+        );
         assert!(
             connection
                 .execute(

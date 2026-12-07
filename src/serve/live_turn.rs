@@ -96,7 +96,11 @@ pub(super) async fn watch_turn(
                     return;
                 }
                 live_agents(&hub.agents[&session])
-                    .find(|row| row["id"] == agent.as_str() && row["state"] == "working")
+                    .find(|row| {
+                        row["id"] == agent.as_str()
+                            && swarm::agent_state::AgentState::from_wire(&row["state"])
+                                == Some(swarm::agent_state::AgentState::Working)
+                    })
                     .and_then(|row| row["pane"].as_str().map(str::to_string))
             };
             drop(server);

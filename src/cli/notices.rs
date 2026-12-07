@@ -108,7 +108,9 @@ pub(crate) fn inbox(
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let mut waiting = Vec::new();
     for agent in swarm::store::running_agents(connection)? {
-        if agent.state == "blocked" && pane_open(root, connection, &agent.session, &agent.id)? {
+        if matches!(agent.state, AgentState::Waiting { .. })
+            && pane_open(root, connection, &agent.session, &agent.id)?
+        {
             waiting.push(agent);
         }
     }
@@ -132,10 +134,10 @@ pub(crate) fn inbox(
                         pane,
                         waiting.provider.known(),
                         log.as_deref(),
-                        Some("blocked"),
+                        Some(&AgentState::waiting(None)),
                     )
                 })
-                .and_then(|(_, _, prompt, _)| prompt),
+                .and_then(|(_, prompt, _)| prompt),
             _ => None,
         };
 
@@ -165,7 +167,7 @@ pub(crate) fn inbox(
             "agent": agent,
             "adapter": adapter,
             "title": chat_title(connection, session, agent, log.as_deref())?,
-            "kind": row.and_then(|row| row.state_kind),
+            "kind": row.and_then(|row| row.state.and_then(|state| state.kind())),
             "prompt": prompt,
         }));
     }
@@ -200,7 +202,7 @@ fn active_chats(
                 chats.len() - 1
             }
         };
-        if agent.state == "blocked" {
+        if matches!(agent.state, AgentState::Waiting { .. }) {
             chats[index].3 += 1;
         } else {
             chats[index].2 += 1;

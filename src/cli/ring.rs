@@ -1,5 +1,6 @@
 //! CLI ring.
 
+use swarm::agent_state::AgentState;
 use swarm::providers::Provider;
 
 #[cfg(test)]
@@ -199,7 +200,12 @@ fn waits_on_question(
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .unwrap_or_default();
-    if state.as_deref() == Some("blocked") {
+    if matches!(
+        state
+            .as_deref()
+            .and_then(|state| AgentState::from_sql(state, None, None)),
+        Some(AgentState::Waiting { .. })
+    ) {
         return true;
     }
     if provider.is_none() {
@@ -266,8 +272,9 @@ pub(crate) fn ring_proof(
     if swarm::store::turn_started(connection, session_id, agent_id, rung_at)? {
         return Ok(Some(Delivery::Hook));
     }
-    if let Some((swarm::screen::ScreenState::Working | swarm::screen::ScreenState::Blocked, _)) =
-        swarm::screen::read_pane(provider, screen.unwrap_or(rows))
+    if swarm::screen::read_pane(provider, screen.unwrap_or(rows))
+        .as_ref()
+        .is_some_and(AgentState::busy)
     {
         return Ok(Some(Delivery::Screen));
     }

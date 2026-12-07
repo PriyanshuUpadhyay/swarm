@@ -310,10 +310,8 @@ fn notices_due_applies_the_notice_preferences() {
         &connection,
         &in_open,
         "coder",
-        "blocked",
-        "hook",
-        None,
-        None,
+        &swarm::agent_state::AgentState::waiting(None),
+        swarm::agent_state::Source::Hook,
         1,
     )
     .unwrap();

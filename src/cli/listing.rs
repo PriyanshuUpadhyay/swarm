@@ -194,7 +194,7 @@ pub(crate) fn list_agents_from(
                         pane,
                         provider,
                         row.log.as_deref(),
-                        row.state.as_deref(),
+                        row.state.as_ref(),
                     );
                     (screen, true)
                 }))
@@ -222,29 +222,28 @@ pub(crate) fn list_agents_from(
     for (((mut row, alive), (screen, _)), provider) in
         rows.into_iter().zip(alive).zip(screens).zip(providers)
     {
-        let (screen, detail, mut prompt, queue, usage_limit) = match screen {
-            Some(((screen, detail, prompt, queue), limit)) => {
-                (Some(screen), detail, prompt, queue, limit)
-            }
-            None => (None, None, None, None, None),
+        let (screen, mut prompt, queue, usage_limit) = match screen {
+            Some(((screen, prompt, queue), limit)) => (Some(screen), prompt, queue, limit),
+            None => (None, None, None, None),
         };
+        let screen = screen.as_ref();
         // The old warning may still be visible while a newer send or hook starts a turn.
         let usage_limit = usage_limit.filter(|_| {
             let sent = swarm::screen::held_by_send(row.sent_at, row.state_at, None, now);
-            let working = row.state.as_deref() == Some("working")
-                && swarm::screen::fresh_own_report(row.state_source.as_deref(), row.state_at, now);
+            let working = row.state == Some(AgentState::Working)
+                && swarm::screen::fresh_own_report(row.state_source, row.state_at, now);
             !(sent || working)
         });
 
         let (state, write) = if swarm::screen::held_by_send(row.sent_at, row.state_at, screen, now)
         {
-            (Some("working".to_string()), None)
+            (Some(AgentState::Working), None)
         } else {
             swarm::screen::resolve(
                 provider,
-                row.state.as_deref(),
+                row.state.as_ref(),
                 row.state_at,
-                row.state_source.as_deref(),
+                row.state_source,
                 screen,
                 now,
             )
@@ -254,28 +253,28 @@ pub(crate) fn list_agents_from(
         let (state, write) = if provider == Some(Provider::Pi)
             && alive == Some(true)
             && prompt.is_none()
-            && state.as_deref() == Some("done")
+            && matches!(state, Some(AgentState::Done { .. } | AgentState::Idle))
             && pi_children_active(root, session_id, &row.id)
         {
-            (Some("working".into()), None)
+            (Some(AgentState::Working), None)
         } else {
             (state, write)
         };
         // The app runs no `swarm sweep`, and a ring typed while the CLI still starts is lost,
         // so the listing it polls rings a due message again once the pane shows it idle. A
         // fresh hook outranks the screen, so a turn it reports gets no ring typed into it.
-        let idle = screen == Some(swarm::screen::ScreenState::Idle)
+        let idle = screen == Some(&AgentState::Idle)
             && prompt.is_none()
-            && !matches!(state.as_deref(), Some("working" | "blocked"));
+            && !state.as_ref().is_some_and(AgentState::busy);
         if Some(&row.id) == chair.as_ref() {
             chair_row_idle = idle;
         }
         // A ring held for a question goes as soon as the question is gone, even while the agent
         // works, as its first ring would have; `ring_pane` checks the question again.
         let question_gone = screen
-            .is_some_and(|screen| screen != swarm::screen::ScreenState::Blocked)
+            .is_some_and(|screen| !matches!(screen, AgentState::Waiting { .. }))
             && prompt.is_none()
-            && state.as_deref() != Some("blocked");
+            && !matches!(state, Some(AgentState::Waiting { .. }));
         let held = || {
             swarm::store::ring_held(connection, session_id, &row.id).unwrap_or_else(|error| {
                 eprintln!("swarm: {error}");
@@ -297,41 +296,40 @@ pub(crate) fn list_agents_from(
             eprintln!("swarm: {error}");
         }
         if let Some(seen) = write {
-            let detail = detail.filter(|_| seen == "error");
             match swarm::store::set_screen_state(
                 connection,
                 session_id,
                 &row.id,
                 seen,
-                detail.as_deref(),
                 now,
-                (
-                    row.state.as_deref(),
-                    row.state_source.as_deref(),
-                    row.state_at,
-                    row.state_kind.as_deref(),
-                ),
+                swarm::store::ReadState {
+                    state: row.state.as_ref(),
+                    source: row.state_source,
+                    at: row.state_at,
+                },
             ) {
                 Ok(true) => {
-                    if seen == "blocked"
-                        && row.state.as_deref() != Some("blocked")
+                    if matches!(seen, AgentState::Waiting { .. })
+                        && !matches!(row.state, Some(AgentState::Waiting { .. }))
                         && let Err(error) = notice_blocked(connection, session_id, &row.id, None)
                     {
                         eprintln!("swarm: {error}");
                     }
-                    (row.state_at, row.state_source, row.state_detail) =
-                        (Some(now), Some("screen".into()), detail);
-                    row.state_kind = None;
+                    (row.state_at, row.state_source, row.state) =
+                        (Some(now), Some(Source::Screen), Some(seen.clone()));
                 }
-                // A newer hook report landed after this listing read the row; it stands,
-                // and the next listing shows it.
-                Ok(false) => {}
+                Ok(false) => {} // A newer hook report won; the next listing shows it.
                 Err(error) => eprintln!("swarm: {error}"),
             }
         }
-        let state_kind = row
-            .state_kind
-            .filter(|_| state.as_deref() == Some("blocked"));
+        let state_detail = row
+            .state
+            .as_ref()
+            .and_then(AgentState::detail)
+            .map(str::to_owned);
+        let state_kind = matches!(state, Some(AgentState::Waiting { .. }))
+            .then(|| row.state.as_ref().and_then(AgentState::kind))
+            .flatten();
         if provider == Some(Provider::Claude)
             && let Some(prompt) = &mut prompt
         {
@@ -347,7 +345,7 @@ pub(crate) fn list_agents_from(
             state,
             state_at_s: row.state_at,
             state_source: row.state_source,
-            state_detail: row.state_detail,
+            state_detail,
             state_kind,
             log: row.log.map(resolved_agent_log),
             prompt,
@@ -429,7 +427,12 @@ fn a_new_send_or_fresh_hook_hides_an_old_limit() {
         (now - 20, None, true),
     ] {
         swarm::store::set_state(
-            &db, &session, CODER, "working", "hook", None, None, state_at,
+            &db,
+            &session,
+            CODER,
+            &AgentState::Working,
+            Source::Hook,
+            state_at,
         )
         .unwrap();
         swarm::store::mark_sent(&db, &session, CODER, sent_at).unwrap();
@@ -448,7 +451,7 @@ fn a_new_send_or_fresh_hook_hides_an_old_limit() {
         .find(|a| a.id == CODER)
         .unwrap();
 
-        assert_eq!(row.state.as_deref(), Some("working"));
+        assert_eq!(row.state.as_ref(), Some(&AgentState::Working));
         assert_eq!(
             row.usage_limit.is_some(),
             expected,

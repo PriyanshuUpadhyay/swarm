@@ -10,6 +10,7 @@
     clippy::cognitive_complexity
 )]
 
+use crate::agent_state::AgentState;
 use crate::providers::Provider;
 
 use super::Prompt;
@@ -27,13 +28,18 @@ const SCREEN_ROWS: usize = 200;
 /// Its `state` is `blocked`, or idle with a picker such as `/model` open. For a CLI whose input
 /// box Swarm reads, that box must also be gone from its visible `screen`, because a dialog or a
 /// picker draws in its place; so a dialog that closed leaves no card.
-pub fn waits_on_owner(provider: Option<Provider>, state: Option<&str>, screen: &str) -> bool {
+pub fn waits_on_owner(
+    provider: Option<Provider>,
+    state: Option<&AgentState>,
+    screen: &str,
+) -> bool {
     let reads_box = provider.filter(|provider| super::reads_composer(*provider));
     match (state, reads_box) {
-        (Some("blocked" | "done"), Some(provider)) => {
-            !screen.trim().is_empty() && !input_box_shown(provider, screen)
-        }
-        (Some("blocked"), None) => true,
+        (
+            Some(AgentState::Waiting { .. } | AgentState::Done { .. } | AgentState::Idle),
+            Some(provider),
+        ) => !screen.trim().is_empty() && !input_box_shown(provider, screen),
+        (Some(AgentState::Waiting { .. }), None) => true,
         _ => false,
     }
 }

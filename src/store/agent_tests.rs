@@ -45,10 +45,8 @@ mod tests {
                 &connection,
                 &session,
                 id,
-                "working",
-                "hook",
-                None,
-                None,
+                &crate::agent_state::AgentState::Working,
+                crate::agent_state::Source::Hook,
                 now,
             )
             .unwrap();
@@ -58,10 +56,8 @@ mod tests {
             &connection,
             &session,
             "c",
-            "working",
-            "hook",
-            None,
-            None,
+            &crate::agent_state::AgentState::Working,
+            crate::agent_state::Source::Hook,
             now - 601,
         )
         .unwrap();
@@ -69,31 +65,33 @@ mod tests {
             &connection,
             &session,
             "c",
-            "blocked",
-            "hook",
-            None,
-            Some("question"),
+            &crate::agent_state::AgentState::waiting(Some(crate::agent_state::WaitKind::Question)),
+            crate::agent_state::Source::Hook,
             now,
         )
         .unwrap();
         assert_eq!(
-            agents_by_provider(&running_agents(&connection).unwrap(), "blocked")
-                .into_iter()
-                .collect::<Vec<_>>(),
+            agents_by_provider(
+                &running_agents(&connection).unwrap(),
+                &crate::agent_state::AgentState::waiting(None)
+            )
+            .into_iter()
+            .collect::<Vec<_>>(),
             [("codex".to_string(), 1)]
         );
         set_state(
             &connection,
             &session,
             "c",
-            "working",
-            "hook",
-            None,
-            None,
+            &crate::agent_state::AgentState::Working,
+            crate::agent_state::Source::Hook,
             now - 601,
         )
         .unwrap();
-        let working = agents_by_provider(&running_agents(&connection).unwrap(), "working");
+        let working = agents_by_provider(
+            &running_agents(&connection).unwrap(),
+            &crate::agent_state::AgentState::Working,
+        );
         assert_eq!(
             working.into_iter().collect::<Vec<_>>(),
             [("claude".to_string(), 2), ("pi".to_string(), 1)]
@@ -102,10 +100,8 @@ mod tests {
             &connection,
             &session,
             "c",
-            "blocked",
-            "hook",
-            None,
-            Some("question"),
+            &crate::agent_state::AgentState::waiting(Some(crate::agent_state::WaitKind::Question)),
+            crate::agent_state::Source::Hook,
             // A wait sends no reports, so an old one still counts.
             now - 601,
         )
@@ -122,10 +118,8 @@ mod tests {
             &connection,
             &session,
             "a",
-            "working",
-            "hook",
-            None,
-            None,
+            &crate::agent_state::AgentState::Working,
+            crate::agent_state::Source::Hook,
             now - 10,
         )
         .unwrap();
@@ -137,7 +131,7 @@ mod tests {
                 .map(|agent| (
                     agent.id.as_str(),
                     agent.provider.as_str(),
-                    agent.state.as_str()
+                    agent.state.as_sql()
                 ))
                 .collect::<Vec<_>>(),
             [

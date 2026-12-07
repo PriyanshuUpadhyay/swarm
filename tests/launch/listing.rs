@@ -44,10 +44,8 @@ fn all_agent_listings_match_each_sessions_adapter_and_fields() {
                 &connection,
                 &session,
                 id,
-                "error",
-                "hook",
-                Some("fixture failure"),
-                None,
+                &swarm::agent_state::AgentState::Failed(Some("fixture failure".to_owned())),
+                swarm::agent_state::Source::Hook,
                 now,
             )
             .unwrap();

@@ -183,10 +183,8 @@ mod cases {
             &connection,
             &session,
             CODER,
-            "done",
-            "hook",
-            None,
-            None,
+            &AgentState::DONE,
+            Source::Hook,
             now,
         )
         .unwrap();
@@ -265,10 +263,8 @@ mod cases {
             &connection,
             &session,
             CODER,
-            "done",
-            "hook",
-            None,
-            None,
+            &AgentState::DONE,
+            Source::Hook,
             now,
         )
         .unwrap();

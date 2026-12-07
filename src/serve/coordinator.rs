@@ -162,7 +162,9 @@ fn agent_snapshot(
 
             if let Ok(mut rows) = rows {
                 for agent in rows.as_array_mut().into_iter().flatten() {
-                    if matches!(agent["state"].as_str(), Some("working" | "blocked"))
+                    if swarm::agent_state::AgentState::from_wire(&agent["state"])
+                        .as_ref()
+                        .is_some_and(swarm::agent_state::AgentState::busy)
                         && agent["alive"].as_bool() != Some(false)
                         && let Some(id) = agent["id"].as_str()
                         && let Ok(Some(at)) = swarm::store::turn_at(connection, &session.id, id)

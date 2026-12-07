@@ -1,3 +1,4 @@
+use crate::agent_state::{AgentState, Source, WaitKind};
 use crate::managed::{
     Conflict, ConflictKind, Edit, FilePlan, Kind, Writer, json_object, json_text, read_json_object,
     read_optional, read_text, refuse_read_only, retried,
@@ -15,12 +16,12 @@ pub struct Agent {
     pub created_at: i64,
     pub alive: Option<bool>,
     /// `working`, `blocked`, `done`, or `error`, the Program Status Protocol names; null until the first report (ADR 0021).
-    pub state: Option<String>,
+    pub state: Option<AgentState>,
     pub state_at_s: Option<i64>,
     /// `hook`, `host` (the host terminal's program-status record), or `screen`.
-    pub state_source: Option<String>,
+    pub state_source: Option<Source>,
     pub state_detail: Option<String>,
-    pub state_kind: Option<String>,
+    pub state_kind: Option<WaitKind>,
     /// The chat log the agent's provider hooks reported; null until the first report.
     pub log: Option<String>,
     /// The question the agent's screen shows now, if any; `swarm answer` picks a choice.
@@ -51,6 +52,12 @@ pub struct Agent {
 impl Agent {
     /// A stored agent before reading its pane. Retired adapters have no live panes.
     pub fn from_store(row: crate::store::AgentRow, alive: Option<bool>) -> Self {
+        let state_detail = row
+            .state
+            .as_ref()
+            .and_then(AgentState::detail)
+            .map(str::to_owned);
+        let state_kind = row.state.as_ref().and_then(AgentState::kind);
         Self {
             id: row.id,
             role: row.role,
@@ -61,8 +68,8 @@ impl Agent {
             state: row.state,
             state_at_s: row.state_at,
             state_source: row.state_source,
-            state_detail: row.state_detail,
-            state_kind: row.state_kind,
+            state_detail,
+            state_kind,
             log: row.log,
             prompt: None,
             usage_limit: None,

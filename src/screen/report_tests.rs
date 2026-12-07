@@ -3,30 +3,53 @@
 mod tests {
     use super::super::*;
 
+    const BLOCKED: AgentState = AgentState::Waiting {
+        kind: None,
+        detail: None,
+    };
+
+    fn resolve_wire(
+        provider: Option<Provider>,
+        state: Option<&str>,
+        state_at: Option<i64>,
+        source: Option<&str>,
+        screen: Option<&AgentState>,
+        now: i64,
+    ) -> (Option<String>, Option<&'static str>) {
+        let state = state.and_then(|state| AgentState::from_sql(state, None, None));
+        let (shown, written) = super::super::resolve(
+            provider,
+            state.as_ref(),
+            state_at,
+            source.and_then(Source::from_sql),
+            screen,
+            now,
+        );
+        (
+            shown.map(|state| state.as_sql().into()),
+            written.map(AgentState::as_sql),
+        )
+    }
+
     #[test]
     fn a_send_reads_as_working_until_a_report_a_busy_screen_or_the_hold_ends() {
-        let idle = Some(ScreenState::Idle);
+        let idle = Some(&AgentState::Idle);
         assert!(held_by_send(Some(100), Some(90), idle, 104));
         assert!(held_by_send(Some(100), None, None, 100));
         assert!(!held_by_send(Some(100), Some(90), idle, 105));
         assert!(!held_by_send(Some(100), Some(101), idle, 102));
-        assert!(!held_by_send(
-            Some(100),
-            Some(90),
-            Some(ScreenState::Blocked),
-            101
-        ));
+        assert!(!held_by_send(Some(100), Some(90), Some(&BLOCKED), 101));
         assert!(!held_by_send(None, Some(90), idle, 101));
     }
 
     #[test]
     fn a_fresh_hook_wins_then_a_differing_screen_is_written() {
         let now = 1_000;
-        let waiting = Some(ScreenState::Blocked);
-        let idle = Some(ScreenState::Idle);
+        let waiting = Some(&BLOCKED);
+        let idle = Some(&AgentState::Idle);
         // A hook report 9 s old is the authority, whatever the screen shows.
         assert_eq!(
-            resolve(
+            resolve_wire(
                 Some(Provider::Claude),
                 Some("working"),
                 Some(now - 9),
@@ -38,7 +61,7 @@ mod tests {
         );
         // At 10 s the screen wins: Esc after a permission prompt sends no hook.
         assert_eq!(
-            resolve(
+            resolve_wire(
                 Some(Provider::Claude),
                 Some("blocked"),
                 Some(now - 10),
@@ -50,7 +73,7 @@ mod tests {
         );
         // A screen that agrees writes nothing.
         assert_eq!(
-            resolve(
+            resolve_wire(
                 Some(Provider::Claude),
                 Some("blocked"),
                 Some(now - 30),
@@ -61,7 +84,7 @@ mod tests {
             (Some("blocked".into()), None)
         );
         assert_eq!(
-            resolve(
+            resolve_wire(
                 Some(Provider::Claude),
                 Some("error"),
                 Some(now - 30),
@@ -73,12 +96,12 @@ mod tests {
         );
         // An agent with no report yet that sits at its prompt is done.
         assert_eq!(
-            resolve(None, None, None, None, idle, now),
+            resolve_wire(None, None, None, None, idle, now),
             (Some("done".into()), Some("done"))
         );
         // A screen source has no authority window.
         assert_eq!(
-            resolve(
+            resolve_wire(
                 Some(Provider::Claude),
                 Some("blocked"),
                 Some(now - 1),
@@ -99,23 +122,23 @@ mod tests {
             Some(Provider::Codex),
             Some(Provider::Agy),
         ] {
-            for screen in [ScreenState::Idle, ScreenState::Error, ScreenState::Blocked] {
-                let gap = screen == ScreenState::Idle
-                    || (provider == Some(Provider::Codex) && screen == ScreenState::Error)
-                    || (provider == Some(Provider::Codex) && screen == ScreenState::Blocked)
-                    || (provider == Some(Provider::Agy) && screen == ScreenState::Blocked);
-                assert_eq!(screen_gap(provider, screen), gap);
+            for screen in [AgentState::Idle, AgentState::Failed(None), BLOCKED] {
+                let gap = screen == AgentState::Idle
+                    || (provider == Some(Provider::Codex) && screen == AgentState::Failed(None))
+                    || (provider == Some(Provider::Codex) && screen == BLOCKED)
+                    || (provider == Some(Provider::Agy) && screen == BLOCKED);
+                assert_eq!(screen_gap(provider, &screen), gap);
                 assert_eq!(
-                    resolve(
+                    resolve_wire(
                         provider,
                         Some("working"),
                         Some(now - 11),
                         Some("hook"),
-                        Some(screen),
+                        Some(&screen),
                         now
                     ),
                     if gap {
-                        (Some(screen.as_state().into()), Some(screen.as_state()))
+                        (Some(screen.as_sql().into()), Some(screen.as_sql()))
                     } else {
                         (Some("working".into()), None)
                     },
@@ -123,14 +146,14 @@ mod tests {
                 );
                 // A gap cannot replace a hook inside its initial authority window, except a
                 // Codex approval box, which no Codex hook reports (ADR 0021).
-                let at_once = provider == Some(Provider::Codex) && screen == ScreenState::Blocked;
+                let at_once = provider == Some(Provider::Codex) && screen == BLOCKED;
                 assert_eq!(
-                    resolve(
+                    resolve_wire(
                         provider,
                         Some("working"),
                         Some(now - 9),
                         Some("hook"),
-                        Some(screen),
+                        Some(&screen),
                         now
                     ),
                     if at_once {
@@ -141,17 +164,17 @@ mod tests {
                     "{provider:?} {screen:?}"
                 );
             }
-            assert!(!screen_gap(provider, ScreenState::Working));
+            assert!(!screen_gap(provider, &AgentState::Working));
         }
     }
 
     #[test]
     fn a_screen_failure_clears_on_an_idle_screen_but_a_hook_failure_stays() {
         let now = 1_000;
-        let idle = Some(ScreenState::Idle);
+        let idle = Some(&AgentState::Idle);
         // The screen saw the error row; the retry finished with no hook, the row scrolled away.
         assert_eq!(
-            resolve(
+            resolve_wire(
                 Some(Provider::Claude),
                 Some("error"),
                 Some(now - 30),
@@ -163,7 +186,7 @@ mod tests {
         );
         // A failure the provider reported by hook ends at the same idle prompt; it stays.
         assert_eq!(
-            resolve(
+            resolve_wire(
                 Some(Provider::Claude),
                 Some("error"),
                 Some(now - 30),
@@ -175,12 +198,12 @@ mod tests {
         );
         // The error row still showing keeps the screen's failure.
         assert_eq!(
-            resolve(
+            resolve_wire(
                 Some(Provider::Claude),
                 Some("error"),
                 Some(now - 30),
                 Some("screen"),
-                Some(ScreenState::Error),
+                Some(&AgentState::Failed(None)),
                 now
             ),
             (Some("error".into()), None)
@@ -190,9 +213,9 @@ mod tests {
     #[test]
     fn a_working_screen_keeps_a_long_turn_and_corrects_a_stale_report() {
         let now = 1_000;
-        let working = Some(ScreenState::Working);
+        let working = Some(&AgentState::Working);
         assert_eq!(
-            resolve(
+            resolve_wire(
                 Some(Provider::Claude),
                 Some("working"),
                 Some(now - 60),
@@ -206,7 +229,7 @@ mod tests {
             // A working screen cannot replace a hook report through STALE_S.
             for age in [11, 44, 45] {
                 assert_eq!(
-                    resolve(
+                    resolve_wire(
                         Some(Provider::Claude),
                         Some(state),
                         Some(now - age),
@@ -219,7 +242,7 @@ mod tests {
                 );
             }
             assert_eq!(
-                resolve(
+                resolve_wire(
                     Some(Provider::Claude),
                     Some(state),
                     Some(now - 46),
@@ -232,7 +255,7 @@ mod tests {
             );
         }
         assert_eq!(
-            resolve(
+            resolve_wire(
                 Some(Provider::Claude),
                 Some("done"),
                 Some(now - 5),
@@ -248,7 +271,7 @@ mod tests {
     fn an_old_unconfirmed_turn_is_shown_as_no_report() {
         let now = 1_000;
         assert_eq!(
-            resolve(
+            resolve_wire(
                 Some(Provider::Claude),
                 Some("working"),
                 Some(now - 45),
@@ -259,7 +282,7 @@ mod tests {
             (Some("working".into()), None)
         );
         assert_eq!(
-            resolve(
+            resolve_wire(
                 Some(Provider::Claude),
                 Some("working"),
                 Some(now - 46),
@@ -270,7 +293,7 @@ mod tests {
             (None, None)
         );
         assert_eq!(
-            resolve(
+            resolve_wire(
                 Some(Provider::Claude),
                 Some("blocked"),
                 Some(now - 46),
@@ -281,18 +304,18 @@ mod tests {
             (None, None)
         );
         assert_eq!(
-            resolve(
+            resolve_wire(
                 Some(Provider::Claude),
                 Some("blocked"),
                 Some(now - 300),
                 Some("hook"),
-                Some(ScreenState::Blocked),
+                Some(&BLOCKED),
                 now
             ),
             (Some("blocked".into()), None)
         );
         assert_eq!(
-            resolve(
+            resolve_wire(
                 Some(Provider::Claude),
                 Some("done"),
                 Some(now - 300),
@@ -303,12 +326,12 @@ mod tests {
             (Some("done".into()), None)
         );
         assert_eq!(
-            resolve(
+            resolve_wire(
                 Some(Provider::Claude),
                 Some("working"),
                 Some(now - 300),
                 Some("hook"),
-                Some(ScreenState::Working),
+                Some(&AgentState::Working),
                 now
             ),
             (Some("working".into()), None)

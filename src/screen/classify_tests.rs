@@ -5,26 +5,30 @@ mod tests {
 
     #[test]
     fn classifies_every_fixture() {
-        use ScreenState::{Blocked, Idle, Working};
+        use AgentState::{Idle, Working};
+        const BLOCKED: AgentState = AgentState::Waiting {
+            kind: None,
+            detail: None,
+        };
         let cases = [
             (Provider::Claude, fixture!("claude-idle"), Some(Idle)),
             (Provider::Claude, fixture!("claude-done"), Some(Idle)),
             (Provider::Claude, fixture!("claude-after-esc"), Some(Idle)),
-            (Provider::Claude, fixture!("claude-waiting"), Some(Blocked)),
+            (Provider::Claude, fixture!("claude-waiting"), Some(BLOCKED)),
             (
                 Provider::Claude,
                 fixture!("claude-submit-answers"),
-                Some(Blocked),
+                Some(BLOCKED),
             ),
             (Provider::Claude, fixture!("claude-working"), Some(Working)),
             (Provider::Codex, fixture!("codex-idle"), Some(Idle)),
-            (Provider::Codex, fixture!("codex-waiting"), Some(Blocked)),
+            (Provider::Codex, fixture!("codex-waiting"), Some(BLOCKED)),
             (Provider::Codex, fixture!("codex-working"), Some(Working)),
             (Provider::Agy, fixture!("agy-idle"), Some(Idle)),
-            (Provider::Agy, fixture!("agy-waiting"), Some(Blocked)),
+            (Provider::Agy, fixture!("agy-waiting"), Some(BLOCKED)),
             (Provider::Agy, fixture!("agy-working"), Some(Working)),
             (Provider::Pi, fixture!("pi-idle"), Some(Idle)),
-            (Provider::Pi, fixture!("pi-trust"), Some(Blocked)),
+            (Provider::Pi, fixture!("pi-trust"), Some(BLOCKED)),
             (Provider::Pi, fixture!("pi-ring-unsent"), Some(Idle)),
             (Provider::Pi, fixture!("pi-working"), Some(Working)),
             (Provider::Pi, "$ pi --model x\n", None),
@@ -46,23 +50,23 @@ mod tests {
         let writing = "❯ Write about the windmill.\n\n⏺ The first windmills ground grain.\n\n────\n❯ \n────\n";
         assert_eq!(
             screen_state(Provider::Claude, writing),
-            Some(ScreenState::Working)
+            Some(AgentState::Working)
         );
         let ended = writing.replace("\n\n────", "\n✻ Sautéed for 9s · done 1:34 AM\n────");
         assert_eq!(
             screen_state(Provider::Claude, &ended),
-            Some(ScreenState::Idle)
+            Some(AgentState::Idle)
         );
         // Codex hides its working row while it writes the answer.
         let writing = fixture!("codex-turn-text");
         assert_eq!(
             screen_state(Provider::Codex, writing),
-            Some(ScreenState::Working)
+            Some(AgentState::Working)
         );
         let ended = writing.replace("\n› Ask Codex", "  Worked for 12s • 6:52 PM\n› Ask Codex");
         assert_eq!(
             screen_state(Provider::Codex, &ended),
-            Some(ScreenState::Idle)
+            Some(AgentState::Idle)
         );
     }
 
@@ -71,7 +75,7 @@ mod tests {
         let rows = fixture!("codex-failed");
         assert_eq!(
             screen_state(Provider::Codex, rows),
-            Some(ScreenState::Error)
+            Some(AgentState::Failed(None))
         );
         assert_eq!(
             failure_detail(Provider::Codex, rows).as_deref(),
@@ -81,7 +85,7 @@ mod tests {
         let recovered = rows.replace("\n\n› Ask", "\n\n• Retried and passed.\n\n› Ask");
         assert_eq!(
             screen_state(Provider::Codex, &recovered),
-            Some(ScreenState::Idle)
+            Some(AgentState::Idle)
         );
         assert_eq!(
             failure_detail(Provider::Codex, fixture!("codex-idle")),
@@ -95,19 +99,22 @@ mod tests {
             "■ Conversation interrupted - tell the model what to do differently.\n\n› Ask\n";
         assert_eq!(
             screen_state(Provider::Codex, stopped),
-            Some(ScreenState::Idle)
+            Some(AgentState::Idle)
         );
         assert_eq!(failure_detail(Provider::Codex, stopped), None);
         assert_eq!(
             resolve(
                 Some(Provider::Codex),
-                Some("done"),
+                Some(&AgentState::DONE),
                 Some(970),
-                Some("hook"),
-                Some(ScreenState::Error),
+                Some(Source::Hook),
+                Some(&AgentState::Failed(None)),
                 1_000
             ),
-            (Some("error".into()), Some("error"))
+            (
+                Some(AgentState::Failed(None)),
+                Some(&AgentState::Failed(None))
+            )
         );
     }
 
@@ -120,35 +127,35 @@ mod tests {
         assert_ne!(claude, fixture);
         assert_eq!(
             screen_state(Provider::Claude, &claude),
-            Some(ScreenState::Idle)
+            Some(AgentState::Idle)
         );
         let asked = format!("● Do you want to add a test?\n\n{claude}");
         assert_eq!(
             screen_state(Provider::Claude, &asked),
-            Some(ScreenState::Idle)
+            Some(AgentState::Idle)
         );
         let codex =
             fixture!("codex-idle").replace("› Ask Codex to do anything", "› 1. rerun the tests");
         assert_ne!(codex, fixture!("codex-idle"));
         assert_eq!(
             screen_state(Provider::Codex, &codex),
-            Some(ScreenState::Idle)
+            Some(AgentState::Idle)
         );
         let asked = format!("• Would you like to run the suite next?\n{codex}");
         assert_eq!(
             screen_state(Provider::Codex, &asked),
-            Some(ScreenState::Idle)
+            Some(AgentState::Idle)
         );
         let list = "• Would you like to:\n  1. Fix the flaky test\n  2. Rerun the suite\n\n› 1. Fix the flaky test\n\n  ? for shortcuts                                100% context left\n";
-        assert_eq!(screen_state(Provider::Codex, list), Some(ScreenState::Idle));
+        assert_eq!(screen_state(Provider::Codex, list), Some(AgentState::Idle));
         // Real approvals still wait.
         assert_eq!(
             screen_state(Provider::Claude, fixture!("claude-waiting")),
-            Some(ScreenState::Blocked)
+            Some(AgentState::waiting(None))
         );
         assert_eq!(
             screen_state(Provider::Codex, fixture!("codex-waiting")),
-            Some(ScreenState::Blocked)
+            Some(AgentState::waiting(None))
         );
     }
 
@@ -158,7 +165,7 @@ mod tests {
         let rows = format!("{answer}{}", fixture!("claude-idle"));
         assert_eq!(
             screen_state(Provider::Claude, &rows),
-            Some(ScreenState::Idle)
+            Some(AgentState::Idle)
         );
         let codex = format!(
             "• Would you like to run the suite next?\n{}",
@@ -166,13 +173,13 @@ mod tests {
         );
         assert_eq!(
             screen_state(Provider::Codex, &codex),
-            Some(ScreenState::Idle)
+            Some(AgentState::Idle)
         );
         // Codex's request for input keeps its footer on one row, with no choice rows.
         let asking = "  Which branch should I use?\n\n  enter to submit answer · esc to cancel\n";
         assert_eq!(
             screen_state(Provider::Codex, asking),
-            Some(ScreenState::Blocked)
+            Some(AgentState::waiting(None))
         );
     }
 

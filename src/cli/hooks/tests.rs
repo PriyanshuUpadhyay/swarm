@@ -105,13 +105,7 @@ mod cases {
             hook_report(&claude, waiting, coder).unwrap(),
             report(
                 Provider::Claude,
-                Some(swarm::host::HookState {
-                    state: "blocked",
-                    detail: None,
-                    kind: Some("permission"),
-                    reply: None,
-                    stopped_by_owner: false,
-                }),
+                Some(AgentState::waiting(Some(WaitKind::Permission))),
                 None
             )
         );
@@ -126,13 +120,7 @@ mod cases {
             hook_report(&agy_stop, r#"{"error":"quota"}"#, coder).unwrap(),
             report(
                 Provider::Agy,
-                Some(swarm::host::HookState {
-                    state: "error",
-                    detail: Some("quota".to_string()),
-                    kind: None,
-                    reply: None,
-                    stopped_by_owner: false,
-                }),
+                Some(AgentState::Failed(Some("quota".to_owned()))),
                 None
             )
         );
@@ -295,7 +283,8 @@ mod cases {
         assert_eq!(
             swarm::store::agents(&connection, &session).unwrap()[0]
                 .state
-                .as_deref(),
+                .as_ref()
+                .map(AgentState::as_sql),
             Some("done")
         );
     }
@@ -308,10 +297,8 @@ mod cases {
             &connection,
             &session,
             CODER,
-            "working",
-            "hook",
-            None,
-            None,
+            &AgentState::Working,
+            Source::Hook,
             1,
         )
         .unwrap();
@@ -319,7 +306,7 @@ mod cases {
         connection.execute_batch("CREATE TRIGGER usage_requires_done BEFORE UPDATE OF usage_state ON agent WHEN NEW.state IS NOT 'done' BEGIN SELECT RAISE(ABORT, 'usage before done'); END;").unwrap();
         run_stop_hook(&home, &session, "claude", "Stop", "{}");
         let agent = &swarm::store::agents(&connection, &session).unwrap()[0];
-        assert_eq!(agent.state.as_deref(), Some("done"));
+        assert_eq!(agent.state, Some(AgentState::DONE));
         assert_eq!(agent.tokens, Some(3));
     }
 
@@ -347,7 +334,7 @@ mod cases {
         let agent = &swarm::store::agents(&connection, &session).unwrap()[0];
         assert_eq!(agent.tokens, Some(128));
         assert_eq!(agent.cost_usd, None);
-        assert_eq!(agent.state.as_deref(), Some("done"));
+        assert_eq!(agent.state, Some(AgentState::DONE));
     }
 
     #[test]
@@ -427,7 +414,7 @@ mod cases {
             assert_eq!(agent.model.as_deref(), Some("kept"));
             assert_eq!(agent.cost_usd, Some(3.0));
             assert_eq!(agent.tokens, Some(5));
-            assert_eq!(agent.state.as_deref(), Some("done"));
+            assert_eq!(agent.state, Some(AgentState::DONE));
         }
     }
 

@@ -259,10 +259,8 @@ fn the_agent_listing_rings_no_agent_that_a_fresh_hook_reports_working() {
         &connection,
         &session,
         "seat",
-        "working",
-        "hook",
-        None,
-        None,
+        &swarm::agent_state::AgentState::Working,
+        swarm::agent_state::Source::Hook,
         now - 1,
     )
     .unwrap();
