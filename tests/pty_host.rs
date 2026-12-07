@@ -207,7 +207,7 @@ fn children_stop_when_the_host_is_killed() {
 
 #[test]
 fn a_second_chair_of_the_session_leaves_the_live_host_alone() {
-    let mut host = Host::start();
+    let host = Host::start();
     let pane = host.spawn();
     let second = Command::new(env!("CARGO_BIN_EXE_swarm"))
         .args(["pty", "host"])
@@ -220,7 +220,6 @@ fn a_second_chair_of_the_session_leaves_the_live_host_alone() {
     assert!(String::from_utf8_lossy(&second.stderr).contains("already serves this session"));
     // The first chair's child is still reachable, after the second chair has exited.
     host.out("screen", &[("pane", &pane)]);
-    host.stop();
 }
 
 #[test]
