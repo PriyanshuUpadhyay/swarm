@@ -7,8 +7,8 @@ edition = "2024"
 
 [features]
 default = ["receiver"]
-# The agent side runs as the owner, with no sudo and no agent user: only scripts/dev.sh turns it
-# on, for CI and dev runs (Phase 1c, Decision 9). `launchd.sh install` never does.
+# The agent side runs as the owner, with no sudo and no agent user: only scripts/dev.sh and the
+# CI job flow-tests turn it on (Phase 1c, Decision 9). `launchd.sh install` never does.
 same-user-agent = []
 receiver = ["dep:axum", "dep:futures-util", "dep:http-body-util", "dep:reqwest", "dep:ring", "dep:serde", "dep:tokio", "dep:tokio-tungstenite"]
 
