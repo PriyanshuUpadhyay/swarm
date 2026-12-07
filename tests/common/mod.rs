@@ -3,6 +3,11 @@
     reason = "Each test binary uses only some of these helpers."
 )]
 
+pub mod cli;
+pub mod git;
+mod home;
+pub use home::Home;
+
 use serde_json::{Value, json};
 use swarm::view::transcript::source::{
     EndPolicy, NativeFormat, Snapshot, SnapshotError, SnapshotReader, SourceMeta, Work,

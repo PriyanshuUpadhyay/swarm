@@ -1,24 +1,22 @@
-use std::process::Command;
+mod common;
+
+use common::{
+    Home,
+    cli::{json, swarm_command},
+};
+
+fn run(home: &Home, args: &[&str]) -> std::process::Output {
+    swarm_command(home, args)
+        .env("PATH", "/usr/bin:/bin")
+        .current_dir(home)
+        .output()
+        .unwrap()
+}
 
 #[test]
 fn doctor_json_has_one_row_per_item_and_an_empty_home_needs_setup() {
-    let root = std::env::temp_dir().join(format!("swarm-doctor-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    let home = root.join("owner");
-    std::fs::create_dir_all(home.join(".swarm")).unwrap();
-    std::fs::write(home.join(".swarm/swarm-home"), "swarm\n").unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_swarm"))
-        .env_clear()
-        .env("HOME", &home)
-        .env("SWARM_HOME", &home)
-        .env("PATH", "/usr/bin:/bin")
-        .current_dir(&home)
-        .args(["doctor", "--json"])
-        .output()
-        .unwrap();
-    std::fs::remove_dir_all(&root).unwrap();
-    assert!(out.status.success(), "{out:?}");
-    let doctor: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let home = Home::marked("doctor");
+    let doctor = json(run(&home, &["doctor", "--json"]));
     assert_eq!(doctor["schema"], "swarm.doctor.v1");
     let items = doctor["items"].as_array().unwrap();
     let ids: Vec<_> = items.iter().map(|i| i["id"].as_str().unwrap()).collect();
@@ -52,24 +50,9 @@ fn doctor_json_has_one_row_per_item_and_an_empty_home_needs_setup() {
 
 #[test]
 fn doctor_reports_a_consent_file_it_cannot_read_as_broken() {
-    let root = std::env::temp_dir().join(format!("swarm-doctor-consent-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    let home = root.join("owner");
-    std::fs::create_dir_all(home.join(".swarm")).unwrap();
-    std::fs::write(home.join(".swarm/swarm-home"), "swarm\n").unwrap();
+    let home = Home::marked("doctor");
     std::fs::write(home.join(".swarm/consent.json"), "{").unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_swarm"))
-        .env_clear()
-        .env("HOME", &home)
-        .env("SWARM_HOME", &home)
-        .env("PATH", "/usr/bin:/bin")
-        .current_dir(&home)
-        .args(["doctor", "--json"])
-        .output()
-        .unwrap();
-    std::fs::remove_dir_all(&root).unwrap();
-    assert!(out.status.success(), "{out:?}");
-    let doctor: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let doctor = json(run(&home, &["doctor", "--json"]));
     let trust = doctor["items"]
         .as_array()
         .unwrap()
@@ -98,28 +81,13 @@ fn tree(root: &std::path::Path) -> Vec<std::path::PathBuf> {
 
 #[test]
 fn bare_setup_lists_the_doctor_rows_and_writes_nothing() {
-    let root = std::env::temp_dir().join(format!("swarm-setup-list-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    let home = root.join("owner");
-    std::fs::create_dir_all(home.join(".swarm")).unwrap();
-    std::fs::write(home.join(".swarm/swarm-home"), "swarm\n").unwrap();
-    let run = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_swarm"))
-            .env_clear()
-            .env("HOME", &home)
-            .env("SWARM_HOME", &home)
-            .env("PATH", "/usr/bin:/bin")
-            .current_dir(&home)
-            .args(args)
-            .output()
-            .unwrap()
-    };
+    let home = Home::marked("setup-list");
+    let run = |args: &[&str]| run(&home, args);
     let before = tree(&home);
     let listed = run(&["setup"]);
     let json = run(&["setup", "--json"]);
     let doctor = run(&["doctor", "--json"]);
     let after = tree(&home);
-    std::fs::remove_dir_all(&root).unwrap();
     assert!(listed.status.success(), "{listed:?}");
     assert_eq!(before, after);
     let text = String::from_utf8(listed.stdout).unwrap();

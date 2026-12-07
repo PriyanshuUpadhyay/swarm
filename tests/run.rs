@@ -1,6 +1,11 @@
+mod common;
+
+use common::{
+    Home,
+    cli::{swarm_command, tool},
+};
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 #[path = "run/execution.rs"]
@@ -10,20 +15,16 @@ mod model_usage;
 #[path = "run/selection.rs"]
 mod selection;
 
-fn fixture(name: &str) -> PathBuf {
-    let home = std::env::temp_dir().join(format!("swarm-run-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&home);
-    std::fs::create_dir_all(home.join("bin")).unwrap();
+fn fixture(name: &str) -> Home {
+    let home = Home::marked(name);
     for directory in [
         ".claude/.profiles/work",
         ".claude/.profiles/personal",
         ".codex-work",
         ".codex-personal",
-        ".swarm",
     ] {
         std::fs::create_dir_all(home.join(directory)).unwrap();
     }
-    std::fs::write(home.join(".swarm/swarm-home"), "swarm\n").unwrap();
     tool(
         &home,
         "claude",
@@ -50,29 +51,15 @@ fi"#,
             include_str!("fixtures/accounts/work-app-server.sh")
         ),
     );
-    std::fs::canonicalize(home).unwrap()
-}
-
-fn tool(home: &Path, name: &str, body: &str) {
-    let path = home.join("bin").join(name);
-    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    home
 }
 
 fn command(home: &Path, args: &[&str]) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_swarm"));
+    let mut command = swarm_command(home, args);
+    // Long enough for fake CLIs on a loaded Mac.
     command
-        .env_clear()
-        .env("HOME", home)
-        .env("SWARM_HOME", home)
-        .env(
-            "PATH",
-            format!("{}:/usr/bin:/bin", home.join("bin").display()),
-        )
         .current_dir(home)
-        // The account pick budget a debug build takes, long enough for fake CLIs on a loaded Mac.
-        .env("SWARM_TEST_ACCOUNT_PICK_MS", "30000")
-        .args(args);
+        .env("SWARM_TEST_ACCOUNT_PICK_MS", "30000");
     command
 }
 

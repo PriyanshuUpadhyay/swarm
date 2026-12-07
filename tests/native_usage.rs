@@ -1,15 +1,16 @@
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+mod common;
+
+use common::{
+    Home,
+    cli::{json, swarm_command, tool},
+};
+use std::path::Path;
 use std::process::{Command, Output};
 
-fn fixture(role: &str) -> PathBuf {
-    let home =
-        std::env::temp_dir().join(format!("swarm-native-usage-{role}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&home);
-    std::fs::create_dir_all(home.join("bin")).unwrap();
+fn fixture(role: &str) -> Home {
+    let home = Home::new(role);
     std::fs::create_dir_all(home.join(".codex-work")).unwrap();
     std::fs::create_dir_all(home.join(".codex-personal")).unwrap();
-    let home = std::fs::canonicalize(home).unwrap();
     tool(
         &home,
         "codex",
@@ -24,39 +25,15 @@ fn fixture(role: &str) -> PathBuf {
     home
 }
 
-fn tool(home: &Path, name: &str, body: &str) {
-    let path = home.join("bin").join(name);
-    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-}
-
 fn run(home: &Path, args: &[&str]) -> Output {
     command(home, args).output().unwrap()
 }
 
 fn command(home: &Path, args: &[&str]) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_swarm"));
+    let mut command = swarm_command(home, args);
+    // Long enough for fake CLIs on a loaded Mac.
+    command.env("SWARM_TEST_ACCOUNT_PICK_MS", "30000");
     command
-        .env_clear()
-        .env("HOME", home)
-        .env("SWARM_HOME", home)
-        .env(
-            "PATH",
-            format!("{}:/usr/bin:/bin", home.join("bin").display()),
-        )
-        // The account pick budget a debug build takes, long enough for fake CLIs on a loaded Mac.
-        .env("SWARM_TEST_ACCOUNT_PICK_MS", "30000")
-        .args(args);
-    command
-}
-
-fn json(output: Output) -> serde_json::Value {
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    serde_json::from_slice(&output.stdout).unwrap()
 }
 
 #[test]

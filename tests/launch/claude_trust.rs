@@ -215,7 +215,7 @@ fn a_claude_launch_trusts_the_config_that_the_pane_reads() {
     // Claude's own trust screen.
     let shared = git_repo(&home, "shared");
     std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o777)).unwrap();
-    for cwd in [&home, &shared] {
+    for cwd in [&*home, &shared] {
         let warning = chair_in(cwd);
         assert!(warning.contains("not pre-trusting for claude"), "{warning}");
         assert!(

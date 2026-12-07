@@ -10,7 +10,7 @@ const ACCOUNT_MODELS: &str = r#"case "$CODEX_HOME" in
 esac"#;
 
 struct Fixture {
-    home: PathBuf,
+    home: Home,
     env: Vec<(&'static str, String)>,
     cwd: String,
 }

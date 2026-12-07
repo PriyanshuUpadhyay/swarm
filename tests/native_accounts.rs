@@ -1,41 +1,25 @@
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+mod common;
+
+use common::{
+    Home,
+    cli::{json, swarm_command, tool},
+};
+use std::path::Path;
 use std::process::Command;
 
-fn fixture(role: &str) -> PathBuf {
-    let home = std::env::temp_dir().join(format!("swarm-native-{role}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&home);
-    std::fs::create_dir_all(home.join("bin")).unwrap();
+fn fixture(role: &str) -> Home {
+    let home = Home::new(role);
     // No test reads the owner's real keychain; a test that needs logins writes its own.
     tool(&home, "security", "exit 44");
-    std::fs::canonicalize(home).unwrap()
-}
-
-fn tool(home: &Path, name: &str, body: &str) {
-    let path = home.join("bin").join(name);
-    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    home
 }
 
 fn accounts(home: &Path, provider: &str, extra: &[(&str, &Path)]) -> serde_json::Value {
-    let output = Command::new(env!("CARGO_BIN_EXE_swarm"))
-        .env_clear()
-        .env("HOME", home)
-        .env("SWARM_HOME", home)
-        .env(
-            "PATH",
-            format!("{}:/usr/bin:/bin", home.join("bin").display()),
-        )
+    let output = swarm_command(home, &["accounts", "--provider", provider, "--json"])
         .envs(extra.iter().copied())
-        .args(["accounts", "--provider", provider, "--json"])
         .output()
         .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    serde_json::from_slice(&output.stdout).unwrap()
+    json(output)
 }
 
 #[test]

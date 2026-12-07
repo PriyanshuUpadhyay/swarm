@@ -12,7 +12,7 @@ fn a_pi_process_start_is_checked_by_the_owners_bash_rule() {
     ).unwrap();
     let call = |input: serde_json::Value| {
         let payload =
-            serde_json::json!({"tool_name": "process", "tool_input": input, "cwd": &home});
+            serde_json::json!({"tool_name": "process", "tool_input": input, "cwd": &*home});
         swarm(
             &home,
             &[],
@@ -44,7 +44,7 @@ fn native_subagent_model_overrides_are_guarded() {
             let payload = serde_json::json!({
                 "tool_name": tool,
                 "tool_input": {"model": model, "prompt": "Explain Fable and Astra"},
-                "cwd": &home,
+                "cwd": &*home,
             });
             swarm(
                 &home,

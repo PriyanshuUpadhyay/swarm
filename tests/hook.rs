@@ -1,34 +1,18 @@
+mod common;
+
+use common::{
+    Home,
+    cli::{clean, tool},
+};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("swarm-hook-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join(".swarm")).unwrap();
-    std::fs::create_dir_all(dir.join("bin")).unwrap();
-    std::fs::write(dir.join("bin/open"), "#!/bin/sh\nexit 0\n").unwrap();
-    std::fs::set_permissions(
-        dir.join("bin/open"),
-        std::os::unix::fs::PermissionsExt::from_mode(0o755),
-    )
-    .unwrap();
-    std::fs::canonicalize(dir).unwrap()
-}
-
-/// `exe` with only HOME, PATH, and SWARM_HOME set. SWARM_HOME pins the data to HOME, so a branch
-/// build (ADR 0027) reads the same place as a `main` one.
-fn clean(exe: &Path, home: &Path) -> Command {
-    let mut command = Command::new(exe);
-    command
-        .env_clear()
-        .env("HOME", home)
-        .env("SWARM_HOME", home)
-        .env(
-            "PATH",
-            format!("{}:/usr/bin:/bin", home.join("bin").display()),
-        );
-    command
+fn scratch(name: &str) -> Home {
+    let home = Home::new(name);
+    std::fs::create_dir(home.join(".swarm")).unwrap();
+    tool(&home, "open", "exit 0");
+    home
 }
 
 /// Runs `command` with `stdin` as its input.

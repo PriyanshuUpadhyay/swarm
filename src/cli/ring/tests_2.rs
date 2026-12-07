@@ -451,7 +451,7 @@ mod cases {
     #[test]
     fn orchestrator_agent_add_records_self_pane_and_child_finish_rings_it() {
         patient_rings();
-        let root = std::env::temp_dir().join(format!("swarm-chair-test-{}", std::process::id()));
+        let root = Home::new("chair-test");
         let adapters = root.join("adapters");
         let ring_log = root.join("rings");
         std::fs::create_dir_all(&adapters).unwrap();

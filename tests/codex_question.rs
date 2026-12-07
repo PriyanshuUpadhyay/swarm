@@ -1,7 +1,10 @@
 //! A Codex async question, read from its log and answered with a typed reply.
 
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+mod common;
+
+use common::{Home, cli::swarm_command};
+use std::path::Path;
+use std::process::Output;
 use swarm::providers::Provider;
 use swarm::screen::agent_prompt;
 
@@ -11,16 +14,10 @@ const IDLE: &str = include_str!("fixtures/screens/codex-idle.txt");
 const CALL: &str = r#"{"type":"response_item","payload":{"type":"function_call","name":"request_user_input_async","arguments":"{\"questions\":[{\"title\":\"Sign in now?\",\"options\":[\"Yes\",\"Later\"]}]}","call_id":"call-a"}}"#;
 const REPLY: &str = r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<send_user_message_question_reply>[{\"answer\":\"Later\",\"question\":\"Sign in now?\",\"questionItemId\":\"[\\\"request_user_input_async\\\",\\\"call-a\\\",0]\"}]</send_user_message_question_reply>"}]}}"#;
 
-fn scratch() -> PathBuf {
-    let path = std::env::temp_dir().join(format!("swarm-codex-question-{}", uuid::Uuid::now_v7()));
-    std::fs::create_dir_all(&path).unwrap();
-    path
-}
-
 #[test]
 fn codex_async_question_reads_from_the_log_until_its_reply_or_turn_end() {
     let ended = r#"{"type":"event_msg","payload":{"type":"task_complete"}}"#;
-    let root = scratch();
+    let root = Home::new("codex-question");
     let log = root.join("rollout.jsonl");
     let read = |lines: &[&str]| {
         std::fs::write(&log, lines.join("\n") + "\n").unwrap();
@@ -57,23 +54,19 @@ fn codex_async_question_reads_from_the_log_until_its_reply_or_turn_end() {
 }
 
 fn cli(home: &Path, session: &str, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_swarm"))
-        .env_clear()
-        .env("HOME", home)
-        .env("SWARM_HOME", home)
+    swarm_command(home, args)
         .env("PATH", "/usr/bin:/bin")
         .env("SWARM_ADAPTER", "fake")
         .env("SWARM_SESSION_ID", session)
         .env("SWARM_AGENT_ID", "orchestrator")
         .current_dir(home)
-        .args(args)
         .output()
         .unwrap()
 }
 
 #[test]
 fn answer_types_the_reply_only_when_the_codex_input_box_shows() {
-    let home = scratch();
+    let home = Home::new("codex-question");
     let root = home.join(".swarm");
     std::fs::create_dir_all(root.join("adapters")).unwrap();
     std::fs::write(root.join("swarm-home"), "swarm\n").unwrap();

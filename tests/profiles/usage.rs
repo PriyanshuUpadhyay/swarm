@@ -31,7 +31,7 @@ fn claude_accounts(bin: &Path, claude_rows: &str) {
     }
     auth.push_str("  *) echo '{\"loggedIn\":false}' ;;\nesac\n");
     std::fs::write(bin.join("claude"), auth).unwrap();
-    json(&swarm(
+    json(swarm(
         home,
         &[],
         &["accounts", "--provider", "agy", "--json"],
@@ -57,7 +57,7 @@ const CLAUDE_FIRST: &str = r#"{
 
 #[test]
 fn a_provider_with_every_account_low_or_signed_out_is_skipped() {
-    let home = scratch("usage");
+    let home = Home::marked("usage");
     write_profiles(&home, CLAUDE_FIRST);
     let bin = clis(&home, &["claude", "codex"]);
     let path = [("PATH", bin.as_path())];
@@ -76,7 +76,7 @@ fn a_provider_with_every_account_low_or_signed_out_is_skipped() {
         &bin,
         r#"[{"name":"signed-out","dir":"/p/signed-out","signed_in":false,"remaining":80}]"#,
     );
-    let signed_out = json(&swarm(&home, &path, &["roles", "get", "code"]));
+    let signed_out = json(swarm(&home, &path, &["roles", "get", "code"]));
     assert_eq!(signed_out["runnerId"], "code#2");
     assert_eq!(signed_out["skipped"][0]["code"], "signed_out");
     assert_eq!(
@@ -88,10 +88,10 @@ fn a_provider_with_every_account_low_or_signed_out_is_skipped() {
         &bin,
         r#"[{"name":"personal","dir":"/p/personal","signed_in":true,"remaining":40}]"#,
     );
-    let healthy = json(&swarm(&home, &path, &["roles", "get", "code"]));
+    let healthy = json(swarm(&home, &path, &["roles", "get", "code"]));
     assert_eq!(healthy["runnerId"], "code#1");
 
-    let check = json(&swarm(&home, &path, &["roles", "check", "--json"]));
+    let check = json(swarm(&home, &path, &["roles", "check", "--json"]));
     let code = check["profiles"]
         .as_array()
         .unwrap()
@@ -105,7 +105,7 @@ fn a_provider_with_every_account_low_or_signed_out_is_skipped() {
 #[test]
 fn a_usage_read_that_hangs_counts_as_can_run_after_its_deadline() {
     use std::os::unix::fs::PermissionsExt;
-    let home = scratch("slow");
+    let home = Home::marked("slow");
     write_profiles(&home, CLAUDE_FIRST);
     let bin = clis(&home, &["claude", "codex"]);
     // A full path: a copy of /bin/sleep in the test's bin dir is killed by code signing.
@@ -113,7 +113,7 @@ fn a_usage_read_that_hangs_counts_as_can_run_after_its_deadline() {
     std::fs::set_permissions(bin.join("claude"), std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let started = std::time::Instant::now();
-    let resolved = json(&swarm(&home, &[("PATH", &bin)], &["roles", "get", "code"]));
+    let resolved = json(swarm(&home, &[("PATH", &bin)], &["roles", "get", "code"]));
 
     assert_eq!(resolved["runnerId"], "code#1");
     let waited = started.elapsed();

@@ -2,7 +2,7 @@
 
 use super::*;
 
-pub(super) fn usage_fixture(name: &str) -> PathBuf {
+pub(super) fn usage_fixture(name: &str) -> Home {
     let home = fixture(name);
     let path = home.join("bin/claude");
     let script = std::fs::read_to_string(&path).unwrap();

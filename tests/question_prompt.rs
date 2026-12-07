@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+mod common;
+
+use common::{Home, cli::swarm_command};
+use std::path::Path;
 use std::process::{Command, Output};
 use swarm::providers::Provider;
 use swarm::screen::{agent_prompt, whole_prompt};
@@ -8,15 +11,9 @@ const TWO: &str = include_str!("fixtures/screens/claude-two-questions.txt");
 const LOG: &str = include_str!("fixtures/screens/claude-open-question.jsonl");
 const QUESTION: &str = "How should we handle the release with open review findings?";
 
-fn scratch() -> PathBuf {
-    let path = std::env::temp_dir().join(format!("swarm-question-{}", uuid::Uuid::now_v7()));
-    std::fs::create_dir_all(&path).unwrap();
-    path
-}
-
 #[test]
 fn tall_question_uses_only_a_matching_open_log_question() {
-    let root = scratch();
+    let root = Home::new("question");
     let log = root.join("question.jsonl");
     std::fs::write(&log, LOG).unwrap();
     assert_eq!(whole_prompt(TALL, || Some(TALL.into())), None);
@@ -81,7 +78,7 @@ fn tall_question_uses_only_a_matching_open_log_question() {
 
 #[test]
 fn fallback_keeps_empty_descriptions_plain_and_preserves_description_lines() {
-    let root = scratch();
+    let root = Home::new("question");
     let log = root.join("question.jsonl");
     let mut record: serde_json::Value = serde_json::from_str(LOG).unwrap();
     let options = record["message"]["content"][0]["input"]["questions"][0]["options"]
@@ -120,7 +117,7 @@ fn fallback_keeps_empty_descriptions_plain_and_preserves_description_lines() {
 
 #[test]
 fn fallback_keeps_unusable_descriptions_plain() {
-    let root = scratch();
+    let root = Home::new("question");
     let log = root.join("question.jsonl");
     std::fs::write(&log, LOG).unwrap();
     let read = || agent_prompt(Some(Provider::Claude), TALL, || None, Some(&log));
@@ -151,7 +148,7 @@ fn fallback_keeps_unusable_descriptions_plain() {
 
 #[test]
 fn fallback_rejects_missing_question_and_non_string_label() {
-    let root = scratch();
+    let root = Home::new("question");
     let log = root.join("question.jsonl");
     let mut missing: serde_json::Value = serde_json::from_str(LOG).unwrap();
     missing["message"]["content"][0]["input"]["questions"][0]
@@ -207,7 +204,7 @@ fn two_question_screen_keeps_the_existing_prompt() {
 
 #[test]
 fn fallback_requires_the_live_numbered_tail_and_preserves_cursor_and_hash() {
-    let root = scratch();
+    let root = Home::new("question");
     let log = root.join("question.jsonl");
     std::fs::write(&log, LOG).unwrap();
     let read = |screen: &str| agent_prompt(Some(Provider::Claude), screen, || None, Some(&log));
@@ -240,7 +237,7 @@ fn fallback_requires_the_live_numbered_tail_and_preserves_cursor_and_hash() {
 
 #[test]
 fn fallback_uses_the_latest_open_call_and_one_matching_question() {
-    let root = scratch();
+    let root = Home::new("question");
     let log = root.join("question.jsonl");
     let read = || agent_prompt(Some(Provider::Claude), TALL, || None, Some(&log));
     let newer = LOG.replace("release-choice", "newer-choice").replace(
@@ -272,7 +269,7 @@ fn fallback_uses_the_latest_open_call_and_one_matching_question() {
 
 #[test]
 fn fallback_reads_only_complete_questions_in_the_capped_log_tail() {
-    let root = scratch();
+    let root = Home::new("question");
     let log = root.join("question.jsonl");
     let read = || agent_prompt(Some(Provider::Claude), TALL, || None, Some(&log));
     let padding = "x".repeat(256 * 1024 + 10);
@@ -296,7 +293,7 @@ fn fallback_reads_only_complete_questions_in_the_capped_log_tail() {
 #[cfg(unix)]
 #[test]
 fn fallback_rejects_a_fifo_without_waiting_for_a_writer() {
-    let root = scratch();
+    let root = Home::new("question");
     let fifo = root.join("question.fifo");
     assert!(
         Command::new("mkfifo")
@@ -331,23 +328,19 @@ fn fallback_rejects_a_fifo_without_waiting_for_a_writer() {
 }
 
 fn cli(home: &Path, session: &str, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_swarm"))
-        .env_clear()
-        .env("HOME", home)
-        .env("SWARM_HOME", home)
+    swarm_command(home, args)
         .env("PATH", "/usr/bin:/bin")
         .env("SWARM_ADAPTER", "fake")
         .env("SWARM_SESSION_ID", session)
         .env("SWARM_AGENT_ID", "orchestrator")
         .current_dir(home)
-        .args(args)
         .output()
         .unwrap()
 }
 
 #[test]
 fn answer_accepts_the_id_that_the_listing_shows_for_a_tall_question() {
-    let home = scratch();
+    let home = Home::new("question");
     let root = home.join(".swarm");
     std::fs::create_dir_all(root.join("adapters")).unwrap();
     std::fs::write(root.join("swarm-home"), "swarm\n").unwrap();

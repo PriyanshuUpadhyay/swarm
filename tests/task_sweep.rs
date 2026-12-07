@@ -1,48 +1,22 @@
+mod common;
+
+use common::{
+    Home,
+    git::{git, git_hub},
+};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 struct Hub {
-    dir: PathBuf,
+    dir: Home,
     main: PathBuf,
     root: PathBuf,
 }
 
 impl Hub {
     fn new() -> Self {
-        let dir = std::env::temp_dir().join(format!("swarm-task-sweep-{}", uuid::Uuid::now_v7()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let dir = std::fs::canonicalize(dir).unwrap();
-        let main = dir.join("wt/main");
-        git(&dir, &["init", "-q", "--bare", ".bare"]);
-        git(
-            &dir.join(".bare"),
-            &["symbolic-ref", "HEAD", "refs/heads/main"],
-        );
-        git(
-            &dir.join(".bare"),
-            &[
-                "worktree",
-                "add",
-                "-q",
-                "--orphan",
-                "-b",
-                "main",
-                main.to_str().unwrap(),
-            ],
-        );
-        std::fs::write(main.join("a"), "a").unwrap();
-        git(&main, &["add", "a"]);
-        git(&main, &["commit", "-qm", "initial"]);
-        git(&dir, &["clone", "-q", "--bare", ".bare", "origin.git"]);
-        git(
-            &main,
-            &[
-                "remote",
-                "add",
-                "origin",
-                dir.join("origin.git").to_str().unwrap(),
-            ],
-        );
+        let dir = Home::new("task-sweep");
+        let main = git_hub(&dir, "a", "a");
         let root = dir.join("home/.swarm");
         std::fs::create_dir_all(&root).unwrap();
         swarm::store::open(&root.join("swarm.db")).unwrap();
@@ -91,32 +65,6 @@ impl Hub {
         }
         command.output().unwrap()
     }
-}
-
-impl Drop for Hub {
-    fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.dir).unwrap();
-    }
-}
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .args([
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "user.name=t",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{args:?}: {output:?}");
-    String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
 
 #[test]

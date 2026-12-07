@@ -1,7 +1,11 @@
 //! Shared fixtures for CLI tests.
 
+#[path = "../../tests/common/home.rs"]
+mod home;
+
 use super::*;
 pub(super) use fixtures::*;
+pub(crate) use home::Home;
 
 mod fixtures {
     use super::*;
@@ -137,8 +141,8 @@ mod fixtures {
     pub(crate) fn stop_fixture(
         tag: &str,
         log: Option<&str>,
-    ) -> (std::path::PathBuf, rusqlite::Connection, String) {
-        let home = std::env::temp_dir().join(format!("swarm-stop-{tag}-{}", std::process::id()));
+    ) -> (Home, rusqlite::Connection, String) {
+        let home = Home::new(tag);
         std::fs::create_dir_all(home.join(".swarm")).unwrap();
         let connection = swarm::store::open(&home.join(".swarm/swarm.db")).unwrap();
         let session =

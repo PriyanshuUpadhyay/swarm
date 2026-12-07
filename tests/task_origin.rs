@@ -1,8 +1,16 @@
+mod common;
+
+use common::{
+    Home,
+    cli::tool,
+    git::{git, git_hub},
+};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 struct Hub {
     dir: PathBuf,
+    _home: Option<Home>,
     main: PathBuf,
     root: PathBuf,
     wt: PathBuf,
@@ -11,57 +19,28 @@ struct Hub {
 impl Hub {
     /// None when Worktrunk is not installed, as on the CI runner; the test then passes without running.
     fn new() -> Option<Self> {
-        use std::os::unix::fs::{PermissionsExt, symlink};
+        use std::os::unix::fs::symlink;
         let wt = PathBuf::from(std::env::var_os("HOME").unwrap()).join(".cargo/bin/wt");
         if !wt.is_file() {
             eprintln!("skipped: Worktrunk is not installed at {}", wt.display());
             return None;
         }
-        let dir = std::env::temp_dir().join(format!("swarm-land-origin-{}", uuid::Uuid::now_v7()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let dir = std::fs::canonicalize(dir).unwrap();
-        git(&dir, &["init", "-q", "--bare", ".bare"]);
-        let common = dir.join(".bare");
-        git(&common, &["symbolic-ref", "HEAD", "refs/heads/main"]);
-        git(&common, &["config", "user.name", "Test"]);
-        git(&common, &["config", "user.email", "test@example.invalid"]);
-        let main = dir.join("wt/main");
-        git(
-            &common,
-            &[
-                "worktree",
-                "add",
-                "-q",
-                "--orphan",
-                "-b",
-                "main",
-                main.to_str().unwrap(),
-            ],
-        );
-        commit(&main, "initial");
-        git(&dir, &["clone", "-q", "--bare", ".bare", "origin.git"]);
-        git(
-            &main,
-            &[
-                "remote",
-                "add",
-                "origin",
-                dir.join("origin.git").to_str().unwrap(),
-            ],
-        );
-        git(&main, &["fetch", "-q", "origin"]);
-        git(&main, &["remote", "set-head", "origin", "main"]);
+        let dir = Home::new("land-origin");
+        let main = git_hub(&dir, "initial", "initial");
         let root = dir.join("home/.swarm");
         std::fs::create_dir_all(&root).unwrap();
-        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        tool(
+            &dir,
+            "gh",
+            &format!(
+                "if [ \"$2\" = list ]; then exit 0; fi\nprintf '%s\\n' \"$@\" > '{}'\nprintf '%s\\n' 'https://github.com/test/repo/pull/1'\n",
+                dir.join("gh-args").display()
+            ),
+        );
         symlink(&wt, dir.join("bin/wt")).unwrap();
-        let gh = dir.join("bin/gh");
-        std::fs::write(&gh, format!(
-            "#!/bin/sh\nif [ \"$2\" = list ]; then exit 0; fi\nprintf '%s\\n' \"$@\" > '{}'\nprintf '%s\\n' 'https://github.com/test/repo/pull/1'\n", dir.join("gh-args").display()
-        )).unwrap();
-        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
         let hub = Self {
-            dir,
+            dir: dir.to_path_buf(),
+            _home: Some(dir),
             main,
             root,
             wt,
@@ -127,27 +106,6 @@ impl Hub {
         assert_eq!(warning, None);
         path
     }
-}
-
-impl Drop for Hub {
-    fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.dir).unwrap();
-    }
-}
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let mut command = Command::new("git");
-    command
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null");
-    for marker in swarm::task::AGENT_MARKERS {
-        command.env_remove(marker);
-    }
-    let output = command.output().unwrap();
-    assert!(output.status.success(), "git {args:?}: {output:?}");
-    String::from_utf8_lossy(&output.stdout).trim().into()
 }
 
 fn commit(path: &Path, name: &str) {
@@ -233,6 +191,7 @@ fn pr_land_pushes_the_task_and_opens_a_pr_into_the_default() {
         root: dir.join("home/.swarm"),
         wt: PathBuf::from(std::env::var_os("HOME").unwrap()).join(".cargo/bin/wt"),
         dir,
+        _home: None,
     });
     let path = hub.task("review");
     commit(&path, "reviewed");

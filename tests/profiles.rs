@@ -1,5 +1,11 @@
+mod common;
+
+use common::{
+    Home,
+    cli::{json, swarm_command, tool},
+};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 
 const PROFILES: &str = r#"{
   "version": 1,
@@ -12,52 +18,24 @@ const PROFILES: &str = r#"{
   ]
 }"#;
 
-fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("swarm-profiles-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join(".swarm")).unwrap();
-    std::fs::write(dir.join(".swarm/swarm-home"), "swarm\n").unwrap();
-    dir
-}
-
 fn write_profiles(home: &Path, text: &str) {
     std::fs::write(profiles_file(home), text).unwrap();
 }
 
 /// A bin dir with an executable stand-in for each named CLI.
 fn clis(home: &Path, names: &[&str]) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-    let bin = home.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
     for name in names {
-        std::fs::write(bin.join(name), "#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        tool(home, name, "");
     }
-    bin
+    home.join("bin")
 }
 
-/// Runs the built binary with an isolated HOME, so no user config leaks in. SWARM_HOME
-/// pins the data to HOME, so a branch build (ADR 0027) reads the same place as a `main` one.
 fn swarm(home: &Path, env: &[(&str, &Path)], args: &[&str]) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_swarm"));
-    command
-        .env_clear()
-        .env("HOME", home)
-        .env("SWARM_HOME", home)
-        .args(args);
-    for (name, value) in env {
-        command.env(name, value);
-    }
-    command.output().unwrap()
-}
-
-fn json(output: &Output) -> serde_json::Value {
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    serde_json::from_slice(&output.stdout).unwrap()
+    swarm_command(home, args)
+        .env_remove("PATH")
+        .envs(env.iter().copied())
+        .output()
+        .unwrap()
 }
 
 fn profiles_file(home: &Path) -> PathBuf {
@@ -66,8 +44,8 @@ fn profiles_file(home: &Path) -> PathBuf {
 
 #[test]
 fn profile_actions_dispatch_with_revisions_and_store_the_returned_revision() {
-    let home = scratch("actions");
-    let initial = json(&swarm(&home, &[], &["roles", "--json"]));
+    let home = Home::marked("actions");
+    let initial = json(swarm(&home, &[], &["roles", "--json"]));
     let mut revision = initial["revision"].as_str().unwrap().to_owned();
     for arguments in [
         vec!["new", "custom"],
@@ -80,13 +58,13 @@ fn profile_actions_dispatch_with_revisions_and_store_the_returned_revision() {
         let mut command = vec!["roles"];
         command.extend(arguments);
         command.extend(["--revision", revision.as_str()]);
-        let saved = json(&swarm(&home, &[], &command));
-        let listing = json(&swarm(&home, &[], &["roles", "--json"]));
+        let saved = json(swarm(&home, &[], &command));
+        let listing = json(swarm(&home, &[], &["roles", "--json"]));
         assert_eq!(saved["revision"], listing["revision"]);
         assert_ne!(saved["revision"], revision);
         revision = saved["revision"].as_str().unwrap().to_owned();
     }
-    let reset = json(&swarm(&home, &[], &["roles", "--json"]));
+    let reset = json(swarm(&home, &[], &["roles", "--json"]));
     assert_eq!(reset["profiles"], initial["profiles"]);
     assert_eq!(reset["min_usage_left_pct"], 41);
     let stale = swarm(
@@ -113,18 +91,18 @@ fn profile_actions_dispatch_with_revisions_and_store_the_returned_revision() {
     }
     let missing_revision = swarm(&home, &[], &["roles", "new", "unsaved"]);
     assert!(!missing_revision.status.success());
-    assert_eq!(json(&swarm(&home, &[], &["roles", "--json"])), reset);
+    assert_eq!(json(swarm(&home, &[], &["roles", "--json"])), reset);
 }
 
 /// A Mac that ran an older swarm has `~/.swarm` with its db and runs but no `profiles.json`.
 #[test]
 fn a_home_from_an_older_swarm_gets_its_profiles_and_keeps_its_data() {
-    let home = scratch("older-home");
+    let home = Home::marked("older-home");
     assert!(swarm(&home, &[], &["init"]).status.success());
     let db = home.join(".swarm/swarm.db");
     let before = std::fs::read(&db).unwrap();
 
-    let listing = json(&swarm(&home, &[], &["roles", "--json"]));
+    let listing = json(swarm(&home, &[], &["roles", "--json"]));
 
     assert_eq!(listing["profiles"][0]["name"], "chat");
     assert!(!profiles_file(&home).exists());
@@ -134,11 +112,11 @@ fn a_home_from_an_older_swarm_gets_its_profiles_and_keeps_its_data() {
 
 #[test]
 fn roles_get_keeps_the_keys_that_orchestrators_read() {
-    let home = scratch("get");
+    let home = Home::marked("get");
     write_profiles(&home, PROFILES);
     let bin = clis(&home, &["claude", "codex"]);
 
-    let resolved = json(&swarm(
+    let resolved = json(swarm(
         &home,
         &[("PATH", &bin)],
         &["roles", "get", "code", "--provider", "claude"],
@@ -168,7 +146,7 @@ fn roles_get_keeps_the_keys_that_orchestrators_read() {
 #[test]
 fn a_runner_whose_cli_is_not_on_path_is_skipped_and_named() {
     use std::os::unix::fs::PermissionsExt;
-    let home = scratch("skip");
+    let home = Home::marked("skip");
     write_profiles(
         &home,
         r#"{"version":1,"profiles":[
@@ -212,7 +190,7 @@ fn a_runner_whose_cli_is_not_on_path_is_skipped_and_named() {
 
 #[test]
 fn save_writes_through_a_link_keeps_a_backup_and_refuses_a_stale_revision() {
-    let home = scratch("save");
+    let home = Home::marked("save");
     // The previous importer added this metadata to an otherwise valid profiles file.
     let with_history = PROFILES.replacen(
         "\"version\": 1,",
@@ -224,13 +202,13 @@ fn save_writes_through_a_link_keeps_a_backup_and_refuses_a_stale_revision() {
     let real = home.join("dotfiles-profiles.json");
     std::fs::rename(profiles_file(&home), &real).unwrap();
     std::os::unix::fs::symlink(&real, profiles_file(&home)).unwrap();
-    let before = json(&swarm(&home, &[], &["roles", "--json"]));
+    let before = json(swarm(&home, &[], &["roles", "--json"]));
     let revision = before["revision"].as_str().unwrap();
     let edited = r#"{"name": "code", "runners": [
         {"provider": "claude", "model": "opus", "effort": "high", "permission": "auto"},
         {"provider": "codex", "model": "gpt-sol", "effort": "high"}]}"#;
 
-    let saved = json(&swarm(
+    let saved = json(swarm(
         &home,
         &[],
         &["roles", "save", "--revision", revision, edited],
@@ -277,9 +255,9 @@ fn save_writes_through_a_link_keeps_a_backup_and_refuses_a_stale_revision() {
 
 #[test]
 fn with_no_file_the_built_in_profiles_show_and_nothing_is_written() {
-    let home = scratch("default");
+    let home = Home::marked("default");
 
-    let listing = json(&swarm(&home, &[], &["roles", "--json"]));
+    let listing = json(swarm(&home, &[], &["roles", "--json"]));
 
     assert_eq!(listing["profiles"][0]["name"], "chat");
     assert!(listing.get("imported").is_none());
@@ -311,7 +289,7 @@ fn with_no_file_the_built_in_profiles_show_and_nothing_is_written() {
         assert_eq!(profile["runners"][0]["approval"], "never");
 
         for _ in 0..2 {
-            let selected = json(&swarm(&home, &[("PATH", &bin)], &["roles", "get", role]));
+            let selected = json(swarm(&home, &[("PATH", &bin)], &["roles", "get", role]));
             assert_eq!(selected["provider"], "codex", "{role}");
             assert_eq!(selected["model"], model, "{role}");
             assert_eq!(selected["effort"], effort, "{role}");
@@ -321,7 +299,7 @@ fn with_no_file_the_built_in_profiles_show_and_nothing_is_written() {
     // The first save writes the defaults plus the change.
     let revision = listing["revision"].as_str().unwrap();
     let chat = r#"{"name": "chat", "runners": [{"provider": "codex", "model": "gpt-6.1-sol", "effort": "xhigh"}]}"#;
-    json(&swarm(
+    json(swarm(
         &home,
         &[],
         &["roles", "save", "--revision", revision, chat],
@@ -337,7 +315,7 @@ fn with_no_file_the_built_in_profiles_show_and_nothing_is_written() {
 
 #[test]
 fn a_broken_link_is_an_error_not_the_default() {
-    let home = scratch("dangling");
+    let home = Home::marked("dangling");
     std::os::unix::fs::symlink(home.join("gone.json"), profiles_file(&home)).unwrap();
 
     let output = swarm(&home, &[], &["roles", "--json"]);

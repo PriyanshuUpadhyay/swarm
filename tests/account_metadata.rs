@@ -1,17 +1,15 @@
+mod common;
+
+use common::{
+    Home,
+    cli::{adapter, json, swarm_command, tool},
+};
 use std::os::unix::fs::{PermissionsExt, symlink};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output};
 
-fn fixture(role: &str) -> PathBuf {
-    let home = std::env::temp_dir().join(format!(
-        "swarm-account-metadata-{role}-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&home);
-    std::fs::create_dir_all(home.join("bin")).unwrap();
-    std::fs::create_dir_all(home.join(".swarm/adapters")).unwrap();
-    std::fs::write(home.join(".swarm/swarm-home"), "swarm\n").unwrap();
-    let home = std::fs::canonicalize(home).unwrap();
+fn fixture(role: &str) -> Home {
+    let home = Home::marked(role);
     tool(
         &home,
         "codex",
@@ -37,42 +35,22 @@ else
   echo '{"loggedIn":true,"email":"owner@example.test"}'
 fi"#,
     );
-    std::fs::write(home.join(".swarm/adapters/fake.conf"), "self = printf chair\nspawn = test -f \"$HOME/.swarm/accounts.toml\" && printf '%s' \"$PWD\" > \"$HOME/pane-cwd\" && printf pane-work\nring = printf '%s' \"$SWARM_TEXT\" > \"$HOME/login-line\" && /bin/sh -c \"$SWARM_TEXT\"\nlist = true\nclose = true\ncapture = true\n").unwrap();
+    adapter(
+        &home,
+        "fake",
+        "self = printf chair\nspawn = test -f \"$HOME/.swarm/accounts.toml\" && printf '%s' \"$PWD\" > \"$HOME/pane-cwd\" && printf pane-work\nring = printf '%s' \"$SWARM_TEXT\" > \"$HOME/login-line\" && /bin/sh -c \"$SWARM_TEXT\"\nlist = true\nclose = true\ncapture = true\n",
+    );
     home
 }
 
-fn tool(home: &Path, name: &str, body: &str) {
-    let path = home.join("bin").join(name);
-    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-}
-
 fn command(home: &Path, args: &[&str]) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_swarm"));
-    command
-        .env_clear()
-        .env("HOME", home)
-        .env("SWARM_HOME", home)
-        .env("SWARM_ADAPTER", "fake")
-        .env(
-            "PATH",
-            format!("{}:/usr/bin:/bin", home.join("bin").display()),
-        )
-        .current_dir(home)
-        .args(args);
+    let mut command = swarm_command(home, args);
+    command.env("SWARM_ADAPTER", "fake").current_dir(home);
     command
 }
 
 fn run(home: &Path, args: &[&str]) -> Output {
     command(home, args).output().unwrap()
-}
-fn json(output: Output) -> serde_json::Value {
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    serde_json::from_slice(&output.stdout).unwrap()
 }
 fn revision(home: &Path) -> String {
     json(run(home, &["accounts", "--provider", "agy", "--json"]))["revision"]
