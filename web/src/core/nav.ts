@@ -126,7 +126,7 @@ export type Tab = {
   children: { count: number; blocked: number; firstBlocked: string | null; text: string } | null;
 };
 
-/** A workspace's tab strip. Tab groups are not shown (ADR 0076), so `tabs` is the owner's order. */
+/** A workspace's tabs in the owner's order. */
 export type Tabs = {
   workspace: string;
   tabs: Tab[];

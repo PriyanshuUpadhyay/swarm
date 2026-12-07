@@ -146,13 +146,13 @@ fn pending_order_start_dedup_and_closing() {
     assert_eq!(tabs::badge("agy"), "A");
 }
 #[test]
-fn group_runs_and_overflow() {
+fn tabs_report_overflow() {
     let tree = tree();
     let mut owner = owner();
-    let mut strip = strip(&["design", "review", "ended"]);
-    strip.groups.push(group("planning", &["design", "review"]));
-    strip.groups[0].folded = true;
-    owner.tabs.insert("/repo/wt/main".into(), strip);
+    owner.tabs.insert(
+        "/repo/wt/main".into(),
+        strip(&["design", "review", "ended"]),
+    );
     let view = tabs::view(
         &tree,
         &owner,
@@ -162,10 +162,6 @@ fn group_runs_and_overflow() {
         &BTreeMap::new(),
     )
     .unwrap();
-    assert_eq!(view.runs.len(), 2);
-    assert_eq!(view.runs[0].tabs, ["design", "review"]);
-    assert!(view.runs[0].group.as_ref().unwrap().folded);
-    assert!(view.runs[1].group.is_none());
     let edges = [
         ("design".into(), 500.0),
         ("ended".into(), 250.0),

@@ -452,9 +452,6 @@ pub fn forget_workspace(owner: &mut OwnerChoices, state: &mut ViewState, workspa
     owner.names.remove(workspace);
     owner.tabs.remove(workspace);
     owner.project_paths.retain(|path| path != workspace);
-    for order in owner.workspace_order.values_mut() {
-        order.retain(|path| path != workspace);
-    }
     clear_selection(state, workspace);
 }
 

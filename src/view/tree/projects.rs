@@ -1,6 +1,63 @@
 // Build projects and workspaces from snapshot facts.
 use super::*;
 
+pub fn order_workspaces(workspaces: &mut [Workspace], main: Option<&str>, hub: &str) {
+    let group = |w: &Workspace| {
+        if w.removed {
+            2
+        } else if w.path == hub && Some(w.path.as_str()) != main {
+            1
+        } else {
+            0
+        }
+    };
+    workspaces.sort_by(|a, b| {
+        group(a)
+            .cmp(&group(b))
+            .then_with(|| (Some(b.path.as_str()) == main).cmp(&(Some(a.path.as_str()) == main)))
+            .then_with(|| natural_cmp(&a.name, &b.name))
+            .then_with(|| a.path.cmp(&b.path))
+    });
+}
+
+fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    let a = a.to_lowercase();
+    let b = b.to_lowercase();
+    let mut a = a.chars().peekable();
+    let mut b = b.chars().peekable();
+    loop {
+        match (a.peek().copied(), b.peek().copied()) {
+            (None, None) => return std::cmp::Ordering::Equal,
+            (None, _) => return std::cmp::Ordering::Less,
+            (_, None) => return std::cmp::Ordering::Greater,
+            (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
+                let mut left = String::new();
+                let mut right = String::new();
+                while a.peek().is_some_and(char::is_ascii_digit) {
+                    left.push(a.next().unwrap());
+                }
+                while b.peek().is_some_and(char::is_ascii_digit) {
+                    right.push(b.next().unwrap());
+                }
+                let left = left.trim_start_matches('0');
+                let right = right.trim_start_matches('0');
+                let order = left.len().cmp(&right.len()).then_with(|| left.cmp(right));
+                if !order.is_eq() {
+                    return order;
+                }
+            }
+            (Some(x), Some(y)) => {
+                a.next();
+                b.next();
+                let order = x.cmp(&y);
+                if !order.is_eq() {
+                    return order;
+                }
+            }
+        }
+    }
+}
+
 pub fn build(snapshot: &Value, owner: &OwnerChoices) -> Tree {
     let sessions: Vec<Value> = snapshot["sessions"]
         .as_array()
@@ -203,16 +260,7 @@ pub fn build(snapshot: &Value, owner: &OwnerChoices) -> Tree {
         } else {
             Some(fact.path.clone())
         };
-        order_workspaces(
-            &mut workspaces,
-            owner
-                .workspace_order
-                .get(&fact.path)
-                .map(Vec::as_slice)
-                .unwrap_or_default(),
-            main_path.as_deref(),
-            &fact.path,
-        );
+        order_workspaces(&mut workspaces, main_path.as_deref(), &fact.path);
         projects.push(Project {
             id: fact.id,
             name: basename(&fact.path),

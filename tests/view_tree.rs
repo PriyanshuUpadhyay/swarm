@@ -511,8 +511,7 @@ fn folding_project_resets_its_expanded_chat_list() {
         &mut state,
         &tree,
         ChoiceOp::ExpandList {
-            id: Some(project.clone()),
-            workspace: None,
+            id: project.clone(),
             expanded: None,
         },
         0,

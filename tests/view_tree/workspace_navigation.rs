@@ -34,12 +34,12 @@ fn selection_uses_visible_parent_and_current_session() {
     );
 }
 #[test]
-fn workspace_order_is_stable_natural_and_owner_set() {
+fn workspace_order_is_stable_and_natural() {
     let tree = tree();
     let mut workspaces = tree.projects[0].workspaces.clone();
     workspaces[1].name = "task10".into();
     workspaces[2].name = "task2".into();
-    tree::order_workspaces(&mut workspaces, &[], Some("/repo/wt/main"), "/repo");
+    tree::order_workspaces(&mut workspaces, Some("/repo/wt/main"), "/repo");
     assert_eq!(
         workspaces
             .iter()
@@ -47,13 +47,6 @@ fn workspace_order_is_stable_natural_and_owner_set() {
             .collect::<Vec<_>>(),
         ["main", "task2", "task10"]
     );
-    tree::order_workspaces(
-        &mut workspaces,
-        &["/repo/wt/empty".into()],
-        Some("/repo/wt/main"),
-        "/repo",
-    );
-    assert_eq!(workspaces[0].path, "/repo/wt/empty");
 }
 #[test]
 fn bare_hub_removed_and_worktree_states() {
