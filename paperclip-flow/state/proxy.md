@@ -26,6 +26,7 @@ sends to `paperclip_api_url`. Without a valid value for either, it exits 1 and l
 | an issue write for a run with no run file | 403 `swarm proxy: swarm did not start this run` |
 | an issue write for a run that ended | 403 `swarm proxy: run has ended` |
 | an issue write whose run file cannot be read or names another run | 503 `swarm proxy: run file unreadable`, with `Retry-After: 5` |
+| a checkout of an issue that is not the run file's `issue_id` | 403 `swarm proxy: checkout is only for the run's own issue` |
 | a new issue after the run's 20th | 429 `swarm proxy: this run has reached its limit of 20 new issues; the limit is per run`, with `Retry-After` |
 | a new issue whose count file cannot be read | 503 `swarm proxy: issue count unavailable`, with `Retry-After: 5` |
 
@@ -36,10 +37,11 @@ Routes (`:id` is a lowercase UUID; a query string passes):
 | POST | `/api/tool-gateway/sessions` | open |
 | GET | `/api/tool-gateway/tools` | open |
 | POST | `/api/tool-gateway/tools/call` | open |
-| GET | `/api/agents/me` | open |
-| GET | `/api/issues/:id`, `/api/issues/:id/comments` | open |
+| GET | `/api/agents/me`, `/api/agents/me/inbox-lite` | open |
+| GET | `/api/issues/:id`, `/api/issues/:id/comments`, `/api/issues/:id/heartbeat-context` | open |
 | PATCH | `/api/issues/:id` | issue write |
 | POST | `/api/issues/:id/comments` | issue write |
+| POST | `/api/issues/:id/checkout` | issue write, only the run's own issue |
 | POST | `/api/companies/:id/issues` | issue write, new issue |
 
 **Issue writes.** The proxy reads `run_id` from the run JWT's payload. It does not check the
@@ -48,6 +50,11 @@ signature: Paperclip does, so a changed claim fails there. A write passes only w
 `runs/<run_id>.json.settled` exists. A token with no `run_id`, a missing file, or an unreadable file
 refuses the write (fail closed). An unreadable file is a fault on swarm's side, so it is 503 with
 `Retry-After: 5`, and a client may try again; the other refusals are final.
+
+**Checkout.** `POST /api/issues/:id/checkout` takes the issue for the caller, so it passes only
+when `:id` equals the run file's `issue_id` (owner decision m21). It is not a new issue and takes no
+place in the run's limit. Other routes that the Paperclip skill names, such as release, documents,
+interactions, agent management and secrets, stay refused.
 
 **New issues.** One run may create at most 20 issues through the proxy (owner decision of
 2026-12-04). A `POST /api/companies/:id/issues` that passes the checks above takes a place once the

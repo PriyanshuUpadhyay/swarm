@@ -64,25 +64,32 @@ const HOP_BY_HOP: [&str; 8] = [
 ];
 
 #[derive(Clone, Copy, PartialEq)]
-enum Route {
+enum Route<'a> {
     /// Passes in any run state; Paperclip checks the run itself.
     Open,
     /// Passes only while the run's file says the run is active.
     IssueWrite,
     /// An issue write that makes a new issue; it also counts against the run's limit.
     IssueCreate,
+    /// An issue write that takes this issue for the run; it passes only for the run's own issue.
+    Checkout(&'a str),
 }
 
-fn route(method: &Method, path: &str) -> Option<Route> {
+fn route<'a>(method: &Method, path: &'a str) -> Option<Route<'a>> {
     let parts = path.strip_prefix("/api/")?.split('/').collect::<Vec<_>>();
 
     let route = match (method.as_str(), parts.as_slice()) {
         ("POST", ["tool-gateway", "sessions"])
         | ("GET", ["tool-gateway", "tools"])
         | ("POST", ["tool-gateway", "tools", "call"])
-        | ("GET", ["agents", "me"]) => Route::Open,
+        | ("GET", ["agents", "me"])
+        | ("GET", ["agents", "me", "inbox-lite"]) => Route::Open,
 
-        ("GET", ["issues", issue]) | ("GET", ["issues", issue, "comments"]) if is_uuid(issue) => {
+        ("GET", ["issues", issue])
+        | ("GET", ["issues", issue, "comments"])
+        | ("GET", ["issues", issue, "heartbeat-context"])
+            if is_uuid(issue) =>
+        {
             Route::Open
         }
 
@@ -91,6 +98,7 @@ fn route(method: &Method, path: &str) -> Option<Route> {
         {
             Route::IssueWrite
         }
+        ("POST", ["issues", issue, "checkout"]) if is_uuid(issue) => Route::Checkout(issue),
         ("POST", ["companies", company, "issues"]) if is_uuid(company) => Route::IssueCreate,
         _ => return None,
     };
@@ -113,6 +121,7 @@ struct ActiveRun {
     path: PathBuf,
     /// `deadline_unix_secs`: the end of the run's own time limit.
     deadline: Option<u64>,
+    issue_id: Option<String>,
 }
 
 pub struct Proxy {
@@ -207,6 +216,7 @@ impl Proxy {
             Ok(Some(run)) => Ok(ActiveRun {
                 path,
                 deadline: run[field::DEADLINE].as_u64(),
+                issue_id: run[field::ISSUE_ID].as_str().map(str::to_owned),
             }),
             Err(_) => unreadable(),
         }
@@ -219,10 +229,13 @@ impl Proxy {
         }
 
         let run = self.active_run(token)?;
-        if route == Route::IssueCreate {
-            self.issues.reserve(&run).map(Some)
-        } else {
-            Ok(None)
+        match route {
+            Route::IssueCreate => self.issues.reserve(&run).map(Some),
+            Route::Checkout(issue) if run.issue_id.as_deref() != Some(issue) => Err(refuse(
+                StatusCode::FORBIDDEN,
+                "swarm proxy: checkout is only for the run's own issue",
+            )),
+            _ => Ok(None),
         }
     }
 }

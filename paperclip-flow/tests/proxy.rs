@@ -320,6 +320,40 @@ async fn issue_write_stops_when_the_run_has_ended() {
     );
 }
 
+/// Owner decision m21: checkout takes an issue for the run, so the proxy passes it only for the
+/// run's own issue.
+#[tokio::test]
+async fn checkout_passes_only_for_the_run_issue() {
+    let setup = setup().await;
+    let run = json!({"run_id": RUN, "issue_id": ISSUE, "settled": null});
+    fs::write(run_file(&setup.state), run.to_string()).unwrap();
+    let checkout = |issue: &str| {
+        format!(
+            "POST /api/issues/{issue}/checkout HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json",
+            setup.proxy,
+            run_key()
+        )
+    };
+
+    let (status, reply) = send(setup.proxy, &checkout(ISSUE), "{}").await;
+    assert_eq!(status, 200, "{reply}");
+    // Another issue, such as one more issue assigned to the same agent.
+    let other = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+    let (status, reply) = send(setup.proxy, &checkout(other), "{}").await;
+    assert_eq!(status, 403, "{reply}");
+    assert!(
+        reply.contains("swarm proxy: checkout is only for the run's own issue"),
+        "{reply}"
+    );
+
+    let seen = setup.seen.lock().unwrap();
+    let paths = seen
+        .iter()
+        .map(|(_, path, _)| path.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(paths, [format!("/api/issues/{ISSUE}/checkout?")]);
+}
+
 /// Owner decision m10: at most 20 new issues per run, also across a flow-proxy restart. Only a
 /// create that Paperclip takes counts, so a forged token cannot use up another run's limit.
 #[tokio::test]

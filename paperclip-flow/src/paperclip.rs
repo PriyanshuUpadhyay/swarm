@@ -490,6 +490,7 @@ pub fn path_id(id: &str) -> io::Result<&str> {
 
 /// `loopback_origin` with an explicit, non-zero port: `http://IP:PORT` or `http://localhost:PORT`.
 /// flow-proxy needs it, because it must not take port 80 for a missing port.
+#[cfg(feature = "receiver")]
 pub(crate) fn explicit_loopback_origin(url: &str) -> Option<SocketAddr> {
     let authority = http_authority(url)?;
     let explicit_port =
