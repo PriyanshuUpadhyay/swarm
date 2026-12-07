@@ -156,7 +156,8 @@ fn a_chair_under_a_host_launches_drives_and_closes_a_pty_seat() {
     wait_for(|| screen().contains("swarm: new message"), "the ring");
     assert!(!stderr(&sent).contains("unconfirmed"), "{}", stderr(&sent));
     for args in [&["interrupt", "seat"][..], &["key", "seat", "Up"]] {
-        let output = swarm(&home, &env, args);
+        // Key input comes from the owner, outside an agent pane.
+        let output = swarm(&home, &env[..4], args);
         assert!(output.status.success(), "{args:?}: {}", stderr(&output));
     }
 

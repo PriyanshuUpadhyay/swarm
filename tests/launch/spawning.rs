@@ -314,7 +314,7 @@ fn a_refused_duplicate_launch_leaves_the_live_seats_script() {
     std::fs::create_dir_all(home.join(".swarm/adapters")).unwrap();
     std::fs::write(
         home.join(".swarm/adapters/fake.conf"),
-        "self = printf chair\nspawn = printf pane-spawn\nrun = printf pane-run\nring = true\nlist = true\nclose = true\ncapture = true\n",
+        "self = printf chair\nspawn = printf pane-spawn\nring = true\nlist = true\nclose = true\ncapture = true\n",
     )
     .unwrap();
     let session = swarm(
