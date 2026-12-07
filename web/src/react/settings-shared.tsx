@@ -51,7 +51,7 @@ function Toggle({ label: name, checked, onChange, testid, id, disabled, busy }: 
 
 export { label, Row, Segmented, Toggle, useSettings, useNow };
 
-// With fitContent, the 4rem cap leaves 1rem for the Row gap, 1rem for the .view-switch side margins, and 2rem for the row title.
+// With fitContent, the 4rem cap leaves 1rem for the Row gap and 3rem for the row title.
 function Segmented<T extends string>({ label: name, value, options, onChange, testid, fitContent }: { label: string; value: T; options: [T, string][]; onChange: (v: T) => void; testid: string; fitContent?: boolean }) {
   return (
     <div role="radiogroup" aria-label={name} className={`view-switch ${fitContent ? "w-fit max-w-[calc(100%-4rem)] [&>button]:basis-auto! [&>button]:h-auto! [&>button]:min-h-6 [&>button]:px-2" : "w-56"}`} data-testid={testid} onKeyDown={(e) => {
