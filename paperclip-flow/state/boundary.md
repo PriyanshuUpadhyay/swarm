@@ -42,9 +42,10 @@ signal is checked again right before the push starts. The sweep also runs when t
 settles, also after a failed or stopped command and after a group stop that failed.
 flow-watchdog does the same before it removes a run folder. After the first sweep, flow-wrap
 runs the bundle step in the agent profile, in its own session, with only `PATH`, `HOME`,
-`TMPDIR`, `LANG` and swarm's git identity, so no agent secret such as `CLAUDE_CODE_OAUTH_TOKEN`
-or `PAPERCLIP_API_KEY` is in its start environment: `git add -A`, a commit of what the agent left uncommitted with the author
-`swarm flow <flow@swarm.invalid>`, and `git bundle create` of HEAD without the base into
+`TMPDIR`, `LANG` and the run's git identity (see Environment), so no agent secret such as
+`CLAUDE_CODE_OAUTH_TOKEN` or `PAPERCLIP_API_KEY` is in its start environment: `git add -A`, a
+commit of what the agent left uncommitted with that identity as author and committer, and
+`git bundle create` of HEAD without the base into
 `homes/<run_id>/out.bundle`. With nothing new against the base, the run settles `done` with
 `nothing to publish`; a bundle step that fails, also a git that cannot list the new commits,
 settles `blocked` with the end of git's error, its control characters removed. The bundle, the
@@ -107,7 +108,8 @@ the owner's user can read each other's tokens.
   (`PAPERCLIP_RUNTIME_TOOLS_*`, `PAPERCLIP_WORKSPACE_*`). A value that starts with Paperclip's
   own origin, such as the gateway's URLs, gets `agent_api_url` in its place, so the gateway goes
   through flow-proxy. So no Paperclip secret, such as `BETTER_AUTH_SECRET`, and no claude account
-  selector reaches it. flow-wrap adds the run folder, the proxy and the login, and
+  selector reaches it. flow-wrap adds the run folder, the proxy and the login, the git identity,
+  and
   sets `RUSTUP_HOME` and `MISE_DATA_DIR` to the owner's tool folders, which the profile allows
   read-only, so the rustup proxies and mise shims find their tools. They follow the owner's own
   `RUSTUP_HOME`, `MISE_DATA_DIR` or `XDG_DATA_HOME`, as the tools do, else `~/.rustup` and
@@ -115,6 +117,13 @@ the owner's user can read each other's tokens.
   folder (and so the run folder), or lies in the work folder, where the agent could plant a
   program that the owner's tools run later, refuses the start with kind `no_boundary`. `CARGO_HOME`
   stays in the run home, so cargo's registry cache is writable.
+  The git identity is `GIT_AUTHOR_NAME`, `GIT_COMMITTER_NAME`, `GIT_AUTHOR_EMAIL` and
+  `GIT_COMMITTER_EMAIL`, because the agent's git cannot read the owner's git config (owner
+  decision m22). Before it takes a lock, outside the box, flow-wrap reads the owner's global
+  `user.name` and `user.email` (`git config --global --get` in `/`, with `GIT_CONFIG_NOSYSTEM=1`,
+  the owner's `HOME` and `XDG_CONFIG_HOME`, 2 s each). When either one is unset, empty or
+  unreadable, is longer than 256 bytes, or holds a control or format character, both are
+  `swarm flow` and `flow@swarm.invalid`. The bundle step gets the same four names.
 - **Work folder.** It is the folder that Paperclip starts flow-wrap in: the trusted clone, which
   the agent gets a copy of and the push writes. It must be inside the owner's home, so a system
   or tool folder such as `/opt/homebrew`, `/usr/local` or `/Applications` is refused. It may not

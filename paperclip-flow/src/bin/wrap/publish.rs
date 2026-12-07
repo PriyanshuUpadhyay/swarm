@@ -13,7 +13,7 @@ use super::{
         Failure, Gated, LOCK_FD, SIGNALLED, STEP, TOKEN_FD, describe_exit, release,
         required_active_record, spawn_gated, stop_signalled, wait_recorded,
     },
-    git::{self, EMAIL, FORK_REMOTE, NAME, REMOTE, RUN_REF_PREFIX, Use},
+    git::{self, FORK_REMOTE, REMOTE, RUN_REF_PREFIX, Use},
 };
 use paperclip_flow::{
     group, lock,
@@ -68,19 +68,20 @@ const FORMAT_CHARS: [(char, char); 20] = [
     ('\u{e0001}', '\u{e007f}'),
 ];
 
-/// Text that the agent chose, such as a file name or a step's errors, as it may go into a
-/// cause that a terminal and the Needs-you page show: each control character, such as ESC or a
-/// line feed, each format character, and the line and paragraph separators U+2028 and U+2029
-/// become `?`, and the text is cut after `max` characters.
-fn printable(text: &str, max: usize) -> String {
-    let hidden = |c: char| {
-        c.is_control()
-            || matches!(c, '\u{2028}' | '\u{2029}')
-            || FORMAT_CHARS
-                .iter()
-                .any(|&(first, last)| (first..=last).contains(&c))
-    };
+/// A control character, such as ESC or a line feed, a format character, or the line or paragraph
+/// separator U+2028 or U+2029: a character that can change how a terminal or a page shows text.
+pub(super) fn hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{2028}' | '\u{2029}')
+        || FORMAT_CHARS
+            .iter()
+            .any(|&(first, last)| (first..=last).contains(&c))
+}
 
+/// Text that the agent chose, such as a file name or a step's errors, as it may go into a
+/// cause that a terminal and the Needs-you page show: each `hidden` character becomes `?`, and
+/// the text is cut after `max` characters.
+fn printable(text: &str, max: usize) -> String {
     let mut shown: String = text
         .chars()
         .take(max)

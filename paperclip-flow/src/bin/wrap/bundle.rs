@@ -7,10 +7,10 @@ use super::*;
 const NOTHING_NEW: i32 = 3;
 /// The bundle step, run by /bin/sh in the agent profile in the copy, with the base commit as
 /// `$1` (empty for a repo with no commit), the commit message as `$2` and git's program as `$3`.
-/// It commits what the agent left uncommitted with swarm's identity, so that work is not lost,
-/// and then bundles HEAD without the base. git's own exits are 1 or above 100, so NOTHING_NEW is
-/// the script's, and only an empty range or an unborn HEAD gives it; a git that fails, such as a
-/// rev-list that cannot find the base, exits 1 with git's error.
+/// It commits what the agent left uncommitted with the run's git identity, so that work is not
+/// lost, and then bundles HEAD without the base. git's own exits are 1 or above 100, so
+/// NOTHING_NEW is the script's, and only an empty range or an unborn HEAD gives it; a git that
+/// fails, such as a rev-list that cannot find the base, exits 1 with git's error.
 const BUNDLE_SCRIPT: &str = r#"git=$3
 "$git" add -A || exit 1
 "$git" diff --cached --quiet --exit-code ||
@@ -48,7 +48,7 @@ fn tail(mut errors: File) -> String {
     printable(&text, ERROR_TAIL as usize)
 }
 
-/// The bundle step: in the agent profile, with the agent's home and swarm's identity, so the
+/// The bundle step: in the agent profile, with the agent's home and git identity, so the
 /// copy's own config and programs run only in the box, and with no secret of the agent's. Its
 /// output goes to a file that flow-wrap makes, where the agent cannot write.
 pub(crate) fn bundle(
@@ -75,17 +75,9 @@ pub(crate) fn bundle(
     command.push(message.into());
     command.push(git::program().into());
 
-    let mut env = plan.bundle_env.clone();
-    for name in ["GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"] {
-        env.push((name.into(), NAME.into()));
-    }
-    for name in ["GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"] {
-        env.push((name.into(), EMAIL.into()));
-    }
-
     let gated = Gated {
         command: &command,
-        env: &env,
+        env: &plan.bundle_env,
         cwd: &plan.copy,
         stdin: Stdio::null(),
         stdout: out.into(),

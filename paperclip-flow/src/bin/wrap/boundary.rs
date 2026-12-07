@@ -92,8 +92,8 @@ pub(super) struct Boundary {
 pub(super) struct Publish {
     /// `sandbox-exec` with the agent profile, to put before the bundle step.
     pub(super) bundler: Vec<OsString>,
-    /// The bundle step's whole environment: the agent's home and temp folder, PATH and LANG,
-    /// and no secret, such as the claude token or the run's Paperclip key.
+    /// The bundle step's whole environment: the agent's home and temp folder, PATH, LANG and the
+    /// run's git identity, and no secret, such as the claude token or the run's Paperclip key.
     pub(super) bundle_env: Vec<(OsString, OsString)>,
     /// The run folder, whose box marker tells the processes of the agent's box apart from every
     /// other process.
@@ -138,6 +138,8 @@ pub(super) struct Checked {
     folder: RunFolder,
     /// The copy's commit before the agent starts.
     base: Option<String>,
+    /// The git identity of the agent and the bundle step, as `GIT_*` names and values.
+    identity: [(&'static str, String); 4],
 }
 
 pub(super) fn port(url: &str) -> Option<u16> {
@@ -202,6 +204,7 @@ pub(super) fn check(start: Start) -> Result<Checked, Refusal> {
 
     let paths = (proxy_url, &places);
     probe(&agent_params(paths, paperclip, &login))?;
+    let identity = git::identity(&places.owner);
 
     Ok(Checked {
         places,
@@ -214,6 +217,7 @@ pub(super) fn check(start: Start) -> Result<Checked, Refusal> {
         publish_env: start.publish_env.clone(),
         folder,
         base,
+        identity,
     })
 }
 
@@ -348,6 +352,10 @@ pub(super) fn prepare(checked: Checked, command: &[OsString]) -> Result<Boundary
             (name, value)
         });
 
+    let identity = checked
+        .identity
+        .iter()
+        .map(|(name, value)| (OsString::from(name), OsString::from(value)));
     let env: Vec<_> = passed_env
         .chain(
             fixed
@@ -355,6 +363,7 @@ pub(super) fn prepare(checked: Checked, command: &[OsString]) -> Result<Boundary
                 .chain(login)
                 .map(|(name, value)| (name.into(), value)),
         )
+        .chain(identity.clone())
         .collect();
 
     let paths = (checked.proxy_url.as_str(), places);
@@ -376,6 +385,7 @@ pub(super) fn prepare(checked: Checked, command: &[OsString]) -> Result<Boundary
             [(HOME, places.home()), (TMPDIR, places.tmp())]
                 .map(|(name, path)| (name.into(), path.into())),
         )
+        .chain(identity)
         .collect();
 
     let publish = Publish {

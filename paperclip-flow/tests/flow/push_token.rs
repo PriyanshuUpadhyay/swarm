@@ -6,6 +6,9 @@ use publish::{publish_run, read_group_start};
 #[test]
 fn push_token_stays_out_of_every_start_environment() {
     let state = State::configured();
+    // The agent's git identity comes from the owner's global config (owner decision m22).
+    let owner_config = "[user]\n\tname = Owner Name\n\temail = owner@example.com\n";
+    fs::write(state.owner().join(".gitconfig"), owner_config).unwrap();
     // A remote that never answers holds the push while it is read.
     let hold = state.hold_remote();
 
@@ -63,14 +66,24 @@ fn push_token_stays_out_of_every_start_environment() {
         assert!(!read.contains(token), "a token is readable: {read}");
     }
 
-    // The agent got no publish name at all (owner decision m12).
+    // The agent got no publish name at all (owner decision m12). Its git identity is the
+    // owner's global config, not flow-wrap's own `GIT_*` names (m22).
     let agent_env = agent_pairs(&state, "held-push", "env.txt");
     for (name, _) in tokens.map(|(name, value)| (name.to_owned(), value)) {
         assert!(!agent_env.contains_key(&name), "{name} reached the agent");
     }
     for (name, _) in &others {
-        assert!(!agent_env.contains_key(name), "{name} reached the agent");
+        let identity = publish_env::PUBLISH_PREFIXES
+            .iter()
+            .any(|prefix| name.starts_with(prefix));
+        let expected = identity.then_some("owner@example.com");
+        assert_eq!(
+            agent_env.get(name).map(String::as_str),
+            expected,
+            "{name} reached the agent"
+        );
     }
+    assert_eq!(agent_env["GIT_AUTHOR_NAME"], "Owner Name");
 }
 
 #[test]

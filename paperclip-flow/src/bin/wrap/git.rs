@@ -2,7 +2,11 @@
 //! trusted clone that only swarm writes, with swarm's fixed config, and it reads the agent's work
 //! only from a bundle file. It never runs in the agent's copy after the agent has started.
 
-use super::commands::{TOKEN_FD, stop_signalled};
+use super::{
+    commands::{TOKEN_FD, stop_signalled},
+    publish::hidden,
+    start_env::{XDG_CONFIG_HOME, setting},
+};
 use paperclip_flow::group;
 use std::{
     ffi::{OsStr, OsString},
@@ -39,9 +43,13 @@ const FIND_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_OUTPUT: u64 = 4096;
 /// The list of the files that a run's commits change.
 const MAX_CHANGED: u64 = 4 << 20;
-/// The fixed identity of the commit that the bundle step makes of uncommitted work.
-pub(super) const NAME: &str = "swarm flow";
-pub(super) const EMAIL: &str = "flow@swarm.invalid";
+/// The git identity of a run when the owner's global config has no usable one.
+const NAME: &str = "swarm flow";
+const EMAIL: &str = "flow@swarm.invalid";
+/// One read of a key of the owner's global git config.
+const IDENTITY_TIMEOUT: Duration = Duration::from_secs(2);
+/// The longest name or email that a run takes from the owner's config.
+const MAX_IDENTITY: usize = 256;
 /// The first line of a git bundle file.
 const BUNDLE_HEADERS: [&[u8]; 2] = [b"# v2 git bundle\n", b"# v3 git bundle\n"];
 /// What a git command outside the box may do beyond swarm's fixed config.
@@ -124,6 +132,48 @@ pub(super) fn program() -> &'static Path {
             .filter(|path| path.is_absolute())
             .unwrap_or_else(|| PathBuf::from(GIT))
     })
+}
+
+/// The author and committer of the agent's commits and of the bundle step's commit (owner
+/// decision m22): the owner's global `user.name` and `user.email`, read outside the box, because
+/// the agent's git cannot read the owner's config. When either one is unset, empty, unreadable,
+/// longer than MAX_IDENTITY bytes or holds a `hidden` character, both are swarm's identity.
+pub(super) fn identity(owner_home: &Path) -> [(&'static str, String); 4] {
+    let read = |key| owner_config(owner_home, key);
+    let (name, email) = match (read("user.name"), read("user.email")) {
+        (Some(name), Some(email)) => (name, email),
+        _ => (NAME.to_owned(), EMAIL.to_owned()),
+    };
+    [
+        ("GIT_AUTHOR_NAME", name.clone()),
+        ("GIT_COMMITTER_NAME", name),
+        ("GIT_AUTHOR_EMAIL", email.clone()),
+        ("GIT_COMMITTER_EMAIL", email),
+    ]
+}
+
+/// A key of the owner's global git config only: no system config, and no repo config, as it runs
+/// in `/`.
+fn owner_config(home: &Path, key: &str) -> Option<String> {
+    let mut command = Command::new(program());
+    command
+        .current_dir("/")
+        .args(["config", "--global", "--get", key])
+        .env_clear()
+        .env("HOME", home)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_TERMINAL_PROMPT", "0");
+    if let Some(config) = setting(XDG_CONFIG_HOME) {
+        command.env(XDG_CONFIG_HOME, config);
+    }
+
+    let run = group::output_until(&mut command, Instant::now() + IDENTITY_TIMEOUT, MAX_OUTPUT);
+    one_value(run, "git config of the owner's identity")
+        .ok()
+        .flatten()
+        .filter(|value| {
+            !value.is_empty() && value.len() <= MAX_IDENTITY && !value.chars().any(hidden)
+        })
 }
 
 /// Run git in `dir` with the fixed config and nothing else from flow-wrap's environment.
