@@ -68,9 +68,7 @@ pub(super) async fn run_cli_with_timeout(
             .env("SWARM_SESSION_ID", session)
             .env("SWARM_AGENT_ID", "orchestrator");
     }
-    let mut child = command
-        .spawn()
-        .map_err(|err| error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()))?;
+    let mut child = command.spawn()?;
     let mut group = ActionProcessGroup(Some(child.id().expect("running child") as i32));
     let result = tokio::time::timeout(timeout, async {
         let mut stdin = child.stdin.take().expect("piped stdin");
@@ -84,7 +82,7 @@ pub(super) async fn run_cli_with_timeout(
     let output = match result {
         Ok(Ok(output)) => output,
         Ok(Err(err)) => {
-            return Err(error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()));
+            return Err(err.into());
         }
         Err(_) => {
             return Err(error(StatusCode::GATEWAY_TIMEOUT, "swarm action timed out"));

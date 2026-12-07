@@ -2,12 +2,12 @@
 
 use axum::{
     Json, Router,
-    body::Body,
-    extract::{DefaultBodyLimit, Query, Request, State, rejection::JsonRejection},
-    http::{HeaderValue, Method, StatusCode, Uri, header},
+    body::Body as HttpBody,
+    extract::{DefaultBodyLimit, FromRequest, Query, Request, State, rejection::JsonRejection},
+    http::{HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response, Sse, sse::Event},
-    routing::{get, post},
+    routing::{MethodRouter, get, post},
 };
 use rusqlite::OptionalExtension;
 use serde::Deserialize;
@@ -41,11 +41,78 @@ use tokio_stream::Stream;
 const QUEUE_LIMIT: usize = 1024;
 /// How many ended chat starts keep their `done` frame for a page whose stream was down.
 const STARTS_KEPT: usize = 64;
-type ApiError = (StatusCode, Json<Value>);
 type App = Arc<Server>;
 
+#[derive(Clone, Debug)]
+struct ApiError {
+    status: StatusCode,
+    body: Json<Value>,
+}
+
+impl ApiError {
+    fn with_status(mut self, status: StatusCode) -> Self {
+        self.status = status;
+        self
+    }
+
+    fn text(&self) -> &str {
+        self.body.0["error"].as_str().unwrap_or_default()
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.status, self.body).into_response()
+    }
+}
+
 fn error(status: StatusCode, message: &str) -> ApiError {
-    (status, Json(json!({"error": message})))
+    ApiError {
+        status,
+        body: Json(json!({"error": message})),
+    }
+}
+
+macro_rules! internal_error {
+    ($($ty:ty),+ $(,)?) => {$(
+        impl From<$ty> for ApiError {
+            fn from(err: $ty) -> Self {
+                error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string())
+            }
+        }
+    )+};
+}
+internal_error!(rusqlite::Error, std::io::Error, Box<dyn std::error::Error>);
+
+impl From<tokio::task::JoinError> for ApiError {
+    fn from(_: tokio::task::JoinError) -> Self {
+        error(StatusCode::INTERNAL_SERVER_ERROR, "server task failed")
+    }
+}
+
+async fn blocking<T: Send + 'static>(
+    run: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, ApiError> {
+    Ok(tokio::task::spawn_blocking(run).await?)
+}
+
+struct Body<T>(T);
+
+impl<T: serde::de::DeserializeOwned, S: Send + Sync> FromRequest<S> for Body<T> {
+    type Rejection = ApiError;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, ApiError> {
+        Json::<T>::from_request(request, state)
+            .await
+            .map(|Json(body)| Self(body))
+            .map_err(|err| {
+                let status = match err.status() {
+                    StatusCode::PAYLOAD_TOO_LARGE => StatusCode::PAYLOAD_TOO_LARGE,
+                    _ => StatusCode::BAD_REQUEST,
+                };
+                error(status, &err.body_text())
+            })
+    }
 }
 
 fn error_with_retry_after(status: StatusCode, message: &str, retry_after: Duration) -> Response {
@@ -272,6 +339,9 @@ use continue_chat::*;
 
 mod coordinator;
 use coordinator::*;
+
+mod daemon;
+use daemon::*;
 
 mod events;
 use events::*;

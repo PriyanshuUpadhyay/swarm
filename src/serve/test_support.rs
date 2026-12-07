@@ -274,12 +274,40 @@ pub(super) async fn call_action(
     route: &str,
     body: Value,
 ) -> Result<Json<Value>, ApiError> {
-    chat_action(
-        State(fixture.app.clone()),
-        route.parse().unwrap(),
-        Ok(Json(body)),
-    )
-    .await
+    post_route(&fixture.app, route, body).await
+}
+
+pub(super) async fn post_route(
+    app: &App,
+    route: &str,
+    body: Value,
+) -> Result<Json<Value>, ApiError> {
+    async fn send(
+        mut router: impl axum::ServiceExt<Request, Response = Response, Error = Infallible>,
+        request: Request,
+    ) -> Response {
+        router.call(request).await.unwrap()
+    }
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(route)
+        .header(header::HOST, format!("127.0.0.1:{}", app.port))
+        .header(header::AUTHORIZATION, format!("Bearer {}", app.token))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(HttpBody::from(body.to_string()))
+        .unwrap();
+    let response = send(router(app.clone()), request).await;
+    let (parts, body) = response.into_parts();
+    let value =
+        serde_json::from_slice(&axum::body::to_bytes(body, usize::MAX).await.unwrap()).unwrap();
+    if parts.status.is_success() {
+        Ok(Json(value))
+    } else {
+        Err(ApiError {
+            status: parts.status,
+            body: Json(value),
+        })
+    }
 }
 
 /// Calls `/api/chat/new` and waits for its start to end. Returns the `done` frame, which names
@@ -471,11 +499,5 @@ pub(super) async fn life_post(
     route: &str,
     body: Value,
 ) -> Result<Value, ApiError> {
-    lifecycle_write(
-        State(fixture.app.clone()),
-        route.parse().unwrap(),
-        Ok(Json(body)),
-    )
-    .await
-    .map(|v| v.0)
+    call_action(fixture, route, body).await.map(|v| v.0)
 }

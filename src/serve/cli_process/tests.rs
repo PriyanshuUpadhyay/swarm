@@ -21,7 +21,7 @@ wait
         .args(&["interrupt", "worker"]);
     // The limit must outlast the stand-in's start on a loaded Mac, so its sleeper exists.
     let result = run_cli_with_timeout(&fixture.app, call, None, Duration::from_secs(5)).await;
-    assert_eq!(result.unwrap_err().0, StatusCode::GATEWAY_TIMEOUT);
+    assert_eq!(result.unwrap_err().status, StatusCode::GATEWAY_TIMEOUT);
     assert_eq!(action_calls(&fixture), "start\n");
     let pid = std::fs::read_to_string(fixture.app.root.parent().unwrap().join("sleeper")).unwrap();
     until_dead(pid.trim()).await;

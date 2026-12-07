@@ -138,7 +138,7 @@ fn segment_page(root: &Path, query: &RowsQuery) -> Result<SegmentPage, ApiError>
         };
         let log = match resolved {
             Ok(log) => Some(log),
-            Err(err) if linked && err.0 == StatusCode::NOT_FOUND => {
+            Err(err) if linked && err.status == StatusCode::NOT_FOUND => {
                 if before.is_some() {
                     return Err(invalid_cursor());
                 }

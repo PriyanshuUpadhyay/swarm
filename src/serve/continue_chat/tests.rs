@@ -208,8 +208,8 @@ async fn file_carry_keeps_the_error_from_an_unreadable_older_log() {
 
         body.old_session = leaf;
         let err = prepare_ended_file(&fixture, &body).await.unwrap_err();
-        assert_eq!(err.0, StatusCode::CONFLICT);
-        assert_eq!(err.1.0["error"], expected);
+        assert_eq!(err.status, StatusCode::CONFLICT);
+        assert_eq!(err.body.0["error"], expected);
         assert!(!fixture.app.root.join("handoffs").exists());
     }
 }
@@ -223,8 +223,8 @@ async fn idle_guard_reports_a_stored_log_read_failure() {
     let err = require_idle(&fixture.app, &fixture.session, &chair)
         .await
         .unwrap_err();
-    assert_eq!(err.0, StatusCode::NOT_FOUND);
-    assert_eq!(err.1.0["error"], "transcript log unavailable");
+    assert_eq!(err.status, StatusCode::NOT_FOUND);
+    assert_eq!(err.body.0["error"], "transcript log unavailable");
 }
 
 #[tokio::test]

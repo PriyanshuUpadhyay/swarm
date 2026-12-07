@@ -67,14 +67,14 @@ async fn snapshot_reads_real_synthetic_store_without_marking_notices() {
         resolve_log(&fixture.app.root, &fixture.session, "missing")
             .err()
             .unwrap()
-            .0,
+            .status,
         StatusCode::NOT_FOUND
     );
     assert_eq!(
         resolve_log(&fixture.app.root, &fixture.session, "worker")
             .err()
             .unwrap()
-            .0,
+            .status,
         StatusCode::NOT_FOUND
     );
     connection

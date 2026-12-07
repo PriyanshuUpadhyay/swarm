@@ -106,7 +106,7 @@ fn two_creates_cannot_both_pass_the_cap() {
 fn a_ninth_shell_in_a_workspace_is_refused() {
     assert!(check_room(&shells(MAX_SHELLS - 1)).is_ok());
     let full = check_room(&shells(MAX_SHELLS)).unwrap_err();
-    assert_eq!(full.0, StatusCode::CONFLICT);
+    assert_eq!(full.status, StatusCode::CONFLICT);
 }
 
 #[tokio::test]
@@ -121,9 +121,9 @@ async fn a_chat_in_a_folder_of_an_archived_workspace_starts_no_shell() {
     let refused = shells_create(State(fixture.app.clone()), Json(request))
         .await
         .unwrap_err();
-    assert_eq!(refused.0, StatusCode::CONFLICT);
+    assert_eq!(refused.status, StatusCode::CONFLICT);
     assert!(
-        refused.1.0["error"]
+        refused.body.0["error"]
             .as_str()
             .unwrap()
             .contains("start a shell")
@@ -149,9 +149,9 @@ async fn an_archived_workspace_starts_no_shell() {
     let refused = shells_create(State(fixture.app.clone()), Json(request))
         .await
         .unwrap_err();
-    assert_eq!(refused.0, StatusCode::CONFLICT);
+    assert_eq!(refused.status, StatusCode::CONFLICT);
     assert!(
-        refused.1.0["error"]
+        refused.body.0["error"]
             .as_str()
             .unwrap()
             .contains("start a shell")
@@ -163,13 +163,13 @@ fn a_failed_read_is_not_an_unknown_session() {
     use crate::serve::test_support::Fixture;
     let fixture = Fixture::new();
     let missing = session_cwd(&fixture.app, "no-such-session").unwrap_err();
-    assert_eq!(missing.0, StatusCode::NOT_FOUND);
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
     swarm::store::open(&fixture.app.root.join("swarm.db"))
         .unwrap()
         .execute_batch("PRAGMA foreign_keys = OFF; ALTER TABLE session RENAME TO moved;")
         .unwrap();
     let failed = session_cwd(&fixture.app, &fixture.session).unwrap_err();
-    assert_eq!(failed.0, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(failed.status, StatusCode::INTERNAL_SERVER_ERROR);
 }
 
 #[test]
@@ -189,7 +189,7 @@ fn the_read_only_check_runs_while_the_lock_is_held() {
         || panic!("a refused create counts no shells"),
         || panic!("a refused create makes no shell"),
     );
-    assert_eq!(refused.unwrap_err().0, StatusCode::CONFLICT);
+    assert_eq!(refused.unwrap_err().status, StatusCode::CONFLICT);
 }
 
 #[test]
@@ -226,7 +226,7 @@ fn every_chat_of_a_workspace_uses_the_workspace_for_its_shells() {
 #[test]
 fn an_error_reads_as_its_text_without_quote_marks() {
     let err = error(StatusCode::INTERNAL_SERVER_ERROR, "database read failed");
-    assert_eq!(api_text(&err), "database read failed");
+    assert_eq!(err.text(), "database read failed");
 }
 
 #[test]

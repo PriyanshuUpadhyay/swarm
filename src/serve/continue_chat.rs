@@ -83,18 +83,8 @@ pub(super) fn register_continue(app: &App, body: &ContinueChat) -> Result<(), Ap
 }
 pub(super) async fn continue_chat(
     State(app): State<App>,
-    body: Result<Json<ContinueChat>, JsonRejection>,
+    Body(body): Body<ContinueChat>,
 ) -> Result<Json<Value>, ApiError> {
-    let Json(body) = body.map_err(|e| {
-        error(
-            if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
-                e.status()
-            } else {
-                StatusCode::BAD_REQUEST
-            },
-            &e.body_text(),
-        )
-    })?;
     register_continue(&app, &body)?;
     let old = body.old_session.clone();
     let result = enqueue_action(&app, Action::Continue(body)).await;
@@ -102,7 +92,7 @@ pub(super) async fn continue_chat(
     if result
         .as_ref()
         .err()
-        .is_some_and(|e| e.0 == StatusCode::SERVICE_UNAVAILABLE)
+        .is_some_and(|e| e.status == StatusCode::SERVICE_UNAVAILABLE)
     {
         app.handoffs.lock().unwrap().remove(&old);
     }
@@ -110,18 +100,8 @@ pub(super) async fn continue_chat(
 }
 pub(super) async fn cancel_continue(
     State(app): State<App>,
-    body: Result<Json<CancelContinue>, JsonRejection>,
+    Body(body): Body<CancelContinue>,
 ) -> Result<Json<Value>, ApiError> {
-    let Json(body) = body.map_err(|e| {
-        error(
-            if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
-                e.status()
-            } else {
-                StatusCode::BAD_REQUEST
-            },
-            &e.body_text(),
-        )
-    })?;
     let runs = app.handoffs.lock().unwrap();
     let run = runs
         .get(&body.old_session)
@@ -196,8 +176,7 @@ async fn resume_switch(app: &App, body: &ContinueChat, cli: Provider) -> Result<
                 [old],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
-        })
-        .map_err(|err| error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()))?;
+        })?;
     if provider.as_deref().and_then(Provider::parse) != Some(cli) {
         return Err(error(
             StatusCode::CONFLICT,
@@ -251,9 +230,9 @@ async fn resume_switch(app: &App, body: &ContinueChat, cli: Provider) -> Result<
             )
             .await
         {
-            let text = |(_, Json(body)): &ApiError| body["error"].as_str().unwrap_or("").to_owned();
+            let text = |err: &ApiError| err.text().to_owned();
             return Err(error(
-                refused.0,
+                refused.status,
                 &format!(
                     "{} The old run did not start again either: {}",
                     text(&refused),
@@ -342,13 +321,13 @@ pub(super) async fn execute_continue_timed(
             Value::Null,
         ),
         Err(e) => (
-            if e.1.0["error"] == "model switch cancelled" {
+            if e.text() == "model switch cancelled" {
                 "cancelled"
             } else {
                 "failed"
             },
             Value::Null,
-            e.1.0["error"].clone(),
+            e.body.0["error"].clone(),
         ),
     };
     app.hub.lock().unwrap().publish(Frame::new("handoff", json!({"old_session":old,"phase":phase,"canCancel":false,"session":session,"error":message}), None));
@@ -429,7 +408,7 @@ async fn chat_file(app: &App, old: &str, text: String) -> Result<std::path::Path
     let dir = app.root.join("handoffs");
     let path = dir.join(format!("{old}.md"));
     let saved = path.clone();
-    tokio::task::spawn_blocking(move || {
+    blocking(move || {
         use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
         std::fs::DirBuilder::new()
             .recursive(true)
@@ -445,8 +424,7 @@ async fn chat_file(app: &App, old: &str, text: String) -> Result<std::path::Path
             text.as_bytes(),
         )
     })
-    .await
-    .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "chat file task failed"))?
+    .await?
     .map_err(|e| {
         error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -483,7 +461,7 @@ async fn only_current_limits_pass_the_switch_working_check() {
         let err = require_idle(&fixture.app, &fixture.session, &chair)
             .await
             .unwrap_err();
-        assert_eq!(err.0, StatusCode::CONFLICT);
+        assert_eq!(err.status, StatusCode::CONFLICT);
     }
 
     // A non-working chair goes to the log check, even when it has a prompt.
@@ -492,8 +470,8 @@ async fn only_current_limits_pass_the_switch_working_check() {
     let err = require_idle(&fixture.app, &fixture.session, &blocked)
         .await
         .unwrap_err();
-    assert_eq!(err.0, StatusCode::NOT_FOUND);
-    assert_eq!(err.1.0["error"], "transcript log unavailable");
+    assert_eq!(err.status, StatusCode::NOT_FOUND);
+    assert_eq!(err.body.0["error"], "transcript log unavailable");
 }
 
 #[cfg(test)]

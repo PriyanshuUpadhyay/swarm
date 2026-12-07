@@ -7,12 +7,15 @@ use super::*;
 pub(super) struct MenuQuery {
     pub(super) provider: Option<String>,
 }
+pub(super) fn menu(command: &'static str) -> MethodRouter<App> {
+    get(move |state, query| menu_read(state, command, query))
+}
+
 pub(super) async fn menu_read(
     State(app): State<App>,
-    uri: Uri,
+    command: &str,
     Query(query): Query<MenuQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let command = uri.path().trim_start_matches("/api/");
     let mut args = vec![command.to_owned()];
     if matches!(command, "models" | "accounts") {
         let provider = query
@@ -75,36 +78,17 @@ pub(super) struct AccountReset {
 }
 /// Profile and account writes (S5). Each runs the `swarm roles` or `swarm accounts` owner with the
 /// revision the page read.
-#[derive(Deserialize)]
 pub(super) enum OwnerWrite {
     Profile(ProfileWrite),
     Login(AccountLogin),
     ResetAccounts(AccountReset),
 }
-pub(super) async fn owner_write(
-    State(app): State<App>,
-    uri: Uri,
-    body: Result<Json<Value>, JsonRejection>,
-) -> Result<Json<Value>, ApiError> {
-    let Json(body) = body.map_err(|e| {
-        error(
-            if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
-                e.status()
-            } else {
-                StatusCode::BAD_REQUEST
-            },
-            &e.body_text(),
-        )
-    })?;
-    let kind = match uri.path() {
-        "/api/roles" => "Profile",
-        "/api/accounts/login" => "Login",
-        _ => "ResetAccounts",
-    };
-    let write = serde_json::from_value(json!({ kind: body }))
-        .map_err(|e| error(StatusCode::BAD_REQUEST, &e.to_string()))?;
-    enqueue_action(&app, Action::Owner(write)).await.map(Json)
+pub(super) fn owner_write<T: serde::de::DeserializeOwned + 'static>(
+    make: fn(T) -> OwnerWrite,
+) -> MethodRouter<App> {
+    post_action(move |body| Action::Owner(make(body)), false)
 }
+
 pub(super) async fn run_owner_write(app: &App, write: OwnerWrite) -> Result<Value, ApiError> {
     let flag = |revision: String| ["--revision".to_owned(), revision];
     let args: Vec<String> = match write {
@@ -184,16 +168,13 @@ pub(super) async fn owner_cli(app: &App, args: Vec<String>) -> Result<Value, Api
         session: None,
         adapter: "tmux-swarm".into(),
     };
-    let output = run_cli(app, call, None).await.map_err(|(status, body)| {
-        let stale = body.0["error"]
-            .as_str()
-            .is_some_and(|text| text.contains("changed on disk"));
+    let output = run_cli(app, call, None).await.map_err(|err| {
         // run_cli reports every refusal as 409. Only a stale revision keeps it, so the page
         // reloads on a conflict and shows any other refusal as it is.
-        if status == StatusCode::CONFLICT && !stale {
-            (StatusCode::BAD_REQUEST, body)
+        if err.status == StatusCode::CONFLICT && !err.text().contains("changed on disk") {
+            err.with_status(StatusCode::BAD_REQUEST)
         } else {
-            (status, body)
+            err
         }
     })?;
     serde_json::from_str(&output)

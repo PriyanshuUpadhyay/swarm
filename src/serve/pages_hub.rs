@@ -294,7 +294,7 @@ async fn shelf(State(app): State<Shelf>, request: Request) -> Response {
         HeaderValue::from_str(&std::process::id().to_string()).unwrap(),
     );
     if request.method == Method::HEAD {
-        *response.body_mut() = Body::empty();
+        *response.body_mut() = HttpBody::empty();
     }
     response
 }
@@ -402,7 +402,7 @@ async fn safe_path(root: &Path, relative: &str) -> Option<PathBuf> {
 
 fn bytes_response(bytes: Vec<u8>, content_type: &'static str) -> Response {
     let length = bytes.len();
-    let mut response = Response::new(Body::from(bytes));
+    let mut response = Response::new(HttpBody::from(bytes));
     response
         .headers_mut()
         .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));

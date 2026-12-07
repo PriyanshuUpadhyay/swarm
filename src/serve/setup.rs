@@ -193,9 +193,12 @@ pub(super) async fn kit_check(
 }
 /// A draft's defect is a 200 reply, so a failed script (no python3, no kit) is the server's fault.
 fn kit_output(output: Result<String, ApiError>) -> Result<Json<Value>, ApiError> {
-    let output = output.map_err(|(status, body)| match status {
-        StatusCode::CONFLICT => (StatusCode::INTERNAL_SERVER_ERROR, body),
-        _ => (status, body),
+    let output = output.map_err(|err| {
+        if err.status == StatusCode::CONFLICT {
+            err.with_status(StatusCode::INTERNAL_SERVER_ERROR)
+        } else {
+            err
+        }
     })?;
     serde_json::from_str::<Value>(&output)
         .ok()
@@ -237,17 +240,17 @@ pub(super) async fn run_setup_write(app: &App, body: SetupWrite) -> Result<Value
     let done = run_cli_with_timeout(app, home_call(app, &args), None, Duration::from_secs(180))
         .await
         .map(|output| json!({"ok": true, "output": output}));
-    done.map_err(|(status, error)| {
-        let stale = error.0["error"].as_str().is_some_and(|text| {
-            // "after the plan", "after the link plan", and the parent's "after the plan".
-            text.contains("changed after the") || text.contains(swarm::managed::CHANGED)
-        });
+    done.map_err(|err| {
+        let text = err.text();
         // run_cli reports every failure as 409. Only a file that changed under the plan keeps
         // it, as in owner_cli.
-        if status == StatusCode::CONFLICT && !stale {
-            (StatusCode::BAD_REQUEST, error)
+        if err.status == StatusCode::CONFLICT
+            && !text.contains("changed after the")
+            && !text.contains(swarm::managed::CHANGED)
+        {
+            err.with_status(StatusCode::BAD_REQUEST)
         } else {
-            (status, error)
+            err
         }
     })
 }

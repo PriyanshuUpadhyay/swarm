@@ -79,8 +79,8 @@ async fn handoff_refuses_an_archived_source_with_an_unarchive_step() {
         .unwrap();
 
     let err = handoff_test_run(&fixture, body).await.unwrap_err();
-    assert_eq!(err.0, StatusCode::CONFLICT);
-    assert!(err.1.0["error"].as_str().unwrap().contains("Unarchive"));
+    assert_eq!(err.status, StatusCode::CONFLICT);
+    assert!(err.body.0["error"].as_str().unwrap().contains("Unarchive"));
     assert!(!fixture.dir.join("home/handoff-actions").exists());
 }
 
@@ -98,8 +98,8 @@ async fn handoff_file_refuses_an_invalid_history_link() {
     body.carry = Carry::File;
 
     let err = handoff_test_run(&fixture, body).await.unwrap_err();
-    assert_eq!(err.0, StatusCode::CONFLICT);
-    assert!(err.1.0["error"].as_str().unwrap().contains("history link"));
+    assert_eq!(err.status, StatusCode::CONFLICT);
+    assert!(err.body.0["error"].as_str().unwrap().contains("history link"));
     assert!(!fixture.dir.join("home/handoff-text").exists());
 }
 
@@ -138,14 +138,14 @@ async fn handoff_cancel_before_launch() {
     register_continue(&fixture.app, &body).unwrap();
     let _ = cancel_continue(
         State(fixture.app.clone()),
-        Ok(Json(CancelContinue {
+        Body(CancelContinue {
             old_session: fixture.session.clone(),
-        })),
+        }),
     )
     .await
     .unwrap();
     let err = execute_continue(&fixture.app, body).await.unwrap_err();
-    assert_eq!(err.1.0["error"], "model switch cancelled");
+    assert_eq!(err.body.0["error"], "model switch cancelled");
     assert!(!fixture.dir.join("home/handoff-actions").exists());
     assert_eq!(handoff_phases(&fixture), ["cancelled"]);
     assert!(fixture.app.handoffs.lock().unwrap().is_empty());
@@ -157,7 +157,7 @@ async fn handoff_active_source() {
     std::fs::OpenOptions::new().append(true).open(&fixture.log).unwrap().write_all(b"{\"type\":\"user\",\"uuid\":\"active\",\"message\":{\"role\":\"user\",\"content\":\"Summary still running\"}}\n").unwrap();
     let err = handoff_test_run(&fixture, body).await.unwrap_err();
     assert!(
-        err.1.0["error"]
+        err.body.0["error"]
             .as_str()
             .unwrap()
             .contains("Wait for the current reply")
@@ -264,7 +264,7 @@ async fn handoff_delivery_failure() {
     body.carry = Carry::File;
     std::fs::write(fixture.dir.join("home/fail-delivery"), "").unwrap();
     assert_eq!(
-        handoff_test_run(&fixture, body).await.unwrap_err().1.0["error"],
+        handoff_test_run(&fixture, body).await.unwrap_err().body.0["error"],
         "delivery failed"
     );
     assert!(
@@ -319,7 +319,7 @@ async fn handoff_summary_timeout_does_not_switch_carry_modes() {
 
     let result = handoff_with_short_waits(&fixture, body).await;
 
-    assert_eq!(result.unwrap_err().0, StatusCode::GATEWAY_TIMEOUT);
+    assert_eq!(result.unwrap_err().status, StatusCode::GATEWAY_TIMEOUT);
     assert!(
         !std::fs::read_to_string(home.join("handoff-actions"))
             .unwrap()
@@ -336,7 +336,7 @@ async fn handoff_file_readiness_failure_does_not_link_the_new_session() {
 
     let result = handoff_with_short_waits(&fixture, body).await;
 
-    assert_eq!(result.unwrap_err().0, StatusCode::GATEWAY_TIMEOUT);
+    assert_eq!(result.unwrap_err().status, StatusCode::GATEWAY_TIMEOUT);
     let calls = std::fs::read_to_string(home.join("handoff-actions")).unwrap();
     assert!(!calls.contains("session continue"));
     assert!(calls.contains("session archive"));
@@ -372,19 +372,19 @@ async fn handoff_cancel_during_summary_and_refused_after_starting() {
         .unwrap();
         let result = cancel_continue(
             State(fixture.app.clone()),
-            Ok(Json(CancelContinue {
+            Body(CancelContinue {
                 old_session: fixture.session.clone(),
-            })),
+            }),
         )
         .await;
         if late {
-            assert_eq!(result.unwrap_err().0, StatusCode::CONFLICT);
+            assert_eq!(result.unwrap_err().status, StatusCode::CONFLICT);
             std::fs::remove_file(home.join("block-launch")).unwrap();
             task.await.unwrap().unwrap();
         } else {
             let _ = result.unwrap();
             assert_eq!(
-                task.await.unwrap().unwrap_err().1.0["error"],
+                task.await.unwrap().unwrap_err().body.0["error"],
                 "model switch cancelled"
             );
             assert!(
@@ -401,25 +401,25 @@ async fn handoff_rejects_duplicate_unknown_and_bad_launch_before_cli() {
     // AGY and pi switch too (ADR 0110); only an unknown CLI is refused.
     body.provider = swarm::providers::StoredProvider::Other("gemini".into());
     assert_eq!(
-        register_continue(&fixture.app, &body).unwrap_err().0,
+        register_continue(&fixture.app, &body).unwrap_err().status,
         StatusCode::BAD_REQUEST
     );
     body.provider = swarm::providers::Provider::Codex.into();
     body.model = Some("--option".into());
     assert_eq!(
-        register_continue(&fixture.app, &body).unwrap_err().0,
+        register_continue(&fixture.app, &body).unwrap_err().status,
         StatusCode::BAD_REQUEST
     );
     body.model = Some("gpt-6-sol".into());
     body.old_session = "unknown".into();
     assert_eq!(
-        register_continue(&fixture.app, &body).unwrap_err().0,
+        register_continue(&fixture.app, &body).unwrap_err().status,
         StatusCode::NOT_FOUND
     );
     body.old_session = fixture.session.clone();
     register_continue(&fixture.app, &body).unwrap();
     assert_eq!(
-        register_continue(&fixture.app, &body).unwrap_err().0,
+        register_continue(&fixture.app, &body).unwrap_err().status,
         StatusCode::CONFLICT
     );
     assert!(!fixture.dir.join("home/handoff-actions").exists());
@@ -471,7 +471,7 @@ cat "$SWARM_HOME/menu.json"
         assert_eq!(
             menu_read(
                 State(fixture.app.clone()),
-                format!("/api/{route}").parse().unwrap(),
+                route,
                 Query(MenuQuery {
                     provider: provider.map(str::to_owned)
                 })
@@ -493,14 +493,14 @@ cat "$SWARM_HOME/menu.json"
         assert_eq!(
             menu_read(
                 State(fixture.app.clone()),
-                "/api/models".parse().unwrap(),
+                "models",
                 Query(MenuQuery {
                     provider: provider.map(str::to_owned)
                 })
             )
             .await
             .unwrap_err()
-            .0,
+            .status,
             StatusCode::BAD_REQUEST
         );
     }
@@ -508,12 +508,12 @@ cat "$SWARM_HOME/menu.json"
     assert_eq!(
         menu_read(
             State(fixture.app.clone()),
-            "/api/roles".parse().unwrap(),
+            "roles",
             Query(MenuQuery { provider: None })
         )
         .await
         .unwrap_err()
-        .1
+        .body
         .0["error"],
         "menu failed"
     );
@@ -522,12 +522,12 @@ cat "$SWARM_HOME/menu.json"
     assert_eq!(
         menu_read(
             State(fixture.app.clone()),
-            "/api/roles".parse().unwrap(),
+            "roles",
             Query(MenuQuery { provider: None })
         )
         .await
         .unwrap_err()
-        .0,
+        .status,
         StatusCode::BAD_GATEWAY
     );
 }

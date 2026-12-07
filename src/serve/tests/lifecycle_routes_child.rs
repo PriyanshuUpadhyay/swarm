@@ -45,10 +45,10 @@ async fn lifecycle_routes_child() {
     )
     .await
     .unwrap_err();
-    assert_eq!(exists.0, StatusCode::CONFLICT);
-    let options = lifecycle_read(
+    assert_eq!(exists.status, StatusCode::CONFLICT);
+    let options = read_lifecycle(
         State(fixture.app.clone()),
-        "/api/workspace/new-options".parse().unwrap(),
+        LifecycleAction::Options,
         Query(HashMap::from([("project".into(), source.clone())])),
     )
     .await
@@ -66,9 +66,9 @@ async fn lifecycle_routes_child() {
     // No session existed in the new workspace before this start; it waits for the done frame.
     let launch = start_chat(&fixture, json!({"cwd":path})).await.unwrap();
     assert_eq!(launch["workspace"], json!(path));
-    let impact = lifecycle_read(
+    let impact = read_lifecycle(
         State(fixture.app.clone()),
-        "/api/workspace/impact".parse().unwrap(),
+        LifecycleAction::Impact,
         Query(HashMap::from([("workspace".into(), path.clone())])),
     )
     .await
@@ -101,7 +101,7 @@ async fn lifecycle_routes_child() {
         call_action(&fixture, "/api/chat/new", json!({"cwd":path}))
             .await
             .unwrap_err()
-            .0,
+            .status,
         StatusCode::CONFLICT
     );
     life_post(
@@ -168,7 +168,7 @@ async fn lifecycle_routes_child() {
         life_post(&fixture, "/api/workspace/delete", json!({"workspace":path}))
             .await
             .unwrap_err()
-            .0,
+            .status,
         StatusCode::CONFLICT
     );
     assert_eq!(action_calls(&fixture), calls);
@@ -227,9 +227,9 @@ esac
     );
     std::fs::write(&fixture.app.cli, cli).unwrap();
     std::fs::set_permissions(&fixture.app.cli, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let impact = lifecycle_read(
+    let impact = read_lifecycle(
         State(fixture.app.clone()),
-        "/api/workspace/impact".parse().unwrap(),
+        LifecycleAction::Impact,
         Query(HashMap::from([("workspace".into(), source.clone())])),
     )
     .await
@@ -278,7 +278,7 @@ esac
         )
         .await
         .unwrap_err()
-        .0,
+        .status,
         StatusCode::CONFLICT
     );
     assert_eq!(
@@ -297,7 +297,7 @@ esac
             life_post(&fixture, &format!("/api/workspace/{route}"), value)
                 .await
                 .unwrap_err()
-                .0,
+                .status,
             StatusCode::FORBIDDEN
         );
     }
@@ -309,7 +309,7 @@ esac
         )
         .await
         .unwrap_err()
-        .0,
+        .status,
         StatusCode::FORBIDDEN
     );
     std::os::unix::fs::symlink(&fixture.app.root, root.join("home-link")).unwrap();
@@ -327,7 +327,7 @@ esac
             life_post(&fixture, &format!("/api/project/{route}"), value)
                 .await
                 .unwrap_err()
-                .0,
+                .status,
             StatusCode::FORBIDDEN
         );
     }
@@ -392,7 +392,7 @@ esac
         .await
         .unwrap_err();
         assert!(
-            failure.1.0["error"]
+            failure.body.0["error"]
                 .as_str()
                 .unwrap()
                 .contains("Fixture git init refused")
@@ -416,7 +416,7 @@ esac
     .await
     .unwrap_err();
     assert!(
-        failure.1.0["error"]
+        failure.body.0["error"]
             .as_str()
             .unwrap()
             .contains("Fixture git init refused")

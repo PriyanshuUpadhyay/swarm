@@ -29,16 +29,7 @@ pub(super) fn start(
         None => new_token()?,
     };
 
-    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).map_err(
-        |error| -> Box<dyn std::error::Error> {
-            if error.kind() == std::io::ErrorKind::AddrInUse {
-                format!("swarm: port {port} is in use by another program; pass --port N").into()
-            } else {
-                error.into()
-            }
-        },
-    )?;
-    listener.set_nonblocking(true)?;
+    let listener = bind_server(port, "swarm")?;
     let port = listener.local_addr()?.port();
     let (actions, action_queue) = mpsc::channel(64);
 
@@ -80,15 +71,8 @@ pub(super) fn start(
     println!("{url}");
     std::io::stdout().flush()?;
     if let Some(record) = record {
-        use std::os::unix::fs::OpenOptionsExt;
-        // The token is the API's only key, so only the owner may read the record.
         let _ = std::fs::remove_file(&record);
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&record)?
-            .write_all(format!("{url}\n{}\n{BUILD}\n", std::process::id()).as_bytes())?;
+        create_record(&record, format!("{url}\n{}\n{BUILD}\n", std::process::id()))?;
     }
 
     let runtime = tokio::runtime::Runtime::new()?;
@@ -148,18 +132,21 @@ pub(super) fn start(
 }
 
 pub(super) fn router(app: App) -> Router {
+    use LifecycleAction as Life;
+    use OwnerWrite::{Login, Profile, ResetAccounts};
+
     Router::new()
         .route("/api/snapshot", get(snapshot))
         .route("/api/tree", get(tree_view))
         .route("/api/badge", get(badge_view))
         .route("/api/tabs", get(tabs_view))
         .route("/api/choices", post(choice_write))
-        .route("/api/changes", get(panel_read))
-        .route("/api/changes/diff", get(panel_read))
+        .route("/api/changes", panel(Panel::Changes))
+        .route("/api/changes/diff", panel(Panel::Diff))
         .route("/api/changes/comment-range", post(comment_range))
-        .route("/api/changes/file", get(panel_read))
-        .route("/api/pr", get(panel_read))
-        .route("/api/issues", get(panel_read))
+        .route("/api/changes/file", panel(Panel::File))
+        .route("/api/pr", panel(Panel::Pr))
+        .route("/api/issues", panel(Panel::Issues))
         .route("/api/flow", get(flow::read))
         .route("/api/flow/handled", post(flow::write_handled))
         .route("/api/flow/stop", post(flow::stop))
@@ -181,12 +168,12 @@ pub(super) fn router(app: App) -> Router {
         .route("/api/kit/check", post(kit_check))
         .route("/api/setup/plan", get(setup_plan))
         .route("/api/setup/apply", post(setup_write))
-        .route("/api/roles", get(menu_read).post(owner_write))
-        .route("/api/providers", get(menu_read))
-        .route("/api/models", get(menu_read))
-        .route("/api/accounts", get(menu_read))
-        .route("/api/accounts/login", post(owner_write))
-        .route("/api/accounts/reset", post(owner_write))
+        .route("/api/roles", menu("roles").merge(owner_write(Profile)))
+        .route("/api/providers", menu("providers"))
+        .route("/api/models", menu("models"))
+        .route("/api/accounts", menu("accounts"))
+        .route("/api/accounts/login", owner_write(Login))
+        .route("/api/accounts/reset", owner_write(ResetAccounts))
         .route("/api/chat/continue", post(continue_chat))
         .route("/api/chat/branch", post(branch_chat))
         .route("/api/chat/branch-messages", get(branch_messages))
@@ -195,17 +182,17 @@ pub(super) fn router(app: App) -> Router {
         .route("/api/chat/new-commands", get(new_chat_commands))
         .route("/api/chat/new-files", get(new_chat_files))
         .route("/api/chat/start", get(new_chat::start::chat_start_done))
-        .route("/api/workspace/new-options", get(lifecycle_read))
+        .route("/api/workspace/new-options", life_read(Life::Options))
         .route("/api/workspace/fetch", post(workspace_fetch))
-        .route("/api/workspace/impact", get(lifecycle_read))
-        .route("/api/workspace/new", post(lifecycle_write))
-        .route("/api/workspace/archive", post(lifecycle_write))
-        .route("/api/workspace/restore", post(lifecycle_write))
-        .route("/api/workspace/delete", post(lifecycle_write))
-        .route("/api/workspace/prune", post(lifecycle_write))
-        .route("/api/project/create", post(lifecycle_write))
-        .route("/api/project/import", post(lifecycle_write))
-        .route("/api/project/remove", post(lifecycle_write))
+        .route("/api/workspace/impact", life_read(Life::Impact))
+        .route("/api/workspace/new", life_write(Life::New))
+        .route("/api/workspace/archive", life_write(Life::Archive))
+        .route("/api/workspace/restore", life_write(Life::Restore))
+        .route("/api/workspace/delete", life_write(Life::Delete))
+        .route("/api/workspace/prune", life_write(Life::Prune))
+        .route("/api/project/create", life_write(Life::Create))
+        .route("/api/project/import", life_write(Life::Import))
+        .route("/api/project/remove", life_write(Life::Remove))
         .route(
             "/api/rows",
             get(transcript_rows)
@@ -221,10 +208,10 @@ pub(super) fn router(app: App) -> Router {
         .route("/api/reload", post(reload))
         .route("/api/show", post(show))
         .route("/api/subscribe", post(subscribe))
-        .route("/api/chat/send", post(chat_action))
-        .route("/api/chat/pull-back", post(chat_action))
-        .route("/api/chat/interrupt", post(chat_action))
-        .route("/api/chat/answer", post(chat_action))
+        .route("/api/chat/send", post_chat(Action::Send))
+        .route("/api/chat/pull-back", post_chat(Action::PullBack))
+        .route("/api/chat/interrupt", post_chat(Action::Interrupt))
+        .route("/api/chat/answer", post_chat(Action::Answer))
         .route("/api/chat/commands", get(chat_commands))
         .route("/api/chat/files", get(chat_files))
         .route(
@@ -234,11 +221,11 @@ pub(super) fn router(app: App) -> Router {
                 .layer(DefaultBodyLimit::max(IMAGE_LIMIT)),
         )
         .route("/api/chat/image/file", get(chat_image_file))
-        .route("/api/agent/close", post(chat_action))
-        .route("/api/sessions/archive", post(chat_action))
-        .route("/api/sessions/unarchive", post(chat_action))
-        .route("/api/chat/new", post(chat_action))
-        .route("/api/chat/resume", post(chat_action))
+        .route("/api/agent/close", post_chat(Action::Close))
+        .route("/api/sessions/archive", post_chat(Action::Archive))
+        .route("/api/sessions/unarchive", post_chat(Action::Unarchive))
+        .route("/api/chat/new", post_chat(Action::New))
+        .route("/api/chat/resume", post_chat(Action::Resume))
         .route("/api/sessions/archived", get(archived_sessions))
         .route("/api/chats/importable", get(importable_chats))
         .route("/api/ui-error", post(ui_error))

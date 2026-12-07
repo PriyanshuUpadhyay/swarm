@@ -28,11 +28,11 @@ macro_rules! target_route_test {
                 env!("CARGO_MANIFEST_DIR"), $args);
             assert!(calls.contains(&expected), "{calls}");
             body["session"] = json!("unknown");
-            assert_eq!(call_action(&fixture, $route, body.clone()).await.unwrap_err().0, StatusCode::NOT_FOUND);
+            assert_eq!(call_action(&fixture, $route, body.clone()).await.unwrap_err().status, StatusCode::NOT_FOUND);
             body["session"] = json!(fixture.session);
             body["agent"] = json!("unknown");
-            assert_eq!(call_action(&fixture, $route, body).await.unwrap_err().0, StatusCode::NOT_FOUND);
-            assert_eq!(call_action(&fixture, $route, json!({})).await.unwrap_err().0, StatusCode::BAD_REQUEST);
+            assert_eq!(call_action(&fixture, $route, body).await.unwrap_err().status, StatusCode::NOT_FOUND);
+            assert_eq!(call_action(&fixture, $route, json!({})).await.unwrap_err().status, StatusCode::BAD_REQUEST);
             assert_eq!(action_calls(&fixture), calls);
         }
     };
@@ -71,9 +71,9 @@ macro_rules! session_route_test {
             assert_eq!(call_action(&fixture, $route, json!({"ids": [fixture.session]})).await.unwrap().0, json!({"ok": true}));
             let calls = action_calls(&fixture);
             assert!(calls.contains(&format!("session {} {}", $verb, fixture.session)));
-            assert_eq!(call_action(&fixture, $route, json!({"ids": [fixture.session, "unknown"]})).await.unwrap_err().0, StatusCode::NOT_FOUND);
+            assert_eq!(call_action(&fixture, $route, json!({"ids": [fixture.session, "unknown"]})).await.unwrap_err().status, StatusCode::NOT_FOUND);
             for bad in [json!({}), json!({"ids": []}), json!({"ids": [1]})] {
-                assert_eq!(call_action(&fixture, $route, bad).await.unwrap_err().0, StatusCode::BAD_REQUEST);
+                assert_eq!(call_action(&fixture, $route, bad).await.unwrap_err().status, StatusCode::BAD_REQUEST);
             }
             assert_eq!(action_calls(&fixture), calls);
         }
@@ -116,7 +116,7 @@ async fn invalid_values_fail_before_a_cli_call_and_send_preserves_stdin() {
             body[key] = value.clone();
         }
         assert_eq!(
-            call_action(&fixture, route, body).await.unwrap_err().0,
+            call_action(&fixture, route, body).await.unwrap_err().status,
             StatusCode::BAD_REQUEST
         );
     }
@@ -128,7 +128,7 @@ async fn invalid_values_fail_before_a_cli_call_and_send_preserves_stdin() {
         )
         .await
         .unwrap_err()
-        .0,
+        .status,
         StatusCode::BAD_REQUEST
     );
     assert_eq!(action_calls(&fixture), "");
@@ -172,7 +172,10 @@ exit 1
     );
     let (one, two) = tokio::join!(one, two);
     for result in [one, two] {
-        let (status, Json(error)) = result.unwrap_err();
+        let ApiError {
+            status,
+            body: Json(error),
+        } = result.unwrap_err();
         assert_eq!(status, StatusCode::CONFLICT);
         assert_eq!(error["error"], "exact CLI error");
     }
@@ -209,14 +212,8 @@ if [ "$1" = type ]; then cat > "$SWARM_HOME/text"; fi
 
     let slow_app = fixture.app.clone();
     let slow_body = json!({"session": other, "agent": "worker"});
-    let slow = tokio::spawn(async move {
-        chat_action(
-            State(slow_app),
-            "/api/chat/interrupt".parse().unwrap(),
-            Ok(Json(slow_body)),
-        )
-        .await
-    });
+    let slow =
+        tokio::spawn(async move { post_route(&slow_app, "/api/chat/interrupt", slow_body).await });
 
     let home = fixture.app.root.parent().unwrap();
     stand_in_started(home).await.unwrap();
@@ -318,23 +315,12 @@ esac
     let ids = json!({"ids": [fixture.session]});
     let archive_ids = ids.clone();
     let archive = tokio::spawn(async move {
-        chat_action(
-            State(archive_app),
-            "/api/sessions/archive".parse().unwrap(),
-            Ok(Json(archive_ids)),
-        )
-        .await
+        post_route(&archive_app, "/api/sessions/archive", archive_ids).await
     });
     stand_in_started(home).await.unwrap();
     let restore_app = fixture.app.clone();
-    let restore = tokio::spawn(async move {
-        chat_action(
-            State(restore_app),
-            "/api/sessions/unarchive".parse().unwrap(),
-            Ok(Json(ids)),
-        )
-        .await
-    });
+    let restore =
+        tokio::spawn(async move { post_route(&restore_app, "/api/sessions/unarchive", ids).await });
     let send = tokio::time::timeout(
         Duration::from_secs(30),
         call_action(

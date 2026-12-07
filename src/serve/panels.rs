@@ -23,17 +23,28 @@ pub(super) struct PanelQuery {
     pub(super) layer: Option<String>,
     pub(super) full: Option<String>,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Panel {
+    Changes,
+    Diff,
+    File,
+    Pr,
+    Issues,
+}
+
+pub(super) fn panel(route: Panel) -> MethodRouter<App> {
+    get(move |state, query| panel_read(state, route, query))
+}
+
 pub(super) async fn panel_read(
     State(app): State<App>,
-    uri: Uri,
+    panel: Panel,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, ApiError> {
-    tokio::task::spawn_blocking(move || {
+    blocking(move || {
         let (tree, _) = fresh_lifecycle_tree(&app, false)?;
-        let value = serde_json::to_value(query).unwrap();
-        if uri.path() == "/api/issues" {
-            let query: ProjectPath = serde_json::from_value(value)
-                .map_err(|e| error(StatusCode::BAD_REQUEST, &e.to_string()))?;
+        if panel == Panel::Issues {
+            let query: ProjectPath = decode(json!(query))?;
             let project = lifecycle::project(&tree, &query.project).map_err(lifecycle_error)?;
             lifecycle::checked_path(&app.root, &query.project, true).map_err(lifecycle_error)?;
             let common = lifecycle::common(project)
@@ -43,8 +54,7 @@ pub(super) async fn panel_read(
                 .map(Json)
                 .map_err(lifecycle_error);
         }
-        let query: PanelQuery = serde_json::from_value(value)
-            .map_err(|e| error(StatusCode::BAD_REQUEST, &e.to_string()))?;
+        let query: PanelQuery = decode(json!(query))?;
         lifecycle::workspace(&tree, &query.workspace).map_err(lifecycle_error)?;
         lifecycle::checked_path(&app.root, &query.workspace, true).map_err(lifecycle_error)?;
         let path = || {
@@ -55,7 +65,7 @@ pub(super) async fn panel_read(
         };
 
         if let Some(full) = query.full.as_deref() {
-            if full != "1" || uri.path() != "/api/changes/diff" {
+            if full != "1" || panel != Panel::Diff {
                 return Err(error(
                     StatusCode::BAD_REQUEST,
                     "Use full=1 on a Changes diff",
@@ -84,27 +94,22 @@ pub(super) async fn panel_read(
             });
         }
 
-        let result = match uri.path() {
-            "/api/changes" => changes::list(&query.workspace, &query.mode, query.base.as_deref()),
-            "/api/changes/diff" => changes::patch(
+        let result = match panel {
+            Panel::Changes => changes::list(&query.workspace, &query.mode, query.base.as_deref()),
+            Panel::Diff => changes::patch(
                 &query.workspace,
                 path()?,
                 &query.mode,
                 query.base.as_deref(),
                 query.layer.as_deref(),
             ),
-            "/api/changes/file" => changes::file(&query.workspace, path()?),
-            _ => workspace_panel::pr(&query.workspace),
+            Panel::File => changes::file(&query.workspace, path()?),
+            Panel::Pr => workspace_panel::pr(&query.workspace),
+            Panel::Issues => unreachable!("issues uses a project path"),
         };
         result.map(Json).map_err(lifecycle_error)
     })
-    .await
-    .map_err(|_| {
-        error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "workspace read task failed",
-        )
-    })?
+    .await?
 }
 
 #[derive(Deserialize)]
@@ -142,7 +147,7 @@ pub(super) async fn workspace_fetch(
     body: Result<Json<ProjectPath>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let Json(query) = body.map_err(|e| error(StatusCode::BAD_REQUEST, &e.body_text()))?;
-    tokio::task::spawn_blocking(move || {
+    blocking(move || {
         let (tree, _) = fresh_lifecycle_tree(&app, false)?;
         let project = lifecycle::project(&tree, &query.project).map_err(lifecycle_error)?;
         lifecycle::checked_path(&app.root, &query.project, true).map_err(lifecycle_error)?;
@@ -152,8 +157,7 @@ pub(super) async fn workspace_fetch(
         lifecycle::check_git(common, &["fetch", "--prune", "origin"]).map_err(lifecycle_error)?;
         Ok(Json(json!({"ok": true})))
     })
-    .await
-    .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "fetch task failed"))?
+    .await?
 }
 
 #[cfg(test)]

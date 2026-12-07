@@ -74,11 +74,11 @@ impl Step {
 
 /// The error text of a failed step, never empty, so the page always shows a reason.
 fn failure(err: &ApiError) -> String {
-    let text = shells::api_text(err);
+    let text = err.text();
     if text.trim().is_empty() {
         "The start failed with no error text. Look in the server log.".into()
     } else {
-        text
+        text.to_owned()
     }
 }
 
@@ -243,15 +243,14 @@ impl Start {
                 let prompt = prompt.to_owned();
                 let app = self.app.clone();
 
-                tokio::task::spawn_blocking(move || {
+                blocking(move || {
                     let target = chat_target(&app, &checkout, true)?;
                     let project = target.tree_project()?;
                     Ok::<_, ApiError>(
                         prompt_worktree(&app.root, &target, project, &checkout, &prompt).0,
                     )
                 })
-                .await
-                .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "chat name task failed"))??
+                .await??
             }
             _ => None,
         };

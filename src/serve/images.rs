@@ -31,7 +31,7 @@ pub(super) async fn chat_image(
     let dir = app.root.join("uploads");
     let path = dir.join(format!("{}.{ext}", uuid::Uuid::now_v7()));
     let saved = path.clone();
-    tokio::task::spawn_blocking(move || {
+    blocking(move || {
         use std::{
             io::Write,
             os::unix::fs::{DirBuilderExt, OpenOptionsExt},
@@ -47,8 +47,7 @@ pub(super) async fn chat_image(
             .open(&saved)?
             .write_all(&body)
     })
-    .await
-    .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "image task failed"))?
+    .await?
     .map_err(|e| {
         error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -125,7 +124,7 @@ pub(super) async fn chat_image_file(
         .ok_or_else(refused)?;
     let root = app.root.clone();
     let path = PathBuf::from(&query.path);
-    let bytes = tokio::task::spawn_blocking(move || {
+    let bytes = blocking(move || {
         let path = path.canonicalize().ok()?;
         if !path.is_file() {
             return None;
@@ -139,8 +138,7 @@ pub(super) async fn chat_image_file(
             .then(|| std::fs::read(&path).ok())
             .flatten()
     })
-    .await
-    .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "image task failed"))?
+    .await?
     .ok_or_else(refused)?;
     Ok((
         [
