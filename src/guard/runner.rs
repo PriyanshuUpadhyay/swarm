@@ -1,7 +1,15 @@
 //! Rule process execution and bounded deny reasons.
 
+#![deny(
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::too_many_lines,
+    clippy::cognitive_complexity
+)]
+
 use super::*;
-use std::os::unix::process::CommandExt;
 
 pub(super) enum Outcome {
     Allow,
@@ -31,52 +39,30 @@ pub(super) fn run(
     if limit.is_zero() {
         return Outcome::Failed("no time left before the deadline".into());
     }
-    let (mut stderr, writer) = match std::os::unix::net::UnixStream::pair() {
-        Ok(pair) => pair,
-        Err(error) => return Outcome::Failed(format!("cannot open stderr: {error}")),
-    };
-    if let Err(error) = stderr.set_nonblocking(true) {
-        return Outcome::Failed(format!("cannot read stderr without blocking: {error}"));
-    }
+    use crate::process::{Drain, Limit};
     let mut process = std::process::Command::new(program);
+    process.args(args);
     if let Some(cwd) = cwd.filter(|cwd| cwd.is_dir()) {
         process.current_dir(cwd);
     }
-    let mut child = match process
-        .process_group(0)
-        .args(args)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::os::fd::OwnedFd::from(writer))
-        .spawn()
-    {
-        Ok(child) => child,
+    let result = crate::process::run(
+        &mut process,
+        Some(input.as_bytes()),
+        Limit {
+            capture_stdout: false,
+            stderr_cap: REASON_MAX as usize,
+            drain: Drain::Ready,
+            poll: POLL,
+            ..Limit::until(Instant::now() + limit)
+        },
+    );
+    let (status, mut text) = match result {
+        Ok(crate::process::Outcome::Exited { output, .. }) => (output.status, output.stderr),
+        Ok(crate::process::Outcome::TimedOut) => {
+            return Outcome::Failed(format!("no answer within {} s", limit.as_secs_f32()));
+        }
         Err(error) => return Outcome::Failed(format!("{program} did not start: {error}")),
     };
-    // A rule that does not read a large payload must not stall the runner past its deadline.
-    let mut stdin = child.stdin.take().expect("stdin is piped");
-    let input = input.to_string();
-    std::thread::spawn(move || stdin.write_all(input.as_bytes()));
-    let mut text = Vec::new();
-    let started = Instant::now();
-    let status = loop {
-        drain_reason(&mut stderr, &mut text);
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if started.elapsed() < limit => std::thread::sleep(POLL),
-            Ok(None) => {
-                stop_rule(&mut child);
-                return Outcome::Failed(format!("no answer within {} s", limit.as_secs_f32()));
-            }
-            Err(error) => {
-                stop_rule(&mut child);
-                return Outcome::Failed(format!("cannot wait for it: {error}"));
-            }
-        }
-    };
-    // Read the child's final bytes directly. A reader thread can miss a short wait under load,
-    // and waiting for EOF can lose the reason when a descendant inherits stderr.
-    drain_reason(&mut stderr, &mut text);
     // A character the read cut in two is dropped, else it would decode to a U+FFFD.
     if text.len() as u64 == REASON_MAX
         && let Some(chunk) = text.utf8_chunks().last()
@@ -94,31 +80,10 @@ pub(super) fn run(
     }
 }
 
-fn stop_rule(child: &mut std::process::Child) {
-    crate::process::kill_group(child.id() as libc::pid_t);
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
-fn drain_reason(stderr: &mut impl Read, text: &mut Vec<u8>) {
-    let mut buffer = [0; 8192];
-    // Bound each pass so continuous output cannot keep us from checking the deadline.
-    for _ in 0..8 {
-        match stderr.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(count) => {
-                let keep = count.min(REASON_MAX as usize - text.len());
-                text.extend_from_slice(&buffer[..keep]);
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => break,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
 
     #[test]

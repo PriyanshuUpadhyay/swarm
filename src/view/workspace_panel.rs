@@ -7,15 +7,12 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, Error>;
-fn run(root: &str, program: &str, args: &[&str], deadline: Instant) -> Result<Vec<u8>> {
+fn run(mut command: Command, deadline: Instant) -> Result<Vec<u8>> {
     let seconds = deadline.saturating_duration_since(Instant::now()).as_secs();
     if seconds == 0 {
         return Err(Error::Failed("The GitHub read timed out".into()));
     }
-    let mut command = Command::new(program);
     command
-        .current_dir(root)
-        .args(args)
         .env("GH_PROMPT_DISABLED", "1")
         .env("GIT_TERMINAL_PROMPT", "0");
     let out = discovery::run_command(&mut command, seconds).map_err(Error::Failed)?;
@@ -27,11 +24,17 @@ fn run(root: &str, program: &str, args: &[&str], deadline: Instant) -> Result<Ve
     Ok(out.stdout)
 }
 fn gh(root: &str, args: &[&str], deadline: Instant) -> Result<Value> {
-    serde_json::from_slice(&run(root, "gh", args, deadline)?)
+    let mut command = Command::new("gh");
+    command.current_dir(root).args(args);
+    serde_json::from_slice(&run(command, deadline)?)
         .map_err(|_| Error::Failed("GitHub returned invalid JSON".into()))
 }
 fn git(root: &str, args: &[&str], deadline: Instant) -> Result<String> {
-    String::from_utf8(run(root, "git", args, deadline)?)
+    let bytes = crate::process::git(root, args, |mut command| {
+        command.current_dir(root);
+        run(command, deadline)
+    })?;
+    String::from_utf8(bytes)
         .map(|s| s.trim().to_owned())
         .map_err(|_| Error::Failed("Git returned invalid UTF-8".into()))
 }

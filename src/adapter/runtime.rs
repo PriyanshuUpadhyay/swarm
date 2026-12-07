@@ -1,5 +1,14 @@
 // Adapter command execution, bounded reads, and shell argument handling.
 
+#![deny(
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::too_many_lines,
+    clippy::cognitive_complexity
+)]
+
 use super::Adapter;
 
 impl Adapter {
@@ -134,90 +143,40 @@ impl Adapter {
         vars: &[(&str, &str)],
         timeout: std::time::Duration,
     ) -> Result<String, Box<dyn std::error::Error>> {
-        use std::os::unix::process::CommandExt;
+        use crate::process::{Drain, Limit, Outcome, run};
         self.check_deadline()?;
-        let started = std::time::Instant::now();
+        let deadline = std::time::Instant::now() + timeout;
         let deadline = self
             .deadline
-            .map_or(started + timeout, |session| session.min(started + timeout));
-        // Its own process group, so the deadline can also stop a grandchild that holds stdout.
-        let mut child = self
-            .command(line, vars)
-            .stdout(std::process::Stdio::piped())
-            .stderr(if self.deadline.is_some() {
-                std::process::Stdio::piped()
-            } else {
-                std::process::Stdio::null()
-            })
-            .process_group(0)
-            .spawn()?;
-        let group = child.id() as i32;
-        let errors = child.stderr.take().map(|mut stderr| {
-            let (sender, receiver) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let mut text = String::new();
-                let _ = std::io::Read::read_to_string(&mut stderr, &mut text);
-                let _ = sender.send(text);
-            });
-            receiver
-        });
-        let mut stdout = child.stdout.take().expect("piped stdout");
-        // The read runs apart from the deadline: a child that exits while a grandchild keeps the
-        // pipe open would otherwise block read_to_end past it.
-        let (sender, output) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            let read = std::io::Read::read_to_end(&mut stdout, &mut bytes)
-                .map(|_| String::from_utf8_lossy(&bytes).into_owned());
-            let _ = sender.send(read);
-        });
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break Some(status),
-                Ok(None) if std::time::Instant::now() < deadline => {
-                    std::thread::sleep(std::time::Duration::from_millis(2));
-                }
-                _ => break None,
-            }
-        };
-        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-        let text = match status {
-            Some(status) if status.success() => match output.recv_timeout(remaining) {
-                Ok(read) => read.ok(),
-                Err(_) => {
-                    // Output is complete once the verb exits; stop what holds the pipe.
-                    crate::process::kill_group(group);
-                    output
-                        .recv_timeout(std::time::Duration::from_millis(100))
-                        .ok()
-                        .and_then(Result::ok)
-                }
+            .map_or(deadline, |session| session.min(deadline));
+        let result = run(
+            &mut self.command(line, vars),
+            None,
+            Limit {
+                stderr_cap: if self.deadline.is_some() {
+                    usize::MAX
+                } else {
+                    0
+                },
+                drain: Drain::AfterKill(std::time::Duration::from_millis(100)),
+                poll: std::time::Duration::from_millis(2),
+                ..Limit::until(deadline)
             },
-            _ => None,
-        };
-        crate::process::kill_group(group);
-        let _ = child.kill();
-        let _ = child.wait();
+        )?;
         self.check_deadline()?;
-        match status {
-            Some(status) if !status.success() => {
-                let detail = errors
-                    .and_then(|errors| {
-                        errors
-                            .recv_timeout(
-                                deadline.saturating_duration_since(std::time::Instant::now()),
-                            )
-                            .ok()
-                    })
-                    .unwrap_or_default();
+        match result {
+            Outcome::Exited { output, .. } if output.status.success() => {
+                Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+            }
+            Outcome::Exited { output, .. } => {
+                let detail = String::from_utf8(output.stderr).unwrap_or_default();
                 Err(format!("adapter command failed: {}", detail.trim()).into())
             }
-            None => Err(std::io::Error::new(
+            Outcome::TimedOut => Err(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
                 "adapter read timed out",
             )
             .into()),
-            _ => text.ok_or_else(|| "adapter output unavailable".into()),
         }
     }
 

@@ -3,7 +3,6 @@
 //! and answers in the CLI's own format. A guard that cannot decide blocks the call.
 
 use crate::providers::Provider;
-use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
 /// The hook events a rule may name. `swarm setup hooks` registers the runner for each of them.

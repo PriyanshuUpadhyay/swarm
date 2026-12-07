@@ -1,15 +1,20 @@
 //! Profile loading, revision checks, actions, and disk writes.
 
+#![deny(
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::too_many_lines,
+    clippy::cognitive_complexity
+)]
+
 use super::*;
 
 /// The first 12 hex digits of the SHA-256 of the bytes a listing was made from.
 pub fn revision(bytes: &[u8]) -> String {
     use sha2::Digest;
-    sha2::Sha256::digest(bytes)
-        .iter()
-        .take(6)
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    crate::short_hash(&sha2::Sha256::digest(bytes).into(), 6)
 }
 
 pub fn path() -> Result<PathBuf, String> {
@@ -50,13 +55,20 @@ fn loaded(path: &Path, bytes: Vec<u8>) -> Result<(Config, Vec<u8>), String> {
     Ok((config, bytes))
 }
 
-fn with_profile_lock<T>(
+pub(crate) fn update_revision<T>(
     path: &Path,
-    change: impl FnOnce() -> Result<T, String>,
-) -> Result<T, String> {
-    let parent = path.parent().ok_or("profiles path has no folder")?;
-    std::fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
-    crate::managed::with_lock(&path.with_extension("lock"), change)
+    expected: &str,
+    stale: &str,
+    read: impl FnOnce() -> Result<(String, T), String>,
+    write: impl FnOnce(T) -> Result<Option<Vec<u8>>, String>,
+) -> Result<String, String> {
+    crate::managed::with_lock(&path.with_extension("lock"), || {
+        let (current, value) = read()?;
+        if current != expected {
+            return Err(stale.into());
+        }
+        Ok(write(value)?.map_or(current, |bytes| revision(&bytes)))
+    })
 }
 
 pub fn listing() -> Result<Listing, String> {
@@ -114,11 +126,13 @@ pub(super) fn apply_action(config: &mut Config, action: ProfileAction<'_>) -> Re
         ProfileAction::Rename(from, to) => {
             config.profile(from)?;
             unused_name(to)?;
-            let profile = config
+            let Some(profile) = config
                 .profiles
                 .iter_mut()
                 .find(|profile| profile.name == from)
-                .unwrap();
+            else {
+                return Err(format!("profile '{from}' is not defined"));
+            };
             profile.name = to.into();
         }
         ProfileAction::Copy(from, to) => {
@@ -155,24 +169,34 @@ fn update(
 
 pub(super) fn update_at(
     path: &Path,
-    mut config: Config,
+    config: Config,
     bytes: &[u8],
     expected: &str,
     change: impl FnOnce(&mut Config) -> Result<(), String>,
 ) -> Result<String, String> {
-    with_profile_lock(path, || {
-        let on_disk = read(path)?;
-        if revision(bytes) != expected || on_disk.as_deref().unwrap_or(DEFAULT.as_bytes()) != bytes
-        {
-            return Err("profiles changed on disk; reload and try again".into());
-        }
-        change(&mut config)?;
-        let errors = validate(&config);
-        if !errors.is_empty() {
-            return Err(errors.join("\n"));
-        }
-        write(path, &config).map(|bytes| revision(&bytes))
-    })
+    const STALE: &str = "profiles changed on disk; reload and try again";
+    let parent = path.parent().ok_or("profiles path has no folder")?;
+    std::fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
+    update_revision(
+        path,
+        expected,
+        STALE,
+        || {
+            let on_disk = read(path)?;
+            if on_disk.as_deref().unwrap_or(DEFAULT.as_bytes()) != bytes {
+                return Err(STALE.into());
+            }
+            Ok((revision(bytes), config))
+        },
+        |mut config| {
+            change(&mut config)?;
+            let errors = validate(&config);
+            if !errors.is_empty() {
+                return Err(errors.join("\n"));
+            }
+            write(path, &config).map(Some)
+        },
+    )
 }
 
 /// Writes `config`: a timestamped backup beside an existing file, then an atomic rename onto the
@@ -194,13 +218,8 @@ pub(super) fn write(path: &Path, config: &Config) -> Result<Vec<u8>, String> {
         std::fs::create_dir_all(path.parent().ok_or("profiles path has no folder")?).map_err(at)?;
         path.to_path_buf()
     };
-    let temp = target.with_extension(format!("{}.tmp", std::process::id()));
-    std::fs::write(&temp, &text)
-        .and_then(|()| std::fs::rename(&temp, &target))
-        .map_err(|error| {
-            let _ = std::fs::remove_file(&temp);
-            format!("{}: {error}", target.display())
-        })?;
+    crate::paths::write_atomic(&target, &text)
+        .map_err(|error| format!("{}: {error}", target.display()))?;
     prune_backups(path);
     Ok(text.into_bytes())
 }

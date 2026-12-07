@@ -2,12 +2,7 @@
 
 use super::*;
 
-/// Writes `<path>.tmp` then renames it, so a reader never sees a partial file.
-pub fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(tmp, path)
-}
+pub use crate::paths::write_atomic;
 
 pub fn send_message(
     connection: &mut Connection,

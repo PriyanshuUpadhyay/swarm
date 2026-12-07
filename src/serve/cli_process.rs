@@ -112,13 +112,7 @@ pub(super) struct ActionProcessGroup(pub(super) Option<i32>);
 impl Drop for ActionProcessGroup {
     fn drop(&mut self) {
         if let Some(group) = self.0 {
-            unsafe extern "C" {
-                fn kill(pid: i32, signal: i32) -> i32;
-            }
-            // SAFETY: the child has its own process group; kill takes plain integers only.
-            unsafe {
-                kill(-group, 9);
-            }
+            swarm::process::kill_group(group);
         }
     }
 }

@@ -258,14 +258,9 @@ pub(super) fn spawn_ui(
     .into())
 }
 
-unsafe extern "C" {
-    fn kill(pid: i32, signal: i32) -> i32;
-}
-
 /// `swarm ui stop`: stop the recorded server only while it still answers with its token, so a pid
 /// that the system gave to another process since is never signalled.
 pub(super) fn stop_ui(record: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    const SIGTERM: i32 = 15;
     let Some((url, Some(pid), _)) = recorded(record).filter(|(url, ..)| answers(url)) else {
         let _ = std::fs::remove_file(record);
         if let Some(root) = record.parent() {
@@ -275,7 +270,7 @@ pub(super) fn stop_ui(record: &Path) -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     };
     // SAFETY: kill has no memory preconditions; a gone pid only returns an error.
-    if unsafe { kill(pid, SIGTERM) } != 0 {
+    if unsafe { libc::kill(pid, libc::SIGTERM) } != 0 {
         return Err(format!(
             "swarm ui: could not stop pid {pid}: {}",
             std::io::Error::last_os_error()
