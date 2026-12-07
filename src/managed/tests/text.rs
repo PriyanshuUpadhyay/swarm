@@ -43,7 +43,7 @@
         let edit = Edit {
             before: Some(true.into()),
             ..Edit::new(
-                Writer::Herdr,
+                Writer::HooksState,
                 &file,
                 Kind::TomlKey,
                 &["ui", "sound", "enabled"],

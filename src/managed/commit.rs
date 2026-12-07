@@ -100,7 +100,7 @@ fn commit(
                         remove_file(&plan.path, &plan.before)?
                     }
                     Plan::File(plan) => write_text(&plan.path, &plan.before, &plan.after)?,
-                    Plan::Link(plan) => write_link(plan)?,
+                    Plan::Link(plan) => remove_link(plan)?,
                 }
                 changed.push(plan.path().to_path_buf());
             }

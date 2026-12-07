@@ -1,4 +1,4 @@
-//! Skill link ownership, validation, and writes.
+//! Removal of skill links recorded by older versions.
 
 use super::*;
 
@@ -72,79 +72,6 @@ fn stored_link_target(
         .transpose()
 }
 
-impl LinkPlan {
-    /// Plan one skill link. A matching unrecorded link belongs to its existing owner.
-    pub fn create(
-        store: &rusqlite::Connection,
-        path: std::path::PathBuf,
-        target: std::path::PathBuf,
-    ) -> Result<Self, String> {
-        let target_text = target
-            .to_str()
-            .filter(|_| target.is_absolute())
-            .ok_or_else(|| "swarm: a skill link target must be an absolute UTF-8 path".to_string())?
-            .to_string();
-        let edit = Edit::new(
-            Writer::Skills,
-            &path,
-            Kind::Symlink,
-            &[],
-            target_text.clone().into(),
-        );
-        let recorded = recorded_link(store, &edit)?;
-        let mut plan = Self {
-            path,
-            before: LinkState::Absent,
-            after: LinkState::Link(target),
-            conflicts: Vec::new(),
-            edits: vec![edit],
-        };
-        let conflict = match link_leaf(&plan.path) {
-            Ok(LinkLeaf::Absent) => None,
-            Ok(LinkLeaf::Link(live))
-                if recorded
-                    .as_ref()
-                    .is_some_and(|target| target.as_os_str() == live.as_os_str()) =>
-            {
-                plan.before = LinkState::Link(live);
-                None
-            }
-            Ok(leaf) => {
-                let kind = if recorded.is_some() {
-                    ConflictKind::Changed
-                } else {
-                    ConflictKind::Taken
-                };
-                let found = match leaf {
-                    LinkLeaf::Link(target) => {
-                        plan.before = LinkState::Link(target.clone());
-                        format!("link -> {}", target.display())
-                    }
-                    LinkLeaf::Other(kind) => kind.into(),
-                    LinkLeaf::Absent => unreachable!(),
-                };
-                Some((kind, found))
-            }
-            Err(error) => Some((ConflictKind::Unreadable, error)),
-        };
-        if let Some((kind, found)) = conflict {
-            plan.after = plan.before.clone();
-            plan.conflicts.push(Conflict {
-                kind,
-                file: plan.path.display().to_string(),
-                entry: "the symlink".into(),
-                found,
-                wanted: format!("link -> {}", target_text),
-                fix: format!(
-                    "swarm leaves it; move or repair {} and check the plan again",
-                    plan.path.display()
-                ),
-            });
-        }
-        Ok(plan)
-    }
-}
-
 pub(super) fn validate_link(
     store: &rusqlite::Connection,
     plan: &LinkPlan,
@@ -176,29 +103,15 @@ pub(super) fn validate_link(
     } else {
         recorded
     };
-    let expected_record = match (&plan.before, &plan.after, off) {
-        (LinkState::Absent, LinkState::Link(after), false)
-            if after.as_os_str() == target.as_os_str() =>
-        {
-            None
-        }
-        (LinkState::Link(before), LinkState::Link(after), false)
-            if after.as_os_str() == target.as_os_str() =>
-        {
-            Some(before.as_path())
-        }
-        (LinkState::Link(before), LinkState::Absent, true)
-            if before.as_os_str() == target.as_os_str() =>
-        {
-            Some(target)
-        }
-        (LinkState::Absent, LinkState::Absent, true) => Some(target),
-        _ => return Err(invalid()),
-    };
-    if let Some(expected) = expected_record
-        && recorded
-            .as_ref()
-            .is_none_or(|stored| stored.as_os_str() != expected.as_os_str())
+    if !off
+        || plan.after != LinkState::Absent
+        || matches!(&plan.before, LinkState::Link(before) if before.as_os_str() != target.as_os_str())
+    {
+        return Err(invalid());
+    }
+    if recorded
+        .as_deref()
+        .is_none_or(|stored| stored.as_os_str() != target.as_os_str())
     {
         return Err(format!(
             "swarm: {} is not the recorded link; swarm leaves it",
@@ -229,36 +142,10 @@ fn validate_link_leaf(plan: &LinkPlan) -> Result<(), String> {
     }
 }
 
-pub(super) fn write_link(plan: &LinkPlan) -> Result<(), String> {
-    let fail = |error| format!("swarm: cannot write link {}: {error}", plan.path.display());
-    match &plan.after {
-        LinkState::Link(target) => {
-            let parent = plan
-                .path
-                .parent()
-                .ok_or_else(|| format!("swarm: {} has no parent", plan.path.display()))?;
-            std::fs::create_dir_all(parent).map_err(fail)?;
-            validate_link_leaf(plan)?;
-            if matches!(plan.before, LinkState::Absent) {
-                return std::os::unix::fs::symlink(target, &plan.path).map_err(fail);
-            }
-
-            let destination = &plan.edits[0].file;
-            let staged =
-                destination.with_file_name(format!(".swarm-link-{}", uuid::Uuid::now_v7()));
-            std::os::unix::fs::symlink(target, &staged).map_err(fail)?;
-            validate_link_leaf(plan)
-                .and_then(|()| std::fs::rename(&staged, destination).map_err(fail))
-                .inspect_err(|_| {
-                    let _ = std::fs::remove_file(&staged);
-                })
-        }
-
-        LinkState::Absent => {
-            validate_link_leaf(plan)?;
-            std::fs::remove_file(&plan.path).map_err(fail)
-        }
-    }
+pub(super) fn remove_link(plan: &LinkPlan) -> Result<(), String> {
+    validate_link_leaf(plan)?;
+    std::fs::remove_file(&plan.path)
+        .map_err(|error| format!("swarm: cannot remove link {}: {error}", plan.path.display()))
 }
 
 pub(super) fn link_removal(
@@ -307,26 +194,4 @@ pub(super) fn link_removal(
         });
     }
     Ok(plan)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn audit_regression_failed_link_update_keeps_the_old_target() {
-        let dir = std::env::temp_dir().join(format!("swarm-link-update-{}", uuid::Uuid::now_v7()));
-        std::fs::create_dir(&dir).unwrap();
-        let store = crate::store::open(&dir.join("store.db")).unwrap();
-        let link = dir.join("skill");
-        let old = dir.join("old");
-        let plan = LinkPlan::create(&store, link.clone(), old.clone()).unwrap();
-        apply(&store, &[plan.into()]).unwrap();
-        let too_long = dir.join("x".repeat(8192));
-        let plan = LinkPlan::create(&store, link.clone(), too_long).unwrap();
-        assert!(apply(&store, &[plan.into()]).is_err());
-        let target = std::fs::read_link(link);
-        std::fs::remove_dir_all(dir).unwrap();
-        assert_eq!(target.unwrap(), old);
-    }
 }
