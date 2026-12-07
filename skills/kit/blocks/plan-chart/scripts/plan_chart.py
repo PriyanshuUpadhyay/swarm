@@ -263,6 +263,7 @@ def main(argv):
         return
     if len(argv) != 1 or argv[0].startswith("-"):
         raise SystemExit(usage)
+
     plan = Path(argv[0])
     # Python, the page, and a terminal split lines and read controls in different ways, and a format character such
     # as a bidi override or a zero-width one shows text in another order or not at all; so plan.md keeps to visible
@@ -274,6 +275,7 @@ def main(argv):
     if (bad := next((i for i, c in enumerate(text) if c not in "\t\n\r" and unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp")), None)) is not None:
         line = text[:bad].count("\n") + 1
         raise SystemExit(f"plan.md has the control character U+{ord(text[bad]):04X} on line {line}; remove it")
+
     _, done, rows = read_plan(plan)
     if rows and rows[0][5] is None and not chat_preset(plan):
         raise SystemExit("the step table has no Writes column; add one (`none` for a step that writes only its run folder)")
@@ -285,15 +287,19 @@ def main(argv):
     if text.count(START) != text.count(END) or text.count(START) > 1 or START in text and text.index(END) < text.index(START):
         raise SystemExit(f"plan.md needs the chart markers {START} and {END} once each and in that order, or neither")
     body = text.split(START)[0] + text.split(END)[-1] if START in text else text
-    if not chat_preset(plan):  # a chat preset shows its chart in the reply, with no page to approve
+    # A chart with no Approve allows is from a kit before the page order: an approved plan that an amend charts again.
+    old = START in text and ALLOWS_START not in text
+    if not chat_preset(plan) and not old:  # a chat preset shows its chart in the reply, with no page to approve
         check_page(body)
     if research(plan):
         check_layout(body, rows, uses)
     elif preset_of(plan) == KIT / "skills" / "implement" / "SKILL.md":
         check_briefs(body, rows, uses, skip_optional=True)
+
     render(text, rows, ledger)  # its refusals, such as an unsafe html fence, come before plan.md is written
     put_chart(plan, mermaid(rows, uses))
-    put_allows(plan, allows(rows))
+    if not old:  # the owner approved that plan without the section
+        put_allows(plan, allows(rows))
     plan.with_suffix(".html").write_text(page(plan), encoding="utf-8")
     print(plan.with_suffix(".html"))
 

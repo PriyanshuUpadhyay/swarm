@@ -5,6 +5,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))  # python3 -I does not add it
 from test_plan_chart import PLAN, chart, ledger  # noqa: E402
+import block_resolver  # noqa: E402
+import plan_chart  # noqa: E402
 
 
 def test_a_parent_in_a_block_cell_names_the_step_and_the_parent():
@@ -56,6 +58,21 @@ def test_page_check_takes_a_loose_heading_and_an_html_picture():
     import plan_rules
     html = "```html\n" + "".join(f"<p>step{i} (x)</p>\n" for i in range(8)) + "```"
     plan_rules.check_page("## What changes\n\nBefore: a.\n\n## The work, drawn \r\n\n" + html + "\n")
+
+
+def test_the_page_check_skips_a_chat_preset_and_an_old_charted_plan():
+    """A plan equal to a `Stop: chat` preset, and a plan charted before Approve allows existed, pass with no page sections."""
+    table = "\n".join(l for l in (plan_chart.KIT / "skills/council/SKILL.md").read_text(encoding="utf-8")
+                      .split("## Preset\n", 1)[1].splitlines() if l.startswith("|")) + "\n"
+    used = block_resolver.resolve_blocks(None, {r[0]: r[3] for r in plan_chart.read_plan(None, table)[2]}, "default",
+                                         blocks_dir=plan_chart.KIT / "blocks", pack=False)
+    council = "# Plan: ask\n\nPreset: council\n\nDone when: a verdict.\n\n- a verdict\n\nEvidence:\n- the log\n\n" + table
+    out, _ = chart(council + ledger(sorted({b for v in used.values() for b in v})))
+    assert out.returncode == 0, out.stderr
+
+    old = PLAN.split("## What changes")[0] + f"{plan_chart.START}\n{plan_chart.END}\n\nDone when" + PLAN.split("\nDone when", 1)[1]
+    out, folder = chart(old)
+    assert out.returncode == 0 and "Approve allows" not in (folder / "plan.md").read_text(encoding="utf-8"), out.stderr
 
 
 if __name__ == "__main__":
