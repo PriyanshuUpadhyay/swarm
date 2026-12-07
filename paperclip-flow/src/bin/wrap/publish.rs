@@ -11,7 +11,7 @@ use super::{
     boundary::{Publish, Push},
     commands::{
         Failure, Gated, LOCK_FD, SIGNALLED, STEP, TOKEN_FD, describe_exit, release,
-        required_active_record, spawn_gated, stop_signalled, wait_recorded,
+        required_active_record, spawn_gated, stop_agent_step, stop_signalled, wait_recorded,
     },
     git::{self, FORK_REMOTE, REMOTE, RUN_REF_PREFIX, Use},
     text::hidden,
@@ -112,19 +112,25 @@ fn start_step(
     Ok(child)
 }
 
-/// Wait for a recorded step, then stop what it left in its group and reap it.
-fn finish_step(
-    child: Child,
+/// Wait for a recorded step of the agent user, then stop what it left in the run's box and reap
+/// it.
+fn finish_agent_step(
+    mut child: Child,
     path: &Path,
     record: &mut RunFile,
     deadline: Instant,
+    run: &Path,
 ) -> Result<Option<ExitStatus>, &'static str> {
     let status = wait_recorded(path, record, child.id() as i32, deadline);
-    end_step(child)?;
+    let stopped = stop_agent_step(&child, run);
+    let _ = child.kill();
+    let _ = child.wait();
+    stopped.map_err(|_| "the step's processes could not be stopped")?;
     status
 }
 
-/// Stop what a step left in its group, kill its leader if it still runs, and reap it.
+/// Stop what an owner step, the push, left in its group, kill its leader if it still runs, and
+/// reap it.
 fn end_step(mut child: Child) -> Result<(), &'static str> {
     let stopped = group::stop(&child);
     let _ = child.kill();
@@ -302,6 +308,7 @@ impl PushStart {
 
     fn gated<'a>(&'a self, push: &'a Push, out: Stdio, errors: Stdio) -> Gated<'a> {
         Gated {
+            as_agent: false,
             command: &self.command,
             env: &self.env,
             cwd: &push.work,
@@ -315,8 +322,6 @@ impl PushStart {
 
 /// The push and the publish lock that it holds.
 pub(super) struct PublishStep<'a> {
-    /// The agent's command, whose group stops before the publish steps.
-    pub(super) command: &'a Child,
     pub(super) plan: &'a Publish,
     pub(super) running: Option<Publisher>,
 }

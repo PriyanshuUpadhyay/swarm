@@ -129,6 +129,16 @@ fn owner_work_folder(owner: &Path, work: &Path) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// The owner's rustup and mise folders, as rustup and mise read them.
+pub(super) fn tool_folders(owner: &Path) -> (PathBuf, PathBuf) {
+    let rustup = setting(RUSTUP_HOME).unwrap_or_else(|| owner.join(".rustup"));
+    let mise = setting(MISE_DATA_DIR)
+        .or_else(|| setting(XDG_DATA_HOME).map(|data| data.join("mise")))
+        .unwrap_or_else(|| owner.join(".local/share/mise"));
+    let [rustup, mise] = [rustup, mise].map(|tool| fs::canonicalize(&tool).unwrap_or(tool));
+    (rustup, mise)
+}
+
 pub(super) fn places(start: &Start) -> Result<Places, Refusal> {
     let refuse = |cause| (NO_BOUNDARY, cause);
     if !Path::new(SANDBOX_EXEC).is_file() {
@@ -158,11 +168,7 @@ pub(super) fn places(start: &Start) -> Result<Places, Refusal> {
     // the owner's folders, read-only). The profile lets the agent read all of each one, so none may
     // hold the owner home or overlap the state; and none may lie in the work folder, where the agent
     // could plant a program that the owner's rustup or mise runs later.
-    let rustup = setting(RUSTUP_HOME).unwrap_or_else(|| owner.join(".rustup"));
-    let mise = setting(MISE_DATA_DIR)
-        .or_else(|| setting(XDG_DATA_HOME).map(|data| data.join("mise")))
-        .unwrap_or_else(|| owner.join(".local/share/mise"));
-    let [rustup, mise] = [rustup, mise].map(|tool| fs::canonicalize(&tool).unwrap_or(tool));
+    let (rustup, mise) = tool_folders(&owner);
 
     if [&rustup, &mise]
         .iter()

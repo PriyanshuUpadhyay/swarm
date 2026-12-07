@@ -48,6 +48,8 @@ pub mod cli {
     pub const KEYCHAIN: &str = "--keychain";
     pub const ROTATE: &str = "--rotate";
     pub const CHECK_CONFIG: &str = "--check-config";
+    /// flow-wrap's read-back of the agent user: one probe start through the sudoers rule.
+    pub const CHECK_AGENT_USER: &str = "--check-agent-user";
 
     /// The `DIR` of `PROGRAM --state-dir DIR`, the only form of a listener job, and whether the
     /// optional `flag` follows it. Help prints the usage and stops with success; any other form
@@ -290,6 +292,7 @@ pub mod scratch_git {
     }
 }
 
+pub mod agent_user;
 pub mod ask;
 mod flow_event;
 pub mod group;

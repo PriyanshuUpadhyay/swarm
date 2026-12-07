@@ -88,11 +88,22 @@ const REMOVE_PASSES: u32 = 3;
 /// ACL and gets owner rights first. The agent also sets the depth, so the walk holds one open
 /// folder at a time and keeps the rest of its path in memory. A missing folder is removed.
 pub fn remove_home(path: &Path) -> io::Result<()> {
+    remove(path, false)
+}
+
+/// Remove everything in a folder of the run folder, and keep the folder itself: the agent side's
+/// pass (agent_user::remove), which may not remove the folders that the owner made. A missing
+/// folder counts as empty.
+pub fn empty_folder(path: &Path) -> io::Result<()> {
+    remove(path, true)
+}
+
+fn remove(path: &Path, keep: bool) -> io::Result<()> {
     let path = CString::new(path.as_os_str().as_bytes())?;
 
     let mut passes = REMOVE_PASSES;
     loop {
-        match remove_pass(&path) {
+        match remove_pass(&path, keep) {
             Err(error) if error.raw_os_error() == Some(libc::ENOTEMPTY) && passes > 1 => {
                 passes -= 1
             }
@@ -114,7 +125,7 @@ struct Level {
 /// folder that it comes back to is read again.
 const BATCH: usize = 256;
 
-fn remove_pass(path: &CStr) -> io::Result<()> {
+fn remove_pass(path: &CStr, keep: bool) -> io::Result<()> {
     let mut dir = match open_dir(libc::AT_FDCWD, path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         top => top?,
@@ -161,6 +172,9 @@ fn remove_pass(path: &CStr) -> io::Result<()> {
     }
 
     drop(dir);
+    if keep {
+        return Ok(());
+    }
     // SAFETY: path is a NUL-terminated string.
     check(unsafe { libc::rmdir(path.as_ptr()) })
 }
@@ -194,8 +208,33 @@ fn remove_folder(dir: RawFd, name: &CStr) -> io::Result<()> {
 }
 
 /// Clear the file flags and the ACL of one entry and give it owner rights, all without following
-/// a link.
+/// a link. An entry of the other user (the owner's or the agent user's, Phase 1c) refuses this
+/// with EPERM and is left as it is: the folder's rights decide whether the unlink after it may
+/// remove it, and a real refusal shows there.
 fn unlock(dir: RawFd, name: &CStr) -> io::Result<()> {
+    match unlock_own(dir, name) {
+        Err(error) if error.raw_os_error() == Some(libc::EPERM) && others(dir, name)? => Ok(()),
+        unlocked => unlocked,
+    }
+}
+
+/// Whether another user owns the entry `name` of the open folder `dir`.
+fn others(dir: RawFd, name: &CStr) -> io::Result<bool> {
+    let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: name is a NUL-terminated string, and fstatat fills the whole stat on success.
+    check(unsafe {
+        libc::fstatat(
+            dir,
+            name.as_ptr(),
+            stat.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    })?;
+    // SAFETY: fstatat succeeded; geteuid has no arguments and changes nothing.
+    Ok(unsafe { stat.assume_init().st_uid != libc::geteuid() })
+}
+
+fn unlock_own(dir: RawFd, name: &CStr) -> io::Result<()> {
     let mut flags: u32 = 0;
     unless_replaced(set_attr(dir, name, libc::ATTR_CMN_FLAGS, &mut flags))?;
     unless_replaced(set_attr(

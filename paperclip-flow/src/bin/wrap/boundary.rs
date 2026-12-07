@@ -3,18 +3,19 @@
 //! Every check fails closed: a refusal starts nothing.
 
 use super::{
-    commands::Refusal,
+    commands::{Gated, Refusal, release, spawn_gated},
     git,
     login::{Login, LoginFile, TOKEN_ENV, claude_login, login_file},
-    places::{Places, places},
+    places::{Places, places, tool_folders},
     start_env::{
         BUNDLE_INHERITED, GH_TOKEN, GITHUB_TOKEN, HOME, MISE_DATA_DIR, NO_PROXIES, PROXIES,
-        PUSH_INHERITED, PublishEnv, RUSTUP_HOME, TMPDIR, gh_env, passed,
+        PUSH_INHERITED, PublishEnv, RUSTUP_HOME, TMPDIR, gh_env, passed, setting,
     },
 };
 // The profiles are built into flow-wrap and given to sandbox-exec as text, so the binary and
 // the profiles cannot differ. Each one is the shared base and its own part.
 use paperclip_flow::{
+    agent_user::{self, Rights},
     group,
     needs::NO_BOUNDARY,
     paperclip::{Client, adapter_env, loopback_origin},
@@ -31,7 +32,7 @@ use std::{
     io::{self, Write},
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
-    process::Command,
+    process::Stdio,
     time::{Duration, Instant},
 };
 
@@ -42,13 +43,11 @@ mod run_folder;
 pub(super) use push_plan::{Push, push_plan};
 pub(super) use run_folder::RunFolder;
 
-pub(super) const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
+pub(super) use paperclip_flow::agent_user::SANDBOX_EXEC;
 /// One read of a login outside the box: a Keychain item, or `gh auth token`.
 pub(super) const LOGIN_READ_TIMEOUT: Duration = Duration::from_secs(5);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const PROXY_TIMEOUT: Duration = Duration::from_secs(2);
-/// `/usr/bin/true` writes nothing; sandbox-exec writes one line when the profile fails.
-const MAX_PROBE_OUTPUT: u64 = 1024;
 
 /// The agents and their `--agent` names, in one list.
 macro_rules! agents {
@@ -155,6 +154,13 @@ fn private_dir(path: &Path) -> Result<PathBuf, Refusal> {
         .map_err(|_| (NO_BOUNDARY, "run folder could not be made"))
 }
 
+/// A folder of the run that the agent user may change all of, but not move (Decision 6).
+fn agent_dir(path: &Path) -> Result<PathBuf, Refusal> {
+    let dir = private_dir(path)?;
+    agent_user::grant(&dir, Rights::Full).map_err(|_| (NO_BOUNDARY, AGENT_USER_MISSING))?;
+    Ok(dir)
+}
+
 /// The proxy URL, and Paperclip's port, which the profile denies.
 fn proxy<'a>(start: &Start<'a>) -> Result<(&'a str, u16), Refusal> {
     let refuse = |cause| (NO_BOUNDARY, cause);
@@ -187,7 +193,9 @@ pub(super) fn check(start: Start) -> Result<Checked, Refusal> {
 
     let folder = RunFolder::make(&places.run)?;
     let deadline = Instant::now() + Duration::from_secs(start.limit_secs);
-    let copy = runfile::home_copy(folder.path());
+    // The copy is made empty with the agent user's rights first, so every file of the clone
+    // inherits them.
+    let copy = agent_dir(&runfile::home_copy(folder.path()))?;
     let copied =
         git::clone(&places.work, &copy, deadline).and_then(|()| git::head(&copy, deadline));
     let base = copied.map_err(|error| {
@@ -204,7 +212,7 @@ pub(super) fn check(start: Start) -> Result<Checked, Refusal> {
     };
 
     let paths = (proxy_url, &places);
-    probe(&agent_params(paths, paperclip, &login))?;
+    probe(&agent_params(paths, paperclip, &login), &copy)?;
     let identity = git::identity(&places.owner, &places.work);
 
     Ok(Checked {
@@ -309,8 +317,15 @@ impl Checked {
 /// run lock.
 pub(super) fn prepare(checked: Checked, command: &[OsString]) -> Result<Boundary, Refusal> {
     let places = &checked.places;
-    let home = private_dir(&places.home())?;
-    let tmp = private_dir(&places.tmp())?;
+    let home = agent_dir(&places.home())?;
+    let tmp = agent_dir(&places.tmp())?;
+    // git refuses a repo that another user owns, and the owner made the copy; the agent's git
+    // and the bundle step read this file through HOME.
+    runfile::new_file(&home.join(".gitconfig"))
+        .and_then(|mut config| {
+            writeln!(config, "[safe]\n\tdirectory = {}", places.copy().display())
+        })
+        .map_err(|_| (NO_BOUNDARY, "the agent's git settings could not be made"))?;
 
     let login = match &checked.login {
         Login::None => None,
@@ -321,8 +336,10 @@ pub(super) fn prepare(checked: Checked, command: &[OsString]) -> Result<Boundary
             content,
         } => {
             let folder = private_dir(&home.join(dir))?;
-            runfile::new_file(&login_copy(places, dir))
-                .and_then(|mut copy| copy.write_all(content))
+            let copy = login_copy(places, dir);
+            runfile::new_file(&copy)
+                .and_then(|mut file| file.write_all(content))
+                .and_then(|()| agent_user::grant(&copy, Rights::ReadOnly))
                 .map_err(|_| (NO_BOUNDARY, "login copy could not be made"))?;
             Some((*dir_env, folder.into_os_string()))
         }
@@ -421,23 +438,100 @@ fn sandboxed(profile: &str, params: Vec<OsString>) -> Vec<OsString> {
         .collect()
 }
 
-/// Start the agent's sandbox once with `/usr/bin/true`, before the gate, as the run will start
-/// it. It fails when flow-wrap itself runs in a sandbox, because Seatbelt cannot nest; a refusal
-/// here starts nothing and holds no tree slot. The publish profile shares the base, so a nested
-/// flow-wrap fails here before it.
-fn probe(params: &[OsString]) -> Result<(), Refusal> {
-    let start = sandboxed(PROFILE, params.to_vec());
-    let mut probe = Command::new(&start[0]);
-    probe.args(&start[1..]).arg("/usr/bin/true").env_clear();
+/// Start the agent's sandbox once with `/usr/bin/true` in `cwd`, before the gate, as the run will
+/// start it: as the agent user, through the sudoers rule and the gate. So each run start proves
+/// the user, the rule, the gate and the profile. It also fails when flow-wrap itself runs in a
+/// sandbox, because Seatbelt cannot nest; a refusal here starts nothing and holds no tree slot.
+/// The publish profile shares the base, so a nested flow-wrap fails here before it.
+fn probe(params: &[OsString], cwd: &Path) -> Result<(), Refusal> {
+    let mut start = sandboxed(PROFILE, params.to_vec());
+    start.push("/usr/bin/true".into());
+    // sudo exits 1 when the rule or the user is missing, and the agent side refuses with its own
+    // code; as the owner (the feature), neither runs.
+    let as_owner = cfg!(feature = "same-user-agent");
+    let refused = i32::from(agent_user::AGENT_REFUSED);
+    let user_refused = |code: Option<i32>| !as_owner && (code == Some(1) || code == Some(refused));
 
-    let cause =
-        match group::output_until(&mut probe, Instant::now() + PROBE_TIMEOUT, MAX_PROBE_OUTPUT) {
-            Ok((status, _)) if status.success() => return Ok(()),
-            Ok(_) => "sandbox cannot start; flow-wrap may itself run inside a sandbox",
-            Err(error) if error.kind() == io::ErrorKind::TimedOut => {
-                "sandbox start did not finish in time"
-            }
-            Err(_) => "sandbox-exec could not be run",
+    let spawned = spawn_gated(Gated {
+        as_agent: true,
+        command: &start,
+        env: &[],
+        cwd,
+        stdin: Stdio::null(),
+        stdout: Stdio::null(),
+        stderr: Stdio::null(),
+        fds: Vec::new(),
+    });
+    let Ok((mut child, mut gate)) = spawned else {
+        let cause = if as_owner {
+            "sandbox-exec could not be run"
+        } else {
+            AGENT_USER_MISSING
         };
+        return Err((NO_BOUNDARY, cause));
+    };
+    let released = release(&mut gate);
+    drop(gate);
+
+    let waited = group::wait(child.id() as i32, Instant::now() + PROBE_TIMEOUT);
+    if !matches!(waited, Ok(Some(_))) {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+
+    let cause = match waited {
+        Ok(Some(status)) if status.success() && released.is_ok() => return Ok(()),
+        Ok(Some(status)) if user_refused(status.code()) || !as_owner && released.is_err() => {
+            AGENT_USER_MISSING
+        }
+        Ok(Some(_)) => SANDBOX_NESTED,
+        Ok(None) => "sandbox start did not finish in time",
+        Err(_) => "sandbox-exec could not be run",
+    };
     Err((NO_BOUNDARY, cause))
+}
+
+const SANDBOX_NESTED: &str = "sandbox cannot start; flow-wrap may itself run inside a sandbox";
+const AGENT_USER_MISSING: &str = "agent user is not set up; run agent-user.sh install";
+
+/// `flow-wrap --check-agent-user`: the run start's probe, in a scratch run folder under `homes`
+/// that is removed in two passes after it, as a run's is.
+pub(super) fn check_agent_user(state: &Path) -> Result<(), &'static str> {
+    let owner = setting(HOME)
+        .and_then(|home| fs::canonicalize(home).ok())
+        .ok_or("owner home is unknown")?;
+    let state = fs::canonicalize(state).map_err(|_| "state folder is unavailable")?;
+    let run = runfile::home(&state, &format!("check-agent-user-{}", std::process::id()))
+        .map_err(|_| "scratch run ID is invalid")?;
+    let folder = RunFolder::make(&run).map_err(|(_, cause)| cause)?;
+    let run = folder.path();
+
+    let made = [
+        runfile::home_copy(run),
+        runfile::agent_home(run),
+        run.join("tmp"),
+    ]
+    .map(|dir| agent_dir(&dir).map_err(|(_, cause)| cause));
+    let [work, home, tmp] = made;
+    let (work, home, tmp) = (work?, home?, tmp?);
+    let (rustup, mise) = tool_folders(&owner);
+    let marker = runfile::box_marker(run);
+    let own = own(&AgentPlaces {
+        work: &work,
+        home: &home,
+        tmp: &tmp,
+        login: None,
+        marker: &marker,
+        // Any port: /usr/bin/true opens none.
+        proxy: 1,
+    });
+    let shared = base_params(&owner, &rustup, &mise, 2);
+    let params = define(
+        shared
+            .into_iter()
+            .chain(own)
+            .map(|(name, value)| (name.to_owned(), value))
+            .collect(),
+    );
+    probe(&params, &work).map_err(|(_, cause)| cause)
 }

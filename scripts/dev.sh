@@ -71,10 +71,13 @@ step() {
         clippy-serve) run "$1" $cargo_cmd clippy --all-targets --features serve -- -D warnings ;;
         test) run "$1" $cargo_cmd test ;;
         test-serve) run "$1" $cargo_cmd test --features serve -- --include-ignored ;;
+        # same-user-agent runs flow-wrap's agent side as the owner, with no sudo and no agent
+        # user (paperclip-flow/src/agent_user.rs); clippy also checks the build without it.
         test-flow) run "$1" sh -c '
             cargo fmt --manifest-path paperclip-flow/Cargo.toml --check &&
             "$@" clippy --manifest-path paperclip-flow/Cargo.toml --all-targets -- -D warnings &&
-            "$@" test --manifest-path paperclip-flow/Cargo.toml
+            "$@" clippy --manifest-path paperclip-flow/Cargo.toml --all-targets --features same-user-agent -- -D warnings &&
+            "$@" test --manifest-path paperclip-flow/Cargo.toml --features same-user-agent
         ' sh $cargo_cmd ;;
 
         kit) run "$1" sh scripts/kit-checks.sh ;;

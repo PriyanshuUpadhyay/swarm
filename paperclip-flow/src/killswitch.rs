@@ -1,5 +1,5 @@
 use crate::{
-    group, invalid, lock, needs,
+    agent_user, group, invalid, lock, needs,
     paperclip::{self, Client, Response, path_id},
     runfile::{self, Config, LockedRun, RunFile, StopFlag, field, unix_secs},
 };
@@ -155,7 +155,7 @@ pub fn stop_run(state: &Path, run_id: &str) -> Result<(), StopRunError> {
         state,
         run_id,
         || guard.claim_stop(state, run_id),
-        |claimed| stop_group(&run, claimed),
+        |claimed| stop_group(state, &run, claimed),
     )? {
         None => Err(StopRunError::NoOpenSourceClosure),
         Some(false) => Err(StopRunError::NotProved),
@@ -278,7 +278,7 @@ fn stop_groups(state: &Path) -> io::Result<(Vec<String>, Vec<String>)> {
                     let Some(run) = working_run(state, &guard)? else {
                         return Ok(None);
                     };
-                    let proved = stop_group(&run, guard.claim_stop(state, &run.run_id)?);
+                    let proved = stop_group(state, &run, guard.claim_stop(state, &run.run_id)?);
                     (run.run_id, proved)
                 };
 
@@ -330,13 +330,39 @@ fn working_run(state: &Path, guard: &LockedRun) -> io::Result<Option<RunFile>> {
     Ok(guard.verified_active(state)?.map(|(run, _)| run))
 }
 
-fn stop_group(run: &RunFile, already_claimed: bool) -> bool {
+/// Stop a run's processes: first every process of its box, as the agent user, because the owner
+/// cannot signal those; then its group, which is empty once sudo has seen its command end, or
+/// else holds a step of the owner's, such as the push.
+fn stop_group(state: &Path, run: &RunFile, already_claimed: bool) -> bool {
     if group::leader_changed(run.pgid, run.leader_start_unix_secs) {
         return false;
     }
 
-    group::stop_verified(run.pgid, &run.group_members).unwrap_or(false)
+    (sweep_box(state, &run.run_id) && group::is_empty(run.pgid))
+        || group::stop_verified(run.pgid, &run.group_members).unwrap_or(false)
         || (already_claimed && group::is_empty(run.pgid))
+}
+
+/// Stop the processes of a run's box through the agent side, and say whether none is left. A
+/// missing run folder has none; a sweep that fails leaves the group stop to prove the run
+/// stopped.
+pub fn sweep_box(state: &Path, run_id: &str) -> bool {
+    let Ok(home) = runfile::home(state, run_id) else {
+        return false;
+    };
+    if !home.exists() {
+        return true;
+    }
+    match agent_user::sweep(&home) {
+        Ok(()) => true,
+        Err(error) => {
+            eprintln!(
+                "flow: could not stop the processes of the box of run {run_id} ({})",
+                error.kind()
+            );
+            false
+        }
+    }
 }
 
 fn wait_for_settlement(path: &Path, deadline: Instant) -> io::Result<bool> {

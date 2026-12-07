@@ -5,6 +5,7 @@ use super::{
     publish::{self, Bundled, PublishStep, Publisher},
 };
 use paperclip_flow::{
+    agent_user::{self, GATE_FD, GATE_OPEN},
     group, runfile,
     runfile::{LockedRun, Outcome, RunFile, Settlement, field, unix_secs},
 };
@@ -26,16 +27,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) const EXEC_GATED: &str = "--exec-gated";
-const GATE_OPEN: u8 = b'1';
-// The fixed descriptor numbers that a gated step gets, in one place, because spawn_gated moves
-// each one in turn and two equal numbers would leave only the last: the gate, git's https
-// login for github.com (the push only), and `publish.lock`, so the lock outlives a flow-wrap
-// that dies (the push only).
-const GATE_FD: i32 = 3;
-pub(super) const TOKEN_FD: i32 = 4;
-pub(super) const LOCK_FD: i32 = 5;
-const CANNOT_EXECUTE: u8 = 127;
+#[path = "gated.rs"]
+mod gated;
+pub(super) use gated::{EXEC_GATED, Gated, LOCK_FD, TOKEN_FD, exec_gated, release, spawn_gated};
 pub(super) const STEP: Duration = Duration::from_millis(100);
 pub(super) const FLOW_STOPPED: &str = "Not started: flow is stopped";
 pub(super) const SIGNALLED: &str = "flow-wrap was told to stop (SIGTERM or SIGINT)";
@@ -68,19 +62,36 @@ pub(super) fn stop_signalled() -> bool {
     STOP_SIGNAL.load(Ordering::Relaxed)
 }
 
-/// Stop every process of the agent's box, also one that left the command's group (setsid). The
-/// group stop comes first; this finds the rest by their sandbox.
+/// How long a step of the agent user has for its normal stop after a TERM.
+const TERM_GRACE: Duration = Duration::from_secs(5);
+
+/// Stop every process of the agent's box, also one that left the command's group (setsid), as
+/// the agent user: the owner cannot signal its processes.
 pub(super) fn stop_box(plan: &Publish) -> io::Result<()> {
-    group::stop_boxed(&plan.run)
+    agent_user::sweep(&plan.run)
 }
 
-/// Stop the agent's group and, if it started, the push step's group, and reap both leaders. Both
-/// stops run before an error of either one returns.
+/// Stop a step that runs as the agent user, such as the agent's command or the bundle step, and
+/// do not reap it. The step's leader is sudo, the owner's child, which relays a TERM to its
+/// command; after TERM_GRACE the agent side kills what is left of the run's box.
+pub(super) fn stop_agent_step(child: &Child, run: &Path) -> io::Result<()> {
+    let pid = child.id() as i32;
+    if group::child_status(pid)?.is_none() {
+        // SAFETY: kill sends a signal to an integer PID; the unreaped child keeps its PID.
+        unsafe { libc::kill(pid, libc::SIGTERM) };
+        group::wait(pid, Instant::now() + TERM_GRACE)?;
+    }
+    agent_user::sweep(run)
+}
+
+/// Stop the agent's command and, if it started, the push step's group, and reap both leaders.
+/// Both stops run before an error of either one returns.
 pub(super) fn stop_and_reap(
     mut child: Child,
     publisher: Option<Publisher>,
+    run: &Path,
 ) -> io::Result<(ExitStatus, Option<ExitStatus>)> {
-    let command = group::stop(&child);
+    let command = stop_agent_step(&child, run);
     let publish = publisher.map(|mut publisher| {
         let stopped = group::stop(&publisher.child);
         let _ = publisher.child.kill();
@@ -88,6 +99,8 @@ pub(super) fn stop_and_reap(
     });
 
     command?;
+    // sudo ends once its command has; a sudo that still runs has nothing left to relay.
+    let _ = child.kill();
     Ok((child.wait()?, publish.transpose()?))
 }
 
@@ -137,17 +150,15 @@ pub(super) fn run_commands(
         return Err(format!("command: {}", result.command_result).into());
     }
 
-    // What the agent left running stops before any publish step: its group, and then each
-    // process of its box that left the group. The bundle step runs in the same box, so the sweep
-    // runs again after it. The take and the push run outside the box, so no process of the box is
-    // alive while the trusted clone takes its work or the push holds the login.
+    // What the agent left running stops before any publish step: each process of its box, as
+    // the agent user. The bundle step runs in the same box, so the sweep runs again after it. The
+    // take and the push run outside the box, so no process of the box is alive while the trusted
+    // clone takes its work or the push holds the login.
     let plan = publish.plan;
     let sweep = || {
         stop_box(plan)
             .map_err(|_| "the processes of the agent's box could not be stopped".to_owned())
     };
-    group::stop(publish.command)
-        .map_err(|_| "command: its other processes could not be stopped".to_owned())?;
     sweep()?;
     not_stopped()?;
 
@@ -346,132 +357,6 @@ pub(super) fn wait_recorded(
             return Ok(Some(status));
         }
     }
-}
-
-fn report_start_error(reason: &'static str, error: io::Error) -> &'static str {
-    eprintln!("{PROGRAM}: {reason} ({})", error.kind());
-    reason
-}
-
-/// A process that flow-wrap starts behind the gate, in a new session: the agent's command, the
-/// bundle step and the push. With no controlling terminal it cannot open the owner's terminal
-/// through /dev/tty, and its session leader leads its group, so the group stop reaches it.
-pub(super) struct Gated<'a> {
-    /// The command, with its `sandbox-exec` start.
-    pub(super) command: &'a [OsString],
-    /// Its whole environment.
-    pub(super) env: &'a [(OsString, OsString)],
-    pub(super) cwd: &'a Path,
-    pub(super) stdin: Stdio,
-    pub(super) stdout: Stdio,
-    pub(super) stderr: Stdio,
-    /// Descriptors that it gets at fixed numbers, as `(open descriptor, number)`.
-    pub(super) fds: Vec<(RawFd, RawFd)>,
-}
-
-/// The most descriptors that a gated process gets at fixed numbers, with the gate.
-const MAX_FDS: usize = 3;
-/// Above every fixed number, for the copies made before the moves; low, so a small descriptor
-/// limit still allows it.
-const FD_FLOOR: RawFd = 10;
-
-pub(super) fn spawn_gated(gated: Gated) -> Result<(Child, UnixStream), &'static str> {
-    let (gate, receiver) = UnixStream::pair().map_err(|error| {
-        report_start_error("command could not start: socket pair failed", error)
-    })?;
-    let program = env::current_exe().map_err(|error| {
-        report_start_error(
-            "command could not start: wrapper executable unavailable",
-            error,
-        )
-    })?;
-
-    let mut fds = [(-1, -1); MAX_FDS];
-    if gated.fds.len() >= MAX_FDS {
-        return Err("command could not start: too many descriptors");
-    }
-    fds[0] = (receiver.as_raw_fd(), GATE_FD);
-    fds[1..=gated.fds.len()].copy_from_slice(&gated.fds);
-
-    let mut child = Command::new(program);
-    child
-        .arg(EXEC_GATED)
-        .args(gated.command)
-        .current_dir(gated.cwd)
-        .env_clear()
-        .envs(gated.env.iter().map(|(name, value)| (name, value)))
-        .stdin(gated.stdin)
-        .stdout(gated.stdout)
-        .stderr(gated.stderr);
-
-    // SAFETY: the child only calls setsid, fcntl and dup2, which are async-signal-safe, on
-    // descriptors that are open through spawn, and touches no memory it allocates.
-    unsafe {
-        child.pre_exec(move || {
-            if libc::setsid() == -1 {
-                return Err(io::Error::last_os_error());
-            }
-
-            // Copy each descriptor above every fixed number first, so no move overwrites a
-            // descriptor that a later move reads. The copies close at exec.
-            let mut copies = [-1; MAX_FDS];
-            for (copy, (fd, _)) in copies.iter_mut().zip(fds) {
-                if fd >= 0 {
-                    *copy = libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, FD_FLOOR);
-                    if *copy == -1 {
-                        return Err(io::Error::last_os_error());
-                    }
-                }
-            }
-
-            for (copy, (_, number)) in copies.into_iter().zip(fds) {
-                if copy >= 0 && libc::dup2(copy, number) == -1 {
-                    return Err(io::Error::last_os_error());
-                }
-            }
-            Ok(())
-        })
-    };
-
-    let child = child
-        .spawn()
-        .map_err(|error| report_start_error("command could not start: spawn failed", error))?;
-    Ok((child, gate))
-}
-
-/// Let a gated process run its command.
-pub(super) fn release(gate: &mut impl Write) -> io::Result<()> {
-    gate.write_all(&[GATE_OPEN])
-}
-
-pub(super) fn exec_gated(command: Vec<OsString>) -> ExitCode {
-    let Some((program, args)) = command.split_first() else {
-        eprintln!("flow-wrap: gated command is missing");
-        return ExitCode::from(CANNOT_EXECUTE);
-    };
-
-    let mut ready = 0_u8;
-    // SAFETY: read accepts an invalid descriptor and the buffer holds one writable byte.
-    let count = unsafe { libc::read(GATE_FD, (&mut ready as *mut u8).cast(), 1) };
-    if count != 1 || ready != GATE_OPEN {
-        eprintln!("flow-wrap: command startup gate failed");
-        return ExitCode::from(CANNOT_EXECUTE);
-    }
-
-    // SAFETY: this internal child owns the startup descriptor and no longer needs it.
-    unsafe {
-        libc::close(GATE_FD);
-    }
-
-    let error = Command::new(program).args(args).exec();
-    match error.kind() {
-        io::ErrorKind::NotFound => eprintln!("flow-wrap: command not found"),
-        io::ErrorKind::PermissionDenied => {
-            eprintln!("flow-wrap: command is not executable or permission was denied");
-        }
-        kind => eprintln!("flow-wrap: could not execute command ({kind})"),
-    }
-    ExitCode::from(CANNOT_EXECUTE)
 }
 
 #[cfg(test)]

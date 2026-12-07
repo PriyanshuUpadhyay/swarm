@@ -14,6 +14,8 @@ mod owner_push;
 mod places;
 #[path = "wrap/publish.rs"]
 mod publish;
+#[path = "wrap/settle.rs"]
+mod settle;
 #[path = "wrap/start_env.rs"]
 mod start_env;
 #[path = "wrap/supervise.rs"]
@@ -31,12 +33,14 @@ use commands::{
     open_gate, spawn_gated, spawn_unless_stopped, stop_and_reap,
 };
 use paperclip_flow::{
+    agent_user,
     cli::{self, is_help},
     group, needs,
     paperclip::{BOARD_KEY_ENV, Client, adapter_env, admission_deadline, issue, path_id},
     runfile::{self, Config, LockedRun, Outcome, RunFile, RunInfo, Settlement, field, unix_secs},
 };
 use serde_json::{Value, json};
+use settle::{record_exists, record_refusal, refuse, write_need};
 use std::{
     env, fs, io,
     path::Path,
@@ -71,6 +75,12 @@ fn main() -> ExitCode {
         return exec_gated(args.collect());
     }
 
+    // The agent side, which sudo starts as the agent user with an environment of its own.
+    if args.peek().is_some_and(|arg| arg == agent_user::AS_AGENT) {
+        args.next();
+        return agent_user::agent_side(args.collect());
+    }
+
     let publish_env = match start_env::restart_with_own_env() {
         Ok(publish_env) => publish_env,
         Err(error) => {
@@ -89,7 +99,24 @@ fn main() -> ExitCode {
         return owner_push::owner_push(approve, args, &publish_env);
     }
 
-    let Some(args) = parse(args) else {
+    let args: Vec<_> = args.collect();
+    if let [flag, state, check] = args.as_slice()
+        && flag == cli::STATE_DIR
+        && check == cli::CHECK_AGENT_USER
+    {
+        return match boundary::check_agent_user(Path::new(state)) {
+            Ok(()) => {
+                println!("agent user: ok");
+                ExitCode::SUCCESS
+            }
+            Err(cause) => {
+                println!("agent user: {cause}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
+    let Some(args) = parse(args.into_iter()) else {
         eprintln!("{}", usage());
         return ExitCode::from(2);
     };
@@ -250,151 +277,6 @@ impl Run {
             group_members,
         })
     }
-
-    fn write_paperclip(&self, state: &Path, result: &Settlement) -> Option<&'static str> {
-        let (status, patch) = if result.outcome == Outcome::Done {
-            (
-                issue::DONE,
-                self.api.set_status(&self.issue_id, issue::DONE),
-            )
-        } else {
-            (
-                issue::BLOCKED,
-                self.api
-                    .block(&self.issue_id, &self.agent_id, &result.cause),
-            )
-        };
-
-        let patched = patch.is_ok();
-        let commented = self.api.comment(&self.issue_id, &result.cause).is_ok();
-
-        let failure = match (patched, commented) {
-            (false, false) => "Paperclip status and comment requests failed",
-            (false, true) => "Paperclip status request failed",
-            (true, false) => "Paperclip comment request failed",
-            (true, true) => return Some(status),
-        };
-
-        write_need(state, &self.info, "api_failed", failure, result);
-        None
-    }
-
-    fn report_store_failure(&self, state: &Path, result: Settlement) {
-        self.write_paperclip(state, &result);
-        write_need(state, &self.info, "failed", &result.cause, &result);
-    }
-
-    fn finish(
-        &self,
-        state: &Path,
-        guard: LockedRun,
-        mut record: Value,
-        result: Settlement,
-        cleaned: bool,
-        entry_kind: Option<&str>,
-    ) -> io::Result<bool> {
-        record[field::SETTLED] = result.to_json();
-        let stored = if cleaned {
-            guard.move_to_settled(&record)
-        } else {
-            guard.write_active(&record)
-        };
-        drop(guard);
-
-        let status = if stored.is_ok() {
-            self.write_paperclip(state, &result)
-        } else {
-            let mut failure = Settlement::new(Outcome::Blocked, STORE_FAILED);
-            failure.command_result.clone_from(&result.command_result);
-            failure.exit_code = result.exit_code;
-            self.report_store_failure(state, failure);
-            None
-        };
-
-        if !cleaned {
-            write_need(
-                state,
-                &self.info,
-                needs::PROCESSES_MAY_REMAIN,
-                GROUP_NOT_STOPPED,
-                &result,
-            );
-        }
-        stored?;
-
-        let kind = entry_kind.or(match result.outcome {
-            Outcome::Blocked => Some("failed"),
-            Outcome::Stopped | Outcome::NotStarted => Some(result.outcome.as_str()),
-            Outcome::Done => None,
-        });
-        if let Some(kind) = kind {
-            write_need(state, &self.info, kind, &result.cause, &result);
-        }
-
-        if let Some(status) = status {
-            let guard = LockedRun::acquire(runfile::path(state, &self.info.run_id)?)?;
-            if let Some(mut settled) = guard.settled()? {
-                settled[field::SETTLED][field::PAPERCLIP_STATUS] = json!(status);
-                guard.write_settled(&settled)?;
-            } else if let Some(mut active) = guard.active()? {
-                active[field::SETTLED][field::PAPERCLIP_STATUS] = json!(status);
-                guard.write_active(&active)?;
-            }
-        }
-
-        Ok(cleaned && status.is_some() && result.outcome == Outcome::Done)
-    }
-}
-
-fn write_need(state: &Path, info: &RunInfo, kind: &str, cause: &str, result: &Settlement) {
-    let entry = needs::settlement_entry(
-        (
-            info.issue_id.as_deref().unwrap_or_default(),
-            &info.run_id,
-            info.issue_key.as_deref(),
-        ),
-        kind,
-        cause,
-        result,
-    );
-    let _ = needs::append_or_report(PROGRAM, state, entry);
-}
-
-fn record_exists(guard: &LockedRun) -> io::Result<bool> {
-    Ok(guard.settled()?.is_some() || guard.active()?.is_some())
-}
-
-fn refuse(state: &Path, info: &RunInfo, kind: &str, cause: &str) -> io::Result<Option<Run>> {
-    let locked = fs::create_dir_all(runfile::dir(state))
-        .and_then(|()| LockedRun::acquire(runfile::path(state, &info.run_id)?));
-    record_refusal(state, info, kind, cause, locked).map(|()| None)
-}
-
-fn record_refusal(
-    state: &Path,
-    info: &RunInfo,
-    kind: &str,
-    cause: &str,
-    locked: io::Result<LockedRun>,
-) -> io::Result<()> {
-    let result = Settlement::new(Outcome::NotStarted, cause);
-    let stored = locked.and_then(|locked| {
-        if record_exists(&locked)? {
-            return Ok(false);
-        }
-
-        let mut record = info.record(None);
-        record[field::SETTLED] = result.to_json();
-        locked.write_settled(&record)?;
-        Ok(true)
-    });
-
-    if matches!(stored, Ok(false)) {
-        return Err(io::Error::other(RUN_ALREADY_RECORDED));
-    }
-    write_need(state, info, kind, cause, &result);
-    eprintln!("flow-wrap: {cause}");
-    stored.map(|_| ())
 }
 
 fn run(args: Args, publish_env: &start_env::PublishEnv) -> io::Result<bool> {
@@ -500,6 +382,7 @@ fn run(args: Args, publish_env: &start_env::PublishEnv) -> io::Result<bool> {
         let gated = boundary::prepare(checked, &args.command).map_err(StartError::Refused)?;
 
         let (child, gate) = spawn_gated(Gated {
+            as_agent: true,
             command: &gated.command,
             env: &gated.env,
             cwd: &gated.publish.copy,
@@ -524,7 +407,7 @@ fn run(args: Args, publish_env: &start_env::PublishEnv) -> io::Result<bool> {
         Ok(identity) => identity,
         Err(cause) => {
             drop(gate);
-            let cleaned = stop_and_reap(child, None).is_ok();
+            let cleaned = stop_and_reap(child, None, &publish.run).is_ok();
             drop(tree_lock);
             let finished = failed_start(guard, cause);
 
@@ -555,7 +438,7 @@ fn run(args: Args, publish_env: &start_env::PublishEnv) -> io::Result<bool> {
     drop(gate);
 
     if let Err(result) = launch {
-        let cleaned = stop_and_reap(child, None).is_ok();
+        let cleaned = stop_and_reap(child, None, &publish.run).is_ok();
         if cleaned {
             record = run.info.record(None);
         } else {

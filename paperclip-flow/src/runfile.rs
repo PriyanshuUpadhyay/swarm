@@ -17,7 +17,8 @@ mod tree;
 pub(crate) use config::invalid_config;
 pub use config::{ASK_FIRST_DEADLINE_SECS, Config, DEFAULT_ASK_FIRST_DEADLINE_SECS, InvalidConfig};
 pub use home::{
-    agent_home, box_marker, home, home_copy, home_is_held, homes, make_home, new_file, remove_home,
+    agent_home, box_marker, empty_folder, home, home_copy, home_is_held, homes, make_home,
+    new_file, remove_home,
 };
 pub(crate) use time::iso_unix_secs;
 pub use time::unix_secs;

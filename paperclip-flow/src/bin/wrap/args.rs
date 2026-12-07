@@ -2,7 +2,7 @@
 
 use super::boundary::{self, Agent};
 use paperclip_flow::cli::{
-    AGENT, COMMAND_START, PUSH_APPROVED, PUSH_REFUSED, STATE_DIR, TIME_LIMIT_SECS,
+    AGENT, CHECK_AGENT_USER, COMMAND_START, PUSH_APPROVED, PUSH_REFUSED, STATE_DIR, TIME_LIMIT_SECS,
 };
 use std::{ffi::OsString, path::PathBuf};
 
@@ -13,13 +13,14 @@ pub(super) struct Args {
     pub(super) command: Vec<OsString>,
 }
 
-/// Both forms: a run, and the owner's answer to a push that a run held back, which
-/// flow-watchdog's approve-push and refuse-push run.
+/// Every form: a run; the owner's answer to a push that a run held back, which flow-watchdog's
+/// approve-push and refuse-push run; and the read-back of the agent user.
 pub(super) fn usage() -> String {
     let agents = boundary::AGENTS.map(Agent::name);
     format!(
         "usage: flow-wrap {STATE_DIR} DIR {TIME_LIMIT_SECS} N [{AGENT} {}] {COMMAND_START} CMD [ARGS...]
-       flow-wrap <{PUSH_APPROVED} | {PUSH_REFUSED}> {STATE_DIR} DIR RUN_ID",
+       flow-wrap <{PUSH_APPROVED} | {PUSH_REFUSED}> {STATE_DIR} DIR RUN_ID
+       flow-wrap {STATE_DIR} DIR {CHECK_AGENT_USER}",
         agents.join("|")
     )
 }

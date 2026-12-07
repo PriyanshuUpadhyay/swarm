@@ -76,6 +76,7 @@ pub(crate) fn bundle(
     command.push(git::program().into());
 
     let gated = Gated {
+        as_agent: true,
         command: &command,
         env: &plan.bundle_env,
         cwd: &plan.copy,
@@ -95,7 +96,7 @@ pub(crate) fn bundle(
     )
     .map_err(fail)?;
 
-    let status = finish_step(child, path, record, deadline)
+    let status = finish_agent_step(child, path, record, deadline, &plan.run)
         .map_err(fail)?
         .ok_or_else(|| fail("hit the time limit"))?;
 

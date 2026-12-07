@@ -24,7 +24,6 @@ pub(super) fn supervise(
     let state = &args.state;
     let mut result = Settlement::new(Outcome::Done, "command and push completed");
     let mut publisher = PublishStep {
-        command: &child,
         plan: publish,
         running: None,
     };
@@ -55,7 +54,7 @@ pub(super) fn supervise(
 
     // A process of the agent's box that left its group outlives no run: also one that fails or
     // stops before the publish steps, and also when a group stop failed.
-    let reaped = stop_and_reap(child, running);
+    let reaped = stop_and_reap(child, running, &publish.run);
     let swept = stop_box(publish);
     let reaped = swept.and(reaped);
     let guard = guard?;
