@@ -48,11 +48,5 @@ pub fn git_hub(dir: &Path, initial_file: &str, contents: &str) -> PathBuf {
     checked(fs::write(main.join(initial_file), contents));
     git(&main, &["add", initial_file]);
     git(&main, &["commit", "-qm", "initial"]);
-    git(dir, &["clone", "-q", "--bare", ".bare", "origin.git"]);
-    let origin = dir.join("origin.git");
-    let path = checked(origin.to_str().ok_or(&origin));
-    git(&main, &["remote", "add", "origin", path]);
-    git(&main, &["fetch", "-q", "origin"]);
-    git(&main, &["remote", "set-head", "origin", "main"]);
     main
 }

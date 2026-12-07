@@ -396,9 +396,6 @@
     "@typescript-eslint/no-unsafe-type-assertion": {
       "count": 1
     },
-    "@typescript-eslint/require-await": {
-      "count": 3
-    },
     "@typescript-eslint/unbound-method": {
       "count": 1
     },

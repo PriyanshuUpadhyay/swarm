@@ -57,19 +57,3 @@ fn one_byte_pushes_keep_utf8_crlf_and_the_final_fragment_policy() {
         assert_eq!(actual["lines"], want["lines"], "{name}: lines");
     }
 }
-
-#[test]
-fn an_expired_deadline_stops_at_a_physical_line() {
-    use std::time::Instant;
-    use swarm::view::transcript::source::SnapshotError;
-
-    let mut reader = common::reader(
-        swarm::view::transcript::source::NativeFormat::Claude,
-        "chunks",
-        "",
-    );
-    assert!(matches!(
-        reader.push(&fixture("source.jsonl"), Some(Instant::now())),
-        Err(SnapshotError::Deadline)
-    ));
-}

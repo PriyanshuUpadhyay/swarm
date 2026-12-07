@@ -3,7 +3,7 @@
 # Usage: scripts/size.sh
 # A branch point is one `if`, match arm (`=>`), `&&`, `||`, `?` exit or `return` in Rust, and one
 # `if`, `case`, `?:`, `&&`, `||` or `??` in TypeScript. Test code is counted on its own: Rust files
-# named *test*.rs or under a tests/ folder, and TypeScript *.test.ts files and web/e2e.
+# named *test*.rs or under a tests/ folder, and TypeScript *.test.ts files.
 # Inline #[cfg(test)] modules count as code.
 set -eu
 root=$(git -C "$(dirname "$0")/.." rev-parse --show-toplevel)
@@ -43,7 +43,7 @@ set -- $(fd -e ts -e tsx . "$root/web/src" -E vendor -E '*.test.ts' -E '*.test.t
 row "web/src" "$1" "$2"
 set -- $( (rust_test "$root/src"; fd -e rs . "$root/tests") | measure "$rust_branch")
 row "rust tests" "$1" "$2"
-set -- $( (fd -e ts -e tsx '\.test\.tsx?$' "$root/web/src"; fd -e ts . "$root/web/e2e") | measure "$ts_branch")
+set -- $( fd -e ts -e tsx '\.test\.tsx?$' "$root/web/src" | measure "$ts_branch")
 row "web tests" "$1" "$2"
 if [ -d "$root/paperclip-flow" ]; then
     set -- $(fd -e rs . "$root/paperclip-flow" | measure "$rust_branch")
