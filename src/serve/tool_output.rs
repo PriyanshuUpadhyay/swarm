@@ -138,51 +138,48 @@ pub(super) async fn tool_output(
     }
     let component = component.to_owned();
     let log = resolve_log(&app.root, &query.session, &query.agent)?;
-    let events = transcript_read(
-        ReadDeadline(Instant::now() + TRANSCRIPT_BUDGET),
-        move |work| {
-            use std::io::{BufRead, Seek, SeekFrom};
-            let (mut file, format) = open_transcript(&log)?;
-            if offset > 0 {
-                file.seek(SeekFrom::Start(offset - 1))
-                    .map_err(|_| error(StatusCode::NOT_FOUND, "unknown tool output"))?;
-                let mut newline = [0];
-                file.read_exact(&mut newline)
-                    .map_err(|_| error(StatusCode::NOT_FOUND, "unknown tool output"))?;
-                if newline != *b"\n" {
-                    return Err(error(StatusCode::NOT_FOUND, "unknown tool output"));
-                }
-            }
-            let mut reader = std::io::BufReader::new(file);
-            let mut line = String::new();
-            reader
-                .read_line(&mut line)
+    let events = transcript_read(Instant::now() + TRANSCRIPT_BUDGET, move |deadline| {
+        use std::io::{BufRead, Seek, SeekFrom};
+        let (mut file, format) = open_transcript(&log)?;
+        if offset > 0 {
+            file.seek(SeekFrom::Start(offset - 1))
                 .map_err(|_| error(StatusCode::NOT_FOUND, "unknown tool output"))?;
-            if line.is_empty() {
+            let mut newline = [0];
+            file.read_exact(&mut newline)
+                .map_err(|_| error(StatusCode::NOT_FOUND, "unknown tool output"))?;
+            if newline != *b"\n" {
                 return Err(error(StatusCode::NOT_FOUND, "unknown tool output"));
             }
-            let mut snapshot = SnapshotReader::with_open_path(
-                SourceMeta {
-                    source_id: String::new(),
-                },
-                offset,
-                EndPolicy::SnapshotEof,
-                format,
-                &log.path.to_string_lossy(),
-            );
-            snapshot
-                .push(line.as_bytes(), work)
-                .map_err(|_| invalid_transcript())?;
-            snapshot
-                .finish_native(work)
-                .map_err(|_| invalid_transcript())?
-                .lines
-                .into_iter()
-                .next()
-                .map(|line| line.events)
-                .ok_or_else(invalid_transcript)
-        },
-    )
+        }
+        let mut reader = std::io::BufReader::new(file);
+        let mut line = String::new();
+        reader
+            .read_line(&mut line)
+            .map_err(|_| error(StatusCode::NOT_FOUND, "unknown tool output"))?;
+        if line.is_empty() {
+            return Err(error(StatusCode::NOT_FOUND, "unknown tool output"));
+        }
+        let mut snapshot = SnapshotReader::with_open_path(
+            SourceMeta {
+                source_id: String::new(),
+            },
+            offset,
+            EndPolicy::SnapshotEof,
+            format,
+            &log.path.to_string_lossy(),
+        );
+        snapshot
+            .push(line.as_bytes(), Some(deadline))
+            .map_err(|_| invalid_transcript())?;
+        snapshot
+            .finish_native(Some(deadline))
+            .map_err(|_| invalid_transcript())?
+            .lines
+            .into_iter()
+            .next()
+            .map(|line| line.events)
+            .ok_or_else(invalid_transcript)
+    })
     .await?;
     let text = tokio::task::spawn_blocking(move || {
         let event = events

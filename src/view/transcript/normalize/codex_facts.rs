@@ -9,7 +9,7 @@
 use super::super::CONTEXT_COMPACTED;
 use super::codex_questions::{self, QuestionOutput};
 use super::native_json::{Fields, object};
-use super::{Event, Meta, NormalizedEvent, SnapshotError, ToolCall, Usage, Work};
+use super::{Event, Meta, NormalizedEvent, ToolCall, Usage};
 use serde_json::Value;
 
 #[derive(Debug)]
@@ -106,8 +106,7 @@ impl Fact<'_> {
     }
 }
 
-pub(super) fn parse<'a>(line: &'a [u8], work: &mut dyn Work) -> Result<Fact<'a>, SnapshotError> {
-    work.check()?;
+pub(super) fn parse<'a>(line: &'a [u8]) -> Fact<'a> {
     let mut fact = Fact {
         raw: line,
         meta: None,
@@ -118,7 +117,7 @@ pub(super) fn parse<'a>(line: &'a [u8], work: &mut dyn Work) -> Result<Fact<'a>,
     let raw = serde_json::from_slice::<Value>(line).ok();
     let Some(record) = raw.as_ref().and_then(object) else {
         fact.push_unknown();
-        return Ok(fact);
+        return fact;
     };
 
     let record_type = record.text("type");
@@ -149,12 +148,12 @@ pub(super) fn parse<'a>(line: &'a [u8], work: &mut dyn Work) -> Result<Fact<'a>,
             | "realtime_item"
     ) {
         fact.push_ignored(&record_type);
-        return Ok(fact);
+        return fact;
     }
 
     let Some(payload) = payload else {
         fact.push_unknown();
-        return Ok(fact);
+        return fact;
     };
     let kind = payload.text("type");
     fact.source_kind = format!("{record_type}/{kind}");
@@ -173,7 +172,7 @@ pub(super) fn parse<'a>(line: &'a [u8], work: &mut dyn Work) -> Result<Fact<'a>,
             }
         }
 
-        "event_msg" => event_message(&mut fact, payload, &kind, work)?,
+        "event_msg" => event_message(&mut fact, payload, &kind),
         "compacted" => fact.push(Event::SystemMessage {
             kind: "compaction".into(),
             text: payload.text("message"),
@@ -183,8 +182,8 @@ pub(super) fn parse<'a>(line: &'a [u8], work: &mut dyn Work) -> Result<Fact<'a>,
             "ghost_snapshot" | "additional_tools" | "configuration_update" => {
                 fact.push_ignored(&kind)
             }
-            "message" => message(&mut fact, payload, work)?,
-            "reasoning" => reasoning(&mut fact, payload, work)?,
+            "message" => message(&mut fact, payload),
+            "reasoning" => reasoning(&mut fact, payload),
             "image_generation_call" => image_generation(&mut fact, payload, "id"),
             "compaction" | "compaction_summary" | "context_compaction" => {
                 let start = fact.actions.len();
@@ -194,7 +193,6 @@ pub(super) fn parse<'a>(line: &'a [u8], work: &mut dyn Work) -> Result<Fact<'a>,
 
             "agent_message" => {
                 for raw in payload.array("content").unwrap_or_default() {
-                    work.check()?;
                     if let Some(part) = object(raw)
                         && part.text("type") == "input_text"
                     {
@@ -208,7 +206,7 @@ pub(super) fn parse<'a>(line: &'a [u8], work: &mut dyn Work) -> Result<Fact<'a>,
                 }
             }
             _ => {
-                if !super::codex_tools::append(&mut fact, payload, &kind, work)? {
+                if !super::codex_tools::append(&mut fact, payload, &kind) {
                     fact.push_unknown();
                 }
             }
@@ -216,15 +214,10 @@ pub(super) fn parse<'a>(line: &'a [u8], work: &mut dyn Work) -> Result<Fact<'a>,
         _ => fact.push_unknown(),
     }
 
-    Ok(fact)
+    fact
 }
 
-fn event_message(
-    fact: &mut Fact<'_>,
-    payload: &Value,
-    kind: &str,
-    work: &mut dyn Work,
-) -> Result<(), SnapshotError> {
+fn event_message(fact: &mut Fact<'_>, payload: &Value, kind: &str) {
     match kind {
         "agent_reasoning" => fact.push(Event::AgentThoughtChunk {
             text: payload.text("text"),
@@ -269,7 +262,7 @@ fn event_message(
                     cost_usd: None,
                     cost_completeness: "unknown".into(),
                 }));
-                return Ok(());
+                return;
             }
             fact.push_ignored("event_msg/token_count");
         }
@@ -284,8 +277,8 @@ fn event_message(
             );
         }
 
-        "item_completed" => super::codex_items::append(fact, payload, work)?,
-        "patch_apply_end" => super::codex_changes::append(fact, payload, "call_id", work)?,
+        "item_completed" => super::codex_items::append(fact, payload),
+        "patch_apply_end" => super::codex_changes::append(fact, payload, "call_id"),
         "sub_agent_activity" => subagent_activity(fact, payload),
         "image_generation_end" => {
             let start = fact.actions.len();
@@ -315,8 +308,6 @@ fn event_message(
         | "thread_goal_updated" => fact.push_ignored(&format!("event_msg/{kind}")),
         _ => fact.push_unknown(),
     }
-
-    Ok(())
 }
 
 /// Marks a call that Codex draws in an "Explored" group, from Codex's own `parsed_cmd`.
@@ -357,11 +348,11 @@ pub(super) fn image_generation(fact: &mut Fact<'_>, payload: &Value, id_field: &
     });
 }
 
-fn message(fact: &mut Fact<'_>, payload: &Value, work: &mut dyn Work) -> Result<(), SnapshotError> {
+fn message(fact: &mut Fact<'_>, payload: &Value) {
     let role = payload.text("role");
     if role == "system" {
         fact.push_ignored("response_item/message/system");
-        return Ok(());
+        return;
     }
 
     let Some(content) = payload
@@ -369,13 +360,12 @@ fn message(fact: &mut Fact<'_>, payload: &Value, work: &mut dyn Work) -> Result<
         .filter(|_| matches!(role.as_str(), "user" | "assistant" | "developer"))
     else {
         fact.push_unknown();
-        return Ok(());
+        return;
     };
 
     let is_context = role == "developer";
     let mut has_unknown = false;
     for raw in content {
-        work.check()?;
         let part = object(raw);
         if let Some(part) = &part
             && part.text("type") == "input_image"
@@ -420,7 +410,7 @@ fn message(fact: &mut Fact<'_>, payload: &Value, work: &mut dyn Work) -> Result<
                 text,
             });
         } else if role == "user" {
-            user_text(fact, &text, work)?;
+            user_text(fact, &text);
         } else {
             fact.push(Event::AgentMessageChunk { text });
         }
@@ -429,22 +419,17 @@ fn message(fact: &mut Fact<'_>, payload: &Value, work: &mut dyn Work) -> Result<
     if fact.actions.is_empty() {
         fact.push_unknown();
     }
-    Ok(())
 }
 
-pub(super) fn user_text(
-    fact: &mut Fact<'_>,
-    text: &str,
-    work: &mut dyn Work,
-) -> Result<(), SnapshotError> {
+pub(super) fn user_text(fact: &mut Fact<'_>, text: &str) {
     let trimmed = text.trim_start_matches([' ', '\t', '\r', '\n']);
 
-    if let Some((call_id, answers)) = codex_questions::reply(trimmed, work)? {
+    if let Some((call_id, answers)) = codex_questions::reply(trimmed) {
         fact.push(Event::ElicitationResult {
             tool_call_id: call_id,
             answers,
         });
-        return Ok(());
+        return;
     }
 
     if trimmed.starts_with("<hook_prompt ") || trimmed.starts_with("<hook_prompt>") {
@@ -456,7 +441,7 @@ pub(super) fn user_text(
             kind: "hook_prompt".into(),
             text: text.into(),
         });
-        return Ok(());
+        return;
     }
 
     let context = [
@@ -487,28 +472,20 @@ pub(super) fn user_text(
     } else {
         fact.push(Event::UserMessageChunk { text: text.into() });
     }
-
-    Ok(())
 }
 
-fn reasoning(
-    fact: &mut Fact<'_>,
-    payload: &Value,
-    work: &mut dyn Work,
-) -> Result<(), SnapshotError> {
+fn reasoning(fact: &mut Fact<'_>, payload: &Value) {
     let Some(summary) = payload.get("summary").filter(|value| !value.is_null()) else {
         fact.push(Event::AgentThoughtChunk { text: "".into() });
-        return Ok(());
+        return;
     };
 
     let Some(parts) = summary.as_array() else {
         fact.push_unknown();
-        return Ok(());
+        return;
     };
     let mut has_unknown = false;
     for raw in parts {
-        work.check()?;
-
         if let Some(text) = object(raw).and_then(|part| part.optional_text("text")) {
             if !text.is_empty() {
                 fact.push(Event::AgentThoughtChunk { text });
@@ -522,7 +499,6 @@ fn reasoning(
     if fact.actions.is_empty() {
         fact.push(Event::AgentThoughtChunk { text: "".into() });
     }
-    Ok(())
 }
 
 pub(super) fn status(item: &Value) -> &'static str {

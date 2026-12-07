@@ -9,15 +9,10 @@
 use super::codex_facts::{Action, Fact};
 use super::codex_questions::{self, QuestionOutput};
 use super::native_json::{Fields, object};
-use super::{Event, SnapshotError, ToolCallUpdate, Work};
+use super::{Event, ToolCallUpdate};
 use serde_json::{Value, json};
 
-pub(super) fn append(
-    fact: &mut Fact<'_>,
-    payload: &Value,
-    kind: &str,
-    work: &mut dyn Work,
-) -> Result<bool, SnapshotError> {
+pub(super) fn append(fact: &mut Fact<'_>, payload: &Value, kind: &str) -> bool {
     match kind {
         "local_shell_call" => {
             let Some(action) = payload
@@ -25,12 +20,12 @@ pub(super) fn append(
                 .filter(|action| action.text("type") == "exec")
             else {
                 fact.push_unknown();
-                return Ok(true);
+                return true;
             };
 
             let Some(command) = action.command("command") else {
                 fact.push_unknown();
-                return Ok(true);
+                return true;
             };
             let id = payload
                 .optional_text("call_id")
@@ -82,7 +77,7 @@ pub(super) fn append(
                 }),
             ) else {
                 fact.push_unknown();
-                return Ok(true);
+                return true;
             };
 
             let raw = serde_json::from_str::<Value>(&text).ok();
@@ -91,7 +86,7 @@ pub(super) fn append(
                 "request_user_input" | "request_user_input_async"
             ) {
                 let (questions, ids) = match &raw {
-                    Some(raw) => codex_questions::questions(raw, work)?,
+                    Some(raw) => codex_questions::questions(raw),
                     None => (Vec::new(), vec![String::new()]),
                 };
                 let event = Event::Elicitation {
@@ -114,17 +109,13 @@ pub(super) fn append(
             }
         }
 
-        "function_call_output" | "custom_tool_call_output" => output(
-            fact,
-            payload,
-            kind == "function_call_output",
-            "call_id",
-            work,
-        )?,
-        _ => return Ok(false),
+        "function_call_output" | "custom_tool_call_output" => {
+            output(fact, payload, kind == "function_call_output", "call_id")
+        }
+        _ => return false,
     }
 
-    Ok(true)
+    true
 }
 
 // A tool result uses text, so preserve its original non-exponent float spelling.
@@ -147,22 +138,16 @@ fn tool_list(value: &Value) -> String {
     String::from_utf8(serializer.into_inner()).unwrap_or_default()
 }
 
-pub(super) fn output(
-    fact: &mut Fact<'_>,
-    payload: &Value,
-    is_function: bool,
-    id_field: &str,
-    work: &mut dyn Work,
-) -> Result<(), SnapshotError> {
+pub(super) fn output(fact: &mut Fact<'_>, payload: &Value, is_function: bool, id_field: &str) {
     let (Some(call_id), Some(raw)) = (payload.optional_text(id_field), payload.get("output"))
     else {
         fact.push_unknown();
-        return Ok(());
+        return;
     };
     let mut tail = Vec::new();
     let (content, question) = if let Some(text) = raw.as_str() {
         let question = if is_function {
-            codex_questions::output(text, work)?
+            codex_questions::output(text)
         } else {
             QuestionOutput::None
         };
@@ -171,7 +156,6 @@ pub(super) fn output(
         let mut text = String::new();
         let mut has_unknown = false;
         for raw in parts {
-            work.check()?;
             if let Some(part) = object(raw) {
                 let kind = part.text("type");
                 if kind == "input_image" {
@@ -201,7 +185,7 @@ pub(super) fn output(
         (text, QuestionOutput::None)
     } else {
         fact.push_unknown();
-        return Ok(());
+        return;
     };
 
     let event = Event::ToolCallUpdate(ToolCallUpdate {
@@ -217,6 +201,4 @@ pub(super) fn output(
         event,
         tail,
     });
-
-    Ok(())
 }

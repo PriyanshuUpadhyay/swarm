@@ -10,33 +10,21 @@ use super::*;
 use std::fs::File;
 use std::os::unix::fs::OpenOptionsExt;
 use std::time::Instant;
-use view::source::{NativeFormat, SnapshotError, Work};
+use view::source::{NativeFormat, check_deadline};
 
 pub(super) const TRANSCRIPT_BUDGET: Duration = Duration::from_secs(10);
 
-#[derive(Clone, Copy)]
-pub(super) struct ReadDeadline(pub(super) Instant);
-
-impl Work for ReadDeadline {
-    fn check(&mut self) -> Result<(), SnapshotError> {
-        if Instant::now() >= self.0 {
-            return Err(SnapshotError::Deadline);
-        }
-        Ok(())
-    }
-}
-
 pub(super) async fn transcript_read<T: Send + 'static>(
-    mut deadline: ReadDeadline,
-    job: impl FnOnce(&mut ReadDeadline) -> Result<T, ApiError> + Send + 'static,
+    deadline: Instant,
+    job: impl FnOnce(Instant) -> Result<T, ApiError> + Send + 'static,
 ) -> Result<T, ApiError> {
     let timeout = || error(StatusCode::GATEWAY_TIMEOUT, "transcript read timed out");
     tokio::time::timeout(
-        deadline.0.saturating_duration_since(Instant::now()),
+        deadline.saturating_duration_since(Instant::now()),
         tokio::task::spawn_blocking(move || {
-            deadline.check().map_err(|_| timeout())?;
-            let result = job(&mut deadline);
-            deadline.check().map_err(|_| timeout())?;
+            check_deadline(Some(deadline)).map_err(|_| timeout())?;
+            let result = job(deadline);
+            check_deadline(Some(deadline)).map_err(|_| timeout())?;
             result
         }),
     )
@@ -81,9 +69,9 @@ pub(super) async fn read_row_window(
     end: u64,
     seed_model: bool,
 ) -> Result<ReaderRows, ApiError> {
-    let deadline = ReadDeadline(Instant::now() + TRANSCRIPT_BUDGET);
+    let deadline = Instant::now() + TRANSCRIPT_BUDGET;
     let log = log.clone();
-    let (lines, file, log, format) = transcript_read(deadline, move |work| {
+    let (lines, file, log, format) = transcript_read(deadline, move |deadline| {
         let (file, format) = open_transcript(&log)?;
         let lines = view::source_follow::read_window(
             &file,
@@ -91,7 +79,7 @@ pub(super) async fn read_row_window(
             format,
             start,
             end,
-            work,
+            Some(deadline),
         )
         .map_err(|_| invalid_transcript())?;
         Ok((lines, file, log, format))
@@ -104,8 +92,8 @@ pub(super) async fn read_row_window(
             .flat_map(|line| &line.events)
             .any(|event| view::model_fact(event).is_some())
     {
-        transcript_read(deadline, move |work| {
-            Ok(model_before(&file, &log.path, format, start, work))
+        transcript_read(deadline, move |deadline| {
+            Ok(model_before(&file, &log.path, format, start, deadline))
         })
         .await
         .ok()
@@ -133,10 +121,10 @@ fn model_before(
     path: &Path,
     format: NativeFormat,
     boundary: u64,
-    work: &mut ReadDeadline,
+    deadline: Instant,
 ) -> Option<String> {
     let mut end = boundary;
-    while end > 0 && work.check().is_ok() {
+    while end > 0 && Instant::now() < deadline {
         let (start, read_end) = row_offsets(path, 200, Some(end)).ok()?;
         if read_end != end || start >= end || boundary - start > ROWS_FIND_LIMIT as u64 {
             return None;
@@ -147,7 +135,7 @@ fn model_before(
             format,
             start,
             end,
-            work,
+            Some(deadline),
         )
         .ok()?;
         for line in lines.iter().rev() {

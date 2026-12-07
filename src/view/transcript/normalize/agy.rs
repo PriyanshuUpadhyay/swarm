@@ -8,7 +8,7 @@
 
 use super::claude_meta::{event, ring};
 use super::native_json::{Fields, object};
-use super::{Event, Meta, NormalizedEvent, SnapshotError, ToolCall, ToolCallUpdate, Work};
+use super::{Event, Meta, NormalizedEvent, ToolCall, ToolCallUpdate};
 use serde_json::Value;
 
 #[derive(Debug, Default)]
@@ -48,20 +48,19 @@ pub(crate) fn session_id_from_path(path: &str) -> String {
     String::new()
 }
 
-pub(crate) fn parse_fact(line: &[u8], work: &mut dyn Work) -> Result<Fact, SnapshotError> {
-    work.check()?;
+pub(crate) fn parse_fact(line: &[u8]) -> Fact {
     let mut fact = Fact::default();
     let raw = serde_json::from_slice::<Value>(line).ok();
     let Some(record) = raw.as_ref().and_then(object) else {
         fact.unknown(&None, line);
-        return Ok(fact);
+        return fact;
     };
     let (Some(step_index), Some(timestamp)) = (
         record.token("step_index"),
         record.optional_text("created_at"),
     ) else {
         fact.unknown(&None, line);
-        return Ok(fact);
+        return fact;
     };
     let meta = Some(Meta {
         uuid: step_index.to_string(),
@@ -74,7 +73,7 @@ pub(crate) fn parse_fact(line: &[u8], work: &mut dyn Work) -> Result<Fact, Snaps
         record.optional_text("source"),
     ) else {
         fact.unknown(&meta, line);
-        return Ok(fact);
+        return fact;
     };
 
     match kind.as_str() {
@@ -83,7 +82,7 @@ pub(crate) fn parse_fact(line: &[u8], work: &mut dyn Work) -> Result<Fact, Snaps
             None => fact.unknown(&meta, line),
         },
         "PLANNER_RESPONSE" => {
-            planner(&mut fact, &meta, record, step_index, &status, line, work)?;
+            planner(&mut fact, &meta, record, step_index, &status, line);
         }
         "ERROR_MESSAGE" => fact.push(
             Event::Error {
@@ -110,7 +109,7 @@ pub(crate) fn parse_fact(line: &[u8], work: &mut dyn Work) -> Result<Fact, Snaps
         | "LIST_DIRECTORY" | "READ_URL_CONTENT" | "SEARCH_WEB" | "MCP_TOOL" | "INVOKE_SUBAGENT" => {
             let Some(content) = record.optional_text("content") else {
                 fact.unknown(&meta, line);
-                return Ok(fact);
+                return fact;
             };
             let state = match status.as_str() {
                 "DONE" => "completed",
@@ -118,7 +117,7 @@ pub(crate) fn parse_fact(line: &[u8], work: &mut dyn Work) -> Result<Fact, Snaps
                 "ERROR" | "INVALID" => "failed",
                 _ => {
                     fact.unknown(&meta, line);
-                    return Ok(fact);
+                    return fact;
                 }
             };
             fact.push(
@@ -133,7 +132,7 @@ pub(crate) fn parse_fact(line: &[u8], work: &mut dyn Work) -> Result<Fact, Snaps
         }
         _ => fact.unknown(&meta, line),
     }
-    Ok(fact)
+    fact
 }
 
 fn user_input(fact: &mut Fact, meta: &Option<Meta>, content: &str) {
@@ -178,13 +177,11 @@ fn planner(
     step_index: i64,
     status: &str,
     line: &[u8],
-    work: &mut dyn Work,
-) -> Result<(), SnapshotError> {
+) {
     let mut has_unknown = false;
     let mut replied = false;
     let mut has_tool_call = false;
     for field in ["thinking", "content"] {
-        work.check()?;
         if record.get(field).filter(|value| !value.is_null()).is_some() {
             if let Some(text) = record.optional_text(field) {
                 if !text.is_empty() {
@@ -206,7 +203,6 @@ fn planner(
     if let Some(raw) = record.get("tool_calls").filter(|value| !value.is_null()) {
         if let Some(calls) = raw.as_array() {
             for (index, call) in calls.iter().enumerate() {
-                work.check()?;
                 let Some(call) = object(call) else {
                     has_unknown = true;
                     continue;
@@ -257,5 +253,4 @@ fn planner(
             meta,
         );
     }
-    Ok(())
 }

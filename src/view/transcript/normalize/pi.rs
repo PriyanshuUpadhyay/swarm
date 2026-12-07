@@ -10,49 +10,43 @@ use super::claude_meta::event;
 use super::native_json::{Fields, object};
 use super::pi_text;
 use super::{
-    Answer, Event, Meta, NormalizedEvent, Question, QuestionOption, SnapshotError, ToolCall,
-    ToolCallUpdate, Usage, Work,
+    Answer, Event, Meta, NormalizedEvent, Question, QuestionOption, ToolCall, ToolCallUpdate, Usage,
 };
+use crate::view::transcript::source::SnapshotError;
 use crate::view::transcript::{ChildState, PI_CHILD_SLOTS, SUBAGENT_TOOL};
 use serde_json::Value;
 
 /// Swarm's Pi question tool (src/bus/pi_live.ts), shown like Claude's AskUserQuestion.
 const QUESTION_TOOL: &str = "ask_user_question";
 
-fn child_results(
-    fact: &mut Fact,
-    item: &Value,
-    expected_call: Option<&str>,
-    work: &mut dyn Work,
-) -> Result<(), SnapshotError> {
+fn child_results(fact: &mut Fact, item: &Value, expected_call: Option<&str>) {
     let Some(details) = item.object("details") else {
-        return Ok(());
+        return;
     };
     let call = details.text("callId");
     if details.integer("v") != Some(1)
         || call.is_empty()
         || expected_call.is_some_and(|id| id != call)
     {
-        return Ok(());
+        return;
     }
     let Some(results) = details
         .array("results")
         .filter(|items| items.len() <= PI_CHILD_SLOTS)
     else {
-        return Ok(());
+        return;
     };
 
     let mut states = [None; PI_CHILD_SLOTS];
     for raw in results {
-        work.check()?;
         let Some(result) = object(raw) else {
-            return Ok(());
+            return;
         };
         let Some(slot) = result
             .integer("slot")
             .filter(|n| (1..=PI_CHILD_SLOTS as i64).contains(n))
         else {
-            return Ok(());
+            return;
         };
 
         let state = result
@@ -61,7 +55,7 @@ fn child_results(
         if let Some(state) = state
             && states[slot as usize - 1].replace(state).is_some()
         {
-            return Ok(());
+            return;
         }
     }
 
@@ -71,7 +65,6 @@ fn child_results(
             states,
         });
     }
-    Ok(())
 }
 
 #[derive(Debug, Default)]
@@ -127,13 +120,12 @@ pub(crate) fn session_id_from_path(path: &str) -> String {
         .unwrap_or_default()
 }
 
-pub(crate) fn parse_fact(line: &[u8], work: &mut dyn Work) -> Result<Fact, SnapshotError> {
-    work.check()?;
+pub(crate) fn parse_fact(line: &[u8]) -> Fact {
     let mut fact = Fact::default();
     let raw = serde_json::from_slice::<Value>(line).ok();
     let Some(record) = raw.as_ref().and_then(object) else {
         fact.unknown(line);
-        return Ok(fact);
+        return fact;
     };
     fact.meta = Some(Meta {
         uuid: record.text("id"),
@@ -160,7 +152,7 @@ pub(crate) fn parse_fact(line: &[u8], work: &mut dyn Work) -> Result<Fact, Snaps
         }),
         "custom_message" => {
             if record.text("customType") == "swarm-pi-subagents" {
-                child_results(&mut fact, record, None, work)?;
+                child_results(&mut fact, record, None);
             }
             // pi-processes writes its notice for the model as XML, and a summary line for people.
             let summary = (record.text("customType") == "ad-process:notification")
@@ -168,7 +160,7 @@ pub(crate) fn parse_fact(line: &[u8], work: &mut dyn Work) -> Result<Fact, Snaps
                 .flatten();
             let text = match summary {
                 Some(summary) => summary,
-                None => pi_text::join_text(record.get("content"), work)?,
+                None => pi_text::join_text(record.get("content")),
             };
             fact.push(Event::SystemMessage {
                 kind: (if record.boolean("display") == Some(true) {
@@ -180,7 +172,7 @@ pub(crate) fn parse_fact(line: &[u8], work: &mut dyn Work) -> Result<Fact, Snaps
                 text,
             });
             if record.boolean("display") == Some(true) {
-                pi_text::append_images(&mut fact, record.get("content"), "custom", work)?;
+                pi_text::append_images(&mut fact, record.get("content"), "custom");
             }
         }
         "thinking_level_change"
@@ -197,7 +189,7 @@ pub(crate) fn parse_fact(line: &[u8], work: &mut dyn Work) -> Result<Fact, Snaps
         }
         "message" => {
             if let Some(message) = record.object("message") {
-                parse_message(&mut fact, message, line, work)?;
+                parse_message(&mut fact, message, line);
             } else {
                 fact.unknown(line);
             }
@@ -207,21 +199,16 @@ pub(crate) fn parse_fact(line: &[u8], work: &mut dyn Work) -> Result<Fact, Snaps
     if fact.events.is_empty() {
         fact.unknown(line);
     }
-    Ok(fact)
+    fact
 }
 
-fn parse_message(
-    fact: &mut Fact,
-    message: &Value,
-    line: &[u8],
-    work: &mut dyn Work,
-) -> Result<(), SnapshotError> {
+fn parse_message(fact: &mut Fact, message: &Value, line: &[u8]) {
     let role = message.text("role");
     let content = message.get("content");
     match role.as_str() {
         "user" => {
-            let text = pi_text::join_text(content, work)?;
-            if !text.is_empty() && !pi_text::append_skill(fact, &text, work)? {
+            let text = pi_text::join_text(content);
+            if !text.is_empty() && !pi_text::append_skill(fact, &text) {
                 if super::claude_meta::ring(&text) {
                     fact.push(Event::SystemMessage {
                         kind: "swarm_ring".into(),
@@ -231,9 +218,9 @@ fn parse_message(
                     fact.push(Event::UserMessageChunk { text });
                 }
             }
-            pi_text::append_images(fact, content, "user", work)?;
+            pi_text::append_images(fact, content, "user");
         }
-        "assistant" => parse_assistant(fact, message, line, work)?,
+        "assistant" => parse_assistant(fact, message, line),
         "toolResult" if message.text("toolName") == QUESTION_TOOL => {
             // Swarm's Pi question tool keeps the owner's answer, or null, in its details.
             let answer = match message
@@ -241,7 +228,7 @@ fn parse_message(
                 .and_then(|d| d.optional_text("answer"))
             {
                 Some(answer) => answer,
-                None => pi_text::join_text(content, work)?,
+                None => pi_text::join_text(content),
             };
             fact.push(Event::ElicitationResult {
                 tool_call_id: message.text("toolCallId"),
@@ -253,9 +240,9 @@ fn parse_message(
         }
         "toolResult" => {
             if message.text("toolName") == SUBAGENT_TOOL {
-                child_results(fact, message, Some(&message.text("toolCallId")), work)?;
+                child_results(fact, message, Some(&message.text("toolCallId")));
             }
-            let text = pi_text::join_text(content, work)?;
+            let text = pi_text::join_text(content);
             fact.push(Event::ToolCallUpdate(ToolCallUpdate {
                 tool_call_id: message.text("toolCallId"),
                 status: (if message.boolean("isError") == Some(true) {
@@ -267,7 +254,7 @@ fn parse_message(
                 content: text,
                 ..ToolCallUpdate::default()
             }));
-            pi_text::append_images(fact, content, "tool", work)?;
+            pi_text::append_images(fact, content, "tool");
         }
         "bashExecution" => {
             fact.push(Event::SystemMessage {
@@ -294,15 +281,9 @@ fn parse_message(
         }
         _ => fact.unknown(line),
     }
-    Ok(())
 }
 
-fn parse_assistant(
-    fact: &mut Fact,
-    message: &Value,
-    line: &[u8],
-    work: &mut dyn Work,
-) -> Result<(), SnapshotError> {
+fn parse_assistant(fact: &mut Fact, message: &Value, line: &[u8]) {
     let model = message.text("model");
     if !model.is_empty() {
         fact.push(Event::SessionInfo {
@@ -344,7 +325,6 @@ fn parse_assistant(
     let mut wrote_text = false;
     if let Some(content) = message.array("content") {
         for raw in content {
-            work.check()?;
             let Some(block) = object(raw) else {
                 has_unknown = true;
                 continue;
@@ -378,7 +358,6 @@ fn parse_assistant(
                         .and_then(|a| a.array("choices"))
                         .unwrap_or_default()
                     {
-                        work.check()?;
                         if let Some(label) = raw.as_str() {
                             options.push(QuestionOption {
                                 label: label.into(),
@@ -445,5 +424,4 @@ fn parse_assistant(
             reason: "completed".into(),
         });
     }
-    Ok(())
 }

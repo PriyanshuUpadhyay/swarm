@@ -19,7 +19,6 @@ mod pi_text;
 use super::event::{
     Answer, Event, Meta, NormalizedEvent, Question, QuestionOption, ToolCall, ToolCallUpdate, Usage,
 };
-use super::source::{SnapshotError, Work};
 
 fn set_session(events: &mut [NormalizedEvent], session: &str) {
     for meta in events.iter_mut().filter_map(|event| event.meta.as_mut()) {
@@ -27,9 +26,6 @@ fn set_session(events: &mut [NormalizedEvent], session: &str) {
     }
 }
 
-pub(crate) fn claude_line(
-    line: &[u8],
-    work: &mut dyn Work,
-) -> Result<Vec<NormalizedEvent>, SnapshotError> {
-    claude::line(line, work)
+pub(crate) fn claude_line(line: &[u8]) -> Vec<NormalizedEvent> {
+    claude::line(line)
 }

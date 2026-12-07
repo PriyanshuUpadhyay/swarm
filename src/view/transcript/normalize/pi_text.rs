@@ -6,41 +6,31 @@
     clippy::expect_used
 )]
 
+use super::Event;
 use super::native_json::{Fields, object};
 use super::pi::Fact;
-use super::{Event, SnapshotError, Work};
 use serde_json::Value;
 
-pub(super) fn join_text(
-    content: Option<&Value>,
-    work: &mut dyn Work,
-) -> Result<String, SnapshotError> {
+pub(super) fn join_text(content: Option<&Value>) -> String {
     let Some(content) = content else {
-        return Ok(String::new());
+        return String::new();
     };
     if let Some(text) = content.as_str() {
-        return Ok(text.into());
+        return text.into();
     }
     let mut parts = Vec::new();
     for raw in content.as_array().into_iter().flatten() {
-        work.check()?;
         if let Some(block) = object(raw)
             && block.text("type") == "text"
         {
             parts.push(block.text("text"));
         }
     }
-    Ok(parts.join("\n"))
+    parts.join("\n")
 }
 
-pub(super) fn append_images(
-    fact: &mut Fact,
-    content: Option<&Value>,
-    role: &str,
-    work: &mut dyn Work,
-) -> Result<(), SnapshotError> {
+pub(super) fn append_images(fact: &mut Fact, content: Option<&Value>, role: &str) {
     for raw in content.and_then(Value::as_array).into_iter().flatten() {
-        work.check()?;
         if let Some(block) = object(raw)
             && block.text("type") == "image"
         {
@@ -51,36 +41,30 @@ pub(super) fn append_images(
             });
         }
     }
-    Ok(())
 }
 
-pub(super) fn append_skill(
-    fact: &mut Fact,
-    text: &str,
-    work: &mut dyn Work,
-) -> Result<bool, SnapshotError> {
+pub(super) fn append_skill(fact: &mut Fact, text: &str) -> bool {
     const OPEN: &str = "<skill name=\"";
     const CLOSE: &str = "\n</skill>";
     let Some(start) = text.find(OPEN) else {
-        return Ok(false);
+        return false;
     };
     let head = &text[start + OPEN.len()..];
     let Some(name_end) = head.find("\" location=\"") else {
-        return Ok(false);
+        return false;
     };
     if name_end == 0 {
-        return Ok(false);
+        return false;
     }
     let Some(tag_end) = head.find("\">\n") else {
-        return Ok(false);
+        return false;
     };
     let rest = &head[tag_end + "\">\n".len()..];
     let Some(mut body_len) = rest.find(CLOSE) else {
-        return Ok(false);
+        return false;
     };
     let mut next = Some(body_len);
     while let Some(at) = next {
-        work.check()?;
         let tail = &rest[at + CLOSE.len()..];
         if tail.is_empty() || tail.starts_with("\n\n") {
             body_len = at;
@@ -106,5 +90,5 @@ pub(super) fn append_skill(
         },
         fact.child_meta(),
     );
-    Ok(true)
+    true
 }

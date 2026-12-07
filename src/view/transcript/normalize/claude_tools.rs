@@ -9,8 +9,7 @@
 use super::claude_meta::{event, unknown};
 use super::native_json::{Fields, object};
 use super::{
-    Answer, Event, Meta, NormalizedEvent, Question, QuestionOption, SnapshotError, ToolCall,
-    ToolCallUpdate, Work,
+    Answer, Event, Meta, NormalizedEvent, Question, QuestionOption, ToolCall, ToolCallUpdate,
 };
 use serde_json::Value;
 
@@ -26,12 +25,7 @@ fn add_unknown(
     }
 }
 
-pub(super) fn call(
-    block: &Value,
-    meta: &Option<Meta>,
-    events: &mut Vec<NormalizedEvent>,
-    work: &mut dyn Work,
-) -> Result<(), SnapshotError> {
+pub(super) fn call(block: &Value, meta: &Option<Meta>, events: &mut Vec<NormalizedEvent>) {
     let name = block.text("name");
     let id = block.text("id");
     if name == "AskUserQuestion" {
@@ -39,7 +33,7 @@ pub(super) fn call(
             meta,
             Event::Elicitation {
                 tool_call_id: id,
-                questions: questions(block.get("input"), work)?,
+                questions: questions(block.get("input")),
             },
         ));
     } else {
@@ -57,26 +51,23 @@ pub(super) fn call(
             }),
         ));
     }
-    Ok(())
 }
 
-fn questions(input: Option<&Value>, work: &mut dyn Work) -> Result<Vec<Question>, SnapshotError> {
+fn questions(input: Option<&Value>) -> Vec<Question> {
     let Some(items) = input
         .and_then(object)
         .and_then(|obj| obj.array("questions"))
     else {
-        return Ok(Vec::new());
+        return Vec::new();
     };
     let mut questions = Vec::new();
     for item in items {
-        work.check()?;
         let Some(item) = object(item) else {
             continue;
         };
         let mut options = Vec::new();
         if let Some(items) = item.array("options") {
             for option in items {
-                work.check()?;
                 if let Some(option) = object(option) {
                     options.push(QuestionOption {
                         label: option.text("label"),
@@ -92,13 +83,9 @@ fn questions(input: Option<&Value>, work: &mut dyn Work) -> Result<Vec<Question>
             options,
         });
     }
-    Ok(questions)
+    questions
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Keep provider block context explicit at the tool-result boundary."
-)]
 pub(super) fn result(
     block: &Value,
     rec: &Value,
@@ -107,13 +94,11 @@ pub(super) fn result(
     result_count: usize,
     events: &mut Vec<NormalizedEvent>,
     has_unknown: &mut bool,
-    work: &mut dyn Work,
-) -> Result<(), SnapshotError> {
+) {
     let result = rec.object("toolUseResult");
     if let Some(answers) = result.as_ref().and_then(|result| result.object("answers")) {
         let mut values = Vec::new();
         for (question, raw) in answers.fields() {
-            work.check()?;
             if let Some(answer) = raw.as_str() {
                 values.push(Answer {
                     question: question.into(),
@@ -128,12 +113,11 @@ pub(super) fn result(
                 answers: values,
             },
         ));
-        return Ok(());
+        return;
     }
     let mut text = block.optional_text("content").unwrap_or_default();
     if let Some(parts) = block.array("content") {
         for part in parts {
-            work.check()?;
             if let Some(part) = object(part)
                 && part.text("type") == "text"
             {
@@ -158,7 +142,7 @@ pub(super) fn result(
         }),
     ));
     if !failed && let Some(result) = result {
-        match patch(result, &id, result_count, work)? {
+        match patch(result, &id, result_count) {
             Ok(Some((path, hunks))) => events.push(event(
                 meta,
                 Event::ToolDiff(crate::view::Diff {
@@ -172,53 +156,45 @@ pub(super) fn result(
             Ok(None) => (),
         }
     }
-    Ok(())
 }
 
 type Patch = Result<Option<(String, Vec<crate::view::DiffHunk>)>, ()>;
 
 // This reads the saved patch. It never computes a diff or changes the Rust diff/view owners.
-fn patch(
-    result: &Value,
-    id: &str,
-    result_count: usize,
-    work: &mut dyn Work,
-) -> Result<Patch, SnapshotError> {
+fn patch(result: &Value, id: &str, result_count: usize) -> Patch {
     let Some(raw) = result
         .get("structuredPatch")
         .filter(|value| !value.is_null())
     else {
-        return Ok(Ok(None));
+        return Ok(None);
     };
     let Some(items) = raw.as_array() else {
-        return Ok(Err(()));
+        return Err(());
     };
     if items.is_empty() {
-        return Ok(Ok(None));
+        return Ok(None);
     }
     let path = result.text("filePath");
     if result_count != 1 || id.is_empty() || path.is_empty() {
-        return Ok(Err(()));
+        return Err(());
     }
     let mut hunks = Vec::new();
     for raw in items {
-        work.check()?;
         let Some(obj) = object(raw) else {
-            return Ok(Err(()));
+            return Err(());
         };
         let Some(lines) = obj.array("lines") else {
-            return Ok(Err(()));
+            return Err(());
         };
         let mut text = Vec::new();
         let mut old_count = 0i64;
         let mut new_count = 0i64;
         for line in lines {
-            work.check()?;
             let Some(line) = line.as_str() else {
-                return Ok(Err(()));
+                return Err(());
             };
             if line.is_empty() || line.contains(['\r', '\n']) {
-                return Ok(Err(()));
+                return Err(());
             }
             match line.as_bytes()[0] {
                 b' ' => {
@@ -228,7 +204,7 @@ fn patch(
                 b'-' => old_count += 1,
                 b'+' => new_count += 1,
                 b'\\' if line == "\\ No newline at end of file" => (),
-                _ => return Ok(Err(())),
+                _ => return Err(()),
             }
             text.push(line.into());
         }
@@ -238,10 +214,10 @@ fn patch(
             obj.token("newStart"),
             obj.token("newLines"),
         ) else {
-            return Ok(Err(()));
+            return Err(());
         };
         if old_count != old_lines || new_count != new_lines {
-            return Ok(Err(()));
+            return Err(());
         }
         hunks.push(crate::view::DiffHunk {
             old_start,
@@ -251,5 +227,5 @@ fn patch(
             lines: text,
         });
     }
-    Ok(Ok(Some((path, hunks))))
+    Ok(Some((path, hunks)))
 }

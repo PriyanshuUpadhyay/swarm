@@ -8,17 +8,13 @@
 
 use super::codex_facts::{Fact, status};
 use super::native_json::{Fields, object};
-use super::{Event, SnapshotError, ToolCallUpdate, Work};
+use super::{Event, ToolCallUpdate};
 use serde_json::{Value, json};
 
-pub(super) fn append(
-    fact: &mut Fact<'_>,
-    payload: &Value,
-    work: &mut dyn Work,
-) -> Result<(), SnapshotError> {
+pub(super) fn append(fact: &mut Fact<'_>, payload: &Value) {
     let Some(item) = payload.object("item") else {
         fact.push_unknown();
-        return Ok(());
+        return;
     };
     fact.source_kind = format!("item_completed/{}", item.text("type"));
 
@@ -39,12 +35,11 @@ pub(super) fn append(
             let user = item.text("type") == "UserMessage";
             if let Some(parts) = item.array("content") {
                 for part in parts {
-                    work.check()?;
                     if let Some(part) = object(part) {
                         match part.text("type").as_str() {
                             "text" | "Text" => {
                                 if user {
-                                    super::codex_facts::user_text(fact, &part.text("text"), work)?;
+                                    super::codex_facts::user_text(fact, &part.text("text"));
                                 } else {
                                     fact.push(Event::AgentMessageChunk {
                                         text: part.text("text"),
@@ -84,7 +79,7 @@ pub(super) fn append(
         "CommandExecution" => {
             let Some(command) = item.command("command") else {
                 fact.push_unknown();
-                return Ok(());
+                return;
             };
             fact.call(
                 &id,
@@ -97,9 +92,9 @@ pub(super) fn append(
         }
 
         "FunctionCallOutput" => {
-            super::codex_tools::output(fact, item, true, "id", work)?;
+            super::codex_tools::output(fact, item, true, "id");
         }
-        "FileChange" => super::codex_changes::append(fact, item, "id", work)?,
+        "FileChange" => super::codex_changes::append(fact, item, "id"),
         "SubAgentActivity" => super::codex_facts::subagent_activity(fact, item),
         "McpToolCall" | "DynamicToolCall" => {
             let name = item.text("tool");
@@ -143,7 +138,7 @@ pub(super) fn append(
             }));
         }
 
-        "WebSearch" => web_search(fact, item, &id)?,
+        "WebSearch" => web_search(fact, item, &id),
         "Extension" => match item.text("kind").as_str() {
             "clock.sleep" => {
                 let duration = item.token("durationMs").or_else(|| {
@@ -163,7 +158,7 @@ pub(super) fn append(
                 }
             }
 
-            "web.search" => web_search(fact, item, &id)?,
+            "web.search" => web_search(fact, item, &id),
             "image_gen.generation" => super::codex_facts::image_generation(fact, item, "id"),
             _ => fact.push_unknown(),
         },
@@ -177,7 +172,6 @@ pub(super) fn append(
         "HookPrompt" => {
             let mut text = Vec::new();
             for raw in item.array("fragments").unwrap_or_default() {
-                work.check()?;
                 if let Some(part) = object(raw) {
                     text.push(part.text("text"));
                 }
@@ -208,11 +202,9 @@ pub(super) fn append(
         fact.push_unknown();
     }
     fact.mark_mirrors(start);
-
-    Ok(())
 }
 
-fn web_search(fact: &mut Fact<'_>, item: &Value, id: &str) -> Result<(), SnapshotError> {
+fn web_search(fact: &mut Fact<'_>, item: &Value, id: &str) {
     let input = item
         .get("action")
         .filter(|input| !input.is_null())
@@ -227,8 +219,6 @@ fn web_search(fact: &mut Fact<'_>, item: &Value, id: &str) -> Result<(), Snapsho
             .results
             .map_or(String::new(), |raw| raw.get().into()),
     );
-
-    Ok(())
 }
 
 fn output(fact: &mut Fact<'_>, item: &Value, id: &str, content: String) {

@@ -4,6 +4,7 @@ pub use super::event::NormalizedEvent;
 use super::source_follow::{PhysicalFramer, PhysicalLine};
 use super::{Row, reader_rows::ReaderRows};
 use serde::{Deserialize, Serialize};
+use std::time::Instant;
 
 #[derive(Debug, Serialize)]
 pub struct SourceMeta {
@@ -61,8 +62,11 @@ impl std::fmt::Display for SnapshotError {
 
 impl std::error::Error for SnapshotError {}
 
-pub trait Work {
-    fn check(&mut self) -> Result<(), SnapshotError>;
+pub fn check_deadline(deadline: Option<Instant>) -> Result<(), SnapshotError> {
+    if deadline.is_some_and(|end| Instant::now() >= end) {
+        return Err(SnapshotError::Deadline);
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -130,22 +134,14 @@ impl NativeContext {
         }
     }
 
-    fn normalize(
-        &mut self,
-        line: &[u8],
-        work: &mut dyn Work,
-    ) -> Result<Vec<NormalizedEvent>, SnapshotError> {
+    fn normalize(&mut self, line: &[u8]) -> Result<Vec<NormalizedEvent>, SnapshotError> {
         match self {
-            Self::Claude => super::normalize::claude_line(line, work),
-            Self::Codex(context) => {
-                context.project(super::normalize::codex::parse_fact(line, work)?, work)
-            }
+            Self::Claude => Ok(super::normalize::claude_line(line)),
+            Self::Codex(context) => Ok(context.project(super::normalize::codex::parse_fact(line))),
             Self::Agy(session_id) => {
-                Ok(super::normalize::agy::parse_fact(line, work)?.project(session_id))
+                Ok(super::normalize::agy::parse_fact(line).project(session_id))
             }
-            Self::Pi(session_id) => {
-                super::normalize::pi::parse_fact(line, work)?.project(session_id)
-            }
+            Self::Pi(session_id) => super::normalize::pi::parse_fact(line).project(session_id),
         }
     }
 }
@@ -207,28 +203,28 @@ impl SnapshotReader {
         }
     }
 
-    pub fn push(&mut self, bytes: &[u8], work: &mut dyn Work) -> Result<(), SnapshotError> {
-        self.framer.push(bytes, work, |line, work| {
-            self.lines
-                .push(normalize_line(line, &mut self.context, work)?);
+    pub fn push(&mut self, bytes: &[u8], deadline: Option<Instant>) -> Result<(), SnapshotError> {
+        self.framer.push(bytes, deadline, |line| {
+            self.lines.push(normalize_line(line, &mut self.context)?);
             Ok(())
         })
     }
 
-    fn finish_eof(&mut self, work: &mut dyn Work) -> Result<(), SnapshotError> {
-        work.check()?;
+    fn finish_eof(&mut self, deadline: Option<Instant>) -> Result<(), SnapshotError> {
         if matches!(self.end, EndPolicy::SnapshotEof) {
-            self.framer.eof(work, |line, work| {
-                self.lines
-                    .push(normalize_line(line, &mut self.context, work)?);
+            self.framer.eof(deadline, |line| {
+                self.lines.push(normalize_line(line, &mut self.context)?);
                 Ok(())
             })?;
         }
         Ok(())
     }
 
-    pub fn finish_native(mut self, work: &mut dyn Work) -> Result<NativeSnapshot, SnapshotError> {
-        self.finish_eof(work)?;
+    pub fn finish_native(
+        mut self,
+        deadline: Option<Instant>,
+    ) -> Result<NativeSnapshot, SnapshotError> {
+        self.finish_eof(deadline)?;
         Ok(NativeSnapshot {
             source_id: self.meta.source_id,
             read_end_byte: self.framer.read_end_byte(),
@@ -237,9 +233,13 @@ impl SnapshotReader {
         })
     }
 
-    pub fn finish(mut self, work: &mut dyn Work) -> Result<Snapshot, SnapshotError> {
-        self.finish_eof(work)?;
-        let rows = self.project_rows(work)?;
+    pub fn finish(mut self, deadline: Option<Instant>) -> Result<Snapshot, SnapshotError> {
+        self.finish_eof(deadline)?;
+        let mut state = ReaderRows::empty(self.start_byte, self.context.format().is_codex());
+        for line in &self.lines {
+            state.ingest(line.start_byte, line.end_byte, &line.events);
+        }
+        let rows = state.rows();
         Ok(Snapshot {
             source_id: self.meta.source_id,
             read_end_byte: self.framer.read_end_byte(),
@@ -248,28 +248,16 @@ impl SnapshotReader {
             rows,
         })
     }
-
-    fn project_rows(&self, work: &mut dyn Work) -> Result<Vec<Row>, SnapshotError> {
-        let mut state = ReaderRows::empty(self.start_byte, self.context.format().is_codex());
-        for line in &self.lines {
-            work.check()?;
-            state.ingest(line.start_byte, line.end_byte, &line.events);
-        }
-        let rows = state.rows();
-        work.check()?;
-        Ok(rows)
-    }
 }
 
 pub(crate) fn normalize_line(
     line: PhysicalLine<'_>,
     context: &mut NativeContext,
-    work: &mut dyn Work,
 ) -> Result<LineEvents, SnapshotError> {
     Ok(LineEvents {
         start_byte: line.start_byte,
         end_byte: line.end_byte,
         terminated: line.terminated,
-        events: context.normalize(line.content_from(line.start_byte), work)?,
+        events: context.normalize(line.content_from(line.start_byte))?,
     })
 }

@@ -8,19 +8,15 @@
 
 use super::claude_meta::{event, ignored, meta, ring, text_event, text_kind, unknown};
 use super::native_json::{Fields, object};
-use super::{Event, Meta, NormalizedEvent, SnapshotError, Usage, Work};
+use super::{Event, Meta, NormalizedEvent, Usage};
 use serde_json::Value;
 
-pub(super) fn line(
-    line: &[u8],
-    work: &mut dyn Work,
-) -> Result<Vec<NormalizedEvent>, SnapshotError> {
-    work.check()?;
+pub(super) fn line(line: &[u8]) -> Vec<NormalizedEvent> {
     let Ok(rec) = serde_json::from_slice::<Value>(line) else {
-        return Ok(vec![unknown(line, &None)]);
+        return vec![unknown(line, &None)];
     };
     let Some(rec) = object(&rec) else {
-        return Ok(vec![unknown(line, &None)]);
+        return vec![unknown(line, &None)];
     };
     let meta = meta(rec);
     let kind = rec.text("type");
@@ -81,13 +77,13 @@ pub(super) fn line(
         {
             events.push(ignored("session-link", line, &meta))
         }
-        "user" | "assistant" => messages(rec, &meta, kind == "user", line, &mut events, work)?,
+        "user" | "assistant" => messages(rec, &meta, kind == "user", line, &mut events),
         _ => events.push(unknown(line, &meta)),
     }
     if events.is_empty() {
         events.push(unknown(line, &meta));
     }
-    Ok(events)
+    events
 }
 
 fn cost(rec: &Value, meta: &Option<Meta>) -> NormalizedEvent {
@@ -276,10 +272,9 @@ fn messages(
     is_user: bool,
     line: &[u8],
     events: &mut Vec<NormalizedEvent>,
-    work: &mut dyn Work,
-) -> Result<(), SnapshotError> {
+) {
     let Some(message) = rec.object("message") else {
-        return Ok(());
+        return;
     };
     if !is_user {
         let model = message.text("model");
@@ -320,18 +315,16 @@ fn messages(
         events.push(text_event(meta, rec, true, &content));
     }
     let Some(content) = message.array("content") else {
-        return Ok(());
+        return;
     };
     let mut count = 0;
     for raw in content {
-        work.check()?;
         if object(raw).is_some_and(|block| block.text("type") == "tool_result") {
             count += 1;
         }
     }
     let mut has_unknown = false;
     for raw in content {
-        work.check()?;
         let Some(block) = object(raw) else {
             if !has_unknown {
                 events.push(unknown(line, meta));
@@ -371,17 +364,10 @@ fn messages(
                 let thought = block.text("thinking");
                 events.push(event(meta, Event::AgentThoughtChunk { text: thought }));
             }
-            "tool_use" if !is_user => super::claude_tools::call(block, meta, events, work)?,
-            "tool_result" if is_user => super::claude_tools::result(
-                block,
-                rec,
-                meta,
-                line,
-                count,
-                events,
-                &mut has_unknown,
-                work,
-            )?,
+            "tool_use" if !is_user => super::claude_tools::call(block, meta, events),
+            "tool_result" if is_user => {
+                super::claude_tools::result(block, rec, meta, line, count, events, &mut has_unknown)
+            }
             _ if !has_unknown => {
                 events.push(unknown(line, meta));
                 has_unknown = true;
@@ -389,5 +375,4 @@ fn messages(
             _ => (),
         }
     }
-    Ok(())
 }

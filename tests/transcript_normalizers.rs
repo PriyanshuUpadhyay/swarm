@@ -5,9 +5,9 @@ mod common;
 
 fn turns(format: NativeFormat, path: &str, log: &str) -> Vec<(String, String)> {
     let mut reader = common::reader(format, "chat", path);
-    reader.push(log.as_bytes(), &mut common::Ready).unwrap();
+    reader.push(log.as_bytes(), None).unwrap();
     reader
-        .finish_native(&mut common::Ready)
+        .finish_native(None)
         .unwrap()
         .lines
         .into_iter()
@@ -82,7 +82,7 @@ fn pi_token_sum_overflow_returns_no_snapshot() {
     );
     let mut reader = common::reader(NativeFormat::Pi, "chat", "chat.jsonl");
     let result = reader
-        .push(log.as_bytes(), &mut common::Ready)
-        .and_then(|()| reader.finish_native(&mut common::Ready));
+        .push(log.as_bytes(), None)
+        .and_then(|()| reader.finish_native(None));
     assert!(matches!(result, Err(SnapshotError::NativeTokenOverflow)));
 }

@@ -77,16 +77,15 @@ fn shell_output(output: &str, parent: &str) -> Value {
     system("shell_output", output, "", parent)
 }
 fn translated(format: &str, path: &Path, bytes: &[u8]) -> Vec<Value> {
-    use common::Ready;
     use transcript::source::NativeFormat;
     let mut reader = common::reader(
         NativeFormat::from_name(format).expect("fixture format"),
         "fixture",
         path.to_str().unwrap(),
     );
-    reader.push(bytes, &mut Ready).unwrap();
+    reader.push(bytes, None).unwrap();
     reader
-        .finish_native(&mut Ready)
+        .finish_native(None)
         .unwrap()
         .lines
         .into_iter()

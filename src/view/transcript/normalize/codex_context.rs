@@ -8,7 +8,7 @@
 
 use super::codex_facts::{Action, Fact};
 use super::codex_questions::QuestionOutput;
-use super::{Event, NormalizedEvent, SnapshotError, Work};
+use super::{Event, NormalizedEvent};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
@@ -21,11 +21,7 @@ pub(crate) struct ReaderContext {
 }
 
 impl ReaderContext {
-    pub(crate) fn project(
-        &mut self,
-        mut fact: Fact<'_>,
-        work: &mut dyn Work,
-    ) -> Result<Vec<NormalizedEvent>, SnapshotError> {
+    pub(crate) fn project(&mut self, mut fact: Fact<'_>) -> Vec<NormalizedEvent> {
         if let Some(meta) = &mut fact.meta {
             if !meta.session_id.is_empty() {
                 self.session_id.clone_from(&meta.session_id);
@@ -34,7 +30,6 @@ impl ReaderContext {
         }
         let mut events = Vec::new();
         for action in std::mem::take(&mut fact.actions) {
-            work.check()?;
             match action {
                 Action::Event(event) => {
                     if matches!(event.event, Event::TurnStarted) {
@@ -111,6 +106,6 @@ impl ReaderContext {
         for event in &mut events {
             event.meta.clone_from(&fact.meta);
         }
-        Ok(events)
+        events
     }
 }

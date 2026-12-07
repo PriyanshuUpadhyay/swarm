@@ -89,7 +89,10 @@ fn replaying_the_queue_log_leaves_the_owners_pending_text() {
         vec![
             op("enqueue", Some(ADD_TEST)),
             op("reorder", Some(ADD_TEST)),
-            Event::UserMessageChunk { text: ADD_TEST.into() }.into(),
+            Event::UserMessageChunk {
+                text: ADD_TEST.into(),
+            }
+            .into(),
         ],
         vec![ADD_TEST],
     ));

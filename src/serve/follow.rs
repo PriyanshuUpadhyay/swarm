@@ -154,16 +154,13 @@ pub(super) async fn follow(
             stop.clone(),
         ));
         let from = entry.from;
-        let (source, stream) = transcript_read(
-            ReadDeadline(Instant::now() + TRANSCRIPT_BUDGET),
-            move |_| {
-                let (source, format) = open_transcript(&log)?;
-                let clone = source.try_clone().map_err(|_| invalid_transcript())?;
-                let from = from.min(source.metadata().map_err(|_| invalid_transcript())?.len());
-                let stream = NativeStream::new(clone, from, format, &log.path.to_string_lossy());
-                Ok((source, stream))
-            },
-        )
+        let (source, stream) = transcript_read(Instant::now() + TRANSCRIPT_BUDGET, move |_| {
+            let (source, format) = open_transcript(&log)?;
+            let clone = source.try_clone().map_err(|_| invalid_transcript())?;
+            let from = from.min(source.metadata().map_err(|_| invalid_transcript())?.len());
+            let stream = NativeStream::new(clone, from, format, &log.path.to_string_lossy());
+            Ok((source, stream))
+        })
         .await
         .map_err(|_| std::io::Error::other("transcript follower ended"))?;
         native_follow(&app, &entry, &generation, &source, stream, &mut stop).await
@@ -211,8 +208,8 @@ async fn native_follow(
             biased;
             _ = stop.changed() => return Ok(()),
             _ = timer.tick() => {
-                let (next, mut batches) = transcript_read(ReadDeadline(Instant::now() + TRANSCRIPT_BUDGET), move |work| {
-                    let lines = stream.advance(work).map_err(|_| invalid_transcript())?;
+                let (next, mut batches) = transcript_read(Instant::now() + TRANSCRIPT_BUDGET, move |deadline| {
+                    let lines = stream.advance(Some(deadline)).map_err(|_| invalid_transcript())?;
                     let batches = lines.into_iter().map(|line| (line.end_byte, line.events)).collect();
                     Ok((stream, batches))
                 }).await.map_err(|_| std::io::Error::other("transcript follower ended"))?;

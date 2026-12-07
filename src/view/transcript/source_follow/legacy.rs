@@ -4,13 +4,6 @@ use super::super::reader_rows::ReaderRows;
 use super::*;
 use crate::view::transcript::event::NormalizedEvent;
 
-struct Unbounded;
-impl Work for Unbounded {
-    fn check(&mut self) -> Result<(), SnapshotError> {
-        Ok(())
-    }
-}
-
 pub fn ingest_log_line(
     state: &mut ReaderRows,
     source: &File,
@@ -22,15 +15,14 @@ pub fn ingest_log_line(
         state.ingest(start, end, events);
         return;
     }
-    let mut work = Unbounded;
     let line_start = (|| {
-        if start > 0 && file::boundary(source, start, &mut work)? {
+        if start > 0 && file::boundary(source, start)? {
             return Ok(start);
         }
-        if end == 0 || !file::boundary(source, end, &mut work)? {
+        if end == 0 || !file::boundary(source, end)? {
             return Err(SourceError::InvalidRange);
         }
-        file::physical_start(source, end - 1, &mut work)
+        file::physical_start(source, end - 1)
     })();
     match line_start {
         Ok(line_start) if start > line_start => state.ingest(start, end, &[]),
