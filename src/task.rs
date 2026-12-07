@@ -28,13 +28,11 @@ fn ref_exists(dir: &Path, reference: &str) -> bool {
 }
 
 fn git(dir: &Path, args: &[&str]) -> Option<String> {
-    crate::process::git(dir, args, |mut command| {
-        let output = command
-            .output()
-            .ok()
-            .filter(|output| output.status.success())?;
-        Some(String::from_utf8_lossy(&output.stdout).trim().into())
-    })
+    let output = crate::process::git(dir, args).output().ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().into())
 }
 
 /// `path` made absolute against `cwd`, with a leading `~` as the home folder, `.` and `..`

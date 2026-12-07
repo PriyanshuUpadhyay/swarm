@@ -1,6 +1,8 @@
 //! CLI notice permissions and the owner's way to fix them (ADR 0102).
 
 use super::*;
+use std::time::Duration;
+use swarm::process::{Limit, Outcome, run};
 
 /// The System Settings panes that `swarm notices settings` opens. Fixed here, so a caller names a
 /// pane and never a URL.
@@ -56,7 +58,9 @@ pub(crate) fn notices_command(args: &[String]) -> Result<(), Box<dyn std::error:
             if let Some(helper) = helper_executable() {
                 let mut command = std::process::Command::new(helper);
                 command.arg("--authorize");
-                if swarm::process::bounded_output(command, std::time::Duration::from_secs(120))
+                if run(&mut command, Limit::quiet(Duration::from_secs(120)))
+                    .ok()
+                    .and_then(Outcome::success_text)
                     .is_none()
                 {
                     return print_json(&row(
@@ -256,7 +260,9 @@ pub(crate) fn health() -> serde_json::Value {
     };
     let mut command = std::process::Command::new(helper);
     command.arg("--status");
-    let status = swarm::process::bounded_output(command, std::time::Duration::from_secs(5))
+    let status = run(&mut command, Limit::quiet(Duration::from_secs(5)))
+        .ok()
+        .and_then(Outcome::success_text)
         .and_then(|out| serde_json::from_str::<serde_json::Value>(&out).ok())
         .ok_or_else(|| "Could not read the notice permission from the notice helper".to_string());
     judge(status)

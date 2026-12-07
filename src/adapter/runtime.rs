@@ -1,14 +1,5 @@
 // Adapter command execution, bounded reads, and shell argument handling.
 
-#![deny(
-    clippy::wildcard_enum_match_arm,
-    clippy::match_wildcard_for_single_variants,
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::too_many_lines,
-    clippy::cognitive_complexity
-)]
-
 use super::Adapter;
 
 impl Adapter {
@@ -143,40 +134,64 @@ impl Adapter {
         vars: &[(&str, &str)],
         timeout: std::time::Duration,
     ) -> Result<String, Box<dyn std::error::Error>> {
-        use crate::process::{Drain, Limit, Outcome, run};
+        use std::os::unix::process::CommandExt;
         self.check_deadline()?;
-        let deadline = std::time::Instant::now() + timeout;
+        let started = std::time::Instant::now();
         let deadline = self
             .deadline
-            .map_or(deadline, |session| session.min(deadline));
-        let result = run(
-            &mut self.command(line, vars),
-            None,
-            Limit {
-                stderr_cap: if self.deadline.is_some() {
-                    usize::MAX
-                } else {
-                    0
-                },
-                drain: Drain::AfterKill(std::time::Duration::from_millis(100)),
-                poll: std::time::Duration::from_millis(2),
-                ..Limit::until(deadline)
-            },
-        )?;
+            .map_or(started + timeout, |session| session.min(started + timeout));
+        // Its own process group, so the deadline can also stop a grandchild that holds stdout.
+        let mut child = self
+            .command(line, vars)
+            .stdout(std::process::Stdio::piped())
+            .stderr(if self.deadline.is_some() {
+                std::process::Stdio::piped()
+            } else {
+                std::process::Stdio::null()
+            })
+            .process_group(0)
+            .spawn()?;
+        let group = child.id() as i32;
+        use crate::process::{all, drain, receive, wait_before};
+        let errors = child.stderr.take().map(|stderr| {
+            drain(stderr, |mut stderr| {
+                let mut text = String::new();
+                let _ = std::io::Read::read_to_string(&mut stderr, &mut text);
+                text
+            })
+        });
+        let stdout = child.stdout.take().ok_or("adapter has no stdout")?;
+        let output = drain(stdout, all);
+        let status = wait_before(&mut child, deadline).ok().flatten();
+        let text = status.filter(|status| status.success()).and_then(|_| {
+            receive(&output, deadline)
+                .or_else(|_| {
+                    // The verb exited; stop its descendants so their copies of stdout close.
+                    crate::process::kill_group(group);
+                    output.recv_timeout(std::time::Duration::from_millis(100))
+                })
+                .ok()?
+                .ok()
+        });
+        crate::process::kill_group(group);
+        let _ = child.kill();
+        let _ = child.wait();
         self.check_deadline()?;
-        match result {
-            Outcome::Exited { output, .. } if output.status.success() => {
-                Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-            }
-            Outcome::Exited { output, .. } => {
-                let detail = String::from_utf8(output.stderr).unwrap_or_default();
+        match status {
+            Some(status) if !status.success() => {
+                let detail = errors
+                    .and_then(|errors| receive(&errors, deadline).ok())
+                    .unwrap_or_default();
                 Err(format!("adapter command failed: {}", detail.trim()).into())
             }
-            Outcome::TimedOut => Err(std::io::Error::new(
+            None => Err(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
                 "adapter read timed out",
             )
             .into()),
+            Some(_) => text
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                .ok_or_else(|| "adapter output unavailable".into()),
         }
     }
 

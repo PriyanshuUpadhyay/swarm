@@ -30,10 +30,9 @@ fn gh(root: &str, args: &[&str], deadline: Instant) -> Result<Value> {
         .map_err(|_| Error::Failed("GitHub returned invalid JSON".into()))
 }
 fn git(root: &str, args: &[&str], deadline: Instant) -> Result<String> {
-    let bytes = crate::process::git(root, args, |mut command| {
-        command.current_dir(root);
-        run(command, deadline)
-    })?;
+    let mut command = crate::process::git(root, args);
+    command.current_dir(root);
+    let bytes = run(command, deadline)?;
     String::from_utf8(bytes)
         .map(|s| s.trim().to_owned())
         .map_err(|_| Error::Failed("Git returned invalid UTF-8".into()))

@@ -1,5 +1,7 @@
 // Host detection, session contracts, and provider hook output.
 
+use std::io::Write;
+
 use super::{APP_CONTEXT, APP_WORKER_CONTEXT};
 
 /// The adapter every pane verb uses: the explicit name, or the owner's tmux.
@@ -106,8 +108,11 @@ fn classify_history(classifier: &str, provider: &str, payload: &str, within: std
     };
     write_history(stdin, payload.as_bytes(), deadline, poll);
 
-    let _ = crate::process::wait_before(&mut child, deadline, poll);
-    crate::process::reap(&mut child, false);
+    while matches!(child.try_wait(), Ok(None)) && std::time::Instant::now() < deadline {
+        std::thread::sleep(poll.min(deadline.saturating_duration_since(std::time::Instant::now())));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 fn write_history(
@@ -120,17 +125,25 @@ fn write_history(
         return;
     }
 
-    while std::time::Instant::now() < deadline
-        && crate::process::write_ready(&mut stdin, &mut input)
-    {
-        std::thread::sleep(poll.min(deadline.saturating_duration_since(std::time::Instant::now())));
+    while !input.is_empty() && std::time::Instant::now() < deadline {
+        match stdin.write(input) {
+            Ok(0) => break,
+            Ok(written) => input = &input[written..],
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(
+                    poll.min(deadline.saturating_duration_since(std::time::Instant::now())),
+                );
+            }
+            Err(_) => break,
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read, Write};
+    use std::io::Read;
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixStream;
     use std::time::{Duration, Instant};

@@ -63,15 +63,9 @@ fn fresh_default(hub: &Hub, deadline: Instant) -> Result<Option<String>, String>
     }
     let reference = format!("refs/remotes/origin/{}", hub.default);
     let refspec = format!("refs/heads/{}:{reference}", hub.default);
-    crate::process::git(
-        &hub.common,
-        &["fetch", "--quiet", "origin", &refspec],
-        |mut command| {
-            command.env("GIT_TERMINAL_PROMPT", "0");
-            network(command, deadline)
-        },
-    )
-    .map_err(|e| {
+    let mut command = crate::process::git(&hub.common, &["fetch", "--quiet", "origin", &refspec]);
+    command.env("GIT_TERMINAL_PROMPT", "0");
+    network(command, deadline).map_err(|e| {
         format!(
             "cannot fetch origin/{}, so the sweep stopped: {e}",
             hub.default

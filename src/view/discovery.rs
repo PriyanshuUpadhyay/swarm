@@ -77,13 +77,12 @@ pub(crate) fn command_output(
     use crate::process::{Limit, Outcome};
     match crate::process::run(
         command,
-        None,
         Limit {
             stdout_cap,
             ..Limit::until(deadline)
         },
     )? {
-        Outcome::Exited { output, overflow } => Ok((output, overflow)),
+        Outcome::Exited(output, overflow) => Ok((output, overflow)),
         Outcome::TimedOut => Err(io::Error::new(
             io::ErrorKind::TimedOut,
             "command timed out or could not be read",

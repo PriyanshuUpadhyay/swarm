@@ -4,35 +4,23 @@
     clippy::wildcard_enum_match_arm,
     clippy::match_wildcard_for_single_variants,
     clippy::unwrap_used,
-    clippy::expect_used
+    clippy::expect_used,
+    clippy::too_many_lines,
+    clippy::cognitive_complexity
 )]
 
-use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
+use std::io::{self, Read};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
-/// Which bytes count as output once the child exits but a descendant still owns a pipe.
 #[derive(Clone, Copy)]
-pub enum Drain {
-    /// An open pipe is a timeout, even if the child has already exited.
-    Eof,
-    /// Read the bytes ready at exit without waiting for the pipe to close.
-    Ready,
-    /// If a successful child exits, kill the group at the deadline and finish reading briefly.
-    AfterKill(Duration),
-}
-
 pub struct Limit {
     pub deadline: Instant,
-    /// Stop the child when stdout exceeds this size.
     pub stdout_cap: Option<usize>,
+    /// Keep stderr and kill descendants as well as the command itself.
     pub group: bool,
-    pub capture_stdout: bool,
-    pub stderr_cap: usize,
-    pub drain: Drain,
-    pub poll: Duration,
 }
 
 impl Limit {
@@ -41,243 +29,145 @@ impl Limit {
             deadline,
             stdout_cap: None,
             group: true,
-            capture_stdout: true,
-            stderr_cap: usize::MAX,
-            drain: Drain::Eof,
-            poll: Duration::from_millis(10),
+        }
+    }
+
+    pub fn quiet(timeout: Duration) -> Self {
+        Self {
+            group: false,
+            ..Self::until(Instant::now() + timeout)
         }
     }
 }
 
 pub enum Outcome {
-    Exited { output: Output, overflow: bool },
+    Exited(Output, bool),
     TimedOut,
 }
 
-struct Capture {
-    pipe: io::PipeReader,
-    bytes: Vec<u8>,
-    cap: usize,
-    eof: bool,
-    overflow: bool,
-}
-
-fn nonblocking(fd: &impl AsRawFd) -> io::Result<()> {
-    let fd = fd.as_raw_fd();
-    // SAFETY: the live descriptor belongs to the caller. The command changes only its flags.
-    if unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) } < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}
-
-impl Capture {
-    fn open(cap: usize) -> io::Result<(Self, Stdio)> {
-        let (pipe, writer) = io::pipe()?;
-        nonblocking(&pipe)?;
-        let capture = Self {
-            pipe,
-            bytes: Vec::new(),
-            cap,
-            eof: false,
-            overflow: false,
-        };
-        Ok((capture, Stdio::from(writer)))
-    }
-
-    fn drain(&mut self) -> io::Result<bool> {
-        let mut buffer = [0; 8192];
-        // Return to the deadline check even if a writer never stops producing output.
-        for _ in 0..8 {
-            if self.eof {
-                return Ok(false);
+impl Outcome {
+    pub fn success_text(self) -> Option<String> {
+        match self {
+            Self::Exited(output, _) if output.status.success() => {
+                Some(String::from_utf8_lossy(&output.stdout).into_owned())
             }
-            match self.pipe.read(&mut buffer) {
-                Ok(0) => self.eof = true,
-                Ok(count) => {
-                    let keep = count.min(self.cap - self.bytes.len());
-                    self.bytes.extend_from_slice(&buffer[..keep]);
-                    self.overflow |= keep < count;
-                }
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(false),
-                Err(error) => return Err(error),
-            }
+            Self::Exited(..) | Self::TimedOut => None,
         }
-        Ok(!self.eof)
     }
 }
 
-fn capture(enabled: bool, cap: usize) -> io::Result<(Option<Capture>, Stdio)> {
-    if !enabled {
-        return Ok((None, Stdio::null()));
-    }
-    Capture::open(cap).map(|(stream, writer)| (Some(stream), writer))
-}
-
-/// Writes input and drains both streams without blocking the deadline check.
-/// A zero capture cap on stderr discards it without opening a pipe.
-pub fn run(command: &mut Command, input: Option<&[u8]>, limit: Limit) -> io::Result<Outcome> {
-    let (mut stdout, out) = capture(limit.capture_stdout, limit.stdout_cap.unwrap_or(usize::MAX))?;
-    if let (Some(stdout), Some(cap)) = (&mut stdout, limit.stdout_cap) {
-        stdout.bytes = Vec::with_capacity(cap);
-    }
-    let (stderr, err) = capture(limit.stderr_cap != 0, limit.stderr_cap)?;
-    let (input, stdin) = if let Some(input) = input {
-        let (reader, writer) = io::pipe()?;
-        nonblocking(&writer)?;
-        (Some((input, writer)), Stdio::from(reader))
-    } else {
-        (None, Stdio::null())
-    };
+/// Waits for both captured streams and the child by the same deadline.
+pub fn run(command: &mut Command, limit: Limit) -> io::Result<Outcome> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(if limit.group {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
     if limit.group {
         command.process_group(0);
     }
-    let child = command.stdin(stdin).stdout(out).stderr(err).spawn();
-    // Close the command's copies of the output writers and input reader.
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    let mut child = child?;
-    let result = collect(&mut child, &limit, stdout, stderr, input);
-    if !matches!(result, Ok(Outcome::Exited { .. })) {
-        reap(&mut child, limit.group);
+    let mut child = command.spawn()?;
+    let result = collect(&mut child, limit);
+    if !matches!(result, Ok(Outcome::Exited(..))) {
+        stop(&mut child, limit.group);
+        let _ = child.wait();
     }
-    result
+    match result {
+        Err(error) if error.kind() == io::ErrorKind::TimedOut => Ok(Outcome::TimedOut),
+        result => result,
+    }
 }
 
-fn collect(
-    child: &mut Child,
-    limit: &Limit,
-    mut stdout: Option<Capture>,
-    mut stderr: Option<Capture>,
-    mut input: Option<(&[u8], io::PipeWriter)>,
-) -> io::Result<Outcome> {
-    let mut deadline = limit.deadline;
-    let mut stopped = false;
-    let status = loop {
-        if let Some((data, writer)) = &mut input
-            && !write_ready(writer, data)
-        {
-            input = None;
-        }
-        let mut busy = false;
-        for stream in [&mut stdout, &mut stderr].into_iter().flatten() {
-            busy |= stream.drain()?;
-        }
-        if stdout.as_ref().is_some_and(|out| out.overflow) && !stopped {
-            stop(child, limit.group);
-            stopped = true;
-        }
-        let stdout_closed = stdout.as_ref().is_none_or(|out| out.eof);
-        let stderr_closed = stderr.as_ref().is_none_or(|err| err.eof);
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        match limit.drain {
-            Drain::Eof | Drain::Ready => {
-                if (stdout_closed && stderr_closed || matches!(limit.drain, Drain::Ready))
-                    && let Some(status) = child.try_wait()?
-                {
-                    break status;
-                }
-            }
-            Drain::AfterKill(grace) => {
-                if let Some(success) = exited(child)? {
-                    if !stopped && (stdout_closed || remaining.is_zero() || !success) {
-                        stop(child, limit.group);
-                        stopped = true;
-                        if success && !stdout_closed {
-                            deadline = Instant::now() + grace;
-                        }
-                        continue;
-                    }
-                    if success && stdout_closed || !success && stderr_closed {
-                        break child.wait()?;
-                    }
-                    if remaining.is_zero() && stopped {
-                        if success {
-                            return Err(io::Error::other("adapter output unavailable"));
-                        }
-                        if let Some(stderr) = &mut stderr {
-                            stderr.bytes.clear();
-                        }
-                        break child.wait()?;
-                    }
-                }
-            }
-        }
-        if remaining.is_zero() {
-            return Ok(Outcome::TimedOut);
-        }
-        if !busy {
-            std::thread::sleep(remaining.min(limit.poll));
-        }
-    };
-    // A last write may arrive between the first read and observing the exit.
-    if matches!(limit.drain, Drain::Ready)
-        && let Some(stderr) = &mut stderr
-    {
-        stderr.drain()?;
+fn collect(child: &mut Child, limit: Limit) -> io::Result<Outcome> {
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| io::Error::other("missing stdout"))?;
+    let output = drain(stdout, move |pipe| -> io::Result<_> {
+        let mut bytes = Vec::with_capacity(limit.stdout_cap.unwrap_or(0));
+        let mut pipe = pipe.take(limit.stdout_cap.map_or(u64::MAX, |cap| cap as u64));
+        pipe.read_to_end(&mut bytes)?;
+        let overflow = limit.stdout_cap.is_some()
+            && io::copy(&mut pipe.into_inner().take(1), &mut io::sink())? != 0;
+        Ok((bytes, overflow))
+    });
+    let errors = child.stderr.take().map(|stderr| drain(stderr, all));
+    let (stdout, overflow) = receive(&output, limit.deadline).map_err(receive_error)??;
+    // Signal while the child still owns the group ID, before waiting for stderr.
+    if overflow {
+        stop(child, limit.group);
     }
-    Ok(Outcome::Exited {
-        overflow: stdout.as_ref().is_some_and(|out| out.overflow),
-        output: Output {
+    let stderr = errors.map_or(Ok(Vec::new()), |read| {
+        receive(&read, limit.deadline).map_err(receive_error)?
+    })?;
+    let status = wait_before(child, limit.deadline)?.ok_or(io::ErrorKind::TimedOut)?;
+    Ok(Outcome::Exited(
+        Output {
             status,
-            stdout: stdout.map_or_else(Vec::new, |out| out.bytes),
-            stderr: stderr.map_or_else(Vec::new, |err| err.bytes),
+            stdout,
+            stderr,
         },
-    })
+        overflow,
+    ))
 }
 
-/// Observe an exit without freeing the child's process-group ID before the group is stopped.
-fn exited(child: &Child) -> io::Result<Option<bool>> {
-    // SAFETY: waitid writes a siginfo_t; zeroed si_signo means no exit was available.
-    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-    let result = unsafe {
-        libc::waitid(
-            libc::P_PID,
-            child.id(),
-            &mut info,
-            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-        )
-    };
-    if result != 0 {
-        let error = io::Error::last_os_error();
-        return if error.kind() == io::ErrorKind::Interrupted {
-            Ok(None)
-        } else {
-            Err(error)
-        };
+fn receive_error(error: RecvTimeoutError) -> io::Error {
+    match error {
+        RecvTimeoutError::Timeout => io::ErrorKind::TimedOut.into(),
+        RecvTimeoutError::Disconnected => io::Error::other(error),
     }
-    // SAFETY: a nonzero signal from WEXITED sets si_status for this child.
-    Ok((info.si_signo != 0)
-        .then(|| info.si_code == libc::CLD_EXITED && unsafe { info.si_status() } == 0))
 }
 
-pub(crate) fn write_ready(writer: &mut impl Write, input: &mut &[u8]) -> bool {
-    for _ in 0..8 {
-        if input.is_empty() {
-            return false;
+pub(crate) fn all(mut pipe: impl Read) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    pipe.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+pub(crate) fn drain<R: Send + 'static, T: Send + 'static>(
+    pipe: R,
+    read: impl FnOnce(R) -> T + Send + 'static,
+) -> std::sync::mpsc::Receiver<T> {
+    let (send, recv) = channel();
+    std::thread::spawn(move || {
+        let _ = send.send(read(pipe));
+    });
+    recv
+}
+
+pub(crate) fn receive<T>(
+    recv: &std::sync::mpsc::Receiver<T>,
+    deadline: Instant,
+) -> Result<T, RecvTimeoutError> {
+    recv.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+}
+
+pub(crate) fn wait_before(child: &mut Child, deadline: Instant) -> io::Result<Option<ExitStatus>> {
+    loop {
+        let status = child.try_wait()?;
+        let left = deadline.saturating_duration_since(Instant::now());
+        if status.is_some() || left.is_zero() {
+            return Ok(status);
         }
-        match writer.write(input) {
-            Ok(0) => return false,
-            Ok(written) => *input = &input[written..],
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return error.kind() == io::ErrorKind::WouldBlock,
-        }
+        std::thread::sleep(left.min(Duration::from_millis(2)));
     }
-    !input.is_empty()
 }
 
-/// Constructs one Git invocation. Callers supply run policy and environment at their boundary.
-pub fn git<T>(
-    root: impl AsRef<std::path::Path>,
-    args: &[&str],
-    run: impl FnOnce(Command) -> T,
-) -> T {
+pub(crate) fn stop(child: &mut Child, group: bool) {
+    if group {
+        kill_group(child.id() as libc::pid_t);
+    }
+    let _ = child.kill();
+}
+
+/// Constructs one Git invocation. Callers keep their run policy and environment.
+pub fn git(root: impl AsRef<std::path::Path>, args: &[&str]) -> Command {
     let mut command = Command::new("git");
     command.arg("-C").arg(root.as_ref()).args(args);
-    run(command)
+    command
 }
 
 pub fn git_text(
@@ -285,70 +175,37 @@ pub fn git_text(
     args: &[&str],
     timeout: Duration,
 ) -> Option<String> {
-    git(root, args, |mut command| {
-        let output = run(&mut command, None, Limit::until(Instant::now() + timeout)).ok()?;
-        match output {
-            Outcome::Exited { output, .. } if output.status.success() => {
-                Some(String::from_utf8(output.stdout).ok()?.trim().into())
-            }
-            Outcome::Exited { .. } | Outcome::TimedOut => None,
-        }
-    })
+    let Outcome::Exited(output, _) =
+        run(&mut git(root, args), Limit::until(Instant::now() + timeout)).ok()?
+    else {
+        return None;
+    };
+    let text = String::from_utf8(output.stdout).ok()?;
+    output.status.success().then(|| text.trim().into())
 }
 
-pub fn bounded_output(command: Command, timeout: Duration) -> Option<String> {
-    let (success, text) = bounded_run(command, timeout)?;
-    success.then_some(text)
-}
-
-pub fn bounded_run(mut command: Command, timeout: Duration) -> Option<(bool, String)> {
-    match run(
-        &mut command,
-        None,
-        Limit {
-            group: false,
-            stderr_cap: 0,
-            poll: Duration::from_millis(2),
-            ..Limit::until(Instant::now() + timeout)
-        },
-    )
-    .ok()?
-    {
-        Outcome::Exited { output, .. } => Some((
-            output.status.success(),
-            String::from_utf8_lossy(&output.stdout).into_owned(),
-        )),
-        Outcome::TimedOut => None,
-    }
-}
-
-pub(crate) fn wait_before(
-    child: &mut Child,
+/// Reads up to `limit` bytes of the child's stdout and waits for its exit, both before `deadline`.
+/// The child is always killed and reaped. A status of `None` means it did not exit in time.
+pub(crate) fn read_stdout(
+    mut child: Child,
+    limit: u64,
     deadline: Instant,
-    poll: Duration,
-) -> io::Result<Option<ExitStatus>> {
-    loop {
-        if let Some(status) = child.try_wait()? {
-            return Ok(Some(status));
-        }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Ok(None);
-        }
-        std::thread::sleep(remaining.min(poll));
-    }
-}
-
-fn stop(child: &mut Child, group: bool) {
-    if group {
-        kill_group(child.id() as libc::pid_t);
-    }
+) -> (
+    Result<std::io::Result<Vec<u8>>, RecvTimeoutError>,
+    Option<ExitStatus>,
+) {
+    let response = match child.stdout.take() {
+        Some(stdout) => receive(&drain(stdout, move |pipe| all(pipe.take(limit))), deadline),
+        None => Ok(Err(io::Error::other("child has no stdout pipe"))),
+    };
+    let status = if response.is_ok() {
+        wait_before(&mut child, deadline).ok().flatten()
+    } else {
+        child.try_wait().ok().flatten()
+    };
     let _ = child.kill();
-}
-
-pub(crate) fn reap(child: &mut Child, group: bool) {
-    stop(child, group);
     let _ = child.wait();
+    (response, status)
 }
 
 /// Sends SIGKILL to a child process group created with `process_group(0)`.
@@ -357,46 +214,15 @@ pub fn kill_group(group: libc::pid_t) {
     unsafe { libc::killpg(group, libc::SIGKILL) };
 }
 
-/// Reads up to `limit` bytes of an already-started child, then reaps it. Some request protocols
-/// have to write to a child before starting this read.
-pub(crate) fn read_stdout(
-    mut child: Child,
-    limit: u64,
-    deadline: Instant,
-) -> (
-    Result<io::Result<Vec<u8>>, std::sync::mpsc::RecvTimeoutError>,
-    Option<ExitStatus>,
-) {
-    let (sender, receiver) = std::sync::mpsc::channel();
-    if let Some(stdout) = child.stdout.take() {
-        std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            let result = stdout.take(limit).read_to_end(&mut bytes).map(|_| bytes);
-            let _ = sender.send(result);
-        });
-    } else {
-        let _ = sender.send(Err(io::Error::other("child has no stdout pipe")));
-    }
-    let response = receiver.recv_timeout(deadline.saturating_duration_since(Instant::now()));
-    let status = if response.is_ok() {
-        wait_before(&mut child, deadline, Duration::from_millis(2))
-            .ok()
-            .flatten()
-    } else {
-        child.try_wait().ok().flatten()
-    };
-    reap(&mut child, false);
-    (response, status)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn audit_regression_stdout_inherited_after_exit_still_has_a_deadline() {
-        let mut command = Command::new("sh");
+        let mut command = std::process::Command::new("sh");
         command.args(["-c", "sleep 0.6 & printf ready"]);
-        assert_eq!(bounded_run(command, Duration::from_millis(50)), None);
+        let result = run(&mut command, Limit::quiet(Duration::from_millis(50)));
+        assert!(matches!(result, Ok(Outcome::TimedOut)));
     }
 }

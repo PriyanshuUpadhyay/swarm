@@ -1,5 +1,6 @@
 //! `swarm hud`: the LaunchAgent that starts the notch usage HUD at login (ADR 0087).
 
+use crate::process::{Limit, Outcome, run};
 use std::path::{Path, PathBuf};
 
 pub const HUD_SCHEMA: &str = "swarm.hud.v1";
@@ -162,7 +163,10 @@ fn strays(job: Option<u32>) -> Vec<u32> {
     let mut command = std::process::Command::new("/usr/bin/pgrep");
     command.args(["-x", "-U", &uid, "SwarmHUD"]);
     // pgrep exits 1 when it finds none, which reads as no strays.
-    let pgrep = crate::process::bounded_output(command, STATUS_WITHIN).unwrap_or_default();
+    let pgrep = run(&mut command, Limit::quiet(STATUS_WITHIN))
+        .ok()
+        .and_then(Outcome::success_text)
+        .unwrap_or_default();
     others(&pgrep, job)
 }
 
@@ -210,20 +214,22 @@ pub fn status(home: &Path) -> Status {
 
     // A print that timed out says nothing of the job, so no HUD reads as a stray, and `setup hud`
     // plans no stop for the live one. A print that fails means no job is loaded.
-    let print = crate::process::bounded_run(command, STATUS_WITHIN);
+    let print = run(&mut command, Limit::quiet(STATUS_WITHIN));
     let text = match &print {
-        Some((true, text)) => text.as_str(),
-        _ => "",
+        Ok(Outcome::Exited(output, _)) if output.status.success() => {
+            String::from_utf8_lossy(&output.stdout)
+        }
+        _ => "".into(),
     };
-    let running = running(text);
+    let running = running(&text);
 
     Status {
         installed: plist_path(home).exists(),
         running,
         app: app().map(|path| stable_path(&path).to_string_lossy().into_owned()),
         strays: match print {
-            Some(_) => strays(job_pid(text).filter(|_| running)),
-            None => Vec::new(),
+            Ok(Outcome::Exited(..)) => strays(job_pid(&text).filter(|_| running)),
+            Ok(Outcome::TimedOut) | Err(_) => Vec::new(),
         },
     }
 }

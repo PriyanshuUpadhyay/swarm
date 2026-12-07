@@ -65,20 +65,18 @@ fn bytes(read: &ReadCommands<'_>, args: &[&str]) -> Result<Vec<u8>> {
 }
 fn git_bytes(read: &ReadCommands<'_>, args: &[&str], capped: bool) -> Result<(Vec<u8>, bool)> {
     let seconds = read.remaining()?;
-    let (output, overflow) =
-        crate::process::git(read.root, &["--literal-pathspecs"], |mut command| {
-            command
-                .args(args)
-                .env("GIT_TERMINAL_PROMPT", "0")
-                .env("GIT_OPTIONAL_LOCKS", "0")
-                .env("LC_ALL", "C");
-            discovery::command_output(
-                &mut command,
-                Instant::now() + Duration::from_secs(seconds),
-                capped.then_some(FULL_BYTES),
-            )
-        })
-        .map_err(|error| Error::Read(error.to_string()))?;
+    let mut command = crate::process::git(read.root, &["--literal-pathspecs"]);
+    command
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("LC_ALL", "C");
+    let (output, overflow) = discovery::command_output(
+        &mut command,
+        Instant::now() + Duration::from_secs(seconds),
+        capped.then_some(FULL_BYTES),
+    )
+    .map_err(|error| Error::Read(error.to_string()))?;
 
     if !overflow && !output.status.success() {
         return Err(Error::Read(

@@ -125,23 +125,18 @@ fn update(
     change: impl FnOnce(&mut Vec<Entry>) -> Result<bool, String>,
 ) -> Result<String, String> {
     let path = path()?;
-    crate::config::update_revision(
-        &path,
-        expected,
-        "Swarm accounts changed on disk; reload and try again",
-        || {
-            let metadata = load_at(&path)?;
-            Ok((metadata.revision, (metadata.accounts, metadata.before)))
-        },
-        |(mut accounts, before)| {
-            if !change(&mut accounts)? {
-                return Ok(None);
-            }
-            let text = encode(&accounts);
-            crate::managed::write_text(&path, &before, &text)?;
-            Ok(Some(text.into_bytes()))
-        },
-    )
+    crate::managed::with_lock(&path.with_extension("lock"), || {
+        let mut metadata = load_at(&path)?;
+        if metadata.revision != expected {
+            return Err("Swarm accounts changed on disk; reload and try again".into());
+        }
+        if !change(&mut metadata.accounts)? {
+            return Ok(metadata.revision);
+        }
+        let text = encode(&metadata.accounts);
+        crate::managed::write_text(&path, &metadata.before, &text)?;
+        Ok(crate::config::revision(text.as_bytes()))
+    })
 }
 
 /// `<root>/accounts/<provider>`, the folder of the account homes that `register` makes.
