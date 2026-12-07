@@ -73,6 +73,10 @@ def test_the_page_check_skips_a_chat_preset_and_an_old_charted_plan():
     old = PLAN.split("## What changes")[0] + f"{plan_chart.START}\n{plan_chart.END}\n\nDone when" + PLAN.split("\nDone when", 1)[1]
     out, folder = chart(old)  # only an amend skips the check, so chart markers alone do not
     assert out.returncode == 1 and 'no "## What changes"' in out.stderr, out.stderr
+    fresh = folder / "fresh.md"  # and an amend needs the chart markers, so a first chart is checked
+    fresh.write_text(old.replace(f"{plan_chart.START}\n{plan_chart.END}\n", ""), encoding="utf-8")
+    out = subprocess.run([sys.executable, "-I", plan_chart.__file__, "--amend", fresh], capture_output=True, text=True)
+    assert out.returncode == 1 and 'no "## What changes"' in out.stderr, out.stderr
     out = subprocess.run([sys.executable, "-I", plan_chart.__file__, "--amend", folder / "plan.md"], capture_output=True, text=True)
     assert out.returncode == 0 and "Approve allows" not in (folder / "plan.md").read_text(encoding="utf-8"), out.stderr
 
