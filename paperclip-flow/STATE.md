@@ -39,9 +39,9 @@ kinds, files and routes, and change only the rules that the decision names.
 
 | File | Writers | Readers | Track |
 |---|---|---|---|
-| `config.json` | the owner, by hand | wrapper, kill switch, page | A, E, F |
-| `runs/<run_id>.json` | wrapper, watchdog (under `runs/<run_id>.lock`) | wrapper, watchdog, receiver, page | A |
-| `runs/<run_id>.json.settled` | wrapper or watchdog, the first to claim the run | receiver, page | A |
+| `config.json` | the owner, by hand | wrapper, kill switch, page, flow-proxy, `flow-watchdog paperclip-auth` | A, E, F |
+| `runs/<run_id>.json` | wrapper, watchdog (under `runs/<run_id>.lock`) | wrapper, watchdog, receiver, page, flow-proxy | A |
+| `runs/<run_id>.json.settled` | wrapper or watchdog, the first to claim the run | receiver, page, flow-proxy | A |
 | `runs/<run_id>.json.invalid` | watchdog (stage-0 Change 13, no change) | none | A |
 | `runs/<run_id>.issues` | flow-proxy ([`state/proxy.md`](state/proxy.md)) | flow-proxy | Phase 2 |
 | `needs-you.json` (+ `needs-you.lock`) | wrapper, watchdog, receiver, serve | page | shared code |

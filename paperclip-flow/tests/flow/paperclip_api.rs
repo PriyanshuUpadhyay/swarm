@@ -48,33 +48,14 @@ fn read_request(stream: &mut TcpStream) -> Request {
         .set_read_timeout(Some(Duration::from_secs(1)))
         .unwrap();
 
-    let mut reader = BufReader::new(stream);
-    let mut line = String::new();
-    reader.read_line(&mut line).unwrap();
-    let mut size = 0;
-    loop {
-        let mut header = String::new();
-        assert_ne!(reader.read_line(&mut header).unwrap(), 0);
-        if header == "\r\n" {
-            break;
-        }
-        if let Some(value) = header.to_ascii_lowercase().strip_prefix("content-length:") {
-            size = value.trim().parse().unwrap();
-        }
-    }
-
-    let mut body = vec![0; size];
-    reader.read_exact(&mut body).unwrap();
+    let (line, _, body) = common::read_http_request(&mut BufReader::new(stream));
     let body = if body.is_empty() {
         Value::Null
     } else {
         serde_json::from_slice(&body).unwrap()
     };
 
-    Request {
-        line: line.trim_end().into(),
-        body,
-    }
+    Request { line, body }
 }
 
 /// Answer one request as Paperclip would: the run's issue, the issue, and a write. A blocked
@@ -106,10 +87,5 @@ fn serve_request(stream: &mut TcpStream, request: Request) -> Request {
 }
 
 pub(super) fn send_response(stream: &mut TcpStream, status: &str, response: &str) {
-    write!(
-        stream,
-        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
-        response.len()
-    )
-    .unwrap();
+    common::write_http_response(stream, status, "", response).unwrap();
 }

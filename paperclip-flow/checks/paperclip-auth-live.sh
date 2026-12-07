@@ -22,7 +22,7 @@ ROOT="$REPO/tmp/stage0/paperclip-auth-live"
 KEYCHAIN="$ROOT/scratch.keychain-db"
 STATE="$ROOT/state"
 export STAGE0_DATA="$ROOT/data" STAGE0_API_PORT=33881 STAGE0_POSTGRES_PORT=33882
-export STAGE0_MCP_PORT=33883 STAGE0_TELEMETRY_PORT=33884 STAGE0_SPARE_PORT=33885
+export STAGE0_MCP_PORT=33883 STAGE0_TELEMETRY_PORT=33884
 STAGE0_AUTH_SECRET="$(/usr/bin/openssl rand -hex 32)" || exit 1
 export STAGE0_AUTH_SECRET
 BASE="http://127.0.0.1:$STAGE0_API_PORT"
@@ -70,8 +70,9 @@ trap cleanup EXIT
 
 item() { /usr/bin/security find-generic-password -s "$1" -w "$KEYCHAIN" 2>/dev/null; }
 has() { item "$1" >/dev/null && echo yes || echo no; }
-code() { local key=$1; shift; printf 'Authorization: Bearer %s\n' "$key" | curl -s -o /dev/null -w '%{http_code}' -H @- "$@"; }
+# The key goes on stdin, not in argv, where `ps` would show it.
 call() { local key=$1; shift; printf 'Authorization: Bearer %s\n' "$key" | curl -s -H @- "$@"; }
+code() { local key=$1; shift; call "$key" -o /dev/null -w '%{http_code}' "$@"; }
 # The exit code on stdout; the command's error text (it holds no secret) on stderr.
 auth() {
     local said code
@@ -114,7 +115,7 @@ expect "board key list" "$(key_list "$k1")" '[{"name":"swarm-flow","expiresAt":n
 expect "read key me" "$(call "$r1" "$BASE/api/cli-auth/me" | /usr/bin/jq -c --arg c "$company" '{isInstanceAdmin,role:(.memberships[]|select(.companyId==$c)|.membershipRole),source}')" '{"isInstanceAdmin":false,"role":"viewer","source":"board_key"}'
 expect "read key list" "$(key_list "$r1")" '[{"name":"swarm-flow-read","expiresAt":null}]'
 # The Flow page's reads (src/page/paperclip.rs read_tree): the parent issue and its children.
-issue=$(printf 'Authorization: Bearer %s\n' "$k1" | curl -s -H @- -H 'Content-Type: application/json' -X POST -d '{"title":"live check parent"}' "$(company_url)/issues" | /usr/bin/jq -r .id)
+issue=$(call "$k1" -H 'Content-Type: application/json' -X POST -d '{"title":"live check parent"}' "$(company_url)/issues" | /usr/bin/jq -r .id)
 [[ $issue =~ $UUID ]] || { echo "no issue made" >&2; exit 1; }
 children="$(company_url)/issues?parentId=$issue&sortField=created&sortDir=asc&limit=100&includeBlockedBy=true&offset=0"
 expect "read key GET issue, GET children" "$(code "$r1" "$BASE/api/issues/$issue"), $(code "$r1" "$children")" "200, 200"

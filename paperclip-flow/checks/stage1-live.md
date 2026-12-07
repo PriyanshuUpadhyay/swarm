@@ -120,8 +120,8 @@ the pilot fixture changes below. Do not run a real agent CLI.
 
 6. **LaunchAgents.** Install has three jobs: `flow-receiver`, `flow-watchdog`
    and `flow-proxy`. First check that `config.json` has `agent_api_url`, the
-   loopback `http://IP:PORT` where flow-proxy listens (by hand, after Phase 1
-   lands; `state/proxy.md`, "Install order"). Without a value that flow-proxy
+   loopback `http://IP:PORT` where flow-proxy listens (by hand;
+   `state/proxy.md`, "Install order"). Without a value that flow-proxy
    can use, install stops with exit 1, prints flow-proxy's reason and changes
    no job. From this checkout, run
    `paperclip-flow/scripts/launchd.sh install` after approval. This installs the

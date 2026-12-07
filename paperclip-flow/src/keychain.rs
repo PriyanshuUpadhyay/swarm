@@ -1,7 +1,7 @@
 use crate::{group::output_until, invalid, time_left};
 use std::{
     ffi::OsStr,
-    io::{self, Read, Write},
+    io::{self, Write},
     path::Path,
     process::{Child, Command, Stdio},
     thread,
@@ -9,6 +9,9 @@ use std::{
 };
 
 const MAX_CREDENTIAL: u64 = 4096;
+/// `dump-keychain` lists the attributes of every item in the search list, so its size grows with
+/// the owner's items; this cap only stops a list without end.
+const MAX_KEYCHAIN_LIST: u64 = 16 * 1024 * 1024;
 /// More items of one service than this means a delete does not take effect.
 const MAX_ITEMS: usize = 16;
 /// `security`'s exit status when no item matches.
@@ -146,25 +149,15 @@ fn other_accounts(
     keychain: Option<&Path>,
     deadline: Instant,
 ) -> io::Result<Vec<String>> {
-    time_left(deadline)?;
-    let mut child = security()
-        .arg("dump-keychain")
-        .args(keychain)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
-
-    // A large keychain fills the pipe, so a thread reads it while `wait` keeps the deadline.
-    let mut stdout = child.stdout.take().expect("piped stdout");
-    let reader = thread::spawn(move || {
-        let mut text = Vec::new();
-        stdout.read_to_end(&mut text).map(|_| text)
-    });
-    let status = wait(&mut child, deadline)?;
-    let text = reader
-        .join()
-        .map_err(|_| invalid("Keychain list unreadable"))??;
+    let mut command = security();
+    command.arg("dump-keychain").args(keychain);
+    let (status, text) =
+        output_until(&mut command, deadline, MAX_KEYCHAIN_LIST).map_err(|error| {
+            match error.kind() {
+                io::ErrorKind::InvalidData => invalid("Keychain list too long"),
+                _ => error,
+            }
+        })?;
     if !status.success() {
         return Err(invalid("Keychain list unreadable"));
     }

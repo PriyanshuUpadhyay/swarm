@@ -6,7 +6,12 @@ mod fake;
 
 use common::TempDir;
 use fake::{COMPANY, LOCAL_BOARD, Shared, fake_paperclip, key};
-use paperclip_flow::paperclip_auth::BOARD_KEY as BOARD_KEY_ITEM;
+use paperclip_flow::{
+    paperclip::READ_KEY as READ_ITEM,
+    paperclip_auth::{
+        ADMIN_LOGIN as LOGIN_ITEM, BOARD_KEY as BOARD_KEY_ITEM, BRIDGE_KEY as BRIDGE_ITEM,
+    },
+};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -14,10 +19,6 @@ use std::{
 };
 
 const WATCHDOG: &str = env!("CARGO_BIN_EXE_flow-watchdog");
-const LOGIN_ITEM: &str = "swarm-flow-admin-login";
-const BRIDGE_ITEM: &str = "swarm-flow-bridge-key";
-/// The key that `swarm serve` reads the board with.
-const READ_ITEM: &str = "swarm-flow-read-key";
 /// The fake's user numbers: 0 is `local-board`, then the accounts in the order they sign up.
 const ADMIN: usize = 1;
 const READER: usize = 2;

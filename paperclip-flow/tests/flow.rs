@@ -8,7 +8,7 @@ use paperclip_flow::{
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
@@ -301,15 +301,11 @@ impl State {
     }
 
     fn write_config(&self, project: &str) {
-        let config = json!({
-            "project_id": project,
-            "repo": "example-org/example-repo",
-            "base_branch": "main",
-            "paperclip_web_url": "http://127.0.0.1:1",
-            "tree_task_limit": TREE_LIMIT,
-            "agent_api_url": self.proxy.url,
-            "publish_loopback_port": git_server().port,
-        });
+        let mut config = common::base_config();
+        config["project_id"] = project.into();
+        config["tree_task_limit"] = TREE_LIMIT.into();
+        config["agent_api_url"] = self.proxy.url.as_str().into();
+        config["publish_loopback_port"] = git_server().port.into();
         fs::write(self.path().join("config.json"), config.to_string()).unwrap();
     }
 

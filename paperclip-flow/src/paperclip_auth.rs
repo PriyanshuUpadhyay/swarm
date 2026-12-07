@@ -25,9 +25,9 @@ mod read;
 
 pub const BOARD_KEY: &str = "swarm-flow-board-key";
 /// The admin account's login, so a later run can sign in and make a new key.
-const ADMIN_LOGIN: &str = "swarm-flow-admin-login";
+pub const ADMIN_LOGIN: &str = "swarm-flow-admin-login";
 /// A key of `local-board`, made in `local_trusted` mode and revoked after the first board key.
-const BRIDGE_KEY: &str = "swarm-flow-bridge-key";
+pub const BRIDGE_KEY: &str = "swarm-flow-bridge-key";
 /// A scratch item that proves Keychain keeps a value before any account or key exists.
 const KEYCHAIN_CHECK: &str = "swarm-flow-keychain-check";
 /// The Keychain account of each item.
@@ -245,8 +245,13 @@ fn sign_in(
     let cookie = match open_session(api_url, "/api/auth/sign-in/email", &body) {
         Err(error) if HttpStatus::of(&error) == Some(401) => {
             let sign_up = json!({"name": name, "email": login.email, "password": login.password});
-            open_session(api_url, "/api/auth/sign-up/email", &sign_up)
-                .map_err(|error| step("sign-up", error))?
+            // Paperclip answers 401 both for a wrong password and for no account.
+            open_session(api_url, "/api/auth/sign-up/email", &sign_up).map_err(|error| {
+                let cause = format!(
+                    "sign-in refused the {service} login (its password is wrong, or its account does not exist), and sign-up"
+                );
+                step(&cause, error)
+            })?
         }
         other => other.map_err(|error| step("sign-in", error))?,
     };
