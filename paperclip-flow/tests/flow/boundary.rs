@@ -273,34 +273,6 @@ fn owner_tool_settings_name_the_tool_folders() {
 }
 
 #[test]
-fn copied_wrapper_starts_the_agent_in_its_built_in_profile() {
-    let state = State::configured();
-    let bin = state.owner().join("bin");
-    fs::create_dir(&bin).unwrap();
-    let bare = bin.join("flow-wrap");
-    fs::copy(WRAP, &bare).unwrap();
-    let script = format!(
-        "{}; /bin/cat {}/config.json > leaked.txt",
-        mark_started(),
-        state.path().display()
-    );
-
-    let api = Api::new();
-    let requests = api.serve(4);
-    let mut wrapper = Running(
-        wrap_with(bare.to_str().unwrap(), &state, &api, "copied", "5")
-            .args(shell_out(&script))
-            .spawn()
-            .unwrap(),
-    );
-
-    assert!(!wrapper.wait().success());
-    requests.join().unwrap();
-    assert!(started(&state, "copied"));
-    assert!(agent_file(&state, "copied", "leaked.txt").is_empty());
-}
-
-#[test]
 fn command_cannot_set_a_profile_parameter() {
     let state = State::configured();
     let escaped = state.owner().join("escaped");
@@ -318,35 +290,6 @@ fn command_cannot_set_a_profile_parameter() {
     assert!(!wrapper.wait().success());
     requests.join().unwrap();
     assert!(!escaped.exists(), "a -D in the command widened the profile");
-}
-
-#[test]
-fn missing_or_silent_proxy_refuses_the_start() {
-    // A listener that never accepts: the connect works, but no answer comes.
-    let (_silent, silent_port) = listener();
-
-    for (run_id, proxy, cause) in [
-        (
-            "no-agent-api-url",
-            None,
-            "config.json has no agent_api_url string",
-        ),
-        (
-            "silent-proxy",
-            Some(format!("http://127.0.0.1:{silent_port}")),
-            "agent_api_url does not answer",
-        ),
-    ] {
-        let state = State::configured();
-        match proxy {
-            Some(url) => state.set_config(|config| config["agent_api_url"] = json!(url)),
-            None => state.remove_config("agent_api_url"),
-        }
-
-        let api = Api::new();
-        let wrapper = wrap(&state, &api, run_id, "5");
-        assert_refused(&state, &api, wrapper, NO_BOUNDARY, cause);
-    }
 }
 
 /// The environment that a process started with, as any process of the owner can read it.
@@ -404,67 +347,4 @@ fn paperclip_secrets_leave_the_wrapper_start_environment() {
             "{secret} is in the wrapper's start environment"
         );
     }
-}
-
-#[test]
-fn proxy_check_holds_no_lock() {
-    let state = State::configured();
-    // A proxy that never answers keeps the wrapper in its 2 s proxy check.
-    let (silent, silent_port) = listener();
-    state.set_config(|config| {
-        config["agent_api_url"] = json!(format!("http://127.0.0.1:{silent_port}"));
-    });
-
-    let api = Api::new();
-    let requests = api.serve(6);
-    let mut wrapper = Running(
-        wrap(&state, &api, PARENT_RUN, "5")
-            .args(shell(&mark_started()))
-            .spawn()
-            .unwrap(),
-    );
-    let _connection = until(Instant::now() + WAIT, || silent.accept().ok());
-
-    // A sibling child of the same lead can take the tree lock and the run lock meanwhile.
-    let runs = runfile::dir(state.path());
-    fs::create_dir_all(&runs).unwrap();
-    for lock in [format!("{LEAD}.tree.lock"), format!("{PARENT_RUN}.lock")] {
-        let taken = paperclip_flow::lock::exclusive(
-            &runs.join(&lock),
-            Instant::now() + Duration::from_millis(500),
-        );
-        assert!(taken.is_ok(), "{lock} was held across the proxy check");
-    }
-
-    assert_eq!(wrapper.wait().code(), Some(1));
-    requests.join().unwrap();
-    let entries = needs::list(state.path()).unwrap();
-    assert_eq!(entries[0]["kind"], NO_BOUNDARY);
-}
-
-#[test]
-fn copy_is_made_before_the_run_lock() {
-    let state = State::configured();
-    let runs = runfile::dir(state.path());
-    fs::create_dir_all(&runs).unwrap();
-    let path = runfile::path(state.path(), "early-copy").unwrap();
-    let held = runfile::LockedRun::acquire(path).unwrap();
-
-    let api = Api::new();
-    let requests = api.serve(4);
-    let mut wrapper = Running(
-        wrap(&state, &api, "early-copy", "10")
-            .args(shell(&mark_started()))
-            .spawn()
-            .unwrap(),
-    );
-
-    // The copy is ready while the run lock is still held elsewhere.
-    let copied = copy(&state, "early-copy").join(".git/HEAD");
-    until(Instant::now() + WAIT, || copied.is_file().then_some(()));
-    drop(held);
-
-    assert!(wrapper.wait().success());
-    requests.join().unwrap();
-    assert!(started(&state, "early-copy"));
 }

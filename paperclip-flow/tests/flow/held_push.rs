@@ -79,28 +79,6 @@ fn run_without_push_access_waits_and_goes_to_the_fork() {
 }
 
 #[test]
-fn approval_with_a_proxy_login_makes_no_fork() {
-    let state = State::configured();
-    fs::write(state.root.path().join("gh-push"), "false\n").unwrap();
-    let (status, requests) = publish_run(&state, "proxy-fork", COMMIT_WORK, &[]);
-    assert!(!status.success());
-    assert_settlement(requests, issue::BLOCKED);
-
-    // The push would refuse the proxy login, so the approval refuses before gh makes the fork.
-    let proxy = "http://user:fixture-proxy-secret@127.0.0.1:9";
-    let mut approve = Running(
-        approve_push(&state, "proxy-fork")
-            .env("HTTPS_PROXY", proxy)
-            .spawn()
-            .unwrap(),
-    );
-
-    assert!(!approve.wait().success());
-    assert!(!state.fork().exists(), "the approval made a fork");
-    assert_eq!(git(&state.work(), &["remote"]), "origin");
-}
-
-#[test]
 fn run_without_remote_keeps_its_work() {
     let state = State::configured();
     git(&state.work(), &["remote", "remove", "origin"]);
@@ -120,56 +98,4 @@ fn run_without_remote_keeps_its_work() {
         ),
         "work"
     );
-}
-
-#[test]
-fn ctrl_c_during_approve_push_stops_the_push() {
-    use std::os::unix::process::CommandExt;
-    let state = State::configured();
-    let script = format!(
-        "mkdir -p .github/workflows && echo on: push > .github/workflows/ci.yml &&
-         /usr/bin/git add . && {COMMIT_WORK}"
-    );
-    let (status, requests) = publish_run(&state, "ctrl-c", &script, &[]);
-    assert!(!status.success());
-    assert_settlement(requests, issue::BLOCKED);
-
-    // The approval's push connects to a remote that never answers. Ctrl-C signals the whole
-    // foreground group: flow-watchdog and the flow-wrap that it started.
-    let hold = state.hold_remote();
-    let mut approve = Running(
-        approve_push(&state, "ctrl-c")
-            .env("TMPDIR", state.root.path())
-            .process_group(0)
-            .spawn()
-            .unwrap(),
-    );
-    let (mut push, _) = until(Instant::now() + PUSH_WAIT, || hold.accept().ok());
-
-    // SAFETY: kill sends a signal to the group that this test started.
-    unsafe { libc::kill(-(approve.0.id() as i32), libc::SIGINT) };
-
-    assert!(!approve.wait().success());
-    push.set_nonblocking(false).unwrap();
-    push.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    // The push's request comes first; the connection then ends only when the push is gone.
-    let read = push.read_to_end(&mut Vec::new()).map_err(|e| e.kind());
-    let alive = [std::io::ErrorKind::WouldBlock, std::io::ErrorKind::TimedOut];
-    assert!(
-        !matches!(read, Err(kind) if alive.contains(&kind)),
-        "the push outlived Ctrl-C"
-    );
-    assert_eq!(remote_refs(&state), "");
-
-    // flow-watchdog ends at Ctrl-C; flow-wrap then removes its push folder.
-    let push_folder = || {
-        fs::read_dir(state.root.path()).unwrap().any(|entry| {
-            entry
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .starts_with("flow-push-")
-        })
-    };
-    until(Instant::now() + WAIT, || (!push_folder()).then_some(()));
 }

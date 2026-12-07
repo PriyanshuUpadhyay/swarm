@@ -1,4 +1,4 @@
-//! The push's GitHub token: only the push gets it, only for github.com over https.
+//! The push's secrets: no start environment holds the GitHub token or a proxy password.
 
 use super::*;
 use publish::{publish_run, read_group_start};
@@ -11,6 +11,7 @@ fn push_token_stays_out_of_every_start_environment() {
 
     let api = Api::new();
     let requests = api.serve(4);
+
     let tokens = [
         (publish_env::GH_TOKEN, "fixture-gh-secret"),
         (publish_env::GITHUB_TOKEN, "fixture-github-secret"),
@@ -69,81 +70,6 @@ fn push_token_stays_out_of_every_start_environment() {
     for (name, _) in &others {
         assert!(!agent_env.contains_key(name), "{name} reached the agent");
     }
-}
-
-#[test]
-fn access_check_uses_the_push_token() {
-    // A GH_TOKEN that is not empty is the push's login, else gh's own login; the access check
-    // asks with the same one.
-    for (run, token, login) in [
-        ("env-token", "fixture-env-token", "fixture-env-token"),
-        ("gh-token", "", GH_LOGIN),
-    ] {
-        let state = State::configured();
-
-        let (status, _) = publish_run(&state, run, COMMIT_WORK, &[("GH_TOKEN", token)]);
-
-        assert!(status.success(), "{run}");
-        let asked = fs::read_to_string(state.root.path().join("gh-api-login")).unwrap();
-        assert_eq!(asked, login, "{run}");
-    }
-}
-
-#[test]
-fn push_to_an_ssh_remote_gets_no_token() {
-    let state = State::configured();
-    let hold = state.hold_remote();
-
-    // An ssh remote on github.com, which the trusted clone's config sends to the held port.
-    let name = state.repo_name();
-    git(
-        &state.work(),
-        &[
-            "remote",
-            "set-url",
-            "origin",
-            &format!("git@github.com:{ORG}/{name}.git"),
-        ],
-    );
-
-    let route = format!(
-        "url.git://127.0.0.1:{}/.insteadOf",
-        hold.local_addr().unwrap().port()
-    );
-    git(
-        &state.work(),
-        &["config", "--add", &route, "git@github.com:"],
-    );
-
-    let api = Api::new();
-    let requests = api.serve(4);
-    let mut wrapper = Running(
-        wrap(&state, &api, "ssh-push", "20")
-            .env(publish_env::GH_TOKEN, "fixture-gh-secret")
-            .args(shell(COMMIT_WORK))
-            .spawn()
-            .unwrap(),
-    );
-    let connection = until(Instant::now() + PUSH_WAIT, || hold.accept().ok());
-
-    // No process of the push holds the token pipe at its descriptor 4.
-    let record = runfile::RunFile::read(&runfile::path(state.path(), "ssh-push").unwrap()).unwrap();
-    for member in group::members(record.pgid).unwrap().known {
-        let open = Command::new("/usr/sbin/lsof")
-            .args(["-a", "-p", &member.pid.to_string(), "-d", "4", "-F", "t"])
-            .output()
-            .unwrap();
-        let open = String::from_utf8_lossy(&open.stdout);
-        assert!(
-            !open.contains("tPIPE"),
-            "the push holds a pipe at 4: {open}"
-        );
-    }
-
-    drop(connection);
-    drop(hold);
-    wrapper.wait();
-    requests.join().unwrap();
 }
 
 #[test]

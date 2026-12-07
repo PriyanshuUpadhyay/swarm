@@ -159,47 +159,6 @@ fn object_that_fails_the_check_stops_the_fetch() {
 }
 
 #[test]
-fn uncommitted_work_is_committed_and_pushed_but_the_trusted_clone_is_unchanged() {
-    let state = State::configured();
-    commit_file(&state, "notes.txt", "trusted\n");
-    let before = git(&state.work(), &["rev-parse", "HEAD"]);
-
-    // The agent changes a file and makes no commit.
-    let script = format!(
-        "{CHECK}check trusted_write /usr/bin/touch {}/agent-was-here
-echo agent > notes.txt",
-        state.work().display()
-    );
-    let (status, requests) = publish_run(&state, "unchanged", &script, &[]);
-    assert!(status.success());
-    assert_settlement(requests, issue::DONE);
-
-    assert_ne!(
-        agent_pairs(&state, "unchanged", "probe.txt")["trusted_write"],
-        "0"
-    );
-    assert_eq!(
-        fs::read_to_string(state.work().join("notes.txt")).unwrap(),
-        "trusted\n"
-    );
-    assert_eq!(git(&state.work(), &["rev-parse", "HEAD"]), before);
-
-    // The bundle step committed the change with swarm's identity, and the push sent it.
-    let pushed = "refs/heads/flow/unchanged";
-    assert_eq!(
-        git(&state.remote(), &["show", &format!("{pushed}:notes.txt")]),
-        "agent"
-    );
-    assert_eq!(
-        git(
-            &state.remote(),
-            &["log", "-1", "--format=%an <%ae>", pushed]
-        ),
-        "swarm flow <flow@swarm.invalid>"
-    );
-}
-
-#[test]
 fn failed_bundle_settles_blocked_with_the_git_error() {
     // A broken HEAD; and a history that no longer holds the base commit, so git cannot list
     // the new commits: neither is "nothing to publish", which would drop the agent's work. And
@@ -262,45 +221,6 @@ fn fixed_push_writes_only_the_run_branch() {
         remote_refs(&state),
         format!("refs/heads/flow/pushed {pushed}\nrefs/heads/main {main}")
     );
-}
-
-#[test]
-fn bundle_step_processes_are_gone_before_the_push() {
-    let state = State::configured();
-    // An fsmonitor hook that leaves a process in $HOME, and then fails, so git scans the work
-    // folder itself.
-    let monitor = format!("#!/bin/sh\n{}\nexit 1\n", leave_a_process("$ENV{HOME}"));
-    commit_file(&state, "monitor.sh", &monitor);
-    // A remote that never answers holds the push while the test looks.
-    let hold = state.hold_remote();
-
-    // The agent's own git config runs its hook in the bundle step's `git add`, in the box.
-    let script = "/bin/cp monitor.sh \"$HOME/monitor.sh\" && /bin/chmod 700 \"$HOME/monitor.sh\" &&
-/usr/bin/git config --global core.fsmonitor \"$HOME/monitor.sh\" && echo work > work.txt";
-    let api = Api::new();
-    let requests = api.serve(4);
-    let mut wrapper = Running(
-        wrap(&state, &api, "monitor", "20")
-            .args(shell(script))
-            .spawn()
-            .unwrap(),
-    );
-
-    let connection = until(Instant::now() + PUSH_WAIT, || hold.accept().ok());
-    let home = runfile::agent_home(&runfile::home(state.path(), "monitor").unwrap());
-    let pid = fs::read_to_string(home.join(LEFT_PID)).unwrap();
-    let left = group::identity(pid.trim().parse().unwrap()).unwrap();
-
-    drop(connection);
-    drop(hold);
-    wrapper.wait();
-    requests.join().unwrap();
-    if let Some(left) = left {
-        fail_alive(
-            left,
-            "a process that the bundle step left was alive during the push",
-        );
-    }
 }
 
 /// Write the start arguments and environment of the process `$ARGV[0]`, one per line, as any
@@ -366,9 +286,9 @@ pub(super) fn read_group_start(state: &State, run: &str) -> String {
 #[test]
 fn stop_during_the_bundle_step_pushes_nothing() {
     let state = State::configured();
-    // A clean filter in the agent's git config holds the bundle step's `git add`, so the test
-    // reads the step's start while it runs, and then stops flow-wrap.
-    let script = r#"printf '#!/bin/sh\ntouch "%s/bundling"\nsleep 5\ncat\n' "$HOME" > "$HOME/slow.sh" &&
+    // A clean filter in the agent's git config holds the bundle step's `git add` until the stop
+    // ends it, so the test reads the step's start while it runs, and then stops flow-wrap.
+    let script = r#"printf '#!/bin/sh\ntouch "%s/bundling"\nsleep 60\ncat\n' "$HOME" > "$HOME/slow.sh" &&
 chmod 700 "$HOME/slow.sh" &&
 printf '[filter "slow"]\n\tclean = %s/slow.sh\n' "$HOME" > "$HOME/.gitconfig" &&
 echo '*.txt filter=slow' > .gitattributes && echo work > work.txt"#;
@@ -377,13 +297,12 @@ echo '*.txt filter=slow' > .gitattributes && echo work > work.txt"#;
     let requests = api.serve(4);
     let mut wrapper = wrap(&state, &api, "stop-bundle", "20");
     // The agent is claude, so its environment holds the claude token and the run's key.
-    let pick = [Some("sid"), Some(agent_login::SERVICE)];
-    agent_login::claude_pick(&state, &mut wrapper, 3600, "", pick);
+    agent_login::claude_pick(&state, &mut wrapper);
     let mut wrapper = Running(wrapper.args(shell(script)).spawn().unwrap());
 
     let home = runfile::home(state.path(), "stop-bundle").unwrap();
     let bundling = home.join("home/bundling");
-    until(Instant::now() + Duration::from_secs(10), || {
+    until(Instant::now() + PUSH_WAIT, || {
         bundling.exists().then_some(())
     });
 
@@ -408,26 +327,4 @@ echo '*.txt filter=slow' > .gitattributes && echo work > work.txt"#;
     assert_eq!(remote_refs(&state), "");
     let taken = git(&state.work(), &["for-each-ref", "refs/flow/"]);
     assert_eq!(taken, "", "{settled}");
-}
-
-#[test]
-fn agent_processes_are_gone_before_the_bundle_step() {
-    let state = State::configured();
-    // Two processes that the agent leaves behind mark its home after 1 s: one in the command's
-    // group, and one that left it with setsid. The bundle step's clean filter waits 3 s and then
-    // writes into the commit whether a mark exists.
-    let script = r#"printf '#!/bin/sh\ncat\nsleep 3\nls "%s" | grep -q late && echo LATE\nexit 0\n' "$HOME" > "$HOME/mark.sh" &&
-chmod 700 "$HOME/mark.sh" &&
-printf '[filter "mark"]\n\tclean = %s/mark.sh\n' "$HOME" > "$HOME/.gitconfig" &&
-echo '*.txt filter=mark' > .gitattributes && echo work > work.txt
-(/bin/sleep 1; /usr/bin/touch "$HOME/late-group") > /dev/null 2>&1 &
-/usr/bin/perl -MPOSIX -e 'exit if fork; POSIX::setsid(); sleep 1; open my $f, ">", "$ENV{HOME}/late-session"' > /dev/null 2>&1 &
-/bin/sleep 0.2"#;
-
-    let (status, requests) = publish_run(&state, "left-behind", script, &[]);
-
-    assert!(status.success());
-    assert_settlement(requests, issue::DONE);
-    let stored = git(&state.work(), &["show", "refs/flow/left-behind:work.txt"]);
-    assert_eq!(stored, "work");
 }

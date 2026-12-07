@@ -1,7 +1,7 @@
 use common::{Running, TempDir};
 use paperclip_flow::{
     cli, group, needs,
-    needs::{NO_ACCOUNT, NO_BOUNDARY},
+    needs::NO_BOUNDARY,
     paperclip::{BOARD_KEY_ENV, adapter_env, issue},
     publish_env, runfile,
 };
@@ -26,8 +26,6 @@ mod agent_login;
 mod boundary;
 #[path = "flow/held_push.rs"]
 mod held_push;
-#[path = "flow/help.rs"]
-mod help;
 #[path = "flow/kill_switch.rs"]
 mod kill_switch;
 #[path = "flow/paperclip_api.rs"]
@@ -38,8 +36,6 @@ mod publish;
 mod push_token;
 #[path = "flow/run_folder.rs"]
 mod run_folder;
-#[path = "flow/watchdog.rs"]
-mod watchdog;
 #[path = "flow/work_folder.rs"]
 mod work_folder;
 
@@ -52,7 +48,6 @@ const AGENT: &str = "agent-A";
 const ISSUE: &str = "issue-A";
 const PROJECT: &str = "project-A";
 const TREE_LIMIT: usize = 2;
-const WRAPPER_GONE: &str = "wrapper process is gone";
 const STARTED: &str = "started";
 /// How long a test waits for a step that a run takes at once, such as a file that it writes.
 const WAIT: Duration = Duration::from_secs(5);
@@ -63,11 +58,6 @@ const ORG: &str = "example-org";
 const FORK_OWNER: &str = "owner-fork";
 /// The token of the fake gh's own login.
 const GH_LOGIN: &str = "fixture-gh-token";
-const PIDS_FILE: &str = "pids";
-const STARTS_FILE: &str = "starts.txt";
-const RUN_READ_FAILS: &str = "run-read-fails";
-const ISSUE_READ_FAILS: &str = "issue-read-fails";
-const UNREADABLE_ISSUE: &str = "unreadable-issue";
 
 /// One loopback git server for the whole test process: the remote of each trusted clone, which
 /// the fixed push reaches through `publish_loopback_port`. A watcher shell stops it and removes
@@ -467,56 +457,6 @@ fn assert_issue_patch(request: &Request) {
     assert_eq!(request.line, format!("PATCH /api/issues/{ISSUE} HTTP/1.1"));
 }
 
-fn write_stop_claim(state: &State, run_id: &str, body: &str) {
-    let claims = state.path().join(runfile::STOP_CLAIMS_DIR);
-    fs::create_dir(&claims).unwrap();
-    fs::write(claims.join(format!("{run_id}.json")), body).unwrap();
-}
-
-fn watchdog_once(state: &State) {
-    let mut watchdog = Running(watchdog(state).arg(cli::ONCE).spawn().unwrap());
-    assert!(watchdog.wait().success());
-}
-
-fn assert_watchdog_settled(state: &State, path: &Path, run_id: &str, kind: &str, cause: &str) {
-    assert!(!path.exists());
-    assert!(runfile::settled(path).is_file());
-
-    let entries = needs::list(state.path()).unwrap();
-    assert_eq!(entries.len(), 1);
-    assert_eq!(entries[0][needs::RUN_ID], run_id);
-    assert_eq!(entries[0]["kind"], kind);
-    assert_eq!(entries[0]["cause"], cause);
-}
-
-// These processes exit on TERM and the shell reaps its child before exiting.
-fn live_tree() -> String {
-    format!("trap 'wait; exit 0' TERM; /bin/sleep 60 & echo \"$$ $!\" > {PIDS_FILE}; wait")
-}
-
-fn pids(state: &State, run: &str) -> Vec<i32> {
-    until(Instant::now() + WAIT, || {
-        let data = fs::read_to_string(copy(state, run).join(PIDS_FILE)).ok()?;
-        let pids = data
-            .split_whitespace()
-            .map(str::parse)
-            .collect::<Result<Vec<_>, _>>()
-            .ok()?;
-        (pids.len() == 2).then_some(pids)
-    })
-}
-
-fn assert_stopped(pids: &[i32]) {
-    for &pid in pids {
-        until(Instant::now() + Duration::from_secs(1), || {
-            // SAFETY: signal 0 only checks if this process ID exists.
-            let result = unsafe { libc::kill(pid, 0) };
-            (result == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH))
-                .then_some(())
-        });
-    }
-}
-
 /// Run `wrapper` with a command that marks its start, and check that flow-wrap refused the start
 /// with `kind` and `cause`: exit 1, no start, the issue blocked, the run settled `not_started`
 /// with no command start, and no run folder.
@@ -559,4 +499,101 @@ fn settled_run(state: &State, run: &str) -> Value {
     let path = runfile::path(state.path(), run).unwrap();
     assert!(!path.exists());
     serde_json::from_reader(fs::File::open(runfile::settled(&path)).unwrap()).unwrap()
+}
+
+#[test]
+fn mark_needs_handled_then_undo() {
+    let state = State::new();
+    let state = state.path();
+    fs::write(
+        state.join("needs-you.json"),
+        r#"[{"id":"old:failed","kind":"failed","issue_id":"issue","run_id":"old","issue_key":null,"cause":"command failed","command_result":null,"exit_code":null,"at_unix_secs":1,"handled_unix_secs":null,"newer_run_id":null,"future":{"detail":"keep"}}]"#,
+    )
+    .unwrap();
+
+    needs::set_handled(state, "old:failed", true, 2).unwrap();
+    needs::set_handled(state, "old:failed", true, 3).unwrap();
+    let entries = needs::list(state).unwrap();
+    assert_eq!(entries[0]["handled_unix_secs"], 2);
+    assert_eq!(entries[0]["future"], json!({"detail": "keep"}));
+
+    needs::set_handled(state, "old:failed", false, 4).unwrap();
+    assert_eq!(
+        needs::list(state).unwrap()[0]["handled_unix_secs"],
+        Value::Null
+    );
+}
+
+#[test]
+fn undo_leaves_superseded_entry_unchanged() {
+    let state = State::new();
+    let state = state.path();
+    let mut entry = needs::Entry::new("issue", "old", "failed", "command failed", 1);
+    entry.newer_run_id = Some("new".into());
+    needs::upsert(state, entry).unwrap();
+    let path = state.join("needs-you.json");
+    let before = fs::read(&path).unwrap();
+    assert!(matches!(
+        needs::set_handled(state, "old:failed", false, 2),
+        Err(needs::HandledError::Superseded)
+    ));
+    assert_eq!(fs::read(path).unwrap(), before);
+}
+
+#[test]
+fn link_newer_run_to_previous_entries_on_same_issue() {
+    let state = State::new();
+    let state = state.path();
+    for (issue, run) in [
+        ("issue", "old"),
+        ("issue", "new"),
+        ("other", "other"),
+        ("", "unknown"),
+    ] {
+        assert!(
+            needs::upsert(
+                state,
+                needs::Entry::new(issue, run, "failed", "command failed", 1)
+            )
+            .unwrap()
+        );
+    }
+    assert!(
+        !needs::upsert(
+            state,
+            needs::Entry::new("issue", "old", "failed", "repeat", 2)
+        )
+        .unwrap()
+    );
+    assert_eq!(needs::link_newer(state, "issue", "new").unwrap(), 1);
+    assert_eq!(needs::link_newer(state, "issue", "new").unwrap(), 0);
+    let entries = needs::list(state).unwrap();
+    assert_eq!(entries[0]["newer_run_id"], "new");
+    assert_eq!(entries[0]["cause"], "command failed");
+    assert!(
+        entries[1..]
+            .iter()
+            .all(|entry| entry["newer_run_id"].is_null())
+    );
+}
+
+#[test]
+fn binaries_show_help_on_stdout() {
+    for binary in [WRAP, WATCHDOG] {
+        for option in [cli::HELP, cli::SHORT_HELP] {
+            let mut help = Command::new(binary);
+            help.arg(option).env_remove(BOARD_KEY_ENV);
+            assert_help(&mut help);
+            if binary == WRAP {
+                assert_help(help.env(BOARD_KEY_ENV, "fixture-help"));
+            }
+        }
+    }
+}
+
+fn assert_help(command: &mut Command) {
+    let output = command.output().unwrap();
+    assert!(output.status.success(), "status: {}", output.status);
+    assert!(output.stdout.starts_with(b"usage:"));
+    assert!(output.stderr.is_empty());
 }

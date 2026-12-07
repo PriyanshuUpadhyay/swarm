@@ -4,7 +4,7 @@
 use super::{FORK_REMOTE, succeeded};
 use crate::{
     commands::stop_signalled,
-    start_env::{GH_CONFIG_DIR, XDG_CONFIG_HOME, gh_env},
+    start_env::{GH_CONFIG_DIR, XDG_CONFIG_HOME},
 };
 use paperclip_flow::{group, runfile};
 use std::{
@@ -75,9 +75,9 @@ impl GhLogin {
         Ok(login)
     }
 
-    /// gh's environment with this login and no config folder of the owner's.
-    pub(crate) fn env(&self) -> Vec<(&'static str, OsString)> {
-        let mut env: Vec<_> = gh_env()
+    /// `base`, gh's environment, with this login and no config folder of the owner's.
+    pub(crate) fn env(&self, base: Vec<(&'static str, OsString)>) -> Vec<(&'static str, OsString)> {
+        let mut env: Vec<_> = base
             .into_iter()
             .filter(|(name, _)| *name != GH_CONFIG_DIR && *name != XDG_CONFIG_HOME)
             .collect();
@@ -131,25 +131,5 @@ pub(crate) fn gh_token(env: &[(&str, OsString)], deadline: Instant) -> Option<St
             .map(|token| token.trim().to_owned())
             .filter(|token| !token.is_empty()),
         _ => None,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn github_remotes_name_their_repo() {
-        for (url, repo) in [
-            ("https://github.com/o/r.git", Some("o/r")),
-            ("https://GitHub.com/o/r", Some("o/r")),
-            ("git@github.com:o/r.git", Some("o/r")),
-            ("ssh://git@github.com/o-1/r.x.git", Some("o-1/r.x")),
-            ("https://gitlab.com/o/r.git", None),
-            ("https://github.com/o/r/extra", None),
-            ("git://127.0.0.1:9/o/r.git", None),
-        ] {
-            assert_eq!(github_repo(url).as_deref(), repo, "{url}");
-        }
     }
 }

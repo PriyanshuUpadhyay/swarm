@@ -149,19 +149,19 @@ the owner's user can read each other's tokens.
     profile (`sandbox_apply` fails with rc 71), and the profile is the boundary.
   - `pi`: `PI_CODING_AGENT_DIR` is `<home>/.pi/agent`, with `auth.json` copied the same way, from
     `$PI_CODING_AGENT_DIR/auth.json` or `~/.pi/agent/auth.json`. The copy holds only the entry of
-    the run's provider, as pi 1.6 chooses it (`src/pi_provider.rs`, which swarm's launch shares):
-    CMD's `--provider` with a `--model`, else the `provider/` prefix of `--model`, else, with no
-    `--model` and no model scope (`--models` or `enabledModels`), `defaultProvider` when the
-    owner's pi `settings.json` also names `defaultModel`. A run whose provider pi would search
-    for, a work folder that holds `.pi/settings.json` (pi merges it when it trusts the project)
-    with no `--model`, a `settings.json` that cannot be read, is over 1 MiB or is no JSON object,
-    and a login with no entry for the provider refuse the start with `no_account`. An `oauth`
-    entry gets an empty `refresh` (pi 1.6 accepts it), and its `expires` (milliseconds) is
-    checked as codex's token is, since pi refreshes 5 minutes before it; an `api_key` entry has
-    none, and an entry of another type refuses the start.
-- **Refusals.** flow-wrap makes every check that needs no lock, the proxy check, the login and
-  the profile start included, before it takes the run lock and the tree lock, and records the
-  result under them. These settle `not_started` with kind `no_boundary`: a missing
+    the run's provider, as pi 1.6 chooses it in the box (`src/pi_provider.rs`, which swarm's launch
+    shares): CMD's `--provider` with a `--model`, else the `provider/` prefix of `--model`. The
+    box's pi reads its global settings from `<home>/.pi/agent`, which holds no `settings.json`, so
+    it has no default provider; it merges the agent copy's `.pi/settings.json` only when it trusts
+    the project, which flow-wrap cannot know. So a run with no `--model` or with a `--model` whose
+    provider pi would search for, and a login with no entry for the provider, refuse the start
+    with `no_account`; the refusal names `.pi/settings.json` when the agent copy may hold one.
+    An `oauth` entry gets an empty `refresh` (pi 1.6 accepts it), and its `expires`
+    (milliseconds) is checked as codex's token is, since pi refreshes 5 minutes before it; an
+    `api_key` entry has none, and an entry of another type refuses the start.
+- **Refusals.** flow-wrap makes every check that needs no lock, the proxy check, the agent's
+  copy, the login and the profile start included, in that order, before it takes the run lock
+  and the tree lock, and records the result under them. These settle `not_started` with kind `no_boundary`: a missing
   `sandbox-exec`, a profile that cannot start, an unknown owner home, an unsafe work folder or
   one that is not a full clone, a
   missing, non-loopback or silent `agent_api_url`, one on Paperclip's own port, a run folder

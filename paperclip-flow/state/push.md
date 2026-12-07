@@ -24,7 +24,9 @@ decision m15). Before the push, flow-wrap reads the push's GitHub token once (be
 with that login, outside the box, whether it may push to the GitHub repo of `origin` (`gh api
 repos/<owner>/<repo> --jq .permissions.push`, 10 s): gh gets a config folder in the push's temp
 folder whose only login is that token, so the token is in no start environment, and the folder
-goes after the call. An origin that is not on GitHub, no token, or any failure counts as no
+goes after the call. gh also gets the push's proxy names (`HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`
+and their lower case forms), so it reaches GitHub the way the push does; the fork call below gets
+the same names. An origin that is not on GitHub, no token, or any failure counts as no
 access. Without access it pushes nothing and settles `blocked` with kind `needs_fork` (owner
 decision m16). The answer goes into the settled record (`push_access`), and an approval uses it:
 the run has one access check. A trusted clone with no remote `origin` settles `blocked` with kind

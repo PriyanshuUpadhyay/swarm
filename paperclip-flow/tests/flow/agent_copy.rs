@@ -51,48 +51,6 @@ pub(super) fn agent_pairs(
     pairs(&agent_file(state, run, name))
 }
 
-/// The file where `leave_a_process` writes the PID of the process that it left.
-pub(super) const LEFT_PID: &str = "left.pid";
-
-/// A script line that leaves a process in the agent's box that left its session (setsid), as
-/// the group stop cannot reach it, and that writes its PID to LEFT_PID in `dir`, a folder as a
-/// perl string names it, once it has left.
-pub(super) fn leave_a_process(dir: &str) -> String {
-    format!(
-        "/usr/bin/perl -MPOSIX -e 'exit if fork; POSIX::setsid();
-open my $f, \">\", \"{dir}/left.tmp\"; print $f $$; close $f; rename \"{dir}/left.tmp\", \"{dir}/{LEFT_PID}\";
-sleep 30' < /dev/null > /dev/null 2>&1"
-    )
-}
-
-/// The process that `leave_a_process(".")` left in the box of `run`, once it has left its
-/// session.
-pub(super) fn left_process(state: &State, run: &str) -> group::Member {
-    let file = copy(state, run).join(LEFT_PID);
-    until(Instant::now() + WAIT, || {
-        let pid = fs::read_to_string(&file).ok()?.trim().parse().ok()?;
-        group::identity(pid).unwrap()
-    })
-}
-
-/// Assert that `member` is gone within a second.
-pub(super) fn assert_box_empty(member: group::Member) {
-    let end = Instant::now() + Duration::from_secs(1);
-    while group::identity(member.pid).unwrap() == Some(member) {
-        if Instant::now() > end {
-            fail_alive(member, "a process of the agent's box outlived its run");
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
-}
-
-/// Kill `member`, a process of the box that outlived its step, and fail with `cause`.
-pub(super) fn fail_alive(member: group::Member, cause: &str) -> ! {
-    // SAFETY: signal only the process whose start marker the test recorded.
-    unsafe { libc::kill(member.pid, libc::SIGKILL) };
-    panic!("{cause}");
-}
-
 /// The command marks its start in its work folder, for a test that waits on the running agent,
 /// and on its stdout, which the test keeps after the run folder is gone.
 pub(super) fn mark_started() -> String {

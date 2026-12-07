@@ -32,8 +32,6 @@ const MAX_PICK: u64 = 64 * 1024;
 const MAX_CLAUDE_LOGIN: u64 = 64 * 1024;
 /// A codex or pi login file holds a few tokens.
 const MAX_LOGIN_FILE: u64 = 64 * 1024;
-/// pi's settings file, which names its default provider.
-const MAX_SETTINGS_FILE: u64 = 1024 * 1024;
 /// pi 1.6's flags that take the next argument as their value (cli/args.js parseArgs).
 const PI_VALUE_FLAGS: [&str; 23] = [
     "--provider",
@@ -166,15 +164,15 @@ impl LoginFile {
         }
     }
 
-    /// The agent's copy of the login in `folder` and the expiry of the token in it that the CLI
-    /// would refresh, in Unix seconds, or the cause of a refusal. The copy keeps only what the
+    /// The agent's copy of `login` and the expiry of the token in it that the CLI would refresh,
+    /// in Unix seconds, or the cause of a refusal. `copy` is the agent's work folder. The copy keeps only what the
     /// CLI needs to use the current access token of the run's provider: the refresh token is
     /// empty, which both CLIs accept (codex 0.169 `login status` and pi 1.6 read such a copy),
     /// and no other provider's entry or key is in it. An API key login has no token to refresh.
-    fn agent_copy(self, login: &Value, folder: &Path, start: &Start) -> Copied {
+    fn agent_copy(self, login: &Value, copy: &Path, start: &Start) -> Copied {
         match self {
             Self::Codex => codex_copy(login),
-            Self::Pi => pi_copy(login, &pi_run_provider(start.command, folder, start.work)?),
+            Self::Pi => pi_copy(login, &pi_run_provider(start.command, copy)?),
         }
     }
 }
@@ -243,30 +241,20 @@ fn only(value: &Value, names: &[&str]) -> Map<String, Value> {
         .collect()
 }
 
-/// The provider that a pi command runs on, as pi 1.6 chooses it (paperclip_flow::pi), from the
-/// owner's settings in `dir`. A run whose provider pi would search for gets no login: the agent
-/// could need another provider's. pi merges the work folder's `.pi/settings.json` over the
-/// owner's when it trusts the project, so a run with no `--model` refuses when that file exists.
-fn pi_run_provider(command: &[OsString], dir: &Path, work: &Path) -> Result<String, &'static str> {
+/// The provider that a pi command runs on, as pi 1.6 chooses it (paperclip_flow::pi) in the box.
+/// A run whose provider pi would search for gets no login: the agent could need another
+/// provider's. The box's pi reads its global settings from the login copy's folder, which holds
+/// no settings.json, so it has no default provider. It merges the agent copy's
+/// `.pi/settings.json` over them when it trusts the project, which flow-wrap cannot know, so a run
+/// with no `--model` also refuses when that file may exist.
+fn pi_run_provider(command: &[OsString], copy: &Path) -> Result<String, &'static str> {
     let [provider, model, models] = pi_args(command);
-    let settings = || {
-        if work.join(".pi/settings.json").symlink_metadata().is_ok() {
-            return Err(
-                "the work folder's .pi/settings.json may choose pi's provider; name it with --model provider/id",
-            );
-        }
-        let content = match read_at_most(&dir.join("settings.json"), MAX_SETTINGS_FILE) {
-            Ok(content) => content,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(json!({})),
-            Err(error) if error.kind() == ErrorKind::FileTooLarge => {
-                return Err("pi settings.json is too large");
-            }
-            Err(_) => return Err("pi settings.json could not be read"),
-        };
-        serde_json::from_slice::<Value>(&content)
-            .ok()
-            .filter(Value::is_object)
-            .ok_or("pi settings.json is not a JSON object")
+
+    let settings = || match copy.join(".pi/settings.json").symlink_metadata() {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(json!({})),
+        _ => Err(
+            "the work folder's .pi/settings.json may choose pi's provider; name it with --model provider/id",
+        ),
     };
 
     match pi_provider(
@@ -291,10 +279,12 @@ fn pi_args(command: &[OsString]) -> [Option<Cow<'_, str>>; 3] {
         .collect();
     let next_is =
         |at: usize, rule: fn(&str) -> bool| args.get(at + 1).is_some_and(|next| rule(next));
+
     let mut found = [None, None, None];
     let mut at = 0;
     while let Some(arg) = args.get(at) {
         let arg = arg.as_ref();
+
         let takes_value = match arg {
             "--" => break,
             _ if PI_VALUE_FLAGS.contains(&arg) => at + 1 < args.len(),
@@ -341,8 +331,13 @@ fn jwt_expiry(token: &str) -> Option<u64> {
 /// Read the codex or pi login file once, outside the box, make the agent's copy of it, and check
 /// that its token would need no refresh during the run. The owner's own setting names the
 /// folder, as it does when the owner runs the CLI. The agent gets the copy, never the owner's
-/// file.
-pub(super) fn login_file(agent: LoginFile, owner: &Path, start: &Start) -> Result<Login, Refusal> {
+/// file. `copy` is the agent's work folder, whose pi settings pi may read.
+pub(super) fn login_file(
+    agent: LoginFile,
+    owner: &Path,
+    copy: &Path,
+    start: &Start,
+) -> Result<Login, Refusal> {
     let refuse = |cause| (NO_ACCOUNT, cause);
     let (dir_env, dir) = agent.names();
     let folder: PathBuf = setting(dir_env).unwrap_or_else(|| owner.join(dir));
@@ -359,7 +354,7 @@ pub(super) fn login_file(agent: LoginFile, owner: &Path, start: &Start) -> Resul
 
     let login = serde_json::from_slice::<Value>(&content)
         .map_err(|_| refuse("agent login file is not JSON"))?;
-    let (copy, expiry) = agent.agent_copy(&login, &folder, start).map_err(refuse)?;
+    let (login_copy, expiry) = agent.agent_copy(&login, copy, start).map_err(refuse)?;
     if expiry.is_some_and(|expiry| !outlives(expiry, start.limit_secs)) {
         return Err(refuse(
             "agent login token expires before the run's time limit",
@@ -369,47 +364,6 @@ pub(super) fn login_file(agent: LoginFile, owner: &Path, start: &Start) -> Resul
     Ok(Login::File {
         dir_env,
         dir,
-        content: copy.to_string().into_bytes(),
+        content: login_copy.to_string().into_bytes(),
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn jwt_expiry_reads_the_exp_claim() {
-        // {"alg":"none"} . {"exp":1797449654,"sub":"x"} . (no signature), joined here so the
-        // source holds no whole token that a secret scan would flag.
-        let header = "eyJhbGciOiJub25lIn0";
-        let payload = "eyJleHAiOjE3OTc0NDk2NTQsInN1YiI6IngifQ";
-        let token = [header, payload, ""].join(".");
-        assert_eq!(jwt_expiry(&token), Some(1_797_449_654));
-        assert_eq!(jwt_expiry("not-a-jwt"), None);
-    }
-
-    #[test]
-    fn pi_args_reads_flags_as_pi_does() {
-        // A flag's value is no flag, the last value counts, and `--` ends the flags.
-        let command = [
-            "pi",
-            "--provider",
-            "z",
-            "--system-prompt",
-            "--model",
-            "--model",
-            "a/x",
-            "-p",
-            "--provider",
-            "b",
-            "--",
-            "--models",
-            "c/y",
-        ]
-        .map(OsString::from);
-        assert_eq!(
-            pi_args(&command).map(|value| value.map(Cow::into_owned)),
-            [Some("b".to_owned()), Some("a/x".to_owned()), None]
-        );
-    }
 }

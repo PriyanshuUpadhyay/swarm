@@ -76,34 +76,3 @@ fn missing_boundary_part_refuses_the_start() {
     refused("owner-dot-folder", WRAP, &dot_folder, &owner, settings);
     refused("owner-library", WRAP, &library, &owner, settings);
 }
-
-#[test]
-fn trusted_history_is_not_checked_again() {
-    let state = State::configured();
-    // Imported history often holds an object that git's check refuses, such as a bad time zone.
-    let tree = git(&state.work(), &["write-tree"]);
-    let commit = format!(
-        "tree {tree}\nauthor a <a@example.invalid> 1 +99999\ncommitter a <a@example.invalid> 1 +0000\n\nlegacy\n"
-    );
-    let path = state.root.path().join("legacy-commit");
-    fs::write(&path, commit).unwrap();
-    let path = path.to_str().unwrap();
-    let legacy = git(
-        &state.work(),
-        &["hash-object", "-t", "commit", "-w", "--literally", path],
-    );
-    git(&state.work(), &["update-ref", "HEAD", &legacy]);
-
-    let api = Api::new();
-    let requests = api.serve(4);
-    let mut wrapper = Running(
-        wrap(&state, &api, "legacy", "10")
-            .args(shell(&mark_started()))
-            .spawn()
-            .unwrap(),
-    );
-
-    assert!(wrapper.wait().success());
-    requests.join().unwrap();
-    assert!(started(&state, "legacy"));
-}

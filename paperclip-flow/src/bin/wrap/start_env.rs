@@ -94,6 +94,11 @@ const TOKEN_READ_INHERITED: [&str; 6] = [
     GH_CONFIG_DIR,
     XDG_CONFIG_HOME,
 ];
+/// The publish names that gh also gets when it reaches GitHub for a push, so the access check and
+/// the fork go the way that the push goes.
+pub(super) const GH_NETWORK: [&str; 6] = [
+    PROXIES[0], PROXIES[1], PROXIES[2], PROXIES[3], "NO_PROXY", "no_proxy",
+];
 /// Set on the restart, so flow-wrap restarts once: macOS adds names of its own at each start,
 /// such as `__CF_USER_TEXT_ENCODING`. Its value is the descriptor of the pipe that holds the
 /// publish names.

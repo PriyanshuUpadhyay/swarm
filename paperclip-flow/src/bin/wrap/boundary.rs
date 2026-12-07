@@ -8,8 +8,8 @@ use super::{
     login::{Login, LoginFile, TOKEN_ENV, claude_login, login_file},
     places::{Places, places},
     start_env::{
-        BUNDLE_INHERITED, GH_TOKEN, GITHUB_TOKEN, HOME, MISE_DATA_DIR, PROXIES, PUSH_INHERITED,
-        PublishEnv, RUSTUP_HOME, TMPDIR, gh_env, passed,
+        BUNDLE_INHERITED, GH_NETWORK, GH_TOKEN, GITHUB_TOKEN, HOME, MISE_DATA_DIR, PROXIES,
+        PUSH_INHERITED, PublishEnv, RUSTUP_HOME, TMPDIR, gh_env, passed,
     },
 };
 // The profiles are built into flow-wrap and given to sandbox-exec as text, so the binary and
@@ -35,8 +35,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "push_plan.rs"]
+mod push_plan;
 #[path = "run_folder.rs"]
 mod run_folder;
+pub(super) use push_plan::{Push, push_plan};
 pub(super) use run_folder::RunFolder;
 
 pub(super) const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
@@ -105,54 +108,6 @@ pub(super) struct Publish {
     pub(super) push: Push,
 }
 
-/// The fixed push: `sandbox-exec` with the publish profile, in the trusted clone.
-pub(super) struct Push {
-    /// The trusted clone, where the bundle is fetched and the push runs.
-    pub(super) work: PathBuf,
-    pub(super) sandbox: Vec<OsString>,
-    /// The push's whole start environment. It holds no token and no proxy login.
-    pub(super) env: Vec<(OsString, OsString)>,
-    /// The push's own temp folder, which the agent profile does not reach.
-    pub(super) tmp: PathBuf,
-    /// The name of a proxy setting that holds a user or password, which refuses the push.
-    pub(super) proxy_login: Option<String>,
-    /// The publish names, from which the token is read.
-    publish_env: PublishEnv,
-}
-
-impl Push {
-    /// The GitHub token for a push to `url`, read once for the access check and the push: a
-    /// GH_TOKEN or GITHUB_TOKEN that is not empty, else the one that `gh auth token` prints, read
-    /// outside the box. None for a remote that is not on github.com, and none for a token with a
-    /// character that no GitHub token has, which could break the login line that git reads.
-    pub(super) fn github_token(&self, url: &str, deadline: Instant) -> Option<String> {
-        git::github_repo(url)?;
-        let from_env = [GH_TOKEN, GITHUB_TOKEN].into_iter().find_map(|name| {
-            let (_, token) = self.publish_env.iter().find(|(key, _)| key == name)?;
-            token.to_str().filter(|token| !token.is_empty())
-        });
-
-        let token = match from_env {
-            Some(token) => Some(token.to_owned()),
-            None => git::gh_token(&gh_env(), deadline.min(Instant::now() + LOGIN_READ_TIMEOUT)),
-        };
-        token.filter(|token| {
-            token
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"_-.".contains(&byte))
-        })
-    }
-}
-
-/// Whether a proxy URL holds a user or password: `user:password@` before its host.
-fn proxy_has_login(url: &OsStr) -> bool {
-    let url = url.to_string_lossy();
-    let rest = url.split_once("://").map_or(&*url, |(_, rest)| rest);
-    rest.split('/')
-        .next()
-        .is_some_and(|host| host.contains('@'))
-}
-
 pub(super) struct Start<'a> {
     pub(super) state: &'a Path,
     pub(super) run_id: &'a str,
@@ -167,8 +122,8 @@ pub(super) struct Start<'a> {
     pub(super) command: &'a [OsString],
 }
 
-/// Every check that needs no lock: the places, the proxy, the agent's login, one start of the
-/// profile, and the agent's copy. It runs before the wrapper takes a lock, because the proxy
+/// Every check that needs no lock: the places, the proxy, the agent's copy, the agent's login,
+/// and one start of the profile. It runs before the wrapper takes a lock, because the proxy
 /// check and the account pick call the network, and the probe and the copy start processes.
 pub(super) struct Checked {
     places: Places,
@@ -227,16 +182,6 @@ pub(super) fn check(start: Start) -> Result<Checked, Refusal> {
     let places = places(&start)?;
     let (proxy_url, paperclip) = proxy(&start)?;
 
-    let login = match start.agent {
-        None => Login::None,
-        Some(Agent::Claude) => claude_login(start.limit_secs)?,
-        Some(Agent::Codex) => login_file(LoginFile::Codex, &places.owner, &start)?,
-        Some(Agent::Pi) => login_file(LoginFile::Pi, &places.owner, &start)?,
-    };
-
-    let paths = (proxy_url, &places);
-    probe(&agent_params(paths, paperclip, &login))?;
-
     let folder = RunFolder::make(&places.run)?;
     let deadline = Instant::now() + Duration::from_secs(start.limit_secs);
     let copy = runfile::home_copy(folder.path());
@@ -246,6 +191,17 @@ pub(super) fn check(start: Start) -> Result<Checked, Refusal> {
         eprintln!("flow-wrap: the work folder could not be copied ({error})");
         (NO_BOUNDARY, "work folder could not be copied for the run")
     })?;
+
+    // pi may read its settings in the agent's copy, so the login is read after the copy is made.
+    let login = match start.agent {
+        None => Login::None,
+        Some(Agent::Claude) => claude_login(start.limit_secs)?,
+        Some(Agent::Codex) => login_file(LoginFile::Codex, &places.owner, &copy, &start)?,
+        Some(Agent::Pi) => login_file(LoginFile::Pi, &places.owner, &copy, &start)?,
+    };
+
+    let paths = (proxy_url, &places);
+    probe(&agent_params(paths, paperclip, &login))?;
 
     Ok(Checked {
         places,
@@ -309,81 +265,6 @@ fn agent_params(
 /// The agent's copy of its codex or pi login file, in the run home.
 fn login_copy(places: &Places, dir: &str) -> PathBuf {
     places.home().join(dir).join("auth.json")
-}
-
-/// The fixed push in the trusted clone, under the publish profile with `tmp` as its temp folder:
-/// for a run, and for an owner's later approval.
-pub(super) fn push_plan(
-    places: &Places,
-    paperclip: u16,
-    publish_port: Option<u16>,
-    publish_env: &PublishEnv,
-    tmp: &Path,
-) -> Push {
-    let ssh_auth = places.ssh_auth.clone().unwrap_or_default();
-    let push = publish_port
-        .map(|port| format!("localhost:{port}"))
-        .unwrap_or_default();
-
-    let mut params = params(
-        places,
-        paperclip,
-        vec![
-            ("WORK", places.work.clone().into()),
-            ("PUSH", push.into()),
-            ("TMP", tmp.into()),
-            ("SSH_AUTH", ssh_auth.into()),
-        ],
-    );
-
-    // A read rule for each file that ssh reads, which differ per owner. The rules come before
-    // publish.sb, so its denies still come last.
-    let ssh_files = places.ssh_files.iter().enumerate();
-    params.extend(define(
-        ssh_files
-            .clone()
-            .map(|(index, file)| (format!("SSH_{index}"), file.clone().into()))
-            .collect(),
-    ));
-
-    let mut profile = BASE_PROFILE.to_owned();
-    for (index, _) in ssh_files {
-        profile.push_str(&format!(
-            "(allow file-read* (literal (param \"SSH_{index}\")))\n"
-        ));
-    }
-    profile.push_str(PUBLISH_PART);
-
-    // A proxy login would be readable in the push's start environment (KERN_PROCARGS2), so
-    // it is not put there, and the push is refused.
-    let is_proxy_login = |(name, url): &&(OsString, OsString)| {
-        PROXIES.iter().any(|proxy| name == proxy) && proxy_has_login(url)
-    };
-    let proxy_login = publish_env
-        .iter()
-        .find(is_proxy_login)
-        .map(|(name, _)| name.to_string_lossy().into_owned());
-
-    let inherited = PUSH_INHERITED
-        .iter()
-        .filter_map(|name| Some((OsString::from(name), env::var_os(name)?)));
-    let names = publish_env
-        .iter()
-        .filter(|pair| pair.0 != GH_TOKEN && pair.0 != GITHUB_TOKEN && !is_proxy_login(pair))
-        .cloned();
-    let env = inherited
-        .chain([(TMPDIR.into(), tmp.into())])
-        .chain(names)
-        .collect();
-
-    Push {
-        work: places.work.clone(),
-        sandbox: sandboxed(&profile, params),
-        env,
-        tmp: tmp.to_owned(),
-        proxy_login,
-        publish_env: publish_env.clone(),
-    }
 }
 
 impl Checked {

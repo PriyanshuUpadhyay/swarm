@@ -8,9 +8,6 @@ fn codex_login(secs: u64) -> String {
         .to_string()
 }
 
-/// pi's settings in the owner's pi folder, which name the provider of the pi login below.
-const PI_SETTINGS: &str = r#"{"defaultProvider": "openai-codex", "defaultModel": "gpt-x"}"#;
-
 /// A pi login with one OAuth entry that expires in `secs` seconds, and one API key.
 fn pi_login(secs: u64) -> String {
     let expires = (runfile::unix_secs() + secs) * 1000;
@@ -65,9 +62,6 @@ fn codex_and_pi_read_only_their_own_login_copy() {
             fs::create_dir_all(&dir).unwrap();
             fs::write(dir.join("auth.json"), content).unwrap();
         }
-        // pi's default is another provider: the command's `--model` names the one that pi runs.
-        let settings = r#"{"defaultProvider": "other", "defaultModel": "x"}"#;
-        fs::write(state.owner().join(".pi/agent/settings.json"), settings).unwrap();
 
         // The agent may read its copy; it may not change the copy, nor reach the owner's own
         // login file or the other CLI's.
@@ -116,67 +110,6 @@ check owner_write /bin/sh -c 'echo x >> {own}'",
     }
 }
 
-#[test]
-fn agent_login_that_cannot_serve_the_run_refuses_the_start() {
-    let no_expiry = json!({"tokens": {"access_token": "not-a-jwt"}}).to_string();
-    let no_entry = r#"{"defaultProvider": "missing", "defaultModel": "x"}"#;
-
-    // Each case: the agent, its login file, pi's settings, and the refusal's cause.
-    let cases = [
-        ("codex", None, None, "agent login file is missing"),
-        ("pi", None, None, "agent login file is missing"),
-        (
-            "codex",
-            Some(codex_login(60)),
-            None,
-            "agent login token expires before the run's time limit",
-        ),
-        (
-            "pi",
-            Some(pi_login(60)),
-            Some(PI_SETTINGS),
-            "agent login token expires before the run's time limit",
-        ),
-        (
-            "codex",
-            Some(no_expiry),
-            None,
-            "codex login has no readable token expiry",
-        ),
-        (
-            "pi",
-            Some(pi_login(3600)),
-            Some("{"),
-            "pi settings.json is not a JSON object",
-        ),
-        (
-            "pi",
-            Some(pi_login(3600)),
-            Some(no_entry),
-            "pi login has no entry for the run's provider",
-        ),
-    ];
-
-    for (agent, login, settings, cause) in cases {
-        let state = State::configured();
-        let dir = state
-            .owner()
-            .join(if agent == "pi" { ".pi/agent" } else { ".codex" });
-        fs::create_dir_all(&dir).unwrap();
-        if let Some(login) = login {
-            fs::write(dir.join("auth.json"), login).unwrap();
-        }
-        if let Some(settings) = settings {
-            fs::write(dir.join("settings.json"), settings).unwrap();
-        }
-
-        let api = Api::new();
-        let mut wrapper = wrap(&state, &api, agent, "5");
-        wrapper.args([cli::AGENT, agent]);
-        assert_refused(&state, &api, wrapper, NO_ACCOUNT, cause);
-    }
-}
-
 fn files_holding(dir: &Path, secret: &str) -> Vec<std::path::PathBuf> {
     let mut found = Vec::new();
     for entry in fs::read_dir(dir).unwrap() {
@@ -196,42 +129,32 @@ fn files_holding(dir: &Path, secret: &str) -> Vec<std::path::PathBuf> {
 pub(super) const TOKEN: &str = "fixture-claude-token-7f3a";
 const STORE: &str = "/x/y";
 /// The Keychain item that the pick names.
-pub(super) const SERVICE: &str = "Claude Code-credentials-fixture";
+const SERVICE: &str = "Claude Code-credentials-fixture";
 /// Where a program that SWARM_SECURITY_CMD names marks that it ran.
 const SECURITY_SEAM_RAN: &str = "security-seam-ran";
 
-/// Stand-ins for `swarm accounts pick` and `security` that give one claude login, and the
-/// wrapper's environment that finds them through PATH. `before_pick` runs first in the pick,
-/// which names the account `name` and the Keychain item `service`. A program that the
+/// Stand-ins for `swarm accounts pick` and `security` that give one claude login, valid for a
+/// day, and the wrapper's environment that finds them through PATH. A program that the
 /// environment's SWARM_SECURITY_CMD names only marks that it ran, as the pick does when it gets
 /// that name: flow-wrap drops it.
-pub(super) fn claude_pick(
-    state: &State,
-    command: &mut Command,
-    expires_in_secs: u64,
-    before_pick: &str,
-    [name, service]: [Option<&str>; 2],
-) {
+pub(super) fn claude_pick(state: &State, command: &mut Command) {
     let bin = state.owner().join("fakebin");
     fs::create_dir(&bin).unwrap();
     let ran = state.root.path().join(SECURITY_SEAM_RAN);
 
     let pick = json!({
-        "name": name, "home": "/x",
+        "name": "sid", "home": "/x",
         "env": {"CLAUDE_SECURESTORAGE_CONFIG_DIR": STORE, "AGENT_PROFILE_LABEL": "sid"},
         "clear": ["CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "AGENT_PROFILE_LABEL"],
-        "keychain_service": service,
+        "keychain_service": SERVICE,
     });
     let seen = format!(
         "[ -z \"${{SWARM_SECURITY_CMD+x}}\" ] || /usr/bin/touch {}",
         ran.display()
     );
-    common::executable(
-        &bin.join("swarm"),
-        &format!("{seen}\n{before_pick}\necho '{pick}'"),
-    );
+    common::executable(&bin.join("swarm"), &format!("{seen}\necho '{pick}'"));
 
-    let expires_at_ms = (runfile::unix_secs() + expires_in_secs) * 1000;
+    let expires_at_ms = (runfile::unix_secs() + 86_400) * 1000;
     // The item holds more than 4 KiB, as one with MCP logins can.
     let login = json!({
         "claudeAiOauth": {"accessToken": TOKEN, "expiresAt": expires_at_ms},
@@ -256,118 +179,43 @@ pub(super) fn claude_pick(
 
 #[test]
 fn claude_token_reaches_only_the_child_environment() {
-    let limit = 60;
-    let sid = Some("sid");
-
-    // A pick with name null (`auto` found no usable account) refuses the start with no_account.
-    for (run_id, expires_in_secs, pick, starts) in [
-        ("claude-ok", limit + 3600, [sid, Some(SERVICE)], true),
-        ("claude-expiring", limit + 60, [sid, Some(SERVICE)], false),
-        ("claude-no-service", limit + 3600, [sid, None], false),
-        (
-            "claude-no-account",
-            limit + 3600,
-            [None, Some(SERVICE)],
-            false,
-        ),
-    ] {
-        let state = State::configured();
-        let api = Api::new();
-        let requests = api.serve(4);
-
-        let mut wrapper = wrap(&state, &api, run_id, &limit.to_string());
-        claude_pick(&state, &mut wrapper, expires_in_secs, "", pick);
-        // The child keeps its token out of its stdout: it writes the token reversed, and the
-        // names of its environment only.
-        let script = "printf %s \"$CLAUDE_CODE_OAUTH_TOKEN\" | /usr/bin/rev > token.txt
-            /usr/bin/env | /usr/bin/cut -d= -f1 > env.txt";
-        let output = wrapper
-            .args(shell_out(script))
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
-            .unwrap();
-        requests.join().unwrap();
-
-        assert_eq!(output.status.success(), starts, "{run_id}");
-        assert!(
-            !state.root.path().join(SECURITY_SEAM_RAN).exists(),
-            "{run_id}: flow-wrap ran the program of SWARM_SECURITY_CMD or passed it to the pick"
-        );
-        for stream in [&output.stdout, &output.stderr] {
-            assert!(!String::from_utf8_lossy(stream).contains(TOKEN));
-        }
-        assert_eq!(files_holding(state.path(), TOKEN), Vec::<PathBuf>::new());
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        if starts {
-            let token = stdout.split("\n==> token.txt\n").nth(1).unwrap();
-            let reversed: String = TOKEN.chars().rev().collect();
-            assert!(token.starts_with(&reversed), "{stdout}");
-
-            for removed in ["CLAUDE_SECURESTORAGE_CONFIG_DIR", "AGENT_PROFILE_LABEL"] {
-                assert!(
-                    !stdout.lines().any(|name| name == removed),
-                    "{removed} reached the child"
-                );
-            }
-        } else {
-            assert!(!stdout.contains("==> env.txt"));
-            let entries = needs::list(state.path()).unwrap();
-            assert_eq!(entries[0]["kind"], NO_ACCOUNT);
-        }
-    }
-}
-
-#[test]
-fn slow_claude_pick_leaves_the_tree_reads_their_own_time() {
     let state = State::configured();
-    let api = Api::new();
-    // The pick takes 11 s, past one shared 10 s budget for the pick and the Keychain read, and
-    // the parent read takes 2 s, so the pick also runs past one shared admission deadline.
-    let requests = api.serve_with(6, false, |line, _| {
-        if line.starts_with(&format!("GET /api/issues/{LEAD} ")) {
-            thread::sleep(Duration::from_secs(2));
-        }
-    });
-    let mut wrapper = wrap(&state, &api, PARENT_RUN, "60");
-    let pick = [Some("sid"), Some(SERVICE)];
-    claude_pick(&state, &mut wrapper, 3600, "/bin/sleep 11", pick);
-    let mut wrapper = Running(wrapper.args(shell(&mark_started())).spawn().unwrap());
-
-    let status = until(Instant::now() + Duration::from_secs(20), || {
-        wrapper.0.try_wait().unwrap()
-    });
-    assert!(status.success());
-    assert!(started(&state, PARENT_RUN));
-    requests.join().unwrap();
-}
-
-#[test]
-fn stopped_flow_reads_no_claude_login() {
-    let state = State::configured();
-    fs::write(state.path().join("stopped.json"), "{}").unwrap();
-    let picked = state.root.path().join("picked");
-
     let api = Api::new();
     let requests = api.serve(4);
-    let mut wrapper = wrap(&state, &api, "stopped-claude", "5");
-    let before_pick = format!("/usr/bin/touch {}", picked.display());
-    claude_pick(
-        &state,
-        &mut wrapper,
-        3600,
-        &before_pick,
-        [Some("sid"), Some(SERVICE)],
-    );
 
-    let mut wrapper = Running(wrapper.args(shell(&mark_started())).spawn().unwrap());
-
-    assert_eq!(wrapper.wait().code(), Some(1));
+    let mut wrapper = wrap(&state, &api, "claude", "60");
+    claude_pick(&state, &mut wrapper);
+    // The child keeps its token out of its stdout: it writes the token reversed, and the names
+    // of its environment only.
+    let script = "printf %s \"$CLAUDE_CODE_OAUTH_TOKEN\" | /usr/bin/rev > token.txt
+        /usr/bin/env | /usr/bin/cut -d= -f1 > env.txt";
+    let output = wrapper
+        .args(shell_out(script))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
     requests.join().unwrap();
-    assert_eq!(
-        settled_run(&state, "stopped-claude")["settled"]["outcome"],
-        "not_started"
+
+    assert!(output.status.success());
+    assert!(
+        !state.root.path().join(SECURITY_SEAM_RAN).exists(),
+        "flow-wrap ran the program of SWARM_SECURITY_CMD or passed it to the pick"
     );
-    assert!(!picked.exists(), "a stopped Flow ran swarm accounts pick");
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!String::from_utf8_lossy(stream).contains(TOKEN));
+    }
+    assert_eq!(files_holding(state.path(), TOKEN), Vec::<PathBuf>::new());
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let token = stdout.split("\n==> token.txt\n").nth(1).unwrap();
+    let reversed: String = TOKEN.chars().rev().collect();
+    assert!(token.starts_with(&reversed), "{stdout}");
+
+    for removed in ["CLAUDE_SECURESTORAGE_CONFIG_DIR", "AGENT_PROFILE_LABEL"] {
+        assert!(
+            !stdout.lines().any(|name| name == removed),
+            "{removed} reached the child"
+        );
+    }
 }

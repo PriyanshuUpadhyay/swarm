@@ -90,7 +90,10 @@ fn fork_url(push: &Push, token: Option<&str>, deadline: Instant) -> Result<Strin
         .map(|token| git::GhLogin::new(token, &push.tmp))
         .transpose()
         .map_err(failed)?;
-    let env = login.as_ref().map_or_else(gh_env, git::GhLogin::env);
+    let env = match &login {
+        Some(login) => login.env(push.gh_env()),
+        None => push.gh_env(),
+    };
     git::add_fork_remote(
         &push.work,
         &env,

@@ -17,6 +17,7 @@ pub fn base64_text(text: &str) -> Option<String> {
             b'/' | b'_' => 63,
             _ => return None,
         };
+
         bits = (bits << 6) | u32::from(value);
         count += 6;
         if count >= 8 {

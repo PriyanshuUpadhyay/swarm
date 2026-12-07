@@ -14,7 +14,6 @@ use super::{
         required_active_record, spawn_gated, stop_signalled, wait_recorded,
     },
     git::{self, EMAIL, FORK_REMOTE, NAME, REMOTE, RUN_REF_PREFIX, Use},
-    start_env::gh_env,
 };
 use paperclip_flow::{
     group, lock,
@@ -267,7 +266,7 @@ fn has_push_access(push: &Push, url: &str, token: Option<&str>, deadline: Instan
         return false;
     };
     git::GhLogin::new(token, &push.tmp)
-        .is_ok_and(|login| git::push_access(&repo, &login.env(), deadline))
+        .is_ok_and(|login| git::push_access(&repo, &login.env(push.gh_env()), deadline))
 }
 
 /// A pipe that holds git's https login line, read once by the push's credential helper. Both
@@ -463,38 +462,6 @@ mod tests {
         // A right-to-left override and an isolate would show a CI file name turned around.
         let name = "ci\u{202e}lmy.exe\u{2066}x\u{1b}[2K\n\u{2028}\u{2029}";
         assert_eq!(printable(name, 120), "ci?lmy.exe?x?[2K???");
-    }
-
-    #[test]
-    fn push_login_reads_the_token_from_its_pipe() {
-        use std::os::unix::process::CommandExt;
-
-        let pipe = token_pipe("fixture-token").unwrap();
-        let fd = pipe.as_raw_fd();
-        let mut fill = Command::new(git::program());
-        fill.args(["credential", "fill"])
-            .env_clear()
-            .envs(git::fixed_config(Use::Push { token: true }));
-        // SAFETY: the child only calls dup2 on a descriptor open through spawn.
-        unsafe {
-            fill.pre_exec(move || match libc::dup2(fd, TOKEN_FD) {
-                -1 => Err(io::Error::last_os_error()),
-                _ => Ok(()),
-            });
-        }
-
-        let mut child = fill
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        drop(pipe);
-        let request = b"protocol=https\nhost=github.com\n\n";
-        child.stdin.take().unwrap().write_all(request).unwrap();
-        let output = child.wait_with_output().unwrap();
-
-        let text = String::from_utf8_lossy(&output.stdout);
-        assert!(text.contains("password=fixture-token\n"), "{text}");
     }
 
     #[test]

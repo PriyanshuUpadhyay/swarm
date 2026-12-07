@@ -1,4 +1,4 @@
-//! A fake Paperclip API on loopback, with the run, issue and tree answers the flow tests use.
+//! A fake Paperclip API on loopback, with the run and issue answers the flow tests use.
 
 use super::*;
 
@@ -20,46 +20,30 @@ impl Api {
         Self { listener, url }
     }
 
+    /// Answer `count` requests, as they come, on a thread that returns them.
     pub(super) fn serve(&self, count: usize) -> thread::JoinHandle<Vec<Request>> {
-        self.serve_with_patch_rejected(count, false)
-    }
-
-    pub(super) fn serve_with_patch_rejected(
-        &self,
-        count: usize,
-        reject: bool,
-    ) -> thread::JoinHandle<Vec<Request>> {
-        self.serve_with(count, reject, |_, _| {})
-    }
-
-    pub(super) fn serve_with(
-        &self,
-        count: usize,
-        reject: bool,
-        before_response: impl Fn(&str, &mut Value) + Send + 'static,
-    ) -> thread::JoinHandle<Vec<Request>> {
         let listener = self.listener.try_clone().unwrap();
         thread::spawn(move || {
-            // Long enough for the 11 s claude pick in slow_claude_pick_leaves_the_tree_reads_their_own_time.
-            let deadline = Instant::now() + Duration::from_secs(20);
+            // Only a hang guard: a run that holds its push makes its last request late.
+            let deadline = Instant::now() + Duration::from_secs(30);
             (0..count)
                 .map(|_| {
                     let (mut stream, request) = accept_request(&listener, deadline);
-                    serve_request(&mut stream, request, reject, &before_response)
+                    serve_request(&mut stream, request)
                 })
                 .collect()
         })
     }
 }
 
-pub(super) fn accept_request(listener: &TcpListener, deadline: Instant) -> (TcpStream, Request) {
+fn accept_request(listener: &TcpListener, deadline: Instant) -> (TcpStream, Request) {
     let (mut stream, _) = until(deadline, || listener.accept().ok());
     stream.set_nonblocking(false).unwrap();
     let request = read_request(&mut stream);
     (stream, request)
 }
 
-pub(super) fn read_request(stream: &mut TcpStream) -> Request {
+fn read_request(stream: &mut TcpStream) -> Request {
     stream
         .set_read_timeout(Some(Duration::from_secs(1)))
         .unwrap();
@@ -93,81 +77,13 @@ pub(super) fn read_request(stream: &mut TcpStream) -> Request {
     }
 }
 
-pub(super) const PARENT_RUN: &str = "parent-record";
-pub(super) const RETRY_FIRST_RUN: &str = "retry-first-run";
-pub(super) const PAST_LIMIT_RUN: &str = "past-tree-limit";
-pub(super) const SECOND_RUN: &str = "second-run";
-pub(super) const SECOND: &str = "second-child";
-pub(super) const TOO_DEEP_RUN: &str = "child-of-child";
-pub(super) const FAILED_TREE_READ_RUN: &str = "unreadable-tree-parent";
-pub(super) const READ_FAILED_CHILD: &str = "child-of-unreadable-parent";
-pub(super) const CHILD: &str = "tree-child";
-pub(super) const THIRD: &str = "third-child";
-pub(super) const GRANDCHILD: &str = "grandchild";
-pub(super) const LEAD: &str = "tree-lead";
-pub(super) const COMPANY: &str = "tree-company";
-
-pub(super) fn children_path() -> String {
-    format!(
-        "/api/companies/{COMPANY}/issues?parentId={LEAD}&sortField=created&sortDir=asc&limit={TREE_LIMIT}"
-    )
-}
-
-pub(super) fn paperclip_response(path: &str) -> Option<Value> {
-    if let Some(run) = path.strip_prefix("/api/heartbeat-runs/") {
-        let issue = match run {
-            PARENT_RUN | RETRY_FIRST_RUN => CHILD,
-            PAST_LIMIT_RUN => THIRD,
-            SECOND_RUN => SECOND,
-            TOO_DEEP_RUN => GRANDCHILD,
-            FAILED_TREE_READ_RUN => READ_FAILED_CHILD,
-            _ => return None,
-        };
-        return Some(json!({"issueId": issue}));
-    }
-
-    if let Some(issue_id) = path.strip_prefix("/api/issues/") {
-        let parent = match issue_id {
-            LEAD => None,
-            CHILD | SECOND | THIRD => Some(LEAD),
-            GRANDCHILD => Some(CHILD),
-            READ_FAILED_CHILD => Some(UNREADABLE_ISSUE),
-            _ => return None,
-        };
-        return Some(json!({
-            "id": issue_id, "companyId": COMPANY, "projectId": PROJECT, "parentId": parent
-        }));
-    }
-
-    if path == children_path() {
-        let children = [CHILD, SECOND, THIRD];
-        return Some(
-            children
-                .into_iter()
-                .take(TREE_LIMIT)
-                .map(|id| json!({"id": id, "parentId": LEAD}))
-                .collect(),
-        );
-    }
-
-    None
-}
-
-pub(super) fn serve_request(
-    stream: &mut TcpStream,
-    request: Request,
-    reject_patch: bool,
-    before_response: impl FnOnce(&str, &mut Value),
-) -> Request {
+/// Answer one request as Paperclip would: the run's issue, the issue, and a write. A blocked
+/// issue with no unblock owner or action is refused, as Paperclip refuses it.
+fn serve_request(stream: &mut TcpStream, request: Request) -> Request {
     let Request { line, body } = &request;
     let descriptor = &body[issue::UNBLOCK_DESCRIPTOR];
 
-    let status = if (reject_patch && line.starts_with("PATCH "))
-        || line.contains(&format!("/{RUN_READ_FAILS} "))
-        || line.contains(&format!("/{UNREADABLE_ISSUE} "))
-    {
-        "403 Forbidden"
-    } else if line.starts_with("PATCH ")
+    let status = if line.starts_with("PATCH ")
         && body[issue::STATUS] == issue::BLOCKED
         && (descriptor[issue::OWNER] != unblock_owner()
             || descriptor[issue::ACTION].as_str().is_none_or(str::is_empty))
@@ -177,15 +93,7 @@ pub(super) fn serve_request(
         "200 OK"
     };
 
-    let mut response = if line.contains(&format!("/{ISSUE_READ_FAILS} ")) {
-        json!({"issueId": UNREADABLE_ISSUE})
-    } else if let Some(response) = line
-        .strip_prefix("GET ")
-        .and_then(|rest| rest.split_whitespace().next())
-        .and_then(paperclip_response)
-    {
-        response
-    } else if line.starts_with("GET /api/heartbeat-runs/") {
+    let response = if line.starts_with("GET /api/heartbeat-runs/") {
         json!({"issueId": ISSUE})
     } else if line.starts_with("GET /api/issues/") {
         json!({"id": ISSUE, "projectId": PROJECT, "identifier": "PC-1", "title": "Run task", "parentId": null})
@@ -193,10 +101,7 @@ pub(super) fn serve_request(
         json!({})
     };
 
-    before_response(line, &mut response);
-    let response = response.to_string();
-
-    send_response(stream, status, &response);
+    send_response(stream, status, &response.to_string());
     request
 }
 
