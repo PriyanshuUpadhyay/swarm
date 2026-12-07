@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { GIANT_LINES } from "./serve";
+import { patchTreePrefs } from "./lifecycle-helpers";
 
 // WebKit reports a ResizeObserver loop when a short row list opens (p1d-result.md). A reload restores
 // the owner's last chat, which can be a chat with child columns, so any case can see it at load.
@@ -99,6 +100,31 @@ test("a giant output shows a capped card, and Show full output fetches every lin
   await box.evaluate((el) => (el.scrollTop = el.scrollHeight));
   await expect(box).toContainText(`line ${GIANT_LINES - 1} of the build log`);
   expect(errors).toEqual([]);
+});
+
+test("with Return as the send key, Return sends and ⇧Return adds a line", async ({ page: tab }, info) => {
+  // This page alone reads the pref, so the shared server home keeps its default.
+  await patchTreePrefs(tab, (prefs) => (prefs.sendKey = "return"));
+  const home = process.env.SWARM_E2E_HOME!;
+  const typedFile = join(home, "typed");
+  const read = () => (existsSync(typedFile) ? readFileSync(typedFile, "utf8") : "");
+  const before = read().length;
+  const url = new URL(process.env.SWARM_SERVE_URL!);
+  await tab.goto(`${url.origin}/${url.hash}`);
+  await tab.waitForFunction(() => window.__swarmReady === true);
+  await tab.locator(`[data-testid="tree-row"][data-session="${process.env.SWARM_E2E_LIVE}"]`).click();
+  const composer = tab.getByTestId("composer");
+  await expect(composer).toBeEnabled();
+  await expect(tab.getByTestId("send")).toHaveAttribute("title", "Send (Return)");
+  await tab.keyboard.press("Meta+l");
+  const first = `return mode from ${info.project.name}`;
+  await tab.keyboard.type(first);
+  await tab.keyboard.press("Shift+Enter");
+  await tab.keyboard.type("second line");
+  await expect(composer).toHaveValue(`${first}\nsecond line`);
+  await tab.keyboard.press("Enter");
+  await expect.poll(() => read().slice(before)).toContain(`${first}\nsecond line\n`);
+  await expect(composer).toHaveValue("");
 });
 
 test("the composer types into the chair, ⌘. interrupts, errors show in a banner, and the prompt card answers", async ({ page: tab }, info) => {

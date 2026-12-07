@@ -1,13 +1,13 @@
 // The new chat composer (ADR 0149): one part, as the start page when no chat is open and as an
 // overlay over the open chat. The owner types the first prompt, keeps or changes the project, the
-// place and the run, and presses ⌘Enter. A starting chat shows its steps in `StartingView`.
+// place and the run, and presses ⌘Enter (or Return, when Settings says so). A starting chat shows its steps in `StartingView`.
 // ↑ ↓ in an empty prompt, and ⌘↑ ⌘↓ always, change the project, and the prompt has the chat
 // box's `/`, `$` and `@` menu (ADR 0155).
 
 import { LoaderCircleIcon } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import type { App } from "../core/app";
-import { cliName, levelWord, profileRun, sameRun, type Run } from "../core/composer";
+import { cliName, levelWord, profileRun, sameRun, sendKeyOf, type Run } from "../core/composer";
 import { type Profile } from "../core/lifecycle";
 import { DEFAULT_ROLE, defaultPlace, defaultRun, type ComposerRun, placeLabel, placeReady, defaultTarget, targets, type Place, type Target } from "../core/new-chat";
 import { Button } from "../components/ui/button";
@@ -188,7 +188,7 @@ function NewChatComposer({ app, initial, place: firstPlace, text: firstText, run
 
   const ready = placeReady(place) && !(target.worktreeOnly && place.kind === "here") && !sending && !hasPendingImage(text);
   const send = async () => {
-    // A second ⌘Enter while the first one posts does nothing.
+    // A second send key while the first one posts does nothing.
     if (sending || hasPendingImage(text)) return;
     if (!ready) return setMenu("place");
     setSending(true);
@@ -247,6 +247,10 @@ function NewChatComposer({ app, initial, place: firstPlace, text: firstText, run
       // The menu took the key.
     } else if (slash.row && e.key === "Enter" && plain) {
       insert(slash.row);
+      done = true;
+    } else if (e.key === "Enter" && plain && sendKeyOf(app.view.tree?.prefs) === "return") {
+      // In Return mode a bare Return starts the chat; ⇧Return adds a line, and ⌘Return starts it from anywhere.
+      void send();
       done = true;
     } else if (arrow && (command || (plain && text === ""))) {
       // With text in the prompt a plain arrow moves the caret, so only ⌘ changes the project there.

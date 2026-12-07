@@ -181,6 +181,18 @@ function AppearancePage({ app }: { app: App }) {
           onChange={(v) => void app.settings.setPref("chatDetail", v)}
         />
       </Row>
+      <Row title="Send with" detail="The other key adds a new line in the chat box.">
+        <Segmented
+          label="Send with"
+          testid="pref-send-key"
+          value={prefs.sendKey === "return" ? "return" : "commandReturn"}
+          options={[
+            ["return", "Return"],
+            ["commandReturn", "⌘Return"],
+          ]}
+          onChange={(v) => void app.settings.setPref("sendKey", v)}
+        />
+      </Row>
       <Row title="Switch to another CLI" detail="What the next CLI gets when this chat switches.">
         <Segmented
           label="Switch to another CLI"

@@ -96,6 +96,8 @@ export type ModelChoice = { provider: string; model: string };
 
 export type Prefs = {
   theme?: string;
+  /** The key that sends a prompt: `commandReturn` (absent) or `return`. */
+  sendKey?: string;
   /** What a switch to another CLI brings; absent means File (ADR 0168). */
   switchCarry?: string;
   favoriteModels?: ModelChoice[];
