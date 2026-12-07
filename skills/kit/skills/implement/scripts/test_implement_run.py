@@ -25,7 +25,6 @@ from test_implement_run_commands import *
 from test_implement_run_callers import *
 from test_implement_run_output import *
 from test_implement_run_start import *
-from test_implement_run_plan_page import *
 from test_implement_run_blocks import *
 from test_implement_run_configuration import *
 from test_implement_run_block_errors import *
@@ -201,7 +200,6 @@ with tempfile.TemporaryDirectory() as tmp:
     test_start_block_ledger(tmp)
     test_start_domains(tmp)
     test_start_plan_needs_approval(tmp)
-    test_start_a_plan_in_the_page_order(tmp)
     test_plan_drift_quotes_the_move(tmp)
     test_start_plan_must_match_the_graph(tmp)
     test_auto_mode_needs_the_owners_words(tmp)

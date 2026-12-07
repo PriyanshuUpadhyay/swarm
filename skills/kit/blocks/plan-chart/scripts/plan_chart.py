@@ -19,8 +19,11 @@ plan.html is the whole plan.md drawn as one page, with a Skill blocks section ma
 block's SKILL.md description, and every Mermaid fence drawn with the pinned Pele build in ../assets. The owner
 reviews only plan.html. A plan whose `Preset:` line names research must also give a brief under `## Steps` to each
 step between the first and the last, two or more seed searches in a `deep-search` step's brief, a `So in this plan:`
-line in each `### Block` under `## Building blocks`, and an `Answers:` line over each diagram, of at most 10 nodes.
+line in each `### Block` under `## Known and to check`, and an `Answers:` line over each diagram, of at most 10 nodes.
 An implement plan must give that brief to each such step that is not `(optional)`.
+Every plan also needs `## What changes` (`## What you will get` for research) and `## The work, drawn` with a picture of
+at most 6 Mermaid boxes or a `No picture: <reason>` line, except one that equals its `Stop: chat` preset and one that a
+kit before `## Approve allows` charted. The script writes `## Approve allows` above `## Done when` from the step table.
 """
 
 import re

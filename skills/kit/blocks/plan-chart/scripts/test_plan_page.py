@@ -142,6 +142,7 @@ def test_page_guards():
                 '<div style="background:&#117;rl(x)">a</div>', '<div style="background:url&lpar;x)">a</div>',
                 '<div style="background:image-set(\'x\' 1x)">a</div>'):
         assert "uses only plain tags" in refused(lambda: plan_page.convert(f"```html\n{bad}\n```")), bad
+
     assert ".chart,.figure{" in plan_page.CSS and ".flow>li:not(:last-child)::after" in plan_page.CSS  # the html-diagram flow, since a fence has no <style>
     for hide in ('<div style="display:none">x</div>', '<div style="position:var(--p)">x</div>'):
         assert plan_page.unsafe(hide) == "style=", hide
@@ -150,6 +151,7 @@ def test_page_guards():
     assert plan_page.unsafe('<div title="two (or more)" aria-label="a@b">x</div>') is None
     assert plan_page.convert('```html\n<div class="box">a</div>\n```') == '<div class="figure"><div class="box">a</div></div>'
     assert "<table>" in plan_page.convert("|---|---|")
+
     chips = plan_page.dress(plan_page.convert("## Steps\n\n- Seed searches:\n  - one\n  - `two`\n"))
     assert '<div class="chips"><code>one</code><code>two</code></div>' in chips, chips
     import plan_rules

@@ -26,9 +26,7 @@ def ledger(chosen=CHOSEN):
     return "\n## Blocks considered\n\n| Block | Status | Why |\n|---|---|---|\n" + "\n".join(rows) + "\n"
 
 
-PLAN = """# Plan: add dark mode to settings
-
-## What changes
+PAGE = """## What changes
 
 Before: the settings page is light only.
 After: the settings page follows the system dark setting.
@@ -37,7 +35,9 @@ After: the settings page follows the system dark setting.
 
 No picture: one page changes its colors.
 
-Done when: the settings page has a dark theme.
+"""
+
+PLAN = "# Plan: add dark mode to settings\n\n" + PAGE + """Done when: the settings page has a dark theme.
 
 - the page shows dark colors from `tokens.css`
 - the theme follows the system setting

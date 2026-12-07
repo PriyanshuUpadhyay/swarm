@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))  # python3 -I does not add it
-from test_plan_chart import PLAN, chart, ledger  # noqa: E402
+from test_plan_chart import PAGE, PLAN, chart, ledger  # noqa: E402
 import block_resolver  # noqa: E402
 import plan_chart  # noqa: E402
 
@@ -30,16 +30,15 @@ def test_an_implement_plan_needs_a_brief_for_each_middle_step():
 """
     chosen = ["requirements", "decision-with-default", "checked-units", "change-review", "done-when-evidence",
               "voice", "voice-reply"]
-    head = ("# Plan: add a flag\n\nPreset: implement\n\n## What changes\n\nBefore: no flag.\nAfter: `--ids` lists ids.\n\n"
-            "## The work, drawn\n\nNo picture: one flag.\n\n"
-            "Done when: the flag works.\n\n- the flag lists ids\n\nEvidence:\n- a test\n\n")
+    head = "# Plan: add a flag\n\nPreset: implement\n\n" + PAGE + "Done when: the flag works.\n\n- the flag lists ids\n\nEvidence:\n- a test\n\n"
     brief = "## Steps\n\n### 1 · Build it\n\nStep: `03-build`\n\n- Edit `src/a.rs:10`; test `t_flag` asserts the ids.\n- Result: one commit.\n\n"
+
     out, folder = chart(head + table + ledger(chosen))
     assert out.returncode == 1 and 'step 03-build has no brief under "## Steps"' in out.stderr, out
+
     review = "### 2 · Review it\n\nStep: `04-review`\n\n- New seats review the range.\n- Result: the verdict.\n\n"
     out, folder = chart(head + brief + review + table + ledger(chosen))
     assert out.returncode == 0, out.stderr
-
 
 
 def test_seed_searches_skip_the_frame_and_an_unused_step():
