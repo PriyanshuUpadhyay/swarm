@@ -5,11 +5,7 @@ use super::*;
 /// The first 12 hex digits of the SHA-256 of the bytes a listing was made from.
 pub fn revision(bytes: &[u8]) -> String {
     use sha2::Digest;
-    sha2::Sha256::digest(bytes)
-        .iter()
-        .take(6)
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    crate::short_hash(&sha2::Sha256::digest(bytes).into(), 6)
 }
 
 pub fn path() -> Result<PathBuf, String> {
@@ -194,13 +190,8 @@ pub(super) fn write(path: &Path, config: &Config) -> Result<Vec<u8>, String> {
         std::fs::create_dir_all(path.parent().ok_or("profiles path has no folder")?).map_err(at)?;
         path.to_path_buf()
     };
-    let temp = target.with_extension(format!("{}.tmp", std::process::id()));
-    std::fs::write(&temp, &text)
-        .and_then(|()| std::fs::rename(&temp, &target))
-        .map_err(|error| {
-            let _ = std::fs::remove_file(&temp);
-            format!("{}: {error}", target.display())
-        })?;
+    crate::paths::write_atomic(&target, &text)
+        .map_err(|error| format!("{}: {error}", target.display()))?;
     prune_backups(path);
     Ok(text.into_bytes())
 }

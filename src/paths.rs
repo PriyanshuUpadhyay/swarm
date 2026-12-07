@@ -1,3 +1,35 @@
+use std::{fs::OpenOptions, io::Write, os::unix::fs::OpenOptionsExt, path::Path};
+
+/// Replaces a file in one rename, so readers never see a partial write.
+pub fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    replace_text(path, text, 0o666, |error| error, |_| Ok(()))
+}
+
+pub(crate) fn replace_text<E>(
+    path: &Path,
+    text: &str,
+    mode: u32,
+    map_error: impl Fn(std::io::Error) -> E,
+    before_rename: impl FnOnce(&std::fs::File) -> Result<(), E>,
+) -> Result<(), E> {
+    let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::now_v7()));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(&tmp)
+        .map_err(&map_error)?;
+    let result = file
+        .write_all(text.as_bytes())
+        .map_err(&map_error)
+        .and_then(|()| before_rename(&file))
+        .and_then(|()| std::fs::rename(&tmp, path).map_err(map_error));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
 const SWARM_DIR: &str = ".swarm";
 const SWARM_DB: &str = "swarm.db";
 /// The file that proves a `.swarm` folder is swarm's own (ADR 0036).

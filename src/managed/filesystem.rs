@@ -2,8 +2,6 @@
 
 use super::changed_error;
 
-use std::os::unix::fs::OpenOptionsExt;
-
 /// How long a launch or setup waits for another swarm's trust lock. Every launch takes the one
 /// lock, and the holder may run git on a hung mount, so a wait with no end could stall every
 /// launch on the Mac (SRV-18). 10 s matches the guard hook's registration timeout.
@@ -221,31 +219,16 @@ pub(crate) fn write_text(path: &std::path::Path, before: &str, text: &str) -> Re
         .ok_or_else(|| format!("swarm: {} has no parent", path.display()))?;
     // A linked file's folder exists already (`write_target`); this makes a missing ~/.gemini/config.
     std::fs::create_dir_all(dir).map_err(fail)?;
-    let tmp = dir.join(format!(
-        ".{}.swarm-{}",
-        path.file_name().unwrap_or_default().to_string_lossy(),
-        std::process::id()
-    ));
     let permissions = std::fs::metadata(path)
         .map(|meta| meta.permissions())
         .unwrap_or_else(|_| std::os::unix::fs::PermissionsExt::from_mode(0o600));
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)
-        .and_then(|mut file| std::io::Write::write_all(&mut file, text.as_bytes()))
-        .and_then(|()| std::fs::set_permissions(&tmp, permissions))
-        .map_err(fail)
-        .and_then(
-            |()| match read_optional(path)?.unwrap_or_default() == before {
-                true => std::fs::rename(&tmp, path).map_err(fail),
-                false => Err(changed_error(path)),
-            },
-        )
-        .inspect_err(|_| {
-            let _ = std::fs::remove_file(&tmp);
-        })
+    crate::paths::replace_text(path, text, 0o600, fail, |file| {
+        file.set_permissions(permissions).map_err(fail)?;
+        if read_optional(path)?.unwrap_or_default() != before {
+            return Err(changed_error(path));
+        }
+        Ok(())
+    })
 }
 
 /// Remove the file a `Kind::File` item made, only while its text is still `before`.

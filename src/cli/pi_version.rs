@@ -1,13 +1,16 @@
 //! The supported Pi CLI and extension API series.
 
 use std::{process::Command, time::Duration};
+use swarm::process::{Limit, Outcome, run};
 
 const SERIES_PREFIX: &str = "1.5.";
 
 pub(crate) fn state() -> (&'static str, String) {
     let mut command = Command::new("pi");
     command.arg("--version");
-    let version = swarm::process::bounded_output(command, Duration::from_secs(3));
+    let version = run(&mut command, Limit::quiet(Duration::from_secs(3)))
+        .ok()
+        .and_then(Outcome::success_text);
     let version = version.as_deref().map(str::trim).filter(|version| {
         let mut parts = version.split('.');
         let numeric = |part: Option<&str>| {

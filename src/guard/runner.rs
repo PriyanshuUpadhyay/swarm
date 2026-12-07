@@ -95,8 +95,7 @@ pub(super) fn run(
 }
 
 fn stop_rule(child: &mut std::process::Child) {
-    crate::process::kill_group(child.id() as libc::pid_t);
-    let _ = child.kill();
+    crate::process::stop(child, true);
     let _ = child.wait();
 }
 

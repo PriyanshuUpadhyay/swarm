@@ -2,10 +2,7 @@
 use super::*;
 
 pub fn now_seconds() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64
+    crate::now() as i64
 }
 
 fn resolved_parent(path: &std::path::Path) -> std::path::PathBuf {

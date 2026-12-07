@@ -5,6 +5,7 @@
 //! `MAX_AGE` is read again in case a moved input lies outside the walk.
 
 use super::*;
+use crate::now;
 use sha2::{Digest, Sha256};
 
 const MAX_AGE_SECONDS: u64 = 3600;
@@ -262,10 +263,4 @@ impl Walk {
             self.tree(&child, depth - 1);
         }
     }
-}
-
-fn now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs())
 }

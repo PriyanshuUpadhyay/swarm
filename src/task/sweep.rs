@@ -26,12 +26,12 @@ pub struct SweepReport {
     pub worktrees: Vec<SweepEntry>,
 }
 
-fn network(command: &mut Command, deadline: Instant) -> Result<String, String> {
+fn network(mut command: Command, deadline: Instant) -> Result<String, String> {
     let seconds = deadline.saturating_duration_since(Instant::now()).as_secs();
     if seconds == 0 {
         return Err("the sweep read deadline expired".into());
     }
-    let output = discovery::run_command(command, seconds)?;
+    let output = discovery::run_command(&mut command, seconds)?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().into());
     }
@@ -63,15 +63,9 @@ fn fresh_default(hub: &Hub, deadline: Instant) -> Result<Option<String>, String>
     }
     let reference = format!("refs/remotes/origin/{}", hub.default);
     let refspec = format!("refs/heads/{}:{reference}", hub.default);
-    network(
-        Command::new("git")
-            .arg("-C")
-            .arg(&hub.common)
-            .args(["fetch", "--quiet", "origin", &refspec])
-            .env("GIT_TERMINAL_PROMPT", "0"),
-        deadline,
-    )
-    .map_err(|e| {
+    let mut command = crate::process::git(&hub.common, &["fetch", "--quiet", "origin", &refspec]);
+    command.env("GIT_TERMINAL_PROMPT", "0");
+    network(command, deadline).map_err(|e| {
         format!(
             "cannot fetch origin/{}, so the sweep stopped: {e}",
             hub.default
@@ -188,23 +182,22 @@ impl Inspection<'_> {
         }
         let branch = branch
             .ok_or("HEAD is not merged into the fetched default; no branch for a PR check")?;
-        let json = network(
-            Command::new("gh")
-                .current_dir(&path)
-                .args([
-                    "pr",
-                    "list",
-                    "--state",
-                    "merged",
-                    "--head",
-                    &branch,
-                    "--json",
-                    "headRefOid",
-                ])
-                .env("GH_PROMPT_DISABLED", "1"),
-            self.deadline,
-        )
-        .map_err(|e| format!("HEAD is not in the fetched default; PR proof is unknown: {e}"))?;
+        let mut command = Command::new("gh");
+        command
+            .current_dir(&path)
+            .args([
+                "pr",
+                "list",
+                "--state",
+                "merged",
+                "--head",
+                &branch,
+                "--json",
+                "headRefOid",
+            ])
+            .env("GH_PROMPT_DISABLED", "1");
+        let json = network(command, self.deadline)
+            .map_err(|e| format!("HEAD is not in the fetched default; PR proof is unknown: {e}"))?;
         let prs: Vec<serde_json::Value> =
             serde_json::from_str(&json).map_err(|_| "merged PR proof could not be read")?;
         if prs
