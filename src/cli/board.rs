@@ -77,11 +77,7 @@ fn parse(args: &[String]) -> Result<Flags, String> {
 }
 
 pub(crate) fn git(cwd: &str, args: &[&str]) -> Option<String> {
-    let mut all = vec!["-C", cwd];
-    all.extend(args);
-    swarm::view::discovery::run("git", &all, 5)
-        .and_then(|out| String::from_utf8(out).ok())
-        .map(|s| s.trim().to_string())
+    swarm::process::git_text(cwd, args, std::time::Duration::from_secs(5))
 }
 
 fn is_temp(path: &str) -> bool {

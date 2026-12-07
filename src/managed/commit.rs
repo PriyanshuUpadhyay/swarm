@@ -38,9 +38,7 @@ fn commit(
         }
     }
     let failed = |error: rusqlite::Error| format!("swarm: cannot record a managed edit: {error}");
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs() as i64);
+    let now = crate::now() as i64;
     let mut changed = Vec::new();
     let result = (|| {
         for plan in plans {

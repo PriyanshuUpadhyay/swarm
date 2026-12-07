@@ -248,10 +248,7 @@ impl Edit {
             digest.update([0]);
             digest.update(self.wrote.to_string().as_bytes());
         }
-        digest.finalize()[..6]
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
+        crate::short_hash(&digest.finalize().into(), 6)
     }
 }
 

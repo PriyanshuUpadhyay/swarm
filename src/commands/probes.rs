@@ -51,16 +51,12 @@ fn ask(
     exit_within(&mut child, 1);
     if matches!(child.try_wait(), Ok(None)) {
         // SAFETY: kill has no memory preconditions, and the unreaped child still owns the pid.
-        unsafe { kill(child.id() as i32, 15) };
+        unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
         exit_within(&mut child, 1);
     }
     let _ = child.kill();
     let _ = child.wait();
     result
-}
-
-unsafe extern "C" {
-    fn kill(pid: i32, signal: i32) -> i32;
 }
 
 fn exit_within(child: &mut std::process::Child, seconds: u64) {
