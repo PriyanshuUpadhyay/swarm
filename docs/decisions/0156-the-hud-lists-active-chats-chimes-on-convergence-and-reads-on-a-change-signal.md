@@ -46,3 +46,13 @@ starts each time.
 - The signal has no data and no home, so a dev build's store write also makes the owner's HUD read
   again. That read finds nothing new and costs one read.
 - A failed `active` title read fails the whole inbox read, as a failed `needs` title read does.
+
+## Amendment — 2026-12-07
+
+Deciders: [user]
+
+> Also running now ... and active chats options in hud are useless. remove them
+
+Remove the "Active chats" section from the open card. The inbox reply no longer sends `active`
+or `active_total`. The schema stays `swarm.inbox.v1`: an older HUD treats the missing list as empty.
+The chime and the change signal stay.

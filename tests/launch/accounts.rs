@@ -158,14 +158,14 @@ fn launch_uses_model_usage_and_refuses_spent_fable_auto_before_starting_a_pane()
     assert!(stderr(&fable).contains("account default"));
 }
 
-fn renewable_launch_cache(home: &Path, work_used: i64) {
+fn renewable_launch_cache(home: &Path) {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
     let work = serde_json::json!({
         "provider":"claude", "account":"work", "label":"work", "window":"5h",
-        "used_pct":work_used, "state":"fresh", "as_of_seconds":now,
+        "used_pct":54, "state":"fresh", "as_of_seconds":now,
         "reset_time_seconds":now+3600
     });
     let default = serde_json::json!({
@@ -184,51 +184,62 @@ fn renewable_launch_cache(home: &Path, work_used: i64) {
 }
 
 #[test]
-fn auto_takes_a_renewable_account_only_when_no_fresh_one_has_enough_left() {
+fn auto_renews_an_account_without_a_reading_and_picks_the_most_room() {
     let (home, session, cwd) = account_launch_fixture("renewable-pick");
-    let env = [
-        ("SWARM_ADAPTER", "fake"),
-        ("SWARM_SESSION_ID", session.as_str()),
-        ("SWARM_AGENT_ID", "orchestrator"),
-    ];
-    let launch = |seat: &str| {
-        swarm(
-            &home,
-            &env,
-            &[
-                "launch",
-                seat,
-                "chat",
-                "--provider",
-                "claude",
-                "--model",
-                "sonnet",
-                "--cwd",
-                &cwd,
-            ],
-        )
-    };
-    renewable_launch_cache(&home, 60);
-    let fresh = launch("fresh");
-    assert!(fresh.status.success(), "{}", stderr(&fresh));
-    assert!(
-        stderr(&fresh).contains("account work"),
-        "{}",
-        stderr(&fresh)
+    renewable_launch_cache(&home);
+    tool(
+        &home,
+        "claude",
+        r#"if [ "$*" = '-p /usage' ]; then
+    test -z "$CLAUDE_SECURESTORAGE_CONFIG_DIR" || exit 1
+    touch "$HOME/renewed"
+else
+    echo '{"loggedIn":true,"email":"owner@example.test"}'
+fi"#,
     );
-    renewable_launch_cache(&home, 97);
-    let renewable = launch("renewable");
-    assert!(renewable.status.success(), "{}", stderr(&renewable));
-    assert!(
-        stderr(&renewable).contains("account default"),
-        "{}",
-        stderr(&renewable)
+    tool(
+        &home,
+        "security",
+        r#"if [ "$3" != 'Claude Code-credentials' ]; then
+    echo '{"claudeAiOauth":{"accessToken":"work"}}'
+elif [ -f "$HOME/renewed" ]; then
+    echo '{"claudeAiOauth":{"accessToken":"default"}}'
+else
+    echo '{"claudeAiOauth":{"accessToken":"default","expiresAt":1}}'
+fi"#,
     );
-    let role = swarm(&home, &[], &["roles", "get", "chat"]);
-    assert!(role.status.success(), "{}", stderr(&role));
-    let role: serde_json::Value = serde_json::from_slice(&role.stdout).unwrap();
-    assert_eq!(role["provider"], "claude");
-    assert_eq!(role["skipped"], serde_json::json!([]));
+    tool(
+        &home,
+        "curl",
+        r#"case "$(cat)" in
+    *'Bearer default'*) echo '{"five_hour":{"utilization":5}}' ;;
+    *'Bearer work'*) echo '{"five_hour":{"utilization":54}}' ;;
+    *) exit 1 ;;
+esac
+printf '\n200'"#,
+    );
+    let output = swarm(
+        &home,
+        &chair(&session),
+        &[
+            "launch",
+            "renewable",
+            "chat",
+            "--provider",
+            "claude",
+            "--model",
+            "sonnet",
+            "--cwd",
+            &cwd,
+        ],
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("account default"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(home.join("renewed").is_file());
 }
 
 #[test]

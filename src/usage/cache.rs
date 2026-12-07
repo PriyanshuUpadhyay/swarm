@@ -365,9 +365,9 @@ pub fn refresh_claude(deadline: Instant) -> Result<Usage, String> {
     refresh(Provider::Claude, deadline)
 }
 
-/// Refreshes `provider`'s usage for an automatic pick when its cache is missing or older than
-/// MAX_AGE_SECONDS, so at most one refresh runs in each window, even when an account's read keeps
-/// failing. None when the cache is new enough or the refresh fails; the pick then uses the cache.
+/// Refreshes usage for an automatic pick if the cache is missing or older than MAX_AGE_SECONDS,
+/// or a signed-in account with a usage source has no reading, such as one with an expired token.
+/// None means no refresh was needed or it failed; the pick then uses the cache.
 pub fn refresh_if_old(
     provider: Provider,
     accounts: &AccountList,
@@ -377,7 +377,14 @@ pub fn refresh_if_old(
         .and_then(|metadata| metadata.modified())
         .ok()
         .and_then(|modified| modified.elapsed().ok());
-    if age.is_some_and(|age| age.as_secs() <= MAX_AGE_SECONDS as u64) {
+    if age.is_some_and(|age| age.as_secs() <= MAX_AGE_SECONDS as u64)
+        && !accounts.accounts.iter().any(|account| {
+            account.auth_state == AuthState::SignedIn
+                && !account.invalid_home()
+                && account.usage_state != "no_source"
+                && !matches!(account.usage_state.as_str(), "fresh" | "stale")
+        })
+    {
         return None;
     }
     refresh_accounts(provider, accounts.accounts.clone(), deadline)
@@ -418,7 +425,21 @@ fn refresh_accounts(
                 scope.spawn(move || match account.auth_state {
                     AuthState::SignedOut => None,
                     _ if provider == Provider::Codex => Some(fresh_codex(account, deadline)),
-                    _ => Some(fresh_claude(account, deadline)),
+                    _ => Some(fresh_claude(account, deadline).and_then(|meters| {
+                        if meters
+                            .iter()
+                            .any(|meter| meter.reason_code == Some(ReasonCode::TokenExpired))
+                        {
+                            let renewed = claude::renew_claude(account, deadline);
+                            match fresh_claude(account, deadline) {
+                                // A failed renewal can leave no time to read the token again.
+                                Err(_) if !renewed => Ok(meters),
+                                read => read,
+                            }
+                        } else {
+                            Ok(meters)
+                        }
+                    })),
                 })
             })
             .collect();

@@ -192,7 +192,8 @@ pub(crate) fn load_accounts(
 }
 
 /// The accounts for a pick. An automatic pick ranks accounts by usage left, so it first refreshes
-/// a usage cache that is missing or older than the freshness limit; a named pick reads no usage.
+/// usage if the cache is old or a signed-in account with a usage source has no reading.
+/// A named pick reads no usage.
 pub(crate) fn pick_accounts(
     provider: Provider,
     deadline: std::time::Instant,

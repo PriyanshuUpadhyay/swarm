@@ -37,7 +37,7 @@ pub fn bounded_run(
 }
 
 /// Reads up to `limit` bytes of the child's stdout and waits for its exit, both before `deadline`.
-/// The child is always killed and reaped. A status of `None` means it did not exit in time.
+/// Reaps the child and kills it if needed. A status of `None` means no exit status was read.
 pub(crate) fn read_stdout(
     mut child: Child,
     limit: u64,
@@ -57,14 +57,31 @@ pub(crate) fn read_stdout(
         let _ = sender.send(Err(std::io::Error::other("child has no stdout pipe")));
     }
     let response = receiver.recv_timeout(deadline.saturating_duration_since(Instant::now()));
-    let mut status = child.try_wait().ok().flatten();
-    while response.is_ok() && status.is_none() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(2));
-        status = child.try_wait().ok().flatten();
+    let exit_deadline = if response.is_ok() {
+        deadline
+    } else {
+        Instant::now()
+    };
+    let status = wait_until(child, exit_deadline);
+    (response, status)
+}
+
+/// Waits for the child until the deadline, then kills and reaps it if it is still running.
+pub(crate) fn wait_until(mut child: Child, deadline: Instant) -> Option<ExitStatus> {
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(2)),
+            ),
+            _ => break,
+        }
     }
     let _ = child.kill();
     let _ = child.wait();
-    (response, status)
+    None
 }
 
 /// Sends SIGKILL to a child process group created with `process_group(0)`.

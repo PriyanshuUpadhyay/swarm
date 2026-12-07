@@ -9,24 +9,18 @@ public struct InboxSnapshot: Decodable, Equatable, Sendable {
     /// The full counts; the store cuts each list, so "+N more" and the wing read these.
     public var needsTotal: Int
     public var rowsTotal: Int
-    /// ADR 0156: the chats with a working or waiting agent, and their full count. An older swarm
-    /// sends none.
-    public var active: [ActiveChat]
-    public var activeTotal: Int
     /// Settings' "Play a sound"; on when an older swarm does not say.
     public var sound: Bool
 
-    public init(needs: [NeedCard] = [], rows: [InboxRow] = [], rowsTotal: Int? = nil, active: [ActiveChat] = [],
-                sound: Bool = true) {
-        (self.needs, self.rows, self.active, self.sound) = (needs, rows, active, sound)
-        (self.needsTotal, self.rowsTotal, self.activeTotal) = (needs.count, rowsTotal ?? rows.count, active.count)
+    public init(needs: [NeedCard] = [], rows: [InboxRow] = [], rowsTotal: Int? = nil, sound: Bool = true) {
+        (self.needs, self.rows, self.sound) = (needs, rows, sound)
+        (self.needsTotal, self.rowsTotal) = (needs.count, rowsTotal ?? rows.count)
     }
 
     private enum CodingKeys: String, CodingKey {
-        case schema, needs, rows, active, sound
+        case schema, needs, rows, sound
         case needsTotal = "needs_total"
         case rowsTotal = "rows_total"
-        case activeTotal = "active_total"
     }
 
     public init(from decoder: Decoder) throws {
@@ -40,8 +34,6 @@ public struct InboxSnapshot: Decodable, Equatable, Sendable {
         rows = try container.decodeIfPresent([Lossy<InboxRow>].self, forKey: .rows)?.compactMap(\.value) ?? []
         needsTotal = try container.decode(Int.self, forKey: .needsTotal)
         rowsTotal = try container.decode(Int.self, forKey: .rowsTotal)
-        active = try container.decodeIfPresent([Lossy<ActiveChat>].self, forKey: .active)?.compactMap(\.value) ?? []
-        activeTotal = try container.decodeIfPresent(Int.self, forKey: .activeTotal) ?? active.count
         sound = try container.decodeIfPresent(Bool.self, forKey: .sound) ?? true
     }
 
@@ -88,18 +80,6 @@ public struct InboxRow: Decodable, Equatable, Sendable {
         case id, kind, title, body
         case session = "session_id"
         case agent = "agent_id"
-    }
-}
-
-/// ADR 0156: a chat that still works, so its last "done" is not its end.
-public struct ActiveChat: Decodable, Equatable, Sendable {
-    public let session: String
-    public let title: String
-    public let working: Int
-    public let blocked: Int
-
-    public init(session: String, title: String, working: Int, blocked: Int = 0) {
-        (self.session, self.title, self.working, self.blocked) = (session, title, working, blocked)
     }
 }
 

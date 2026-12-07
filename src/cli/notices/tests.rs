@@ -137,10 +137,9 @@ fn the_inbox_drops_a_wait_whose_pane_is_gone() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
-/// ADR 0156: the HUD lists each chat that still works, so a chat whose chair is done while a child
-/// works shows as active, not as done.
+/// The inbox does not list a chat just because a child still works.
 #[test]
-fn the_inbox_lists_a_chat_whose_child_still_works() {
+fn the_inbox_omits_a_chat_whose_child_still_works() {
     let root = std::env::temp_dir().join(format!("swarm-inbox-active-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
@@ -164,10 +163,16 @@ fn the_inbox_lists_a_chat_whose_child_still_works() {
 
     let inbox = inbox(&root, &connection).unwrap();
 
-    assert_eq!(inbox["active_total"], 1, "{inbox}");
     assert_eq!(
-        inbox["active"][0],
-        serde_json::json!({"session": session, "title": "lane", "working": 1, "blocked": 0})
+        inbox,
+        serde_json::json!({
+            "schema": "swarm.inbox.v1",
+            "needs": [],
+            "needs_total": 0,
+            "rows": [],
+            "rows_total": 0,
+            "sound": true,
+        })
     );
     std::fs::remove_dir_all(root).unwrap();
 }

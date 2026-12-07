@@ -62,6 +62,15 @@ which models swarm runs.
 - Bad: a ticker of each agent's current step is not possible yet, because swarm stores no step text.
 - Bad: the closed wings are wider while agents run, so they cover more of the menu bar.
 
+## Amendment — 2026-12-07
+
+Deciders: [user]
+
+> Also running now ... and active chats options in hud are useless. remove them
+
+Remove the "Running now" line from the open card. The closed wings and the mascot still use the
+working-agent data.
+
 ## Links
 
 - Amends [0089](0089-the-usage-hud-shows-pace-the-best-account-and-a-live-mark.md).

@@ -78,3 +78,16 @@ Deciders: [user]. Informed by the owner request "make the shortcut open by addin
 as well".
 
 The keyboard shortcut that opens the HUD is ⌃⌥⇧⌘U, and ⌃⌥⌘U no longer opens it.
+
+## Amendment 2026-12-07: Refresh renews expired Claude tokens
+
+Deciders: [user]. The owner said:
+
+- "the refresh button click does not renew the claude accounts that can be renewed but rather needs me to click"
+- "it should ideally try to renew the account details only if there are none and then select"
+
+If a Claude token is expired, a usage refresh runs `claude -p /usage` for that account and reads
+usage again. If renewal fails, the Renew link is still available.
+
+Before an automatic account pick, Swarm refreshes usage if a signed-in account with a usage source
+has no reading, even if the cache is less than 300 s old. The refresh has a 15 s limit.
