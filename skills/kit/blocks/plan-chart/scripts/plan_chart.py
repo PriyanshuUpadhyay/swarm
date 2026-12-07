@@ -42,6 +42,7 @@ from plan_rules import check_briefs, check_layout, check_ledger, check_page, che
 
 START, END = "<!-- plan-chart:start -->", "<!-- plan-chart:end -->"
 ALLOWS_START, ALLOWS_END = "<!-- approve-allows:start -->", "<!-- approve-allows:end -->"
+ALLOWS_HEAD = "## Approve allows"
 WORKERS = ("web-search", "deep-search", "change-review", "run-workers")  # the blocks whose step may start worker seats
 HEAD = re.compile(r"\|\s*File\s*\|\s*Needs\s*\|\s*Holds\s*\|(\s*Writes\s*\|)?\s*Blocks?\s*\|\s*Why\s*\|")  # Blocks: step_run.py links the block rules in each step
 OPTIONAL = re.compile(r"\s*\(optional\)$")
@@ -194,9 +195,11 @@ def put_chart(plan, chart):
     that holds the step table, else above the first `## ` section."""
     text = plan.read_text(encoding="utf-8")
     block = f"{START}\n```mermaid\n{chart}```\n{END}"
+
     lines = text.split("\n")
     head = next((i for i, line in enumerate(lines) if HEAD.match(line)), None)
     fold = next((i for i in range(head or 0, -1, -1) if lines[i].strip() in ("<details>", "</details>")), None)
+
     if START in text and END in text:
         new = text[:text.index(START)] + block + text[text.index(END) + len(END):]
     elif head is not None and fold is not None and lines[fold].strip() == "<details>":
@@ -206,6 +209,7 @@ def put_chart(plan, chart):
         fenced = fenced_lines(text)
         at = next((i for i, line in enumerate(lines) if line.startswith("## ") and i not in fenced), len(lines))
         new = "\n".join(lines[:at] + [block, ""] + lines[at:])
+
     if new != text:
         plan.write_text(new, encoding="utf-8")
 
@@ -230,9 +234,9 @@ def put_allows(plan, lines):
     by hand goes, else above `## Done when`, else at the end, so the approved plan.md holds what the owner saw. The
     heading sits above the start marker, so the marker never falls into the section before it, such as `## Align`."""
     text = plan.read_text(encoding="utf-8")
-    section = f"## Approve allows\n\n{ALLOWS_START}\n{lines}{ALLOWS_END}\n"
+    section = f"{ALLOWS_HEAD}\n\n{ALLOWS_START}\n{lines}{ALLOWS_END}\n"
     if ALLOWS_START in text:  # main checked that the one heading and the markers pair up
-        at = text.rfind("## Approve allows", 0, text.index(ALLOWS_START))
+        at = text.rfind(ALLOWS_HEAD, 0, text.index(ALLOWS_START))
         end = text.find("\n## ", text.index(ALLOWS_END))
         new = text[:at] + section + (text[end:] if end >= 0 else "")
     elif done := re.search(r"^## Done when\s*$", text, re.M):
@@ -301,9 +305,10 @@ def main(argv):
     text = plan.read_text(encoding="utf-8")
     if text.count(START) != text.count(END) or text.count(START) > 1 or START in text and text.index(END) < text.index(START):
         raise SystemExit(f"plan.md needs the chart markers {START} and {END} once each and in that order, or neither")
+
     pair = (text.count(ALLOWS_START), text.count(ALLOWS_END))
     fenced = fenced_lines(text)
-    heads = sum(re.fullmatch(r"## Approve allows\s*", line) is not None and i not in fenced for i, line in enumerate(text.split("\n")))
+    heads = sum(line.rstrip() == ALLOWS_HEAD and i not in fenced for i, line in enumerate(text.split("\n")))
     if pair not in ((0, 0), (1, 1)) or heads != pair[0] or pair == (1, 1) and text.index(ALLOWS_END) < text.index(ALLOWS_START):
         raise SystemExit("plan_chart.py writes `## Approve allows` and its markers; delete only a hand-written heading or a "
                          "lone marker, and run it again")
@@ -313,6 +318,7 @@ def main(argv):
     old = amend and ALLOWS_START not in text
     if not chat_preset(plan) and not old:  # a chat preset shows its chart in the reply, with no page to approve
         check_page(body)
+
     if research(plan):
         check_layout(body, rows, uses)
     elif preset_of(plan) == KIT / "skills" / "implement" / "SKILL.md":

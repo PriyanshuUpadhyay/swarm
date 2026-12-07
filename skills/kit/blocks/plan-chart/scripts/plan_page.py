@@ -231,12 +231,15 @@ def dress(body):
             part = re.sub(r"<ol>(.*?)</ol>", lambda m: '<div class="answer">' + "".join(
                 f'<div class="card"><div class="k">Question {i}</div><div class="v">{q}</div></div>'
                 for i, q in enumerate(re.findall(r"<li>(.*?)</li>", m[1]), 1)) + "</div>", part, flags=re.S)
+
         elif 'id="what-changes"' in head:  # the Before and the After lines in one box
             part = f'<div class="callout">{part.strip()}</div>\n'
+
         elif 'id="known-and-to-check"' in head or 'id="steps"' in head:
             kind = "block" if "known" in head else "step"
             chunks = re.split(r"(?=<h3 )", part)
             part = chunks[0] + "".join(f'<section class="part {kind}">{c}</section>' for c in chunks[1:])
+
             part = re.sub(r"<p>Known \(([^)]*)\)\. ", r'<p><span class="tag known">Known</span><span class="src">\1</span> ', part)
             part = re.sub(r"<p>To check in step (\d+)[,.]? ?", r'<p><span class="tag check">To check · step \1</span> ', part)
             part = re.sub(r"<p>So in this (plan|design): ", r'<p class="so"><b>So in this \1:</b> ', part)
@@ -245,6 +248,7 @@ def dress(body):
                           + "".join(s if s.startswith("<code>") else f"<code>{s}</code>" for s in re.findall(r"<li>(.*?)</li>", m[2]))
                           + "</div></li>", part)
             part = re.sub(r"<li>Skill blocks: (.*?)</li>", r'<li class="sb">Skill blocks: \1</li>', part)
+
         parts[n] = part
     return "".join(parts)
 

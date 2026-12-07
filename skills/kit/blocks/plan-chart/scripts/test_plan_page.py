@@ -216,17 +216,21 @@ def test_kit_update_keeps_the_approval_and_amend_adds_a_brief():
     page = folder / "plan.html"
     page.write_text(page.read_text(encoding="utf-8").replace("The kit has", "The kit now has"), encoding="utf-8")
     test_plan_chart.approve(folder)  # the owner approved a page drawn by another kit version
+
     start = [sys.executable, "-I", KIT / "blocks" / "plan-review" / "scripts" / "start_plan.py", folder]
     assert subprocess.run(start, capture_output=True, text=True).returncode == 0
     plan = folder / "plan.md"
     plan.write_text(plan.read_text(encoding="utf-8").replace("\n| Block | Status", "\nAmend: 2\n\n| Block | Status"), encoding="utf-8")
+
     row = "| 06-probe | local | one more check | none | local-research | a gap in step 1 |"
     out = subprocess.run([sys.executable, "-I", STEP_RUN, "amend", folder, row, "--before", "04-report"], capture_output=True, text=True)
     assert out.returncode == 0, out.stderr
     assert "## Brief (approved in plan.md)\n### Amended · 06-probe" in (folder / "06-probe.md").read_text(encoding="utf-8")
+
     row = "| 07-more | local | more search | none | sources | a gap |"
     out = subprocess.run([sys.executable, "-I", STEP_RUN, "amend", folder, row, "--before", "04-report"], capture_output=True, text=True)
     assert "an amended step cannot start workers (deep-search)" in out.stderr, out.stderr
+
     # A plan.md with CRLF line ends keeps its approval: the page and the start hash the same text.
     plan.write_bytes(plan.read_bytes().replace(b"\n", b"\r\n"))
     assert subprocess.run([sys.executable, "-I", plan_chart.__file__, plan], capture_output=True).returncode == 0

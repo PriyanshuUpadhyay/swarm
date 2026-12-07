@@ -63,10 +63,12 @@ def add(folder, row, before):
     plan = folder / "plan.md"
     if "\n" in row or "\r" in row:
         raise SystemExit("amend takes one table row on one line")
+
     old_plan = plan.read_bytes()
     text = old_plan.decode("utf-8").replace("\r\n", "\n")  # as read_text gives it; a refusal writes old_plan back
     if (used := spent(folder)) >= (allowed := budget(text)):
         raise SystemExit(f"no Amend budget left ({used} of {allowed} spent); ask the owner")
+
     lines = text.split("\n")
     head = next((i for i, l in enumerate(lines) if plan_chart.HEAD.match(l)), None)
     if head is None:
@@ -74,6 +76,7 @@ def add(folder, row, before):
     new = plan_chart.read_plan(None, f"{lines[head]}\n{lines[head + 1]}\n{row.strip()}\n")[2]
     if len(new) != 1:
         raise SystemExit("amend takes one table row")
+
     name, _, _, blocks, _, writes, _ = new[0]
     if not re.fullmatch(r"\d\d-[^-\s]\S*", name):
         raise SystemExit(f"amended step {name or '(empty)'} is not NN-name")
@@ -84,12 +87,14 @@ def add(folder, row, before):
     if workers := [b for b in plan_chart.WORKERS if b in loads[name]]:
         # The owner approved which steps start workers in `## Approve allows`; a deep-search brief also needs seed searches.
         raise SystemExit(f"an amended step cannot start workers ({', '.join(workers)}); ask the owner")
+
     if (folder / f"{name}.md").exists():
         raise SystemExit(f"step {name} exists")
     end = head + 2
     while end < len(lines) and lines[end].startswith("|"):
         end += 1
     lines.insert(end, row.strip())
+
     if before:
         if step_run.status_of(folder, before) != "open":
             raise SystemExit(f"{before} is not open")
@@ -99,6 +104,7 @@ def add(folder, row, before):
         need = cells[1].strip().strip("`")
         cells[1] = f" {name.split('-', 1)[1] if need == 'none' else need + ', ' + name.split('-', 1)[1]} "
         lines[at] = "|" + "|".join(cells) + "|"
+
     # The ledger lists resolved blocks (parents and parts). check_ledger resolves
     # with no repo root, so a repo [off] block still counts as used, and so does it here.
     import block_resolver
@@ -118,10 +124,12 @@ def add(folder, row, before):
         lines[start:at] = kept
         at = start + len(kept)
         lines[at:at] = add
+
     if "## Steps" in lines:
         # A plan with step briefs gives the new step one too, as plan_chart.py requires of a research plan.
         at = next((i for i in range(lines.index("## Steps") + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
         lines[at:at] = [f"### Amended · {name}", "", f"Step: `{name}`", "", f"- Result: {new[0][2]}", ""]
+
     page = plan.with_suffix(".html")
     old_page = page.read_bytes() if page.is_file() else None
     held = folder / f"{before}.md" if before else None
