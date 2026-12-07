@@ -12,10 +12,12 @@ fn a_pi_chair_is_named_at_launch_and_gets_the_host_contract() {
     let bridge = pi_dir.join("npm/node_modules/pi-claude-bridge/src/index.ts");
     let guard = pi_dir.join("extensions/command-guard.ts");
     let hint = pi_dir.join("extensions/composio-hint.ts");
+    let freehand = pi_dir.join("extensions/freehand.ts");
     for path in [
         &bridge,
         &guard,
         &hint,
+        &freehand,
         &pi_dir.join("extensions/unrelated.ts"),
     ] {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -79,7 +81,7 @@ fn a_pi_chair_is_named_at_launch_and_gets_the_host_contract() {
     let own = home.join(".swarm/pi");
     let voice_gate = own.join("swarm-voice-gate.ts");
     let reminder = own.join("swarm-parallel-reminder.ts");
-    for path in [&bridge, &guard, &hint, &voice_gate, &reminder] {
+    for path in [&bridge, &guard, &hint, &freehand, &voice_gate, &reminder] {
         assert!(
             script.contains(&format!("'--extension' '{}'", path.display())),
             "{script}"
@@ -98,7 +100,7 @@ fn a_pi_chair_is_named_at_launch_and_gets_the_host_contract() {
         2,
         "{script}"
     );
-    assert_eq!(script.matches("'--extension'").count(), 8, "{script}");
+    assert_eq!(script.matches("'--extension'").count(), 9, "{script}");
 
     // This adapter's spawn line names no `$SWARM_FEED`, so pi runs bare.
     assert!(!script.contains("'pty'"), "{script}");
