@@ -146,8 +146,7 @@ pub fn accounts_dir(root: &Path, provider: Provider) -> PathBuf {
 
 /// Allocate a private account home only when the supplied revision still matches.
 /// Registration stays on disk if the later pane open or login fails.
-/// A name that already has a home in `$HOME` keeps it: an entry that an older build wrote, or a
-/// profile found by reference. A new home there would hide the login the owner already has.
+/// An old registration under `$HOME` keeps its home. Unregistered names get a new home.
 pub fn register(provider: Provider, name: &str, expected: &str) -> Result<(Entry, String), String> {
     if !provider.has_accounts() {
         return Err("This provider has no Swarm account source".into());
@@ -159,13 +158,6 @@ pub fn register(provider: Provider, name: &str, expected: &str) -> Result<(Entry
     let root = std::fs::canonicalize(root).map_err(|_| "Swarm home is unavailable")?;
     let home = accounts_dir(&root, provider).join(name);
     home.to_str().ok_or("Account home path must be UTF-8")?;
-    let older = std::env::var_os("HOME")
-        .and_then(|home| std::fs::canonicalize(home).ok())
-        .map(|home| match provider {
-            Provider::Codex => home.join(format!(".codex-{name}")),
-            _ => home.join(".claude/.profiles").join(name),
-        })
-        .filter(|older| older.to_str().is_some());
     let mut entry = Entry {
         provider,
         name: name.into(),
@@ -182,20 +174,20 @@ pub fn register(provider: Provider, name: &str, expected: &str) -> Result<(Entry
                 (left.provider.id(), &left.name).cmp(&(right.provider.id(), &right.name))
             });
         };
-        match (&registered, older) {
-            (Some(found), Some(older)) if *found == older => {
-                entry.home = older;
-                return Ok(false);
-            }
-            (Some(found), _) if *found != entry.home => {
+        if let Some(found) = &registered
+            && *found != entry.home
+        {
+            let older = std::env::var_os("HOME")
+                .and_then(|home| std::fs::canonicalize(home).ok())
+                .map(|home| match provider {
+                    Provider::Codex => home.join(format!(".codex-{name}")),
+                    _ => home.join(".claude/.profiles").join(name),
+                });
+            if older.as_ref() != Some(found) {
                 return Err("This account name is already registered".into());
             }
-            (None, Some(older)) if older.is_dir() => {
-                entry.home = older;
-                add(accounts, &entry);
-                return Ok(true);
-            }
-            _ => (),
+            entry.home = found.clone();
+            return Ok(false);
         }
         // A registered name comes here too, so a removed folder or an open mode is repaired.
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};

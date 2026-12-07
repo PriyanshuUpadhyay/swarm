@@ -5,6 +5,7 @@ reversals supersede, never edit. Add one row, newest first, with each new record
 
 | #    | Title                                                                | Tier | Status     | Date       | Refs                    |
 |------|----------------------------------------------------------------------|------|------------|------------|-------------------------|
+| 0177 | Retire completed imports and the notice Focus check | 2 | accepted | 2026-12-07 | ↑0106 ↑0107 →0031 →0102 |
 | 0176 | Sidebar chats keep their start order | 2 | accepted | 2026-12-01 | ↑0166 →0164 |
 | 0175 | Align ends on a confirmed playback | 2 | accepted | 2026-11-30 | |
 | 0174 | The background line follows the design file | 2 | accepted | 2026-11-27 | ↑0104 →0164 |
@@ -70,8 +71,8 @@ reversals supersede, never edit. Add one row, newest first, with each new record
 | 0110 | A model switch resumes the same CLI session, and a CLI change asks what to bring | 2 | accepted | 2026-10-21 | ↑0017 →0107 →0086 →0071 →0033 |
 | 0109 | The sidebar drops its usage meters | 1 | accepted | 2026-10-21 | →0076 |
 | 0108 | swarm close asks the child for a wrap-up, and drain is gone | 2 | accepted | 2026-10-21 | →0041 →0007 |
-| 0107 | Resume starts a chat's own CLI session again, and the import rebuilds native sessions | 2 | accepted | 2026-10-21 | →0106 →0083 →0042 →0036 →0008 |
-| 0106 | swarm import conductor copies Conductor's chats and tabs once | 2 | accepted | 2026-10-21 | →0084 →0085 →0043 →0054 →0083 |
+| 0107 | Resume starts a chat's own CLI session again, and the import rebuilds native sessions | 2 | superseded | 2026-10-21 | ~0177 →0106 →0083 →0042 →0036 →0008 |
+| 0106 | swarm import conductor copies Conductor's chats and tabs once | 2 | superseded | 2026-10-21 | ~0177 →0084 →0085 →0043 →0054 →0083 |
 | 0105 | The HUD cast drops the office workers | 1 | accepted | 2026-10-21 | →0094 |
 | 0104 | A Cmd+J panel gives each agent a terminal and each background shell a read-only view | 2 | accepted | 2026-10-21 | →0099 →0029 →0083 →0023 →0003 |
 | 0103 | ⇧⌘W archives the open chat | 1 | accepted | 2026-10-21 | →0060 →0054 |

@@ -9,7 +9,7 @@ import type { Load } from "./changes";
 import type { Command } from "./commands";
 
 export * from "./settings-types";
-import type { Doctor, Hud, SetupPlan, Usage, Roles, ProviderInfo, AccountList, KeyList, Runner, ProfileOp, Page, DoctorItem, ConductorPlan } from "./settings-types";
+import type { Doctor, Hud, SetupPlan, Usage, Roles, ProviderInfo, AccountList, KeyList, Runner, ProfileOp, Page, DoctorItem } from "./settings-types";
 import { PAGES, USAGE_PROVIDERS, REFRESH_SECONDS } from "./settings-types";
 
 /** What Set up all runs: each item that needs setup and has no conflict, in row order. A conflict
@@ -47,8 +47,6 @@ export type SettingsState = {
   plan: Load<SetupPlan>;
   /** A Set up the owner pressed: the files its plan writes, shown until Apply or Cancel. */
   pending: { items: string[]; files: SetupPlan["files"]; commands: NonNullable<SetupPlan["commands"]>; digest: string } | null;
-  /** The Conductor import plan, read only when the owner asks for it. */
-  conductor: Load<ConductorPlan>;
   keys: Load<KeyList>;
 };
 
@@ -102,7 +100,6 @@ export class Settings {
     doctor: { state: "idle" },
     plan: { state: "idle" },
     pending: null,
-    conductor: { state: "idle" },
     keys: { state: "idle" },
   };
   private listeners = new Set<() => void>();
@@ -386,30 +383,6 @@ export class Settings {
     this.ask(`Remove the ${label} key from the Keychain? Tools that need it stop using it.`, "Remove key", () =>
       this.write(() => this.api.post("/api/keys", { name }), "Keys", () => this.loadKeys()),
     );
-  }
-
-  // ---- Conductor import ----
-
-  async loadConductor() {
-    this.set({ conductor: { state: "loading" } });
-    try {
-      this.set({ conductor: { state: "ready", data: await this.api.get<ConductorPlan>("/api/import/conductor") } });
-    } catch (err) {
-      this.set({ conductor: { state: "error", error: message(err) } });
-    }
-  }
-
-  /** Imports the shown plan with its digest, so a chat that changed since the owner saw it is a
-   *  409. */
-  importConductor(): Promise<boolean> {
-    const c = this.state.conductor;
-    if (this.state.busy || c.state !== "ready" || c.data.chats.length === 0) return Promise.resolve(false);
-    const count = c.data.chats.length;
-    const archived = c.data.chats.filter((chat) => !chat.open).length;
-    return this.write(() => this.api.post("/api/import/conductor", { digest: c.data.digest }), "The Conductor import", () => this.loadConductor()).then((ok) => {
-      if (ok) this.app.notice(`Imported ${count} chats; ${archived} are in Archived chats.`);
-      return ok;
-    });
   }
 
   // ---- shared ----

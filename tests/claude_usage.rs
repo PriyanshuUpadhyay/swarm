@@ -536,49 +536,14 @@ fn the_openusage_export_reads_the_cache_only_and_an_unknown_format_fails() {
 }
 
 #[test]
-fn a_usage_read_does_not_read_the_roles_config() {
+fn usage_works_without_a_valid_profiles_file() {
     let home = fixture("no-roles-read");
-    let roles = home.join(".config/agent-routing/roles.json");
-    std::fs::create_dir_all(roles.parent().unwrap()).unwrap();
-    std::fs::write(
-        &roles,
-        r#"{"routes":{"chat":["claude-opus"]},"runners":{"claude-opus":{"provider":"claude","model":"opus","effort":"high"}}}"#,
-    )
-    .unwrap();
     let profiles = home.join(".swarm/profiles.json");
+    std::fs::write(home.join(".swarm/swarm-home"), "swarm\n").unwrap();
+    std::fs::write(&profiles, "not JSON").unwrap();
+
     let output = run(&home, "http://127.0.0.1:9/unused", &["usage", "--json"]);
+
     usage(&output);
-    assert!(!profiles.exists());
-    // The listing reads it: a real import.
-    let listing = run(
-        &home,
-        "http://127.0.0.1:9/unused",
-        &["accounts", "--provider", "claude", "--json"],
-    );
-    assert!(listing.status.success());
-    assert!(profiles.exists());
-    // A config newer than the import: only a reader of it says so.
-    std::fs::File::options()
-        .write(true)
-        .open(&roles)
-        .unwrap()
-        .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(10))
-        .unwrap();
-    for args in [
-        &["usage", "--json"][..],
-        &["usage", "--refresh", "--provider", "claude", "--json"][..],
-    ] {
-        let output = run(&home, "http://127.0.0.1:9/unused", args);
-        assert!(
-            !String::from_utf8_lossy(&output.stderr).contains("changed after import"),
-            "{args:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-    let listing = run(
-        &home,
-        "http://127.0.0.1:9/unused",
-        &["accounts", "--provider", "claude", "--json"],
-    );
-    assert!(String::from_utf8_lossy(&listing.stderr).contains("changed after import"));
+    assert_eq!(std::fs::read_to_string(profiles).unwrap(), "not JSON");
 }

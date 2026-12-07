@@ -114,8 +114,11 @@ key = printf 'key %s %s\n' "$SWARM_PANE" "$SWARM_KEY" >> "$HOME/actions"
             fs::write(root.join("adapters/fixture.conf"), adapter).unwrap();
             fs::write(root.join("adapters/tmux-swarm.conf"), adapter).unwrap();
             fs::write(root.join("consent.json"), r#"{"trust":"standing"}"#).unwrap();
-            fs::create_dir_all(home.join(".config/agent-routing")).unwrap();
-            fs::write(home.join(".config/agent-routing/roles.json"), r#"{"routes":{"chat":["fixture"]},"runners":{"fixture":{"provider":"agy","model":"flash"}}}"#).unwrap();
+            fs::write(
+                root.join("profiles.json"),
+                r#"{"version":1,"profiles":[{"name":"chat","runners":[{"provider":"agy","model":"flash","effort":"medium"}]}]}"#,
+            )
+            .unwrap();
             use std::os::unix::fs::PermissionsExt;
             fs::write(bin.join("agy"), "#!/bin/sh\nexit 0\n").unwrap();
             fs::set_permissions(bin.join("agy"), fs::Permissions::from_mode(0o755)).unwrap();

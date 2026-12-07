@@ -119,9 +119,10 @@ fn an_agy_trust_write_that_fails_stops_the_launch() {
     let env = trust_session(&home);
     tool(&home, "agy", "true");
     std::fs::write(
-        home.join(".config/agent-routing/roles.json"),
-        r#"{"routes": {"agy.seat": ["agy-flash"]},
-            "runners": {"agy-flash": {"provider": "agy", "model": "flash"}}}"#,
+        home.join(".swarm/profiles.json"),
+        r#"{"version":1,"profiles":[
+            {"name":"chat","runners":[{"provider":"claude","model":"opus","effort":"high"}]},
+            {"name":"agy.seat","runners":[{"provider":"agy","model":"flash","effort":"medium"}]}]}"#,
     )
     .unwrap();
     std::fs::write(home.join(".swarm/consent.json"), r#"{"trust": "standing"}"#).unwrap();

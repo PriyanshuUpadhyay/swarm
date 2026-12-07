@@ -87,12 +87,13 @@ pub(super) fn chair(session: &str) -> [(&'static str, &str); 3] {
 pub(super) fn trust_session(home: &Path) -> [(&'static str, String); 3] {
     tool(home, "codex", "true");
     tool(home, "claude", "true");
-    std::fs::create_dir_all(home.join(".config/agent-routing")).unwrap();
+    std::fs::create_dir_all(home.join(".swarm")).unwrap();
     std::fs::write(
-        home.join(".config/agent-routing/roles.json"),
-        r#"{"routes": {"review.deep": ["codex-x"], "chair": ["claude-opus"]},
-            "runners": {"codex-x": {"provider": "codex", "model": "gpt-6-luna", "effort": "high"},
-                        "claude-opus": {"provider": "claude", "model": "opus", "effort": "high"}}}"#,
+        home.join(".swarm/profiles.json"),
+        r#"{"version":1,"profiles":[
+            {"name":"chat","runners":[{"provider":"claude","model":"opus","effort":"high"}]},
+            {"name":"review.deep","runners":[{"provider":"codex","model":"gpt-6-luna","effort":"high"}]},
+            {"name":"chair","runners":[{"provider":"claude","model":"opus","effort":"high"}]}]}"#,
     )
     .unwrap();
     std::fs::create_dir_all(home.join(".swarm/adapters")).unwrap();

@@ -266,13 +266,8 @@ The variables and data folders are in [docs/environment.md](docs/environment.md)
 
 Agent profiles live in `$SWARM_HOME/.swarm/profiles.json` (ADR 0031). A profile is one role, such
 as `chat` or `code.complex`, with an ordered list of runners. A runner is a provider, a model, an
-effort, and the flags its provider takes. `chat` is always first. With no file, the first read
-imports the old routing file (`$AGENT_ROUTING_CONFIG`, else
-`$XDG_CONFIG_HOME/agent-routing/roles.json`, else `~/.config/agent-routing/roles.json`) and writes
-`profiles.json`. Each route becomes a profile whose runners are the route's runners, then their
-substitutes. The old file is never written, and a later edit to it only prints a warning. With
-neither file, the `default-profiles.json` built into the binary is used and nothing is written until
-the first save. A file that is a broken symlink is an error, never a silent switch to the default.
+effort, and the flags its provider takes. `chat` is always first. With no `profiles.json`, Swarm
+uses the `default-profiles.json` built into the binary. It writes nothing until the first save. A file that is a broken symlink is an error, never a silent switch to the default.
 A save writes through a symlink, so `profiles.json` can live in a dotfiles checkout.
 
 A launch takes the first runner that can run (ADR 0032). It skips a runner whose CLI is not on

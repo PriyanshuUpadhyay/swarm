@@ -185,6 +185,7 @@ pub enum Writer {
     Herdr,
     #[serde(rename = "skills")]
     Skills,
+    /// Old import records remain readable by managed list and revert.
     #[serde(rename = "import.conductor")]
     ImportConductor,
     /// A Codex chat moved to another account gets a copy of its rollout there.

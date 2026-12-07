@@ -29,11 +29,12 @@ fn a_claude_launch_trusts_the_config_that_the_pane_reads() {
         serde_json::json!({"accounts":accounts}).to_string(),
     )
     .unwrap();
-    std::fs::create_dir_all(home.join(".config/agent-routing")).unwrap();
+    std::fs::create_dir_all(home.join(".swarm")).unwrap();
     std::fs::write(
-        home.join(".config/agent-routing/roles.json"),
-        r#"{"routes": {"review.deep": ["claude-opus"]},
-            "runners": {"claude-opus": {"provider": "claude", "model": "opus", "effort": "high"}}}"#,
+        home.join(".swarm/profiles.json"),
+        r#"{"version":1,"profiles":[
+            {"name":"chat","runners":[{"provider":"claude","model":"opus","effort":"high"}]},
+            {"name":"review.deep","runners":[{"provider":"claude","model":"opus","effort":"high"}]}]}"#,
     )
     .unwrap();
     std::fs::create_dir_all(home.join(".swarm/adapters")).unwrap();

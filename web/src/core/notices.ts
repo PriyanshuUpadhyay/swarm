@@ -4,21 +4,21 @@ import type { Load } from "./changes";
 
 /** `swarm notices health --json` (ADR 0102). More states may come; the card shows none for them. */
 export type NoticeHealth = { state: string; reason: string; steps: string[]; action: NoticeAction | null };
-export type NoticeAction = "allow" | "notifications" | "focus" | "test";
+export type NoticeAction = "allow" | "notifications" | "test";
 export type NoticesState = {
   health: Load<NoticeHealth>;
   /** The fix in flight. */
   pending: NoticeAction | null;
   /** The owner's Not now, or Done after a fix, for this health state. */
   hidden: boolean;
-  /** A fix ran, so the card says when notices work again. */
+  /** A fix ran, so the card says when macOS allows notices. */
   fixing: boolean;
 };
 
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 /** The states the card shows; `unknown` only after a fix, so a failed fix names its reason. */
-export const CARD_STATES = ["allow", "blocked", "held", "unknown"] as const;
+export const CARD_STATES = ["allow", "blocked", "unknown"] as const;
 export type CardState = (typeof CARD_STATES)[number];
 
 /** The notice card: the health to fix, "fixed" once a fix made it ok, or null for no card. It

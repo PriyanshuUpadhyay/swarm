@@ -22,15 +22,6 @@ export type SetupPlan = {
   skipped: { group: string; reason: string }[];
 };
 
-/** `swarm import conductor --json` (ADR 0106): the Conductor chats an import adds, and why it skips
- *  the others. */
-export type ConductorPlan = {
-  digest: string;
-  chats: { conductorId: string; title: string; provider: string; cwd: string; open: boolean; messages: number; nativeLog: boolean }[];
-  skipped: { conductorId: string; title: string; reason: string }[];
-};
-
-
 /** One usage window of one account (`docs/usage-format.md`). */
 export type Meter = {
   provider: string;

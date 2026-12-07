@@ -204,11 +204,11 @@ test("New chat in the sidebar leaves the focus in the composer's prompt", async 
 });
 
 test("Settings shows notice health after Home dismissal and Home includes setup", async ({ page }) => {
-  await page.route("**/api/notices", (route) => route.fulfill({ json: { state: "held", reason: "Focus holds notices", steps: [], action: "focus" } }));
+  await page.route("**/api/notices", (route) => route.fulfill({ json: { state: "blocked", reason: "Notices are off", steps: [], action: "notifications" } }));
   await open(page);
   await page.getByTestId("home-button").click();
   const card = page.getByTestId("notices-card");
-  await expect(card).toContainText("Focus holds notices");
+  await expect(card).toContainText("Notices are off");
   await card.getByRole("button", { name: "Not now" }).click();
   await page.reload();
   await page.waitForFunction(() => window.__swarmReady === true);
@@ -217,7 +217,7 @@ test("Settings shows notice health after Home dismissal and Home includes setup"
   await expect(page.getByTestId("notices-card")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Set up this Mac" })).toBeVisible();
   const dialog = await settings(page, "notifications");
-  await expect(dialog.getByRole("region", { name: "System notification status" })).toContainText("Focus holds notices");
+  await expect(dialog.getByRole("region", { name: "System notification status" })).toContainText("Notices are off");
   await expect(dialog.getByRole("button", { name: "Send a test notice" })).toBeVisible();
   await screenshot(page, "notice-settings");
 });

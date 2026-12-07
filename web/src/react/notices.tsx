@@ -1,4 +1,4 @@
-// The notice card on Home (ADR 0102): when macOS blocks or holds swarm's notices, the steps to fix
+// The notice card on Home (ADR 0102): when macOS blocks swarm's notices, the steps to fix
 // it and a button to the System Settings pane that does.
 
 import { useEffect, useRef, useSyncExternalStore } from "react";
@@ -9,22 +9,19 @@ import { Button } from "../components/ui/button";
 const TITLE: Record<CardState, string> = {
   allow: "Allow swarm's notices",
   blocked: "Swarm's notices are off",
-  held: "A Focus is holding swarm's notices",
   unknown: "Swarm could not check its notices",
 };
 const BUTTON: Record<NoticeAction, string> = {
   allow: "Allow notices",
   notifications: "Open Notification settings",
-  focus: "Open Focus settings",
   test: "Send a test notice",
 };
 const WAIT: Record<NoticeAction, string> = {
   allow: "Answer the macOS prompt…",
   notifications: "Opening System Settings…",
-  focus: "Opening System Settings…",
   test: "Sending a test notice…",
 };
-const FIXED = "Notices work. Swarm can tell you when an agent needs you.";
+const FIXED = "macOS allows swarm to post notices.";
 
 export function NoticesCard({ app }: { app: App }) {
   const card = useSyncExternalStore(app.notices.subscribe, () => noticesCard(app.notices.state));
@@ -44,7 +41,6 @@ export function NoticesCard({ app }: { app: App }) {
   }, [card]);
   if (!card) return null;
   const actions: NoticeAction[] = card !== "fixed" && card.action ? [card.action] : [];
-  if (card !== "fixed" && card.state === "held") actions.push("test");
   return (
     <section className="grid gap-2 rounded-md border border-border px-4 py-3" aria-label="Notices" data-testid="notices-card">
       {card !== "fixed" && (

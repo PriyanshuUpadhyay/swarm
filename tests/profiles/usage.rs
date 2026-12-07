@@ -45,17 +45,20 @@ fn claude_accounts(bin: &Path, claude_rows: &str) {
 }
 
 const CLAUDE_FIRST: &str = r#"{
-  "routes": {"code": ["claude-opus-high-agent", "codex-sol-high-agent"]},
-  "runners": {
-    "claude-opus-high-agent": {"provider": "claude", "model": "opus", "effort": "high"},
-    "codex-sol-high-agent": {"provider": "codex", "model": "gpt-sol", "effort": "high"}
-  }
+  "version": 1,
+  "profiles": [
+    {"name": "chat", "runners": [{"provider": "claude", "model": "opus", "effort": "high"}]},
+    {"name": "code", "runners": [
+      {"provider": "claude", "model": "opus", "effort": "high"},
+      {"provider": "codex", "model": "gpt-sol", "effort": "high"}
+    ]}
+  ]
 }"#;
 
 #[test]
 fn a_provider_with_every_account_low_or_signed_out_is_skipped() {
     let home = scratch("usage");
-    old_config(&home, CLAUDE_FIRST);
+    write_profiles(&home, CLAUDE_FIRST);
     let bin = clis(&home, &["claude", "codex"]);
     let path = [("PATH", bin.as_path())];
 
@@ -103,7 +106,7 @@ fn a_provider_with_every_account_low_or_signed_out_is_skipped() {
 fn a_usage_read_that_hangs_counts_as_can_run_after_its_deadline() {
     use std::os::unix::fs::PermissionsExt;
     let home = scratch("slow");
-    old_config(&home, CLAUDE_FIRST);
+    write_profiles(&home, CLAUDE_FIRST);
     let bin = clis(&home, &["claude", "codex"]);
     // A full path: a copy of /bin/sleep in the test's bin dir is killed by code signing.
     std::fs::write(bin.join("claude"), "#!/bin/sh\nexec /bin/sleep 30\n").unwrap();

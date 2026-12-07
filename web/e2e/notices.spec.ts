@@ -9,23 +9,23 @@ async function ready(tab: Page) {
   await tab.waitForFunction(() => window.__swarmReady === true);
 }
 
-test("a held notice shows its steps on Home, and a test that works says so", async ({ page: tab }) => {
+test("Home shows how to allow notices and confirms when macOS allows them", async ({ page: tab }) => {
   const errors: string[] = [];
   // WebKit reports a ResizeObserver loop on a layout change; it is not an error (see nav.spec.ts).
   tab.on("pageerror", (e) => !e.message.startsWith("ResizeObserver loop") && errors.push(e.message));
-  const held = { state: "held", reason: "A Focus held swarm's last notice.", steps: ["Click Open Focus settings."], action: "focus" };
+  const permission = { state: "allow", reason: "Notices need permission.", steps: ["Click Allow notices."], action: "allow" };
   await tab.route("**/api/notices", (route) =>
-    route.fulfill({ json: route.request().method() === "GET" ? held : { state: "ok", reason: "", steps: [], action: null } }),
+    route.fulfill({ json: route.request().method() === "GET" ? permission : { state: "ok", reason: "", steps: [], action: null } }),
   );
   await tab.goto(`${server().origin}/${server().hash}`);
   await ready(tab);
   // The shared home can reopen the last chat, so go to Home first.
   await tab.getByTestId("home-button").click();
   const card = tab.getByTestId("notices-card");
-  await expect(card.getByRole("heading")).toHaveText("A Focus is holding swarm's notices");
-  await expect(card.getByRole("listitem")).toHaveText("Click Open Focus settings.");
-  await card.getByRole("button", { name: "Send a test notice" }).click();
-  await expect(card.getByRole("status")).toHaveText(/Notices work/);
+  await expect(card.getByRole("heading")).toHaveText("Allow swarm's notices");
+  await expect(card.getByRole("listitem")).toHaveText("Click Allow notices.");
+  await card.getByRole("button", { name: "Allow notices" }).click();
+  await expect(card.getByRole("status")).toHaveText(/macOS allows swarm to post notices/);
   await expect(card.getByRole("button", { name: "Done" })).toBeFocused();
   await card.getByRole("button", { name: "Done" }).click();
   await expect(card).toHaveCount(0);

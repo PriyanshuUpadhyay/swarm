@@ -1,4 +1,4 @@
-//! Profile data, validation, import, and runner selection.
+//! Profile data, validation, and runner selection.
 
 use super::*;
 
@@ -40,19 +40,13 @@ pub struct Profile {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Imported {
-    pub from: String,
-    pub unmapped: Vec<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Config {
     pub version: u32,
     #[serde(default = "default_min_usage_left_pct")]
     pub min_usage_left_pct: u8,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub imported: Option<Imported>,
+    /// Old profile files can contain import metadata. Read it without using or writing it.
+    #[serde(rename = "imported", skip_serializing)]
+    pub(super) _imported: Option<serde_json::Value>,
     pub profiles: Vec<Profile>,
 }
 
@@ -190,97 +184,6 @@ pub fn parse(text: &str) -> Result<Config, String> {
 
 pub fn built_in() -> Config {
     parse(DEFAULT).expect("default-profiles.json is valid; a test checks it")
-}
-
-/// Converts the old agent-routing config. Each route becomes a profile in the file's key order;
-/// its runners are the route's runners, then each one's substitutes, copied by value with exact
-/// repeats dropped. A route that cannot convert is named in `unmapped`, and the rest still import.
-pub fn import(old: &Value, from: &str) -> Result<Config, String> {
-    let (Some(routes), Some(runners)) = (old["routes"].as_object(), old["runners"].as_object())
-    else {
-        return Err(format!("{from}: routes and runners must be objects"));
-    };
-    let convert = |id: &str| -> Option<Runner> {
-        let fields = runners.get(id)?.as_object()?;
-        let text = |key: &str| fields.get(key).and_then(Value::as_str).map(str::to_string);
-        let provider = Provider::parse(&text("provider")?)?;
-        Some(Runner {
-            provider,
-            model: text("model")?,
-            effort: text("effort").unwrap_or_else(|| provider.info().default_effort.into()),
-            sandbox: text("sandbox"),
-            approval: text("approval"),
-            permission: text("permission"),
-        })
-    };
-    let mut profiles = Vec::new();
-    let mut unmapped = Vec::new();
-    for (route, ids) in routes {
-        let ids: Vec<&str> = ids
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect();
-        let substitutes = ids.iter().flat_map(|id| {
-            old["substitutes"][*id]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-        });
-        let Some(mut list) = ids
-            .iter()
-            .map(|id| convert(id))
-            .collect::<Option<Vec<Runner>>>()
-            .filter(|list| !list.is_empty())
-        else {
-            unmapped.push(route.clone());
-            continue;
-        };
-        list = list.into_iter().fold(Vec::new(), |mut kept, runner| {
-            if !kept.contains(&runner) {
-                kept.push(runner);
-            }
-            kept
-        });
-        for runner in substitutes.filter_map(convert) {
-            if !list.contains(&runner) {
-                list.push(runner);
-            }
-        }
-        let profile = Profile {
-            name: route.clone(),
-            runners: list,
-        };
-        // A route the old schema took but a profile may not hold is left out, not the import.
-        if !profile_errors(&profile).is_empty() {
-            unmapped.push(route.clone());
-            continue;
-        }
-        profiles.push(profile);
-    }
-    if !profiles.iter().any(|profile| profile.name == "chat") {
-        profiles.insert(0, built_in().profiles.remove(0));
-    }
-    if let Some(at) = profiles.iter().position(|profile| profile.name == "chat") {
-        let chat = profiles.remove(at);
-        profiles.insert(0, chat);
-    }
-    let config = Config {
-        version: 1,
-        min_usage_left_pct: DEFAULT_MIN_USAGE_LEFT_PCT,
-        imported: Some(Imported {
-            from: from.into(),
-            unmapped,
-        }),
-        profiles,
-    };
-    let errors = validate(&config);
-    match errors.is_empty() {
-        true => Ok(config),
-        false => Err(format!("{from}: {}", errors.join("\n"))),
-    }
 }
 
 /// The runner for a chat whose provider and model the owner picked once (ADR 0033): the chat
