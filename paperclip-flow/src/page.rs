@@ -9,7 +9,7 @@ use crate::{
     flow_event::{EVENTS_FILE, EventResult, Line, read_line},
     invalid,
     needs::{self, nullable, string, take},
-    read_json, resolve,
+    push_answer, read_json, resolve,
     runfile::{self, Config, field},
 };
 use serde_json::{Map, Value, json};
@@ -111,7 +111,15 @@ pub fn snapshot(state: &Path, clock: Clock) -> Value {
 
     let needs = needs.map(|rows| {
         rows.iter()
-            .map(|entry| need_view(state, entry, &mut unavailable))
+            .map(|entry| {
+                need_view(
+                    state,
+                    entry,
+                    clock.now_unix_secs,
+                    config.as_ref(),
+                    &mut unavailable,
+                )
+            })
             .collect::<Vec<_>>()
     });
     let ignored_while_stopped = event_read.as_ref().map_or(0, |read| read.ignored);
@@ -385,7 +393,13 @@ fn encode_segment(segment: &str) -> String {
     encoded
 }
 
-fn need_view(state: &Path, entry: &needs::Entry, unavailable: &mut Vec<String>) -> Value {
+fn need_view(
+    state: &Path,
+    entry: &needs::Entry,
+    now: u64,
+    config: Option<&Config>,
+    unavailable: &mut Vec<String>,
+) -> Value {
     let mut view = json!({
         "id": entry.id,
         "kind": entry.kind,
@@ -413,6 +427,24 @@ fn need_view(state: &Path, entry: &needs::Entry, unavailable: &mut Vec<String>) 
                 unavailable.push(format!("stop_claim:{}", entry.run_id));
             }
         }
+    }
+
+    if let Some(key) = entry.extra(needs::RESTARTED_ISSUE_KEY) {
+        view[needs::RESTARTED_ISSUE_KEY] = key.clone();
+    }
+
+    if entry.is_open() && needs::HELD_PUSH.contains(&entry.kind.as_str()) {
+        match push_answer::read(state, &entry.run_id) {
+            Ok(Some(answer)) => view["push"] = push_answer::view(&answer, now),
+            Ok(None) => (),
+            Err(_) => unavailable.push(format!("push_answer:{}", entry.run_id)),
+        }
+    }
+
+    if entry.kind == needs::ASK_FIRST {
+        view["deadline_unix_secs"] = config
+            .map(|config| entry.at_unix_secs + config.ask_first_deadline_secs)
+            .into();
     }
 
     if entry.is_wake_unknown() {

@@ -26,6 +26,8 @@ pub const STOP_CLAIMS_DIR: &str = "stop-claims";
 pub(crate) const STOPPED_FILE: &str = "stopped.json";
 pub const MIN_TREE_TASK_LIMIT: u64 = 1;
 pub const MAX_TREE_TASK_LIMIT: u64 = 100;
+/// The limit that the setup panel writes when `config.json` has none.
+pub const DEFAULT_TREE_TASK_LIMIT: u64 = 12;
 
 pub mod field {
     pub const RUN_ID: &str = "run_id";

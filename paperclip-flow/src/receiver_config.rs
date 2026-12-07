@@ -22,7 +22,7 @@ impl TriggerSettings {
         Self::take(&mut fields).map(Some)
     }
 
-    fn take(fields: &mut Map<String, Value>) -> io::Result<Self> {
+    pub(crate) fn take(fields: &mut Map<String, Value>) -> io::Result<Self> {
         let string = |value: Option<Value>| match value {
             Some(Value::String(value)) => Ok(value),
             _ => Err(invalid("invalid receiver configuration")),
@@ -76,6 +76,9 @@ pub(crate) struct LinearConfig {
     pub(crate) trigger_label_id: String,
     pub(crate) closed_state_ids: Vec<String>,
     pub(crate) canceled_state_ids: Vec<String>,
+    /// The tunnel's public host name; only the setup panel's edge check reads it.
+    #[serde(default, rename = "public_host")]
+    _public_host: Option<String>,
 }
 
 #[derive(Deserialize)]

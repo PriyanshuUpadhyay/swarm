@@ -31,7 +31,7 @@ pub const BRIDGE_KEY: &str = "swarm-flow-bridge-key";
 /// A scratch item that proves Keychain keeps a value before any account or key exists.
 const KEYCHAIN_CHECK: &str = "swarm-flow-keychain-check";
 /// The Keychain account of each item.
-const KEYCHAIN_ACCOUNT: &str = "swarm-flow";
+pub(crate) const KEYCHAIN_ACCOUNT: &str = "swarm-flow";
 /// The names of the keys in Paperclip. A run revokes only keys with these names.
 const KEY_NAME: &str = "swarm-flow";
 const BRIDGE_NAME: &str = "swarm-flow-bridge";

@@ -28,6 +28,13 @@ pub const NO_REMOTE: &str = "no_remote";
 pub const NEEDS_FORK: &str = "needs_fork";
 /// The kinds whose push the owner approves or refuses with flow-watchdog.
 pub const HELD_PUSH: [&str; 3] = [CI_CHANGE, NO_REMOTE, NEEDS_FORK];
+/// A Paperclip tool call that waits for the owner's approval; `run_id` is `ask:<request id>`.
+pub const ASK_FIRST: &str = "ask_first";
+pub const ASK_PREFIX: &str = "ask:";
+/// The kinds of a settled run that "Start again" offers (Decision 5 A).
+pub const RESTARTABLE: [&str; 3] = ["stopped", "wrapper_gone", "failed"];
+pub const RESTARTED_ISSUE_ID: &str = "restarted_issue_id";
+pub const RESTARTED_ISSUE_KEY: &str = "restarted_issue_key";
 
 pub(crate) fn entry_id(run_id: &str, kind: &str) -> String {
     format!("{run_id}:{kind}")
@@ -83,8 +90,14 @@ impl Entry {
     fn can_link_newer(&self) -> bool {
         let kind = self.kind.as_str();
         self.newer_run_id.is_none()
-            && !matches!(kind, PROCESSES_MAY_REMAIN | RUN_FILE_UNREADABLE)
+            && !matches!(kind, PROCESSES_MAY_REMAIN | RUN_FILE_UNREADABLE | ASK_FIRST)
             && !HELD_PUSH.contains(&kind)
+    }
+
+    /// A field of a later version that this struct does not name, such as
+    /// `restarted_issue_key`.
+    pub fn extra(&self, key: &str) -> Option<&Value> {
+        self.extra.get(key)
     }
 
     fn validate(&self) -> io::Result<()> {
@@ -277,6 +290,31 @@ pub fn held_push(state: &Path, run_id: &str) -> io::Result<Option<String>> {
             entry.run_id == run_id && HELD_PUSH.contains(&entry.kind.as_str()) && entry.is_open()
         })
         .map(|entry| entry.id))
+}
+
+/// Change the entry `id` with `change` under the Needs-you lock, if it is open. Returns whether
+/// an open entry was found; `change` returns whether to write.
+pub(crate) fn update_open(
+    state: &Path,
+    id: &str,
+    deadline: Instant,
+    change: impl FnOnce(&mut Entry, &mut Map<String, Value>) -> bool,
+) -> io::Result<bool> {
+    let _lock = lock_state(state, deadline)?;
+    let mut entries = read_entries(state)?;
+    let Some(entry) = entries
+        .iter_mut()
+        .find(|entry| entry.id == id && entry.is_open())
+    else {
+        return Ok(false);
+    };
+    let mut extra = std::mem::take(&mut entry.extra);
+    let write = change(entry, &mut extra);
+    entry.extra = extra;
+    if write {
+        write_entries(state, entries)?;
+    }
+    Ok(true)
 }
 
 pub(crate) fn has_open_wake(state: &Path, id: &str) -> io::Result<bool> {

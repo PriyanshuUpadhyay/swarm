@@ -44,7 +44,8 @@ fn snapshot_marks_a_blocked_lead_incomplete_with_two_children() {
 fn bad_local_setup_does_not_claim_paperclip_refused() {
     let scratch = TempDir::new();
     let state = scratch.path();
-    fs::write(state.join("config.json"), "{}").unwrap();
+    // A file with `project_id` but no other key; one with no `project_id` is setup in progress.
+    fs::write(state.join("config.json"), r#"{"project_id":"p"}"#).unwrap();
     let clock = Clock {
         now_unix_secs: 100,
         day_start_unix_secs: 0,

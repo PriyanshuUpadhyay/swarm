@@ -1,4 +1,5 @@
 use paperclip_flow::{
+    ask,
     cli::{
         AGENT_ID, API_URL, APPROVE_PUSH, FREE, KEYCHAIN, LIST, ONCE, PAPERCLIP_AUTH, PUSH_APPROVED,
         PUSH_REFUSED, REFUSE_PUSH, RESOLVE, ROTATE, RUN, STATE_DIR, STOP, TICK_SECS, TURN_ON,
@@ -7,7 +8,7 @@ use paperclip_flow::{
     group::{self, StopError},
     killswitch, needs,
     paperclip::{BOARD_KEY_ENV, Client, path_id},
-    paperclip_auth,
+    paperclip_auth, push_answer,
     resolve::{self, Choice},
     runfile::{self, LockedRun, Outcome, Settlement, field, unix_secs},
 };
@@ -32,6 +33,8 @@ const UNREADABLE: &str = "run file unreadable; processes may remain";
 const TICK_DEFAULT_SECS: u64 = 15;
 /// A start lock that another process holds is not waited for.
 const START_TRY: Duration = Duration::from_millis(50);
+/// The ask-first sweep's deadline for all its Paperclip calls.
+const ASK_SWEEP: Duration = Duration::from_secs(5);
 
 enum Action {
     Run(Duration),
@@ -237,26 +240,56 @@ fn run(state: &Path, action: Action) -> io::Result<()> {
 /// Approve or refuse the push of a run that Needs-you holds (a CI change, no remote, or no push
 /// access): flow-wrap does the same fixed push, to the remote or the owner's fork, or removes the
 /// run's ref, and the entry is then handled.
+/// The answer's progress is in `push-answers/<run_id>.json`, which the page shows.
 fn answer_push(state: &Path, run_id: &str, approve: bool) -> io::Result<()> {
     path_id(run_id)?;
     let entry = needs::held_push(state, run_id)?
         .ok_or_else(|| io::Error::other("no open push waits for this run"))?;
+    if let push_answer::Claim::Running =
+        push_answer::claim(state, run_id, approve, Some(std::process::id()))?
+    {
+        return Err(io::Error::other("a push answer is already running"));
+    }
 
+    let result = run_push_answer(state, run_id, approve).and_then(|()| {
+        needs::set_handled(state, &entry, true, unix_secs()).map_err(io::Error::other)
+    });
+    match &result {
+        Ok(()) => push_answer::clear(state, run_id)?,
+        Err(error) => push_answer::fail(state, run_id, &error.to_string())?,
+    }
+    result
+}
+
+/// flow-wrap's push or ref removal. Its stderr still reaches flow-watchdog's own, and its last
+/// line is the error that the answer file keeps.
+fn run_push_answer(state: &Path, run_id: &str, approve: bool) -> io::Result<()> {
     let wrap = env::current_exe()?.with_file_name("flow-wrap");
     let mode = if approve { PUSH_APPROVED } else { PUSH_REFUSED };
-    let status = std::process::Command::new(wrap)
+    let output = std::process::Command::new(wrap)
         .arg(mode)
         .arg(STATE_DIR)
         .arg(state)
         .arg(run_id)
-        .status()?;
-    if !status.success() {
-        return Err(io::Error::other(format!(
-            "flow-wrap {mode} failed ({status})"
-        )));
-    }
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::inherit())
+        .stderr(std::process::Stdio::piped())
+        .output()?;
 
-    needs::set_handled(state, &entry, true, unix_secs()).map_err(io::Error::other)
+    let said = String::from_utf8_lossy(&output.stderr);
+    eprint!("{said}");
+    if output.status.success() {
+        return Ok(());
+    }
+    let line = said
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty());
+    Err(io::Error::other(match line {
+        Some(line) => line.to_owned(),
+        None => format!("flow-wrap {mode} failed ({})", output.status),
+    }))
 }
 
 /// One tick. A failed scan writes no check, so the watchdog looks dead while it cannot settle
@@ -266,6 +299,11 @@ fn once(state: &Path, tick_secs: u64, given_up: &mut HashSet<String>) -> io::Res
     scan(state)?;
     let swept = sweep_homes(state, given_up);
     runfile::write_watchdog_check(state, tick_secs)?;
+    // Ask-first requests come after the run pass; an error here is one line and never stops
+    // the run pass or the check.
+    if let Err(error) = ask::sweep(state, unix_secs(), Instant::now() + ASK_SWEEP) {
+        eprintln!("{PROGRAM}: ask-first sweep failed ({error})");
+    }
     swept
 }
 

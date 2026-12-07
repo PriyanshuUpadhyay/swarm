@@ -17,7 +17,12 @@ pub struct Config {
     pub agent_api_url: Option<String>,
     /// The one loopback port that the publish step may reach, for a push to a local git server.
     pub publish_loopback_port: Option<u16>,
+    /// How long an ask-first request may wait for the owner before flow-watchdog declines it.
+    pub ask_first_deadline_secs: u64,
 }
+
+pub const ASK_FIRST_DEADLINE_SECS: std::ops::RangeInclusive<u64> = 60..=86_400;
+pub const DEFAULT_ASK_FIRST_DEADLINE_SECS: u64 = 1800;
 
 #[derive(Debug)]
 pub struct InvalidConfig(Option<&'static str>);
@@ -40,7 +45,23 @@ pub(crate) fn invalid_config(field: Option<&'static str>) -> io::Error {
 
 impl Config {
     pub fn read(state: &Path) -> io::Result<Self> {
-        let value = read_json(&state.join("config.json"))?;
+        Self::from_value(&read_json(&state.join("config.json"))?)
+    }
+
+    /// The reader's rules for a file's JSON value, also for a value that the setup panel is
+    /// about to write.
+    pub fn from_value(value: &Value) -> io::Result<Self> {
+        // The setup panel writes the file one row at a time. Until its company step adds
+        // `project_id`, every reader treats the file as missing: Flow is not set up yet.
+        if value
+            .as_object()
+            .is_some_and(|fields| !fields.contains_key("project_id"))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                InvalidConfig(Some("project_id")),
+            ));
+        }
         let field = |name| {
             value[name]
                 .as_str()
@@ -62,6 +83,14 @@ impl Config {
                 .ok_or_else(|| invalid_config(Some("tree_task_limit")))
         };
 
+        let ask_first_deadline_secs = || match value.get("ask_first_deadline_secs") {
+            None => Ok(DEFAULT_ASK_FIRST_DEADLINE_SECS),
+            Some(secs) => secs
+                .as_u64()
+                .filter(|secs| ASK_FIRST_DEADLINE_SECS.contains(secs))
+                .ok_or_else(|| invalid_config(Some("ask_first_deadline_secs"))),
+        };
+
         // A value that is not a string reads as absent, not as an invalid file: Stop's Paperclip
         // pause and the page read this file too and must not fail on it. flow-wrap refuses the
         // start in both cases.
@@ -78,6 +107,7 @@ impl Config {
             paperclip_api_url: optional("paperclip_api_url")?,
             company_id: optional("company_id")?,
             tree_task_limit: tree_task_limit()?,
+            ask_first_deadline_secs: ask_first_deadline_secs()?,
             agent_api_url,
             publish_loopback_port,
         })

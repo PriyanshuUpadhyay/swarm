@@ -41,6 +41,24 @@ pub fn read_in(
     read_command(command, deadline, MAX_CREDENTIAL)
 }
 
+/// Whether a generic password of `service` exists, in one keychain file or the search list. It
+/// reads only the attributes, never the value, and discards them.
+pub fn exists(service: &str, keychain: Option<&Path>, deadline: Instant) -> io::Result<bool> {
+    time_left(deadline)?;
+    let mut child = security()
+        .args(["find-generic-password", "-s", service])
+        .args(keychain)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    match wait(&mut child, deadline)?.code() {
+        Some(0) => Ok(true),
+        Some(ITEM_NOT_FOUND) => Ok(false),
+        _ => Err(invalid("credential unreadable")),
+    }
+}
+
 /// Read one generic password of at most `max` bytes with `program`, which takes the arguments of
 /// macOS `security`.
 pub fn read_with(
@@ -225,7 +243,7 @@ fn delete_items(
     Err(invalid("credential cannot be deleted"))
 }
 
-fn wait(child: &mut Child, deadline: Instant) -> io::Result<std::process::ExitStatus> {
+pub(crate) fn wait(child: &mut Child, deadline: Instant) -> io::Result<std::process::ExitStatus> {
     loop {
         let checked = child
             .try_wait()

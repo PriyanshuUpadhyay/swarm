@@ -290,6 +290,7 @@ pub mod scratch_git {
     }
 }
 
+pub mod ask;
 mod flow_event;
 pub mod group;
 pub mod keychain;
@@ -301,11 +302,14 @@ pub mod paperclip;
 pub mod paperclip_auth;
 #[cfg(feature = "receiver")]
 pub mod proxy;
+pub mod push_answer;
 #[cfg(feature = "receiver")]
 pub mod receiver;
 mod receiver_config;
 pub mod resolve;
+pub mod restart;
 pub mod runfile;
+pub mod setup;
 
 #[cfg(test)]
 #[path = "../tests/common/mod.rs"]
