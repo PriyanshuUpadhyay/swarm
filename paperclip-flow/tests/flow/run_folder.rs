@@ -83,3 +83,36 @@ fn run_folder_removal_leaves_a_hard_linked_file_unchanged() {
         "the removal changed an owner file through a hard link"
     );
 }
+
+#[test]
+fn agent_pass_removes_its_own_hard_linked_immutable_file() {
+    let state = State::new();
+    let home = runfile::home(state.path(), "own-link").unwrap();
+    let agent_home = runfile::agent_home(&home);
+    fs::create_dir_all(&agent_home).unwrap();
+
+    // The agent gives one of its own files a second name and makes it user-immutable.
+    let file = agent_home.join("a");
+    fs::write(&file, "agent").unwrap();
+    fs::hard_link(&file, agent_home.join("b")).unwrap();
+    let flagged = Command::new("/usr/bin/chflags")
+        .arg("uchg")
+        .arg(&file)
+        .status()
+        .unwrap();
+    assert!(flagged.success());
+
+    // The agent pass, then the owner pass, as agent_user::remove_run_folder runs them.
+    let removed = runfile::empty_folder(&agent_home).and_then(|()| runfile::remove_home(&home));
+    if home.exists() {
+        let _ = Command::new("/usr/bin/chflags")
+            .args(["-R", "nouchg"])
+            .arg(&home)
+            .status();
+    }
+
+    assert!(
+        removed.is_ok() && !home.exists(),
+        "the agent's own file blocked the removal: {removed:?}"
+    );
+}

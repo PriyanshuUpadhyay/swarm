@@ -96,25 +96,34 @@ const REMOVE_PASSES: u32 = 3;
 /// link, so each step works on one name in an open folder and never follows a link; a link is
 /// removed itself. The agent may have made entries read-only, unreadable, user-immutable
 /// (`chflags uchg`) or undeletable by an ACL (`chmod +a`), so each entry loses its flags and its
-/// ACL and gets owner rights first. The agent also sets the depth, so the walk holds one open
-/// folder at a time and keeps the rest of its path in memory. A missing folder is removed.
+/// ACL and gets owner rights first (a file with a second name only on the agent pass, see
+/// `unlock`). The agent also sets the depth, so the walk holds one open folder at a time and
+/// keeps the rest of its path in memory. A missing folder is removed.
 pub fn remove_home(path: &Path) -> io::Result<()> {
-    remove(path, false)
+    remove(path, Pass::Owner)
 }
 
 /// Remove everything in a folder of the run folder, and keep the folder itself: the agent side's
 /// pass (agent_user::remove), which may not remove the folders that the owner made. A missing
 /// folder counts as empty.
 pub fn empty_folder(path: &Path) -> io::Result<()> {
-    remove(path, true)
+    remove(path, Pass::Agent)
 }
 
-fn remove(path: &Path, keep: bool) -> io::Result<()> {
+/// Who removes: the owner removes the whole run folder; the agent user empties its folders,
+/// which it keeps.
+#[derive(Clone, Copy, PartialEq)]
+enum Pass {
+    Owner,
+    Agent,
+}
+
+fn remove(path: &Path, pass: Pass) -> io::Result<()> {
     let path = CString::new(path.as_os_str().as_bytes())?;
 
     let mut passes = REMOVE_PASSES;
     loop {
-        match remove_pass(&path, keep) {
+        match remove_pass(&path, pass) {
             Err(error) if error.raw_os_error() == Some(libc::ENOTEMPTY) && passes > 1 => {
                 passes -= 1
             }
@@ -136,7 +145,7 @@ struct Level {
 /// folder that it comes back to is read again.
 const BATCH: usize = 256;
 
-fn remove_pass(path: &CStr, keep: bool) -> io::Result<()> {
+fn remove_pass(path: &CStr, pass: Pass) -> io::Result<()> {
     let mut dir = match open_dir(libc::AT_FDCWD, path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         top => top?,
@@ -153,7 +162,7 @@ fn remove_pass(path: &CStr, keep: bool) -> io::Result<()> {
         }
 
         if let Some(name) = level.left.pop() {
-            let Some(folder) = open_entry(dir.as_raw_fd(), &name)? else {
+            let Some(folder) = open_entry(dir.as_raw_fd(), &name, pass)? else {
                 levels.push(level);
                 continue;
             };
@@ -183,7 +192,7 @@ fn remove_pass(path: &CStr, keep: bool) -> io::Result<()> {
     }
 
     drop(dir);
-    if keep {
+    if pass == Pass::Agent {
         return Ok(());
     }
     // SAFETY: path is a NUL-terminated string.
@@ -192,8 +201,8 @@ fn remove_pass(path: &CStr, keep: bool) -> io::Result<()> {
 
 /// Make one entry of the open folder `dir` removable, and remove it unless it is a folder, which
 /// is returned open. An entry that is gone already counts as removed.
-fn open_entry(dir: RawFd, name: &CStr) -> io::Result<Option<OwnedFd>> {
-    let opened = unlock(dir, name).and_then(|()| match open_dir(dir, name) {
+fn open_entry(dir: RawFd, name: &CStr, pass: Pass) -> io::Result<Option<OwnedFd>> {
+    let opened = unlock(dir, name, pass).and_then(|()| match open_dir(dir, name) {
         // A file, or a link, which O_NOFOLLOW refuses to open.
         Err(error) if matches!(error.raw_os_error(), Some(libc::ENOTDIR | libc::ELOOP)) => {
             unlink(dir, name, 0).map(|()| None)
@@ -223,18 +232,21 @@ fn remove_folder(dir: RawFd, name: &CStr) -> io::Result<()> {
 /// with EPERM and is left as it is: the folder's rights decide whether the unlink after it may
 /// remove it, and a real refusal shows there.
 ///
-/// A file with more than one hard link shares its inode with a name outside this folder, such as
-/// an owner file that the agent linked here, so it is left unchanged and only its name here is
-/// removed. A process that the agent left could still swap in such a link after the check; the
-/// sweep before each removal stops those processes.
-fn unlock(dir: RawFd, name: &CStr) -> io::Result<()> {
+/// A file with more than one hard link may share its inode with a name outside this folder, such
+/// as an owner file that the agent linked here, so it is left unchanged and only its name here is
+/// removed. Only the agent pass changes such a file, and only its own: the agent may give its own
+/// file a second name and make it immutable, which would else stop both passes. A process that
+/// the agent left could still swap in such a link after the check; the sweep before each removal
+/// stops those processes.
+fn unlock(dir: RawFd, name: &CStr, pass: Pass) -> io::Result<()> {
     let entry = stat_at(dir, name)?;
-    if entry.st_mode & libc::S_IFMT != libc::S_IFDIR && entry.st_nlink > 1 {
+    // SAFETY: geteuid has no arguments and changes nothing.
+    let others = entry.st_uid != unsafe { libc::geteuid() };
+    let linked = entry.st_mode & libc::S_IFMT != libc::S_IFDIR && entry.st_nlink > 1;
+    if linked && (pass == Pass::Owner || others) {
         return Ok(());
     }
 
-    // SAFETY: geteuid has no arguments and changes nothing.
-    let others = entry.st_uid != unsafe { libc::geteuid() };
     match unlock_own(dir, name) {
         Err(error) if error.raw_os_error() == Some(libc::EPERM) && others => Ok(()),
         unlocked => unlocked,
