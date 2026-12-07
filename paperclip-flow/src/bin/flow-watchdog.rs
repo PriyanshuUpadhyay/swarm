@@ -207,7 +207,10 @@ fn run(state: &Path, action: Action) -> io::Result<()> {
         } => resolve::request_delivery(state, &source, &delivery_id, choice)
             .map_err(io::Error::other),
 
-        Action::Push { run_id, approve } => answer_push(state, &run_id, approve),
+        // main prints this error; git's text can hold a URL login.
+        Action::Push { run_id, approve } => answer_push(state, &run_id, approve).map_err(|error| {
+            io::Error::new(error.kind(), push_answer::error_line(&error.to_string()))
+        }),
 
         Action::List => {
             for entry in needs::list(state)? {
@@ -268,9 +271,8 @@ fn answer_push(state: &Path, run_id: &str, approve: bool) -> io::Result<()> {
 }
 
 /// flow-wrap's push or ref removal. Each line of its stderr reaches flow-watchdog's own as it
-/// comes, and its last line is the error that the answer file keeps.
+/// comes, with no URL login, and its last line is the error that the answer file keeps.
 fn run_push_answer(state: &Path, run_id: &str, approve: bool) -> io::Result<()> {
-    use std::io::BufRead;
     let wrap = env::current_exe()?.with_file_name("flow-wrap");
     let mode = if approve { PUSH_APPROVED } else { PUSH_REFUSED };
     let mut child = std::process::Command::new(wrap)
@@ -283,17 +285,11 @@ fn run_push_answer(state: &Path, run_id: &str, approve: bool) -> io::Result<()> 
         .stderr(std::process::Stdio::piped())
         .spawn()?;
 
-    let mut last = None;
     let stderr = child.stderr.take().expect("stderr is piped");
-    for line in io::BufReader::new(stderr).lines() {
-        let line = line?;
-        eprintln!("{line}");
-        if !line.trim().is_empty() {
-            last = Some(line.trim().to_owned());
-        }
-    }
-
+    let relayed = push_answer::relay(io::BufReader::new(stderr), io::stderr().lock());
+    // Wait on every path: the claim must stay while flow-wrap can still push.
     let status = child.wait()?;
+    let last = relayed?;
     if status.success() {
         return Ok(());
     }

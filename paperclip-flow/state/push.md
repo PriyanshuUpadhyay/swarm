@@ -91,7 +91,9 @@ does not wait for it:
 - Success: the entry is handled, then the file is removed. Failure: `state: "failed"` and
   `error`, the last line of flow-wrap's stderr (control characters and the `user:password@`
   of any URL removed, at most 240 characters); the entry stays open and a new answer replaces
-  the file. A repeat approval after a push that went through pushes the same ref again, which git
+  the file. flow-watchdog copies each line of flow-wrap's stderr to its own stderr the same way,
+  reads it to the end with any byte that is not UTF-8 replaced, and waits for flow-wrap before it
+  writes the answer. A repeat approval after a push that went through pushes the same ref again, which git
   reports as up to date.
 - The page shows the file on the open held-push entry as `push` (`state`, `at_unix_secs`,
   `error`); a `pushing` file past 700 s shows as `failed` with `the push answer did not finish`.

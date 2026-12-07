@@ -11,7 +11,8 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::{
-    fs, io,
+    fs,
+    io::{self, BufRead, Write},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -120,7 +121,7 @@ fn write_failure(state: &Path, run_id: &str, error: &str) -> io::Result<()> {
 
 /// The last line of `error`, with no control character and no `user:password@` of a URL, at most
 /// ERROR_LIMIT characters: git names the remote URL in its errors.
-fn error_line(error: &str) -> String {
+pub fn error_line(error: &str) -> String {
     let line = error
         .lines()
         .rev()
@@ -132,6 +133,24 @@ fn error_line(error: &str) -> String {
         .filter(|c| !c.is_control())
         .take(ERROR_LIMIT)
         .collect()
+}
+
+/// Copy flow-wrap's stderr to `out` to its end, each line through `error_line`, and return the
+/// last line that is not blank. A byte that is not UTF-8 is replaced, so a git message in another
+/// encoding cannot end the copy while the push still runs. A failed write to `out` is ignored.
+pub fn relay(mut from: impl BufRead, mut out: impl Write) -> io::Result<Option<String>> {
+    let mut last = None;
+    let mut bytes = Vec::new();
+    while from.read_until(b'\n', &mut bytes)? > 0 {
+        let text = String::from_utf8_lossy(&bytes);
+        if !text.trim().is_empty() {
+            let line = error_line(&text);
+            let _ = writeln!(out, "{line}");
+            last = Some(line);
+        }
+        bytes.clear();
+    }
+    Ok(last)
 }
 
 /// `text` with the login part of each URL removed: `https://user:token@host/x` becomes
@@ -244,6 +263,20 @@ mod tests {
         assert_eq!(
             super::error_line("push to ssh://git@host:22/o/r failed"),
             "push to ssh://host:22/o/r failed"
+        );
+    }
+
+    #[test]
+    fn a_relayed_stderr_reads_past_a_byte_that_is_not_utf8_and_keeps_no_login() {
+        let stderr: &[u8] = b"remote: caf\xe9 hook\n\nfatal: 'https://u:tok@h/o/r': 403\n";
+        let mut out = Vec::new();
+
+        let last = super::relay(stderr, &mut out).unwrap();
+
+        assert_eq!(last.as_deref(), Some("fatal: 'https://h/o/r': 403"));
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "remote: caf\u{fffd} hook\nfatal: 'https://h/o/r': 403\n"
         );
     }
 }
