@@ -36,13 +36,12 @@ KIT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(KIT / "references"), str(Path(__file__).parent)]  # python3 -I adds neither
 import step_run  # noqa: E402
 from block_resolver import resolve_blocks  # noqa: E402
-from step_brief import fences  # noqa: E402
 from plan_page import inline, parents, render  # noqa: E402,F401 (inline, parents: callers read them here)
-from plan_rules import check_briefs, check_layout, check_ledger, check_page, check_writes, conflicts  # noqa: E402
+from plan_rules import check_briefs, check_layout, check_ledger, check_page, check_writes, conflicts, headings, section  # noqa: E402
 
 START, END = "<!-- plan-chart:start -->", "<!-- plan-chart:end -->"
 ALLOWS_START, ALLOWS_END = "<!-- approve-allows:start -->", "<!-- approve-allows:end -->"
-ALLOWS_HEAD = "## Approve allows"
+ALLOWS_HEAD = "Approve allows"
 WORKERS = ("web-search", "deep-search", "change-review", "run-workers")  # the blocks whose step may start worker seats
 HEAD = re.compile(r"\|\s*File\s*\|\s*Needs\s*\|\s*Holds\s*\|(\s*Writes\s*\|)?\s*Blocks?\s*\|\s*Why\s*\|")  # Blocks: step_run.py links the block rules in each step
 OPTIONAL = re.compile(r"\s*\(optional\)$")
@@ -206,17 +205,11 @@ def put_chart(plan, chart):
         new = "\n".join(lines[:head] + [block, ""] + lines[head:])
     else:
         # Above the first section, so the Preset line and the lede stay at the top of the page.
-        fenced = fenced_lines(text)
-        at = next((i for i, line in enumerate(lines) if line.startswith("## ") and i not in fenced), len(lines))
+        at = next((i for i, _ in headings(text)), len(lines))
         new = "\n".join(lines[:at] + [block, ""] + lines[at:])
 
     if new != text:
         plan.write_text(new, encoding="utf-8")
-
-
-def fenced_lines(text):
-    """The indexes of the lines in a fence, from its opening line to its closing line."""
-    return {j for _, i, body in fences(text) for j in range(i, i + body.count("\n") + 2)}
 
 
 def allows(rows):
@@ -229,20 +222,20 @@ def allows(rows):
     return "\n".join(lines) + "\n"
 
 
-def put_allows(plan, lines):
-    """Write `## Approve allows` with its lines between the markers: in place of the whole old section, so a line added
+def put_allows(plan, items):
+    """Write `## Approve allows` with its items between the markers: in place of the whole old section, so a line added
     by hand goes, else above `## Done when`, else at the end, so the approved plan.md holds what the owner saw. The
     heading sits above the start marker, so the marker never falls into the section before it, such as `## Align`."""
     text = plan.read_text(encoding="utf-8")
-    section = f"{ALLOWS_HEAD}\n\n{ALLOWS_START}\n{lines}{ALLOWS_END}\n"
-    if ALLOWS_START in text:  # main checked that the one heading and the markers pair up
-        at = text.rfind(ALLOWS_HEAD, 0, text.index(ALLOWS_START))
-        end = text.find("\n## ", text.index(ALLOWS_END))
-        new = text[:at] + section + (text[end:] if end >= 0 else "")
-    elif done := re.search(r"^## Done when\s*$", text, re.M):
-        new = text[:done.start()] + section + "\n" + text[done.start():]
+    lines, heads = text.split("\n"), headings(text)
+    block = [f"## {ALLOWS_HEAD}", "", ALLOWS_START, *items.rstrip("\n").split("\n"), ALLOWS_END, ""]
+    if (at := next((i for i, name in heads if name == ALLOWS_HEAD), None)) is not None:
+        new = lines[:at] + block + lines[next((i for i, _ in heads if i > at), len(lines)):]
+    elif (done := next((i for i, name in heads if name == "Done when"), None)) is not None:
+        new = lines[:done] + block + lines[done:]
     else:
-        new = text.rstrip("\n") + "\n\n" + section
+        new = text.rstrip("\n").split("\n") + [""] + block
+    new = "\n".join(new)
     if new != text:
         plan.write_text(new, encoding="utf-8")
 
@@ -307,15 +300,15 @@ def main(argv):
         raise SystemExit(f"plan.md needs the chart markers {START} and {END} once each and in that order, or neither")
 
     pair = (text.count(ALLOWS_START), text.count(ALLOWS_END))
-    fenced = fenced_lines(text)
-    heads = sum(line.rstrip() == ALLOWS_HEAD and i not in fenced for i, line in enumerate(text.split("\n")))
-    if pair not in ((0, 0), (1, 1)) or heads != pair[0] or pair == (1, 1) and text.index(ALLOWS_END) < text.index(ALLOWS_START):
+    heads = sum(name == ALLOWS_HEAD for _, name in headings(text))
+    mine = section(text, ALLOWS_HEAD) or ""
+    if pair not in ((0, 0), (1, 1)) or heads != pair[0] or pair == (1, 1) and not mine.find(ALLOWS_START) < mine.find(ALLOWS_END):
         raise SystemExit("plan_chart.py writes `## Approve allows` and its markers; delete only a hand-written heading or a "
                          "lone marker, and run it again")
 
     body = text.split(START)[0] + text.split(END)[-1] if START in text else text
     # An amend of a plan approved with no Approve allows: a kit before the page order charted it, so it has no page sections.
-    old = amend and ALLOWS_START not in text
+    old = amend and START in text and ALLOWS_START not in text
     if not chat_preset(plan) and not old:  # a chat preset shows its chart in the reply, with no page to approve
         check_page(body)
 

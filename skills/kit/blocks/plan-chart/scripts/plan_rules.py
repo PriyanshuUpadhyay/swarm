@@ -7,7 +7,7 @@ from pathlib import Path, PurePosixPath
 
 KIT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(KIT / "references"))  # python3 -I does not add it
-from block_resolver import read_toml, resolve_blocks, sections  # noqa: E402
+from block_resolver import read_toml, resolve_blocks  # noqa: E402
 from step_brief import briefs, fences  # noqa: E402
 
 
@@ -163,9 +163,19 @@ def check_page(text):
             raise SystemExit(f"the picture of the work has {count} boxes; keep it to 6 or fewer")
 
 
+def headings(text):
+    """(line index, name) of each `## ` heading outside a fence, with the space after the name stripped. A fenced
+    `## ` line is quoted text, as the page shows it, so no section starts or ends there."""
+    fenced = {j for _, i, body in fences(text) for j in range(i, i + body.count("\n") + 2)}  # the opening line and the body
+    return [(i, line[3:].strip()) for i, line in enumerate(text.split("\n")) if line.startswith("## ") and i not in fenced]
+
+
 def section(text, heading):
-    """The text of the `## <heading>` section up to the next `## `, or None; `sections` strips the space after a heading."""
-    return next(("\n".join(lines) for head, lines in sections(text) if head == heading), None)
+    """The text of the `## <heading>` section up to the next heading, or None."""
+    lines, heads = text.split("\n"), headings(text)
+    if (at := next((i for i, name in heads if name == heading), None)) is None:
+        return None
+    return "\n".join(lines[at + 1:next((i for i, _ in heads if i > at), len(lines))])
 
 
 def nodes(fence):

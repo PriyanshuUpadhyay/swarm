@@ -82,12 +82,17 @@ def test_approve_allows_sits_above_done_when_and_is_the_script_s_own():
     out, folder = chart(PLAN.replace("\nDone when:", "\n## Done when\n\nDone when:", 1))
     md = (folder / "plan.md").read_text(encoding="utf-8")
     assert out.returncode == 0 and md.index("## Approve allows\n\n<!--") < md.index("## Done when"), out.stderr
-    (folder / "plan.md").write_text(md.replace(plan_chart.ALLOWS_START, "- 04-build may push.\n" + plan_chart.ALLOWS_START))
+    (folder / "plan.md").write_text(md.replace(plan_chart.ALLOWS_START, "- 04-build may push.\n" + plan_chart.ALLOWS_START), encoding="utf-8")
     again = subprocess.run([sys.executable, "-I", plan_chart.__file__, folder / "plan.md"], capture_output=True, text=True)
     assert again.returncode == 0 and (folder / "plan.md").read_text(encoding="utf-8") == md, "a line added by hand goes"
-    out, _ = chart(PLAN + "\n```md\n## Approve allows\n```\n")  # a quoted heading is not a section
-    assert out.returncode == 0, out.stderr
-    for text in (PLAN + "\n## Approve allows\n\n- all\n", PLAN + f"\n{plan_chart.ALLOWS_START}\n"):
+    quoted = PLAN.replace("\nDone when:", "\n```md\n## Done when\n## Approve allows\n```\n\n## Done when\n\nDone when:", 1)
+    out, folder = chart(quoted)  # a quoted heading is not a section, so the second run takes the first run's output
+    again = subprocess.run([sys.executable, "-I", plan_chart.__file__, folder / "plan.md"], capture_output=True, text=True)
+    assert out.returncode == again.returncode == 0, out.stderr + again.stderr
+    md = (folder / "plan.md").read_text(encoding="utf-8")
+    moved = md.replace(f"## Approve allows\n\n{plan_chart.ALLOWS_START}", plan_chart.ALLOWS_START).replace(
+        "\n## Done when\n", "\n## Done when\n\n## Approve allows\n", 1)
+    for text in (PLAN + "\n## Approve allows\n\n- all\n", PLAN + f"\n{plan_chart.ALLOWS_START}\n", moved):
         out, _ = chart(text)
         assert out.returncode == 1 and "writes `## Approve allows` and its markers" in out.stderr, out.stderr
 
