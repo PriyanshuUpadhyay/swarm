@@ -10,7 +10,7 @@ async fn choices_handler_uses_shared_lane_rejects_stale_and_bumps_version() {
     let first = choices_store::load(&fixture.app.root, true).unwrap();
     let version = fixture.app.hub.lock().unwrap().version;
     let body: choices::ChoiceWrite = serde_json::from_value(json!({"revision": first.revision, "op":"rename_workspace", "workspace":workspace, "name":"New title"})).unwrap();
-    assert!(Action::Choices(body.clone()).lane().is_none());
+    assert!(Action::Choices(body.clone()).policy().0.is_none());
     let reply = choice_write(State(fixture.app.clone()), Body(body.clone()))
         .await
         .unwrap()

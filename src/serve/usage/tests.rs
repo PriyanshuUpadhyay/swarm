@@ -63,5 +63,5 @@ printf '{"schema":"swarm.usage.v1","meters":[]}\n'
         request(Provider::Agy).await.unwrap_err().status,
         StatusCode::BAD_REQUEST
     );
-    assert!(Action::UsageRefresh(Provider::Claude).lane().is_none());
+    assert!(Action::UsageRefresh(Provider::Claude).policy().0.is_none());
 }

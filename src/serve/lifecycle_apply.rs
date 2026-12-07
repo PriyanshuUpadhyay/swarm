@@ -24,60 +24,9 @@ pub(super) fn apply_lifecycle(
                 lifecycle::workspace(tree, &p.workspace).map_err(lifecycle_error)?;
             return lifecycle::impact(project, workspace, live).map_err(lifecycle_error);
         }
-        LifecycleAction::New(mut request) => {
+        LifecycleAction::New(request) => {
             let project = lifecycle::project(tree, &request.project).map_err(lifecycle_error)?;
-            if matches!(request.mode, lifecycle::Mode::Issue) {
-                lifecycle::checked_path(&app.root, &request.project, true)
-                    .map_err(lifecycle_error)?;
-                let common = lifecycle::common(project)
-                    .ok_or_else(|| error(StatusCode::BAD_REQUEST, "Issues need a Git project"))?;
-                lifecycle::checked_path(&app.root, common, true).map_err(lifecycle_error)?;
-                let number = request
-                    .issue
-                    .ok_or_else(|| error(StatusCode::BAD_REQUEST, "Select an issue"))?;
-                let issue = workspace_panel::issue(common, number).map_err(lifecycle_error)?;
-                request.name = format!("{number}-{}", issue["title"].as_str().unwrap());
-                result["issue"] = issue;
-            }
-            let (path, settings, created) =
-                match lifecycle::create_workspace(&app.root, project, &saved.owner, &request) {
-                    // A taken name changes nothing, so the dialog offers Open or Reopen instead.
-                    Err(lifecycle::Error::Exists { branch, path }) => {
-                        return Ok(json!({"ok":true,"existing":{"branch":branch,"path":path}}));
-                    }
-                    made => made.map_err(lifecycle_error)?,
-                };
-            result["workspace"] = path.clone().into();
-            result["created"] = created.into();
-            let recorded = choices_store::update(
-                &app.root,
-                None,
-                |owner: &mut choices::OwnerChoices, state: &mut choices::ViewState| {
-                    lifecycle::remember(owner, &path, &project.path);
-                    // Only the keys that create_workspace changed: a chat start runs this off the
-                    // action lane, so other keys may have changed since its snapshot (ADR 0149).
-                    let saved = owner
-                        .project_defaults
-                        .entry(project.path.clone())
-                        .or_insert_with(|| json!({}));
-                    if !saved.is_object() {
-                        *saved = json!({});
-                    }
-                    for (key, value) in settings.as_object().into_iter().flatten() {
-                        saved[key] = value.clone();
-                    }
-                    if created {
-                        owner.names.insert(path.clone(), request.name.trim().into());
-                    }
-                    state.selected_workspace = Some(path.clone());
-                    state.selected_child = None;
-                    Ok(())
-                },
-            )
-            .map_err(choice_error);
-            if let Err(err) = recorded {
-                result["notice"] = format!("The workspace at {path} exists, so do not create it again. Swarm could not record it. {}",err.body.0).into();
-            }
+            return new_workspace(app, project, &saved.owner, request);
         }
         LifecycleAction::Archive(p) | LifecycleAction::Restore(p) => {
             lifecycle::workspace(tree, &p.workspace).map_err(lifecycle_error)?;
@@ -101,17 +50,7 @@ pub(super) fn apply_lifecycle(
             let (project, workspace) =
                 lifecycle::workspace(tree, &p.workspace).map_err(lifecycle_error)?;
             lifecycle::checked_path(&app.root, &p.workspace, true).map_err(lifecycle_error)?;
-            if !lifecycle::can_delete(project, workspace) {
-                return Err(error(
-                    StatusCode::BAD_REQUEST,
-                    "This worktree cannot be removed",
-                ));
-            }
-            if let Some(blocker) =
-                lifecycle::removal_blocker(&p.workspace).map_err(lifecycle_error)?
-            {
-                return Err(error(StatusCode::CONFLICT, &blocker));
-            }
+            check_removal(&p.workspace, lifecycle::can_delete(project, workspace))?;
             let common = lifecycle::common(project)
                 .ok_or_else(|| error(StatusCode::BAD_REQUEST, "not a Git project"))?;
             lifecycle::checked_path(&app.root, common, true).map_err(lifecycle_error)?;
@@ -253,6 +192,84 @@ pub(super) fn apply_lifecycle(
             .map_err(choice_error)?;
         }
     }
+    finish(app, result)
+}
+
+pub(super) fn check_removal(path: &str, allowed: bool) -> Result<(), ApiError> {
+    if !allowed {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "This worktree cannot be removed",
+        ));
+    }
+    if let Some(blocker) = lifecycle::removal_blocker(path).map_err(lifecycle_error)? {
+        return Err(error(StatusCode::CONFLICT, &blocker));
+    }
+    Ok(())
+}
+
+fn new_workspace(
+    app: &App,
+    project: &tree::Project,
+    owner: &choices::OwnerChoices,
+    mut request: lifecycle::NewWorkspace,
+) -> Result<Value, ApiError> {
+    let mut result = json!({"ok": true});
+    if matches!(request.mode, lifecycle::Mode::Issue) {
+        lifecycle::checked_path(&app.root, &request.project, true).map_err(lifecycle_error)?;
+        let common = lifecycle::common(project)
+            .ok_or_else(|| error(StatusCode::BAD_REQUEST, "Issues need a Git project"))?;
+        lifecycle::checked_path(&app.root, common, true).map_err(lifecycle_error)?;
+        let number = request
+            .issue
+            .ok_or_else(|| error(StatusCode::BAD_REQUEST, "Select an issue"))?;
+        let issue = workspace_panel::issue(common, number).map_err(lifecycle_error)?;
+        request.name = format!("{number}-{}", issue["title"].as_str().unwrap());
+        result["issue"] = issue;
+    }
+    let (path, settings, created) =
+        match lifecycle::create_workspace(&app.root, project, owner, &request) {
+            // A taken name changes nothing, so the dialog offers Open or Reopen instead.
+            Err(lifecycle::Error::Exists { branch, path }) => {
+                return Ok(json!({"ok":true,"existing":{"branch":branch,"path":path}}));
+            }
+            made => made.map_err(lifecycle_error)?,
+        };
+    result["workspace"] = path.clone().into();
+    result["created"] = created.into();
+    let recorded = choices_store::update(
+        &app.root,
+        None,
+        |owner: &mut choices::OwnerChoices, state: &mut choices::ViewState| {
+            lifecycle::remember(owner, &path, &project.path);
+            // Only the keys that create_workspace changed: a chat start runs this off the
+            // action lane, so other keys may have changed since its snapshot (ADR 0149).
+            let saved = owner
+                .project_defaults
+                .entry(project.path.clone())
+                .or_insert_with(|| json!({}));
+            if !saved.is_object() {
+                *saved = json!({});
+            }
+            for (key, value) in settings.as_object().into_iter().flatten() {
+                saved[key] = value.clone();
+            }
+            if created {
+                owner.names.insert(path.clone(), request.name.trim().into());
+            }
+            state.selected_workspace = Some(path.clone());
+            state.selected_child = None;
+            Ok(())
+        },
+    )
+    .map_err(choice_error);
+    if let Err(err) = recorded {
+        result["notice"] = format!("The workspace at {path} exists, so do not create it again. Swarm could not record it. {}",err.body.0).into();
+    }
+    finish(app, result)
+}
+
+fn finish(app: &App, mut result: Value) -> Result<Value, ApiError> {
     app.directories.lock().unwrap().clear();
     app.tree_cache.lock().unwrap().discovery.forget_catalog();
     app.hub.lock().unwrap().bump();

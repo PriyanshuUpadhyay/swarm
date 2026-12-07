@@ -165,19 +165,9 @@ pub(super) async fn apply_lifecycle_action(
                 lifecycle::checked_path(&app.root, common, true).map_err(lifecycle_error)?;
             }
             if matches!(action, LifecycleAction::Delete(_)) {
-                if !lifecycle::can_delete(project, workspace) {
-                    return Err(error(
-                        StatusCode::BAD_REQUEST,
-                        "This worktree cannot be removed",
-                    ));
-                }
+                let allowed = lifecycle::can_delete(project, workspace);
                 let path = p.workspace.clone();
-                let blocker = blocking(move || lifecycle::removal_blocker(&path))
-                    .await?
-                    .map_err(lifecycle_error)?;
-                if let Some(blocker) = blocker {
-                    return Err(error(StatusCode::CONFLICT, &blocker));
-                }
+                blocking(move || check_removal(&path, allowed)).await??;
             }
             Some(workspace.clone())
         }

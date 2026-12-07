@@ -27,52 +27,17 @@ pub(super) fn action_provider(
         .map_err(ApiError::from)
 }
 
-pub(super) fn interrupt_empties_pi(app: &App, body: &ActionTarget) -> Result<bool, ApiError> {
+pub(super) async fn interrupt(app: &App, body: ActionTarget) -> Result<Value, ApiError> {
     let (call, agent) = action_target(app, &body.session, &body.agent)?;
     let provider = action_provider(app, &body.session, &agent)?;
-    Ok(queue::can_clear_pi_box(provider, &call.adapter))
-}
-
-pub(super) fn interrupt_clears_box(app: &App, body: &ActionTarget) -> Result<bool, ApiError> {
-    let (call, agent) = action_target(app, &body.session, &body.agent)?;
-    let provider = action_provider(app, &body.session, &agent)?;
-    Ok(queue::can_pull_back(provider, &call.adapter))
-}
-
-/// How long the CLI takes to redraw its box after a stop.
-const REDRAW_WAIT: Duration = Duration::from_millis(300);
-
-/// Claude puts a stopped prompt back in its input box, and the next message the app types would
-/// join it. So the box is cleared after the stop, with the presses that clear that prompt.
-pub(super) async fn interrupt_claude(app: &App, body: ActionTarget) -> Result<Value, ApiError> {
-    let (call, agent) = action_target(app, &body.session, &body.agent)?;
-    let log_agent = if agent == "orchestrator" {
-        "chair"
-    } else {
-        &agent
-    };
-    // A first turn can be stopped before its log is stored, and the stop must still run.
-    let prompt = match resolve_log(&app.root, &body.session, log_agent) {
-        Ok(log) => last_prompt(&log).await.unwrap_or_default(),
-        Err(_) => String::new(),
-    };
-    run_cli(app, call.args(&["interrupt", &agent]), None).await?;
-    // Claude puts the prompt back a moment after the stop; a press on an empty box does nothing.
-    tokio::time::sleep(REDRAW_WAIT).await;
-    for index in 0..queue::clear_presses(&[prompt]) {
-        if index > 0 {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        run_cli(app, call.args(&["key", &agent, "C-u"]), None).await?;
+    if queue::can_pull_back(provider, &call.adapter) {
+        return interrupt_claude(app, call, &body.session, &agent).await;
     }
-    Ok(json!({"ok": true}))
-}
-
-/// pi puts its queued messages back in its box on a stop. The app's typed texts hold their exact
-/// text, so the box is only emptied here, and the app moves them to the draft on "cleared".
-pub(super) async fn interrupt_pi(app: &App, body: ActionTarget) -> Result<Value, ApiError> {
-    let (call, agent) = action_target(app, &body.session, &body.agent)?;
     run_cli(app, call.args(&["interrupt", &agent]), None).await?;
+    if !queue::can_clear_pi_box(provider, &call.adapter) {
+        return Ok(json!({"ok": true}));
+    }
+    // pi puts queued messages back in its box on stop. The page holds the original texts.
     tokio::time::sleep(REDRAW_WAIT).await;
     // The stop ran, so a box that cannot be read is not an error of the stop.
     let output = run_cli(app, call.args(&["clear-box", &agent]), None)
@@ -80,6 +45,39 @@ pub(super) async fn interrupt_pi(app: &App, body: ActionTarget) -> Result<Value,
         .unwrap_or_default();
     let (state, held) = cleared_box(&output);
     Ok(json!({"ok": true, "box": state, "held": held}))
+}
+
+/// How long the CLI takes to redraw its box after a stop.
+const REDRAW_WAIT: Duration = Duration::from_millis(300);
+
+/// Claude puts a stopped prompt back in its input box, and the next message the app types would
+/// join it. So the box is cleared after the stop, with the presses that clear that prompt.
+async fn interrupt_claude(
+    app: &App,
+    call: CliCall,
+    session: &str,
+    agent: &str,
+) -> Result<Value, ApiError> {
+    let log_agent = if agent == "orchestrator" {
+        "chair"
+    } else {
+        agent
+    };
+    // A first turn can be stopped before its log is stored, and the stop must still run.
+    let prompt = match resolve_log(&app.root, session, log_agent) {
+        Ok(log) => last_prompt(&log).await.unwrap_or_default(),
+        Err(_) => String::new(),
+    };
+    run_cli(app, call.args(&["interrupt", agent]), None).await?;
+    // Claude puts the prompt back a moment after the stop; a press on an empty box does nothing.
+    tokio::time::sleep(REDRAW_WAIT).await;
+    for index in 0..queue::clear_presses(&[prompt]) {
+        if index > 0 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        run_cli(app, call.args(&["key", agent, "C-u"]), None).await?;
+    }
+    Ok(json!({"ok": true}))
 }
 
 /// `swarm clear-box` prints "empty", or "cleared" and the text the box held, which the screen

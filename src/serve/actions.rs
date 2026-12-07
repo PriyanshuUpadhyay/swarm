@@ -173,26 +173,25 @@ pub(super) async fn enqueue_action(app: &App, action: Action) -> Result<Value, A
 }
 
 impl Action {
-    pub(super) fn lane(&self) -> Option<&str> {
+    pub(super) fn policy(&self) -> (Option<&str>, bool) {
         match self {
-            Self::Send(body) => Some(&body.session),
-            Self::Continue(body) => Some(&body.old_session),
-            Self::Resume(body) => Some(&body.session),
-            Self::Interrupt(body) | Self::Close(body) | Self::PullBack(body) => Some(&body.session),
-            Self::Answer(body) => Some(&body.session),
-            Self::New(_)
-            | Self::Archive(_)
-            | Self::Unarchive(_)
-            | Self::Archived
+            Self::Send(body) => (Some(&body.session), true),
+            Self::Continue(body) => (Some(&body.old_session), true),
+            Self::Resume(body) => (Some(&body.session), true),
+            Self::Interrupt(body) | Self::Close(body) | Self::PullBack(body) => {
+                (Some(&body.session), true)
+            }
+            Self::Answer(body) => (Some(&body.session), true),
+            Self::New(_) | Self::Archive(_) | Self::Unarchive(_) => (None, true),
+            Self::Archived
             | Self::Choices(_)
             | Self::Lifecycle(_)
             | Self::UsageRefresh(_)
             | Self::Hud(_)
             | Self::Owner(_)
-            | Self::RefreshView => None,
-            // A plugin install can take minutes, so it waits in its own lane, not in the one that
-            // folds and archives share.
-            Self::Setup(_) => Some("setup"),
+            | Self::RefreshView => (None, false),
+            // A plugin install can take minutes, so do not queue it behind folds and archives.
+            Self::Setup(_) => (Some("setup"), false),
         }
     }
 }
@@ -200,7 +199,7 @@ impl Action {
 pub(super) fn start_action_queue(app: &App, mut queue: mpsc::Receiver<ActionJob>) {
     let weak = Arc::downgrade(app);
     tokio::spawn(async move {
-        let mut pending: VecDeque<(Option<String>, ActionJob)> = VecDeque::new();
+        let mut pending: VecDeque<(Option<String>, bool, ActionJob)> = VecDeque::new();
         let mut active = HashSet::new();
         let mut workers = tokio::task::JoinSet::new();
         let mut accepting = true;
@@ -211,24 +210,13 @@ pub(super) fn start_action_queue(app: &App, mut queue: mpsc::Receiver<ActionJob>
                     index += 1;
                     continue;
                 }
-                let (lane, job) = pending.remove(index).unwrap();
+                let (lane, bump, job) = pending.remove(index).unwrap();
                 let Some(app) = weak.upgrade() else { return };
                 active.insert(lane.clone());
                 workers.spawn(async move {
                     // An accepted action continues if its HTTP connection closes.
-                    let changed = !matches!(
-                        job.action,
-                        Action::Archived
-                            | Action::RefreshView
-                            | Action::Choices(_)
-                            | Action::Lifecycle(_)
-                            | Action::UsageRefresh(_)
-                            | Action::Hud(_)
-                            | Action::Setup(_)
-                            | Action::Owner(_)
-                    );
                     let result = execute_action(&app, job.action).await;
-                    if changed {
+                    if bump {
                         app.hub.lock().unwrap().bump();
                     }
                     let _ = job.reply.send(result);
@@ -242,7 +230,10 @@ pub(super) fn start_action_queue(app: &App, mut queue: mpsc::Receiver<ActionJob>
                 // Bound queued and running work; keep only lanes with active jobs in memory.
                 job = queue.recv(), if accepting && pending.len() + active.len() < 64 => {
                     match job {
-                        Some(job) => pending.push_back((job.action.lane().map(str::to_owned), job)),
+                        Some(job) => {
+                            let (lane, bump) = job.action.policy();
+                            pending.push_back((lane.map(str::to_owned), bump, job));
+                        }
                         None => accepting = false,
                     }
                 }
