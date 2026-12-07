@@ -3,13 +3,13 @@
 
 import { CircleCheckIcon, LoaderCircleIcon, TriangleAlertIcon } from "lucide-react";
 import type { App } from "../core/app";
-import { hasPendingImage, imagePaths } from "../core/images";
+import { hasPendingImage } from "../core/images";
 import { setupFailure } from "../core/lifecycle-state";
 import type { Starting, StartStep } from "../core/new-chat";
 import { Button } from "../components/ui/button";
 import { Kbd } from "../components/ui/kbd";
-import { dragOverFiles, dropImage, pasteImage, type Draft } from "./composer-image";
-import { ImageThumbs } from "./images";
+import type { Draft } from "../core/images";
+import { PromptBox, PromptImages } from "./prompt-box";
 
 export function StartingView({ app, start }: { app: App; start: Starting }) {
   // The steps come in the order the server sent them; a step with no words shows its name.
@@ -61,8 +61,8 @@ function NextMessage({ app, start }: { app: App; start: Starting }) {
 
   return (
     <div className="grid gap-1.5">
-      <ImageThumbs paths={imagePaths(start.draft)} load={app.imageUrl} remove={(path) => box.change(start.draft.split(path).join("").replace(/  +/g, " "))} />
-      <textarea
+      <PromptImages app={app} text={start.draft} change={box.change} />
+      <PromptBox app={app} draft={box}
         rows={3}
         aria-label="Next message"
         data-testid="starting-prompt"
@@ -77,9 +77,6 @@ function NextMessage({ app, start }: { app: App; start: Starting }) {
             if (!hasPendingImage(start.draft)) app.newChat.queue(start.id);
           }
         }}
-        onPaste={(e) => pasteImage(e, app, box)}
-        onDragOver={dragOverFiles}
-        onDrop={(e) => dropImage(e, app, box)}
       />
       <p className="text-xs text-muted-foreground" role="status" data-testid="start-queued">
         <Kbd>⌘↵</Kbd> queues it; the box's text also goes when the chat opens.

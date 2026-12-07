@@ -1,6 +1,7 @@
 // The new chat composer and the chats it starts (ADR 0149). ⌘N opens the composer; ⌘Enter posts
 // `/api/chat/new`, which answers with a start id at once, and `chat-start` frames report each step.
 
+import { createStore } from "./store";
 import type { App } from "./app";
 import { firstLine, message } from "./app-types";
 import { hasPendingImage, type Draft } from "./images";
@@ -91,8 +92,9 @@ const TITLE_CHARS = 60;
 const startTitle = (prompt: string) => firstLine(prompt.trim(), TITLE_CHARS) || "New chat";
 
 export class NewChat {
-  state: NewChatState = { composer: null, unsent: "", starts: {}, viewing: null };
-  private listeners = new Set<() => void>();
+  private readonly store = createStore<NewChatState>({ composer: null, unsent: "", starts: {}, viewing: null });
+  get state() { return this.store.state; }
+  subscribe = this.store.subscribe;
   private seq = 0;
   private posting = false;
   /** `chat-start` frames that came before the POST reply named their start. */
@@ -102,15 +104,7 @@ export class NewChat {
 
   constructor(private readonly app: App) {}
 
-  subscribe = (fn: () => void) => {
-    this.listeners.add(fn);
-    return () => this.listeners.delete(fn);
-  };
-
-  private set(change: Partial<NewChatState>) {
-    this.state = { ...this.state, ...change };
-    for (const fn of this.listeners) fn();
-  }
+  private set = this.store.patch;
 
   private setStart(id: string, change: Partial<Starting>) {
     const start = this.state.starts[id];
@@ -120,11 +114,11 @@ export class NewChat {
   /** ⌘N, New chat, a row "+" and the tab "+": the composer on the project of `at` (a workspace or
    *  a project path), else on the open one. */
   open(at?: string, place?: Place, run: ComposerRun | null = null) {
-    const list = targets(this.app.view.tree, at ?? this.app.view.workspace);
+    const list = targets(this.app.state.tree, at ?? this.app.state.workspace);
     // A project of the tree with no folder to start in must not open the composer on another one.
-    const project = this.app.view.tree?.projects.some((p) => p.path === at);
-    if (project && !canStartIn(this.app.view.tree, at ?? null)) return this.app.notice("This project has no folder that a new chat can start in.");
-    const target = (at && list.find((t) => t.cwd === at || t.project === at)) || defaultTarget(list, this.app.view.tree, at ?? this.app.view.workspace);
+    const project = this.app.state.tree?.projects.some((p) => p.path === at);
+    if (project && !canStartIn(this.app.state.tree, at ?? null)) return this.app.notice("This project has no folder that a new chat can start in.");
+    const target = (at && list.find((t) => t.cwd === at || t.project === at)) || defaultTarget(list, this.app.state.tree, at ?? this.app.state.workspace);
     if (!target) return this.app.notice("Import or create a project first.");
     // ⌘N again on the same open composer keeps it, with its typed text.
     const open = this.composing();
@@ -148,7 +142,7 @@ export class NewChat {
   retry(id: string) {
     const start = this.state.starts[id];
     if (!start) return;
-    const composed = targets(this.app.view.tree, start.cwd).some((t) => t.cwd === start.cwd);
+    const composed = targets(this.app.state.tree, start.cwd).some((t) => t.cwd === start.cwd);
     if (composed) {
       // The start's text waits in `unsent`, and open() gives it to the composer.
       this.dismiss(id);
@@ -201,7 +195,7 @@ export class NewChat {
   /** Posts the start and shows its tab at once; the steps come as `chat-start` frames. Only a
    *  start that the composer sent closes it and takes its text. */
   async start(cwd: string, prompt: string, place: Place, run: ComposerRun, { composer: fromComposer = false, useSavedDefault = !run.run && run.role === undefined, submittedText, queued = [], bindUpload }: StartOptions = {}): Promise<boolean> {
-    const saved = useSavedDefault ? defaultRun(this.app.tree?.prefs) : null;
+    const saved = useSavedDefault ? defaultRun(this.app.draft.tree?.prefs) : null;
     if (useSavedDefault) run = { ...run, run: saved };
     // A second press while one start is posted would start a second chat.
     if (this.posting) return false;
@@ -215,7 +209,7 @@ export class NewChat {
     this.posting = true;
     // Read before the wait: a move during the POST then shows the start in the old workspace's
     // strip and not over the view the owner moved to.
-    const from = this.app.view.workspace ?? cwd;
+    const from = this.app.state.workspace ?? cwd;
     const nav = this.app.navSeq;
     // The composer on screen; a send from the page's composer leaves a hidden one and its text.
     const sent = this.composing();

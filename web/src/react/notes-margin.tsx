@@ -2,7 +2,7 @@
 
 import { TextCursorInputIcon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { plural } from "../core/lifecycle-state";
+import { plural } from "../core/count";
 import { noteMessage, type Note, type Notes } from "../core/notes";
 import { Button } from "../components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../components/ui/dialog";
@@ -66,7 +66,7 @@ export function NotesBar({ notes, chat, list, child, blocked }: { notes: Notes; 
   const [asking, setAsking] = useState(false);
   if (!list.length) return null;
 
-  const count = plural(list.length, "note");
+  const count = plural(list.length, "note", false);
   const move = (how: "replace" | "append") => {
     setAsking(false);
     notes.toBox(chat, how);

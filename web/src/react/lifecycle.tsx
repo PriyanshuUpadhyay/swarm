@@ -3,36 +3,32 @@
 // Each reads only its own field of `app.life.state`.
 
 import { LoaderCircleIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import type { App } from "../core/app";
+import type { Confirm } from "../core/lifecycle-state";
 import { Button } from "../components/ui/button";
-import { useLife, Frame, ErrorLine } from "./lifecycle-shared";
+import { Frame, ErrorLine } from "./lifecycle-shared";
 import { ProjectDialog, SetupScriptDialog } from "./lifecycle-project";
 import { ClosedDialog, ImportDialog } from "./lifecycle-chats";
 
 export function LifecycleDialogs({ app }: { app: App }) {
-  return (
-    <>
-      <ProjectDialog app={app} />
-      <SetupScriptDialog app={app} />
-      <ConfirmDialog app={app} />
-      <ClosedDialog app={app} />
-      <ImportDialog app={app} />
-    </>
-  );
+  const dialog = useSyncExternalStore(app.life.subscribe, () => app.life.state.dialog);
+  switch (dialog?.kind) {
+    case "project": return <ProjectDialog app={app} project={dialog} />;
+    case "setupScript": return <SetupScriptDialog app={app} target={dialog} />;
+    case "confirm": return <ConfirmDialog app={app} confirm={dialog} />;
+    case "closed": return <ClosedDialog app={app} />;
+    case "imports": return <ImportDialog app={app} />;
+    case "rename": case "settingsConfirm": case undefined: return null;
+  }
 }
 
-// ---- confirm ----
-
-function ConfirmDialog({ app }: { app: App }) {
-  const confirm = useLife(app, "confirm");
+function ConfirmDialog({ app, confirm }: { app: App; confirm: Confirm }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => setError(null), [confirm]);
   return (
-    <Frame open={confirm !== null} onClose={() => !busy && app.life.close("confirm")} title={confirm?.title ?? ""} testid="confirm">
-      {confirm && (
-        <>
+    <Frame open onClose={() => !busy && app.life.close("confirm")} title={confirm.title} testid="confirm">
           <p className="text-sm break-words whitespace-pre-wrap select-text" data-testid="confirm-body">
             {confirm.body}
           </p>
@@ -58,8 +54,6 @@ function ConfirmDialog({ app }: { app: App }) {
               {confirm.action}
             </Button>
           </div>
-        </>
-      )}
     </Frame>
   );
 }

@@ -2,6 +2,7 @@
 // library, and a Composer for a new preset. Every fact comes from the kit's own `preset.py` through `/api/kit`, and
 // every draft check through `/api/kit/check`; this module parses no Needs text and checks nothing.
 
+import { createStore } from "./store";
 import type { App } from "./app";
 import { message } from "./app-types";
 import type { Load } from "./changes";
@@ -179,8 +180,9 @@ function withDefaults(kit: Kit): Kit {
 }
 
 export class Skills {
-  state: SkillsState = { open: false, view: "catalog", kit: { state: "idle" }, preset: "implement", block: null, filter: "", draft: blankDraft(), undo: null, check: null };
-  private listeners = new Set<() => void>();
+  private readonly store = createStore<SkillsState>({ open: false, view: "catalog", kit: { state: "idle" }, preset: "implement", block: null, filter: "", draft: blankDraft(), undo: null, check: null });
+  get state() { return this.store.state; }
+  subscribe = this.store.subscribe;
   private timer: ReturnType<typeof setTimeout> | null = null;
   /** Count reads and checks, so an older reply cannot replace a newer one. */
   private loads = 0;
@@ -188,15 +190,7 @@ export class Skills {
 
   constructor(private readonly app: App) {}
 
-  subscribe = (fn: () => void) => {
-    this.listeners.add(fn);
-    return () => this.listeners.delete(fn);
-  };
-
-  private set(change: Partial<SkillsState>) {
-    this.state = { ...this.state, ...change };
-    for (const fn of this.listeners) fn();
-  }
+  private set = this.store.patch;
 
   /** Opens the page. The kit is read once per open, so an upgraded kit shows on the next open. */
   show() {

@@ -15,7 +15,7 @@ export function SidebarHeader({ app, needsCount }: { app: App; needsCount: numbe
       <div className="flex items-center gap-0.5">
         <Tooltip>
           <TooltipTrigger asChild>
-            <Button variant="ghost" size="sm" className="text-md font-semibold" data-testid="home-button" onClick={() => app.showHome()}>
+            <Button variant="ghost" size="sm" className="text-md font-semibold" data-testid="home-button" onClick={() => app.navigation.showHome()}>
               <Glyph aria-hidden />
               Swarm
             </Button>
@@ -44,7 +44,7 @@ export function SidebarHeader({ app, needsCount }: { app: App; needsCount: numbe
         </Tooltip>
       </div>
       <Button type="button" onClick={() => app.newChat.open()}>New chat</Button>
-      <button type="button" className="search-box" aria-label="Search" onClick={() => app.setPalette(true)}>
+      <button type="button" className="search-box" aria-label="Search" onClick={() => app.actions.setPalette(true)}>
         <SearchIcon />
         <span className="flex-1 text-left">Search…</span>
         <Kbd>⌘K</Kbd>
@@ -57,7 +57,7 @@ export function SidebarHeader({ app, needsCount }: { app: App; needsCount: numbe
 }
 
 export function FlowLink({ app, count, iconOnly = false, ...props }: React.ComponentProps<"a"> & { app: App; count: number | null; iconOnly?: boolean }) {
-  const active = useSyncExternalStore(app.subscribe, () => app.view.surface === "flow");
+  const active = useSyncExternalStore(app.subscribe, () => app.state.surface === "flow");
   const open = (event: MouseEvent<HTMLAnchorElement>) => {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();

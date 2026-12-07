@@ -1,6 +1,7 @@
 // A row's actions, for its right-click menu and for the ⌘ bar that shows them as icons while ⌘ is
 // held over the row.
 
+import { archiveWorkspace, deleteWorkspace, pruneWorkspace } from "../core/lifecycle-workspaces";
 import { ArchiveIcon, ArchiveRestoreIcon, ChevronsDownUpIcon, ChevronsUpDownIcon, CopyIcon, FolderMinusIcon, MessageSquareIcon, PinIcon, PinOffIcon, PencilIcon, PlusIcon, SquareIcon, TerminalIcon, Trash2Icon, type LucideIcon } from "lucide-react";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import type { App } from "../core/app";
@@ -12,7 +13,7 @@ export const ROW = '[data-testid="tree-row"]';
 
 export const rowOf = (app: App, el: Element | null): NavRow | undefined => {
   const id = el?.closest<HTMLElement>(ROW)?.dataset.id;
-  return id ? app.view.rows.find((r) => r.id === id) : undefined;
+  return id ? app.state.rows.find((r) => r.id === id) : undefined;
 };
 
 export const SEP = "-";
@@ -22,26 +23,26 @@ type RowAction = { label: string; icon?: LucideIcon; run: () => void; disabled?:
 /** The actions of one row, for its context menu and its ⌘ bar. SEP marks a menu separator. */
 export function rowActions(app: App, row: NavRow): (RowAction | typeof SEP)[] {
   const r = row.row;
-  const archive = app.view.treeName === "archived";
+  const archive = app.state.treeName === "archived";
   const fold: RowAction | false = row.expanded !== null && {
     label: row.expanded ? "Collapse" : "Expand",
     icon: row.expanded ? ChevronsDownUpIcon : ChevronsUpDownIcon,
-    run: () => app.toggle(row.id),
+    run: () => app.sidebar.toggle(row.id),
     menuOnly: true,
   };
   let list: (RowAction | typeof SEP | false | undefined)[] = [];
   if (!r && row.kind === "project") {
     const { path, title } = row.section;
     list = [
-      !archive && !!path && { label: "New Chat…", icon: PlusIcon, disabled: !canStartIn(app.view.tree, path), run: () => app.newChat.open(path) },
-      { label: "Rename Project…", icon: PencilIcon, run: () => app.renameProject(path ?? "", title) },
+      !archive && !!path && { label: "New Chat…", icon: PlusIcon, disabled: !canStartIn(app.state.tree, path), run: () => app.newChat.open(path) },
+      { label: "Rename Project…", icon: PencilIcon, run: () => app.actions.renameProject(path ?? "", title) },
       !archive && !!path && { label: "Setup script…", icon: TerminalIcon, run: () => app.life.editSetupScript(path, title) },
       !!path && { label: "Remove Project…", icon: FolderMinusIcon, run: () => app.life.removeProject(path, title) },
       SEP,
       fold,
     ];
   } else if (!r) list = [fold];
-  else if (r?.kind === "archived-chat") list = [{ label: "Unarchive chat", icon: ArchiveRestoreIcon, run: () => app.unarchive(archivedSession(r.id)) }];
+  else if (r?.kind === "archived-chat") list = [{ label: "Unarchive chat", icon: ArchiveRestoreIcon, run: () => app.sidebar.unarchive(archivedSession(r.id)) }];
   else if (r?.kind === "chat" && !r.archived) {
     list = chatActions(app, r.selection?.chat ?? undefined, fold);
     const path = r.selection?.workspace;
@@ -51,7 +52,7 @@ export function rowActions(app: App, row: NavRow): (RowAction | typeof SEP)[] {
   } else if (r?.kind === "workspace" && (r.archived || archive)) {
     list = [
       { label: "Restore workspace", icon: ArchiveRestoreIcon, run: () => app.life.restoreWorkspace(r.id) },
-      { label: "Remove worktree…", icon: Trash2Icon, run: () => void app.life.deleteWorkspace(r.id) },
+      { label: "Remove worktree…", icon: Trash2Icon, run: () => void deleteWorkspace(app, r.id) },
     ];
   } else if (r?.kind === "workspace") {
     list = [...workspaceActions(app, r.id, row), SEP, fold, { label: "Copy path", icon: CopyIcon, run: () => void copy(r.id, "path") }];
@@ -62,19 +63,19 @@ export function rowActions(app: App, row: NavRow): (RowAction | typeof SEP)[] {
 }
 
 function workspaceActions(app: App, path: string, row: NavRow, menuOnly = false): (RowAction | false)[] {
-  const tree = app.view.tree;
+  const tree = app.state.tree;
   const facts = workspaceRow(tree, path);
   const project = projectTitle(tree, facts?.projectPath) ?? facts?.projectPath ?? row.section.title;
 
   return [
     { label: "New Chat…", icon: PlusIcon, disabled: !facts?.newChatEnabled, menuOnly, run: () => app.newChat.open(path) },
     row.row?.pinned
-      ? { label: "Unpin workspace", icon: PinOffIcon, menuOnly, run: () => void app.choose({ op: "unpin", workspace: path }) }
-      : { label: "Pin workspace", icon: PinIcon, menuOnly, run: () => void app.pin(path) },
-    { label: "Rename workspace…", icon: PencilIcon, menuOnly, run: () => app.renameWorkspace(path) },
-    { label: "Archive workspace", icon: ArchiveIcon, menuOnly, run: () => void app.life.archiveWorkspace(path) },
-    { label: "Remove worktree…", icon: Trash2Icon, menuOnly, run: () => void app.life.deleteWorkspace(path) },
-    facts?.missing === true && { label: "Prune worktree…", menuOnly, run: () => void app.life.pruneWorkspace(path, project) },
+      ? { label: "Unpin workspace", icon: PinOffIcon, menuOnly, run: () => void app.navigation.choose({ op: "unpin", workspace: path }) }
+      : { label: "Pin workspace", icon: PinIcon, menuOnly, run: () => void app.sidebar.pin(path) },
+    { label: "Rename workspace…", icon: PencilIcon, menuOnly, run: () => app.actions.renameWorkspace(path) },
+    { label: "Archive workspace", icon: ArchiveIcon, menuOnly, run: () => void archiveWorkspace(app, path) },
+    { label: "Remove worktree…", icon: Trash2Icon, menuOnly, run: () => void deleteWorkspace(app, path) },
+    facts?.missing === true && { label: "Prune worktree…", menuOnly, run: () => void pruneWorkspace(app, path, project) },
     row.section.folder && { label: "Remove Project…", icon: FolderMinusIcon, menuOnly, run: () => app.life.removeProject(row.section.path ?? "", row.section.title) },
   ];
 }
@@ -82,11 +83,11 @@ function workspaceActions(app: App, path: string, row: NavRow, menuOnly = false)
 
 function chatActions(app: App, session: string | undefined, fold: RowAction | false = false): (RowAction | typeof SEP | false)[] {
   return [
-    { label: "Rename chat…", icon: PencilIcon, disabled: !session, run: () => session && app.renameChat(session) },
+    { label: "Rename chat…", icon: PencilIcon, disabled: !session, run: () => session && app.actions.renameChat(session) },
     { label: "End chat…", icon: SquareIcon, disabled: !session, run: () => session && void app.life.endChat(session, false) },
     { label: "Archive chat", icon: ArchiveIcon, disabled: !session, run: () => session && void app.life.endChat(session, true) },
     SEP,
-    !!session && { label: "Open chat", icon: MessageSquareIcon, run: () => app.openChat(session), menuOnly: true },
+    !!session && { label: "Open chat", icon: MessageSquareIcon, run: () => app.navigation.openChat(session), menuOnly: true },
     fold,
     !!session && { label: "Copy session id", icon: CopyIcon, run: () => void copy(session, "session id") },
   ];

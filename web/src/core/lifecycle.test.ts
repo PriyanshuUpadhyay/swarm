@@ -10,6 +10,7 @@ import { STORE_KEY as NOTES_STORE } from "./notes";
 function fakeApp(post: (path: string, body: Record<string, unknown>) => Promise<unknown>, agents: { id: string; alive: boolean; state?: string }[] = [], importable: { id: string; workspace: string }[] = []) {
   const calls: string[] = [];
   const app = {
+    draft: { snapshot: null },
     api: {
       post: (path: string, body: Record<string, unknown>) => {
         calls.push(`${path} ${JSON.stringify(body)}`);
@@ -18,18 +19,20 @@ function fakeApp(post: (path: string, body: Record<string, unknown>) => Promise<
       action: async (path: string, body: Record<string, unknown>) => void calls.push(`${path} ${JSON.stringify(body)}`),
       get: async () => ({ chats: importable }),
     },
-    choose: async (op: Record<string, unknown>) => (calls.push(`choose ${JSON.stringify(op)}`), true),
-    tabActions: { rememberArchived: () => {} },
+    navigation: {
+      choose: async (op: Record<string, unknown>) => (calls.push(`choose ${JSON.stringify(op)}`), true),
+      rememberArchived: () => {},
+      refreshSnapshot: async () => {},
+      openChat: (session: string) => calls.push(`open ${session}`),
+      chatTitle: () => "Fix the sidebar",
+      leaveChat: (session: string) => calls.push(`leave ${session}`),
+      leaveWorkspace: () => {},
+    },
     notice: (text: string) => calls.push(`notice ${text}`),
-    refresh: async () => {},
     listsChat: (session: string) => !importable.some((c) => c.id === session),
-    openChat: (session: string) => calls.push(`open ${session}`),
     agentsOf: () => ({ info: { id: "chat-1", chair_id: null }, agents }),
-    chatTitle: () => "Fix the sidebar",
-    leaveChat: (session: string) => calls.push(`leave ${session}`),
-    leaveWorkspace: () => {},
   };
-  return { life: new Lifecycle(app as unknown as App), calls };
+  return { life: new Lifecycle(app as unknown as App), calls, app };
 }
 
 describe("reopen", () => {
@@ -48,17 +51,17 @@ describe("chats", () => {
     const quiet = fakeApp(async () => ({}), [{ id: "orchestrator", alive: false }]);
     quiet.life.endChat("chat-1", true);
     await new Promise((r) => setTimeout(r));
-    expect(quiet.life.state.confirm).toBeNull();
+    expect(quiet.life.dialog("confirm")).toBeNull();
     expect(quiet.calls).toContain('/api/sessions/archive {"ids":["chat-1"]}');
 
     // A chair whose turn is over has an open pane but is not working.
     const idle = fakeApp(async () => ({}), [{ id: "orchestrator", alive: true, state: "done" }]);
     idle.life.endChat("chat-1", true);
-    expect(idle.life.state.confirm).toMatchObject({ body: "Archiving closes its agent. The chat moves to Archived." });
+    expect(idle.life.dialog("confirm")).toMatchObject({ body: "Archiving closes its agent. The chat moves to Archived." });
 
     const busy = fakeApp(async () => ({}), [{ id: "orchestrator", alive: true, state: "working" }, { id: "reviewer", alive: true, state: "blocked" }]);
     busy.life.endChat("chat-1", false);
-    expect(busy.life.state.confirm).toMatchObject({ title: "End “Fix the sidebar”?", body: "2 agents still working. Ending stops them.", action: "End Chat" });
+    expect(busy.life.dialog("confirm")).toMatchObject({ title: "End “Fix the sidebar”?", body: "2 agents still working. Ending stops them.", action: "End Chat" });
     expect(await busy.life.confirmed()).toBeNull();
     expect(busy.calls.filter((c) => c.startsWith("/api/agent/close"))).toEqual([
       '/api/agent/close {"session":"chat-1","agent":"reviewer"}',
@@ -68,7 +71,7 @@ describe("chats", () => {
     // A group of chats asks once, and archives them in one call.
     const group = fakeApp(async () => ({}), [{ id: "orchestrator", alive: true, state: "done" }]);
     group.life.endChats(["chat-1", "chat-2"], true);
-    expect(group.life.state.confirm).toMatchObject({ title: "Archive 2 chats?", body: "Archiving closes their agents. The chats move to Archived.", action: "Archive 2 Chats" });
+    expect(group.life.dialog("confirm")).toMatchObject({ title: "Archive 2 chats?", body: "Archiving closes their agents. The chats move to Archived.", action: "Archive 2 Chats" });
     expect(await group.life.confirmed()).toBeNull();
     expect(group.calls).toContain('/api/sessions/archive {"ids":["chat-1","chat-2"]}');
     expect(group.calls.filter((c) => c.startsWith("leave"))).toEqual(["leave chat-1", "leave chat-2"]);
@@ -80,9 +83,9 @@ describe("chats", () => {
       id: "ended", cwd: "/work", created_at: 1, chair_provider: provider,
       chair_id: provider === "codex" ? null : "native", chair_log: null, workspace: null,
     });
-    app.snapshot = { version: 1, agents: {}, sessions: [ended] };
+    app.draft.snapshot = { version: 1, agents: {}, sessions: [ended] };
     const post = vi.spyOn(app.api, "post").mockResolvedValue({ session: "new" });
-    vi.spyOn(app, "refresh").mockResolvedValue(undefined);
+    vi.spyOn(app.navigation, "refreshSnapshot").mockResolvedValue(undefined);
     return { app, post };
   }
 
@@ -110,7 +113,7 @@ describe("chats", () => {
     const { life } = fakeApp(async () => ({}));
     const app = (life as unknown as { app: App }).app;
     const snap = { version: 1, sessions: [{ id: "chat-1" } as Session], agents: {} };
-    app.snapshot = snap;
+    app.draft.snapshot = snap;
     let unreachable = true;
     Object.assign(app, { composing: { chair: () => ({ provider: "claude", unreachable }) } });
     const run = { provider: "claude", model: "sonnet", effort: null, account: null };
@@ -183,32 +186,32 @@ describe("chats", () => {
     const app = new App(new Api("test"));
     vi.spyOn(app.api, "post").mockResolvedValue({ session: "chat-1" });
     // The owner opens chat-2 while the list reloads, after the server answered.
-    vi.spyOn(app, "refresh").mockImplementation(async () => void (app.openId = "chat-2"));
-    app.openId = "chat-1";
+    vi.spyOn(app.navigation, "refreshSnapshot").mockImplementation(async () => void (app.draft.openId = "chat-2"));
+    app.draft.openId = "chat-1";
 
     expect(await app.life.switchModel("chat-1", "claude", "sonnet", null, null, "resume")).toBe(true);
-    expect(app.openId).toBe("chat-2");
+    expect(app.draft.openId).toBe("chat-2");
   });
 
   it("opens the continued chat behind Flow without returning to the old chat on Back", async () => {
     const app = new App(new Api("test"));
-    app.snapshot = { version: 1, agents: {}, sessions: [session({ id: "old" }), session({ id: "next" })] };
+    app.draft.snapshot = { version: 1, agents: {}, sessions: [session({ id: "old" }), session({ id: "next" })] };
     app.restored = true;
-    app.openId = "old";
+    app.draft.openId = "old";
     let done!: (value: { session: string }) => void;
     vi.spyOn(app.api, "post").mockImplementation(() => new Promise((resolve) => { done = resolve; }));
-    vi.spyOn(app, "refresh").mockResolvedValue(undefined);
+    vi.spyOn(app.navigation, "refreshSnapshot").mockResolvedValue(undefined);
 
     const handoff = app.life.switchModel("old", "codex", "gpt-5", null);
     app.navigation.showFlow();
     done({ session: "next" });
     expect(await handoff).toBe(true);
-    expect(app.surface).toBe("flow");
-    expect(app.openId).toBe("next");
+    expect(app.draft.surface).toBe("flow");
+    expect(app.draft.openId).toBe("next");
 
     app.navigation.followHistory("/chat/old");
-    expect(app.surface).toBe("chats");
-    expect(app.openId).toBe("next");
+    expect(app.draft.surface).toBe("chats");
+    expect(app.draft.openId).toBe("next");
   });
 
   it("records the carry, so the progress lists only the steps that run", () => {
@@ -243,7 +246,7 @@ describe("automatic starts", () => {
       requests.push(path);
       return Response.json(path === "/api/chat/new" ? { start: "pending" } : { models: [] });
     }));
-    app.tree = {
+    app.draft.tree = {
       version: 1, revision: "test", view: "workspaces", sections: [], selectedRow: null,
       chats: [], projects: [], workspaces: {},
       archivedStatus: null, choicesError: null, prefs: { newChatModel: { provider: "agy", model: "model-a" } },
@@ -282,23 +285,23 @@ describe("linked chat draft and notes", () => {
   it("does not append the original draft again after a failed move, an edit, and reload", () => {
     mockStorage();
     const tab = new App(new Api("test"));
-    tab.setDraft("root", "Earlier draft");
-    tab.setDraft("leaf", "Later draft");
+    tab.composing.editDraft("root", "Earlier draft");
+    tab.composing.editDraft("leaf", "Later draft");
     blocked = true;
     tab.streaming.applySnapshot(linked);
-    expect(tab.draft("leaf")).toBe("Earlier draft\n\nLater draft");
+    expect(tab.composing.draft("leaf")).toBe("Earlier draft\n\nLater draft");
 
     blocked = false;
-    tab.setDraft("leaf", "Changed the earlier part\n\nLater draft");
+    tab.composing.editDraft("leaf", "Changed the earlier part\n\nLater draft");
     const reload = new App(new Api("test"));
     reload.streaming.applySnapshot(linked);
-    expect(reload.draft("leaf")).toBe("Changed the earlier part\n\nLater draft");
+    expect(reload.composing.draft("leaf")).toBe("Changed the earlier part\n\nLater draft");
   });
 
   it("keeps a draft edit made by an older page after the move", () => {
     mockStorage();
     const tab = new App(new Api("test"));
-    tab.setDraft("root", "Earlier draft");
+    tab.composing.editDraft("root", "Earlier draft");
     tab.streaming.applySnapshot(linked);
 
     const picks = [{ start: 0, insert: "/skill:review" }];
@@ -307,7 +310,7 @@ describe("linked chat draft and notes", () => {
     localStorage.setItem(PICKS_PREFIX + "leaf", JSON.stringify(picks));
     const reload = new App(new Api("test"));
     reload.streaming.applySnapshot(linked);
-    expect(reload.draft("leaf")).toBe(edited);
+    expect(reload.composing.draft("leaf")).toBe(edited);
     expect(reload.composing.draftPicks("leaf")).toEqual(picks);
   });
 
@@ -360,29 +363,28 @@ describe("linked chat reader", () => {
     const response = new Promise<Response>((resolve) => { reply = resolve; });
     const app = new App(new Api("test", () => response));
     const chat = app.reading.newChat("leaf");
-    app.openId = chat.id;
+    app.draft.openId = chat.id;
     Object.assign(chat, { loaded: true, state: "ready", older: 12, linkedTail: false });
     const older = app.reading.loadOlder();
-    expect(app.view.loadingOlder).toBe(true);
+    expect(app.state.chair.loadingOlder).toBe(true);
 
     Object.assign(chat, { linkedTail: true, older: "leaf:12" });
     app.notify();
     reply(Response.json({ page: { start_offset: 0, end_offset: 12 }, rows: [], usage: null }));
     await older;
-    expect(app.view.loadingOlder).toBe(false);
+    expect(app.state.chair.loadingOlder).toBe(false);
   });
 });
 
 describe("setup script save", () => {
   it("keeps the editor after a refused write and closes it only after success", async () => {
-    const { life } = fakeApp(async () => ({}));
-    const app = (life as unknown as { app: { choose: () => Promise<boolean> } }).app;
+    const { app, life } = fakeApp(async () => ({}));
     life.editSetupScript("/repo", "Repo");
-    app.choose = async () => false;
+    app.navigation.choose = async () => false;
     expect(await life.saveSetupScript("/repo", "keep this draft")).toBe(false);
-    expect(life.state.setupScript?.project).toBe("/repo");
-    app.choose = async () => true;
+    expect(life.dialog("setupScript")?.project).toBe("/repo");
+    app.navigation.choose = async () => true;
     expect(await life.saveSetupScript("/repo", "keep this draft")).toBe(true);
-    expect(life.state.setupScript).toBeNull();
+    expect(life.dialog("setupScript")).toBeNull();
   });
 });

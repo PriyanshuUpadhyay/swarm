@@ -37,8 +37,8 @@ function harness() {
       return { revision: "rev-2", version: 2 };
     },
   } as unknown as Api);
-  app.snapshot = snapshot;
-  app.tabs = tabs;
+  app.draft.snapshot = snapshot;
+  app.draft.tabs = tabs;
   app.revision = "rev-1";
   return { app, writes };
 }
@@ -46,32 +46,32 @@ function harness() {
 describe("Rename chat prefill", () => {
   it("uses the tab title when a chat has no sidebar row", () => {
     const { app } = harness();
-    app.renameChat(session);
-    expect(app.view.asking?.value).toBe("Fix the hidden chat");
+    app.actions.renameChat(session);
+    expect(app.life.dialog("rename")?.value).toBe("Fix the hidden chat");
   });
 
   it("keeps the sidebar title ahead of the tab title", () => {
     const { app } = harness();
-    app.tree = tree;
-    app.renameChat(session);
-    expect(app.view.asking?.value).toBe("Saved sidebar name");
+    app.draft.tree = tree;
+    app.actions.renameChat(session);
+    expect(app.life.dialog("rename")?.value).toBe("Saved sidebar name");
   });
 
   it("uses the short id when the chat has neither a row nor a tab", () => {
     const { app } = harness();
-    app.tabs = null;
-    app.renameChat(session);
-    expect(app.view.asking?.value).toBe("12345678");
+    app.draft.tabs = null;
+    app.actions.renameChat(session);
+    expect(app.life.dialog("rename")?.value).toBe("12345678");
   });
 
   it("keeps the rename write and empty-name clear for a chat with no sidebar row", async () => {
     const { app, writes } = harness();
-    app.renameChat(session);
-    app.view.asking!.save("");
+    app.actions.renameChat(session);
+    app.life.dialog("rename")!.save("");
     await app.writes;
     expect(writes).toEqual([{ op: "rename_chat", workspace, chat: session, name: "" }]);
-    app.ask(null);
-    app.renameChat("unknown");
-    expect(app.view.asking).toBeNull();
+    app.life.close("rename");
+    app.actions.renameChat("unknown");
+    expect(app.life.dialog("rename")).toBeNull();
   });
 });

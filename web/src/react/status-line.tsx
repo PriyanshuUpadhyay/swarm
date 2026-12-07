@@ -78,7 +78,7 @@ export function StatusLine({ app, composer }: { app: App; composer: Composer }) 
       </>}
       <span className="flex-1" />
       {(running || agent.waiting) && (
-        <Button type="button" variant="outline" size="sm" className="h-6 px-2" data-testid="stop" aria-label={`Stop ${target}`} title={agent.who ? `Stop ${target}` : `Stop ${target} (⌘.)`} disabled={state.stopping} onClick={() => void app.interrupt(id)}>
+        <Button type="button" variant="outline" size="sm" className="h-6 px-2" data-testid="stop" aria-label={`Stop ${target}`} title={agent.who ? `Stop ${target}` : `Stop ${target} (⌘.)`} disabled={state.stopping} onClick={() => void app.composing.interrupt(id)}>
           Stop
         </Button>
       )}

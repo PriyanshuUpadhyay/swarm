@@ -566,7 +566,7 @@
   },
   "src/core/app-panes.ts": {
     "@typescript-eslint/no-non-null-assertion": {
-      "count": 4
+      "count": 1
     }
   },
   "src/core/app-reader.ts": {
@@ -632,19 +632,6 @@
     },
     "complexity": {
       "count": 5
-    }
-  },
-  "src/core/app-tabs.ts": {
-    "@typescript-eslint/no-unnecessary-condition": {
-      "count": 2
-    },
-    "complexity": {
-      "count": 2
-    }
-  },
-  "src/core/app.ts": {
-    "@typescript-eslint/consistent-type-assertions": {
-      "count": 3
     }
   },
   "src/core/background.ts": {
@@ -730,10 +717,10 @@
   },
   "src/core/composer-harness.ts": {
     "@typescript-eslint/consistent-type-assertions": {
-      "count": 4
+      "count": 2
     },
     "@typescript-eslint/no-unsafe-type-assertion": {
-      "count": 2
+      "count": 1
     },
     "@typescript-eslint/require-await": {
       "count": 2
@@ -741,13 +728,13 @@
   },
   "src/core/composer-queue.test.ts": {
     "@typescript-eslint/consistent-type-assertions": {
-      "count": 8
+      "count": 4
     },
     "@typescript-eslint/no-non-null-assertion": {
       "count": 21
     },
     "@typescript-eslint/no-unsafe-type-assertion": {
-      "count": 4
+      "count": 2
     },
     "@typescript-eslint/require-await": {
       "count": 4
@@ -755,13 +742,13 @@
   },
   "src/core/composer.test.ts": {
     "@typescript-eslint/consistent-type-assertions": {
-      "count": 10
+      "count": 2
     },
     "@typescript-eslint/no-non-null-assertion": {
       "count": 13
     },
     "@typescript-eslint/no-unsafe-type-assertion": {
-      "count": 5
+      "count": 1
     },
     "@typescript-eslint/require-await": {
       "count": 1
@@ -789,13 +776,13 @@
   },
   "src/core/core.test.ts": {
     "@typescript-eslint/consistent-type-assertions": {
-      "count": 27
+      "count": 17
     },
     "@typescript-eslint/no-non-null-assertion": {
       "count": 4
     },
     "@typescript-eslint/no-unsafe-type-assertion": {
-      "count": 14
+      "count": 9
     },
     "@typescript-eslint/require-await": {
       "count": 4
@@ -875,7 +862,7 @@
   },
   "src/core/lifecycle.test.ts": {
     "@typescript-eslint/consistent-type-assertions": {
-      "count": 7
+      "count": 5
     },
     "@typescript-eslint/no-base-to-string": {
       "count": 1
@@ -887,7 +874,7 @@
       "count": 6
     },
     "@typescript-eslint/no-unsafe-type-assertion": {
-      "count": 4
+      "count": 3
     },
     "@typescript-eslint/require-await": {
       "count": 20
@@ -897,20 +884,11 @@
     }
   },
   "src/core/lifecycle.ts": {
-    "@typescript-eslint/consistent-type-assertions": {
-      "count": 1
-    },
     "@typescript-eslint/no-base-to-string": {
       "count": 1
     },
     "@typescript-eslint/no-unnecessary-condition": {
       "count": 6
-    },
-    "@typescript-eslint/no-unnecessary-type-assertion": {
-      "count": 1
-    },
-    "@typescript-eslint/no-unnecessary-type-parameters": {
-      "count": 1
     },
     "@typescript-eslint/no-unused-vars": {
       "count": 3
@@ -1146,13 +1124,13 @@
   },
   "src/core/panes.test.ts": {
     "@typescript-eslint/consistent-type-assertions": {
-      "count": 7
+      "count": 5
     },
     "@typescript-eslint/no-non-null-assertion": {
       "count": 14
     },
     "@typescript-eslint/no-unsafe-type-assertion": {
-      "count": 4
+      "count": 3
     },
     "@typescript-eslint/require-await": {
       "count": 4
@@ -1527,9 +1505,6 @@
     }
   },
   "src/react/home.tsx": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    },
     "complexity": {
       "count": 1
     }
@@ -1967,7 +1942,7 @@
   },
   "src/react/transcript.tsx": {
     "@typescript-eslint/consistent-type-assertions": {
-      "count": 6
+      "count": 5
     },
     "@typescript-eslint/no-floating-promises": {
       "count": 2
@@ -1978,11 +1953,8 @@
     "@typescript-eslint/no-unnecessary-condition": {
       "count": 5
     },
-    "@typescript-eslint/no-unsafe-class-instance-assignment": {
-      "count": 1
-    },
     "@typescript-eslint/no-unsafe-type-assertion": {
-      "count": 6
+      "count": 5
     },
     "complexity": {
       "count": 1

@@ -79,10 +79,10 @@ export function SubagentOverlay({ app }: { app: App }) {
   const parent = open ? app.chats.get(open.chatId) : undefined;
   const agent = parent && open ? subagentAgent(parent.agent, open.callId) : undefined;
   const sessionId = open?.sourceSession ?? parent?.sessionId;
-  const pane = useSyncExternalStore(app.subscribe, () => {
-    const child = sessionId && agent ? app.chats.get(paneId(sessionId, agent)) : undefined;
-    return child ? app.panes.paneView(child, true) : null;
-  });
+  // Select the cached snapshot; deriving a new pane in getSnapshot would schedule another render.
+  useSyncExternalStore(app.subscribe, () => app.state);
+  const child = sessionId && agent ? app.chats.get(paneId(sessionId, agent)) : undefined;
+  const pane = child && app.panes.paneView(child, true);
 
   useEffect(() => {
     if (!sessionId || !agent) return;

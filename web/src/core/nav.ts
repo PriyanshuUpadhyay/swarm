@@ -1,6 +1,7 @@
 // The sidebar, tab strip and palette on the Rust view model (P2a, ADR 0049 and 0054). Rust owns the
 // tree, its order, names, folds and fields; this module only lays the wire out for rendering and keys.
 
+import type { Carry } from "./composer";
 import type { Snapshot } from "./api";
 import { fuzzySearchItems } from "./fuzzy-search";
 
@@ -94,19 +95,26 @@ export type TreeView = {
 
 export type ModelChoice = { provider: string; model: string };
 
+export const THEME = ["system", "light", "dark"] as const;
+export type Theme = (typeof THEME)[number];
+export const FONT_SANS = ["swarm", "system", "helvetica", "avenir"] as const;
+export const FONT_MONO = ["swarm", "system", "menlo", "monaco"] as const;
+export type FontSans = (typeof FONT_SANS)[number];
+export type FontMono = (typeof FONT_MONO)[number];
+
 export type Prefs = {
-  theme?: string;
+  theme?: Theme;
   /** What a switch to another CLI brings; absent means File (ADR 0168). */
-  switchCarry?: string;
+  switchCarry?: Carry;
   favoriteModels?: ModelChoice[];
   recentModels?: ModelChoice[];
   newChatModel?: ModelChoice;
   /** Where a new chat runs: `pty` (absent) or `tmux`, which counts only while tmux is on PATH (ADR 0131). */
-  terminalHost?: string;
-  fontSans?: string;
-  fontMono?: string;
+  terminalHost?: "pty" | "tmux";
+  fontSans?: FontSans;
+  fontMono?: FontMono;
   /** How much of a chat shows without a click: `compact` (absent) or `full` (ADR 0047). */
-  chatDetail?: string;
+  chatDetail?: "compact" | "full";
   usageHUDAsked?: boolean;
   notices?: { post?: boolean; sound?: boolean; done?: boolean; badge?: boolean; mutedProjects?: string[] };
 };
@@ -181,16 +189,13 @@ export function shareTree(old: TreeView | null, next: TreeView): TreeView {
 /** One sidebar line: a section header, or a tree row under it. */
 export type NavRow = {
   id: string;
-  kind: Section["kind"] | SidebarRow["kind"];
   /** aria-level: 1 for a header, 2 for a workspace, and so on. */
   level: number;
   /** True or false for a row that folds; null for one that does not. */
   expanded: boolean | null;
   parentId: string | null;
   section: Section;
-  /** Null for a header. */
-  row: SidebarRow | null;
-};
+} & ({ kind: Section["kind"]; row: null } | { kind: SidebarRow["kind"]; row: SidebarRow });
 
 /** The lines in render order. The archived view has no folds. `folds` holds the owner's fold
  *  presses that the server has not confirmed yet, so a fold shows at once. */
@@ -226,7 +231,7 @@ export function workspaceSection(sections: readonly Section[], workspace: string
 
 /** The visible chat row, else its workspace row or the header of its folded section. */
 export function currentRow(rows: NavRow[], openId: string | null, workspace: string | null, tree?: TreeView | null): string | null {
-  const chat = openId ? rows.find((r) => r.kind === "chat" && r.row?.selection?.chat === openId) : undefined;
+  const chat = openId ? rows.find((r) => r.kind === "chat" && r.row.selection?.chat === openId) : undefined;
   if (chat) return chat.id;
   if (!workspace) return null;
   const owner = rows.find((r) => r.kind === "workspace" && r.id === workspace);

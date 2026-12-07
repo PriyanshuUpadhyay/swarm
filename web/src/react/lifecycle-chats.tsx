@@ -1,20 +1,20 @@
 // Archived chat reopening and external chat import.
 
+import { message } from "../core/app-types";
 import { useEffect, useState } from "react";
 import { formatAge } from "../core/age";
 import type { App } from "../core/app";
 import type { ClosedChat, ImportableChat } from "../core/lifecycle-state";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
-import { message, useLife, Frame, ErrorLine } from "./lifecycle-shared";
+import { Frame, ErrorLine } from "./lifecycle-shared";
 
 // ---- Archived chats ----
 
 function ClosedDialog({ app }: { app: App }) {
-  const open = useLife(app, "closed");
   return (
-    <Frame open={open} onClose={() => app.life.close("closed")} title="Archived chats" description="Open one to bring it back." testid="recently-closed">
-      {open && <ClosedBody app={app} />}
+    <Frame open onClose={() => app.life.close("closed")} title="Archived chats" description="Open one to bring it back." testid="recently-closed">
+      <ClosedBody app={app} />
     </Frame>
   );
 }
@@ -95,10 +95,9 @@ function ClosedBody({ app }: { app: App }) {
 // ---- Import chats ----
 
 function ImportDialog({ app }: { app: App }) {
-  const open = useLife(app, "imports");
   return (
-    <Frame open={open} onClose={() => app.life.close("imports")} title="Import chats" description="Chats that started outside the app. Import one to list it." testid="import-chats">
-      {open && <ImportBody app={app} />}
+    <Frame open onClose={() => app.life.close("imports")} title="Import chats" description="Chats that started outside the app. Import one to list it." testid="import-chats">
+      <ImportBody app={app} />
     </Frame>
   );
 }

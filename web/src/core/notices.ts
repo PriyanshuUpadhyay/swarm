@@ -1,4 +1,5 @@
-import { readStore, writeStore } from "./app-types";
+import { createStore } from "./store";
+import { message, readStore, writeStore } from "./app-types";
 import type { App } from "./app";
 import type { Load } from "./changes";
 
@@ -15,7 +16,6 @@ export type NoticesState = {
   fixing: boolean;
 };
 
-const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 /** The states the card shows; `unknown` only after a fix, so a failed fix names its reason. */
 export const CARD_STATES = ["allow", "blocked", "unknown"] as const;
@@ -38,8 +38,9 @@ export function isCardState(state: string): state is CardState {
 
 /** Whether macOS lets swarm's notices through, and the owner's fixes (ADR 0102). */
 export class Notices {
-  state: NoticesState = { health: { state: "idle" }, pending: null, hidden: false, fixing: false };
-  private listeners = new Set<() => void>();
+  private readonly store = createStore<NoticesState>({ health: { state: "idle" }, pending: null, hidden: false, fixing: false });
+  get state() { return this.store.state; }
+  subscribe = this.store.subscribe;
   /** When the health was last read, in ms since 1970; reads come at most once each 30 s. */
   private readAt = 0;
   /** Counts reads and fixes, so an older read cannot write over a newer answer. */
@@ -48,15 +49,7 @@ export class Notices {
 
   constructor(private readonly app: App) {}
 
-  subscribe = (fn: () => void) => {
-    this.listeners.add(fn);
-    return () => this.listeners.delete(fn);
-  };
-
-  private set(change: Partial<NoticesState>) {
-    this.state = { ...this.state, ...change };
-    for (const fn of this.listeners) fn();
-  }
+  private set = this.store.patch;
 
   /** Reads the health; on start and when the window comes back, at most once each 30 s. */
   async load() {

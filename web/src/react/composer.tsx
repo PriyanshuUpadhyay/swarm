@@ -2,13 +2,12 @@ import { ArrowUpIcon, Maximize2Icon, Minimize2Icon } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { SENT, type Composer } from "../core/app-types";
 import { type App } from "../core/app";
-import { hasPendingImage, imagePaths } from "../core/images";
+import { hasPendingImage } from "../core/images";
 import { historyStep, type Browse } from "../core/history";
 import { canBranch, canPullQueued, inputTarget, outgoing, sends, usageLabel, usageTitle } from "../core/composer";
 import { editPicks, menuAt, pick, picksAndSends, skillFirst, skillNames, toSend, type MenuRow, type SkillPick } from "../core/slash";
 import { Button } from "../components/ui/button";
-import { dragOverFiles, dropImage, pasteImage } from "./composer-image";
-import { ImageThumbs } from "./images";
+import { PromptBox, PromptImages } from "./prompt-box";
 import { RunChip } from "./run-chip";
 import { SlashMenu } from "./slash-menu";
 import { useSlashMenu } from "./slash-menu-state";
@@ -21,8 +20,8 @@ export function ComposerBox({ app, composer, lockDraft }: { app: App; composer: 
   const { id: sessionId, agent: chair, state } = composer;
   // "the chair" means nothing to a new owner, so the chat's own agent is named.
   const target = inputTarget(chair);
-  const [text, setText] = useState(() => app.draft(sessionId));
-  const [picks, setPicks] = useState(() => app.draftPicks(sessionId));
+  const [text, setText] = useState(() => app.composing.draft(sessionId));
+  const [picks, setPicks] = useState(() => app.composing.draftPicks(sessionId));
   const box = useRef<HTMLTextAreaElement>(null);
   const highlights = useRef<HTMLDivElement>(null);
   const nativeEdit = useRef<{ start: number; end: number; inputType: string } | null>(null);
@@ -31,10 +30,10 @@ export function ComposerBox({ app, composer, lockDraft }: { app: App; composer: 
     provider: chair.provider,
     disabled: !!chair.disabled,
     source: sessionId,
-    commands: () => app.menuCommands(sessionId),
-    files: () => app.menuFiles(sessionId),
+    commands: () => app.composing.menuCommands(sessionId),
+    files: () => app.composing.menuFiles(sessionId),
   });
-  const { menu, rows, open, current, listId, list, setList, setCaret, setFocused, setDismissed } = slash;
+  const { menu, rows, open, current, listId, list, setList, setCaret, setDismissed } = slash;
   const pickedCaret = useRef<number | null>(null);
   const browse = useRef<Browse | null>(null);
   const [expanded, setExpanded] = useState(false);
@@ -55,14 +54,14 @@ export function ComposerBox({ app, composer, lockDraft }: { app: App; composer: 
   const endBrowse = () => {
     const draft = browse.current?.draft;
     browse.current = null;
-    if (draft?.trim()) app.setStash(sessionId, draft);
+    if (draft?.trim()) app.composing.setStash(sessionId, draft);
   };
 
   // A send, a pull-back or Reuse changed the draft in the app, which ends history browsing.
   useEffect(() => {
     endBrowse();
-    setText(app.draft(sessionId));
-    setPicks(app.draftPicks(sessionId));
+    setText(app.composing.draft(sessionId));
+    setPicks(app.composing.draftPicks(sessionId));
   }, [app, sessionId, state.draftRev]);
   // A switch to another chat ends browsing too, so the draft is in the stash on return.
   useEffect(() => endBrowse, [app, sessionId]);
@@ -91,12 +90,12 @@ export function ComposerBox({ app, composer, lockDraft }: { app: App; composer: 
 
   const change = (next: string, recorded?: readonly SkillPick[]) => {
     setText(next);
-    app.setDraft(sessionId, next, recorded);
-    setPicks(app.draftPicks(sessionId));
+    app.composing.editDraft(sessionId, next, recorded);
+    setPicks(app.composing.draftPicks(sessionId));
   };
   // True while a pi send waits for pi's skill list, which can take the probe's 15 s deadline.
   const [listing, setListing] = useState(false);
-  const canSend = outgoing(text) !== null && !hasPendingImage(text) && !state.sending && !listing && !state.pulling && !chair.disabled;
+  const canSend = outgoing(text) !== null && !hasPendingImage(text) && state.busy === "idle" && !listing && !chair.disabled;
   const canPullBack = canPullQueued(chair, composer.queued, text === "");
   const branchable = canBranch(chair);
   const lastEscape = useRef(-Infinity);
@@ -108,19 +107,19 @@ export function ComposerBox({ app, composer, lockDraft }: { app: App; composer: 
     endBrowse();
     loadingSkills.current = true;
     setListing(true);
-    const out = await toSend(text, chair.provider, list, () => app.menuCommands(sessionId), picks).finally(() => {
+    const out = await toSend(text, chair.provider, list, () => app.composing.menuCommands(sessionId), picks).finally(() => {
       loadingSkills.current = false;
       setListing(false);
     });
     if (out.list !== list) {
       setList(out.list);
       // The owner typed while pi listed its skills, so this send is stale.
-      if (app.draft(sessionId) !== text) return app.notice("Not sent, because the draft changed while pi listed its skills. Send again.");
+      if (app.composing.draft(sessionId) !== text) return app.notice("Not sent, because the draft changed while pi listed its skills. Send again.");
     }
     // Keep the picked draft through a failed send. App.send clears it only after success.
     if (out.text !== text && !picks.length) change(out.text);
     window.dispatchEvent(new CustomEvent(SENT, { detail: sessionId }));
-    void app.send(sessionId, out.text, picks.length ? text : out.text);
+    void app.composing.send(sessionId, out.text, picks.length ? text : out.text);
   };
 
   /** Puts the row in the draft; `send` also sends that new draft at once. */
@@ -132,14 +131,13 @@ export function ComposerBox({ app, composer, lockDraft }: { app: App; composer: 
     change(next.text, recorded);
     if (send && !hasPendingImage(next.text)) {
       window.dispatchEvent(new CustomEvent(SENT, { detail: sessionId }));
-      return void app.send(sessionId, next.text);
+      return void app.composing.send(sessionId, next.text);
     }
     setCaret(next.caret);
     pickedCaret.current = next.caret;
   };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.nativeEvent.isComposing) return;
     if (slash.onKeyDown(e, (row) => choose(row, false))) return;
     // As in the ⌘N composer, a plain Return puts the menu's row in the draft.
     const plain = !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey;
@@ -170,29 +168,29 @@ export function ComposerBox({ app, composer, lockDraft }: { app: App; composer: 
         change("");
       } else if (text.trim()) {
         browse.current = null;
-        app.setStash(sessionId, text);
+        app.composing.setStash(sessionId, text);
         change("");
       } else if (text) {
         // Spaces alone are not worth the one stash slot.
         change("");
-      } else if (app.stashed(sessionId)) {
-        const back = app.stashed(sessionId);
-        app.setStash(sessionId, "");
+      } else if (app.composing.stashed(sessionId)) {
+        const back = app.composing.stashed(sessionId);
+        app.composing.setStash(sessionId, "");
         change(back);
         pickedCaret.current = back.length;
       } else if (branchable && !e.repeat && e.timeStamp - lastEscape.current < DOUBLE_ESC_MS) {
         // Esc Esc in an empty, idle box picks a message to branch from, as Claude Code's rewind.
-        app.setBranchPicker(true);
+        app.actions.setBranchPicker(true);
       }
       lastEscape.current = e.timeStamp;
     } else if (e.key === "ArrowUp" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && canPullBack) {
       // The CLI's queue comes back before the history, as in Claude Code (ADR 0038).
       e.preventDefault();
-      void app.pullBack(sessionId);
+      void app.composing.pullBack(sessionId);
     } else if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
       const el = e.currentTarget;
       if (el.selectionStart !== el.selectionEnd) return;
-      const step = historyStep(app.history(sessionId), browse.current, text, el.selectionStart, e.key === "ArrowUp" ? "up" : "down");
+      const step = historyStep(app.composing.history(sessionId), browse.current, text, el.selectionStart, e.key === "ArrowUp" ? "up" : "down");
       if (!step) return;
       e.preventDefault();
       change(step.text);
@@ -207,17 +205,17 @@ export function ComposerBox({ app, composer, lockDraft }: { app: App; composer: 
   const showStop = chair.running;
   const chips = chair.provider === "pi" ? picks : [];
   const extraSkills = chair.provider === "pi" ? skillFirst(text, skills, chips).extra : [];
-  const caption = hasPendingImage(text) ? "Uploading image… Send waits for the upload." : state.sending || listing
+  const caption = hasPendingImage(text) ? "Uploading image… Send waits for the upload." : state.busy === "send" || listing
     ? "Sending…"
     : state.stopping
       ? "Stopping…"
-      : state.pulling
+      : state.busy === "pull"
         ? "Pulling back…"
         : state.alreadySent
           ? "Already sent"
           : canPullBack
             ? "↑ to edit queued messages"
-            : text === "" && app.stashed(sessionId)
+            : text === "" && app.composing.stashed(sessionId)
               ? "Draft cleared. Esc brings it back."
             : extraSkills.length
               ? `pi runs one skill per message, so ${extraSkills.join(", ")} goes as text`
@@ -232,7 +230,7 @@ export function ComposerBox({ app, composer, lockDraft }: { app: App; composer: 
         {open && menu && (
           <SlashMenu id={listId} menu={menu} rows={rows} current={current} list={slash.shownList} select={slash.setSelected} choose={choose} />
         )}
-        <ImageThumbs paths={imagePaths(text)} load={app.imageUrl} remove={(path) => change(text.split(path).join("").replace(/  +/g, " "))} />
+        <PromptImages app={app} text={text} change={change} />
         <div className="relative">
           {chips.length > 0 && (
             <div ref={highlights} aria-hidden="true" data-testid="composer-highlights" className="composer-text composer-highlights">
@@ -243,7 +241,7 @@ export function ComposerBox({ app, composer, lockDraft }: { app: App; composer: 
               {text.slice(chips.at(-1)!.start + chips.at(-1)!.insert.length)}{"\n"}
             </div>
           )}
-          <textarea
+          <PromptBox app={app} draft={{ read: () => app.composing.draft(sessionId), change }} slash={slash}
             ref={box}
             rows={2}
             className={cn("block w-full", expanded ? "h-[60vh]" : "max-h-[200px]", "resize-none bg-transparent px-3 pt-2.5 text-md outline-none placeholder:text-muted-foreground", chair.provider === "pi" && "composer-text relative")}
@@ -251,9 +249,6 @@ export function ComposerBox({ app, composer, lockDraft }: { app: App; composer: 
             disabled={lockDraft}
             aria-label={`Message ${target}`}
             placeholder={chair.who ? `Message ${target}` : `Message ${target}. Press ⌘L to focus.`}
-            aria-autocomplete="list"
-            aria-controls={open ? listId : undefined}
-            aria-activedescendant={open && rows.length ? `${listId}-${current}` : undefined}
             value={text}
             onChange={(e) => {
               const edit = nativeEdit.current;
@@ -268,13 +263,7 @@ export function ComposerBox({ app, composer, lockDraft }: { app: App; composer: 
               change(e.target.value, editPicks(text, e.target.value, picks, edit ?? undefined));
               setCaret(e.target.selectionStart);
             }}
-            onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
-            onFocus={() => setFocused(true)}
-            onBlur={() => setFocused(false)}
             onKeyDown={onKeyDown}
-            onPaste={(e) => pasteImage(e, app, { read: () => app.draft(sessionId), change })}
-            onDragOver={dragOverFiles}
-            onDrop={(e) => dropImage(e, app, { read: () => app.draft(sessionId), change })}
             onScroll={(e) => {
               if (!highlights.current) return;
               highlights.current.scrollTop = e.currentTarget.scrollTop;

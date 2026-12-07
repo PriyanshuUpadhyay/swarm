@@ -9,7 +9,7 @@ import type { ModelInfo } from "../core/run-catalog";
 import type { Account, ProviderInfo } from "../core/settings-types";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
-import { message } from "./lifecycle-shared";
+import { message } from "../core/app-types";
 import { modelPickerKey } from "./model-picker";
 import { meterTone } from "./usage-meters";
 import { CliMark } from "./cli-mark";
@@ -74,7 +74,7 @@ export function runModel(catalog: Catalog, draft: Run) {
 export function RunPicker({ app, catalog, current, draft, setDraft, disabled = false, preview, foot }: { app: App; catalog: Catalog; current?: Run; draft: Run; setDraft: Dispatch<Run>; disabled?: boolean; preview?: (run: Run | null) => void; foot: ReactNode }) {
   const [accounts, setAccounts] = useState<Pick<Account, "name" | "email" | "summary">[]>([]);
   const usage = useSyncExternalStore(app.settings.subscribe, () => app.settings.state.usage);
-  const prefs = useSyncExternalStore(app.subscribe, () => app.view.tree?.prefs);
+  const prefs = useSyncExternalStore(app.subscribe, () => app.state.tree?.prefs);
   const meters = usage.state === "ready" ? usage.data.meters : [];
   const [query, setQuery] = useState("");
   const [rail, setRail] = useState(current?.provider ?? draft.provider);

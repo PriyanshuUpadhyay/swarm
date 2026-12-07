@@ -67,14 +67,14 @@ export function PromptCard({
   const pick = (i: number) => {
     if (commandCut) showCommand();
     // App state shows the answer result, so the picker does not wait here.
-    else void app.answer(sessionId, prompt, i);
+    else void app.composing.answer(sessionId, prompt, i);
   };
 
   // The CLI's input row is one line, so the text goes as one line.
   const line = text.replace(/\s+/g, " ").trim();
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (line && busy === null) void app.answer(sessionId, prompt, { text: line });
+    if (line && busy === null) void app.composing.answer(sessionId, prompt, { text: line });
   };
 
   const onKeyDown = (e: React.KeyboardEvent) => {

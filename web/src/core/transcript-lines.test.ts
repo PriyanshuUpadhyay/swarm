@@ -86,19 +86,19 @@ describe("find", () => {
   it("opens the fold and the card of the match the reader steps to", async () => {
     const h = findHarness();
     await h.open();
-    expect(ids(h.app.view.lines)).toEqual(["run"]);
-    h.app.openFind();
-    h.app.setFindQuery("parser");
+    expect(ids(h.app.state.chair.lines)).toEqual(["run"]);
+    h.app.reading.openFind();
+    h.app.reading.setFindQuery("parser");
     expect(await waitFor(() => !!h.sent("parser")), "the browser sends POST /api/rows").toBe(true);
     const request = h.sent("parser")!.body;
     expect(request.version).toBe(1);
     expect(ids(request.rows)).toEqual(["run"]);
     // Nothing opens until the server answers.
-    expect(ids(h.app.view.lines)).toEqual(["run"]);
+    expect(ids(h.app.state.chair.lines)).toEqual(["run"]);
     h.sent("parser")!.answer(matchesReply(ORIGINAL_PARSER));
-    expect(await waitFor(() => h.app.view.find.matches.length === 1), "the answer is applied").toBe(true);
-    expect(ids(h.app.view.lines)).toEqual(["run", "read-config", "parser-check"]);
-    expect(h.app.view.lines[2].open).toBe(true);
-    expect(h.app.view.find.matches[h.app.view.find.index].id).toBe("parser-check");
+    expect(await waitFor(() => h.app.state.chair.find.matches.length === 1), "the answer is applied").toBe(true);
+    expect(ids(h.app.state.chair.lines)).toEqual(["run", "read-config", "parser-check"]);
+    expect(h.app.state.chair.lines[2].open).toBe(true);
+    expect(h.app.state.chair.find.matches[h.app.state.chair.find.index].id).toBe("parser-check");
   });
 });

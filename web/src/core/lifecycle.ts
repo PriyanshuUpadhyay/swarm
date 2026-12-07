@@ -2,15 +2,15 @@
 // composer's place lists, switch model, archive, delete, prune and Archived chats, on the P3a, P3b
 // and S2 routes. Framework-free; the dialogs read `state`, which is a new object after each change.
 
+import { createStore } from "./store";
 import { ApiError, hasLinkedHistory, sleep, type Snapshot } from "./api";
 import type { App } from "./app";
-import { isChair } from "./panes";
 import { RunCatalog } from "./run-catalog";
 import { chooseModel, endedCarry, savedCarry, switchOutcome, type Carry, type Run, type SwitchCarry } from "./composer";
 import {
   type NewOptions,
   type Issue,
-  type Confirm,
+  type Confirm, type Dialog, isDialog, liveAgents,
   type ClosedChat,
   type ImportableChat,
   type LifeState,
@@ -21,34 +21,28 @@ import {
 } from "./lifecycle-state";
 import { message } from "./app-types";
 import type { Profile } from "./settings-types";
-import { archiveWorkspace, deleteWorkspace, pruneWorkspace, type WorkspaceActions } from "./lifecycle-workspaces";
 
 
 export class Lifecycle {
-  state: LifeState = { project: null, importChoice: null, projectPath: "", existing: null, setupScript: null, switchModel: null, handoffs: {}, confirm: null, closed: false, imports: false };
-  private listeners = new Set<() => void>();
+  private readonly store = createStore<LifeState>({ dialog: null, switchModel: null, handoffs: {} });
+  get state() { return this.store.state; }
+  subscribe = this.store.subscribe;
   /** The CLIs, models and accounts that the run chip and Switch model offer. */
   readonly runs: RunCatalog;
   private roles: Promise<Profile[]> | null = null;
-  private confirmDone: (() => void) | null = null;
 
   constructor(private readonly app: App) {
     this.runs = new RunCatalog(() => app.api);
   }
-
-  subscribe = (fn: () => void) => {
-    this.listeners.add(fn);
-    return () => this.listeners.delete(fn);
-  };
 
   private setHandoff(h: Handoff, change: Partial<LifeState> = {}) {
     this.set({ ...change, handoffs: { ...this.state.handoffs, [h.old]: h } });
   }
 
   private set(change: Partial<LifeState>) {
-    this.state = { ...this.state, ...change };
-    if (!this.state.switchModel) this.state.limitPicker = null;
-    for (const fn of this.listeners) fn();
+    const next = { ...this.state, ...change };
+    if (!next.switchModel) next.limitPicker = null;
+    this.store.set(next);
   }
 
   private get api() {
@@ -67,23 +61,35 @@ export class Lifecycle {
     }
   }
 
-  close<K extends keyof LifeState>(key: K) {
-    if (key === "confirm") {
-      this.confirmDone?.();
-      this.confirmDone = null;
-    }
-    this.set({ [key]: key === "closed" || key === "imports" ? false : null } as Partial<LifeState>);
+  dialog<K extends Dialog["kind"]>(kind: K) {
+    const { dialog } = this.state;
+    return isDialog(dialog, kind) ? dialog : null;
+  }
+
+  openDialog(dialog: Dialog | null) {
+    this.dialog("confirm")?.done();
+    this.set({ dialog });
+  }
+
+  close(kind: Dialog["kind"] | "switchModel") {
+    if (kind === "switchModel") this.set({ switchModel: null });
+    else if (this.dialog(kind)) this.openDialog(null);
   }
 
   // ---- projects ----
 
   openProject(mode: "create" | "import", path = "") {
-    this.set({ project: mode, importChoice: null, projectPath: path, existing: null });
+    this.openDialog({ kind: "project", mode, path, importChoice: null, existing: null });
+  }
+
+  private updateProject(change: { existing?: string | null; importChoice?: string }) {
+    const dialog = this.dialog("project");
+    if (dialog) this.set({ dialog: { ...dialog, ...change } });
   }
 
   /** Create (a full destination path and a name) or Import (a path, and later Git or plain folder). */
   async saveProject(mode: "create" | "import", path: string, name: string, as?: "git" | "folder"): Promise<string | null> {
-    this.set({ existing: null });
+    this.updateProject({ existing: null });
     try {
       if (mode === "create") {
         const made = await this.api.post<{ notice?: string | null }>("/api/project/create", { path, name });
@@ -91,15 +97,15 @@ export class Lifecycle {
       } else {
         const done = await this.api.post<{ needsChoice?: boolean }>("/api/project/import", as ? { path, as } : { path });
         if (done.needsChoice) {
-          this.set({ importChoice: path });
+          this.updateProject({ importChoice: path });
           return null;
         }
       }
-      this.set({ project: null, importChoice: null });
-      await this.app.refresh();
+      this.close("project");
+      await this.app.navigation.refreshSnapshot();
       return null;
     } catch (err) {
-      if (mode === "create" && err instanceof ApiError && err.status === 409) this.set({ existing: path });
+      if (mode === "create" && err instanceof ApiError && err.status === 409) this.updateProject({ existing: path });
       return message(err);
     }
   }
@@ -114,12 +120,12 @@ export class Lifecycle {
   }
 
   editSetupScript(project: string, title: string) {
-    this.set({ setupScript: { project, title } });
+    this.openDialog({ kind: "setupScript", project, title });
   }
 
   async saveSetupScript(project: string, script: string): Promise<boolean> {
-    const saved = await this.app.choose({ op: "setup_script", project, setup_script: script });
-    if (saved && this.state.setupScript?.project === project) this.set({ setupScript: null });
+    const saved = await this.app.navigation.choose({ op: "setup_script", project, setup_script: script });
+    if (saved && this.dialog("setupScript")?.project === project) this.close("setupScript");
     return saved;
   }
 
@@ -157,14 +163,6 @@ export class Lifecycle {
     return this.roles;
   }
 
-  /** The session's live agents, children before the chair, as `/api/agent/close` takes them. */
-  private liveAgents(session: string): string[] {
-    const { info, agents } = this.app.agentsOf(session);
-    const live = agents.filter((a) => a.alive);
-    const chair = (a: (typeof live)[number]) => info !== undefined && isChair(a, info);
-    return [...live.filter((a) => !chair(a)).map((a) => a.id), ...(live.some(chair) ? ["chair"] : [])];
-  }
-
   /** End chat… and Archive chat. Live agents ask first (SwarmSessionCloser); Archive then moves the
    *  chat to Archived chats. */
   endChat(session: string, archive: boolean) {
@@ -173,7 +171,7 @@ export class Lifecycle {
 
   /** End or Archive for the sidebar's selected chats, with one confirm for all of them. */
   async endChats(sessions: string[], archive: boolean): Promise<void> {
-    const live = sessions.map((session) => ({ session, agents: this.liveAgents(session) }));
+    const live = sessions.map((session) => ({ session, agents: liveAgents(this.app, session) }));
     const agents = live.reduce((n, l) => n + l.agents.length, 0);
 
     const run = async () => {
@@ -184,8 +182,8 @@ export class Lifecycle {
       }
       if (archive) {
         await this.api.action("/api/sessions/archive", { ids: sessions });
-        this.app.tabActions.rememberArchived(sessions);
-        for (const session of sessions) this.app.leaveChat(session);
+        this.app.navigation.rememberArchived(sessions);
+        for (const session of sessions) this.app.navigation.leaveChat(session);
       }
     };
 
@@ -194,18 +192,18 @@ export class Lifecycle {
     if (!agents) return this.runAction(run);
     // An agent whose turn is over still has an open pane; only a working or blocked one is "running".
     const busy = sessions.flatMap((s) => this.app.agentsOf(s).agents).filter((a) => a.alive && (a.state === "working" || a.state === "blocked")).length;
-    return this.ask({ ...endConfirm(sessions.length, this.app.chatTitle(sessions[0]), archive, agents, busy), run });
+    return this.ask({ ...endConfirm(sessions.length, this.app.navigation.chatTitle(sessions[0]), archive, agents, busy), run });
   }
 
   openSwitchModel(session: string, limitPicker?: LimitPicker) {
     // The run chip's popover lives in the open chat's composer.
-    if (this.app.openId !== session) this.app.openChat(session);
+    if (this.app.draft.openId !== session) this.app.navigation.openChat(session);
     // A settled switch's result stays only until its chat's popover opens again.
     const { [session]: h, ...rest } = this.state.handoffs;
     this.set({ switchModel: session, limitPicker, handoffs: h && !isSettled(h.phase) ? this.state.handoffs : rest });
   }
 
-  private isCurrentSource(session: string, snapshot = this.app.snapshot) {
+  private isCurrentSource(session: string, snapshot = this.app.draft.snapshot) {
     return snapshot?.sessions.some((s) => s.id === session) && !snapshot.sessions.some((s) => s.continuation_of === session);
   }
 
@@ -249,7 +247,7 @@ export class Lifecycle {
     }
     this.clearRunPick("pendingSwitch", session);
     // switchModel records the failure on the handoff or posts a notice.
-    void this.switchModel(session, run.provider, run.model, run.account, run.effort, outcome === "resume" ? "resume" : limit ? "file" : savedCarry(this.app.tree?.prefs));
+    void this.switchModel(session, run.provider, run.model, run.account, run.effort, outcome === "resume" ? "resume" : limit ? "file" : savedCarry(this.app.draft.tree?.prefs));
   }
 
   dismissSwitch(session: string) {
@@ -258,7 +256,7 @@ export class Lifecycle {
 
   confirmSwitch(session: string) {
     const run = this.state.pendingSwitch?.[session];
-    if (!run || this.app.openId !== session || !this.isCurrentSource(session) || this.app.composing.chair(session).unreachable) {
+    if (!run || this.app.draft.openId !== session || !this.isCurrentSource(session) || this.app.composing.chair(session).unreachable) {
       this.clearRunPick("pendingSwitch", session);
       return;
     }
@@ -269,12 +267,12 @@ export class Lifecycle {
     const chair = this.app.composing.chair(session);
     const { provider, model, effort, account } = chair;
     if (!provider || chair.unreachable) return;
-    const favorites = (this.app.tree?.prefs?.favoriteModels ?? []).filter((m) => m.provider === provider);
+    const favorites = (this.app.draft.tree?.prefs?.favoriteModels ?? []).filter((m) => m.provider === provider);
     if (!favorites.length) return;
 
     try {
       const [{ providers }, { models }] = await Promise.all([this.runs.providers(), this.runs.models(provider)]);
-      if (this.app.openId !== session || this.app.composing.chair(session).model !== model) return;
+      if (this.app.draft.openId !== session || this.app.composing.chair(session).model !== model) return;
       const cli = providers.find((p) => p.id === provider);
       const usable = favorites.flatMap((m) => models.filter((listed) => listed.id === m.model));
       const index = usable.findIndex((m) => m.id === model);
@@ -310,10 +308,10 @@ export class Lifecycle {
 
       const { [old]: _, ...rest } = this.state.handoffs;
       this.set({ handoffs: rest, ...(this.state.switchModel === old ? { switchModel: null } : {}) });
-      await this.app.refresh();
+      await this.app.navigation.refreshSnapshot();
       // The owner may have left the chat during the handoff or the refresh.
-      if (this.state.switchModel === null && this.app.openId === old) {
-        this.app.openChat(done.session, undefined, { keepSurface: true });
+      if (this.state.switchModel === null && this.app.draft.openId === old) {
+        this.app.navigation.openChat(done.session, undefined, { keepSurface: true });
       }
       return true;
     } catch (err) {
@@ -328,8 +326,8 @@ export class Lifecycle {
   endedRunCarry(session: string, provider: string | null): Carry {
     const chair = this.app.composing.chair(session);
     if (provider === chair.provider) return "clean";
-    if (!this.app.panes.chairHasLog(session) && !hasLinkedHistory(this.app.snapshot, session)) return "clean";
-    return endedCarry(savedCarry(this.app.tree?.prefs));
+    if (!this.app.panes.chairHasLog(session) && !hasLinkedHistory(this.app.draft.snapshot, session)) return "clean";
+    return endedCarry(savedCarry(this.app.draft.tree?.prefs));
   }
 
   /** An ended chat starts only on Resume, never while picking its next run. */
@@ -356,7 +354,7 @@ export class Lifecycle {
           ...(run?.account ? { account: run.account } : {}),
         });
 
-        await this.app.refresh();
+        await this.app.navigation.refreshSnapshot();
       }
 
       this.clearRunPick("endedRun", session);
@@ -378,32 +376,12 @@ export class Lifecycle {
     }
   }
 
-  // ---- workspaces (lifecycle-workspaces.ts) ----
-
-  private get workspaceActions(): WorkspaceActions {
-    return { api: this.api, app: this.app, ask: (c) => this.ask(c), runAction: (run, leave) => this.runAction(run, null, leave) };
-  }
-
-  archiveWorkspace(workspace: string) {
-    return archiveWorkspace(this.workspaceActions, workspace);
-  }
-
   restoreWorkspace(workspace: string) {
     void this.runAction(() => this.api.post("/api/workspace/restore", { workspace }));
   }
 
-  deleteWorkspace(workspace: string) {
-    return deleteWorkspace(this.workspaceActions, workspace);
-  }
-
-  pruneWorkspace(workspace: string, project: string) {
-    return pruneWorkspace(this.workspaceActions, workspace, project);
-  }
-
-  // ---- Archived chats ----
-
   openClosed() {
-    this.set({ closed: true });
+    this.openDialog({ kind: "closed" });
   }
 
   async closedChats(): Promise<ClosedChat[]> {
@@ -413,23 +391,23 @@ export class Lifecycle {
 
   async reopen(session: string) {
     await this.api.action("/api/sessions/unarchive", { ids: [session] });
-    this.set({ closed: false });
+    this.close("closed");
     // The server's tree shows the chat again about a second later. A chat from another adapter
     // loses its import when archived (ADR 0085), so import it again.
     for (let i = 0; i < 20; i++) {
-      await this.app.refresh();
+      await this.app.navigation.refreshSnapshot();
       if (this.app.listsChat(session)) break;
       const imported = (await this.importableChats()).find((c) => c.id === session);
       if (imported) return this.importChat(imported);
       await sleep(250);
     }
-    this.app.openChat(session);
+    this.app.navigation.openChat(session);
   }
 
   // ---- Import chats ----
 
   openImports() {
-    this.set({ imports: true });
+    this.openDialog({ kind: "imports" });
   }
 
   async importableChats(): Promise<ImportableChat[]> {
@@ -439,50 +417,44 @@ export class Lifecycle {
   /** Lists a chat from another adapter in the sidebar, then opens it. A refused write shows its
    *  notice and keeps the dialog. */
   async importChat(chat: ImportableChat) {
-    if (!(await this.app.choose({ op: "import_chat", workspace: chat.workspace, chat: chat.id }))) return;
-    this.set({ imports: false });
-    await this.app.refresh();
-    this.app.openChat(chat.id);
+    if (!(await this.app.navigation.choose({ op: "import_chat", workspace: chat.workspace, chat: chat.id }))) return;
+    this.close("imports");
+    await this.app.navigation.refreshSnapshot();
+    this.app.navigation.openChat(chat.id);
   }
 
   // ---- confirm ----
 
   ask(confirm: Confirm): Promise<void> {
-    this.confirmDone?.();
-    return new Promise((resolve) => {
-      this.confirmDone = resolve;
-      this.set({ confirm });
-    });
+    return new Promise((done) => this.openDialog({ ...confirm, kind: "confirm", done }));
   }
 
   /** The confirm dialog's action. A failure keeps the dialog and shows the server's text. */
   async confirmed(): Promise<string | null> {
-    const c = this.state.confirm;
-    if (!c) return null;
-    const done = this.confirmDone;
+    const c = this.state.dialog;
+    if (c?.kind !== "confirm" && c?.kind !== "settingsConfirm") return null;
+    if (c.kind === "settingsConfirm") this.close(c.kind);
     try {
       await c.run();
     } catch (err) {
       return message(err);
     }
-    if (this.state.confirm === c) {
-      this.set({ confirm: null });
-      this.confirmDone = null;
+    if (c.kind === "confirm") {
+      if (this.state.dialog === c) this.set({ dialog: null });
+      await this.app.navigation.refreshSnapshot();
+      c.done();
     }
-    await this.app.refresh();
-    done?.();
     return null;
   }
 
   /** Runs an action with no dialog; a failure shows the server's text. */
-  private async runAction(run: () => Promise<unknown>, leaveChat: string | null = null, leaveWorkspace: string | null = null) {
+  async runAction(run: () => Promise<unknown>, leaveWorkspace?: string) {
     try {
       await run();
     } catch (err) {
       return this.app.notice(message(err), true);
     }
-    if (leaveChat) this.app.leaveChat(leaveChat);
-    if (leaveWorkspace) this.app.leaveWorkspace(leaveWorkspace);
-    await this.app.refresh();
+    if (leaveWorkspace) this.app.navigation.leaveWorkspace(leaveWorkspace);
+    await this.app.navigation.refreshSnapshot();
   }
 }

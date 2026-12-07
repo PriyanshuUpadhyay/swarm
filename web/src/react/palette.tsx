@@ -14,8 +14,8 @@ type BranchList = { state: "loading" } | { state: "error"; error: string } | { s
 /** Esc Esc in an empty box: every message of the open chat, newest first; one starts a branch.
  *  The server reads the whole chair log, because the page holds only the rows it loaded. */
 export function BranchPicker({ app }: { app: App }) {
-  const open = useSyncExternalStore(app.subscribe, () => app.view.branchPicking);
-  const session = useSyncExternalStore(app.subscribe, () => app.view.openId);
+  const open = useSyncExternalStore(app.subscribe, () => app.state.branchPicking);
+  const session = useSyncExternalStore(app.subscribe, () => app.state.openId);
   const [list, setList] = useState<BranchList>({ state: "loading" });
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
@@ -35,7 +35,7 @@ export function BranchPicker({ app }: { app: App }) {
   return (
     <CommandDialog
       open={open}
-      onOpenChange={(o) => app.setBranchPicker(o)}
+      onOpenChange={(o) => app.actions.setBranchPicker(o)}
       onCloseAutoFocus={(e) => {
         // Esc gives the keys back to the text box, not to the page behind the dialog. A picked row
         // opens the Branch dialog, which keeps the keys until it is gone.
@@ -67,7 +67,7 @@ export function BranchPicker({ app }: { app: App }) {
             {list.state === "ready" && <CommandEmpty>No messages</CommandEmpty>}
             {list.state === "ready" &&
               list.messages.map((m) => (
-                <CommandItem key={m.row} value={m.row} keywords={[m.text]} onSelect={() => app.branch(m.row)}>
+                <CommandItem key={m.row} value={m.row} keywords={[m.text]} onSelect={() => app.actions.branchFrom(m.row)}>
                   <span className="truncate">{m.text.replace(/\s+/g, " ")}</span>
                 </CommandItem>
               ))}
@@ -81,9 +81,9 @@ export function BranchPicker({ app }: { app: App }) {
 /** ⌘K. The app owns open state and the items; jean's fuzzy search ranks them (`rankPalette`);
  *  cmdk only draws the list and moves the selection. */
 export function Palette({ app }: { app: App }) {
-  const open = useSyncExternalStore(app.subscribe, () => app.view.paletteOpen);
+  const open = useSyncExternalStore(app.subscribe, () => app.state.paletteOpen);
   return (
-    <CommandDialog open={open} onOpenChange={(o) => app.setPalette(o)}>
+    <CommandDialog open={open} onOpenChange={(o) => app.actions.setPalette(o)}>
       {open && <PaletteBody app={app} />}
     </CommandDialog>
   );
@@ -91,15 +91,15 @@ export function Palette({ app }: { app: App }) {
 
 function PaletteBody({ app }: { app: App }) {
   // The items change with the tree, snapshot and open chat, not with transcript rows.
-  const tree = useSyncExternalStore(app.subscribe, () => app.view.tree);
-  const snapshot = useSyncExternalStore(app.subscribe, () => app.snapshot);
-  const openId = useSyncExternalStore(app.subscribe, () => app.view.openId);
+  const tree = useSyncExternalStore(app.subscribe, () => app.state.tree);
+  const snapshot = useSyncExternalStore(app.subscribe, () => app.state.snapshot);
+  const openId = useSyncExternalStore(app.subscribe, () => app.state.openId);
   const [query, setQuery] = useState("");
-  const items = useMemo(() => app.paletteItems(), [app, tree, snapshot, openId]);
+  const items = useMemo(() => app.actions.paletteItems(), [app, tree, snapshot, openId]);
   const sections = paletteSections(items, query);
   const run = (item: PaletteItem) => {
     if (item.disabledReason) return;
-    app.setPalette(false);
+    app.actions.setPalette(false);
     item.run();
   };
   return (

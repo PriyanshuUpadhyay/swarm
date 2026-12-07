@@ -9,10 +9,12 @@ import type { Prefs } from "../core/nav";
 import { PAGES, type Page } from "../core/settings-types";
 import { Button } from "../components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "../components/ui/dialog";
-import { chooseTheme, fontMono, fontSans, useTheme, type FontMono, type FontSans, type Theme } from "./appearance";
+import { chooseTheme, fontMono, fontSans, useTheme } from "./appearance";
 import { label, Row, Segmented, Toggle, useSettings } from "./settings-shared";
 import { AccountsPage } from "./settings-accounts";
 import { ProfilesPage } from "./settings-profiles";
+import type { FontMono, FontSans, Theme } from "../core/nav";
+import { useDialog } from "./lifecycle-shared";
 import { NoticesStatus } from "./settings-notices";
 import { updateStatus } from "./update";
 import { SetupPage } from "./settings-setup";
@@ -71,7 +73,7 @@ function PageBody({ app, page }: { app: App; page: Page }) {
 function Banner({ app }: { app: App }) {
   const error = useSettings(app, "error");
   const login = useSettings(app, "login");
-  const confirm = useSettings(app, "confirm");
+  const confirm = useDialog(app, "settingsConfirm");
   const banner = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (confirm) banner.current?.querySelector<HTMLButtonElement>("[data-safe]")?.focus();
@@ -92,12 +94,12 @@ function Banner({ app }: { app: App }) {
       )}
       {confirm && (
         <div role="alertdialog" aria-label={confirm.action} data-testid="settings-confirm" className="grid gap-2 rounded-md border border-border px-3 py-2 text-sm">
-          <p>{confirm.text}</p>
+          <p>{confirm.body}</p>
           <div className="flex gap-2">
-            <Button size="sm" variant="destructive" data-testid="settings-confirm-yes" onClick={() => void app.settings.answer(true)}>
+            <Button size="sm" variant="destructive" data-testid="settings-confirm-yes" onClick={() => void app.life.confirmed()}>
               {confirm.action}
             </Button>
-            <Button size="sm" variant="outline" data-safe onClick={() => void app.settings.answer(false)}>
+            <Button size="sm" variant="outline" data-safe onClick={() => app.life.close("settingsConfirm")}>
               Cancel
             </Button>
           </div>
@@ -109,7 +111,7 @@ function Banner({ app }: { app: App }) {
 
 /** The owner's prefs from the last tree; a write shows once the tree after it arrives. */
 function usePrefs(app: App): Prefs {
-  return useSyncExternalStore(app.subscribe, () => app.view.tree?.prefs ?? NO_PREFS);
+  return useSyncExternalStore(app.subscribe, () => app.state.tree?.prefs ?? NO_PREFS);
 }
 const NO_PREFS: Prefs = {};
 
@@ -197,7 +199,7 @@ function AppearancePage({ app }: { app: App }) {
 
 /** Where a new chat runs (ADR 0131). PTY needs nothing else, so tmux is offered only when it is installed. */
 function TerminalHostRow({ app, prefs }: { app: App; prefs: Prefs }) {
-  const tmux = useSyncExternalStore(app.subscribe, () => app.view.tree?.tmuxAvailable === true);
+  const tmux = useSyncExternalStore(app.subscribe, () => app.state.tree?.tmuxAvailable === true);
   if (!tmux) return null;
   return (
     <Row title="Terminal host" detail="Where a new chat runs. A running chat stays where it started.">
@@ -225,7 +227,7 @@ const NOTICES: [keyof NonNullable<Prefs["notices"]> & string, string, string][] 
 
 function NotificationsPage({ app }: { app: App }) {
   const prefs = usePrefs(app);
-  const tree = useSyncExternalStore(app.subscribe, () => app.view.tree);
+  const tree = useSyncExternalStore(app.subscribe, () => app.state.tree);
   const notices = prefs.notices ?? {};
   const muted = notices.mutedProjects ?? [];
   const projects = tree?.projects ?? [];

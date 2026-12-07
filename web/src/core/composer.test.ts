@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { type Agent, type Api, type RowFrame, type RowPage, type Snapshot } from "./api";
+import { type Agent, type Api, type RowFrame, type RowPage } from "./api";
 import { App } from "./app";
 import { chair, session } from "./chat-fixtures";
 import { harness, settle, user } from "./composer-harness";
@@ -93,23 +93,23 @@ describe("draft skill picks", () => {
     try {
       const { app } = harness();
       const picks = [{ start: 4, insert: "/skill:plan" }];
-      app.setDraft("pi", "fix /skill:plan now", picks);
-      app.setDraft("other", "plain words");
-      expect(app.draftPicks("other")).toEqual([]);
-      expect(app.draftPicks("pi")).toEqual(picks);
+      app.composing.editDraft("pi", "fix /skill:plan now", picks);
+      app.composing.editDraft("other", "plain words");
+      expect(app.composing.draftPicks("other")).toEqual([]);
+      expect(app.composing.draftPicks("pi")).toEqual(picks);
       const reloaded = harness().app;
-      expect(reloaded.draft("pi")).toBe("fix /skill:plan now");
-      expect(reloaded.draftPicks("pi")).toEqual(picks);
-      reloaded.setDraft("pi", "fix /skill:plans now");
-      expect(reloaded.draftPicks("pi")).toEqual([]);
-      expect(harness().app.draftPicks("pi")).toEqual([]);
-      reloaded.setDraft("pi", "fix /skill:plan now", picks);
-      reloaded.setDraft("pi", "");
-      expect(harness().app.draftPicks("pi")).toEqual([]);
+      expect(reloaded.composing.draft("pi")).toBe("fix /skill:plan now");
+      expect(reloaded.composing.draftPicks("pi")).toEqual(picks);
+      reloaded.composing.editDraft("pi", "fix /skill:plans now");
+      expect(reloaded.composing.draftPicks("pi")).toEqual([]);
+      expect(harness().app.composing.draftPicks("pi")).toEqual([]);
+      reloaded.composing.editDraft("pi", "fix /skill:plan now", picks);
+      reloaded.composing.editDraft("pi", "");
+      expect(harness().app.composing.draftPicks("pi")).toEqual([]);
       saved.set("composer.draft.legacy", "typed /skill:plan");
       saved.set("composer.skills.legacy", "invalid json");
-      expect(harness().app.draft("legacy")).toBe("typed /skill:plan");
-      expect(harness().app.draftPicks("legacy")).toEqual([]);
+      expect(harness().app.composing.draft("legacy")).toBe("typed /skill:plan");
+      expect(harness().app.composing.draftPicks("legacy")).toEqual([]);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -121,51 +121,51 @@ describe("chat actions", () => {
     let refuse = true;
     const { app, posts, snapshot } = harness(() => refuse ? "send failed" : null);
     snapshot();
-    app.openChat("chat");
+    app.navigation.openChat("chat");
     await settle();
     const text = "fix /skill:plan now";
     const picks = [{ start: 4, insert: "/skill:plan" }];
-    app.setDraft("chat", text, picks);
-    expect(await app.send("chat", "/skill:plan fix now", text)).toBe(false);
-    expect(app.draftPicks("chat")).toEqual(picks);
+    app.composing.editDraft("chat", text, picks);
+    expect(await app.composing.send("chat", "/skill:plan fix now", text)).toBe(false);
+    expect(app.composing.draftPicks("chat")).toEqual(picks);
     refuse = false;
-    app.view.composer!.state.banner!.retry();
+    app.state.chair.composer!.state.banner!.retry();
     await settle();
     expect(posts.at(-1)!.body.text).toBe("/skill:plan fix now");
-    expect(app.draft("chat")).toBe("");
-    expect(app.draftPicks("chat")).toEqual([]);
-    app.setDraft("chat", "a later draft");
-    await app.send("chat", "/skill:plan fix now", text);
-    expect(app.draft("chat")).toBe("a later draft");
+    expect(app.composing.draft("chat")).toBe("");
+    expect(app.composing.draftPicks("chat")).toEqual([]);
+    app.composing.editDraft("chat", "a later draft");
+    await app.composing.send("chat", "/skill:plan fix now", text);
+    expect(app.composing.draft("chat")).toBe("a later draft");
   });
 
   it("sends the cleaned text, then clears the draft only if it still holds that text", async () => {
     const { app, posts, snapshot } = harness();
     snapshot();
-    app.openChat("chat");
+    app.navigation.openChat("chat");
     await settle();
-    app.setDraft("chat", "/clear");
-    await app.send("chat", "/clear");
+    app.composing.editDraft("chat", "/clear");
+    await app.composing.send("chat", "/clear");
     expect(posts).toEqual([{ path: "/api/chat/send", body: { session: "chat", agent: "chair", text: "/clear " } }]);
-    expect(app.draft("chat")).toBe("");
-    expect(app.view.composer!.state.draftRev).toBe(1);
+    expect(app.composing.draft("chat")).toBe("");
+    expect(app.state.chair.composer!.state.draftRev).toBe(1);
 
-    app.setDraft("chat", "typed after the send");
-    await app.send("chat", "earlier text");
-    expect(app.draft("chat")).toBe("typed after the send");
+    app.composing.editDraft("chat", "typed after the send");
+    await app.composing.send("chat", "earlier text");
+    expect(app.composing.draft("chat")).toBe("typed after the send");
   });
 
   it("shows the server's error in the banner, keeps the draft, and sends again only on Retry", async () => {
     let refuse = true;
     const { app, posts, snapshot } = harness(() => (refuse ? "swarm: this chat's pane has closed; start a new chat or switch model" : null));
     snapshot();
-    app.openChat("chat");
+    app.navigation.openChat("chat");
     await settle();
-    app.setDraft("chat", "hello there");
-    await app.send("chat", "hello there");
-    const banner = app.view.composer!.state.banner!;
+    app.composing.editDraft("chat", "hello there");
+    await app.composing.send("chat", "hello there");
+    const banner = app.state.chair.composer!.state.banner!;
     expect(banner.text).toBe("swarm: this chat's pane has closed; start a new chat or switch model");
-    expect(app.draft("chat")).toBe("hello there");
+    expect(app.composing.draft("chat")).toBe("hello there");
     await settle();
     expect(posts).toHaveLength(1);
 
@@ -173,61 +173,61 @@ describe("chat actions", () => {
     banner.retry();
     await settle();
     expect(posts).toHaveLength(2);
-    expect(app.view.composer!.state.banner).toBeNull();
-    expect(app.draft("chat")).toBe("");
+    expect(app.state.chair.composer!.state.banner).toBeNull();
+    expect(app.composing.draft("chat")).toBe("");
   });
 
   it("sends a pi text as it is; only the composer moves a skill", async () => {
     const { app, posts, snapshot } = harness();
     snapshot({ provider: "pi" });
-    app.openChat("chat");
+    app.navigation.openChat("chat");
     await settle();
-    await app.send("chat", "fix /skill:plan now");
+    await app.composing.send("chat", "fix /skill:plan now");
     expect(posts).toEqual([{ path: "/api/chat/send", body: { session: "chat", agent: "chair", text: "fix /skill:plan now" } }]);
   });
 
   it("does not send while the chair asks a question", async () => {
     const { app, posts, snapshot } = harness();
     snapshot({ state: "blocked", prompt: waitingPrompt });
-    app.openChat("chat");
+    app.navigation.openChat("chat");
     await settle();
-    await app.send("chat", "yes please");
+    await app.composing.send("chat", "yes please");
     expect(posts).toEqual([]);
   });
 
   it("interrupts, and answers with the prompt id and the zero-based choice", async () => {
     const { app, posts, snapshot } = harness();
     snapshot({ state: "blocked", prompt: waitingPrompt });
-    app.openChat("chat");
+    app.navigation.openChat("chat");
     await settle();
-    await app.interrupt("chat");
-    await app.answer("chat", waitingPrompt, 1);
-    await app.answer("chat", waitingPrompt, 0);
+    await app.composing.interrupt("chat");
+    await app.composing.answer("chat", waitingPrompt, 1);
+    await app.composing.answer("chat", waitingPrompt, 0);
     expect(posts).toEqual([
       { path: "/api/chat/interrupt", body: { session: "chat", agent: "chair" } },
       { path: "/api/chat/answer", body: { session: "chat", agent: "chair", prompt_id: "prompt-hash", choice: 1 } },
     ]);
-    expect(app.view.composer!.state.answering).toEqual({ prompt: "prompt-hash", choice: 1 });
+    expect(app.state.chair.composer!.state.answering).toEqual({ prompt: "prompt-hash", choice: 1 });
   });
 
   it("shows a Codex send only when the log has it, because Codex shows no queue that swarm reads", async () => {
     const { app, snapshot } = harness();
     snapshot();
-    (app as unknown as { applySnapshot(s: Snapshot): void }).applySnapshot({
+    app.streaming.applySnapshot({
       version: 2,
       sessions: [session({ chair_provider: "codex" })],
       agents: { chat: [chair({ state: "working" })] },
     });
-    app.openChat("chat");
+    app.navigation.openChat("chat");
     await settle();
-    await app.send("chat", "also check the docs");
-    expect(app.view.lines.map((l) => [l.row.kind, l.row.text])).toEqual([["user", "hello"]]);
+    await app.composing.send("chat", "also check the docs");
+    expect(app.state.chair.lines.map((l) => [l.row.kind, l.row.text])).toEqual([["user", "hello"]]);
   });
 
   it("shows pi's queue as its screen lists it, and nothing once the screen lists none", async () => {
     const { app, snapshot } = harness();
     const pi = (agent: Partial<Agent>) =>
-      (app as unknown as { applySnapshot(s: Snapshot): void }).applySnapshot({
+      app.streaming.applySnapshot({
         version: 2,
         sessions: [session({ chair_provider: "pi" })],
         agents: { chat: [chair(agent)] },
@@ -235,38 +235,38 @@ describe("chat actions", () => {
     snapshot();
     // The incident: /compact runs, and pi holds the note typed during it.
     pi({ state: "working" });
-    app.openChat("chat");
+    app.navigation.openChat("chat");
     await settle();
-    await app.send("chat", "/compact");
-    await app.send("chat", "note typed during compaction");
-    const lines = () => app.view.lines.map((l) => [l.row.kind, l.row.text, l.row.detail]);
+    await app.composing.send("chat", "/compact");
+    await app.composing.send("chat", "note typed during compaction");
+    const lines = () => app.state.chair.lines.map((l) => [l.row.kind, l.row.text, l.row.detail]);
     expect(lines()).toEqual([["user", "hello", undefined]]);
     pi({ state: "working", queue: [{ mode: "steering", text: "note typed during compaction", id: "queue-0", detail: "Steering", images: [] }] });
-    app.openChat("chat");
+    app.navigation.openChat("chat");
     expect(lines()).toEqual([
       ["user", "hello", undefined],
       ["queued", "note typed during compaction", "Steering"],
     ]);
-    expect(app.view.composer!.queued).toBe(1);
+    expect(app.state.chair.composer!.queued).toBe(1);
     // pi took the note straight after the compaction, with no idle pane between.
     pi({ state: "working", queue: [] });
-    app.openChat("chat");
+    app.navigation.openChat("chat");
     expect(lines()).toEqual([["user", "hello", undefined]]);
-    expect(app.view.composer!.queued).toBe(0);
+    expect(app.state.chair.composer!.queued).toBe(0);
   });
 
   it("keeps Claude's /compact out of the transcript until Claude logs it", async () => {
     const { app, snapshot } = harness();
     snapshot();
-    (app as unknown as { applySnapshot(s: Snapshot): void }).applySnapshot({
+    app.streaming.applySnapshot({
       version: 2,
       sessions: [session({ chair_provider: "claude" })],
       agents: { chat: [chair({ state: "working" })] },
     });
-    app.openChat("chat");
+    app.navigation.openChat("chat");
     await settle();
-    await app.send("chat", "/compact");
-    expect(app.view.lines.map((l) => [l.row.kind, l.row.text])).toEqual([["user", "hello"]]);
+    await app.composing.send("chat", "/compact");
+    expect(app.state.chair.lines.map((l) => [l.row.kind, l.row.text])).toEqual([["user", "hello"]]);
   });
 });
 
@@ -274,19 +274,18 @@ describe("usage from the rows stream", () => {
   it("takes a frame's usage, keeps it when a frame has none, and clears it on null", async () => {
     const api = { rows: async (): Promise<RowPage> => ({ page: { start_offset: 0, end_offset: 10 }, rows: [user("hello", "hello", 1)], usage: null }) } as unknown as Api;
     const app = new App(api);
-    const inner = app as unknown as { applySnapshot(s: Snapshot): void; pending: Map<string, RowFrame[]>; flush(): void };
-    inner.applySnapshot({ version: 1, sessions: [session()], agents: { chat: [chair()] } });
-    app.openChat("chat");
+    app.streaming.applySnapshot({ version: 1, sessions: [session()], agents: { chat: [chair()] } });
+    app.navigation.openChat("chat");
     await settle();
     const frame = (extra: Partial<RowFrame>) => {
-      inner.pending.set("chat:chair", [{ key: "chat:chair", end_offset: 20, ...extra }]);
-      inner.flush();
+      app.pending.set("chat:chair", [{ key: "chat:chair", end_offset: 20, ...extra }]);
+      app.streaming.flush();
     };
     frame({ usage: { context: { context_tokens: 41_200 }, remaining_percent: 20 } });
-    expect(usageLabel(app.view.composer!.usage)).toBe("Context 20% left");
+    expect(usageLabel(app.state.chair.composer!.usage)).toBe("Context 20% left");
     frame({ upsert: [user("more", "more", 15)] });
-    expect(usageLabel(app.view.composer!.usage)).toBe("Context 20% left");
+    expect(usageLabel(app.state.chair.composer!.usage)).toBe("Context 20% left");
     frame({ usage: null });
-    expect(usageLabel(app.view.composer!.usage)).toBe("Context");
+    expect(usageLabel(app.state.chair.composer!.usage)).toBe("Context");
   });
 });

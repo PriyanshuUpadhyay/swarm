@@ -1,6 +1,7 @@
 // The state of a text box's `/`, `$` and `@` menu, shared by the chat's box and the new chat
 // composer (ADR 0155). Each box renders `SlashMenu` with it and inserts the picked row itself.
 
+import { message } from "../core/app-types";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { matches, menuAt, moved, offered, showsEmpty, type CommandList, type MenuRow } from "../core/slash";
 
@@ -66,7 +67,7 @@ export function useSlashMenu({ text, provider, disabled, source, commands, files
     const set = menuKey.startsWith("@") ? setFileList : setList;
     (menuKey.startsWith("@") ? read.current.files() : read.current.commands()).then(
       (next) => live && set(next),
-      (err: unknown) => live && set((old) => ({ commands: old?.commands ?? [], note: err instanceof Error ? err.message : String(err) })),
+      (err: unknown) => live && set((old) => ({ commands: old?.commands ?? [], note: message(err) })),
     );
     return () => {
       live = false;

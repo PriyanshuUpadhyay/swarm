@@ -4,40 +4,36 @@
 // CSS default; "system" follows prefers-color-scheme) and "swarm" for the fonts (the design faces). This browser keeps a copy so the first paint is right.
 // Zoom is not here: Swarm.app owns it (View › Zoom In), and a browser tab uses the browser's zoom.
 
+import { readStore, writeStore } from "../core/app-types";
 import { useSyncExternalStore } from "react";
+import { THEME, FONT_SANS, FONT_MONO, type Theme, type FontSans, type FontMono } from "../core/nav";
+import { createStore } from "../core/store";
 import type { App } from "../core/app";
-import { store } from "./store";
 
 type Key = "theme" | "fontSans" | "fontMono";
 
 function ownerChoice<T extends string>(key: Key, values: readonly T[], fallback: T) {
   const storeKey = `swarm.${key}`;
   const known = (v: unknown): v is T => values.includes(v as T);
-  const saved = store.getItem(storeKey);
-  let current = known(saved) ? saved : fallback;
-  const listeners = new Set<() => void>();
+  const saved = readStore(storeKey);
+  const choice = createStore(known(saved) ? saved : fallback);
 
-  const apply = () => {
+  const apply = (value = choice.state) => {
     const root = document.documentElement;
-    if (current === fallback) delete root.dataset[key];
-    else root.dataset[key] = current;
+    if (value === fallback) delete root.dataset[key];
+    else root.dataset[key] = value;
   };
   const set = (value: T) => {
-    current = value;
-    store.setItem(storeKey, value);
-    apply();
-    for (const fn of listeners) fn();
-  };
-  const subscribe = (fn: () => void) => {
-    listeners.add(fn);
-    return () => listeners.delete(fn);
+    writeStore(storeKey, value);
+    apply(value);
+    choice.set(value);
   };
 
   return {
     apply,
     /** Shows the choice now and saves it as the owner's; a refused write puts the old one back. */
     choose(app: App, value: T) {
-      const before = current;
+      const before = choice.state;
       set(value);
       void app.settings.setPref(key, value).then((ok) => ok || set(before));
     },
@@ -47,26 +43,19 @@ function ownerChoice<T extends string>(key: Key, values: readonly T[], fallback:
     follow(app: App) {
       let seen: T | undefined;
       const off = app.subscribe(() => {
-        const tree = app.view.tree;
+        const tree = app.state.tree;
         if (!tree) return;
         const saved = tree.prefs?.[key];
         const value = known(saved) ? saved : fallback;
         if (value === seen) return;
         seen = value;
-        if (value !== current) set(value);
+        if (value !== choice.state) set(value);
       });
-      return () => void off();
+      return off;
     },
-    useChoice: () => useSyncExternalStore(subscribe, () => current),
+    useChoice: () => useSyncExternalStore(choice.subscribe, () => choice.state),
   };
 }
-
-const THEME = ["system", "light", "dark"] as const;
-export type Theme = (typeof THEME)[number];
-const FONT_SANS = ["swarm", "system", "helvetica", "avenir"] as const;
-const FONT_MONO = ["swarm", "system", "menlo", "monaco"] as const;
-export type FontSans = (typeof FONT_SANS)[number];
-export type FontMono = (typeof FONT_MONO)[number];
 
 const theme = ownerChoice<Theme>("theme", THEME, "system");
 export const fontSans = ownerChoice<FontSans>("fontSans", FONT_SANS, "swarm");
