@@ -50,6 +50,14 @@ def test_seed_searches_skip_the_frame_and_an_unused_step():
             ("03-extra", "web", "r", ["deep-search"], "w", "none", False)]
     plan_rules.check_layout(text, rows, {"01-frame": [], "02-web": ["01-frame"], "03-extra": ["02-web"]})
 
+
+def test_page_check_takes_a_loose_heading_and_an_html_picture():
+    """A `## The work, drawn` heading with trailing space, and an html picture with many words, pass the page check."""
+    import plan_rules
+    html = "```html\n" + "".join(f"<p>step{i} (x)</p>\n" for i in range(8)) + "```"
+    plan_rules.check_page("## What changes\n\nBefore: a.\n\n## The work, drawn \r\n\n" + html + "\n")
+
+
 if __name__ == "__main__":
     for name, test in list(globals().items()):
         if name.startswith("test_"):
