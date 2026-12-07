@@ -48,7 +48,8 @@ fn seen(sandboxed: libc::c_int, marker: libc::c_int, run: libc::c_int) -> Seen {
     }
 }
 
-/// Stop every process of one run's agent box: each process of this user in a sandbox that may
+/// Stop every process of one run's agent box: each process of this user (the agent user, when
+/// the agent side runs it) in a sandbox that may
 /// read the run's box marker (runfile::box_marker) but not the run folder. A process that the
 /// agent starts can leave its process group (setsid) and change every folder that the agent may
 /// write, but not its sandbox, so this finds what a group stop misses, also after its parent
@@ -87,8 +88,12 @@ pub fn stop_boxed(run: &Path) -> io::Result<()> {
         let found: Vec<(i32, Seen)> = all_pids()?
             .into_iter()
             .filter(|&pid| pid != own)
-            .filter(|&pid| match process(pid) {
-                Ok(info) => info.is_some_and(|info| info.uid == uid),
+            // The short record, which every user may read, so a process of another user, such
+            // as the owner's or root's when this runs as the agent user, is never a candidate.
+            .filter(|&pid| match short_record(pid) {
+                Ok(info) => {
+                    info.is_some_and(|info| info.pbsi_uid == uid && info.pbsi_status != libc::SZOMB)
+                }
                 Err(_) => true,
             })
             .map(|pid| (pid, boxed(pid)))

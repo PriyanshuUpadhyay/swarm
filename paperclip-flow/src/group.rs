@@ -38,9 +38,6 @@ impl GroupMembers {
 
 struct Process {
     pgid: i32,
-    /// Only the macOS box sweep reads it.
-    #[cfg(target_os = "macos")]
-    uid: u32,
     start_unix_secs: u64,
     start_marker: u64,
 }
@@ -383,10 +380,12 @@ fn process(pid: i32) -> io::Result<Option<Process>> {
 
     if written != size {
         let error = io::Error::last_os_error();
-        return if error.raw_os_error() == Some(libc::ESRCH) {
-            Ok(None)
-        } else {
-            Err(error)
+        return match error.raw_os_error() {
+            Some(libc::ESRCH) => Ok(None),
+            // Another user's process, such as sudo or the agent user's (Phase 1c): only the short
+            // record and the kernel's process list are open to every user.
+            Some(libc::EPERM) => foreign_process(pid),
+            _ => Err(error),
         };
     }
 
@@ -397,10 +396,115 @@ fn process(pid: i32) -> io::Result<Option<Process>> {
     }
     Ok(Some(Process {
         pgid: info.pbi_pgid as i32,
-        uid: info.pbi_uid,
         start_unix_secs: info.pbi_start_tvsec,
         start_marker: info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec,
     }))
+}
+
+/// sys/proc_info.h `struct proc_bsdshortinfo`. The swarm crate's lock pins a libc that does not
+/// declare it, so it is declared here.
+#[cfg(target_os = "macos")]
+#[repr(C)]
+pub(crate) struct ShortRecord {
+    pub(crate) pbsi_pid: u32,
+    pub(crate) pbsi_ppid: u32,
+    pub(crate) pbsi_pgid: u32,
+    pub(crate) pbsi_status: u32,
+    pbsi_comm: [libc::c_char; 16],
+    pbsi_flags: u32,
+    pub(crate) pbsi_uid: libc::uid_t,
+    pbsi_gid: libc::gid_t,
+    pbsi_ruid: libc::uid_t,
+    pbsi_rgid: libc::gid_t,
+    pbsi_svuid: libc::uid_t,
+    pbsi_svgid: libc::gid_t,
+    pbsi_rfu: u32,
+}
+
+/// sys/proc_info.h: the short record, which every user may read.
+#[cfg(target_os = "macos")]
+const PROC_PIDT_SHORTBSDINFO: libc::c_int = 13;
+
+/// The short record of `pid`, which every user may read.
+#[cfg(target_os = "macos")]
+pub(crate) fn short_record(pid: i32) -> io::Result<Option<ShortRecord>> {
+    let mut info = std::mem::MaybeUninit::<ShortRecord>::uninit();
+    let size = std::mem::size_of::<ShortRecord>() as i32;
+    // SAFETY: the kernel receives a writable buffer of the declared flavor's exact size.
+    let written = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            PROC_PIDT_SHORTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if written != size {
+        let error = io::Error::last_os_error();
+        return if error.raw_os_error() == Some(libc::ESRCH) {
+            Ok(None)
+        } else {
+            Err(error)
+        };
+    }
+    // SAFETY: proc_pidinfo returned the full size of the selected structure.
+    Ok(Some(unsafe { info.assume_init() }))
+}
+
+/// The identity of another user's process: its group and state from the short record, and
+/// its start time from the kernel's process list (`sysctl kern.proc.pid`), which `ps` reads for
+/// every process too.
+#[cfg(target_os = "macos")]
+fn foreign_process(pid: i32) -> io::Result<Option<Process>> {
+    let Some(short) = short_record(pid)? else {
+        return Ok(None);
+    };
+    if short.pbsi_status == libc::SZOMB {
+        return Ok(None);
+    }
+    let Some((secs, micros)) = sysctl_start(pid)? else {
+        return Ok(None);
+    };
+    Ok(Some(Process {
+        pgid: short.pbsi_pgid as i32,
+        start_unix_secs: secs,
+        start_marker: secs * 1_000_000 + micros,
+    }))
+}
+
+/// The start time of `pid` from its `kinfo_proc`. libc does not declare the struct; its first
+/// field, `kp_proc.p_un`, holds `p_starttime`, a `timeval`, so only that offset is read.
+#[cfg(target_os = "macos")]
+fn sysctl_start(pid: i32) -> io::Result<Option<(u64, u64)>> {
+    // sys/sysctl.h: sizeof(struct kinfo_proc) is 648 on arm64 and x86_64.
+    let mut buffer = [0_u64; 81];
+    let mut size = std::mem::size_of_val(&buffer);
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid];
+    // SAFETY: mib has its declared length, and the buffer has the size that `size` names.
+    let result = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            mib.len() as u32,
+            buffer.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if result != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if size == 0 {
+        return Ok(None);
+    }
+    if size < std::mem::size_of::<libc::timeval>() {
+        return Err(io::Error::other("could not read process start"));
+    }
+    // timeval on Darwin: tv_sec (i64), then tv_usec (i32).
+    let secs = buffer[0];
+    let micros = u64::from(buffer[1] as u32);
+    Ok(Some((secs, micros)))
 }
 
 #[cfg(target_os = "macos")]
@@ -517,4 +621,21 @@ fn candidate_pids(pgid: i32) -> io::Result<Vec<i32>> {
     }
 
     Ok(pids)
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn another_users_record_gives_the_same_identity_as_the_full_record() {
+        // SAFETY: getpid has no arguments and changes nothing.
+        let pid = unsafe { libc::getpid() };
+        let full = process(pid).unwrap().unwrap();
+        let short = foreign_process(pid).unwrap().unwrap();
+        assert_eq!(
+            (short.pgid, short.start_marker),
+            (full.pgid, full.start_marker)
+        );
+    }
 }
