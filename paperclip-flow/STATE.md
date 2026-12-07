@@ -43,13 +43,15 @@ kinds, files and routes, and change only the rules that the decision names.
 | File | Writers | Readers | Track |
 |---|---|---|---|
 | `config.json` | the owner by hand, or serve setup under `config.lock` | wrapper, kill switch, page, flow-proxy, `flow-watchdog paperclip-auth`, serve setup | A, E, F, Phase 3 |
+| `setup.lock` | serve setup, held across one whole setup action; a second action gets 503 | none | Phase 3 |
 | `config.lock` | serve setup, the one writer of `config.json` and `receiver.json` in swarm ([`state/page-api.md`](state/page-api.md), Setup) | none | Phase 3 |
 | `runs/<run_id>.json` | wrapper, watchdog (under `runs/<run_id>.lock`) | wrapper, watchdog, receiver, page, flow-proxy | A |
 | `runs/<run_id>.json.settled` | wrapper or watchdog, the first to claim the run | receiver, page, flow-proxy | A |
 | `runs/<run_id>.json.invalid` | watchdog (stage-0 Change 13, no change) | none | A |
 | `runs/<run_id>.issues` | flow-proxy ([`state/proxy.md`](state/proxy.md)) | flow-proxy | Phase 2 |
 | `needs-you.json` (+ `needs-you.lock`) | wrapper, watchdog, receiver, serve | page | shared code |
-| `push-answers/<run_id>.json` | `flow-watchdog approve-push` and `refuse-push`; serve writes the first claim ([`state/push.md`](state/push.md), Push answer) | page, serve | Phase 3 |
+| `push-answers/<run_id>.json` | `flow-watchdog approve-push` and `refuse-push`; serve writes the first claim, and `failed` when its flow-watchdog ends before it takes the claim over ([`state/push.md`](state/push.md), Push answer) | page, serve | Phase 3 |
+| `push-answers.lock` | serve and flow-watchdog, around each read and write of a push answer | none | Phase 3 |
 | `restarts/<run_id>.json` | Start again (serve) ([`state/owner-actions.md`](state/owner-actions.md)) | Start again | Phase 3 |
 | `stopped.json` | kill switch (Stop writes it, Turn on removes it) | wrapper, receiver, kill switch, page | A, C, E |
 | `stop-claims/<run_id>.json` | kill switch | wrapper, watchdog | A, E |

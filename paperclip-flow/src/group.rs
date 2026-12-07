@@ -95,6 +95,25 @@ pub fn wait(pid: i32, deadline: Instant) -> io::Result<Option<ExitStatus>> {
     }
 }
 
+/// Wait for `child` until `deadline`; at the deadline it is killed and reaped, and the error is
+/// `TimedOut`.
+pub(crate) fn wait_child(child: &mut Child, deadline: Instant) -> io::Result<ExitStatus> {
+    loop {
+        let checked = child
+            .try_wait()
+            .and_then(|status| Ok((status, time_left(deadline)?)));
+        match checked {
+            Ok((Some(status), _)) => return Ok(status),
+            Ok((None, remaining)) => thread::sleep(remaining.min(OUTPUT_POLL)),
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
+            }
+        }
+    }
+}
+
 /// Returns the exit status without reaping; the reserved PID cannot be recycled.
 pub fn child_status(pid: i32) -> io::Result<Option<ExitStatus>> {
     loop {

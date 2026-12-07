@@ -4,7 +4,7 @@
 use super::*;
 
 /// `gh repo fork`, which the owner's approval runs.
-const FORK_TIMEOUT: Duration = Duration::from_secs(60);
+const FORK_TIMEOUT: Duration = paperclip_flow::push_answer::FORK_LIMIT;
 
 /// The owner's approval of a push that flow-wrap held back: a CI change, a work folder that had
 /// no remote, or a remote that the owner's GitHub login could not push to. The same fixed push,

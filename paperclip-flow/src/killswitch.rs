@@ -194,15 +194,8 @@ enum CompanyAccess {
 }
 
 fn company(state: &Path, deadline: Instant) -> io::Result<CompanyAccess> {
-    let config = match Config::read(state) {
-        Ok(config) => config,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok(CompanyAccess::NotConfigured);
-        }
-        Err(error) => return Err(error),
-    };
-
-    let (Some(url), Some(id)) = (config.paperclip_api_url, config.company_id) else {
+    // The pause needs only the address and the company, also before setup saves `project_id`.
+    let Some((url, id)) = Config::read_company(state)? else {
         return Ok(CompanyAccess::NotConfigured);
     };
     let path = format!("/api/companies/{}", path_id(&id)?);

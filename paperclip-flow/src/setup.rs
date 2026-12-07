@@ -9,7 +9,8 @@ mod clone;
 mod rows;
 mod write;
 
-pub use actions::{CompanyForm, LinearForm, SlackForm, Step, act};
+pub use actions::{CompanyForm, LimitsForm, LinearForm, SlackForm, Step, act};
+pub use clone::owner_repo;
 pub use rows::read;
 pub use write::{write_fields, write_receiver};
 
@@ -18,7 +19,7 @@ pub(crate) use clone::{clone_origin, repo_name};
 use crate::{
     keychain,
     paperclip::{Client, DeploymentMode},
-    read_json,
+    read_object,
 };
 use serde_json::{Map, Value, json};
 use std::{
@@ -29,17 +30,38 @@ use std::{
     time::Instant,
 };
 
+/// The Keychain items of flow-receiver's secrets; the receiver reads the same names.
 pub const TRIGGER_BEARER: &str = "swarm-flow-trigger-bearer";
 pub const SLACK_TOKEN: &str = "swarm-flow-slack-app-token";
 pub const LINEAR_SECRET: &str = "swarm-flow-linear-secret";
+
 const JOB_PREFIX: &str = "io.github.priyanshuupadhyay.swarm.";
+/// The jobs that `scripts/launchd.sh` installs; a test compares the two lists.
 const JOBS: [&str; 3] = ["flow-receiver", "flow-watchdog", "flow-proxy"];
 const RECEIVER_JOB: &str = "flow-receiver";
+
+/// The `step` names of `POST /api/flow/setup`; serve's request tags are the same (a serve test),
+/// and a row offers only these or the `jobs` guide.
+pub const POST_STEPS: [&str; 10] = [
+    "paperclip",
+    "company",
+    "routine",
+    "proxy",
+    "keys",
+    "limits",
+    "slack",
+    "linear",
+    "edge",
+    "tunnel",
+];
+const GUIDE_STEP: &str = "jobs";
+/// Held across one whole action, so two requests cannot both make a company or a routine.
+const SETUP_LOCK: &str = "setup.lock";
+
 pub const AGENT_NAME: &str = "Flow agent";
 pub const ROUTINE_TITLE: &str = "Flow wake";
 /// flow-wrap's time limit for the agent that the routine row makes.
 pub const TIME_LIMIT_SECS: u64 = 1800;
-pub const DEFAULT_AGENT_API_URL: &str = "http://127.0.0.1:39020";
 
 #[derive(Debug)]
 pub enum SetupError {
@@ -49,7 +71,9 @@ pub enum SetupError {
     Conflict(String),
     /// A Paperclip call failed; the message names the step (502).
     Paperclip(String),
-    /// `config.lock` was not free in 10 s (503).
+    /// A program on this Mac failed, such as `expose` or Keychain (500).
+    Local(String),
+    /// Another setup action runs, or `config.lock` was not free in 10 s (503).
     Busy,
     State(io::Error),
 }
@@ -57,9 +81,10 @@ pub enum SetupError {
 impl std::fmt::Display for SetupError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Invalid(message) | Self::Conflict(message) | Self::Paperclip(message) => {
-                f.write_str(message)
-            }
+            Self::Invalid(message)
+            | Self::Conflict(message)
+            | Self::Paperclip(message)
+            | Self::Local(message) => f.write_str(message),
             Self::Busy => f.write_str("Flow setup is busy; try again"),
             Self::State(error) => error.fmt(f),
         }
@@ -161,6 +186,7 @@ impl Row {
     }
 
     fn act(mut self, step: &'static str, label: &'static str) -> Self {
+        debug_assert!(POST_STEPS.contains(&step) || step == GUIDE_STEP, "{step}");
         self.action = Some((step, label));
         self
     }
@@ -174,12 +200,15 @@ impl Row {
     }
 }
 
+/// A JSON object file; a missing file is empty.
 fn object(path: &Path) -> io::Result<Map<String, Value>> {
-    match read_json(path) {
-        Ok(Value::Object(fields)) => Ok(fields),
-        Ok(_) => Err(crate::invalid("not a JSON object")),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Map::new()),
-        Err(error) => Err(error),
+    Ok(read_object(path, "not a JSON object")?.unwrap_or_default())
+}
+
+fn lock_error(error: io::Error) -> SetupError {
+    match error.kind() {
+        io::ErrorKind::TimedOut => SetupError::Busy,
+        _ => SetupError::State(error),
     }
 }
 
@@ -207,23 +236,25 @@ fn client_for(
     Client::new(url, key.as_deref(), None).map(Some)
 }
 
-fn job_label(job: &str) -> String {
-    format!("{JOB_PREFIX}{job}")
+/// The launchd target of a Flow job in the owner's GUI session, `gui/<uid>/<label>`.
+fn job_target(job: &str) -> String {
+    // SAFETY: getuid has no preconditions and cannot fail.
+    let uid = unsafe { libc::getuid() };
+    format!("gui/{uid}/{JOB_PREFIX}{job}")
 }
 
 /// `launchctl kickstart -k` of flow-receiver, which reads its settings and secrets only at start
 /// (Decision 4 A). The answer is a notice for the page.
 pub(crate) fn restart_receiver(env: &Env, deadline: Instant) -> String {
-    let uid = unsafe { libc::getuid() };
     let status = crate::group::output_until(
         Command::new(&env.launchctl)
-            .args(["kickstart", "-k"])
-            .arg(format!("gui/{uid}/{}", job_label(RECEIVER_JOB)))
+            .args(["kickstart", "-k", &job_target(RECEIVER_JOB)])
             .stdin(Stdio::null())
             .stderr(Stdio::null()),
         deadline,
         64 * 1024,
     );
+
     match status {
         Ok((status, _)) if status.success() => "flow-receiver restarted".into(),
         _ => "Could not restart flow-receiver; it reads the change at its next start".into(),
@@ -233,5 +264,19 @@ pub(crate) fn restart_receiver(env: &Env, deadline: Instant) -> String {
 impl Checks {
     fn save_edge(&self, check: EdgeCheck) {
         *self.edge.lock().unwrap_or_else(|e| e.into_inner()) = Some(check);
+    }
+
+    fn edge(&self) -> Option<EdgeCheck> {
+        self.edge.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_jobs_row_reads_the_jobs_that_launchd_sh_installs() {
+        let script = include_str!("../scripts/launchd.sh");
+        let line = format!("for job in {}; do", super::JOBS.join(" "));
+        assert!(script.lines().any(|text| text == line), "{line}");
     }
 }

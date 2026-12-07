@@ -4,7 +4,7 @@ mod common;
 #[path = "paperclip_auth/fake.rs"]
 mod fake;
 
-use common::TempDir;
+use common::{ScratchKeychain, TempDir, security};
 use fake::{COMPANY, LOCAL_BOARD, Shared, fake_paperclip, key};
 use paperclip_flow::{
     paperclip::READ_KEY as READ_ITEM,
@@ -14,7 +14,6 @@ use paperclip_flow::{
 };
 use std::{
     fs,
-    path::{Path, PathBuf},
     process::{Command, Output},
 };
 
@@ -22,42 +21,6 @@ const WATCHDOG: &str = env!("CARGO_BIN_EXE_flow-watchdog");
 /// The fake's user numbers: 0 is `local-board`, then the accounts in the order they sign up.
 const ADMIN: usize = 1;
 const READER: usize = 2;
-
-/// A scratch keychain file; `security create-keychain` does not add it to the search list.
-struct ScratchKeychain(PathBuf);
-
-impl ScratchKeychain {
-    fn new(dir: &Path) -> Self {
-        let path = dir.join("scratch.keychain-db");
-        let made = security(&["create-keychain", "-p", "scratch-only"], &path);
-        assert!(made.status.success(), "{made:?}");
-        Self(path)
-    }
-
-    fn read(&self, service: &str) -> Option<String> {
-        let output = security(&["find-generic-password", "-s", service, "-w"], &self.0);
-        output.status.success().then(|| {
-            String::from_utf8(output.stdout)
-                .unwrap()
-                .trim_end()
-                .to_owned()
-        })
-    }
-}
-
-impl Drop for ScratchKeychain {
-    fn drop(&mut self) {
-        security(&["delete-keychain"], &self.0);
-    }
-}
-
-fn security(args: &[&str], keychain: &Path) -> Output {
-    Command::new("/usr/bin/security")
-        .args(args)
-        .arg(keychain)
-        .output()
-        .unwrap()
-}
 
 struct Setup {
     dir: TempDir,

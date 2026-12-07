@@ -35,11 +35,15 @@ Part of the Flow state contract. [`../STATE.md`](../STATE.md) owns the rules for
   leaves the flow stopped.
 - `ask_first_deadline_secs` (optional, a whole number from 60 to 86400, default 1800) is how
   long an ask-first request may wait for the owner; flow-watchdog then declines it (Decision 6 A).
-  Another value is invalid configuration that names the key.
+  Only the ask-first sweep reads it: another value fails the sweep with an error that names the
+  key, and every other reader works. The setup panel's Limits row writes it and
+  `tree_task_limit`.
 - **Setup in progress.** A file that is a JSON object with no `project_id` key is setup in
   progress: the setup panel writes it one row at a time, and its company step adds `project_id`.
-  Every reader treats it as a missing file (Flow is not set up), so the page shows the setup
-  panel, Stop sends no pause, and a start settles `not_started` with kind `no_project`.
+  Every reader that needs the project treats it as a missing file (Flow is not set up), so the
+  page shows the setup panel and a start settles `not_started` with kind `no_project`. Stop's
+  pause needs only `paperclip_api_url` and `company_id` (`Config::read_company`), so it pauses a
+  company that such a file names.
 - `paperclip_web_url` is for display only. No component calls it. `paperclip_api_url` is the one
   that serve, the kill switch, `flow-proxy` and `paperclip-auth` call.
 - A later stage adds the daily cap (3a).

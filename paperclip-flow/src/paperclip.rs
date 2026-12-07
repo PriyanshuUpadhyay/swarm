@@ -490,12 +490,20 @@ pub fn path_id(id: &str) -> io::Result<&str> {
 
 /// `loopback_origin` with an explicit, non-zero port: `http://IP:PORT` or `http://localhost:PORT`.
 /// flow-proxy needs it, because it must not take port 80 for a missing port.
-#[cfg(feature = "receiver")]
 pub(crate) fn explicit_loopback_origin(url: &str) -> Option<SocketAddr> {
     let authority = http_authority(url)?;
     let explicit_port =
         authority.parse::<SocketAddr>().is_ok() || authority.starts_with("localhost:");
     loopback_address(authority).filter(|address| explicit_port && address.port() != 0)
+}
+
+/// flow-proxy's listen address and the agent's `Host` of `agent_api_url`. The listener binds an
+/// IP, so the field must be `http://IP:PORT`, and the agent's Host is exactly this IP and port.
+/// The setup panel's writer checks the field with this rule too.
+pub(crate) fn listen_origin(url: &str) -> Option<(SocketAddr, String)> {
+    let authority =
+        http_authority(url).filter(|authority| authority.parse::<SocketAddr>().is_ok())?;
+    Some((explicit_loopback_origin(url)?, authority.to_owned()))
 }
 
 /// The authority of a plain `http://` origin, with no trailing `/`.

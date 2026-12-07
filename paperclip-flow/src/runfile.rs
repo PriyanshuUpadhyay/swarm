@@ -6,18 +6,21 @@ use std::{
     collections::HashSet,
     fs, io,
     path::{Path, PathBuf},
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    time::Instant,
 };
 
 mod config;
 mod home;
+mod time;
 mod tree;
 #[cfg(feature = "receiver")]
 pub(crate) use config::invalid_config;
-pub use config::{Config, InvalidConfig};
+pub use config::{ASK_FIRST_DEADLINE_SECS, Config, DEFAULT_ASK_FIRST_DEADLINE_SECS, InvalidConfig};
 pub use home::{
     agent_home, box_marker, home, home_copy, home_is_held, homes, make_home, new_file, remove_home,
 };
+pub(crate) use time::iso_unix_secs;
+pub use time::unix_secs;
 pub use tree::{lock_tree, tree_run_issues};
 
 const ACTIVE_EXTENSION: &str = "json";
@@ -73,13 +76,6 @@ pub struct RunFile {
     pub deadline_unix_secs: u64,
     pub wrapper_start_marker: Option<u64>,
     pub group_members: Vec<Member>,
-}
-
-pub fn unix_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
 }
 
 pub fn write_watchdog_check(state: &Path, tick_secs: u64) -> io::Result<()> {

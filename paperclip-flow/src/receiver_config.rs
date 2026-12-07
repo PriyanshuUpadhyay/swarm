@@ -1,6 +1,6 @@
 #[cfg(feature = "receiver")]
 use crate::paperclip;
-use crate::{invalid, read_json};
+use crate::{invalid, paperclip::path_id, read_object};
 #[cfg(feature = "receiver")]
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -40,13 +40,37 @@ impl TriggerSettings {
     }
 }
 
+/// The receiver's rule for the `slack` value: path-safe IDs and at least one channel. The setup
+/// panel's writer checks a value with it before it saves one.
+pub(crate) fn slack_valid(slack: &Value) -> bool {
+    let channels = slack["channel_ids"].as_array();
+    id(&slack["workspace_id"]) && channels.is_some_and(|ids| !ids.is_empty() && ids.iter().all(id))
+}
+
+/// The receiver's rule for the `linear` value: path-safe IDs, and no state that is both closed
+/// and canceled. `public_host` is the setup panel's own field; its writer checks it.
+pub(crate) fn linear_valid(linear: &Value) -> bool {
+    let ids = |key: &str| linear[key].as_array().filter(|ids| ids.iter().all(id));
+    let (Some(closed), Some(canceled)) = (ids("closed_state_ids"), ids("canceled_state_ids"))
+    else {
+        return false;
+    };
+
+    id(&linear["organization_id"])
+        && id(&linear["team_id"])
+        && id(&linear["trigger_label_id"])
+        && !closed.iter().any(|state| canceled.contains(state))
+}
+
+fn id(value: &Value) -> bool {
+    value.as_str().is_some_and(|id| path_id(id).is_ok())
+}
+
 fn read_fields(state: &Path) -> io::Result<Option<Map<String, Value>>> {
-    match read_json(&state.join("receiver.json")) {
-        Ok(Value::Object(fields)) => Ok(Some(fields)),
-        Ok(_) => Err(invalid("invalid receiver configuration")),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
-    }
+    read_object(
+        &state.join("receiver.json"),
+        "invalid receiver configuration",
+    )
 }
 
 #[cfg(feature = "receiver")]
@@ -117,6 +141,11 @@ impl Config {
             return Ok(None);
         };
         let trigger = TriggerSettings::take(&mut fields)?;
+        if !fields.get("slack").is_none_or(slack_valid)
+            || !fields.get("linear").is_none_or(linear_valid)
+        {
+            return Err(invalid("invalid receiver configuration"));
+        }
 
         let Sources {
             listen,
@@ -131,30 +160,10 @@ impl Config {
             slack,
         };
 
-        let is_id = |id: &str| paperclip::path_id(id).is_ok();
-        let invalid_linear = config.linear.as_ref().is_some_and(|linear| {
-            !is_id(&linear.organization_id)
-                || !is_id(&linear.team_id)
-                || !is_id(&linear.trigger_label_id)
-                || linear
-                    .closed_state_ids
-                    .iter()
-                    .any(|id| !is_id(id) || linear.canceled_state_ids.contains(id))
-                || linear.canceled_state_ids.iter().any(|id| !is_id(id))
-        });
-
-        let invalid_slack = config.slack.as_ref().is_some_and(|slack| {
-            !is_id(&slack.workspace_id)
-                || slack.channel_ids.is_empty()
-                || slack.channel_ids.iter().any(|id| !is_id(id))
-        });
-
         if !config.listen.ip().is_loopback()
             || config.listen.port() == 0
-            || !is_id(&config.trigger.routine_trigger_id)
+            || path_id(&config.trigger.routine_trigger_id).is_err()
             || paperclip::Client::new(&config.trigger.paperclip_api_url, None, None).is_err()
-            || invalid_linear
-            || invalid_slack
         {
             return Err(invalid("invalid receiver configuration"));
         }

@@ -1,12 +1,12 @@
 //! The setup panel's one writer of `config.json` and `receiver.json`, under `config.lock`. It
 //! sets only the named keys, keeps the rest, and writes nothing when the result is invalid.
 
-use super::SetupError;
+use super::{SetupError, clone::branch_name};
 use crate::{
     lock::{self, STATE_LOCK_WAIT},
-    paperclip::{loopback_origin, path_id},
-    receiver_config::TriggerSettings,
-    runfile::{Config, MAX_TREE_TASK_LIMIT, MIN_TREE_TASK_LIMIT},
+    paperclip::{explicit_loopback_origin, listen_origin, loopback_origin, path_id},
+    receiver_config::{TriggerSettings, linear_valid, slack_valid},
+    runfile::{ASK_FIRST_DEADLINE_SECS, Config, MAX_TREE_TASK_LIMIT, MIN_TREE_TASK_LIMIT},
     write_json,
 };
 use serde_json::{Map, Value};
@@ -14,27 +14,27 @@ use std::{io, path::Path, time::Instant};
 
 const LOCK_FILE: &str = "config.lock";
 
+/// Merge `fields` into `file`, check the result with `validate`, run `commit` (such as a Keychain
+/// store that may only follow valid fields), and write the file.
 fn update(
     state: &Path,
     file: &str,
     fields: Map<String, Value>,
     validate: impl FnOnce(&Map<String, Value>) -> Result<(), SetupError>,
+    commit: impl FnOnce() -> Result<(), SetupError>,
 ) -> Result<(), SetupError> {
     std::fs::create_dir_all(state)?;
-    let _lock = lock::exclusive(&state.join(LOCK_FILE), Instant::now() + STATE_LOCK_WAIT).map_err(
-        |error| match error.kind() {
-            io::ErrorKind::TimedOut => SetupError::Busy,
-            _ => SetupError::State(error),
-        },
-    )?;
+    let _lock = lock::exclusive(&state.join(LOCK_FILE), Instant::now() + STATE_LOCK_WAIT)
+        .map_err(super::lock_error)?;
+
     let path = state.join(file);
     let mut value = super::object(&path).map_err(|_| {
         SetupError::Invalid(format!("{file} is unreadable; fix or remove it first"))
     })?;
-    for (key, field) in fields {
-        value.insert(key, field);
-    }
+    value.extend(fields);
+
     validate(&value)?;
+    commit()?;
     write_json(&path, &Value::Object(value))?;
     Ok(())
 }
@@ -43,117 +43,93 @@ fn invalid(field: &str) -> SetupError {
     SetupError::Invalid(format!("invalid {field}"))
 }
 
+/// Whether the `config.json` field `key` holds a value that its readers take.
+pub(crate) fn config_field(key: &str, value: &Value, deadline: Instant) -> bool {
+    let text = value.as_str().unwrap_or_default();
+    let within =
+        |range: std::ops::RangeInclusive<u64>| value.as_u64().is_some_and(|n| range.contains(&n));
+
+    match key {
+        // flow-proxy's upstream needs an explicit port.
+        "paperclip_api_url" => explicit_loopback_origin(text).is_some(),
+        "paperclip_web_url" => loopback_origin(text).is_ok(),
+        "agent_api_url" => listen_origin(text).is_some(),
+        "company_id" | "project_id" => path_id(text).is_ok(),
+        "repo" => super::repo_name(text).as_deref() == Some(text),
+        "base_branch" => branch_name(text, deadline),
+        "tree_task_limit" => within(MIN_TREE_TASK_LIMIT..=MAX_TREE_TASK_LIMIT),
+        "ask_first_deadline_secs" => within(ASK_FIRST_DEADLINE_SECS),
+        _ => true,
+    }
+}
+
 /// Set `fields` of `config.json`. Each named field is checked; a file with `project_id` must
 /// pass `Config`'s own reader. A file without it is setup in progress (`state/runs.md`).
 pub fn write_fields(state: &Path, fields: Map<String, Value>) -> Result<(), SetupError> {
     let named: Vec<String> = fields.keys().cloned().collect();
-    update(state, "config.json", fields, |config| {
-        for key in &named {
-            let value = &config[key.as_str()];
-            let text = value.as_str().unwrap_or_default();
-            let valid = match key.as_str() {
-                "paperclip_api_url" | "paperclip_web_url" => loopback_origin(text).is_ok(),
-                "agent_api_url" => explicit_loopback(text),
-                "company_id" | "project_id" => path_id(text).is_ok(),
-                "repo" => super::repo_name(text).as_deref() == Some(text),
-                "base_branch" => branch_name(text),
-                "tree_task_limit" => value.as_u64().is_some_and(|limit| {
-                    (MIN_TREE_TASK_LIMIT..=MAX_TREE_TASK_LIMIT).contains(&limit)
-                }),
-                _ => true,
-            };
-            if !valid {
-                return Err(invalid(key));
-            }
-        }
-        if config.get("agent_api_url").is_some()
-            && config.get("agent_api_url") == config.get("paperclip_api_url")
-        {
-            return Err(SetupError::Invalid(
-                "agent_api_url must differ from the Paperclip address".into(),
-            ));
-        }
-
-        match Config::from_value(&Value::Object(config.clone())) {
-            Ok(_) => Ok(()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(SetupError::Invalid(error.to_string())),
-        }
-    })
+    let check = |config: &Map<String, Value>| check_config(config, &named);
+    update(state, "config.json", fields, check, || Ok(()))
 }
 
-/// Set `fields` of `receiver.json`. The rules follow the receiver's own reader
-/// (`receiver_config::Config::load`), which owns them; serve builds without the receiver, so this
-/// writer checks the same rules on the fields that the panel writes.
-pub fn write_receiver(state: &Path, fields: Map<String, Value>) -> Result<(), SetupError> {
-    update(state, "receiver.json", fields, |receiver| {
-        let mut copy = receiver.clone();
-        let trigger = TriggerSettings::take(&mut copy)
-            .map_err(|_| SetupError::Invalid("create the agent and routine first".into()))?;
-        if path_id(&trigger.routine_trigger_id).is_err()
-            || trigger
-                .routine_id
-                .as_deref()
-                .is_some_and(|id| path_id(id).is_err())
-            || loopback_origin(&trigger.paperclip_api_url).is_err()
-        {
-            return Err(invalid("routine settings"));
-        }
+fn check_config(config: &Map<String, Value>, named: &[String]) -> Result<(), SetupError> {
+    let deadline = Instant::now() + STATE_LOCK_WAIT;
+    if let Some(key) = named
+        .iter()
+        .find(|key| !config_field(key, &config[key.as_str()], deadline))
+    {
+        return Err(invalid(key));
+    }
 
-        let id = |value: &Value| value.as_str().is_some_and(|id| path_id(id).is_ok());
-        let ids = |value: &Value| value.as_array().is_some_and(|ids| ids.iter().all(id));
-        if let Some(slack) = receiver.get("slack") {
-            let channels = &slack["channel_ids"];
-            if !id(&slack["workspace_id"])
-                || !ids(channels)
-                || channels.as_array().is_some_and(Vec::is_empty)
-            {
-                return Err(invalid("Slack settings"));
-            }
-        }
-        if let Some(linear) = receiver.get("linear") {
-            let (closed, canceled) = (&linear["closed_state_ids"], &linear["canceled_state_ids"]);
-            let overlap = closed
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|state| canceled.as_array().is_some_and(|ids| ids.contains(state)));
-            if !id(&linear["organization_id"])
-                || !id(&linear["team_id"])
-                || !id(&linear["trigger_label_id"])
-                || !ids(closed)
-                || !ids(canceled)
-                || overlap
-                || !linear["public_host"].as_str().is_none_or(public_host)
-            {
-                return Err(invalid("Linear settings"));
-            }
-        }
-        Ok(())
-    })
+    // flow-proxy refuses to listen on its own upstream, also when the two are spelled apart.
+    let text = |key: &str| config.get(key).and_then(Value::as_str);
+    let listen = text("agent_api_url").and_then(listen_origin);
+    let upstream = text("paperclip_api_url").and_then(explicit_loopback_origin);
+    if listen.is_some_and(|(listen, _)| Some(listen) == upstream) {
+        return Err(SetupError::Invalid(
+            "agent_api_url must differ from the Paperclip address".into(),
+        ));
+    }
+
+    match Config::from_value(&Value::Object(config.clone())) {
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(SetupError::Invalid(error.to_string())),
+    }
 }
 
-/// `http://IP:PORT` or `http://localhost:PORT` on a loopback address, with a port that is not 0:
-/// flow-proxy's own rule.
-fn explicit_loopback(url: &str) -> bool {
-    let Ok(address) = loopback_origin(url) else {
-        return false;
-    };
-    let authority = url.trim_start_matches("http://").trim_end_matches('/');
-    let explicit =
-        authority.parse::<std::net::SocketAddr>().is_ok() || authority.starts_with("localhost:");
-    explicit && address.port() != 0
+/// Set `fields` of `receiver.json` with the receiver's own rules (`receiver_config`), and run
+/// `commit` once they pass, before the file is written: a secret is stored only for valid fields.
+pub fn write_receiver(
+    state: &Path,
+    fields: Map<String, Value>,
+    commit: impl FnOnce() -> Result<(), SetupError>,
+) -> Result<(), SetupError> {
+    update(state, "receiver.json", fields, check_receiver, commit)
 }
 
-/// A git branch name the panel accepts: no space, control character, `..`, or leading `-`.
-fn branch_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 200
-        && !name.starts_with('-')
-        && !name.contains("..")
-        && !name
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control() || "~^:?*[\\".contains(c))
+fn check_receiver(receiver: &Map<String, Value>) -> Result<(), SetupError> {
+    let mut copy = receiver.clone();
+    let trigger = TriggerSettings::take(&mut copy)
+        .map_err(|_| SetupError::Invalid("create the agent and routine first".into()))?;
+    let routine = trigger.routine_id.as_deref();
+    if path_id(&trigger.routine_trigger_id).is_err()
+        || routine.is_some_and(|id| path_id(id).is_err())
+        || loopback_origin(&trigger.paperclip_api_url).is_err()
+    {
+        return Err(invalid("routine settings"));
+    }
+
+    if !receiver.get("slack").is_none_or(slack_valid) {
+        return Err(invalid("Slack settings"));
+    }
+    let host = |linear: &Value| linear["public_host"].as_str().is_none_or(public_host);
+    if !receiver
+        .get("linear")
+        .is_none_or(|linear| linear_valid(linear) && host(linear))
+    {
+        return Err(invalid("Linear settings"));
+    }
+    Ok(())
 }
 
 /// A DNS host name such as `flow.example.com`.

@@ -4,7 +4,10 @@
 
 mod common;
 
-use common::{TempDir, base_config, executable, read_http_request, write_http_response};
+use common::{
+    ScratchKeychain, TempDir, base_config, executable, files_holding, read_http_request,
+    write_http_response,
+};
 use paperclip_flow::{
     needs::{self, Entry},
     restart::{self, RestartError},
@@ -38,6 +41,7 @@ fn fake_paperclip(
     let url = format!("http://{}", listener.local_addr().unwrap());
     let calls = Calls::default();
     let recorded = calls.clone();
+
     thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
@@ -47,6 +51,7 @@ fn fake_paperclip(
                 parts.next().unwrap().to_owned(),
                 parts.next().unwrap().to_owned(),
             );
+
             let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
             let (status, reply) = if path == "/api/health" {
                 (200, json!({"deploymentMode": "local_trusted"}))
@@ -61,6 +66,7 @@ fn fake_paperclip(
                 write_http_response(&mut stream, &format!("{status} X"), "", &reply.to_string());
         }
     });
+
     (url, calls)
 }
 
@@ -70,45 +76,6 @@ fn configured(dir: &Path, url: &str) {
     config["company_id"] = COMPANY.into();
     config["project_id"] = PROJECT.into();
     fs::write(dir.join("config.json"), config.to_string()).unwrap();
-}
-
-/// A scratch keychain file; `security create-keychain` does not add it to the search list.
-struct ScratchKeychain(PathBuf);
-
-impl ScratchKeychain {
-    fn new(dir: &Path) -> Self {
-        let path = dir.join("scratch.keychain-db");
-        let made = Command::new("/usr/bin/security")
-            .args(["create-keychain", "-p", "scratch-only"])
-            .arg(&path)
-            .output()
-            .unwrap();
-        assert!(made.status.success(), "{made:?}");
-        Self(path)
-    }
-
-    fn read(&self, service: &str) -> Option<String> {
-        let output = Command::new("/usr/bin/security")
-            .args(["find-generic-password", "-s", service, "-w"])
-            .arg(&self.0)
-            .output()
-            .unwrap();
-        output.status.success().then(|| {
-            String::from_utf8(output.stdout)
-                .unwrap()
-                .trim_end()
-                .to_owned()
-        })
-    }
-}
-
-impl Drop for ScratchKeychain {
-    fn drop(&mut self) {
-        let _ = Command::new("/usr/bin/security")
-            .arg("delete-keychain")
-            .arg(&self.0)
-            .output();
-    }
 }
 
 /// Fake programs for the rows: launchctl knows no job and records its arguments.
@@ -132,20 +99,6 @@ fn fake_env(dir: &Path, keychain: Option<PathBuf>) -> Env {
 
 fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(10)
-}
-
-/// Every file under `dir`, for a search of a secret.
-fn files(dir: &Path) -> Vec<PathBuf> {
-    let mut found = Vec::new();
-    for entry in fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
-            found.extend(files(&path));
-        } else {
-            found.push(path);
-        }
-    }
-    found
 }
 
 #[test]
@@ -177,11 +130,13 @@ fn a_fresh_state_folder_offers_the_first_step_and_no_error() {
 fn the_trigger_bearer_and_the_slack_token_reach_only_keychain() {
     const BEARER: &str = "bearer-made-up-1234";
     const TOKEN: &str = "xapp-made-up-5678";
+
     let dir = TempDir::new();
     let state = dir.path().join("flow");
     fs::create_dir(&state).unwrap();
     let keychain = ScratchKeychain::new(dir.path());
     let env = fake_env(dir.path(), Some(keychain.0.clone()));
+
     let (url, calls) = fake_paperclip(|method, path, _| match (method, path) {
         ("GET", "/api/companies/company-A/agents" | "/api/companies/company-A/routines") => {
             (200, json!([]))
@@ -220,18 +175,18 @@ fn the_trigger_bearer_and_the_slack_token_reach_only_keychain() {
         Some(BEARER)
     );
     assert_eq!(keychain.read(setup::SLACK_TOKEN).as_deref(), Some(TOKEN));
+
     let receiver: Value =
         serde_json::from_slice(&fs::read(state.join("receiver.json")).unwrap()).unwrap();
     assert_eq!(receiver["routine_trigger_id"], "public-A");
     assert_eq!(receiver["slack"]["channel_ids"], json!(["C0001"]));
-    for path in files(&state) {
-        let text = String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned();
-        assert!(
-            !text.contains(BEARER) && !text.contains(TOKEN),
-            "{}",
-            path.display()
-        );
+
+    for secret in [BEARER, TOKEN] {
+        assert_eq!(files_holding(&state, secret), Vec::<PathBuf>::new());
     }
+    // launchctl and security get the secrets in no argument.
+    let launchctl = fs::read_to_string(dir.path().join("launchctl.log")).unwrap();
+    assert!(!launchctl.contains(BEARER) && !launchctl.contains(TOKEN));
     for answer in [notice, slack_notice].into_iter().flatten() {
         assert!(!answer.contains(BEARER) && !answer.contains(TOKEN));
     }
@@ -261,13 +216,15 @@ fn restart_paperclip(created: (u16, Value)) -> (String, Calls) {
         ("GET", "/api/issues/issue-old") => (
             200,
             json!({
-                "id": OLD, "projectId": PROJECT, "status": "blocked", "title": "Fix the import",
-                "description": "text", "parentId": "lead-A", "assigneeAgentId": "agent-A",
+                "id": OLD, "companyId": COMPANY, "projectId": PROJECT, "status": "blocked",
+                "title": "Fix the import", "description": "text", "parentId": "lead-A",
+                "assigneeAgentId": "agent-A",
             }),
         ),
-        ("GET", "/api/companies/company-A/heartbeat-runs?agentId=agent-A") => {
+        ("GET", "/api/companies/company-A/heartbeat-runs?agentId=agent-A&limit=1000") => {
             (200, json!([{"issueId": OLD, "status": "failed"}]))
         }
+
         ("PATCH", "/api/issues/issue-old") => (200, json!({"id": OLD, "status": "cancelled"})),
         ("POST", "/api/companies/company-A/issues") => created.clone(),
         ("POST", "/api/issues/issue-old/comments") => (201, json!({})),
@@ -295,12 +252,13 @@ fn start_again_cancels_first_and_makes_one_new_task() {
         steps,
         [
             "GET /api/issues/issue-old",
-            "GET /api/companies/company-A/heartbeat-runs?agentId=agent-A",
+            "GET /api/companies/company-A/heartbeat-runs?agentId=agent-A&limit=1000",
             "PATCH /api/issues/issue-old",
             "POST /api/companies/company-A/issues",
             "POST /api/issues/issue-old/comments",
         ]
     );
+
     let create = &calls[3].2;
     assert_eq!(create["idempotencyKey"], "flow-restart:issue-old:r1");
     assert_eq!(
@@ -333,14 +291,28 @@ fn start_again_never_takes_a_title_dedupe_as_success() {
 fn the_watchdog_declines_a_late_request_and_lists_a_new_one() {
     let dir = TempDir::new();
     let fresh = "2999-01-01T00:00:00.000Z";
+    let late = "2020-01-01T00:00:00.000Z";
     let (url, calls) = fake_paperclip(move |method, path, _| match (method, path) {
         ("GET", "/api/companies/company-A/tools/action-requests?status=pending") => (
             200,
             json!({"actionRequests": [
-                {"request": {"id": "late", "issueId": "issue-A", "createdAt": "2020-01-01T00:00:00.000Z"}, "toolName": "send_mail"},
+                {"request": {"id": "late", "issueId": "issue-A", "createdAt": late}, "toolName": "send_mail"},
                 {"request": {"id": "new", "issueId": "issue-B", "createdAt": fresh}, "toolName": "send_mail"},
+                {"request": {"id": "other", "issueId": "issue-C", "createdAt": late}, "toolName": "send_mail"},
             ]}),
         ),
+
+        // A request of another project in the same company is not Flow's to list or decline.
+        ("GET", "/api/issues/issue-A" | "/api/issues/issue-B" | "/api/issues/issue-C") => {
+            let id = path.trim_start_matches("/api/issues/");
+            let project = if id == "issue-C" {
+                "project-other"
+            } else {
+                PROJECT
+            };
+            (200, json!({"id": id, "projectId": project}))
+        }
+
         ("POST", "/api/tool-gateway/action-requests/late/decline") => {
             (200, json!({"status": "declined"}))
         }
@@ -365,6 +337,7 @@ fn the_watchdog_declines_a_late_request_and_lists_a_new_one() {
         .collect();
     assert_eq!(declines.len(), 1, "{declines:?}");
     assert_eq!(declines[0].2["companyId"], COMPANY);
+
     let entries = needs::list(dir.path()).unwrap();
     let by_run = |run: &str| {
         entries
@@ -373,6 +346,7 @@ fn the_watchdog_declines_a_late_request_and_lists_a_new_one() {
             .unwrap()
             .clone()
     };
+
     assert!(by_run("ask:late")["handled_unix_secs"].is_u64());
     assert_eq!(
         by_run("ask:late")["cause"],
@@ -380,6 +354,7 @@ fn the_watchdog_declines_a_late_request_and_lists_a_new_one() {
     );
     assert!(by_run("ask:new")["handled_unix_secs"].is_null());
     assert_eq!(by_run("ask:new")["cause"], "asks to run send_mail");
+    assert!(!entries.iter().any(|entry| entry["run_id"] == "ask:other"));
 }
 
 #[test]

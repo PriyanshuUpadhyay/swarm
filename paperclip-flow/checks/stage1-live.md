@@ -84,7 +84,11 @@ a setup dialog is a password field, and its value goes only to Keychain.
    deny cannot be proved, stop here.
 
 6. **Slack, Linear and Cloudflare (rows `slack`, `linear`, `edge`).** Each
-   dialog shows its guide and copy buttons.
+   dialog shows its guide and copy buttons. Install order: run step 3's
+   `scripts/launchd.sh install` from this checkout before you save Linear.
+   The Linear row saves `linear.public_host`, and a flow-receiver built before
+   that field refuses the whole `receiver.json`, so Slack and Linear would both
+   stop. After a checkout update, install again before you save either row.
    - Slack: create the app from the manifest in the dialog (Socket Mode on,
      bot scope `channels:history` only, event `message.channels`), make an
      app-level token with `connections:write` only, install the app only in
@@ -173,7 +177,9 @@ a setup dialog is a password field, and its value goes only to Keychain.
     the Flow company. Within one flow-watchdog tick (15 s) of a request, the Needs-you list shows an
     `Asks first` entry with the time left. "Approve" runs the tool and wakes
     the agent. For a second request, "Decline…" closes the entry, and a repeat
-    decline call answers 409 `ask_not_pending`. Leave a third request alone:
+    decline call of that entry answers 404 "No open ask-first request has this
+    ID" (409 `ask_not_pending` comes only when Paperclip answered a request
+    whose entry is still open). Leave a third request alone:
     after the 1800 s default deadline, flow-watchdog declines it with
     `swarm: no answer within 30 min`, and the entry moves to Handled. Record
     the request IDs and outcomes only.

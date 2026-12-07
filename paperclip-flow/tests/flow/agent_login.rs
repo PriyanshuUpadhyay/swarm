@@ -95,22 +95,6 @@ check owner_write /bin/sh -c 'echo x >> {own}'",
     }
 }
 
-fn files_holding(dir: &Path, secret: &str) -> Vec<std::path::PathBuf> {
-    let mut found = Vec::new();
-    for entry in fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_symlink() {
-            continue;
-        }
-        if path.is_dir() {
-            found.extend(files_holding(&path, secret));
-        } else if String::from_utf8_lossy(&fs::read(&path).unwrap()).contains(secret) {
-            found.push(path);
-        }
-    }
-    found
-}
-
 pub(super) const TOKEN: &str = "fixture-claude-token-7f3a";
 const STORE: &str = "/x/y";
 /// The Keychain item that the pick names.
@@ -190,7 +174,10 @@ fn claude_token_reaches_only_the_child_environment() {
     for stream in [&output.stdout, &output.stderr] {
         assert!(!String::from_utf8_lossy(stream).contains(TOKEN));
     }
-    assert_eq!(files_holding(state.path(), TOKEN), Vec::<PathBuf>::new());
+    assert_eq!(
+        common::files_holding(state.path(), TOKEN),
+        Vec::<PathBuf>::new()
+    );
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let token = stdout.split("\n==> token.txt\n").nth(1).unwrap();

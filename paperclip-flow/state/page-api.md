@@ -76,11 +76,14 @@ The page asks again every 5 s while it is open.
   `stop_claimed: true` once the stop has a claim; the page no longer offers "Keep working".
   With a settled file for that run, the entry also has `stop_settled: true`, and the page offers
   "Mark as handled".
-- An open held-push entry (`ci_change`, `no_remote`, `needs_fork`) has `push: {"state",
+- A held-push entry (`needs::HELD_PUSH`: `ci_change`, `no_remote`, `needs_fork`) has
+  `held_push: true`, and an entry that Start again may answer (`needs::RESTARTABLE`: `stopped`,
+  `wrapper_gone`, `failed`) has `restartable: true`; the page offers its buttons from these
+  flags, so the kinds have one list. An open held-push entry has `push: {"state",
   "at_unix_secs", "error"}` while its answer file exists ([`push.md`](push.md), Push answer).
   An `ask_first` entry has `deadline_unix_secs`, when flow-watchdog declines it (null without a
-  readable `config.json`). A restarted entry has `restarted_issue_key` (and
-  `restarted_issue_id`).
+  readable `config.json` or a valid `ask_first_deadline_secs`). A restarted entry has
+  `restarted_issue_key` (and `restarted_issue_id`).
 - `events`: the newest line of each of the last 20 deliveries, newest first.
 - `unavailable` names each part that could not be read, for example `"sources"`,
   `"run:<run_id>"`, `"paperclip"` or `"tree:<issue_id>"`. That part is null or left out; the other
@@ -130,26 +133,35 @@ A Stop 500 or 503 may leave the stop flag set. Repeat Stop to complete the missi
 Each write route passes the serve guard, runs its library function, and answers with the new
 snapshot; `report` holds the extra answer. Codes: 404 no matching open entry; 409 with `code`
 `push_running`, `ask_not_pending`, `not_blocked_yet` or `run_live`, or a 409 with no code for a
-done step; 502 a Paperclip write failed (the message names the step); 503 a lock was not free in
-10 s or the Flow binaries are not installed; 400 an invalid field (the message names it).
+done step; 502 a Paperclip write failed (the message names the step); 503 with `Retry-After` a
+lock was not free in 10 s, or another setup action runs; 500 a program on this Mac failed (the
+Flow binaries are not installed, `expose` or Keychain failed); 400 an invalid field (the message
+names it). A setup body holds secrets, so serve's error log keeps no request body of this route.
 
 - `GET /api/flow/setup`: `{"rows": [Row]}`, with one 5 s deadline for all Paperclip reads. A
   `Row` is `{"id", "state", "detail", "since_unix_secs", "action"}`: `state` is `ok`,
   `needs_action`, `waiting` (an outside step that only time or the owner finishes), `down` or
   `unavailable`; `detail` is one line of read-back with no secret; `action` is `{"step",
-  "label"}` or null. The rows, in order: `paperclip`, `company`, `routine`, `proxy`, `jobs`,
-  `keys`, `box`, `agent_user`, `accounts`, `slack`, `linear`, `edge`. `box` and `agent_user`
+  "label"}` or null. The rows, in order: `paperclip`, `company`, `routine`, `proxy`, `limits`,
+  `jobs`, `keys`, `box`, `agent_user`, `accounts`, `slack`, `linear`, `edge`. `box` and `agent_user`
   wait on Phase 1c and `accounts` on Phase 1b. The step `jobs` has no POST: the page shows
   `paperclip-flow/scripts/launchd.sh install`.
 - `POST /api/flow/setup`: `{"step", …fields}`, one object tagged by `step`, with no unknown
   field. Steps and fields: `paperclip` (`api_url`, `web_url`), `company` (`name`, `clone`,
-  `base_branch`), `routine`, `proxy` (`agent_api_url`), `keys`, `slack` (`workspace_id`,
-  `channel_ids`, `app_token`), `linear` (`organization_id`, `team_id`, `trigger_label_id`,
-  `closed_state_ids`, `canceled_state_ids`, `public_host`, `signing_secret`), `edge`, `tunnel`.
-  `report.setup` is the new rows, and `report.notice` the next step when there is one (for
-  `keys`, the printed next step). A secret field goes to Keychain only; an empty one keeps the
-  stored item. The config writer takes `config.lock` (10 s), sets only the named keys, and writes
-  nothing when the result is invalid. The rows read Paperclip with the read key (no key in
+  `base_branch`), `routine`, `proxy` (`agent_api_url`), `limits` (`tree_task_limit`,
+  `ask_first_deadline_secs`, each a number; a missing one keeps the saved value), `keys`,
+  `slack` (`workspace_id`, `channel_ids`, `app_token`), `linear` (`organization_id`,
+  `team_id`, `trigger_label_id`, `closed_state_ids`, `canceled_state_ids`, `public_host`,
+  `signing_secret`), `edge`, `tunnel` (`setup::POST_STEPS`). `report.notice` is the next step
+  when there is one (for `keys`, the printed next step); the page reads the rows again with GET.
+  A secret field goes to Keychain only, after the other fields pass, and is read back; an empty
+  one keeps the stored item. One action runs at a time (`setup.lock`), so two requests cannot
+  make two companies or routines. The config writer takes `config.lock` (10 s), sets only the
+  named keys, and writes nothing when the result is invalid. Its field rules are the readers'
+  own: `paperclip_api_url` a loopback `http` origin with an explicit port and `agent_api_url`
+  an `http://IP:PORT` on loopback (flow-proxy's rules), the two on different addresses;
+  `base_branch` a name that `git check-ref-format` takes as `refs/heads/<name>`. The `company`
+  step checks its fields before its first Paperclip write. The rows read Paperclip with the read key (no key in
   `local_trusted`); the actions write with the board key. `slack`, `linear` and `routine`
   restart flow-receiver. `edge` runs three probes of `https://<public_host>` with no secret:
   `GET /linear` and `POST /api/health` must get 403 or 404 at the edge, and `POST /linear` with
@@ -158,9 +170,10 @@ done step; 502 a Paperclip write failed (the message names the step); 503 a lock
 - `POST /api/flow/push`, body `{"run_id", "approve": bool}`: the run must have an open held-push
   entry and no running answer (409 `push_running`). serve claims the answer file and starts
   `<swarm root>/flow-bin/bin/flow-watchdog --state-dir <root>/flow approve-push|refuse-push
-  RUN_ID` in its own process group with null stdio, and does not wait. A missing binary answers
-  503 "Flow binaries are not installed". The push gets serve's environment, so an ssh remote
-  needs `SSH_AUTH_SOCK` in it.
+  RUN_ID` in its own process group with null stdio, and does not wait for the answer. When
+  flow-watchdog ends before it takes the claim over, serve marks the answer `failed`. A missing
+  binary answers 500 "Flow binaries are not installed". The push gets serve's environment, so an
+  ssh remote needs `SSH_AUTH_SOCK` in it.
 - `POST /api/flow/ask`, body `{"id", "approve": bool}`: `ask::answer` on the `ask_first` entry
   `id`; 409 `ask_not_pending` when Paperclip no longer holds the request.
 - `POST /api/flow/start-again`, body `{"run_id"}`: Start again ([`owner-actions.md`](owner-actions.md)).

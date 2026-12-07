@@ -126,3 +126,61 @@ pub fn write_http_response(
         body.len()
     )
 }
+
+/// A scratch keychain file; `security create-keychain` does not add it to the search list.
+#[allow(dead_code)] // Some test crates use no Keychain.
+pub struct ScratchKeychain(pub PathBuf);
+
+#[allow(dead_code)] // Some test crates use no Keychain.
+impl ScratchKeychain {
+    pub fn new(dir: &Path) -> Self {
+        let path = dir.join("scratch.keychain-db");
+        let made = security(&["create-keychain", "-p", "scratch-only"], &path);
+        assert!(made.status.success(), "{made:?}");
+        Self(path)
+    }
+
+    pub fn read(&self, service: &str) -> Option<String> {
+        let output = security(&["find-generic-password", "-s", service, "-w"], &self.0);
+        output.status.success().then(|| {
+            String::from_utf8(output.stdout)
+                .unwrap()
+                .trim_end()
+                .to_owned()
+        })
+    }
+}
+
+impl Drop for ScratchKeychain {
+    fn drop(&mut self) {
+        security(&["delete-keychain"], &self.0);
+    }
+}
+
+/// `security` with `args` and then the keychain file.
+#[allow(dead_code)] // Some test crates use no Keychain.
+pub fn security(args: &[&str], keychain: &Path) -> std::process::Output {
+    std::process::Command::new("/usr/bin/security")
+        .args(args)
+        .arg(keychain)
+        .output()
+        .unwrap()
+}
+
+/// Each file under `dir` whose bytes hold `secret`; a symlink is not followed.
+#[allow(dead_code)] // Some test crates search for no secret.
+pub fn files_holding(dir: &Path, secret: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_symlink() {
+            continue;
+        }
+        if path.is_dir() {
+            found.extend(files_holding(&path, secret));
+        } else if String::from_utf8_lossy(&fs::read(&path).unwrap()).contains(secret) {
+            found.push(path);
+        }
+    }
+    found
+}

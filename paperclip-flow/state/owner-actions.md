@@ -15,10 +15,13 @@ serve calls, with the board key (no key in `local_trusted`) and one 10 s deadlin
    it, mark the entry and stop. Else write it: `{"old_issue_id", "old_issue_key",
    "idempotency_key": "flow-restart:<old issue id>:<run_id>", "at_unix_secs",
    "assignee_agent_id": null, "new_issue_id": null, "new_issue_key": null}`.
-2. `GET /api/issues/<old>`: `projectId` must be `project_id`, and `status` `blocked` (`cancelled`
-   too on a repeat, when the record existed). The assignee goes into the record, because the
-   cancel clears it. `GET /api/companies/<co>/heartbeat-runs?agentId=<assignee>`, rows of the old
-   issue: none may be `queued`, `scheduled_retry` or `running`.
+2. `GET /api/issues/<old>`: `companyId` must be `company_id`, `projectId` `project_id`, and
+   `status` `blocked` (`cancelled` too on a repeat, when the record existed). The assignee goes
+   into the record, because the cancel clears it.
+   `GET /api/companies/<co>/heartbeat-runs?agentId=<assignee>&limit=1000`, rows of the old issue
+   (`issueId`, `contextSnapshot.issueId` or `contextSnapshot.taskId`): none may be `queued`,
+   `scheduled_retry` or `running`. An answer that cannot prove it, such as one that is not a list
+   or a full page of 1000 (Paperclip's largest), stops Start again before the cancel.
 3. `PATCH /api/issues/<old>` `{"status":"cancelled","assigneeAgentId":null}`: 2xx with `status:
    "cancelled"`, else nothing is created.
 4. `POST /api/companies/<co>/issues` with the old title, description, project, parent and
@@ -41,13 +44,24 @@ deadline, when `company_id` and `paperclip_api_url` are set. A sweep error is on
 changes nothing else.
 
 - It lists `GET /api/companies/<co>/tools/action-requests?status=pending` with the read key
-  (Decision 7 A; proofs P3: a viewer may list), no key in `local_trusted`.
-- Each pending request gets one `ask_first` entry; its `at_unix_secs` is the request's
-  `createdAt`.
-- A request older than `ask_first_deadline_secs` is declined with the board key:
+  (Decision 7 A; proofs P3: a viewer may list), no key in `local_trusted`. Paperclip answers
+  every pending request of the company at once, with no page or limit (its
+  `listActionRequests`), so a request missing from the list is no longer pending.
+- Only Flow's requests count: a new request's issue (`GET /api/issues/<issueId>`, read key) must
+  be in `project_id`. A request with no issue, or on another project's issue, gets no entry and
+  no decline, also when the company holds other projects; flow-watchdog does not read it again
+  until it restarts. An issue that Paperclip does not return is read again at the next pass.
+- Each Flow request gets one `ask_first` entry; its `at_unix_secs` is the request's `createdAt`
+  (RFC 3339, `Z` or an offset). An unreadable `createdAt` counts from the time Flow first saw the
+  request. A pass checks and adds at most 20 new requests, in one Needs-you write.
+- A Flow request older than `ask_first_deadline_secs` is declined with the board key:
   `POST /api/tool-gateway/action-requests/<id>/decline` `{"companyId", "reason": "swarm: no
-  answer within N min"}`. On 2xx its entry is handled with the cause `declined: no answer within
-  N min`. The decline is sent whether or not the entry is handled.
+  answer within N min"}`, at most 20 in a pass. On 2xx its entry is handled with the cause
+  `declined: no answer within N min`. The decline is sent whether or not the entry is handled.
+  A failed decline is one stderr line at its first failure; after three it is left to the owner
+  until flow-watchdog restarts.
+- An invalid `ask_first_deadline_secs` fails only the sweep (one stderr line); other readers of
+  `config.json` do not read it.
 - An open entry whose request is no longer in the list (answered in Paperclip, or expired) is
   handled.
 - The owner's answer from the page (`ask::answer`) posts `approve` `{"companyId",

@@ -79,14 +79,19 @@ does not wait for it:
 {"approve": true, "state": "pushing", "at_unix_secs": 1796150000, "pid": 4242, "error": null}
 ```
 
-- `flow-watchdog approve-push` and `refuse-push` claim the file at start: they make it with
-  `create_new`, and a second answer of the same run stops with `a push answer is already
-  running`. A `pushing` file older than 700 s (the 600 s push and the 60 s fork) counts as ended
-  and may be replaced; a `failed` file is replaced.
+- `flow-watchdog approve-push` and `refuse-push` claim the file at start. Each claim reads,
+  checks and writes under `push-answers.lock`, and the write renames a whole file in, so two
+  answers cannot both pass and no empty file is left. A second answer of the same run stops
+  with `a push answer is already running`. A `pushing` file older than `RUNNING_SECS` (700 s:
+  flow-wrap's 600 s push and 60 s fork, `push_answer::OWNER_PUSH_LIMIT` and `FORK_LIMIT`, and
+  40 s) counts as ended and may be replaced; a `failed` or unreadable file is replaced.
 - serve's push route writes the claim first, with `pid: null`, and then starts flow-watchdog,
-  which takes over a running claim whose `pid` is null. A second page answer gets 409.
+  which takes over a running claim whose `pid` is null. A second page answer gets 409. When
+  flow-watchdog ends while serve's claim is still there, serve writes `failed`.
 - Success: the entry is handled, then the file is removed. Failure: `state: "failed"` and
-  `error`, the last line of flow-wrap's stderr (control characters removed, at most 240
-  characters); the entry stays open and a new answer replaces the file.
+  `error`, the last line of flow-wrap's stderr (control characters and the `user:password@`
+  of any URL removed, at most 240 characters); the entry stays open and a new answer replaces
+  the file. A repeat approval after a push that went through pushes the same ref again, which git
+  reports as up to date.
 - The page shows the file on the open held-push entry as `push` (`state`, `at_unix_secs`,
   `error`); a `pushing` file past 700 s shows as `failed` with `the push answer did not finish`.

@@ -18,6 +18,7 @@ use crate::{
     receiver_config::{Config, LinearConfig, SlackConfig},
     resolve,
     runfile::{is_stopped, unix_secs},
+    setup,
 };
 use axum::{Router, routing::post};
 use health::Health;
@@ -67,9 +68,9 @@ impl Credentials {
     pub fn from_keychain() -> Self {
         let read =
             |service| keychain::read(service, std::time::Instant::now() + Duration::from_secs(2));
-        let linear = read("swarm-flow-linear-secret");
-        let slack = read("swarm-flow-slack-app-token");
-        let trigger = read("swarm-flow-trigger-bearer");
+        let linear = read(setup::LINEAR_SECRET);
+        let slack = read(setup::SLACK_TOKEN);
+        let trigger = read(setup::TRIGGER_BEARER);
         Self {
             unreadable: CredentialErrors {
                 linear: linear.is_err(),

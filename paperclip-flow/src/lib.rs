@@ -369,6 +369,19 @@ pub(crate) fn read_json(path: &Path) -> io::Result<Value> {
     })
 }
 
+/// A file that holds one JSON object; `None` when it is missing, `not_object` for other JSON.
+pub(crate) fn read_object(
+    path: &Path,
+    not_object: &'static str,
+) -> io::Result<Option<serde_json::Map<String, Value>>> {
+    match read_json(path) {
+        Ok(Value::Object(fields)) => Ok(Some(fields)),
+        Ok(_) => Err(invalid(not_object)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 pub(crate) fn write_json(path: &Path, value: &Value) -> io::Result<()> {
     static SERIAL: AtomicU64 = AtomicU64::new(0);
     let name = path

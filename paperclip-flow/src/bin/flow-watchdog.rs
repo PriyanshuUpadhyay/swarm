@@ -174,15 +174,21 @@ fn run(state: &Path, action: Action) -> io::Result<()> {
     match action {
         Action::Run(tick) => {
             let mut given_up = HashSet::new();
+            let mut asks = ask::Memory::default();
             loop {
-                if let Err(error) = once(state, tick.as_secs(), &mut given_up) {
+                if let Err(error) = once(state, tick.as_secs(), &mut given_up, &mut asks) {
                     eprintln!("flow-watchdog: {error}");
                 }
                 thread::sleep(tick);
             }
         }
 
-        Action::Once => once(state, TICK_DEFAULT_SECS, &mut HashSet::new()),
+        Action::Once => once(
+            state,
+            TICK_DEFAULT_SECS,
+            &mut HashSet::new(),
+            &mut ask::Memory::default(),
+        ),
         Action::Stop => {
             println!("{}", killswitch::stop(state)?.to_json());
             Ok(())
@@ -261,12 +267,13 @@ fn answer_push(state: &Path, run_id: &str, approve: bool) -> io::Result<()> {
     result
 }
 
-/// flow-wrap's push or ref removal. Its stderr still reaches flow-watchdog's own, and its last
-/// line is the error that the answer file keeps.
+/// flow-wrap's push or ref removal. Each line of its stderr reaches flow-watchdog's own as it
+/// comes, and its last line is the error that the answer file keeps.
 fn run_push_answer(state: &Path, run_id: &str, approve: bool) -> io::Result<()> {
+    use std::io::BufRead;
     let wrap = env::current_exe()?.with_file_name("flow-wrap");
     let mode = if approve { PUSH_APPROVED } else { PUSH_REFUSED };
-    let output = std::process::Command::new(wrap)
+    let mut child = std::process::Command::new(wrap)
         .arg(mode)
         .arg(STATE_DIR)
         .arg(state)
@@ -274,34 +281,42 @@ fn run_push_answer(state: &Path, run_id: &str, approve: bool) -> io::Result<()> 
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::inherit())
         .stderr(std::process::Stdio::piped())
-        .output()?;
+        .spawn()?;
 
-    let said = String::from_utf8_lossy(&output.stderr);
-    eprint!("{said}");
-    if output.status.success() {
+    let mut last = None;
+    let stderr = child.stderr.take().expect("stderr is piped");
+    for line in io::BufReader::new(stderr).lines() {
+        let line = line?;
+        eprintln!("{line}");
+        if !line.trim().is_empty() {
+            last = Some(line.trim().to_owned());
+        }
+    }
+
+    let status = child.wait()?;
+    if status.success() {
         return Ok(());
     }
-    let line = said
-        .lines()
-        .rev()
-        .map(str::trim)
-        .find(|line| !line.is_empty());
-    Err(io::Error::other(match line {
-        Some(line) => line.to_owned(),
-        None => format!("flow-wrap {mode} failed ({})", output.status),
-    }))
+    Err(io::Error::other(last.unwrap_or_else(|| {
+        format!("flow-wrap {mode} failed ({status})")
+    })))
 }
 
 /// One tick. A failed scan writes no check, so the watchdog looks dead while it cannot settle
 /// runs. A failed sweep of the run folders still writes it, because the scan settled the runs;
 /// its error is returned after the check.
-fn once(state: &Path, tick_secs: u64, given_up: &mut HashSet<String>) -> io::Result<()> {
+fn once(
+    state: &Path,
+    tick_secs: u64,
+    given_up: &mut HashSet<String>,
+    asks: &mut ask::Memory,
+) -> io::Result<()> {
     scan(state)?;
     let swept = sweep_homes(state, given_up);
     runfile::write_watchdog_check(state, tick_secs)?;
     // Ask-first requests come after the run pass; an error here is one line and never stops
     // the run pass or the check.
-    if let Err(error) = ask::sweep(state, unix_secs(), Instant::now() + ASK_SWEEP) {
+    if let Err(error) = ask::sweep(state, unix_secs(), Instant::now() + ASK_SWEEP, asks) {
         eprintln!("{PROGRAM}: ask-first sweep failed ({error})");
     }
     swept

@@ -2,13 +2,14 @@
 
 use super::{
     Checks, Env, JOBS, LINEAR_SECRET, Row, SLACK_TOKEN, State, TRIGGER_BEARER, client_for,
-    clone_origin, job_label, object, text,
+    clone_origin, job_target, object, text,
+    write::{config_field, public_host},
 };
 use crate::{
     keychain,
     paperclip::{Client, DeploymentMode, READ_KEY, loopback_origin, path_id},
     paperclip_auth::{BOARD_KEY, BRIDGE_KEY},
-    runfile,
+    runfile::{self, DEFAULT_ASK_FIRST_DEADLINE_SECS, DEFAULT_TREE_TASK_LIMIT},
 };
 use serde_json::{Map, Value};
 use std::{
@@ -39,12 +40,16 @@ pub fn read(state: &Path, env: &Env, checks: &Checks, deadline: Instant) -> Vec<
         Err(_) => return vec![unreadable("paperclip", "config.json")],
     };
     let receiver = object(&state.join("receiver.json"));
+
+    // The Paperclip reads get half the time, so a slow Paperclip leaves time for the local rows.
+    let paperclip = Instant::now() + deadline.saturating_duration_since(Instant::now()) / 2;
     let url = text(&config, "paperclip_api_url").map(str::to_owned);
     let mode = url
         .as_deref()
-        .map(|url| Client::deployment_mode(url, deadline));
+        .map(|url| Client::deployment_mode(url, paperclip));
+
     let reader = match (&url, &mode) {
-        (Some(url), Some(Ok(mode))) => client_for(url, mode, READ_KEY, env, deadline)
+        (Some(url), Some(Ok(mode))) => client_for(url, mode, READ_KEY, env, paperclip)
             .ok()
             .flatten(),
         _ => None,
@@ -59,19 +64,22 @@ pub fn read(state: &Path, env: &Env, checks: &Checks, deadline: Instant) -> Vec<
     };
 
     rows.push(paperclip_row(&facts));
-    rows.push(company_row(state, &facts, deadline));
+    rows.push(company_row(state, &facts, paperclip));
     rows.push(match &receiver {
-        Ok(_) => routine_row(state, &facts, env, deadline),
+        Ok(_) => routine_row(state, &facts, env, paperclip),
         Err(_) => unreadable("routine", "receiver.json"),
     });
     rows.push(proxy_row(&facts, deadline));
+    rows.push(limits_row(&facts, deadline));
     rows.push(jobs_row(env, deadline));
     rows.push(keys_row(&facts, env, deadline));
+
     rows.push(Row::new("box", State::Waiting, "Waits on Phase 1c"));
     rows.push(Row::new("agent_user", State::Waiting, "Waits on Phase 1c"));
     rows.push(Row::new("accounts", State::Waiting, "Waits on Phase 1b"));
-    rows.push(source_row("slack", SLACK_TOKEN, &facts, env, deadline));
-    rows.push(source_row("linear", LINEAR_SECRET, &facts, env, deadline));
+
+    rows.push(source_row(SLACK, &facts, env, deadline));
+    rows.push(source_row(LINEAR, &facts, env, deadline));
     rows.push(edge_row(&facts, checks));
     rows
 }
@@ -89,6 +97,7 @@ fn paperclip_row(facts: &Facts) -> Row {
         return row(State::NeedsAction, "No Paperclip address is saved".into())
             .act("paperclip", "Save address");
     };
+
     match &facts.mode {
         Some(Ok(mode)) => row(State::Ok, format!("{} at {url}", mode_name(mode))),
         _ if loopback_origin(url).is_err() => row(
@@ -133,11 +142,12 @@ fn company_row(state: &Path, facts: &Facts, deadline: Instant) -> Row {
         )
         .act("company", "Create company");
     };
+
     if let Some(wait) = paperclip_wait("company", facts) {
         return wait;
     }
-    let reader = facts.reader.as_ref().expect("checked by paperclip_wait");
 
+    let reader = facts.reader.as_ref().expect("checked by paperclip_wait");
     let read = (|| {
         let company = get(
             reader,
@@ -151,6 +161,7 @@ fn company_row(state: &Path, facts: &Facts, deadline: Instant) -> Row {
         )?;
         Ok::<_, io::Error>((company, project))
     })();
+
     let Ok((company, project)) = read else {
         return row(
             State::Down,
@@ -167,7 +178,7 @@ fn company_row(state: &Path, facts: &Facts, deadline: Instant) -> Row {
             "The Flow project has no workspace folder".into(),
         );
     };
-    let origin = match clone_origin(Path::new(cwd)) {
+    let origin = match clone_origin(Path::new(cwd), deadline) {
         Ok(origin) => origin,
         Err(reason) => return row(State::NeedsAction, format!("{cwd}: {reason}")),
     };
@@ -180,6 +191,7 @@ fn company_row(state: &Path, facts: &Facts, deadline: Instant) -> Row {
             format!("{name} is paused in Paperclip while Flow is not stopped"),
         );
     }
+
     row(
         State::Ok,
         format!(
@@ -197,6 +209,7 @@ fn routine_row(state: &Path, facts: &Facts, env: &Env, deadline: Instant) -> Row
     let Some(project) = text(&facts.config, "project_id") else {
         return row(State::Waiting, "Create the company first");
     };
+
     let (Some(routine), Some(public)) = (
         text(&facts.receiver, "routine_id"),
         text(&facts.receiver, "routine_trigger_id"),
@@ -209,13 +222,14 @@ fn routine_row(state: &Path, facts: &Facts, env: &Env, deadline: Instant) -> Row
     if let Some(wait) = paperclip_wait("routine", facts) {
         return wait;
     }
-    let reader = facts.reader.as_ref().expect("checked by paperclip_wait");
 
+    let reader = facts.reader.as_ref().expect("checked by paperclip_wait");
     let Ok(found) =
         path_id(routine).and_then(|id| get(reader, &format!("/api/routines/{id}"), deadline))
     else {
         return row(State::Down, "Paperclip did not return the routine");
     };
+
     let wrong = |field: &str| redo(format!("The routine's {field} is not Flow's"));
     if found["projectId"] != project {
         return wrong("project");
@@ -226,6 +240,7 @@ fn routine_row(state: &Path, facts: &Facts, env: &Env, deadline: Instant) -> Row
     if found["activityGatePolicy"] != "always" {
         return wrong("activityGatePolicy (always)");
     }
+
     let trigger = found["triggers"]
         .as_array()
         .into_iter()
@@ -246,6 +261,7 @@ fn routine_row(state: &Path, facts: &Facts, env: &Env, deadline: Instant) -> Row
     else {
         return row(State::Down, "Paperclip did not return the routine's agent");
     };
+
     let wrap = env.flow_bin.join("flow-wrap");
     let config = &agent["adapterConfig"];
     if agent["adapterType"] != "process" || config["command"] != wrap.to_string_lossy().as_ref() {
@@ -275,6 +291,7 @@ fn proxy_row(facts: &Facts, deadline: Instant) -> Row {
         return row(State::NeedsAction, "No flow-proxy address is saved".into())
             .act("proxy", "Save address");
     };
+
     let answer = Client::new(url, None, None)
         .and_then(|client| client.request_until("GET", "/api/agents/me", None, &[], deadline));
     match answer {
@@ -296,20 +313,51 @@ fn proxy_row(facts: &Facts, deadline: Instant) -> Row {
     }
 }
 
+/// The limits that flow-wrap and the ask-first sweep read; empty fields keep the saved ones.
+fn limits_row(facts: &Facts, deadline: Instant) -> Row {
+    let row =
+        |state, detail: String| Row::new("limits", state, detail).act("limits", "Change limits");
+    if text(&facts.config, "project_id").is_none() {
+        return Row::new("limits", State::Waiting, "Create the company first");
+    }
+
+    let field = |key: &str, default: u64| match facts.config.get(key) {
+        None => Some(default),
+        Some(value) if config_field(key, value, deadline) => value.as_u64(),
+        Some(_) => None,
+    };
+    let tree = field("tree_task_limit", DEFAULT_TREE_TASK_LIMIT);
+    let ask = field("ask_first_deadline_secs", DEFAULT_ASK_FIRST_DEADLINE_SECS);
+
+    match (tree, ask) {
+        (Some(tree), Some(ask)) => row(
+            State::Ok,
+            format!(
+                "Up to {tree} tasks in a tree; ask-first requests wait {} min",
+                ask / 60
+            ),
+        ),
+        (None, _) => row(State::NeedsAction, "tree_task_limit is invalid".into()),
+        (_, None) => row(
+            State::NeedsAction,
+            "ask_first_deadline_secs is invalid".into(),
+        ),
+    }
+}
+
 fn jobs_row(env: &Env, deadline: Instant) -> Row {
-    let uid = unsafe { libc::getuid() };
     let mut missing = Vec::new();
     let mut running = Vec::new();
     for job in JOBS {
         let output = crate::group::output_until(
             Command::new(&env.launchctl)
-                .arg("print")
-                .arg(format!("gui/{uid}/{}", job_label(job)))
+                .args(["print", &job_target(job)])
                 .stdin(Stdio::null())
                 .stderr(Stdio::null()),
             deadline,
             1024 * 1024,
         );
+
         let pid = match output {
             Ok((status, text)) if status.success() => String::from_utf8_lossy(&text)
                 .lines()
@@ -349,6 +397,7 @@ fn keys_row(facts: &Facts, env: &Env, deadline: Instant) -> Row {
     if text(&facts.config, "company_id").is_none() {
         return row(State::Waiting, "Create the company first");
     }
+
     let has = |service| keychain::exists(service, env.keychain.as_deref(), deadline);
     let (Ok(bridge), Ok(board), Ok(read)) = (has(BRIDGE_KEY), has(BOARD_KEY), has(READ_KEY)) else {
         return row(State::Unavailable, "Keychain could not be read");
@@ -365,6 +414,7 @@ fn keys_row(facts: &Facts, env: &Env, deadline: Instant) -> Row {
             "local_trusted needs no key; make the bridge key before a switch to authenticated",
         )
         .act("keys", "Make keys"),
+
         DeploymentMode::Authenticated if board && read => {
             row(State::Ok, "Board and read keys stored").act("keys", "Make keys")
         }
@@ -379,22 +429,35 @@ fn keys_row(facts: &Facts, env: &Env, deadline: Instant) -> Row {
     }
 }
 
-fn source_row(
+/// A source of flow-receiver: its row and step name, its Keychain item and its button.
+struct Source {
     name: &'static str,
-    secret: &str,
-    facts: &Facts,
-    env: &Env,
-    deadline: Instant,
-) -> Row {
-    let (step, label) = if name == "slack" {
-        ("slack", "Set up Slack")
-    } else {
-        ("linear", "Set up Linear")
-    };
-    let row = |state, detail: &str| Row::new(name, state, detail).act(step, label);
+    secret: &'static str,
+    label: &'static str,
+}
+
+const SLACK: Source = Source {
+    name: "slack",
+    secret: SLACK_TOKEN,
+    label: "Set up Slack",
+};
+const LINEAR: Source = Source {
+    name: "linear",
+    secret: LINEAR_SECRET,
+    label: "Set up Linear",
+};
+
+fn source_row(source: Source, facts: &Facts, env: &Env, deadline: Instant) -> Row {
+    let Source {
+        name,
+        secret,
+        label,
+    } = source;
+    let row = |state, detail: &str| Row::new(name, state, detail).act(name, label);
     if facts.receiver.get(name).is_none() {
         return row(State::NeedsAction, "Not set up");
     }
+
     match keychain::exists(secret, env.keychain.as_deref(), deadline) {
         Ok(true) => (),
         Ok(false) => {
@@ -421,25 +484,25 @@ fn source_row(
         Some("down") => row(State::Down, &format!("Down: {error}")),
         _ => row(State::Waiting, "Saved; the receiver is not listening yet"),
     };
+
     row.since_unix_secs = source["since_unix_secs"].as_u64();
     row
 }
 
-fn public_host(facts: &Facts) -> Option<&str> {
-    facts.receiver.get("linear")?["public_host"].as_str()
+/// The saved Linear public host, when the edge check takes it.
+fn saved_public_host(facts: &Facts) -> Option<&str> {
+    facts.receiver.get("linear")?["public_host"]
+        .as_str()
+        .filter(|host| public_host(host))
 }
 
 fn edge_row(facts: &Facts, checks: &Checks) -> Row {
     let row = |state, detail: String| Row::new("edge", state, detail);
-    if public_host(facts).is_none() {
+    if saved_public_host(facts).is_none() {
         return row(State::Waiting, "Save the Linear public host first".into());
     }
-    let check = checks
-        .edge
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    match check {
+
+    match checks.edge() {
         None => row(
             State::NeedsAction,
             "Not checked since swarm serve started".into(),

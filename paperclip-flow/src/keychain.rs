@@ -1,11 +1,13 @@
-use crate::{group::output_until, invalid, time_left};
+use crate::{
+    group::{output_until, wait_child as wait},
+    invalid, time_left,
+};
 use std::{
     ffi::OsStr,
     io::{self, Write},
     path::Path,
-    process::{Child, Command, Stdio},
-    thread,
-    time::{Duration, Instant},
+    process::{Command, Stdio},
+    time::Instant,
 };
 
 const MAX_CREDENTIAL: u64 = 4096;
@@ -241,21 +243,4 @@ fn delete_items(
     }
 
     Err(invalid("credential cannot be deleted"))
-}
-
-pub(crate) fn wait(child: &mut Child, deadline: Instant) -> io::Result<std::process::ExitStatus> {
-    loop {
-        let checked = child
-            .try_wait()
-            .and_then(|status| Ok((status, time_left(deadline)?)));
-        match checked {
-            Ok((Some(status), _)) => return Ok(status),
-            Ok((None, remaining)) => thread::sleep(remaining.min(Duration::from_millis(5))),
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(error);
-            }
-        }
-    }
 }

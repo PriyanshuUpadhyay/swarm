@@ -110,19 +110,56 @@ async fn flow_setup_writes_only_its_field_and_keeps_the_rest() {
 }
 
 #[tokio::test]
+async fn flow_setup_keeps_a_secret_out_of_the_error_log() {
+    const TOKEN: &str = "xapp-made-up-secret-4321";
+    let fixture = crate::serve::test_support::Fixture::new();
+    // A bad workspace ID: the step fails before Keychain, and the error is logged.
+    let body = json!({"step": "slack", "workspace_id": "bad id", "channel_ids": ["C1"],
+        "app_token": TOKEN});
+
+    let refused = crate::serve::test_support::post_route(&fixture.app, "/api/flow/setup", body)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    let log = std::fs::read_to_string(fixture.app.root.join("errors.jsonl")).unwrap();
+    assert!(
+        log.contains("/api/flow/setup") && !log.contains(TOKEN),
+        "{log}"
+    );
+}
+
+#[test]
+fn flow_setup_step_names_are_the_request_tags() {
+    for step in paperclip_flow::setup::POST_STEPS {
+        let parsed = serde_json::from_value::<super::owner::SetupRequest>(json!({"step": step}));
+        let unknown = parsed
+            .err()
+            .is_some_and(|error| error.to_string().contains("unknown variant"));
+        assert!(!unknown, "{step}");
+    }
+}
+
+#[tokio::test]
 async fn flow_push_answer_starts_the_watchdog_once() {
     use std::os::unix::fs::PermissionsExt;
     let fixture = crate::serve::test_support::Fixture::new();
     let state = fixture.app.root.join("flow");
     let bin = fixture.app.root.join("flow-bin/bin");
     std::fs::create_dir_all(&bin).unwrap();
+
+    // The stand-in takes the claim over as flow-watchdog does, so serve's end check leaves it.
     let watchdog = bin.join("flow-watchdog");
     std::fs::write(
         &watchdog,
-        "#!/bin/sh\necho \"$@\" > \"$(dirname \"$0\")/args.tmp\" && mv \"$(dirname \"$0\")/args.tmp\" \"$(dirname \"$0\")/args\"\n",
+        r#"#!/bin/sh
+f="$2/push-answers/$4.json"
+printf '{"approve":true,"state":"pushing","at_unix_secs":%s,"pid":%s,"error":null}' "$(date +%s)" "$$" > "$f.tmp"
+mv "$f.tmp" "$f"
+"#,
     )
     .unwrap();
     std::fs::set_permissions(&watchdog, std::fs::Permissions::from_mode(0o700)).unwrap();
+
     paperclip_flow::needs::upsert(
         &state,
         paperclip_flow::needs::Entry::new("issue", "r1", paperclip_flow::needs::CI_CHANGE, "CI", 1),
@@ -140,16 +177,4 @@ async fn flow_push_answer_starts_the_watchdog_once() {
         .unwrap_err();
     assert_eq!(again.status, StatusCode::CONFLICT);
     assert_eq!(again.body["code"], "push_running");
-
-    // The watchdog runs detached; this only waits for its one line, with a hang guard.
-    let args = bin.join("args");
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while !args.exists() && std::time::Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    let args = std::fs::read_to_string(args).unwrap();
-    assert_eq!(
-        args.trim(),
-        format!("--state-dir {} approve-push r1", state.display())
-    );
 }

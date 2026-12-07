@@ -5,17 +5,15 @@
 use super::{args::usage, boundary, git, places, publish, start_env};
 use paperclip_flow::{
     cli,
+    push_answer::OWNER_PUSH_LIMIT,
     runfile::{self, Config, field},
 };
 use std::{
     env,
     path::{Path, PathBuf},
     process::ExitCode,
-    time::{Duration, Instant},
+    time::Instant,
 };
-
-/// The time limit of a push that the owner approved.
-const OWNER_PUSH_LIMIT: Duration = Duration::from_secs(600);
 
 /// The owner's answer to a push that flow-wrap held back, for flow-watchdog's approve-push and
 /// refuse-push: `--state-dir DIR RUN_ID`.

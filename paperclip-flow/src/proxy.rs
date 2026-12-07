@@ -5,7 +5,7 @@
 
 use crate::{
     base64::base64_text,
-    paperclip::{explicit_loopback_origin, http_authority},
+    paperclip::{explicit_loopback_origin, listen_origin},
     runfile::{self, field, invalid_config},
     single_header, uuid_shape,
 };
@@ -439,12 +439,4 @@ fn jwt_run_id(token: &str) -> Option<String> {
     let claims: serde_json::Value = serde_json::from_str(&base64_text(payload)?).ok()?;
     // `runfile::path` checks that the claim is a safe file name.
     claims["run_id"].as_str().map(str::to_owned)
-}
-
-/// The listen address and the agent's `Host` of `agent_api_url`. The listener binds an IP, so
-/// the field must be `http://IP:PORT`, and the agent's Host is exactly this IP and port.
-fn listen_origin(url: &str) -> Option<(SocketAddr, String)> {
-    let authority =
-        http_authority(url).filter(|authority| authority.parse::<SocketAddr>().is_ok())?;
-    Some((explicit_loopback_origin(url)?, authority.to_owned()))
 }

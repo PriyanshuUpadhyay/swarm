@@ -198,19 +198,37 @@ pub fn upsert(state: &Path, entry: Entry) -> io::Result<bool> {
     upsert_until(state, entry, Instant::now() + STATE_LOCK_WAIT)
 }
 
-pub(crate) fn upsert_until(state: &Path, mut entry: Entry, deadline: Instant) -> io::Result<bool> {
-    entry.validate()?;
+pub(crate) fn upsert_until(state: &Path, entry: Entry, deadline: Instant) -> io::Result<bool> {
+    upsert_all(state, vec![entry], deadline).map(|added| added > 0)
+}
+
+/// Add each entry whose ID is new, under one lock and with one write; the count of entries added.
+pub(crate) fn upsert_all(state: &Path, new: Vec<Entry>, deadline: Instant) -> io::Result<usize> {
+    if new.is_empty() {
+        return Ok(0);
+    }
+    for entry in &new {
+        entry.validate()?;
+    }
+
     let _lock = lock_state(state, deadline)?;
     let mut entries = read_entries(state)?;
-    if entries.iter().any(|old| old.id == entry.id) {
-        return Ok(false);
+    let before = entries.len();
+    for mut entry in new {
+        if entries.iter().any(|old| old.id == entry.id) {
+            continue;
+        }
+        if entry.can_link_newer() {
+            entry.newer_run_id = later_cmd_start(state, &entry.issue_id, &entry.run_id);
+        }
+        entries.push(entry);
     }
-    if entry.can_link_newer() {
-        entry.newer_run_id = later_cmd_start(state, &entry.issue_id, &entry.run_id);
+
+    let added = entries.len() - before;
+    if added > 0 {
+        write_entries(state, entries)?;
     }
-    entries.push(entry);
-    write_entries(state, entries)?;
-    Ok(true)
+    Ok(added)
 }
 
 #[derive(Debug)]

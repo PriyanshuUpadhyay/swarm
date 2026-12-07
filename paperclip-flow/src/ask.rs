@@ -1,6 +1,6 @@
 //! Ask-first requests: a Paperclip tool call that waits for the owner. flow-watchdog's sweep
-//! lists them as Needs-you entries and declines one that waits past its deadline; serve answers
-//! one from the page ([`state/owner-actions.md`](../state/owner-actions.md)).
+//! lists the Flow project's requests as Needs-you entries and declines one that waits past its
+//! deadline; serve answers one from the page ([`state/owner-actions.md`](../state/owner-actions.md)).
 
 use crate::{
     invalid,
@@ -8,12 +8,31 @@ use crate::{
     needs::{self, ASK_FIRST, ASK_PREFIX, Entry},
     paperclip::{Client, READ_KEY, path_id},
     paperclip_auth::BOARD_KEY,
-    runfile::Config,
+    runfile::{Config, iso_unix_secs},
 };
 use serde_json::{Value, json};
-use std::{collections::HashSet, fmt, io, path::Path, time::Instant};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt, io,
+    path::Path,
+    time::Instant,
+};
 
 const TOOL_NAME_LIMIT: usize = 120;
+/// New requests that one pass checks and adds, and late requests that it declines; the rest wait
+/// for the next pass, so a flood of requests costs a bounded number of calls per tick.
+const PASS_LIMIT: usize = 20;
+/// A late request whose decline failed this many times is left to the owner.
+const DECLINE_TRIES: u32 = 3;
+
+/// What flow-watchdog's sweeps keep between passes, until it restarts.
+#[derive(Default)]
+pub struct Memory {
+    /// Failed declines by request ID: one stderr line at the first, none after DECLINE_TRIES.
+    declines: HashMap<String, u32>,
+    /// Requests whose issue is outside the Flow project; they are not read again.
+    not_flow: HashSet<String>,
+}
 
 fn list_path(company: &str) -> String {
     format!("/api/companies/{company}/tools/action-requests?status=pending")
@@ -27,7 +46,8 @@ fn answer_path(request: &str, approve: bool) -> String {
 struct Scope {
     url: String,
     company: String,
-    deadline_secs: u64,
+    project: String,
+    deadline_secs: io::Result<u64>,
 }
 
 fn scope(state: &Path) -> io::Result<Option<Scope>> {
@@ -36,6 +56,8 @@ fn scope(state: &Path) -> io::Result<Option<Scope>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
+    let deadline_secs = config.ask_first_deadline_secs();
+
     let (Some(url), Some(company)) = (config.paperclip_api_url, config.company_id) else {
         return Ok(None);
     };
@@ -43,7 +65,8 @@ fn scope(state: &Path) -> io::Result<Option<Scope>> {
     Ok(Some(Scope {
         url,
         company,
-        deadline_secs: config.ask_first_deadline_secs,
+        project: config.project_id,
+        deadline_secs,
     }))
 }
 
@@ -52,105 +75,193 @@ fn client(url: &str, service: &str, deadline: Instant) -> io::Result<Client> {
         .ok_or_else(|| io::Error::other(format!("Keychain has no {service}")))
 }
 
-#[derive(Debug, Default, PartialEq)]
-pub struct Sweep {
-    pub added: usize,
-    pub declined: usize,
-    pub closed: usize,
+/// One row of Paperclip's pending list.
+struct Pending {
+    id: String,
+    entry_id: String,
+    issue: Option<String>,
+    created: Option<u64>,
+    tool: String,
 }
 
-/// One pass: list the pending requests of the Flow company, add an entry for each new one,
-/// decline each one older than `ask_first_deadline_secs`, and close each open entry whose
-/// request is no longer pending. With no company or Paperclip address it does nothing. The list
-/// uses the read key (Decision 7 A, proofs P3), the decline the board key.
-pub fn sweep(state: &Path, now: u64, deadline: Instant) -> io::Result<Sweep> {
-    let Some(scope) = scope(state)? else {
-        return Ok(Sweep::default());
-    };
-    let reader = client(&scope.url, READ_KEY, deadline)?;
-    let list = reader
-        .request_until("GET", &list_path(&scope.company), None, &[], deadline)?
-        .require_success()?;
-    let rows = list["actionRequests"]
-        .as_array()
-        .ok_or_else(|| invalid("invalid Paperclip ask-first list"))?;
-
-    let mut report = Sweep::default();
-    let mut pending = HashSet::new();
-    let mut late = Vec::new();
-    for row in rows {
+impl Pending {
+    fn read(row: &Value) -> Option<Self> {
         let request = &row["request"];
-        let Some(id) = request["id"].as_str().filter(|id| path_id(id).is_ok()) else {
-            continue;
-        };
-        let issue = request["issueId"]
-            .as_str()
-            .filter(|id| path_id(id).is_ok())
-            .unwrap_or_default();
-        let at = request["createdAt"]
-            .as_str()
-            .and_then(iso_unix_secs)
-            .unwrap_or(now);
-        let run_id = format!("{ASK_PREFIX}{id}");
-        pending.insert(needs::entry_id(&run_id, ASK_FIRST));
-
+        let id = request["id"].as_str().filter(|id| path_id(id).is_ok())?;
+        let issue = request["issueId"].as_str().filter(|id| path_id(id).is_ok());
         // The cause never holds the tool's arguments, which may hold secrets.
-        let tool: String = row["toolName"]
-            .as_str()
-            .unwrap_or("a tool")
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(TOOL_NAME_LIMIT)
-            .collect();
-        let entry = Entry::new(
-            issue,
-            &run_id,
-            ASK_FIRST,
-            &format!("asks to run {tool}"),
-            at,
-        );
-        if needs::upsert(state, entry)? {
-            report.added += 1;
-        }
-        if now.saturating_sub(at) >= scope.deadline_secs {
-            late.push(id.to_owned());
+        let tool = row["toolName"].as_str().unwrap_or("a tool").chars();
+
+        Some(Self {
+            id: id.to_owned(),
+            entry_id: needs::entry_id(&format!("{ASK_PREFIX}{id}"), ASK_FIRST),
+            issue: issue.map(str::to_owned),
+            created: request["createdAt"].as_str().and_then(iso_unix_secs),
+            tool: tool
+                .filter(|c| !c.is_control())
+                .take(TOOL_NAME_LIMIT)
+                .collect(),
+        })
+    }
+}
+
+/// One pass: list the pending requests of the Flow company, add an entry for each new one on an
+/// issue of the Flow project, decline each Flow request older than `ask_first_deadline_secs`,
+/// and close each open entry whose request is no longer pending. With no company or Paperclip
+/// address it does nothing. The list and the issue reads use the read key (Decision 7 A, proofs
+/// P3), the decline the board key.
+pub fn sweep(state: &Path, now: u64, deadline: Instant, memory: &mut Memory) -> io::Result<()> {
+    let Some(Scope {
+        url,
+        company,
+        project,
+        deadline_secs,
+    }) = scope(state)?
+    else {
+        return Ok(());
+    };
+    let deadline_secs = deadline_secs?;
+
+    let reader = client(&url, READ_KEY, deadline)?;
+
+    // Paperclip answers every pending request of the company at once, with no page or limit
+    // (listActionRequests), so a request that is not in the list is no longer pending.
+    let list = reader
+        .request_until("GET", &list_path(&company), None, &[], deadline)?
+        .require_success()?;
+    let pending: Vec<Pending> = list["actionRequests"]
+        .as_array()
+        .ok_or_else(|| invalid("invalid Paperclip ask-first list"))?
+        .iter()
+        .filter_map(Pending::read)
+        .collect();
+
+    let entries = needs::read_entries(state)?;
+    let known: HashMap<&str, &Entry> = entries
+        .iter()
+        .filter(|entry| entry.kind == ASK_FIRST)
+        .map(|entry| (entry.id.as_str(), entry))
+        .collect();
+    // An unreadable createdAt counts from the time Flow first saw the request.
+    let created = |request: &Pending| {
+        let seen = known
+            .get(request.entry_id.as_str())
+            .map(|entry| entry.at_unix_secs);
+        request.created.or(seen).unwrap_or(now)
+    };
+
+    let new: Vec<&Pending> = pending
+        .iter()
+        .filter(|request| {
+            !known.contains_key(request.entry_id.as_str()) && !memory.not_flow.contains(&request.id)
+        })
+        .take(PASS_LIMIT)
+        .collect();
+    let mut checked = Vec::new();
+    for request in new {
+        match in_flow(&reader, &project, request, deadline) {
+            Some(true) => checked.push(request),
+            Some(false) => drop(memory.not_flow.insert(request.id.clone())),
+            None => (),
         }
     }
+
+    let added: Vec<Entry> = checked
+        .into_iter()
+        .map(|request| {
+            let cause = format!("asks to run {}", request.tool);
+            let run_id = format!("{ASK_PREFIX}{}", request.id);
+            Entry::new(
+                request.issue.as_deref().unwrap_or_default(),
+                &run_id,
+                ASK_FIRST,
+                &cause,
+                created(request),
+            )
+        })
+        .collect();
+
+    let flow: HashSet<String> = known
+        .keys()
+        .map(|id| (*id).to_owned())
+        .chain(added.iter().map(|entry| entry.id.clone()))
+        .collect();
+    needs::upsert_all(state, added, Instant::now() + STATE_LOCK_WAIT)?;
 
     // A request that left the pending list was answered in Paperclip or expired.
-    for entry in needs::read_entries(state)? {
-        if entry.kind == ASK_FIRST && entry.is_open() && !pending.contains(&entry.id) {
+    let listed: HashSet<&str> = pending
+        .iter()
+        .map(|request| request.entry_id.as_str())
+        .collect();
+    for entry in known.values() {
+        if entry.is_open() && !listed.contains(entry.id.as_str()) {
             close(state, &entry.id, None)?;
-            report.closed += 1;
         }
     }
 
+    let late: Vec<&Pending> = pending
+        .iter()
+        .filter(|request| flow.contains(&request.entry_id))
+        .filter(|request| now.saturating_sub(created(request)) >= deadline_secs)
+        .filter(|request| {
+            memory
+                .declines
+                .get(&request.id)
+                .is_none_or(|tries| *tries < DECLINE_TRIES)
+        })
+        .take(PASS_LIMIT)
+        .collect();
     if late.is_empty() {
-        return Ok(report);
+        return Ok(());
     }
-    let minutes = scope.deadline_secs / 60;
+
+    let minutes = deadline_secs / 60;
     let reason = format!("swarm: no answer within {minutes} min");
-    let board = client(&scope.url, BOARD_KEY, deadline)?;
-    for id in late {
+    let board = client(&url, BOARD_KEY, deadline)?;
+    for request in late {
+        let body = json!({"companyId": company, "reason": reason});
         let answer = board.request_until(
             "POST",
-            &answer_path(&id, false),
-            Some(&json!({"companyId": scope.company, "reason": reason})),
+            &answer_path(&request.id, false),
+            Some(&body),
             &[],
             deadline,
-        )?;
+        );
+
         // A request answered meanwhile leaves the list, and the next pass closes its entry.
-        if (200..300).contains(&answer.status) {
-            let entry = needs::entry_id(&format!("{ASK_PREFIX}{id}"), ASK_FIRST);
-            close(
-                state,
-                &entry,
-                Some(&format!("declined: no answer within {minutes} min")),
-            )?;
-            report.declined += 1;
+        match answer {
+            Ok(answer) if (200..300).contains(&answer.status) => {
+                let cause = format!("declined: no answer within {minutes} min");
+                close(state, &request.entry_id, Some(&cause))?;
+            }
+
+            failed => {
+                let tries = memory.declines.entry(request.id.clone()).or_default();
+                *tries += 1;
+                if *tries == 1 {
+                    let why = failed.map_or_else(
+                        |error| error.to_string(),
+                        |answer| format!("HTTP {}", answer.status),
+                    );
+                    eprintln!(
+                        "flow-watchdog: the late decline of ask-first request {} failed ({why})",
+                        request.id
+                    );
+                }
+            }
         }
     }
-    Ok(report)
+    Ok(())
+}
+
+/// Whether `request` is on an issue of the Flow project; `None` when Paperclip does not return
+/// the issue, so the next pass reads it again. A request with no issue is not Flow's.
+fn in_flow(reader: &Client, project: &str, request: &Pending, deadline: Instant) -> Option<bool> {
+    let Some(issue) = &request.issue else {
+        return Some(false);
+    };
+    let found = reader.read_issue_until(issue, deadline).ok()?;
+    Some(found["projectId"] == project)
 }
 
 fn close(state: &Path, id: &str, cause: Option<&str>) -> io::Result<()> {
@@ -199,6 +310,7 @@ pub fn answer(
         .iter()
         .find(|entry| entry.id == entry_id && entry.kind == ASK_FIRST && entry.is_open())
         .ok_or(AskError::NotFound)?;
+
     let request = entry
         .run_id
         .strip_prefix(ASK_PREFIX)
@@ -208,6 +320,7 @@ pub fn answer(
     let scope = scope(state)
         .map_err(AskError::State)?
         .ok_or_else(|| AskError::Paperclip("Paperclip is not set up in config.json".into()))?;
+
     let board = client(&scope.url, BOARD_KEY, deadline)
         .map_err(|error| AskError::Paperclip(format!("Paperclip cannot be reached: {error}")))?;
     let mut body = json!({"companyId": scope.company});
@@ -224,48 +337,12 @@ pub fn answer(
             deadline,
         )
         .map_err(|_| AskError::Paperclip("Paperclip did not answer".into()))?;
+
     match reply.status {
         200..300 => close(state, entry_id, None).map_err(AskError::State),
         409 => Err(AskError::NotPending),
         status => Err(AskError::Paperclip(format!(
             "Paperclip refused the answer (HTTP {status})"
         ))),
-    }
-}
-
-/// The Unix time of an ISO 8601 UTC time such as `2026-12-08T10:00:00.000Z`.
-fn iso_unix_secs(text: &str) -> Option<u64> {
-    let number = |range: std::ops::Range<usize>| text.get(range)?.parse::<i64>().ok();
-    let bytes = text.as_bytes();
-    if bytes.len() < 20 || bytes[4] != b'-' || bytes[10] != b'T' || !text.ends_with('Z') {
-        return None;
-    }
-    let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
-    let (hour, minute, second) = (number(11..13)?, number(14..16)?, number(17..19)?);
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 {
-        return None;
-    }
-
-    // Days from the civil date (Howard Hinnant's algorithm).
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = year.div_euclid(400);
-    let year_of_era = year - era * 400;
-    let month_index = (month + 9) % 12;
-    let day_of_year = (153 * month_index + 2) / 5 + day - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    let days = era * 146_097 + day_of_era - 719_468;
-    u64::try_from(days * 86_400 + hour * 3600 + minute * 60 + second.min(60)).ok()
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn iso_time_reads_as_unix_seconds() {
-        assert_eq!(super::iso_unix_secs("1970-01-01T00:00:00.000Z"), Some(0));
-        assert_eq!(
-            super::iso_unix_secs("2026-12-08T10:00:05Z"),
-            Some(1_796_724_005)
-        );
-        assert_eq!(super::iso_unix_secs("2026-12-08 10:00:05"), None);
     }
 }

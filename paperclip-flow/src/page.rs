@@ -433,6 +433,15 @@ fn need_view(
         view[needs::RESTARTED_ISSUE_KEY] = key.clone();
     }
 
+    // The page offers the push answers and Start again from these flags, so the kinds have one
+    // list each, in needs.rs.
+    if needs::RESTARTABLE.contains(&entry.kind.as_str()) {
+        view["restartable"] = true.into();
+    }
+    if needs::HELD_PUSH.contains(&entry.kind.as_str()) {
+        view["held_push"] = true.into();
+    }
+
     if entry.is_open() && needs::HELD_PUSH.contains(&entry.kind.as_str()) {
         match push_answer::read(state, &entry.run_id) {
             Ok(Some(answer)) => view["push"] = push_answer::view(&answer, now),
@@ -443,7 +452,8 @@ fn need_view(
 
     if entry.kind == needs::ASK_FIRST {
         view["deadline_unix_secs"] = config
-            .map(|config| entry.at_unix_secs + config.ask_first_deadline_secs)
+            .and_then(|config| config.ask_first_deadline_secs().ok())
+            .map(|secs| entry.at_unix_secs + secs)
             .into();
     }
 

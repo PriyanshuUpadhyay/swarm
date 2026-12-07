@@ -40,13 +40,7 @@ pub(crate) fn github_repo(url: &str) -> Option<String> {
     let rest = rest.strip_suffix(".git").unwrap_or(rest);
 
     let (owner, repo) = rest.split_once('/')?;
-    let name = |part: &str| {
-        !part.is_empty()
-            && part
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-    };
-    (name(owner) && name(repo) && repo != "." && repo != "..").then(|| format!("{owner}/{repo}"))
+    paperclip_flow::setup::owner_repo(owner, repo)
 }
 
 /// gh with only the names `env` holds, outside the box.

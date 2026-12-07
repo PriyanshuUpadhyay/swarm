@@ -21,10 +21,12 @@ use std::{
 const FOLDER: &str = "restarts";
 /// Paperclip's heartbeat run statuses of a run that has not ended.
 const LIVE_RUN: [&str; 3] = ["queued", "scheduled_retry", "running"];
+/// Paperclip's largest page of an agent's runs, newest first (HEARTBEAT_RUN_LIST_MAX_LIMIT). A
+/// full page may hide an older live run, so it counts as not proved.
+const RUNS_LIMIT: usize = 1000;
 const CANCELLED: &str = "cancelled";
 
 pub struct Restarted {
-    pub new_issue_id: String,
     pub new_issue_key: String,
     /// The comment on the old issue failed; the restart itself is done.
     pub comment_failed: bool,
@@ -78,6 +80,12 @@ fn record_path(state: &Path, run_id: &str) -> PathBuf {
     state.join(FOLDER).join(format!("{run_id}.json"))
 }
 
+/// What `intent` found: a restart to carry out, or one that an earlier try finished.
+enum Plan {
+    Resume(Intent),
+    Done(Restarted),
+}
+
 struct Intent {
     entry_id: String,
     old_issue_id: String,
@@ -94,8 +102,8 @@ pub fn start_again(
 ) -> Result<Restarted, RestartError> {
     path_id(run_id).map_err(|_| RestartError::NotFound)?;
     let mut intent = match intent(state, run_id)? {
-        Ok(intent) => intent,
-        Err(done) => return Ok(done),
+        Plan::Resume(intent) => intent,
+        Plan::Done(done) => return Ok(done),
     };
 
     let config = Config::read(state)?;
@@ -105,6 +113,7 @@ pub fn start_again(
         ));
     };
     let company = path_id(&company)?.to_owned();
+
     let client = match Client::for_mode(&url, BOARD_KEY, deadline) {
         Ok(Some(client)) => client,
         Ok(None) => {
@@ -118,11 +127,11 @@ pub fn start_again(
     let name = intent.old_issue_key.clone().unwrap_or_else(|| old.clone());
     let failed = |step: &str| RestartError::Paperclip(format!("{step} {name} failed in Paperclip"));
 
-    // 1. The old issue: in the Flow project, blocked (or cancelled by an earlier try).
+    // 1. The old issue: in the Flow company and project, blocked (or cancelled by an earlier try).
     let task = client
         .read_issue_until(&old, deadline)
         .map_err(|_| failed("Reading"))?;
-    if task["projectId"] != config.project_id.as_str() {
+    if task["projectId"] != config.project_id.as_str() || task["companyId"] != company.as_str() {
         return Err(RestartError::WrongProject);
     }
     let status = task[issue::STATUS].as_str().unwrap_or_default();
@@ -140,6 +149,7 @@ pub fn start_again(
             }
             agent
         }
+
         None => match intent.record["assignee_agent_id"].as_str() {
             Some(agent) => path_id(agent)?.to_owned(),
             None => {
@@ -150,22 +160,29 @@ pub fn start_again(
         },
     };
 
-    // 2. No live run of the old issue: a cancel would cancel it too.
+    // 2. No live run of the old issue: a cancel would cancel it too. An answer that cannot prove
+    // it, such as one that is not a list or a full page, stops here.
+    let path =
+        format!("/api/companies/{company}/heartbeat-runs?agentId={assignee}&limit={RUNS_LIMIT}");
     let runs = client
-        .request_until(
-            "GET",
-            &format!("/api/companies/{company}/heartbeat-runs?agentId={assignee}"),
-            None,
-            &[],
-            deadline,
-        )
+        .request_until("GET", &path, None, &[], deadline)
         .and_then(Response::require_success)
         .map_err(|_| failed("Reading the runs of"))?;
-    let live = runs.as_array().into_iter().flatten().any(|run| {
-        (run["issueId"] == old.as_str() || run["contextSnapshot"]["issueId"] == old.as_str())
-            && LIVE_RUN.iter().any(|status| run["status"] == *status)
-    });
-    if live {
+    let runs = runs
+        .as_array()
+        .filter(|runs| runs.len() < RUNS_LIMIT)
+        .ok_or_else(|| failed("Reading the runs of"))?;
+
+    let of_old = |run: &Value| {
+        let context = &run["contextSnapshot"];
+        [&run["issueId"], &context["issueId"], &context["taskId"]]
+            .iter()
+            .any(|id| **id == old.as_str())
+    };
+    if runs
+        .iter()
+        .any(|run| of_old(run) && LIVE_RUN.iter().any(|status| run["status"] == *status))
+    {
         return Err(RestartError::RunLive);
     }
 
@@ -198,6 +215,7 @@ pub fn start_again(
             deadline,
         )
         .map_err(|_| failed("Making the new task for"))?;
+
     let new_issue_id = created.body["id"].as_str().unwrap_or_default().to_owned();
     let made = match created.status {
         201 => true,
@@ -212,6 +230,7 @@ pub fn start_again(
         };
         return Err(RestartError::Paperclip(reason));
     }
+
     let new_issue_key = created.body["identifier"]
         .as_str()
         .unwrap_or(&new_issue_id)
@@ -236,15 +255,14 @@ pub fn start_again(
     );
 
     Ok(Restarted {
-        new_issue_id,
         new_issue_key,
         comment_failed: !comment.is_ok_and(|answer| (200..300).contains(&answer.status)),
     })
 }
 
 /// Under the Needs-you lock: the open restartable entry of a settled `run_id`, and its restart
-/// record, written now if it is new. `Err(done)` when an earlier try already made the issue.
-fn intent(state: &Path, run_id: &str) -> Result<Result<Intent, Restarted>, RestartError> {
+/// record, written now if it is new. `Plan::Done` when an earlier try already made the issue.
+fn intent(state: &Path, run_id: &str) -> Result<Plan, RestartError> {
     let deadline = Instant::now() + STATE_LOCK_WAIT;
     let lock = needs::lock_state(state, deadline)?;
     let entry = needs::read_entries(state)?.into_iter().find(|entry| {
@@ -272,6 +290,7 @@ fn intent(state: &Path, run_id: &str) -> Result<Result<Intent, Restarted>, Resta
             write_json(&path, &record)?;
             (record, false)
         }
+
         Err(error) => return Err(error.into()),
     };
 
@@ -281,14 +300,13 @@ fn intent(state: &Path, run_id: &str) -> Result<Result<Intent, Restarted>, Resta
     ) {
         drop(lock);
         mark(state, &entry.id, id, key)?;
-        return Ok(Err(Restarted {
-            new_issue_id: id.to_owned(),
+        return Ok(Plan::Done(Restarted {
             new_issue_key: key.to_owned(),
             comment_failed: false,
         }));
     }
 
-    Ok(Ok(Intent {
+    Ok(Plan::Resume(Intent {
         entry_id: entry.id,
         old_issue_id: entry.issue_id,
         old_issue_key: entry.issue_key,
