@@ -50,12 +50,17 @@ descriptor, the `admin` group's ID and the install path); `check` compares its o
   and each entry of `~/.pi/agent` but `bin` and `install`, which the agent's pi runs from.
   It records each old mode in `~/.swarm/flow/agent-user-modes` before its first change, also for
   a place that appeared after an earlier install, and `remove` restores only those. Seatbelt
-  still blocks those reads; the modes are a second guard.
+  still blocks those reads; the modes are a second guard. A fixed place that another user owns,
+  such as a `swarm.db-wal` that a root process made, cannot be closed as the owner: `check`
+  prints a failing row for it, and install names it at the end and exits 1.
 - **Root changes no owner file.** Every `chmod` and `chmod +a` in the owner home runs as the
-  owner, with `chmod -h`, and install refuses a link at a fixed place and skips a listed entry
-  that is a link. The owner may write the modes file, so `remove` restores a line only when its
-  mode is plain and its path has the form of a place that install closes; with the owner's
-  rights, a changed line can change no file of another user.
+  owner, with `chmod -h`. `chmod -h` guards only the last part of a path, so install refuses a
+  link at `~/.swarm`, `~/.swarm/flow`, `~/.pi` or `~/.pi/agent` before it changes anything,
+  refuses a link at a fixed place, and skips a listed entry that is a link; `remove` restores no
+  mode and drops no search entry through a link in any part of the path. The owner may write the
+  modes file, so `remove` restores a line only when its mode is plain and its path has the form
+  of a place that install closes; with the owner's rights, a changed line can change no file of
+  another user.
 - **Stops go through the agent user.** The owner cannot signal a process of `_flowagent`, so
   flow-wrap stops a boxed step with a TERM to sudo, its own child, which relays it to the
   command; after 5 s `--as-agent sweep` kills what is left of the box. The kill switch and

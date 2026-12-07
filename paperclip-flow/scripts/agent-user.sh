@@ -15,7 +15,8 @@
 #     - takes every right of "others" from the places that closed_paths lists, such as
 #       ~/.paperclip and ~/.swarm/swarm.db; each old mode goes to ~/.swarm/flow/agent-user-modes
 #       for remove
-#     - then runs `check` as the owner
+#     - then runs `check` as the owner, names each place of FIXED that another user owns, which
+#       it cannot close, and exits 1 when check fails or such a place exists
 #   check (as the owner, no root): prints one row per item, "ok" or "missing", and exits 1 when a
 #     row is missing; it compares this script's facts with flow-wrap's, and the last row starts
 #     the agent side once through the rule
@@ -25,7 +26,9 @@
 #   --dry-run (after install or remove): prints each change and makes none; needs no root
 #
 # Root changes no file in the owner home itself: each chmod there runs as the owner, never
-# through a link, so a link or a changed modes file can change no file of another user.
+# through a link in any part of the path below the home (install refuses a link at ~/.swarm,
+# ~/.pi and ~/.pi/agent before it changes anything), so a link or a changed modes file can change
+# no file of another user.
 #
 # Undo: `sudo paperclip-flow/scripts/agent-user.sh remove`.
 set -eu
@@ -34,6 +37,8 @@ umask 022
 AGENT=_flowagent
 SUDOERS=/etc/sudoers.d/swarm-flow
 ADMIN_GROUP='admin'
+# dseditgroup's exit for "the user is not a member"; a failed lookup exits 64.
+NOT_A_MEMBER=67
 # The service-account IDs that the agent user may take.
 ID_FIRST=400
 ID_LAST=499
@@ -45,6 +50,9 @@ GATE_FD=3
 WRAP_PATH=.swarm/flow-bin/bin/flow-wrap
 NEWLINE='
 '
+# The fixed places below the owner home whose "others" rights install takes (owner decision D3 B
+# and its extension); closed_paths adds rollback copies of swarm.db and the entries of ~/.pi/agent.
+FIXED='.paperclip .swarm/swarm.db .swarm/swarm.db-wal .swarm/swarm.db-shm .swarm/runs .swarm/reports'
 
 usage() {
     printf '%s\n' 'usage: agent-user.sh install|remove [--dry-run]' '       agent-user.sh check'
@@ -123,6 +131,17 @@ search_paths() {
     done
 }
 
+# Whether $1, or a folder on its path below the owner home, is a link: chmod -h guards only the
+# last part.
+linked() {
+    part=$1
+    while [ "$part" != "$home" ] && [ "$part" != / ]; do
+        [ ! -L "$part" ] || return 0
+        part=$(/usr/bin/dirname "$part")
+    done
+    return 1
+}
+
 # Whether install takes the "others" rights of $1: it exists, is the owner's and is no link,
 # because chmod would change a link's target. A link at a place that $2 marks "fixed" is refused.
 closable() {
@@ -138,9 +157,8 @@ closable() {
 # search on ~, ~/.swarm and ~/.pi/agent, the agent user could open each one by name. pi's bin
 # and install stay readable, because the agent runs pi from there.
 closed_paths() {
-    for path in "$home/.paperclip" "$home/.swarm/swarm.db" "$home/.swarm/swarm.db-wal" \
-        "$home/.swarm/swarm.db-shm" "$home/.swarm/runs" "$home/.swarm/reports"; do
-        if closable "$path" fixed; then printf '%s\n' "$path"; fi
+    for place in $FIXED; do
+        if closable "$home/$place" fixed; then printf '%s\n' "$home/$place"; fi
     done
     for path in "$home"/.swarm/swarm.db.pre-*-rollback* "$home"/.pi/agent/* "$home"/.pi/agent/.[!.]*; do
         if closed_form "$path" && closable "$path" listed; then printf '%s\n' "$path"; fi
@@ -150,14 +168,26 @@ closed_paths() {
 # Whether $1 has the form of a place that closed_paths lists; remove restores no other place.
 closed_form() {
     case $1 in */./*|*/../*|*/.|*/..|*"$NEWLINE"*) return 1 ;; esac
+    for place in $FIXED; do
+        [ "$1" != "$home/$place" ] || return 0
+    done
     case $1 in
-        "$home/.paperclip"|"$home/.swarm/swarm.db"|"$home/.swarm/swarm.db-wal"|\
-        "$home/.swarm/swarm.db-shm"|"$home/.swarm/runs"|"$home/.swarm/reports") return 0 ;;
         "$home"/.swarm/swarm.db.pre-*-rollback*) rest=${1#"$home/.swarm/"} ;;
         "$home"/.pi/agent/*) rest=${1#"$home/.pi/agent/"} ;;
         *) return 1 ;;
     esac
     case $rest in */*|bin|install|'') return 1 ;; esac
+}
+
+# One "user path" line for each fixed place that exists and that another user owns, such as a
+# swarm.db-wal that a root process made: install cannot close it as the owner.
+foreign_places() {
+    for place in $FIXED; do
+        path=$home/$place
+        if [ -L "$path" ] || [ ! -e "$path" ]; then continue; fi
+        user=$(/usr/bin/stat -f %Su "$path")
+        [ "$user" = "$owner" ] || printf '%s %s\n' "$user" "$path"
+    done
 }
 
 # The service account's own facts, as flow-wrap prints them.
@@ -198,7 +228,7 @@ member() {
     /usr/sbin/dseditgroup -o checkmember -m "$AGENT" "$1" >/dev/null 2>&1 || status=$?
     case $status in
         0) return 0 ;;
-        67) return 1 ;;
+        "$NOT_A_MEMBER") return 1 ;;
         *) fail "could not read whether $AGENT is in $1 (dseditgroup exit $status)" ;;
     esac
 }
@@ -275,7 +305,8 @@ record() {
         printf '+ append "%s" to %s\n' "$1" "$modes"
         return
     fi
-    printf '%s\n' "$1" | /usr/bin/sudo -u "$owner" /bin/sh -c 'umask 077; cat >>"$1"' sh "$modes"
+    # shellcheck disable=SC2016 # the inner shell expands $1
+    printf '%s\n' "$1" | as_owner /bin/sh -c 'umask 077; cat >>"$1"' sh "$modes"
 }
 
 # Take the rights of "others" from each place of closed_paths. A place gets its line in the modes
@@ -283,7 +314,7 @@ record() {
 close_others() {
     # shellcheck disable=SC2016 # the inner shell expands $1
     as_owner /bin/sh -c 'umask 077; /bin/mkdir -p "$1"' sh "$state/homes"
-    [ ! -L "$modes" ] || fail "$modes is a link"
+    ! linked "$modes" || fail "$modes or a folder on its path is a link"
     paths=$(closed_paths)
     while IFS= read -r path; do
         [ -n "$path" ] || continue
@@ -295,15 +326,19 @@ $paths
 EOF
 }
 
-# Put back each mode that install recorded, as the owner; a line of another form is skipped.
+# Put back each mode that install recorded, as the owner; a line of another form is skipped. The
+# line is split by hand, because read would trim a space at the start or end of a name.
 restore_modes() {
     [ -f "$modes" ] || return 0
-    [ ! -L "$modes" ] || fail "$modes is a link"
-    while read -r mode path; do
-        case $mode in [0-7][0-7][0-7]|[0-7][0-7][0-7][0-7]) ;; *) continue ;; esac
+    ! linked "$modes" || fail "$modes or a folder on its path is a link"
+    while IFS= read -r line; do
+        mode=${line%% *}
+        path=${line#* }
+        # stat -f %Lp, which install records, prints 1 to 3 digits.
+        case $mode in [0-7]|[0-7][0-7]|[0-7][0-7][0-7]) ;; *) continue ;; esac
         closed_form "$path" || continue
-        if [ -L "$path" ]; then
-            printf 'agent-user.sh: %s is a link now; no mode is restored through it\n' "$path" >&2
+        if linked "$path"; then
+            printf 'agent-user.sh: %s or a folder on its path is a link now; no mode is restored through it\n' "$path" >&2
         elif [ -e "$path" ]; then
             as_owner /bin/chmod -h "$mode" "$path"
         fi
@@ -368,6 +403,12 @@ check() {
     done <<EOF
 $paths
 EOF
+    foreign=$(foreign_places)
+    while read -r user path; do
+        [ -z "$path" ] || row missing "no rights for others on $path (owned by $user, not $owner)"
+    done <<EOF
+$foreign
+EOF
 
     if [ -x "$wrap" ]; then
         row_if 'flow-wrap names the same user, ops, gate, admin group and path' \
@@ -389,18 +430,33 @@ case $action in
         ;;
 
     install)
+        # Before any change: closed_paths globs in ~/.swarm and ~/.pi/agent, and each search entry
+        # must be on the real folder.
+        for path in $(search_paths) "$home/.pi" "$home/.pi/agent"; do
+            [ ! -L "$path" ] || fail "$path is a link; install changes nothing through a link"
+        done
         make_user
         write_rules
         close_others
         for path in $(search_paths); do
-            [ ! -L "$path" ] || fail "$path is a link; the search entry must be on the real folder"
             has_acl "$path" || as_owner /bin/chmod -h +a "user:$AGENT allow search" "$path"
         done
+        status=0
         if [ "$dry" = true ]; then
             printf '+ %s\n' "sudo -u $owner $0 check"
         else
-            /usr/bin/sudo -u "$owner" /bin/sh "$0" check
+            /usr/bin/sudo -u "$owner" /bin/sh "$0" check || status=$?
         fi
+        foreign=$(foreign_places)
+        while read -r user path; do
+            [ -n "$path" ] || continue
+            printf 'agent-user.sh: %s is owned by %s, so install could not close it to others; as root, give it to %s or remove it, then run install again\n' \
+                "$path" "$user" "$owner" >&2
+            status=1
+        done <<EOF
+$foreign
+EOF
+        exit "$status"
         ;;
 
     remove)
@@ -411,7 +467,7 @@ case $action in
         if /usr/bin/id "$AGENT" >/dev/null 2>&1; then
             empty_run_folders
             for path in $(search_paths); do
-                [ -L "$path" ] || ! has_acl "$path" || as_owner /bin/chmod -h -a "user:$AGENT allow search" "$path"
+                linked "$path" || ! has_acl "$path" || as_owner /bin/chmod -h -a "user:$AGENT allow search" "$path"
             done
         fi
         restore_modes
