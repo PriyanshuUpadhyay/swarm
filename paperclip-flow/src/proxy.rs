@@ -168,10 +168,16 @@ impl Proxy {
         listener: TcpListener,
         shutdown: impl Future<Output = ()> + Send + 'static,
     ) -> io::Result<()> {
-        let router = Router::new().fallback(handle).with_state(Arc::new(self));
-        axum::serve(listener, router)
+        let proxy = Arc::new(self);
+        let router = Router::new().fallback(handle).with_state(proxy.clone());
+        let served = axum::serve(listener, router)
             .with_graceful_shutdown(shutdown)
-            .await
+            .await;
+
+        // The stop waits only for open connections, not for a create whose client left, and the
+        // process ends before Paperclip answers it. Paperclip may still make the issue, so count it.
+        proxy.issues.count_pending();
+        served
     }
 
     /// The run file of this bearer's run while the run is active, or why an issue write cannot
@@ -274,6 +280,7 @@ async fn decide(proxy: Arc<Proxy>, request: Request) -> Response {
     let Some(place) = place else {
         return forward(&proxy, parts, body).await.0;
     };
+
     // A client that leaves drops this handler, but Paperclip may still make the issue. So the call
     // and its count run in a task that the client cannot stop.
     let create = tokio::spawn(async move {
@@ -283,6 +290,7 @@ async fn decide(proxy: Arc<Proxy>, request: Request) -> Response {
         }
         response
     });
+
     create.await.unwrap_or_else(|_| {
         refuse(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -408,7 +416,8 @@ fn with_retry_after(mut response: Response, secs: u64) -> Response {
 /// The `run_id` claim of a Paperclip run JWT. The proxy does not check the signature: Paperclip
 /// does, and a changed claim fails there, so a forged `run_id` cannot write. A forged create is
 /// not counted in the run's limit, because only a create that Paperclip takes is counted; it holds
-/// a place only while Paperclip checks it (`state/proxy.md`, "New issues").
+/// a place only while Paperclip checks it, and counts only when a stop comes in that time
+/// (`state/proxy.md`, "New issues").
 fn jwt_run_id(token: &str) -> Option<String> {
     let mut parts = token.split('.');
     let (_, payload, _) = (parts.next()?, parts.next()?, parts.next()?);

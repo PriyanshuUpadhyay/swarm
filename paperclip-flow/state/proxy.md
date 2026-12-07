@@ -19,6 +19,9 @@ sends to `paperclip_api_url`. Without a valid value for either, it exits 1 and l
 | `Host` is not the `agent_api_url` authority | 403 `swarm proxy: host not allowed` |
 | no single `Authorization: Bearer <token>` | 401 `swarm proxy: bearer required`, with `WWW-Authenticate: Bearer` |
 | a route not in the list below | 403 `swarm proxy: route not allowed` |
+| a request body that does not arrive within 10 s | 408 `swarm proxy: request body timed out` |
+| a request body above 8 MiB | 413 `swarm proxy: body too large` |
+| a request body that cannot be read, such as a bad chunk | 400 `swarm proxy: request body unreadable` |
 | an issue write whose bearer is not a run JWT with a `run_id` | 403 `swarm proxy: bearer is not a run token` |
 | an issue write for a run with no run file | 403 `swarm proxy: swarm did not start this run` |
 | an issue write for a run that ended | 403 `swarm proxy: run has ended` |
@@ -51,7 +54,9 @@ refuses the write (fail closed). An unreadable file is a fault on swarm's side, 
 proxy has its whole body, and keeps it while the create is with Paperclip. It counts only when
 Paperclip makes the issue: a 2xx answer, or no answer within the call limit (the issue may exist).
 The call and its count go on when the agent's client leaves before the answer, because Paperclip
-may still make the issue. Any other answer gives the place back, so a create with a forged or
+may still make the issue. A stop does not wait for such a create: when the stop ends, flow-proxy
+counts every create that is still with Paperclip as made, also one with a forged token (fail
+closed). Any other answer gives the place back, so a create with a forged or
 unsigned token, which Paperclip refuses, is not counted in another run's limit. A create is
 refused with 429 when the counted issues and the places taken reach 20. The limit never resets while
 the run lives, so `Retry-After` is the seconds until the run's own time limit ends
@@ -80,10 +85,14 @@ within 10 s (408); a body that cannot be read, such as a bad chunk, is 400. Then
 Paperclip has its own limits: connect 5 s, whole call 300 s (504). So one request can take about
 310 s. Paperclip down: 502. No HTTP proxy from the environment, and no redirect is followed.
 
-**Stop.** The first SIGTERM or SIGINT stops new connections and waits for open requests. A second
-signal ends the process at once. `flow-receiver` stops the same way.
+**Stop.** The first SIGTERM or SIGINT stops new connections and waits for the open connections, so a
+client that still waits gets its answer. It does not wait for a create whose client left; it counts
+that create as made (see "New issues"). A second signal ends the process at once, and it and a
+kill count no create that is still with Paperclip. `flow-receiver` takes the same two signals.
 
-**Log.** One stderr line per request: `flow-proxy: METHOD PATH -> STATUS`. No query, header or body.
+**Log.** One stderr line per answered request: `flow-proxy: METHOD PATH -> STATUS`. No query,
+header or body. A request whose client left before the answer writes no line, also a create that
+counts.
 The only other line is the uncounted-issue line above.
 
 ## `flow-watchdog --state-dir DIR paperclip-auth [--keychain FILE] [--rotate]`

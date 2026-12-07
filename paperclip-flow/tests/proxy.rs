@@ -12,6 +12,8 @@ use paperclip_flow::{proxy::Proxy, runfile};
 use serde_json::json;
 use std::{
     fs,
+    future::Future,
+    io,
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -20,13 +22,17 @@ use std::{
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
-    sync::{mpsc, watch},
+    sync::{mpsc, oneshot, watch},
+    task::JoinHandle,
     time::timeout,
 };
 
 const RUN: &str = "7d3c6a52-1f0e-4b8a-9c2d-5e6f7a8b9c0d";
 const ISSUE: &str = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0";
 const COMPANY: &str = "f10e0000-0000-4000-8000-000000000001";
+const CHILD: &str = r#"{"title":"child"}"#;
+/// The new issues one run may make (owner decision m10).
+const ISSUE_LIMIT: usize = 20;
 /// Only a hang guard: every wait in these tests ends on an event.
 const DEADLINE: Duration = Duration::from_secs(10);
 
@@ -38,12 +44,13 @@ struct Setup {
     proxy: SocketAddr,
     upstream: SocketAddr,
     seen: Seen,
+    server: JoinHandle<io::Result<()>>,
 }
 
 async fn setup() -> Setup {
     let seen = Seen::default();
     let upstream = serve_upstream(signed_only(seen.clone())).await;
-    start_proxy(upstream, seen).await
+    start_proxy(upstream, seen, std::future::pending()).await
 }
 
 /// Like Paperclip, it refuses a bearer that it did not sign, here any other than `run_key`.
@@ -88,7 +95,11 @@ async fn serve_upstream(app: Router) -> SocketAddr {
     address
 }
 
-async fn start_proxy(upstream: SocketAddr, seen: Seen) -> Setup {
+async fn start_proxy(
+    upstream: SocketAddr,
+    seen: Seen,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> Setup {
     let dir = TempDir::new();
     let state = dir.path().to_path_buf();
     fs::create_dir(runfile::dir(&state)).unwrap();
@@ -96,7 +107,7 @@ async fn start_proxy(upstream: SocketAddr, seen: Seen) -> Setup {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let proxy = listener.local_addr().unwrap();
     write_config(&state, upstream, proxy);
-    serve_proxy(&state, listener);
+    let server = serve_proxy(&state, listener, shutdown);
 
     Setup {
         _dir: dir,
@@ -104,12 +115,17 @@ async fn start_proxy(upstream: SocketAddr, seen: Seen) -> Setup {
         proxy,
         upstream,
         seen,
+        server,
     }
 }
 
-fn serve_proxy(state: &Path, listener: TcpListener) {
+fn serve_proxy(
+    state: &Path,
+    listener: TcpListener,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> JoinHandle<io::Result<()>> {
     let server = Proxy::open(state).unwrap();
-    tokio::spawn(async move { server.serve(listener, std::future::pending()).await });
+    tokio::spawn(async move { server.serve(listener, shutdown).await })
 }
 
 fn write_config(state: &Path, upstream: SocketAddr, proxy: SocketAddr) {
@@ -166,10 +182,19 @@ fn create_head(proxy: SocketAddr) -> String {
     )
 }
 
-const CHILD: &str = r#"{"title":"child"}"#;
-
 fn run_file(state: &Path) -> PathBuf {
     runfile::path(state, RUN).unwrap()
+}
+
+/// The run's count file `runs/<run_id>.issues`; no file yet is 0.
+fn issue_count(state: &Path) -> usize {
+    match fs::read_to_string(run_file(state).with_extension("issues")) {
+        Ok(text) => serde_json::from_str::<serde_json::Value>(&text).unwrap()["created"]
+            .as_u64()
+            .unwrap() as usize,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => 0,
+        Err(error) => panic!("{error}"),
+    }
 }
 
 fn write_run(path: &Path, settled: serde_json::Value) {
@@ -305,21 +330,21 @@ async fn twenty_first_issue_of_a_run_is_refused_also_after_a_restart() {
 
     let forged = create.replace(&run_key(), &signed_key("forged"));
     assert_eq!(send(setup.proxy, &forged, CHILD).await.0, 401);
-    for _ in 0..20 {
+    for _ in 0..ISSUE_LIMIT {
         assert_eq!(send(setup.proxy, &create, CHILD).await.0, 200);
     }
 
     // A new flow-proxy on the same state, as after a restart; the agent still sends the old Host.
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let restarted = listener.local_addr().unwrap();
-    serve_proxy(&setup.state, listener);
+    serve_proxy(&setup.state, listener, std::future::pending());
     let (status, reply) = send(restarted, &create, CHILD).await;
 
     assert_eq!(status, 429, "{reply}");
     assert_eq!(
         setup.seen.lock().unwrap().len(),
-        21,
-        "the 21st create never reached Paperclip"
+        ISSUE_LIMIT + 1,
+        "only the forged create and the allowed ones reached Paperclip"
     );
 }
 
@@ -341,6 +366,27 @@ fn held_paperclip(
     })
 }
 
+/// A create reaches the held Paperclip, and then its client leaves before the answer.
+async fn leave_during_create(proxy: SocketAddr, arrivals: &mut mpsc::UnboundedReceiver<()>) {
+    let mut client = TcpStream::connect(proxy).await.unwrap();
+    client
+        .write_all(request(&create_head(proxy), CHILD).as_bytes())
+        .await
+        .unwrap();
+    timeout(DEADLINE, arrivals.recv())
+        .await
+        .expect("the create reached Paperclip");
+
+    // The proxy closes the connection once it sees that the client left, so the read ends after
+    // the proxy has dropped its handler of this request.
+    client.shutdown().await.unwrap();
+    let mut reply = Vec::new();
+    let _ = timeout(DEADLINE, client.read_to_end(&mut reply))
+        .await
+        .expect("the proxy closed the connection");
+    assert!(reply.is_empty(), "{}", String::from_utf8_lossy(&reply));
+}
+
 /// m10: a create that reached Paperclip counts also when the agent's client leaves before the
 /// answer, because Paperclip may still make the issue.
 #[tokio::test]
@@ -349,32 +395,52 @@ async fn a_create_whose_client_leaves_still_counts() {
     let (answer, held) = watch::channel(false);
     let seen = Seen::default();
     let upstream = serve_upstream(held_paperclip(seen.clone(), arrived, held)).await;
-    let setup = start_proxy(upstream, seen).await;
+    let setup = start_proxy(upstream, seen, std::future::pending()).await;
     write_run(&run_file(&setup.state), json!(null));
-    let create = create_head(setup.proxy);
 
-    for _ in 0..20 {
-        let mut client = TcpStream::connect(setup.proxy).await.unwrap();
-        client
-            .write_all(request(&create, CHILD).as_bytes())
-            .await
-            .unwrap();
-        timeout(DEADLINE, arrivals.recv())
-            .await
-            .expect("the create reached Paperclip");
-
-        // The client leaves. The proxy closes the connection once it sees that, so the read ends
-        // after the proxy has dropped its handler of this request.
-        client.shutdown().await.unwrap();
-        let mut reply = Vec::new();
-        let _ = timeout(DEADLINE, client.read_to_end(&mut reply))
-            .await
-            .expect("the proxy closed the connection");
-        assert!(reply.is_empty(), "{}", String::from_utf8_lossy(&reply));
+    for _ in 0..ISSUE_LIMIT {
+        leave_during_create(setup.proxy, &mut arrivals).await;
     }
     answer.send(true).unwrap();
 
-    let (status, reply) = send(setup.proxy, &create, CHILD).await;
+    // Each create writes its count after Paperclip's answer, so wait for the file.
+    let counted = async {
+        while issue_count(&setup.state) < ISSUE_LIMIT {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    timeout(DEADLINE, counted)
+        .await
+        .expect("every made issue was counted");
+    assert_eq!(issue_count(&setup.state), ISSUE_LIMIT);
+
+    let (status, reply) = send(setup.proxy, &create_head(setup.proxy), CHILD).await;
     assert_eq!(status, 429, "{reply}");
-    assert_eq!(setup.seen.lock().unwrap().len(), 20);
+    assert_eq!(setup.seen.lock().unwrap().len(), ISSUE_LIMIT);
+}
+
+/// m10, fail closed: a stop does not wait for a create whose client left, so it counts the create
+/// as made, because Paperclip may still make the issue after flow-proxy has ended.
+#[tokio::test]
+async fn a_stop_counts_a_create_still_with_paperclip() {
+    let (arrived, mut arrivals) = mpsc::unbounded_channel();
+    let (_answer, held) = watch::channel(false);
+    let (stop, stopped) = oneshot::channel::<()>();
+    let seen = Seen::default();
+    let upstream = serve_upstream(held_paperclip(seen.clone(), arrived, held)).await;
+    let setup = start_proxy(upstream, seen, async {
+        let _ = stopped.await;
+    })
+    .await;
+    write_run(&run_file(&setup.state), json!(null));
+
+    leave_during_create(setup.proxy, &mut arrivals).await;
+    stop.send(()).unwrap();
+    timeout(DEADLINE, setup.server)
+        .await
+        .expect("the proxy stopped")
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(issue_count(&setup.state), 1);
 }

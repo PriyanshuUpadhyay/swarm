@@ -51,12 +51,22 @@ impl IssueLimit {
                 None => refusal,
             });
         }
+
         *pending.entry(path.clone()).or_default() += 1;
         Ok(Place {
             pending: self.pending.clone(),
             path,
             counted: false,
         })
+    }
+
+    /// At a stop, count every create that is still with Paperclip as made, as a call with no
+    /// answer counts: the process ends before the answer, and Paperclip may still make the issue.
+    pub(super) fn count_pending(&self) {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        for (path, waiting) in pending.drain() {
+            add_count(&path, waiting);
+        }
     }
 }
 
@@ -72,15 +82,12 @@ impl Place {
     /// Paperclip made the issue: raise the count file and free the place under one lock.
     pub(super) fn made(mut self) {
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-        let written = read_count(&self.path).and_then(|created| {
-            write_json(&self.path, &serde_json::json!({ CREATED: created + 1 }))
-        });
-        if written.is_err() {
-            // The issue exists; only the count is short by one, so the answer stays Paperclip's.
-            eprintln!("flow-proxy: {COUNT_UNAVAILABLE}: a made issue was not counted");
+        // A stop counts and clears every place, and no create takes one after it, so a place whose
+        // run has no entry here was counted by the stop.
+        if pending.contains_key(&self.path) {
+            add_count(&self.path, 1);
+            release(&mut pending, &self.path);
         }
-
-        release(&mut pending, &self.path);
         self.counted = true;
     }
 }
@@ -100,6 +107,16 @@ fn release(pending: &mut HashMap<PathBuf, u64>, path: &Path) {
         if *waiting == 0 {
             pending.remove(path);
         }
+    }
+}
+
+/// Raise the run's count file by `made`; the caller holds the pending lock.
+fn add_count(path: &Path, made: u64) {
+    let written = read_count(path)
+        .and_then(|created| write_json(path, &serde_json::json!({ CREATED: created + made })));
+    if written.is_err() {
+        // The issue exists; only the count is short, so the answer stays Paperclip's.
+        eprintln!("flow-proxy: {COUNT_UNAVAILABLE}: a made issue was not counted");
     }
 }
 
