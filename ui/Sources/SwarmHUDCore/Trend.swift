@@ -216,9 +216,6 @@ public struct RunningAgent: Decodable, Equatable, Sendable {
             = (id, session, provider, model, account, blocked)
     }
 
-    /// An agent id repeats across sessions; the pair does not.
-    public var key: String { "\(session ?? "")/\(id)" }
-
     private enum CodingKeys: String, CodingKey { case id, session, provider, model, account, state }
 
     public init(from decoder: Decoder) throws {

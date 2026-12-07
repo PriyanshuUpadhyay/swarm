@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check a plan's step table and draw it as one HTML page for the owner to review.
 
-  plan_chart.py <plan.md>    write the chart into plan.md and plan.html beside it, or stop with the first defect and exit 1
+  plan_chart.py [--amend] <plan.md>    write the chart into plan.md and plan.html beside it, or stop with the first defect and exit 1
 
 `Done when:` is a result line, then a bullet per claim, then `Evidence:` and a bullet per proof.
 The table is the step-run table (| File | Needs | Holds |) with three more columns, Writes, Block and Why, so
@@ -19,8 +19,12 @@ plan.html is the whole plan.md drawn as one page, with a Skill blocks section ma
 block's SKILL.md description, and every Mermaid fence drawn with the pinned Pele build in ../assets. The owner
 reviews only plan.html. A plan whose `Preset:` line names research must also give a brief under `## Steps` to each
 step between the first and the last, two or more seed searches in a `deep-search` step's brief, a `So in this plan:`
-line in each `### Block` under `## Building blocks`, and an `Answers:` line over each diagram, of at most 10 nodes.
+line in each `### Block` under `## Known and to check`, and an `Answers:` line over each diagram, of at most 10 nodes.
 An implement plan must give that brief to each such step that is not `(optional)`.
+Every plan also needs `## What changes` (`## What you will get` for research) and `## The work, drawn` with a picture of
+at most 6 Mermaid boxes or a `No picture: <reason>` line, except one that equals its `Stop: chat` preset and one that a
+kit before `## Approve allows` charted, which only step_amend.py charts again, with `--amend`. The script writes
+`## Approve allows` above `## Done when` from the step table.
 """
 
 import re
@@ -32,11 +36,13 @@ KIT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(KIT / "references"), str(Path(__file__).parent)]  # python3 -I adds neither
 import step_run  # noqa: E402
 from block_resolver import resolve_blocks  # noqa: E402
-from step_brief import fences  # noqa: E402
 from plan_page import inline, parents, render  # noqa: E402,F401 (inline, parents: callers read them here)
-from plan_rules import check_briefs, check_layout, check_ledger, check_writes, conflicts  # noqa: E402
+from plan_rules import check_briefs, check_layout, check_ledger, check_page, check_writes, conflicts, headings, section  # noqa: E402
 
 START, END = "<!-- plan-chart:start -->", "<!-- plan-chart:end -->"
+ALLOWS_START, ALLOWS_END = "<!-- approve-allows:start -->", "<!-- approve-allows:end -->"
+ALLOWS_HEAD = "Approve allows"
+WORKERS = ("web-search", "deep-search", "change-review", "run-workers")  # the blocks whose step may start worker seats
 HEAD = re.compile(r"\|\s*File\s*\|\s*Needs\s*\|\s*Holds\s*\|(\s*Writes\s*\|)?\s*Blocks?\s*\|\s*Why\s*\|")  # Blocks: step_run.py links the block rules in each step
 OPTIONAL = re.compile(r"\s*\(optional\)$")
 
@@ -188,18 +194,48 @@ def put_chart(plan, chart):
     that holds the step table, else above the first `## ` section."""
     text = plan.read_text(encoding="utf-8")
     block = f"{START}\n```mermaid\n{chart}```\n{END}"
+
     lines = text.split("\n")
     head = next((i for i, line in enumerate(lines) if HEAD.match(line)), None)
     fold = next((i for i in range(head or 0, -1, -1) if lines[i].strip() in ("<details>", "</details>")), None)
+
     if START in text and END in text:
         new = text[:text.index(START)] + block + text[text.index(END) + len(END):]
     elif head is not None and fold is not None and lines[fold].strip() == "<details>":
         new = "\n".join(lines[:head] + [block, ""] + lines[head:])
     else:
         # Above the first section, so the Preset line and the lede stay at the top of the page.
-        fenced = {j for _, i, body in fences(text) for j in range(i, i + body.count("\n") + 2)}  # opening line to closing line
-        at = next((i for i, line in enumerate(lines) if line.startswith("## ") and i not in fenced), len(lines))
+        at = next((i for i, _ in headings(text)), len(lines))
         new = "\n".join(lines[:at] + [block, ""] + lines[at:])
+
+    if new != text:
+        plan.write_text(new, encoding="utf-8")
+
+
+def allows(rows):
+    """The `## Approve allows` lines from the step table: the paths each step may edit, and the steps that start workers."""
+    selected = resolve_blocks(None, {r[0]: r[3] for r in rows}, "default", blocks_dir=KIT / "blocks", pack=False)
+    edits = [f"- {r[0]} may edit {', '.join(f'`{p}`' for p in r[5])}." for r in rows if r[5]]
+    starts = [f"- {r[0]} starts workers ({', '.join(b for b in WORKERS if b in selected[r[0]])})." for r in rows
+              if any(b in selected[r[0]] for b in WORKERS)]
+    lines = (edits or ["- No step edits repository files; each writes only its run folder."]) + (starts or ["- No step starts workers."])
+    return "\n".join(lines) + "\n"
+
+
+def put_allows(plan, items):
+    """Write `## Approve allows` with its items between the markers: in place of the whole old section, so a line added
+    by hand goes, else above `## Done when`, else at the end, so the approved plan.md holds what the owner saw. The
+    heading sits above the start marker, so the marker never falls into the section before it, such as `## Align`."""
+    text = plan.read_text(encoding="utf-8")
+    lines, heads = text.split("\n"), headings(text)
+    block = [f"## {ALLOWS_HEAD}", "", ALLOWS_START, *items.rstrip("\n").split("\n"), ALLOWS_END, ""]
+    if (at := next((i for i, name in heads if name == ALLOWS_HEAD), None)) is not None:
+        new = lines[:at] + block + lines[next((i for i, _ in heads if i > at), len(lines)):]
+    elif (done := next((i for i, name in heads if name == "Done when"), None)) is not None:
+        new = lines[:done] + block + lines[done:]
+    else:
+        new = text.rstrip("\n").split("\n") + [""] + block
+    new = "\n".join(new)
     if new != text:
         plan.write_text(new, encoding="utf-8")
 
@@ -234,9 +270,12 @@ def main(argv):
     if argv in (["-h"], ["--help"]):
         print(usage)
         return
-    if len(argv) != 1 or argv[0].startswith("-"):
+    amend = argv[:1] == ["--amend"]  # step_amend.py charts an approved plan again
+    args = argv[1:] if amend else argv
+    if len(args) != 1 or args[0].startswith("-"):
         raise SystemExit(usage)
-    plan = Path(argv[0])
+
+    plan = Path(args[0])
     # Python, the page, and a terminal split lines and read controls in different ways, and a format character such
     # as a bidi override or a zero-width one shows text in another order or not at all; so plan.md keeps to visible
     # text, tabs, and newlines, and the checks, the page, and the worker see the same text.
@@ -247,6 +286,7 @@ def main(argv):
     if (bad := next((i for i, c in enumerate(text) if c not in "\t\n\r" and unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp")), None)) is not None:
         line = text[:bad].count("\n") + 1
         raise SystemExit(f"plan.md has the control character U+{ord(text[bad]):04X} on line {line}; remove it")
+
     _, done, rows = read_plan(plan)
     if rows and rows[0][5] is None and not chat_preset(plan):
         raise SystemExit("the step table has no Writes column; add one (`none` for a step that writes only its run folder)")
@@ -254,16 +294,33 @@ def main(argv):
     read_claims(plan)
     ledger = read_ledger(plan)
     check_ledger(rows, ledger)
+
     text = plan.read_text(encoding="utf-8")
     if text.count(START) != text.count(END) or text.count(START) > 1 or START in text and text.index(END) < text.index(START):
         raise SystemExit(f"plan.md needs the chart markers {START} and {END} once each and in that order, or neither")
+
+    pair = (text.count(ALLOWS_START), text.count(ALLOWS_END))
+    heads = sum(name == ALLOWS_HEAD for _, name in headings(text))
+    mine = section(text, ALLOWS_HEAD) or ""
+    if pair not in ((0, 0), (1, 1)) or heads != pair[0] or pair == (1, 1) and not 0 <= mine.find(ALLOWS_START) < mine.find(ALLOWS_END):
+        raise SystemExit("plan_chart.py writes `## Approve allows` and its markers; delete only a hand-written heading or a "
+                         "lone marker, and run it again")
+
     body = text.split(START)[0] + text.split(END)[-1] if START in text else text
+    # An amend of a plan approved with no Approve allows: a kit before the page order charted it, so it has no page sections.
+    old = amend and START in text and ALLOWS_START not in text
+    if not chat_preset(plan) and not old:  # a chat preset shows its chart in the reply, with no page to approve
+        check_page(body)
+
     if research(plan):
         check_layout(body, rows, uses)
     elif preset_of(plan) == KIT / "skills" / "implement" / "SKILL.md":
         check_briefs(body, rows, uses, skip_optional=True)
+
     render(text, rows, ledger)  # its refusals, such as an unsafe html fence, come before plan.md is written
     put_chart(plan, mermaid(rows, uses))
+    if not old:  # the owner approved that plan without the section
+        put_allows(plan, allows(rows))
     plan.with_suffix(".html").write_text(page(plan), encoding="utf-8")
     print(plan.with_suffix(".html"))
 

@@ -10,7 +10,7 @@ extension UsageModel {
         let clicked = String(Int64(Date().timeIntervalSince1970 * 1000))
         let title = inbox.needs.first { $0.session == session }?.title
             ?? inbox.rows.first { $0.session == session }?.title
-            ?? inbox.active.first { $0.session == session }?.title ?? "Chat"
+            ?? "Chat"
         closeHUD?()
         guard opening.insert(session).inserted else { return }
         inboxChanging()

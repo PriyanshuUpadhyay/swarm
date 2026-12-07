@@ -180,16 +180,25 @@ pub(crate) enum TaskCommand {
         merge: bool,
         #[arg(long, conflicts_with = "merge")]
         pr: bool,
+        #[arg(long)]
+        json: bool,
     },
     Drop {
         name: Option<String>,
         #[arg(long)]
         force: bool,
+        #[arg(long)]
+        json: bool,
     },
-    List,
+    List {
+        #[arg(long)]
+        json: bool,
+    },
     Sweep {
         #[arg(long)]
         apply: bool,
+        #[arg(long)]
+        json: bool,
     },
 }
 

@@ -3,17 +3,22 @@ import { type Agent, type Api, type RowFrame, type RowPage } from "./api";
 import { App } from "./app";
 import { chair, session } from "./chat-fixtures";
 import { harness, settle, user } from "./composer-harness";
-import { agentInput, canBranch, MISSING_ADAPTER, sends, submission, usageLabel } from "./composer";
+import { agentInput, canBranch, MISSING_ADAPTER, sendKeyOf, sends, submission, usageLabel } from "./composer";
 
 const waitingPrompt = { id: "prompt-hash", question: "Do you want to proceed?", choices: ["Yes", "No"] };
 
 describe("send key", () => {
   const press = (mods: Partial<Record<"metaKey" | "shiftKey" | "altKey" | "ctrlKey", boolean>> = {}) => ({ metaKey: false, shiftKey: false, altKey: false, ctrlKey: false, ...mods });
 
-  it("sends only on ⌘Return; a bare Return adds a line", () => {
-    expect(sends(press({ metaKey: true }))).toBe(true);
-    expect(sends(press())).toBe(false);
-    expect(sends(press({ metaKey: true, shiftKey: true }))).toBe(false);
+  it("sends on ⌘Return by default, and on a bare Return only when the setting says so", () => {
+    expect(sendKeyOf(undefined)).toBe("commandReturn");
+    expect(sendKeyOf({ sendKey: "return" })).toBe("return");
+    expect(sends(press({ metaKey: true }), "commandReturn")).toBe(true);
+    expect(sends(press(), "commandReturn")).toBe(false);
+    expect(sends(press({ metaKey: true, shiftKey: true }), "commandReturn")).toBe(false);
+    expect(sends(press(), "return")).toBe(true);
+    expect(sends(press({ shiftKey: true }), "return")).toBe(false);
+    expect(sends(press({ metaKey: true }), "return")).toBe(false);
   });
 });
 

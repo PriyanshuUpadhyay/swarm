@@ -48,6 +48,8 @@ fn extension_args(
     let installed = [
         Some(pi_dir.join("npm/node_modules/pi-claude-bridge/src/index.ts")),
         Some(pi_dir.join("extensions/command-guard.ts")),
+        // FreeHand twins of models (`openai-codex/freehand-gpt-6-astra`), so a profile can name one.
+        Some(pi_dir.join("extensions/freehand.ts")),
         // A native child is a leaf; the hint tests SWARM_AGENT_ID, which the child lacks.
         pane.then(|| pi_dir.join("extensions/composio-hint.ts")),
         picked_codex_account.then(|| pi_dir.join("extensions/codex-profile.ts")),

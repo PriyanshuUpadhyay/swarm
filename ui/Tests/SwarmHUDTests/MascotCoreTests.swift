@@ -19,7 +19,6 @@ import Testing
     #expect(agents.first == RunningAgent(id: "reviewer", session: "s1", provider: "codex", model: "gpt-6-luna", account: "team", blocked: true))
     // Another state reads as working (A4); a missing list is an older swarm.
     #expect(agents.last?.blocked == false)
-    #expect(agents.map(\.key) == ["s1/reviewer", "/orchestrator", "/thinker"])
     // A bad entry is skipped; the counts and the other agents stay.
     let bad = WorkingSnapshot.read(Data(#"{"schema":"swarm.working.v2","working":{"claude":2},"agents":[{"id":"thinker"},{"id":"orchestrator","provider":"claude"}]}"#.utf8))
     #expect(bad.working == ["claude": 2] && bad.agents.map(\.id) == ["orchestrator"])

@@ -1,7 +1,7 @@
 // The sidebar, tab strip and palette on the Rust view model (P2a, ADR 0049 and 0054). Rust owns the
 // tree, its order, names, folds and fields; this module only lays the wire out for rendering and keys.
 
-import type { Carry } from "./composer";
+import type { Carry, SendKey } from "./composer";
 import type { Snapshot } from "./api";
 import { fuzzySearchItems } from "./fuzzy-search";
 
@@ -104,6 +104,8 @@ export type FontMono = (typeof FONT_MONO)[number];
 
 export type Prefs = {
   theme?: Theme;
+  /** The key that sends a prompt: `commandReturn` (absent) or `return`. */
+  sendKey?: SendKey;
   /** What a switch to another CLI brings; absent means File (ADR 0168). */
   switchCarry?: Carry;
   favoriteModels?: ModelChoice[];

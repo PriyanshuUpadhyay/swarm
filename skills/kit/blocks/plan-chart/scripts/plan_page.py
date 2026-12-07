@@ -227,16 +227,19 @@ def dress(body):
     parts = re.split(r'(<h2 id="[^"]+">.*?</h2>)', body)
     for n in range(2, len(parts), 2):
         head, part = parts[n - 1], parts[n]
-        if 'id="questions-this-plan-answers"' in head:
+        if 'id="what-you-will-get"' in head:
             part = re.sub(r"<ol>(.*?)</ol>", lambda m: '<div class="answer">' + "".join(
                 f'<div class="card"><div class="k">Question {i}</div><div class="v">{q}</div></div>'
                 for i, q in enumerate(re.findall(r"<li>(.*?)</li>", m[1]), 1)) + "</div>", part, flags=re.S)
-        elif 'id="the-problem-in-one-example"' in head:
-            part = part.replace("<p>", '<p class="callout">', 1)
-        elif 'id="building-blocks"' in head or 'id="steps"' in head:
-            kind = "block" if "building" in head else "step"
+
+        elif 'id="what-changes"' in head:  # the Before and the After lines in one box
+            part = f'<div class="callout">{part.strip()}</div>\n'
+
+        elif 'id="known-and-to-check"' in head or 'id="steps"' in head:
+            kind = "block" if "known" in head else "step"
             chunks = re.split(r"(?=<h3 )", part)
             part = chunks[0] + "".join(f'<section class="part {kind}">{c}</section>' for c in chunks[1:])
+
             part = re.sub(r"<p>Known \(([^)]*)\)\. ", r'<p><span class="tag known">Known</span><span class="src">\1</span> ', part)
             part = re.sub(r"<p>To check in step (\d+)[,.]? ?", r'<p><span class="tag check">To check · step \1</span> ', part)
             part = re.sub(r"<p>So in this (plan|design): ", r'<p class="so"><b>So in this \1:</b> ', part)
@@ -245,6 +248,7 @@ def dress(body):
                           + "".join(s if s.startswith("<code>") else f"<code>{s}</code>" for s in re.findall(r"<li>(.*?)</li>", m[2]))
                           + "</div></li>", part)
             part = re.sub(r"<li>Skill blocks: (.*?)</li>", r'<li class="sb">Skill blocks: \1</li>', part)
+
         parts[n] = part
     return "".join(parts)
 
@@ -253,29 +257,45 @@ def render(text, rows, ledger):
     """plan.html: the whole plan.md as one page in the readable layout, with the Skill blocks section."""
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()  # start_plan.py binds the approved page to this plan.md
     blocks = skill_blocks(rows, ledger)
+
     old = re.compile(r"^## Blocks considered\n\s*(?:\|.*\n?)+", re.M)  # a plan in the older layout
-    text = (old.sub(lambda _: blocks, text, count=1) if old.search(text)
-            else text.replace("\n## Done when\n", f"\n{blocks}\n## Done when\n", 1) if "\n## Done when\n" in text
-            else f"{text}\n{blocks}")
+    fold = "\n<details>\n<summary>How it runs (for the agent)</summary>\n"
+    if old.search(text):
+        text = old.sub(lambda _: blocks, text, count=1)
+    elif fold in text and "\n</details>" in text[text.index(fold):]:
+        # The skill blocks are plumbing, so they go in the fold; a short list of the steps stays above it.
+        end = text.index("\n</details>", text.index(fold))
+        text = text[:end] + f"\n{blocks}" + text[end:]
+        names = [re.sub(r"^###\s*(?:\S+ · )?", "", brief.split("\n", 1)[0]) for brief in briefs(text).values()]
+        if names:
+            short = "## Steps in short\n\n" + "".join(f"{i}. {name}\n" for i, name in enumerate(names, 1))
+            text = text.replace(fold, f"\n{short}{fold}", 1)
+    else:
+        text = f"{text}\n{blocks}"
+
     body = dress(convert(text))
     title = re.search(r"<h1[^>]*>(.*?)</h1>", body)
     body = body.replace(title[0], "", 1) if title else body
     body = re.sub(r"^\s*<p>(Preset: [^<]*)</p>", r'<p class="muted">\1</p>', body)
     lede = re.search(r"(?:^|\n)\s*<p>(.*?)</p>", body.split("<h2", 1)[0])  # a top-level paragraph, not one in a diagram
     body = body.replace(lede[0], "", 1) if lede else body
+    nxt = re.search(r"<p>(Next action: .*?)</p>", body.split("<h2", 1)[0])  # under the title, so the owner sees it first
+    body = body.replace(nxt[0], "", 1) if nxt else body
+
     nav = "".join(f'<a href="#{i}">{t}</a>' for i, t in re.findall(r'<h2 id="([^"]+)">(.*?)</h2>', body))
-    stats = [(len(re.findall(r"^### Block", text, re.M)), "building blocks"), (len(briefs(text)), "steps you approve"),
+    stats = [(len(re.findall(r"^### Block", text, re.M)), "facts"), (len(briefs(text)), "steps"),
              (sum(s == "Chosen" for s, _ in ledger.values()), "skill blocks used"),
              (sum(s == "Offered" for s, _ in ledger.values()), "skill blocks offered")]
     strip = "".join(f'<div class="card stat"><b>{n}</b><span>{label}</span></div>' for n, label in stats if n)
-    legend = ('<div class="legend"><span style="--c:var(--block)">building block</span><span style="--c:var(--step)">step you '
-              'approve</span><span style="--c:var(--warn)">still to check</span></div>')
+    legend = ('<div class="legend"><span style="--c:var(--block)">fact</span><span style="--c:var(--step)">step</span>'
+              '<span style="--c:var(--warn)">still to check</span></div>')
+
     heading = title[1] if title else "Plan"
     return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,'
             f'initial-scale=1"><meta name="plan-md-sha256" content="{digest}"><title>{re.sub("<[^>]+>", "", heading)}</title><style>{CSS}</style></head><body><main>'
             f'<nav>{nav}<button class="toggle" title="light or dark" onclick="const r=document.documentElement;'
             "r.dataset.theme=(r.dataset.theme||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'))==='dark'"
             "?'light':'dark'\">◐</button></nav>"
-            f'<h1>{heading}</h1>{f"""<p class="lede">{lede[1]}</p>""" if lede else ""}<div class="strip">{strip}</div>'
+            f'<h1>{heading}</h1>{f"""<p class="lede">{lede[1]}</p>""" if lede else ""}{f"<p>{nxt[1]}</p>" if nxt else ""}<div class="strip">{strip}</div>'
             f"{legend}{body}</main><script>{(ASSETS / 'pele.global.js').read_text(encoding='utf-8')}</script>"
             "<script>document.querySelectorAll('.chart').forEach(c=>pele.mount(c,c.textContent))</script></body></html>\n")

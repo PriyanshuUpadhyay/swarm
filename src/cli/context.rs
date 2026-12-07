@@ -338,8 +338,8 @@ pub(crate) fn client_app(mut pid: u32) -> Option<std::path::PathBuf> {
 pub(crate) fn account_pick_deadline() -> std::time::Instant {
     test_deadline("SWARM_TEST_ACCOUNT_PICK_MS", 2)
 }
-/// A usage refresh before an automatic pick: one CLI start and one quota read per account.
-pub(crate) const USAGE_PICK_REFRESH_TIMEOUT_SECONDS: u64 = 8;
+/// The total time for a usage refresh before an automatic pick, including Claude renewal.
+pub(crate) const USAGE_PICK_REFRESH_TIMEOUT_SECONDS: u64 = 15;
 // Leave time for CLI output before SwarmCLIProfileSource kills its process at 20 seconds.
 pub(crate) const NATIVE_READ_TIMEOUT_SECONDS: u64 = 18;
 const _: () = assert!(NATIVE_READ_TIMEOUT_SECONDS < 20);

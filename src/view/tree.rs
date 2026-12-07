@@ -47,14 +47,18 @@ impl AgentStatus {
             Some(AgentState::Idle | AgentState::Done { .. }) | None => Self::Done,
         }
     }
+    /// An agent whose turn is done still works while a background task it started runs; the
+    /// server's agent loop sets `background` to that task count.
     pub fn agent(agent: &Value) -> Self {
         if agent["pane"].is_null() {
-            Self::Ended
+            return Self::Ended;
+        }
+        let state = crate::agent_state::AgentState::from_wire(&agent["state"]);
+        let status = Self::new(agent["alive"].as_bool(), state);
+        if status == Self::Done && agent["background"].as_u64().is_some_and(|n| n > 0) {
+            Self::Working
         } else {
-            Self::new(
-                agent["alive"].as_bool(),
-                crate::agent_state::AgentState::from_wire(&agent["state"]),
-            )
+            status
         }
     }
     pub fn text(self) -> &'static str {

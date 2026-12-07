@@ -66,12 +66,11 @@ import Testing
     #expect(prunePopup(popup, inbox: InboxSnapshot())?.items.map(\.body) == ["no pane"])
 }
 
-/// ADR 0156: the inbox lists the chats that still work, and a chat that converges plays the sound
-/// once, but not on the HUD's first read or with "Play a sound" off.
-@Test func aChatThatConvergesPlaysTheSoundAndAWorkingChatIsActive() throws {
+/// ADR 0156: a chat that converges plays the sound once, but not on the HUD's first read
+/// or with "Play a sound" off.
+@Test func aChatThatConvergesPlaysTheSound() throws {
     let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(path: "fixtures/inbox.json")
     let inbox = try #require(InboxSnapshot.read(Data(contentsOf: url)))
-    #expect(inbox.active.map(\.title) == ["Notice redesign", "Twilio integration review"])
 
     #expect(!playsSound(inbox, new: newPopupItems(inbox, known: nil)))
     #expect(playsSound(inbox, new: newPopupItems(inbox, known: [])))

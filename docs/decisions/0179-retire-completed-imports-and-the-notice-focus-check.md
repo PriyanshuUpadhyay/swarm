@@ -8,7 +8,7 @@ informed-by:
   - 'Owner-approved Phase 1 feature cuts, 2026-12-07'
 ---
 
-# 0177. Retire completed imports and the notice Focus check
+# 0179. Retire completed imports and the notice Focus check
 
 The one-time moves are done. Swarm no longer imports chats from Conductor, converts old routing
 files to profiles, or adopts an unregistered native account home during login.

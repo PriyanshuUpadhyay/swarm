@@ -2,24 +2,8 @@
 //! orchestrator or a worker, and which run-workers runtime line it follows before it spawns anything.
 //! Claude, Codex, and AGY run `swarm host-context --provider <p>` as a SessionStart hook.
 
-const APP_CONTEXT: &str = r#"[agent-host: swarm-app]
-This session is a chair that the Swarm app started. The top-level session is the orchestrator.
-- The swarm session is already open and this chair is registered as `orchestrator`. Do not run `swarm session new` or `swarm agent add`.
-- A pane worker is a child agent CLI in its own tmux session; the app shows each child as a visible column beside the chat.
-- Spawn with `swarm launch <unique-name> ROLE --cwd "$PWD" [-- extra agent flags]`; it resolves the provider, model and effort, prepares trust, and opens the pane.
-- Send work with `swarm send <name> ask`; a reply arrives as the prompt `swarm: new message`, then `swarm inbox`, read, `swarm ack`. Close with `swarm close <name>`; it waits up to 120 s for a wrap-up, so give the call a 180 s timeout.
-- Native background subagents are allowed. Prefer a visible pane when the user must watch or answer the worker, when it runs on another provider, or when a skill asks for visible seats.
-- Do not use headless CLIs or detached processes.
-- For pane lifecycle detail, load `~/.swarm/kit/skills/swarm-orchestrator/SKILL.md` and skip its Session section.
-- Swarm notifies the owner when your turn ends while no child works, and when an agent waits on a permission or a question; do not run `swarm notify`.
-- Workers are leaves: answer only, do not orchestrate, spawn descendants, or notify the user."#;
-
-const APP_WORKER_CONTEXT: &str = r#"[agent-host: swarm-app — worker]
-This session is a worker pane, a child of the orchestrator session. Act only on the task you were assigned.
-- Never spawn panes: `swarm launch` is orchestrator-only and is refused for worker sessions.
-- Remain a leaf: no provider-native subagents, workflow fan-out, headless one-shots, review rounds, or multi-agent pipelines.
-- Report results to the orchestrator only; do not notify the user."#;
-
+mod contracts;
+use contracts::{APP_CONTEXT, APP_WORKER_CONTEXT};
 mod context;
 mod status;
 mod usage;
@@ -69,6 +53,19 @@ mod tests {
             "{}\n"
         );
         assert_eq!(render("claude", context("claude", env(&[])).as_deref()), "");
+    }
+
+    /// ADR 0177: a chair asks the owner through the CLI's question tool, so swarm sees the wait
+    /// (ADR 0170); a worker asks its chair instead.
+    #[test]
+    fn only_the_chair_contracts_ask_through_the_question_tool() {
+        let line = "ask with the CLI's question tool";
+        let chair = context("codex", env(&APP_CHAIR)).unwrap();
+        assert!(chair.contains(line));
+        let mut seat = APP_CHAIR;
+        seat[2] = ("SWARM_AGENT_ID", "cl-seat-1");
+        let worker = context("codex", env(&seat)).unwrap();
+        assert!(!worker.contains(line));
     }
 
     const APP_CHAIR: [(&str, &str); 4] = [

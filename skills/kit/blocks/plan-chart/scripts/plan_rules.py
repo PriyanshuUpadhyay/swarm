@@ -121,6 +121,7 @@ def check_layout(text, rows, uses):
     found = check_briefs(text, rows, uses)
     loads = resolve_blocks(None, {r[0]: r[3] for r in rows}, "default", blocks_dir=KIT / "blocks", pack=False)
     used = {u for need in uses.values() for u in need}
+
     for name, need, *_ in rows:
         if need == "none" or name not in used:
             continue  # the frame and the reply have no work to brief
@@ -128,10 +129,11 @@ def check_layout(text, rows, uses):
             seeds = re.search(r"^- Seed searches[^\n]*\n((?:  - .*\n)*)", found[name], re.M)
             if not seeds or seeds[1].count("  - ") < 2:
                 raise SystemExit(f'step {name} needs "- Seed searches:" with two or more "  - " lines in its brief')
-    part = text.split("\n## Building blocks\n", 1)[1].split("\n## ", 1)[0] if "\n## Building blocks\n" in text else ""
-    for block in re.split(r"^(?=### )", part, flags=re.M)[1:]:
+
+    for block in re.split(r"^(?=### )", section(text, "Known and to check") or "", flags=re.M)[1:]:
         if block.startswith("### Block") and "\nSo in this plan:" not in block:
             raise SystemExit(f'building block "{block.splitlines()[0][4:]}" has no "So in this plan:" line')
+
     lines = text.split("\n")
     for lang, i, fence in fences(text):
         if lang != "mermaid":
@@ -141,6 +143,39 @@ def check_layout(text, rows, uses):
             raise SystemExit(f"the diagram that starts `{first}` has no Answers: line over it")
         if (count := nodes(fence)) > 10:
             raise SystemExit(f"the diagram that starts `{first}` has {count} nodes; split it to 10 or fewer")
+
+
+def check_page(text):
+    """SystemExit when plan.md lacks what the owner judges: `## What changes` (`## What you will get` for research), and
+    under `## The work, drawn` a picture of at most 6 boxes or a `No picture: <reason>` line. `text` is plan.md without
+    the step chart that plan_chart.py writes."""
+    if section(text, "What changes") is None and section(text, "What you will get") is None:
+        raise SystemExit('plan.md has no "## What changes" section ("## What you will get" for research); '
+                         "show one concrete case, before and after")
+    if (part := section(text, "The work, drawn")) is None:
+        raise SystemExit('plan.md has no "## The work, drawn" section; draw the subject there, or write "No picture: <reason>"')
+
+    drawn = [(lang, body) for lang, _, body in fences(part) if lang in ("mermaid", "html")]
+    if not drawn and not re.search(r"^No picture: \S", part, re.M):
+        raise SystemExit('"## The work, drawn" has no picture and no "No picture: <reason>" line')
+    for lang, body in drawn:
+        if lang == "mermaid" and (count := nodes(body)) > 6:  # nodes() reads only Mermaid, so an html picture has no count
+            raise SystemExit(f"the picture of the work has {count} boxes; keep it to 6 or fewer")
+
+
+def headings(text):
+    """(line index, name) of each `## ` heading outside a fence, with the space after the name stripped. A fenced
+    `## ` line is quoted text, as the page shows it, so no section starts or ends there."""
+    fenced = {j for _, i, body in fences(text) for j in range(i, i + body.count("\n") + 2)}  # the opening line and the body
+    return [(i, line[3:].strip()) for i, line in enumerate(text.split("\n")) if line.startswith("## ") and i not in fenced]
+
+
+def section(text, heading):
+    """The text of the `## <heading>` section up to the next heading, or None."""
+    lines, heads = text.split("\n"), headings(text)
+    if (at := next((i for i, name in heads if name == heading), None)) is None:
+        return None
+    return "\n".join(lines[at + 1:next((i for i, _ in heads if i > at), len(lines))])
 
 
 def nodes(fence):

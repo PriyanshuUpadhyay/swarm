@@ -20,7 +20,7 @@ Find the references
 - Choose sources by job from [`references/sources.md`](references/sources.md). It holds each source's route, access, and last trial.
 - Apply `blocks/sources/SKILL.md` and `blocks/cite-sources/SKILL.md` to source choice and attribution. Keep 4-8 works whose images or frames you can open and inspect.
 - Record each work's source and what it informs (look, motion, structure, or more than one), and name one or two as the benchmark, each with what to learn from it and what not to take. A reference chosen for its story structure does not set the palette, and a still chosen for its palette does not set the pacing.
-- Show the candidates to the user as a numbered list, with one line on why each fits the brief. Wait for the user to pick by dimension, such as "layout from 2, motion from 5".
+- Show the candidates to the user as a numbered list, with one line on why each fits the brief. Ask the user to pick by dimension, such as "layout from 2, motion from 5", with the question tool that the agent-host contract names.
 - A reference that the user supplied is already a pick. When the user gave you the choice, record their words and proceed.
 - Record each rejected candidate with the user's reason, and leave it out of later searches.
 Inspect

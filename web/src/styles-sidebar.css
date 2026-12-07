@@ -581,6 +581,33 @@ button.sidebar-count {
   @apply rounded-full;
 }
 
+/* A segmented choice: Settings' radio groups and the new chat's Start in tabs. */
+.view-switch {
+  display: flex;
+  flex: none;
+  padding: 2px;
+  border-radius: var(--radius-md);
+  background: var(--hover);
+}
+.view-switch button {
+  flex: 1;
+  height: 24px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  font-size: var(--text-sm);
+  color: var(--muted-foreground);
+}
+.view-switch button:hover {
+  color: var(--foreground);
+}
+.view-switch button[aria-selected="true"],
+.view-switch button[aria-checked="true"] {
+  background: var(--selected);
+  color: var(--foreground);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.12);
+}
+
 /* A switch on a native checkbox, so the browser keeps its keys and its form role. */
 .toggle {
   appearance: none;
@@ -632,6 +659,7 @@ button.sidebar-count {
 .pr-list a:focus-visible { outline-offset: -2px; }
 /* The app's ring, not the browser's, on the header and tab controls a Tab walk reaches. */
 .search-box:focus-visible,
+.view-switch button:focus-visible,
 .tab:focus-visible,
 .tab-close:focus-visible {
   outline: 1px solid var(--ring);

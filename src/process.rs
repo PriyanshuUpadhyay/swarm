@@ -185,7 +185,7 @@ pub fn git_text(
 }
 
 /// Reads up to `limit` bytes of the child's stdout and waits for its exit, both before `deadline`.
-/// The child is always killed and reaped. A status of `None` means it did not exit in time.
+/// Reaps the child and kills it if needed. A status of `None` means no exit status was read.
 pub(crate) fn read_stdout(
     mut child: Child,
     limit: u64,
@@ -198,14 +198,22 @@ pub(crate) fn read_stdout(
         Some(stdout) => receive(&drain(stdout, move |pipe| all(pipe.take(limit))), deadline),
         None => Ok(Err(io::Error::other("child has no stdout pipe"))),
     };
-    let status = if response.is_ok() {
-        wait_before(&mut child, deadline).ok().flatten()
+    let exit_deadline = if response.is_ok() {
+        deadline
     } else {
-        child.try_wait().ok().flatten()
+        Instant::now()
     };
-    let _ = child.kill();
+    (response, wait_until(child, exit_deadline))
+}
+
+/// Waits for the child until the deadline, then kills and reaps it if it is still running.
+pub(crate) fn wait_until(mut child: Child, deadline: Instant) -> Option<ExitStatus> {
+    if let Ok(Some(status)) = wait_before(&mut child, deadline) {
+        return Some(status);
+    }
+    stop(&mut child, false);
     let _ = child.wait();
-    (response, status)
+    None
 }
 
 /// Sends SIGKILL to a child process group created with `process_group(0)`.
@@ -217,6 +225,23 @@ pub fn kill_group(group: libc::pid_t) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_child_that_misses_its_deadline_is_reaped() -> io::Result<()> {
+        let child = Command::new("sleep").arg("1").spawn()?;
+        let pid = child.id() as libc::pid_t;
+        assert!(wait_until(child, Instant::now()).is_none());
+        // SAFETY: this only checks whether the process still has a child with this PID.
+        assert_eq!(
+            unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) },
+            -1
+        );
+        assert_eq!(
+            io::Error::last_os_error().raw_os_error(),
+            Some(libc::ECHILD)
+        );
+        Ok(())
+    }
 
     #[test]
     fn audit_regression_stdout_inherited_after_exit_still_has_a_deadline() {

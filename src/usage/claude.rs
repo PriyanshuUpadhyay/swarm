@@ -14,6 +14,31 @@ pub(crate) fn claude_keychain_service(secure_storage: Option<&str>) -> String {
     }
 }
 
+pub(super) fn renew_claude(account: &Account, deadline: Instant) -> bool {
+    if Instant::now() >= deadline {
+        return false;
+    }
+    let Some(home) = std::env::var_os("HOME") else {
+        return false;
+    };
+    let executable = std::env::var("SWARM_CLAUDE_CMD").unwrap_or_else(|_| "claude".into());
+    let mut command = Command::new(executable);
+    for key in Provider::Claude.account_env_keys() {
+        command.env_remove(key);
+    }
+    command
+        .args(["-p", "/usage"])
+        .envs(&account.env)
+        .current_dir(home)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()
+        .and_then(|child| crate::process::wait_until(child, deadline))
+        .is_some_and(|status| status.success())
+}
+
 pub(super) fn fresh_claude(
     account: &Account,
     deadline: Instant,

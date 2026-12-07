@@ -2,6 +2,7 @@ import { expect, test } from "./app";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { GIANT_LINES } from "./serve";
+import { patchTreePrefs } from "./lifecycle-helpers";
 
 // A reload restores the owner's last chat, which can be a chat with child columns, so any case can see it at load.
 // It changes nothing on screen, so no case counts it as an error.
@@ -86,6 +87,30 @@ test("a giant output shows a capped card, and Show full output fetches every lin
   await box.evaluate((el) => (el.scrollTop = el.scrollHeight));
   await expect(box).toContainText(`line ${GIANT_LINES - 1} of the build log`);
   expect(errors).toEqual([]);
+});
+
+test("with Return as the send key, Return sends and ⇧Return adds a line", async ({ page: tab, app }, info) => {
+  // This page alone reads the pref, so the shared server home keeps its default.
+  await patchTreePrefs(tab, (prefs) => (prefs.sendKey = "return"));
+  const home = process.env.SWARM_E2E_HOME;
+  if (!home) throw new Error("Missing SWARM_E2E_HOME from the server fixture");
+  const typedFile = join(home, "typed");
+  const read = () => (existsSync(typedFile) ? readFileSync(typedFile, "utf8") : "");
+  const before = read().length;
+  await app.open();
+  await tab.locator(`[data-testid="tree-row"][data-session="${process.env.SWARM_E2E_LIVE}"]`).click();
+  const composer = tab.getByTestId("composer");
+  await expect(composer).toBeEnabled();
+  await expect(tab.getByTestId("send")).toHaveAttribute("title", "Send (Return)");
+  await tab.keyboard.press("Meta+l");
+  const first = `return mode from ${info.project.name}`;
+  await tab.keyboard.type(first);
+  await tab.keyboard.press("Shift+Enter");
+  await tab.keyboard.type("second line");
+  await expect(composer).toHaveValue(`${first}\nsecond line`);
+  await tab.keyboard.press("Enter");
+  await expect.poll(() => read().slice(before)).toContain(`${first}\nsecond line\n`);
+  await expect(composer).toHaveValue("");
 });
 
 test("the composer types into the chair, ⌘. interrupts, errors show in a banner, and the prompt card answers", async ({ page: tab, app }, info) => {

@@ -26,9 +26,18 @@ def ledger(chosen=CHOSEN):
     return "\n## Blocks considered\n\n| Block | Status | Why |\n|---|---|---|\n" + "\n".join(rows) + "\n"
 
 
-PLAN = """# Plan: add dark mode to settings
+PAGE = """## What changes
 
-Done when: the settings page has a dark theme.
+Before: the settings page is light only.
+After: the settings page follows the system dark setting.
+
+## The work, drawn
+
+No picture: one page changes its colors.
+
+"""
+
+PLAN = "# Plan: add dark mode to settings\n\n" + PAGE + """Done when: the settings page has a dark theme.
 
 - the page shows dark colors from `tokens.css`
 - the theme follows the system setting
@@ -72,6 +81,18 @@ def test_good_plan():
     lines = (folder / "run" / "04-build.md").read_text(encoding="utf-8").splitlines()
     assert lines[1:3] == ["Uses: 02-read, 03-tokens", "Writes: web/src/, DESIGN.md"], lines[:4]
     assert (folder / "run" / "02-read.md").read_text(encoding="utf-8").splitlines()[2] == "Writes: none"
+
+
+def test_approve_allows_comes_from_the_step_table():
+    out, folder = chart(PLAN)
+    assert out.returncode == 0, out.stderr
+    md = (folder / "plan.md").read_text(encoding="utf-8")
+    assert "- 03-tokens may edit `DESIGN.md`.\n- 04-build may edit `web/src/`, `DESIGN.md`.\n" in md, md
+    assert "- 05-reply starts workers (change-review).\n" in md, md
+    # A second run writes the same bytes, so the section is never doubled.
+    again = subprocess.run([sys.executable, "-I", SCRIPT, folder / "plan.md"], capture_output=True, text=True)
+    assert again.returncode == 0 and (folder / "plan.md").read_text(encoding="utf-8") == md, again.stderr
+    assert ">Approve allows</h2>" in (folder / "plan.html").read_text(encoding="utf-8")
 
 
 def test_an_offered_block_that_no_step_loads_is_listed_apart():
@@ -212,6 +233,11 @@ def test_defects_stop():
          "the step table has no Writes column"),
         (PLAN.replace("| none | local-research |", "| `DESIGN.md/` | local-research |"),
          "steps 02-read and 03-tokens both write DESIGN.md/; order them with Needs"),
+        # The page shows what the owner judges: what changes, and a picture of the work or the reason for none.
+        (PLAN.replace("## What changes", "## What moves"), 'plan.md has no "## What changes" section'),
+        (PLAN.replace("## The work, drawn", "## Drawn"), 'plan.md has no "## The work, drawn" section'),
+        (PLAN.replace("No picture: one page changes its colors.", ""), '"## The work, drawn" has no picture and no "No picture'),
+        (PLAN.replace("No picture: one page changes its colors.", "*Answers: what?*\n\n```mermaid\nflowchart LR\n" + "".join(f"  n{i}[x] --> n{i + 1}[y]\n" for i in range(6)) + "```"), "the picture of the work has 7 boxes"),
     ]
     for text, error in cases:
         out, _ = chart(text)
@@ -290,7 +316,7 @@ def test_cli_help_and_options():
     for args, code in ((["-h"], 0), (["--help"], 0), (["--other"], 1), (["--help", "extra"], 1), ([], 1)):
         out = subprocess.run([sys.executable, "-I", SCRIPT, *args], capture_output=True, text=True)
         assert out.returncode == code, (args, out)
-        assert "plan_chart.py <plan.md>" in out.stdout + out.stderr, out
+        assert "plan_chart.py [--amend] <plan.md>" in out.stdout + out.stderr, out
         assert "Traceback" not in out.stderr, out.stderr
 
 

@@ -268,6 +268,7 @@ pub fn apply(
         ChoiceOp::Pref { key, value } => {
             let valid = match key.as_str() {
                 "theme" => matches!(value.as_str(), Some("system" | "light" | "dark")),
+                "sendKey" => matches!(value.as_str(), Some("return" | "commandReturn")),
                 "switchCarry" => matches!(value.as_str(), Some("file" | "summary" | "clean")),
                 "newChatModel" => value.is_null() || valid_model_choice(&value),
                 "recentModels" => valid_model_choice(&value),

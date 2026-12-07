@@ -11,8 +11,7 @@ Status: ✅ exists, ✂️ cut from a skill next, ⬜ later, 🆕 new, 🔒 stay
 | planner | step | which blocks a task uses, in which order, with which inputs | task → `plan.md`, a step table with a Block and a Why column | `blocks/planner` | the `plan` skill | ✅ basic, B9 |
 | plan-chart | step | the check of a plan, the drawing of its step graph, and its review page | `plan.md` → Mermaid chart in `plan.md`, `plan.html`, or the first defect | `blocks/plan-chart` with `scripts/plan_chart.py` | the `plan` skill | ✅ basic |
 | plan-review | step | the owner's approval of a plan before work starts | `plan.html` drawn from `plan.md` → approved plan, started step run | `blocks/plan-review` with `scripts/start_plan.py`, which refuses a plan that changed after approval | the `plan` skill | ✅ basic |
-| comment-round | rule | one Plannotator round: command, saved result with file hashes, answers, loop stop | files → `<N>.json`, `<N>-answers.md` | `blocks/comment-round` with `scripts/comment_round.py` | plan-review, page-comments | ✅ basic |
-| page-comments | step | the comment, fix and check loop for a built page | page, its checks, its build block → approved page | `blocks/page-comments` | glitch-walk, any page | ✅ basic |
+| comment-round | rule | one Plannotator round: command, saved result with file hashes, answers, loop stop | files → `<N>.json`, `<N>-answers.md` | `blocks/comment-round` with `scripts/comment_round.py` | plan-review | ✅ basic |
 | change-review | step | that a plan's commits get the full review check verdict | range → verdict | `blocks/change-review`, which runs `skills/code-review/references/check.md` whole | plans that make commits | ✅ basic |
 | voice-reply | rule | the final reply to the owner, by the session's reply rules | step results → reply | `blocks/voice-reply` (points to the agent instructions) | the last step of a plan | ✅ basic |
 | voice-teach | rule | the order of ideas in an explanation to learn from | subject, known terms → explanation | `blocks/voice-teach` | explain, the last step of an explain plan | ✅ basic |
@@ -33,7 +32,7 @@ Status: ✅ exists, ✂️ cut from a skill next, ⬜ later, 🆕 new, 🔒 stay
 | voice | parent | shared voice rules | kind of output → rules for selected parts | `blocks/voice` with parts `voice-pr`, `voice-reply`, `voice-review`, `voice-teach` | planner, explain | ✅ |
 | sources | parent | shared source rules | question or claims → rules for selected parts | `blocks/sources` with parts `literature-map`, `primary-sources`, `deep-search`, `cite-sources`, `link-check` | research, web-search | ✅ |
 | web-ui | parent | shared web page rules | page or its code → rules for selected parts | `blocks/web-ui` with parts `web-ui-basics`, `ui-motion`, `design-tokens`, `headless-shot`, `look-check` | implement, build, planner | ✅ |
-| plan-flow | parent | shared plan and comment-round rules | plan or built page → rules for selected parts | `blocks/plan-flow` with parts `planner`, `plan-chart`, `plan-review`, `comment-round`, `page-comments` | planner | ✅ |
+| plan-flow | parent | shared plan and comment-round rules | plan or built page → rules for selected parts | `blocks/plan-flow` with parts `planner`, `plan-chart`, `plan-review`, `comment-round` | planner | ✅ |
 | style-frames | step | "does it match the look" before the full build | tokens, page code → scored frames | `blocks/look-check` (owner of reference scoring) | implement, build | ✅ |
 | build-site | step | what changes when the piece is a website | look, story → page | `blocks/build-site` | build | ✅ |
 | build-canvas | pack | a drawn piece rendered from time and one seed | look, story, shot list → piece | `blocks/build-canvas` with `references/mark-making.md` | build | ✅ |
@@ -41,8 +40,7 @@ Status: ✅ exists, ✂️ cut from a skill next, ⬜ later, 🆕 new, 🔒 stay
 | headless-shot | step | how shots are taken | URL or file → shots | `blocks/headless-shot` (owner of the shot and compare commands) | implement, build | ✅ |
 | visual-qa | step | the visual verdict and the QA log | frames, playback → QA log | `blocks/visual-qa` | build | ✅ |
 | web-ui-basics | rule | the floor for one static page | page → pass or fail | `blocks/web-ui-basics` | any static page | ✅ HTML only |
-| page-shelf | step | how a built page reaches the owner | page folder → shelf URL, hash, source, commit | `blocks/page-shelf` | page-comments, planner, any static page | ✅ basic |
-| serve-local | step | a local view of the checked build | built folder → URL, commit, stop command | `blocks/serve-local` | page-comments, build sites, a page that needs a dev server | ✅ basic |
+| page-shelf | step | how a built page reaches the owner | page folder → shelf URL, hash, source, commit | `blocks/page-shelf` | planner, any static page | ✅ basic |
 | review | step | the review verdict | range → verdict | `presets/review` check mode (stays whole; `blocks/change-review` calls it) | implement, plans | 🔒 |
 | report | step | the written answer | findings → report with checked links | `blocks/report` (report sections; the agent instructions own the reply) | research | ✅ |
 | done-when-evidence | rule | close maps claims to evidence | frame, results → evidence rows | `blocks/done-when-evidence` | every template | ✅ |

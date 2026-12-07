@@ -22,16 +22,18 @@ metadata:
 - List the blocks with `rg -N '^(name|description|  kind|  needs|  gives|  conflicts|  parts):' <kit root>/blocks/*/SKILL.md`. A `parts:` line marks a family parent. A step that loads a part also loads its parent, so the parent gets its own `Chosen` row. A parent id in a Block cell loads all of its parts, so a Block cell names only the parts the step needs. Pick from that list only. Read a block's full file only when its line does not settle the choice.
 - `plan.md` is the page the owner reads, so it shows the work and keeps the plumbing in a fold. Its sections, in this order:
   1. `# Plan: <the task in one line>`, the `Preset:` line when a verb sent the task, one or two sentences on the result, and `Next action: <what the owner does>`.
-  2. `## Questions this plan answers` as a numbered list (research), or `## The problem in one example` as one short paragraph with the initial state, the action, and the bad result (other tasks).
-  3. `## Building blocks`: the few facts that decide the plan, each a `### Block N · <the fact>`. Its first line starts with `Known (<source>).` or `To check in step N.`. It may hold one diagram, and it ends with a `So in this plan:` line that names what the fact changes. Leave the section out when two or fewer steps need a brief, or when no fact changes a step.
-  4. `## Steps`: one brief for each step between the first and the last, as `### N · <plain name>` and then a `Step: \`NN-word\`` line. A brief is bullets with the real work. A research brief has `Look in` (paths, sites) and `Result:`, and a `deep-search` step's brief also has `- Seed searches:` with two or more `  - ` lines. A build brief names each `file:line` it changes, each test with what the test asserts, and `Result:`. Its last bullet is `Skill blocks:` with the step's blocks. `step_run.py start` copies each brief into its step file, so the worker gets the text the owner approved. A `mermaid` or `html` diagram in a brief reaches the worker as a pointer to `plan.html`, because it can hold text the page does not show.
-  5. `## Why this way, not another`: a table `| Choice | We do | Not this | Why |`, one row per real choice.
-  6. `## Not doing`: bullets.
-  7. `## Align`: the table or the small-task block that `Align in rounds` in `skills/pair-programming/SKILL.md` owns. Every plan has this section, and `start_plan.py` refuses a plan without it. A plan with an Align table also has a `## Playback` section directly before it.
+  2. `## What you will get` as a numbered list of the questions the run answers (research), or `## What changes` (other tasks): one concrete case, as `Before:` and `After:` lines with real names and values. The owner judges the plan by this section, so it names what the work changes, not how the agent works.
+  3. `## Your choices`: each choice that the owner can still flip, as `### Choice N · <the question>` and one bullet per option with what it gains and what it costs. Mark the chosen or default option in bold, and put the riskiest choice first. Write `No open choice.` when Align settled all of them.
+  4. `## The work, drawn`: one picture of the subject, not of the agent's steps, such as one real call, a data path, or a screen before and after. It has an `*Answers: <the question>*` line over it and at most 6 boxes. When no picture helps, write one line `No picture: <the reason>` instead, so the owner sees the reason.
+  5. `## Known and to check`: the few facts that decide the plan, each a `### Block N · <the fact>`. Its first line starts with `Known (<source>).` or `To check in step N.`. It ends with a `So in this plan:` line that names what the fact changes. Leave the section out when no fact changes a step.
+  6. `## Bounds`: bullets with the budget (time, workers) and each thing the plan does not do.
+  7. `## Approve allows`: `plan_chart.py` writes it from the step table, with the paths each step may edit and the steps that start workers. Do not write it by hand.
   8. `## Done when`: the line `Done when: <the result in one short line>`, one bullet per claim, then a line `Evidence:` and one bullet per proof. Choose that evidence by `blocks/requirements/SKILL.md`, and map results by `blocks/done-when-evidence/SKILL.md`. Write each claim and each proof as one short line, with no `(1) ... (2) ...` list inside a line.
-  9. `<details>`, `<summary>How it runs (for the agent)</summary>`, the step table, the blocks table, then `</details>`.
+  9. `<details>`, `<summary>How it runs (for the agent)</summary>`, then `## Steps`, `## Playback` when the plan has an Align table, `## Align`, and `## Step table` with the step table and the blocks table, then `</details>`. Each part keeps its own heading, because `## Steps` and `## Align` each run to the next heading.
+- `## Steps` holds one brief for each step between the first and the last, as `### N · <plain name>` and then a `Step: \`NN-word\`` line. A brief is bullets with the real work. A research brief has `Look in` (paths, sites) and `Result:`, and a `deep-search` step's brief also has `- Seed searches:` with two or more `  - ` lines. A build brief names each `file:line` it changes, each test with what the test asserts, and `Result:`. Its last bullet is `Skill blocks:` with the step's blocks. `step_run.py start` copies each brief into its step file, so the worker gets the text the owner approved. A `mermaid` or `html` diagram in a brief reaches the worker as a pointer to `plan.html`, because it can hold text the page does not show. An implement plan needs a brief for each step that is not optional, that needs a step, and that a later step needs.
+- `## Align` holds the table or the small-task block that `Align in rounds` in `skills/pair-programming/SKILL.md` owns. Every plan has this section, and `start_plan.py` refuses a plan without it. A plan with an Align table also has a `## Playback` section directly before it.
+- Every plan kind uses this order, implement and review plans too.
 - Each diagram has a line `*Answers: <the question it answers>*` right over it and at most 10 nodes. Use Mermaid; when Mermaid draws it badly, draw it in an `html` fence by `blocks/html-diagram/SKILL.md`.
-- An implement or review plan keeps the older layout for now: `Done when:` under the title, the step table, and `## Blocks considered` with the blocks table. It also has `## Align` (and `## Playback` with a table). `skills/implement/SKILL.md` reads that layout. An implement plan also has `## Steps`, with a brief for each step that is not optional, that needs a step, and that a later step needs.
 - The step table has the header `| File | Needs | Holds | Writes | Block | Why |`. A plan that copies a `Stop: chat` preset with no change may keep the preset's header with no Writes.
   - File: `NN-<word>`, numbered in the order a reader follows. The word is what other steps write in Needs. Add ` (optional)` after the name of a step that `skip` may skip; `skip` refuses any other step.
   - Needs: the words of the steps whose output this step uses, or `none`. Steps with all needs done run in parallel, so add a need only for a real input.
@@ -44,7 +46,7 @@ metadata:
 - The last step is the only step whose output no step uses. It holds a `voice-` block that fits the output: `voice-reply` for a reply to the owner, `voice-teach` when the owner wants to understand a subject, `voice-review` for review comments, and `voice-pr` for PR text.
 - After the step table, add the blocks table with the header `| Block | Status | Why |`. It holds one `Chosen` row for each block, each with one reason, and one `Offered` row for each offered block that no step loads. `Chosen` is exactly the set of blocks that the steps load, after the parent and part expansion that `blocks/blocks.toml` sets. Sub-blocks are the parts of a parent block, as its `metadata.parts` names them. They have their own rows, and `plan-chart` shows them under their parent.
 - Two blocks that name each other in `conflicts` cannot both be in the plan. Keep one, and say why in its Why cell.
-- `Amend: <N>` on its own line after the step table lets a run add N steps that write `none` with `step_run.py amend`, with no new approval. In a research plan, amend refuses a step that loads `deep-search`, because its seed searches need the owner. Leave it out (N is 0) unless the owner sets it.
+- `Amend: <N>` on its own line after the step table lets a run add N steps that write `none` with `step_run.py amend`, with no new approval. Amend refuses a step that starts workers, such as one that loads `run-workers` or `deep-search`, because the owner approved which steps do in `## Approve allows`. Leave it out (N is 0) unless the owner sets it.
 - When no block fits a step, write the step with the nearest block and say what is missing in Why. Use a registered block ID so the plan can load it.
 - Then run the `plan-chart` block, then the `plan-review` block. Work starts only after the owner approves.
 - The owner reads the plan on the page that `plan-chart` draws, with each skill block and its description. The reply that asks for approval says in two or three lines what the plan does. The owner changes the plan with "drop X", "add Y", or "add sub-block Z". Change the steps, the step table, and the blocks table to match, run `plan-chart` again, and show the new page. Show the changed plan and get the owner's approval before work starts, so the approval covers the current plan.
@@ -62,18 +64,57 @@ After this run you know which numbers Twilio lets us show, and what the user mus
 
 Next action: approve, or annotate any card.
 
-## Questions this plan answers
+## What you will get
 
 1. Which numbers can we set as caller ID? Answered in step 2.
 2. Where does our code set it today? Answered in step 1.
 
-## Building blocks
+## Your choices
+
+### Choice 1 · Where the rule comes from
+
+- **Twilio's own docs**: the rule as Twilio applies it today.
+- Forum answers: faster to find, but they repeat rules that changed.
+
+## The work, drawn
+
+*Answers: where does the caller ID come from on one call?*
+
+```mermaid
+sequenceDiagram
+  participant App
+  participant Server
+  participant Twilio
+  participant Phone
+  App->>Server: start the call
+  Server->>Twilio: dial with callerId
+  Twilio->>Phone: ring, show callerId
+```
+
+## Known and to check
 
 ### Block 1 · Caller ID is one field on the outbound leg
 
 Known (`src/voice/dial.ts:42` sets `callerId`). Twilio reads it when it places the call to the phone.
 
 So in this plan: step 1 traces that one field, not the whole call.
+
+## Bounds
+
+- Budget: one local read and one web search, no workers.
+- Not doing: no code change.
+
+## Done when
+
+Done when: the report answers both questions with links.
+
+- each question has an answer with a source
+
+Evidence:
+- the link check passes
+
+<details>
+<summary>How it runs (for the agent)</summary>
 
 ## Steps
 
@@ -103,33 +144,13 @@ Step: `04-report`
 - Sections: the answer, the rule with its link, what the user must do.
 - Skill blocks: `report`, `link-check`
 
-## Why this way, not another
-
-| Choice | We do | Not this | Why |
-|---|---|---|---|
-| Source of the rule | Twilio's own docs | forum answers | forums repeat rules that changed |
-
-## Not doing
-
-- No code change.
-
 ## Align
 
 Align: no open question
 Acceptance: the report answers both questions with links (assumption)
 Not built: nothing beyond the request
 
-## Done when
-
-Done when: the report answers both questions with links.
-
-- each question has an answer with a source
-
-Evidence:
-- the link check passes
-
-<details>
-<summary>How it runs (for the agent)</summary>
+## Step table
 
 | File | Needs | Holds | Writes | Block | Why |
 |---|---|---|---|---|---|
@@ -148,10 +169,10 @@ Evidence:
 </details>
 ````
 
-Result: the page shows the questions, one block, and three step cards with their searches. 02-local and 03-web run in parallel. `step_run.py start` gives `03-web.md` the brief "Check Twilio's rules" with its two searches.
+Result: the page shows the questions, the one choice, the call picture, and one block; the three step cards with their searches sit in the fold. 02-local and 03-web run in parallel. `step_run.py start` gives `03-web.md` the brief "Check Twilio's rules" with its two searches.
 
 ## Check (script)
-- `python3 -I <kit root>/blocks/plan-chart/scripts/plan_chart.py <run>/plan.md` exits 0: `Done when:` has a bullet per claim and an `Evidence:` bullet list, a research plan has a brief for each middle step, an implement plan has a brief for each middle step that is not optional, seed searches in its `deep-search` brief, a `So in this plan:` line in each building block, and an `Answers:` line over each diagram, every block exists, every Needs word names a step, the plan has no loop and one end, the end holds a `voice-` block, each step with Needs `none` holds `requirements`, each writing step is reached through Needs by a `change-review` step, no two parallel steps write the same path, and the blocks table lists each block once, its Chosen rows equal to the blocks the steps use, and any other row Offered.
+- `python3 -I <kit root>/blocks/plan-chart/scripts/plan_chart.py <run>/plan.md` exits 0: `Done when:` has a bullet per claim and an `Evidence:` bullet list, a research plan has a brief for each middle step, an implement plan has a brief for each middle step that is not optional, seed searches in its `deep-search` brief, a `So in this plan:` line in each building block, and an `Answers:` line over each diagram, every block exists, every Needs word names a step, the plan has no loop and one end, the end holds a `voice-` block, each step with Needs `none` holds `requirements`, each writing step is reached through Needs by a `change-review` step, no two parallel steps write the same path, the blocks table lists each block once, its Chosen rows equal to the blocks the steps use, and any other row Offered, and a plan that is not its `Stop: chat` preset, or an old approved plan that an amend charts again, has `## What changes` (`## What you will get` for research) and `## The work, drawn` with a picture of at most 6 Mermaid boxes or a `No picture:` line.
 
 ## Check (judge)
 - Does each brief name real places to look and real searches, not a block name again? Quote a brief that only restates its block.

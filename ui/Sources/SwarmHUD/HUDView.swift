@@ -28,8 +28,6 @@ enum Palette {
     /// Brighter than `track`: a 3 pt ring needs more contrast than a 6 pt bar.
     static let ringTrack = Color.white.opacity(0.18)
     static let rule = Color.white.opacity(0.08)
-    /// A running agent's chip; a blocked one's is warm.
-    static let chip = Color(hex: 0x17171A)
     static let chipBlocked = Color(hex: 0x2A1D0D)
 
     /// Text colour for a reading. Calm text stays white, so the phase never changes text contrast.
@@ -83,12 +81,6 @@ enum Layout {
     static let belowStatus: CGFloat = 6
     /// The header: the mascot and two lines of answer, never shorter than the notch.
     static func header(notch: CGSize) -> CGFloat { max(notch.height, 56) }
-    /// The running-agents line, only while agents run.
-    static let running: CGFloat = 32
-    /// A card wider than `chipBreak` has room for `wideChips` running chips, else `narrowChips`.
-    static let chipBreak: CGFloat = 900
-    static let wideChips = 4
-    static let narrowChips = 2
     static let headings: CGFloat = 24
     /// Two lines (use and reset, then the pace) up to `denseAfter` rows, then one line.
     static func row(dense: Bool) -> CGFloat { dense ? 34 : 42 }
@@ -170,7 +162,6 @@ extension UsageModel {
         let table = ledger(accounts)
         var height = Layout.header(notch: notch) + Layout.belowStatus + Layout.bottom
             + InboxLayout.height(inbox, error: shownError != nil)
-        if !agents.agents.isEmpty { height += Layout.running }
         if !table.rows.isEmpty {
             height += Layout.headings + CGFloat(table.rows.count) * Layout.row(dense: Layout.isDense(rows: table.rows.count))
         }

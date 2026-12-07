@@ -96,12 +96,20 @@ test("theme is an owner choice that the page follows", async ({ page: tab, app }
   await dialog.getByTestId("pref-theme").getByRole("radio", { name: "Light" }).click();
   await expect(tab.locator("html")).toHaveAttribute("data-theme", "light");
   await expect.poll(() => choices().prefs?.theme).toBe("light");
+  const sendKey = dialog.getByTestId("pref-send-key");
+  await expect(sendKey.getByRole("radio", { name: "⌘Return" })).toHaveAttribute("aria-checked", "true");
+  await sendKey.getByRole("radio", { name: "Return", exact: true }).click();
+  await expect(sendKey.getByRole("radio", { name: "Return", exact: true })).toHaveAttribute("aria-checked", "true");
+  await expect.poll(() => choices().prefs?.sendKey).toBe("return");
   // Another window's choice reaches this page through the tree.
   const { revision } = await api<{ revision: string }>("/api/tree?view=workspaces");
   await api("/api/choices", { revision, op: "pref", key: "theme", value: "dark" });
   await expect(tab.locator("html")).toHaveAttribute("data-theme", "dark");
   await dialog.getByTestId("pref-theme").getByRole("radio", { name: "System" }).click();
   await expect.poll(() => choices().prefs?.theme).toBe("system");
+  // Both browsers share one server home, so the key goes back to its default.
+  await sendKey.getByRole("radio", { name: "⌘Return" }).click();
+  await expect.poll(() => choices().prefs?.sendKey).toBe("commandReturn");
   await expect(tab.locator("html")).not.toHaveAttribute("data-theme", /./);
   expect(errors).toEqual([]);
 });

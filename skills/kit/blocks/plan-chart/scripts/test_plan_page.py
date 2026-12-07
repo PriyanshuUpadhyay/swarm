@@ -21,12 +21,22 @@ def test_research_plan_page():
     assert out.returncode == 0, out.stderr
     md = (folder / "plan.md").read_text(encoding="utf-8")
     assert md.index("<details>") < md.index(plan_chart.START) < md.index("| File |"), "the chart sits in the fold"
+
     page = (folder / "plan.html").read_text(encoding="utf-8")
     for part in ('<div class="k">Question 1</div>', '<section class="part block">', '<span class="tag known">Known</span>',
                  '<p class="so"><b>So in this plan:</b>', '<span class="stepid"><code>03-web</code></span>',
                  '<div class="chips"><code>Twilio verified caller ID non-Twilio number</code><code>Twilio caller ID per subaccount</code></div>',
                  '<summary>How it runs (for the agent)</summary>', '<div class="chart">flowchart TD'):
         assert part in page, part
+
+    # What the owner judges comes first; the steps show as one line each, and the plumbing sits in the fold.
+    order = ['id="what-you-will-get"', 'id="the-work-drawn"', 'id="steps-in-short"', "<summary>How it runs", 'id="skill-blocks"']
+    assert [page.index(o) for o in order] == sorted(page.index(o) for o in order), [page.index(o) for o in order]
+    assert "<li>Trace the field in our code</li>" in page, page
+    assert page.index("<p>Next action: approve") < page.index('<div class="strip">') and page.count("Next action:") == 1, \
+        "the next action sits under the title, once"
+    assert "<span>facts</span>" in page and "steps you approve" not in page and "building block<" not in page, page[:3000]
+
     # The approved brief goes into its step file, word for word, without its Step line.
     run = subprocess.run([sys.executable, "-I", STEP_RUN, "start", folder / "run", folder / "plan.md"], capture_output=True, text=True)
     assert run.returncode == 0, run.stderr
@@ -132,6 +142,7 @@ def test_page_guards():
                 '<div style="background:&#117;rl(x)">a</div>', '<div style="background:url&lpar;x)">a</div>',
                 '<div style="background:image-set(\'x\' 1x)">a</div>'):
         assert "uses only plain tags" in refused(lambda: plan_page.convert(f"```html\n{bad}\n```")), bad
+
     assert ".chart,.figure{" in plan_page.CSS and ".flow>li:not(:last-child)::after" in plan_page.CSS  # the html-diagram flow, since a fence has no <style>
     for hide in ('<div style="display:none">x</div>', '<div style="position:var(--p)">x</div>'):
         assert plan_page.unsafe(hide) == "style=", hide
@@ -140,29 +151,25 @@ def test_page_guards():
     assert plan_page.unsafe('<div title="two (or more)" aria-label="a@b">x</div>') is None
     assert plan_page.convert('```html\n<div class="box">a</div>\n```') == '<div class="figure"><div class="box">a</div></div>'
     assert "<table>" in plan_page.convert("|---|---|")
+
     chips = plan_page.dress(plan_page.convert("## Steps\n\n- Seed searches:\n  - one\n  - `two`\n"))
     assert '<div class="chips"><code>one</code><code>two</code></div>' in chips, chips
     import plan_rules
     assert "names no step" in refused(lambda: plan_rules.check_layout("## Steps\n\n### 1 · a\n\nStep: `09-x`\n", [], {}))
     assert "<td>a | b</td>" in plan_page.convert("| x | y |\n|---|---|\n| a \\| b | c |")
-    page = plan_page.dress('<h2 id="building-blocks">B</h2><h3>x</h3><p>To check in step 12, look.</p>')
+    page = plan_page.dress('<h2 id="known-and-to-check">B</h2><h3>x</h3><p>To check in step 12, look.</p>')
     assert "To check · step 12</span> look." in page, page
     # A blocks table row that names no kit block draws, so start_plan.py can give its own refusal.
     assert "loads `base-rules` in each step" in plan_page.skill_blocks([], {})  # counted apart, so the counts add up
     assert "(not in the kit)" in plan_page.skill_blocks([], {"no-such": ("Offered", "x")})
 
 
-def test_amend_adds_deep_search_outside_research():
-    text = research_plan().replace("Preset: research\n", "").replace("\n| Block | Status", "\nAmend: 1\n\n| Block | Status")
-    out, folder = chart(text)
-    assert out.returncode == 0, out.stderr
-    import test_plan_chart
-    test_plan_chart.approve(folder)
-    start = [sys.executable, "-I", KIT / "blocks" / "plan-review" / "scripts" / "start_plan.py", folder]
-    assert subprocess.run(start, capture_output=True, text=True).returncode == 0
-    row = "| 06-more | local | more search | none | deep-search | a gap |"
-    out = subprocess.run([sys.executable, "-I", STEP_RUN, "amend", folder, row, "--before", "04-report"], capture_output=True, text=True)
-    assert out.returncode == 0, out.stderr
+def test_what_changes_is_one_box_and_a_bare_step_name_reads_plain():
+    import plan_page
+    page = plan_page.dress('<h2 id="what-changes">W</h2>\n<p>Before: a.</p>\n<p>After: b.</p>\n')
+    assert '<div class="callout"><p>Before: a.</p>\n<p>After: b.</p></div>' in page, page
+    text = research_plan().replace("### 1 · Trace the field", "### Trace the field")
+    assert "<li>Trace the field in our code</li>" in plan_page.render(text, plan_chart.read_plan(None, text)[2], {}), text
 
 
 def test_chart_without_fold_and_clean_errors():
@@ -202,24 +209,29 @@ def test_chart_markers_in_order():
 
 
 def test_kit_update_keeps_the_approval_and_amend_adds_a_brief():
-    out, folder = chart(research_plan())
+    quoted = research_plan().replace("## What you will get\n", "## What you will get\n\n```md\n## Steps\n```\n", 1)
+    out, folder = chart(quoted)  # the amend below puts its brief in the real `## Steps`, not the quoted one
     assert out.returncode == 0, out.stderr
     import test_plan_chart
     test_plan_chart.approve(folder)
     page = folder / "plan.html"
     page.write_text(page.read_text(encoding="utf-8").replace("The kit has", "The kit now has"), encoding="utf-8")
     test_plan_chart.approve(folder)  # the owner approved a page drawn by another kit version
+
     start = [sys.executable, "-I", KIT / "blocks" / "plan-review" / "scripts" / "start_plan.py", folder]
     assert subprocess.run(start, capture_output=True, text=True).returncode == 0
     plan = folder / "plan.md"
     plan.write_text(plan.read_text(encoding="utf-8").replace("\n| Block | Status", "\nAmend: 2\n\n| Block | Status"), encoding="utf-8")
+
     row = "| 06-probe | local | one more check | none | local-research | a gap in step 1 |"
     out = subprocess.run([sys.executable, "-I", STEP_RUN, "amend", folder, row, "--before", "04-report"], capture_output=True, text=True)
     assert out.returncode == 0, out.stderr
     assert "## Brief (approved in plan.md)\n### Amended · 06-probe" in (folder / "06-probe.md").read_text(encoding="utf-8")
+
     row = "| 07-more | local | more search | none | sources | a gap |"
     out = subprocess.run([sys.executable, "-I", STEP_RUN, "amend", folder, row, "--before", "04-report"], capture_output=True, text=True)
-    assert "cannot add deep-search to a research plan" in out.stderr, out.stderr
+    assert "an amended step cannot start workers (deep-search)" in out.stderr, out.stderr
+
     # A plan.md with CRLF line ends keeps its approval: the page and the start hash the same text.
     plan.write_bytes(plan.read_bytes().replace(b"\n", b"\r\n"))
     assert subprocess.run([sys.executable, "-I", plan_chart.__file__, plan], capture_output=True).returncode == 0

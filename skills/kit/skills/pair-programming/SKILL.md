@@ -49,8 +49,8 @@ A branch behind the shared branch causes later conflicts and duplicate helpers (
 2. Run `git fetch` for it, then `git rev-list --count HEAD..<upstream>`.
 3. When the count is 0, write `Base: <upstream> up to date` in the reply. When it is more than 0,
    run `git log --oneline HEAD..<upstream>` and `git diff --stat HEAD...<upstream>`. Name the
-   commits and any helper, type, or file in them that the task touches, and ask to rebase or merge
-   before chunk 1. The rebase is the user's choice; do not run it before they say so.
+   commits and any helper, type, or file in them that the task touches. Then ask to rebase or merge
+   before chunk 1, with the question tool that the agent-host contract names. The rebase is the user's choice; do not run it before they say so.
 
 When the fetch fails, say so in one line and go on.
 
@@ -62,6 +62,8 @@ the small task below).
 Read the request, the code, and the available task records first. Then ask only unresolved choices
 that change behavior. Keep each round short. Group independent questions whose prerequisites are
 settled, and give each a recommended answer. A plain `yes` accepts the recommendations in that round.
+Show the round, then ask it with the question tool that the agent-host contract names: a `yes`
+choice accepts all defaults and confirms the playback block, and a typed answer gives corrections.
 
 Align ends when the user confirms or corrects the playback block (except the small task below). The
 agent writes the block in its own words; the user does not write it. Start the first round with it:
@@ -113,7 +115,7 @@ depends on a project or code to copy and the repository has no precedent, ask fo
 
 Write the answers as `A1..An`, each marked `typed` (the user wrote it) or `default` (the user
 accepted the recommendation). Keep a reference to the owner's message for each answer, including
-answers reused from the request. Resolve an accepted recommendation to its actual answer, with
+answers reused from the request. An answer to the question tool counts as the owner's message. Resolve an accepted recommendation to its actual answer, with
 the owner's `yes` message as its source.
 
 Do not ask the user to write an example or a boundary. When the user gives one, use their words
@@ -152,7 +154,8 @@ not number it, and do not ask the owner to confirm the block. Here "small task" 
 choice; it is not the small route of `implement`.
 
 - In a standalone pair, when the small task has one behavior, the same reply shows the block, that
-  behavior, and its first chunk. The owner's `approve` of the chunk accepts all three.
+  behavior, and its first chunk. The owner's `approve` of the chunk, asked as the chunk loop says,
+  accepts all three.
   `change: <text>` can correct the block or the behavior as well as the chunk. `deny` accepts
   nothing.
 - When the `Base:` check shows the branch behind, the first reply asks for the rebase or merge
@@ -165,8 +168,8 @@ choice; it is not the small route of `implement`.
 Write 1-7 behaviors, each one testable sentence in dependency order. Each behavior names the
 A-numbers it comes from (or `request`) and the command or click that proves it. Show the `default`
 answers in one block above the list. A behavior is one thing the user can see work, so its usage text, help line, and test
-go with it, not into a later behavior. Show the list inline in the chat and wait for the user's
-approval or edits (a small task with one behavior does not wait here; see "Small task"). The copy
+go with it, not into a later behavior. Show the list inline in the chat, then ask for the user's
+approval or edits with the question tool that the agent-host contract names (a small task with one behavior does not wait here; see "Small task"). The copy
 in the task file is a record, not the reply. No design essay, no option survey.
 
 When an `implement` run calls this skill for its build step, take the behaviors from the done-when
@@ -222,11 +225,12 @@ intent line.
 A file delete, a rename, or a merge-conflict resolution is its own chunk, apart from any edit. Its diff is `git diff --stat` for that change plus the file list, and for a
 conflict the resolved hunk from `diff -u`. It waits for `approve` like any other chunk.
 
-Then wait for one of three replies:
+After the `cat`, ask with the question tool that the agent-host contract names, with the choices
+`approve` and `deny`. A typed answer is `change: <text>`. The three replies mean:
 
 | Reply | Result |
 |---|---|
-| `approve` | apply the chunk and run the smallest check for the touched unit (compile, lint, or one test). It proves only that chunk. The behavior proof follows `blocks/prove-it-works/SKILL.md` at the last chunk. During the check, prepare the next chunk's diff in scratch from the patched file. After the check passes, show its result in one line and the next chunk's diff in the same reply. When the chunk is the last one of its behavior, also commit the behavior and add the short hash to that line. If the check fails, show the failure, drop the prepared chunk, skip any commit, and wait for `change` or `deny` |
+| `approve` | apply the chunk and run the smallest check for the touched unit (compile, lint, or one test). It proves only that chunk. The behavior proof follows `blocks/prove-it-works/SKILL.md` at the last chunk. During the check, prepare the next chunk's diff in scratch from the patched file. After the check passes, show its result in one line and the next chunk's diff in the same reply. When the chunk is the last one of its behavior, also commit the behavior and add the short hash to that line. If the check fails, show the failure, drop the prepared chunk, skip any commit, and ask again with the question tool for `change` or `deny` |
 | `change: <text>` | revise the same chunk and show it again |
 | `deny` | drop the chunk without argument, ask at most one question, then propose the next chunk |
 
@@ -271,7 +275,8 @@ After the last behavior of a standalone run:
 1. Run each acceptance criterion on the real build through the user entry point. Show the revision
    (short hash), the action, and the observed output or screenshot path. When no tool can drive the
    product, say so and name the nearest check.
-2. Ask for one fresh review seat on `Base..HEAD`, one round, by the small route's review rule in
+2. Ask for one fresh review seat on `Base..HEAD`, with the question tool that the agent-host
+   contract names, one round, by the small route's review rule in
    `<kit root>/skills/implement/references/small.md`, steps 4-5. Each fix is an approved chunk. A
    second `REQUEST CHANGES` goes to the user. When the session cannot start a seat, say
    `needs review seat: <base>..<head>` and stop there.

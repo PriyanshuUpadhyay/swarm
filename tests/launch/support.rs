@@ -7,7 +7,7 @@ use crate::common::cli::{adapter, swarm_command};
 
 pub(super) fn scratch(name: &str) -> Home {
     let home = Home::marked(name);
-    std::fs::create_dir(home.join("bin")).unwrap();
+    tool(&home, "security", "exit 1");
     home
 }
 

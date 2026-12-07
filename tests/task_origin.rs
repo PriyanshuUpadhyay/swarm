@@ -128,6 +128,11 @@ fn direct_land_updates_origin_and_local_main_and_keeps_the_worktree_until_drop()
     );
     let output = hub.cli(&["task", "land", "direct", "--merge"], true);
     assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("\n\nNext: the worktree stays"), "{text}");
+    let listed = hub.cli(&["task", "list"], false);
+    let text = String::from_utf8_lossy(&listed.stdout);
+    assert!(text.contains("\n  swarm/direct     "), "{text}");
     let head = git(&hub.main, &["rev-parse", "HEAD"]);
     assert_eq!(
         git(&hub.dir.join("origin.git"), &["rev-parse", "main"]),

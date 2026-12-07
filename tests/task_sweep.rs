@@ -41,10 +41,10 @@ impl Hub {
     }
 
     fn sweep(&self, apply: bool, age: u64) -> Output {
-        self.sweep_from(&self.main, apply, age)
+        self.sweep_from(&self.main, apply, age, false)
     }
 
-    fn sweep_from(&self, cwd: &Path, apply: bool, age: u64) -> Output {
+    fn sweep_from(&self, cwd: &Path, apply: bool, age: u64, json: bool) -> Output {
         let mut command = Command::new(env!("CARGO_BIN_EXE_swarm"));
         command
             .current_dir(cwd)
@@ -62,6 +62,9 @@ impl Hub {
             .args(["task", "sweep"]);
         if apply {
             command.arg("--apply");
+        }
+        if json {
+            command.arg("--json");
         }
         command.output().unwrap()
     }
@@ -109,7 +112,7 @@ fn sweep_removes_only_merged_clean_worktrees_and_keeps_the_branches() {
     )
     .unwrap();
 
-    let dry = hub.sweep_from(&hub.dir, false, 0);
+    let dry = hub.sweep_from(&hub.dir, false, 0, true);
     assert!(dry.status.success(), "{dry:?}");
     let report: serde_json::Value = serde_json::from_slice(&dry.stdout).unwrap();
     let entry = report["worktrees"]
@@ -125,6 +128,11 @@ fn sweep_removes_only_merged_clean_worktrees_and_keeps_the_branches() {
 
     let applied = hub.sweep(true, 0);
     assert!(applied.status.success(), "{applied:?}");
+    let text = String::from_utf8(applied.stdout).unwrap();
+    assert!(
+        text.contains("Removed 1 (branches stay):\n  merged\n"),
+        "{text}"
+    );
     assert!(!merged.exists());
     assert!(!record.exists());
     assert!(unmerged.is_dir());
@@ -193,7 +201,7 @@ fn sweep_protects_new_locked_missing_current_and_live_worktrees() {
     )
     .unwrap();
     drop(connection);
-    let applied = hub.sweep_from(&current, true, 0);
+    let applied = hub.sweep_from(&current, true, 0, false);
     assert!(applied.status.success(), "{applied:?}");
     assert!(!eligible.exists());
     assert!(locked.is_dir());

@@ -1,10 +1,10 @@
 import { ArrowUpIcon, Maximize2Icon, Minimize2Icon } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { SENT, type Composer } from "../core/app-types";
 import { type App } from "../core/app";
 import { hasPendingImage } from "../core/images";
 import { historyStep, type Browse } from "../core/history";
-import { canBranch, canPullQueued, inputTarget, outgoing, sends, usageLabel, usageTitle } from "../core/composer";
+import { canBranch, canPullQueued, inputTarget, outgoing, sendKeyOf, sends, usageLabel, usageTitle } from "../core/composer";
 import { editPicks, menuAt, pick, picksAndSends, skillFirst, skillNames, toSend, type MenuRow, type SkillPick } from "../core/slash";
 import { Button } from "../components/ui/button";
 import { PromptBox, PromptImages } from "./prompt-box";
@@ -18,6 +18,7 @@ const DOUBLE_ESC_MS = 500;
 
 export function ComposerBox({ app, composer, lockDraft }: { app: App; composer: Composer; lockDraft: boolean }) {
   const { id: sessionId, agent: chair, state } = composer;
+  const sendKey = useSyncExternalStore(app.subscribe, () => sendKeyOf(app.state.tree?.prefs));
   // "the chair" means nothing to a new owner, so the chat's own agent is named.
   const target = inputTarget(chair);
   const [text, setText] = useState(() => app.composing.draft(sessionId));
@@ -139,17 +140,18 @@ export function ComposerBox({ app, composer, lockDraft }: { app: App; composer: 
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (slash.onKeyDown(e, (row) => choose(row, false))) return;
-    // As in the ⌘N composer, a plain Return puts the menu's row in the draft.
+    // A plain Return puts the menu's row in the draft; the send key also sends a whole command.
     const plain = !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey;
-    if (menu && slash.row && e.key === "Enter" && (plain || sends(e))) {
+    const send = sends(e, sendKey);
+    if (menu && slash.row && e.key === "Enter" && (plain || send)) {
       e.preventDefault();
-      choose(slash.row, !plain && picksAndSends(text, menu));
+      choose(slash.row, send && picksAndSends(text, menu));
       return;
     }
     // ⇧⌘↩ zooms the pane.
     if (e.key === "Enter" && e.shiftKey && e.metaKey) return;
     if (e.key === "Enter") {
-      if (sends(e)) {
+      if (send) {
         e.preventDefault();
         void submit();
       } else if (e.metaKey || e.ctrlKey) {
@@ -295,7 +297,7 @@ export function ComposerBox({ app, composer, lockDraft }: { app: App; composer: 
               size="send"
               data-testid="send"
               aria-label="Send"
-              title="Send (⌘Return)"
+              title={sendKey === "return" ? "Send (Return)" : "Send (⌘Return)"}
               disabled={!canSend}
               // keepFocus can restart the slash menu's no-list read after a blur; a menu token still needs its blur.
               onMouseDown={(e) => {

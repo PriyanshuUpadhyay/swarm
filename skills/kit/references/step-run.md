@@ -72,7 +72,7 @@ Line 1 of each step file is its status:
 
 A step waits only for a choice that `AGENTS.md` says to ask about, a diff approval that the
 skill's mode requires, or an external write or irreversible action. Set its status to
-`waiting <question>` and put the question and the options in the reply. A waiting or blocked step
+`waiting <question>` and ask the question by the question rule of the agent-host contract. A waiting or blocked step
 stops only itself; the other ready steps go on.
 
 A step that cannot go on because an input is missing or two inputs disagree is `blocked <reason>`.

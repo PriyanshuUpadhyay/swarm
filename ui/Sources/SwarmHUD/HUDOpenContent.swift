@@ -1,5 +1,5 @@
-// The open usage card: a header with the mascot and the answer, the running agents, one ledger
-// table with a column per limit kind, and one line for accounts with no reading.
+// The open usage card: the mascot and answer, the inbox, a ledger with one column per limit kind,
+// and one line for accounts with no reading.
 import SwarmHUDCore
 import SwiftUI
 
@@ -15,10 +15,7 @@ struct OpenContent: View {
         let dense = Layout.isDense(rows: table.rows.count)
         VStack(spacing: 0) {
             status.frame(height: Layout.header(notch: model.notch))
-            InboxSection(model: model, theme: theme)
-            if !model.agents.agents.isEmpty {
-                RunningLine(agents: model.agents.agents, theme: theme, shown: model.openSize.width > Layout.chipBreak ? Layout.wideChips : Layout.narrowChips).frame(height: Layout.running)
-            }
+            InboxSection(model: model)
             Spacer().frame(height: Layout.belowStatus)
             if !table.rows.isEmpty {
                 headings(table.kinds, showsReading: showsReading)
@@ -177,53 +174,5 @@ struct OpenContent: View {
         guard let readAt = model.readAt else { return "reading…" }
         let minutes = Int(now.timeIntervalSince(readAt) / 60)
         return minutes < 1 ? "updated now" : "updated \(minutes)m ago"
-    }
-}
-
-
-/// The agents swarm runs now, blocked ones first: `shown` chips, then "+N".
-struct RunningLine: View {
-    let agents: [RunningAgent]
-    let theme: Theme
-    let shown: Int
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Text("Running now").foregroundStyle(Palette.tertiary)
-            ForEach(agents.prefix(shown), id: \.key) { agent in chip(agent) }
-            if agents.count > shown {
-                Text("+\(agents.count - shown)")
-                    .padding(.horizontal, 9).padding(.vertical, 4)
-                    .background(Capsule().fill(Palette.chip))
-                    .help(agents.dropFirst(shown).map { "\($0.id) · \(modelLabel($0.model, provider: $0.provider))" }.joined(separator: "\n"))
-            }
-            Spacer(minLength: 0)
-        }
-        .font(.system(size: 12))
-        .foregroundStyle(Palette.secondary)
-        .padding(.horizontal, Layout.rowPadding)
-    }
-
-    private func chip(_ agent: RunningAgent) -> some View {
-        HStack(spacing: 6) {
-            Circle().fill(agent.blocked ? Palette.warn : theme.calm).frame(width: 6, height: 6)
-            ProviderMark(provider: agent.provider, size: 12)
-            // The name keeps its width; the model and account give way.
-            Text(agent.id.count > 18 ? agent.id.prefix(17) + "…" : agent.id).fontWeight(.medium)
-                .foregroundStyle(agent.blocked ? Palette.warn : Palette.primary)
-                .fixedSize()
-            // "needs you" first, so a crowded chip cuts the model, not the call to act.
-            Text(((agent.blocked ? [InboxKind.waiting.word] : []) + [modelLabel(agent.model, provider: agent.provider)]
-                  + [agent.account].compactMap { $0 }).joined(separator: " · "))
-                .lineLimit(1)
-                .foregroundStyle(agent.blocked ? Palette.warn : Palette.secondary)
-        }
-        .padding(.horizontal, 9).padding(.vertical, 4)
-        .background(Capsule().fill(agent.blocked ? Palette.chipBlocked : Palette.chip))
-        // Chips take the line before the trailing spacer does.
-        .layoutPriority(1)
-        // The tooltip has the whole id, which the chip may cut.
-        .help("\(agent.id) · \(agent.model ?? providerTitle(agent.provider))")
-        .accessibilityElement(children: .combine)
     }
 }

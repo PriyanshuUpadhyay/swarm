@@ -5,7 +5,7 @@ import { copyFileSync, existsSync, readFileSync, realpathSync, renameSync, rmSyn
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { ISSUES, seedEndedChat } from "./serve";
-import { api, compose, header, holdChatStart, open, readTree, server, shoot, showOtherProjects, token } from "./lifecycle-helpers";
+import { api, compose, header, holdChatStart, open, patchTreePrefs, readTree, server, shoot, showOtherProjects, token } from "./lifecycle-helpers";
 
 // The cases share one server home with every spec, and a repeat finds the workspaces of the run
 // before, so each name carries the browser and the repeat.
@@ -65,6 +65,23 @@ test("⌘Enter makes a worktree named from the prompt and shows each start step 
     // Leave the registered worktree until teardown. Removing it through Git leaves the
     // server's workspace selection pointing at a missing folder in the next test.
   }
+  expect(errors).toEqual([]);
+});
+
+test("with Return as the send key, Return starts the chat and ⇧Return adds a line", async ({ page: tab, app }) => {
+  // This page alone reads the pref, so the shared server home keeps its default.
+  await patchTreePrefs(tab, (prefs) => (prefs.sendKey = "return"));
+  const errors = await open(app);
+  await showOtherProjects(tab);
+  const bodies = await holdChatStart(tab);
+  const composer = await compose(tab, "proj-gh", "first line");
+  const prompt = composer.getByTestId("new-chat-prompt");
+  await prompt.press("Shift+Enter");
+  await prompt.pressSequentially("second line");
+  await expect(prompt).toHaveValue("first line\nsecond line");
+  await prompt.press("Enter");
+  await expect.poll(() => bodies.length).toBe(1);
+  expect(bodies[0]).toMatchObject({ prompt: "first line\nsecond line" });
   expect(errors).toEqual([]);
 });
 

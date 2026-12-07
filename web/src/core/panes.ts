@@ -6,17 +6,25 @@ import type { Agent, Session } from "./api";
 /** The one status every surface shows for an agent. */
 export type PaneStatus = "working" | "blocked" | "done" | "error" | "ended";
 
-/** No pane, or a pane that is not alive, is ended. An alive agent with no known state is idle, so done. */
-export function paneStatus(agent: Agent): PaneStatus {
+/** The agent's own turn. No pane, or a pane that is not alive, is ended. An alive agent with no known state is idle, so done. */
+export function turnStatus(agent: Agent): PaneStatus {
   if (!agent.pane || agent.alive === false) return "ended";
   const s = agent.state;
   return s === "working" || s === "blocked" || s === "error" ? s : "done";
 }
 
+/** The one status every surface shows: a done turn whose background task runs still works, as in
+ *  the server's `AgentStatus::agent`. */
+export function paneStatus(agent: Agent): PaneStatus {
+  const s = turnStatus(agent);
+  return s === "done" && (agent.background ?? 0) > 0 ? "working" : s;
+}
+
 /** A blocked agent paused on a question inside its turn. */
 export const midTurn = (status: PaneStatus) => status === "working" || status === "blocked";
 
-export type PaneCell = { id: string; role: string; model: string; status: PaneStatus; provider: string | null; hasLog: boolean };
+/** `inTurn` is the agent's own turn, so Stop stays off while only a background task runs. */
+export type PaneCell = { id: string; role: string; model: string; status: PaneStatus; inTurn: boolean; provider: string | null; hasLog: boolean };
 
 export const isChair = (agent: Agent, session: Session) => agent.id === "orchestrator" || agent.id === session.chair_id;
 
@@ -29,7 +37,7 @@ export function paneCells(session: Session | undefined, agents: readonly Agent[]
     .sort((a, b) => created(a) - created(b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
     .map((a) => {
       const provider = (a.provider as string | null | undefined) ?? null;
-      return { id: a.id, role: a.role, model: (a.model as string | null | undefined) ?? provider ?? "unknown", status: paneStatus(a), provider, hasLog: !!a.log };
+      return { id: a.id, role: a.role, model: (a.model as string | null | undefined) ?? provider ?? "unknown", status: paneStatus(a), inTurn: midTurn(turnStatus(a)), provider, hasLog: !!a.log };
     });
 }
 
