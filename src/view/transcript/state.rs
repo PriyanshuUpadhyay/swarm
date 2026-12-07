@@ -3,7 +3,6 @@
 use super::{Record, Row, RowKind, key, meta, string};
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::HashSet;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ChatUsage {
@@ -101,13 +100,17 @@ pub fn queued(records: &[Record]) -> Vec<Row> {
     }
     queue
         .into_iter()
-        .filter(|(_, text)| super::queue::is_owner(text))
-        .map(|(record, text)| {
-            let mut row = Row::new(RowKind::Queued, text.into(), key(record, "queued"));
-            row.source_ids.push(record.source_id.clone());
-            row
-        })
+        .filter_map(|(record, _)| queued_row(record))
         .collect()
+}
+
+pub(super) fn queued_row(record: &Record) -> Option<Row> {
+    let text = record.event["content"]
+        .as_str()
+        .filter(|text| super::queue::is_owner(text))?;
+    let mut row = Row::new(RowKind::Queued, text.into(), key(record, "queued"));
+    row.source_ids.push(record.source_id.clone());
+    Some(row)
 }
 pub fn clear_boundary(records: &[Record], rows: &mut Vec<Row>, at_log_start: bool) {
     if !at_log_start
@@ -146,14 +149,6 @@ pub fn clear_boundary(records: &[Record], rows: &mut Vec<Row>, at_log_start: boo
         .map(|record| meta(&record.event, "timestamp").into());
     rows.insert(0, divider);
 }
-pub fn view_rows(
-    records: &[Record],
-    has_older: bool,
-    is_codex: bool,
-    shown: &HashSet<String>,
-) -> Vec<Row> {
-    view_rows_with_context(records, has_older, is_codex, shown, None)
-}
 fn model_value(event: &Value) -> Option<&str> {
     (string(event, "type") == "session_info" && string(event, "kind") == "model")
         .then(|| string(event, "value"))
@@ -164,7 +159,7 @@ pub fn model_fact(event: &Value) -> Option<&str> {
 }
 
 // Outer None means no edit; Some(None) clears a prior marker that is no longer valid.
-fn model_edit(record: &Record, current: &mut Option<String>) -> Option<Option<String>> {
+pub(super) fn model_edit(record: &Record, current: &mut Option<String>) -> Option<Option<String>> {
     let next = model_fact(&record.event)?;
     let prior = current
         .as_deref()
@@ -181,48 +176,4 @@ pub(super) fn track_model(record: &mut Record, current: &mut Option<String>) {
     if let Some(edit) = model_edit(record, current) {
         record.prior_model = edit;
     }
-}
-
-/// Context is (prompt_expected, turn_open) immediately before this record slice.
-pub fn view_rows_with_context(
-    records: &[Record],
-    has_older: bool,
-    is_codex: bool,
-    shown: &HashSet<String>,
-    context: Option<(bool, bool)>,
-) -> Vec<Row> {
-    let mut tracked = std::borrow::Cow::Borrowed(records);
-    let mut model = None;
-
-    for (index, record) in records.iter().enumerate() {
-        if let Some(edit) = model_edit(record, &mut model) {
-            tracked.to_mut()[index].prior_model = edit;
-        }
-    }
-
-    let mut result = super::builder::rows_with_context(&tracked, has_older, is_codex, context);
-    clear_boundary(records, &mut result, !has_older && context.is_none());
-    result.extend(queued(records));
-    for row in &mut result {
-        let source = if row.anchor_source_id.is_empty() {
-            row.source_ids.first()
-        } else {
-            Some(&row.anchor_source_id)
-        };
-        if let Some(source) = source {
-            row.id = format!("{}@{source}", row.id.split('#').next().unwrap_or(&row.id));
-            let mut pieces = source.trim_start_matches("raw-").split('-');
-            row.order = [
-                pieces
-                    .next()
-                    .and_then(|piece| piece.parse().ok())
-                    .unwrap_or(0),
-                pieces
-                    .next()
-                    .and_then(|piece| piece.parse().ok())
-                    .unwrap_or(0),
-            ];
-        }
-    }
-    super::fold_rows(result, shown)
 }

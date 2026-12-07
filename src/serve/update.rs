@@ -99,8 +99,8 @@ async fn run(program: &Path, args: &[&str], timeout: Duration) -> Result<String,
         .args(args)
         .env("HOMEBREW_NO_ASK", "1")
         .env("HOMEBREW_NO_ENV_HINTS", "1")
-        // The running server still reads its own version's folder, such as its transcript tool,
-        // until the restart, so brew keeps old versions; its next cleanup removes them.
+        // The running server still uses its own version's files until the restart.
+        // The next brew cleanup removes old versions.
         .env("HOMEBREW_NO_INSTALL_CLEANUP", "1")
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true)

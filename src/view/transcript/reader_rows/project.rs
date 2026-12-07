@@ -1,24 +1,23 @@
-use super::tool;
-use super::transcript::checklist;
-use super::transcript::{
-    RECORD, Record, Row, RowKind, TodoItem, UNMAPPED, chip, meta, pi_child_facts, row, shell_row,
-    string, subagent_run,
+//! Project a retained record slice. Full pages and dirty live chunks use these joins.
+#![deny(
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants,
+    clippy::unwrap_used,
+    clippy::expect_used
+)]
+
+use super::{
+    joins::{self, JoinIndex, Kind, is_tool_event, starts_scope},
+    *,
 };
-use super::{TextPreview, ToolActivity, ToolState};
-use std::collections::{HashMap, HashSet};
+use crate::view::{TextPreview, ToolActivity, ToolState, tool};
+use view::normalize::codex::rows as codex;
+use view::{
+    RECORD, RowKind, TodoItem, UNMAPPED, checklist, meta, pi_child_facts, row, shell_row, string,
+    subagent_run,
+};
 
-#[path = "builder_codex.rs"]
-pub(super) mod codex;
-
-#[path = "builder_scope.rs"]
-mod scope;
-use scope::{Anchor, anchor_match};
-pub(super) use scope::{is_tool_event, starts_scope};
-
-pub fn rows(records: &[Record], has_older: bool, is_codex: bool) -> Vec<Row> {
-    rows_with_context(records, has_older, is_codex, None)
-}
-pub(super) fn rows_with_context(
+pub(super) fn project(
     records: &[Record],
     has_older: bool,
     is_codex: bool,
@@ -60,51 +59,18 @@ pub(super) fn rows_with_context(
         HashMap::new()
     };
     let mirror_joined: HashSet<_> = mirror_parts.values().flatten().copied().collect();
-    let mut calls = HashMap::<String, Vec<Anchor>>::new();
-    let mut skill_calls = HashMap::<String, Vec<Anchor>>::new();
-    let mut commands = HashMap::<String, Vec<Anchor>>::new();
-    let mut shells = HashMap::<String, Vec<Anchor>>::new();
+    let mut anchors = JoinIndex::new();
     let mut endings = HashMap::new();
     for (index, record) in records.iter().enumerate() {
         if mirror_joined.contains(&index) {
             continue;
         }
         let event = &record.event;
-        let event_type = string(event, "type");
-        let scope = scopes[index];
-        let anchor = Anchor {
-            index,
-            session: meta(event, "session_id").into(),
-            scope,
-        };
-        if event_type == "tool_call" {
-            calls
-                .entry(string(event, "tool_call_id").into())
-                .or_default()
-                .push(anchor.clone());
-            if string(event, "name") == "Skill" {
-                skill_calls
-                    .entry(string(event, "tool_call_id").into())
-                    .or_default()
-                    .push(anchor.clone());
-            }
+        if let Some(key) = joins::anchor(event) {
+            anchors.insert(scopes[index], key, index, event);
         }
-        if event_type == "system_message" {
-            if string(event, "kind") == "shell_input" {
-                shells
-                    .entry(meta(event, "uuid").into())
-                    .or_default()
-                    .push(anchor.clone());
-            }
-            if string(event, "kind") == "command" && chip(string(event, "text")).is_some() {
-                commands
-                    .entry(meta(event, "uuid").into())
-                    .or_default()
-                    .push(anchor);
-            }
-        }
-        if event_type == "turn_ended" {
-            endings.insert(scope, string(event, "reason"));
+        if string(event, "type") == "turn_ended" {
+            endings.insert(scopes[index], string(event, "reason"));
         }
     }
 
@@ -113,23 +79,18 @@ pub(super) fn rows_with_context(
     let mut diffs = HashMap::<usize, Vec<usize>>::new();
     let mut attached = HashMap::<usize, Vec<usize>>::new();
     let mut activity = HashMap::<usize, Vec<usize>>::new();
-    let mut agents = HashMap::<String, Vec<Anchor>>::new();
     for (index, record) in records.iter().enumerate() {
         let event = &record.event;
         let agent_id = string(event, "agent_thread_id");
         if string(event, "type") == "tool_call_update"
             && !agent_id.is_empty()
-            && let Some(call) =
-                anchor_match(string(event, "tool_call_id"), event, scopes[index], &calls)
+            && let Some(call) = anchors.find(
+                scopes[index],
+                (Kind::Tool, string(event, "tool_call_id")),
+                event,
+            )
         {
-            let entries = agents.entry(agent_id.into()).or_default();
-            if !entries.iter().any(|anchor| anchor.index == call) {
-                entries.push(Anchor {
-                    index: call,
-                    session: meta(event, "session_id").into(),
-                    scope: 0,
-                });
-            }
+            anchors.insert(0, (Kind::Agent, agent_id), call, event);
         }
     }
     let mut joined = mirror_joined;
@@ -146,63 +107,28 @@ pub(super) fn rows_with_context(
         let event = &record.event;
         let scope = scopes[index];
         let kind = string(event, "kind");
-        let target = match string(event, "type") {
-            "subagent_activity" => {
-                anchor_match(string(event, "agent_thread_id"), event, 0, &agents).inspect(|&call| {
-                    activity.entry(call).or_default().push(index);
-                })
-            }
-            "tool_call_update" => anchor_match(string(event, "tool_call_id"), event, scope, &calls)
-                .inspect(|&call| {
-                    updates.entry(call).or_default().push(index);
-                }),
-            "tool_diff" => anchor_match(string(event, "tool_call_id"), event, scope, &calls)
-                .inspect(|&call| {
-                    diffs.entry(call).or_default().push(index);
-                }),
-            "tool_group" => anchor_match(string(event, "tool_call_id"), event, scope, &calls)
-                .inspect(|&call| {
-                    groups.insert(call, index);
-                }),
-            "system_message" => {
-                let target = match kind {
-                    "shell_output" => {
-                        anchor_match(meta(event, "parent_uuid"), event, scope, &shells)
-                            .filter(|target| !attached.contains_key(target))
-                    }
-                    "command_output" => {
-                        anchor_match(meta(event, "parent_uuid"), event, scope, &commands)
-                    }
-                    "skill_body" | "injected"
-                        if kind == "skill_body"
-                            || !["<system-reminder>", "<local-command-caveat>"].iter().any(
-                                |prefix| string(event, "text").trim_start().starts_with(prefix),
-                            ) =>
-                    {
-                        anchor_match(meta(event, "parent_uuid"), event, scope, &commands).or_else(
-                            || {
-                                anchor_match(
-                                    meta(event, "source_tool_use_id"),
-                                    event,
-                                    scope,
-                                    if kind == "injected" {
-                                        &skill_calls
-                                    } else {
-                                        &calls
-                                    },
-                                )
-                            },
-                        )
-                    }
-                    _ => None,
-                };
-                if let Some(target) = target {
-                    attached.entry(target).or_default().push(index);
+        let event_type = string(event, "type");
+        let target = if event_type == "subagent_activity" {
+            anchors.find(0, (Kind::Agent, string(event, "agent_thread_id")), event)
+        } else {
+            joins::references(event).find_map(|key| anchors.find(scope, key, event))
+        }
+        .filter(|target| {
+            event_type != "system_message"
+                || kind != "shell_output"
+                || !attached.contains_key(target)
+        });
+        if let Some(target) = target {
+            match event_type {
+                "subagent_activity" => activity.entry(target).or_default().push(index),
+                "tool_call_update" => updates.entry(target).or_default().push(index),
+                "tool_diff" => diffs.entry(target).or_default().push(index),
+                "tool_group" => {
+                    groups.insert(target, index);
                 }
-                target
+                _ => attached.entry(target).or_default().push(index),
             }
-            _ => None,
-        };
+        }
         if target.is_some() {
             joined.insert(index);
         }
@@ -356,7 +282,9 @@ pub(super) fn rows_with_context(
             let text = string(event, "text");
             match string(event, "kind") {
                 "shell_output" => {
-                    let mut run = child.shell.clone().unwrap();
+                    let Some(mut run) = child.shell.clone() else {
+                        continue;
+                    };
                     run.command = row.shell.as_ref().and_then(|run| run.command.clone());
                     row = shell_row(run, row.id);
                 }

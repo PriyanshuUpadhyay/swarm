@@ -36,8 +36,7 @@ pub(super) async fn prepare_carry(
                     Err(err) => return Err(err),
                 };
 
-                if let Some(part) = handoff::chat_text(&read_handoff_log(app, &row.id, &log).await?)
-                {
+                if let Some(part) = handoff::chat_text(&read_handoff_log(&log).await?) {
                     text.push(part);
                 }
             }

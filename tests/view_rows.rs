@@ -5,7 +5,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::Path,
 };
-use swarm::view::transcript::{self as transcript, Record, Row, RowKind};
+use swarm::view::transcript::{self as transcript, Record, Row, RowKind, reader_rows::ReaderRows};
 use swarm::view::{self, DiffPreview, TextPreview, ToolState};
 
 fn records(events: Vec<Value>, codex: bool) -> Vec<Record> {
@@ -16,7 +16,7 @@ fn records(events: Vec<Value>, codex: bool) -> Vec<Record> {
         .collect()
 }
 fn build(events: Vec<Value>) -> Vec<Row> {
-    transcript::rows(&records(events, false), false, false)
+    ReaderRows::from_records(records(events, false), false, false).unfolded_rows()
 }
 fn chunk(kind: &str, text: &str, uuid: &str) -> Value {
     json!({"type": kind, "text":text, "meta":{"uuid":uuid}})

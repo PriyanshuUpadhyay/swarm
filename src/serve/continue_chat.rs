@@ -149,7 +149,7 @@ pub(super) fn continue_phase(app: &App, old: &str, phase: &'static str) -> Resul
 }
 pub(super) async fn handoff_rows(app: &App, old: &str) -> Result<Vec<Row>, ApiError> {
     let log = resolve_log(&app.root, old, "chair").map_err(|_| unreadable_handoff_log())?;
-    read_handoff_log(app, old, &log).await
+    read_handoff_log(&log).await
 }
 
 fn unreadable_handoff_log() -> ApiError {
@@ -159,16 +159,12 @@ fn unreadable_handoff_log() -> ApiError {
     )
 }
 
-async fn read_handoff_log(app: &App, old: &str, log: &Log) -> Result<Vec<Row>, ApiError> {
+async fn read_handoff_log(log: &Log) -> Result<Vec<Row>, ApiError> {
     let end = row_offsets(&log.path, 1, None)
         .map_err(|e| error(StatusCode::CONFLICT, &e.to_string()))?
         .1;
-    let state = read_row_window(app, &format!("{old}:chair"), log, 0, end).await?;
-    Ok(view::rows(
-        &state.records.values().cloned().collect::<Vec<_>>(),
-        false,
-        state.is_codex,
-    ))
+    let state = read_row_window(log, 0, end, false).await?;
+    Ok(state.unfolded_rows())
 }
 
 /// The chair's row of `swarm agents --json` for the chat `call` names, or null when it has none.
@@ -370,7 +366,7 @@ async fn require_idle(app: &App, old: &str, chair: &Value) -> Result<(), ApiErro
     {
         true
     } else if let Some(log) = resolve_log_if_present(&app.root, old, "chair")? {
-        view::is_active(&read_handoff_log(app, old, &log).await?)
+        view::is_active(&read_handoff_log(&log).await?)
     } else {
         false
     };

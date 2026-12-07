@@ -2,19 +2,19 @@ use serde_json::{Value, json};
 use swarm::providers::Provider;
 use swarm::view::{
     handoff,
-    transcript::{self, Record, Row},
+    transcript::{Record, Row, reader_rows::ReaderRows},
 };
 
 fn rows(events: Vec<Value>) -> Vec<Row> {
-    transcript::rows(
-        &events
+    ReaderRows::from_records(
+        events
             .into_iter()
             .enumerate()
-            .map(|(i, e)| Record::new(e, i.to_string(), false))
-            .collect::<Vec<_>>(),
+            .map(|(i, e)| Record::new(e, i.to_string(), false)),
         false,
         false,
     )
+    .unfolded_rows()
 }
 fn message(kind: &str, text: &str) -> Value {
     json!({"type":kind,"text":text})

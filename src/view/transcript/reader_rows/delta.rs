@@ -54,15 +54,7 @@ impl ReaderRows {
                     .iter()
                     .filter_map(|key| self.records.get(key).cloned())
                     .collect();
-                let mut rows = view::view_rows_with_context(
-                    &records,
-                    true,
-                    self.is_codex,
-                    &self.shown,
-                    Some(chunk.context),
-                );
-                // Queued texts come from the whole queue below, not from one chunk.
-                rows.retain(|row| row.kind != view::RowKind::Queued);
+                let rows = self.display_rows(&records, true, Some(chunk.context));
                 upsert.extend(rows.iter().filter(|row| !chunk.rows.contains(row)).cloned());
                 remove.extend(
                     chunk
@@ -72,14 +64,12 @@ impl ReaderRows {
                         .map(|row| row.id.clone()),
                 );
                 self.remember_shown(&rows);
-                self.chunks.get_mut(&id).unwrap().rows = rows;
+                if let Some(chunk) = self.chunks.get_mut(&id) {
+                    chunk.rows = rows;
+                }
             }
             if self.queue_dirty {
-                let rows: Vec<_> =
-                    view::view_rows(&self.pending_queue, true, self.is_codex, &self.shown)
-                        .into_iter()
-                        .filter(|row| row.kind == view::RowKind::Queued)
-                        .collect();
+                let rows: Vec<_> = self.queued_rows().collect();
                 upsert.extend(
                     rows.iter()
                         .filter(|row| !self.last_queued.contains(row))
@@ -136,11 +126,7 @@ impl ReaderRows {
             fresh.queue_cursor = queue_cursor;
         }
         for (key, record) in records {
-            fresh.usage.ingest(&record.event);
-            fresh.contexts.insert(key, fresh.context);
-            fresh.records.insert(key, record);
-            fresh.update_queue(key);
-            fresh.append(key);
+            fresh.insert_record(key, record);
         }
         if usage.has_report() {
             fresh.usage = usage;
@@ -149,25 +135,14 @@ impl ReaderRows {
     }
     pub fn rows_full(&self) -> Vec<Row> {
         let records = self.records.values().cloned().collect::<Vec<_>>();
-        let compacted = self
+        let first_compacted = self
             .records
             .first_key_value()
-            .is_some_and(|(key, _)| key.0 > self.start);
-        let context = compacted.then(|| self.contexts[self.records.first_key_value().unwrap().0]);
-        let mut rows = view::view_rows_with_context(
-            &records,
-            self.start > 0 || compacted,
-            self.is_codex,
-            &self.shown,
-            context,
-        );
-        rows.retain(|row| row.kind != view::RowKind::Queued);
-        // The queue edits already show as record rows above; only the queued texts come from here.
-        rows.extend(
-            view::view_rows(&self.pending_queue, true, self.is_codex, &self.shown)
-                .into_iter()
-                .filter(|row| row.kind == view::RowKind::Queued),
-        );
+            .filter(|(key, _)| key.0 > self.start);
+        let compacted = first_compacted.is_some();
+        let context = first_compacted.map(|(key, _)| self.contexts[key]);
+        let mut rows = self.display_rows(&records, self.start > 0 || compacted, context);
+        rows.extend(self.queued_rows());
         if compacted && let Some(divider) = &self.clear_row {
             rows.insert(0, divider.clone());
         }

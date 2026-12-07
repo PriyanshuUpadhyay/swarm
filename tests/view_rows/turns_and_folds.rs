@@ -142,7 +142,7 @@ fn window_starts_mid_turn() {
             ended("completed", Some(1000)),
             system("swarm_ring", RING, "ring-2", ""),
         ];
-        let rows = transcript::rows(&records(tail, codex), true, codex);
+        let rows = ReaderRows::from_records(records(tail, codex), true, codex).unfolded_rows();
         assert_eq!(
             rows.iter()
                 .filter(|row| row.system_kind.as_deref() == Some("swarm_ring"))
@@ -151,8 +151,8 @@ fn window_starts_mid_turn() {
             [false, true]
         );
     }
-    let idle = transcript::rows(
-        &records(
+    let idle = ReaderRows::from_records(
+        records(
             vec![
                 system("swarm_ring", RING, "ring-3", ""),
                 user("Run the council", "prompt"),
@@ -161,7 +161,8 @@ fn window_starts_mid_turn() {
         ),
         true,
         false,
-    );
+    )
+    .unfolded_rows();
     assert!(idle[0].starts_turn);
 }
 #[test]
@@ -175,7 +176,7 @@ fn codex_log_without_turn_starts() {
         user("Try again", "retry"),
         system("swarm_ring", RING, "ring", ""),
     ];
-    let rows = transcript::rows(&records(events, true), false, true);
+    let rows = ReaderRows::from_records(records(events, true), false, true).unfolded_rows();
     assert!(
         rows.iter()
             .filter(|row| row.kind == RowKind::User)
@@ -195,7 +196,8 @@ fn failure_from_output_only_in_codex() {
     ];
     assert_eq!(tool(&build(events.clone())[0]).state, ToolState::Finished);
     assert_eq!(
-        tool(&transcript::rows(&records(events, true), false, true)[0]).state,
+        tool(&ReaderRows::from_records(records(events, true), false, true).unfolded_rows()[0])
+            .state,
         ToolState::Failed
     );
 }
@@ -211,7 +213,8 @@ fn codex_exit_code_only_in_codex() {
         ];
         assert!(tool(&build(events.clone())[0]).exit_code.is_none());
         assert_eq!(
-            tool(&transcript::rows(&records(events, true), false, true)[0]).exit_code,
+            tool(&ReaderRows::from_records(records(events, true), false, true).unfolded_rows()[0])
+                .exit_code,
             Some(1)
         );
     }
@@ -243,7 +246,9 @@ fn ring_keeps_tool_scope() {
 /// Rows of real log lines, with `fold_rows` applied as the reader does.
 fn folded(format: &str, lines: &[&str]) -> Vec<Row> {
     let codex = format == "codex";
-    let rows = transcript::rows(&records(inline_fixture(format, lines), codex), false, codex);
+    let rows =
+        ReaderRows::from_records(records(inline_fixture(format, lines), codex), false, codex)
+            .unfolded_rows();
     view::fold_rows(rows, &HashSet::new())
 }
 #[test]

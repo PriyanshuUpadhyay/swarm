@@ -27,7 +27,10 @@ use std::{
 };
 #[cfg(test)]
 use swarm::view::transcript::Record;
-use swarm::view::transcript::{self as view, Row};
+use swarm::view::transcript::{
+    self as view, Row,
+    reader_rows::{ROW_RECORD_LIMIT, ReaderRows},
+};
 use swarm::view::{
     changes, choices, choices_store, claude_text, discovery, fields, handoff, lifecycle,
     navigation, queue, tabs, tree, workspace_panel,
@@ -58,7 +61,6 @@ struct Server {
     flow_paperclip: paperclip_flow::page::PaperclipCache,
     #[cfg(test)]
     flow_clock: Option<Result<paperclip_flow::page::Clock, ()>>,
-    sources: source_backend::Sources,
     port: u16,
     /// A `swarm ui` server, which writes its record; only it can restart on a new build.
     ui: bool,
@@ -106,7 +108,7 @@ struct Hub {
     streams: HashMap<String, Client>,
     followers: HashMap<String, Follower>,
     retiring: HashMap<String, watch::Receiver<bool>>,
-    row_cache: VecDeque<(String, LiveRows)>,
+    row_cache: VecDeque<(String, ReaderRows)>,
     /// The `done` frames of the last chat starts, for a page whose stream was down (ADR 0149).
     starts_done: VecDeque<(String, Value)>,
     /// The ids of chat starts that have not sent their `done` frame yet.
@@ -176,7 +178,7 @@ struct Follower {
     from: u64,
     stop: watch::Sender<bool>,
     done: watch::Receiver<bool>,
-    rows: Option<LiveRows>,
+    rows: Option<ReaderRows>,
     rendering_rows: bool,
     rows_version: u64,
     rows_changed: watch::Sender<()>,
@@ -198,7 +200,7 @@ impl Hub {
         self.starts_done.push_back((id.to_owned(), frame));
     }
 
-    fn cache_rows(&mut self, key: String, rows: LiveRows) {
+    fn cache_rows(&mut self, key: String, rows: ReaderRows) {
         self.row_cache.retain(|(cached, _)| cached != &key);
         self.row_cache.push_back((key, rows));
         while self.row_cache.len() > 4 {
@@ -294,8 +296,9 @@ use lifecycle_routes::*;
 mod live_delta;
 use live_delta::row_frame;
 
-mod live_rows;
-use live_rows::*;
+#[cfg(test)]
+#[path = "serve/live_rows/tests.rs"]
+mod reader_rows_tests;
 
 mod live_turn;
 use live_turn::*;
@@ -316,9 +319,10 @@ mod prompt_actions;
 use prompt_actions::*;
 
 mod row_pages;
-mod source_backend;
-mod transcript_caller;
 use row_pages::*;
+
+mod transcript_read;
+use transcript_read::*;
 
 mod runtime;
 use runtime::*;

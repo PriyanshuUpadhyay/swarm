@@ -82,7 +82,7 @@ async fn a_page_end_without_a_newline_keeps_the_follower() {
             from: 1,
             stop,
             done,
-            rows: Some(LiveRows::empty(1, false)),
+            rows: Some(ReaderRows::empty(1, false)),
             rendering_rows: false,
             rows_version: 0,
             rows_changed: watch::channel(()).0,

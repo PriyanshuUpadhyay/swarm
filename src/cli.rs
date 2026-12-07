@@ -48,24 +48,12 @@ mod delivery;
 pub(crate) use delivery::*;
 
 mod dispatch;
-#[cfg(feature = "serve")]
-mod transcript_worker;
 
 pub(crate) fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     if env::var_os("SWARM_PI_NATIVE_CHILD").is_some()
         && !matches!(args, [command, ..] if command == "guard")
     {
         return Err("swarm: a native Pi child cannot use Swarm commands".into());
-    }
-    #[cfg(feature = "serve")]
-    if let [command, rest @ ..] = args
-        && command == "_transcript-worker"
-    {
-        let status = transcript_worker::run(rest);
-        if status != 0 {
-            std::process::exit(status);
-        }
-        return Ok(());
     }
     if let [command, rest @ ..] = args
         && command == "_pi-child-argv"

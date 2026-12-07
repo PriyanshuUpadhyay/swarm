@@ -1,10 +1,9 @@
 //! Pure, independent provider snapshots with physical source positions.
 
 use super::source_follow::{PhysicalFramer, PhysicalLine};
-use super::{Record, Row, view_rows_with_context};
+use super::{Row, reader_rows::ReaderRows};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, value::RawValue};
-use std::collections::HashSet;
 
 #[derive(Debug, Serialize)]
 pub struct SourceMeta {
@@ -24,6 +23,12 @@ pub struct LineEvents {
     pub end_byte: u64,
     pub terminated: bool,
     pub events: Vec<NormalizedEvent>,
+}
+
+impl LineEvents {
+    pub fn row_inputs(&self) -> Option<Vec<Value>> {
+        self.events.iter().map(NormalizedEvent::row_input).collect()
+    }
 }
 
 /// A provider event whose copied input keeps OLD's exact numeric tokens.
@@ -301,32 +306,22 @@ impl SnapshotReader {
     }
 
     fn project_rows(&self, work: &mut dyn Work) -> Result<RowProjection, SnapshotError> {
-        let mut records = Vec::new();
+        let mut state = ReaderRows::empty(self.start_byte, self.context.format().is_codex());
         for line in &self.lines {
-            work.check()?;
-            for (ordinal, event) in line.events.iter().enumerate() {
+            let mut events = Vec::new();
+            for event in &line.events {
                 work.check()?;
-                let input = event.row_input();
-                work.check()?;
-                let Some(input) = input else {
+                let Some(input) = event.row_input() else {
                     return Ok(RowProjection::Unavailable {
                         error: RowProjectionError::UnrepresentableNumber,
                     });
                 };
-                records.push(Record::new(
-                    input,
-                    format!("raw-{}-{ordinal}", line.start_byte),
-                    self.context.format().is_codex(),
-                ));
+                events.push(input);
             }
+            work.check()?;
+            state.ingest(line.start_byte, line.end_byte, &events);
         }
-        let rows = view_rows_with_context(
-            &records,
-            self.start_byte != 0,
-            self.context.format().is_codex(),
-            &HashSet::new(),
-            None,
-        );
+        let rows = state.rows();
         work.check()?;
         Ok(RowProjection::Rows(rows))
     }

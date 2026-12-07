@@ -20,8 +20,8 @@ fn overlapping_log_windows_keep_one_record_per_source_event() {
         json!({"type":"tool_call","tool_call_id":"ask","name":"AskUserQuestion","input":{}}),
         json!({"type":"elicitation","tool_call_id":"ask","questions":[{"question":"Which?","header":"Pick","options":[{"label":"One","description":"First"}]}]}),
     ];
-    let mut live = LiveRows::empty(0, false);
-    let mut reference = LiveRows::empty(0, false);
+    let mut live = ReaderRows::empty(0, false);
+    let mut reference = ReaderRows::empty(0, false);
     reference.ingest(start, end, &events);
     ingest_log_line(&mut live, &source, 0, end, &events);
     row_frame("chat", live.delta());
@@ -39,7 +39,7 @@ fn an_empty_thought_is_one_row_and_a_repeated_window_adds_no_second() {
         json!({"type":"agent_thought_chunk","text":"","meta":{"uuid":"think"}}),
         json!({"type":"agent_message_chunk","text":"done","meta":{"uuid":"answer"}}),
     ];
-    let mut state = LiveRows::empty(0, false);
+    let mut state = ReaderRows::empty(0, false);
     state.ingest(0, 10, &events);
     state.ingest(0, 10, &events);
     let thoughts = state
@@ -59,7 +59,7 @@ fn source_positions_skip_fragments_and_preserve_identical_lines() {
     let source = std::fs::File::open(&fixture.log).unwrap();
     let end = line.len() as u64;
     let events = [json!({"type":"unknown","raw":"same"})];
-    let mut state = LiveRows::empty(0, false);
+    let mut state = ReaderRows::empty(0, false);
     ingest_log_line(&mut state, &source, 1, end, &events);
     assert!(state.records.is_empty());
     ingest_log_line(&mut state, &source, 0, end, &events);
@@ -112,15 +112,7 @@ async fn partial_append_and_overlapping_page_keep_one_question() {
         path: fixture.log.clone(),
         format: swarm::providers::Provider::Claude,
     };
-    let mut reference = read_row_window(
-        &fixture.app,
-        &format!("{}:chair", fixture.session),
-        &log,
-        0,
-        end,
-    )
-    .await
-    .unwrap();
+    let mut reference = read_row_window(&log, 0, end, false).await.unwrap();
     {
         let hub = fixture.app.hub.lock().unwrap();
         let live = hub.followers[&key].rows.as_ref().unwrap();
@@ -139,8 +131,8 @@ async fn partial_append_and_overlapping_page_keep_one_question() {
 #[test]
 fn live_chunks_match_full_frames_for_claude_and_codex() {
     for codex in [false, true] {
-        let mut incremental = LiveRows::empty(1, codex);
-        let mut reference = LiveRows::empty(1, codex);
+        let mut incremental = ReaderRows::empty(1, codex);
+        let mut reference = ReaderRows::empty(1, codex);
         let mut events = (0..320)
             .map(|number| synthetic_event(number, true))
             .collect::<Vec<_>>();
@@ -232,8 +224,8 @@ fn live_chunks_match_full_frames_for_claude_and_codex() {
 }
 #[test]
 fn trimmed_history_has_the_same_live_frames() {
-    let mut live = LiveRows::empty(0, false);
-    let mut reference = LiveRows::empty(0, false);
+    let mut live = ReaderRows::empty(0, false);
+    let mut reference = ReaderRows::empty(0, false);
     let first = [
         json!({"type":"queue_operation","operation":"enqueue","content":"pending"}),
         json!({"type":"usage","kind":"context","context_tokens":80,"context_capacity_tokens":100}),
@@ -267,7 +259,7 @@ mod grouped_tests;
 
 #[test]
 fn row_frames_report_changed_usage_and_clear_it() {
-    let mut state = LiveRows::empty(0, false);
+    let mut state = ReaderRows::empty(0, false);
     let usage =
         json!({"type":"usage","kind":"context","context_tokens":80,"context_capacity_tokens":100});
     state.ingest(0, 1, &[usage]);
@@ -292,7 +284,7 @@ fn failed_source_reads_fall_back_to_page_positions() {
     let fixture = Fixture::new();
     let source = std::fs::File::create(&fixture.log).unwrap();
     let events = [json!({"type":"user_message_chunk","text":"fallback"})];
-    let mut state = LiveRows::empty(1, false);
+    let mut state = ReaderRows::empty(1, false);
     ingest_log_line(&mut state, &source, 1, 9, &events);
     assert_eq!(state.records[&(1, 0)].event, events[0]);
     assert_eq!(state.end, 9);
@@ -316,8 +308,8 @@ fn live_task_checklist_matches_the_stored_rows_and_shows_only_the_newest() {
     ];
 
     // Start above 0, so each frame builds only its dirty chunks unless a full build is forced.
-    let mut live = LiveRows::empty(1, false);
-    let mut reference = LiveRows::empty(1, false);
+    let mut live = ReaderRows::empty(1, false);
+    let mut reference = ReaderRows::empty(1, false);
     for (index, event) in events.iter().enumerate() {
         let (start, end) = (index as u64 * 2 + 1, index as u64 * 2 + 3);
         reference.ingest(start, end, std::slice::from_ref(event));

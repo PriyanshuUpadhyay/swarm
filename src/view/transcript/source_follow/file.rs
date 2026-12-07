@@ -1,8 +1,10 @@
-//! All range reads use the file opened by the worker's Open request.
+//! Range reads use a held file descriptor.
 
 use super::*;
 use std::io;
 use std::os::unix::fs::FileExt;
+
+const CHUNK_BYTES: usize = 65_536;
 
 pub(super) fn length(file: &File, work: &mut dyn Work) -> Result<u64, SourceError> {
     work.check()?;
@@ -21,7 +23,7 @@ pub(super) fn read_chunks(
     work.check()?;
     let mut remaining = end.saturating_sub(start);
     let mut offset = start;
-    let mut chunk = [0; super::super::worker_protocol::MAX_PART_BYTES];
+    let mut chunk = [0; CHUNK_BYTES];
     while remaining != 0 {
         work.check()?;
         let count = usize::try_from(remaining.min(chunk.len() as u64))
@@ -68,7 +70,7 @@ pub(super) fn physical_start(
         return Ok(offset);
     }
     let mut cursor = offset;
-    let mut buffer = [0; super::super::worker_protocol::MAX_PART_BYTES];
+    let mut buffer = [0; CHUNK_BYTES];
     while cursor != 0 {
         work.check()?;
         let count = usize::try_from(cursor.min(buffer.len() as u64))

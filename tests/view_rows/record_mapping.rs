@@ -19,7 +19,7 @@ fn codex_rows(lines: Vec<Value>) -> Vec<Row> {
         .collect::<Vec<_>>()
         .join("\n");
     let events = translated("codex", Path::new(""), bytes.as_bytes());
-    transcript::rows(&records(events, true), false, true)
+    ReaderRows::from_records(records(events, true), false, true).unfolded_rows()
 }
 
 #[test]
