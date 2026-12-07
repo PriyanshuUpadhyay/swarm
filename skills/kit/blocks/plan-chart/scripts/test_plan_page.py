@@ -21,18 +21,22 @@ def test_research_plan_page():
     assert out.returncode == 0, out.stderr
     md = (folder / "plan.md").read_text(encoding="utf-8")
     assert md.index("<details>") < md.index(plan_chart.START) < md.index("| File |"), "the chart sits in the fold"
+
     page = (folder / "plan.html").read_text(encoding="utf-8")
     for part in ('<div class="k">Question 1</div>', '<section class="part block">', '<span class="tag known">Known</span>',
                  '<p class="so"><b>So in this plan:</b>', '<span class="stepid"><code>03-web</code></span>',
                  '<div class="chips"><code>Twilio verified caller ID non-Twilio number</code><code>Twilio caller ID per subaccount</code></div>',
                  '<summary>How it runs (for the agent)</summary>', '<div class="chart">flowchart TD'):
         assert part in page, part
+
     # What the owner judges comes first; the steps show as one line each, and the plumbing sits in the fold.
     order = ['id="what-you-will-get"', 'id="the-work-drawn"', 'id="steps-in-short"', "<summary>How it runs", 'id="skill-blocks"']
     assert [page.index(o) for o in order] == sorted(page.index(o) for o in order), [page.index(o) for o in order]
     assert "<li>Trace the field in our code</li>" in page, page
-    assert page.index("<p>Next action: approve") < page.index('<div class="strip">'), "the next action sits under the title"
+    assert page.index("<p>Next action: approve") < page.index('<div class="strip">') and page.count("Next action:") == 1, \
+        "the next action sits under the title, once"
     assert "<span>facts</span>" in page and "steps you approve" not in page and "building block<" not in page, page[:3000]
+
     # The approved brief goes into its step file, word for word, without its Step line.
     run = subprocess.run([sys.executable, "-I", STEP_RUN, "start", folder / "run", folder / "plan.md"], capture_output=True, text=True)
     assert run.returncode == 0, run.stderr
@@ -156,6 +160,14 @@ def test_page_guards():
     # A blocks table row that names no kit block draws, so start_plan.py can give its own refusal.
     assert "loads `base-rules` in each step" in plan_page.skill_blocks([], {})  # counted apart, so the counts add up
     assert "(not in the kit)" in plan_page.skill_blocks([], {"no-such": ("Offered", "x")})
+
+
+def test_what_changes_is_one_box_and_a_bare_step_name_reads_plain():
+    import plan_page
+    page = plan_page.dress('<h2 id="what-changes">W</h2>\n<p>Before: a.</p>\n<p>After: b.</p>\n')
+    assert '<div class="callout"><p>Before: a.</p>\n<p>After: b.</p></div>' in page, page
+    text = research_plan().replace("### 1 · Trace the field", "### Trace the field")
+    assert "<li>Trace the field in our code</li>" in plan_page.render(text, plan_chart.read_plan(None, text)[2], {}), text
 
 
 def test_chart_without_fold_and_clean_errors():

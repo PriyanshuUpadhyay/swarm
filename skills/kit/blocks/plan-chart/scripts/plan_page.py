@@ -231,8 +231,8 @@ def dress(body):
             part = re.sub(r"<ol>(.*?)</ol>", lambda m: '<div class="answer">' + "".join(
                 f'<div class="card"><div class="k">Question {i}</div><div class="v">{q}</div></div>'
                 for i, q in enumerate(re.findall(r"<li>(.*?)</li>", m[1]), 1)) + "</div>", part, flags=re.S)
-        elif 'id="what-changes"' in head:
-            part = part.replace("<p>", '<p class="callout">', 1)
+        elif 'id="what-changes"' in head:  # the Before and the After lines in one box
+            part = f'<div class="callout">{part.strip()}</div>\n'
         elif 'id="known-and-to-check"' in head or 'id="steps"' in head:
             kind = "block" if "known" in head else "step"
             chunks = re.split(r"(?=<h3 )", part)
@@ -253,6 +253,7 @@ def render(text, rows, ledger):
     """plan.html: the whole plan.md as one page in the readable layout, with the Skill blocks section."""
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()  # start_plan.py binds the approved page to this plan.md
     blocks = skill_blocks(rows, ledger)
+
     old = re.compile(r"^## Blocks considered\n\s*(?:\|.*\n?)+", re.M)  # a plan in the older layout
     fold = "\n<details>\n<summary>How it runs (for the agent)</summary>\n"
     if old.search(text):
@@ -261,12 +262,13 @@ def render(text, rows, ledger):
         # The skill blocks are plumbing, so they go in the fold; a short list of the steps stays above it.
         end = text.index("\n</details>", text.index(fold))
         text = text[:end] + f"\n{blocks}" + text[end:]
-        names = [brief.split("\n", 1)[0].split(" · ", 1)[-1] for brief in briefs(text).values()]
+        names = [re.sub(r"^###\s*(?:\S+ · )?", "", brief.split("\n", 1)[0]) for brief in briefs(text).values()]
         if names:
             short = "## Steps in short\n\n" + "".join(f"{i}. {name}\n" for i, name in enumerate(names, 1))
             text = text.replace(fold, f"\n{short}{fold}", 1)
     else:
         text = f"{text}\n{blocks}"
+
     body = dress(convert(text))
     title = re.search(r"<h1[^>]*>(.*?)</h1>", body)
     body = body.replace(title[0], "", 1) if title else body
@@ -275,6 +277,7 @@ def render(text, rows, ledger):
     body = body.replace(lede[0], "", 1) if lede else body
     nxt = re.search(r"<p>(Next action: .*?)</p>", body.split("<h2", 1)[0])  # under the title, so the owner sees it first
     body = body.replace(nxt[0], "", 1) if nxt else body
+
     nav = "".join(f'<a href="#{i}">{t}</a>' for i, t in re.findall(r'<h2 id="([^"]+)">(.*?)</h2>', body))
     stats = [(len(re.findall(r"^### Block", text, re.M)), "facts"), (len(briefs(text)), "steps"),
              (sum(s == "Chosen" for s, _ in ledger.values()), "skill blocks used"),
@@ -282,6 +285,7 @@ def render(text, rows, ledger):
     strip = "".join(f'<div class="card stat"><b>{n}</b><span>{label}</span></div>' for n, label in stats if n)
     legend = ('<div class="legend"><span style="--c:var(--block)">fact</span><span style="--c:var(--step)">step</span>'
               '<span style="--c:var(--warn)">still to check</span></div>')
+
     heading = title[1] if title else "Plan"
     return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,'
             f'initial-scale=1"><meta name="plan-md-sha256" content="{digest}"><title>{re.sub("<[^>]+>", "", heading)}</title><style>{CSS}</style></head><body><main>'
