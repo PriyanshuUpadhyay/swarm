@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "../components/ui/button";
 import { formatAge } from "../core/age";
-import type { SetupRow } from "../core/flow";
+import { ApiError } from "../core/api";
+import type { SetupRow, SetupStep } from "../core/flow";
 import type { FlowFeed } from "../core/flow-feed";
 import { Count, dataText, focusRing, panel, rowList, sectionHead, SectionNote } from "./flow-rows";
 import { SetupDialog } from "./flow-setup-dialog";
@@ -9,7 +10,7 @@ import { StatusGlyph, type Status } from "./status";
 
 const ROW_NAMES: Record<string, string> = {
   paperclip: "Paperclip", company: "Company and project", routine: "Agent and routine", proxy: "flow-proxy",
-  jobs: "Background jobs", keys: "Paperclip keys", box: "Agent box", agent_user: "Agent user",
+  limits: "Limits", jobs: "Background jobs", keys: "Paperclip keys", box: "Agent box", agent_user: "Agent user",
   accounts: "Accounts", slack: "Slack", linear: "Linear", edge: "Cloudflare edge",
 };
 
@@ -21,6 +22,8 @@ const GLYPH: Record<SetupRow["state"], { status: Status; label: string }> = {
 
 /** Steps that run at once; the others open a dialog with their form or guide. */
 const DIRECT = new Set(["edge", "tunnel"]);
+/** A step that timed out or lost its connection may still have run on the server. */
+const UNCONFIRMED = "Could not confirm this step. Check the setup rows before you try again.";
 
 /** The setup rows of Flow: one read-back line and one action each. */
 export function FlowSetup({ feed, now, notSetUp, busy, setBusy }: {
@@ -29,29 +32,36 @@ export function FlowSetup({ feed, now, notSetUp, busy, setBusy }: {
   const [rows, setRows] = useState<SetupRow[] | null>(null);
   const [readFailed, setReadFailed] = useState(false);
   const [dialog, setDialog] = useState<SetupRow | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ text: string; failed: boolean } | null>(null);
+  const lastRead = useRef(0);
 
-  const read = useCallback((signal: AbortSignal) => feed.readSetup(signal).then(
-    ({ rows }) => { if (!signal.aborted) { setRows(rows); setReadFailed(false); } },
-    () => { if (!signal.aborted) setReadFailed(true); },
-  ), [feed]);
+  // Only the newest read shows, so a slow older read cannot replace newer rows.
+  const read = useCallback((signal: AbortSignal) => {
+    const seq = ++lastRead.current;
+    const current = () => !signal.aborted && seq === lastRead.current;
+    return feed.readSetup(signal).then(
+      ({ rows }) => { if (current()) { setRows(rows); setReadFailed(false); } },
+      () => { if (current()) setReadFailed(true); },
+    );
+  }, [feed]);
   useEffect(() => {
     const controller = new AbortController();
     void read(controller.signal);
     return () => controller.abort();
   }, [read]);
 
-  async function run(body: { step: string } & Record<string, string | string[]>) {
+  async function run(body: SetupStep) {
     setBusy(true);
     setNotice(null);
     const controller = new AbortController();
     try {
       const next = await feed.setupStep(body, controller.signal);
-      const report = next?.report;
-      if (report && "notice" in report && report.notice) setNotice(report.notice);
+      const report = next.report;
+      if (report && "notice" in report && report.notice) setNotice({ text: report.notice, failed: false });
       return null;
     } catch (error) {
-      return error instanceof Error ? error.message : "Could not finish this step. Try again.";
+      // The server's refusals are plain words; a browser timeout or network error is not.
+      return error instanceof ApiError ? error.message : UNCONFIRMED;
     } finally {
       setBusy(false);
       void read(new AbortController().signal);
@@ -66,13 +76,13 @@ export function FlowSetup({ feed, now, notSetUp, busy, setBusy }: {
       {row.detail}{row.since_unix_secs !== null && ` · ${formatAge(now - row.since_unix_secs)}`}
     </span>
     {row.action && <ActionButton row={row} step={row.action.step} label={row.action.label} busy={busy}
-      run={(step) => void run({ step }).then((failure) => { if (failure) setNotice(failure); })} open={setDialog} />}
+      run={(step) => void run({ step }).then((failure) => { if (failure) setNotice({ text: failure, failed: true }); })} open={setDialog} />}
   </li>)}</ul>;
 
   const body = <>
     {readFailed && <SectionNote>Could not read the setup steps.</SectionNote>}
     {!rows && !readFailed && <SectionNote>Reading the setup steps…</SectionNote>}
-    {notice && <p role="status" className="border-t border-border px-3 py-2 text-muted-foreground">{notice}</p>}
+    {notice && <Notice {...notice} />}
     {list}
   </>;
 
@@ -93,6 +103,12 @@ export function FlowSetup({ feed, now, notSetUp, busy, setBusy }: {
     {dialog?.action && <SetupDialog step={dialog.action.step} label={dialog.action.label} detail={dialog.detail}
       busy={busy} submit={run} onClose={() => setDialog(null)} />}
   </>;
+}
+
+/** A step's notice; a failed step reads as an alert. */
+function Notice({ text, failed }: { text: string; failed: boolean }) {
+  return <p role={failed ? "alert" : "status"}
+    className={`border-t border-border px-3 py-2 ${failed ? "text-failed" : "text-muted-foreground"}`}>{text}</p>;
 }
 
 function ActionButton({ row, step, label, busy, run, open }: {

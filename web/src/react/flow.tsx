@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { toast } from "sonner";
 import { Button } from "../components/ui/button";
 import type { App } from "../core/app";
 import { flowBlockers, flowNotices, isOpenNeed, type FlowNeed, type NeedAction } from "../core/flow";
@@ -13,16 +14,20 @@ export function Flow({ app }: { app: App }) {
   const [dialog, setDialog] = useState<FlowDialog | null>(null);
   const [setupBusy, setSetupBusy] = useState(false);
   const trigger = useRef<HTMLButtonElement | null>(null);
+
   function openDialog(next: FlowDialog, element: HTMLButtonElement) {
     trigger.current = element;
     setDialog(next);
   }
+
   function act(action: NeedAction, need: FlowNeed, element: HTMLButtonElement) {
     const run = runs.get(need.run_id);
     switch (action) {
       case "resolve": return openDialog({ kind: "resolve", id: need.id }, element);
       case "stop-run": return openDialog({ kind: "stop-run", run_id: need.run_id }, element);
-      case "ask-approve": return void control({ kind: "ask", id: need.id, approve: true });
+      // Approve has no dialog, so its failure shows as a toast.
+      case "ask-approve":
+        return void control({ kind: "ask", id: need.id, approve: true }).then((failure) => { if (failure) toast.error(failure.message); });
       case "ask-decline": return openDialog({ kind: "ask", id: need.id, cause: need.cause }, element);
       case "approve-push":
       case "refuse-push":
@@ -32,10 +37,13 @@ export function Flow({ app }: { app: App }) {
       case "handled": return void setHandled(need, isOpenNeed(need));
     }
   }
+
   const needActions = { setHandled, act };
   const notices = snapshot && flowNotices(snapshot);
-  const setupPanel = snapshot && <FlowSetup feed={app.flow} now={snapshot.now_unix_secs} notSetUp={!snapshot.config}
-    busy={setupBusy || busy !== null} setBusy={setSetupBusy} />;
+  // One key in one parent, so the panel keeps its open dialog when the config appears. With a
+  // config it sits below Needs you and Runs, so its rows arriving do not move their buttons.
+  const setupPanel = snapshot && <FlowSetup key="setup" feed={app.flow} now={snapshot.now_unix_secs}
+    notSetUp={!snapshot.config} busy={setupBusy || busy !== null} setBusy={setSetupBusy} />;
   const header = notices?.layout.header;
 
   const open = snapshot?.needs?.filter(isOpenNeed) ?? [];
@@ -63,14 +71,13 @@ export function Flow({ app }: { app: App }) {
 
       <div className="mx-auto grid max-w-[1360px] gap-4 px-4 py-4 sm:px-6">
         {!snapshot && !readError && <p role="status" className="text-muted-foreground">Loading Flow…</p>}
-        {snapshot && !snapshot.config && setupPanel}
         <Notices notices={notices} readError={readError} busy={busy !== null}
           turnOn={(element) => openDialog({ kind: "turn-on" }, element)} />
 
         {snapshot && <>
           <p role="status" className="min-h-4 text-xs text-muted-foreground">{rowsWaiting ? "Updates will show shortly." : ""}</p>
           <div ref={lists} className="grid min-w-0 gap-4">
-            {snapshot.config && setupPanel}
+            {!snapshot.config && setupPanel}
             <div className="grid min-w-0 items-start gap-4 xl:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]">
               <section {...holdRows} className={panel} aria-labelledby="flow-needs-title">
                 <div className={sectionHead}>
@@ -108,6 +115,7 @@ export function Flow({ app }: { app: App }) {
               </section>
             </div>
 
+            {snapshot.config && setupPanel}
             {blockers && snapshot.trees.length > 0 && <section {...holdRows} className={panel} aria-labelledby="flow-trees-title">
               <div className={sectionHead}>
                 <h2 className="text-md font-semibold" id="flow-trees-title">Task trees</h2>

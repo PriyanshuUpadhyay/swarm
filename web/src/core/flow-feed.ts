@@ -85,10 +85,14 @@ export class FlowFeed {
     return this.api.flowSetup(AbortSignal.any([signal, AbortSignal.timeout(SETUP_READ_TIMEOUT_MS)]));
   }
 
-  setupStep(body: SetupStep, signal: AbortSignal) {
+  /** A setup step, outside the write slot: a step can take 90 s, and Stop everything and the
+   * Needs-you answers must not wait for it. The server runs one setup step at a time. */
+  async setupStep(body: SetupStep, signal: AbortSignal) {
     const timeout = body.step === "keys" ? KEYS_TIMEOUT_MS
       : body.step === "edge" || body.step === "tunnel" ? PROBE_TIMEOUT_MS : WRITE_TIMEOUT_MS;
-    return this.write((deadline) => this.api.flowSetupStep(body, deadline), signal, timeout);
+    const next = await this.api.flowSetupStep(body, AbortSignal.any([signal, AbortSignal.timeout(timeout)]));
+    this.refresh();
+    return next;
   }
 
   resolveOffer(id: string, signal: AbortSignal) {

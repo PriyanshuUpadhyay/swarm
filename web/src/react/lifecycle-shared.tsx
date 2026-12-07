@@ -32,7 +32,8 @@ function Frame({ open, onClose, title, description, children, testid, wide, onCl
           {...(description ? {} : { "aria-describedby": undefined })}
         >
           <DialogTitle>{title}</DialogTitle>
-          {description && <DialogDescription>{description}</DialogDescription>}
+          {/* A description can hold agent-chosen text, such as one long tool name. */}
+          {description && <DialogDescription className="[overflow-wrap:anywhere]">{description}</DialogDescription>}
           {children}
         </DialogContent>
       )}

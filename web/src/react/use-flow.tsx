@@ -7,6 +7,8 @@ import { shownErrors } from "./errors";
 
 const ROW_HOLD_MS = 5_000;
 const CONTROL_UNCONFIRMED = "Could not confirm the action. Check Flow before you try again.";
+/** Conflicts that say the page shows an old state of the entry, so it reads Flow again. */
+const STALE: readonly string[] = [FLOW_ERROR.pushRunning, FLOW_ERROR.askNotPending, FLOW_ERROR.notBlockedYet, FLOW_ERROR.runLive];
 export type FlowControlFailure = { message: string; status?: number };
 
 export function useFlow(feed: FlowFeed) {
@@ -163,7 +165,8 @@ export function useFlow(feed: FlowFeed) {
       const message = controlFailure(action.kind, error);
       if (!signal.aborted) {
         shownErrors.report(message);
-        if (action.kind === "stop" || (action.kind === "stop-run" && status === 409)) {
+        const stale = error instanceof ApiError && error.code !== undefined && STALE.includes(error.code);
+        if (action.kind === "stop" || (action.kind === "stop-run" && status === 409) || stale) {
           feed.refresh();
         }
       }
@@ -179,9 +182,10 @@ export function useFlow(feed: FlowFeed) {
 
 function controlFailure(kind: FlowControl["kind"], error: unknown) {
   const status = error instanceof ApiError ? error.status : undefined;
-  // These routes answer in plain words: a missing entry, a running push, Paperclip's refusal.
+  // These routes answer in plain words: a missing entry, a running push, Paperclip's refusal, a
+  // push that could not start on this Mac.
   const answers = kind === "push" || kind === "ask" || kind === "start-again";
-  if (answers && error instanceof ApiError && (error.status < 500 || error.status === 502 || (kind === "push" && error.status === 503))) {
+  if (answers && error instanceof ApiError && (error.status < 500 || error.status === 502 || (kind === "push" && error.status === 500))) {
     return error.message;
   }
   if (status === 503) return "Flow is busy. Try again.";

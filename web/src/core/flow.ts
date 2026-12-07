@@ -119,6 +119,9 @@ export type FlowNeed = {
   restarted_issue_key?: string;
   /** When flow-watchdog declines an ask-first request. */
   deadline_unix_secs?: number | null;
+  /** The server's kind lists (needs.rs): a held push, and a kind that Start again answers. */
+  held_push?: true;
+  restartable?: true;
 };
 
 export type FlowPush = { state: "pushing" | "failed"; at_unix_secs: number; error: string | null };
@@ -132,7 +135,7 @@ export type SetupRow = {
 };
 
 /** One `POST /api/flow/setup` body: the row's step and its fields. */
-export type SetupStep = { step: string } & Record<string, string | string[]>;
+export type SetupStep = { step: string } & Record<string, string | string[] | number>;
 
 export type FlowEvent = {
   at_unix_secs: number;
@@ -189,15 +192,13 @@ export type FlowControlResult = FlowSnapshot & {
 
 export const isOpenNeed = (need: FlowNeed) => need.handled_unix_secs === null && need.newer_run_id === null;
 
-const HELD_PUSH = ["ci_change", "no_remote", "needs_fork"];
-const RESTARTABLE = ["stopped", "wrapper_gone", "failed"];
 export type NeedAction = "resolve" | "stop-run" | "handled" | "approve-push" | "refuse-push" | "ask-approve" | "ask-decline" | "start-again";
 
 /** The answers of an open entry besides "handled". */
 function openActions(need: FlowNeed, run: FlowRun | undefined, pushing: boolean): NeedAction[] {
   if (need.kind === "source_closed" && run?.state === "working") return ["stop-run"];
-  if (HELD_PUSH.includes(need.kind)) return pushing ? [] : ["approve-push", "refuse-push"];
-  if (RESTARTABLE.includes(need.kind) && run?.settled) return ["start-again"];
+  if (need.held_push) return pushing ? [] : ["approve-push", "refuse-push"];
+  if (need.restartable && run?.settled) return ["start-again"];
   return [];
 }
 

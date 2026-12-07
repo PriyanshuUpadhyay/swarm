@@ -1,11 +1,13 @@
 import { useState, type ReactNode } from "react";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
+import type { SetupStep } from "../core/flow";
 import { copyText } from "./copy";
 import { dataText } from "./flow-rows";
 import { ErrorLine, Frame, Label } from "./lifecycle-shared";
 
-type Field = { name: string; label: string; initial?: string; secret?: boolean; list?: boolean; hint?: string };
+/** `number`: a whole number, sent only when the field is not empty. */
+type Field = { name: string; label: string; initial?: string; secret?: boolean; list?: boolean; number?: boolean; hint?: string };
 
 const SLACK_MANIFEST = JSON.stringify({
   display_information: { name: "Flow" },
@@ -28,6 +30,10 @@ const STEPS: Partial<Record<string, { title: string; text: string; fields: Field
   routine: { title: "Create the agent and routine", text: "This makes the Flow agent (it runs flow-wrap with /usr/bin/true), a routine that queues each wake, and its webhook trigger. The trigger bearer goes into Keychain and never shows here. flow-receiver restarts.", fields: [] },
   proxy: { title: "flow-proxy address", text: "The loopback address where flow-proxy listens. It is the only Paperclip address that an agent can reach.", fields: [
     { name: "agent_api_url", label: "flow-proxy address", initial: "http://127.0.0.1:39020" },
+  ] },
+  limits: { title: "Change limits", text: "flow-wrap stops a task tree that grows past the task limit, and flow-watchdog declines an ask-first request that waits longer than the wait. An empty field keeps the saved value.", fields: [
+    { name: "tree_task_limit", label: "Tasks in one tree (1 to 100)", number: true, hint: "12" },
+    { name: "ask_first_deadline_secs", label: "Ask-first wait in seconds (60 to 86400)", number: true, hint: "1800" },
   ] },
   keys: { title: "Make Paperclip keys", text: "In local_trusted mode this stores a one-time bridge key. Then switch Paperclip to authenticated and restart it (see paperclip-flow/state/proxy.md), and use Make keys again: it makes the board key and the read key and stores them in Keychain. This can take a minute.", fields: [], submit: "Make keys" },
   slack: { title: "Set up Slack", text: "Create the app from this manifest: Socket Mode on, bot scope channels:history only, event message.channels. Make an app-level token with connections:write only. Install the app in the pilot workspace and invite the bot to the channel. flow-receiver restarts after you save.", fields: [
@@ -57,7 +63,7 @@ function CopyLine({ text, what }: { text: string; what: string }) {
 /** The dialog of one setup step: its guide, its fields, and one button. */
 export function SetupDialog({ step, label, detail, busy, submit, onClose }: {
   step: string; label: string; detail: string; busy: boolean;
-  submit: (body: { step: string } & Record<string, string | string[]>) => Promise<string | null>;
+  submit: (body: SetupStep) => Promise<string | null>;
   onClose: () => void;
 }) {
   const spec = STEPS[step] ?? { title: label, text: detail, fields: [] };
@@ -81,10 +87,12 @@ export function SetupDialog({ step, label, detail, busy, submit, onClose }: {
   async function save() {
     if (busy) return;
     setFailure(null);
-    const body: { step: string } & Record<string, string | string[]> = { step };
+    const body: SetupStep = { step };
     for (const field of spec.fields) {
       const value = values[field.name]?.trim() ?? "";
       if (field.list) body[field.name] = value.split(",").map((part) => part.trim()).filter(Boolean);
+      else if (field.number && value && !/^\d+$/.test(value)) return setFailure(`${field.label}: type a whole number`);
+      else if (field.number) { if (value) body[field.name] = Number(value); }
       else if (!field.secret || value) body[field.name] = value;
     }
     const failed = await submit(body);
@@ -97,7 +105,7 @@ export function SetupDialog({ step, label, detail, busy, submit, onClose }: {
     {guide}
     {spec.fields.map((field) => <Label key={field.name} text={field.label}>
       <Input value={values[field.name] ?? ""} placeholder={field.hint} disabled={busy}
-        type={field.secret ? "password" : "text"} autoComplete="off" spellCheck={false}
+        type={field.secret ? "password" : "text"} inputMode={field.number ? "numeric" : undefined} autoComplete="off" spellCheck={false}
         onChange={(event) => setValues((old) => ({ ...old, [field.name]: event.target.value }))} />
     </Label>)}
     <div className="flex justify-end gap-2">

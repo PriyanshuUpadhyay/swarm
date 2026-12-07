@@ -56,15 +56,15 @@ it("offers each Phase 3 answer only where it applies", () => {
     paperclip_status: "blocked", at_unix_secs: 2,
   } };
 
-  expect(needActions(need("ci_change"))).toEqual(["approve-push", "refuse-push", "handled"]);
-  expect(needActions(need("needs_fork", { push: { state: "pushing", at_unix_secs: 1, error: null } }))).toEqual([]);
-  expect(needActions(need("no_remote", { push: { state: "failed", at_unix_secs: 1, error: "push failed" } })))
+  expect(needActions(need("ci_change", { held_push: true }))).toEqual(["approve-push", "refuse-push", "handled"]);
+  expect(needActions(need("needs_fork", { held_push: true, push: { state: "pushing", at_unix_secs: 1, error: null } }))).toEqual([]);
+  expect(needActions(need("no_remote", { held_push: true, push: { state: "failed", at_unix_secs: 1, error: "push failed" } })))
     .toEqual(["approve-push", "refuse-push", "handled"]);
   expect(needActions(need("ask_first"))).toEqual(["ask-approve", "ask-decline"]);
   expect(needActions(need("ask_first", { handled_unix_secs: 2 }))).toEqual([]);
-  expect(needActions(need("stopped"), settled)).toEqual(["start-again", "handled"]);
-  expect(needActions(need("failed"), working)).toEqual(["handled"]);
+  expect(needActions(need("stopped", { restartable: true }), settled)).toEqual(["start-again", "handled"]);
+  expect(needActions(need("failed", { restartable: true }), working)).toEqual(["handled"]);
   expect(needActions(need("cost_limit"), settled)).toEqual(["handled"]);
-  expect(needActions(need("stopped", { handled_unix_secs: 2, restarted_issue_key: "EX-8" }), settled)).toEqual([]);
+  expect(needActions(need("stopped", { restartable: true, handled_unix_secs: 2, restarted_issue_key: "EX-8" }), settled)).toEqual([]);
   expect(needActions(need("wake_unknown"))).toEqual(["resolve"]);
 });
