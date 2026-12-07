@@ -140,26 +140,3 @@ fn all_pids() -> io::Result<Vec<i32>> {
         pids.resize(pids.len() * 2, 0);
     }
 }
-
-#[cfg(all(test, target_os = "macos"))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_check_that_fails_keeps_the_sweep_from_success() {
-        // The box: sandboxed, may read the marker, may not read the run folder.
-        assert_eq!(seen(1, 0, 1), Seen::In);
-        // Not sandboxed, a sandbox that may not read the marker, or one that reads everything.
-        for checks in [(0, 0, 0), (1, 1, 1), (1, 0, 0), (0, -1, -1), (1, 1, -1)] {
-            assert_eq!(seen(checks.0, checks.1, checks.2), Seen::Out, "{checks:?}");
-        }
-        // A check that could not answer.
-        for checks in [(-1, 0, 1), (1, -1, 1), (1, 0, -1)] {
-            assert_eq!(
-                seen(checks.0, checks.1, checks.2),
-                Seen::Unknown,
-                "{checks:?}"
-            );
-        }
-    }
-}

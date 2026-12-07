@@ -294,10 +294,6 @@ impl State {
         fs::write(path, config.to_string()).unwrap();
     }
 
-    fn remove_config(&self, key: &str) {
-        self.set_config(|config| drop(config.as_object_mut().unwrap().remove(key)));
-    }
-
     fn configured() -> Self {
         let state = Self::new();
         state.write_config(PROJECT);

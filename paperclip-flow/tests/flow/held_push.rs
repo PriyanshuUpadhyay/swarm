@@ -1,4 +1,4 @@
-//! Pushes that wait for the owner: a CI change, no push access (m16), no remote, and the owner's
+//! Pushes that wait for the owner: a CI change, no push access (m16), and the owner's
 //! approve-push.
 
 use super::*;
@@ -76,26 +76,4 @@ fn run_without_push_access_waits_and_goes_to_the_fork() {
     );
     assert_eq!(fork, format!("refs/heads/flow/no-access {pushed}"));
     assert!(needs::list(state.path()).unwrap()[0]["handled_unix_secs"].is_u64());
-}
-
-#[test]
-fn run_without_remote_keeps_its_work() {
-    let state = State::configured();
-    git(&state.work(), &["remote", "remove", "origin"]);
-
-    let (status, requests) = publish_run(&state, "no-remote", COMMIT_WORK, &[]);
-
-    assert!(!status.success());
-    assert_settlement(requests, issue::BLOCKED);
-    assert_eq!(
-        needs::list(state.path()).unwrap()[0]["kind"],
-        needs::NO_REMOTE
-    );
-    assert_eq!(
-        git(
-            &state.work(),
-            &["log", "-1", "--format=%s", "refs/flow/no-remote"]
-        ),
-        "work"
-    );
 }

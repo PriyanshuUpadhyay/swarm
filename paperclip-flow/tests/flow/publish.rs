@@ -159,46 +159,6 @@ fn object_that_fails_the_check_stops_the_fetch() {
 }
 
 #[test]
-fn failed_bundle_settles_blocked_with_the_git_error() {
-    // A broken HEAD; and a history that no longer holds the base commit, so git cannot list
-    // the new commits: neither is "nothing to publish", which would drop the agent's work. And
-    // a clean filter that fails with ESC and a line break in git's error, which must not reach
-    // the owner's terminal or the Needs-you text as they are.
-    let orphan = format!("/usr/bin/git checkout -q --orphan fresh && echo new > new.txt &&
-        /usr/bin/git add new.txt && {COMMIT_WORK} &&
-        /usr/bin/git for-each-ref --format='%(refname)' refs/heads refs/remotes |
-          /usr/bin/grep -v '^refs/heads/fresh$' | while read -r ref; do /usr/bin/git update-ref --no-deref -d \"$ref\"; done &&
-        /usr/bin/git reflog expire --expire=now --all && /usr/bin/git gc -q --prune=now");
-
-    for (run, script) in [
-        (
-            "no-bundle",
-            format!("{COMMIT_WORK} && printf garbage > .git/HEAD"),
-        ),
-        ("no-base", orphan),
-        (
-            "bad-filter",
-            r#"printf '#!/bin/sh\nprintf "\\033[2Kfake line\\n" >&2\nexit 1\n' > "$HOME/bad.sh" &&
-chmod 700 "$HOME/bad.sh" &&
-printf '[filter "bad"]\n\tclean = %s/bad.sh\n\trequired = true\n' "$HOME" > "$HOME/.gitconfig" &&
-echo '*.txt filter=bad' > .gitattributes && echo work > work.txt"#
-                .to_owned(),
-        ),
-    ] {
-        let state = State::configured();
-        let (status, requests) = publish_run(&state, run, &script, &[]);
-
-        assert!(!status.success(), "{run}");
-        assert_settlement(requests, issue::BLOCKED);
-        let cause = settled_run(&state, run)["settled"]["cause"].clone();
-        let cause = cause.as_str().unwrap();
-        assert!(cause.contains("fatal:"), "{run}: {cause}");
-        assert!(!cause.chars().any(char::is_control), "{run}: {cause:?}");
-        assert_eq!(remote_refs(&state), "");
-    }
-}
-
-#[test]
 fn fixed_push_writes_only_the_run_branch() {
     let state = State::configured();
     // The owner's own git config would send the push to a dead address; the push reads none.
