@@ -139,7 +139,7 @@ def add(folder, row, before):
     # From the first write of plan.md, any stop (a refusal, an error, Ctrl-C) puts every file back.
     try:
         plan.write_text("\n".join(lines), encoding="utf-8")
-        checked = subprocess.run([sys.executable, "-I", str(CHART), str(plan)], capture_output=True, text=True,
+        checked = subprocess.run([sys.executable, "-I", str(CHART), "--amend", str(plan)], capture_output=True, text=True,
                                  encoding="utf-8", errors="replace")
         if checked.returncode:
             raise SystemExit(f"amend refused: {checked.stderr.strip()}")

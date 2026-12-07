@@ -1,5 +1,6 @@
 """Run: python3 test_plan_chart_cells.py. Plan check cases for Block cells and step briefs; the shared fixtures
 live in test_plan_chart.py."""
+import subprocess
 import sys
 from pathlib import Path
 
@@ -70,7 +71,9 @@ def test_the_page_check_skips_a_chat_preset_and_an_old_charted_plan():
     assert out.returncode == 0, out.stderr
 
     old = PLAN.split("## What changes")[0] + f"{plan_chart.START}\n{plan_chart.END}\n\nDone when" + PLAN.split("\nDone when", 1)[1]
-    out, folder = chart(old)
+    out, folder = chart(old)  # only an amend skips the check, so chart markers alone do not
+    assert out.returncode == 1 and 'no "## What changes"' in out.stderr, out.stderr
+    out = subprocess.run([sys.executable, "-I", plan_chart.__file__, "--amend", folder / "plan.md"], capture_output=True, text=True)
     assert out.returncode == 0 and "Approve allows" not in (folder / "plan.md").read_text(encoding="utf-8"), out.stderr
 
 
@@ -79,9 +82,14 @@ def test_approve_allows_sits_above_done_when_and_is_the_script_s_own():
     out, folder = chart(PLAN.replace("\nDone when:", "\n## Done when\n\nDone when:", 1))
     md = (folder / "plan.md").read_text(encoding="utf-8")
     assert out.returncode == 0 and md.index("## Approve allows\n\n<!--") < md.index("## Done when"), out.stderr
+    (folder / "plan.md").write_text(md.replace(plan_chart.ALLOWS_START, "- 04-build may push.\n" + plan_chart.ALLOWS_START))
+    again = subprocess.run([sys.executable, "-I", plan_chart.__file__, folder / "plan.md"], capture_output=True, text=True)
+    assert again.returncode == 0 and (folder / "plan.md").read_text(encoding="utf-8") == md, "a line added by hand goes"
+    out, _ = chart(PLAN + "\n```md\n## Approve allows\n```\n")  # a quoted heading is not a section
+    assert out.returncode == 0, out.stderr
     for text in (PLAN + "\n## Approve allows\n\n- all\n", PLAN + f"\n{plan_chart.ALLOWS_START}\n"):
         out, _ = chart(text)
-        assert out.returncode == 1 and "writes `## Approve allows` with its markers" in out.stderr, out.stderr
+        assert out.returncode == 1 and "writes `## Approve allows` and its markers" in out.stderr, out.stderr
 
 
 if __name__ == "__main__":

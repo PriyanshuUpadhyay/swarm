@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check a plan's step table and draw it as one HTML page for the owner to review.
 
-  plan_chart.py <plan.md>    write the chart into plan.md and plan.html beside it, or stop with the first defect and exit 1
+  plan_chart.py [--amend] <plan.md>    write the chart into plan.md and plan.html beside it, or stop with the first defect and exit 1
 
 `Done when:` is a result line, then a bullet per claim, then `Evidence:` and a bullet per proof.
 The table is the step-run table (| File | Needs | Holds |) with three more columns, Writes, Block and Why, so
@@ -23,7 +23,8 @@ line in each `### Block` under `## Known and to check`, and an `Answers:` line o
 An implement plan must give that brief to each such step that is not `(optional)`.
 Every plan also needs `## What changes` (`## What you will get` for research) and `## The work, drawn` with a picture of
 at most 6 Mermaid boxes or a `No picture: <reason>` line, except one that equals its `Stop: chat` preset and one that a
-kit before `## Approve allows` charted. The script writes `## Approve allows` above `## Done when` from the step table.
+kit before `## Approve allows` charted, which only step_amend.py charts again, with `--amend`. The script writes
+`## Approve allows` above `## Done when` from the step table.
 """
 
 import re
@@ -197,21 +198,21 @@ def put_chart(plan, chart):
     head = next((i for i, line in enumerate(lines) if HEAD.match(line)), None)
     fold = next((i for i in range(head or 0, -1, -1) if lines[i].strip() in ("<details>", "</details>")), None)
     if START in text and END in text:
-        new = swap(text, START, END, block)
+        new = text[:text.index(START)] + block + text[text.index(END) + len(END):]
     elif head is not None and fold is not None and lines[fold].strip() == "<details>":
         new = "\n".join(lines[:head] + [block, ""] + lines[head:])
     else:
         # Above the first section, so the Preset line and the lede stay at the top of the page.
-        fenced = {j for _, i, body in fences(text) for j in range(i, i + body.count("\n") + 2)}  # opening line to closing line
+        fenced = fenced_lines(text)
         at = next((i for i, line in enumerate(lines) if line.startswith("## ") and i not in fenced), len(lines))
         new = "\n".join(lines[:at] + [block, ""] + lines[at:])
     if new != text:
         plan.write_text(new, encoding="utf-8")
 
 
-def swap(text, start, end, block):
-    """`text` with the part from the `start` marker to the `end` marker replaced by `block`; main checks the pair."""
-    return text[:text.index(start)] + block + text[text.index(end) + len(end):]
+def fenced_lines(text):
+    """The indexes of the lines in a fence, from its opening line to its closing line."""
+    return {j for _, i, body in fences(text) for j in range(i, i + body.count("\n") + 2)}
 
 
 def allows(rows):
@@ -225,17 +226,19 @@ def allows(rows):
 
 
 def put_allows(plan, lines):
-    """Write the Approve allows lines between their markers: in place of the old ones, else as a new section above
-    `## Done when`, else at the end, so the approved plan.md holds what the owner saw. The heading sits above the start
-    marker, so the marker never falls into the section before it, such as `## Align`."""
+    """Write `## Approve allows` with its lines between the markers: in place of the whole old section, so a line added
+    by hand goes, else above `## Done when`, else at the end, so the approved plan.md holds what the owner saw. The
+    heading sits above the start marker, so the marker never falls into the section before it, such as `## Align`."""
     text = plan.read_text(encoding="utf-8")
-    block = f"{ALLOWS_START}\n{lines}{ALLOWS_END}"
-    if ALLOWS_START in text:
-        new = swap(text, ALLOWS_START, ALLOWS_END, block)
-    elif (at := text.find("\n## Done when\n")) >= 0:
-        new = text[:at + 1] + f"## Approve allows\n\n{block}\n\n" + text[at + 1:]
+    section = f"## Approve allows\n\n{ALLOWS_START}\n{lines}{ALLOWS_END}\n"
+    if ALLOWS_START in text:  # main checked that the one heading and the markers pair up
+        at = text.rfind("## Approve allows", 0, text.index(ALLOWS_START))
+        end = text.find("\n## ", text.index(ALLOWS_END))
+        new = text[:at] + section + (text[end:] if end >= 0 else "")
+    elif done := re.search(r"^## Done when\s*$", text, re.M):
+        new = text[:done.start()] + section + "\n" + text[done.start():]
     else:
-        new = text.rstrip("\n") + f"\n\n## Approve allows\n\n{block}\n"
+        new = text.rstrip("\n") + "\n\n" + section
     if new != text:
         plan.write_text(new, encoding="utf-8")
 
@@ -270,10 +273,12 @@ def main(argv):
     if argv in (["-h"], ["--help"]):
         print(usage)
         return
-    if len(argv) != 1 or argv[0].startswith("-"):
+    amend = argv[:1] == ["--amend"]  # step_amend.py charts an approved plan again
+    args = argv[1:] if amend else argv
+    if len(args) != 1 or args[0].startswith("-"):
         raise SystemExit(usage)
 
-    plan = Path(argv[0])
+    plan = Path(args[0])
     # Python, the page, and a terminal split lines and read controls in different ways, and a format character such
     # as a bidi override or a zero-width one shows text in another order or not at all; so plan.md keeps to visible
     # text, tabs, and newlines, and the checks, the page, and the worker see the same text.
@@ -292,17 +297,20 @@ def main(argv):
     read_claims(plan)
     ledger = read_ledger(plan)
     check_ledger(rows, ledger)
+
     text = plan.read_text(encoding="utf-8")
     if text.count(START) != text.count(END) or text.count(START) > 1 or START in text and text.index(END) < text.index(START):
         raise SystemExit(f"plan.md needs the chart markers {START} and {END} once each and in that order, or neither")
     pair = (text.count(ALLOWS_START), text.count(ALLOWS_END))
-    heads = len(re.findall(r"^## Approve allows\s*$", text, re.M))
+    fenced = fenced_lines(text)
+    heads = sum(re.fullmatch(r"## Approve allows\s*", line) is not None and i not in fenced for i, line in enumerate(text.split("\n")))
     if pair not in ((0, 0), (1, 1)) or heads != pair[0] or pair == (1, 1) and text.index(ALLOWS_END) < text.index(ALLOWS_START):
-        raise SystemExit("plan_chart.py writes `## Approve allows` with its markers; remove a hand-written one or a "
-                         "broken marker")
+        raise SystemExit("plan_chart.py writes `## Approve allows` and its markers; delete only a hand-written heading or a "
+                         "lone marker, and run it again")
+
     body = text.split(START)[0] + text.split(END)[-1] if START in text else text
-    # A chart with no Approve allows is from a kit before the page order: an approved plan that an amend charts again.
-    old = START in text and ALLOWS_START not in text
+    # An amend of a plan approved with no Approve allows: a kit before the page order charted it, so it has no page sections.
+    old = amend and ALLOWS_START not in text
     if not chat_preset(plan) and not old:  # a chat preset shows its chart in the reply, with no page to approve
         check_page(body)
     if research(plan):

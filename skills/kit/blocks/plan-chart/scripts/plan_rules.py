@@ -7,7 +7,7 @@ from pathlib import Path, PurePosixPath
 
 KIT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(KIT / "references"))  # python3 -I does not add it
-from block_resolver import read_toml, resolve_blocks  # noqa: E402
+from block_resolver import read_toml, resolve_blocks, sections  # noqa: E402
 from step_brief import briefs, fences  # noqa: E402
 
 
@@ -164,10 +164,8 @@ def check_page(text):
 
 
 def section(text, heading):
-    """The text of the `## <heading>` section up to the next `## `, or None. Trailing space and CR after a heading are
-    allowed, as the page shows the heading the same way."""
-    m = re.search(rf"^## {re.escape(heading)}[ \t\r]*$(.*?)(?=^## |\Z)", text, re.M | re.S)
-    return m[1] if m else None
+    """The text of the `## <heading>` section up to the next `## `, or None; `sections` strips the space after a heading."""
+    return next(("\n".join(lines) for head, lines in sections(text) if head == heading), None)
 
 
 def nodes(fence):
