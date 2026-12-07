@@ -81,6 +81,9 @@ write_plist() {
 if [ "$action" = install ]; then
     if [ "$dry" != true ]; then
         cargo install --locked --path "$(dirname "$0")/.." --root "$bin_root"
+        # sudo runs flow-wrap as the agent user (agent-user.sh), and umask 077 made these 0700.
+        # The binary holds no secret.
+        chmod 0755 "$bin_root" "$bin_root/bin" "$bin_root/bin/flow-wrap"
     fi
 
     # flow-proxy exits 1 on a config.json it cannot use, and KeepAlive would restart it every
@@ -110,3 +113,7 @@ for job in flow-receiver flow-watchdog flow-proxy; do
         rm -f -- "$plist"
     fi
 done
+
+if [ "$action" = install ]; then
+    printf '%s\n' 'launchd.sh: once, run: sudo paperclip-flow/scripts/agent-user.sh install (it makes the agent user that runs each boxed step)'
+fi
