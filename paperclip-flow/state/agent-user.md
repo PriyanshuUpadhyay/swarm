@@ -11,11 +11,15 @@ cannot read the start environment, the 0600 files, the home folder (mode 750, gr
 the Keychain of the owner, nor signal the owner's processes. The owner makes it once with
 `sudo paperclip-flow/scripts/agent-user.sh install`, which also writes the one sudoers rule
 `/etc/sudoers.d/swarm-flow`; `agent-user.sh check` reads both back, and `remove` undoes them.
+The script and flow-wrap state the same facts (the user, `--as-agent`, the op names, the gate
+descriptor, the `admin` group's ID and the install path); `check` compares its own with
+`flow-wrap --print-agent-user-facts`, so the two cannot drift apart unseen.
 
 - **The rule.** The owner may run only `flow-wrap --as-agent exec`, `--as-agent sweep RUN` and
   `--as-agent remove RUN` of the installed flow-wrap (`~/.swarm/flow-bin/bin/flow-wrap`) as
   `_flowagent`, with no password, and descriptor 3 stays open (`closefrom=4`). A dev build
-  elsewhere cannot use it. `paperclip-flow/src/agent_user.rs` owns the three commands.
+  elsewhere cannot use it. `paperclip-flow/src/agent_user.rs` owns the three commands. The
+  agent side exits 125 when it refuses, and 124 when its sweep or removal fails.
 - **Nothing secret in sudo's start.** sudo resets the environment and logs its command line. So
   flow-wrap starts sudo with no environment and argv `... --as-agent exec`, and writes the
   command's working folder, argv and environment, with the claude token, on the gate at
@@ -26,7 +30,7 @@ the Keychain of the owner, nor signal the owner's processes. The owner makes it 
 - **The agent side checks who it is.** Before each op it refuses (exit 125) unless its user is
   `_flowagent`, not root, not the sudo caller (`SUDO_UID`), and not in `admin`. `sweep` and
   `remove` refuse a run folder that is not a plain absolute path in a `homes` folder with a box
-  marker.
+  marker; it reads `.` and `..` parts from the path's text, before any normalizing.
 - **Each run start proves it.** The profile probe starts through the same path, so a missing
   user, rule or gate refuses the start with kind `no_boundary` and the cause "agent user is not
   set up; run agent-user.sh install", and starts nothing. `flow-wrap --state-dir DIR
@@ -39,20 +43,42 @@ the Keychain of the owner, nor signal the owner's processes. The owner makes it 
   made the copy, so flow-wrap writes `[safe] directory` for it into the run home's
   `.gitconfig`, which the agent's git and the bundle step read through `HOME`. `agent-user.sh`
   gives `search` on `~`, `~/.swarm`, `~/.swarm/flow`, `~/.swarm/flow/homes` and pi's `~/.pi`,
-  `~/.pi/agent`; it takes the rights of "others" from `~/.paperclip` and their read right from
-  `~/.swarm/swarm.db` (owner decision D3 B), because with `search` on `~` the agent user could
-  open any file there that others may read when it knows the path. Seatbelt still blocks those
-  reads; the modes are a second guard.
+  `~/.pi/agent`. With `search` on `~` the agent user could open any file there that others may
+  read when it knows the path, so install takes every right of "others" from `~/.paperclip` and
+  `~/.swarm/swarm.db` (owner decision D3 B) and, with the same intent, from `swarm.db-wal`,
+  `swarm.db-shm`, the `swarm.db.pre-*-rollback*` copies, `~/.swarm/runs`, `~/.swarm/reports`
+  and each entry of `~/.pi/agent` but `bin` and `install`, which the agent's pi runs from.
+  It records each old mode in `~/.swarm/flow/agent-user-modes` before its first change, also for
+  a place that appeared after an earlier install, and `remove` restores only those. Seatbelt
+  still blocks those reads; the modes are a second guard.
+- **Root changes no owner file.** Every `chmod` and `chmod +a` in the owner home runs as the
+  owner, with `chmod -h`, and install refuses a link at a fixed place and skips a listed entry
+  that is a link. The owner may write the modes file, so `remove` restores a line only when its
+  mode is plain and its path has the form of a place that install closes; with the owner's
+  rights, a changed line can change no file of another user.
 - **Stops go through the agent user.** The owner cannot signal a process of `_flowagent`, so
   flow-wrap stops a boxed step with a TERM to sudo, its own child, which relays it to the
   command; after 5 s `--as-agent sweep` kills what is left of the box. The kill switch and
   flow-watchdog run the sweep first and count the run stopped when its group is then empty, else
   they stop the group as before. The push stays an owner process with its group stop. The owner
   reads the group, start time and user of sudo and `_flowagent` processes from the short record
-  and `sysctl kern.proc.pid`, as `ps` does.
+  and `sysctl kern.proc.pid`, as `ps` does. The kill switch holds a run's lock for the sweep and
+  the group stop, so a run's lock waits 30 s, longer than both.
+- **Removal in two passes, with an owner fallback.** flow-wrap and flow-watchdog remove a run
+  folder with the agent pass and then the owner pass (`agent_user::remove_run_folder`). When
+  sudo or the agent side refuses the sweep, as for a folder with no box marker or one made
+  before Phase 1c, which grants the agent user nothing, flow-watchdog stops the box as the owner
+  and removes the folder as the owner; it gives up only when an entry of the agent user is left.
+  `agent-user.sh remove` first lets the agent side empty each run folder that grants the agent
+  user `search`, and stops before it deletes the rule or the user when one cannot be emptied.
 - **Tests run as one user.** The cargo feature `same-user-agent` runs the same agent side as the
-  owner, with no sudo, no identity check and no ACL. Only `scripts/dev.sh` turns it on;
-  `launchd.sh install` never does.
+  owner, with no sudo, no identity check and no ACL. Only `scripts/dev.sh` and the CI job
+  `flow-tests` turn it on; `launchd.sh install` never does.
+
+**Known limit: other readable files in the owner home.** Install closes only the places above.
+Any other file or folder under `~` that others may read, and every folder on its path that others
+may search, stays open to the agent user by name, such as a world-readable dotfile or a link in
+`~/.pi/agent` to a file elsewhere in `~`. Seatbelt is the first guard for those reads.
 
 **Known limit: runs of the agent user.** Runs share `_flowagent`, so one agent can still read
 another run's `PAPERCLIP_API_KEY` and `CLAUDE_CODE_OAUTH_TOKEN` (owner decision m11, item 4).

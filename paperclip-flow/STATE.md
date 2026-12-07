@@ -22,7 +22,9 @@ kinds, files and routes, and change only the rules that the decision names.
   `swarm serve` uses its resolved root, so a dev root stays apart from the owner's state.
   `flow-wrap`, `flow-watchdog`, `flow-receiver` and `flow-proxy` take `--state-dir DIR`.
 - **JSON files** are written with a temp file and a rename. A file with more than one writer is
-  changed only under its lock file, with the 10 s wait of stage 0 (Change 9). No lock is held
+  changed only under its lock file, with the 10 s wait of stage 0 (Change 9); a run's lock
+  (`runs/<run_id>.lock`) waits 30 s, longer than the kill switch holds it for a box sweep
+  ([`state/agent-user.md`](state/agent-user.md)) and a group stop. No lock is held
   across an HTTP call, except two locks that guard no file data: `kill-switch.lock`
   ([`state/runs.md`](state/runs.md#stoppedjson-and-stop-claims), `stopped.json`) and
   `paperclip-auth.lock`, which `flow-watchdog paperclip-auth` holds for its whole run and takes

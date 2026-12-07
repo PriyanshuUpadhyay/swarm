@@ -87,7 +87,9 @@ owns the user, its sudoers rule, the folder rights, the stops through it, and it
   remove` first empties `home`, `tmp` and `work`, and then the owner removes the rest; each pass
   leaves an entry of the other user to the unlink, which the folder's rights allow. It first clears
   each entry's file flags and ACL and gives it owner rights, because the agent may have made one
-  user-immutable, undeletable (`chmod +a`) or unreadable, and logs a removal that fails. A process
+  user-immutable, undeletable (`chmod +a`) or unreadable, and logs a removal that fails. A file
+  with more than one hard link is only unlinked: it may share its inode with an owner file. The
+  push's scratch folder is the owner's alone, so it gets no agent rights and no agent pass. A process
   that the agent left behind may swap a folder for a link meanwhile, so the removal works on open
   folders and never follows a link. The agent sets the depth of the tree, so the removal holds one
   open folder at a time, and checks that each parent it goes back up to is the folder it came from. The profile still allows `chflags`, because Python's `shutil.copy2` fails
