@@ -158,7 +158,7 @@ mod cases {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// A listing reads every unarchived session, and a restarted tmux or Herdr server can give a
+    /// A listing reads every unarchived session, and a restarted tmux server can give a
     /// stored pane id to another pane. So the listing sends a report only while the adapter lists
     /// the chair's pane.
     #[test]

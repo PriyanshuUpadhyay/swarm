@@ -39,8 +39,10 @@ pub const SHIPPED: [(&str, &str); 2] = [
     ("tmux-swarm", include_str!("../adapters/tmux-swarm.conf")),
 ];
 
-pub fn retired(name: &str) -> bool {
-    matches!(name, "herdr" | "superset" | "rex")
+/// Whether this binary ships the adapter or the machine has a file for it. A session stored with any
+/// other adapter, such as one swarm no longer has, keeps its history and lists as ended.
+pub fn exists(root: &std::path::Path, name: &str) -> bool {
+    shipped(name).is_some() || root.join("adapters").join(format!("{name}.conf")).is_file()
 }
 
 pub fn shipped(name: &str) -> Option<&'static str> {
@@ -118,9 +120,6 @@ fn build(name: &str, mut verbs: Verbs) -> Result<Adapter, Box<dyn std::error::Er
 ///
 /// An adapter this binary does not ship has to exist on disk, which is how a machine adds one.
 pub fn load(root: &std::path::Path, name: &str) -> Result<Adapter, Box<dyn std::error::Error>> {
-    if retired(name) {
-        return Err(format!("swarm: adapter {name} is no longer supported").into());
-    }
     let path = root.join("adapters").join(format!("{name}.conf"));
     let deployed = std::fs::read_to_string(&path);
     use std::io::ErrorKind::NotFound;

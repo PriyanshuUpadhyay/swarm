@@ -266,22 +266,21 @@ fn swarm_guards_names_the_rule_list() {
     std::fs::remove_dir_all(&home).unwrap();
 }
 
-/// Herdr's own state hooks and an owner's hook sit next to swarm's in every hook file, and swarm's
+/// Another tool's state hooks and an owner's hook sit next to swarm's in every hook file, and swarm's
 /// groups, which only swarm names, meet none of them: the plan has no conflict (ADR 0043 rule 1-2).
 #[test]
-fn herdrs_state_hooks_and_an_owner_hook_give_no_conflict_for_swarms_groups() {
-    let home = scratch("herdr-side");
+fn another_tools_hooks_and_an_owner_hook_give_no_conflict_for_swarms_groups() {
+    let home = scratch("other-tool-side");
     let write = |file: &str, text: &str| {
         let path = home.join(file);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     };
-    let herdr =
-        r#"{"type": "command", "command": "~/.config/herdr/herdr-agent-state.sh", "timeout": 5}"#;
+    let other_tool = r#"{"type": "command", "command": "~/.config/other-tool/other-tool-state.sh", "timeout": 5}"#;
     let owner = r#"{"type": "command", "command": "owner-check", "timeout": 3}"#;
     let groups = format!(
-        r#"{{"hooks": {{"PreToolUse": [{{"hooks": [{herdr}]}}, {{"matcher": "Bash", "hooks": [{owner}]}}],
-            "Stop": [{{"hooks": [{herdr}]}}]}}}}"#
+        r#"{{"hooks": {{"PreToolUse": [{{"hooks": [{other_tool}]}}, {{"matcher": "Bash", "hooks": [{owner}]}}],
+            "Stop": [{{"hooks": [{other_tool}]}}]}}}}"#
     );
     write(".claude/settings.json", &groups);
     write(".codex/hooks.json", &groups);
@@ -289,7 +288,7 @@ fn herdrs_state_hooks_and_an_owner_hook_give_no_conflict_for_swarms_groups() {
     write(
         ".gemini/config/hooks.json",
         &format!(
-            r#"{{"herdr": {{"Stop": [{herdr}]}}, "agent-harness": {{"PreToolUse": [{owner}]}}}}"#
+            r#"{{"other-tool": {{"Stop": [{other_tool}]}}, "agent-harness": {{"PreToolUse": [{owner}]}}}}"#
         ),
     );
     write(".swarm/guards.json", r#"{"rules": []}"#);
@@ -318,8 +317,8 @@ fn herdrs_state_hooks_and_an_owner_hook_give_no_conflict_for_swarms_groups() {
     )
     .unwrap();
     assert_eq!(
-        agy["herdr"]["Stop"][0]["command"],
-        "~/.config/herdr/herdr-agent-state.sh"
+        agy["other-tool"]["Stop"][0]["command"],
+        "~/.config/other-tool/other-tool-state.sh"
     );
     std::fs::remove_dir_all(&home).unwrap();
 }

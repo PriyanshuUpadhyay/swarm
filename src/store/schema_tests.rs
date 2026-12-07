@@ -253,7 +253,7 @@ mod tests {
         connection
             .execute_batch(
                 "INSERT INTO session (id, talk_mode, cwd, adapter) VALUES ('solo', 'lane', '/t', 'tmux-solo');
-                 INSERT INTO session (id, talk_mode, cwd, adapter) VALUES ('herdr', 'lane', '/t', 'herdr');",
+                 INSERT INTO session (id, talk_mode, cwd, adapter) VALUES ('plain', 'lane', '/t', 'tmux');",
             )
             .unwrap();
         migrate(&mut connection).unwrap();
@@ -264,7 +264,7 @@ mod tests {
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
-        assert_eq!(adapters, ["herdr", "tmux-swarm"]);
+        assert_eq!(adapters, ["tmux", "tmux-swarm"]);
         let version: i64 = connection
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();

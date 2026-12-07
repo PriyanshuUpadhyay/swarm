@@ -28,8 +28,8 @@
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// A TOML bool keeps its type: a writer that turns `ui.sound.enabled` from true to false, as
-    /// the Herdr switch will, is present while the file says false, and a revert puts true back
+    /// A TOML bool keeps its type: a writer that turns `ui.sound.enabled` from true to false is
+    /// present while the file says false, and a revert puts true back
     /// with every other byte as it was.
     #[test]
     fn a_typed_toml_value_is_recorded_compared_and_set_back() {

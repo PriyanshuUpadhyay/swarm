@@ -206,7 +206,7 @@ fn a_pull_back_decision_follows_the_queue_log() {
     for adapter in ["tmux", "tmux-swarm"] {
         assert!(queue::can_pull_back(Some("claude"), adapter));
     }
-    assert!(!queue::can_pull_back(Some("claude"), "herdr"));
+    assert!(!queue::can_pull_back(Some("claude"), "gone"));
     assert!(!queue::can_pull_back(Some("codex"), "tmux-swarm"));
 }
 

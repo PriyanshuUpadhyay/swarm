@@ -307,7 +307,7 @@ fn a_child_with_no_wrap_up_in_time_leaves_its_screen_and_a_note() {
 #[test]
 fn a_death_note_is_not_saved_as_the_wrap_up() {
     let (root, mut connection, session) = closing("close-dead");
-    // The pane outlives the child, as a Herdr shell pane does, so `close` must still close it.
+    // The pane outlives the child, as a shell pane does, so `close` must still close it.
     let closed = root.join("closed");
     std::fs::write(
         root.join("adapters/fake.conf"),

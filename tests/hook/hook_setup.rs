@@ -9,8 +9,7 @@ fn two_swarm_builds_share_one_hook_setup_and_keep_the_owners_hooks() {
     let codex_config = home.join(".codex/config.toml");
     let agy_hooks = home.join(".gemini/config/hooks.json");
     let owners_codex = "model = \"o3\"\n\n[hooks.state.\"/owner/config.toml:stop:0:0\"]\ntrusted_hash = \"sha256:owner\"\n";
-    let owners_agy =
-        r#"{"herdr": {"Stop": [{"type": "command", "command": "herdr-state", "timeout": 10}]}}"#;
+    let owners_agy = r#"{"other-tool": {"Stop": [{"type": "command", "command": "other-tool-state", "timeout": 10}]}}"#;
     std::fs::create_dir_all(codex_config.parent().unwrap()).unwrap();
     std::fs::create_dir_all(agy_hooks.parent().unwrap()).unwrap();
     std::fs::write(&codex_config, owners_codex).unwrap();
@@ -39,7 +38,7 @@ fn two_swarm_builds_share_one_hook_setup_and_keep_the_owners_hooks() {
     assert!(codex_after.starts_with(owners_codex), "{codex_after}");
     let agy: serde_json::Value = serde_json::from_str(&agy_after).unwrap();
     let owner: serde_json::Value = serde_json::from_str(owners_agy).unwrap();
-    assert_eq!(agy["herdr"], owner["herdr"]);
+    assert_eq!(agy["other-tool"], owner["other-tool"]);
     for build in [&brew, &app] {
         assert!(!codex_after.contains(&*build.to_string_lossy()));
         assert!(!agy_after.contains(&*build.to_string_lossy()));

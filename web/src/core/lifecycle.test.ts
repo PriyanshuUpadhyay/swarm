@@ -34,9 +34,9 @@ function fakeApp(post: (path: string, body: Record<string, unknown>) => Promise<
 
 describe("reopen", () => {
   it("imports a reopened chat from another adapter, so the sidebar lists it again", async () => {
-    const { life, calls } = fakeApp(async () => ({}), [], [{ id: "herdr", workspace: "/w" }]);
-    await life.reopen("herdr");
-    expect(calls).toEqual(['/api/sessions/unarchive {"ids":["herdr"]}', 'choose {"op":"import_chat","workspace":"/w","chat":"herdr"}', "open herdr"]);
+    const { life, calls } = fakeApp(async () => ({}), [], [{ id: "other", workspace: "/w" }]);
+    await life.reopen("other");
+    expect(calls).toEqual(['/api/sessions/unarchive {"ids":["other"]}', 'choose {"op":"import_chat","workspace":"/w","chat":"other"}', "open other"]);
     const own = fakeApp(async () => ({}));
     await own.life.reopen("own");
     expect(own.calls).toEqual(['/api/sessions/unarchive {"ids":["own"]}', "open own"]);

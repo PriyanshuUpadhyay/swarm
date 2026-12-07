@@ -28,7 +28,7 @@ pub(crate) fn all_agent_listings_kept(
             .map(str::trim)
             .filter(|name| !name.is_empty())
         {
-            if swarm::adapter::retired(name) {
+            if !swarm::adapter::exists(root, name) {
                 listings.insert(session.id.clone(), ended_listing(connection, &session.id)?);
             } else if session.agents > 0 {
                 sessions.push(session);

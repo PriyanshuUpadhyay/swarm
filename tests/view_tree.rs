@@ -314,12 +314,12 @@ fn hides_a_closed_chat_with_no_log() {
 }
 #[test]
 fn lists_only_chats_that_the_app_started() {
-    // A lane that a CLI in a Herdr or tmux pane opened is not the app's chat.
-    let mut herdr = session("herdr", "/repo", 1);
-    herdr["adapter"] = json!("herdr");
+    // A lane that a CLI in a tmux pane opened is not the app's chat.
+    let mut plain = session("plain", "/repo", 1);
+    plain["adapter"] = json!("tmux");
     let snap = folder_snapshot(
-        vec![herdr, session("app", "/repo", 2)],
-        json!({"herdr":[agent("orchestrator","working")],"app":[agent("orchestrator","working")]}),
+        vec![plain, session("app", "/repo", 2)],
+        json!({"plain":[agent("orchestrator","working")],"app":[agent("orchestrator","working")]}),
     );
     let rows = sections(
         &snap,

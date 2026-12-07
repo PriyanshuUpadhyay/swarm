@@ -93,7 +93,7 @@ elif name == 'brew':
         if a[0] == 'list': print('swarm ' + s.get('tag', 'v0.0.20')[1:] + ('' if s.get('installed_release') else '.local.abcdef01'))
         if a[0] == 'reinstall': s['installed_release'] = True; save()
 elif name == 'cargo':
-    host = {k: v for k, v in os.environ.items() if k.startswith(('SWARM_', 'HERDR_', 'TMUX'))}
+    host = {k: v for k, v in os.environ.items() if k.startswith(('SWARM_', 'TMUX'))}
     (root / 'cargo-env').write_text(json.dumps(host))
     if scenario == 'cargo-error': fail()
 elif name == 'uname': print('Darwin' if a == ['-s'] else 'arm64')

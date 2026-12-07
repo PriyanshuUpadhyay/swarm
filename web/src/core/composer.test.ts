@@ -71,7 +71,7 @@ describe("chair input", () => {
 
   it("pulls back only Claude in tmux, and reads running from the chair state", () => {
     expect(agentInput(session(), [chair({ state: "working" })])).toMatchObject({ disabled: null, running: true, pullBack: true });
-    expect(agentInput(session({ adapter: "herdr" }), [chair()]).pullBack).toBe(false);
+    expect(agentInput(session({ adapter: "gone" }), [chair()]).pullBack).toBe(false);
     expect(agentInput(session({ chair_provider: "codex" }), [chair()]).pullBack).toBe(false);
   });
 

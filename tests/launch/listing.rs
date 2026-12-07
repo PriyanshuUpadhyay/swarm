@@ -75,13 +75,17 @@ fn all_agent_listings_match_each_sessions_adapter_and_fields() {
         }
         expected.insert(session, listing);
     }
-    // Unknown adapters and old sessions without an adapter must not borrow the process adapter.
+    // Unknown adapters and old sessions without an adapter must not borrow the process adapter:
+    // a stored adapter that does not exist lists as ended, and one with no adapter is left out.
+    let mut gone = String::new();
     for adapter in [None, Some(" "), Some("missing"), Some("dead")] {
         let session =
             swarm::store::create_session(&connection, "lane", &home, None, adapter).unwrap();
         swarm::store::add_agent(&connection, &session, "coder", "code").unwrap();
         if adapter == Some("dead") {
             swarm::store::set_sessions_archived(&mut connection, &[session], true).unwrap();
+        } else if adapter == Some("missing") {
+            gone = session;
         }
     }
     swarm::store::create_session(&connection, "lane", &home, None, Some("live")).unwrap();
@@ -95,7 +99,10 @@ fn all_agent_listings_match_each_sessions_adapter_and_fields() {
         &["agents", "--json", "--all"],
     );
     assert!(output.status.success(), "{}", stderr(&output));
-    let actual: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let mut actual: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let ended = actual.as_object_mut().unwrap().remove(&gone).unwrap();
+    assert_eq!(ended["attachable"], false);
+    assert_eq!(ended["agents"][0]["alive"], false);
     assert_eq!(actual, serde_json::Value::Object(expected));
 }
 

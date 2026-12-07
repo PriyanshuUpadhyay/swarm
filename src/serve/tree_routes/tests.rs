@@ -14,7 +14,7 @@ async fn importable_route_lists_a_chat_from_another_adapter() {
     assert_eq!(listed, json!({"chats": []}));
     connection
         .execute(
-            "UPDATE session SET adapter = 'herdr' WHERE id = ?1",
+            "UPDATE session SET adapter = 'tmux' WHERE id = ?1",
             [&fixture.session],
         )
         .unwrap();

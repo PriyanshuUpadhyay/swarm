@@ -228,17 +228,17 @@ mod tests {
         assert!(created["swarm"].get("PreToolUse").is_none());
         assert!(!set_up(agy_hook_plan(&hooks, false)).unwrap());
 
-        let herdr = r#"{"herdr": {"PreInvocation": [{"command": "herdr-state session", "timeout": 10, "type": "command"}]}}"#;
-        std::fs::write(&hooks, herdr).unwrap();
+        let other_tool = r#"{"other-tool": {"PreInvocation": [{"command": "other-tool-state session", "timeout": 10, "type": "command"}]}}"#;
+        std::fs::write(&hooks, other_tool).unwrap();
         assert!(set_up(agy_hook_plan(&hooks, false)).unwrap());
         let merged: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&hooks).unwrap()).unwrap();
-        let before: serde_json::Value = serde_json::from_str(herdr).unwrap();
-        assert_eq!(merged["herdr"], before["herdr"]);
+        let before: serde_json::Value = serde_json::from_str(other_tool).unwrap();
+        assert_eq!(merged["other-tool"], before["other-tool"]);
         assert_eq!(merged["swarm"], created["swarm"]);
 
         // The owner's own group named `swarm` is a conflict, not replaced (ADR 0036).
-        let owners = r#"{"herdr": {}, "swarm": {"Stop": []}}"#;
+        let owners = r#"{"other-tool": {}, "swarm": {"Stop": []}}"#;
         std::fs::write(&hooks, owners).unwrap();
         let plan = agy_hook_plan(&hooks, false).unwrap();
         assert_eq!(plan.conflicts.len(), 1);

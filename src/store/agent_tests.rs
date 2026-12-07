@@ -190,22 +190,10 @@ mod tests {
     #[test]
     fn a_chair_pane_finds_its_newest_session_and_no_archived_one() {
         let mut connection = open(Path::new(":memory:")).unwrap();
-        let older = create_session(
-            &connection,
-            "lane",
-            Path::new("/older"),
-            None,
-            Some("herdr"),
-        )
-        .unwrap();
-        let newer = create_session(
-            &connection,
-            "lane",
-            Path::new("/newer"),
-            None,
-            Some("herdr"),
-        )
-        .unwrap();
+        let older =
+            create_session(&connection, "lane", Path::new("/older"), None, Some("tmux")).unwrap();
+        let newer =
+            create_session(&connection, "lane", Path::new("/newer"), None, Some("tmux")).unwrap();
         for session in [&older, &newer] {
             add_agent(&connection, session, ORCHESTRATOR, "orchestrator").unwrap();
         }

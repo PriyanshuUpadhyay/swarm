@@ -10,7 +10,7 @@ Inside this repo, Claude Code finds them through `.claude/skills` and AGY throug
 
 When you write or review a test, follow the test rule in `skills/kit/blocks/prove-it-works/SKILL.md` (ADR 0134): one main-path test per behavior, a failure test only for a real bug or a guard, and no edge-case lists.
 
-To build and test a worktree, use `scripts/dev.sh`. Do not write the build and test commands yourself. It runs the CI steps in order, writes each log to `tmp/dev/<step>.log`, and removes the pane's `SWARM_*`, `HERDR_*` and `TMUX` variables, so no build or test reaches the owner's live session.
+To build and test a worktree, use `scripts/dev.sh`. Do not write the build and test commands yourself. It runs the CI steps in order, writes each log to `tmp/dev/<step>.log`, and removes the pane's `SWARM_*` and `TMUX` variables, so no build or test reaches the owner's live session.
 
 - In a new worktree, or when a build fails, run `scripts/dev.sh doctor` first. It prints a `fix` command for each missing part.
 - `scripts/dev.sh build` installs and builds the web UI, then runs `cargo build --features serve --bins`.

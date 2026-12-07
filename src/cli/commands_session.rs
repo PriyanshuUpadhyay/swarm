@@ -22,9 +22,6 @@ pub(crate) fn commands_session(
     };
     if let Some((talk_mode, chair)) = session_new {
         let adapter = adapter_name();
-        if swarm::adapter::retired(&adapter) {
-            return Err(format!("swarm: adapter {adapter} is no longer supported").into());
-        }
         let session = swarm::store::create_session(
             connection,
             talk_mode,
@@ -159,7 +156,7 @@ pub(crate) fn commands_session(
         let session_id = session_id()?;
         if swarm::store::adapter_of(connection, &session_id)?
             .as_deref()
-            .is_some_and(swarm::adapter::retired)
+            .is_some_and(|name| !swarm::adapter::exists(root, name))
         {
             return print_json(&ended_listing(connection, &session_id)?).map(Some);
         }

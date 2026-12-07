@@ -3,30 +3,29 @@
 use super::*;
 
 #[test]
-fn retired_adapters_keep_history_but_report_no_live_panes() {
-    let home = scratch("retired-adapters");
+fn a_session_whose_adapter_is_gone_keeps_history_but_reports_no_live_panes() {
+    let home = scratch("gone-adapter");
     assert!(swarm(&home, &[], &["init"]).status.success());
     let db = swarm::store::open(&home.join(".swarm/swarm.db")).unwrap();
-    for name in ["herdr", "superset", "rex"] {
-        let session = swarm::store::create_session(&db, "lane", &home, None, Some(name)).unwrap();
-        swarm::store::add_agent(&db, &session, "orchestrator", "orchestrator").unwrap();
-        swarm::store::set_pane(&db, &session, "orchestrator", "old-pane").unwrap();
-        let output = swarm(&home, &[], &["sessions", "--json"]);
-        assert!(output.status.success(), "{}", stderr(&output));
-        let history: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert!(
-            history["sessions"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|row| row["id"] == session && row["adapter"] == name)
-        );
-        let output = swarm(&home, &[], &["agents", "--json", "--all"]);
-        assert!(output.status.success(), "{}", stderr(&output));
-        let listings: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(listings[&session]["agents"][0]["alive"], false);
-        assert_eq!(listings[&session]["attachable"], false);
-    }
+    let name = "gone";
+    let session = swarm::store::create_session(&db, "lane", &home, None, Some(name)).unwrap();
+    swarm::store::add_agent(&db, &session, "orchestrator", "orchestrator").unwrap();
+    swarm::store::set_pane(&db, &session, "orchestrator", "old-pane").unwrap();
+    let output = swarm(&home, &[], &["sessions", "--json"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let history: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        history["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == session && row["adapter"] == name)
+    );
+    let output = swarm(&home, &[], &["agents", "--json", "--all"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let listings: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(listings[&session]["agents"][0]["alive"], false);
+    assert_eq!(listings[&session]["attachable"], false);
     std::fs::remove_dir_all(home).unwrap();
 }
 

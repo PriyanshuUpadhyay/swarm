@@ -291,7 +291,7 @@ mod cases {
         }
     }
 
-    /// A working screen after the ring proves it. A pane with no provider and no Herdr status
+    /// A working screen after the ring proves it. A pane with no provider and no status report
     /// cannot prove a ring, so it is stored as unchecked with no wait.
     #[test]
     fn a_working_screen_proves_a_ring_and_a_pane_with_no_reader_is_unchecked() {

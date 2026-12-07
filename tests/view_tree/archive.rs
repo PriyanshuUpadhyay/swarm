@@ -3,14 +3,14 @@ use super::*;
 
 #[test]
 fn a_chat_from_another_adapter_with_a_log_can_be_imported() {
-    let mut herdr = session("herdr", "/repo", 1);
-    herdr["adapter"] = json!("herdr");
+    let mut plain = session("plain", "/repo", 1);
+    plain["adapter"] = json!("tmux");
     let mut no_log = session("nolog", "/repo", 2);
-    no_log["adapter"] = json!("herdr");
+    no_log["adapter"] = json!("tmux");
     no_log["chair_log"] = Value::Null;
     let snap = folder_snapshot(
-        vec![herdr, no_log],
-        json!({"herdr":[agent("orchestrator","ended")],"nolog":[agent("orchestrator","ended")]}),
+        vec![plain, no_log],
+        json!({"plain":[agent("orchestrator","ended")],"nolog":[agent("orchestrator","ended")]}),
     );
     let mut owner = OwnerChoices::default();
     let tree = swarm::view::tree::build(&snap, &owner);
@@ -21,18 +21,18 @@ fn a_chat_from_another_adapter_with_a_log_can_be_imported() {
         .iter()
         .map(|(workspace, c)| (workspace.as_str(), c.id.as_str()))
         .collect();
-    assert_eq!(importable, [("/repo", "herdr")]);
+    assert_eq!(importable, [("/repo", "plain")]);
     let mut state = ViewState::default();
     let import = |chat: &str| ChoiceOp::ImportChat {
         workspace: "/repo".into(),
         chat: chat.into(),
     };
     assert!(choices::apply(&mut owner, &mut state, &tree, import("nolog"), 1).is_err());
-    choices::apply(&mut owner, &mut state, &tree, import("herdr"), 1).unwrap();
+    choices::apply(&mut owner, &mut state, &tree, import("plain"), 1).unwrap();
     let rows = sections(&snap, &owner, &ViewState::default(), false)
         .remove(0)
         .rows;
-    assert!(rows.iter().any(|r| r.id == "chat:herdr"));
+    assert!(rows.iter().any(|r| r.id == "chat:plain"));
 
     // Once the chat is archived, the owner's choices forget its key; a chat still there keeps it.
     let key = tree.importable[0].1.key.clone();
