@@ -94,7 +94,6 @@ async fn partial_append_and_overlapping_page_keep_one_question() {
             keys: vec![SubscriptionKey {
                 key: key.clone(),
                 from: page["page"]["end_offset"].as_u64().unwrap(),
-                view: Some("rows".into()),
             }],
         }),
     )

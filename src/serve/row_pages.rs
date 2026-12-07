@@ -308,7 +308,7 @@ async fn load_segment(
         let subscribed = hub
             .streams
             .values()
-            .any(|client| client.row_keys.contains(&key));
+            .any(|client| client.keys.contains_key(&key));
         let model = model(&state);
         if subscribed && let Some(follower) = hub.followers.get_mut(&key) {
             follower.rows = Some(state);

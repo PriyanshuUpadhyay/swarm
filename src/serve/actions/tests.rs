@@ -51,12 +51,6 @@ target_route_test!(
     "interrupt orchestrator"
 );
 target_route_test!(
-    key_route,
-    "/api/chat/key",
-    json!({"key": "Up"}),
-    "key orchestrator Up"
-);
-target_route_test!(
     answer_route,
     "/api/chat/answer",
     json!({"prompt_id": "prompt", "choice": 1}),
@@ -110,7 +104,6 @@ async fn invalid_values_fail_before_a_cli_call_and_send_preserves_stdin() {
     let fixture = action_fixture();
     for (route, fields) in [
         ("/api/chat/send", json!({"text": "  "})),
-        ("/api/chat/key", json!({"key": "Escape"})),
         ("/api/chat/answer", json!({"prompt_id": "p", "choice": -1})),
         ("/api/chat/answer", json!({"prompt_id": "", "choice": 0})),
         (

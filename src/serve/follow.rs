@@ -102,35 +102,18 @@ pub(super) async fn flush_transcript(
             return Ok(());
         }
         for client in hub.streams.values_mut() {
-            let row_view = client.row_keys.contains(key);
             let Some(cursor) = client.keys.get_mut(key) else {
                 continue;
             };
-            let mut events = Vec::new();
-            let mut end_offset = *cursor;
-            for (end, batch) in batches.iter() {
-                if *end > end_offset {
-                    if !row_view {
-                        events.extend(batch.iter().cloned());
-                    }
-                    end_offset = *end;
-                }
-            }
-            if end_offset != *cursor {
-                *cursor = end_offset;
-                if row_view {
-                    if let Some(frame) = &row_frame {
-                        client.push(frame.clone());
-                    } else {
-                        client.push(Frame::new("reset", json!({"key": key}), Some(key)));
-                    }
-                    continue;
-                }
-                client.push(Frame::new(
-                    "transcript",
-                    json!({"key": key, "events": events, "end_offset": end_offset}),
-                    Some(key),
-                ));
+            if let Some((end, _)) = batches.last()
+                && *end > *cursor
+            {
+                *cursor = *end;
+                client.push(
+                    row_frame
+                        .clone()
+                        .unwrap_or_else(|| Frame::new("reset", json!({"key": key}), Some(key))),
+                );
             }
         }
         if let Some(follower) = hub.followers.get_mut(key) {
@@ -163,14 +146,12 @@ pub(super) async fn follow(
         if *stop.borrow() {
             return Ok(());
         }
-        if entry.view.as_deref() == Some("rows") {
-            tokio::spawn(watch_turn(
-                app.clone(),
-                entry.key.clone(),
-                generation.clone(),
-                stop.clone(),
-            ));
-        }
+        tokio::spawn(watch_turn(
+            app.clone(),
+            entry.key.clone(),
+            generation.clone(),
+            stop.clone(),
+        ));
         let source = std::fs::File::open(&log.path)?;
         native_follow(&app, &entry, &generation, &source, rust, &mut stop).await
     }

@@ -199,11 +199,7 @@ async fn follow_rows(fixture: &Fixture, from: u64) -> Events {
         State(fixture.app.clone()),
         Json(Subscription {
             stream: "live".into(),
-            keys: vec![SubscriptionKey {
-                key,
-                from,
-                view: Some("rows".into()),
-            }],
+            keys: vec![SubscriptionKey { key, from }],
         }),
     )
     .await

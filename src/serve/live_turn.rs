@@ -204,7 +204,7 @@ pub(super) async fn watch_turn(
             }
             if let Some(frame) = frame {
                 for client in hub.streams.values_mut() {
-                    if client.row_keys.contains(&key) {
+                    if client.keys.contains_key(&key) {
                         client.push(frame.clone());
                     }
                 }

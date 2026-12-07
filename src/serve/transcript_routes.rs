@@ -5,14 +5,6 @@ use super::*;
 #[path = "subagent.rs"]
 mod subagent;
 
-#[derive(Deserialize)]
-pub(super) struct TranscriptQuery {
-    pub(super) session: String,
-    pub(super) agent: String,
-    pub(super) tail: u16,
-    pub(super) before: Option<u64>,
-}
-
 pub(super) struct Log {
     pub(super) path: PathBuf,
     pub(super) format: String,
@@ -127,30 +119,4 @@ fn checked_log(path: Option<PathBuf>, format: Option<&str>) -> Result<Log, ApiEr
         path,
         format: format.to_owned(),
     })
-}
-
-pub(super) async fn transcript(
-    State(app): State<App>,
-    Query(query): Query<TranscriptQuery>,
-) -> Result<Json<Value>, ApiError> {
-    if !(1..=2000).contains(&query.tail) {
-        return Err(error(StatusCode::BAD_REQUEST, "tail must be 1..2000"));
-    }
-    let log = resolve_log(&app.root, &query.session, &query.agent)?;
-    let source =
-        source_backend::acquire(&app, &format!("{}:{}", query.session, query.agent), &log).await?;
-    use swarm::view::transcript::worker_protocol::v2::Operation;
-    let payload = source
-        .read(Operation::Raw {
-            tail: query.tail,
-            before: query.before,
-        })
-        .await?;
-    let events: Vec<_> = source_backend::lines(&payload)?
-        .into_iter()
-        .flat_map(|(_, _, events)| events)
-        .collect();
-    Ok(Json(
-        json!({"page": {"start_offset": payload["start_byte"], "end_offset": payload["end_byte"]}, "events": events}),
-    ))
 }

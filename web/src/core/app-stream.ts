@@ -297,7 +297,7 @@ export class AppStream {
     for (const id of [...this.app.lru, ...panes]) {
       const chat = this.app.chats.get(id);
       const awaitingLog = chat?.agent === "chair" && hasLinkedHistory(this.app.snapshot, chat.sessionId) && !this.app.panes.chairHasLog(chat.sessionId);
-      if (chat?.state === "ready" && !awaitingLog) keys.push({ key: chat.key, from: chat.end, view: "rows" });
+      if (chat?.state === "ready" && !awaitingLog) keys.push({ key: chat.key, from: chat.end });
       if (keys.length === MAX_KEYS) break;
     }
     const sig = keys.map((k) => k.key).sort().join(",");

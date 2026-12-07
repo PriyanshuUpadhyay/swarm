@@ -234,7 +234,6 @@ pub(super) fn router(app: App) -> Router {
         .route("/api/project/create", post(lifecycle_write))
         .route("/api/project/import", post(lifecycle_write))
         .route("/api/project/remove", post(lifecycle_write))
-        .route("/api/transcript", get(transcript))
         .route(
             "/api/rows",
             get(transcript_rows)
@@ -253,7 +252,6 @@ pub(super) fn router(app: App) -> Router {
         .route("/api/chat/send", post(chat_action))
         .route("/api/chat/pull-back", post(chat_action))
         .route("/api/chat/interrupt", post(chat_action))
-        .route("/api/chat/key", post(chat_action))
         .route("/api/chat/answer", post(chat_action))
         .route("/api/chat/commands", get(chat_commands))
         .route("/api/chat/files", get(chat_files))

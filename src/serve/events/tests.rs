@@ -8,9 +8,9 @@ fn queue_overflow_resets_every_affected_key_and_stays_bounded() {
     let mut stream = client(&[("s:one", 0), ("s:two", 0)]);
     for index in 0..QUEUE_LIMIT {
         let key = if index % 2 == 0 { "s:one" } else { "s:two" };
-        stream.push(Frame::new("transcript", json!({"index": index}), Some(key)));
+        stream.push(Frame::new("rows", json!({"index": index}), Some(key)));
     }
-    stream.push(Frame::new("transcript", json!({}), Some("s:three")));
+    stream.push(Frame::new("rows", json!({}), Some("s:three")));
     assert!(stream.queue.len() <= QUEUE_LIMIT);
     assert_eq!(stream.queue.len(), 3);
     for key in ["s:one", "s:two", "s:three"] {
@@ -78,7 +78,6 @@ async fn twelve_row_keys_keep_live_state_and_drop_all_children() {
         .map(|number| SubscriptionKey {
             key: format!("{}:worker-{number}", fixture.session),
             from,
-            view: Some("rows".into()),
         })
         .collect();
     let _ = subscribe(
@@ -198,7 +197,6 @@ async fn a_working_chair_streams_its_screen_text_and_keeps_the_ended_turn() {
             keys: vec![SubscriptionKey {
                 key: key.clone(),
                 from,
-                view: Some("rows".into()),
             }],
         }),
     )
@@ -295,7 +293,6 @@ async fn a_working_pi_chair_streams_its_extension_file_and_not_its_screen() {
             keys: vec![SubscriptionKey {
                 key: key.clone(),
                 from,
-                view: Some("rows".into()),
             }],
         }),
     )
@@ -387,7 +384,6 @@ async fn a_working_pi_chair_streams_the_display_of_its_live_text() {
             keys: vec![SubscriptionKey {
                 key: key.clone(),
                 from,
-                view: Some("rows".into()),
             }],
         }),
     )
@@ -471,7 +467,6 @@ async fn a_new_watcher_tells_the_page_that_no_turn_runs() {
             keys: vec![SubscriptionKey {
                 key: key.clone(),
                 from,
-                view: Some("rows".into()),
             }],
         }),
     )
