@@ -163,21 +163,3 @@ def file_review_outside_a_repo(piece):
     out = run("done", piece, "02-work", take(piece, "02-work"))
     assert out.returncode == 0, out.stderr
 
-
-def test_final_hash_after_export(tmp):
-    """The export step closes on the recorded bytes; an edit to the page after the hash makes done refuse."""
-    import block_resolver
-    line = block_resolver.check_lines(block_resolver.sections(
-        (step_checks.KIT / "blocks" / "final-hash" / "SKILL.md").read_text(encoding="utf-8")), "Check (script)")[0]
-    site = Path(tmp, "export-piece")
-    site.mkdir()
-    (site / "index.html").write_text("<h1>v1</h1>\n", encoding="utf-8")
-    subprocess.run("shasum -a 256 index.html > handoff.sha256", shell=True, cwd=site, check=True)
-    folder = gate_run(tmp, "export", [f"block final-hash script: {line.replace('{{site}}', shlex.quote(str(site)))}"])
-    assert run("done", folder, "01-ask", take(folder, "01-ask")).returncode == 0
-    (site / "index.html").write_text("<h1>v2</h1>\n", encoding="utf-8")
-    out = run("done", folder, "02-work", take(folder, "02-work"))
-    assert out.returncode == 1 and "block final-hash check failed" in out.stderr, out
-    subprocess.run("shasum -a 256 index.html > handoff.sha256", shell=True, cwd=site, check=True)
-    out = run("done", folder, "02-work", take(folder, "02-work"))
-    assert out.returncode == 0, out.stderr

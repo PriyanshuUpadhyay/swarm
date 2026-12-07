@@ -9,7 +9,7 @@ metadata:
   needs: "the files to review"
   gives: "<dir>/<N>.json and <dir>/<N>-answers.md per round"
   conflicts: ""
-  users: "plan-review, page-comments"
+  users: "plan-review"
   source: "plannotator 0.28.17 `annotate --help` (several files open as one review; --result-file needs --gate --json; a URL goes through Jina Reader unless --no-jina) and its --gate result {decision, feedback}, live round 2026-10-13; docs/blocks.md (annotate-loop is strict; loop stop)"
 ---
 
