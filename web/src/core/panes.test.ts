@@ -24,6 +24,9 @@ describe("pane cells", () => {
     expect(paneStatus(agent("reviewer"))).toBe("done");
     expect(paneStatus(agent("reviewer", { alive: null, state: "blocked" }))).toBe("blocked");
     expect(paneStatus(agent("reviewer", { state: "ended" }))).toBe("done");
+    // A done turn whose background task runs still works, and Stop stays off.
+    const busy = agent("reviewer", { state: "done", background: 1 });
+    expect([paneStatus(busy), paneCells({ id: "s1" } as Session, [busy])[0].inTurn]).toEqual(["working", false]);
   });
 
   it("lists the children oldest first, then by id, without the chair", () => {

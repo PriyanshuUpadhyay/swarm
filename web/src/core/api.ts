@@ -17,7 +17,7 @@ export type Session = {
 };
 
 export type UsageLimit = { reset_label?: string | null };
-export type Agent = { id: string; role: string; state: string | null; alive: boolean | null; usage_limit?: UsageLimit | null; turn_start_time_s?: number; turn_clock_time_s?: number; [field: string]: unknown };
+export type Agent = { id: string; role: string; state: string | null; alive: boolean | null; usage_limit?: UsageLimit | null; turn_start_time_s?: number; turn_clock_time_s?: number; /** Running background tasks of a done turn. */ background?: number; [field: string]: unknown };
 
 export type Snapshot = { version: number; sessions: Session[]; agents: Record<string, Agent[]> };
 

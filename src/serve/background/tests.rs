@@ -2,11 +2,11 @@
 
 use super::*;
 
-fn line(value: Value) -> String {
+pub(super) fn line(value: Value) -> String {
     format!("{value}\n")
 }
 
-fn launch(call: &str, result: Value, text: &str) -> String {
+pub(super) fn launch(call: &str, result: Value, text: &str) -> String {
     line(json!({
         "type": "user",
         "message": {"role": "user", "content": [{"tool_use_id": call, "type": "tool_result", "content": text}]},
@@ -14,14 +14,14 @@ fn launch(call: &str, result: Value, text: &str) -> String {
     }))
 }
 
-fn call(id: &str, name: &str, input: Value) -> String {
+pub(super) fn call(id: &str, name: &str, input: Value) -> String {
     line(json!({
         "type": "assistant",
         "message": {"content": [{"type": "tool_use", "id": id, "name": name, "input": input}]},
     }))
 }
 
-fn notification(id: &str, status: &str) -> String {
+pub(super) fn notification(id: &str, status: &str) -> String {
     line(json!({
         "type": "queue-operation",
         "content": format!("<task-notification>\n<task-id>{id}</task-id>\n<status>{status}</status>\n<summary>Background command \"x\" {status}</summary>\n</task-notification>"),

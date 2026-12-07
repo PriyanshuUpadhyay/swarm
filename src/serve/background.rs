@@ -35,6 +35,9 @@ pub(super) struct Task {
     pub(super) started_at: Option<String>,
     #[serde(skip)]
     pub(super) output: Option<PathBuf>,
+    /// The process group a Pi task leads, so a task whose end the log never records is checked live.
+    #[serde(skip)]
+    pub(super) pid: Option<i32>,
 }
 
 impl Task {
@@ -57,6 +60,7 @@ impl Task {
             summary: None,
             started_at: started_at.map(str::to_string),
             output,
+            pid: None,
         }
     }
 }
@@ -333,6 +337,10 @@ pub(super) fn pi_tasks(agent: &str, log: &str) -> Vec<Task> {
                     record["timestamp"].as_str(),
                     None,
                 );
+                task.pid = process["pid"]
+                    .as_i64()
+                    .and_then(|pid| i32::try_from(pid).ok())
+                    .filter(|pid| *pid > 1);
                 // A process that ends before `start` answers is reported in this record only.
                 if let Some(status) = pi_end(process) {
                     task.status = status;
@@ -488,6 +496,9 @@ pub(super) async fn background(
             .iter()
             .map(|task| {
                 let mut value = json!(task);
+                if task.status == "running" && !still_running(task) {
+                    value["status"] = json!("unknown");
+                }
                 value["output"] = json!(task.kind == TaskKind::Shell && task.output.is_some());
                 value
             })
@@ -497,6 +508,11 @@ pub(super) async fn background(
     .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "background read failed"))?;
     Ok(Json(json!({"tasks": tasks})))
 }
+
+#[path = "background/running.rs"]
+mod running;
+pub(super) use running::RunningTasks;
+use running::still_running;
 
 #[cfg(test)]
 #[path = "background/tests.rs"]
