@@ -41,7 +41,7 @@ pub(in crate::view::transcript) fn thought_parts(
     let mut thoughts = HashMap::<(usize, usize, &str), Vec<usize>>::new();
     for (index, record) in records.iter().enumerate() {
         if !joined.contains(&index)
-            && row(record).is_some_and(|row| row.kind != RowKind::Thought && !is_collapsed(&row))
+            && row(record).is_some_and(|row| row.kind() != RowKind::Thought && !is_collapsed(&row))
         {
             step += 1;
         }
@@ -118,9 +118,8 @@ pub(in crate::view::transcript) fn rolled_back(records: &[Record]) -> Vec<Record
         }
         current.push(index);
         visible |= !matches!(kind, Event::SessionInfo { .. } | Event::TurnEnded { .. })
-            && row(record).is_some_and(|row| {
-                !is_collapsed(&row) && row.system_kind.as_deref() != Some("system")
-            });
+            && row(record)
+                .is_some_and(|row| !is_collapsed(&row) && row.system_kind() != Some("system"));
 
         if matches!(kind, Event::TurnEnded { .. }) {
             if visible || explicit {
@@ -302,13 +301,13 @@ fn mirror_kind(record: &Record) -> bool {
     } else {
         row(record).is_some_and(|row| {
             matches!(
-                row.kind,
+                row.kind(),
                 RowKind::User
                     | RowKind::Assistant
                     | RowKind::Thought
                     | RowKind::Subagent
                     | RowKind::ProposedPlan
-            ) || row.kind == RowKind::Notice && matches!(event, Event::Image { .. })
+            ) || row.kind() == RowKind::Notice && matches!(event, Event::Image { .. })
         })
     }
 }

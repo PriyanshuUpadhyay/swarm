@@ -113,7 +113,7 @@ function harness(agents: Agent[] = [chair, agent("reviewer", { created_at: 1 }),
   const api = {
     rows: async (_session: string, who: string): Promise<RowPage> => {
       rowCalls.push(who);
-      return { page: { start_offset: 0, end_offset: 10 }, rows: [row(`${who}-first`, `${who} says hello`)], usage: null, find: { [`${who}-first`]: [{ f: "text" }] } };
+      return { page: { start_offset: 0, end_offset: 10 }, rows: [{ ...row(`${who}-first`, `${who} says hello`), find: [{ f: "text" }] }], usage: null };
     },
     // Fixed answers for the existing "hello" focus case; matching belongs to the server.
     findRows: async ({ rows }: FindSnapshot) => ({ version: 1, matches: [{ id: rows[0].id, fold: null, offset: rows[0].id === "chair-first" ? 11 : 14, occurrence: 0 }] }),

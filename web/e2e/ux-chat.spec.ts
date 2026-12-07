@@ -88,7 +88,7 @@ test("Find repaints the kept match after a row update", async ({ page: tab, app 
     await expect.poll(word).toBe("needle");
     const text = "After the live update: needle";
     await streamFrame(tab, "rows", {
-      key: `${process.env.SWARM_E2E_LIVE!}:chair`, upsert: [{ ...initial, text }], find, end_offset: 501,
+      key: `${process.env.SWARM_E2E_LIVE!}:chair`, upsert: rows([{ ...initial, text }], 0, {}, find).rows, end_offset: 501,
     });
 
     await expect(tab.getByTestId("row").filter({ hasText: text })).toBeVisible();
@@ -268,7 +268,7 @@ test("Ended Resume keeps the prior provider and account and uses the keyboard mo
 });
 
 test("only an editable queued message gets the Up hint", async ({ page: tab, app }) => {
-  const taken = { ...row("taken", "already taken"), system_kind: "queued_prompt" };
+  const taken = { ...row("taken", "already taken", "user"), queued_prompt: true };
   await mockRows(tab, [taken, row("held", "still in the queue", "queued")]);
   await open(app);
   const saved = tab.locator('[data-id="taken"]');

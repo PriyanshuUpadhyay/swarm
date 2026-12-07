@@ -38,7 +38,7 @@ async fn linked_history_pages_across_logs_without_changing_the_leaf_offsets() {
     swarm::store::set_chair_log(&connection, &leaf, &leaf_log).unwrap();
     let Json(current) = read(None).await.unwrap();
     assert_eq!(current["page"]["end_offset"], content.len());
-    assert_eq!(current["rows"][0]["kind"], "model_change");
+    assert_eq!(current["rows"][0]["body"]["kind"], "model_change");
     assert_eq!(current["rows"][0]["id"], missing["rows"][1]["id"]);
     let cursor = current["page"]["older_cursor"].as_str().unwrap();
     let Json(first_leaf_page) = read(Some(cursor.into())).await.unwrap();
@@ -53,7 +53,7 @@ async fn linked_history_pages_across_logs_without_changing_the_leaf_offsets() {
     let row = &older["rows"][0];
     assert_eq!(row["source_session"], fixture.session);
     assert_ne!(row["id"], current["rows"][1]["id"]);
-    assert!(older["body"].get(row["id"].as_str().unwrap()).is_some());
+    assert!(row["body_mode"].is_string());
     assert!(older["page"]["older_cursor"].is_null());
     assert_eq!(
         read(Some("foreign:0".into())).await.unwrap_err().0,
@@ -80,7 +80,7 @@ async fn cold_tail_shows_a_change_from_the_model_before_its_window() {
         .as_array()
         .unwrap()
         .iter()
-        .filter(|row| row["kind"] == "model_change")
+        .filter(|row| row["body"]["kind"] == "model_change")
         .map(|row| row["text"].as_str().unwrap())
         .collect();
     assert_eq!(changes, ["before → after"]);
@@ -104,7 +104,7 @@ async fn older_page_sends_only_new_and_changed_rows_in_thousand_row_history() {
         .unwrap();
     assert_eq!(older["rows"].as_array().unwrap().len(), 100);
     assert_eq!(row_texts(&older).len(), 99);
-    assert_eq!(older["rows"][99]["tool"]["state"], "finished");
+    assert_eq!(older["rows"][99]["body"]["tool"]["state"], "finished");
     assert_eq!(older["remove"], json!([orphan]));
     assert!(
         older["rows"]
@@ -113,23 +113,11 @@ async fn older_page_sends_only_new_and_changed_rows_in_thousand_row_history() {
             .iter()
             .all(|row| !first["rows"].as_array().unwrap().contains(row))
     );
-    let mut measured = older.clone();
-    measured.as_object_mut().unwrap().remove("body");
-    let mut old_response = measured.clone();
-    old_response["rows"] = json!(fixture.app.hub.lock().unwrap().row_cache[0].1.last_rows);
-    let new_bytes = measured.to_string().len();
-    let old_bytes = old_response.to_string().len();
+    let new_bytes = older.to_string().len();
+    let full = row_page(&fixture, 2000, None).await.unwrap();
+    let old_bytes = full.to_string().len();
     println!("older-page bytes {new_bytes}; old full-page bytes {old_bytes}");
     assert!(new_bytes * 5 < old_bytes);
-    let mut full = row_page(&fixture, 2000, None).await.unwrap();
-    let rows = full["body"].as_object().unwrap().len();
-    let total = full.to_string().len();
-    full.as_object_mut().unwrap().remove("body");
-    let cost = total - full.to_string().len();
-    println!(
-        "body map costs {cost} bytes for {rows} row and step entries; {} bytes per entry; full page {total} bytes",
-        cost as f64 / rows as f64
-    );
 }
 #[tokio::test]
 async fn older_page_replaces_changed_fold_and_omits_unchanged_prose() {
@@ -142,7 +130,10 @@ async fn older_page_replaces_changed_fold_and_omits_unchanged_prose() {
         .await
         .unwrap();
     assert_eq!(older["rows"].as_array().unwrap().len(), 1);
-    assert_eq!(older["rows"][0]["steps"].as_array().unwrap().len(), 4);
+    assert_eq!(
+        older["rows"][0]["body"]["steps"].as_array().unwrap().len(),
+        4
+    );
     assert!(
         older["remove"]
             .as_array()
@@ -231,7 +222,7 @@ async fn follower_cached_tail_keeps_the_prior_model_change() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|row| row["kind"] == "model_change" && row["text"] == "before → after")
+            .any(|row| row["body"]["kind"] == "model_change" && row["text"] == "before → after")
     );
 }
 
@@ -262,7 +253,7 @@ async fn append_while_paging() {
         let texts: Vec<_> = state
             .rows()
             .iter()
-            .filter(|row| row.kind == view::RowKind::User)
+            .filter(|row| row.kind() == view::RowKind::User)
             .map(|row| row.text.clone())
             .collect();
         assert_eq!(
@@ -323,8 +314,14 @@ async fn multiple_events() {
     let page = row_page(&fixture, 1, None).await.unwrap();
     assert_eq!(page["page"]["start_offset"], 0);
     assert_eq!(page["rows"].as_array().unwrap().len(), 2);
-    assert_eq!(page["rows"][0]["steps"].as_array().unwrap().len(), 100);
-    assert_eq!(page["rows"][1]["steps"].as_array().unwrap().len(), 20);
+    assert_eq!(
+        page["rows"][0]["body"]["steps"].as_array().unwrap().len(),
+        100
+    );
+    assert_eq!(
+        page["rows"][1]["body"]["steps"].as_array().unwrap().len(),
+        20
+    );
 }
 #[tokio::test]
 async fn boundary_tool() {
@@ -334,14 +331,14 @@ async fn boundary_tool() {
     let result = "{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call_output\",\"call_id\":\"boundary\",\"output\":\"done\"}}\n";
     std::fs::write(&fixture.log, old.to_owned() + result).unwrap();
     let first = row_page(&fixture, 1, None).await.unwrap();
-    assert_eq!(first["rows"][0]["kind"], "toolResult");
+    assert_eq!(first["rows"][0]["body"]["kind"], "toolResult");
     let orphan_id = first["rows"][0]["id"].clone();
     let all = row_page(&fixture, 1, first["page"]["start_offset"].as_u64())
         .await
         .unwrap();
     assert_eq!(all["rows"].as_array().unwrap().len(), 1);
-    assert_eq!(all["rows"][0]["tool"]["output"]["text"], "done");
-    assert_eq!(all["rows"][0]["tool"]["state"], "finished");
+    assert_eq!(all["rows"][0]["body"]["tool"]["output"]["text"], "done");
+    assert_eq!(all["rows"][0]["body"]["tool"]["state"], "finished");
     assert_eq!(all["remove"], json!([orphan_id]));
     let Json(output) = tool_output(
         State(fixture.app.clone()),
@@ -367,14 +364,20 @@ async fn giant_output_stays_small_and_full_output_is_exact() {
     std::fs::write(&fixture.log, format!("{call}\n{result}\n")).unwrap();
     let page = row_page(&fixture, 200, None).await.unwrap();
     assert!(page.to_string().len() < 20000);
-    assert_eq!(page["rows"][0]["tool"]["output"]["full_lines"], 100000);
-    assert_eq!(page["rows"][0]["tool"]["output"]["full_bytes"], full.len());
+    assert_eq!(
+        page["rows"][0]["body"]["tool"]["output"]["full_lines"],
+        100000
+    );
+    assert_eq!(
+        page["rows"][0]["body"]["tool"]["output"]["full_bytes"],
+        full.len()
+    );
     let Json(output) = tool_output(
         State(fixture.app.clone()),
         Query(ToolOutputQuery {
             session: fixture.session.clone(),
             agent: "chair".into(),
-            row: page["rows"][0]["tool"]["output"]["id"]
+            row: page["rows"][0]["body"]["tool"]["output"]["id"]
                 .as_str()
                 .unwrap()
                 .into(),

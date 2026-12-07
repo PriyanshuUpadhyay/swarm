@@ -291,7 +291,7 @@ fn previews_bound_wire_bytes_and_keep_full_counts() {
     assert!(serde_json::to_vec(&rows).unwrap().len() < 2500);
     let wire = serde_json::to_value(&rows).unwrap();
     assert!(wire[0].get("collapsed").is_none());
-    assert!(wire[0].get("steps").is_none());
+    assert!(wire[0]["body"].get("steps").is_none());
     for field in [
         "diffs",
         "path",
@@ -299,9 +299,9 @@ fn previews_bound_wire_bytes_and_keep_full_counts() {
         "exit_code",
         "skill_body",
     ] {
-        assert!(wire[0]["tool"].get(field).is_none(), "{field}");
+        assert!(wire[0]["body"]["tool"].get(field).is_none(), "{field}");
     }
-    assert_eq!(wire[0]["tool"]["output"]["is_truncated"], true);
+    assert_eq!(wire[0]["body"]["tool"]["output"]["is_truncated"], true);
     let small = TextPreview::new("done", 120);
     assert!(
         serde_json::to_value(small)
@@ -312,6 +312,6 @@ fn previews_bound_wire_bytes_and_keep_full_counts() {
     let plain = Row::new(RowKind::User, "hello".into(), "user".into());
     assert_eq!(
         serde_json::to_value(plain).unwrap(),
-        json!({"id":"user","kind":"user","text":"hello","order":[0,0]})
+        json!({"id":"user","body":{"kind":"user"},"turn":"none","text":"hello","order":[0,0]})
     );
 }

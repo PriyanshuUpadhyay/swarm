@@ -122,7 +122,7 @@ export type Strip = {
 /** What the rows in a chair or child transcript call. */
 export type Reader = {
   toggleLine(line: Line): void;
-  loadFull(previewId: string): Promise<void>;
+  loadFull(previewId: string, diff?: boolean): Promise<void>;
   fullText(previewId: string): Promise<string>;
   /** A pasted image's preview URL, or a local image that a reply names. */
   imageUrl(path: string): Promise<string>;

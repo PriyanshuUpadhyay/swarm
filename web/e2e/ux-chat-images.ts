@@ -1,5 +1,5 @@
 import { expect, test } from "./app";
-import { captureThemes, mockRows, mockStream, open, row, rows, streamFrame } from "./ux-helpers";
+import { captureThemes, mockRows, mockStream, open, row, rows, streamFrame, wireRow } from "./ux-helpers";
 import type { PatchInfo, Row, TextPreview } from "../src/core/api";
 
 // The served paths differ from the raw text, so a browser reparse cannot pass.
@@ -15,8 +15,8 @@ test("images paint served paths on pages, older rows, upserts and snapshot queue
   await tab.route("**/api/rows?*", route => {
     const older = new URL(route.request().url()).searchParams.has("before");
     return route.fulfill({ json: older
-      ? { ...rows([row("u0", a, "user")]), images: { u0: [b] } }
-      : { ...rows([row("u1", a, "user"), row("q2", a, "queued")], 100), images: { u1: [b, a], q2: [b] } } });
+      ? rows([{ ...row("u0", a, "user"), images: [b] }])
+      : rows([{ ...row("u1", a, "user"), images: [b, a] }, { ...row("q2", a, "queued"), images: [b] }], 100) });
   });
   let queueImages = [b];
   await tab.route("**/api/snapshot", async route => {
@@ -40,7 +40,7 @@ test("images paint served paths on pages, older rows, upserts and snapshot queue
   if (await earlier.isVisible()) await earlier.click();
   await previews("u0", [bName]);
   const key = `${process.env.SWARM_E2E_LIVE!}:chair`;
-  const send = (upsert: ReturnType<typeof row>[], images?: Record<string, string[]>) => streamFrame(tab, "rows", { key, upsert, images, end_offset: 600 });
+  const send = (upsert: ReturnType<typeof row>[], images?: Record<string, string[]>) => streamFrame(tab, "rows", { key, upsert: upsert.map(item => wireRow({ ...item, images: images?.[item.id] })), end_offset: 600 });
   await send([row("u1", a, "user")], { u1: [b] });
   await previews("u1", [bName]);
   await send([row("u1", a, "user")]);

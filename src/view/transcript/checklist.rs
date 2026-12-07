@@ -1,6 +1,6 @@
 //! Checklist and plan rows: the to-do list and the plan that an agent CLI shows.
 
-use super::{Row, RowKind, string};
+use super::{Row, RowBody, RowKind, string};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -57,7 +57,7 @@ pub fn tool_row(name: &str, input: &Value, id: String) -> Option<Row> {
                 .collect();
 
             let mut row = Row::new(RowKind::TodoList, String::new(), id);
-            row.todo = todo;
+            row.body = RowBody::TodoList { todo };
             row
         }
         _ if is_task_change(name) => Row::new(RowKind::TodoList, String::new(), id),
@@ -72,8 +72,8 @@ pub fn tool_row(name: &str, input: &Value, id: String) -> Option<Row> {
         _ => return None,
     };
 
-    if row.kind == RowKind::TodoList {
-        row.text = summary(&row.todo);
+    if row.kind() == RowKind::TodoList {
+        row.text = summary(row.todo());
     }
     Some(row)
 }

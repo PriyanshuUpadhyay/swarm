@@ -35,20 +35,20 @@ fn fence_wire_pages_and_live_append_keep_full_code_entries() {
     };
     // Get entries through row ids, including fold steps, so an unrelated map
     // value cannot satisfy the assert while the painted row has no entry.
-    fn entries(rows: &Value, display: &Value, text: &str) -> Value {
+    fn entries(rows: &Value, text: &str) -> Value {
         let mut pending = rows.as_array().unwrap().iter().collect::<Vec<_>>();
         while let Some(row) = pending.pop() {
-            if let Some(steps) = row["steps"].as_array() {
+            if let Some(steps) = row["body"]["steps"].as_array() {
                 pending.extend(steps);
             }
             if row["text"] == text {
-                return display[row["id"].as_str().unwrap()]["blocks"].clone();
+                return row["display"]["blocks"].clone();
             }
         }
         Value::Null
     }
     let page = read_page();
-    let page_codes = entries(&page["rows"], &page["display"], &markdown);
+    let page_codes = entries(&page["rows"], &markdown);
     let mut live = server.sse();
     let stream = named_event(&mut live, "hello")["stream"].clone();
     let subscription = json!({"stream":stream,"keys":[{
@@ -68,7 +68,7 @@ fn fence_wire_pages_and_live_append_keep_full_code_entries() {
         200
     );
     let cached = read_page();
-    let cached_codes = entries(&cached["rows"], &cached["display"], &markdown);
+    let cached_codes = entries(&cached["rows"], &markdown);
     // A user turn separates two equal answers, so the live row is a new row.
     let append =
         record("fence-next", "user", "next") + &record("fence-live", "assistant", &markdown);
@@ -79,7 +79,7 @@ fn fence_wire_pages_and_live_append_keep_full_code_entries() {
             break frame;
         }
     };
-    let live_codes = entries(&frame["upsert"], &frame["display"], &markdown);
+    let live_codes = entries(&frame["upsert"], &markdown);
     // Run page, cached-tail and live paths before the one whole-object assert.
     assert_eq!(
         json!({"page":page_codes,"cached":cached_codes,"live":live_codes}),

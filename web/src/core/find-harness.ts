@@ -3,7 +3,7 @@
 import { vi } from "vitest";
 import inputs from "../../../tests/serve/find_original/inputs-lines.json";
 import original from "../../../tests/serve/find_original/matches-07.json";
-import { Api, type Row, type RowPage } from "./api";
+import { Api, type Row } from "./api";
 import { App } from "./app";
 
 const reveal = inputs.find((c) => c.id === "lines-app-reveal")!;
@@ -32,7 +32,12 @@ export function stubBrowser() {
 
 export function findHarness() {
   const posts: Posted[] = [];
-  const page = (): RowPage => ({ page: { start_offset: 0, end_offset: 20 }, rows: structuredClone(reveal.rows) as unknown as Row[], usage: null, find: reveal.find as RowPage["find"] });
+  const find: Record<string, unknown> = reveal.find;
+  type Saved = { id: string; kind: string; steps?: Saved[]; tool?: unknown };
+  const wire = ({ kind, steps, tool, ...row }: Saved): object => ({
+    ...row, body: { kind, tool, steps: steps?.map(wire) }, find: find[row.id],
+  });
+  const page = () => ({ page: { start_offset: 0, end_offset: 20 }, rows: reveal.rows.map(wire), usage: null });
   const api = new Api("token", (async (url, init) => {
     const path = String(url);
     if (path.startsWith("/api/rows") && init?.method === "POST") {

@@ -407,7 +407,7 @@ pub(super) fn row_texts(page: &Value) -> Vec<String> {
         .as_array()
         .unwrap()
         .iter()
-        .filter(|row| row["kind"] == "user")
+        .filter(|row| row["body"]["kind"] == "user")
         .map(|row| row["text"].as_str().unwrap().into())
         .collect()
 }
@@ -423,7 +423,7 @@ pub(super) fn synthetic_event(number: usize, tools_only: bool) -> Value {
 pub(super) fn reference_delta(state: &mut ReaderRows, key: &str) -> Value {
     let rows = state.rows_full();
     let previous: HashMap<_, _> = state.last_rows.iter().map(|row| (&row.id, row)).collect();
-    let upsert: Vec<_> = rows
+    let mut upsert: Vec<_> = rows
         .iter()
         .filter(|row| previous.get(&row.id).is_none_or(|old| *old != *row))
         .cloned()
@@ -436,11 +436,8 @@ pub(super) fn reference_delta(state: &mut ReaderRows, key: &str) -> Value {
         .map(|row| &row.id)
         .collect();
     let usage = view::usage(&state.records.values().cloned().collect::<Vec<_>>());
-    let display = view::markdown::row_displays(&upsert);
-    let patch = view::patch_wire::row_patches(&upsert);
-    let find = view::find_wire::row_finds(&upsert);
-    let images = view::image_paths::row_images(&upsert);
-    let mut payload = json!({"key":key,"upsert":upsert,"remove":remove,"end_offset":state.end,"display":display,"patch":patch,"find":find,"images":images});
+    upsert.iter_mut().for_each(Row::paint);
+    let mut payload = json!({"key":key,"upsert":upsert,"remove":remove,"end_offset":state.end});
     if usage != state.last_usage {
         payload["usage"] = json!(usage);
     }

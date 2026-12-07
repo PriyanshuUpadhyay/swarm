@@ -16,28 +16,30 @@ pub(super) struct ToolOutputQuery {
 pub(super) fn output_locator(rows: &[Row], id: &str) -> Option<String> {
     for row in rows {
         if row.id == id {
-            return row
-                .tool
-                .as_ref()
-                .and_then(|tool| tool.output.as_ref())
-                .map(|output| output.id.clone())
-                .or_else(|| row.diff.as_ref().map(|diff| diff.id.clone()))
-                .or_else(|| {
-                    row.tool
-                        .as_ref()
-                        .and_then(|tool| tool.diffs.first())
-                        .map(|diff| diff.id.clone())
-                })
-                .or_else(|| row.shell.as_ref().map(|shell| shell.output.id.clone()))
-                .or_else(|| {
-                    row.command
-                        .as_ref()
-                        .and_then(|command| command.output.as_ref())
-                        .map(|output| output.id.clone())
-                })
-                .or_else(|| row.output.as_ref().map(|output| output.id.clone()));
+            use view::RowBody;
+            let preview = match &row.body {
+                RowBody::ToolUse {
+                    tool: Some(tool), ..
+                } => tool
+                    .output
+                    .as_ref()
+                    .map(|output| &output.id)
+                    .or_else(|| tool.diffs.first().map(|diff| &diff.id)),
+                RowBody::Diff { diff } => diff.as_ref().map(|diff| &diff.id),
+                RowBody::Shell { shell } => shell.as_ref().map(|shell| &shell.output.id),
+                RowBody::System {
+                    command, output, ..
+                } => command
+                    .as_ref()
+                    .and_then(|command| command.output.as_ref())
+                    .or(output.as_ref())
+                    .map(|output| &output.id),
+                RowBody::ToolResult { output, .. } => output.as_ref().map(|output| &output.id),
+                _ => None,
+            };
+            return preview.cloned();
         }
-        if let Some(id) = output_locator(&row.steps, id) {
+        if let Some(id) = output_locator(row.steps(), id) {
             return Some(id);
         }
     }

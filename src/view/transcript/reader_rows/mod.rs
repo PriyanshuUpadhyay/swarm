@@ -6,7 +6,7 @@
     clippy::expect_used
 )]
 
-use super::{self as view, Record, Row};
+use super::{self as view, Record, Row, RowBody, TurnMark};
 use joins::{JoinIndex, Kind};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use view::event::{Event, NormalizedEvent};
@@ -200,21 +200,20 @@ impl ReaderRows {
         let mut row = view::row(&self.records[&position]);
         if let Some(row) = &mut row {
             if self.is_codex
-                && (row.kind == view::RowKind::User
-                    || row.system_kind.as_deref() == Some("swarm_ring"))
+                && (row.kind() == view::RowKind::User || row.system_kind() == Some("swarm_ring"))
             {
-                if row.kind == view::RowKind::User && !self.context.0 {
-                    row.arrives_mid_turn = true;
+                if row.kind() == view::RowKind::User && !self.context.0 {
+                    row.turn = TurnMark::MidTurn;
                 }
                 self.context.0 = false;
             }
-            if row.system_kind.as_deref() == Some("swarm_ring") && !self.context.1 {
-                row.starts_turn = true;
+            if row.system_kind() == Some("swarm_ring") && !self.context.1 {
+                row.turn = TurnMark::Starts;
             }
             if row.opens_turn() {
                 self.context.1 = true;
             }
-            if row.ends_turn {
+            if row.ends_turn() {
                 self.context.1 = false;
             }
             row.collapsed = view::is_collapsed(row);
@@ -256,7 +255,7 @@ impl ReaderRows {
         // A checklist hides the older ones and replays task changes over every record, and a
         // task's id arrives with its call's result, so each of them needs a full build to make the
         // live rows equal to the stored rows.
-        let is_todo_list = |row: &Row| row.kind == view::RowKind::TodoList;
+        let is_todo_list = |row: &Row| row.kind() == view::RowKind::TodoList;
         if row.as_ref().is_some_and(is_todo_list)
             || target
                 .and_then(|key| view::row(&self.records[&key]))
@@ -283,12 +282,12 @@ impl ReaderRows {
             return;
         };
         let step = crate::view::is_step(&row)
-            || (matches!(kind, Event::ToolCall(_)) && !row.kind.is_checklist());
+            || (matches!(kind, Event::ToolCall(_)) && !row.kind().is_checklist());
         let prose = matches!(
-            row.kind,
+            row.kind(),
             view::RowKind::User | view::RowKind::Assistant | view::RowKind::Thought
         )
-        .then(|| (row.kind, row.id.clone()));
+        .then(|| (row.kind(), row.id.clone()));
         let merges = prose.is_some() && self.last_prose == prose;
         let new_chunk = self.chunks.is_empty()
             || (!merges

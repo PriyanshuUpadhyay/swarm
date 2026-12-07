@@ -1,3 +1,4 @@
+use swarm::view::transcript::TurnMark;
 // Tests for turns and folds.
 
 use super::*;
@@ -70,7 +71,7 @@ fn peer_message_starts_turn() {
         ),
     ]);
     let message = rows.last().unwrap();
-    assert_eq!(message.kind, RowKind::Notice);
+    assert_eq!(message.kind(), RowKind::Notice);
     assert_eq!(message.text, "Review the parser");
     assert!(!message.collapsed);
     assert!(transcript::is_active(&rows));
@@ -94,7 +95,7 @@ fn chair_turn() {
     let question = Row::new(RowKind::User, "hi".into(), "question".into());
     let answer = Row::new(RowKind::Assistant, "hello".into(), "answer".into());
     let mut ended = Row::new(RowKind::Result, "completed".into(), "ended".into());
-    ended.ends_turn = true;
+    ended.turn = TurnMark::Ends;
     assert!(!transcript::is_active(&[]));
     assert!(transcript::is_active(&[question.clone(), answer.clone()]));
     assert!(!transcript::is_active(&[
@@ -114,7 +115,7 @@ fn ring_rows() {
     let idle = build(vec![system("swarm_ring", RING, "ring-1", "")]);
     assert_eq!(kinds(&idle), [RowKind::System]);
     assert_eq!(idle[0].id, "ring-1:ring");
-    assert!(idle[0].starts_turn);
+    assert!(idle[0].starts_turn());
     assert!(!idle[0].collapsed);
     let rows = build(vec![
         user("Run the council", "prompt"),
@@ -123,7 +124,7 @@ fn ring_rows() {
         system("swarm_ring", RING, "ring-3", ""),
     ]);
     assert_eq!(
-        rows.iter().map(|row| row.starts_turn).collect::<Vec<_>>(),
+        rows.iter().map(|row| row.starts_turn()).collect::<Vec<_>>(),
         [false, false, false, true]
     );
     assert!(transcript::is_active(&rows));
@@ -145,8 +146,8 @@ fn window_starts_mid_turn() {
         let rows = ReaderRows::from_records(records(tail, codex), true, codex).unfolded_rows();
         assert_eq!(
             rows.iter()
-                .filter(|row| row.system_kind.as_deref() == Some("swarm_ring"))
-                .map(|row| row.starts_turn)
+                .filter(|row| row.system_kind() == Some("swarm_ring"))
+                .map(|row| row.starts_turn())
                 .collect::<Vec<_>>(),
             [false, true]
         );
@@ -163,7 +164,7 @@ fn window_starts_mid_turn() {
         false,
     )
     .unfolded_rows();
-    assert!(idle[0].starts_turn);
+    assert!(idle[0].starts_turn());
 }
 #[test]
 fn codex_log_without_turn_starts() {
@@ -179,10 +180,10 @@ fn codex_log_without_turn_starts() {
     let rows = ReaderRows::from_records(records(events, true), false, true).unfolded_rows();
     assert!(
         rows.iter()
-            .filter(|row| row.kind == RowKind::User)
-            .all(|row| !row.arrives_mid_turn)
+            .filter(|row| row.kind() == RowKind::User)
+            .all(|row| !row.arrives_mid_turn())
     );
-    assert!(!rows.last().unwrap().starts_turn);
+    assert!(!rows.last().unwrap().starts_turn());
 }
 #[test]
 fn failure_from_output_only_in_codex() {
@@ -266,7 +267,7 @@ fn claude_groups_reads_and_searches_with_their_thinking() {
         [RowKind::Fold, RowKind::ToolUse, RowKind::Assistant]
     );
     assert_eq!(
-        kinds(&rows[0].steps),
+        kinds(rows[0].steps()),
         [RowKind::ToolUse, RowKind::Thought, RowKind::ToolUse]
     );
     assert_eq!(rows[0].text, "Searching for 1 pattern, reading 1 file");
@@ -284,7 +285,7 @@ fn codex_groups_only_its_exploring_commands() {
         .collect();
     assert_eq!(kinds(&rows), [RowKind::Fold, RowKind::ToolUse]);
     assert_eq!(rows[0].text, "Explored");
-    assert_eq!(rows[0].steps.len(), 1);
+    assert_eq!(rows[0].steps().len(), 1);
 }
 #[test]
 fn pi_never_groups_tool_calls() {
@@ -294,7 +295,7 @@ fn pi_never_groups_tool_calls() {
         r#"{"type":"message","id":"a2","parentId":"a1","timestamp":"t","message":{"role":"assistant","content":[{"type":"toolCall","id":"t2","name":"read","arguments":{"path":"b.rs"}}]}}"#,
     ];
     let rows = folded("pi", &LINES);
-    assert!(rows.iter().all(|row| row.kind != RowKind::Fold));
+    assert!(rows.iter().all(|row| row.kind() != RowKind::Fold));
     assert_eq!(
         kinds(&rows),
         [RowKind::ToolUse, RowKind::Thought, RowKind::ToolUse]
@@ -346,8 +347,8 @@ fn fold_is_lossless() {
         chunk("agent_thought_chunk", "plan", "thought"),
         system("injected", "reminder", "hidden", ""),
     ]);
-    makers[4].starts_turn = false;
-    makers[5].starts_turn = true;
+    makers[4].turn = TurnMark::None;
+    makers[5].turn = TurnMark::Starts;
     for length in 0..=6 {
         for mut number in 0..8usize.pow(length) {
             let mut rows = Vec::new();
@@ -361,17 +362,17 @@ fn fold_is_lossless() {
             let flat = folded
                 .iter()
                 .flat_map(|row| {
-                    if row.kind == RowKind::Fold {
-                        row.steps.clone()
+                    if row.kind() == RowKind::Fold {
+                        row.steps().to_vec()
                     } else {
                         vec![row.clone()]
                     }
                 })
                 .collect::<Vec<_>>();
             assert_eq!(flat, rows);
-            for row in folded.iter().filter(|row| row.kind == RowKind::Fold) {
-                assert!(row.steps.iter().filter(|row| !row.collapsed).count() >= 2);
-                assert!(row.steps.iter().any(|row| row.tool.is_some()));
+            for row in folded.iter().filter(|row| row.kind() == RowKind::Fold) {
+                assert!(row.steps().iter().filter(|row| !row.collapsed).count() >= 2);
+                assert!(row.steps().iter().any(|row| row.tool().is_some()));
             }
         }
     }

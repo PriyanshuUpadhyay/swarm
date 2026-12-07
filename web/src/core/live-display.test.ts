@@ -200,16 +200,17 @@ describe("S8c queue wire", () => {
       const app = { draft: {}, chats: new Map(), composing: { chair: () => ({ queue: items }) }, inputs: new Map(), reading: {}, visible: [] };
       const reader = new AppReader(app as unknown as App);
       const chat = reader.newChat("s");
-      const first = { rows: chat.queue, bodies: chat.queue.map(paintedBody) };
+      const queue = () => ({ rows: chat.queue.map(({ id, kind, text, detail, order }) => ({ id, kind, text, detail, order })), bodies: chat.queue.map(paintedBody) });
+      const first = queue();
       const stream = new AppStream(app as unknown as App);
       items = frozenQueue.wire.map(q => ({ ...q, detail: `Served ${q.detail}`, body: "tree" })) as typeof items;
       stream.applySnapshot({ version: 2, sessions: [], agents: {} } as Snapshot);
-      const refreshed = { rows: chat.queue, bodies: chat.queue.map(paintedBody) };
+      const refreshed = queue();
       // These snapshots keep ids, text, labels and images; only body changes.
       const modeOnly = ["plain", null, undefined, "future"].map((body, i) => {
         items = items.map(q => ({ ...q, body }));
         stream.applySnapshot({ version: 3 + i, sessions: [], agents: {} } as Snapshot);
-        return { rows: chat.queue, bodies: chat.queue.map(paintedBody) };
+        return queue();
       });
       items = [];
       stream.applySnapshot({ version: 7, sessions: [], agents: {} } as Snapshot);

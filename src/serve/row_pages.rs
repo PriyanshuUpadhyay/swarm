@@ -230,7 +230,7 @@ async fn load_segment(
         .any(|(source, _)| source == &segment.session);
     let model = |state: &ReaderRows| needs_model.then(|| state.first_model()).flatten();
 
-    let cached_page = if !before {
+    let recovery = {
         let hub = app.hub.lock().unwrap();
         let cached = hub
             .followers
@@ -242,32 +242,16 @@ async fn load_segment(
                     .find(|(cached, _)| cached == &key)
                     .map(|(_, state)| state)
             });
-        cached.and_then(|state| {
-            state
-                .cached_tail(start, end)
-                .map(|page| (page, model(state)))
-        })
-    } else {
-        None
-    };
-    if let Some(page) = cached_page {
-        return Ok(page);
-    }
-
-    let recovery = if before {
-        let hub = app.hub.lock().unwrap();
-        hub.followers
-            .get(&key)
-            .and_then(|follower| follower.rows.as_ref())
-            .or_else(|| {
-                hub.row_cache
-                    .iter()
-                    .find(|(cached, _)| cached == &key)
-                    .map(|(_, state)| state)
-            })
-            .and_then(|state| state.recovery_range())
-    } else {
-        None
+        if before {
+            cached.and_then(ReaderRows::recovery_range)
+        } else {
+            if let Some(state) = cached
+                && let Some(page) = state.cached_tail(start, end)
+            {
+                return Ok((page, model(state)));
+            }
+            None
+        }
     };
     let recovery = if let Some((start, end)) = recovery {
         Some(read_row_window(log, start, end, false).await?)
@@ -320,7 +304,7 @@ async fn render_row_page(
 
     tokio::task::spawn_blocking(move || {
         let (start, end) = if historical {
-            page.rows.retain(|row| row.kind != RowKind::Queued);
+            page.rows.retain(|row| row.kind() != RowKind::Queued);
             for row in &mut page.rows {
                 row.scope_to(&segment.session);
             }
@@ -349,21 +333,12 @@ async fn render_row_page(
             }
         }
 
-        let display = view::markdown::row_displays(&page.rows);
-        let body = view::markdown::row_bodies(&page.rows, &display);
-        let patch = view::patch_wire::row_patches(&page.rows);
-        let find = view::find_wire::row_finds(&page.rows);
-        let images = view::image_paths::row_images(&page.rows);
+        page.rows.iter_mut().for_each(Row::paint);
         Json(json!({
             "page": {"start_offset": start, "end_offset": end, "older_cursor": segment.older_cursor},
             "rows": page.rows,
             "usage": page.usage,
             "remove": page.remove,
-            "display": display,
-            "body": body,
-            "patch": patch,
-            "find": find,
-            "images": images,
         }))
     })
     .await

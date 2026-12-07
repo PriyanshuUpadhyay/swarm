@@ -71,18 +71,18 @@ impl ReaderRows {
     }
     pub fn remember_shown(&mut self, rows: &[Row]) {
         for row in rows {
-            if row.kind != view::RowKind::Fold {
+            if row.kind() != view::RowKind::Fold {
                 self.shown.insert(row.id.clone());
-            } else if row.default_open {
+            } else if row.default_open() {
                 self.shown
-                    .extend(row.steps.iter().map(|row| row.id.clone()));
+                    .extend(row.steps().iter().map(|row| row.id.clone()));
             }
         }
     }
     pub fn prepare(&mut self, rows: Vec<Row>) {
         self.clear_row = rows
             .iter()
-            .find(|row| row.kind == view::RowKind::Divider)
+            .find(|row| row.kind() == view::RowKind::Divider)
             .cloned();
         self.chunks.clear();
         self.record_chunks.clear();
@@ -95,24 +95,24 @@ impl ReaderRows {
         }
         self.last_queued = rows
             .iter()
-            .filter(|row| row.kind == view::RowKind::Queued)
+            .filter(|row| row.kind() == view::RowKind::Queued)
             .cloned()
             .collect();
         for row in rows
             .into_iter()
-            .filter(|row| row.kind != view::RowKind::Queued)
+            .filter(|row| row.kind() != view::RowKind::Queued)
         {
             let step = crate::view::is_step(&row);
             let can_append = step
-                && row.kind != view::RowKind::Fold
+                && row.kind() != view::RowKind::Fold
                 && self.chunks.last_key_value().is_some_and(|(_, chunk)| {
                     chunk.rows.iter().all(crate::view::is_step)
                         && chunk
                             .rows
                             .iter()
                             .map(|row| {
-                                if row.kind == view::RowKind::Fold {
-                                    row.steps.len()
+                                if row.kind() == view::RowKind::Fold {
+                                    row.steps().len()
                                 } else {
                                     1
                                 }
@@ -178,14 +178,14 @@ impl ReaderRows {
             if chunk
                 .rows
                 .iter()
-                .all(|row| row.kind == view::RowKind::Fold || crate::view::is_step(row))
+                .all(|row| row.kind() == view::RowKind::Fold || crate::view::is_step(row))
             {
                 chunk
                     .rows
                     .iter()
                     .map(|row| {
-                        if row.kind == view::RowKind::Fold {
-                            row.steps.len()
+                        if row.kind() == view::RowKind::Fold {
+                            row.steps().len()
                         } else {
                             1
                         }
@@ -202,10 +202,10 @@ impl ReaderRows {
             .find_map(view::row)
             .and_then(|row| {
                 matches!(
-                    row.kind,
+                    row.kind(),
                     view::RowKind::User | view::RowKind::Assistant | view::RowKind::Thought
                 )
-                .then_some((row.kind, row.id))
+                .then_some((row.kind(), row.id))
             });
         self.initialized = true;
         self.rebuild = false;
@@ -230,7 +230,7 @@ impl ReaderRows {
                 };
                 for row in &chunk.rows {
                     self.shown.remove(&row.id);
-                    for step in &row.steps {
+                    for step in row.steps() {
                         self.shown.remove(&step.id);
                     }
                 }

@@ -1,7 +1,7 @@
-import { hasLinkedHistory, sleep, snapshotReceivedAt, type Display, type Row, type RowFrame, type Snapshot, type SubscribeKey } from "./api";
+import { decodeRow, hasLinkedHistory, sleep, snapshotReceivedAt, type Display, type Row, type WireRowFrame, type Snapshot, type SubscribeKey } from "./api";
 import type { Usage } from "./composer";
 import { readSse, type SseEvent } from "./sse";
-import { bodyModeOf, displayOf, imagesOf, mergeRows, noteBody, noteDisplay, noteFind, noteImages, notePatch, units } from "./transcript";
+import { mergeRows, units } from "./transcript";
 import { MAX_KEYS, type Chat, paneId } from "./app-types";
 import type { App } from "./app";
 
@@ -50,25 +50,19 @@ export class AppStream {
         kind: "queued",
         text: q.text,
         detail: q.detail,
-        order: [Number.MAX_SAFE_INTEGER, i],
+        order: [Number.MAX_SAFE_INTEGER, i], display: q.display, body_mode: q.body, images: q.images,
       }));
       const previous = chat.queue;
       // A shorter queue can shift messages into the positions of ones that left.
       const growsOrStays = queue.length >= previous.length;
       queue.forEach((row, i) => {
         const old = previous[i];
-        const item = items[i];
         if (growsOrStays && old && old.id === row.id && old.text === row.text && old.detail === row.detail
-          && JSON.stringify(item.images ?? []) === JSON.stringify(imagesOf(old))
-          && JSON.stringify(item.display ?? null) === JSON.stringify(displayOf(old) ?? null)
-          && (item.body ?? null) === bodyModeOf(old)) {
+          && JSON.stringify(row.images ?? []) === JSON.stringify(old.images ?? [])
+          && JSON.stringify(row.display ?? null) === JSON.stringify(old.display ?? null)
+          && (row.body_mode ?? null) === (old.body_mode ?? null)) {
           queue[i] = old;
-          return;
         }
-
-        noteImages([row], { [row.id]: item.images ?? [] });
-        noteBody([row], { [row.id]: item.body ?? null });
-        if (item.display !== undefined) noteDisplay([row], item.display === null ? {} : { [row.id]: item.display });
       });
 
       if (queue.length === previous.length && queue.every((row, i) => row === previous[i])) continue;
@@ -136,7 +130,8 @@ export class AppStream {
         if (data.version !== this.app.draft.snapshot?.version) void this.app.navigation.refreshSnapshot();
         break;
       case "rows": {
-        const frame = data as unknown as RowFrame;
+        const wire = data as unknown as WireRowFrame;
+        const frame = { ...wire, upsert: wire.upsert?.map(decodeRow) };
         if (typeof frame.key === "string" && Number.isSafeInteger(frame.end_offset)) this.app.draft.lastStreamUpdate = Date.now();
         const slot = this.app.pending.get(frame.key);
         if (slot) slot.push(frame);
@@ -248,11 +243,11 @@ export class AppStream {
           this.applyLive(f.live);
           continue;
         }
-        noteDisplay(f.upsert ?? [], f.display);
-        noteBody(f.upsert ?? [], f.body);
-        notePatch(f.upsert ?? [], f.patch);
-        noteFind(f.upsert ?? [], f.find);
-        noteImages(f.upsert ?? [], f.images);
+
+
+
+
+
         chat.rows = mergeRows(chat.rows, f.upsert, f.remove);
         chat.end = Math.max(chat.end, Number(f.end_offset));
         // Absent usage leaves the shown value; null clears it.

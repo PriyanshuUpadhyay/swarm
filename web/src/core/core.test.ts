@@ -9,28 +9,29 @@ import { SseParser } from "./sse";
 import { FoldChoices, lines, mergeRows, promptIndex, wordAt } from "./transcript";
 
 // A row as the server sends it; `order` is [source offset, event ordinal].
-const row = (id: string, offset: number, extra: Partial<Row> = {}): Row => ({ id, kind: "assistant", text: id, order: [offset, 0], ...extra });
+const row = (id: string, offset: number, kind: "assistant" | "user" | "queued" | "toolResult" = "assistant"): Row =>
+  kind === "user" || kind === "toolResult" ? { id, kind, text: id, order: [offset, 0] } : { id, kind, text: id, order: [offset, 0] };
 const tool = (id: string, offset: number, state: "finished" | "failed" = "finished"): Row =>
-  row(id, offset, { kind: "toolUse", tool: { name: "Bash", input: {}, state, header_title: id } });
+  ({ id, text: id, order: [offset, 0], kind: "toolUse", tool: { name: "Bash", input: {}, state, header_title: id } });
 const ids = (rows: { id: string }[]) => rows.map((r) => r.id);
 
 describe("row merge", () => {
   it("replaces a known row in place, appends a newer one, and puts an older one by order", () => {
     const first = [row("question", 10), row("answer", 20)];
-    const merged = mergeRows(first, [row("answer", 20, { text: "longer answer" }), row("follow-up", 30), row("preamble", 5)]);
+    const merged = mergeRows(first, [{ ...row("answer", 20), text: "longer answer" }, row("follow-up", 30), row("preamble", 5)]);
     expect(ids(merged)).toEqual(["preamble", "question", "answer", "follow-up"]);
     expect(merged[2].text).toBe("longer answer");
     expect(merged[1]).toBe(first[0]);
   });
 
   it("places by offset, then by event ordinal, and keeps queued rows last", () => {
-    const merged = mergeRows([row("queued-prompt", 1, { kind: "queued" })], [row("second-event", 40, { order: [40, 1] }), row("first-event", 40)]);
+    const merged = mergeRows([row("queued-prompt", 1, "queued")], [{ ...row("second-event", 40), order: [40, 1] }, row("first-event", 40)]);
     expect(ids(merged)).toEqual(["first-event", "second-event", "queued-prompt"]);
   });
 
   it("removes rows by id, and keeps a row that the same frame upserts again", () => {
-    const orphanResult = row("orphan-result", 50, { kind: "toolResult" });
-    const merged = mergeRows([orphanResult, row("answer", 60)], [tool("joined-call", 40), row("answer", 60, { text: "same id" })], ["orphan-result", "answer"]);
+    const orphanResult = row("orphan-result", 50, "toolResult");
+    const merged = mergeRows([orphanResult, row("answer", 60)], [tool("joined-call", 40), { ...row("answer", 60), text: "same id" }], ["orphan-result", "answer"]);
     expect(ids(merged)).toEqual(["joined-call", "answer"]);
     expect(merged[1].text).toBe("same id");
   });
@@ -256,7 +257,7 @@ describe("openBlocked", () => {
 
 describe("promptIndex", () => {
   it("finds the owner's prompt before or after a line, and -1 past the ends", () => {
-    const ls = lines([row("u1", 1, { kind: "user" }), row("a1", 2), row("a2", 3), row("u2", 4, { kind: "user" }), row("a3", 5)], { folds: new FoldChoices(), opened: new Map() });
+    const ls = lines([row("u1", 1, "user"), row("a1", 2), row("a2", 3), row("u2", 4, "user"), row("a3", 5)], { folds: new FoldChoices(), opened: new Map() });
     expect(promptIndex(ls, 2, -1)).toBe(0);
     expect(promptIndex(ls, 0, 1)).toBe(3);
     expect(promptIndex(ls, 3, 1)).toBe(-1);

@@ -19,7 +19,7 @@ fn snapshot(cli: &str, lines: &[Value]) -> swarm::view::transcript::source::Snap
 
 fn all_rows(rows: &[Row]) -> Vec<&Row> {
     rows.iter()
-        .flat_map(|row| std::iter::once(row).chain(all_rows(&row.steps)))
+        .flat_map(|row| std::iter::once(row).chain(all_rows(row.steps())))
         .collect()
 }
 
@@ -38,7 +38,7 @@ fn every_named_record_has_an_end_and_each_row_or_part_replays() {
         let visible: Vec<_> = all
             .iter()
             .copied()
-            .filter(|row| !row.collapsed && row.kind != RowKind::Fold)
+            .filter(|row| !row.collapsed && row.kind() != RowKind::Fold)
             .collect();
 
         let events: Vec<Value> = snapshot
@@ -89,8 +89,7 @@ fn every_named_record_has_an_end_and_each_row_or_part_replays() {
 
         if matches!(end, End::Row | End::Part(_) | End::Hidden) {
             assert!(
-                !all.iter()
-                    .any(|row| row.system_kind.as_deref() == Some("unmapped")),
+                !all.iter().any(|row| row.system_kind() == Some("unmapped")),
                 "{cli}/{kind} is counted as unmapped"
             );
         }

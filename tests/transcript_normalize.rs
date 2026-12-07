@@ -34,7 +34,7 @@ fn claude_shows_one_change_after_the_initial_and_repeated_model_facts() {
         .as_array()
         .unwrap()
         .iter()
-        .filter(|row| row["kind"] == "model_change")
+        .filter(|row| row["body"]["kind"] == "model_change")
         .collect();
 
     assert_eq!(changes.len(), 1);
@@ -54,7 +54,7 @@ fn empty_claude_thinking_keeps_a_thought_row() {
         result["lines"][0]["events"][0]["type"],
         "agent_thought_chunk"
     );
-    assert_eq!(result["rows"][0]["kind"], "thought");
+    assert_eq!(result["rows"][0]["body"]["kind"], "thought");
     assert_eq!(result["rows"][0]["text"], "");
 }
 
@@ -74,7 +74,7 @@ fn codex_reasoning_without_a_summary_keeps_a_thought_row() {
             result["lines"][0]["events"][0]["type"],
             "agent_thought_chunk"
         );
-        assert_eq!(result["rows"][0]["kind"], "thought");
+        assert_eq!(result["rows"][0]["body"]["kind"], "thought");
         assert_eq!(result["rows"][0]["text"], "");
     }
 }
@@ -114,8 +114,8 @@ fn codex_review_mode_keeps_visible_system_rows() {
         .iter()
         .zip(["Entered review mode: current changes", "Exited review mode"])
     {
-        assert_eq!(row["kind"], "system");
-        assert_eq!(row["system_kind"], "review_mode");
+        assert_eq!(row["body"]["kind"], "system");
+        assert_eq!(row["body"]["system_kind"], "review_mode");
         assert_eq!(row["text"], text);
         assert_ne!(row["collapsed"], true);
     }
@@ -133,7 +133,7 @@ fn pi_bookkeeping_is_ignored_instead_of_unmapped() {
         let result = snapshot(NativeFormat::Pi, &[json!({"type":kind,"id":"s1"})]);
         assert_eq!(result["lines"][0]["events"][0]["type"], "ignored");
         assert_eq!(result["lines"][0]["events"][0]["kind"], kind);
-        assert_eq!(result["rows"][0]["system_kind"], "record");
+        assert_eq!(result["rows"][0]["body"]["system_kind"], "record");
     }
 }
 
@@ -159,7 +159,12 @@ fn pi_owner_questions_plans_and_process_notices_get_readable_rows() {
         .as_array()
         .unwrap()
         .iter()
-        .map(|row| (row["kind"].as_str().unwrap(), row["text"].as_str().unwrap()))
+        .map(|row| {
+            (
+                row["body"]["kind"].as_str().unwrap(),
+                row["text"].as_str().unwrap(),
+            )
+        })
         .collect();
     assert_eq!(
         rows,
@@ -188,10 +193,10 @@ fn claude_task_result_links_later_updates_to_the_created_task() {
         .unwrap()
         .iter()
         .rev()
-        .find(|row| row["kind"] == "todoList")
+        .find(|row| row["body"]["kind"] == "todoList")
         .unwrap();
-    assert_eq!(latest["todo"][0]["text"], "Write tests");
-    assert_eq!(latest["todo"][0]["status"], "completed");
+    assert_eq!(latest["body"]["todo"][0]["text"], "Write tests");
+    assert_eq!(latest["body"]["todo"][0]["status"], "completed");
 }
 
 #[test]
@@ -203,7 +208,7 @@ fn codex_completed_plan_becomes_a_proposed_plan_row() {
         })],
     );
     assert_eq!(result["lines"][0]["events"][0]["type"], "proposed_plan");
-    assert_eq!(result["rows"][0]["kind"], "proposedPlan");
+    assert_eq!(result["rows"][0]["body"]["kind"], "proposedPlan");
     assert_eq!(result["rows"][0]["text"], "# Plan\n\n1. Add the row");
 }
 

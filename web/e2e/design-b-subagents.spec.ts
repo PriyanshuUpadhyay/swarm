@@ -84,8 +84,8 @@ test("a child message stays expanded after its log refreshes and the row remount
     const agent = new URL(route.request().url()).searchParams.get("agent");
     if (agent !== "chair~sub~child-cut") return route.fulfill({ json: rows([batch]) });
     const message = row("u100", messageText, "user");
-    const messages = [...previous, message];
-    if (++polls > 1) messages.push({ ...row("r101", "Done", "result"), ends_turn: true });
+    const messages: Row[] = [...previous, message];
+    if (++polls > 1) messages.push({ ...row("r101", "Done", "result"), turn: "ends" });
     return route.fulfill({ json: rows(messages) });
   });
 

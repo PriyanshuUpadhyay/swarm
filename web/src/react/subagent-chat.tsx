@@ -111,7 +111,7 @@ export function SubagentOverlay({ app }: { app: App }) {
     // whose last row ends the turn no longer grows. `load` never rejects: `loadTail` catches.
     const timer = setInterval(() => {
       if (child.state === "ready") failed = 0;
-      if (failed < MAX_FAILED_READS && !child.rows.at(-1)?.ends_turn && child.rows.length <= TAIL) void load();
+      if (failed < MAX_FAILED_READS && child.rows.at(-1)?.turn !== "ends" && child.rows.length <= TAIL) void load();
     }, REFRESH_MS);
 
     return () => {

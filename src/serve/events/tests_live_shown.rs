@@ -128,7 +128,7 @@ async fn landed_text_hides_after_its_rows_frame() {
             name == "rows"
                 && frame["upsert"].as_array().is_some_and(|rows| {
                     rows.iter()
-                        .any(|row| row["kind"] == "assistant" && row["text"] == TEXT)
+                        .any(|row| row["body"]["kind"] == "assistant" && row["text"] == TEXT)
                 })
         })
         .unwrap();

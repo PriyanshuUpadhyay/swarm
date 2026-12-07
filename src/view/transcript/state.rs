@@ -130,14 +130,14 @@ pub fn clear_boundary(records: &[Record], rows: &mut Vec<Row>, at_log_start: boo
     }
     let first_prose = rows
         .iter()
-        .position(|row| matches!(row.kind, RowKind::User | RowKind::Assistant))
+        .position(|row| matches!(row.kind(), RowKind::User | RowKind::Assistant))
         .unwrap_or(rows.len());
     let mut index = 0;
     rows.retain(|row| {
         let before = index < first_prose;
         index += 1;
         !(before
-            && row.kind == RowKind::System
+            && row.kind() == RowKind::System
             && (row.text.contains("<command-name>/clear</command-name>")
                 || row.text.trim().starts_with("<local-command-caveat>")
                 || row.text.trim() == "<local-command-stdout></local-command-stdout>"))

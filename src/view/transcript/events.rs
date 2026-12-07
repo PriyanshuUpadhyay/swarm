@@ -10,9 +10,10 @@ use super::super::tool;
 use super::checklist;
 use super::event::{Event, ToolCall};
 use super::{
-    RECORD, Record, Row, RowKind, SUBAGENT_TOOL, TextPreview, UNMAPPED, chip, key, peer_text,
-    shell_row, shell_run, tagged, task_summary,
+    Record, Row, RowKind, SUBAGENT_TOOL, TextPreview, chip, key, peer_text, shell_row, shell_run,
+    tagged, task_summary,
 };
+use super::{RowBody, SystemKind, TurnMark};
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -147,7 +148,7 @@ pub fn row(record: &Record) -> Option<Row> {
                 format!("Subagent · {agent_path}"),
                 key(record, "subagent"),
             );
-            row.subagent = Some(SubagentRun {
+            let subagent = Some(SubagentRun {
                 call_id: agent_thread_id.clone(),
                 other_call_ids: Vec::new(),
                 children: Vec::new(),
@@ -156,6 +157,7 @@ pub fn row(record: &Record) -> Option<Row> {
                 state: tool::subagent_state(kind, ToolState::Waiting),
                 result: None,
             });
+            row.body = RowBody::Subagent { subagent };
             row
         }
         Event::UserMessageChunk { text } => {
@@ -175,7 +177,6 @@ pub fn row(record: &Record) -> Option<Row> {
                 name,
                 input,
                 tool_call_id,
-                status,
                 ..
             } = call;
             let id = format!("{tool_call_id}:call");
@@ -201,24 +202,23 @@ pub fn row(record: &Record) -> Option<Row> {
                 };
                 let mut row = Row::new(RowKind::ToolUse, text, id);
                 row.detail = Some(input.to_string());
-                row.tool_status = Some(status.clone());
                 row
             }
         }
-        Event::ToolCallUpdate(update) => {
-            let mut row = Row::new(
-                RowKind::ToolResult,
-                update.content.clone(),
-                format!("{}:result", update.tool_call_id),
-            );
-            row.output = record.text_preview.clone();
-            row.tool_status = Some(update.status.clone());
-            row
-        }
+        Event::ToolCallUpdate(update) => Row::new(
+            RowBody::ToolResult {
+                output: record.text_preview.clone(),
+                status: update.status.clone(),
+            },
+            update.content.clone(),
+            format!("{}:result", update.tool_call_id),
+        ),
         Event::ToolDiff(diff) => {
             let preview = record.diff_preview.clone()?;
             let mut row = Row::new(
-                RowKind::Diff,
+                RowBody::Diff {
+                    diff: Some(preview.clone()),
+                },
                 format!(
                     "{} · +{} −{}",
                     tool::basename(&preview.path),
@@ -228,7 +228,6 @@ pub fn row(record: &Record) -> Option<Row> {
                 format!("{}:diff", diff.tool_call_id),
             );
             row.detail = Some(preview.path.clone());
-            row.diff = Some(preview);
             row
         }
         Event::Elicitation {
@@ -280,7 +279,7 @@ pub fn row(record: &Record) -> Option<Row> {
             duration_ms,
         } => {
             let mut row = Row::new(RowKind::Result, reason.clone(), key(record, "result"));
-            row.ends_turn = true;
+            row.turn = TurnMark::Ends;
             row.detail = duration_ms.map(|duration| tool::duration_label(duration as f64 / 1000.0));
             row
         }
@@ -314,15 +313,15 @@ pub fn row(record: &Record) -> Option<Row> {
                 text,
                 format!("record-{}", record.source_id),
             );
-            row.system_kind = Some(
-                if matches!(event, Event::Unknown { .. }) {
-                    UNMAPPED
+            row.body = RowBody::System {
+                system_kind: Some(if matches!(event, Event::Unknown { .. }) {
+                    SystemKind::Unmapped
                 } else {
-                    RECORD
-                }
-                .into(),
-            );
-            row.output = record.text_preview.clone();
+                    SystemKind::Record
+                }),
+                output: record.text_preview.clone(),
+                command: None,
+            };
             row
         }
     };
@@ -339,20 +338,28 @@ fn join_lines<'a>(lines: impl Iterator<Item = &'a str>) -> String {
 fn system_row(record: &Record, kind: &str, text: &str) -> Option<Row> {
     Some(match kind {
         "queued_prompt" => {
-            let mut row = Row::new(RowKind::User, text.into(), key(record, "queued"));
-            row.system_kind = Some(kind.into());
-            row.arrives_mid_turn = true;
+            let mut row = Row::new(
+                RowBody::User {
+                    queued_prompt: true,
+                },
+                text.into(),
+                key(record, "queued"),
+            );
+            row.turn = TurnMark::MidTurn;
             row
         }
         _ if text.trim_start().starts_with("<task-notification>") => {
             let mut row = Row::new(RowKind::Notice, task_summary(text), key(record, "task"));
-            row.arrives_mid_turn = kind == "queued_command";
-            row.starts_turn = !row.arrives_mid_turn;
+            row.turn = if kind == "queued_command" {
+                TurnMark::MidTurn
+            } else {
+                TurnMark::Starts
+            };
             row
         }
         "peer_message" => {
             let mut row = Row::new(RowKind::Notice, peer_text(text), key(record, "peer"));
-            row.starts_turn = true;
+            row.turn = TurnMark::Starts;
             row
         }
         "shell_input" => shell_row(
@@ -370,29 +377,25 @@ fn system_row(record: &Record, kind: &str, text: &str) -> Option<Row> {
                 "Interrupted".into(),
                 key(record, "interrupted"),
             );
-            row.ends_turn = true;
+            row.turn = TurnMark::Ends;
             row
         }
-        _ => {
-            let mut row = Row::new(
-                RowKind::System,
-                text.into(),
-                key(
-                    record,
-                    if kind == "swarm_ring" {
-                        "ring"
-                    } else {
-                        "system"
-                    },
-                ),
-            );
-            row.system_kind = Some(kind.into());
-            row.output = record.text_preview.clone();
-            if kind == "command" {
-                row.command = chip(text);
-            }
-            row
-        }
+        _ => Row::new(
+            RowBody::System {
+                system_kind: Some(kind.into()),
+                output: record.text_preview.clone(),
+                command: (kind == "command").then(|| chip(text)).flatten(),
+            },
+            text.into(),
+            key(
+                record,
+                if kind == "swarm_ring" {
+                    "ring"
+                } else {
+                    "system"
+                },
+            ),
+        ),
     })
 }
 
@@ -444,9 +447,9 @@ mod tests {
             ]);
 
             assert_eq!(rows.len(), 1, "{name}");
-            let run = rows[0].subagent.as_ref().expect(name);
-            assert_eq!(rows[0].kind, RowKind::Subagent);
-            assert_eq!(rows[0].tool, None);
+            let run = rows[0].subagent().expect(name);
+            assert_eq!(rows[0].kind(), RowKind::Subagent);
+            assert_eq!(rows[0].tool(), None);
             assert_eq!(
                 (run.agent_type.as_str(), run.description.as_str()),
                 (agent_type, description)

@@ -27,15 +27,15 @@ pub fn summary_turn(rows: &[Row], baseline: usize) -> Option<Option<String>> {
     let added = rows.get(baseline..)?;
     let question = added
         .iter()
-        .position(|r| r.kind == RowKind::User && r.text.contains(REQUEST))?;
-    let end = question + added[question..].iter().position(|r| r.ends_turn)?;
-    if added[end].kind != RowKind::Result || added[end].text != "completed" {
+        .position(|r| r.kind() == RowKind::User && r.text.contains(REQUEST))?;
+    let end = question + added[question..].iter().position(|r| r.ends_turn())?;
+    if added[end].kind() != RowKind::Result || added[end].text != "completed" {
         return Some(None);
     }
     let answer = added[question..end]
         .iter()
         .rev()
-        .find(|r| r.kind == RowKind::Assistant)
+        .find(|r| r.kind() == RowKind::Assistant)
         .map_or("", |r| r.text.trim());
     Some((!answer.is_empty()).then(|| answer.chars().take(12_000).collect()))
 }
@@ -47,7 +47,7 @@ pub fn chat_text(rows: &[Row]) -> Option<String> {
 
     for row in rows {
         let body = row.text.trim();
-        match row.kind {
+        match row.kind() {
             RowKind::User => {
                 synthetic = body == REQUEST
                     || body.starts_with(SUMMARY_HEADING)

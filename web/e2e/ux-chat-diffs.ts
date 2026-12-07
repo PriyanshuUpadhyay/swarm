@@ -239,9 +239,10 @@ test("a fence and a tool share wire rows and layout while Copy keeps full text",
   const tool = row("tool2", "", "diff");
   tool.diff = { id: "fence-tool", path: "x", patch: "@@ -1 +1 @@\n-tool-raw\n+tool-raw\n", added: 1, removed: 1, omitted_lines: 0, shortened_lines: 0, full_lines: 5, full_bytes: 48 };
   const page = rows([fence, tool], 0, { "fence-tool": fencePainter.patch as PatchInfo });
-  page.display![fence.id] = structuredClone(fencePainter.display) as Display;
+  const display = structuredClone(fencePainter.display) as Display;
+  page.rows[0].display = display;
 
-  page.display![fence.id].blocks.push({ type: "code", value: {
+  display.blocks.push({ type: "code", value: {
     label: "diff", text: "multi-file raw copy text", diff: {
       lines: [
         { kind: "meta", text: "--- a/old-a.ts" }, { kind: "meta", text: "+++ b/a.ts" },
@@ -254,7 +255,7 @@ test("a fence and a tool share wire rows and layout while Copy keeps full text",
       split: [{ h: 2 }, { l: 3, r: 4 }, { h: 7 }, { l: 8, r: 9 }],
     },
   } });
-  page.body![fence.id] = bodyMode(page.display![fence.id]);
+  page.rows[0].body_mode = bodyMode(display);
 
   await tab.route("**/api/rows?*", route => route.fulfill({ json: page }));
   await open(app);

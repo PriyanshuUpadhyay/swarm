@@ -72,7 +72,7 @@ fn two_hundred_fifty_grouped_reads_make_three_stable_folds() {
     let rows = ReaderRows::from_records(records.iter().cloned(), false, false).rows();
 
     assert_eq!(
-        rows.iter().map(|row| row.steps.len()).collect::<Vec<_>>(),
+        rows.iter().map(|row| row.steps().len()).collect::<Vec<_>>(),
         [100, 100, 50]
     );
     let first = ReaderRows::from_records(records.into_iter().take(100), false, false).rows();

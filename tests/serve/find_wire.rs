@@ -29,14 +29,14 @@ fn find_map_on_merged_page_and_cached_tail_indexes_the_visible_rows() {
     let (status, _, body) = server.request("GET", &path, "", "", true);
     assert_eq!(status, 200, "{body}");
     let merged: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(merged["find"], expected);
+    assert_eq!(row_side_map(&merged["rows"], "find"), expected);
 
     let mut live = server.sse();
     subscribe_rows(&server, &mut live, log.len() as u64);
     let (status, _, body) = server.request("GET", &path, "", "", true);
     assert_eq!(status, 200, "{body}");
     let cached: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(cached["find"], expected);
+    assert_eq!(row_side_map(&cached["rows"], "find"), expected);
 }
 
 #[test]
@@ -60,11 +60,14 @@ fn find_map_on_public_rows_subscription_matches_the_upserted_rows() {
         if let Some(parts) = map.get(row["id"].as_str().unwrap()) {
             expected.insert(row["id"].as_str().unwrap().to_owned(), parts.clone());
         }
-        for step in row["steps"].as_array().into_iter().flatten() {
+        for step in row["body"]["steps"].as_array().into_iter().flatten() {
             if let Some(parts) = map.get(step["id"].as_str().unwrap()) {
                 expected.insert(step["id"].as_str().unwrap().to_owned(), parts.clone());
             }
         }
     }
-    assert_eq!(frame["find"], Value::Object(expected));
+    assert_eq!(
+        row_side_map(&frame["upsert"], "find"),
+        Value::Object(expected)
+    );
 }

@@ -31,8 +31,8 @@ pub fn landed(rows: &[Row], text: &str, kind: RowKind) -> bool {
     let head = &letters[..letters.len().min(80)];
     head.len() >= 20
         && rows.iter().rev().take(50).any(|row| {
-            std::iter::once(row).chain(&row.steps).any(|row| {
-                row.kind == kind
+            std::iter::once(row).chain(row.steps()).any(|row| {
+                row.kind() == kind
                     && self::letters(&row.text)
                         .windows(head.len())
                         .any(|part| part == head)

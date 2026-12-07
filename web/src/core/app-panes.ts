@@ -13,7 +13,7 @@ function workLabel(lines: readonly Line[]): string {
   let thinking = false;
   for (let i = lines.length - 1; i >= 0; i--) {
     const { row } = lines[i];
-    if (row.ends_turn || row.kind === "user") break;
+    if (row.turn === "ends" || row.kind === "user") break;
     if (row.fold?.is_running && row.fold.latest_title) return row.fold.latest_title;
     if (row.tool?.state === "waiting" && row.tool.header_title) return row.tool.header_title;
     if (row.id === LIVE_THOUGHT) thinking = true;

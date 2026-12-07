@@ -3,7 +3,7 @@ import type { App } from "./app";
 import type { Chat } from "./app-types";
 import type { PatchInfo, Row } from "./api";
 import { AppStream } from "./app-stream";
-import { patchOf, textRows } from "./transcript";
+import { textRows } from "./transcript";
 
 // Hand values include file headers, so source indices differ from drawn rows.
 const diff = {
@@ -23,17 +23,17 @@ describe("patch wire", () => {
   it("keeps a frame entry on the preview that the chat paints", () => {
     const upsert: Row = {
       id: "edit", kind: "diff", text: "x", order: [1, 0],
-      diff: { id: "patch", path: "x", patch: "server text", added: 1, removed: 1,
+      patch: { patch: diff }, diff: { id: "patch", path: "x", patch: "server text", added: 1, removed: 1,
         omitted_lines: 0, shortened_lines: 0, full_lines: 7, full_bytes: 80 },
     };
     const chat = { id: "s", key: "s:chair", sessionId: "s", state: "ready", rows: [],
       end: 0, version: 0, shift: false, liveEnded: false } as unknown as Chat;
     const app = {
       chats: new Map([["s", chat]]), draft: { openId: "s", strip: { zoomed: null } }, frame: 0, notify: () => {},
-      pending: new Map([["s:chair", [{ key: "s:chair", end_offset: 10, upsert: [upsert], patch: { patch: diff } }]]]),
+      pending: new Map([["s:chair", [{ key: "s:chair", end_offset: 10, upsert: [upsert] }]]]),
     };
     new AppStream(app as unknown as App).flush();
-    expect(patchOf(chat.rows[0].diff!)).toEqual(diff);
+    expect(chat.rows[0].patch?.[chat.rows[0].diff!.id]).toEqual(diff);
   });
 
   it("uses server kinds for text lines and paints plain text without an entry", () => {

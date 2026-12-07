@@ -1,7 +1,5 @@
 //! Tests for server live rows.
 
-include!("../../../tests/serve/legacy_body.rs");
-
 use super::*;
 use crate::serve::test_support::*;
 use swarm::view::transcript::source_follow::ingest_log_line;
@@ -51,7 +49,7 @@ fn an_empty_thought_is_one_row_and_a_repeated_window_adds_no_second() {
     let thoughts = state
         .rows_full()
         .into_iter()
-        .filter(|row| row.kind == view::RowKind::Thought)
+        .filter(|row| row.kind() == view::RowKind::Thought)
         .collect::<Vec<_>>();
     assert_eq!(thoughts.len(), 1);
     assert_eq!(thoughts[0].text, "");
@@ -215,10 +213,10 @@ fn live_chunks_match_full_frames_for_claude_and_codex() {
             }
             reference.ingest(index as u64 + 1, index as u64 + 2, &[event]);
             let expected = reference_delta(&mut reference, "chat");
-            let actual = without_body(
-                serde_json::from_str(&row_frame("chat", incremental.delta()).data).unwrap(),
-            )
-            .to_string();
+            let actual =
+                serde_json::from_str::<Value>(&row_frame("chat", incremental.delta()).data)
+                    .unwrap()
+                    .to_string();
             assert_eq!(actual, expected.to_string(), "event {index}, codex={codex}");
         }
         assert_eq!(incremental.rows(), reference.last_rows);
@@ -251,9 +249,7 @@ fn trimmed_history_has_the_same_live_frames() {
         reference.ingest(index as u64 + 1, index as u64 + 2, &[event]);
         if index % 8 == 7 {
             assert_eq!(
-                without_body(
-                    serde_json::from_str::<Value>(&row_frame("chat", live.delta()).data).unwrap()
-                ),
+                serde_json::from_str::<Value>(&row_frame("chat", live.delta()).data).unwrap(),
                 reference_delta(&mut reference, "chat"),
                 "event {index}"
             );
@@ -331,7 +327,7 @@ fn live_task_checklist_matches_the_stored_rows_and_shows_only_the_newest() {
     assert_eq!(rows, reference.rows_full());
     let lists: Vec<_> = rows
         .iter()
-        .filter(|row| row.kind == view::RowKind::TodoList)
+        .filter(|row| row.kind() == view::RowKind::TodoList)
         .collect();
     assert_eq!(lists.len(), 3);
     assert_eq!(lists[2].text, "1 of 2 done");

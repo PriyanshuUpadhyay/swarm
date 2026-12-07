@@ -1,5 +1,5 @@
 import { expect, test, type App } from "./app";
-import { captureThemes, mockRows, mockStream, open, row, rows, streamFrame, waitFrames } from "./ux-helpers";
+import { paint, captureThemes, mockRows, mockStream, open, row, rows, streamFrame, waitFrames } from "./ux-helpers";
 import type { Block, Inline, Snapshot } from "../src/core/api";
 
 const lines = (last: string) => Array.from({ length: 16 }, (_, i) => i === 15 ? last : `Check result ${i + 1}`).join("\n");
@@ -112,8 +112,7 @@ for (const place of ["away", "bottom"] as const) {
       expect(before).toBeLessThan(limit);
       await streamFrame(page, "rows", {
         key: `${process.env.SWARM_E2E_LIVE!}:chair`,
-        upsert: [row("a41", "Another unique needle")],
-        find: { a41: [{ f: "text" }] },
+        upsert: rows([row("a41", "Another unique needle")], 0, {}, { a41: [{ f: "text" }] }).rows,
         end_offset: 501,
       });
       await expect(page.getByTestId("find-count")).toContainText("of 2");
@@ -176,8 +175,7 @@ test("Find completes an Enter step when its match reply arrives before the next 
     }, preview);
     hold = true;
     await streamFrame(page, "rows", {
-      key: `${process.env.SWARM_E2E_LIVE!}:chair`, upsert: [row("a41", "Another needle")],
-      find: { a41: [{ f: "text" }] }, end_offset: 501,
+      key: `${process.env.SWARM_E2E_LIVE!}:chair`, upsert: rows([row("a41", "Another needle")], 0, {}, { a41: [{ f: "text" }] }).rows, end_offset: 501,
     });
     await requested;
 
@@ -231,7 +229,7 @@ test("Find reveals a cut user message and highlights a match beyond the cut", as
   const children: Inline[] = messageText.split("\n").flatMap((value, i): Inline[] =>
     i === 0 ? [{ type: "strong", value: [{ type: "text", value }] }] : [{ type: "break" }, { type: "text", value }]);
   const result = rows([row("u1", messageText, "user")], 0, {}, { u1: [{ f: "text" }] });
-  result.display = { u1: { blocks: [{ type: "paragraph", value: children }] } };
+  paint(result.rows[0], { blocks: [{ type: "paragraph", value: children }] });
   await page.route("**/api/rows?*", (route) => route.fulfill({ json: result }));
   await open(app);
   const message = page.locator('[data-id="u1"]');
@@ -261,7 +259,7 @@ test("a cut user message counts all the lines of an omitted code block", async (
   }));
   const text = Array.from({ length: 300 }, (_, i) => `const check${i + 1} = true;`).join("\n");
   const result = rows([row("u1", "A user message with a code block", "user")]);
-  result.display = { u1: { blocks: [...paragraphs, { type: "code", value: { label: "ts", text } }] } };
+  paint(result.rows[0], { blocks: [...paragraphs, { type: "code", value: { label: "ts", text } }] });
   await page.route("**/api/rows?*", (route) => route.fulfill({ json: result }));
 
   await open(app);

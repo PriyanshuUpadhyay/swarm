@@ -1,5 +1,5 @@
 use super::ToolState;
-use super::transcript::{Row, RowKind};
+use super::transcript::{Row, RowBody, RowKind};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
@@ -28,9 +28,9 @@ pub struct FoldSummary {
 }
 /// A row that a live reader chunk keeps with its neighbours, so a chunk always holds a whole group.
 pub fn is_step(row: &Row) -> bool {
-    row.tool.is_some()
-        || (row.system_kind.as_deref() == Some("swarm_ring") && !row.starts_turn)
-        || row.kind == RowKind::Thought
+    row.tool().is_some()
+        || (row.system_kind() == Some("swarm_ring") && !row.starts_turn())
+        || row.kind() == RowKind::Thought
         || row.collapsed
 }
 pub fn fold_expanded(
@@ -42,7 +42,7 @@ pub fn fold_expanded(
         .find_map(|row| overrides.get(&format!("fold:{}", row.id)).copied())
         .unwrap_or_else(|| {
             rows.iter().any(|row| {
-                row.tool
+                row.tool()
                     .as_ref()
                     .is_some_and(|tool| tool.state == ToolState::Failed)
             }) || rows
@@ -68,23 +68,25 @@ pub fn fold_rows(rows: Vec<Row>, shown: &HashSet<String>) -> Vec<Row> {
         let summary = summary(run);
         let mut fold = Row::new(RowKind::Fold, summary.text.clone(), id);
         fold.order = first.order;
-        fold.default_open = fold_expanded(run, &HashMap::new(), shown);
         fold.source_ids = run.iter().flat_map(|row| row.source_ids.clone()).collect();
-        fold.fold = Some(summary);
-        fold.steps = std::mem::take(run);
+        fold.body = RowBody::Fold {
+            fold: Some(summary),
+            default_open: fold_expanded(run, &HashMap::new(), shown),
+            steps: std::mem::take(run),
+        };
         items.push(fold);
     }
     let mut items = Vec::new();
     let mut run: Vec<Row> = Vec::new();
     for row in rows {
-        let open = run.first().map(|first| first.group.as_str());
-        if row.tool.is_some() && !row.group.is_empty() {
-            if open != Some(row.group.as_str()) || run.len() == FOLD_STEP_LIMIT {
+        let open = run.first().map(|first| first.group());
+        if row.tool().is_some() && !row.group().is_empty() {
+            if open != Some(row.group()) || run.len() == FOLD_STEP_LIMIT {
                 flush(&mut run, &mut items, shown);
             }
             run.push(row);
         } else if open.is_some()
-            && (row.kind == RowKind::Thought || row.collapsed)
+            && (row.kind() == RowKind::Thought || row.collapsed)
             && run.len() < FOLD_STEP_LIMIT
         {
             run.push(row);
@@ -112,10 +114,10 @@ pub fn summary(rows: &[Row]) -> FoldSummary {
         text: String::new(),
     };
     for row in rows.iter().filter(|row| !row.collapsed) {
-        if row.system_kind.as_deref() == Some("swarm_ring") {
+        if row.system_kind() == Some("swarm_ring") {
             result.rings += 1;
         }
-        let Some(tool) = &row.tool else {
+        let Some(tool) = row.tool() else {
             continue;
         };
         if tool.name == "sleep" {
@@ -165,7 +167,7 @@ pub fn summary(rows: &[Row]) -> FoldSummary {
         ToolState::Finished
     };
     // Each group reads as the agent's own CLI labels it.
-    let mut parts = vec![match rows.first().map_or("", |row| row.group.as_str()) {
+    let mut parts = vec![match rows.first().map_or("", |row| row.group()) {
         "explore" if result.is_running => "Exploring".to_owned(),
         "explore" => "Explored".to_owned(),
         _ => read_search_label(rows, result.is_running),
@@ -188,15 +190,15 @@ pub fn summary(rows: &[Row]) -> FoldSummary {
 fn read_search_label(rows: &[Row], running: bool) -> String {
     let tools: Vec<_> = rows
         .iter()
-        .filter(|row| !row.collapsed && row.tool.is_some())
+        .filter(|row| !row.collapsed && row.tool().is_some())
         .collect();
-    let count = |part: &str| tools.iter().filter(|row| row.group_part == part).count();
+    let count = |part: &str| tools.iter().filter(|row| row.group_part() == part).count();
     let mut files = HashSet::new();
     let reads = tools
         .iter()
-        .filter(|row| row.group_part == "read")
+        .filter(|row| row.group_part() == "read")
         .filter(
-            |row| match row.tool.as_ref().and_then(|tool| tool.path.as_deref()) {
+            |row| match row.tool().and_then(|tool| tool.path.as_deref()) {
                 Some(path) => files.insert(path),
                 None => true,
             },

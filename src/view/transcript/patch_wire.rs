@@ -1,4 +1,4 @@
-//! Patch display values beside canonical rows, without changing row JSON.
+//! Patch display values for row previews and full output.
 
 use super::display_patch::{self, PatchKind, SplitRow};
 use super::{Row, TextPreview};
@@ -98,39 +98,34 @@ fn note_text(patches: &mut BTreeMap<String, Value>, preview: &TextPreview, diff:
     }
 }
 
-/// Build entries for every diff and patch-text preview, including fold steps.
-pub fn row_patches(rows: &[Row]) -> BTreeMap<String, Value> {
+pub(super) fn row_patch(row: &Row) -> BTreeMap<String, Value> {
     let mut patches = BTreeMap::new();
-    let mut pending: Vec<_> = rows.iter().rev().collect();
-    while let Some(row) = pending.pop() {
-        pending.extend(row.steps.iter().rev());
-        for diff in row
-            .diff
-            .iter()
-            .chain(row.tool.iter().flat_map(|tool| &tool.diffs))
-        {
-            if let Some(entry) = text_patch(&diff.patch, true) {
-                patches.insert(diff.id.clone(), entry);
-            }
+    for diff in row
+        .diff()
+        .into_iter()
+        .chain(row.tool().into_iter().flat_map(|tool| &tool.diffs))
+    {
+        if let Some(entry) = text_patch(&diff.patch, true) {
+            patches.insert(diff.id.clone(), entry);
         }
-        if let Some(tool) = &row.tool
-            && let Some(output) = &tool.output
-        {
-            let diff = tool.command.as_deref().is_some_and(crate::view::shows_diff);
-            note_text(&mut patches, output, diff);
-        }
-        for preview in row
-            .output
-            .iter()
-            .chain(row.shell.iter().map(|shell| &shell.output))
-            .chain(
-                row.command
-                    .iter()
-                    .filter_map(|command| command.output.as_ref()),
-            )
-        {
-            note_text(&mut patches, preview, false);
-        }
+    }
+    if let Some(tool) = &row.tool()
+        && let Some(output) = &tool.output
+    {
+        let diff = tool.command.as_deref().is_some_and(crate::view::shows_diff);
+        note_text(&mut patches, output, diff);
+    }
+    for preview in row
+        .output()
+        .into_iter()
+        .chain(row.shell().into_iter().map(|shell| &shell.output))
+        .chain(
+            row.command()
+                .into_iter()
+                .filter_map(|command| command.output.as_ref()),
+        )
+    {
+        note_text(&mut patches, preview, false);
     }
     patches
 }
@@ -163,10 +158,11 @@ mod tests {
             })
             .collect();
         let rows = ReaderRows::from_records(records, false, false).unfolded_rows();
-        let steps: Vec<_> = rows.iter().filter(|row| row.tool.is_some()).collect();
-        let patches = super::row_patches(&rows);
-        let entry =
-            |i: usize| &patches[&steps[i].tool.as_ref().unwrap().output.as_ref().unwrap().id];
+        let steps: Vec<_> = rows.iter().filter(|row| row.tool().is_some()).collect();
+        let entry = |i: usize| {
+            let patches = super::row_patch(steps[i]);
+            patches[&steps[i].tool().unwrap().output.as_ref().unwrap().id].clone()
+        };
 
         assert!(entry(0).get("split").is_some(), "{}", entry(0));
         assert!(entry(1).get("kinds").is_some(), "{}", entry(1));

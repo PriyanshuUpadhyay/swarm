@@ -123,7 +123,7 @@ esac
         let rows = handoff_rows(&fixture.app, &fixture.session).await.unwrap();
         let users: Vec<_> = rows
             .iter()
-            .filter(|r| r.kind == view::RowKind::User)
+            .filter(|r| r.kind() == view::RowKind::User)
             .collect();
         let (first, second) = (users[0], users[1]);
         // The page sends the id the rows stream gives, which ends with `@<anchor>`.
@@ -188,7 +188,7 @@ esac
         let rows = handoff_rows(&fixture.app, &fixture.session).await.unwrap();
         let users: Vec<_> = rows
             .iter()
-            .filter(|r| r.kind == view::RowKind::User)
+            .filter(|r| r.kind() == view::RowKind::User)
             .collect();
         let newest_first: Vec<_> = users
             .iter()
@@ -265,7 +265,7 @@ esac
 
     async fn second_message(fixture: &Fixture) -> String {
         let rows = handoff_rows(&fixture.app, &fixture.session).await.unwrap();
-        let mut users = rows.iter().filter(|r| r.kind == view::RowKind::User);
+        let mut users = rows.iter().filter(|r| r.kind() == view::RowKind::User);
         let row = users.nth(1).unwrap();
         format!("{}@{}", row.id, row.anchor_source_id)
     }
@@ -273,7 +273,10 @@ esac
     /// Branches from the first message and returns the first CLI call the stand-in logged.
     async fn first_call_of_first_branch(fixture: &Fixture) -> String {
         let rows = handoff_rows(&fixture.app, &fixture.session).await.unwrap();
-        let first = rows.iter().find(|r| r.kind == view::RowKind::User).unwrap();
+        let first = rows
+            .iter()
+            .find(|r| r.kind() == view::RowKind::User)
+            .unwrap();
         let page_id = format!("{}@{}", first.id, first.anchor_source_id);
         branch(fixture, &fixture.session, &page_id).await.unwrap();
         action_calls(fixture).lines().next().unwrap().to_owned()
@@ -390,7 +393,10 @@ esac
         // No cut file exists for the first message, so there is nothing to keep or remove.
         stand_in(&fixture, "true", "exit 1");
         let rows = handoff_rows(&fixture.app, &fixture.session).await.unwrap();
-        let first = rows.iter().find(|r| r.kind == view::RowKind::User).unwrap();
+        let first = rows
+            .iter()
+            .find(|r| r.kind() == view::RowKind::User)
+            .unwrap();
         let page_id = format!("{}@{}", first.id, first.anchor_source_id);
         let failed = branch(&fixture, &fixture.session, &page_id).await;
         assert!(failed.is_err());

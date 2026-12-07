@@ -2,7 +2,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import type { App } from "./app";
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
-import type { Block, Display, FindPart, Inline, PatchInfo, Row, RowPage } from "../src/core/api";
+import type { Block, Display, FindPart, Inline, PatchInfo, Row, WireRow } from "../src/core/api";
 
 export const changeRow = (tab: Page, path: string) => tab.getByTestId("change-row").and(tab.locator(`[data-path="${path}"]`));
 
@@ -13,7 +13,10 @@ export async function openChanges(app: App, path: string) {
   await changeRow(tab, path).click();
 }
 
-export const row = (id: string, text: string, kind: Row["kind"] = "assistant"): Row => ({ id, kind, text, order: [Number(id.replace(/\D/g, "")) || 1, 0] });
+export function row<K extends Row["kind"] = "assistant">(id: string, text: string, kind?: K): Row & { kind: K };
+export function row(id: string, text: string, kind: Row["kind"] = "assistant"): { id: string; text: string; order: Row["order"]; kind: Row["kind"] } {
+  return { id, text, kind, order: [Number(id.replace(/\D/g, "")) || 1, 0] };
+}
 function displayOf(item: Row): Display {
   if (item.kind === "proposedPlan" && item.text === "## Steps\n\n1. Add the row in `src/row.rs` and wire it") {
     return { blocks: [
@@ -49,18 +52,19 @@ export function bodyMode(display: Display | null | undefined): "tree" | "plain" 
   };
   return display != null && display.blocks.every(ready) ? "tree" : "plain";
 }
-export const rows = (items: Row[], older = 0, patch: Record<string, PatchInfo> = {}, find: Record<string, FindPart[]> = {}): RowPage => {
-  const display = Object.fromEntries(items.map((item) => [item.id, displayOf(item)]));
-  return {
-    rows: items,
-    patch,
-    find,
-    page: { start_offset: older, end_offset: 500 },
-    usage: null,
-    display,
-    body: Object.fromEntries(Object.entries(display).map(([id, tree]) => [id, bodyMode(tree)])),
-  };
-};
+export function wireRow(item: Row, patch: Record<string, PatchInfo> = {}, find: Record<string, FindPart[]> = {}): WireRow {
+  const { id, text, detail, order, turn, collapsed, source_ids, source_session, steps, images, display = displayOf(item), body_mode = bodyMode(display), ...body } = item;
+  if (body.kind === "unmapped") throw new Error("Unmapped groups are not sent by the server");
+  return { id, text, detail, order, turn, collapsed, source_ids, source_session, images, display, body_mode,
+    patch, find: find[id], body: { ...body, steps: steps?.map(step => wireRow(step, patch, find)) } };
+}
+export const rows = (items: Row[], older = 0, patch: Record<string, PatchInfo> = {}, find: Record<string, FindPart[]> = {}) => ({
+  rows: items.map(item => wireRow(item, patch, find)), page: { start_offset: older, end_offset: 500 }, usage: null,
+});
+export function paint(row: WireRow, display: Display) {
+  row.display = display;
+  row.body_mode = bodyMode(display);
+}
 export async function open(app: App, session = process.env.SWARM_E2E_LIVE!) {
   const tab = app.page;
   await app.open();

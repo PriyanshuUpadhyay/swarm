@@ -3,7 +3,7 @@ import { Buffer } from "node:buffer";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { Api, type FindSnapshot, type Row, type RowPage } from "../core/api";
+import { Api, type FindSnapshot, type Row } from "../core/api";
 import { App } from "../core/app";
 import { stubBrowser, waitFor } from "../core/find-harness";
 import { PaneBody } from "./transcript";
@@ -18,7 +18,7 @@ it("shows Output too large to search without sending a snapshot above 16 MiB", a
   const size = 16 * 1024 * 1024 + 1;
   row.text += "x".repeat(size - Buffer.byteLength(JSON.stringify(snapshot)));
   expect(Buffer.byteLength(JSON.stringify(snapshot))).toBe(size);
-  const page: RowPage = { page: { start_offset: 0, end_offset: 1 }, rows: [row], usage: null, find: snapshot.find as RowPage["find"], display: { p: { blocks: [] } } };
+  const page = { page: { start_offset: 0, end_offset: 1 }, rows: [{ id: row.id, text: row.text, order: row.order, body: { kind: row.kind }, find: snapshot.find.p, display: { blocks: [] } }], usage: null };
   const fetch = vi.fn<typeof globalThis.fetch>(async (_url, init) => init?.method === "POST"
     ? Response.json({ error: "connection reset" }, { status: 500 })
     : Response.json(page));

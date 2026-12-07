@@ -174,10 +174,15 @@ fn row_routes_guard_input_cap_output_and_stream_stable_ids() {
     server.append(&result);
     let frame = named_event(&mut live, "rows");
     assert_eq!(frame["upsert"][0]["id"], id);
-    assert_eq!(frame["upsert"][0]["tool"]["state"], "finished");
-    assert_eq!(frame["upsert"][0]["tool"]["output"]["full_lines"], 10000);
+    assert_eq!(frame["upsert"][0]["body"]["tool"]["state"], "finished");
+    assert_eq!(
+        frame["upsert"][0]["body"]["tool"]["output"]["full_lines"],
+        10000
+    );
     assert!(frame.to_string().len() < 20000);
-    let locator = frame["upsert"][0]["tool"]["output"]["id"].as_str().unwrap();
+    let locator = frame["upsert"][0]["body"]["tool"]["output"]["id"]
+        .as_str()
+        .unwrap();
     let output_path = format!(
         "/api/tool-output?session={}&agent=chair&row={locator}",
         server.session
@@ -199,10 +204,7 @@ fn row_routes_guard_input_cap_output_and_stream_stable_ids() {
     );
 }
 
-/// A RowPage holds a `display` map beside `rows` (Step 5(g) slice S3, contract V1 R3 and V2 item 4). Its keys are the
-/// ids of the rows the painter shows as Markdown: the assistant row has an entry and the tool row has none. The
-/// first request has no follower and is built from the merged page. The second request comes after a subscription
-/// with the rows view has made a running follower, and is served from its cached tail. Only keys are read.
+/// Only Markdown rows include a display, on a merged page or a cached tail.
 #[test]
 fn row_pages_hold_display_keys_for_the_merged_page_and_the_cached_tail() {
     let server = Server::new();
@@ -217,13 +219,14 @@ fn row_pages_hold_display_keys_for_the_merged_page_and_the_cached_tail() {
         let rows = page["rows"].as_array().unwrap();
         let assistant_ids = rows
             .iter()
-            .filter(|row| row["kind"] == "assistant")
+            .filter(|row| row["body"]["kind"] == "assistant")
             .map(|row| row["id"].as_str().unwrap().to_owned())
             .collect::<Vec<_>>();
-        let mut shown = page["display"]
-            .as_object()
-            .map(|map| map.keys().cloned().collect::<Vec<_>>())
-            .unwrap_or_default();
+        let mut shown = rows
+            .iter()
+            .filter(|row| row["display"].is_object())
+            .map(|row| row["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
         shown.sort();
         (rows.len(), assistant_ids, shown)
     };
@@ -273,15 +276,14 @@ fn patch_entries_cover_tool_diffs_and_full_output() {
     let (status, _, body) = server.request("GET", &path, "", "", true);
     assert_eq!(status, 200, "{body}");
     let page: Value = serde_json::from_str(&body).unwrap();
-    let mut expected = serde_json::Map::new();
     let mut full = Vec::new();
     let mut wanted = Vec::new();
     let mut text = false;
     for row in page["rows"].as_array().unwrap() {
-        if let Some(diffs) = row["tool"]["diffs"].as_array() {
+        if let Some(diffs) = row["body"]["tool"]["diffs"].as_array() {
             for diff in diffs {
                 let id = diff["id"].as_str().unwrap();
-                expected.insert(id.to_owned(), fixture["diff"].clone());
+                assert_eq!(row["patch"][id], fixture["diff"]);
                 let path = format!(
                     "/api/tool-output?session={}&agent=chair&row={id}",
                     server.session
@@ -292,15 +294,14 @@ fn patch_entries_cover_tool_diffs_and_full_output() {
                 wanted.push(fixture["diff"].clone());
             }
         }
-        if row["tool"]["name"] == "Bash" {
+        if row["body"]["tool"]["name"] == "Bash" {
             text = true;
-            let id = row["tool"]["output"]["id"].as_str().unwrap();
-            expected.insert(id.to_owned(), fixture["text"].clone());
+            let id = row["body"]["tool"]["output"]["id"].as_str().unwrap();
+            assert_eq!(row["patch"][id], fixture["text"]);
         }
     }
     assert_eq!(full.len(), 3);
     assert!(text);
-    assert_eq!(page["patch"], Value::Object(expected));
     assert_eq!(full, wanted);
 }
 
@@ -321,9 +322,10 @@ fn a_shown_chunk_diff_carries_the_diff_layout_on_the_page_and_the_full_output() 
     assert_eq!(status, 200, "{body}");
     let page: Value = serde_json::from_str(&body).unwrap();
     let fold = &page["rows"][0];
-    assert_eq!(fold["kind"], "fold");
-    let output = fold["steps"][0]["tool"]["output"]["id"].as_str().unwrap();
-    assert!(page["patch"][output]["split"].is_array(), "{body}");
+    assert_eq!(fold["body"]["kind"], "fold");
+    let step = &fold["body"]["steps"][0];
+    let output = step["body"]["tool"]["output"]["id"].as_str().unwrap();
+    assert!(step["patch"][output]["split"].is_array(), "{body}");
 
     let full = format!(
         "/api/tool-output?session={}&agent=chair&row={output}&diff=true",

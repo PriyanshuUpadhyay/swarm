@@ -52,7 +52,8 @@ it("applies ended state and redraws a frame that changes only the hides", () => 
 it("applies the live frame after buffered rows in the same flush", () => {
   const { chat, stream } = setup();
   const row: Row = { id: "answer", kind: "assistant", text, order: [1, 0] };
-  stream.onSse({ event: "rows", data: JSON.stringify({ key: "s:chair", upsert: [row], end_offset: 10 }) });
+  const { kind, ...fields } = row;
+  stream.onSse({ event: "rows", data: JSON.stringify({ key: "s:chair", upsert: [{ ...fields, body: { kind } }], end_offset: 10 }) });
   stream.onSse(frame({ text, ended: true, hide_text: true }));
   expect({ text: chat.live, rows: chat.rows }).toEqual({ text: "Previous answer text", rows: [] });
   stream.flush();
@@ -67,7 +68,7 @@ it("shows held text when the server says show and clears it without a browser ke
   stream.flush();
   vi.advanceTimersByTime(1000);
   expect(reader.build(chat).filter((line) => line.id === "live").map((line) => line.row)).toEqual([
-    { id: "live", kind: "assistant", text, order: [Number.MAX_SAFE_INTEGER, -1] },
+    { id: "live", kind: "assistant", text, order: [Number.MAX_SAFE_INTEGER, -1], display: null, body_mode: "plain" },
   ]);
   chat.rows = [];
   stream.onSse(frame({}));

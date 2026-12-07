@@ -1,7 +1,7 @@
 
 
 import { canBranch, type Usage } from "./composer";
-import { FoldChoices, LIVE_THOUGHT, cut, lines, mergeRows, noteBody, noteDisplay, noteFind, noteImages, notePatch, partsOf, sourceLocator, wantsLayout, type Line } from "./transcript";
+import { FoldChoices, LIVE_THOUGHT, cut, lines, mergeRows, sourceLocator, type Line } from "./transcript";
 import { ApiError, hasLinkedHistory, type Row, type RowPage } from "./api";
 import { TAIL, LRU_SIZE, type FullText, type Chat, type Find, type Reader, paneId } from "./app-types";
 import type { App } from "./app";
@@ -37,8 +37,8 @@ export class AppReader {
         && (body.kind === "tree" || (body.kind === "plain_from" && "shown_utf16" in body
           && typeof body.shown_utf16 === "number" && Number.isSafeInteger(body.shown_utf16)
           && body.shown_utf16 >= 0 && chat.liveShown < body.shown_utf16));
-      noteDisplay([row], display === null ? {} : { [row.id]: cut(display, chat.liveShown) });
-      noteBody([row], { [row.id]: tree ? "tree" : "plain" });
+      row.display = display === null ? null : cut(display, chat.liveShown);
+      row.body_mode = tree ? "tree" : "plain";
     }
     const rows = live.length || chat.queue.length ? [...chat.rows, ...live, ...chat.queue] : chat.rows;
     return lines(rows, { folds: chat.folds, opened: chat.opened, full: this.fullDetail });
@@ -80,14 +80,8 @@ export class AppReader {
       kind: "queued",
       text: q.text,
       detail: q.detail,
-      order: [Number.MAX_SAFE_INTEGER, i],
+      order: [Number.MAX_SAFE_INTEGER, i], display: q.display, body_mode: q.body, images: q.images,
     }));
-    chat.queue.forEach((row, i) => {
-      noteImages([row], { [row.id]: queue[i].images ?? [] });
-      noteBody([row], { [row.id]: queue[i].body ?? null });
-      const display = queue[i].display;
-      if (display !== undefined) noteDisplay([row], display === null ? {} : { [row.id]: display });
-    });
     return chat;
   }
 
@@ -113,11 +107,6 @@ export class AppReader {
     try {
       const page = await this.app.api.rows(chat.sessionId, chat.agent, TAIL);
       if (chat.linkedTail !== linked) return;
-      noteDisplay(page.rows, page.display);
-      noteBody(page.rows, page.body);
-      notePatch(page.rows, page.patch);
-      noteFind(page.rows, page.find);
-      noteImages(page.rows, page.images);
       chat.rows = mergeRows([], page.rows);
       chat.older = nextOlder(page);
       chat.end = page.page.end_offset;
@@ -163,7 +152,7 @@ export class AppReader {
     if (!r) {
       r = {
         toggleLine: (line) => this.toggleLine(line, id),
-        loadFull: (previewId) => this.loadFull(previewId, id),
+        loadFull: (previewId, diff) => this.loadFull(previewId, id, diff),
         fullText: (previewId) => this.fullText(previewId, id),
         imageUrl: this.imageUrl,
         loadOlder: () => this.loadOlder(id),
@@ -200,14 +189,14 @@ export class AppReader {
   }
 
   /** Fetches the full text behind a capped preview once and shows it; the LRU drops it. */
-  async loadFull(previewId: string, id?: string) {
+  async loadFull(previewId: string, id?: string, diff = false) {
     const chat = this.chat(id);
     if (!chat || (chat.full.has(previewId) && chat.full.get(previewId)!.state !== "error")) return;
     chat.full = new Map(chat.full).set(previewId, { state: "loading" });
     this.changed(chat);
     let next: FullText;
     try {
-      const { text, patch } = await this.toolOutputOf(chat, previewId, wantsLayout(previewId));
+      const { text, patch } = await this.toolOutputOf(chat, previewId, diff);
       next = { state: "ready", text, lines: text.split("\n"), patch };
     } catch (err) {
       next = { state: "error", error: String(err) };
@@ -264,11 +253,6 @@ export class AppReader {
     try {
       const page = await this.app.api.rows(chat.sessionId, chat.agent, TAIL, chat.older);
       if (chat.linkedTail !== linked) return;
-      noteDisplay(page.rows, page.display);
-      noteBody(page.rows, page.body);
-      notePatch(page.rows, page.patch);
-      noteFind(page.rows, page.find);
-      noteImages(page.rows, page.images);
       chat.rows = mergeRows(chat.rows, page.rows, page.remove);
       chat.older = nextOlder(page);
       chat.version++;
@@ -311,7 +295,7 @@ export class AppReader {
       rows.set(row.id, row);
       stack.push(...(row.steps ?? []));
     }
-    const find = Object.fromEntries([...rows].map(([id, row]) => [id, partsOf(row)]));
+    const find = Object.fromEntries([...rows].map(([id, row]) => [id, row.find ?? []]));
     const full = Object.fromEntries([...request.full].flatMap(([id, entry]) => entry.state === "ready" ? [[id, entry.text]] : []));
     const current = () => this.findRequest === request && !request.abort.signal.aborted
       && this.app.find.open && this.app.find.query === request.query

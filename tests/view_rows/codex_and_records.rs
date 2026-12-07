@@ -175,10 +175,10 @@ fn queue_replay_keeps_owner_messages_and_sent_rows() {
     let rows = ReaderRows::from_records(records, false, false).unfolded_rows();
     let user: Vec<_> = rows.iter().filter(|row| !row.collapsed).collect();
     assert_eq!(user.len(), 1);
-    assert!(user[0].arrives_mid_turn);
+    assert!(user[0].arrives_mid_turn());
     assert_eq!(
         rows.iter()
-            .filter(|row| row.system_kind.as_deref() == Some("record"))
+            .filter(|row| row.system_kind() == Some("record"))
             .count(),
         5
     );
@@ -263,13 +263,12 @@ fn bookkeeping_records_are_collapsed_rows_with_their_source() {
     assert_eq!(rows.len(), 6);
     assert!(
         rows.iter()
-            .all(|row| row.collapsed && row.system_kind.as_deref() == Some("record"))
+            .all(|row| row.collapsed && row.system_kind() == Some("record"))
     );
     assert_eq!(rows[0].text, "ignored · attachment/credential_org");
     assert!(
         rows[0]
-            .output
-            .as_ref()
+            .output()
             .unwrap()
             .text
             .contains("\"organizationUuid\": \"org-1\"")
@@ -389,8 +388,8 @@ fn unknown_record_is_unmapped_and_ignored_is_not() {
         json!({"type":"ignored","kind":"mode","raw":"{\"type\":\"mode\"}"}),
         json!({"type":"unknown","raw":"{\"type\":\"brand-new\"}"}),
     ]);
-    let kinds: Vec<_> = rows.iter().map(|row| row.system_kind.as_deref()).collect();
+    let kinds: Vec<_> = rows.iter().map(|row| row.system_kind()).collect();
     assert_eq!(kinds, [Some("record"), Some("unmapped")]);
     assert!(rows.iter().all(|row| row.collapsed));
-    assert!(rows[1].output.as_ref().unwrap().text.contains("brand-new"));
+    assert!(rows[1].output().unwrap().text.contains("brand-new"));
 }

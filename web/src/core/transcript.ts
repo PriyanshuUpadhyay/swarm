@@ -3,36 +3,10 @@
 // the reader's open and closed choices.
 
 import { plural } from "./count";
-import type { BodyMode, Block, DiffPreview, Display, FindPart, Inline, PatchInfo, PatchLineWire, Row, TextPreview, TodoItem } from "./api";
+import type { Block, Display, Inline, PatchInfo, PatchLineWire, Row, TodoItem } from "./api";
 
-const patches = new WeakMap<TextPreview | DiffPreview, PatchInfo>();
-/** Preview ids that the server sent with the Unified and Split layout, so their full text asks for it too. */
-const layouts = new Set<string>();
-
-/** Keep wire data on the preview object that the painter receives. */
-export function notePatch(rows: Row[], patch: Record<string, PatchInfo> | undefined): void {
-  if (patch === undefined) return;
-  const stack = [...rows];
-  while (stack.length) {
-    const row = stack.pop()!;
-    for (const step of row.steps ?? []) stack.push(step);
-    const previews = [row.diff, ...(row.tool?.diffs ?? []), row.output, row.tool?.output, row.shell?.output, row.command?.output];
-    for (const preview of previews) {
-      if (!preview) continue;
-      const entry = patch[preview.id];
-      if (entry) patches.set(preview, entry);
-      else patches.delete(preview);
-      if (entry && "lines" in entry) layouts.add(preview.id);
-    }
-  }
-}
-
-export const patchOf = (preview: TextPreview | DiffPreview): PatchInfo | undefined => patches.get(preview);
-export const wantsLayout = (previewId: string) => layouts.has(previewId);
-
-/** A tool whose output the server sent as a diff layout: an agent ran `cat <file>.diff` to show a
- *  patch for review. The card shows open and outside its fold, so the owner reads it in place. */
-export const showsDiff = (row: Row) => !!row.tool?.output && "lines" in (patchOf(row.tool.output) ?? {});
+/** A shown diff opens its fold step in place. */
+export const showsDiff = (row: Row) => !!row.tool?.output && "lines" in (row.patch?.[row.tool.output.id] ?? {});
 
 /** Text keeps each source line; an absent entry has no colour. */
 export function textRows(entry: PatchInfo | undefined, text: string): { kind: PatchLineWire["kind"] | null; text: string }[] {
@@ -40,52 +14,8 @@ export function textRows(entry: PatchInfo | undefined, text: string): { kind: Pa
   return text.split("\n").map((text, i) => ({ kind: kinds?.[i] ?? null, text }));
 }
 
-const images = new WeakMap<Row, string[]>();
-
-/** Keep only served paths on each row, including steps. A missing entry clears its previews. */
-export function noteImages(rows: Row[], map: Record<string, string[]> | undefined): void {
-  const stack = [...rows];
-  while (stack.length) {
-    const row = stack.pop()!;
-    images.set(row, map?.[row.id] ?? []);
-    for (const step of row.steps ?? []) stack.push(step);
-  }
-}
-
-export const imagesOf = (row: Row): string[] => images.get(row) ?? [];
-
-const displays = new WeakMap<Row, Display | null>();
-
-export function noteDisplay(rows: Row[], display: Record<string, Display> | undefined): void {
-  if (display === undefined) return;
-  const stack = [...rows];
-  while (stack.length) {
-    const row = stack.pop()!;
-    displays.set(row, display[row.id] ?? null);
-    for (const step of row.steps ?? []) stack.push(step);
-  }
-}
-
-export function displayOf(row: Row): Display | null | undefined {
-  return displays.get(row);
-}
-
-const bodies = new WeakMap<Row, BodyMode>();
-/** Keep the served choice on each row object, including steps. */
-export function noteBody(rows: Row[], body: Record<string, BodyMode> | null | undefined): void {
-  const stack = [...rows];
-  while (stack.length) {
-    const row = stack.pop()!;
-    bodies.set(row, body?.[row.id] ?? null);
-    for (const step of row.steps ?? []) stack.push(step);
-  }
-}
-
-export const bodyModeOf = (row: Row): BodyMode => bodies.get(row) ?? null;
-
 export function paintBodyOf(row: Row): { kind: "plain" } | { kind: "tree"; display: Display } {
-  const display = displayOf(row);
-  return bodyModeOf(row) === "tree" && display != null ? { kind: "tree", display } : { kind: "plain" };
+  return row.body_mode === "tree" && row.display != null ? { kind: "tree", display: row.display } : { kind: "plain" };
 }
 
 /** The visible UTF-16 units, in reading order, without source marks or added separators. */
@@ -345,26 +275,11 @@ export function lines(rows: readonly Row[], s: LineState): Line[] {
 
   if (unmapped.length) {
     const text = `${plural(unmapped.length, "item", false)} this app does not show yet`;
-    const row: Row = { id: UNMAPPED, kind: "notice", system_kind: UNMAPPED, text, steps: unmapped, order: [Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER] };
+    const row: Row = { id: UNMAPPED, kind: "unmapped", text, steps: unmapped, order: [Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER] };
     out.push({ id: row.id, row, fold: null, open: cardOpen(row, s.opened) });
   }
   return out;
 }
-
-const finds = new WeakMap<Row, FindPart[]>();
-
-/** Keep the server's search parts on each row object, including steps. */
-export function noteFind(rows: Row[], find: Record<string, FindPart[]> | undefined): void {
-  if (find === undefined) return;
-  const stack = [...rows];
-  while (stack.length) {
-    const row = stack.pop()!;
-    finds.set(row, find[row.id] ?? []);
-    for (const step of row.steps ?? []) stack.push(step);
-  }
-}
-
-export const partsOf = (row: Row): readonly FindPart[] => finds.get(row) ?? [];
 
 /** The text the page draws for a step: what it is doing now while it runs, else its name. */
 export const todoText = (item: TodoItem): string => (item.status === "in_progress" && item.active_text) || item.text;

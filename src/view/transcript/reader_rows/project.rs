@@ -185,7 +185,7 @@ pub(super) fn project(
             Some(update)
         });
         if let Event::ToolCall(call) = &event.event
-            && row.kind == RowKind::TodoList
+            && row.kind() == RowKind::TodoList
             && checklist::is_task_change(&call.name)
         {
             checklist::apply_task(
@@ -195,19 +195,21 @@ pub(super) fn project(
                 &call.tool_call_id,
                 update.and_then(|update| update.task_id.as_deref()),
             );
-            row.todo = tasks.iter().map(|(_, item)| item.clone()).collect();
-            row.text = checklist::summary(&row.todo);
+            let todo = tasks
+                .iter()
+                .map(|(_, item)| item.clone())
+                .collect::<Vec<_>>();
+            row.text = checklist::summary(&todo);
+            row.body = RowBody::TodoList { todo };
         }
-        if is_codex
-            && (row.kind == RowKind::User || row.system_kind.as_deref() == Some("swarm_ring"))
-        {
-            if row.kind == RowKind::User && !prompt_expected {
-                row.arrives_mid_turn = true;
+        if is_codex && (row.kind() == RowKind::User || row.system_kind() == Some("swarm_ring")) {
+            if row.kind() == RowKind::User && !prompt_expected {
+                row.turn = TurnMark::MidTurn;
             }
             prompt_expected = false;
         }
         if let Event::ToolCall(call) = &event.event
-            && !row.kind.is_checklist()
+            && !row.kind().is_checklist()
         {
             let final_status = update.map_or(call.status.as_str(), |update| &update.status);
             let state = match final_status {
@@ -239,7 +241,7 @@ pub(super) fn project(
             } else {
                 state
             };
-            if row.kind == RowKind::Subagent {
+            if row.kind() == RowKind::Subagent {
                 let state =
                     activity
                         .get(&index)
@@ -254,14 +256,16 @@ pub(super) fn project(
                             }
                         });
 
-                row.subagent = Some(subagent_run(
-                    call,
-                    state,
-                    last_update.and_then(|record| record.text_preview.clone()),
-                    child_facts.get(&index).copied().unwrap_or_default(),
-                ));
+                row.body = RowBody::Subagent {
+                    subagent: Some(subagent_run(
+                        call,
+                        state,
+                        last_update.and_then(|record| record.text_preview.clone()),
+                        child_facts.get(&index).copied().unwrap_or_default(),
+                    )),
+                };
             } else {
-                row.tool = Some(ToolActivity {
+                let tool = Some(ToolActivity {
                     name: name.into(),
                     header_title: tool::title(&input, command.as_deref(), path.as_deref()),
                     input,
@@ -285,14 +289,21 @@ pub(super) fn project(
                     }),
                     skill_body: None,
                 });
-                if let Some(&index) = groups.get(&index)
+                let (group, group_part) = if let Some(&index) = groups.get(&index)
                     && let Event::ToolGroup { group, .. } = &records[index].event.event
                 {
-                    row.group.clone_from(group);
+                    (group.clone(), String::new())
                 } else {
-                    row.group = call.group.clone().unwrap_or_default();
-                    row.group_part = call.group_part.clone().unwrap_or_default();
-                }
+                    (
+                        call.group.clone().unwrap_or_default(),
+                        call.group_part.clone().unwrap_or_default(),
+                    )
+                };
+                row.body = RowBody::ToolUse {
+                    tool,
+                    group,
+                    group_part,
+                };
             }
         }
         for source in attached.get(&index).into_iter().flatten() {
@@ -304,14 +315,21 @@ pub(super) fn project(
                     let Some(mut run) = child.shell.clone() else {
                         continue;
                     };
-                    run.command = row.shell.as_ref().and_then(|run| run.command.clone());
+                    run.command = row.shell().and_then(|run| run.command.clone());
                     row = shell_row(run, row.id);
                 }
                 "skill_body" | "injected" => {
-                    let body = if let Some(tool) = &mut row.tool {
+                    let body = if let RowBody::ToolUse {
+                        tool: Some(tool), ..
+                    } = &mut row.body
+                    {
                         &mut tool.skill_body
-                    } else if let Some(command) = &mut row.command {
-                        row.starts_turn = true;
+                    } else if let RowBody::System {
+                        command: Some(command),
+                        ..
+                    } = &mut row.body
+                    {
+                        row.turn = TurnMark::Starts;
                         &mut command.skill_body
                     } else {
                         continue;
@@ -341,7 +359,11 @@ pub(super) fn project(
                     }
                 }
                 _ => {
-                    if let Some(command) = &mut row.command {
+                    if let RowBody::System {
+                        command: Some(command),
+                        ..
+                    } = &mut row.body
+                    {
                         command.output = child.command_output.clone();
                     }
                 }
@@ -362,10 +384,10 @@ pub(super) fn project(
             .map(|index| records[*index].source_id.clone())
             .collect();
         if let Some(last) = rows.last_mut()
-            && last.kind == row.kind
+            && last.kind() == row.kind()
             && last_source_id.as_ref() == Some(&row.id)
             && matches!(
-                row.kind,
+                row.kind(),
                 RowKind::User | RowKind::Assistant | RowKind::Thought
             )
         {
@@ -380,27 +402,27 @@ pub(super) fn project(
         used.insert(row.id.clone());
         rows.push(row);
     }
-    let first_boundary = rows.iter().find(|row| row.opens_turn() || row.ends_turn);
+    let first_boundary = rows.iter().find(|row| row.opens_turn() || row.ends_turn());
     let mut turn_open = context.map_or(
-        has_older && first_boundary.is_none_or(|row| row.ends_turn),
+        has_older && first_boundary.is_none_or(|row| row.ends_turn()),
         |value| value.1,
     );
     for row in &mut rows {
-        if row.system_kind.as_deref() == Some("swarm_ring") && !turn_open {
-            row.starts_turn = true;
+        if row.system_kind() == Some("swarm_ring") && !turn_open {
+            row.turn = TurnMark::Starts;
         }
         if row.opens_turn() {
             turn_open = true;
         }
-        if row.ends_turn {
+        if row.ends_turn() {
             turn_open = false;
         }
         row.collapsed = is_collapsed(row);
     }
     // The CLI shows only its current checklist, so an older one is hidden.
-    let current = rows.iter().rposition(|row| row.kind == RowKind::TodoList);
+    let current = rows.iter().rposition(|row| row.kind() == RowKind::TodoList);
     for (index, row) in rows.iter_mut().enumerate() {
-        if row.kind == RowKind::TodoList && Some(index) != current {
+        if row.kind() == RowKind::TodoList && Some(index) != current {
             row.collapsed = true;
         }
     }
@@ -408,16 +430,16 @@ pub(super) fn project(
 }
 
 pub fn is_collapsed(row: &Row) -> bool {
-    (row.kind == RowKind::Notice
-        && !row.starts_turn
+    (row.kind() == RowKind::Notice
+        && !row.starts_turn()
         && ["hook_success", "title:", "model:", "cwd:"]
             .iter()
             .any(|prefix| row.text.starts_with(prefix)))
-        || (row.kind == RowKind::System
+        || (row.kind() == RowKind::System
             && (row.text.trim().is_empty()
                 // Codex writes its setup prompt and AGENTS.md as developer and context messages.
                 || matches!(
-                    row.system_kind.as_deref(),
+                    row.system_kind(),
                     Some("injected" | "developer" | "context" | RECORD | UNMAPPED)
                 )))
 }

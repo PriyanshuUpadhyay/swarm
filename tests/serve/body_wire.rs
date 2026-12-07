@@ -16,18 +16,6 @@ fn record(id: &str, role: &str, block: &str, text: &str) -> String {
     json!({"type":role,"uuid":id,"message":{"content":[content]}}).to_string() + "\n"
 }
 
-fn flattened(rows: &Value) -> Vec<&Value> {
-    let mut found = Vec::new();
-    let mut pending = rows.as_array().unwrap().iter().collect::<Vec<_>>();
-    while let Some(row) = pending.pop() {
-        found.push(row);
-        if let Some(steps) = row["steps"].as_array() {
-            pending.extend(steps);
-        }
-    }
-    found
-}
-
 // S10e-2 A. Modes are frozen ORIGINAL/HAND choices, never Rust output.
 // The HTTP inputs use real Markdown; exact synthetic Later trees are part B.
 #[test]
@@ -57,16 +45,16 @@ fn s10e2_body_eligibility_through_get_rows() {
         let id = case["id"].as_str().unwrap();
         let row = rows
             .iter()
-            .find(|row| row["text"] == case["text"] && row["kind"] != "user")
+            .find(|row| row["text"] == case["text"] && row["body"]["kind"] != "user")
             .unwrap_or_else(|| panic!("source row missing for {id}: {}", response["rows"]));
         let row_id = row["id"].as_str().unwrap();
         // Prove the source reaches the intended Display presence before testing body.
         assert_eq!(
-            response["display"][row_id].is_object(),
+            row["display"].is_object(),
             case["body"] == "tree",
             "{id}: Display reachability"
         );
-        observed.insert(row_id.to_owned(), response["body"][row_id].clone());
+        observed.insert(row_id.to_owned(), row["body_mode"].clone());
         expected.insert(row_id.to_owned(), case["body"].clone());
     }
     assert_eq!(
@@ -85,14 +73,14 @@ fn pair(response: &Value, rows_key: &str) -> Value {
             continue;
         }
         // Frozen no-Later controls: prose/empty Display is tree; fold/tool has no Display.
-        let expected = if row["kind"] == "fold" || row["tool"].is_object() {
+        let expected = if row["body"]["kind"] == "fold" || row["body"]["tool"].is_object() {
             "plain"
         } else {
             "tree"
         };
         modes.insert(
             id.to_owned(),
-            json!({"actual":response["body"][id],"expected":expected}),
+            json!({"actual":row["body_mode"],"expected":expected}),
         );
     }
     json!(modes)
@@ -163,9 +151,9 @@ fn s10e2_body_pairs_merged_cached_steps_sse_and_queue_refresh() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|r| r["steps"].as_array().is_some_and(|steps| steps
+            .any(|r| r["body"]["steps"].as_array().is_some_and(|steps| steps
                 .iter()
-                .any(|s| s["text"] == "\n" && s["system_kind"] == "compaction"))),
+                .any(|s| s["text"] == "\n" && s["body"]["system_kind"] == "compaction"))),
         "source must have a Markdown step"
     );
     let mut live = server.sse();

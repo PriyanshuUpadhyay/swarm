@@ -152,7 +152,7 @@ pub(super) async fn branch_messages(
     let messages: Vec<Value> = rows
         .iter()
         .rev()
-        .filter(|row| row.kind == view::RowKind::User && !row.anchor_source_id.is_empty())
+        .filter(|row| row.kind() == view::RowKind::User && !row.anchor_source_id.is_empty())
         .map(|row| json!({"row": format!("{}@{}", row.id, row.anchor_source_id), "text": row.text}))
         .collect();
     Ok(Json(json!({ "messages": messages })))
@@ -197,7 +197,7 @@ pub(super) async fn branch_chat(
     let rows = handoff_rows(&app, old).await?;
     // The page's row id ends with `@<anchor>`, which the transcript reader adds.
     let anchor = body.row.rsplit_once('@').map_or("", |(_, anchor)| anchor);
-    let mut users = rows.iter().filter(|row| row.kind == view::RowKind::User);
+    let mut users = rows.iter().filter(|row| row.kind() == view::RowKind::User);
     let first = users.clone().next().map(|row| row.anchor_source_id.clone());
     let row = users
         .find(|row| !anchor.is_empty() && row.anchor_source_id == anchor)

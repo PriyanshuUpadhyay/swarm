@@ -5,7 +5,9 @@ use std::{
     collections::{HashMap, HashSet},
     path::Path,
 };
-use swarm::view::transcript::{self as transcript, Record, Row, RowKind, reader_rows::ReaderRows};
+use swarm::view::transcript::{
+    self as transcript, Record, Row, RowBody, RowKind, reader_rows::ReaderRows,
+};
 use swarm::view::{self, DiffPreview, TextPreview, ToolState};
 
 fn normalized(event: Value) -> transcript::event::NormalizedEvent {
@@ -46,10 +48,10 @@ fn diff(id: &str, path: &str) -> Value {
     json!({"type":"tool_diff","tool_call_id":id,"path":path,"hunks":[{"old_start":1,"old_lines":1,"new_start":1,"new_lines":1,"lines":["-old","+new"]}]})
 }
 fn tool(row: &Row) -> &view::ToolActivity {
-    row.tool.as_ref().unwrap()
+    row.tool().unwrap()
 }
 fn kinds(rows: &[Row]) -> Vec<RowKind> {
-    rows.iter().map(|row| row.kind).collect()
+    rows.iter().map(|row| row.kind()).collect()
 }
 fn texts(rows: &[Row]) -> Vec<&str> {
     rows.iter().map(|row| row.text.as_str()).collect()
@@ -57,7 +59,7 @@ fn texts(rows: &[Row]) -> Vec<&str> {
 fn outputs(rows: &[Row]) -> Vec<&str> {
     rows.iter()
         .filter_map(|row| {
-            row.tool
+            row.tool()
                 .as_ref()?
                 .output
                 .as_ref()

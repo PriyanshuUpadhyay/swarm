@@ -359,3 +359,24 @@ mod s8d_images;
 
 #[path = "serve/body_wire.rs"]
 mod body_wire;
+
+fn flattened(rows: &Value) -> Vec<&Value> {
+    let mut found = Vec::new();
+    let mut pending = rows.as_array().unwrap().iter().collect::<Vec<_>>();
+    while let Some(row) = pending.pop() {
+        found.push(row);
+        if let Some(steps) = row["body"]["steps"].as_array() {
+            pending.extend(steps);
+        }
+    }
+    found
+}
+
+fn row_side_map(rows: &Value, key: &str) -> Value {
+    Value::Object(
+        flattened(rows)
+            .into_iter()
+            .filter_map(|row| Some((row["id"].as_str()?.to_owned(), row.get(key)?.clone())))
+            .collect(),
+    )
+}

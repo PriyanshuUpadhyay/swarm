@@ -234,7 +234,7 @@ fn missing_call_and_page_boundary() {
     assert_eq!(tool(&rows[0]).state, ToolState::Waiting);
     assert!(tool(&rows[0]).output.is_none());
     assert_eq!(rows[1].text, "page result");
-    assert_eq!(rows[2].diff.as_ref().unwrap().path, "/work/page.txt");
+    assert_eq!(rows[2].diff().unwrap().path, "/work/page.txt");
 }
 #[test]
 fn ambiguous_ids() {
@@ -262,7 +262,7 @@ fn ambiguous_ids() {
     assert!(tool(&rows[0]).output.is_none() && tool(&rows[1]).output.is_none());
     assert_eq!(rows[2].text, "ambiguous");
     assert_eq!(rows[4].text, "missing ID");
-    assert_eq!(rows[2].tool_status.as_deref(), Some("completed"));
+    assert!(matches!(&rows[2].body, RowBody::ToolResult { status, .. } if status == "completed"));
 }
 #[test]
 fn blank_session_is_ambiguous() {
@@ -299,7 +299,7 @@ fn scope_boundaries() {
     assert_eq!(outputs(&rows), ["one", "two", "three"]);
     assert_eq!(
         rows.iter()
-            .filter_map(|row| row.tool.as_ref().map(|tool| tool.state))
+            .filter_map(|row| row.tool().map(|tool| tool.state))
             .collect::<Vec<_>>(),
         [ToolState::Finished, ToolState::Failed, ToolState::Finished]
     );
@@ -321,7 +321,7 @@ fn end_states() {
     ]);
     assert_eq!(
         rows.iter()
-            .filter_map(|row| row.tool.as_ref().map(|tool| tool.state))
+            .filter_map(|row| row.tool().map(|tool| tool.state))
             .collect::<Vec<_>>(),
         [
             ToolState::Failed,
@@ -332,7 +332,7 @@ fn end_states() {
     );
     assert_eq!(
         rows.iter()
-            .filter(|row| row.ends_turn)
+            .filter(|row| row.ends_turn())
             .map(|row| row.detail.as_deref())
             .collect::<Vec<_>>(),
         [None, Some("41s")]
@@ -394,7 +394,7 @@ fn saved_edit() {
         "The file /workspace/example.txt has been updated successfully."
     );
     assert_eq!(rows[1].text, "example.txt · +1 −0");
-    let preview = rows[1].diff.as_ref().unwrap();
+    let preview = rows[1].diff().unwrap();
     assert!(preview.patch.contains("@@ -445,6 +445,7 @@\n"));
     assert!(preview.patch.contains("+added line\n"));
     assert_eq!(preview.omitted_lines, 0);
@@ -453,7 +453,7 @@ fn call_id_stays_fixed_when_an_older_result_precedes_it() {
 }
 
 fn items(row: &Row) -> Vec<(&str, &str)> {
-    row.todo
+    row.todo()
         .iter()
         .map(|item| (item.text.as_str(), item.status.as_str()))
         .collect()
@@ -483,8 +483,8 @@ fn todo_write_draws_one_checklist_row() {
         ]
     );
 
-    assert_eq!(rows[0].todo[1].active_text, "Editing");
-    assert!(rows[0].tool.is_none() && !rows[0].collapsed);
+    assert_eq!(rows[0].todo()[1].active_text, "Editing");
+    assert!(rows[0].tool().is_none() && !rows[0].collapsed);
 }
 
 #[test]
@@ -518,7 +518,7 @@ fn task_tools_replay_into_the_current_list_and_hide_older_lists() {
 
     let lists: Vec<&Row> = rows
         .iter()
-        .filter(|row| row.kind == RowKind::TodoList)
+        .filter(|row| row.kind() == RowKind::TodoList)
         .collect();
     assert_eq!(lists.len(), 3);
 
@@ -582,7 +582,7 @@ fn pi_background_children_update_an_earlier_group_without_a_reload() {
         &initial.into_iter().map(normalized).collect::<Vec<_>>(),
     );
     let children = |upsert: &[Row]| {
-        let run = upsert.iter().find_map(|row| row.subagent.as_ref()).unwrap();
+        let run = upsert.iter().find_map(|row| row.subagent()).unwrap();
         serde_json::to_value(run).unwrap()["children"].clone()
     };
     assert_eq!(children(&live.delta().upsert)[0]["state"], "started");

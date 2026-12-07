@@ -109,10 +109,14 @@ fn a_thought_inside_a_fold_hides_the_live_thought() {
         swarm::view::transcript::Row::new(kind, text.to_owned(), "fixture".into())
     };
     let mut fold = row(RowKind::Fold, "1 command");
-    fold.steps = vec![
-        row(RowKind::Thought, thinking),
-        row(RowKind::ToolUse, "python3 check.py"),
-    ];
+    fold.body = swarm::view::transcript::RowBody::Fold {
+        fold: None,
+        default_open: false,
+        steps: vec![
+            row(RowKind::Thought, thinking),
+            row(RowKind::ToolUse, "python3 check.py"),
+        ],
+    };
     rows.prepare(vec![row(RowKind::User, "review it"), fold]);
     let mut shown = swarm::view::transcript::live_shown::LiveShown::default();
     let frame = shown

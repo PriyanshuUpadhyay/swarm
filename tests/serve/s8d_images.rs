@@ -83,7 +83,7 @@ fn s8d_images_cover_pages_cached_tail_live_rows_and_snapshot_queue() {
         })
     };
     let actual = without_body(
-        json!({"page":first["images"],"cached":cached["images"],"live":frame["images"],"queue":queue}),
+        json!({"page":row_side_map(&first["rows"], "images"),"cached":row_side_map(&cached["rows"], "images"),"live":row_side_map(&frame["upsert"], "images"),"queue":queue}),
     );
     assert_eq!(
         actual,

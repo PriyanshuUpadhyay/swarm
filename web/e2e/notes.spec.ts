@@ -2,7 +2,7 @@ import { type Page } from "@playwright/test";
 import { expect, test } from "./app";
 import type { Block } from "../src/core/api";
 import { savedNotes, STORE_KEY, type Note } from "../src/core/notes";
-import { mockRows, open, row, rows } from "./ux-helpers";
+import { paint, mockRows, open, row, rows } from "./ux-helpers";
 
 // Chat notes (ADR 0162): the owner marks agent reply text, writes a note in a numbered card, and
 // the bar puts every note of the chat in the main chat's message box as one message.
@@ -79,8 +79,7 @@ const choices = {
 async function mockChoices(tab: Page) {
   const text = `${choices.text}\n\nReply with A, B, or C.`;
   const page = rows([row("a1", text)], 0, {}, { a1: [{ f: "text" }] });
-  page.display = { a1: { blocks: [...choices.blocks, para("Reply with A, B, or C.")] } };
-  page.body = { a1: "tree" };
+  paint(page.rows[0], { blocks: [...choices.blocks, para("Reply with A, B, or C.")] });
   await tab.route("**/api/rows?*", (route) => route.fulfill({ json: page }));
   return text;
 }
@@ -132,8 +131,7 @@ test("annotate mode takes an item and a whole reply; ⇧⌘A, the palette and Es
 
 test("a quote holds only reply text: list numbers from the list's start, no card text", async ({ page: tab, app }) => {
   const page = rows([row("a1", "0. zero\n1. one\n   - inner\n2. two"), row("a2", "Next reply.")]);
-  page.display = { a1: { blocks: [list(true, 0, [[para("zero")], [para("one"), list(false, null, [[para("inner")]])], [para("two")]])] } };
-  page.body = { a1: "tree" };
+  paint(page.rows[0], { blocks: [list(true, 0, [[para("zero")], [para("one"), list(false, null, [[para("inner")]])], [para("two")]])] });
   await tab.route("**/api/rows?*", (route) => route.fulfill({ json: page }));
   // Tall enough that the second reply stays mounted below the first one's 5 cards.
   await tab.setViewportSize({ width: 1280, height: 1600 });
@@ -184,8 +182,7 @@ test("in annotate mode a click on a link in an item only adds a note, also when 
   const url = "https://example.com/trace";
   const page = rows([row("a1", `- See [the trace](${url})`)]);
   const link = { type: "link" as const, value: { url, title: null, children: [{ type: "text" as const, value: "the trace" }] } };
-  page.display = { a1: { blocks: [list(false, null, [[{ type: "paragraph", value: [{ type: "text", value: "See " }, link] }]])] } };
-  page.body = { a1: "tree" };
+  paint(page.rows[0], { blocks: [list(false, null, [[{ type: "paragraph", value: [{ type: "text", value: "See " }, link] }]])] });
   await tab.route("**/api/rows?*", (route) => route.fulfill({ json: page }));
   await tab.context().route(`${url}*`, (route) => route.fulfill({ body: "trace" }));
   // 199 saved notes on a row not on screen, so the first click adds the 200th and the second hits the cap.
@@ -258,15 +255,12 @@ async function mockWorstCase(tab: Page) {
 
   const page = rows([row("a3", choices.text), row("a2", `See ${url} for the trace.`), row("a1", long)]);
   const t = (value: string) => [{ type: "text" as const, value }];
-  page.display = {
-    a3: { blocks: choices.blocks },
-    a1: { blocks: [
+  paint(page.rows[0], { blocks: choices.blocks });
+  paint(page.rows[2], { blocks: [
       para(filler),
       { type: "code", value: { label: null, text: "const ttl = 600;" } },
       { type: "table", value: { source: "| Key | TTL |", align: ["none", "none"], head: [t("Key"), t("TTL")], rows: [[t("page"), t("600")]] } },
-    ] },
-  };
-  page.body = { a3: "tree", a1: "tree" };
+  ] });
   await tab.route("**/api/rows?*", (route) => route.fulfill({ json: page }));
 
   const note = (id: number, kind: Note["kind"], rowId: string, quote: string, text: string): Note => ({ id, kind, rowId, quote, text, at: id });

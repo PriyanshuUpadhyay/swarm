@@ -31,7 +31,7 @@ test("a long moved-file header keeps its controls in view", async ({ page: tab, 
 
 test("an interrupted result without its call shows its state", async ({ page: tab, app }, info) => {
   const result = row("partial", "partial patch output", "toolResult");
-  result.tool_status = "interrupted";
+  result.status = "interrupted";
   await mockRows(tab, [result]);
   await open(app);
   await expect(tab.getByTestId("output")).toContainText("Interrupted tool result");

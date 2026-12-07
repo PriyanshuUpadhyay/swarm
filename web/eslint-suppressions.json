@@ -442,7 +442,7 @@
       "count": 9
     },
     "@typescript-eslint/no-non-null-assertion": {
-      "count": 5
+      "count": 1
     },
     "@typescript-eslint/no-unsafe-type-assertion": {
       "count": 6
@@ -631,7 +631,7 @@
       "count": 2
     },
     "complexity": {
-      "count": 5
+      "count": 3
     }
   },
   "src/core/background.ts": {
@@ -790,7 +790,7 @@
   },
   "src/core/find-harness.ts": {
     "@typescript-eslint/consistent-type-assertions": {
-      "count": 4
+      "count": 1
     },
     "@typescript-eslint/no-base-to-string": {
       "count": 2
@@ -806,9 +806,6 @@
     },
     "@typescript-eslint/no-unsafe-assignment": {
       "count": 1
-    },
-    "@typescript-eslint/no-unsafe-type-assertion": {
-      "count": 2
     }
   },
   "src/core/find-parts.test.ts": {
@@ -1267,12 +1264,6 @@
     "@typescript-eslint/consistent-type-assertions": {
       "count": 2
     },
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 5
-    },
-    "@typescript-eslint/no-unnecessary-condition": {
-      "count": 2
-    },
     "@typescript-eslint/no-unsafe-type-assertion": {
       "count": 2
     },
@@ -1441,12 +1432,6 @@
     }
   },
   "src/react/find-size.test.ts": {
-    "@typescript-eslint/consistent-type-assertions": {
-      "count": 1
-    },
-    "@typescript-eslint/no-unsafe-type-assertion": {
-      "count": 1
-    },
     "@typescript-eslint/require-await": {
       "count": 1
     }

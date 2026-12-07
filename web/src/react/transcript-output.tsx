@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef } from "react";
 import { VList, type VListHandle } from "virtua";
 import type { DiffPreview, PatchInfo, TextPreview } from "../core/api";
 import type { FullText, Reader } from "../core/app-types";
-import { patchOf, textRows } from "../core/transcript";
+import { textRows } from "../core/transcript";
 import { copyText } from "./copy";
 import { CutLine, plural } from "./cut-line";
 import { ColoredRow, PatchBody, setSplit, setWrap, useSplit, useWrap } from "./patch-body";
@@ -18,9 +18,8 @@ function omittedOutput(preview: TextPreview): string {
 const FULL_OUTPUT_ERROR = "Could not load the full output.";
 
 /** The capped preview; Show all fetches the whole text and shows it in a windowed box. */
-function OutputBox({ app, preview, full, title }: { app: Reader; preview: TextPreview; full: ReadonlyMap<string, FullText>; title: string }) {
+function OutputBox({ app, preview, full, title, entry }: { app: Reader; entry?: PatchInfo; preview: TextPreview; full: ReadonlyMap<string, FullText>; title: string }) {
   const f = preview.id ? full.get(preview.id) : undefined;
-  const entry = patchOf(preview);
   const copy = (e: React.MouseEvent) => copyText(preview.is_truncated ? app.fullText(preview.id) : preview.text, title.toLowerCase(), e.currentTarget);
   return (
     <div className="grid gap-1" data-testid="output" data-preview={preview.id}>
@@ -98,7 +97,7 @@ function WrapToggle({ wrap }: { wrap: boolean }) {
 }
 
 /** A patch: Unified or Split, the capped preview, Show all, Copy patch, and its counts. */
-function DiffView({ app, diff, full }: { app: Reader; diff: DiffPreview; full: ReadonlyMap<string, FullText> }) {
+function DiffView({ app, diff, full, entry }: { app: Reader; entry?: PatchInfo; diff: DiffPreview; full: ReadonlyMap<string, FullText> }) {
   const split = useSplit();
   const wrap = useWrap();
   const f = full.get(diff.id);
@@ -129,7 +128,7 @@ function DiffView({ app, diff, full }: { app: Reader; diff: DiffPreview; full: R
         </button>
       </div>
       {/* CodeView keeps items with the same id and version. Mount a new window for the full patch. */}
-      <PatchBody key={f?.state === "ready" ? "full" : "preview"} patch={patch} info={f?.state === "ready" ? f.patch : patchOf(diff)} path={diff.path} split={split} wrap={wrap} previewId={diff.id} />
+      <PatchBody key={f?.state === "ready" ? "full" : "preview"} patch={patch} info={f?.state === "ready" ? f.patch : entry} path={diff.path} split={split} wrap={wrap} previewId={diff.id} />
       {capped && f?.state !== "ready" && (
         <div className="px-2 pb-1.5">
           <CutLine count={[
@@ -137,7 +136,7 @@ function DiffView({ app, diff, full }: { app: Reader; diff: DiffPreview; full: R
             diff.shortened_lines ? `${plural(diff.shortened_lines, "line")} shortened` : "",
           ].filter(Boolean).join(" · ")} busy={f?.state === "loading"} error={f?.state === "error" ? FULL_OUTPUT_ERROR : null} show={() => {
             // The diff reader records loading and failure in full; the click starts the read only.
-            void app.loadFull(diff.id);
+            void app.loadFull(diff.id, true);
           }} />
         </div>
       )}
@@ -146,13 +145,13 @@ function DiffView({ app, diff, full }: { app: Reader; diff: DiffPreview; full: R
 }
 
 /** A tool output that the server marks as a shown diff: Unified or Split, the whole patch, Copy patch. */
-function ShownDiff({ app, preview, full }: { app: Reader; preview: TextPreview; full: ReadonlyMap<string, FullText> }) {
+function ShownDiff({ app, preview, full, entry }: { app: Reader; entry?: PatchInfo; preview: TextPreview; full: ReadonlyMap<string, FullText> }) {
   const split = useSplit();
   const wrap = useWrap();
   const f = full.get(preview.id);
   // The owner reviews the whole chunk, so a cut preview loads the rest at once.
   useEffect(() => {
-    if (preview.is_truncated) void app.loadFull(preview.id);
+    if (preview.is_truncated) void app.loadFull(preview.id, true);
   }, [app, preview.id, preview.is_truncated]);
   const ready = f?.state === "ready";
   return (
@@ -172,12 +171,12 @@ function ShownDiff({ app, preview, full }: { app: Reader; preview: TextPreview; 
           <CopyIcon className="size-3" /> Copy patch
         </button>
       </div>
-      <PatchBody key={ready ? "full" : "preview"} patch={ready ? f.text : preview.text} info={ready ? f.patch : patchOf(preview)} split={split} wrap={wrap} previewId={preview.id} fileLabels />
+      <PatchBody key={ready ? "full" : "preview"} patch={ready ? f.text : preview.text} info={ready ? f.patch : entry} split={split} wrap={wrap} previewId={preview.id} fileLabels />
       {preview.is_truncated && !ready && <div className="px-2 pb-1.5 text-xs text-muted-foreground">
         {f?.state === "error" ? <>
           <span role="status" className="text-failed">{FULL_OUTPUT_ERROR}</span>{" "}
           {/* The full-text map records failures, so the retry handler does not wait. */}
-          <button type="button" className="t-link min-h-6 min-w-6" onClick={() => void app.loadFull(preview.id)}>Retry</button>
+          <button type="button" className="t-link min-h-6 min-w-6" onClick={() => void app.loadFull(preview.id, true)}>Retry</button>
         </> : "Loading the full patch…"}
       </div>}
     </div>

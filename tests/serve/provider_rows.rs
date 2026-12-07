@@ -6,7 +6,7 @@ fn has_assistant_text(page: &Value, text: &str) -> bool {
         .as_array()
         .unwrap()
         .iter()
-        .any(|row| row["kind"] == "assistant" && row["text"] == text)
+        .any(|row| row["body"]["kind"] == "assistant" && row["text"] == text)
 }
 
 /// pi has no hook to report its log, so the server finds it by the session id that `launch` gave
