@@ -3,23 +3,29 @@
 #
 # What it does and changes:
 #   install (as root: `sudo paperclip-flow/scripts/agent-user.sh install`; the owner is $SUDO_USER)
-#     - makes the hidden service account _flowagent and its own group: the first free ID in
-#       400-499, no password, shell /usr/bin/false, home /var/empty, not in admin or staff; an
-#       existing _flowagent is checked and kept
+#     - makes the hidden service account _flowagent and its own group: the first free ID from
+#       ID_FIRST to ID_LAST below, no password, shell /usr/bin/false, home /var/empty, not in
+#       admin or staff; an existing _flowagent is checked and kept
 #     - writes /etc/sudoers.d/swarm-flow (mode 0440, root:wheel) after `visudo -cf`: the owner may
 #       run only `flow-wrap --as-agent exec|sweep|remove` of ~/.swarm/flow-bin as _flowagent,
-#       with no password, and descriptor 3 stays open (closefrom=4)
-#     - makes ~/.swarm/flow/homes as the owner
+#       with no password, and the gate descriptor stays open
+#     - makes ~/.swarm/flow/homes (mode 0700) as the owner
 #     - adds the ACL entry "user:_flowagent allow search" to ~, ~/.swarm, ~/.swarm/flow,
 #       ~/.swarm/flow/homes, and ~/.pi and ~/.pi/agent when they exist
-#     - takes the rights of "others" from ~/.paperclip and the read right of "others" from
-#       ~/.swarm/swarm.db; the old modes go to ~/.swarm/flow/agent-user-modes for remove
+#     - takes every right of "others" from the places that closed_paths lists, such as
+#       ~/.paperclip and ~/.swarm/swarm.db; each old mode goes to ~/.swarm/flow/agent-user-modes
+#       for remove
 #     - then runs `check` as the owner
 #   check (as the owner, no root): prints one row per item, "ok" or "missing", and exits 1 when a
-#     row is missing; the last row starts the agent side once through the rule
-#   remove (as root): stops every process of _flowagent, removes the ACL entries, restores the
-#     modes, and deletes /etc/sudoers.d/swarm-flow, the user and its group
+#     row is missing; it compares this script's facts with flow-wrap's, and the last row starts
+#     the agent side once through the rule
+#   remove (as root): stops every process of _flowagent, lets the agent side empty each run
+#     folder, removes the ACL entries, restores the recorded modes, and deletes
+#     /etc/sudoers.d/swarm-flow, the user and its group
 #   --dry-run (after install or remove): prints each change and makes none; needs no root
+#
+# Root changes no file in the owner home itself: each chmod there runs as the owner, never
+# through a link, so a link or a changed modes file can change no file of another user.
 #
 # Undo: `sudo paperclip-flow/scripts/agent-user.sh remove`.
 set -eu
@@ -28,9 +34,20 @@ umask 022
 AGENT=_flowagent
 SUDOERS=/etc/sudoers.d/swarm-flow
 ADMIN_GROUP='admin'
+# The service-account IDs that the agent user may take.
+ID_FIRST=400
+ID_LAST=499
+# The facts that flow-wrap states too (`flow-wrap --print-agent-user-facts`); check compares them.
+AS_AGENT=--as-agent
+EXEC_OP='exec'
+RUN_OPS='sweep remove'
+GATE_FD=3
+WRAP_PATH=.swarm/flow-bin/bin/flow-wrap
+NEWLINE='
+'
 
 usage() {
-    printf '%s\n' 'usage: agent-user.sh install|check|remove [--dry-run]'
+    printf '%s\n' 'usage: agent-user.sh install|remove [--dry-run]' '       agent-user.sh check'
 }
 
 bad_usage() {
@@ -65,14 +82,22 @@ act() {
     fi
 }
 
-# The owner: the caller of sudo, or in check and a dry run the user who runs this.
-if [ "$action" = check ] || [ "$dry" = true ]; then
+# The owner: in check the user who runs it (install's own sudo sets SUDO_USER to root), else the
+# caller of sudo, or in a dry run the user who runs this.
+if [ "$action" = check ]; then
+    owner=$(/usr/bin/id -un)
+elif [ "$dry" = true ]; then
     owner=${SUDO_USER:-$(/usr/bin/id -un)}
 else
     [ "$(/usr/bin/id -u)" = 0 ] || fail "run $action with sudo"
     owner=${SUDO_USER-}
 fi
 [ -n "$owner" ] && [ "$owner" != root ] || fail 'the owner is unknown or root; run it with sudo from your own account'
+
+# A change in the owner home, made as the owner.
+as_owner() {
+    act /usr/bin/sudo -u "$owner" "$@"
+}
 
 # The owner home as the user database names it, which flow-wrap reads too. The sudoers rule names
 # a path in it, so it may hold no character that sudoers reads as syntax.
@@ -85,7 +110,7 @@ case $home in
     *[!A-Za-z0-9._/-]*) fail "the home folder $home holds a character that sudoers cannot name" ;;
 esac
 
-wrap=$home/.swarm/flow-bin/bin/flow-wrap
+wrap=$home/$WRAP_PATH
 state=$home/.swarm/flow
 modes=$state/agent-user-modes
 
@@ -98,14 +123,64 @@ search_paths() {
     done
 }
 
+# Whether install takes the "others" rights of $1: it exists, is the owner's and is no link,
+# because chmod would change a link's target. A link at a place that $2 marks "fixed" is refused.
+closable() {
+    case $1 in *"$NEWLINE"*) return 1 ;; esac
+    if [ -L "$1" ]; then
+        [ "$2" != fixed ] || fail "$1 is a link; install changes no mode through a link"
+        return 1
+    fi
+    [ -e "$1" ] && [ "$(/usr/bin/stat -f %Su "$1")" = "$owner" ]
+}
+
+# The places whose "others" rights install takes (owner decision D3 B and its extension): with
+# search on ~, ~/.swarm and ~/.pi/agent, the agent user could open each one by name. pi's bin
+# and install stay readable, because the agent runs pi from there.
+closed_paths() {
+    for path in "$home/.paperclip" "$home/.swarm/swarm.db" "$home/.swarm/swarm.db-wal" \
+        "$home/.swarm/swarm.db-shm" "$home/.swarm/runs" "$home/.swarm/reports"; do
+        if closable "$path" fixed; then printf '%s\n' "$path"; fi
+    done
+    for path in "$home"/.swarm/swarm.db.pre-*-rollback* "$home"/.pi/agent/* "$home"/.pi/agent/.[!.]*; do
+        if closed_form "$path" && closable "$path" listed; then printf '%s\n' "$path"; fi
+    done
+}
+
+# Whether $1 has the form of a place that closed_paths lists; remove restores no other place.
+closed_form() {
+    case $1 in */./*|*/../*|*/.|*/..|*"$NEWLINE"*) return 1 ;; esac
+    case $1 in
+        "$home/.paperclip"|"$home/.swarm/swarm.db"|"$home/.swarm/swarm.db-wal"|\
+        "$home/.swarm/swarm.db-shm"|"$home/.swarm/runs"|"$home/.swarm/reports") return 0 ;;
+        "$home"/.swarm/swarm.db.pre-*-rollback*) rest=${1#"$home/.swarm/"} ;;
+        "$home"/.pi/agent/*) rest=${1#"$home/.pi/agent/"} ;;
+        *) return 1 ;;
+    esac
+    case $rest in */*|bin|install|'') return 1 ;; esac
+}
+
+# The service account's own facts, as flow-wrap prints them.
+admin_gid() {
+    /usr/bin/dscl . -read "/Groups/$ADMIN_GROUP" PrimaryGroupID | /usr/bin/sed -n 's/^PrimaryGroupID: //p'
+}
+
+facts() {
+    printf '%s\n' "user $AGENT" "flag $AS_AGENT" "ops $EXEC_OP $RUN_OPS" "gate-fd $GATE_FD" \
+        "admin-gid $(admin_gid)" "wrap $WRAP_PATH"
+}
+
 rules() {
+    commands="$wrap $AS_AGENT $EXEC_OP"
+    for op in $RUN_OPS; do
+        commands="$commands, \\
+    $wrap $AS_AGENT $op *"
+    done
     cat <<EOF
 # Made by paperclip-flow/scripts/agent-user.sh; \`sudo agent-user.sh remove\` deletes it.
-# $owner may run only these three commands of the installed flow-wrap as $AGENT.
-Cmnd_Alias SWARM_FLOW_AGENT = $wrap --as-agent exec, \\
-    $wrap --as-agent sweep *, \\
-    $wrap --as-agent remove *
-Defaults!SWARM_FLOW_AGENT closefrom=4
+# $owner may run only these commands of the installed flow-wrap as $AGENT.
+Cmnd_Alias SWARM_FLOW_AGENT = $commands
+Defaults!SWARM_FLOW_AGENT closefrom=$((GATE_FD + 1))
 $owner ALL=($AGENT) NOPASSWD: SWARM_FLOW_AGENT
 EOF
 }
@@ -117,8 +192,15 @@ has_acl() {
     esac
 }
 
+# 0 when the agent user is in the group $1, 1 when it is not; a failed lookup stops the script.
 member() {
-    /usr/sbin/dseditgroup -o checkmember -m "$AGENT" "$1" >/dev/null 2>&1
+    status=0
+    /usr/sbin/dseditgroup -o checkmember -m "$AGENT" "$1" >/dev/null 2>&1 || status=$?
+    case $status in
+        0) return 0 ;;
+        67) return 1 ;;
+        *) fail "could not read whether $AGENT is in $1 (dseditgroup exit $status)" ;;
+    esac
 }
 
 attribute() {
@@ -138,15 +220,18 @@ make_user() {
         return
     fi
 
-    used=$( { /usr/bin/dscl . -list /Users UniqueID; /usr/bin/dscl . -list /Groups PrimaryGroupID; } | /usr/bin/awk '{print $2}')
+    users=$(/usr/bin/dscl . -list /Users UniqueID) || fail 'could not list the user IDs in use'
+    groups=$(/usr/bin/dscl . -list /Groups PrimaryGroupID) || fail 'could not list the group IDs in use'
+    [ -n "$users" ] && [ -n "$groups" ] || fail 'the list of IDs in use is empty'
+    used=$(printf '%s\n%s\n' "$users" "$groups" | /usr/bin/awk '{print $2}')
     id=
-    for n in $(/usr/bin/seq 400 499); do
+    for n in $(/usr/bin/seq "$ID_FIRST" "$ID_LAST"); do
         if ! printf '%s\n' "$used" | /usr/bin/awk -v n="$n" '$1 == n {found = 1} END {exit !found}'; then
             id=$n
             break
         fi
     done
-    [ -n "$id" ] || fail 'no free ID in 400-499'
+    [ -n "$id" ] || fail "no free ID in $ID_FIRST-$ID_LAST"
 
     act /usr/bin/dscl . -create "/Groups/$AGENT"
     act /usr/bin/dscl . -create "/Groups/$AGENT" PrimaryGroupID "$id"
@@ -178,19 +263,64 @@ write_rules() {
     /bin/rm -f "$tmp"
 }
 
-# D3 B: "others" lose their rights on the two places that the agent user could open by name.
-restrict() {
-    act /usr/bin/sudo -u "$owner" /bin/mkdir -p "$state/homes"
-    if [ "$dry" != true ] && [ ! -e "$modes" ]; then
-        list=
-        for path in "$home/.paperclip" "$home/.swarm/swarm.db"; do
-            [ ! -e "$path" ] || list="$list$(/usr/bin/stat -f %Lp "$path") $path
-"
-        done
-        printf '%s' "$list" | /usr/bin/sudo -u "$owner" /bin/sh -c 'umask 077; cat >"$1"' sh "$modes"
+# Whether the modes file has a line for the place $1.
+recorded() {
+    [ -f "$modes" ] || return 1
+    RECORDED=$1 /usr/bin/awk '{ sub(/^[^ ]* /, "") } $0 == ENVIRON["RECORDED"] { found = 1 } END { exit !found }' "$modes"
+}
+
+# Add one "mode path" line to the modes file, which the owner keeps.
+record() {
+    if [ "$dry" = true ]; then
+        printf '+ append "%s" to %s\n' "$1" "$modes"
+        return
     fi
-    [ ! -e "$home/.paperclip" ] || act /bin/chmod o-rwx "$home/.paperclip"
-    [ ! -e "$home/.swarm/swarm.db" ] || act /bin/chmod o-r "$home/.swarm/swarm.db"
+    printf '%s\n' "$1" | /usr/bin/sudo -u "$owner" /bin/sh -c 'umask 077; cat >>"$1"' sh "$modes"
+}
+
+# Take the rights of "others" from each place of closed_paths. A place gets its line in the modes
+# file before its first change, also when it appeared after an earlier install.
+close_others() {
+    # shellcheck disable=SC2016 # the inner shell expands $1
+    as_owner /bin/sh -c 'umask 077; /bin/mkdir -p "$1"' sh "$state/homes"
+    [ ! -L "$modes" ] || fail "$modes is a link"
+    paths=$(closed_paths)
+    while IFS= read -r path; do
+        [ -n "$path" ] || continue
+        [ "$(others "$path")" != 0 ] || continue
+        recorded "$path" || record "$(/usr/bin/stat -f %Lp "$path") $path"
+        as_owner /bin/chmod -h o-rwx "$path"
+    done <<EOF
+$paths
+EOF
+}
+
+# Put back each mode that install recorded, as the owner; a line of another form is skipped.
+restore_modes() {
+    [ -f "$modes" ] || return 0
+    [ ! -L "$modes" ] || fail "$modes is a link"
+    while read -r mode path; do
+        case $mode in [0-7][0-7][0-7]|[0-7][0-7][0-7][0-7]) ;; *) continue ;; esac
+        closed_form "$path" || continue
+        if [ -L "$path" ]; then
+            printf 'agent-user.sh: %s is a link now; no mode is restored through it\n' "$path" >&2
+        elif [ -e "$path" ]; then
+            as_owner /bin/chmod -h "$mode" "$path"
+        fi
+    done <"$modes"
+    as_owner /bin/rm -f "$modes"
+}
+
+# The agent side empties what the agent user made in each run folder while its rule and user
+# exist; after them, nobody could. flow-watchdog then removes the rest as the owner.
+empty_run_folders() {
+    [ -d "$state/homes" ] || return 0
+    for run in "$state/homes"/*; do
+        if [ ! -d "$run" ] || [ -L "$run" ] || ! has_acl "$run"; then continue; fi
+        [ -x "$wrap" ] || fail "$wrap is missing, so the agent side cannot empty $run; run launchd.sh install, then remove again"
+        act /usr/bin/sudo -u "$AGENT" "$wrap" "$AS_AGENT" remove "$run" ||
+            fail "the agent side could not empty $run; the user and its rule are kept, so run remove again"
+    done
 }
 
 check() {
@@ -205,13 +335,13 @@ check() {
         shift
         if "$@"; then row ok "$label"; else row missing "$label"; fi
     }
-    in_range() { [ "$1" -ge 400 ] && [ "$1" -le 499 ]; }
+    in_range() { [ "$1" -ge "$ID_FIRST" ] && [ "$1" -le "$ID_LAST" ]; }
     not() { ! "$@"; }
 
     if /usr/bin/id "$AGENT" >/dev/null 2>&1; then
         uid=$(/usr/bin/id -u "$AGENT")
         row ok "user $AGENT ($uid)"
-        row_if 'user ID in 400-499' in_range "$uid"
+        row_if "user ID in $ID_FIRST-$ID_LAST" in_range "$uid"
         row_if "own group $AGENT" [ "$(/usr/bin/id -gn "$AGENT")" = "$AGENT" ]
         row_if 'hidden' [ "$(attribute IsHidden)" = 1 ]
         row_if 'no login shell' [ "$(attribute UserShell)" = /usr/bin/false ]
@@ -232,15 +362,16 @@ check() {
         row_if "search on $path" has_acl "$path"
     done
 
-    # D3 B: others have no rights on ~/.paperclip and cannot read swarm.db.
-    if [ -e "$home/.paperclip" ]; then
-        row_if "no rights for others on $home/.paperclip" [ "$(others "$home/.paperclip")" = 0 ]
-    fi
-    if [ -e "$home/.swarm/swarm.db" ]; then
-        row_if "no read for others on $home/.swarm/swarm.db" [ "$(( $(others "$home/.swarm/swarm.db") & 4 ))" = 0 ]
-    fi
+    paths=$(closed_paths)
+    while IFS= read -r path; do
+        [ -z "$path" ] || row_if "no rights for others on $path" [ "$(others "$path")" = 0 ]
+    done <<EOF
+$paths
+EOF
 
     if [ -x "$wrap" ]; then
+        row_if 'flow-wrap names the same user, ops, gate, admin group and path' \
+            [ "$("$wrap" --print-agent-user-facts 2>/dev/null)" = "$(facts)" ]
         if answer=$("$wrap" --state-dir "$state" --check-agent-user 2>&1); then
             row ok "$answer"
         else
@@ -260,9 +391,10 @@ case $action in
     install)
         make_user
         write_rules
-        restrict
+        close_others
         for path in $(search_paths); do
-            has_acl "$path" || act /bin/chmod +a "user:$AGENT allow search" "$path"
+            [ ! -L "$path" ] || fail "$path is a link; the search entry must be on the real folder"
+            has_acl "$path" || as_owner /bin/chmod -h +a "user:$AGENT allow search" "$path"
         done
         if [ "$dry" = true ]; then
             printf '+ %s\n' "sudo -u $owner $0 check"
@@ -277,19 +409,12 @@ case $action in
             act /usr/bin/pkill -KILL -u "$AGENT" || true
         fi
         if /usr/bin/id "$AGENT" >/dev/null 2>&1; then
+            empty_run_folders
             for path in $(search_paths); do
-                ! has_acl "$path" || act /bin/chmod -a "user:$AGENT allow search" "$path"
+                [ -L "$path" ] || ! has_acl "$path" || as_owner /bin/chmod -h -a "user:$AGENT allow search" "$path"
             done
         fi
-        if [ -f "$modes" ]; then
-            # Root restores only the two places and only a plain mode.
-            while read -r mode path; do
-                case $path in "$home/.paperclip"|"$home/.swarm/swarm.db") ;; *) continue ;; esac
-                case $mode in [0-7][0-7][0-7]) ;; *) continue ;; esac
-                [ ! -e "$path" ] || act /bin/chmod "$mode" "$path"
-            done <"$modes"
-            act /bin/rm -f "$modes"
-        fi
+        restore_modes
         [ ! -e "$SUDOERS" ] || act /bin/rm -f "$SUDOERS"
         if /usr/bin/dscl . -read "/Users/$AGENT" >/dev/null 2>&1; then
             act /usr/bin/dscl . -delete "/Users/$AGENT"
