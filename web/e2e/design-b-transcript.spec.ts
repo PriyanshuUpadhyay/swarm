@@ -1,10 +1,11 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type App } from "./app";
 import { captureThemes, mockRows, mockStream, open, row, rows, streamFrame, waitFrames } from "./ux-helpers";
 import type { Block, Inline, Snapshot } from "../src/core/api";
 
 const lines = (last: string) => Array.from({ length: 16 }, (_, i) => i === 15 ? last : `Check result ${i + 1}`).join("\n");
 
-async function queuedChat(page: Page, initial: string[]) {
+async function queuedChat(app: App, initial: string[]) {
+  const page = app.page;
   const session = process.env.SWARM_E2E_LIVE!;
   let texts = initial;
   let version = 1;
@@ -18,20 +19,20 @@ async function queuedChat(page: Page, initial: string[]) {
   });
 
   await mockRows(page, [row("before-queue", "Last reply")]);
-  await open(page);
+  await open(app);
   return async (next: string[]) => {
     texts = next;
     await streamFrame(page, "snapshot", { version: ++version });
   };
 }
 
-test("the next queued message does not inherit Show all", async ({ page }) => {
+test("the next queued message does not inherit Show all", async ({ page, app }) => {
   const first = "First queued message";
   const next = "Next queued message";
   const queued = (id: number) => page.getByTestId("row").and(page.locator(`[data-id="queue-${id}"]`));
 
   try {
-    const update = await queuedChat(page, [lines(first), lines(next)]);
+    const update = await queuedChat(app, [lines(first), lines(next)]);
     const show = queued(0).getByRole("button", { name: "Show all", exact: true });
     await show.click();
     await expect(queued(0)).toContainText(first);
@@ -45,11 +46,11 @@ test("the next queued message does not inherit Show all", async ({ page }) => {
   }
 });
 
-test("Show all stays open when another message is queued", async ({ page }) => {
+test("Show all stays open when another message is queued", async ({ page, app }) => {
   const last = "The original queued message ends here.";
   const first = page.locator('[data-id="queue-0"]');
   try {
-    const update = await queuedChat(page, [lines(last)]);
+    const update = await queuedChat(app, [lines(last)]);
     await first.getByRole("button", { name: "Show all", exact: true }).click();
     await expect(first).toContainText(last);
 
@@ -62,11 +63,11 @@ test("Show all stays open when another message is queued", async ({ page }) => {
   }
 });
 
-test("typing the first draft letter does not move the next queued row", async ({ page }) => {
+test("typing the first draft letter does not move the next queued row", async ({ page, app }) => {
   const hint = page.locator('[data-id="queue-0"]').getByText("to edit queued messages");
   const editor = page.getByTestId("composer");
   try {
-    await queuedChat(page, ["First queued text", "Next queued text"]);
+    await queuedChat(app, ["First queued text", "Next queued text"]);
     const distance = () => page.locator('[data-kind="queued"]').evaluateAll(([first, next]) =>
       next.getBoundingClientRect().top - first.getBoundingClientRect().top);
     await expect(hint).toBeVisible();
@@ -85,7 +86,7 @@ test("typing the first draft letter does not move the next queued row", async ({
 });
 
 for (const place of ["away", "bottom"] as const) {
-  test(`a kept Find hit does not move the reader (${place})`, async ({ page }) => {
+  test(`a kept Find hit does not move the reader (${place})`, async ({ page, app }) => {
     const items = Array.from({ length: 40 }, (_, i) => row(`a${i + 1}`, i === 19 ? "unique needle" : `Paragraph ${i} ${"Some long ordinary text. ".repeat(32)}`));
     const transcript = page.getByTestId("transcript");
     const position = () => transcript.evaluate((el, where) => where === "bottom"
@@ -94,7 +95,7 @@ for (const place of ["away", "bottom"] as const) {
     try {
       await mockStream(page, "find-does-not-follow");
       await mockRows(page, items, 0, {}, { a20: [{ f: "text" }] });
-      await open(page);
+      await open(app);
       await page.keyboard.press("Meta+f");
       await page.getByTestId("find-input").fill("unique needle");
       await expect.poll(() => page.evaluate(() => String(CSS.highlights.get("find-current")?.values().next().value))).toBe("unique needle");
@@ -128,7 +129,7 @@ for (const place of ["away", "bottom"] as const) {
   });
 }
 
-test("Find completes an Enter step when its match reply arrives before the next frame", async ({ page }) => {
+test("Find completes an Enter step when its match reply arrives before the next frame", async ({ page, app }) => {
   const tool = row("a20", "", "toolUse");
   const target = 14;
   const output = Array.from({ length: 80 }, (_, i) => i === target || i === 70 ? `Needle ${i}` : `Output ${i}`).join("\n");
@@ -155,7 +156,7 @@ test("Find completes an Enter step when its match reply arrives before the next 
   });
 
   try {
-    await open(page);
+    await open(app);
     const input = page.getByTestId("find-input");
     const count = page.getByTestId("find-count");
     const toolCard = page.getByTestId("tool-card");
@@ -205,9 +206,9 @@ test("Find completes an Enter step when its match reply arrives before the next 
   }
 });
 
-test("an opened saved thought reveals the cut lines on request", async ({ page }) => {
+test("an opened saved thought reveals the cut lines on request", async ({ page, app }) => {
   await mockRows(page, [row("t1", lines("The saved thought ends here"), "thought")]);
-  await open(page);
+  await open(app);
   const thought = page.getByTestId("row").filter({ has: page.getByRole("button", { name: "Thinking", exact: true }) });
   await thought.getByRole("button", { name: "Thinking", exact: true }).click();
   await expect(thought.getByTestId("thought-text")).toContainText("Check result 12");
@@ -223,7 +224,7 @@ test("an opened saved thought reveals the cut lines on request", async ({ page }
   await expect(thought.getByTestId("thought-text")).toContainText("The saved thought ends here");
 });
 
-test("Find reveals a cut user message and highlights a match beyond the cut", async ({ page }) => {
+test("Find reveals a cut user message and highlights a match beyond the cut", async ({ page, app }) => {
   const last = "Please check the socket timeout";
   const start = "Keep the worker response with the rest of this long review request";
   const messageText = lines(last).replace("Check result 1\n", `${start}\n`);
@@ -232,7 +233,7 @@ test("Find reveals a cut user message and highlights a match beyond the cut", as
   const result = rows([row("u1", messageText, "user")], 0, {}, { u1: [{ f: "text" }] });
   result.display = { u1: { blocks: [{ type: "paragraph", value: children }] } };
   await page.route("**/api/rows?*", (route) => route.fulfill({ json: result }));
-  await open(page);
+  await open(app);
   const message = page.locator('[data-id="u1"]');
   await expect(message.getByRole("button", { name: "Show all", exact: true })).toBeVisible();
   await expect(message).toContainText("+4 lines");
@@ -254,7 +255,7 @@ test("Find reveals a cut user message and highlights a match beyond the cut", as
   await expect(message).toContainText(last);
 });
 
-test("a cut user message counts all the lines of an omitted code block", async ({ page }) => {
+test("a cut user message counts all the lines of an omitted code block", async ({ page, app }) => {
   const paragraphs: Block[] = Array.from({ length: 12 }, (_, i) => ({
     type: "paragraph", value: [{ type: "text", value: `Paragraph ${i + 1}` }],
   }));
@@ -263,7 +264,7 @@ test("a cut user message counts all the lines of an omitted code block", async (
   result.display = { u1: { blocks: [...paragraphs, { type: "code", value: { label: "ts", text } }] } };
   await page.route("**/api/rows?*", (route) => route.fulfill({ json: result }));
 
-  await open(page);
+  await open(app);
   const message = page.locator('[data-id="u1"]');
   await expect(message).toContainText("+300 lines");
   await expect(message.locator(".md-code")).toHaveCount(0);
@@ -271,9 +272,9 @@ test("a cut user message counts all the lines of an omitted code block", async (
   await expect(message.locator(".md-code pre")).toContainText("const check300 = true;");
 });
 
-test("live thinking shows its last four lines without growing a box", async ({ page }) => {
+test("live thinking shows its last four lines without growing a box", async ({ page, app }) => {
   await mockRows(page, [row("live-thought", lines("The current thought"), "thought")]);
-  await open(page);
+  await open(app);
   const thought = page.getByTestId("thought-text");
   await expect(thought).toHaveText("Check result 13\nCheck result 14\nCheck result 15\nThe current thought", { useInnerText: true });
   const shape = await thought.evaluate((el) => {
@@ -285,10 +286,10 @@ test("live thinking shows its last four lines without growing a box", async ({ p
   await captureThemes(page, page.locator('[data-id="live-thought"]'), "thought-live");
 });
 
-test("long code reports its size and scrolls to the last line", async ({ page }) => {
+test("long code reports its size and scrolls to the last line", async ({ page, app }) => {
   const code = Array.from({ length: 41 }, (_, i) => `const check${i + 1} = true;`).join("\n");
   await mockRows(page, [row("a1", `\`\`\`ts\n${code}\n\`\`\``)]);
-  await open(page);
+  await open(app);
   const card = page.locator(".md-code");
   const box = card.locator("pre");
   await expect(card.locator(".md-head")).toContainText("41 lines");
@@ -299,12 +300,12 @@ test("long code reports its size and scrolls to the last line", async ({ page })
   await expect(box.getByText("check41", { exact: true })).toBeInViewport();
 });
 
-test("long reply code keeps the reply font size and thought fences stay plain text", async ({ page }) => {
+test("long reply code keeps the reply font size and thought fences stay plain text", async ({ page, app }) => {
   const snippet = Array.from({ length: 41 }, (_, i) => `const item${i + 1} = true;`).join("\n");
   const fence = `\`\`\`ts\n${snippet}\n\`\`\``;
   const thought = "```ts\nconst thought = true;\n```";
   await mockRows(page, [row("t1", thought, "thought"), row("a1", fence)]);
-  await open(page);
+  await open(app);
 
   await expect(page.locator('[data-id="a1"] pre.scroll-window code')).toHaveCSS("font-size", "12.25px");
   await page.getByRole("button", { name: "Thinking", exact: true }).click();
@@ -313,10 +314,10 @@ test("long reply code keeps the reply font size and thought fences stay plain te
   await expect(saved).toHaveCSS("font-size", "13px");
 });
 
-test("a failed turn presents the original CLI text as one non-interactive row", async ({ page }) => {
+test("a failed turn presents the original CLI text as one non-interactive row", async ({ page, app }) => {
   const source = "API Error: 529 Overloaded";
   await mockRows(page, [row("e1", source, "error")]);
-  await open(page);
+  await open(app);
   const error = page.locator('[data-id="e1"]');
   await expect(error.getByText(source, { exact: true })).toBeVisible();
   await expect(error.getByText(source, { exact: true })).toHaveCSS("font-family", /JetBrains Mono/);

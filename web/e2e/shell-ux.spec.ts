@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import { type Page } from "@playwright/test";
+import { expect, test } from "./app";
 import { resolve } from "node:path";
 import { compose, header, open, showOtherProjects } from "./lifecycle-helpers";
 
@@ -12,9 +13,9 @@ async function screenshot(page: Page, name: string) {
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 }
 
-test("Settings is visible, invalid usage has a range, runner drafts survive Escape and page switches, and models are suggested", async ({ page }) => {
+test("Settings is visible, invalid usage has a range, runner drafts survive Escape and page switches, and models are suggested", async ({ page, app }) => {
   await page.route("**/api/models?*", (route) => route.fulfill({ json: { models: [{ id: "suggested-model", label: "Suggested model" }] } }));
-  await open(page);
+  await open(app);
   const dialog = await settings(page);
   const usage = dialog.getByTestId("min-usage");
   await usage.fill("150");
@@ -40,8 +41,8 @@ test("Settings is visible, invalid usage has a range, runner drafts survive Esca
   await screenshot(page, "profile-draft");
 });
 
-test("Notifications lists a project even when it is folded out of the sidebar", async ({ page }) => {
-  await open(page);
+test("Notifications lists a project even when it is folded out of the sidebar", async ({ page, app }) => {
+  await open(app);
   const more = page.locator('[data-kind="more-projects"]');
   await expect(more).toBeVisible();
   if (await more.getAttribute("aria-expanded") === "true") await more.click();
@@ -52,8 +53,8 @@ test("Notifications lists a project even when it is folded out of the sidebar", 
   await expect(dialog.getByLabel("Mute proj-hub", { exact: true })).toBeVisible();
 });
 
-test("a scrolled Settings confirmation stays visible and focuses Cancel", async ({ page }) => {
-  await open(page);
+test("a scrolled Settings confirmation stays visible and focuses Cancel", async ({ page, app }) => {
+  await open(app);
   const dialog = await settings(page);
   const rows = dialog.getByTestId("profile-row");
   const last = rows.last();
@@ -64,14 +65,14 @@ test("a scrolled Settings confirmation stays visible and focuses Cancel", async 
   await screenshot(page, "confirmation");
 });
 
-test("signed-out accounts have a login action and the native default has a CLI step", async ({ page }) => {
+test("signed-out accounts have a login action and the native default has a CLI step", async ({ page, app }) => {
   await page.route("**/api/accounts?*", (route) => route.fulfill({ json: {
     provider: "claude", state: "ready", revision: "test", auto: null,
     accounts: [{ name: "work", auth_state: "signed_out", email: null }, { name: "default", auth_state: "signed_out", email: null }],
   } }));
   let login: unknown;
   await page.route("**/api/accounts/login", (route) => { login = route.request().postDataJSON(); return route.fulfill({ json: { pane: "test-pane" } }); });
-  await open(page);
+  await open(app);
   const dialog = await settings(page, "accounts");
   const claude = dialog.getByTestId("accounts-claude");
   await expect(claude.locator('[data-name="default"]')).toContainText("claude /login");
@@ -81,14 +82,14 @@ test("signed-out accounts have a login action and the native default has a CLI s
   await screenshot(page, "accounts");
 });
 
-test("setup script keeps load errors separate, focuses after Retry, and keeps a refused draft", async ({ page }) => {
+test("setup script keeps load errors separate, focuses after Retry, and keeps a refused draft", async ({ page, app }) => {
   let fail = true;
   await page.route("**/api/workspace/new-options?*", (route) => fail
     ? route.fulfill({ status: 503, json: { error: "temporary read failure" } })
     : route.fulfill({ json: { setup_script: "saved script" } }));
   await page.route("**/api/choices", (route) => route.request().postDataJSON().op === "setup_script"
     ? route.fulfill({ status: 400, json: { error: "refused write" } }) : route.continue());
-  await open(page);
+  await open(app);
   await showOtherProjects(page);
   await header(page, "proj-gh").click({ button: "right" });
   await page.getByRole("menuitem", { name: "Setup script…" }).click();
@@ -107,7 +108,7 @@ test("setup script keeps load errors separate, focuses after Retry, and keeps a 
   await screenshot(page, "setup-script");
 });
 
-test("chat pickers filter, move with arrow keys, and refresh imports without closing", async ({ page }) => {
+test("chat pickers filter, move with arrow keys, and refresh imports without closing", async ({ page, app }) => {
   await page.route("**/api/sessions/archived", (route) => route.fulfill({ json: { sessions: [
     { id: "a", title: "Build tests", cwd: "/repo", chair_provider: "claude", archivedAt: 42 },
     { id: "b", title: "Fix theme", cwd: "/repo", chair_provider: "codex", archivedAt: 41 },
@@ -116,7 +117,7 @@ test("chat pickers filter, move with arrow keys, and refresh imports without clo
   await page.route("**/api/chats/importable", (route) => route.fulfill({ json: { chats: [
     { id: "one", title: `Imported choice ${++imports}`, workspace: "/repo", provider: "codex", lastActivity: 42 },
   ] } }));
-  await open(page);
+  await open(app);
   await page.getByRole("button", { name: "Add project" }).click();
   await page.keyboard.press("Escape");
   await page.getByTestId("archive-toggle").click();
@@ -140,8 +141,8 @@ test("chat pickers filter, move with arrow keys, and refresh imports without clo
   await expect(dialog).toContainText("No chat matches.");
 });
 
-test("the composer's project change resets a picked issue to the new project's default place", async ({ page }) => {
-  await open(page);
+test("the composer's project change resets a picked issue to the new project's default place", async ({ page, app }) => {
+  await open(app);
   await showOtherProjects(page);
   const composer = await compose(page, "proj-gh");
   await composer.getByTestId("chip-place").click();
@@ -157,8 +158,8 @@ test("the composer's project change resets a picked issue to the new project's d
   await screenshot(page, "new-chat-composer");
 });
 
-test("↑ ↓ in the composer's empty prompt and ⌘↑ ⌘↓ with text change the project", async ({ page }) => {
-  await open(page);
+test("↑ ↓ in the composer's empty prompt and ⌘↑ ⌘↓ with text change the project", async ({ page, app }) => {
+  await open(app);
   await showOtherProjects(page);
   const composer = await compose(page, "proj-gh");
   const prompt = composer.getByTestId("new-chat-prompt");
@@ -183,8 +184,8 @@ test("↑ ↓ in the composer's empty prompt and ⌘↑ ⌘↓ with text change 
   await expect(chip).toHaveText("proj-gh");
 });
 
-test("/ in the composer's prompt lists the CLI's skills with their descriptions, and Enter inserts one", async ({ page }) => {
-  await open(page);
+test("/ in the composer's prompt lists the CLI's skills with their descriptions, and Enter inserts one", async ({ page, app }) => {
+  await open(app);
   await showOtherProjects(page);
   const composer = await compose(page, "proj-gh");
   const prompt = composer.getByTestId("new-chat-prompt");
@@ -197,21 +198,21 @@ test("/ in the composer's prompt lists the CLI's skills with their descriptions,
   await expect(composer.getByTestId("slash-menu")).toHaveCount(0);
 });
 
-test("New chat in the sidebar leaves the focus in the composer's prompt", async ({ page }) => {
-  await open(page);
+test("New chat in the sidebar leaves the focus in the composer's prompt", async ({ page, app }) => {
+  await open(app);
   await page.getByTestId("sidebar-head").getByRole("button", { name: "New chat", exact: true }).click();
   await expect(page.locator(":focus")).toHaveAttribute("data-testid", "new-chat-prompt");
 });
 
-test("Settings shows notice health after Home dismissal and Home includes setup", async ({ page }) => {
+test("Settings shows notice health after Home dismissal and Home includes setup", async ({ page, app }) => {
   await page.route("**/api/notices", (route) => route.fulfill({ json: { state: "blocked", reason: "Notices are off", steps: [], action: "notifications" } }));
-  await open(page);
+  await open(app);
   await page.getByTestId("home-button").click();
   const card = page.getByTestId("notices-card");
   await expect(card).toContainText("Notices are off");
   await card.getByRole("button", { name: "Not now" }).click();
   await page.reload();
-  await page.waitForFunction(() => window.__swarmReady === true);
+  await app.ready();
   // Home is not saved, so a reload opens the last workspace an earlier case selected.
   await page.getByTestId("home-button").click();
   await expect(page.getByTestId("notices-card")).toHaveCount(0);
@@ -222,11 +223,11 @@ test("Settings shows notice health after Home dismissal and Home includes setup"
   await screenshot(page, "notice-settings");
 });
 
-test("Later leaves the installed update available in Settings", async ({ page }) => {
+test("Later leaves the installed update available in Settings", async ({ page, app }) => {
   await page.route("**/api/update", (route) => route.request().method() === "GET"
     ? route.fulfill({ json: { available: true, latest: "9.9.9" } })
     : route.fulfill({ json: { version: "9.9.9", hud: false } }));
-  await open(page);
+  await open(app);
   await page.getByRole("button", { name: "Upgrade", exact: true }).click();
   await page.getByRole("button", { name: "Later", exact: true }).click();
   const dialog = await settings(page, "appearance");

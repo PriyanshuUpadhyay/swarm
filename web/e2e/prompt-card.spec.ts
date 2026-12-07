@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import { type Page } from "@playwright/test";
+import { expect, test, type App } from "./app";
 import { captureThemes } from "./ux-helpers";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -10,10 +11,9 @@ const screens = resolve(import.meta.dirname, "../../tests/fixtures/screens");
 const idle = readFileSync(join(screens, "claude-idle.txt"), "utf8");
 const waiting = readFileSync(join(screens, "claude-waiting.txt"), "utf8");
 
-async function openChat(tab: Page, session: string) {
-  const url = new URL(process.env.SWARM_SERVE_URL!);
-  await tab.goto(`${url.origin}/${url.hash}`);
-  await tab.waitForFunction(() => window.__swarmReady === true);
+async function openChat(app: App, session: string) {
+  const tab = app.page;
+  await app.open();
   await tab.locator(`[data-testid="tree-row"][data-session="${session}"]`).click();
 }
 
@@ -40,7 +40,7 @@ test.afterEach(async ({ page: tab }) => {
 
 test.describe("prompt layout and chat identity", () => {
   for (const field of ["label", "detail"] as const) {
-    test(`a long unbroken choice ${field} wraps inside a narrow column`, async ({ page: tab }, info) => {
+    test(`a long unbroken choice ${field} wraps inside a narrow column`, async ({ page: tab, app }, info) => {
       const session = process.env.SWARM_E2E_LIVE!;
       const token = "unbroken".repeat(50);
       await showPrompt(tab, [session], {
@@ -49,7 +49,7 @@ test.describe("prompt layout and chat identity", () => {
         choices: [field === "label" ? token : "Yes", "No"],
         details: [field === "detail" ? token : "", ""],
       });
-      await openChat(tab, session);
+      await openChat(app, session);
       await tab.setViewportSize({ width: 900, height: 900 });
       const input = tab.locator(".chat-input");
       await input.evaluate((el) => { (el as HTMLElement).style.width = "420px"; });
@@ -65,11 +65,11 @@ test.describe("prompt layout and chat identity", () => {
     });
   }
 
-  test("Stop interrupts an agent while its question is open", async ({ page: tab }) => {
+  test("Stop interrupts an agent while its question is open", async ({ page: tab, app }) => {
     const session = process.env.SWARM_E2E_LIVE!;
     await showPrompt(tab, [session], { id: "waiting-stop", question: "Run the tests?", choices: ["Yes", "No"] });
     await tab.route("**/api/chat/interrupt", (route) => route.fulfill({ json: {} }));
-    await openChat(tab, session);
+    await openChat(app, session);
     await expect(tab.getByTestId("prompt-card")).toBeVisible();
     const status = tab.getByTestId("chat-status-line");
     const stop = status.getByTestId("stop");
@@ -80,11 +80,11 @@ test.describe("prompt layout and chat identity", () => {
     expect((await sent).postDataJSON()).toMatchObject({ session, agent: "chair" });
   });
 
-  test("a long question scrolls and its choices stay in view", async ({ page: tab }) => {
+  test("a long question scrolls and its choices stay in view", async ({ page: tab, app }) => {
     const session = process.env.SWARM_E2E_LIVE!;
     const plan = Array.from({ length: 200 }, (_, i) => `Step ${i + 1}: do one part of the plan.`).join("\n");
     await showPrompt(tab, [session], { id: "long-plan", question: plan, choices: ["Approve", "Request changes"] });
-    await openChat(tab, session);
+    await openChat(app, session);
     await tab.setViewportSize({ width: 1200, height: 800 });
     const question = tab.getByTestId("prompt-question");
     await expect(question).toContainText("Step 200");
@@ -92,10 +92,10 @@ test.describe("prompt layout and chat identity", () => {
     await expect(tab.getByTestId("prompt-choice").last()).toBeInViewport();
   });
 
-  test("switching chats with the same chair question gives the card focus", async ({ page: tab }) => {
+  test("switching chats with the same chair question gives the card focus", async ({ page: tab, app }) => {
     const sessions = [process.env.SWARM_E2E_LIVE!, process.env.SWARM_E2E_GIT!];
     await showPrompt(tab, sessions, { id: "same-question", question: "Proceed?", choices: ["Yes", "No"] });
-    await openChat(tab, sessions[0]);
+    await openChat(app, sessions[0]);
     const card = tab.getByTestId("prompt-card");
     await expect(card).toBeVisible();
     const mounted = (await card.elementHandle())!;
@@ -110,7 +110,7 @@ test.describe("prompt layout and chat identity", () => {
   });
 });
 
-test("a question that takes text sends the typed answer", async ({ page: tab }, info) => {
+test("a question that takes text sends the typed answer", async ({ page: tab, app }, info) => {
   const session = process.env.SWARM_E2E_LIVE!;
   await showPrompt(tab, [session], { id: "typed", question: "Please describe the arrow behavior you expect.", choices: ["Change projects", "Stay here"], input: true });
   const sent: unknown[] = [];
@@ -118,7 +118,7 @@ test("a question that takes text sends the typed answer", async ({ page: tab }, 
     sent.push(route.request().postDataJSON());
     await route.fulfill({ json: { ok: true } });
   });
-  await openChat(tab, session);
+  await openChat(app, session);
   const field = tab.getByTestId("prompt-card").getByTestId("prompt-text");
   try {
     await field.press("2");
@@ -134,7 +134,7 @@ test("a question that takes text sends the typed answer", async ({ page: tab }, 
   }
 });
 
-test("a question puts its answer field and Send after eleven choices", async ({ page: tab }) => {
+test("a question puts its answer field and Send after eleven choices", async ({ page: tab, app }) => {
   const session = process.env.SWARM_E2E_LIVE!;
   await showPrompt(tab, [session], {
     id: "eleven-choices", question: "Below which window width should the sidebar collapse to a rail?",
@@ -142,7 +142,7 @@ test("a question puts its answer field and Send after eleven choices", async ({ 
     input: true,
   });
   await tab.setViewportSize({ width: 1280, height: 900 });
-  await openChat(tab, session);
+  await openChat(app, session);
 
   const card = tab.getByTestId("prompt-card");
   await expect(card.getByTestId("prompt-choice")).toHaveCount(11);
@@ -157,7 +157,7 @@ test("a question puts its answer field and Send after eleven choices", async ({ 
   await captureThemes(tab, card, "eleven");
 });
 
-test("a screen card shows the pane rows and sends one key per button", async ({ page: tab }, info) => {
+test("a screen card shows the pane rows and sends one key per button", async ({ page: tab, app }, info) => {
   const session = process.env.SWARM_E2E_LIVE!;
   const rows = [...Array.from({ length: 60 }, (_, i) => `row ${i + 1}`), " Select model", " ❯ 1. Opus", "   2. Sonnet"].join("\n");
   await showPrompt(tab, [session], { id: "screen", question: rows, choices: ["↑", "↓", "Enter", "Esc"], input: true, screen: true });
@@ -166,7 +166,7 @@ test("a screen card shows the pane rows and sends one key per button", async ({ 
     sent.push(route.request().postDataJSON());
     await route.fulfill({ json: { ok: true } });
   });
-  await openChat(tab, session);
+  await openChat(app, session);
   const card = tab.getByTestId("prompt-card");
   const question = card.getByTestId("prompt-question");
   // The question is at the bottom of the pane, so the rows open scrolled to the end.
@@ -178,10 +178,10 @@ test("a screen card shows the pane rows and sends one key per button", async ({ 
   await tab.screenshot({ path: info.outputPath("screen-card.png") });
 });
 
-test("a long error token wraps and keeps Retry and Dismiss inside the banner", async ({ page: tab }, info) => {
+test("a long error token wraps and keeps Retry and Dismiss inside the banner", async ({ page: tab, app }, info) => {
   const home = process.env.SWARM_E2E_HOME!;
   const error = `failed-${"unbroken".repeat(100)}`;
-  await openChat(tab, process.env.SWARM_E2E_LIVE!);
+  await openChat(app, process.env.SWARM_E2E_LIVE!);
   await tab.setViewportSize({ width: 900, height: 900 });
   const composer = tab.getByTestId("composer");
   await expect(composer).toBeEnabled();
@@ -214,7 +214,7 @@ test("a long error token wraps and keeps Retry and Dismiss inside the banner", a
   }
 });
 
-test("a permission command opens in a scroll window without moving its choices out of view", async ({ page: tab }) => {
+test("a permission command opens in a scroll window without moving its choices out of view", async ({ page: tab, app }) => {
   const home = process.env.SWARM_E2E_HOME!;
   const screen = join(home, "screen");
   const actions = join(home, "actions");
@@ -231,7 +231,7 @@ test("a permission command opens in a scroll window without moving its choices o
     await route.fulfill({ response, json: snapshot });
   });
   writeFileSync(screen, idle);
-  await openChat(tab, session);
+  await openChat(app, session);
   const composer = tab.locator(".strip-chat").getByTestId("composer");
   await expect(composer).toBeEnabled();
 
@@ -287,7 +287,7 @@ test("a permission command opens in a scroll window without moving its choices o
   await expect(tab.locator(".strip-chat").getByTestId("composer")).toBeEnabled();
 });
 
-test("a permission choice reveals hidden command lines before it can answer", async ({ page: tab }) => {
+test("a permission choice reveals hidden command lines before it can answer", async ({ page: tab, app }) => {
   const session = process.env.SWARM_E2E_LIVE!;
   await showPrompt(tab, [session], {
     id: "hidden-command", question: "Bash command\n│ line 1\n│ line 2\n│ line 3\n│ line 4\n│ line 5", choices: ["Yes", "No"],
@@ -298,7 +298,7 @@ test("a permission choice reveals hidden command lines before it can answer", as
     await route.fulfill({ json: {} });
   });
 
-  await openChat(tab, session);
+  await openChat(app, session);
   const card = tab.getByTestId("prompt-card");
   const preview = card.getByTestId("permission-command");
   await expect(preview).not.toContainText("line 5");
@@ -314,11 +314,11 @@ test("a permission choice reveals hidden command lines before it can answer", as
   await expect.poll(() => answers).toEqual([expect.objectContaining({ prompt_id: "hidden-command", choice: 0 })]);
 });
 
-test("a long question path wraps inside its labelled group", async ({ page: tab }, info) => {
+test("a long question path wraps inside its labelled group", async ({ page: tab, app }, info) => {
   const screen = join(process.env.SWARM_E2E_HOME!, "screen");
   const path = `/tmp/${"longpath".repeat(100)}`;
   writeFileSync(screen, idle);
-  await openChat(tab, process.env.SWARM_E2E_LIVE!);
+  await openChat(app, process.env.SWARM_E2E_LIVE!);
   await tab.setViewportSize({ width: 900, height: 900 });
   const card = tab.getByTestId("prompt-card");
   await expect(card).toBeHidden();
@@ -340,11 +340,11 @@ test("a long question path wraps inside its labelled group", async ({ page: tab 
   }
 });
 
-test("a child question updates one mounted polite status without taking focus", async ({ page: tab }, info) => {
+test("a child question updates one mounted polite status without taking focus", async ({ page: tab, app }, info) => {
   const home = process.env.SWARM_E2E_HOME!;
   const screen = join(home, `screen-fixture-${info.project.name}-reviewer`);
   writeFileSync(screen, idle);
-  await openChat(tab, process.env[`SWARM_E2E_PANES_${info.project.name}`]!);
+  await openChat(app, process.env[`SWARM_E2E_PANES_${info.project.name}`]!);
   const reviewer = tab.locator('[data-testid="pane"][data-pane="reviewer"]');
   const status = reviewer.getByTestId("composer-status");
   const caption = "The agent is asking a question. Answer it above first.";

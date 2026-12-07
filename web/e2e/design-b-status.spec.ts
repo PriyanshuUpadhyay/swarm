@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import { type Page } from "@playwright/test";
+import { expect, test } from "./app";
 import type { Agent, Snapshot } from "../src/core/api";
 import { captureThemes, mockRows, mockStream, open, row, streamFrame, waitFrames } from "./ux-helpers";
 
@@ -12,7 +13,7 @@ function mockStatusSnapshot(page: Page, session: string, read: () => Partial<Age
   });
 }
 
-test("the status line names the work and keeps the turn clock outside the log", async ({ page }) => {
+test("the status line names the work and keeps the turn clock outside the log", async ({ page, app }) => {
   const session = process.env.SWARM_E2E_LIVE!;
   const start = new Date("2030-01-01T00:00:00Z");
   const startS = start.getTime() / 1000;
@@ -31,7 +32,7 @@ test("the status line names the work and keeps the turn clock outside the log", 
     ...row("f1", "Ran tests", "fold"),
     fold: { commands: 2, waits: 1, rings: 0, failed: 0, interrupted: 0, unreported: 0, latest_title: "Running serve tests", state: "waiting", is_running: true, text: "Running checks" },
   }]);
-  await open(page);
+  await open(app);
   await expect(page.getByTestId("fold")).toBeVisible();
   await page.clock.install({ time: browserTime });
   await page.clock.pauseAt(new Date(browserTime.getTime() + 1000));
@@ -79,7 +80,7 @@ test("the status line names the work and keeps the turn clock outside the log", 
   }
 });
 
-test("a slow sidebar read does not delay the turn clock sample", async ({ page }) => {
+test("a slow sidebar read does not delay the turn clock sample", async ({ page, app }) => {
   const session = process.env.SWARM_E2E_LIVE!;
   const serverS = Date.parse("2030-01-01T00:00:00Z") / 1_000;
   let hold = false;
@@ -99,7 +100,7 @@ test("a slow sidebar read does not delay the turn clock sample", async ({ page }
   });
 
   try {
-    await open(page);
+    await open(app);
     const send = page.getByTestId("send");
     await expect(send).toBeVisible();
     hold = true;
@@ -120,7 +121,7 @@ test("a slow sidebar read does not delay the turn clock sample", async ({ page }
   }
 });
 
-test("a reopened working chat counts from the accepted snapshot", async ({ page }) => {
+test("a reopened working chat counts from the accepted snapshot", async ({ page, app }) => {
   const session = process.env.SWARM_E2E_GIT!;
   const time = new Date("2030-01-01T00:00:00Z");
   const serverS = time.getTime() / 1000;
@@ -132,7 +133,7 @@ test("a reopened working chat counts from the accepted snapshot", async ({ page 
       state: "working", alive: true, turn_start_time_s: serverS - 65, turn_clock_time_s: serverS,
     }));
     await mockRows(page, [row("reply", "Last reply")]);
-    await open(page);
+    await open(app);
     const now = await page.evaluate(() => Date.now());
     await page.clock.pauseAt(new Date(now + 100));
     await page.clock.runFor(5_000);

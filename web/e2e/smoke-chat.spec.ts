@@ -1,20 +1,15 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./app";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { GIANT_LINES } from "./serve";
 
-// WebKit reports a ResizeObserver loop when a short row list opens (p1d-result.md). A reload restores
-// the owner's last chat, which can be a chat with child columns, so any case can see it at load.
+// A reload restores the owner's last chat, which can be a chat with child columns, so any case can see it at load.
 // It changes nothing on screen, so no case counts it as an error.
 
-test("select a chat by keyboard and see its rows", async ({ page: tab }) => {
-  const errors: string[] = [];
-  tab.on("pageerror", (e) => !e.message.startsWith("ResizeObserver loop") && errors.push(e.message));
-  tab.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+test("select a chat by keyboard and see its rows", async ({ page: tab, app }) => {
+  const errors = app.errors({ console: true });
 
-  const url = new URL(process.env.SWARM_SERVE_URL!);
-  await tab.goto(`${url.origin}/${url.hash}`);
-  await tab.waitForFunction(() => window.__swarmReady === true);
+  await app.open();
   expect(new URL(tab.url()).hash).toBe("");
 
   const sidebar = tab.getByTestId("sidebar");
@@ -49,14 +44,10 @@ test("select a chat by keyboard and see its rows", async ({ page: tab }) => {
   expect(errors).toEqual([]);
 });
 
-test("⌘K opens the palette with the registered commands and runs one", async ({ page: tab }) => {
-  const errors: string[] = [];
-  tab.on("pageerror", (e) => !e.message.startsWith("ResizeObserver loop") && errors.push(e.message));
-  tab.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+test("⌘K opens the palette with the registered commands and runs one", async ({ page: tab, app }) => {
+  const errors = app.errors({ console: true });
 
-  const url = new URL(process.env.SWARM_SERVE_URL!);
-  await tab.goto(`${url.origin}/${url.hash}`);
-  await tab.waitForFunction(() => window.__swarmReady === true);
+  await app.open();
 
   await tab.keyboard.press("Meta+k");
   const palette = tab.getByTestId("palette");
@@ -69,14 +60,10 @@ test("⌘K opens the palette with the registered commands and runs one", async (
   expect(errors).toEqual([]);
 });
 
-test("a giant output shows a capped card, and Show full output fetches every line", async ({ page: tab }) => {
-  const errors: string[] = [];
-  tab.on("pageerror", (e) => !e.message.startsWith("ResizeObserver loop") && errors.push(e.message));
-  tab.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+test("a giant output shows a capped card, and Show full output fetches every line", async ({ page: tab, app }) => {
+  const errors = app.errors({ console: true });
 
-  const url = new URL(process.env.SWARM_SERVE_URL!);
-  await tab.goto(`${url.origin}/${url.hash}`);
-  await tab.waitForFunction(() => window.__swarmReady === true);
+  await app.open();
 
   const giant = process.env.SWARM_E2E_GIANT!;
   await tab.getByTestId("tree-row").and(tab.locator(`[data-session="${giant}"]`)).click();
@@ -101,11 +88,8 @@ test("a giant output shows a capped card, and Show full output fetches every lin
   expect(errors).toEqual([]);
 });
 
-test("the composer types into the chair, ⌘. interrupts, errors show in a banner, and the prompt card answers", async ({ page: tab }, info) => {
-  const errors: string[] = [];
-  tab.on("pageerror", (e) => !e.message.startsWith("ResizeObserver loop") && errors.push(e.message));
-  // The refused send logs its 409 response as a console error; that one is expected.
-  tab.on("console", (m) => m.type() === "error" && !m.text().includes("409") && errors.push(m.text()));
+test("the composer types into the chair, ⌘. interrupts, errors show in a banner, and the prompt card answers", async ({ page: tab, app }, info) => {
+  const errors = app.errors({ console: (m) => m.text().includes("409") });
   const home = process.env.SWARM_E2E_HOME!;
   const read = (name: string) => (existsSync(join(home, name)) ? readFileSync(join(home, name), "utf8") : "");
   // Other cases and a repeat type into the same file, so only what this case typed counts.
@@ -116,9 +100,7 @@ test("the composer types into the chair, ⌘. interrupts, errors show in a banne
   const screens = resolve(import.meta.dirname, "../../tests/fixtures/screens");
   const idle = readFileSync(join(screens, "claude-idle.txt"), "utf8");
 
-  const url = new URL(process.env.SWARM_SERVE_URL!);
-  await tab.goto(`${url.origin}/${url.hash}`);
-  await tab.waitForFunction(() => window.__swarmReady === true);
+  await app.open();
   await tab.locator(`[data-testid="tree-row"][data-session="${process.env.SWARM_E2E_LIVE}"]`).click();
   const composer = tab.getByTestId("composer");
   await expect(composer).toBeEnabled();
@@ -188,15 +170,11 @@ test("the composer types into the chair, ⌘. interrupts, errors show in a banne
   expect(errors).toEqual([]);
 });
 
-test("the / menu lists the CLI's commands; the send key runs a whole command, a dialog row and Tab only insert, Esc closes it", async ({ page: tab }) => {
-  const errors: string[] = [];
-  tab.on("pageerror", (e) => !e.message.startsWith("ResizeObserver loop") && errors.push(e.message));
-  tab.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+test("the / menu lists the CLI's commands; the send key runs a whole command, a dialog row and Tab only insert, Esc closes it", async ({ page: tab, app }) => {
+  const errors = app.errors({ console: true });
   const home = process.env.SWARM_E2E_HOME!;
   const typed = () => (existsSync(join(home, "typed")) ? readFileSync(join(home, "typed"), "utf8") : "");
-  const url = new URL(process.env.SWARM_SERVE_URL!);
-  await tab.goto(`${url.origin}/${url.hash}`);
-  await tab.waitForFunction(() => window.__swarmReady === true);
+  await app.open();
   await tab.locator(`[data-testid="tree-row"][data-session="${process.env.SWARM_E2E_LIVE}"]`).click();
   const composer = tab.getByTestId("composer");
   const menu = tab.getByTestId("slash-menu");

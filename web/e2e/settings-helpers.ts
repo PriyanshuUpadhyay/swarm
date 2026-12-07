@@ -1,6 +1,7 @@
 // Shared helpers of the Settings e2e cases: the server, its home, and the Settings dialog.
 
 import { expect, type Locator, type Page } from "@playwright/test";
+import type { App } from "./app";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -22,15 +23,9 @@ export async function api<T>(path: string, body?: unknown): Promise<T> {
 
 export type Roles = { revision: string; min_usage_left_pct: number; profiles: { name: string; runners: { provider: string; model: string; effort: string }[] }[] };
 
-export async function open(tab: Page) {
-  const errors: string[] = [];
-  // WebKit reports a fetch that a reload or goto cancels as "... due to access control checks".
-  const expected = (m: string) => m.startsWith("ResizeObserver loop") || m.endsWith("due to access control checks.");
-  tab.on("pageerror", (e) => !expected(e.message) && errors.push(e.message));
-  // The stale cases expect a refused request, which the browser logs.
-  tab.on("console", (m) => m.type() === "error" && !/\b(400|409)\b/.test(m.text()) && errors.push(m.text()));
-  await tab.goto(`${server().origin}/${server().hash}`);
-  await tab.waitForFunction(() => window.__swarmReady === true);
+export async function open(app: App) {
+  const errors = app.errors({ cancelledFetch: true, console: (m) => /\b(400|409)\b/.test(m.text()) });
+  await app.open();
   return errors;
 }
 

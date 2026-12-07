@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import { type Page } from "@playwright/test";
+import { expect, test } from "./app";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -18,7 +19,7 @@ async function openGitChat(page: Page) {
   return row;
 }
 
-test("Changes reads detail and checks for the newest open pull request", async ({ page }) => {
+test("Changes reads detail and checks for the newest open pull request", async ({ page, app }) => {
   const restore = saveSidebarState();
   const home = process.env.SWARM_E2E_HOME!;
   const dir = process.env.SWARM_E2E_GIT_DIR!;
@@ -38,7 +39,7 @@ test("Changes reads detail and checks for the newest open pull request", async (
       { __typename: "CheckRun", name: "newest-check", status: "COMPLETED", conclusion: "SUCCESS" },
     ] }));
 
-    await open(page);
+    await open(app);
     await openGitChat(page);
     const fetched = page.waitForResponse((res) => new URL(res.url()).pathname === "/api/pr");
     await page.getByTestId("show-pr").click();
@@ -77,11 +78,11 @@ async function stubPrFacts(page: Page, count: () => number) {
   });
 }
 
-test("PR hover does not dismiss an open run picker", async ({ page }) => {
+test("PR hover does not dismiss an open run picker", async ({ page, app }) => {
   const restore = saveSidebarState();
   try {
     await stubPrFacts(page, () => choices.length);
-    await open(page);
+    await open(app);
     await openGitChat(page);
 
     const chip = page.getByTestId("branch-bar").getByTestId("pr-chip");
@@ -101,7 +102,7 @@ test("PR hover does not dismiss an open run picker", async ({ page }) => {
   }
 });
 
-test("the branch PR link retains focus when a second PR arrives", async ({ page }) => {
+test("the branch PR link retains focus when a second PR arrives", async ({ page, app }) => {
   const restore = saveSidebarState();
   let size = 1;
   const refresh = async (count: number) => {
@@ -112,7 +113,7 @@ test("the branch PR link retains focus when a second PR arrives", async ({ page 
   try {
     await mockStream(page, "multi-pr");
     await stubPrFacts(page, () => size);
-    await open(page);
+    await open(app);
     await openGitChat(page);
 
     const bar = page.getByTestId("branch-bar");
@@ -140,7 +141,7 @@ test("the branch PR link retains focus when a second PR arrives", async ({ page 
   }
 });
 
-test("the PR list fits its first eight rows above the chip or scrolls when neither side has room", async ({ page }) => {
+test("the PR list fits its first eight rows above the chip or scrolls when neither side has room", async ({ page, app }) => {
   const restore = saveSidebarState();
   const viewport = { width: 1280, height: 420 };
   const edge = 8;
@@ -157,7 +158,7 @@ test("the PR list fits its first eight rows above the chip or scrolls when neith
   try {
     await page.setViewportSize(viewport);
     await stubPrFacts(page, () => count);
-    await open(page);
+    await open(app);
     const row = await openGitChat(page);
     const chip = row.getByTestId("pr-chip");
     const list = page.getByTestId("pr-list").filter({ visible: true });
@@ -167,7 +168,7 @@ test("the PR list fits its first eight rows above the chip or scrolls when neith
       if (size !== count) {
         count = size;
         await page.reload();
-        await page.waitForFunction(() => window.__swarmReady === true);
+        await app.ready();
       }
       const button = row.getByRole("button", { name: `Show ${size} open pull requests` });
       await button.scrollIntoViewIfNeeded();
@@ -204,11 +205,11 @@ test("the PR list fits its first eight rows above the chip or scrolls when neith
   }
 });
 
-test("both PR chips open the same complete link list without selecting a chat", async ({ page }) => {
+test("both PR chips open the same complete link list without selecting a chat", async ({ page, app }) => {
   const restore = saveSidebarState();
   try {
     await stubPrFacts(page, () => choices.length);
-    await open(page);
+    await open(app);
     const row = gitChatRow(page);
     const height = (await row.boundingBox())!.height;
     const list = page.getByTestId("pr-list").filter({ visible: true });

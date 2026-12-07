@@ -1,8 +1,9 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { type Locator, type Page } from "@playwright/test";
+import { expect, test, type App } from "./app";
 
 // The server side of a branch is tested in src/serve/branch/tests.rs; the e2e chats run no CLI
 // that could resume a cut session, so the branch call answers with another listed chat.
-test("Branch from here and Esc Esc start a chat from an earlier message", async ({ page: tab }) => {
+test("Branch from here and Esc Esc start a chat from an earlier message", async ({ page: tab, app }) => {
   const live = process.env.SWARM_E2E_TYPED_CHAT!;
   const other = process.env.SWARM_E2E_GIT!;
   const asked: unknown[] = [];
@@ -10,7 +11,7 @@ test("Branch from here and Esc Esc start a chat from an earlier message", async 
     asked.push(route.request().postDataJSON());
     await route.fulfill({ json: { ok: true, session: other, agent: "orchestrator", pane: "%1", text: "the message again" } });
   });
-  const composer = await openLive(tab);
+  const composer = await openLive(app);
 
   // Esc Esc in the empty box lists the chat's messages; Esc closes the list.
   const picker = await openPicker(tab, composer);
@@ -32,10 +33,9 @@ test("Branch from here and Esc Esc start a chat from an earlier message", async 
   await composer.fill("");
 });
 
-async function openLive(tab: Page) {
-  const url = new URL(process.env.SWARM_SERVE_URL!);
-  await tab.goto(`${url.origin}/${url.hash}`);
-  await tab.waitForFunction(() => window.__swarmReady === true);
+async function openLive(app: App) {
+  const tab = app.page;
+  await app.open();
   await tab.locator(`[data-testid="tree-row"][data-session="${process.env.SWARM_E2E_TYPED_CHAT!}"]`).click();
   const composer = tab.getByTestId("composer");
   await expect(composer).toBeEnabled();

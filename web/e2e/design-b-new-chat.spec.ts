@@ -1,10 +1,10 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./app";
 import { open } from "./settings-helpers";
 import { captureThemes } from "./ux-helpers";
 
-test("the 680 px new-chat composer uses the display face only for its question", async ({ page }) => {
+test("the 680 px new-chat composer uses the display face only for its question", async ({ page, app }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  await open(page);
+  await open(app);
   await page.getByTestId("home-button").click();
 
   const composer = page.getByTestId("new-chat-composer");

@@ -1,10 +1,8 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./app";
 
-test("a 1 px line parts each sidebar group from the one above it", async ({ page }) => {
+test("a 1 px line parts each sidebar group from the one above it", async ({ page, app }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
-  const url = new URL(process.env.SWARM_SERVE_URL!);
-  await page.goto(`${url.origin}/${url.hash}`);
-  await page.waitForFunction(() => window.__swarmReady === true);
+  await app.open();
 
   const headers = page.getByTestId("sidebar").locator('[data-testid="tree-row"].head');
   const first = headers.first();

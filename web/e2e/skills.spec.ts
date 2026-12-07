@@ -1,23 +1,14 @@
-import { expect, test, type Page } from "@playwright/test";
+import { type Page } from "@playwright/test";
+import { expect, test } from "./app";
 import { resolve } from "node:path";
 
 // The Skills page (ADR 0111) on this repo's kit, which the e2e home links at ~/.swarm/kit.
 
-const server = () => new URL(process.env.SWARM_SERVE_URL!);
 const SHOTS = resolve(import.meta.dirname, "../../tmp/skills-shots");
 
 /** A screenshot for the result, only when E2E_SHOTS is set and in WebKit. */
 async function shoot(page: Page, name: string, browser: string) {
   if (process.env.E2E_SHOTS && browser === "webkit") await page.screenshot({ path: `${SHOTS}/${name}.png` });
-}
-
-async function open(tab: Page) {
-  const errors: string[] = [];
-  tab.on("pageerror", (e) => !e.message.startsWith("ResizeObserver loop") && errors.push(e.message));
-  tab.on("console", (m) => m.type() === "error" && errors.push(m.text()));
-  await tab.goto(`${server().origin}/${server().hash}`);
-  await tab.waitForFunction(() => window.__swarmReady === true);
-  return errors;
 }
 
 async function openSkills(page: Page) {
@@ -27,8 +18,9 @@ async function openSkills(page: Page) {
   await palette.getByRole("option", { name: "Skills…" }).click();
 }
 
-test("the Blocks page shows the run tree of a starting plan beside the library, and a library pick finds the block in the tree", async ({ page }, info) => {
-  const errors = await open(page);
+test("the Blocks page shows the run tree of a starting plan beside the library, and a library pick finds the block in the tree", async ({ page, app }, info) => {
+  const errors = app.errors({ console: true });
+  await app.open();
   await expect(page.getByTestId("sidebar-head").locator(".search-box")).toHaveAccessibleName("Search");
   await openSkills(page);
   const dialog = page.getByTestId("skills");
@@ -77,8 +69,9 @@ test("the Blocks page shows the run tree of a starting plan beside the library, 
   expect(errors).toEqual([]);
 });
 
-test("the Composer shows live text and graph, and Copy waits for Python to pass the exact text", async ({ page }, info) => {
-  const errors = await open(page);
+test("the Composer shows live text and graph, and Copy waits for Python to pass the exact text", async ({ page, app }, info) => {
+  const errors = app.errors({ console: true });
+  await app.open();
   await openSkills(page);
   await page.getByTestId("skills-view-composer").click();
   const copy = page.getByTestId("draft-copy");
@@ -124,8 +117,9 @@ test("the Composer shows live text and graph, and Copy waits for Python to pass 
   expect(errors).toEqual([]);
 });
 
-test("a new skill copies a whole SKILL.md", async ({ page }) => {
-  const errors = await open(page);
+test("a new skill copies a whole SKILL.md", async ({ page, app }) => {
+  const errors = app.errors({ console: true });
+  await app.open();
   await openSkills(page);
   await page.getByTestId("skills-view-composer").click();
   await page.getByTestId("draft-from").selectOption("");

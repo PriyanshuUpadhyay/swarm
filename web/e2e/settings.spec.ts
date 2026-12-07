@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./app";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CLAUDE_EMAIL, CODEX_SIGN_IN_FLAG, LOGIN_PANE } from "./serve";
@@ -20,8 +20,8 @@ const usageTest = test.extend<{ codexSignIn: void }>({
   }, { auto: true }],
 });
 
-usageTest("usage meters show the cached reading, and a refresh waits for the server's 300 s limit", async ({ page: tab }, info) => {
-  const errors = await open(tab);
+usageTest("usage meters show the cached reading, and a refresh waits for the server's 300 s limit", async ({ page: tab, app }, info) => {
+  const errors = await open(app);
   await expect(tab.getByTestId("usage-meters")).toHaveCount(0);
   let dialog = await settings(tab, "accounts");
   const claude = dialog.getByTestId("accounts-claude");
@@ -38,8 +38,7 @@ usageTest("usage meters show the cached reading, and a refresh waits for the ser
   // A new page knows nothing of the wait; the server still holds it. The page took the token out
   // of its URL, so it opens the server's link again; a hash change alone would not load it.
   await tab.goto("about:blank");
-  await tab.goto(`${server().origin}/${server().hash}`);
-  await tab.waitForFunction(() => window.__swarmReady === true);
+  await app.open();
   dialog = await settings(tab, "accounts");
   await dialog.getByTestId("accounts-usage-refresh-claude").click();
   await expect(dialog.getByTestId("accounts-usage-refresh-claude")).toHaveText(/^Refresh usage in [0-4]:\d\d$/);
@@ -50,8 +49,8 @@ usageTest("usage meters show the cached reading, and a refresh waits for the ser
   expect(errors).toEqual([]);
 });
 
-test("each notification switch is saved and read back by swarm notices --due", async ({ page: tab }, info) => {
-  const errors = await open(tab);
+test("each notification switch is saved and read back by swarm notices --due", async ({ page: tab, app }, info) => {
+  const errors = await open(app);
   const dialog = await settings(tab, "notifications");
   await shoot(tab, dialog, "notifications", info.project.name);
   const flip = async (key: string, on: boolean) => {
@@ -90,8 +89,8 @@ test("each notification switch is saved and read back by swarm notices --due", a
   expect(errors).toEqual([]);
 });
 
-test("theme is an owner choice that the page follows", async ({ page: tab }, info) => {
-  const errors = await open(tab);
+test("theme is an owner choice that the page follows", async ({ page: tab, app }, info) => {
+  const errors = await open(app);
   const dialog = await settings(tab, "appearance");
   await shoot(tab, dialog, "appearance", info.project.name);
   await dialog.getByTestId("pref-theme").getByRole("radio", { name: "Light" }).click();
@@ -107,8 +106,8 @@ test("theme is an owner choice that the page follows", async ({ page: tab }, inf
   expect(errors).toEqual([]);
 });
 
-test("the UI and code fonts are owner choices that utility and plain CSS text follow, also after a reload", async ({ page: tab }) => {
-  const errors = await open(tab);
+test("the UI and code fonts are owner choices that utility and plain CSS text follow, also after a reload", async ({ page: tab, app }) => {
+  const errors = await open(app);
   let dialog = await settings(tab, "appearance");
   await expect(dialog.getByTestId("zoom-hint")).toContainText("View › Zoom In");
   // A `font-mono` utility and a plain `var(--font-mono)` rule both follow the code font.
@@ -133,7 +132,7 @@ test("the UI and code fonts are owner choices that utility and plain CSS text fo
   expect(plain).toMatch(/^Menlo/);
   await expect.poll(() => choices().prefs).toMatchObject({ fontSans: "avenir", fontMono: "menlo" });
   await tab.reload();
-  await tab.waitForFunction(() => window.__swarmReady === true);
+  await app.ready();
   await expect(tab.locator("html")).toHaveAttribute("data-font-mono", "menlo");
   dialog = await settings(tab, "appearance");
   await dialog.getByTestId("pref-font-sans").getByRole("radio", { name: "System" }).click();
@@ -152,14 +151,14 @@ test("the UI and code fonts are owner choices that utility and plain CSS text fo
   expect(errors).toEqual([]);
 });
 
-test("an absent font pref means the Swarm faces, also when this browser kept an older copy", async ({ page: tab }) => {
+test("an absent font pref means the Swarm faces, also when this browser kept an older copy", async ({ page: tab, app }) => {
   const file = join(home(), ".swarm/choices.json");
   const saved = readFileSync(file, "utf8");
   const { fontSans: _sans, fontMono: _mono, ...prefs } = JSON.parse(saved).prefs ?? {};
   writeFileSync(file, JSON.stringify({ ...JSON.parse(saved), prefs }));
   await tab.addInitScript(() => localStorage.setItem("swarm.fontMono", "monaco"));
   try {
-    const errors = await open(tab);
+    const errors = await open(app);
     await expect(tab.locator("html")).not.toHaveAttribute("data-font-mono", /./);
     expect(errors).toEqual([]);
   } finally {
@@ -167,8 +166,8 @@ test("an absent font pref means the Swarm faces, also when this browser kept an 
   }
 });
 
-test("a profile edit saves through swarm roles, a stale page shows a conflict and reloads, and reset restores the bundled profiles", async ({ page: tab }, info) => {
-  const errors = await open(tab);
+test("a profile edit saves through swarm roles, a stale page shows a conflict and reloads, and reset restores the bundled profiles", async ({ page: tab, app }, info) => {
+  const errors = await open(app);
   const dialog = await settings(tab, "profiles");
   const row = (name: string) => dialog.locator(`[data-testid="profile-row"][data-name="${name}"]`);
   await expect(row("chat")).toBeVisible();
@@ -212,8 +211,8 @@ test("a profile edit saves through swarm roles, a stale page shows a conflict an
   expect(errors).toEqual([]);
 });
 
-test("accounts list each provider, and Open login starts the provider login in a pane that swarm opens", async ({ page: tab }, info) => {
-  const errors = await open(tab);
+test("accounts list each provider, and Open login starts the provider login in a pane that swarm opens", async ({ page: tab, app }, info) => {
+  const errors = await open(app);
   const dialog = await settings(tab, "accounts");
   const claude = dialog.getByTestId("accounts-claude");
   const row = claude.locator('[data-testid="account-row"][data-name="default"]');
@@ -246,9 +245,9 @@ test("accounts list each provider, and Open login starts the provider login in a
   expect(errors).toEqual([]);
 });
 
-test("API keys list each key the kit reads, and Replace saves through swarm keys and clears the field", async ({ page: tab }, info) => {
+test("API keys list each key the kit reads, and Replace saves through swarm keys and clears the field", async ({ page: tab, app }, info) => {
   // The server's security stand-in answers every Keychain call with success, so each key reads as saved.
-  const errors = await open(tab);
+  const errors = await open(app);
   const dialog = await settings(tab, "keys");
   const rows = dialog.getByTestId("key-row");
   await expect(rows).toHaveCount(3);
@@ -295,8 +294,8 @@ test("/setup opens Setup & doctor; a row's Set up applies its group and the row 
   expect(errors).toEqual([]);
 });
 
-test("⌘W in Settings closes Settings and leaves the chat tab, and ⇧⌘W does not archive", async ({ page: tab }) => {
-  await open(tab);
+test("⌘W in Settings closes Settings and leaves the chat tab, and ⇧⌘W does not archive", async ({ page: tab, app }) => {
+  await open(app);
   await tab.getByTestId("sidebar").locator('[data-testid="tree-row"][data-kind="chat"]').first().click();
   const tabs = tab.getByTestId("tab");
   await expect(tabs.first()).toBeVisible();

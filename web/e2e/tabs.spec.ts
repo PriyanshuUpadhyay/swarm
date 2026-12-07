@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./app";
 import { execFileSync } from "node:child_process";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -24,7 +24,7 @@ async function choose(op: Record<string, unknown>) {
 }
 
 for (const pending of ["empty", null] as const) {
-  test(`workspace landing text reflects ${pending ?? "ready"} tabs`, async ({ page: tab }, info) => {
+  test(`workspace landing text reflects ${pending ?? "ready"} tabs`, async ({ page: tab, app }, info) => {
     const choicesPath = join(process.env.SWARM_E2E_HOME!, ".swarm/choices.json");
     const before = readFileSync(choicesPath, "utf8");
     try {
@@ -35,8 +35,7 @@ for (const pending of ["empty", null] as const) {
         body.view.tabs = pending === "empty" ? [] : body.view.tabs.map((item): Tab => ({ ...item, pending }));
         await route.fulfill({ response, json: body });
       });
-      await tab.goto(`${server().origin}/${server().hash}`);
-      await tab.waitForFunction(() => window.__swarmReady === true);
+      await app.open();
       await tab.locator('[data-testid="tree-row"][data-kind="workspace"]').filter({ hasText: "ws-tabs" }).click();
       const landing = tab.getByTestId("workspace-landing");
       await expect(landing).toBeVisible();
@@ -55,7 +54,7 @@ for (const pending of ["empty", null] as const) {
   });
 }
 
-test("the tab child button names one agent in the singular", async ({ page }) => {
+test("the tab child button names one agent in the singular", async ({ page, app }) => {
   const restore = saveSidebarState();
 
   try {
@@ -66,8 +65,7 @@ test("the tab child button names one agent in the singular", async ({ page }) =>
       if (tab) tab.children = { count: 1, blocked: 0, firstBlocked: null, text: "1" };
       await route.fulfill({ response, json: body });
     });
-    await page.goto(`${server().origin}/${server().hash}`);
-    await page.waitForFunction(() => window.__swarmReady === true);
+    await app.open();
 
     const workspace = page.locator('[data-testid="tree-row"][data-kind="workspace"]').filter({ hasText: "ws-tabs" });
     const [selected] = await Promise.all([
@@ -97,15 +95,14 @@ test("the tab child button names one agent in the singular", async ({ page }) =>
   }
 });
 
-test("archiving the last open sidebar chat shows the workspace landing", async ({ page: tab }, info) => {
+test("archiving the last open sidebar chat shows the workspace landing", async ({ page: tab, app }, info) => {
   const fixtureHome = process.env.SWARM_E2E_HOME!;
   const choicesPath = join(fixtureHome, ".swarm/choices.json");
   const before = readFileSync(choicesPath, "utf8");
   let restore: { session: string; pane: string } | undefined;
   let previousSelection: { workspace: string; chat: string | null } | undefined;
   try {
-    await tab.goto(`${server().origin}/${server().hash}`);
-    await tab.waitForFunction(() => window.__swarmReady === true);
+    await app.open();
     const workspace = tab.locator('[data-testid="tree-row"][data-kind="workspace"]').filter({ hasText: "ws-tabs" });
     const workspaceId = (await workspace.getAttribute("data-id"))!;
     const strip = await api<TabsView>(`/api/tabs?${new URLSearchParams({ workspace: workspaceId })}`);
@@ -128,7 +125,7 @@ test("archiving the last open sidebar chat shows the workspace landing", async (
     await tab.locator(`[data-testid="tab"][data-id="${other}"] [data-action="close"]`).click();
     await expect(tabs).toHaveCount(1);
     await tab.reload();
-    await tab.waitForFunction(() => window.__swarmReady === true);
+    await app.ready();
     await expect(tabs).toHaveCount(1);
     await expect(tabs.first()).toHaveAttribute("data-session", session);
     await expect(tabs.first()).toHaveAttribute("aria-selected", "true");
@@ -180,12 +177,11 @@ test("archiving the last open sidebar chat shows the workspace landing", async (
   }
 });
 
-test("closing a tab keeps its chat in the sidebar and does not archive it", async ({ page: tab }, info) => {
+test("closing a tab keeps its chat in the sidebar and does not archive it", async ({ page: tab, app }, info) => {
   const choicesPath = join(process.env.SWARM_E2E_HOME!, ".swarm/choices.json");
   const before = readFileSync(choicesPath, "utf8");
   try {
-    await tab.goto(`${server().origin}/${server().hash}`);
-    await tab.waitForFunction(() => window.__swarmReady === true);
+    await app.open();
     const workspace = tab.locator('[data-testid="tree-row"][data-kind="workspace"]').filter({ hasText: "ws-tabs" });
     const selected = tab.waitForResponse((r) => r.url().endsWith("/api/choices") && r.request().postDataJSON().op === "selected_chat" && r.request().postDataJSON().chat !== null);
     await workspace.click();
@@ -213,19 +209,18 @@ test("closing a tab keeps its chat in the sidebar and does not archive it", asyn
   }
 });
 
-test("a workspace name with line breaks draws on one line", async ({ page: tab }, info) => {
+test("a workspace name with line breaks draws on one line", async ({ page: tab, app }, info) => {
   const choicesPath = join(process.env.SWARM_E2E_HOME!, ".swarm/choices.json");
   const before = readFileSync(choicesPath, "utf8");
   try {
-    await tab.goto(`${server().origin}/${server().hash}`);
-    await tab.waitForFunction(() => window.__swarmReady === true);
+    await app.open();
     const rows = tab.locator('[data-testid="tree-row"][data-kind="workspace"]');
     const workspace = rows.filter({ hasText: "ws-tabs" });
     const workspaceId = (await workspace.getAttribute("data-id"))!;
     // WebKit breaks a nowrap line at U+2028, which the owner's saved name held.
     await choose({ op: "rename_workspace", workspace: workspaceId, name: "Fix the\u2028sidebar\nand tabs" });
     await tab.reload();
-    await tab.waitForFunction(() => window.__swarmReady === true);
+    await app.ready();
     const renamed = rows.filter({ hasText: "Fix the sidebar" });
     await expect(renamed).toHaveCount(1);
     // The text's own line boxes, because the row clips a second line.

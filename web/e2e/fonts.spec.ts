@@ -1,7 +1,7 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./app";
 import { server } from "./settings-helpers";
 
-test("the design fonts load from the app's own files, with every other origin blocked", async ({ page: tab }) => {
+test("the design fonts load from the app's own files, with every other origin blocked", async ({ page: tab, app }) => {
   const origin = server().origin;
   const blocked: string[] = [];
   await tab.route("**/*", (route) => {
@@ -9,8 +9,7 @@ test("the design fonts load from the app's own files, with every other origin bl
     blocked.push(route.request().url());
     return route.abort();
   });
-  await tab.goto(`${origin}/${server().hash}`);
-  await tab.waitForFunction(() => window.__swarmReady === true);
+  await app.open();
   // The serif has no user until the new-chat question shows, so ask for it as the page would.
   const status = await tab.evaluate(async () => {
     await document.fonts.load('16px "Instrument Serif"');

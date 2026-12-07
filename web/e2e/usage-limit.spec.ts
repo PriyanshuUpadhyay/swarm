@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import { type Page } from "@playwright/test";
+import { expect, test } from "./app";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -51,7 +52,7 @@ function quotaChat(screen: string, provider = "claude") {
 
 const onSwitch = (page: Page) => page.waitForResponse((res) => res.url().endsWith("/api/chat/continue") && res.request().method() === "POST");
 
-test("a proved limit offers the existing picker and can switch a screen-working chat with an ended log", async ({ page }) => {
+test("a proved limit offers the existing picker and can switch a screen-working chat with an ended log", async ({ page, app }) => {
   const { session, restore } = quotaChat(warning);
   try {
     await mockRunCatalog(page, {
@@ -60,7 +61,7 @@ test("a proved limit offers the existing picker and can switch a screen-working 
       accounts: [{ name: "old", email: null }],
     });
     await patchTreePrefs(page, (prefs) => { prefs.switchCarry = "summary"; });
-    await open(page);
+    await open(app);
     const row = page.getByTestId("tree-row").and(page.locator(`[data-session="${session}"]`));
     await row.click();
     const line = page.getByTestId("chat-status-line");
@@ -132,10 +133,10 @@ test("a proved limit offers the existing picker and can switch a screen-working 
   }
 });
 
-test("a Codex limit without a reset still shows both actions", async ({ page }) => {
+test("a Codex limit without a reset still shows both actions", async ({ page, app }) => {
   const { session, restore } = quotaChat("■ You’ve hit your usage limit. Try again later.\n\n› Ask Codex to do anything", "codex");
   try {
-    await open(page);
+    await open(app);
     await page.getByTestId("tree-row").and(page.locator(`[data-session="${session}"]`)).click();
     const line = page.getByTestId("chat-status-line");
     await expect(line.getByRole("status")).toHaveText("Waiting for the limit");
@@ -146,10 +147,10 @@ test("a Codex limit without a reset still shows both actions", async ({ page }) 
   }
 });
 
-test("an idle chair does not get a Stop action when its limit clears with the picker open", async ({ page }) => {
+test("an idle chair does not get a Stop action when its limit clears with the picker open", async ({ page, app }) => {
   const { session, showScreen, restore } = quotaChat(warning);
   try {
-    await open(page);
+    await open(app);
     await page.getByTestId("tree-row").and(page.locator(`[data-session="${session}"]`)).click();
     await page.getByRole("button", { name: "Switch model" }).click();
     const picker = page.getByTestId("run-popover");
@@ -162,10 +163,10 @@ test("an idle chair does not get a Stop action when its limit clears with the pi
   }
 });
 
-test("the real switch route still refuses a working screen without a proved limit", async ({ page }) => {
+test("the real switch route still refuses a working screen without a proved limit", async ({ page, app }) => {
   const { session, restore } = quotaChat(warning.replace("You've hit your limit · resets 6pm (Asia/Bangkok)", "Still writing the report"));
   try {
-    await open(page);
+    await open(app);
     await expect.poll(async () => (await api<Snapshot>("/api/snapshot")).agents[session]?.[0]?.state).toBe("working");
     const res = await page.request.post(`${server().origin}/api/chat/continue`, {
       headers: { Authorization: `Bearer ${token()}` },

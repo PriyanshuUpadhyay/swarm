@@ -1,24 +1,17 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "./app";
 
 // ADR 0102: Home shows the notice card with its fix, and a notice click opens its chat.
 
 const server = () => new URL(process.env.SWARM_SERVE_URL!);
 const token = () => new URLSearchParams(server().hash.slice(1)).get("token")!;
 
-async function ready(tab: Page) {
-  await tab.waitForFunction(() => window.__swarmReady === true);
-}
-
-test("Home shows how to allow notices and confirms when macOS allows them", async ({ page: tab }) => {
-  const errors: string[] = [];
-  // WebKit reports a ResizeObserver loop on a layout change; it is not an error (see nav.spec.ts).
-  tab.on("pageerror", (e) => !e.message.startsWith("ResizeObserver loop") && errors.push(e.message));
+test("Home shows how to allow notices and confirms when macOS allows them", async ({ page: tab, app }) => {
+  const errors = app.errors();
   const permission = { state: "allow", reason: "Notices need permission.", steps: ["Click Allow notices."], action: "allow" };
   await tab.route("**/api/notices", (route) =>
     route.fulfill({ json: route.request().method() === "GET" ? permission : { state: "ok", reason: "", steps: [], action: null } }),
   );
-  await tab.goto(`${server().origin}/${server().hash}`);
-  await ready(tab);
+  await app.open();
   // The shared home can reopen the last chat, so go to Home first.
   await tab.getByTestId("home-button").click();
   const card = tab.getByTestId("notices-card");
@@ -32,9 +25,8 @@ test("Home shows how to allow notices and confirms when macOS allows them", asyn
   expect(errors).toEqual([]);
 });
 
-test("a notice click's show frame opens that chat in the open page", async ({ page: tab, request }) => {
-  await tab.goto(`${server().origin}/${server().hash}`);
-  await ready(tab);
+test("a notice click's show frame opens that chat in the open page", async ({ page: tab, app, request }) => {
+  await app.open();
   const session = (await tab.locator('[data-testid="tree-row"][data-kind="chat"]').first().getAttribute("data-session"))!;
   const answer = await request.post(`${server().origin}/api/show`, { headers: { Authorization: `Bearer ${token()}` }, data: { session } });
   expect(answer.ok()).toBe(true);

@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./app";
 import { appendFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -13,13 +13,9 @@ const typed = () => {
   }
 };
 
-test("the composer recalls, stashes, reuses and finds prompts, and @ inserts a file", async ({ page: tab }, info) => {
-  const errors: string[] = [];
-  tab.on("pageerror", (e) => !e.message.startsWith("ResizeObserver loop") && errors.push(e.message));
-  tab.on("console", (m) => m.type() === "error" && errors.push(m.text()));
-  const url = new URL(process.env.SWARM_SERVE_URL!);
-  await tab.goto(`${url.origin}/${url.hash}`);
-  await tab.waitForFunction(() => window.__swarmReady === true);
+test("the composer recalls, stashes, reuses and finds prompts, and @ inserts a file", async ({ page: tab, app }, info) => {
+  const errors = app.errors({ console: true });
+  await app.open();
   await tab.locator(`[data-testid="tree-row"][data-session="${process.env.SWARM_E2E_GIT}"]`).click();
   const composer = tab.getByTestId("composer");
   const status = tab.getByTestId("composer-status");
@@ -227,10 +223,8 @@ test("the composer recalls, stashes, reuses and finds prompts, and @ inserts a f
   expect(errors).toEqual([]);
 });
 
-test("a chat with no text box offers no Reuse", async ({ page: tab }) => {
-  const url = new URL(process.env.SWARM_SERVE_URL!);
-  await tab.goto(`${url.origin}/${url.hash}`);
-  await tab.waitForFunction(() => window.__swarmReady === true);
+test("a chat with no text box offers no Reuse", async ({ page: tab, app }) => {
+  await app.open();
   // ws-build's ended chair shows a run chip instead of the composer.
   const project = tab.locator('[data-testid="tree-row"][data-kind="project"]').filter({ hasText: "ws-build" });
   if ((await project.getAttribute("aria-expanded")) === "false") await project.click();

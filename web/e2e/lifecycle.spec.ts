@@ -1,9 +1,9 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./app";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import type { Snapshot } from "../src/core/api";
-import { api, clickTarget, fixtureSql, header, open, patchTreePrefs, readTree, server, shoot, showOtherProjects, workspace } from "./lifecycle-helpers";
+import { api, clickTarget, fixtureSql, header, open, patchTreePrefs, readTree, shoot, showOtherProjects, workspace } from "./lifecycle-helpers";
 
 const chatIn = async (title: string) => {
   const session = async () => {
@@ -20,8 +20,8 @@ const chatRow = (page: Page, session: string) => page.locator(`[data-testid="tre
 // Recently closed (S3), plus the four V1 fixes. Both browsers share one server home, so each case
 // names its workspaces after the browser and puts back any choice it changes.
 
-test("Archive chat offers Undo, ⇧⌘T restores its chat, and an empty reopen list opens Archived chats", async ({ page: tab }, info) => {
-  const errors = await open(tab);
+test("Archive chat offers Undo, ⇧⌘T restores its chat, and an empty reopen list opens Archived chats", async ({ page: tab, app }, info) => {
+  const errors = await open(app);
   const session = await chatIn("ws-edit");
   const row = tab.locator(`[data-testid="tree-row"][data-session="${session}"]`);
   try {
@@ -48,8 +48,8 @@ test("Archive chat offers Undo, ⇧⌘T restores its chat, and an empty reopen l
   expect(errors).toEqual([]);
 });
 
-test("⌘-click picks two chats, and the row menu archives both at once", async ({ page: tab }) => {
-  const errors = await open(tab);
+test("⌘-click picks two chats, and the row menu archives both at once", async ({ page: tab, app }) => {
+  const errors = await open(app);
   // Two chats with ended chairs, so no other case loses a live agent.
   const sessions = await Promise.all([chatIn("ws-build"), chatIn("ws-edit")]);
   const rows = sessions.map((s) => tab.locator(`[data-testid="tree-row"][data-session="${s}"]`));
@@ -71,8 +71,8 @@ test("⌘-click picks two chats, and the row menu archives both at once", async 
   expect(errors).toEqual([]);
 });
 
-test("Archive opens the archived chat list and restores its chat", async ({ page: tab }) => {
-  const errors = await open(tab);
+test("Archive opens the archived chat list and restores its chat", async ({ page: tab, app }) => {
+  const errors = await open(app);
   const session = await chatIn("ws-edit");
   const row = chatRow(tab, session);
   try {
@@ -96,8 +96,8 @@ test("Archive opens the archived chat list and restores its chat", async ({ page
   expect(errors).toEqual([]);
 });
 
-test("A chat whose chair has no pane shows its log and the same model picker", async ({ page: tab }) => {
-  const errors = await open(tab);
+test("A chat whose chair has no pane shows its log and the same model picker", async ({ page: tab, app }) => {
+  const errors = await open(app);
   const session = await chatIn("ws-edit");
   await tab.locator(`[data-testid="tree-row"][data-session="${session}"]`).click();
   await expect(tab.locator(`[data-testid="transcript"][data-chat="${session}"][data-state="ready"]`)).toBeVisible();
@@ -110,7 +110,7 @@ test("A chat whose chair has no pane shows its log and the same model picker", a
   expect(errors).toEqual([]);
 });
 
-test("An instant cross-CLI pick uses saved Summary, and Cancel stops it while the chair writes it", async ({ page: tab }, info) => {
+test("An instant cross-CLI pick uses saved Summary, and Cancel stops it while the chair writes it", async ({ page: tab, app }, info) => {
   const live = process.env.SWARM_E2E_LIVE!;
   // Clear the last Summary send before the server checks for an idle chair.
   fixtureSql(`UPDATE agent SET sent_at = NULL WHERE session_id = '${live}' AND id = 'orchestrator'`);
@@ -122,7 +122,7 @@ test("An instant cross-CLI pick uses saved Summary, and Cancel stops it while th
   tab.on("request", (request) => { if (request.url().endsWith("/api/chat/continue")) picked = true; });
   await tab.route("**/api/snapshot", (route) => picked ? route.continue() : route.fulfill({ json: idle }));
   await patchTreePrefs(tab, (prefs) => { prefs.switchCarry = "summary"; });
-  const errors = await open(tab);
+  const errors = await open(app);
   const chats = async () => (await readTree()).sections.flatMap((s) => s.rows).filter((r) => r.kind === "chat").length;
   const before = await chats();
   await tab.locator(`[data-testid="tree-row"][data-session="${live}"]`).click();
@@ -148,8 +148,8 @@ test("An instant cross-CLI pick uses saved Summary, and Cancel stops it while th
   expect(errors).toEqual([]);
 });
 
-test("The run chip still lists the chat's own models and takes a typed id when the CLI list fails", async ({ page: tab }) => {
-  const errors = await open(tab);
+test("The run chip still lists the chat's own models and takes a typed id when the CLI list fails", async ({ page: tab, app }) => {
+  const errors = await open(app);
   await tab.route("**/api/providers", (route) => route.fulfill({ status: 502, contentType: "application/json", body: JSON.stringify({ error: "providers down" }) }));
   await tab.locator(`[data-testid="tree-row"][data-session="${process.env.SWARM_E2E_LIVE!}"]`).click();
   await tab.getByTestId("model-chip").click();
@@ -161,8 +161,8 @@ test("The run chip still lists the chat's own models and takes a typed id when t
   expect(errors.filter((e) => !e.includes("502"))).toEqual([]);
 });
 
-test("Create Project on an existing folder offers Import, Import asks about a plain folder, and Remove Project hides it again", async ({ page: tab }, info) => {
-  const errors = await open(tab);
+test("Create Project on an existing folder offers Import, Import asks about a plain folder, and Remove Project hides it again", async ({ page: tab, app }, info) => {
+  const errors = await open(app);
   const folder = join(process.env.SWARM_E2E_DIR!, `plain-${info.project.name}`);
   mkdirSync(folder, { recursive: true });
   await tab.getByRole("button", { name: "Add project" }).click();
@@ -197,8 +197,8 @@ test("Create Project on an existing folder offers Import, Import asks about a pl
 
 // ---- V1 fixes ----
 
-test("Shift+F10 and the ContextMenu key open the focused row's menu", async ({ page: tab }) => {
-  const errors = await open(tab);
+test("Shift+F10 and the ContextMenu key open the focused row's menu", async ({ page: tab, app }) => {
+  const errors = await open(app);
   const row = chatRow(tab, await chatIn("ws-build"));
   await row.click();
   for (const key of ["Shift+F10", "ContextMenu"]) {
@@ -213,8 +213,8 @@ test("Shift+F10 and the ContextMenu key open the focused row's menu", async ({ p
   expect(errors).toEqual([]);
 });
 
-test("holding ⌘ over a row shows its actions as icons, and releasing ⌘ hides them", async ({ page: tab }) => {
-  const errors = await open(tab);
+test("holding ⌘ over a row shows its actions as icons, and releasing ⌘ hides them", async ({ page: tab, app }) => {
+  const errors = await open(app);
   const row = workspace(tab, "ws-tabs");
   const bar = tab.getByTestId("row-bar");
   await expect(tab.getByTestId("row-bar-hint")).toBeVisible();
@@ -249,8 +249,8 @@ test("holding ⌘ over a row shows its actions as icons, and releasing ⌘ hides
   expect(errors).toEqual([]);
 });
 
-test("Tab reaches an agent pane's header buttons", async ({ page: tab }, info) => {
-  const errors = await open(tab);
+test("Tab reaches an agent pane's header buttons", async ({ page: tab, app }, info) => {
+  const errors = await open(app);
   // The tree is one Tab stop, and Enter on a focused row button still acts.
   expect(await tab.getByTestId("sidebar").locator("button").evaluateAll((buttons) => buttons.every((button) => button.tabIndex === -1))).toBe(true);
   await workspace(tab, "ws-tabs").getByRole("button", { name: "New chat in ws-tabs", exact: true }).focus();
@@ -272,8 +272,8 @@ test("Tab reaches an agent pane's header buttons", async ({ page: tab }, info) =
   expect(errors).toEqual([]);
 });
 
-test("the Search label meets 4.5:1 contrast in both themes", async ({ page: tab }) => {
-  const errors = await open(tab);
+test("the Search label meets 4.5:1 contrast in both themes", async ({ page: tab, app }) => {
+  const errors = await open(app);
   for (const theme of ["light", "dark"]) {
     const ratio = await tab.evaluate((t) => {
       document.documentElement.dataset.theme = t;
@@ -292,8 +292,8 @@ test("the Search label meets 4.5:1 contrast in both themes", async ({ page: tab 
   expect(errors).toEqual([]);
 });
 
-test("Home's recent rows name the project beside the workspace", async ({ page: tab }) => {
-  const errors = await open(tab);
+test("Home's recent rows name the project beside the workspace", async ({ page: tab, app }) => {
+  const errors = await open(app);
   const path = (await readTree()).projects.find((p) => p.title === "ws-build")!.path;
   const rename = async (name: string) => {
     const { revision } = await readTree();
@@ -302,8 +302,7 @@ test("Home's recent rows name the project beside the workspace", async ({ page: 
   // A renamed workspace differs from its project's name, so both show.
   await rename("main");
   try {
-    await tab.goto(`${server().origin}/${server().hash}`);
-    await tab.waitForFunction(() => window.__swarmReady === true);
+    await app.open();
     await tab.getByTestId("home-button").click();
     await expect(tab.getByTestId("recent-chat").filter({ hasText: "ws-build · main" })).toHaveCount(1);
   } finally {
@@ -312,8 +311,8 @@ test("Home's recent rows name the project beside the workspace", async ({ page: 
   expect(errors).toEqual([]);
 });
 
-test("Import chats lists a chat that another adapter started, and importing it lists it in the sidebar", async ({ page: tab }, info) => {
-  const errors = await open(tab);
+test("Import chats lists a chat that another adapter started, and importing it lists it in the sidebar", async ({ page: tab, app }, info) => {
+  const errors = await open(app);
   const session = process.env[`SWARM_E2E_IMPORT_${info.project.name}`]!;
   const row = tab.locator(`[data-testid="tree-row"][data-session="${session}"]`);
   await expect(workspace(tab, `ws-import-${info.project.name}`)).toHaveCount(0);

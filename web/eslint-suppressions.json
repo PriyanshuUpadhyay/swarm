@@ -6,12 +6,12 @@
   },
   "e2e/branch.spec.ts": {
     "@typescript-eslint/no-non-null-assertion": {
-      "count": 4
+      "count": 3
     }
   },
   "e2e/changes.spec.ts": {
     "@typescript-eslint/no-non-null-assertion": {
-      "count": 9
+      "count": 8
     },
     "@typescript-eslint/no-unsafe-argument": {
       "count": 1
@@ -123,7 +123,7 @@
   },
   "e2e/focus.spec.ts": {
     "@typescript-eslint/no-non-null-assertion": {
-      "count": 11
+      "count": 10
     }
   },
   "e2e/lifecycle-helpers.ts": {
@@ -209,7 +209,7 @@
       "count": 4
     },
     "@typescript-eslint/no-non-null-assertion": {
-      "count": 10
+      "count": 9
     },
     "@typescript-eslint/no-unsafe-argument": {
       "count": 1
@@ -225,7 +225,7 @@
   },
   "e2e/pi-skills.spec.ts": {
     "@typescript-eslint/no-non-null-assertion": {
-      "count": 5
+      "count": 4
     },
     "@typescript-eslint/no-unnecessary-type-assertion": {
       "count": 1
@@ -248,7 +248,7 @@
       "count": 6
     },
     "@typescript-eslint/no-non-null-assertion": {
-      "count": 35
+      "count": 34
     },
     "@typescript-eslint/no-unnecessary-condition": {
       "count": 1
@@ -265,7 +265,7 @@
   },
   "e2e/recall.spec.ts": {
     "@typescript-eslint/no-non-null-assertion": {
-      "count": 10
+      "count": 8
     },
     "@typescript-eslint/no-unnecessary-condition": {
       "count": 2
@@ -357,7 +357,7 @@
   },
   "e2e/sidebar-b.spec.ts": {
     "@typescript-eslint/no-non-null-assertion": {
-      "count": 19
+      "count": 18
     },
     "@typescript-eslint/no-unnecessary-type-assertion": {
       "count": 1
@@ -371,27 +371,22 @@
   },
   "e2e/sidebar-groups.spec.ts": {
     "@typescript-eslint/no-non-null-assertion": {
-      "count": 2
-    }
-  },
-  "e2e/skills.spec.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
       "count": 1
     }
   },
   "e2e/slash-groups.spec.ts": {
     "@typescript-eslint/no-non-null-assertion": {
-      "count": 3
+      "count": 1
     }
   },
   "e2e/smoke-chat.spec.ts": {
     "@typescript-eslint/no-non-null-assertion": {
-      "count": 11
+      "count": 6
     }
   },
   "e2e/smoke.spec.ts": {
     "@typescript-eslint/no-non-null-assertion": {
-      "count": 20
+      "count": 16
     },
     "@typescript-eslint/no-unsafe-assignment": {
       "count": 1
@@ -428,11 +423,6 @@
       "count": 1
     },
     "@typescript-eslint/no-unnecessary-type-assertion": {
-      "count": 1
-    }
-  },
-  "e2e/update.spec.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
       "count": 1
     }
   },
@@ -508,7 +498,7 @@
   },
   "e2e/ux-helpers.ts": {
     "@typescript-eslint/no-non-null-assertion": {
-      "count": 3
+      "count": 2
     },
     "@typescript-eslint/no-unnecessary-type-assertion": {
       "count": 1

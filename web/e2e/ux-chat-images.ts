@@ -1,9 +1,9 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./app";
 import { captureThemes, mockRows, mockStream, open, row, rows, streamFrame } from "./ux-helpers";
 import type { PatchInfo, Row, TextPreview } from "../src/core/api";
 
 // The served paths differ from the raw text, so a browser reparse cannot pass.
-test("images paint served paths on pages, older rows, upserts and snapshot queues", async ({ page: tab }, info) => {
+test("images paint served paths on pages, older rows, upserts and snapshot queues", async ({ page: tab, app }, info) => {
   const a = "/tmp/uploads/00000000-0000-0000-0000-000000000001.png";
   const b = "/tmp/uploads/00000000-0000-0000-0000-000000000002.webp";
   const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAX+XDSwAAAABJRU5ErkJggg==", "base64");
@@ -27,7 +27,7 @@ test("images paint served paths on pages, older rows, upserts and snapshot queue
     await route.fulfill({ json: snapshot });
   });
   await mockStream(tab, "s8d");
-  await open(tab);
+  await open(app);
   const names = (id: string) => tab.locator(`[data-testid="row"][data-id="${id}"]`).getByTestId("image-thumb").locator("img");
   const previews = (id: string, expected: string[]) => expect.poll(() => names(id).evaluateAll(els => els.map(el => el.getAttribute("alt")))).toEqual(expected);
   const aName = a.slice(a.lastIndexOf("/") + 1);
@@ -52,11 +52,11 @@ test("images paint served paths on pages, older rows, upserts and snapshot queue
   await tab.screenshot({ path: info.outputPath("s8d-served-images.png") });
 });
 
-test("the ⌘N composer takes a pasted image and holds Start until it is stored", async ({ page: tab }) => {
+test("the ⌘N composer takes a pasted image and holds Start until it is stored", async ({ page: tab, app }) => {
   let release!: () => void;
   const wait = new Promise<void>((r) => { release = r; });
   await tab.route("**/api/chat/image", async (route) => { await wait; await route.fulfill({ json: { path: "/tmp/uploads/12345678-1234-1234-1234-123456789abc.png" } }); });
-  await open(tab);
+  await open(app);
   await tab.keyboard.press("Meta+n");
   const overlay = tab.getByTestId("composer-overlay");
   const prompt = overlay.getByTestId("new-chat-prompt");
@@ -77,7 +77,7 @@ test("the ⌘N composer takes a pasted image and holds Start until it is stored"
   await tab.keyboard.press("Escape");
 });
 
-test("a shown chunk diff opens outside its closed fold with the whole patch in Unified and Split", async ({ page: tab }) => {
+test("a shown chunk diff opens outside its closed fold with the whole patch in Unified and Split", async ({ page: tab, app }) => {
   const tool = (id: string, command: string, output: TextPreview): Row => ({
     ...row(id, command, "toolUse"),
     tool: { name: "Bash", input: { command }, command, output, state: "finished", header_title: command },
@@ -104,7 +104,7 @@ test("a shown chunk diff opens outside its closed fold with the whole patch in U
     if (asked.length === 1) return route.fulfill({ status: 503, json: { error: "Temporary failure" } });
     return route.fulfill({ json: { text: full, patch: layout(full) } });
   });
-  await open(tab);
+  await open(app);
 
   const shown = tab.getByTestId("shown-diff");
   const retry = shown.getByRole("button", { name: "Retry", exact: true });

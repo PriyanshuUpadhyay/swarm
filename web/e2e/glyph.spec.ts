@@ -1,14 +1,14 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./app";
 import { copyFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { home, open } from "./settings-helpers";
 
-test("the working glyph loops at 1.8 seconds and stays still with reduced motion", async ({ page }) => {
+test("the working glyph loops at 1.8 seconds and stays still with reduced motion", async ({ page, app }) => {
   await page.emulateMedia({ reducedMotion: "no-preference" });
   const screen = join(home(), "screen-fixture-chair");
   copyFileSync(resolve(import.meta.dirname, "../../tests/fixtures/screens/claude-working.txt"), screen);
   try {
-    await open(page);
+    await open(app);
     const chat = page.getByTestId("sidebar").locator(`[data-testid="tree-row"][data-session="${process.env.SWARM_E2E_LIVE}"]`);
     const dots = chat.locator('.swarm-glyph[data-form="working"] .swarm-glyph-dot:not(:first-child)');
     await expect(dots.first()).toBeVisible();

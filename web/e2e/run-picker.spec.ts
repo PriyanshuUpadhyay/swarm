@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import { type Page } from "@playwright/test";
+import { expect, test } from "./app";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { rmSync, writeFileSync } from "node:fs";
@@ -14,8 +15,8 @@ test.afterEach(({ page }) => page.unrouteAll({ behavior: "ignoreErrors" }));
 const shots = (tab: Page, unit: number | "fix1" | "fix2" | "fix3" | "fix4", name: string) =>
   shootThemes(tab, resolve(import.meta.dirname, `../../tmp/shots/${unit}/${name}`));
 
-test("the same tab pages both CLI logs and reads tool output from its original session", async ({ page: tab }) => {
-  const errors = await open(tab);
+test("the same tab pages both CLI logs and reads tool output from its original session", async ({ page: tab, app }) => {
+  const errors = await open(app);
   const root = process.env.SWARM_E2E_GIANT!;
   const rootRow = tab.getByTestId("tree-row").and(tab.locator(`[data-session="${root}"]`));
   await rootRow.click();
@@ -100,7 +101,7 @@ async function pickerCatalog(tab: Page) {
   });
 }
 
-test("one idle picker opens by shortcut, keeps an unlisted current model and applies picks at once", async ({ page: tab }) => {
+test("one idle picker opens by shortcut, keeps an unlisted current model and applies picks at once", async ({ page: tab, app }) => {
   await pickerCatalog(tab);
   const live = process.env.SWARM_E2E_LIVE!;
   const picked = await captureRunPost(tab, "continue");
@@ -110,7 +111,7 @@ test("one idle picker opens by shortcut, keeps an unlisted current model and app
     prefs.recentModels = [{ provider: "codex", model: "other" }];
     prefs.newChatModel = { provider: "codex", model: "other" };
   });
-  await open(tab);
+  await open(app);
   await tab.getByTestId("tree-row").and(tab.locator(`[data-session="${live}"]`)).click();
   await tab.keyboard.press("Shift+Meta+m");
   const picker = tab.getByTestId("run-popover");
@@ -132,7 +133,7 @@ test("one idle picker opens by shortcut, keeps an unlisted current model and app
   await expect.poll(() => starts.map((start) => [start.provider, start.model])).toEqual([["codex", "other"]]);
 });
 
-test("two quick star clicks keep both favorites", async ({ page: tab }) => {
+test("two quick star clicks keep both favorites", async ({ page: tab, app }) => {
   await pickerCatalog(tab);
   const saved: ModelChoice[][] = [];
   await patchTreePrefs(tab, (prefs) => { prefs.favoriteModels = saved.at(-1) ?? []; });
@@ -145,7 +146,7 @@ test("two quick star clicks keep both favorites", async ({ page: tab }) => {
     if (saved.length === 1) await firstSave;
     await route.fulfill({ json: { revision: body.revision } });
   });
-  await open(tab);
+  await open(app);
   await tab.getByTestId("tree-row").and(tab.locator(`[data-session="${process.env.SWARM_E2E_LIVE}"]`)).click();
   await tab.getByTestId("model-chip").click();
   const star = (model: string) => tab.locator(`[data-model-id="${model}"]`).locator("..").getByRole("button", { name: /favorites/i });
@@ -157,7 +158,7 @@ test("two quick star clicks keep both favorites", async ({ page: tab }) => {
   await expect.poll(() => saved.at(-1)?.map((m) => m.model)).toEqual(["model-a", "model-b"]);
 });
 
-test("the run chip names its CLI and keeps its width while the account list loads", async ({ page: tab }) => {
+test("the run chip names its CLI and keeps its width while the account list loads", async ({ page: tab, app }) => {
   await patchLiveChair(tab, (chair) => { Object.assign(chair, { provider: "codex", account: "long-work-account", model: "model-a" }); });
   await tab.route("**/api/accounts?*", async (route) => {
     await accountsReady;
@@ -165,7 +166,7 @@ test("the run chip names its CLI and keeps its width while the account list load
   });
   let release!: () => void;
   const accountsReady = new Promise<void>((resolve) => { release = resolve; });
-  await open(tab);
+  await open(app);
   await tab.getByTestId("tree-row").and(tab.locator(`[data-session="${process.env.SWARM_E2E_LIVE}"]`)).click();
   const chip = tab.getByTestId("model-chip");
   let before: number;
@@ -178,9 +179,9 @@ test("the run chip names its CLI and keeps its width while the account list load
   expect((await chip.boundingBox())!.width).toBe(before!);
 });
 
-test("a typed model stays available in the new-chat picker", async ({ page: tab }) => {
+test("a typed model stays available in the new-chat picker", async ({ page: tab, app }) => {
   await pickerCatalog(tab);
-  await open(tab);
+  await open(app);
   await tab.getByTestId("tree-row").and(tab.locator(`[data-session="${process.env.SWARM_E2E_LIVE}"]`)).click();
   await tab.getByTestId("tab-new-chat").click();
   await tab.getByTestId("chip-run").click();
@@ -196,9 +197,9 @@ test("a typed model stays available in the new-chat picker", async ({ page: tab 
   await shots(tab, "fix4", "typed-model");
 });
 
-test("the new-chat picker gives a catalog error space inside its footer", async ({ page: tab }) => {
+test("the new-chat picker gives a catalog error space inside its footer", async ({ page: tab, app }) => {
   await tab.route("**/api/providers", (route) => route.fulfill({ status: 503, json: { error: "catalog offline" } }));
-  await open(tab);
+  await open(app);
   await tab.getByTestId("tree-row").and(tab.locator(`[data-session="${process.env.SWARM_E2E_LIVE}"]`)).click();
   await tab.getByTestId("tab-new-chat").click();
   await tab.getByTestId("chip-run").click();
@@ -210,7 +211,7 @@ test("the new-chat picker gives a catalog error space inside its footer", async 
   expect((await error.boundingBox())!.x - (railBox.x + railBox.width)).toBeGreaterThanOrEqual(8);
 });
 
-test("a busy pick waits for a fresh Switch now after Stop", async ({ page: tab }) => {
+test("a busy pick waits for a fresh Switch now after Stop", async ({ page: tab, app }) => {
   await pickerCatalog(tab);
   const live = process.env.SWARM_E2E_LIVE!;
   let working = true;
@@ -222,7 +223,7 @@ test("a busy pick waits for a fresh Switch now after Stop", async ({ page: tab }
     await route.continue();
   });
   const switches = await captureRunPost(tab, "continue");
-  await open(tab);
+  await open(app);
   await tab.getByTestId("tree-row").and(tab.locator(`[data-session="${live}"]`)).click();
   await tab.getByTestId("model-chip").click();
   const picker = tab.getByTestId("run-popover");
@@ -250,14 +251,14 @@ test("a busy pick waits for a fresh Switch now after Stop", async ({ page: tab }
   await expect.poll(() => switches).toEqual([expect.objectContaining({ old_session: live, model: "model-b", carry: "resume" })]);
 });
 
-test("reload drops a busy pick rather than applying it on the now-idle chat", async ({ page: tab }) => {
+test("reload drops a busy pick rather than applying it on the now-idle chat", async ({ page: tab, app }) => {
   await pickerCatalog(tab);
   const live = process.env.SWARM_E2E_LIVE!;
   let working = true;
   let switches = 0;
   await patchLiveChair(tab, (chair) => { Object.assign(chair, { provider: "claude", model: "model-a", state: working ? "working" : "done", prompt: null }); });
   await captureRunPost(tab, "continue", () => { switches++; });
-  await open(tab);
+  await open(app);
   const row = tab.getByTestId("tree-row").and(tab.locator(`[data-session="${live}"]`));
   await row.click();
   await tab.getByTestId("model-chip").click();
@@ -272,25 +273,25 @@ test("reload drops a busy pick rather than applying it on the now-idle chat", as
   expect(switches).toBe(0);
 });
 
-test("Resume links a new same-CLI session when the ended chat has no turn", async ({ page: tab }) => {
+test("Resume links a new same-CLI session when the ended chat has no turn", async ({ page: tab, app }) => {
   await pickerCatalog(tab);
   await patchLiveChair(tab, (chair, snapshot, live) => {
     Object.assign(chair, { provider: "claude", model: "model-a", alive: false, state: "done" });
     snapshot.sessions.find((session) => session.id === live)!.chair_id = null;
   });
   const attempts = await captureRunPost(tab, "continue");
-  await open(tab);
+  await open(app);
   await tab.getByTestId("tree-row").and(tab.locator(`[data-session="${process.env.SWARM_E2E_LIVE}"]`)).click();
   await tab.getByRole("button", { name: "Resume", exact: true }).click();
   await expect.poll(() => attempts).toEqual([{ old_session: process.env.SWARM_E2E_LIVE, provider: "claude", model: "model-a", carry: "clean" }]);
 });
 
-test("an ended cross-CLI resume offers File when the saved carry is Summary", async ({ page: tab }) => {
+test("an ended cross-CLI resume offers File when the saved carry is Summary", async ({ page: tab, app }) => {
   await pickerCatalog(tab);
   await patchLiveChair(tab, (chair) => { Object.assign(chair, { provider: "claude", model: "model-a", alive: false, state: "done" }); });
   await patchTreePrefs(tab, (prefs) => { prefs.switchCarry = "summary"; });
   const attempts = await captureRunPost(tab, "continue");
-  await open(tab);
+  await open(app);
   await tab.getByTestId("tree-row").and(tab.locator(`[data-session="${process.env.SWARM_E2E_LIVE}"]`)).click();
   await tab.getByTestId("model-chip").click();
   const picker = tab.getByTestId("run-popover");
@@ -303,7 +304,7 @@ test("an ended cross-CLI resume offers File when the saved carry is Summary", as
   await expect.poll(() => attempts.map((run) => run.carry)).toEqual(["file"]);
 });
 
-test("an ended chat keeps a foreign-CLI pick until Resume and uses File by default", async ({ page: tab }) => {
+test("an ended chat keeps a foreign-CLI pick until Resume and uses File by default", async ({ page: tab, app }) => {
   await pickerCatalog(tab);
   const live = process.env.SWARM_E2E_LIVE!;
   let release: () => void;
@@ -311,7 +312,7 @@ test("an ended chat keeps a foreign-CLI pick until Resume and uses File by defau
   await patchLiveChair(tab, (chair) => { Object.assign(chair, { provider: "claude", model: "model-a", state: "done", alive: false }); });
   await patchTreePrefs(tab, (prefs) => { delete prefs.switchCarry; });
   const attempts = await captureRunPost(tab, "continue", () => finishing);
-  await open(tab);
+  await open(app);
   await tab.getByTestId("tree-row").and(tab.locator(`[data-session="${live}"]`)).click();
   const caption = tab.getByText("Resume goes on in this chat", { exact: true });
   await expect(caption).toBeVisible();

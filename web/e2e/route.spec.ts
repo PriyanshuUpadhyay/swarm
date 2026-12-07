@@ -1,4 +1,5 @@
-import { errors as playwrightErrors, expect, test, type Page } from "@playwright/test";
+import { errors as playwrightErrors, type Page } from "@playwright/test";
+import { expect, test } from "./app";
 
 // The URL names the open chat (ADR 0088), and the page keeps its token over a reload.
 
@@ -15,13 +16,9 @@ async function openChat(tab: Page, session: string) {
   await expect(tab.locator(`[data-testid="tab"][data-session="${session}"]`)).toHaveAttribute("aria-selected", "true");
 }
 
-test("the URL follows the open chat, a reload keeps the token and the chat, and back steps", async ({ page: tab }) => {
-  const errors: string[] = [];
-  // WebKit reports a fetch that a reload or goto cancels as "... due to access control checks".
-  const expected = (m: string) => m.startsWith("ResizeObserver loop") || m.endsWith("due to access control checks.");
-  tab.on("pageerror", (e) => !expected(e.message) && errors.push(e.message));
-  await tab.goto(`${server().origin}/${server().hash}`);
-  await ready(tab);
+test("the URL follows the open chat, a reload keeps the token and the chat, and back steps", async ({ page: tab, app }) => {
+  const errors = app.errors({ cancelledFetch: true });
+  await app.open();
   // The token left the URL.
   expect(new URL(tab.url()).hash).toBe("");
   const chats = workspaceRow(tab, "ws-tabs").locator("xpath=following-sibling::*[@data-kind='chat']");
@@ -36,7 +33,7 @@ test("the URL follows the open chat, a reload keeps the token and the chat, and 
 
   // No hash now: the saved token opens the page, on the chat that the URL names.
   await tab.reload();
-  await ready(tab);
+  await app.ready();
   await expect(tab.locator(`[data-testid="tab"][data-session="${b}"]`)).toHaveAttribute("aria-selected", "true");
 
   await tab.goBack();
@@ -45,7 +42,7 @@ test("the URL follows the open chat, a reload keeps the token and the chat, and 
 
   // A short id in a typed URL opens its chat.
   await tab.goto(`${server().origin}/chat/${short}`);
-  await ready(tab);
+  await app.ready();
   await expect(tab.locator(`[data-testid="tab"][data-session="${b}"]`)).toHaveAttribute("aria-selected", "true");
   await expect(tab).toHaveURL(`${server().origin}/chat/${b}`);
   expect(errors).toEqual([]);

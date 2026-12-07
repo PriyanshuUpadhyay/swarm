@@ -1,16 +1,14 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type App } from "./app";
 import type { SidebarRow, TreeView, WorkspaceFacts } from "../src/core/nav";
 import { clickTarget, readTree, shoot } from "./lifecycle-helpers";
 
-async function load(page: Page) {
-  await page.setViewportSize({ width: 1280, height: 900 });
-  const url = new URL(process.env.SWARM_SERVE_URL!);
-  await page.goto(`${url.origin}/${url.hash}`);
-  await page.waitForFunction(() => window.__swarmReady === true);
+async function load(app: App) {
+  await app.page.setViewportSize({ width: 1280, height: 900 });
+  await app.open();
 }
 
-test("head B puts Home and project controls above New chat and palette search", async ({ page, browserName }) => {
-  await load(page);
+test("head B puts Home and project controls above New chat and palette search", async ({ page, app, browserName }) => {
+  await load(app);
   const head = page.getByTestId("sidebar-head");
   const home = head.getByTestId("home-button");
   await expect(home).toHaveAccessibleName("Swarm");
@@ -36,7 +34,7 @@ test("head B puts Home and project controls above New chat and palette search", 
   await expect(page.getByTestId("skills")).toBeVisible();
 });
 
-test("the counted cut keeps catalog chats in Search and opens by keyboard", async ({ page }) => {
+test("the counted cut keeps catalog chats in Search and opens by keyboard", async ({ page, app }) => {
   const session = process.env.SWARM_E2E_GIT!;
   let expanded = false;
   let listId = "";
@@ -61,7 +59,7 @@ test("the counted cut keeps catalog chats in Search and opens by keyboard", asyn
     await route.continue();
   });
 
-  await load(page);
+  await load(app);
   const sidebar = page.getByTestId("sidebar");
   const hidden = sidebar.locator(`[data-session="${session}"]`);
   await expect(hidden).toHaveCount(0);
@@ -89,7 +87,7 @@ test("the counted cut keeps catalog chats in Search and opens by keyboard", asyn
   await expect(page.getByRole("dialog")).toBeVisible();
 });
 
-test("a PR chip is a keyboard link and the open chat alone shows its branch line", async ({ page, browserName }) => {
+test("a PR chip is a keyboard link and the open chat alone shows its branch line", async ({ page, app, browserName }) => {
   const session = process.env.SWARM_E2E_GIT!;
   const url = "https://github.com/example/project/pull/7";
 
@@ -104,7 +102,7 @@ test("a PR chip is a keyboard link and the open chat alone shows its branch line
   });
   await page.context().route(url, (route) => route.fulfill({ body: "Pull request" }));
 
-  await load(page);
+  await load(app);
   await page.getByTestId("home-button").click();
   const sidebar = page.getByTestId("sidebar");
   const row = sidebar.locator(`[data-session="${session}"]`);
@@ -143,7 +141,7 @@ test("a PR chip is a keyboard link and the open chat alone shows its branch line
   await shoot(page, "sidebar-chrome", browserName);
 });
 
-test("the menu on a waiting chat in a shared worktree has only chat actions", async ({ page }) => {
+test("the menu on a waiting chat in a shared worktree has only chat actions", async ({ page, app }) => {
   await page.route("**/api/tree?view=workspaces", async (route) => {
     const response = await route.fetch();
     const tree: TreeView = await response.json();
@@ -155,7 +153,7 @@ test("the menu on a waiting chat in a shared worktree has only chat actions", as
     await route.fulfill({ response, json: tree });
   });
 
-  await load(page);
+  await load(app);
   const row = page.getByTestId("sidebar").locator('[data-kind="chat"]');
   await row.click({ button: "right" });
   const menu = page.getByTestId("row-menu");
@@ -164,7 +162,7 @@ test("the menu on a waiting chat in a shared worktree has only chat actions", as
   await page.unrouteAll({ behavior: "wait" });
 });
 
-test("Prune names the project for a pinned worktree", async ({ page }) => {
+test("Prune names the project for a pinned worktree", async ({ page, app }) => {
   const session = process.env.SWARM_E2E_GIT!;
   let project = "";
   await page.route("**/api/tree?view=workspaces", async (route) => {
@@ -182,7 +180,7 @@ test("Prune names the project for a pinned worktree", async ({ page }) => {
   });
   await page.route("**/api/workspace/impact?*", (route) => route.fulfill({ json: { prunePaths: ["/missing"] } }));
 
-  await load(page);
+  await load(app);
   const row = page.getByTestId("sidebar").locator(`[data-session="${session}"]`);
   await row.click({ button: "right" });
   await page.getByRole("menuitem", { name: "Prune worktree…" }).click();
@@ -190,7 +188,8 @@ test("Prune names the project for a pinned worktree", async ({ page }) => {
   await page.unrouteAll({ behavior: "wait" });
 });
 
-async function withChatFacts(page: Page, change: (tree: TreeView, row: SidebarRow, facts: WorkspaceFacts) => void) {
+async function withChatFacts(app: App, change: (tree: TreeView, row: SidebarRow, facts: WorkspaceFacts) => void) {
+  const page = app.page;
   const session = process.env.SWARM_E2E_GIT;
   if (!session) throw new Error("Missing the fixture Git chat");
   await page.route("**/api/tree?view=workspaces", async (route) => {
@@ -203,13 +202,13 @@ async function withChatFacts(page: Page, change: (tree: TreeView, row: SidebarRo
     change(tree, row, facts);
     await route.fulfill({ response, json: tree });
   });
-  await load(page);
+  await load(app);
   return page.getByTestId("sidebar").locator(`[data-session="${session}"]`);
 }
 
 const demoPr = { number: 7, url: "https://github.com/example/project/pull/7", state: "open", ci: "unknown" } as const;
 
-test("the archive row has a 24 px Unarchive target without growing", async ({ page }) => {
+test("the archive row has a 24 px Unarchive target without growing", async ({ page, app }) => {
   const tree = await readTree();
   const section = tree.sections.find((item) => item.rows.some((row) => row.kind === "chat"));
   const chat = section?.rows.find((row) => row.kind === "chat");
@@ -220,7 +219,7 @@ test("the archive row has a 24 px Unarchive target without growing", async ({ pa
     await page.route("**/api/tree?view=archived", (route) => route.fulfill({
       json: { ...tree, view: "archived", sections: [{ ...section, rows: [archived] }] },
     }));
-    await load(page);
+    await load(app);
     await page.getByTestId("archive-toggle").click();
     const row = page.locator('[data-id="archived-chat:fixture"]');
     const button = row.getByRole("button", { name: /^Unarchive / });
@@ -233,9 +232,9 @@ test("the archive row has a 24 px Unarchive target without growing", async ({ pa
   }
 });
 
-test("a merged PR chip does not show CI", async ({ page, browserName }) => {
+test("a merged PR chip does not show CI", async ({ page, app, browserName }) => {
   try {
-    const row = await withChatFacts(page, (_tree, _row, facts) => {
+    const row = await withChatFacts(app, (_tree, _row, facts) => {
       facts.pr = { ...demoPr, state: "merged", ci: "passed" };
     });
     const chip = row.getByTestId("pr-chip");
@@ -247,13 +246,14 @@ test("a merged PR chip does not show CI", async ({ page, browserName }) => {
   }
 });
 
-async function sidebarLayout(page: Page, change: (row: SidebarRow, facts: WorkspaceFacts, published: boolean) => void, open = false) {
+async function sidebarLayout(app: App, change: (row: SidebarRow, facts: WorkspaceFacts, published: boolean) => void, open = false) {
+  const page = app.page;
   let published = false;
   if (open) {
     // Select the chat without saving that selection in the shared test home.
     await page.route("**/api/choices", (route) => route.fulfill({ json: { revision: "fixture" } }));
   }
-  const row = await withChatFacts(page, (_tree, row, facts) => change(row, facts, published));
+  const row = await withChatFacts(app, (_tree, row, facts) => change(row, facts, published));
   if (open) {
     await row.locator(".chat-title").click();
     await expect(row).toHaveAttribute("aria-current", "true");
@@ -274,9 +274,9 @@ async function sidebarLayout(page: Page, change: (row: SidebarRow, facts: Worksp
   return { row, before, top, publish };
 }
 
-test("a PR chip does not move the row after a chat with an agent count", async ({ page }) => {
+test("a PR chip does not move the row after a chat with an agent count", async ({ page, app }) => {
   try {
-    const { row, before, top, publish } = await sidebarLayout(page, (row, facts, published) => {
+    const { row, before, top, publish } = await sidebarLayout(app, (row, facts, published) => {
       row.childrenSummary = "1";
       facts.pr = published ? demoPr : null;
     });
@@ -288,9 +288,9 @@ test("a PR chip does not move the row after a chat with an agent count", async (
   }
 });
 
-test("a branch name does not move the row after the open chat", async ({ page, browserName }) => {
+test("a branch name does not move the row after the open chat", async ({ page, app, browserName }) => {
   try {
-    const { row, before, top, publish } = await sidebarLayout(page, (_row, facts, published) => {
+    const { row, before, top, publish } = await sidebarLayout(app, (_row, facts, published) => {
       facts.branch = published ? "feature" : null;
     }, true);
     await shoot(page, "sidebar-branchless", browserName);
@@ -302,16 +302,16 @@ test("a branch name does not move the row after the open chat", async ({ page, b
   }
 });
 
-test("right click leaves the PR chip's native link menu available", async ({ page }) => {
-  const row = await withChatFacts(page, (tree, row) => { tree.workspaces[row.selection!.workspace!].pr = demoPr; });
+test("right click leaves the PR chip's native link menu available", async ({ page, app }) => {
+  const row = await withChatFacts(app, (tree, row) => { tree.workspaces[row.selection!.workspace!].pr = demoPr; });
   const chip = row.getByTestId("pr-chip");
   expect(await chip.evaluate((link) => link.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 })))).toBe(true);
   await expect(page.getByTestId("row-menu")).toHaveCount(0);
   await page.unrouteAll({ behavior: "wait" });
 });
 
-test("a branchless chat still reserves the same 36 px below the tabs", async ({ page }) => {
-  const row = await withChatFacts(page, (tree, row) => { tree.workspaces[row.selection!.workspace!].branch = null; });
+test("a branchless chat still reserves the same 36 px below the tabs", async ({ page, app }) => {
+  const row = await withChatFacts(app, (tree, row) => { tree.workspaces[row.selection!.workspace!].branch = null; });
   await row.locator(".chat-title").click();
   const strip = page.getByTestId("branch-bar");
   await expect(strip).toHaveCSS("height", "36px");
@@ -319,9 +319,9 @@ test("a branchless chat still reserves the same 36 px below the tabs", async ({ 
   await page.unrouteAll({ behavior: "wait" });
 });
 
-test("the PR chip responds to a click within its 24 px hit area", async ({ page }) => {
+test("the PR chip responds to a click within its 24 px hit area", async ({ page, app }) => {
   try {
-    const row = await withChatFacts(page, (_tree, _row, facts) => { facts.pr = demoPr; });
+    const row = await withChatFacts(app, (_tree, _row, facts) => { facts.pr = demoPr; });
     const chip = row.getByTestId("pr-chip");
     await expect(chip).toBeVisible();
     expect((await clickTarget(chip)).height).toBe(24);
@@ -330,8 +330,8 @@ test("the PR chip responds to a click within its 24 px hit area", async ({ page 
   }
 });
 
-test("the chat agent count has a 24 px click area", async ({ page }) => {
-  const row = await withChatFacts(page, (_tree, row) => { row.childrenSummary = "1"; });
+test("the chat agent count has a 24 px click area", async ({ page, app }) => {
+  const row = await withChatFacts(app, (_tree, row) => { row.childrenSummary = "1"; });
   const count = row.locator("button.sidebar-count");
   const box = (await count.boundingBox())!;
   expect(box.height).toBeGreaterThanOrEqual(24);
@@ -339,9 +339,9 @@ test("the chat agent count has a 24 px click area", async ({ page }) => {
   await page.unrouteAll({ behavior: "wait" });
 });
 
-test("the rail caps the chat buttons and opens Search for one more chat", async ({ page }) => {
+test("the rail caps the chat buttons and opens Search for one more chat", async ({ page, app }) => {
   try {
-    await withChatFacts(page, (tree, row) => {
+    await withChatFacts(app, (tree, row) => {
       if (!row.selection) throw new Error("Rail fixture chat has no selection");
       const selection = row.selection;
       tree.chats = Array.from({ length: 9 }, (_, i): SidebarRow => ({
@@ -382,8 +382,8 @@ test("the rail shows initial loading and a failed workspace list", async ({ page
   await page.unrouteAll({ behavior: "wait" });
 });
 
-test("the rail replaces the sidebar only below 1024 px and keeps desktop collapse", async ({ page, browserName }) => {
-  await load(page);
+test("the rail replaces the sidebar only below 1024 px and keeps desktop collapse", async ({ page, app, browserName }) => {
+  await load(app);
   await page.getByTestId("home-button").click();
   const sidebar = page.getByTestId("sidebar");
   const sidePanel = page.getByTestId("side-panel");

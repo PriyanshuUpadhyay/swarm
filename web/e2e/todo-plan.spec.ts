@@ -1,10 +1,10 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./app";
 import type { Row } from "../src/core/api";
 import { mockRows, open, row } from "./ux-helpers";
 
 // The server builds the rows (tests/view_rows); this spec checks how the page draws a to-do list
 // and a plan row.
-test("a checklist row shows its steps and a plan row shows its Markdown", async ({ page: tab }) => {
+test("a checklist row shows its steps and a plan row shows its Markdown", async ({ page: tab, app }) => {
   const rows: Row[] = [
     {
       ...row("t1", "2 of 5 done", "todoList"),
@@ -20,7 +20,7 @@ test("a checklist row shows its steps and a plan row shows its Markdown", async 
   ];
 
   await mockRows(tab, rows);
-  await open(tab, process.env.SWARM_E2E_TYPED_CHAT!);
+  await open(app, process.env.SWARM_E2E_TYPED_CHAT!);
 
   const list = tab.getByTestId("todo-list");
   await expect(list).toContainText("2 of 5 done");

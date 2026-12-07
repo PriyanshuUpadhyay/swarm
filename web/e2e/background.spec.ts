@@ -1,20 +1,19 @@
-import { expect, test, type Locator, type Page, type TestInfo } from "@playwright/test";
+import { type Locator, type TestInfo } from "@playwright/test";
+import { expect, test, type App } from "./app";
 import { captureThemes } from "./ux-helpers";
 
 /** Opens the fixture chat that has two child agents. */
-async function openChat(tab: Page, info: TestInfo) {
-  const served = process.env.SWARM_SERVE_URL;
+async function openChat(app: App, info: TestInfo) {
+  const tab = app.page;
   const chat = process.env[`SWARM_E2E_PANES_${info.project.name}`];
-  if (!served || !chat) throw new Error("run this through playwright.config.ts, whose global setup starts swarm serve and its chats");
-  const url = new URL(served);
-  await tab.goto(`${url.origin}/${url.hash}`);
-  await tab.waitForFunction(() => window.__swarmReady === true);
+  if (!chat) throw new Error("run this through playwright.config.ts, whose global setup starts swarm serve and its chats");
+  await app.open();
   await tab.locator(`[data-testid="tree-row"][data-session="${chat}"]`).click();
   await expect(tab.locator('[data-testid="transcript"][data-state="ready"]')).toBeVisible();
 }
 
-test("Meta+J shows and hides the background panel with the chat's agents", async ({ page: tab }, info) => {
-  await openChat(tab, info);
+test("Meta+J shows and hides the background panel with the chat's agents", async ({ page: tab, app }, info) => {
+  await openChat(app, info);
 
   const panel = tab.getByTestId("background-panel");
   await expect(panel).toHaveCount(0);
@@ -45,10 +44,10 @@ test("Meta+J shows and hides the background panel with the chat's agents", async
   await expect(panel).toHaveCount(0);
 });
 
-test("the background list reports a task read failure", async ({ page: tab }, info) => {
+test("the background list reports a task read failure", async ({ page: tab, app }, info) => {
   await tab.route("**/api/background?*", (route) => route.fulfill({ status: 503, json: { error: "Unavailable" } }));
   try {
-    await openChat(tab, info);
+    await openChat(app, info);
     await tab.keyboard.press("Meta+j");
     const panel = tab.getByTestId("background-panel").last();
     await expect(panel.getByRole("alert")).toHaveText("Could not load background tasks.", { timeout: 2_000 });
@@ -63,16 +62,17 @@ test("the background list reports a task read failure", async ({ page: tab }, in
 const POLL_ADVANCE_MS = 3_100;
 
 async function withReadFailure(
-  tab: Page, info: TestInfo, path: "background" | "shells",
+  app: App, info: TestInfo, path: "background" | "shells",
   check: (panel: Locator, fail: (value: boolean) => Promise<void>) => Promise<void>,
 ) {
+  const tab = app.page;
   let failing = false;
   await tab.clock.install();
   await tab.route(`**/api/${path}?*`, (route) => failing
     ? route.fulfill({ status: 503, json: { error: "Unavailable" } }) : route.continue());
 
   try {
-    await openChat(tab, info);
+    await openChat(app, info);
     await tab.keyboard.press("Meta+j");
     const panel = tab.getByTestId("background-panel").last();
     await expect(panel.getByRole("button", { name: /reviewer/ })).toBeVisible();
@@ -85,8 +85,8 @@ async function withReadFailure(
   }
 }
 
-test("a background read failure does not move the panel rows", async ({ page: tab }, info) => {
-  await withReadFailure(tab, info, "background", async (panel, fail) => {
+test("a background read failure does not move the panel rows", async ({ page: tab, app }, info) => {
+  await withReadFailure(app, info, "background", async (panel, fail) => {
     const reviewer = panel.getByRole("button", { name: /reviewer/ });
     const top = () => reviewer.evaluate((el) => el.getBoundingClientRect().top);
     const before = await top();
@@ -98,8 +98,8 @@ test("a background read failure does not move the panel rows", async ({ page: ta
   });
 });
 
-test("a shell-list failure is shown until a good read", async ({ page: tab }, info) => {
-  await withReadFailure(tab, info, "shells", async (panel, fail) => {
+test("a shell-list failure is shown until a good read", async ({ page: tab, app }, info) => {
+  await withReadFailure(app, info, "shells", async (panel, fail) => {
     const alert = panel.getByRole("alert");
     await fail(true);
     await expect(alert).toHaveText("Could not load shells.", { timeout: 2_000 });
@@ -110,8 +110,8 @@ test("a shell-list failure is shown until a good read", async ({ page: tab }, in
   });
 });
 
-test("a resized panel keeps its height when Meta+J hides and shows it", async ({ page: tab }, info) => {
-  await openChat(tab, info);
+test("a resized panel keeps its height when Meta+J hides and shows it", async ({ page: tab, app }, info) => {
+  await openChat(app, info);
   // The library also puts the panel id on its own element as a test id; the last one is ours.
   const panel = tab.getByTestId("background-panel").last();
   await tab.keyboard.press("Meta+j");
@@ -133,25 +133,25 @@ test("a resized panel keeps its height when Meta+J hides and shows it", async ({
   await expect(panel.locator(".xterm-rows")).not.toBeEmpty();
   await expect(panel.locator(".xterm-helper-textarea")).toBeFocused();
   // The saved layout brings it back after a reload, shown or hidden at the time.
-  await openChat(tab, info);
+  await openChat(app, info);
   await expect.poll(height).toBeCloseTo(resized, -1);
   await expect(panel.locator(".xterm-helper-textarea")).not.toBeFocused();
   await tab.keyboard.press("Meta+j");
-  await openChat(tab, info);
+  await openChat(app, info);
   await tab.keyboard.press("Meta+j");
   await expect.poll(height).toBeCloseTo(resized, -1);
 });
 
-test("a panel that fails to load says so and keeps the chat", async ({ page: tab }, info) => {
+test("a panel that fails to load says so and keeps the chat", async ({ page: tab, app }, info) => {
   await tab.route(/\/assets\/background-[^/]*\.js$/, (route) => route.abort());
-  await openChat(tab, info);
+  await openChat(app, info);
   await tab.keyboard.press("Meta+j");
   await expect(tab.getByRole("alert").filter({ hasText: "failed" })).toBeVisible();
   await expect(tab.locator('[data-testid="transcript"][data-state="ready"]')).toBeVisible();
 });
 
-test("clicking the row that is already shown gives its terminal the keys", async ({ page: tab }, info) => {
-  await openChat(tab, info);
+test("clicking the row that is already shown gives its terminal the keys", async ({ page: tab, app }, info) => {
+  await openChat(app, info);
   await tab.keyboard.press("Meta+j");
   const panel = tab.getByTestId("background-panel").last();
   await expect(panel.locator(".xterm-rows")).not.toBeEmpty();
@@ -166,8 +166,8 @@ test("clicking the row that is already shown gives its terminal the keys", async
   await expect(panel.locator(".xterm-helper-textarea")).toBeFocused();
 });
 
-test("a workspace shell takes keys, outlives the panel, and closes on request", async ({ page: tab }, info) => {
-  await openChat(tab, info);
+test("a workspace shell takes keys, outlives the panel, and closes on request", async ({ page: tab, app }, info) => {
+  await openChat(app, info);
   const panel = tab.getByTestId("background-panel").last();
   await tab.keyboard.press("Meta+j");
   // A second click inside the round trip must not make a second shell.
@@ -202,12 +202,12 @@ test("a workspace shell takes keys, outlives the panel, and closes on request", 
 });
 
 
-test("a running task shows a status line that opens its Cmd+J row", async ({ page: tab }, info) => {
+test("a running task shows a status line that opens its Cmd+J row", async ({ page: tab, app }, info) => {
   // The fixture agents run no background work, so the server's answer is stood in for.
   await tab.route(/\/api\/background\?/, (route) =>
     route.fulfill({ json: { tasks: [{ id: "b1", agent: "reviewer", kind: "shell", title: "npm run dev", status: "running", started_at: new Date().toISOString(), output: false }] } }),
   );
-  await openChat(tab, info);
+  await openChat(app, info);
   const line = tab.getByTestId("background-line");
   await expect(line).toContainText("In background");
   await expect(tab.locator(".chat-input").getByTestId("background-line")).toBeVisible();
@@ -217,7 +217,7 @@ test("a running task shows a status line that opens its Cmd+J row", async ({ pag
   await expect(row).toHaveAttribute("aria-current", "true");
 });
 
-test("Cmd+J groups nine tasks by state under their owners with the panels open", async ({ page: tab }, info) => {
+test("Cmd+J groups nine tasks by state under their owners with the panels open", async ({ page: tab, app }, info) => {
   await tab.setViewportSize({ width: 1440, height: 900 });
   await tab.route(/\/api\/background\?/, (route) => route.fulfill({ json: {
     tasks: Array.from({ length: 9 }, (_, i) => ({
@@ -227,7 +227,7 @@ test("Cmd+J groups nine tasks by state under their owners with the panels open",
   } }));
   await tab.route(/\/api\/shells\?/, (route) => route.fulfill({ json: { shells: [{ id: "shell-mock", command: "vim" }] } }));
 
-  await openChat(tab, info);
+  await openChat(app, info);
   await tab.keyboard.press("Meta+j");
   await tab.getByTestId("show-changes").click();
   const panel = tab.getByRole("list", { name: "Agents and background tasks" });

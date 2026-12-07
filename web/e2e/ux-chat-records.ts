@@ -1,16 +1,16 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./app";
 import { resolve } from "node:path";
 import type { Prefs } from "../src/core/nav";
 import { api, holdChatStart, mockRunCatalog, patchLiveChair, patchTreePrefs, readTree, shootThemes } from "./lifecycle-helpers";
 import { row, open, mockRows } from "./ux-helpers";
 
-test("a long moved-file header keeps its controls in view", async ({ page: tab }, info) => {
+test("a long moved-file header keeps its controls in view", async ({ page: tab, app }, info) => {
   const old = "src/view/transcript/normalize/" + "previous_location/".repeat(8) + "codex_changes.rs";
   const path = "src/view/transcript/normalize/" + "next_location/".repeat(8) + "codex_changes_old.rs";
   const moved = row("move", "move", "diff");
   moved.diff = { id: "move-diff", old_path: old, path, patch: "", full_lines: 0, full_bytes: 0, omitted_lines: 0, shortened_lines: 0, added: 0, removed: 0 };
   await mockRows(tab, [moved]);
-  await open(tab);
+  await open(app);
 
   const diff = tab.getByTestId("diff");
   await diff.evaluate((el: HTMLElement) => { el.style.width = "480px"; });
@@ -29,16 +29,16 @@ test("a long moved-file header keeps its controls in view", async ({ page: tab }
   expect(bounds).toEqual({ clipped: true, controlsFit: true });
 });
 
-test("an interrupted result without its call shows its state", async ({ page: tab }, info) => {
+test("an interrupted result without its call shows its state", async ({ page: tab, app }, info) => {
   const result = row("partial", "partial patch output", "toolResult");
   result.tool_status = "interrupted";
   await mockRows(tab, [result]);
-  await open(tab);
+  await open(app);
   await expect(tab.getByTestId("output")).toContainText("Interrupted tool result");
   await tab.screenshot({ path: info.outputPath("interrupted-tool-result.png") });
 });
 
-test("a removed new-chat default blocks the start and can be reset", async ({ page: tab }) => {
+test("a removed new-chat default blocks the start and can be reset", async ({ page: tab, app }) => {
   const setDefault = async (model: Prefs["newChatModel"] | null) => api("/api/choices", {
     revision: (await readTree()).revision, op: "pref", key: "newChatModel", value: model,
   });
@@ -49,7 +49,7 @@ test("a removed new-chat default blocks the start and can be reset", async ({ pa
   try {
     await mockRunCatalog(tab, { providers: [{ id: "codex" }], models: [{ id: "model-b", label: "Model B" }] });
     const starts = await holdChatStart(tab);
-    await open(tab);
+    await open(app);
     await tab.getByTestId("model-chip").click();
     const picker = tab.getByTestId("run-popover");
     await picker.getByRole("button", { name: "Codex", exact: true }).click();
@@ -77,10 +77,10 @@ test("a removed new-chat default blocks the start and can be reset", async ({ pa
   }
 });
 
-test("a model preview stays readable without scrolling or changing its announcement", async ({ page: tab }) => {
+test("a model preview stays readable without scrolling or changing its announcement", async ({ page: tab, app }) => {
   await patchLiveChair(tab, (chair) => Object.assign(chair, { provider: "claude", model: "model-a", state: "done", prompt: null }));
   await mockRunCatalog(tab, { providers: [{ id: "claude" }, { id: "codex" }], models: [{ id: "model-a", label: "Model A" }, { id: "model-b", label: "Model B" }] });
-  await open(tab);
+  await open(app);
   await tab.getByTestId("model-chip").click();
 
   await tab.setViewportSize({ width: 320, height: 800 });
@@ -96,11 +96,11 @@ test("a model preview stays readable without scrolling or changing its announcem
   await shootThemes(tab, resolve(import.meta.dirname, "../../tmp/shots/fix5/model-preview"));
 });
 
-test("a refused live switch restores the current highlight", async ({ page: tab }) => {
+test("a refused live switch restores the current highlight", async ({ page: tab, app }) => {
   await patchLiveChair(tab, (chair) => Object.assign(chair, { provider: "claude", model: "model-a", state: "done", prompt: null }));
   await mockRunCatalog(tab, { providers: [{ id: "claude" }, { id: "codex" }], models: (cli) => cli === "claude" ? [{ id: "model-a", label: "Model A" }] : [{ id: "model-b", label: "Model B" }] });
   await tab.route("**/api/chat/continue", (route) => route.fulfill({ status: 409, json: { error: "The switch was refused" } }));
-  await open(tab);
+  await open(app);
   await tab.getByTestId("model-chip").click();
   const picker = tab.getByTestId("run-popover");
   await picker.getByRole("button", { name: "Codex", exact: true }).click();
@@ -113,9 +113,9 @@ test("a refused live switch restores the current highlight", async ({ page: tab 
 test.describe("picker on a touch screen", () => {
   test.use({ hasTouch: true });
 
-  test("favorite and default controls show before touch", async ({ page: tab }) => {
+  test("favorite and default controls show before touch", async ({ page: tab, app }) => {
     await mockRunCatalog(tab, { providers: [{ id: "claude" }], models: [{ id: "model-a", label: "Model A" }] });
-    await open(tab);
+    await open(app);
     await tab.getByTestId("model-chip").tap();
     const picker = tab.getByTestId("run-popover");
     const row = picker.locator('[data-model-id="model-a"]').locator("..");
@@ -125,7 +125,7 @@ test.describe("picker on a touch screen", () => {
   });
 });
 
-test("the cold picker keeps its rows still and announces the catalog", async ({ page: tab }) => {
+test("the cold picker keeps its rows still and announces the catalog", async ({ page: tab, app }) => {
   await patchLiveChair(tab, (chair) => Object.assign(chair, { provider: "claude", model: "model-1" }));
   await patchTreePrefs(tab, (prefs) => { prefs.recentModels = [{ provider: "claude", model: "model-1" }]; });
 
@@ -136,7 +136,7 @@ test("the cold picker keeps its rows still and announces the catalog", async ({ 
     await ready;
     await route.fulfill({ json: { models: Array.from({ length: 24 }, (_, i) => ({ id: `model-${i}`, label: `Model ${i}` })) } });
   });
-  await open(tab);
+  await open(app);
   await tab.getByTestId("model-chip").click();
   const picker = tab.getByTestId("run-popover");
   const search = picker.getByTestId("run-query");

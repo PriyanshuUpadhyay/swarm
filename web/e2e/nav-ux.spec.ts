@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import { type Page } from "@playwright/test";
+import { expect, test } from "./app";
 import type { TreeView } from "../src/core/nav";
 import { saveSidebarState } from "./lifecycle-helpers";
 
@@ -15,10 +16,6 @@ test.afterEach(async ({ page }, info) => {
     restore();
   }
 });
-async function load(page: Page, path = "/") {
-  await page.goto(`${server().origin}${path}${server().hash}`);
-  await page.waitForFunction(() => window.__swarmReady === true);
-}
 async function tree(): Promise<TreeView> {
   const response = await fetch(`${server().origin}/api/tree?view=workspaces`, { headers: { Authorization: `Bearer ${token()}` } });
   return response.json();
@@ -30,8 +27,8 @@ async function tabs(page: Page) {
   return page.getByTestId("tab");
 }
 
-test("a folded workspace keeps its chats in Search and Home", async ({ page }) => {
-  await load(page);
+test("a folded workspace keeps its chats in Search and Home", async ({ page, app }) => {
+  await app.open();
   const data = await tree();
   const path = Object.entries(data.workspaces).find(([, facts]) => facts.title === "ws-tabs")![0];
   const chat = data.chats.find((item) => item.selection?.workspace === path)!;
@@ -49,8 +46,8 @@ test("a folded workspace keeps its chats in Search and Home", async ({ page }) =
 
 
 
-test("a workspace landing lists chats that its closed tabs can reopen", async ({ page }) => {
-  await load(page);
+test("a workspace landing lists chats that its closed tabs can reopen", async ({ page, app }) => {
+  await app.open();
   const list = await tabs(page);
   const titles = await list.locator(".label").allTextContents();
   await page.keyboard.press("Meta+w");
@@ -63,8 +60,8 @@ test("a workspace landing lists chats that its closed tabs can reopen", async ({
   await expect(composer(page)).toBeFocused();
 });
 
-test("modifier clicks select rows and keep action bars hidden until the modifier is released", async ({ page }) => {
-  await load(page);
+test("modifier clicks select rows and keep action bars hidden until the modifier is released", async ({ page, app }) => {
+  await app.open();
   await page.clock.install();
   const session = process.env.SWARM_E2E_LIVE!;
   const chat = row(page, session);
@@ -84,8 +81,8 @@ test("modifier clicks select rows and keep action bars hidden until the modifier
   await page.keyboard.up("Meta");
 });
 
-test("tabs have a keyboard stop, arrows move focus, Enter opens, and middle click closes", async ({ page }) => {
-  await load(page);
+test("tabs have a keyboard stop, arrows move focus, Enter opens, and middle click closes", async ({ page, app }) => {
+  await app.open();
   const list = await tabs(page);
   const selected = page.locator('[data-testid="tab"][aria-selected="true"]');
   await expect(selected).toHaveAttribute("tabindex", "0");
@@ -115,7 +112,7 @@ test("tabs have a keyboard stop, arrows move focus, Enter opens, and middle clic
   await expect(list).toHaveCount(1);
 });
 
-test("Home orders Recent work by activity", async ({ page }) => {
+test("Home orders Recent work by activity", async ({ page, app }) => {
   const data = await tree();
   const sessions = data.chats.map((chat) => chat.selection!.chat!);
   await page.route("**/api/snapshot", async (route) => {
@@ -127,7 +124,7 @@ test("Home orders Recent work by activity", async ({ page }) => {
     }
     await route.fulfill({ response, json: snapshot });
   });
-  await load(page);
+  await app.open();
   await page.getByTestId("home-button").click();
   await expect(page.getByTestId("recent-chat").first()).toContainText(data.chats!.find((chat) => chat.selection?.chat === sessions[1])!.title);
 });

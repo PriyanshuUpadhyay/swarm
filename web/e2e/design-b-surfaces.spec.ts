@@ -1,12 +1,13 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type App } from "./app";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Meter } from "../src/core/settings-types";
 import { open, settings } from "./settings-helpers";
 import { captureThemes, changeRow, openChanges } from "./ux-helpers";
 
-async function addReadmeComment(tab: Page, text: string) {
-  await openChanges(tab, "README.md");
+async function addReadmeComment(app: App, text: string) {
+  const tab = app.page;
+  await openChanges(app, "README.md");
   const body = tab.getByTestId("diff-body");
   await body.press("j");
   await body.press("Enter");
@@ -14,8 +15,8 @@ async function addReadmeComment(tab: Page, text: string) {
   await tab.getByTestId("comment-add").click();
 }
 
-test("refreshing the same diff preserves keyboard selection without opening a comment", async ({ page: tab }) => {
-  await openChanges(tab, "README.md");
+test("refreshing the same diff preserves keyboard selection without opening a comment", async ({ page: tab, app }) => {
+  await openChanges(app, "README.md");
   await expect(tab.getByTestId("diff-path")).toHaveText("README.md");
 
   const body = tab.getByTestId("diff-body");
@@ -45,14 +46,14 @@ test("refreshing the same diff preserves keyboard selection without opening a co
   await expect(picked).toHaveCount(0);
 });
 
-test("focus refresh resumes after Show all is refused without repeating the full read", async ({ page: tab }) => {
+test("focus refresh resumes after Show all is refused without repeating the full read", async ({ page: tab, app }) => {
   let fullReads = 0;
   await tab.route("**/api/changes/diff?**", async (route) => {
     if (new URL(route.request().url()).searchParams.get("full") !== "1") return route.continue();
     fullReads++;
     await route.fulfill({ status: 413, json: { error: "The full diff is over the cap." } });
   });
-  await openChanges(tab, "big.txt");
+  await openChanges(app, "big.txt");
   const cut = tab.getByTestId("diff-capped");
   const show = cut.getByRole("button", { name: "Show all", exact: true });
   await show.click();
@@ -66,7 +67,7 @@ test("focus refresh resumes after Show all is refused without repeating the full
   expect(fullReads).toBe(1);
 });
 
-test("Changes selects the next file when a full diff leaves the list", async ({ page: tab }) => {
+test("Changes selects the next file when a full diff leaves the list", async ({ page: tab, app }) => {
   let removed = false;
   await tab.route("**/api/changes?**", async (route) => {
     const response = await route.fetch();
@@ -78,7 +79,7 @@ test("Changes selects the next file when a full diff leaves the list", async ({ 
   });
 
   try {
-    await openChanges(tab, "big.txt");
+    await openChanges(app, "big.txt");
     const cut = tab.getByTestId("diff-capped");
     await cut.getByRole("button", { name: "Show all", exact: true }).click();
     await expect(cut).toBeHidden();
@@ -93,7 +94,7 @@ test("Changes selects the next file when a full diff leaves the list", async ({ 
   }
 });
 
-test("Show all can retry a transient full diff failure", async ({ page: tab }) => {
+test("Show all can retry a transient full diff failure", async ({ page: tab, app }) => {
   let fullReads = 0;
   await tab.route("**/api/changes/diff?**", (route) => {
     const full = new URL(route.request().url()).searchParams.get("full") === "1";
@@ -101,7 +102,7 @@ test("Show all can retry a transient full diff failure", async ({ page: tab }) =
     return route.continue();
   });
 
-  await openChanges(tab, "big.txt");
+  await openChanges(app, "big.txt");
   const cut = tab.getByTestId("diff-capped");
   const show = cut.getByRole("button", { name: "Show all", exact: true });
   await show.click();
@@ -111,7 +112,7 @@ test("Show all can retry a transient full diff failure", async ({ page: tab }) =
   await expect(cut).toBeHidden();
 });
 
-test("Show all keeps an unfinished range comment on the same lines", async ({ page: tab }) => {
+test("Show all keeps an unfinished range comment on the same lines", async ({ page: tab, app }) => {
   let fullReads = 0;
   await tab.route("**/api/changes/diff?**", async (route) => {
     const full = new URL(route.request().url()).searchParams.get("full") === "1";
@@ -125,7 +126,7 @@ test("Show all keeps an unfinished range comment on the same lines", async ({ pa
     await route.fulfill({ response, json: data });
   });
 
-  await openChanges(tab, "big.txt");
+  await openChanges(app, "big.txt");
   const diff = tab.getByTestId("diff-body");
   const first = diff.locator('[data-gutter] > [data-column-number="1"]');
   await first.click();
@@ -143,8 +144,8 @@ test("Show all keeps an unfinished range comment on the same lines", async ({ pa
   await expect(diff.locator('[data-content] > [data-line][data-selected-line]')).toHaveText("generated line 1");
 });
 
-test("removing a saved Changes comment asks first", async ({ page: tab }) => {
-  await addReadmeComment(tab, "Keep this until I confirm.");
+test("removing a saved Changes comment asks first", async ({ page: tab, app }) => {
+  await addReadmeComment(app, "Keep this until I confirm.");
 
   const comment = tab.getByTestId("comment-card");
   const remove = comment.getByRole("button", { name: "Remove comment" });
@@ -160,8 +161,8 @@ test("removing a saved Changes comment asks first", async ({ page: tab }) => {
   await expect(comment).toHaveCount(0);
 });
 
-test("removing a Changes tray comment asks first", async ({ page: tab }) => {
-  await addReadmeComment(tab, "Confirm removal from the tray.");
+test("removing a Changes tray comment asks first", async ({ page: tab, app }) => {
+  await addReadmeComment(app, "Confirm removal from the tray.");
 
   const tray = tab.getByTestId("drafts");
   const remove = tray.getByRole("button", { name: "Remove comment" });
@@ -177,8 +178,8 @@ test("removing a Changes tray comment asks first", async ({ page: tab }) => {
   await expect(tray).toHaveCount(0);
 });
 
-test("Home and End pick the first or last selectable diff line", async ({ page: tab }) => {
-  await openChanges(tab, "README.md");
+test("Home and End pick the first or last selectable diff line", async ({ page: tab, app }) => {
+  await openChanges(app, "README.md");
   await expect(tab.getByTestId("diff-path")).toHaveText("README.md");
   const diff = tab.getByTestId("diff-body");
   const selection = diff.locator('[data-content] > [data-line][data-selected-line]');
@@ -188,7 +189,7 @@ test("Home and End pick the first or last selectable diff line", async ({ page: 
   await expect(selection).toHaveText("# Project");
 });
 
-test("an oversized Changes range keeps the note and asks for fewer lines", async ({ page: tab }) => {
+test("an oversized Changes range keeps the note and asks for fewer lines", async ({ page: tab, app }) => {
   await tab.route("**/api/changes/diff?**", (route) => {
     if (new URL(route.request().url()).searchParams.get("full") !== "1") return route.continue();
     // The two quoted lines together exceed the 64 KiB request limit.
@@ -196,7 +197,7 @@ test("an oversized Changes range keeps the note and asks for fewer lines", async
     return route.fulfill({ json: { path: "big.txt", layer: "untracked", patch: "full patch", display: { lines }, added: 2, removed: 0 } });
   });
 
-  await openChanges(tab, "big.txt");
+  await openChanges(app, "big.txt");
   await tab.getByRole("button", { name: "Show all", exact: true }).click();
   await expect(tab.getByTestId("diff-capped")).toBeHidden();
 
@@ -216,8 +217,8 @@ test("an oversized Changes range keeps the note and asks for fewer lines", async
   await expect(selection).toHaveCount(2);
 });
 
-test("Show all does not open a comment for a keyboard selection", async ({ page: tab }) => {
-  await openChanges(tab, "big.txt");
+test("Show all does not open a comment for a keyboard selection", async ({ page: tab, app }) => {
+  await openChanges(app, "big.txt");
   const diff = tab.getByTestId("diff-body");
   const input = tab.getByTestId("comment-input");
   await diff.press("j");
@@ -229,13 +230,13 @@ test("Show all does not open a comment for a keyboard selection", async ({ page:
   await expect(input).toHaveCount(0, { timeout: 2_000 });
 });
 
-test("Show all keeps a selection on a line cut by the character limit", async ({ page: tab }) => {
+test("Show all keeps a selection on a line cut by the character limit", async ({ page: tab, app }) => {
   const name = "round4-long-diff-line.txt";
   const file = join(process.env.SWARM_E2E_GIT_DIR!, name);
   writeFileSync(file, "a".repeat(14_000) + "\n", { flag: "wx" });
 
   try {
-    await openChanges(tab, name);
+    await openChanges(app, name);
     await tab.getByTestId("diff-body").press("End");
     const cut = tab.getByTestId("diff-capped");
     await cut.getByRole("button", { name: "Show all", exact: true }).click();
@@ -245,7 +246,7 @@ test("Show all keeps a selection on a line cut by the character limit", async ({
   }
 });
 
-test("a refused expansion keeps the draft preview through a focus refresh", async ({ page: tab }) => {
+test("a refused expansion keeps the draft preview through a focus refresh", async ({ page: tab, app }) => {
   let replace = false;
   await tab.route("**/api/changes/diff?**", async (route) => {
     const response = await route.fetch();
@@ -260,7 +261,7 @@ test("a refused expansion keeps the draft preview through a focus refresh", asyn
   });
 
   try {
-    await openChanges(tab, "big.txt");
+    await openChanges(app, "big.txt");
     const diff = tab.getByTestId("diff-body");
     await diff.locator('[data-gutter] > [data-column-number="1"]').click();
     const input = tab.getByTestId("comment-input");
@@ -296,8 +297,8 @@ test("a refused expansion keeps the draft preview through a focus refresh", asyn
   }
 });
 
-test("unfinished comment text survives Escape and reload", async ({ page: tab }) => {
-  await openChanges(tab, "README.md");
+test("unfinished comment text survives Escape and reload", async ({ page: tab, app }) => {
+  await openChanges(app, "README.md");
   const draft = "Keep this unfinished comment.";
   const body = tab.getByTestId("diff-body");
   const input = tab.getByTestId("comment-input");
@@ -327,7 +328,7 @@ test("unfinished comment text survives Escape and reload", async ({ page: tab })
   await tab.getByRole("button", { name: "Cancel", exact: true }).click();
 });
 
-test("a Changes refresh during Add reports that the comment was not added", async ({ page: tab }) => {
+test("a Changes refresh during Add reports that the comment was not added", async ({ page: tab, app }) => {
   let resume!: () => void;
   const held = new Promise<void>((done) => { resume = done; });
   await tab.route("**/api/changes/comment-range", async (route) => {
@@ -338,7 +339,7 @@ test("a Changes refresh during Add reports that the comment was not added", asyn
   try {
     await Promise.all([
       tab.waitForRequest("**/api/changes/comment-range"),
-      addReadmeComment(tab, "Add while the diff refreshes."),
+      addReadmeComment(app, "Add while the diff refreshes."),
     ]);
     await tab.route("**/api/changes/diff?**", async (route) => {
       const response = await route.fetch();
@@ -356,8 +357,8 @@ test("a Changes refresh during Add reports that the comment was not added", asyn
   }
 });
 
-test("the existing destructive confirmation is outlined while Save stays primary", async ({ page }) => {
-  await open(page);
+test("the existing destructive confirmation is outlined while Save stays primary", async ({ page, app }) => {
+  await open(app);
   const profiles = await settings(page, "profiles");
   await profiles.locator('[data-testid="profile-row"][data-name="chat"] [data-action="edit"]').click();
   await expect(profiles.getByTestId("profile-save")).toHaveClass(/(?:^| )bg-brand(?: |$)/);
@@ -370,7 +371,7 @@ test("the existing destructive confirmation is outlined while Save stays primary
   await profiles.getByRole("button", { name: "Cancel", exact: true }).click();
 });
 
-test("the usage percentage uses the same state color as the bar of what is left", async ({ page }) => {
+test("the usage percentage uses the same state color as the bar of what is left", async ({ page, app }) => {
   const left = [21, 20, 5];
   const meters: Meter[] = left.map((percent, i) => ({
     provider: "claude", account: "default", label: "default", window: ["5h", "7d", "30d"][i], window_minutes: null,
@@ -378,7 +379,7 @@ test("the usage percentage uses the same state color as the bar of what is left"
   }));
   await page.route("**/api/usage", (route) => route.fulfill({ json: { meters } }));
 
-  await open(page);
+  await open(app);
   const accounts = (await settings(page, "accounts")).getByTestId("accounts-claude");
 
   for (const [i, tone] of ["foreground", "waiting", "failed"].entries()) {
@@ -392,8 +393,8 @@ test("the usage percentage uses the same state color as the bar of what is left"
   await captureThemes(page, accounts, "usage");
 });
 
-test("Skills uses R/S/P/F boxes and keeps details in the library", async ({ page }) => {
-  await open(page);
+test("Skills uses R/S/P/F boxes and keeps details in the library", async ({ page, app }) => {
+  await open(app);
   await page.keyboard.press("Meta+k");
   await page.getByPlaceholder("Search actions, workspaces, chats, agents, and prompts").fill("Skills");
   await page.locator('[cmdk-item][data-value="action:skills"]').click();

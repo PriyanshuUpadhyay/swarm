@@ -1,7 +1,7 @@
 import "./ux-chat-records";
 import "./ux-chat-images";
 import "./ux-chat-diffs";
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./app";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { captureThemes, row, rows, open, mockRows, mockStream, streamControl, streamFrame } from "./ux-helpers";
@@ -10,9 +10,9 @@ import type { Snapshot } from "../src/core/api";
 
 test.afterEach(({ page }) => page.unrouteAll({ behavior: "ignoreErrors" }));
 
-test("Find steps through occurrences inside a long answer and paints the selected word", async ({ page: tab }, info) => {
+test("Find steps through occurrences inside a long answer and paints the selected word", async ({ page: tab, app }, info) => {
   await mockRows(tab, [row("a1", `needle\n\n${"A paragraph with ordinary text.\n\n".repeat(70)}needle`)], 0, {}, { a1: [{ f: "text" }] });
-  await open(tab);
+  await open(app);
   await tab.keyboard.press("Meta+f");
   await tab.getByTestId("find-input").fill("needle");
   await expect(tab.getByTestId("find-count")).toHaveText("1 of 2");
@@ -30,9 +30,9 @@ test("Find steps through occurrences inside a long answer and paints the selecte
   await tab.screenshot({ path: info.outputPath("find-occurrence.png") });
 });
 
-test("a code block shows syntax colours, and Find matches across colour runs", async ({ page: tab }, info) => {
+test("a code block shows syntax colours, and Find matches across colour runs", async ({ page: tab, app }, info) => {
   await mockRows(tab, [row("a1", "```ts\nconst needle = 1;\n```")], 0, {}, { a1: [{ f: "text" }] });
-  await open(tab);
+  await open(app);
   const code = tab.locator(".md-code code.language-ts");
   await expect(code).toHaveText("const needle = 1;\n");
   expect(await code.locator("span[style]").count()).toBeGreaterThan(1);
@@ -43,12 +43,12 @@ test("a code block shows syntax colours, and Find matches across colour runs", a
   await code.screenshot({ path: info.outputPath("code-colours.png") });
 });
 
-test("Find searches loaded full output and reveals its virtual line", async ({ page: tab }, info) => {
+test("Find searches loaded full output and reveals its virtual line", async ({ page: tab, app }, info) => {
   const r = row("r1", "result", "toolResult");
   r.output = { id: "full-output", text: "preview", full_lines: 1000, hidden_lines: 999, full_bytes: 20000, is_truncated: true };
   await mockRows(tab, [r], 0, {}, { r1: [{ f: "output.text", p: "full-output" }] });
   await tab.route("**/api/tool-output?*", (route) => route.fulfill({ json: { text: Array.from({ length: 1000 }, (_, i) => i === 900 ? "unique needle" : `line ${i}`).join("\n") } }));
-  await open(tab);
+  await open(app);
   await tab.getByTestId("show-full").click();
   await tab.keyboard.press("Meta+f");
   await tab.getByTestId("find-input").fill("unique needle");
@@ -57,13 +57,13 @@ test("Find searches loaded full output and reveals its virtual line", async ({ p
   await tab.screenshot({ path: info.outputPath("find-full-output.png") });
 });
 
-test("failed Show all reports the error in the cut line", async ({ page: tab }) => {
+test("failed Show all reports the error in the cut line", async ({ page: tab, app }) => {
   const output = row("read-failure", "Result", "toolResult");
   output.output = { id: "read-failure", text: "Preview", full_lines: 30, hidden_lines: 29, full_bytes: 400, is_truncated: true };
   try {
     await mockRows(tab, [output]);
     await tab.route("**/api/tool-output?*", (route) => route.fulfill({ status: 503, json: { error: "Unavailable" } }));
-    await open(tab);
+    await open(app);
 
     await tab.getByTestId("show-full").click();
     const box = tab.getByTestId("output");
@@ -74,14 +74,14 @@ test("failed Show all reports the error in the cut line", async ({ page: tab }) 
   }
 });
 
-test("Find repaints the kept match after a row update", async ({ page: tab }) => {
+test("Find repaints the kept match after a row update", async ({ page: tab, app }) => {
   const initial = row("find-live", "needle");
   const find = { [initial.id]: [{ f: "text" as const }] };
   const word = () => tab.evaluate(() => String(CSS.highlights.get("find-current")?.values().next().value));
   try {
     await mockStream(tab, "find-live");
     await mockRows(tab, [initial], 0, {}, find);
-    await open(tab);
+    await open(app);
 
     await tab.keyboard.press("Meta+f");
     await tab.getByTestId("find-input").fill("needle");
@@ -98,12 +98,12 @@ test("Find repaints the kept match after a row update", async ({ page: tab }) =>
   }
 });
 
-test("empty Find offers earlier search", async ({ page: tab }, info) => {
+test("empty Find offers earlier search", async ({ page: tab, app }, info) => {
   await tab.route("**/api/rows?*", async (route) => {
     if (!new URL(route.request().url()).searchParams.has("before")) return route.fulfill({ json: rows([row("a2", "Current message")], 100, {}, { a2: [{ f: "text" }] }) });
     return route.fulfill({ json: rows([row("a1", "old needle")], 0, {}, { a1: [{ f: "text" }] }) });
   });
-  await open(tab);
+  await open(app);
   await tab.keyboard.press("Meta+f");
   await tab.getByTestId("find-input").fill("needle");
   await tab.getByRole("button", { name: "Search earlier messages" }).click();
@@ -111,11 +111,11 @@ test("empty Find offers earlier search", async ({ page: tab }, info) => {
   await tab.screenshot({ path: info.outputPath("history-search.png") });
 });
 
-test("image upload blocks Send and preserves edits made while it waits", async ({ page: tab }, info) => {
+test("image upload blocks Send and preserves edits made while it waits", async ({ page: tab, app }, info) => {
   let release!: () => void;
   const wait = new Promise<void>((r) => { release = r; });
   await tab.route("**/api/chat/image", async (route) => { await wait; await route.fulfill({ json: { path: "/tmp/uploads/12345678-1234-1234-1234-123456789abc.png" } }); });
-  await open(tab);
+  await open(app);
   const composer = tab.getByTestId("composer");
   await composer.fill("replace this tail");
   await composer.evaluate((el: HTMLTextAreaElement) => {
@@ -137,7 +137,7 @@ test("image upload blocks Send and preserves edits made while it waits", async (
   await tab.screenshot({ path: info.outputPath("image-upload.png") });
 });
 
-test("run picker accepts Down and Enter, retains Codex account wording and reloads cached usage", async ({ page: tab }, info) => {
+test("run picker accepts Down and Enter, retains Codex account wording and reloads cached usage", async ({ page: tab, app }, info) => {
   await mockRunCatalog(tab, {
     providers: [{ id: "codex", label: "Codex", accounts: true, efforts: ["high"], default_effort: "high" }],
     models: [{ id: "model-a", label: "Model A" }, { id: "model-b", label: "Model B" }],
@@ -150,7 +150,7 @@ test("run picker accepts Down and Enter, retains Codex account wording and reloa
   const picks = await captureRunPost(tab, "continue");
   let reads = 0;
   await tab.route("**/api/usage", (route) => { reads++; return route.fulfill({ json: { meters: [] } }); });
-  await open(tab);
+  await open(app);
   await tab.getByTestId("model-chip").click();
   await expect(tab.getByTestId("run-popover").getByRole("button", { name: "Codex", exact: true })).toBeVisible();
   await expect(tab.getByRole("button", { name: "Keep current account (work)", exact: true })).toBeVisible();
@@ -168,7 +168,7 @@ test("run picker accepts Down and Enter, retains Codex account wording and reloa
   await expect.poll(() => picks.map((p) => p.model)).toEqual(["model-b", "custom-id"]);
 });
 
-test("a malformed first hello does not subscribe the open chat", async ({ page: tab }) => {
+test("a malformed first hello does not subscribe the open chat", async ({ page: tab, app }) => {
   const subscriptions: string[] = [];
   await mockStream(tab, "accepted-hello", { build: "fixture" });
   await tab.route("**/api/subscribe", (route) => {
@@ -176,14 +176,14 @@ test("a malformed first hello does not subscribe the open chat", async ({ page: 
     return route.fulfill({ json: { ok: true } });
   });
   await mockRows(tab, [row("a1", "The chat is ready")]);
-  await open(tab);
+  await open(app);
   await expect(tab.getByText("The chat is ready", { exact: true })).toBeVisible();
 
   await streamFrame(tab, "hello", { stream: "accepted-hello", build: "fixture" });
   await expect.poll(() => subscriptions, { timeout: 3000 }).toEqual(["accepted-hello"]);
 });
 
-test("stream loss keeps the last list and accepted update, then clears after hello", async ({ page: tab }) => {
+test("stream loss keeps the last list and accepted update, then clears after hello", async ({ page: tab, app }) => {
   const session = process.env.SWARM_E2E_LIVE!;
   await tab.setViewportSize({ width: 1280, height: 720 });
 
@@ -195,7 +195,7 @@ test("stream loss keeps the last list and accepted update, then clears after hel
   await mockStream(tab, "offline-fixture");
 
   await tab.clock.setFixedTime(new Date("2030-01-01T14:02:00Z"));
-  await open(tab);
+  await open(app);
   const status = tab.getByTestId("chat-status-line");
   await expect(status.locator('svg[data-form="working"]')).toBeVisible();
 
@@ -223,11 +223,11 @@ test("stream loss keeps the last list and accepted update, then clears after hel
   await expect(status.locator('svg[data-form="working"]')).toBeVisible();
 });
 
-test("an arriving question keeps an active draft and cannot turn a typed digit into approval", async ({ page: tab }) => {
+test("an arriving question keeps an active draft and cannot turn a typed digit into approval", async ({ page: tab, app }) => {
   const screen = join(process.env.SWARM_E2E_HOME!, "screen");
   const initial = readFileSync(screen, "utf8");
   const waiting = readFileSync(resolve(import.meta.dirname, "../../tests/fixtures/screens/claude-waiting.txt"), "utf8");
-  await open(tab);
+  await open(app);
   const composer = tab.getByTestId("composer");
   await composer.fill("I am writing step ");
   let approvals = 0;
@@ -242,7 +242,7 @@ test("an arriving question keeps an active draft and cannot turn a typed digit i
   } finally { writeFileSync(screen, initial); }
 });
 
-test("Ended Resume keeps the prior provider and account and uses the keyboard model pick", async ({ page: tab }) => {
+test("Ended Resume keeps the prior provider and account and uses the keyboard model pick", async ({ page: tab, app }) => {
   await patchLiveChair(tab, (chair) => { Object.assign(chair, { provider: "codex", account: "work", model: "model-a", alive: false }); });
   await mockRunCatalog(tab, {
     providers: [{ id: "codex", label: "Codex", accounts: true }],
@@ -251,7 +251,7 @@ test("Ended Resume keeps the prior provider and account and uses the keyboard mo
   });
 
   const resumes = await captureRunPost(tab, "resume");
-  await open(tab);
+  await open(app);
   await tab.getByTestId("model-chip").click();
   const picker = tab.getByTestId("run-popover");
   await expect(picker.getByRole("button", { name: "Codex", exact: true })).toHaveAttribute("aria-pressed", "true");
@@ -267,10 +267,10 @@ test("Ended Resume keeps the prior provider and account and uses the keyboard mo
   await expect.poll(() => resumes).toEqual([{ session: process.env.SWARM_E2E_LIVE, model: "model-b", account: "work" }]);
 });
 
-test("only an editable queued message gets the Up hint", async ({ page: tab }) => {
+test("only an editable queued message gets the Up hint", async ({ page: tab, app }) => {
   const taken = { ...row("taken", "already taken"), system_kind: "queued_prompt" };
   await mockRows(tab, [taken, row("held", "still in the queue", "queued")]);
-  await open(tab);
+  await open(app);
   const saved = tab.locator('[data-id="taken"]');
   await expect(saved).toContainText("already taken");
   await expect(saved).not.toContainText("to edit queued messages");
@@ -283,10 +283,10 @@ test("only an editable queued message gets the Up hint", async ({ page: tab }) =
   await expect(held).toContainText("to edit queued messages");
 });
 
-test("a queued message is cut at twelve lines", async ({ page: tab }) => {
+test("a queued message is cut at twelve lines", async ({ page: tab, app }) => {
   const text = Array.from({ length: 16 }, (_, i) => `Queued step ${i + 1}`).join("\n\n");
   await mockRows(tab, [row("q1", text, "queued")]);
-  await open(tab);
+  await open(app);
   const held = tab.locator('[data-id="q1"]');
   await expect(held).toContainText("Queued step 12");
   const show = held.getByRole("button", { name: "Show all", exact: true });
@@ -297,11 +297,11 @@ test("a queued message is cut at twelve lines", async ({ page: tab }) => {
   await expect(held).toContainText("Queued step 16");
 });
 
-test("modified Up keeps queued messages", async ({ page: tab }) => {
+test("modified Up keeps queued messages", async ({ page: tab, app }) => {
   await mockRows(tab, [...Array.from({ length: 60 }, (_, i) => row(`a${i}`, `message ${i} ` + "paragraph ".repeat(35))), row("q99", "queued text", "queued")]);
   let pulls = 0;
   await tab.route("**/api/chat/pull-back", (route) => { pulls++; return route.fulfill({ json: { outcome: "pulled", text: "queued text" } }); });
-  await open(tab);
+  await open(app);
   // Up pulls back only when the chair can take it; wait for the queued message and the input hint.
   const queued = tab.getByTestId("row").filter({ hasText: "queued text" });
   await expect(queued.getByText("↑", { exact: true })).toBeVisible();
@@ -318,9 +318,9 @@ test("modified Up keeps queued messages", async ({ page: tab }) => {
   await expect(composer).toHaveValue("queued text");
 });
 
-test("returning to a chat keeps its reading position", async ({ page: tab }) => {
+test("returning to a chat keeps its reading position", async ({ page: tab, app }) => {
   await mockRows(tab, Array.from({ length: 80 }, (_, i) => row(`a${i}`, `message ${i} ` + "paragraph ".repeat(35))));
-  await open(tab);
+  await open(app);
   const transcript = tab.getByTestId("transcript");
   // Scroll as a user does, after the last row shows: a scrollTop set during the first layout can be undone by the stick-to-bottom pass.
   await expect(tab.getByText("message 79", { exact: false })).toBeVisible();
@@ -333,10 +333,10 @@ test("returning to a chat keeps its reading position", async ({ page: tab }) => 
   await expect.poll(() => transcript.evaluate((el) => el.scrollTop)).toBeCloseTo(offset, -1);
 });
 
-test("a table column keeps its longest word and a wide table scrolls inside its frame", async ({ page: tab }) => {
+test("a table column keeps its longest word and a wide table scrolls inside its frame", async ({ page: tab, app }) => {
   const table = "| CLI | Name form | Note |\n| --- | --- | --- |\n| Claude | `swarm:plan` | " + "plain words that wrap ".repeat(40) + " |";
   await mockRows(tab, [row("a1", table)]);
-  await open(tab);
+  await open(app);
   const heads = tab.locator(".md-table th");
   await expect(heads).toHaveCount(3);
   for (const [i, word] of ["CLI", "Name", "Note"].entries()) {

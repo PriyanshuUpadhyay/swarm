@@ -1,10 +1,8 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./app";
 import { resolve } from "node:path";
 
-test("the / menu lists the swarm skills under their own heading, above the built-ins", async ({ page: tab }) => {
-  const url = new URL(process.env.SWARM_SERVE_URL!);
-  await tab.goto(`${url.origin}/${url.hash}`);
-  await tab.waitForFunction(() => window.__swarmReady === true);
+test("the / menu lists the swarm skills under their own heading, above the built-ins", async ({ page: tab, app }) => {
+  await app.open();
   await tab.locator(`[data-testid="tree-row"][data-session="${process.env.SWARM_E2E_LIVE}"]`).click();
   const composer = tab.getByTestId("composer");
   const menu = tab.getByTestId("slash-menu");
@@ -25,12 +23,10 @@ test("the / menu lists the swarm skills under their own heading, above the built
   await tab.screenshot({ path: resolve(import.meta.dirname, "../../tmp/work/menu.png") });
 });
 
-test("a focus in the chat box reads the / menu list before any / is typed", async ({ page: tab }) => {
-  const url = new URL(process.env.SWARM_SERVE_URL!);
+test("a focus in the chat box reads the / menu list before any / is typed", async ({ page: tab, app }) => {
   // Set before the page loads, because the app may open the last chat and focus its box at once.
   const read = tab.waitForResponse((r) => new URL(r.url()).pathname === "/api/chat/commands");
-  await tab.goto(`${url.origin}/${url.hash}`);
-  await tab.waitForFunction(() => window.__swarmReady === true);
+  await app.open();
   await tab.locator(`[data-testid="tree-row"][data-session="${process.env.SWARM_E2E_LIVE}"]`).click();
   const composer = tab.getByTestId("composer");
   await expect(composer).toBeEnabled();

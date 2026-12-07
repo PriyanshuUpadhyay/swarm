@@ -1,11 +1,11 @@
-import { expect, test, type Page } from "@playwright/test";
+import { type Page } from "@playwright/test";
+import { expect, test } from "./app";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 // Where the keyboard lands after a chat opens, a switch, a copy, or a close: the owner can type at
 // once, and a key walk in the sidebar keeps the sidebar.
 
-const server = () => new URL(process.env.SWARM_SERVE_URL!);
 const row = (tab: Page, session: string) => tab.locator(`[data-testid="tree-row"][data-session="${session}"]`);
 const ready = (tab: Page, session: string) => tab.locator(`[data-testid="transcript"][data-chat="${session}"][data-state="ready"]`);
 const composer = (tab: Page) => tab.locator(".strip-chat .chat-input").getByTestId("composer");
@@ -19,13 +19,8 @@ test.afterEach(async ({ page: tab }) => {
   writeFileSync(choicesPath(), choices);
 });
 
-async function load(tab: Page) {
-  await tab.goto(`${server().origin}/${server().hash}`);
-  await tab.waitForFunction(() => window.__swarmReady === true);
-}
-
-test("a sidebar click, a workspace click, and a tab click put the keyboard in the chat", async ({ page: tab }) => {
-  await load(tab);
+test("a sidebar click, a workspace click, and a tab click put the keyboard in the chat", async ({ page: tab, app }) => {
+  await app.open();
   const live = process.env.SWARM_E2E_LIVE!;
   await row(tab, live).click();
   await expect(ready(tab, live)).toBeVisible();
@@ -42,8 +37,8 @@ test("a sidebar click, a workspace click, and a tab click put the keyboard in th
   await expect(composer(tab)).toBeFocused();
 });
 
-test("Enter on a sidebar row opens the chat and focuses its input", async ({ page: tab }) => {
-  await load(tab);
+test("Enter on a sidebar row opens the chat and focuses its input", async ({ page: tab, app }) => {
+  await app.open();
   const live = process.env.SWARM_E2E_LIVE!;
   const git = process.env.SWARM_E2E_GIT!;
   await row(tab, git).click();
@@ -57,8 +52,8 @@ test("Enter on a sidebar row opens the chat and focuses its input", async ({ pag
   await expect(composer(tab)).toBeFocused();
 });
 
-test("a chat picked in the palette gets the keyboard", async ({ page: tab }) => {
-  await load(tab);
+test("a chat picked in the palette gets the keyboard", async ({ page: tab, app }) => {
+  await app.open();
   const git = process.env.SWARM_E2E_GIT!;
   await row(tab, process.env.SWARM_E2E_LIVE!).click();
   await tab.keyboard.press("Meta+k");
@@ -68,8 +63,8 @@ test("a chat picked in the palette gets the keyboard", async ({ page: tab }) => 
   await expect(composer(tab)).toBeFocused();
 });
 
-test("a copy, a find close, and a send leave the keyboard in the composer", async ({ page: tab }, info) => {
-  await load(tab);
+test("a copy, a find close, and a send leave the keyboard in the composer", async ({ page: tab, app }, info) => {
+  await app.open();
   const git = process.env.SWARM_E2E_GIT!;
   await row(tab, git).click();
   await expect(ready(tab, git)).toBeVisible();
@@ -121,8 +116,8 @@ test("a copy, a find close, and a send leave the keyboard in the composer", asyn
   await expect(composer(tab)).toBeFocused();
 });
 
-test("typing with no text field focused types into the open chat's composer", async ({ page: tab }) => {
-  await load(tab);
+test("typing with no text field focused types into the open chat's composer", async ({ page: tab, app }) => {
+  await app.open();
   const git = process.env.SWARM_E2E_GIT!;
   await row(tab, git).click();
   await expect(ready(tab, git)).toBeVisible();

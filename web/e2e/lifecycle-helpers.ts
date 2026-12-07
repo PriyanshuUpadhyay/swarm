@@ -1,4 +1,5 @@
 import { expect, type Locator, type Page } from "@playwright/test";
+import type { App } from "./app";
 import { execFileSync } from "node:child_process";
 import { pierreUnloadNoise } from "./console-noise";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -31,13 +32,9 @@ const readTree = (view = "workspaces") => api<TreeView>(`/api/tree?view=${view}`
 export const fixtureSql = (statement: string) =>
   execFileSync("sqlite3", ["-cmd", ".timeout 5000", process.env.SWARM_E2E_DB!, statement]);
 
-async function open(tab: Page) {
-  const errors: string[] = [];
-  tab.on("pageerror", (e) => !e.message.startsWith("ResizeObserver loop") && errors.push(e.message));
-  // A refused request logs its response as a console error; the cases that expect one check the UI.
-  tab.on("console", (m) => m.type() === "error" && !/\b(400|404|409)\b/.test(m.text()) && !pierreUnloadNoise(m) && errors.push(m.text()));
-  await tab.goto(`${server().origin}/${server().hash}`);
-  await tab.waitForFunction(() => window.__swarmReady === true);
+async function open(app: App) {
+  const errors = app.errors({ console: (m) => /\b(400|404|409)\b/.test(m.text()) || pierreUnloadNoise(m) });
+  await app.open();
   return errors;
 }
 

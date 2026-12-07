@@ -1,12 +1,14 @@
 import { expect, type Locator, type Page } from "@playwright/test";
+import type { App } from "./app";
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Block, Display, FindPart, Inline, PatchInfo, Row, RowPage } from "../src/core/api";
 
 export const changeRow = (tab: Page, path: string) => tab.getByTestId("change-row").and(tab.locator(`[data-path="${path}"]`));
 
-export async function openChanges(tab: Page, path: string) {
-  await open(tab, process.env.SWARM_E2E_GIT!);
+export async function openChanges(app: App, path: string) {
+  const tab = app.page;
+  await open(app, process.env.SWARM_E2E_GIT!);
   await tab.getByTestId("show-changes").click();
   await changeRow(tab, path).click();
 }
@@ -59,10 +61,9 @@ export const rows = (items: Row[], older = 0, patch: Record<string, PatchInfo> =
     body: Object.fromEntries(Object.entries(display).map(([id, tree]) => [id, bodyMode(tree)])),
   };
 };
-export async function open(tab: Page, session = process.env.SWARM_E2E_LIVE!) {
-  const url = new URL(process.env.SWARM_SERVE_URL!);
-  await tab.goto(`${url.origin}/${url.hash}`);
-  await tab.waitForFunction(() => window.__swarmReady === true);
+export async function open(app: App, session = process.env.SWARM_E2E_LIVE!) {
+  const tab = app.page;
+  await app.open();
   await tab.locator(`[data-testid="tree-row"][data-session="${session}"]`).click();
   await expect(tab.getByTestId("transcript")).toHaveAttribute("data-state", /ready|error/);
 }

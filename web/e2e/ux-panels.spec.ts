@@ -1,8 +1,8 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./app";
 import { open } from "./ux-helpers";
 
-test("terminal shortcut takes focus, retains the selected shell, and Find stays in the terminal", async ({ page: tab }, info) => {
-  await open(tab);
+test("terminal shortcut takes focus, retains the selected shell, and Find stays in the terminal", async ({ page: tab, app }, info) => {
+  await open(app);
   await tab.getByRole("button", { name: "Terminal and background tasks", exact: true }).click();
   const panel = tab.getByTestId("background-panel").last();
   await expect(panel.locator(".xterm-helper-textarea")).toBeFocused();
@@ -19,8 +19,8 @@ test("terminal shortcut takes focus, retains the selected shell, and Find stays 
   await tab.screenshot({ path: info.outputPath("terminal-focus.png") });
 });
 
-test("Changes keeps an editor across views, filters files, saves added comments and finds in the diff", async ({ page: tab }, info) => {
-  await open(tab, process.env.SWARM_E2E_GIT!);
+test("Changes keeps an editor across views, filters files, saves added comments and finds in the diff", async ({ page: tab, app }, info) => {
+  await open(app, process.env.SWARM_E2E_GIT!);
   await tab.getByTestId("show-changes").click();
   const filter = tab.getByRole("textbox", { name: "Filter changed files", exact: true });
   await filter.fill("README");
@@ -45,8 +45,8 @@ test("Changes keeps an editor across views, filters files, saves added comments 
   await tab.screenshot({ path: info.outputPath("changes-persistence.png") });
 });
 
-test("pane keys move the zoom target and grips resize with arrows and Home", async ({ page: tab }, info) => {
-  await open(tab, process.env[`SWARM_E2E_PANES_${info.project.name}`]!);
+test("pane keys move the zoom target and grips resize with arrows and Home", async ({ page: tab, app }, info) => {
+  await open(app, process.env[`SWARM_E2E_PANES_${info.project.name}`]!);
   const reviewer = tab.locator('[data-pane="reviewer"]');
   const tester = tab.locator('[data-pane="tester"]');
   const grip = tab.getByRole("separator", { name: "Split of reviewer", exact: true });
@@ -67,14 +67,14 @@ test("pane keys move the zoom target and grips resize with arrows and Home", asy
   await expect(tester.getByTestId("composer")).toBeFocused();
 });
 
-test("a terminal ticket failure can reconnect to the same target with a fresh ticket", async ({ page: tab }) => {
+test("a terminal ticket failure can reconnect to the same target with a fresh ticket", async ({ page: tab, app }) => {
   const targets: unknown[] = [];
   await tab.route("**/api/terminal/ticket", async (route) => {
     targets.push(route.request().postDataJSON());
     if (targets.length === 1) return route.fulfill({ status: 503, body: "Attach offline" });
     return route.continue();
   });
-  await open(tab);
+  await open(app);
   await tab.keyboard.press("Meta+j");
   const panel = tab.getByTestId("background-panel").last();
   await expect(panel.getByRole("status")).toContainText("Attach offline");
@@ -84,10 +84,10 @@ test("a terminal ticket failure can reconnect to the same target with a fresh ti
   await expect(panel.getByRole("button", { name: "Reconnect", exact: true })).toHaveCount(0);
 });
 
-test("a visible Changes panel refreshes on window focus and keeps the selected file and editor", async ({ page: tab }) => {
+test("a visible Changes panel refreshes on window focus and keeps the selected file and editor", async ({ page: tab, app }) => {
   let reads = 0;
   await tab.route("**/api/changes?*", async (route) => { reads++; return route.continue(); });
-  await open(tab, process.env.SWARM_E2E_GIT!);
+  await open(app, process.env.SWARM_E2E_GIT!);
   await tab.getByTestId("show-changes").click();
   await tab.getByRole("textbox", { name: "Filter changed files", exact: true }).fill("README");
   await expect(tab.getByTestId("change-row")).toHaveCount(1);

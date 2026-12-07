@@ -1,14 +1,11 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./app";
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Snapshot } from "../src/core/api";
 
-test("pi keeps menu picks as chips and runs the first after a reload without a list", async ({ page: tab }, info) => {
+test("pi keeps menu picks as chips and runs the first after a reload without a list", async ({ page: tab, app }, info) => {
   const session = process.env.SWARM_E2E_LIVE!;
-  const errors: string[] = [];
-  // WebKit reports a fetch that a reload cancels as "... due to access control checks".
-  const expected = (m: string) => m.startsWith("ResizeObserver loop") || m.endsWith("due to access control checks.");
-  tab.on("pageerror", (e) => !expected(e.message) && errors.push(e.message));
+  const errors = app.errors({ cancelledFetch: true });
   // Use the live composer fixture with pi's provider and skill-list responses.
   await tab.route("**/api/snapshot", async (route) => {
     const snapshot: Snapshot = await (await route.fetch()).json();
@@ -31,9 +28,7 @@ test("pi keeps menu picks as chips and runs the first after a reload without a l
     sent.push(route.request().postDataJSON().text);
     return route.fulfill(sendFails ? { status: 409, body: "send failed" } : { json: { ok: true } });
   });
-  const url = new URL(process.env.SWARM_SERVE_URL!);
-  await tab.goto(`${url.origin}/${url.hash}`);
-  await tab.waitForFunction(() => window.__swarmReady === true);
+  await app.open();
   await tab.locator(`[data-testid="tree-row"][data-session="${session}"]`).click();
   const composer = tab.getByTestId("composer");
   const chips = tab.getByTestId("composer-skill-chip");
@@ -60,7 +55,7 @@ test("pi keeps menu picks as chips and runs the first after a reload without a l
   await expect(chips).toHaveText(["/skill:plan"]);
   listFails = true;
   await tab.reload();
-  await tab.waitForFunction(() => window.__swarmReady === true);
+  await app.ready();
   await expect(composer).toHaveValue("fix this /skill:plan\nnow");
   await expect(chips).toHaveText(["/skill:plan"]);
 

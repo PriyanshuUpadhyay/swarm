@@ -1,15 +1,11 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./app";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { holdChatStart } from "./lifecycle-helpers";
 
-test("a chat with two children shows their panes; keys move focus and zoom; a pane types, asks and closes", async ({ page: tab }, info) => {
-  const errors: string[] = [];
-  // WebKit reports a ResizeObserver loop when a short row list opens, also in a chat with no panes
-  // and a short window (p1d-result.md). It changes nothing on screen, so it is not an error here.
-  tab.on("pageerror", (e) => !e.message.startsWith("ResizeObserver loop") && errors.push(e.message));
-  tab.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+test("a chat with two children shows their panes; keys move focus and zoom; a pane types, asks and closes", async ({ page: tab, app }, info) => {
+  const errors = app.errors({ console: true });
   const home = process.env.SWARM_E2E_HOME!;
   const project = info.project.name;
   const read = (name: string) => (existsSync(join(home, name)) ? readFileSync(join(home, name), "utf8") : "");
@@ -20,9 +16,7 @@ test("a chat with two children shows their panes; keys move focus and zoom; a pa
   const screens = resolve(import.meta.dirname, "../../tests/fixtures/screens");
   const waiting = readFileSync(join(screens, "claude-waiting.txt"), "utf8");
 
-  const url = new URL(process.env.SWARM_SERVE_URL!);
-  await tab.goto(`${url.origin}/${url.hash}`);
-  await tab.waitForFunction(() => window.__swarmReady === true);
+  await app.open();
   // Wide enough to drag a column's edge to the right.
   await tab.setViewportSize({ width: 1600, height: 900 });
   await tab.locator(`[data-testid="tree-row"][data-session="${process.env[`SWARM_E2E_PANES_${project}`]}"]`).click();
@@ -166,10 +160,8 @@ test("a chat with two children shows their panes; keys move focus and zoom; a pa
   expect(errors).toEqual([]);
 });
 
-test("a pasted image is saved by the server and its path goes in the draft", async ({ page: tab }) => {
-  const url = new URL(process.env.SWARM_SERVE_URL!);
-  await tab.goto(`${url.origin}/${url.hash}`);
-  await tab.waitForFunction(() => window.__swarmReady === true);
+test("a pasted image is saved by the server and its path goes in the draft", async ({ page: tab, app }) => {
+  await app.open();
   await tab.locator(`[data-testid="tree-row"][data-session="${process.env.SWARM_E2E_LIVE}"]`).click();
   const composer = tab.getByTestId("composer");
   await expect(composer).toBeEnabled();
@@ -203,10 +195,8 @@ test("a pasted image is saved by the server and its path goes in the draft", asy
   await composer.fill("");
 });
 
-test("the tab strip's + opens the composer over the chat, and Esc closes it with no start", async ({ page: tab }) => {
-  const url = new URL(process.env.SWARM_SERVE_URL!);
-  await tab.goto(`${url.origin}/${url.hash}`);
-  await tab.waitForFunction(() => window.__swarmReady === true);
+test("the tab strip's + opens the composer over the chat, and Esc closes it with no start", async ({ page: tab, app }) => {
+  await app.open();
   await tab.locator(`[data-testid="tree-row"][data-session="${process.env.SWARM_E2E_LIVE}"]`).click();
 
   const started: string[] = [];
@@ -229,10 +219,8 @@ test("the tab strip's + opens the composer over the chat, and Esc closes it with
   expect(started).toEqual([]);
 });
 
-test("⌘T starts a chat in a hub's main with no prompt and no new worktree", async ({ page: tab }) => {
-  const url = new URL(process.env.SWARM_SERVE_URL!);
-  await tab.goto(`${url.origin}/${url.hash}`);
-  await tab.waitForFunction(() => window.__swarmReady === true);
+test("⌘T starts a chat in a hub's main with no prompt and no new worktree", async ({ page: tab, app }) => {
+  await app.open();
   const bodies = await holdChatStart(tab);
 
   await tab.getByRole("button", { name: "Search", exact: true }).click();

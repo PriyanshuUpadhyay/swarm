@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import { type Page } from "@playwright/test";
+import { expect, test, type App } from "./app";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { bodyMode, captureThemes, changeRow, row, rows, open, openChanges, mockRows } from "./ux-helpers";
@@ -20,13 +21,13 @@ const currentLine = (tab: import("@playwright/test").Page) => tab.evaluate(() =>
 const fullDiffCut = (page: Page) => page.getByTestId("diff-capped");
 const expand = (page: Page) => fullDiffCut(page).getByRole("button", { name: "Show all", exact: true }).click();
 
-test("Show all reports a failed full diff even if Git sends no text", async ({ page }) => {
+test("Show all reports a failed full diff even if Git sends no text", async ({ page, app }) => {
   let error = "";
   await page.route("**/api/changes/diff?**", (route) => new URL(route.request().url()).searchParams.has("full")
     ? route.fulfill({ status: 500, json: { error } }) : route.continue());
 
   try {
-    await openChanges(page, "big.txt");
+    await openChanges(app, "big.txt");
     const notice = fullDiffCut(page).getByRole("status");
     await expand(page);
     await expect(notice).toHaveText("Could not load the full diff.", { timeout: 2_000 });
@@ -40,7 +41,8 @@ test("Show all reports a failed full diff even if Git sends no text", async ({ p
   }
 });
 
-async function checkNextFile(page: Page, failure: boolean) {
+async function checkNextFile(app: App, failure: boolean) {
+  const page = app.page;
   const later = "fix6-later.txt";
   const file = join(process.env.SWARM_E2E_GIT_DIR!, later);
   const paths = ["README.md", "big.txt", "notes.md", ...(failure ? [] : [later])];
@@ -55,7 +57,7 @@ async function checkNextFile(page: Page, failure: boolean) {
 
   try {
     if (!failure) writeFileSync(file, "A later change\n");
-    await openChanges(page, "big.txt");
+    await openChanges(app, "big.txt");
     await expand(page);
     await expect(fullDiffCut(page)).toBeHidden();
     const diffPath = page.getByTestId("diff-path");
@@ -77,12 +79,12 @@ async function checkNextFile(page: Page, failure: boolean) {
   }
 }
 
-test("a full diff advances to the next surviving file across a failed refresh", async ({ page }) => {
-  await checkNextFile(page, true);
+test("a full diff advances to the next surviving file across a failed refresh", async ({ app }) => {
+  await checkNextFile(app, true);
 });
 
-test("a full diff advances to the next surviving file when an earlier file also leaves", async ({ page }) => {
-  await checkNextFile(page, false);
+test("a full diff advances to the next surviving file when an earlier file also leaves", async ({ app }) => {
+  await checkNextFile(app, false);
 });
 
 async function heldCommentAdd(page: Page, status?: number) {
@@ -96,10 +98,10 @@ async function heldCommentAdd(page: Page, status?: number) {
   return release;
 }
 
-test("failed Add returns focus to the comment field", async ({ page }) => {
+test("failed Add returns focus to the comment field", async ({ page, app }) => {
   const release = await heldCommentAdd(page, 503);
   try {
-    await openChanges(page, "README.md");
+    await openChanges(app, "README.md");
     const diff = page.getByTestId("diff-body");
     await diff.press("j");
     await diff.press("Enter");
@@ -119,10 +121,10 @@ test("failed Add returns focus to the comment field", async ({ page }) => {
   }
 });
 
-test("a line number cannot replace the range while Add waits", async ({ page }) => {
+test("a line number cannot replace the range while Add waits", async ({ page, app }) => {
   const release = await heldCommentAdd(page);
   try {
-    await openChanges(page, "README.md");
+    await openChanges(app, "README.md");
     const diff = page.getByTestId("diff-body");
     await diff.locator('[data-gutter] > [data-column-number="1"]').first().click();
     const input = page.getByTestId("comment-input");
@@ -141,13 +143,13 @@ test("a line number cannot replace the range while Add waits", async ({ page }) 
   }
 });
 
-test("Find reaches repeated matches in a loaded full patch in Unified and Split views", async ({ page: tab }) => {
+test("Find reaches repeated matches in a loaded full patch in Unified and Split views", async ({ page: tab, app }) => {
   const r = row("d1", "", "diff");
   r.diff = { id: "patch-output", path: "app.ts", patch: "@@ -1 +1 @@\n-old\n+preview", added: 1, removed: 1, omitted_lines: 900, shortened_lines: 0, full_lines: 1001, full_bytes: 20000 };
   await mockRows(tab, [r], 0, previewPatch as Record<string, PatchInfo>, { d1: [{ f: "diff.patch", p: "patch-output" }] });
   const patch = ["@@ -1,1000 +1,1000 @@", ...Array.from({ length: 1000 }, (_, i) => ` ${i === 100 || i === 900 ? "repeated needle" : `line ${i}`}`)].join("\n");
   await tab.route("**/api/tool-output?*", (route) => route.fulfill({ json: { text: patch, patch: { lines: fullLines0.concat(fullLines1, fullLines2), split: fullSplit0 } } }));
-  await open(tab);
+  await open(app);
   await tab.getByRole("button", { name: "Show all", exact: true }).click();
   for (const mode of ["Unified", "Split"]) {
     await tab.getByRole("button", { name: mode, exact: true }).click();
@@ -165,7 +167,7 @@ test("Find reaches repeated matches in a loaded full patch in Unified and Split 
 });
 
 // Found when a Copy message click missed: the loading box drew the whole patch and moved the rows below.
-test("a patch box keeps its height when Pierre loads", async ({ page: tab }) => {
+test("a patch box keeps its height when Pierre loads", async ({ page: tab, app }) => {
   let release = () => {};
   const held = new Promise<void>((done) => (release = done));
   await tab.route("**/assets/pierre-patch-*.js", async (route) => {
@@ -179,7 +181,7 @@ test("a patch box keeps its height when Pierre loads", async ({ page: tab }) => 
     lines: [{ kind: "hunk", text: "@@ -1,40 +1,40 @@" }, ...lines],
     split: [{ h: 0 }, ...lines.map((_, i) => ({ l: i + 1, r: i + 1 }))],
   } as PatchInfo }) }));
-  await open(tab);
+  await open(app);
   const card = tab.getByTestId("diff");
   const height = () => card.evaluate((el) => el.getBoundingClientRect().height);
   await expect(card.locator("pre.out")).toBeVisible();
@@ -189,7 +191,7 @@ test("a patch box keeps its height when Pierre loads", async ({ page: tab }) => 
   await expect.poll(height).toBe(loading);
 });
 
-test("Split diff scrolls a long line sideways, and Wrap wraps it", async ({ page: tab }, info) => {
+test("Split diff scrolls a long line sideways, and Wrap wraps it", async ({ page: tab, app }, info) => {
   await tab.addInitScript(() => {
     localStorage.setItem("swarm.diff.split", "1");
     localStorage.setItem("swarm.diff.wrap", "0");
@@ -201,7 +203,7 @@ test("Split diff scrolls a long line sideways, and Wrap wraps it", async ({ page
     lines: [{ kind: "hunk", text: "@@ -1 +1 @@" }, { kind: "del", text: "old", old: 1 }, { kind: "add", text: long, new: 1 }],
     split: [{ h: 0 }, { l: 1, r: 2 }],
   } as PatchInfo }) }));
-  await open(tab);
+  await open(app);
   const card = tab.getByTestId("diff");
   const patch = card.locator(".patch");
   const added = card.locator('code[data-additions] [data-content] > [data-line="1"]');
@@ -225,7 +227,7 @@ test("Split diff scrolls a long line sideways, and Wrap wraps it", async ({ page
 });
 
 // S6C-FENCES-V1 T2. Written only; no native clipboard and no browser run.
-test("a fence and a tool share wire rows and layout while Copy keeps full text", async ({ page: tab }) => {
+test("a fence and a tool share wire rows and layout while Copy keeps full text", async ({ page: tab, app }) => {
   await tab.addInitScript(() => {
     localStorage.setItem("swarm.diff.split", "0");
     const captured: string[] = [];
@@ -255,7 +257,7 @@ test("a fence and a tool share wire rows and layout while Copy keeps full text",
   page.body![fence.id] = bodyMode(page.display![fence.id]);
 
   await tab.route("**/api/rows?*", route => route.fulfill({ json: page }));
-  await open(tab);
+  await open(app);
 
   const hunk = tab.locator('[data-id="fence1"] .md-code').nth(0);
   const prefix = tab.locator('[data-id="fence1"] .md-code').nth(1);

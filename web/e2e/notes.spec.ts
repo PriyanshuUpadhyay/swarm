@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import { type Page } from "@playwright/test";
+import { expect, test } from "./app";
 import type { Block } from "../src/core/api";
 import { savedNotes, STORE_KEY, type Note } from "../src/core/notes";
 import { mockRows, open, row, rows } from "./ux-helpers";
@@ -38,10 +39,10 @@ async function select(tab: Page, selector: string, text: string) {
   }, text);
 }
 
-test("a text note from the row menu goes under the box's text as one message with its quote", async ({ page: tab }) => {
+test("a text note from the row menu goes under the box's text as one message with its quote", async ({ page: tab, app }) => {
   await mockRows(tab, [row("a1", REPLY)]);
   const sent = await captureSends(tab);
-  await open(tab);
+  await open(app);
   await tab.getByTestId("composer").fill("My own words.");
   const reply = '[data-testid="row"][data-id="a1"] .md p';
   await select(tab, reply, "10 minutes");
@@ -86,10 +87,10 @@ async function mockChoices(tab: Page) {
 
 const rowTops = (tab: Page) => tab.locator('[data-testid="row"]').evaluateAll((els) => els.map((e) => e.getBoundingClientRect().top));
 
-test("annotate mode takes an item and a whole reply; ⇧⌘A, the palette and Esc switch it; rows stay put", async ({ page: tab }) => {
+test("annotate mode takes an item and a whole reply; ⇧⌘A, the palette and Esc switch it; rows stay put", async ({ page: tab, app }) => {
   const reply = await mockChoices(tab);
   const sent = await captureSends(tab);
-  await open(tab);
+  await open(app);
   const mode = tab.getByTestId("annotate-mode");
   await expect(mode).toHaveAttribute("aria-pressed", "false");
   const off = await rowTops(tab);
@@ -129,14 +130,14 @@ test("annotate mode takes an item and a whole reply; ⇧⌘A, the palette and Es
   ].join("\n"));
 });
 
-test("a quote holds only reply text: list numbers from the list's start, no card text", async ({ page: tab }) => {
+test("a quote holds only reply text: list numbers from the list's start, no card text", async ({ page: tab, app }) => {
   const page = rows([row("a1", "0. zero\n1. one\n   - inner\n2. two"), row("a2", "Next reply.")]);
   page.display = { a1: { blocks: [list(true, 0, [[para("zero")], [para("one"), list(false, null, [[para("inner")]])], [para("two")]])] } };
   page.body = { a1: "tree" };
   await tab.route("**/api/rows?*", (route) => route.fulfill({ json: page }));
   // Tall enough that the second reply stays mounted below the first one's 5 cards.
   await tab.setViewportSize({ width: 1280, height: 1600 });
-  await open(tab);
+  await open(app);
   await tab.keyboard.press("Meta+Shift+A");
   // A click near an item's top left lands on its own first line, not on a nested list.
   const item = (text: string) => tab.locator('[data-testid="row"] .md li').filter({ hasText: new RegExp(`^${text}`) }).click({ position: { x: 2, y: 4 } });
@@ -179,7 +180,7 @@ test("a quote holds only reply text: list numbers from the list's start, no card
   for (const q of selected) expect(q).not.toMatch(/On item|0\. zero/);
 });
 
-test("in annotate mode a click on a link in an item only adds a note, also when the add is refused", async ({ page: tab }) => {
+test("in annotate mode a click on a link in an item only adds a note, also when the add is refused", async ({ page: tab, app }) => {
   const url = "https://example.com/trace";
   const page = rows([row("a1", `- See [the trace](${url})`)]);
   const link = { type: "link" as const, value: { url, title: null, children: [{ type: "text" as const, value: "the trace" }] } };
@@ -190,7 +191,7 @@ test("in annotate mode a click on a link in an item only adds a note, also when 
   // 199 saved notes on a row not on screen, so the first click adds the 200th and the second hits the cap.
   const saved = Array.from({ length: 199 }, (_, i): Note => ({ id: i + 1, kind: "item", rowId: "gone", quote: "Q", text: "", at: i }));
   await tab.addInitScript(([key, value]) => localStorage.setItem(key, value), [STORE_KEY, savedNotes([[process.env.SWARM_E2E_LIVE!, saved]])]);
-  await open(tab);
+  await open(app);
   await tab.keyboard.press("Meta+Shift+A");
   // A popup shows within milliseconds, so half a second is enough to see none.
   const noPopup = async () => expect(await tab.context().waitForEvent("page", { timeout: 500 }).then(() => true, () => false)).toBe(false);
@@ -210,9 +211,9 @@ test("in annotate mode a click on a link in an item only adds a note, also when 
   await refused;
 });
 
-test("Find's current match stays on reply text, not on a card or the Whole reply handle", async ({ page: tab }) => {
+test("Find's current match stays on reply text, not on a card or the Whole reply handle", async ({ page: tab, app }) => {
   await mockChoices(tab);
-  await open(tab);
+  await open(app);
   await tab.keyboard.press("Meta+Shift+A");
   await tab.locator('[data-testid="row"] li').filter({ hasText: "A · Notes tray" }).click();
   await expect(tab.getByTestId("note-card").filter({ visible: true })).toHaveCount(1);
@@ -233,14 +234,14 @@ test("Find's current match stays on reply text, not on a card or the Whole reply
   await expect.poll(current).toBe("Reply with A, B, or C.");
 });
 
-test("a reload brings the cards back with their unfinished note text", async ({ page: tab }) => {
+test("a reload brings the cards back with their unfinished note text", async ({ page: tab, app }) => {
   await mockChoices(tab);
-  await open(tab);
+  await open(app);
   await tab.keyboard.press("Meta+Shift+A");
   await tab.locator('[data-testid="row"] li').filter({ hasText: "B · Quote into the composer" }).click();
   await tab.keyboard.type("Half a thou");
   await tab.reload();
-  await tab.waitForFunction(() => window.__swarmReady === true);
+  await app.ready();
   await expect(tab.getByTestId("note-card")).toHaveCount(1);
   await expect(tab.getByTestId("note-card")).toContainText("B · Quote into the composer");
   await expect(tab.getByTestId("note-input")).toHaveValue("Half a thou");
@@ -280,10 +281,10 @@ async function mockWorstCase(tab: Page) {
 const box = (tab: Page, selector: string) => tab.locator(selector).first().evaluate((el) => el.getBoundingClientRect().toJSON() as DOMRect);
 
 // Owner-approved skip (2026-12-02). Hypothesis: a row remounts or is measured late under load in the virtualized list (CI times out at the narrow-layout `box(...)` check; one local full run failed at the `rowTops` equality check).
-test.fixme("cards float beside their block: wide in a gutter, narrow as a badge; typing in one moves no row", async ({ page: tab }) => {
+test.fixme("cards float beside their block: wide in a gutter, narrow as a badge; typing in one moves no row", async ({ page: tab, app }) => {
   await mockWorstCase(tab);
   await tab.setViewportSize({ width: 1440, height: 900 });
-  await open(tab);
+  await open(app);
   await expect(tab.getByTestId("note-card").filter({ visible: true })).toHaveCount(3);
   await expect(tab.getByTestId("transcript")).toHaveClass(/wide-notes/);
   // Card 2 sits at the top of its row (plain text, so no block); card 1 sits at its item's top or
@@ -317,10 +318,8 @@ test.fixme("cards float beside their block: wide in a gutter, narrow as a badge;
   expect(await sideways()).toEqual([0, 0]);
 });
 
-test("a note in a child agent's column goes to the main chat's box and names the agent", async ({ page: tab }, info) => {
-  const url = new URL(process.env.SWARM_SERVE_URL!);
-  await tab.goto(`${url.origin}/${url.hash}`);
-  await tab.waitForFunction(() => window.__swarmReady === true);
+test("a note in a child agent's column goes to the main chat's box and names the agent", async ({ page: tab, app }, info) => {
+  await app.open();
   await tab.setViewportSize({ width: 1600, height: 900 });
   await tab.locator(`[data-testid="tree-row"][data-session="${process.env[`SWARM_E2E_PANES_${info.project.name}`]}"]`).click();
   const reviewer = tab.locator('[data-testid="pane"][data-pane="reviewer"]');

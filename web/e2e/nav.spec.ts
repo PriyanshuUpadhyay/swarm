@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import { type Page } from "@playwright/test";
+import { expect, test, type App } from "./app";
 import { pierreUnloadNoise } from "./console-noise";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -15,14 +16,10 @@ async function readTree() {
   return (await res.json()) as { revision: string; sections: { kind: string; rows: { id: string; kind: string; title: string; pinned: boolean }[] }[] };
 }
 
-async function open(tab: Page) {
-  const errors: string[] = [];
-  // WebKit's ResizeObserver loop report at load is not an error (see smoke.spec.ts).
-  tab.on("pageerror", (e) => !e.message.startsWith("ResizeObserver loop") && errors.push(e.message));
+async function open(app: App) {
   // A refused choice logs its response as a console error; the stale case expects one.
-  tab.on("console", (m) => m.type() === "error" && !m.text().includes("409") && !pierreUnloadNoise(m) && errors.push(m.text()));
-  await tab.goto(`${server().origin}/${server().hash}`);
-  await tab.waitForFunction(() => window.__swarmReady === true);
+  const errors = app.errors({ console: (m) => m.text().includes("409") || pierreUnloadNoise(m) });
+  await app.open();
   return errors;
 }
 
@@ -58,9 +55,9 @@ async function selectTabOutside(tab: Page) {
   return { workspaceId, session, key };
 }
 
-test("workspaces no longer move or drag; the menu still pins and unpins", async ({ page: tab }) => {
+test("workspaces no longer move or drag; the menu still pins and unpins", async ({ page: tab, app }) => {
   await tab.setViewportSize({ width: 1280, height: 900 });
-  const errors = await open(tab);
+  const errors = await open(app);
   const pinnedRows = async () => (await readTree()).sections.find((s) => s.kind === "pinned")?.rows.map((r) => r.id) ?? [];
   const live = `chat:${process.env.SWARM_E2E_LIVE}`;
   const workspace = workspaceRow(tab, "ws-tabs");
@@ -94,8 +91,8 @@ test("workspaces no longer move or drag; the menu still pins and unpins", async 
   expect(errors).toEqual([]);
 });
 
-test("Rename workspace… in the context menu saves the name the server then lists", async ({ page: tab }, info) => {
-  const errors = await open(tab);
+test("Rename workspace… in the context menu saves the name the server then lists", async ({ page: tab, app }, info) => {
+  const errors = await open(app);
   const row = workspaceRow(tab, "ws-tabs");
   const path = (await row.getAttribute("data-id"))!;
   const name = `Tabs from ${info.project.name}`;
@@ -117,8 +114,8 @@ test("Rename workspace… in the context menu saves the name the server then lis
   expect(errors).toEqual([]);
 });
 
-test("⌘2 picks the second tab in strip order, after a drag reorders the strip", async ({ page: tab }) => {
-  const errors = await open(tab);
+test("⌘2 picks the second tab in strip order, after a drag reorders the strip", async ({ page: tab, app }) => {
+  const errors = await open(app);
   const chats = workspaceRow(tab, "ws-tabs").locator("xpath=following-sibling::*[@data-kind='chat']");
   const [a, b] = await Promise.all([0, 1].map(async (i) => (await chats.nth(i).getAttribute("data-session"))!));
   await openChat(tab, a);
@@ -144,8 +141,8 @@ test("⌘2 picks the second tab in strip order, after a drag reorders the strip"
   expect(errors).toEqual([]);
 });
 
-test("⌃Tab goes back in tab history and ⌃⇧Tab forward", async ({ page: tab }) => {
-  const errors = await open(tab);
+test("⌃Tab goes back in tab history and ⌃⇧Tab forward", async ({ page: tab, app }) => {
+  const errors = await open(app);
   const chats = workspaceRow(tab, "ws-tabs").locator("xpath=following-sibling::*[@data-kind='chat']");
   const [a, b] = await Promise.all([0, 1].map(async (i) => (await chats.nth(i).getAttribute("data-session"))!));
   const transcript = (session: string) => tab.locator(`[data-testid="transcript"][data-chat="${session}"][data-state="ready"]`);
@@ -162,8 +159,8 @@ test("⌃Tab goes back in tab history and ⌃⇧Tab forward", async ({ page: tab
   expect(errors).toEqual([]);
 });
 
-test("a stale revision shows the error and reloads the tree", async ({ page: tab }) => {
-  const errors = await open(tab);
+test("a stale revision shows the error and reloads the tree", async ({ page: tab, app }) => {
+  const errors = await open(app);
   // Another writer changed the choices: the page's revision no longer matches.
   await tab.route("**/api/choices", (route) => route.continue({ postData: JSON.stringify({ ...route.request().postDataJSON(), revision: "0".repeat(64) }) }), { times: 1 });
   const row = tab.locator('[data-testid="tree-row"][data-kind="chat"]').filter({ hasText: "Check the worker inbox and fix the failing build." }).first();
@@ -181,8 +178,8 @@ test("a stale revision shows the error and reloads the tree", async ({ page: tab
   expect(errors).toEqual([]);
 });
 
-test("⌘K finds a chat by a fuzzy query and opens it", async ({ page: tab }) => {
-  const errors = await open(tab);
+test("⌘K finds a chat by a fuzzy query and opens it", async ({ page: tab, app }) => {
+  const errors = await open(app);
   const giant = (await tab.locator('[data-testid="tree-row"][data-kind="chat"]').filter({ hasText: "Show the build log" }).first().getAttribute("data-session"))!;
   await tab.getByTestId("sidebar").focus();
   await tab.keyboard.press("Meta+k");
@@ -195,15 +192,15 @@ test("⌘K finds a chat by a fuzzy query and opens it", async ({ page: tab }) =>
   expect(errors).toEqual([]);
 });
 
-test("reloading at / restores the selected chat", async ({ page: tab }, info) => {
-  const errors = await open(tab);
+test("reloading at / restores the selected chat", async ({ page: tab, app }, info) => {
+  const errors = await open(app);
   const choicesPath = join(process.env.SWARM_E2E_HOME!, ".swarm/choices.json");
   const before = readFileSync(choicesPath, "utf8");
   try {
     const { session } = await selectTabOutside(tab);
     await tab.evaluate(() => history.replaceState(null, "", "/"));
     await tab.reload();
-    await tab.waitForFunction(() => window.__swarmReady === true);
+    await app.ready();
     await expect(tab.locator(`[data-testid="tab"][data-session="${session}"]`)).toHaveAttribute("aria-selected", "true");
     await expect(tab.getByTestId("workspace-landing")).toHaveCount(0);
     expect(errors).toEqual([]);
@@ -217,15 +214,15 @@ test("reloading at / restores the selected chat", async ({ page: tab }, info) =>
   }
 });
 
-test("refresh after an external close shows the strip selected chat", async ({ page: tab }, info) => {
-  const errors = await open(tab);
+test("refresh after an external close shows the strip selected chat", async ({ page: tab, app }, info) => {
+  const errors = await open(app);
   const choicesPath = join(process.env.SWARM_E2E_HOME!, ".swarm/choices.json");
   const before = readFileSync(choicesPath, "utf8");
   try {
     const { workspaceId, session, key } = await selectTabOutside(tab);
     await tab.evaluate(() => history.replaceState(null, "", "/"));
     await tab.reload();
-    await tab.waitForFunction(() => window.__swarmReady === true);
+    await app.ready();
     const selected = tab.waitForResponse((r) => r.url().endsWith("/api/choices") && r.request().postDataJSON().op === "selected_chat" && r.request().postDataJSON().chat === session);
     await workspaceRow(tab, "ws-tabs").click();
     expect((await selected).status()).toBe(200);

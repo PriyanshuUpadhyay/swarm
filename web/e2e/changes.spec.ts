@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import { type Page } from "@playwright/test";
+import { expect, test, type App } from "./app";
 import { captureThemes, changeRow as row } from "./ux-helpers";
 import { execFileSync } from "node:child_process";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -17,13 +18,10 @@ const read = (name: string) => {
   }
 };
 
-async function openGitChat(tab: Page) {
-  const errors: string[] = [];
-  tab.on("pageerror", (e) => !e.message.startsWith("ResizeObserver loop") && errors.push(e.message));
-  tab.on("console", (m) => m.type() === "error" && errors.push(m.text()));
-  const url = new URL(process.env.SWARM_SERVE_URL!);
-  await tab.goto(`${url.origin}/${url.hash}`);
-  await tab.waitForFunction(() => window.__swarmReady === true);
+async function openGitChat(app: App) {
+  const tab = app.page;
+  const errors = app.errors({ console: true });
+  await app.open();
   const session = process.env.SWARM_E2E_GIT!;
   await tab.locator(`[data-testid="tree-row"][data-session="${session}"]`).click();
   await expect(tab.locator(`[data-testid="tab"][data-session="${session}"]`)).toHaveAttribute("aria-selected", "true");
@@ -42,8 +40,8 @@ async function lineNumber(tab: Page, text: string) {
 const rows = (tab: Page) => tab.getByTestId("change-row");
 const diffPath = (tab: Page) => tab.getByTestId("diff-path");
 
-test("Changes lists local layers and branch commits, and keys move the file list", async ({ page: tab }) => {
-  const errors = await openGitChat(tab);
+test("Changes lists local layers and branch commits, and keys move the file list", async ({ page: tab, app }) => {
+  const errors = await openGitChat(app);
   await tab.getByTestId("show-changes").click();
   await expect(tab.getByTestId("changes-list")).toHaveAttribute("data-state", "ready");
   await expect(row(tab, "README.md")).toHaveAttribute("data-layer", "unstaged");
@@ -86,8 +84,8 @@ test("Changes lists local layers and branch commits, and keys move the file list
   expect(errors).toEqual([]);
 });
 
-test("a long Changes path keeps the Diff and File buttons in view", async ({ page: tab }) => {
-  await openGitChat(tab);
+test("a long Changes path keeps the Diff and File buttons in view", async ({ page: tab, app }) => {
+  await openGitChat(app);
   await tab.getByTestId("show-changes").click();
   await row(tab, "README.md").click();
   await expect(diffPath(tab)).toHaveText("README.md");
@@ -102,8 +100,8 @@ test("a long Changes path keeps the Diff and File buttons in view", async ({ pag
   expect(fit).toBe(true);
 });
 
-test("a 20,000-line diff opens capped", async ({ page: tab }) => {
-  const errors = await openGitChat(tab);
+test("a 20,000-line diff opens capped", async ({ page: tab, app }) => {
+  const errors = await openGitChat(app);
   await tab.getByTestId("show-changes").click();
   await row(tab, "big.txt").click();
   await expect(diffPath(tab)).toHaveText("big.txt");
@@ -114,8 +112,8 @@ test("a 20,000-line diff opens capped", async ({ page: tab }) => {
   expect(errors).toEqual([]);
 });
 
-test("Show all windows the full diff, finds its tail and sends a range note", async ({ page: tab }) => {
-  const errors = await openGitChat(tab);
+test("Show all windows the full diff, finds its tail and sends a range note", async ({ page: tab, app }) => {
+  const errors = await openGitChat(app);
   await tab.getByTestId("show-changes").click();
   await row(tab, "big.txt").click();
   await expect(diffPath(tab)).toHaveText("big.txt");
@@ -148,8 +146,8 @@ test("Show all windows the full diff, finds its tail and sends a range note", as
   expect(errors).toEqual([]);
 });
 
-test("a late full diff cannot replace the newly selected file", async ({ page: tab }) => {
-  await openGitChat(tab);
+test("a late full diff cannot replace the newly selected file", async ({ page: tab, app }) => {
+  await openGitChat(app);
   let release!: () => void;
   let start!: () => void;
   const held = new Promise<void>((done) => { release = done; });
@@ -174,8 +172,8 @@ test("a late full diff cannot replace the newly selected file", async ({ page: t
   await expect(tab.locator(DIFF_ROWS).filter({ hasText: "A test repository, changed." })).toBeVisible();
 });
 
-test("a 20,000-line diff opens inside the 150 ms budget @perf", async ({ page: tab }, info) => {
-  const errors = await openGitChat(tab);
+test("a 20,000-line diff opens inside the 150 ms budget @perf", async ({ page: tab, app }, info) => {
+  const errors = await openGitChat(app);
   await tab.getByTestId("show-changes").click();
   await expect(row(tab, "big.txt")).toBeVisible();
   const open = (path: string) =>
@@ -208,12 +206,12 @@ test("a 20,000-line diff opens inside the 150 ms budget @perf", async ({ page: t
   expect(errors).toEqual([]);
 });
 
-test("a range comment and a line comment go to the chat's agent as one message", async ({ page: tab }, info) => {
+test("a range comment and a line comment go to the chat's agent as one message", async ({ page: tab, app }, info) => {
   const operations: string[] = [];
   tab.on("request", (request) => {
     if (new URL(request.url()).pathname === "/api/changes/comment-range" && request.method() === "POST") operations.push(request.postDataJSON().op);
   });
-  const errors = await openGitChat(tab);
+  const errors = await openGitChat(app);
   const who = info.project.name;
   await tab.getByTestId("show-changes").click();
   await tab.getByTestId("mode-branch").click();
@@ -262,7 +260,7 @@ test("a range comment and a line comment go to the chat's agent as one message",
   expect(errors).toEqual([]);
 });
 
-test("the PR panel shows the branch's PR with passing, then failing checks", async ({ page: tab }) => {
+test("the PR panel shows the branch's PR with passing, then failing checks", async ({ page: tab, app }) => {
   const dir = process.env.SWARM_E2E_GIT_DIR!;
   const git = (...args: string[]) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
   const pr = (conclusion: string) => ({
@@ -288,7 +286,7 @@ test("the PR panel shows the branch's PR with passing, then failing checks", asy
     writeFileSync(join(home(), "pr-view"), JSON.stringify(pr(conclusion)));
   };
   try {
-    const errors = await openGitChat(tab);
+    const errors = await openGitChat(app);
     await tab.getByTestId("show-pr").click();
     const panel = tab.getByTestId("pr-panel");
     await expect(panel).toHaveAttribute("data-state", "none");
@@ -315,8 +313,8 @@ test("the PR panel shows the branch's PR with passing, then failing checks", asy
 });
 
 
-test("Add locks the comment text until its reply and failed Send keeps the draft", async ({ page: tab }) => {
-  await openGitChat(tab);
+test("Add locks the comment text until its reply and failed Send keeps the draft", async ({ page: tab, app }) => {
+  await openGitChat(app);
   let release!: () => void;
   const held = new Promise<void>((resolve) => { release = resolve; });
   let started!: () => void;
@@ -356,8 +354,8 @@ test("Add locks the comment text until its reply and failed Send keeps the draft
   }
 });
 
-test("a list refresh adds the new file without closing the full diff", async ({ page: tab }) => {
-  await openGitChat(tab);
+test("a list refresh adds the new file without closing the full diff", async ({ page: tab, app }) => {
+  await openGitChat(app);
   await tab.getByTestId("show-changes").click();
   await row(tab, "big.txt").click();
   await tab.getByRole("button", { name: "Show all", exact: true }).click();
@@ -382,8 +380,8 @@ test("a list refresh adds the new file without closing the full diff", async ({ 
 });
 
 
-test("diff paints supplied text and quote anchors, then plain text without display", async ({ page: tab }) => {
-  const errors = await openGitChat(tab);
+test("diff paints supplied text and quote anchors, then plain text without display", async ({ page: tab, app }) => {
+  const errors = await openGitChat(app);
   let supplied = true;
   await tab.route("**/api/changes/diff?**", async (route) => {
     const response = await route.fetch();

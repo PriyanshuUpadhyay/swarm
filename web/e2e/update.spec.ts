@@ -1,12 +1,11 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./app";
 
 // ADR 0118: a newer swarm in the tap shows one toast that upgrades on the first press and
 // restarts the server, and a changed HUD, on the second. A failed upgrade and a refused restart
 // can each be pressed again.
 
-const server = () => new URL(process.env.SWARM_SERVE_URL!);
 
-test("an update upgrades, then restarts the server and the HUD, in two asks", async ({ page: tab }) => {
+test("an update upgrades, then restarts the server and the HUD, in two asks", async ({ page: tab, app }) => {
   const errors: string[] = [];
   tab.on("pageerror", (e) => errors.push(e.message));
   let upgrades = 0;
@@ -27,8 +26,7 @@ test("an update upgrades, then restarts the server and the HUD, in two asks", as
     ];
     return route.fulfill(refusals[restarts++] ?? { json: { ok: true } });
   });
-  await tab.goto(`${server().origin}/${server().hash}`);
-  await tab.waitForFunction(() => window.__swarmReady === true);
+  await app.open();
   const toast = tab.locator("[data-sonner-toast]").filter({ hasText: "Swarm 0.0.38" });
   await expect(toast).toContainText("Swarm 0.0.38 is available");
   await toast.getByRole("button", { name: "Upgrade" }).click();

@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import { type Page } from "@playwright/test";
+import { expect, test } from "./app";
 import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -22,8 +23,8 @@ const setScript = async (tab: Page, script: string) => {
   expect((await saved).status()).toBe(200);
 };
 
-test("⌘Enter makes a worktree named from the prompt and shows each start step and the setup output", async ({ page: tab }, info) => {
-  const errors = await open(tab);
+test("⌘Enter makes a worktree named from the prompt and shows each start step and the setup output", async ({ page: tab, app }, info) => {
+  const errors = await open(app);
   await showOtherProjects(tab);
   const b = runName(info);
   const branch = `swarm/fix-flaky-smoke-${b}`;
@@ -67,8 +68,8 @@ test("⌘Enter makes a worktree named from the prompt and shows each start step 
   expect(errors).toEqual([]);
 });
 
-test("the place menu sends a branch, a pull request or an issue as the chat's place", async ({ page: tab }, info) => {
-  const errors = await open(tab);
+test("the place menu sends a branch, a pull request or an issue as the chat's place", async ({ page: tab, app }, info) => {
+  const errors = await open(app);
   await showOtherProjects(tab);
   const bodies = await holdChatStart(tab);
   const b = runName(info);
@@ -172,7 +173,7 @@ fi
   }
 });
 
-test("archive asks while agents run and restores; delete asks and removes the folder", async ({ page: tab }, info) => {
+test("archive asks while agents run and restores; delete asks and removes the folder", async ({ page: tab, app }, info) => {
   const b = runName(info);
   // proj-pr's main is on its origin, so a fresh branch there has nothing unpushed and may be deleted.
   const { workspace: path } = await api<{ workspace: string }>("/api/workspace/new", {
@@ -189,7 +190,7 @@ test("archive asks while agents run and restores; delete asks and removes the fo
     PATH: process.env.PATH, HOME: home, SWARM_HOME: home, CLAUDE_CONFIG_DIR: join(home, ".claude"),
   });
 
-  const errors = await open(tab);
+  const errors = await open(app);
   const row = tab.locator(`[data-testid="tree-row"][data-session="${session}"]`);
   const archived = tab.locator(`[data-testid="tree-row"][data-id="${path}"]`);
   await expect(row).toBeVisible();
