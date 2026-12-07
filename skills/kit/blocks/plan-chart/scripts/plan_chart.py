@@ -38,7 +38,7 @@ from plan_rules import check_briefs, check_layout, check_ledger, check_page, che
 
 START, END = "<!-- plan-chart:start -->", "<!-- plan-chart:end -->"
 ALLOWS_START, ALLOWS_END = "<!-- approve-allows:start -->", "<!-- approve-allows:end -->"
-WORKERS = ("web-search", "change-review", "run-workers")  # the blocks whose step starts worker seats
+WORKERS = ("web-search", "deep-search", "change-review", "run-workers")  # the blocks whose step may start worker seats
 HEAD = re.compile(r"\|\s*File\s*\|\s*Needs\s*\|\s*Holds\s*\|(\s*Writes\s*\|)?\s*Blocks?\s*\|\s*Why\s*\|")  # Blocks: step_run.py links the block rules in each step
 OPTIONAL = re.compile(r"\s*\(optional\)$")
 
@@ -194,7 +194,7 @@ def put_chart(plan, chart):
     head = next((i for i, line in enumerate(lines) if HEAD.match(line)), None)
     fold = next((i for i in range(head or 0, -1, -1) if lines[i].strip() in ("<details>", "</details>")), None)
     if START in text and END in text:
-        new = text[:text.index(START)] + block + text[text.index(END) + len(END):]
+        new = swap(text, START, END, block)
     elif head is not None and fold is not None and lines[fold].strip() == "<details>":
         new = "\n".join(lines[:head] + [block, ""] + lines[head:])
     else:
@@ -206,27 +206,33 @@ def put_chart(plan, chart):
         plan.write_text(new, encoding="utf-8")
 
 
+def swap(text, start, end, block):
+    """`text` with the part from the `start` marker to the `end` marker replaced by `block`; main checks the pair."""
+    return text[:text.index(start)] + block + text[text.index(end) + len(end):]
+
+
 def allows(rows):
-    """The `## Approve allows` section from the step table: the paths each step may edit, and the steps that start workers."""
+    """The `## Approve allows` lines from the step table: the paths each step may edit, and the steps that start workers."""
     selected = resolve_blocks(None, {r[0]: r[3] for r in rows}, "default", blocks_dir=KIT / "blocks", pack=False)
     edits = [f"- {r[0]} may edit {', '.join(f'`{p}`' for p in r[5])}." for r in rows if r[5]]
     starts = [f"- {r[0]} starts workers ({', '.join(b for b in WORKERS if b in selected[r[0]])})." for r in rows
               if any(b in selected[r[0]] for b in WORKERS)]
     lines = (edits or ["- No step edits repository files; each writes only its run folder."]) + (starts or ["- No step starts workers."])
-    return "\n".join(["## Approve allows", "", *lines]) + "\n"
+    return "\n".join(lines) + "\n"
 
 
-def put_allows(plan, section):
-    """Write the Approve allows section between its markers: in place of the old one, else above `## Done when`, else
-    at the end, so the approved plan.md holds what the owner saw."""
+def put_allows(plan, lines):
+    """Write the Approve allows lines between their markers: in place of the old ones, else as a new section above
+    `## Done when`, else at the end, so the approved plan.md holds what the owner saw. The heading sits above the start
+    marker, so the marker never falls into the section before it, such as `## Align`."""
     text = plan.read_text(encoding="utf-8")
-    block = f"{ALLOWS_START}\n{section}{ALLOWS_END}"
-    if ALLOWS_START in text and ALLOWS_END in text:
-        new = text[:text.index(ALLOWS_START)] + block + text[text.index(ALLOWS_END) + len(ALLOWS_END):]
+    block = f"{ALLOWS_START}\n{lines}{ALLOWS_END}"
+    if ALLOWS_START in text:
+        new = swap(text, ALLOWS_START, ALLOWS_END, block)
     elif (at := text.find("\n## Done when\n")) >= 0:
-        new = text[:at + 1] + block + "\n\n" + text[at + 1:]
+        new = text[:at + 1] + f"## Approve allows\n\n{block}\n\n" + text[at + 1:]
     else:
-        new = text.rstrip("\n") + "\n\n" + block + "\n"
+        new = text.rstrip("\n") + f"\n\n## Approve allows\n\n{block}\n"
     if new != text:
         plan.write_text(new, encoding="utf-8")
 
@@ -286,6 +292,11 @@ def main(argv):
     text = plan.read_text(encoding="utf-8")
     if text.count(START) != text.count(END) or text.count(START) > 1 or START in text and text.index(END) < text.index(START):
         raise SystemExit(f"plan.md needs the chart markers {START} and {END} once each and in that order, or neither")
+    pair = (text.count(ALLOWS_START), text.count(ALLOWS_END))
+    heads = len(re.findall(r"^## Approve allows\s*$", text, re.M))
+    if pair not in ((0, 0), (1, 1)) or heads != pair[0] or pair == (1, 1) and text.index(ALLOWS_END) < text.index(ALLOWS_START):
+        raise SystemExit("plan_chart.py writes `## Approve allows` with its markers; remove a hand-written one or a "
+                         "broken marker")
     body = text.split(START)[0] + text.split(END)[-1] if START in text else text
     # A chart with no Approve allows is from a kit before the page order: an approved plan that an amend charts again.
     old = START in text and ALLOWS_START not in text

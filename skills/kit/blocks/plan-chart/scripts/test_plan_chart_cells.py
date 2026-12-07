@@ -75,6 +75,16 @@ def test_the_page_check_skips_a_chat_preset_and_an_old_charted_plan():
     assert out.returncode == 0 and "Approve allows" not in (folder / "plan.md").read_text(encoding="utf-8"), out.stderr
 
 
+def test_approve_allows_sits_above_done_when_and_is_the_script_s_own():
+    """The section goes above `## Done when`; a hand-written one, or a lone marker, stops the script."""
+    out, folder = chart(PLAN.replace("\nDone when:", "\n## Done when\n\nDone when:", 1))
+    md = (folder / "plan.md").read_text(encoding="utf-8")
+    assert out.returncode == 0 and md.index("## Approve allows\n\n<!--") < md.index("## Done when"), out.stderr
+    for text in (PLAN + "\n## Approve allows\n\n- all\n", PLAN + f"\n{plan_chart.ALLOWS_START}\n"):
+        out, _ = chart(text)
+        assert out.returncode == 1 and "writes `## Approve allows` with its markers" in out.stderr, out.stderr
+
+
 if __name__ == "__main__":
     for name, test in list(globals().items()):
         if name.startswith("test_"):
