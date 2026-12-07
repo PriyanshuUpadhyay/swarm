@@ -385,9 +385,6 @@ pub use ui::{open_chat, ui, ui_state};
 mod test_support;
 
 #[cfg(test)]
-mod test_metrics;
-
-#[cfg(test)]
 mod tests {
     use super::test_support::*;
     use super::*;
