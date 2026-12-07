@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import type { App } from "../core/app";
-import { placeLabel, type Place, type Preview, type Target } from "../core/new-chat";
+import { placeLabel, type Place, type Preview, type Target } from "../core/new-chat-places";
 
 /** `/api/chat/new-preview`, read for a new worktree only. The branch is not in it: the start
  *  names it from the prompt with the on-device model, which takes seconds (ADR 0158). */

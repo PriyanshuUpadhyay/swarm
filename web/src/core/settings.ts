@@ -8,7 +8,6 @@ import type { App } from "./app";
 import type { Load } from "./changes";
 import type { Command } from "./commands";
 
-export * from "./settings-types";
 import type { Doctor, Hud, SetupPlan, Usage, Roles, ProviderInfo, AccountList, KeyList, Runner, ProfileOp, Page, DoctorItem } from "./settings-types";
 import { PAGES, USAGE_PROVIDERS, REFRESH_SECONDS } from "./settings-types";
 

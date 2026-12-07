@@ -62,7 +62,7 @@ step() {
         clippy) run "$1" cargo clippy --all-targets -- -D warnings ;;
         clippy-serve) run "$1" cargo clippy --all-targets --features serve -- -D warnings ;;
         test) run "$1" cargo test ;;
-        test-serve) run "$1" cargo test --features serve -- --include-ignored --skip serve::live_delta::performance_tests:: ;;
+        test-serve) run "$1" cargo test --features serve -- --include-ignored ;;
         test-flow) run "$1" sh -c '
             cargo fmt --manifest-path paperclip-flow/Cargo.toml --check &&
             cargo clippy --manifest-path paperclip-flow/Cargo.toml --all-targets -- -D warnings &&

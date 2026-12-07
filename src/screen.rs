@@ -43,7 +43,7 @@ mod prompt;
 mod screen_prompt;
 mod usage_limit;
 
-pub use classify::{failure_detail, herdr_state, read_pane, screen_state};
+pub use classify::{failure_detail, read_pane, screen_state};
 pub use codex_question::codex_reply;
 pub use composer::{
     QueuedMessage, claude_composer, codex_composer, codex_input_ready, composer, holds,

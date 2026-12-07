@@ -3,7 +3,7 @@
 use super::*;
 
 #[test]
-fn snapshot_transcript_paging_and_static_paths_run_on_the_real_server() {
+fn snapshot_and_static_paths_run_on_the_real_server() {
     let server = Server::new();
     let (status, _, body) = server.request("GET", "/api/snapshot", "", "", true);
     assert_eq!(status, 200);
@@ -15,76 +15,6 @@ fn snapshot_transcript_paging_and_static_paths_run_on_the_real_server() {
     assert_eq!(
         snapshot["sessions"][0]["workspace"],
         env!("CARGO_MANIFEST_DIR")
-    );
-    let path = format!(
-        "/api/transcript?session={}&agent=chair&tail=2000",
-        server.session
-    );
-    let (status, _, body) = server.request("GET", &path, "", "", true);
-    assert_eq!(status, 200, "{body}");
-    let transcript: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(transcript["page"]["start_offset"], 0);
-    assert_eq!(
-        transcript["page"]["end_offset"],
-        fs::metadata(&server.log).unwrap().len()
-    );
-    assert!(transcript["events"].as_array().unwrap().len() > 5);
-    let path = format!(
-        "/api/transcript?session={}&agent=worker&tail=1",
-        server.session
-    );
-    let (_, _, body) = server.request("GET", &path, "", "", true);
-    let last: Value = serde_json::from_str(&body).unwrap();
-    let offset = last["page"]["start_offset"].as_u64().unwrap();
-    assert!(offset > 0);
-    let path = format!("{path}&before={offset}");
-    let (status, _, body) = server.request("GET", &path, "", "", true);
-    assert_eq!(status, 200);
-    assert_eq!(
-        serde_json::from_str::<Value>(&body).unwrap()["page"]["end_offset"],
-        offset
-    );
-    assert_eq!(
-        server
-            .request(
-                "GET",
-                &format!(
-                    "/api/transcript?session={}&agent=chair&tail=0",
-                    server.session
-                ),
-                "",
-                "",
-                true
-            )
-            .0,
-        400
-    );
-    assert_eq!(
-        server
-            .request(
-                "GET",
-                "/api/transcript?session=unknown&agent=chair&tail=1",
-                "",
-                "",
-                true
-            )
-            .0,
-        404
-    );
-    assert_eq!(
-        server
-            .request(
-                "GET",
-                &format!(
-                    "/api/transcript?session={}&agent=absent&tail=1",
-                    server.session
-                ),
-                "",
-                "",
-                true
-            )
-            .0,
-        404
     );
     let (status, _, body) = server.request("GET", "/", "", "", false);
     assert_eq!(status, 200);
@@ -125,20 +55,20 @@ fn shared_live_followers_send_complete_line_offsets_within_one_second() {
     let line = "{\"type\":\"user\",\"uuid\":\"live-1\",\"message\":{\"content\":\"live synthetic hello\"}}\n";
     let started = Instant::now();
     server.append(line);
-    let first_live = named_event(&mut first, "transcript");
-    let second_live = named_event(&mut second, "transcript");
+    let first_live = named_event(&mut first, "rows");
+    let second_live = named_event(&mut second, "rows");
     assert!(started.elapsed() < Duration::from_secs(1));
     assert_eq!(first_live, second_live);
     assert_eq!(first_live["key"], format!("{}:chair", server.session));
     assert_eq!(first_live["end_offset"], before + line.len() as u64);
-    assert_eq!(first_live["events"][0]["text"], "live synthetic hello");
+    assert_eq!(first_live["upsert"][0]["text"], "live synthetic hello");
     let partial = "{\"type\":\"user\",\"uuid\":\"live-2\",\"message\":{\"content\":\"partial";
     server.append(partial);
     std::thread::sleep(Duration::from_millis(250));
     let finish = " line\"}}\n";
     server.append(finish);
-    let complete = named_event(&mut first, "transcript");
-    assert_eq!(complete["events"][0]["text"], "partial line");
+    let complete = named_event(&mut first, "rows");
+    assert_eq!(complete["upsert"][0]["text"], "partial line");
     assert_eq!(
         complete["end_offset"],
         before + (line.len() + partial.len() + finish.len()) as u64

@@ -86,16 +86,6 @@ pub(super) async fn execute_action(app: &App, action: Action) -> Result<Value, A
                 (call.args(&["close", "--now", &agent]), None)
             }
         }
-        Action::Key(body) => {
-            if !matches!(body.key.as_str(), "Up" | "C-u") {
-                return Err(error(
-                    StatusCode::BAD_REQUEST,
-                    "only Up and C-u are allowed",
-                ));
-            }
-            let (call, agent) = action_target(app, &body.session, &body.agent)?;
-            (call.args(&["key", &agent, &body.key]), None)
-        }
         Action::Answer(body) => {
             if body.prompt_id.trim().is_empty() || body.prompt_id.contains('\0') {
                 return Err(error(StatusCode::BAD_REQUEST, "prompt_id required"));

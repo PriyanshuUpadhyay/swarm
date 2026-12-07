@@ -8,30 +8,20 @@ mod tests {
     fn a_looping_sweep_is_refused_only_under_the_app() {
         assert!(sweep_refusal("tmux-swarm", true).is_some());
         assert!(sweep_refusal("tmux-swarm", false).is_none());
-        assert!(sweep_refusal("herdr", true).is_none());
         assert!(sweep_refusal("tmux", true).is_none());
     }
 
     #[test]
     fn only_the_orchestrator_launches_and_fable_stays_on_review_and_council() {
-        assert!(launch_refusal(None, None).is_none());
-        assert!(launch_refusal(Some("orchestrator"), None).is_none());
-        assert!(launch_refusal(Some("coder"), None).is_some());
-        assert!(launch_refusal(None, Some("1")).is_some());
+        assert!(launch_refusal(None).is_none());
+        assert!(launch_refusal(Some("orchestrator")).is_none());
+        assert!(launch_refusal(Some("coder")).is_some());
 
         assert!(fable_refusal("coder", "code.complex", "claude-fable-5-1").is_some());
         assert!(fable_refusal("seat", "council.claude", "claude-fable-5-1").is_none());
         assert!(fable_refusal("seat", "review.pr", "Claude-FABLE").is_none());
         assert!(fable_refusal("orchestrator", "code.complex", "claude-fable-5-1").is_none());
         assert!(fable_refusal("coder", "code.complex", "claude-opus-5-5").is_none());
-    }
-
-    #[test]
-    fn a_denied_herdr_socket_refuses_launch() {
-        let denied =
-            r#"Error: Os { code: 1, kind: PermissionDenied, message: "Operation not permitted" }"#;
-        assert!(socket_refusal(denied).is_some());
-        assert!(socket_refusal("").is_none());
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Pi's launch context and explicitly loaded extensions.
 
-use super::{adapter_name, pane_context, pi_packages, pi_version};
+use super::{pane_context, pi_packages, pi_version};
 use std::path::Path;
 
 pub(super) fn launch_args(
@@ -51,7 +51,6 @@ fn extension_args(
         // A native child is a leaf; the hint tests SWARM_AGENT_ID, which the child lacks.
         pane.then(|| pi_dir.join("extensions/composio-hint.ts")),
         picked_codex_account.then(|| pi_dir.join("extensions/codex-profile.ts")),
-        (pane && adapter_name() == "herdr").then(|| pi_dir.join("extensions/herdr-agent-state.ts")),
     ];
 
     for path in installed
@@ -98,9 +97,7 @@ pub(crate) fn child_argv(args: &[String]) -> Result<(), Box<dyn std::error::Erro
     if !valid_model_part(provider) || !valid_model_part(model) {
         return Err("swarm: expected an exact Pi provider and model id".into());
     }
-    if env::var("SWARM_AGENT_ID").as_deref() != Ok("orchestrator")
-        || env::var("HERDR_AGENT_PANE").as_deref() == Ok("1")
-    {
+    if env::var("SWARM_AGENT_ID").as_deref() != Ok("orchestrator") {
         return Err("swarm: only a Pi chair can start a native Pi child".into());
     }
     let root = swarm::paths::root_dir()?;

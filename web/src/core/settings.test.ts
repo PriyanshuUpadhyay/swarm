@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "./api";
 import type { App } from "./app";
-import { hudCard, Settings, setUpAll, untilText, waitText, type Doctor, type Meter, type SetupPlan } from "./settings";
+import { hudCard, Settings, setUpAll, untilText, waitText } from "./settings";
+import { type Doctor, type Meter, type SetupPlan } from "./settings-types";
 
 const ROLES = { revision: "rev-1", min_usage_left_pct: 5, profiles: [{ name: "chat", runners: [] }] };
 

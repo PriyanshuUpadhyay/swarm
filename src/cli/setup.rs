@@ -172,10 +172,7 @@ pub(crate) fn setup(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let dir = cwd.map_or_else(env::current_dir, |dir| Ok(dir.into()))?;
     let dir = std::fs::canonicalize(&dir)
         .map_err(|error| format!("swarm: bad --cwd {}: {error}", dir.display()))?;
-    let refusal = swarm::bus::setup_refusal(
-        env::var("SWARM_AGENT_ID").ok().as_deref(),
-        env::var("HERDR_AGENT_PANE").ok().as_deref(),
-    );
+    let refusal = swarm::bus::setup_refusal(env::var("SWARM_AGENT_ID").ok().as_deref());
     if digest.is_none() {
         let setup = SetupPlan::of(&dir, &groups, answer(), resume)?;
         let plan_digest = setup.digest();

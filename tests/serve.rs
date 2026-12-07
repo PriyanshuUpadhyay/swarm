@@ -166,7 +166,7 @@ key = printf 'key %s %s\n' "$SWARM_PANE" "$SWARM_KEY" >> "$HOME/actions"
             )
             // Serve must remove inherited host identity before an owner key/answer call.
             .env("TMUX_PANE", "inherited-pane")
-            .env("HERDR_PANE_ID", "inherited-pane")
+            .env("TMUX_PANE", "inherited-pane")
             .env("SWARM_SESSION_ID", "inherited-session")
             .env("SWARM_AGENT_ID", "inherited-worker")
             .args(["serve", "--port", "0", "--assets"])

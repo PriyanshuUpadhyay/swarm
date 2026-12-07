@@ -25,9 +25,14 @@ mod cases {
         let _open_gate = OpenGateOnDrop(gate.clone());
         let gate_path = swarm::adapter::shell_line(&[gate.to_string_lossy().into_owned()]);
         let root_path = swarm::adapter::shell_line(&[root.to_string_lossy().into_owned()]);
+        std::fs::write(
+            root.join("idle"),
+            include_str!("../../../tests/fixtures/screens/claude-idle.txt"),
+        )
+        .unwrap();
         let owner = std::process::id();
         std::fs::write(root.join("adapters/fake.conf"),
-            format!("self = true\nspawn = true\nring = while [ ! -e {gate_path} ]; do [ -d {root_path} ] && kill -0 {owner} 2>/dev/null || exit 0; sleep 0.01; done; printf rung > {ring_path}\nlist = printf pane\nclose = true\ncapture = true\nscreen = printf '{{\"result\":{{\"agent\":{{\"agent_status\":\"idle\"}}}}}}'\n")
+            format!("self = true\nspawn = true\nring = while [ ! -e {gate_path} ]; do [ -d {root_path} ] && kill -0 {owner} 2>/dev/null || exit 0; sleep 0.01; done; printf rung > {ring_path}\nlist = printf pane\nclose = true\ncapture = true\nscreen = cat {root_path}/idle\n")
         ).unwrap();
         let mut connection = swarm::store::open(&root.join("swarm.db")).unwrap();
         let session =
@@ -35,6 +40,7 @@ mod cases {
         swarm::store::add_agent(&connection, &session, ORCHESTRATOR, "chair").unwrap();
         swarm::store::add_agent(&connection, &session, CODER, "code").unwrap();
         swarm::store::set_pane(&connection, &session, CODER, "pane").unwrap();
+        swarm::store::set_provider(&connection, &session, CODER, "claude").unwrap();
         swarm::store::send_message(
             &mut connection,
             &root,

@@ -49,7 +49,7 @@ fn read_screen_inner(
     let rows = || captured.get_or_init(|| adapter.capture_within(&[("pane", pane)], SCREEN_READ));
     let capture = || rows().clone();
     let output = adapter.screen(&[("pane", pane)], SCREEN_READ)?;
-    let seen = swarm::screen::read_pane(provider, &output, capture);
+    let seen = swarm::screen::read_pane(provider, &output);
     let prompt = owner_prompt(provider, state, &output, capture, log);
     let read = prompt.as_ref().is_some_and(|prompt| !prompt.screen);
     let (state, detail) = match seen {
@@ -68,14 +68,7 @@ fn read_screen_inner(
         if !read_limit || prompt.is_some() || state == swarm::screen::ScreenState::Blocked {
             return None;
         }
-        let screen = match swarm::screen::herdr_state(&output) {
-            Some(swarm::screen::ScreenState::Idle) if matches!(provider, "claude" | "codex") => {
-                rows().as_deref()?
-            }
-            Some(_) => return None,
-            None => &output,
-        };
-        swarm::screen::usage_limit(provider, screen)
+        swarm::screen::usage_limit(provider, &output)
     });
     Some(((state, detail, prompt, queue), usage_limit))
 }
@@ -93,22 +86,9 @@ pub(crate) fn owner_prompt(
     let choices =
         swarm::screen::agent_prompt(provider, screen, &capture, log.map(std::path::Path::new));
     choices.or_else(|| {
-        if let Some(status) = swarm::screen::herdr_state(screen) {
-            let blocked = status == swarm::screen::ScreenState::Blocked
-                || (status == swarm::screen::ScreenState::Idle && state == Some("blocked"));
-            if !blocked {
-                return None;
-            }
-
-            let rows = capture()?;
-            return swarm::screen::waits_on_owner(provider, Some("blocked"), &rows)
-                .then(|| swarm::screen::screen_prompt(&rows))
-                .flatten();
-        }
-
         // The screen can show a wait before any hook reports it, such as a folder trust
         // question at launch.
-        let state = match swarm::screen::read_pane(provider, screen, &capture) {
+        let state = match swarm::screen::read_pane(provider, screen) {
             Some((swarm::screen::ScreenState::Blocked, _)) => Some("blocked"),
             _ => state,
         };
@@ -117,24 +97,4 @@ pub(crate) fn owner_prompt(
             .flatten()
             .and_then(|rows| swarm::screen::screen_prompt(&rows))
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn audit_regression_herdr_blocked_status_shows_a_live_card() {
-        let blocked = r#"{"result":{"agent":{"agent_status":"blocked"}}}"#;
-        let idle = r#"{"result":{"agent":{"agent_status":"idle"}}}"#;
-        let dialog = || Some("Allow access to this folder?".to_string());
-        let card = owner_prompt(Some("claude"), None, blocked, dialog, None).unwrap();
-        assert!(card.screen);
-        assert!(
-            owner_prompt(Some("claude"), Some("blocked"), idle, dialog, None)
-                .unwrap()
-                .screen
-        );
-        assert!(owner_prompt(Some("claude"), Some("done"), idle, dialog, None).is_none());
-    }
 }

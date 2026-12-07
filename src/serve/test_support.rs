@@ -31,7 +31,6 @@ pub(super) fn client(keys: &[(&str, u64)]) -> Client {
     Client {
         queue: VecDeque::new(),
         waker: None,
-        row_keys: HashSet::new(),
         keys: keys
             .iter()
             .map(|(key, from)| (key.to_string(), *from))

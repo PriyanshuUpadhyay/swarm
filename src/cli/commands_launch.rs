@@ -16,11 +16,8 @@ pub(crate) fn commands_launch(
         if !swarm::bus::valid_agent_id(agent_id) {
             return Err(format!("swarm: bad agent id {agent_id}").into());
         }
-        let herdr_agent_pane = env::var("HERDR_AGENT_PANE").ok();
-        if let Some(reason) = swarm::bus::launch_refusal(
-            env::var("SWARM_AGENT_ID").ok().as_deref(),
-            herdr_agent_pane.as_deref(),
-        ) {
+        if let Some(reason) = swarm::bus::launch_refusal(env::var("SWARM_AGENT_ID").ok().as_deref())
+        {
             return Err(reason.into());
         }
         // Fail before any trust write, so a stray launch outside a session changes nothing.

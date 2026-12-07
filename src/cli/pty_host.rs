@@ -1,7 +1,6 @@
-//! The chair's `swarm pty --host` keeps its child agents on PTYs it owns, with no tmux pane per
-//! child (ADR 0126). The tmux-swarm adapter sends a `pty:` pane's verbs to `swarm pty <verb>`, the
-//! client half here, which talks to the host over a Unix socket. A child dies with the
-//! host, and the owner accepted that.
+//! The headless `swarm pty host` holds the chair and its child agents (ADR 0131).
+//! The tmux-swarm adapter sends a `pty:` pane's verbs to `swarm pty <verb>`, which talks to the
+//! host over a Unix socket. The children end with the host.
 
 mod attach;
 mod client;
@@ -53,7 +52,7 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poison| poison.into_inner())
 }
 
-pub(crate) struct Host {
+struct Host {
     socket: std::path::PathBuf,
     /// The bound socket's device and inode. A host that started after this one stopped answering
     /// can own the file at this path, and this host must not remove that one.
@@ -89,9 +88,8 @@ pub(super) fn socket_dir() -> Result<std::path::PathBuf, Box<dyn std::error::Err
 }
 
 impl Host {
-    /// Binds the session's socket and serves it on a thread. The caller sets `SWARM_PTY_HOST` to
-    /// the returned host's socket in the chair's env.
-    pub(crate) fn start() -> Result<Host, Box<dyn std::error::Error>> {
+    /// Binds the session's socket and serves it on a thread.
+    fn start() -> Result<Host, Box<dyn std::error::Error>> {
         use std::os::unix::fs::MetadataExt;
         let session = std::env::var("SWARM_SESSION_ID")
             .map_err(|_| "SWARM_SESSION_ID is not set, so no session owns the children")?;
@@ -160,10 +158,6 @@ impl Host {
             bound: (meta.dev(), meta.ino()),
             children,
         })
-    }
-
-    pub(crate) fn socket(&self) -> &std::path::Path {
-        &self.socket
     }
 }
 

@@ -1,6 +1,7 @@
 import { CircleHelpIcon, LoaderCircleIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import type { App, Input } from "../core/app";
+import type { App } from "../core/app";
+import type { Input } from "../core/app-types";
 import type { Prompt } from "../core/composer";
 import { Kbd } from "../components/ui/kbd";
 import { cn } from "../lib/utils";

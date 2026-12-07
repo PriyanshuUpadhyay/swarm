@@ -6,7 +6,7 @@ import { useEffect, useState, useSyncExternalStore, type Dispatch, type ReactNod
 import type { App } from "../core/app";
 import { accountCli, accountColor, chooseModel, cliName, levelWord, limitText, modelLevels, type Run } from "../core/composer";
 import type { ModelInfo } from "../core/run-catalog";
-import type { Account, ProviderInfo } from "../core/settings";
+import type { Account, ProviderInfo } from "../core/settings-types";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { message } from "./lifecycle-shared";

@@ -3,7 +3,7 @@ import { CopyIcon } from "lucide-react";
 import { useEffect, useMemo, useRef } from "react";
 import { VList, type VListHandle } from "virtua";
 import type { DiffPreview, PatchInfo, TextPreview } from "../core/api";
-import type { FullText, Reader } from "../core/app";
+import type { FullText, Reader } from "../core/app-types";
 import { patchOf, textRows } from "../core/transcript";
 import { copyText } from "./copy";
 import { CutLine, plural } from "./cut-line";

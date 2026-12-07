@@ -20,16 +20,21 @@ pub(crate) fn all_agent_listings_kept(
 ) -> Result<std::collections::BTreeMap<String, AgentListOutput>, Box<dyn std::error::Error>> {
     let mut listings = std::collections::BTreeMap::new();
     let deadline = std::time::Instant::now() + budget;
-    let sessions: Vec<_> = swarm::store::sessions(connection)?
-        .into_iter()
-        .filter(|session| {
-            session.agents > 0
-                && session
-                    .adapter
-                    .as_deref()
-                    .is_some_and(|name| !name.trim().is_empty())
-        })
-        .collect();
+    let mut sessions = Vec::new();
+    for session in swarm::store::sessions(connection)? {
+        if let Some(name) = session
+            .adapter
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        {
+            if swarm::adapter::retired(name) {
+                listings.insert(session.id.clone(), ended_listing(connection, &session.id)?);
+            } else if session.agents > 0 {
+                sessions.push(session);
+            }
+        }
+    }
     fn adapter_of(session: &swarm::store::SessionRow) -> &str {
         session.adapter.as_deref().expect("filtered adapter").trim()
     }

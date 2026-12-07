@@ -48,13 +48,38 @@ pub struct Agent {
     pub tokens: Option<i64>,
 }
 
-pub fn has_live_usage_limit(agent: &serde_json::Value) -> bool {
-    agent["usage_limit"].is_object()
+impl Agent {
+    /// A stored agent before reading its pane. Retired adapters have no live panes.
+    pub fn from_store(row: crate::store::AgentRow, alive: Option<bool>) -> Self {
+        Self {
+            id: row.id,
+            role: row.role,
+            pane: row.pane,
+            provider: row.provider,
+            created_at: row.created_at,
+            alive,
+            state: row.state,
+            state_at_s: row.state_at,
+            state_source: row.state_source,
+            state_detail: row.state_detail,
+            state_kind: row.state_kind,
+            log: row.log,
+            prompt: None,
+            usage_limit: None,
+            queue: None,
+            profile: row.profile,
+            runner: row.runner,
+            model: row.model,
+            effort: row.effort,
+            account: row.account,
+            cost_usd: row.cost_usd,
+            tokens: row.tokens,
+        }
+    }
 }
 
-#[derive(Debug, Serialize)]
-pub struct AgentList {
-    pub agents: Vec<Agent>,
+pub fn has_live_usage_limit(agent: &serde_json::Value) -> bool {
+    agent["usage_limit"].is_object()
 }
 
 #[derive(Debug, Serialize)]

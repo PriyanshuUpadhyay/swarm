@@ -28,8 +28,6 @@ import { AppStream } from "./app-stream";
 import { AppActions } from "./app-actions";
 import { FlowFeed } from "./flow-feed";
 
-export { TAIL, LRU_SIZE, type FullText, type Banner, type Input, type Composer, type Find, type Pane, type Strip, type View, type Reader, type Ask, paneId, PROMPT_JUMP, SENT } from "./app-types";
-
 export class App {
   readonly navigation = new AppNavigation(this);
   readonly tabActions = new AppTabs(this);
@@ -123,10 +121,7 @@ export class App {
   /** The server refused the token. */
   unauthorized: () => void = () => {};
 
-  constructor(
-    readonly api: Api,
-    readonly liveAll = false,
-  ) {
+  constructor(readonly api: Api) {
     this.flow = new FlowFeed(api);
     this.view = this.panes.makeView();
     this.registry.add(...this.actions.commands(), ...this.settings.commands(), ...this.skills.commands());

@@ -1,5 +1,4 @@
-// `swarm pty --host` keeps a chair's children on PTYs it owns, and `swarm pty <verb>` drives them
-// (ADR 0126).
+// `swarm pty host` owns the PTYs and `swarm pty <verb>` drives them (ADR 0131).
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -8,45 +7,48 @@ use std::time::{Duration, Instant};
 struct Host {
     home: PathBuf,
     session: String,
-    chair: Child,
+    process: Child,
+    socket: PathBuf,
+    chair: String,
 }
 
 impl Host {
-    /// A host whose chair runs until `stop` exists. The home is long, as a branch build's is.
+    /// The home is long, as a branch build's is.
     fn start() -> Host {
+        use std::io::BufRead;
         let home = std::env::temp_dir().join(format!(
             "swarm-pty-host-test-with-a-long-name-{}",
             uuid::Uuid::now_v7().simple()
         ));
         std::fs::create_dir_all(&home).unwrap();
         let session = uuid::Uuid::now_v7().to_string();
-        let chair = Command::new(env!("CARGO_BIN_EXE_swarm"))
-            .args(["pty", "--host", "--", "sh", "-c"])
-            .arg(format!(
-                "echo \"$SWARM_PTY_HOST\" > {0}/host; while [ ! -e {0}/stop ]; do sleep 0.1; done",
-                home.display()
-            ))
+        let process = Command::new(env!("CARGO_BIN_EXE_swarm"))
+            .args(["pty", "host"])
             .env("SWARM_HOME", &home)
             .env("SWARM_SESSION_ID", &session)
             .env("SHELL", "/bin/sh")
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        let host = Host {
+        let mut host = Host {
             home,
             session,
-            chair,
+            process,
+            socket: PathBuf::new(),
+            chair: String::new(),
         };
-        wait_for(
-            || read(&host.home.join("host")).ends_with('\n'),
-            "the chair's SWARM_PTY_HOST",
-        );
+        let mut line = String::new();
+        std::io::BufReader::new(host.process.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        host.socket = PathBuf::from(line.trim());
+        host.chair = host.out("spawn", &[("agent_id", "orchestrator")]);
         host
     }
 
-    fn socket(&self) -> PathBuf {
-        PathBuf::from(read(&self.home.join("host")).trim())
+    fn socket(&self) -> &Path {
+        &self.socket
     }
 
     /// `swarm pty <verb>` with the vars the adapter runtime exports.
@@ -56,7 +58,7 @@ impl Host {
             .args(["pty", verb])
             .env("SWARM_HOME", &self.home)
             .env("SWARM_SESSION_ID", &self.session)
-            .env("SWARM_PTY_HOST", self.socket())
+            .env("SWARM_PTY_HOST", &self.socket)
             .current_dir(&self.home);
         for (key, value) in vars {
             command.env(format!("SWARM_{}", key.to_uppercase()), value);
@@ -77,18 +79,18 @@ impl Host {
     }
 
     fn stop(&mut self) {
-        std::fs::write(self.home.join("stop"), "").unwrap();
+        self.out("close", &[("pane", &self.chair)]);
         wait_for(
-            || self.chair.try_wait().unwrap().is_some(),
-            "the chair to exit",
+            || self.process.try_wait().unwrap().is_some(),
+            "the host to exit",
         );
     }
 }
 
 impl Drop for Host {
     fn drop(&mut self) {
-        let _ = self.chair.kill();
-        let _ = self.chair.wait();
+        let _ = self.process.kill();
+        let _ = self.process.wait();
         let _ = std::fs::remove_dir_all(&self.home);
     }
 }
@@ -178,7 +180,7 @@ fn children_and_their_jobs_stop_when_the_chair_exits() {
     let pids: Vec<&str> = pids.split_whitespace().collect();
     assert!(pids.iter().all(|pid| alive(pid)));
     host.stop();
-    assert!(!host.socket().exists());
+    assert!(!host.socket.exists());
     wait_for(
         || pids.iter().all(|pid| !alive(pid)),
         "the child to hang up",
@@ -195,37 +197,29 @@ fn children_stop_when_the_host_is_killed() {
     wait_for(|| read(&pids).ends_with('\n'), "the child's pid");
     let pid = read(&pids).trim().to_string();
     // SIGKILL runs no cleanup; the kernel hangs the child up when the master closes.
-    let shim = host.chair.id().to_string();
-    Command::new("kill").args(["-9", &shim]).status().unwrap();
+    let pid_of_host = host.process.id().to_string();
+    Command::new("kill")
+        .args(["-9", &pid_of_host])
+        .status()
+        .unwrap();
     wait_for(|| !alive(&pid), "the child to hang up");
 }
 
 #[test]
 fn a_second_chair_of_the_session_leaves_the_live_host_alone() {
-    let mut host = Host::start();
+    let host = Host::start();
     let pane = host.spawn();
     let second = Command::new(env!("CARGO_BIN_EXE_swarm"))
-        .args([
-            "pty",
-            "--host",
-            "--",
-            "sh",
-            "-c",
-            "printf %s \"$SWARM_PTY_HOST\"",
-        ])
+        .args(["pty", "host"])
         .env("SWARM_HOME", &host.home)
         .env("SWARM_SESSION_ID", &host.session)
-        .env("SWARM_PTY_HOST", host.socket())
         .stdin(Stdio::null())
         .output()
         .unwrap();
-    assert!(second.status.success(), "{second:?}");
-    // It runs with no host, and drops the inherited one, so its children would open tmux panes.
-    assert_eq!(String::from_utf8_lossy(&second.stdout), "");
+    assert!(!second.status.success(), "{second:?}");
     assert!(String::from_utf8_lossy(&second.stderr).contains("already serves this session"));
     // The first chair's child is still reachable, after the second chair has exited.
     host.out("screen", &[("pane", &pane)]);
-    host.stop();
 }
 
 #[test]

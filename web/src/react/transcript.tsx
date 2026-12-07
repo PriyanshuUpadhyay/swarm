@@ -2,7 +2,8 @@ import { ArrowDownIcon, ChevronDownIcon, ChevronUpIcon, MessageSquareDashedIcon,
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Virtualizer, type VirtualizerHandle } from "virtua";
 import type { Row } from "../core/api";
-import { PROMPT_JUMP, SENT, type App, type Pane, type Reader } from "../core/app";
+import { PROMPT_JUMP, SENT, type Pane, type Reader } from "../core/app-types";
+import { type App } from "../core/app";
 import { canBranch } from "../core/composer";
 import { promptIndex, type Line } from "../core/transcript";
 import { ContextMenu, ContextMenuTrigger } from "../components/ui/context-menu";

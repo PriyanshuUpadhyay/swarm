@@ -16,7 +16,7 @@ pub(crate) use filesystem::{
     json_object, json_text, read_json_object, read_optional, read_text, refuse_read_only,
     remove_file, retried, write_text,
 };
-use links::{LinkLeaf, link_leaf, link_removal, validate_link, write_link};
+use links::{LinkLeaf, link_leaf, link_removal, remove_link, validate_link};
 use output::link_text;
 pub use output::{conflicts_text, diff, plan_json, plan_text};
 pub use prune::prune_stale_trust;
@@ -63,7 +63,7 @@ pub struct FilePlan {
 
 /// A link leaf's exact state. Other leaf types are conflicts, not absent links.
 #[derive(Clone, Debug, Eq)]
-pub enum LinkState {
+enum LinkState {
     Absent,
     Link(std::path::PathBuf),
 }
@@ -81,11 +81,11 @@ impl PartialEq for LinkState {
 /// A conflicted leaf stays in conflicts; no operation uses its before/after states.
 #[derive(Clone, Debug)]
 pub struct LinkPlan {
-    pub path: std::path::PathBuf,
-    pub before: LinkState,
-    pub after: LinkState,
-    pub conflicts: Vec<Conflict>,
-    pub edits: Vec<Edit>,
+    path: std::path::PathBuf,
+    before: LinkState,
+    after: LinkState,
+    conflicts: Vec<Conflict>,
+    edits: Vec<Edit>,
 }
 
 /// Text writers keep FilePlan; the shared write boundary accepts either kind.
@@ -98,12 +98,6 @@ pub enum Plan {
 impl From<FilePlan> for Plan {
     fn from(plan: FilePlan) -> Self {
         Self::File(plan)
-    }
-}
-
-impl From<LinkPlan> for Plan {
-    fn from(plan: LinkPlan) -> Self {
-        Self::Link(plan)
     }
 }
 
@@ -181,8 +175,6 @@ pub enum Writer {
     HooksGuard,
     #[serde(rename = "launch.trust")]
     LaunchTrust,
-    #[serde(rename = "herdr")]
-    Herdr,
     #[serde(rename = "skills")]
     Skills,
     /// Old import records remain readable by managed list and revert.
@@ -312,51 +304,6 @@ mod tests {
     use super::removal::removal;
     use super::*;
 
-    struct LinkFixture {
-        root: std::path::PathBuf,
-        link: std::path::PathBuf,
-        target: std::path::PathBuf,
-        store: rusqlite::Connection,
-    }
-
-    impl LinkFixture {
-        fn new(role: &str) -> Self {
-            let root =
-                std::env::temp_dir().join(format!("swarm-link-{role}-{}", std::process::id()));
-            std::fs::create_dir_all(root.join("home/skills")).unwrap();
-            std::fs::create_dir_all(root.join("swarm/default-skill")).unwrap();
-            let store = crate::store::open(&root.join("swarm/managed.db")).unwrap();
-            Self {
-                link: root.join("home/skills/skill-link"),
-                target: root.join("swarm/default-skill"),
-                root,
-                store,
-            }
-        }
-        fn plan(&self) -> Plan {
-            LinkPlan::create(&self.store, self.link.clone(), self.target.clone())
-                .unwrap()
-                .into()
-        }
-        fn edit(&self) -> Edit {
-            Edit::new(
-                Writer::Skills,
-                &self.link,
-                Kind::Symlink,
-                &[],
-                self.target.to_str().unwrap().into(),
-            )
-        }
-    }
-
-    impl Drop for LinkFixture {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.root);
-        }
-    }
-
-    include!("managed/tests/link_ownership.rs");
-    include!("managed/tests/link_failures.rs");
     include!("managed/tests/link_identity.rs");
     include!("managed/tests/text.rs");
 }

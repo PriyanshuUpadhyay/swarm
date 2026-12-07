@@ -5,14 +5,15 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import type { App } from "../core/app";
 import type { Load } from "../core/changes";
 import { recentWork, workspaceRow } from "../core/nav";
-import { hudCard, USAGE_PROVIDERS, type Usage } from "../core/settings";
+import { hudCard } from "../core/settings";
+import { USAGE_PROVIDERS, type Usage } from "../core/settings-types";
 import { Button } from "../components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "../components/ui/dialog";
 import { Input } from "../components/ui/input";
 import { StatusGlyph } from "./status";
 import { NoticesCard } from "./notices";
 import { ComposerPage } from "./composer-new";
-import { composerInPage } from "../core/new-chat";
+import { composerInPage } from "../core/new-chat-places";
 
 export function Home({ app }: { app: App }) {
   const view = useSyncExternalStore(app.subscribe, () => app.view);

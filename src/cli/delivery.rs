@@ -193,7 +193,6 @@ pub(crate) fn settle_rings(
         // and with neither only the deadline settles it.
         let (rows, screen) = match swarm::store::pane_of(connection, session_id, &agent)? {
             Some(pane) => {
-                refresh_host(connection, adapter, session_id, &agent, provider, &pane);
                 let vars = [("pane", pane.as_str())];
                 adapter
                     .capture_within(&vars, PANE_READ_TIMEOUT)

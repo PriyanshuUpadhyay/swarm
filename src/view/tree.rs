@@ -1,13 +1,29 @@
-mod ordering;
 mod projects;
-pub use ordering::{StatusCount, natural_cmp, order_workspaces, status_counts};
-pub use projects::build;
+pub use projects::{build, order_workspaces};
 
 use super::{choices::OwnerChoices, tabs::TabStrip};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct StatusCount {
+    pub status: AgentStatus,
+    pub count: usize,
+}
+/// Counts only live agents, so a closed chat shows no badge (ADR 0083).
+pub fn status_counts(statuses: impl IntoIterator<Item = AgentStatus>) -> Vec<StatusCount> {
+    let mut counts = BTreeMap::new();
+    for status in statuses.into_iter().filter(|s| *s != AgentStatus::Ended) {
+        *counts.entry(status).or_insert(0) += 1;
+    }
+    counts
+        .into_iter()
+        .rev()
+        .map(|(status, count)| StatusCount { status, count })
+        .collect()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -179,7 +195,6 @@ impl Workspace {
                 .filter(|c| c.state_order() == 0)
                 .map(|c| c.key.clone())
                 .collect(),
-            groups: Vec::new(),
         }
     }
     pub fn status(&self) -> Option<AgentStatus> {

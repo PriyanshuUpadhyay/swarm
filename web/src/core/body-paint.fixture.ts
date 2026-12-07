@@ -3,7 +3,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect } from "vitest";
 import type { Row } from "./api";
-import type { Reader } from "./app";
+import type { Reader } from "./app-types";
 import { displayOf, type Line } from "./transcript";
 import { LineView } from "../react/transcript-row";
 import { MarkdownView } from "../react/markdown-view";

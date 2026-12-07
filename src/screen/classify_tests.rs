@@ -85,61 +85,6 @@ mod tests {
     }
 
     #[test]
-    fn an_idle_herdr_status_still_reads_the_pane_for_a_codex_error_row() {
-        let idle = r#"{"result":{"agent":{"agent_status":"idle"}}}"#;
-        let working = r#"{"result":{"agent":{"agent_status":"working"}}}"#;
-        assert_eq!(
-            read_pane(Some("codex"), idle, || Some(
-                fixture!("codex-failed").to_string()
-            )),
-            Some((
-                ScreenState::Error,
-                Some(
-                    "stream disconnected before completion: rate limit reached for gpt-5.5-codex"
-                        .into()
-                )
-            ))
-        );
-        assert_eq!(
-            read_pane(Some("codex"), idle, || Some(
-                fixture!("codex-idle").to_string()
-            )),
-            Some((ScreenState::Idle, None))
-        );
-        // A failed or late text read proves nothing, so the pane is unknown, not idle, and a
-        // failure the screen stored stays with nothing written.
-        assert_eq!(read_pane(Some("codex"), idle, || None), None);
-        let unknown = read_pane(Some("codex"), idle, || None).map(|(state, _)| state);
-        assert_eq!(
-            resolve(
-                Some("codex"),
-                Some("error"),
-                Some(900),
-                Some("screen"),
-                unknown,
-                1_000
-            ),
-            (Some("error".into()), None)
-        );
-        // Only Codex has an error row to look for; other providers keep Herdr's idle.
-        let no_read = || -> Option<String> { panic!("no text read for claude") };
-        assert_eq!(
-            read_pane(Some("claude"), idle, no_read),
-            Some((ScreenState::Idle, None))
-        );
-        let never = || -> Option<String> { panic!("a working pane needs no text read") };
-        assert_eq!(
-            read_pane(Some("codex"), working, never),
-            Some((ScreenState::Working, None))
-        );
-        // A text screen verb is classified as before.
-        assert_eq!(
-            read_pane(Some("codex"), fixture!("codex-failed"), || None).map(|(state, _)| state),
-            Some(ScreenState::Error)
-        );
-    }
-
-    #[test]
     fn a_numbered_draft_on_the_input_line_is_the_idle_prompt() {
         // Build the draft from the fixture's own input line, which has U+00A0 after the ❯.
         let fixture = fixture!("claude-idle");
@@ -187,19 +132,5 @@ mod tests {
     fn reads_only_the_bottom_rows() {
         let old_prompt = format!("{}{}", fixture!("claude-waiting"), "text\n".repeat(ROWS));
         assert_eq!(screen_state("claude", &old_prompt), None);
-    }
-
-    #[test]
-    fn maps_herdr_agent_status() {
-        let status = |value: &str| {
-            herdr_state(&format!(
-                r#"{{"result":{{"agent":{{"agent_status":"{value}"}}}}}}"#
-            ))
-        };
-        assert_eq!(status("idle"), Some(ScreenState::Idle));
-        assert_eq!(status("working"), Some(ScreenState::Working));
-        assert_eq!(status("blocked"), Some(ScreenState::Blocked));
-        assert_eq!(status("unknown"), None);
-        assert_eq!(herdr_state("not json"), None);
     }
 }

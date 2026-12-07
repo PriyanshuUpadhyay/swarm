@@ -5,6 +5,7 @@ reversals supersede, never edit. Add one row, newest first, with each new record
 
 | #    | Title                                                                | Tier | Status     | Date       | Refs                    |
 |------|----------------------------------------------------------------------|------|------------|------------|-------------------------|
+| 0178 | Swarm keeps PTY and tmux as its pane hosts | 2 | accepted | 2026-12-07 | ↑0045 ↑0067 ↑0068 ↑0084 ↑0085 ↑0126 →0131 |
 | 0177 | Retire completed imports and the notice Focus check | 2 | accepted | 2026-12-07 | ↑0106 ↑0107 →0031 →0102 |
 | 0176 | Sidebar chats keep their start order | 2 | accepted | 2026-12-01 | ↑0166 →0164 |
 | 0175 | Align ends on a confirmed playback | 2 | accepted | 2026-11-30 | |

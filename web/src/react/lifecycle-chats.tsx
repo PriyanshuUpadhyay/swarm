@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { formatAge } from "../core/age";
 import type { App } from "../core/app";
-import type { ClosedChat, ImportableChat } from "../core/lifecycle";
+import type { ClosedChat, ImportableChat } from "../core/lifecycle-state";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { message, useLife, Frame, ErrorLine } from "./lifecycle-shared";
@@ -97,7 +97,7 @@ function ClosedBody({ app }: { app: App }) {
 function ImportDialog({ app }: { app: App }) {
   const open = useLife(app, "imports");
   return (
-    <Frame open={open} onClose={() => app.life.close("imports")} title="Import chats" description="Chats that a CLI started outside the app, in Herdr, tmux or another host. Import one to list it." testid="import-chats">
+    <Frame open={open} onClose={() => app.life.close("imports")} title="Import chats" description="Chats that started outside the app. Import one to list it." testid="import-chats">
       {open && <ImportBody app={app} />}
     </Frame>
   );

@@ -1,6 +1,6 @@
 # Swarm host reference
 
-This reference is active under the `[agent-host: herdr]` and `[agent-host: swarm-app]` host contracts.
+This reference is active under the `[agent-host: swarm-app]` host contract.
 
 Follow `skills/swarm-orchestrator/SKILL.md` from the kit root for the session, launch, inbox,
 rounds, liveness, and close commands. The kit root is three folders up from this reference's

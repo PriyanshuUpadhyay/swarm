@@ -22,6 +22,9 @@ pub(crate) fn commands_session(
     };
     if let Some((talk_mode, chair)) = session_new {
         let adapter = adapter_name();
+        if swarm::adapter::retired(&adapter) {
+            return Err(format!("swarm: adapter {adapter} is no longer supported").into());
+        }
         let session = swarm::store::create_session(
             connection,
             talk_mode,
@@ -36,13 +39,10 @@ pub(crate) fn commands_session(
             &session,
             chair.as_ref().map(|(p, id)| (p.as_str(), id.as_str())),
         )?;
-        // A chair in a Herdr, Superset, Rex, or tmux pane is registered here, so it needs no ids of
+        // A chair in a plain tmux pane is registered here, so it needs no ids of
         // its own. The app's `tmux-swarm` chair is launched as an agent instead. A child pane
         // already has an agent id, and registering it would take its pane from its own session.
-        if env::var_os("SWARM_AGENT_ID").is_none()
-            && matches!(adapter.as_str(), "herdr" | "superset" | "rex" | "tmux")
-            && own_pane().is_ok()
-        {
+        if env::var_os("SWARM_AGENT_ID").is_none() && adapter == "tmux" && own_pane().is_ok() {
             add_agent(
                 connection,
                 root,
@@ -157,6 +157,12 @@ pub(crate) fn commands_session(
         && json == "--json"
     {
         let session_id = session_id()?;
+        if swarm::store::adapter_of(connection, &session_id)?
+            .as_deref()
+            .is_some_and(swarm::adapter::retired)
+        {
+            return print_json(&ended_listing(connection, &session_id)?).map(Some);
+        }
         let adapter = swarm::adapter::load(root, &adapter_name())?;
         return print_json(&list_agents(connection, root, &session_id, &adapter)?).map(Some);
     }

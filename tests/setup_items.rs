@@ -81,9 +81,25 @@ impl Fixture {
         let link = self.home.join(".claude/skills").join(name);
         std::fs::create_dir_all(link.parent().unwrap()).unwrap();
         let store = swarm::store::open(&self.home.join(".swarm/swarm.db")).unwrap();
-        let plan = swarm::managed::LinkPlan::create(&store, link.clone(), target).unwrap();
-        swarm::managed::apply(&store, &[plan.into()]).unwrap();
-        assert!(link.is_symlink());
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let edit = swarm::managed::Edit::new(
+            swarm::managed::Writer::Skills,
+            &link,
+            swarm::managed::Kind::Symlink,
+            &[],
+            target.to_str().unwrap().into(),
+        );
+        store
+            .execute(
+                "INSERT INTO managed_edit (id, writer, file, kind, path, wrote, created, at_s, off)
+             VALUES (?1, 'skills', ?2, 'symlink', '[]', ?3, 0, 0, 0)",
+                rusqlite::params![
+                    edit.id(),
+                    edit.file.to_str().unwrap(),
+                    edit.wrote.to_string()
+                ],
+            )
+            .unwrap();
         link
     }
 }

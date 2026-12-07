@@ -116,7 +116,6 @@ struct Client {
     queue: VecDeque<Frame>,
     waker: Option<Waker>,
     keys: HashMap<String, u64>,
-    row_keys: HashSet<String>,
 }
 
 #[derive(Clone)]
@@ -217,26 +216,6 @@ impl Hub {
     }
 
     fn prune(&mut self) {
-        let rowless: Vec<_> = self
-            .followers
-            .keys()
-            .filter(|key| {
-                !self
-                    .streams
-                    .values()
-                    .any(|stream| stream.row_keys.contains(*key))
-            })
-            .cloned()
-            .collect();
-        for key in rowless {
-            if let Some(rows) = self
-                .followers
-                .get_mut(&key)
-                .and_then(|follower| follower.rows.take())
-            {
-                self.cache_rows(key, rows);
-            }
-        }
         self.retiring
             .retain(|_, done| !*done.borrow() && done.has_changed().is_ok());
         let unused: Vec<_> = self
@@ -383,9 +362,6 @@ pub use ui::{open_chat, ui, ui_state};
 
 #[cfg(test)]
 mod test_support;
-
-#[cfg(test)]
-mod test_metrics;
 
 #[cfg(test)]
 mod tests {

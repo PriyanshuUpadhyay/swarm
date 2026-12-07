@@ -1,4 +1,4 @@
-// A chair under `swarm pty --host` launches, drives, and closes a seat with no tmux (ADR 0126).
+// A headless PTY chair launches, drives, and closes a seat with no tmux (ADR 0131).
 
 use super::*;
 use std::time::{Duration, Instant};
@@ -33,8 +33,7 @@ fn a_chair_under_a_host_launches_drives_and_closes_a_pty_seat() {
         .to_string();
     let mut chair = Command::new(env!("CARGO_BIN_EXE_swarm"));
     chair
-        .args(["pty", "--host", "--", "sh", "-c"])
-        .arg("echo \"$SWARM_PTY_HOST\" > host; while [ ! -e stop ]; do sleep 0.1; done")
+        .args(["pty", "host"])
         .env_clear()
         .env("HOME", &home)
         .env("SWARM_HOME", &home)
@@ -45,7 +44,7 @@ fn a_chair_under_a_host_launches_drives_and_closes_a_pty_seat() {
         .env("SWARM_SESSION_ID", &session)
         .current_dir(&home)
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null());
+        .stdout(std::process::Stdio::piped());
     // A failed assert must not leave the chair holding the test's stderr open.
     struct Kill(std::process::Child);
     impl Drop for Kill {
@@ -55,21 +54,30 @@ fn a_chair_under_a_host_launches_drives_and_closes_a_pty_seat() {
         }
     }
     let mut chair = Kill(chair.stderr(std::process::Stdio::null()).spawn().unwrap());
-    let host = home.join("host");
-    wait_for(
-        || std::fs::read_to_string(&host).is_ok_and(|text| text.ends_with('\n')),
-        "the host",
-    );
-    let socket = std::fs::read_to_string(&host).unwrap().trim().to_string();
+    use std::io::BufRead;
+    let mut socket = String::new();
+    std::io::BufReader::new(chair.0.stdout.take().unwrap())
+        .read_line(&mut socket)
+        .unwrap();
     let env = [
         ("SWARM_ADAPTER", "tmux-swarm"),
         ("SWARM_SESSION_ID", session.as_str()),
         ("SWARM_AGENT_ID", "orchestrator"),
-        ("SWARM_PTY_HOST", socket.as_str()),
+        ("SWARM_PTY_HOST", socket.trim()),
+    ];
+    let pane = swarm(&home, &env, &["pty", "spawn"]);
+    assert!(pane.status.success(), "{}", stderr(&pane));
+    let chair_pane = String::from_utf8(pane.stdout).unwrap();
+    let env = [
+        env[0],
+        env[1],
+        env[2],
+        env[3],
+        ("SWARM_PTY_PANE", chair_pane.trim()),
     ];
     let add = swarm(
         &home,
-        &[("TMUX_PANE", "%9999"), env[0], env[1], env[2]],
+        &env,
         &["agent", "add", "orchestrator", "orchestrator"],
     );
     assert!(add.status.success(), "{}", stderr(&add));
@@ -148,7 +156,8 @@ fn a_chair_under_a_host_launches_drives_and_closes_a_pty_seat() {
     wait_for(|| screen().contains("swarm: new message"), "the ring");
     assert!(!stderr(&sent).contains("unconfirmed"), "{}", stderr(&sent));
     for args in [&["interrupt", "seat"][..], &["key", "seat", "Up"]] {
-        let output = swarm(&home, &env, args);
+        // Key input comes from the owner, outside an agent pane.
+        let output = swarm(&home, &env[..4], args);
         assert!(output.status.success(), "{args:?}: {}", stderr(&output));
     }
 
@@ -156,52 +165,17 @@ fn a_chair_under_a_host_launches_drives_and_closes_a_pty_seat() {
     assert!(close.status.success(), "{}", stderr(&close));
     assert_eq!(seat("pane"), serde_json::Value::Null);
     assert!(screen().is_empty());
-    std::fs::write(home.join("stop"), "").unwrap();
+    let close = swarm(
+        &home,
+        &[("SWARM_PANE", chair_pane.trim())],
+        &["pty", "close"],
+    );
+    assert!(close.status.success(), "{}", stderr(&close));
     wait_for(
         || chair.0.try_wait().unwrap().is_some(),
         "the chair to stop",
     );
     let _ = std::fs::remove_dir_all(&home);
-}
-
-#[test]
-fn swarm_child_host_wraps_the_chair_in_a_host_whatever_its_provider() {
-    let home = scratch("pty-host-chair");
-    tool(&home, "codex", "true");
-    std::fs::create_dir_all(home.join(".swarm/adapters")).unwrap();
-    std::fs::write(
-        home.join(".swarm/adapters/tmux-swarm.conf"),
-        "self = printf chair\nspawn = : \"$SWARM_FEED\"; printf pane\nring = true\nlist = true\nclose = true\ncapture = true\n",
-    )
-    .unwrap();
-    let cwd = home.join("repo");
-    std::fs::create_dir_all(&cwd).unwrap();
-    let cwd = cwd.to_string_lossy().into_owned();
-    for host in [false, true] {
-        let app = [("SWARM_ADAPTER", "tmux-swarm")];
-        let session = swarm(&home, &app, &["session", "new", "lane"]);
-        assert!(session.status.success(), "{}", stderr(&session));
-        let session = String::from_utf8(session.stdout)
-            .unwrap()
-            .trim()
-            .to_string();
-        let mut env = vec![
-            ("SWARM_ADAPTER", "tmux-swarm"),
-            ("SWARM_SESSION_ID", session.as_str()),
-        ];
-        if host {
-            env.push(("SWARM_CHILD_HOST", "pty"));
-        }
-        let args = ["launch", "orchestrator", "chat", "--provider", "codex"];
-        let output = swarm(&home, &env, &[&args[..], &["--cwd", &cwd]].concat());
-        assert!(output.status.success(), "{}", stderr(&output));
-        let script =
-            std::fs::read_to_string(home.join(format!(".swarm/runs/{session}/orchestrator.sh")))
-                .unwrap();
-        // Codex sends no reports, so without a host its chair runs bare.
-        assert_eq!(script.contains("'pty' '--host' '--'"), host, "{script}");
-        assert_eq!(script.contains("'pty'"), host, "{script}");
-    }
 }
 
 #[test]

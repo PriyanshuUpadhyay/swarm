@@ -6,7 +6,7 @@ import { useEffect, useRef, useSyncExternalStore } from "react";
 import type { App } from "../core/app";
 import { CARRY_OPTIONS, savedCarry } from "../core/composer";
 import type { Prefs } from "../core/nav";
-import { PAGES, type Page } from "../core/settings";
+import { PAGES, type Page } from "../core/settings-types";
 import { Button } from "../components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "../components/ui/dialog";
 import { chooseTheme, fontMono, fontSans, useTheme, type FontMono, type FontSans, type Theme } from "./appearance";

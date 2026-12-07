@@ -194,20 +194,18 @@ fn a_child_agent_cannot_revert_managed_changes() {
     let codex = home.join(".codex/config.toml");
     let set_up = std::fs::read_to_string(&codex).unwrap();
 
-    for (name, value) in [("SWARM_AGENT_ID", "coder"), ("HERDR_AGENT_PANE", "1")] {
-        let revert = Command::new(env!("CARGO_BIN_EXE_swarm"))
-            .env_clear()
-            .env("HOME", &home)
-            .env("SWARM_HOME", &home)
-            .env("PATH", "/usr/bin:/bin")
-            .env(name, value)
-            .current_dir(&home)
-            .args(["managed", "revert", "--all"])
-            .output()
-            .unwrap();
-        assert!(!revert.status.success(), "{revert:?}");
-        assert!(stderr(&revert).contains("child agent"), "{revert:?}");
-    }
+    let revert = Command::new(env!("CARGO_BIN_EXE_swarm"))
+        .env_clear()
+        .env("HOME", &home)
+        .env("SWARM_HOME", &home)
+        .env("PATH", "/usr/bin:/bin")
+        .env("SWARM_AGENT_ID", "coder")
+        .current_dir(&home)
+        .args(["managed", "revert", "--all"])
+        .output()
+        .unwrap();
+    assert!(!revert.status.success(), "{revert:?}");
+    assert!(stderr(&revert).contains("child agent"), "{revert:?}");
     assert_eq!(std::fs::read_to_string(&codex).unwrap(), set_up);
     std::fs::remove_dir_all(&home).unwrap();
 }

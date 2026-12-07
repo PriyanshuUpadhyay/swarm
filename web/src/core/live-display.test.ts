@@ -197,7 +197,7 @@ describe("S8c queue wire", () => {
         { images: [], mode: "follow-up", text: "plain note", id: "served-9", detail: "Kept label", display: null, body: "tree" },
         { images: [], mode: "steering", text: "without display", id: "served-11", detail: "Third label", display: bold, body: "future" },
       ];
-      const app = { chats: new Map(), composing: { chair: () => ({ queue: items }) }, inputs: new Map(), reading: {}, visible: [], liveAll: false };
+      const app = { chats: new Map(), composing: { chair: () => ({ queue: items }) }, inputs: new Map(), reading: {}, visible: [] };
       const reader = new AppReader(app as unknown as App);
       const chat = reader.newChat("s");
       const first = { rows: chat.queue, bodies: chat.queue.map(paintedBody) };

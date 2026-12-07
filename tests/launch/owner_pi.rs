@@ -4,27 +4,29 @@ use super::owner::{answer_session, listed_prompt};
 
 use super::*;
 
+fn report_wait(home: &Path, session: &str) {
+    let output = swarm_input(
+        home,
+        &[("SWARM_SESSION_ID", session), ("SWARM_AGENT_ID", "seat")],
+        &["status-feed"],
+        Some("\x1b]7501;state=blocked:kind=question:app=pi\x07"),
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
 #[test]
 fn the_owner_answers_a_pi_question_from_the_notice_inbox() {
     let home = scratch("pi-question");
     let session = answer_session(
         &home,
         "case \"$SWARM_KEY\" in Down) cp \"$HOME/moved\" \"$HOME/screen\";; Enter) \
-         cp \"$HOME/done\" \"$HOME/screen\"; printf 'state=done:at=%s\\n' \"$(date +%s)\" > \"$HOME/status\";; esac",
+         cp \"$HOME/done\" \"$HOME/screen\"; printf '\\033]7501;state=done:app=pi\\007' | SWARM_AGENT_ID=seat \"$SWARM_EXE\" status-feed;; esac",
     );
     let connection = swarm::store::open(&home.join(".swarm/swarm.db")).unwrap();
     swarm::store::set_provider(&connection, &session, "seat", "pi").unwrap();
     let screen = include_str!("../fixtures/screens/pi-question-select.txt");
     std::fs::write(home.join("screen"), screen).unwrap();
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-    std::fs::write(
-        home.join("status"),
-        format!("state=blocked:kind=question:at={now}\n"),
-    )
-    .unwrap();
+    report_wait(&home, &session);
     std::fs::write(
         home.join("moved"),
         screen.replace(" → Amber\n   Blue", "   Amber\n → Blue"),
@@ -71,7 +73,6 @@ fn the_owner_answers_a_pi_text_question_with_typed_text() {
     std::fs::write(&conf, fake).unwrap();
     let connection = swarm::store::open(&home.join(".swarm/swarm.db")).unwrap();
     swarm::store::set_provider(&connection, &session, "seat", "pi").unwrap();
-    std::fs::write(home.join("status"), "state=blocked:kind=question:at=100\n").unwrap();
     let screen = include_str!("../fixtures/screens/pi-question-input.txt");
     std::fs::write(home.join("screen"), screen).unwrap();
     let prompt = listed_prompt(&home, &session);
@@ -111,7 +112,7 @@ fn a_pi_plan_is_answered_from_the_card_with_its_whole_text() {
     let session = answer_session(&home, "true");
     let connection = swarm::store::open(&home.join(".swarm/swarm.db")).unwrap();
     swarm::store::set_provider(&connection, &session, "seat", "pi").unwrap();
-    std::fs::write(home.join("status"), "state=blocked:kind=question:at=100\n").unwrap();
+    report_wait(&home, &session);
     let screen = include_str!("../fixtures/screens/pi-question-plan.txt");
     std::fs::write(home.join("screen"), screen).unwrap();
     let app = chair(&session);
@@ -205,7 +206,7 @@ fn a_pi_question_taller_than_the_pane_is_answered_from_the_card() {
     let session = answer_session(&home, "true");
     let connection = swarm::store::open(&home.join(".swarm/swarm.db")).unwrap();
     swarm::store::set_provider(&connection, &session, "seat", "pi").unwrap();
-    std::fs::write(home.join("status"), "state=blocked:kind=question:at=100\n").unwrap();
+    report_wait(&home, &session);
     // The question's top and the dialog's upper rule are above the pane's first row.
     let screen = include_str!("../fixtures/screens/pi-question-select.txt");
     let clipped = &screen[screen.find("Pick a color.").unwrap() + "Pick a color.".len()..];

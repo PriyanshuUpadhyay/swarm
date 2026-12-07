@@ -20,6 +20,20 @@ pub(crate) struct AgentListOutput {
     pub(crate) attachable: bool,
 }
 
+pub(crate) fn ended_listing(
+    connection: &rusqlite::Connection,
+    session_id: &str,
+) -> Result<AgentListOutput, Box<dyn std::error::Error>> {
+    let agents = swarm::store::agents(connection, session_id)?
+        .into_iter()
+        .map(|row| swarm::bus::Agent::from_store(row, Some(false)))
+        .collect();
+    Ok(AgentListOutput {
+        agents,
+        attachable: false,
+    })
+}
+
 pub(crate) fn list_agents(
     connection: &mut rusqlite::Connection,
     root: &std::path::Path,
@@ -148,18 +162,17 @@ pub(crate) fn list_agents_from(
         })
         .collect();
     // The screen check (ADR 0021) reads each live pane once per listing, all at the same
-    // time, so six agents cost about one capture. A pi pane's host record is read beside it.
+    // time, so six agents cost about one capture.
     // A pane whose window printed nothing since its last read keeps that read for up to
     // SCREEN_REUSE_S, so the app's 1 s listing starts no process for an idle pane.
-    type HostRead = Option<(swarm::host::HookState, i64)>;
-    let screens: Vec<(Option<ListingScreen>, HostRead, bool)> = std::thread::scope(|scope| {
+    let screens: Vec<(Option<ListingScreen>, bool)> = std::thread::scope(|scope| {
         let reads: Vec<_> = rows
             .iter()
             .zip(&alive)
             .zip(&providers)
             .map(|((row, alive), provider)| {
                 let (Some(true), Some(pane)) = (alive, row.pane.as_deref()) else {
-                    return Err(Box::new((None, None, false)));
+                    return Err(Box::new((None, false)));
                 };
                 let provider = provider.as_deref();
                 let kept = listing
@@ -174,35 +187,30 @@ pub(crate) fn list_agents_from(
                             })
                     })
                     .map(|(_, read)| read.clone());
-                if kept.is_some() && provider != Some("pi") {
-                    return Err(Box::new((kept, None, false)));
+                if let Some(kept) = kept {
+                    return Err(Box::new((Some(kept), false)));
                 }
-                let seen_work = matches!(row.state.as_deref(), Some("working" | "blocked"));
                 Ok(scope.spawn(move || {
-                    let host = host_record_of(adapter, provider, pane, seen_work);
-                    let fresh = kept.is_none();
-                    let screen = kept.or_else(|| {
-                        read_listing_screen(
-                            adapter,
-                            pane,
-                            provider,
-                            row.log.as_deref(),
-                            row.state.as_deref(),
-                        )
-                    });
-                    (screen, host, fresh)
+                    let screen = read_listing_screen(
+                        adapter,
+                        pane,
+                        provider,
+                        row.log.as_deref(),
+                        row.state.as_deref(),
+                    );
+                    (screen, true)
                 }))
             })
             .collect();
         reads
             .into_iter()
             .map(|read| match read {
-                Ok(handle) => handle.join().unwrap_or((None, None, false)),
+                Ok(handle) => handle.join().unwrap_or((None, false)),
                 Err(done) => *done,
             })
             .collect()
     });
-    for ((row, provider), (screen, _, fresh)) in rows.iter().zip(&providers).zip(&screens) {
+    for ((row, provider), (screen, fresh)) in rows.iter().zip(&providers).zip(&screens) {
         if let (true, Some(pane), Some(screen)) = (*fresh, row.pane.as_deref(), screen) {
             cache.screens.insert(
                 screen_key(adapter, pane, provider.as_deref()),
@@ -214,7 +222,7 @@ pub(crate) fn list_agents_from(
     adapter.check_deadline()?;
     let mut chair_row_idle = false;
     let mut agents = Vec::new();
-    for (((mut row, alive), (screen, host, _)), provider) in
+    for (((mut row, alive), (screen, _)), provider) in
         rows.into_iter().zip(alive).zip(screens).zip(providers)
     {
         let (screen, detail, mut prompt, queue, usage_limit) = match screen {
@@ -223,27 +231,6 @@ pub(crate) fn list_agents_from(
             }
             None => (None, None, None, None, None),
         };
-        // A host record is stored with its own time when it differs from the row, so a record
-        // read again keeps the time its turn began.
-        if let Some((record, at)) = &host
-            && (
-                row.state.as_deref(),
-                row.state_kind.as_deref(),
-                row.state_source.as_deref(),
-                row.state_at,
-            ) != (Some(record.state), record.kind, Some("host"), Some(*at))
-        {
-            match store_state(connection, session_id, &row.id, record, "host", *at) {
-                Ok(_) => {
-                    row.state = Some(record.state.to_string());
-                    row.state_kind = record.kind.map(str::to_string);
-                    (row.state_at, row.state_source, row.state_detail) =
-                        (Some(*at), Some("host".into()), record.detail.clone());
-                }
-                Err(error) => eprintln!("swarm: host record not stored: {error}"),
-            }
-        }
-
         // The old warning may still be visible while a newer send or hook starts a turn.
         let usage_limit = usage_limit.filter(|_| {
             let sent = swarm::screen::held_by_send(row.sent_at, row.state_at, None, now);
@@ -255,8 +242,6 @@ pub(crate) fn list_agents_from(
         let (state, write) = if swarm::screen::held_by_send(row.sent_at, row.state_at, screen, now)
         {
             (Some("working".to_string()), None)
-        } else if let Some((record, _)) = &host {
-            (Some(record.state.to_string()), None)
         } else {
             swarm::screen::resolve(
                 provider.as_deref(),
@@ -383,7 +368,7 @@ pub(crate) fn list_agents_from(
     // The app runs no `swarm sweep`, so its listing also settles rings and reports lost messages
     // and stalls, after its state writes. The app kills the listing at 20 s, so none of its rings
     // waits for proof; the next pass settles them. A report rings the chair's stored pane, which a
-    // restarted tmux or Herdr server can give to another pane, and its Enter would answer a
+    // restarted tmux server can give to another pane, and its Enter would answer a
     // question on the chair's screen, so it waits for a listing that shows the chair's pane idle,
     // the same check as the re-ring above. Rings and settling take seconds, so the chair's screen
     // is read again right before the report.

@@ -4,7 +4,7 @@ import { ChevronDownIcon } from "lucide-react";
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import type { App } from "../core/app";
 import { accountCli, accountColor, canStopRun, cliName, outcomeText, runLabel, runTip, savedCarry, switchOutcome, type AgentInput, type Run } from "../core/composer";
-import { isSettled } from "../core/lifecycle";
+import { isSettled } from "../core/lifecycle-state";
 import { Button } from "../components/ui/button";
 import { CliMark } from "./cli-mark";
 import { ErrorLine } from "./lifecycle-shared";

@@ -19,14 +19,6 @@ pub(super) struct SendAction {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct KeyAction {
-    pub(super) session: String,
-    pub(super) agent: String,
-    pub(super) key: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct AnswerAction {
     pub(super) session: String,
     pub(super) agent: String,
@@ -86,7 +78,6 @@ pub(super) enum Action {
     Send(SendAction),
     PullBack(ActionTarget),
     Interrupt(ActionTarget),
-    Key(KeyAction),
     Answer(AnswerAction),
     Close(ActionTarget),
     Archive(SessionAction),
@@ -153,7 +144,6 @@ pub(super) async fn chat_action(
         "/api/chat/send" => "Send",
         "/api/chat/pull-back" => "PullBack",
         "/api/chat/interrupt" => "Interrupt",
-        "/api/chat/key" => "Key",
         "/api/chat/answer" => "Answer",
         "/api/agent/close" => "Close",
         "/api/sessions/archive" => "Archive",
@@ -197,7 +187,6 @@ impl Action {
             Self::Continue(body) => Some(&body.old_session),
             Self::Resume(body) => Some(&body.session),
             Self::Interrupt(body) | Self::Close(body) | Self::PullBack(body) => Some(&body.session),
-            Self::Key(body) => Some(&body.session),
             Self::Answer(body) => Some(&body.session),
             Self::New(_)
             | Self::Archive(_)

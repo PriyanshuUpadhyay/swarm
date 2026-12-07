@@ -132,7 +132,7 @@ pub(crate) fn answer(
                 .choices
                 .get(choice)
                 .ok_or(format!("swarm: the question has no choice {choice}"))?;
-            // The pane rows, not the `screen` verb, which on Herdr prints status JSON.
+            // The capture includes the rows above the visible screen.
             let screen = adapter
                 .capture_within(
                     &[("pane", pane.as_str())],

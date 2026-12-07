@@ -39,8 +39,7 @@ function start(argv: string[], cwd: string, provider: string, model: string, tas
     SWARM_PI_CHILD_MODEL: model,
   };
   for (const name of ["SWARM_SESSION_ID", "SWARM_AGENT_ID", "SWARM_PTY_HOST", "SWARM_PTY_PANE",
-    "SWARM_CHILD_HOST", "PI_SESSION_FILE", "PI_SESSION_ID", "TMUX_PANE", "HERDR_PANE_ID",
-    "SUPERSET_TERMINAL_ID", "REX_BLOCK"]) delete env[name];
+    "PI_SESSION_FILE", "PI_SESSION_ID", "TMUX_PANE"]) delete env[name];
   // detached creates a process group on Unix. Keep the handles and pipes owned by the pane.
   const proc = spawn("pi", argv, { cwd, env, detached: true, stdio: ["pipe", "pipe", "pipe"] });
   let ready = false, settled = false, reason = "", answer = "", modelError = "", stderr = "";
@@ -124,7 +123,7 @@ function selectedModel(model: string | undefined, ctx: ExtensionContext) {
 }
 
 export function registerSubagents(pi: ExtensionAPI) {
-  if (process.env.SWARM_AGENT_ID !== "orchestrator" || process.env.HERDR_AGENT_PANE === "1") return;
+  if (process.env.SWARM_AGENT_ID !== "orchestrator") return;
   const active = new Set<Child>();
   let closing = false;
   let cancelEpoch = 0;

@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { chair, session } from "./chat-fixtures";
 import { accountCli, accountColor, agentInput, chooseModel, cliName, levelWord, limitText, runLabel, runTip, savedCarry, switchOutcome, usageLabel, usageTitle } from "./composer";
-import type { Meter } from "./settings";
+import type { Meter } from "./settings-types";
 
 
 describe("run chip", () => {

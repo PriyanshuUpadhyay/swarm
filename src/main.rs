@@ -30,14 +30,7 @@ fn main() {
         && cmd == "pty"
         && dashes == "--"
     {
-        std::process::exit(pty(command, false));
-    }
-    if let [cmd, flag, dashes, command @ ..] = args.as_slice()
-        && cmd == "pty"
-        && flag == "--host"
-        && dashes == "--"
-    {
-        std::process::exit(pty(command, true));
+        std::process::exit(pty(command));
     }
     if let [cmd, verb] = args.as_slice()
         && cmd == "pty"

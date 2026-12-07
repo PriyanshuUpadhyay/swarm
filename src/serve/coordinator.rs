@@ -204,33 +204,9 @@ pub(super) fn stored_agents(
     connection: &rusqlite::Connection,
     session: &str,
 ) -> Result<Value, Box<dyn std::error::Error>> {
-    let rows = swarm::store::agents(connection, session)?;
-    let agents: Vec<_> = rows
+    let agents: Vec<_> = swarm::store::agents(connection, session)?
         .into_iter()
-        .map(|row| swarm::bus::Agent {
-            id: row.id,
-            role: row.role,
-            pane: row.pane,
-            provider: row.provider,
-            created_at: row.created_at,
-            alive: None,
-            state: row.state,
-            state_at_s: row.state_at,
-            state_source: row.state_source,
-            state_detail: row.state_detail,
-            state_kind: row.state_kind,
-            log: row.log,
-            prompt: None,
-            usage_limit: None,
-            queue: None,
-            profile: row.profile,
-            runner: row.runner,
-            model: row.model,
-            effort: row.effort,
-            account: row.account,
-            cost_usd: row.cost_usd,
-            tokens: row.tokens,
-        })
+        .map(|row| swarm::bus::Agent::from_store(row, None))
         .collect();
     Ok(serde_json::to_value(agents)?)
 }

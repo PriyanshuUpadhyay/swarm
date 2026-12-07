@@ -2,7 +2,7 @@
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon, CircleStopIcon, CopyIcon, FileCodeIcon, GitBranchIcon, MailIcon, PencilIcon, XIcon } from "lucide-react";
 import { useState } from "react";
 import type { Row, TextPreview } from "../core/api";
-import type { FullText, Reader } from "../core/app";
+import type { FullText, Reader } from "../core/app-types";
 import { duration, imagesOf, isCliJoin, LIVE_THOUGHT, paintBodyOf, UNMAPPED, wordAt, type Line } from "../core/transcript";
 import { fold, type FoldLevel } from "../core/fold-display";
 import { Kbd } from "../components/ui/kbd";

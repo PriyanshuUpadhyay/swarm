@@ -4,8 +4,8 @@
 import { LoaderCircleIcon } from "lucide-react";
 import { useEffect, useState, type KeyboardEvent } from "react";
 import type { App } from "../core/app";
-import type { Issue, NewOptions } from "../core/lifecycle";
-import type { Place, Target } from "../core/new-chat";
+import type { Issue, NewOptions } from "../core/lifecycle-state";
+import type { Place, Target } from "../core/new-chat-places";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { message, ErrorLine } from "./lifecycle-shared";

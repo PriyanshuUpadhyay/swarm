@@ -421,9 +421,8 @@ fn host_context_names_the_seat_and_its_stored_role() {
     let session = swarm::store::create_session(&connection, "lane", &home, None, None).unwrap();
     swarm::store::add_agent(&connection, &session, "rev-1", "review.check").unwrap();
     let seat = [
-        ("SWARM_ADAPTER", "rex"),
-        ("REX_BLOCK", "block:seat"),
-        ("TERM_PROGRAM", "rex"),
+        ("SWARM_ADAPTER", "tmux-swarm"),
+        ("SWARM_PTY_PANE", "pty:test:1"),
         ("SWARM_SESSION_ID", session.as_str()),
         ("SWARM_AGENT_ID", "rev-1"),
     ];
@@ -450,9 +449,8 @@ fn host_context_names_the_seat_and_its_stored_role() {
 fn host_context_makes_no_database_for_a_seat_role() {
     let home = scratch("host-context-no-db");
     let seat = [
-        ("SWARM_ADAPTER", "rex"),
-        ("REX_BLOCK", "block:seat"),
-        ("TERM_PROGRAM", "rex"),
+        ("SWARM_ADAPTER", "tmux-swarm"),
+        ("SWARM_PTY_PANE", "pty:test:1"),
         ("SWARM_SESSION_ID", "01a15391-109c-75b2-b09c-5eac0d553e25"),
         ("SWARM_AGENT_ID", "rev-1"),
     ];
@@ -479,9 +477,8 @@ fn host_context_makes_no_database_for_a_seat_role() {
 fn host_context_is_empty_for_a_claude_code_that_pi_runs() {
     let home = scratch("host-context-under-pi");
     let seat = [
-        ("SWARM_ADAPTER", "rex"),
-        ("REX_BLOCK", "block:seat"),
-        ("TERM_PROGRAM", "rex"),
+        ("SWARM_ADAPTER", "tmux-swarm"),
+        ("SWARM_PTY_PANE", "pty:test:1"),
         ("SWARM_SESSION_ID", "01a15391-109c-75b2-b09c-5eac0d553e25"),
         ("SWARM_AGENT_ID", "rev-1"),
     ];

@@ -3,7 +3,7 @@
 import { TriangleAlertIcon } from "lucide-react";
 import { useSyncExternalStore, type ComponentProps, type ReactNode } from "react";
 import type { App } from "../core/app";
-import type { LifeState } from "../core/lifecycle";
+import type { LifeState } from "../core/lifecycle-state";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../components/ui/dialog";
 
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));

@@ -178,7 +178,7 @@ export type RowPage = { page: Page; rows: Row[]; usage: unknown; remove?: string
 /** One `rows` stream frame. `usage` is there only when it changed; null clears it. */
 export type RowFrame = { key: string; upsert?: Row[]; remove?: string[]; end_offset: number; usage?: unknown; display?: Record<string, Display>; body?: Record<string, BodyMode> | null; patch?: Record<string, PatchInfo>; find?: Record<string, FindPart[]>; images?: Record<string, string[]> };
 
-export type SubscribeKey = { key: string; from: number; view: "rows" };
+export type SubscribeKey = { key: string; from: number };
 
 type Loc = Pick<Location, "hash" | "pathname" | "search">;
 type Hist = Pick<History, "replaceState" | "state">;

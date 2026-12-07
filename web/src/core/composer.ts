@@ -2,7 +2,7 @@
 // SwarmSessionInteraction, ChatUsage). Pure, so vitest covers them.
 
 import type { Agent, Display, Session, UsageLimit } from "./api";
-import type { Meter } from "./settings";
+import type { Meter } from "./settings-types";
 import type { Profile } from "./settings-types";
 
 /** `swarm agents --json` `prompt`: a question on the agent's screen (ADR 0029). */

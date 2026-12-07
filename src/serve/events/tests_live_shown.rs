@@ -63,7 +63,6 @@ async fn pi_turn() -> (Fixture, PathBuf, String) {
             keys: vec![SubscriptionKey {
                 key: key.clone(),
                 from,
-                view: Some("rows".into()),
             }],
         }),
     )
