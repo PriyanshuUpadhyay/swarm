@@ -144,15 +144,15 @@ fn escaped_control_tab_and_del_are_accepted_in_a_raw_destination() {
     assert_original_outcomes(vec![
         (
             "[x](https://e.test/a\\\u{1}b)",
-            vec![vec![link("https://e.test/a%5C%01b", "x")]],
+            vec![vec![link("https://e.test/a\\\u{1}b", "x")]],
         ),
         (
             "[x](https://e.test/a\\\tb)",
-            vec![vec![link("https://e.test/a%5C%09b", "x")]],
+            vec![vec![link("https://e.test/a\\\tb", "x")]],
         ),
         (
             "[x](https://e.test/a\\\u{7f}b)",
-            vec![vec![link("https://e.test/a%5C%7Fb", "x")]],
+            vec![vec![link("https://e.test/a\\\u{7f}b", "x")]],
         ),
     ]);
 }
@@ -182,13 +182,13 @@ fn definition_paren_depth_32_is_accepted_and_33_is_rejected() {
 }
 
 #[test]
-fn angle_autolink_admits_del_and_nul_with_the_normalized_href() {
+fn angle_autolink_admits_del_and_nul_with_the_decoded_href() {
     // The link text is not asserted: the nul test owns the U+FFFD text of a NUL. The span counts the
     // parsed text, in which each U+0000 (1 byte) is already U+FFFD (3 bytes).
     let mut failed = Vec::new();
     for (source, href) in [
-        ("<https://e.test/a\u{7f}b>", "https://e.test/a%7Fb"),
-        ("<https://e.test/a\0b>", "https://e.test/a%EF%BF%BDb"),
+        ("<https://e.test/a\u{7f}b>", "https://e.test/a\u{7f}b"),
+        ("<https://e.test/a\0b>", "https://e.test/a\u{fffd}b"),
     ] {
         let end = source.len() + 2 * source.matches('\0').count();
         let node = parse(source).expect("source parses");

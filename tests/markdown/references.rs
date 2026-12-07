@@ -80,7 +80,7 @@ fn references_link_as_in_the_original() {
     // ORIGINAL: an empty quote, then a link to the url with text `b`.
     let definition_in_quote = "> [b]: https://e.test/x\n\n[b]";
     // R7, 39 B: 5b2a612a206063605d5b625d0a0a5b625d3a203c68747470733a2f2f652e746573742f6120623e
-    // ORIGINAL: link to the url with the space encoded as `%20`; children emphasis `a`, text space, inline code `c`.
+    // The browser encodes the space in the destination.
     let inline_children_and_encoded_url = "[*a* `c`][b]\n\n[b]: <https://e.test/a b>";
     // R8, 22 B: 5b625d0a0a5b625d3a206a6176617363726970743a78
     // ORIGINAL: two paragraphs of text: `[b]` and `[b]: javascript:x`.
@@ -175,7 +175,7 @@ fn references_link_as_in_the_original() {
             (
                 "inline_children_and_encoded_url",
                 tree(vec![paragraph(vec![link(
-                    "https://e.test/a%20b",
+                    "https://e.test/a b",
                     None,
                     vec![emphasis(vec![text("a")]), text(" "), inline_code("c")]
                 )])])

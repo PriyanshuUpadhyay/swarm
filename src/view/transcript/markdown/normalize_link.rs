@@ -1,30 +1,11 @@
-//! Pinned MarkdownIt 15.0.2 normalizeLink and the application's HTTP(S) gate.
-//!
-//! The pure URL routines retain mdurl 2.1.0 and punycode.js 2.3.1 semantics.
-//! Their notices and source pins are in NOTICES.md.
+//! The application's HTTP(S) gate. The browser encodes admitted URLs.
 
-mod mdurl;
-mod punycode;
-
-/// Apply OLD preprocessing only to the private href copy.
-pub(crate) fn normalize(value: &str) -> String {
-    let value = value.replace('\0', "\u{fffd}");
-    let mut url = mdurl::parse(&value);
-    if !url.hostname.is_empty()
-        && matches!(url.protocol.as_str(), "" | "http:" | "https:" | "mailto:")
-    {
-        // The JS glue keeps the original host when toASCII throws.
-        if let Some(host) = punycode::to_ascii(&url.hostname) {
-            url.hostname = host;
-        }
-    }
-    url.auth = mdurl::encode(&url.auth);
-    url.hostname = mdurl::encode(&url.hostname);
-    url.pathname = mdurl::encode(&url.pathname);
-    url.search = mdurl::encode(&url.search);
-    url.hash = mdurl::encode(&url.hash);
-    mdurl::format(&url)
-}
+#![deny(
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants,
+    clippy::unwrap_used,
+    clippy::expect_used
+)]
 
 pub(crate) fn validate(value: &str) -> bool {
     let bytes = value.trim_matches(es_space).as_bytes();

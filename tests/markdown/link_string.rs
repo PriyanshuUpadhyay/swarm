@@ -155,7 +155,7 @@ fn case(source: String, expected: Vec<Block>) -> (String, Vec<Block>) {
 
 #[test]
 fn resource_destination() {
-    let url = "https://e.test/a%5C%0Ab";
+    let url = "https://e.test/a\\\nb";
     assert_original_outcomes(vec![
         // Backslash plus a physical line break stays in a raw destination: LF, CR and CRLF alike.
         case(
@@ -183,12 +183,12 @@ fn resource_destination() {
         // Control: a backslash followed by the letter n is not a line break.
         case(
             format!("[x]({ORIGIN}a\\nb)"),
-            paragraph_link("https://e.test/a%5Cnb", None, "x"),
+            paragraph_link("https://e.test/a\\nb", None, "x"),
         ),
         // An enclosed destination keeps the three spaces that follow the escaped line break (ORIGINAL root 08).
         case(
             format!("[a](<{ORIGIN}a\\\n   b>)"),
-            paragraph_link("https://e.test/a%5C%0A%20%20%20b", None, "a"),
+            paragraph_link("https://e.test/a\\\n   b", None, "a"),
         ),
     ]);
 }
@@ -218,7 +218,7 @@ fn failed_definition(source: &str) -> Result<(), String> {
 
 #[test]
 fn definition_boundary_and_completion() {
-    let url = "https://e.test/a%5C";
+    let url = "https://e.test/a\\\n";
     let mut failed: Vec<String> = Vec::new();
     let mut check = |ok: bool, what: String| {
         if !ok {
@@ -344,7 +344,7 @@ fn physical_vs_generated() {
         ),
         case(
             format!("[x]({ORIGIN}a&#10;b)"),
-            paragraph_link("https://e.test/a%0Ab", None, "x"),
+            paragraph_link("https://e.test/a\nb", None, "x"),
         ),
     ]);
     // Validate-only hook on a safe https URL: the long numeric title becomes one U+FFFD (no URL hook runs on a title).

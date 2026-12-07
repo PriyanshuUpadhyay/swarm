@@ -1,7 +1,4 @@
-//! Destination admission and href normalization, checked against the ORIGINAL `renderMarkdown`.
-//!
-//! The expected values were captured from the ORIGINAL entry twice and sealed before any
-//! baseline Rust ran. The seals and the raw captures are listed in the checker reports.
+//! Destination admission and decoded href values.
 //! `observe` reads the parsed tree only. For a reference link it reads the `url` of the matching
 //! `Definition` node that the parser produced. It never repairs a destination. It is valid only for
 //! the simple paragraph and top-level definition cases below, not for nested or general documents.
@@ -92,47 +89,47 @@ fn assert_original_outcomes(cases: Vec<(&str, Vec<Vec<Piece>>)>) {
         .collect();
     assert!(
         failed.is_empty(),
-        "{} case(s) differ from ORIGINAL:\n{}",
+        "{} case(s) differ from expected:\n{}",
         failed.len(),
         failed.join("\n")
     );
 }
 
 #[test]
-fn accepted_destinations_keep_the_original_normalized_href() {
+fn accepted_destinations_keep_the_decoded_href() {
     assert_original_outcomes(vec![
         (
             "[doc](https://example.com/caf\u{e9}/a%20b?q=x)",
-            vec![vec![link("https://example.com/caf%C3%A9/a%20b?q=x", "doc")]],
+            vec![vec![link("https://example.com/café/a%20b?q=x", "doc")]],
         ),
         // Enclosed resource destination `(<...>)`, not an unbracketed `<url>` autolink.
         (
             "[doc](<https://example.com/a b>)",
-            vec![vec![link("https://example.com/a%20b", "doc")]],
+            vec![vec![link("https://example.com/a b", "doc")]],
         ),
         (
             "[docs]: https://example.com/caf\u{e9}\n\n[see][docs] and [docs]",
             vec![vec![
-                link("https://example.com/caf%C3%A9", "see"),
+                link("https://example.com/café", "see"),
                 text(" and "),
-                link("https://example.com/caf%C3%A9", "docs"),
+                link("https://example.com/café", "docs"),
             ]],
         ),
         (
             "[doc](HTTP://Example.COM/x)",
             vec![vec![link("HTTP://Example.COM/x", "doc")]],
         ),
-        // Non-ASCII host: ORIGINAL converts it with the pinned punycode.js `toASCII`.
+        // The browser encodes the non-ASCII host.
         (
             "[doc](https://b\u{fc}cher.example/x)",
-            vec![vec![link("https://xn--bcher-kva.example/x", "doc")]],
+            vec![vec![link("https://bücher.example/x", "doc")]],
         ),
         // Unbracketed `<url>` autolink. The sample keeps the display text equal to the source
         // text, so the separate display-text behavior cannot cause a difference.
         (
             "<https://example.com/caf\u{e9}?q=x>",
             vec![vec![link(
-                "https://example.com/caf%C3%A9?q=x",
+                "https://example.com/café?q=x",
                 "https://example.com/caf\u{e9}?q=x",
             )]],
         ),

@@ -70,7 +70,7 @@ fn prelude(source: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-/// Parse CommonMark with tables, strikethrough and autolinks, raw HTML and images off, href hooks and NUL as U+FFFD.
+/// Parse CommonMark with tables, strikethrough and autolinks, raw HTML and images off, HTTP(S) links, and NUL as U+FFFD.
 ///
 /// # Errors
 ///
@@ -92,7 +92,6 @@ pub fn parse(source: &str) -> Result<markdown::mdast::Node, markdown::message::M
                 ..markdown::Constructs::default()
             },
             gfm_strikethrough_single_tilde: false,
-            normalize_link: Some(normalize_link::normalize),
             validate_link: Some(normalize_link::validate),
             ..markdown::ParseOptions::default()
         },
