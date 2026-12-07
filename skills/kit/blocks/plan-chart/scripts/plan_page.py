@@ -227,14 +227,14 @@ def dress(body):
     parts = re.split(r'(<h2 id="[^"]+">.*?</h2>)', body)
     for n in range(2, len(parts), 2):
         head, part = parts[n - 1], parts[n]
-        if 'id="questions-this-plan-answers"' in head:
+        if 'id="what-you-will-get"' in head:
             part = re.sub(r"<ol>(.*?)</ol>", lambda m: '<div class="answer">' + "".join(
                 f'<div class="card"><div class="k">Question {i}</div><div class="v">{q}</div></div>'
                 for i, q in enumerate(re.findall(r"<li>(.*?)</li>", m[1]), 1)) + "</div>", part, flags=re.S)
-        elif 'id="the-problem-in-one-example"' in head:
+        elif 'id="what-changes"' in head:
             part = part.replace("<p>", '<p class="callout">', 1)
-        elif 'id="building-blocks"' in head or 'id="steps"' in head:
-            kind = "block" if "building" in head else "step"
+        elif 'id="known-and-to-check"' in head or 'id="steps"' in head:
+            kind = "block" if "known" in head else "step"
             chunks = re.split(r"(?=<h3 )", part)
             part = chunks[0] + "".join(f'<section class="part {kind}">{c}</section>' for c in chunks[1:])
             part = re.sub(r"<p>Known \(([^)]*)\)\. ", r'<p><span class="tag known">Known</span><span class="src">\1</span> ', part)

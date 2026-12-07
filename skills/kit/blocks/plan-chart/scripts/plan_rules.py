@@ -128,7 +128,7 @@ def check_layout(text, rows, uses):
             seeds = re.search(r"^- Seed searches[^\n]*\n((?:  - .*\n)*)", found[name], re.M)
             if not seeds or seeds[1].count("  - ") < 2:
                 raise SystemExit(f'step {name} needs "- Seed searches:" with two or more "  - " lines in its brief')
-    part = text.split("\n## Building blocks\n", 1)[1].split("\n## ", 1)[0] if "\n## Building blocks\n" in text else ""
+    part = text.split("\n## Known and to check\n", 1)[1].split("\n## ", 1)[0] if "\n## Known and to check\n" in text else ""
     for block in re.split(r"^(?=### )", part, flags=re.M)[1:]:
         if block.startswith("### Block") and "\nSo in this plan:" not in block:
             raise SystemExit(f'building block "{block.splitlines()[0][4:]}" has no "So in this plan:" line')

@@ -145,7 +145,7 @@ def test_page_guards():
     import plan_rules
     assert "names no step" in refused(lambda: plan_rules.check_layout("## Steps\n\n### 1 · a\n\nStep: `09-x`\n", [], {}))
     assert "<td>a | b</td>" in plan_page.convert("| x | y |\n|---|---|\n| a \\| b | c |")
-    page = plan_page.dress('<h2 id="building-blocks">B</h2><h3>x</h3><p>To check in step 12, look.</p>')
+    page = plan_page.dress('<h2 id="known-and-to-check">B</h2><h3>x</h3><p>To check in step 12, look.</p>')
     assert "To check · step 12</span> look." in page, page
     # A blocks table row that names no kit block draws, so start_plan.py can give its own refusal.
     assert "loads `base-rules` in each step" in plan_page.skill_blocks([], {})  # counted apart, so the counts add up
