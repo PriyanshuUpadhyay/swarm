@@ -66,9 +66,13 @@ descriptor, the `admin` group's ID and the install path); `check` compares its o
   the group stop, so a run's lock waits 30 s, longer than both.
 - **Removal in two passes, with an owner fallback.** flow-wrap and flow-watchdog remove a run
   folder with the agent pass and then the owner pass (`agent_user::remove_run_folder`). When
-  sudo or the agent side refuses the sweep, as for a folder with no box marker or one made
-  before Phase 1c, which grants the agent user nothing, flow-watchdog stops the box as the owner
-  and removes the folder as the owner; it gives up only when an entry of the agent user is left.
+  sudo or the agent side does not take the sweep or the agent pass, the owner stands in only for
+  a folder with no box marker, or one whose work, home and tmp hold no entry of another user, as
+  in a folder made before Phase 1c: flow-watchdog stops the box as the owner and removes the
+  folder as the owner. Else the owner cannot see the agent user's processes, so the folder and
+  its box marker stay; flow-watchdog writes one line that names the cause and `agent-user.sh
+  check`, and tries again at each tick until sudo works. It gives up until a restart only when
+  a sweep or a removal ran and failed.
   `agent-user.sh remove` first lets the agent side empty each run folder that grants the agent
   user `search`, and stops before it deletes the rule or the user when one cannot be emptied.
 - **Tests run as one user.** The cargo feature `same-user-agent` runs the same agent side as the

@@ -173,10 +173,10 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Option<(PathBuf, Action)> 
 fn run(state: &Path, action: Action) -> io::Result<()> {
     match action {
         Action::Run(tick) => {
-            let mut given_up = HashSet::new();
+            let mut kept = Kept::default();
             let mut asks = ask::Memory::default();
             loop {
-                if let Err(error) = once(state, tick.as_secs(), &mut given_up, &mut asks) {
+                if let Err(error) = once(state, tick.as_secs(), &mut kept, &mut asks) {
                     eprintln!("flow-watchdog: {error}");
                 }
                 thread::sleep(tick);
@@ -186,7 +186,7 @@ fn run(state: &Path, action: Action) -> io::Result<()> {
         Action::Once => once(
             state,
             TICK_DEFAULT_SECS,
-            &mut HashSet::new(),
+            &mut Kept::default(),
             &mut ask::Memory::default(),
         ),
         Action::Stop => {
@@ -299,14 +299,9 @@ fn run_push_answer(state: &Path, run_id: &str, approve: bool) -> io::Result<()> 
 /// One tick. A failed scan writes no check, so the watchdog looks dead while it cannot settle
 /// runs. A failed sweep of the run folders still writes it, because the scan settled the runs;
 /// its error is returned after the check.
-fn once(
-    state: &Path,
-    tick_secs: u64,
-    given_up: &mut HashSet<String>,
-    asks: &mut ask::Memory,
-) -> io::Result<()> {
+fn once(state: &Path, tick_secs: u64, kept: &mut Kept, asks: &mut ask::Memory) -> io::Result<()> {
     scan(state)?;
-    let swept = sweep_homes(state, given_up);
+    let swept = sweep_homes(state, kept);
     runfile::write_watchdog_check(state, tick_secs)?;
     // Ask-first requests come after the run pass; an error here is one line and never stops
     // the run pass or the check.
@@ -323,8 +318,9 @@ fn once(
 /// the run's box that is still alive is stopped first. This covers a wrapper that died without
 /// its own cleanup, also before a restart of the Mac. A folder that it cannot remove it tries
 /// once and reports once, and it tries again only after a restart, so a stuck folder adds no
-/// line at each tick; the owner removes it by hand.
-fn sweep_homes(state: &Path, given_up: &mut HashSet<String>) -> io::Result<()> {
+/// line at each tick; the owner removes it by hand. A folder whose box sudo or the agent side
+/// did not stop is kept and tried at each tick, and reported once, until sudo works again.
+fn sweep_homes(state: &Path, kept: &mut Kept) -> io::Result<()> {
     let entries = match fs::read_dir(runfile::homes(state)) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         entries => entries?,
@@ -340,7 +336,7 @@ fn sweep_homes(state: &Path, given_up: &mut HashSet<String>) -> io::Result<()> {
             continue;
         };
 
-        if given_up.contains(run_id) {
+        if kept.given_up.contains(run_id) {
             continue;
         }
         let start = match runfile::start_lock(state, run_id, Instant::now() + START_TRY) {
@@ -360,25 +356,47 @@ fn sweep_homes(state: &Path, given_up: &mut HashSet<String>) -> io::Result<()> {
             agent_user::remove_run_folder(PROGRAM, &home)
         });
 
-        if let Err(error) = removed {
-            eprintln!(
-                "{PROGRAM}: could not remove the run folder of {run_id} ({}); no further try until \
-                 flow-watchdog restarts",
-                error.kind()
-            );
-            given_up.insert(run_id.to_owned());
+        match removed {
+            Ok(()) => {
+                kept.waiting.remove(run_id);
+            }
+            Err(error) if agent_user::not_taken(&error) => {
+                if kept.waiting.insert(run_id.to_owned()) {
+                    eprintln!(
+                        "{PROGRAM}: the run folder of {run_id} stays: {error}, and its box may \
+                         still hold processes of the agent user; run agent-user.sh check, and a \
+                         later sweep removes the folder once sudo works"
+                    );
+                }
+            }
+            Err(error) => {
+                eprintln!(
+                    "{PROGRAM}: could not remove the run folder of {run_id} ({}); no further try \
+                     until flow-watchdog restarts",
+                    error.kind()
+                );
+                kept.given_up.insert(run_id.to_owned());
+            }
         }
     }
     Ok(())
 }
 
-/// Stop what is left of a run folder's box before its removal. The agent side refuses a folder
-/// with no box marker, or one made before Phase 1c, which grants the agent user nothing, and
-/// sudo refuses when there is no agent user; then no box of the agent user ran there, so the
-/// owner's own box stop stands in. A sweep that failed keeps the folder.
+/// The run folders that sweep_homes keeps: the ones it gave up until a restart, and the ones it
+/// reported once and tries again at each tick.
+#[derive(Default)]
+struct Kept {
+    given_up: HashSet<String>,
+    waiting: HashSet<String>,
+}
+
+/// Stop what is left of a run folder's box before its removal. When sudo or the agent side does
+/// not take the sweep, the owner's own box stop stands in only for a folder that cannot hold a
+/// box of the agent user (agent_user::owner_may_stand_in); the owner cannot see that user's
+/// processes. Else the error keeps the folder and its box marker.
 fn sweep_folder(run_id: &str, home: &Path) -> io::Result<()> {
     match agent_user::sweep(home) {
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+        Err(error) if agent_user::not_taken(&error) && agent_user::owner_may_stand_in(home)? => {
             eprintln!("{PROGRAM}: {error} for {run_id}; the owner stops its box");
             group::stop_boxed(home)
         }

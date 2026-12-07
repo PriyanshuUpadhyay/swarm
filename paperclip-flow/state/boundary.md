@@ -99,7 +99,8 @@ owns the user, its sudoers rule, the folder rights, the stops through it, and it
   Paperclip reads any non-zero exit as a failure), so this cleanup runs. When flow-wrap dies
   without it (SIGKILL, a crash, a restart of the Mac), flow-watchdog removes `homes/<run_id>` of
   each run that has no active record and whose folder no live flow-wrap holds. A folder that it
-  cannot remove it reports once, and it tries again only after flow-watchdog restarts.
+  cannot remove it reports once, and it tries again only after flow-watchdog restarts; a folder
+  whose box sudo did not stop it keeps and tries at each tick (`state/agent-user.md`).
 - **Environment.** The child starts from an empty environment. From flow-wrap's own environment it
   gets only `PATH`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `TERM`, every `LC_*`, and the run's
   `PAPERCLIP_API_KEY`, `PAPERCLIP_RUN_ID`, `PAPERCLIP_AGENT_ID`, `PAPERCLIP_COMPANY_ID`,

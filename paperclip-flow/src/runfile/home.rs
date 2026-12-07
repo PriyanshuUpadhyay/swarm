@@ -3,13 +3,13 @@
 use crate::paperclip::path_id;
 use std::{
     ffi::{CStr, CString},
-    fs::{DirBuilder, File, OpenOptions},
+    fs::{self, DirBuilder, File, OpenOptions},
     io,
     os::{
         fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd},
         unix::{
             ffi::OsStrExt,
-            fs::{DirBuilderExt, OpenOptionsExt},
+            fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
         },
     },
     path::{Path, PathBuf},
@@ -43,6 +43,38 @@ pub fn agent_tmp(home: &Path) -> PathBuf {
 /// temp folder. The agent side empties them before the owner removes the run folder.
 pub fn agent_folders(home: &Path) -> [PathBuf; 3] {
     [home_copy(home), agent_home(home), agent_tmp(home)]
+}
+
+/// Whether an agent folder of the run folder holds an entry of another user than this process's,
+/// such as one that the agent user made. A folder that cannot be read counts as one: the agent
+/// user may have closed it. Nothing is followed through a link.
+pub fn holds_entry_of_others(home: &Path) -> io::Result<bool> {
+    // SAFETY: geteuid has no arguments and changes nothing.
+    let me = unsafe { libc::geteuid() };
+    let mut folders = Vec::from(agent_folders(home));
+
+    while let Some(folder) = folders.pop() {
+        let entries = match fs::read_dir(&folder) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return Ok(true),
+            entries => entries?,
+        };
+        for entry in entries {
+            let entry = entry?;
+            // DirEntry::metadata does not follow a link.
+            let meta = match entry.metadata() {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                meta => meta?,
+            };
+            if meta.uid() != me {
+                return Ok(true);
+            }
+            if meta.is_dir() {
+                folders.push(entry.path());
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// The run's box marker: an empty file in the run folder, outside every folder that the agent

@@ -221,17 +221,52 @@ pub fn remove(run: &Path) -> io::Result<()> {
 }
 
 /// Remove a run folder in two passes: the agent side empties what the agent user made, which the
-/// owner cannot, and then the owner removes the rest. A failed agent pass is reported and the
-/// owner pass still runs: a folder made before Phase 1c, or one with no box marker, holds no
-/// entry of the agent user, and the owner pass fails while one is left.
+/// owner cannot, and then the owner removes the rest. A failed agent pass is reported, and the
+/// owner pass runs only when the owner may stand in (`owner_may_stand_in`); else the folder and
+/// its box marker stay for a later try.
 pub fn remove_run_folder(program: &str, run: &Path) -> io::Result<()> {
     if let Err(error) = remove(run) {
         eprintln!(
             "{program}: the agent side could not empty the run folder {} ({error})",
             run.display()
         );
+        if !owner_may_stand_in(run)? {
+            return Err(error);
+        }
     }
     runfile::remove_home(run)
+}
+
+/// Whether the owner may stop the box and remove a run folder alone after the agent side did not
+/// take or finish a step: the folder has no box marker, or its agent folders hold no entry of
+/// another user, as in a folder made before Phase 1c. Else the box may hold processes of the
+/// agent user, which the owner can neither see nor stop, and the box marker must stay so that a
+/// later sweep finds them.
+pub fn owner_may_stand_in(run: &Path) -> io::Result<bool> {
+    match runfile::box_marker(run).symlink_metadata() {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(error),
+        Ok(_) => Ok(!runfile::holds_entry_of_others(run)?),
+    }
+}
+
+/// The error of an agent-side step that did not run: sudo refused it (no rule, no agent user, no
+/// installed flow-wrap) or was stopped by a signal, or the agent side refused its user or the run
+/// folder. A step that ran and failed is a plain error.
+#[derive(Debug)]
+struct NotTaken(String);
+
+impl std::fmt::Display for NotTaken {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NotTaken {}
+
+/// Whether an error of `sweep` or `remove` says that the agent side did not take the step.
+pub fn not_taken(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|inner| inner.is::<NotTaken>())
 }
 
 fn on_agent_side(op: RunOp, run: &Path, limit: Duration) -> io::Result<()> {
@@ -251,10 +286,9 @@ fn on_agent_side(op: RunOp, run: &Path, limit: Duration) -> io::Result<()> {
         Some(code) if code == i32::from(AGENT_OP_FAILED) => Err(io::Error::other(format!(
             "the agent side could not {name} the run folder"
         ))),
-        // sudo found no rule or user, or the agent side refused its user or the folder.
         _ => Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            format!("the agent side did not take the {name} ({status})"),
+            NotTaken(format!("the agent side did not take the {name} ({status})")),
         )),
     }
 }
