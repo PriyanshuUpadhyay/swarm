@@ -89,9 +89,9 @@ it("keeps dismissal after a reload and clears it when health changes", async () 
     const second = fakeApp(async () => health("ok")).notices;
     await second.load();
     expect(noticesCard(second.state)).toBeNull();
-    const changed = fakeApp(async () => health("ok"), async () => health("blocked")).notices;
+    const changed = fakeApp(async () => health("ok"), async () => health("allow", "allow")).notices;
     await changed.load();
-    expect(noticesCard(changed.state)).toEqual(health("blocked"));
+    expect(noticesCard(changed.state)).toEqual(health("allow", "allow"));
     expect(memory.has("swarm.notices.dismissed")).toBe(false);
   } finally {
     if (old) Object.defineProperty(globalThis, "localStorage", old);
