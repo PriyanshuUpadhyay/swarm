@@ -78,6 +78,7 @@ impl Host {
         self.out("spawn", &[("agent_id", "w1"), ("feed", &feed)])
     }
 
+    #[cfg(target_os = "macos")]
     fn stop(&mut self) {
         self.out("close", &[("pane", &self.chair)]);
         wait_for(
