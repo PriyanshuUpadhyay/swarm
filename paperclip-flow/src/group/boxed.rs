@@ -99,6 +99,7 @@ pub fn stop_boxed(run: &Path) -> io::Result<()> {
             .map(|pid| (pid, boxed(pid)))
             .filter(|(_, seen)| *seen != Seen::Out)
             .collect();
+
         if found.is_empty() {
             return Ok(());
         }

@@ -62,9 +62,6 @@ pub(super) fn stop_signalled() -> bool {
     STOP_SIGNAL.load(Ordering::Relaxed)
 }
 
-/// How long a step of the agent user has for its normal stop after a TERM.
-const TERM_GRACE: Duration = Duration::from_secs(5);
-
 /// Stop every process of the agent's box, also one that left the command's group (setsid), as
 /// the agent user: the owner cannot signal its processes.
 pub(super) fn stop_box(plan: &Publish) -> io::Result<()> {
@@ -73,15 +70,18 @@ pub(super) fn stop_box(plan: &Publish) -> io::Result<()> {
 
 /// Stop a step that runs as the agent user, such as the agent's command or the bundle step, and
 /// do not reap it. The step's leader is sudo, the owner's child, which relays a TERM to its
-/// command; after TERM_GRACE the agent side kills what is left of the run's box.
+/// command; after group::TERM_GRACE the agent side kills what is left of the run's box. The
+/// sweep runs also when the TERM or the wait fails, because it is what ends every boxed process.
 pub(super) fn stop_agent_step(child: &Child, run: &Path) -> io::Result<()> {
-    let pid = child.id() as i32;
-    if group::child_status(pid)?.is_none() {
-        // SAFETY: kill sends a signal to an integer PID; the unreaped child keeps its PID.
-        unsafe { libc::kill(pid, libc::SIGTERM) };
-        group::wait(pid, Instant::now() + TERM_GRACE)?;
-    }
-    agent_user::sweep(run)
+    let termed = group::term_child(child);
+    let swept = agent_user::sweep(run);
+    termed.and(swept)
+}
+
+/// Kill a step's leader if it still runs, and reap it.
+pub(super) fn reap(child: &mut Child) -> io::Result<ExitStatus> {
+    let _ = child.kill();
+    child.wait()
 }
 
 /// Stop the agent's command and, if it started, the push step's group, and reap both leaders.
@@ -94,14 +94,12 @@ pub(super) fn stop_and_reap(
     let command = stop_agent_step(&child, run);
     let publish = publisher.map(|mut publisher| {
         let stopped = group::stop(&publisher.child);
-        let _ = publisher.child.kill();
-        stopped.and(publisher.child.wait())
+        stopped.and(reap(&mut publisher.child))
     });
 
     command?;
     // sudo ends once its command has; a sudo that still runs has nothing left to relay.
-    let _ = child.kill();
-    Ok((child.wait()?, publish.transpose()?))
+    Ok((reap(&mut child)?, publish.transpose()?))
 }
 
 /// Why a run did not finish its steps: the cause, and the Needs-you kind when it is not the

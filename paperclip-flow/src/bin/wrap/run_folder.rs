@@ -11,12 +11,29 @@ use std::fs::File;
 pub(crate) struct RunFolder {
     path: PathBuf,
     _held: File,
+    /// Whether the agent user may pass through it, so its removal starts with the agent pass.
+    agent: bool,
 }
 
 impl RunFolder {
-    /// Make a new, empty folder, hold it, and let the agent user pass through it. An existing folder is another start's: it is not
-    /// taken, and it is not removed.
+    /// Make a new, empty folder, hold it, and let the agent user pass through it. An existing
+    /// folder is another start's: it is not taken, and it is not removed.
     pub(crate) fn make(path: &Path) -> Result<Self, Refusal> {
+        let folder = Self::make_held(path, true)?;
+
+        // The agent user passes through the run folder to its home, tmp and work, and may not
+        // change the run folder itself.
+        agent_user::grant(&folder.path, Rights::Search).map_err(grant_refused)?;
+        Ok(folder)
+    }
+
+    /// A folder of the owner's alone, such as the scratch folder of a push that the owner
+    /// approved: the agent user gets no right on it, and its removal has no agent pass.
+    pub(crate) fn make_owner(path: &Path) -> Result<Self, Refusal> {
+        Self::make_held(path, false)
+    }
+
+    fn make_held(path: &Path, agent: bool) -> Result<Self, Refusal> {
         let held = runfile::make_home(path).map_err(|error| {
             let cause = if error.kind() == io::ErrorKind::AlreadyExists {
                 "run folder exists already"
@@ -25,16 +42,14 @@ impl RunFolder {
             };
             (NO_BOUNDARY, cause)
         })?;
-        let path = fs::canonicalize(path).map_err(|_| (NO_BOUNDARY, "run folder is unavailable"));
-        let folder = Self {
-            path: path?,
+
+        let path =
+            fs::canonicalize(path).map_err(|_| (NO_BOUNDARY, "run folder is unavailable"))?;
+        Ok(Self {
+            path,
             _held: held,
-        };
-        // The agent user passes through the run folder to its home, tmp and work, and may not
-        // change the run folder itself.
-        agent_user::grant(&folder.path, Rights::Search)
-            .map_err(|_| (NO_BOUNDARY, AGENT_USER_MISSING))?;
-        Ok(folder)
+            agent,
+        })
     }
 
     pub(crate) fn path(&self) -> &Path {
@@ -43,17 +58,13 @@ impl RunFolder {
 }
 
 impl Drop for RunFolder {
-    /// Two passes: the agent side empties what the agent user made, which the owner cannot, and
-    /// then the owner removes the rest.
     fn drop(&mut self) {
-        if let Err(error) = agent_user::remove(&self.path) {
-            eprintln!(
-                "flow-wrap: the agent side could not empty the run folder {} ({})",
-                self.path.display(),
-                error.kind()
-            );
-        }
-        if let Err(error) = runfile::remove_home(&self.path) {
+        let removed = if self.agent {
+            agent_user::remove_run_folder("flow-wrap", &self.path)
+        } else {
+            runfile::remove_home(&self.path)
+        };
+        if let Err(error) = removed {
             eprintln!(
                 "flow-wrap: could not remove the run folder {} ({})",
                 self.path.display(),

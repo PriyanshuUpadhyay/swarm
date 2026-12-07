@@ -2,7 +2,8 @@
 
 use super::boundary::{self, Agent};
 use paperclip_flow::cli::{
-    AGENT, CHECK_AGENT_USER, COMMAND_START, PUSH_APPROVED, PUSH_REFUSED, STATE_DIR, TIME_LIMIT_SECS,
+    AGENT, CHECK_AGENT_USER, COMMAND_START, PRINT_AGENT_USER_FACTS, PUSH_APPROVED, PUSH_REFUSED,
+    STATE_DIR, TIME_LIMIT_SECS,
 };
 use std::{ffi::OsString, path::PathBuf};
 
@@ -14,15 +15,26 @@ pub(super) struct Args {
 }
 
 /// Every form: a run; the owner's answer to a push that a run held back, which flow-watchdog's
-/// approve-push and refuse-push run; and the read-back of the agent user.
+/// approve-push and refuse-push run; and the read-back and the facts of the agent user.
 pub(super) fn usage() -> String {
     let agents = boundary::AGENTS.map(Agent::name);
     format!(
         "usage: flow-wrap {STATE_DIR} DIR {TIME_LIMIT_SECS} N [{AGENT} {}] {COMMAND_START} CMD [ARGS...]
        flow-wrap <{PUSH_APPROVED} | {PUSH_REFUSED}> {STATE_DIR} DIR RUN_ID
-       flow-wrap {STATE_DIR} DIR {CHECK_AGENT_USER}",
+       flow-wrap {STATE_DIR} DIR {CHECK_AGENT_USER}
+       flow-wrap {PRINT_AGENT_USER_FACTS}",
         agents.join("|")
     )
+}
+
+/// The state folder of `--state-dir DIR --check-agent-user`.
+pub(super) fn check_agent_user(args: &[OsString]) -> Option<PathBuf> {
+    match args {
+        [flag, state, check] if flag == STATE_DIR && check == CHECK_AGENT_USER => {
+            Some(PathBuf::from(state))
+        }
+        _ => None,
+    }
 }
 
 pub(super) fn parse(mut args: impl Iterator<Item = OsString>) -> Option<Args> {

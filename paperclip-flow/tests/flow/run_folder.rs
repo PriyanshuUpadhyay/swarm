@@ -59,3 +59,27 @@ fn run_folder_removal_follows_no_link() {
         "the removal changed an owner folder through a link"
     );
 }
+
+#[test]
+fn run_folder_removal_leaves_a_hard_linked_file_unchanged() {
+    use std::os::unix::fs::PermissionsExt;
+    let state = State::new();
+    let owner_file = state.owner().join("owner-file");
+    fs::write(&owner_file, "owner").unwrap();
+    fs::set_permissions(&owner_file, fs::Permissions::from_mode(0o644)).unwrap();
+
+    // The agent links an owner file that it may read into its home.
+    let home = runfile::home(state.path(), "hard-link").unwrap();
+    let agent_home = runfile::agent_home(&home);
+    fs::create_dir_all(&agent_home).unwrap();
+    fs::hard_link(&owner_file, agent_home.join("link")).unwrap();
+
+    runfile::remove_home(&home).unwrap();
+
+    assert!(!home.exists());
+    let mode = fs::metadata(&owner_file).unwrap().permissions().mode() & 0o777;
+    assert_eq!(
+        mode, 0o644,
+        "the removal changed an owner file through a hard link"
+    );
+}

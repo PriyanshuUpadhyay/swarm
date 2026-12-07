@@ -16,8 +16,8 @@ pub use boxed::stop_boxed;
 
 const POLL: Duration = Duration::from_millis(20);
 const OUTPUT_POLL: Duration = Duration::from_millis(5);
-const TERM_GRACE: Duration = Duration::from_secs(5);
-const KILL_GRACE: Duration = Duration::from_secs(1);
+pub(crate) const TERM_GRACE: Duration = Duration::from_secs(5);
+pub(crate) const KILL_GRACE: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Member {
@@ -226,6 +226,19 @@ fn collect(
     }
 }
 
+/// Send TERM to a child that has not been reaped, such as sudo, which relays it to its command,
+/// and wait up to TERM_GRACE for it to end. The child is not reaped.
+pub fn term_child(child: &Child) -> io::Result<()> {
+    let pid = child.id() as i32;
+    if child_status(pid)?.is_some() {
+        return Ok(());
+    }
+
+    // SAFETY: kill sends a signal to an integer PID; the unreaped child keeps its PID.
+    unsafe { libc::kill(pid, libc::SIGTERM) };
+    wait(pid, Instant::now() + TERM_GRACE).map(drop)
+}
+
 /// Stops a group started with `process_group(0)` whose leader has not been reaped.
 pub fn stop(leader: &Child) -> io::Result<()> {
     let pgid = leader.id() as i32;
@@ -365,32 +378,15 @@ fn process(pid: i32) -> io::Result<Option<Process>> {
         return Ok(None);
     }
 
-    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
-    let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
-    // SAFETY: the kernel receives a writable buffer of the declared flavor's exact size.
-    let written = unsafe {
-        libc::proc_pidinfo(
-            pid,
-            libc::PROC_PIDTBSDINFO,
-            0,
-            info.as_mut_ptr().cast(),
-            size,
-        )
+    let info = match pidinfo::<libc::proc_bsdinfo>(pid, libc::PROC_PIDTBSDINFO) {
+        Ok(Some(info)) => info,
+        Ok(None) => return Ok(None),
+        // Another user's process, such as sudo or the agent user's (Phase 1c): only the short
+        // record and the kernel's process list are open to every user.
+        Err(error) if error.raw_os_error() == Some(libc::EPERM) => return foreign_process(pid),
+        Err(error) => return Err(error),
     };
 
-    if written != size {
-        let error = io::Error::last_os_error();
-        return match error.raw_os_error() {
-            Some(libc::ESRCH) => Ok(None),
-            // Another user's process, such as sudo or the agent user's (Phase 1c): only the short
-            // record and the kernel's process list are open to every user.
-            Some(libc::EPERM) => foreign_process(pid),
-            _ => Err(error),
-        };
-    }
-
-    // SAFETY: proc_pidinfo returned the full size of the selected structure.
-    let info = unsafe { info.assume_init() };
     if info.pbi_status == libc::SZOMB {
         return Ok(None);
     }
@@ -405,14 +401,14 @@ fn process(pid: i32) -> io::Result<Option<Process>> {
 /// declare it, so it is declared here.
 #[cfg(target_os = "macos")]
 #[repr(C)]
-pub(crate) struct ShortRecord {
-    pub(crate) pbsi_pid: u32,
-    pub(crate) pbsi_ppid: u32,
-    pub(crate) pbsi_pgid: u32,
-    pub(crate) pbsi_status: u32,
+struct ShortRecord {
+    pbsi_pid: u32,
+    pbsi_ppid: u32,
+    pbsi_pgid: u32,
+    pbsi_status: u32,
     pbsi_comm: [libc::c_char; 16],
     pbsi_flags: u32,
-    pub(crate) pbsi_uid: libc::uid_t,
+    pbsi_uid: libc::uid_t,
     pbsi_gid: libc::gid_t,
     pbsi_ruid: libc::uid_t,
     pbsi_rgid: libc::gid_t,
@@ -427,19 +423,19 @@ const PROC_PIDT_SHORTBSDINFO: libc::c_int = 13;
 
 /// The short record of `pid`, which every user may read.
 #[cfg(target_os = "macos")]
-pub(crate) fn short_record(pid: i32) -> io::Result<Option<ShortRecord>> {
-    let mut info = std::mem::MaybeUninit::<ShortRecord>::uninit();
-    let size = std::mem::size_of::<ShortRecord>() as i32;
+fn short_record(pid: i32) -> io::Result<Option<ShortRecord>> {
+    pidinfo(pid, PROC_PIDT_SHORTBSDINFO)
+}
+
+/// The record of `pid` that `flavor` selects, whose type is `T`, or none for a process that is
+/// gone.
+#[cfg(target_os = "macos")]
+fn pidinfo<T>(pid: i32, flavor: libc::c_int) -> io::Result<Option<T>> {
+    let mut info = std::mem::MaybeUninit::<T>::uninit();
+    let size = std::mem::size_of::<T>() as i32;
     // SAFETY: the kernel receives a writable buffer of the declared flavor's exact size.
-    let written = unsafe {
-        libc::proc_pidinfo(
-            pid,
-            PROC_PIDT_SHORTBSDINFO,
-            0,
-            info.as_mut_ptr().cast(),
-            size,
-        )
-    };
+    let written = unsafe { libc::proc_pidinfo(pid, flavor, 0, info.as_mut_ptr().cast(), size) };
+
     if written != size {
         let error = io::Error::last_os_error();
         return if error.raw_os_error() == Some(libc::ESRCH) {
@@ -448,7 +444,8 @@ pub(crate) fn short_record(pid: i32) -> io::Result<Option<ShortRecord>> {
             Err(error)
         };
     }
-    // SAFETY: proc_pidinfo returned the full size of the selected structure.
+
+    // SAFETY: proc_pidinfo returned the full size of the selected structure, which is T's.
     Ok(Some(unsafe { info.assume_init() }))
 }
 
@@ -481,6 +478,7 @@ fn sysctl_start(pid: i32) -> io::Result<Option<(u64, u64)>> {
     let mut buffer = [0_u64; 81];
     let mut size = std::mem::size_of_val(&buffer);
     let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid];
+
     // SAFETY: mib has its declared length, and the buffer has the size that `size` names.
     let result = unsafe {
         libc::sysctl(
@@ -492,6 +490,7 @@ fn sysctl_start(pid: i32) -> io::Result<Option<(u64, u64)>> {
             0,
         )
     };
+
     if result != 0 {
         return Err(io::Error::last_os_error());
     }
@@ -501,6 +500,7 @@ fn sysctl_start(pid: i32) -> io::Result<Option<(u64, u64)>> {
     if size < std::mem::size_of::<libc::timeval>() {
         return Err(io::Error::other("could not read process start"));
     }
+
     // timeval on Darwin: tv_sec (i64), then tv_usec (i32).
     let secs = buffer[0];
     let micros = u64::from(buffer[1] as u32);

@@ -35,7 +35,7 @@ impl Places {
     }
 
     pub(super) fn tmp(&self) -> PathBuf {
-        self.run.join("tmp")
+        runfile::agent_tmp(&self.run)
     }
 
     /// The agent's own copy of the trusted clone, its work folder.
@@ -139,16 +139,22 @@ pub(super) fn tool_folders(owner: &Path) -> (PathBuf, PathBuf) {
     (rustup, mise)
 }
 
+/// The real owner home, from `HOME`, and the real state folder.
+pub(super) fn owner_and_state(state: &Path) -> Result<(PathBuf, PathBuf), &'static str> {
+    let owner = setting(HOME)
+        .and_then(|home| fs::canonicalize(home).ok())
+        .ok_or("owner home is unknown")?;
+    let state = fs::canonicalize(state).map_err(|_| "state folder is unavailable")?;
+    Ok((owner, state))
+}
+
 pub(super) fn places(start: &Start) -> Result<Places, Refusal> {
     let refuse = |cause| (NO_BOUNDARY, cause);
     if !Path::new(SANDBOX_EXEC).is_file() {
         return Err(refuse("sandbox-exec is missing"));
     }
 
-    let owner = setting(HOME)
-        .and_then(|home| fs::canonicalize(home).ok())
-        .ok_or(refuse("owner home is unknown"))?;
-    let state = fs::canonicalize(start.state).map_err(|_| refuse("state folder is unavailable"))?;
+    let (owner, state) = owner_and_state(start.state).map_err(refuse)?;
     let work = fs::canonicalize(start.work).map_err(|_| refuse("work folder is unavailable"))?;
 
     // The publish step writes the trusted clone, with the agent's commits, so it must not hold

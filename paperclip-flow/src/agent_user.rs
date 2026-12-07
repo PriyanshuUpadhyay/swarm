@@ -2,15 +2,23 @@
 //! cannot read the start environment, the 0600 files or the Keychain of the owner. flow-wrap
 //! starts it through one sudoers rule, which `scripts/agent-user.sh` writes; this module owns
 //! that rule's three commands, the agent side that runs them, and the folder rights.
+//! `flow-wrap --print-agent-user-facts` prints the facts that the script also states, and
+//! `agent-user.sh check` compares the two.
 //!
-//! With the feature `same-user-agent`, which only `scripts/dev.sh` turns on, the same agent-side
-//! code runs as the owner, with no sudo, no identity check and no ACL, because CI cannot make
-//! users or run sudo.
+//! With the feature `same-user-agent`, which only `scripts/dev.sh` and CI turn on, the same
+//! agent-side code runs as the owner, with no sudo, no identity check and no ACL, because CI
+//! cannot make users or run sudo.
+
+mod payload;
+mod rights;
 
 use crate::{group, runfile};
+use payload::exec;
+pub use payload::{Payload, report_exec_error, write_payload};
+pub use rights::{Rights, grant};
 use std::{
     ffi::{CStr, CString, OsStr, OsString},
-    fs::File,
+    fs::{self, File},
     io::{self, BufRead, BufReader, Read, Write},
     os::{
         fd::FromRawFd,
@@ -19,7 +27,7 @@ use std::{
             process::CommandExt,
         },
     },
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     process::{Command, ExitCode},
     time::{Duration, Instant},
 };
@@ -34,55 +42,77 @@ pub const GATE_FD: i32 = 3;
 pub const GATE_OPEN: u8 = b'1';
 /// The agent side's exit when it refuses its user, its payload or its run folder.
 pub const AGENT_REFUSED: u8 = 125;
-const CANNOT_EXECUTE: u8 = 127;
+/// The agent side's exit when its sweep or removal fails, so its caller can tell it from a
+/// refusal and from sudo's own exit 1.
+const AGENT_OP_FAILED: u8 = 124;
+/// The exit of a gated step whose command could not start.
+pub const CANNOT_EXECUTE: u8 = 127;
+/// The flow-wrap that the sudoers rule names, in the owner home: the one that `launchd.sh
+/// install` puts in place.
+const INSTALLED_WRAP: &str = ".swarm/flow-bin/bin/flow-wrap";
 const SUDO: &str = "/usr/bin/sudo";
-const CHMOD: &str = "/bin/chmod";
 /// The `admin` group, whose members may become root.
 const ADMIN_GID: u32 = 80;
-const SWEEP_LIMIT: Duration = Duration::from_secs(15);
+/// How long one sweep may take: sudo's start and group::stop_boxed. A kill switch holds the run's
+/// lock for a sweep and a group stop, so lock::STATE_LOCK_WAIT is longer than both.
+pub(crate) const SWEEP_LIMIT: Duration = Duration::from_secs(15);
 /// The agent may leave a large tree, such as `node_modules`.
 const REMOVE_LIMIT: Duration = Duration::from_secs(600);
-const ACL_LIMIT: Duration = Duration::from_secs(10);
-/// The most names, and the longest name or value, that a payload may hold.
-const MAX_ITEMS: usize = 65_536;
-const MAX_ITEM: usize = 1 << 20;
 /// sudo, the agent side and chmod write nothing to stdout.
 const MAX_OUTPUT: u64 = 1024;
+/// The buffer for one user entry's strings.
+const ENTRY_BUFFER: usize = 16 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Op {
+enum Op {
+    /// Read a command on the gate and run it.
     Exec,
+    Run(RunOp),
+}
+
+/// An op on one run folder.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RunOp {
     Sweep,
     Remove,
 }
 
+/// Each op and its name in the sudoers rule, which `agent-user.sh` writes from the same names.
+const OPS: [(Op, &str); 3] = [
+    (Op::Exec, "exec"),
+    (Op::Run(RunOp::Sweep), "sweep"),
+    (Op::Run(RunOp::Remove), "remove"),
+];
+
 impl Op {
-    pub fn name(self) -> &'static str {
-        match self {
-            Op::Exec => "exec",
-            Op::Sweep => "sweep",
-            Op::Remove => "remove",
-        }
+    fn name(self) -> &'static str {
+        OPS.iter()
+            .find(|(op, _)| *op == self)
+            .map_or("unknown", |(_, name)| *name)
     }
 
     fn parse(name: &OsStr) -> Option<Self> {
-        [Op::Exec, Op::Sweep, Op::Remove]
-            .into_iter()
-            .find(|op| name == op.name())
+        OPS.iter()
+            .find(|(_, op_name)| name == *op_name)
+            .map(|(op, _)| *op)
     }
 }
 
-/// The flow-wrap that the sudoers rule names: the one that `launchd.sh install` puts in place.
-pub fn installed_wrap(owner_home: &Path) -> PathBuf {
-    owner_home.join(".swarm/flow-bin/bin/flow-wrap")
+/// The facts that `agent-user.sh` states too, one per line, for its check.
+pub fn facts() -> String {
+    let ops: Vec<_> = OPS.iter().map(|(_, name)| *name).collect();
+    format!(
+        "user {AGENT_USER}\nflag {AS_AGENT}\nops {}\ngate-fd {GATE_FD}\nadmin-gid {ADMIN_GID}\nwrap {INSTALLED_WRAP}",
+        ops.join(" ")
+    )
 }
 
 /// argv for one agent-side step: `sudo -n -u _flowagent <flow-wrap> --as-agent OP [RUN]`.
-pub fn command(owner_home: &Path, op: Op, run: Option<&Path>) -> Vec<OsString> {
+fn command(owner_home: &Path, op: Op, run: Option<&Path>) -> Vec<OsString> {
     let start = [SUDO, "-n", "-u", AGENT_USER].map(OsString::from);
     start
         .into_iter()
-        .chain([installed_wrap(owner_home).into_os_string()])
+        .chain([owner_home.join(INSTALLED_WRAP).into_os_string()])
         .chain([AS_AGENT, op.name()].map(OsString::from))
         .chain(run.map(|run| run.as_os_str().to_owned()))
         .collect()
@@ -90,7 +120,7 @@ pub fn command(owner_home: &Path, op: Op, run: Option<&Path>) -> Vec<OsString> {
 
 /// Decision 4: refuse unless the user is the agent user, not root, not the sudo caller, and not
 /// in `admin`.
-pub fn identity_ok(
+fn identity_ok(
     uid: u32,
     sudo_uid: Option<u32>,
     agent_uid: u32,
@@ -99,16 +129,41 @@ pub fn identity_ok(
     if uid == 0 {
         return Err("the agent side runs as root");
     }
+
     if uid != agent_uid {
         return Err("the agent side does not run as the agent user");
     }
+
     if sudo_uid == Some(uid) {
         return Err("the agent side runs as its caller");
     }
+
     if groups.contains(&ADMIN_GID) {
         return Err("the agent user is in the admin group");
     }
     Ok(())
+}
+
+/// One user entry from the user database: `lookup` is getpwuid_r or getpwnam_r with its key, and
+/// `read` takes what it needs from the filled entry.
+fn user_entry<T>(
+    lookup: impl FnOnce(*mut libc::passwd, *mut libc::c_char, usize, *mut *mut libc::passwd) -> i32,
+    read: impl FnOnce(&libc::passwd) -> T,
+) -> Option<T> {
+    let mut entry = std::mem::MaybeUninit::<libc::passwd>::uninit();
+    let mut buffer = vec![0 as libc::c_char; ENTRY_BUFFER];
+    let mut found = std::ptr::null_mut();
+
+    let result = lookup(
+        entry.as_mut_ptr(),
+        buffer.as_mut_ptr(),
+        buffer.len(),
+        &mut found,
+    );
+
+    // SAFETY: on success the lookup filled the entry that `found` points to, whose strings point
+    // into the buffer, which lives until `read` returns.
+    (result == 0 && !found.is_null()).then(|| read(unsafe { &*found }))
 }
 
 /// The home folder of the user who runs this, from the user database, as the sudoers rule names
@@ -116,45 +171,27 @@ pub fn identity_ok(
 fn own_home() -> io::Result<PathBuf> {
     // SAFETY: getuid has no arguments and changes nothing.
     let uid = unsafe { libc::getuid() };
-    let mut entry = std::mem::MaybeUninit::<libc::passwd>::uninit();
-    let mut buffer = vec![0 as libc::c_char; 16 * 1024];
-    let mut found = std::ptr::null_mut();
-    // SAFETY: the entry and buffer are writable and their sizes are given.
-    let result = unsafe {
-        libc::getpwuid_r(
-            uid,
-            entry.as_mut_ptr(),
-            buffer.as_mut_ptr(),
-            buffer.len(),
-            &mut found,
-        )
+    let lookup = |entry, buffer, size, found| {
+        // SAFETY: the entry and buffer are writable and their sizes are given.
+        unsafe { libc::getpwuid_r(uid, entry, buffer, size, found) }
     };
-    if result != 0 || found.is_null() {
-        return Err(io::Error::other("the owner's user entry is unavailable"));
-    }
-    // SAFETY: getpwuid_r filled the entry, whose strings point into the buffer.
-    let dir = unsafe { CStr::from_ptr((*found).pw_dir) };
-    Ok(PathBuf::from(OsStr::from_bytes(dir.to_bytes())))
+    let read = |entry: &libc::passwd| {
+        // SAFETY: the entry's home is a NUL-terminated string in the lookup's buffer.
+        let dir = unsafe { CStr::from_ptr(entry.pw_dir) };
+        PathBuf::from(OsStr::from_bytes(dir.to_bytes()))
+    };
+    user_entry(lookup, read)
+        .ok_or_else(|| io::Error::other("the owner's user entry is unavailable"))
 }
 
 /// The agent user's ID.
 fn agent_uid() -> Option<u32> {
     let name = CString::new(AGENT_USER).ok()?;
-    let mut entry = std::mem::MaybeUninit::<libc::passwd>::uninit();
-    let mut buffer = vec![0 as libc::c_char; 16 * 1024];
-    let mut found = std::ptr::null_mut();
-    // SAFETY: the name is NUL-terminated; the entry and buffer are writable and sized.
-    let result = unsafe {
-        libc::getpwnam_r(
-            name.as_ptr(),
-            entry.as_mut_ptr(),
-            buffer.as_mut_ptr(),
-            buffer.len(),
-            &mut found,
-        )
+    let lookup = |entry, buffer, size, found| {
+        // SAFETY: the name is NUL-terminated; the entry and buffer are writable and sized.
+        unsafe { libc::getpwnam_r(name.as_ptr(), entry, buffer, size, found) }
     };
-    // SAFETY: on success getpwnam_r filled the entry that `found` points to.
-    (result == 0 && !found.is_null()).then(|| unsafe { (*found).pw_uid })
+    user_entry(lookup, |entry| entry.pw_uid)
 }
 
 /// The start of a gated agent step, which then reads its command on the gate: sudo with the
@@ -173,84 +210,52 @@ pub fn start_argv() -> io::Result<Vec<OsString>> {
 
 /// Stop every process of the run's box, as the agent user.
 pub fn sweep(run: &Path) -> io::Result<()> {
-    on_agent_side(Op::Sweep, run, SWEEP_LIMIT)
+    on_agent_side(RunOp::Sweep, run, SWEEP_LIMIT)
 }
 
 /// Empty the run's `home`, `tmp` and `work` as the agent user, so the owner's
 /// `runfile::remove_home` can remove the rest: the owner cannot empty a folder that the agent
 /// made.
 pub fn remove(run: &Path) -> io::Result<()> {
-    on_agent_side(Op::Remove, run, REMOVE_LIMIT)
+    on_agent_side(RunOp::Remove, run, REMOVE_LIMIT)
 }
 
-fn on_agent_side(op: Op, run: &Path, limit: Duration) -> io::Result<()> {
+/// Remove a run folder in two passes: the agent side empties what the agent user made, which the
+/// owner cannot, and then the owner removes the rest. A failed agent pass is reported and the
+/// owner pass still runs: a folder made before Phase 1c, or one with no box marker, holds no
+/// entry of the agent user, and the owner pass fails while one is left.
+pub fn remove_run_folder(program: &str, run: &Path) -> io::Result<()> {
+    if let Err(error) = remove(run) {
+        eprintln!(
+            "{program}: the agent side could not empty the run folder {} ({error})",
+            run.display()
+        );
+    }
+    runfile::remove_home(run)
+}
+
+fn on_agent_side(op: RunOp, run: &Path, limit: Duration) -> io::Result<()> {
+    // The agent side takes only a plain absolute path, and a state folder may be given relative.
+    let run = fs::canonicalize(run)?;
     if cfg!(feature = "same-user-agent") {
-        return run_op(op, run);
+        return run_op(op, &run);
     }
 
-    let argv = command(&own_home()?, op, Some(run));
+    let argv = command(&own_home()?, Op::Run(op), Some(&run));
     let mut command = Command::new(&argv[0]);
     command.args(&argv[1..]).env_clear().current_dir("/");
     let (status, _) = group::output_until(&mut command, Instant::now() + limit, MAX_OUTPUT)?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(io::Error::other(format!(
-            "the agent side could not {} the run folder ({status})",
-            op.name()
-        )))
-    }
-}
-
-/// The rights that the agent user gets on a folder or file that the owner makes (Decision 6).
-#[derive(Clone, Copy)]
-pub enum Rights {
-    /// Pass through a folder, such as the run folder.
-    Search,
-    /// Change everything in a folder, but not move or remove the folder itself, so the agent
-    /// cannot rename its `home` (it has no `delete_child` on the run folder).
-    Full,
-    /// Read one file, such as the codex or pi login copy, and nothing it inherited.
-    ReadOnly,
-}
-
-impl Rights {
-    fn entries(self) -> &'static [&'static str] {
-        match self {
-            Rights::Search => &["search"],
-            Rights::Full => &[
-                "list,add_file,search,add_subdirectory,delete_child,readattr,writeattr,readextattr,writeextattr,readsecurity",
-                "read,write,execute,delete,append,delete_child,readattr,writeattr,readextattr,writeextattr,readsecurity,file_inherit,directory_inherit,only_inherit",
-            ],
-            Rights::ReadOnly => &["read,readattr,readextattr,readsecurity"],
-        }
-    }
-}
-
-/// Give the agent user `rights` on `path` with ACL entries; the owner cannot give a file to
-/// another user. A no-op when the feature runs the agent side as the owner.
-pub fn grant(path: &Path, rights: Rights) -> io::Result<()> {
-    if cfg!(feature = "same-user-agent") {
-        return Ok(());
-    }
-    if matches!(rights, Rights::ReadOnly) {
-        chmod(&[OsStr::new("-N"), path.as_os_str()])?;
-    }
-    for entry in rights.entries() {
-        let entry = format!("user:{AGENT_USER} allow {entry}");
-        chmod(&[OsStr::new("+a"), OsStr::new(&entry), path.as_os_str()])?;
-    }
-    Ok(())
-}
-
-fn chmod(args: &[&OsStr]) -> io::Result<()> {
-    let mut command = Command::new(CHMOD);
-    command.args(args).env_clear();
-    let (status, _) = group::output_until(&mut command, Instant::now() + ACL_LIMIT, MAX_OUTPUT)?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(io::Error::other("the agent user's rights could not be set"))
+    let name = Op::Run(op).name();
+    match status.code() {
+        Some(0) => Ok(()),
+        Some(code) if code == i32::from(AGENT_OP_FAILED) => Err(io::Error::other(format!(
+            "the agent side could not {name} the run folder"
+        ))),
+        // sudo found no rule or user, or the agent side refused its user or the folder.
+        _ => Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("the agent side did not take the {name} ({status})"),
+        )),
     }
 }
 
@@ -264,29 +269,27 @@ pub fn agent_side(args: Vec<OsString>) -> ExitCode {
         return refuse(cause);
     }
 
-    match args.as_slice() {
-        [op] if Op::parse(op) == Some(Op::Exec) => exec(),
-        [op, run] => {
-            let Some(op @ (Op::Sweep | Op::Remove)) = Op::parse(op) else {
-                return refuse("unknown op");
-            };
-            let run = match checked_run(Path::new(run)) {
-                Ok(run) => run,
-                Err(cause) => return refuse(cause),
-            };
-            match run_op(op, &run) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(error) => {
-                    eprintln!(
-                        "flow-wrap: agent side: {} failed ({})",
-                        op.name(),
-                        error.kind()
-                    );
-                    ExitCode::FAILURE
-                }
-            }
+    let (op, run) = match args.as_slice() {
+        [op] if Op::parse(op) == Some(Op::Exec) => return exec(),
+        [op, run] => match Op::parse(op) {
+            Some(Op::Run(op)) => (op, run),
+            _ => return refuse("unknown op"),
+        },
+        _ => return refuse("unknown op"),
+    };
+
+    let run = match checked_run(Path::new(run)) {
+        Ok(run) => run,
+        Err(cause) => return refuse(cause),
+    };
+
+    match run_op(op, &run) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            let name = Op::Run(op).name();
+            eprintln!("flow-wrap: agent side: {name} failed ({})", error.kind());
+            ExitCode::from(AGENT_OP_FAILED)
         }
-        _ => refuse("unknown op"),
     }
 }
 
@@ -321,34 +324,34 @@ fn groups() -> Result<Vec<u32>, &'static str> {
     Ok(groups)
 }
 
-/// A run folder for `sweep` and `remove`: an absolute path with no `.` or `..`, in a `homes`
-/// folder, that holds a box marker.
+/// A run folder for `sweep` and `remove`: an absolute path with no `.` or `..` part, in a `homes`
+/// folder, that holds a box marker. The parts are read from the text, because `Path::components`
+/// drops a `.` before any check could see it.
 fn checked_run(run: &Path) -> Result<PathBuf, &'static str> {
-    let plain = run
-        .components()
-        .all(|part| matches!(part, Component::RootDir | Component::Normal(_)));
+    let text = run.as_os_str().as_bytes();
+    let plain = text
+        .split(|&byte| byte == b'/')
+        .all(|part| part != b"." && part != b"..");
     if !run.is_absolute() || !plain {
         return Err("the run folder is not a plain absolute path");
     }
+
     if run.parent().and_then(Path::file_name) != Some(OsStr::new("homes")) {
         return Err("the run folder is not in a homes folder");
     }
+
     match runfile::box_marker(run).symlink_metadata() {
         Ok(marker) if marker.is_file() => Ok(run.to_owned()),
         _ => Err("the run folder has no box marker"),
     }
 }
 
-fn run_op(op: Op, run: &Path) -> io::Result<()> {
+fn run_op(op: RunOp, run: &Path) -> io::Result<()> {
     match op {
-        Op::Sweep => group::stop_boxed(run),
-        Op::Remove => {
+        RunOp::Sweep => group::stop_boxed(run),
+        RunOp::Remove => {
             let mut result = Ok(());
-            for folder in [
-                runfile::agent_home(run),
-                run.join("tmp"),
-                runfile::home_copy(run),
-            ] {
+            for folder in runfile::agent_folders(run) {
                 let emptied = runfile::empty_folder(&folder);
                 if result.is_ok() {
                     result = emptied;
@@ -356,120 +359,7 @@ fn run_op(op: Op, run: &Path) -> io::Result<()> {
             }
             result
         }
-        Op::Exec => Err(io::ErrorKind::InvalidInput.into()),
     }
-}
-
-/// A gated step's command, which flow-wrap writes on the gate: sudo resets the environment and
-/// logs its command line, so the working folder, argv and environment, with any token, never go
-/// there.
-#[derive(Debug, PartialEq)]
-pub struct Payload {
-    pub cwd: OsString,
-    pub argv: Vec<OsString>,
-    pub env: Vec<(OsString, OsString)>,
-}
-
-/// `cwd NUL argc NUL arg NUL... envc NUL (name NUL value NUL)...`
-pub fn write_payload(
-    out: &mut impl Write,
-    cwd: &Path,
-    argv: &[OsString],
-    env: &[(OsString, OsString)],
-) -> io::Result<()> {
-    let mut bytes = Vec::new();
-    let mut item = |value: &[u8]| {
-        bytes.extend_from_slice(value);
-        bytes.push(0);
-    };
-    item(cwd.as_os_str().as_bytes());
-    item(argv.len().to_string().as_bytes());
-    for arg in argv {
-        item(arg.as_bytes());
-    }
-    item(env.len().to_string().as_bytes());
-    for (name, value) in env {
-        item(name.as_bytes());
-        item(value.as_bytes());
-    }
-    out.write_all(&bytes)
-}
-
-fn read_item(input: &mut impl BufRead) -> io::Result<OsString> {
-    let mut item = Vec::new();
-    input.take(MAX_ITEM as u64 + 1).read_until(0, &mut item)?;
-    if item.pop() != Some(0) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "payload item is cut or too long",
-        ));
-    }
-    Ok(OsString::from_vec(item))
-}
-
-fn read_count(input: &mut impl BufRead) -> io::Result<usize> {
-    read_item(input)?
-        .to_str()
-        .and_then(|count| count.parse().ok())
-        .filter(|&count| count <= MAX_ITEMS)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "payload count is invalid"))
-}
-
-fn read_payload(input: &mut impl BufRead) -> io::Result<Payload> {
-    let cwd = read_item(input)?;
-    let argc = read_count(input)?;
-    let argv = (0..argc)
-        .map(|_| read_item(input))
-        .collect::<io::Result<_>>()?;
-    let envc = read_count(input)?;
-    let env = (0..envc)
-        .map(|_| Ok((read_item(input)?, read_item(input)?)))
-        .collect::<io::Result<_>>()?;
-    Ok(Payload { cwd, argv, env })
-}
-
-/// Read the payload and then the open byte from the gate, and accept only a command under
-/// sandbox-exec.
-fn gated_command(gate: &mut impl BufRead) -> Result<Payload, &'static str> {
-    let payload = read_payload(gate).map_err(|_| "the command on the gate is invalid")?;
-    if payload.argv.first().map(OsString::as_os_str) != Some(OsStr::new(SANDBOX_EXEC)) {
-        return Err("the command does not start with sandbox-exec");
-    }
-
-    let mut open = [0_u8];
-    if gate.read_exact(&mut open).is_err() || open[0] != GATE_OPEN {
-        return Err("the startup gate failed");
-    }
-    Ok(payload)
-}
-
-fn exec() -> ExitCode {
-    // SAFETY: the gate is this process's descriptor 3, which flow-wrap or sudo passed open and
-    // nothing else here owns; the reader closes it when it drops, before the exec.
-    let gate = unsafe { File::from_raw_fd(GATE_FD) };
-    let payload = gated_command(&mut BufReader::new(gate));
-    let payload = match payload {
-        Ok(payload) => payload,
-        Err(cause) => {
-            eprintln!("flow-wrap: agent side: {cause}");
-            return ExitCode::from(AGENT_REFUSED);
-        }
-    };
-
-    let error = Command::new(&payload.argv[0])
-        .args(&payload.argv[1..])
-        .env_clear()
-        .envs(payload.env)
-        .current_dir(payload.cwd)
-        .exec();
-    match error.kind() {
-        io::ErrorKind::NotFound => eprintln!("flow-wrap: command or working folder not found"),
-        io::ErrorKind::PermissionDenied => {
-            eprintln!("flow-wrap: command is not executable or permission was denied");
-        }
-        kind => eprintln!("flow-wrap: could not execute command ({kind})"),
-    }
-    ExitCode::from(CANNOT_EXECUTE)
 }
 
 #[cfg(test)]
@@ -481,24 +371,28 @@ mod tests {
         let agent = 450;
         assert_eq!(identity_ok(agent, Some(501), agent, &[agent]), Ok(()));
         assert!(identity_ok(0, Some(501), 0, &[0]).is_err());
-        assert!(identity_ok(501, Some(501), agent, &[20]).is_err());
+        // Neither the agent user nor the caller: only the agent-user check refuses it.
+        assert!(identity_ok(502, Some(501), agent, &[20]).is_err());
         assert!(identity_ok(agent, Some(agent), agent, &[agent]).is_err());
         assert!(identity_ok(agent, Some(501), agent, &[agent, ADMIN_GID]).is_err());
     }
 
     #[test]
-    fn agent_side_runs_only_a_command_under_sandbox_exec() {
-        let gated = |program: &str| {
-            let mut bytes = Vec::new();
-            let argv = [program, "-p", "(version 1)", "--", "/bin/true"].map(OsString::from);
-            let env = [("TOKEN".into(), "secret".into())];
-            write_payload(&mut bytes, Path::new("/tmp"), &argv, &env).unwrap();
-            bytes.push(GATE_OPEN);
-            gated_command(&mut bytes.as_slice())
-        };
+    fn run_folder_check_reads_dot_parts_from_the_text() {
+        let base = fs::canonicalize(std::env::temp_dir())
+            .unwrap()
+            .join(format!("agent-user-test-{}", std::process::id()));
+        let run = base.join("homes/run");
+        fs::create_dir_all(&run).unwrap();
+        File::create(runfile::box_marker(&run)).unwrap();
 
-        let accepted = gated(SANDBOX_EXEC).unwrap();
-        assert_eq!(accepted.env, [("TOKEN".into(), "secret".into())]);
-        assert!(gated("/bin/sh").is_err());
+        let checked = checked_run(&run);
+        let with_dot = checked_run(&run.join("."));
+        let inner_dot = checked_run(&base.join("homes/./run"));
+        fs::remove_dir_all(&base).unwrap();
+
+        assert_eq!(checked, Ok(run));
+        assert!(with_dot.is_err());
+        assert!(inner_dot.is_err());
     }
 }

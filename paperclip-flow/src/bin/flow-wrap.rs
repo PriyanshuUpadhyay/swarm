@@ -27,7 +27,7 @@ mod timing;
 #[path = "wrap/tree.rs"]
 mod tree;
 
-use args::{Args, parse, usage};
+use args::{Args, check_agent_user, parse, usage};
 use commands::{
     EXEC_GATED, FLOW_STOPPED, Gated, StartError, catch_stop_signals, exec_gated, find_member,
     open_gate, spawn_gated, spawn_unless_stopped, stop_and_reap,
@@ -81,6 +81,14 @@ fn main() -> ExitCode {
         return agent_user::agent_side(args.collect());
     }
 
+    if args
+        .peek()
+        .is_some_and(|arg| arg == cli::PRINT_AGENT_USER_FACTS)
+    {
+        println!("{}", agent_user::facts());
+        return ExitCode::SUCCESS;
+    }
+
     let publish_env = match start_env::restart_with_own_env() {
         Ok(publish_env) => publish_env,
         Err(error) => {
@@ -100,20 +108,8 @@ fn main() -> ExitCode {
     }
 
     let args: Vec<_> = args.collect();
-    if let [flag, state, check] = args.as_slice()
-        && flag == cli::STATE_DIR
-        && check == cli::CHECK_AGENT_USER
-    {
-        return match boundary::check_agent_user(Path::new(state)) {
-            Ok(()) => {
-                println!("agent user: ok");
-                ExitCode::SUCCESS
-            }
-            Err(cause) => {
-                println!("agent user: {cause}");
-                ExitCode::FAILURE
-            }
-        };
+    if let Some(state) = check_agent_user(&args) {
+        return report_agent_user(&state);
     }
 
     let Some(args) = parse(args.into_iter()) else {
@@ -127,6 +123,20 @@ fn main() -> ExitCode {
         Ok(false) => ExitCode::FAILURE,
         Err(error) => {
             eprintln!("flow-wrap: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `--check-agent-user`: one line, `agent user: ok` or its cause.
+fn report_agent_user(state: &Path) -> ExitCode {
+    match boundary::check_agent_user(state) {
+        Ok(()) => {
+            println!("agent user: ok");
+            ExitCode::SUCCESS
+        }
+        Err(cause) => {
+            println!("agent user: {cause}");
             ExitCode::FAILURE
         }
     }

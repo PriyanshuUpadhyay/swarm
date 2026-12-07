@@ -34,6 +34,17 @@ pub fn agent_home(home: &Path) -> PathBuf {
     home.join("home")
 }
 
+/// The agent's temp folder in a run folder.
+pub fn agent_tmp(home: &Path) -> PathBuf {
+    home.join("tmp")
+}
+
+/// The three folders of a run folder that the agent user may change: its work folder, home and
+/// temp folder. The agent side empties them before the owner removes the run folder.
+pub fn agent_folders(home: &Path) -> [PathBuf; 3] {
+    [home_copy(home), agent_home(home), agent_tmp(home)]
+}
+
 /// The run's box marker: an empty file in the run folder, outside every folder that the agent
 /// may change. Only this run's agent profile may read it, so whether a process may read it tells
 /// the processes of this run's box apart from every other process (group::stop_boxed).
@@ -211,15 +222,27 @@ fn remove_folder(dir: RawFd, name: &CStr) -> io::Result<()> {
 /// a link. An entry of the other user (the owner's or the agent user's, Phase 1c) refuses this
 /// with EPERM and is left as it is: the folder's rights decide whether the unlink after it may
 /// remove it, and a real refusal shows there.
+///
+/// A file with more than one hard link shares its inode with a name outside this folder, such as
+/// an owner file that the agent linked here, so it is left unchanged and only its name here is
+/// removed. A process that the agent left could still swap in such a link after the check; the
+/// sweep before each removal stops those processes.
 fn unlock(dir: RawFd, name: &CStr) -> io::Result<()> {
+    let entry = stat_at(dir, name)?;
+    if entry.st_mode & libc::S_IFMT != libc::S_IFDIR && entry.st_nlink > 1 {
+        return Ok(());
+    }
+
+    // SAFETY: geteuid has no arguments and changes nothing.
+    let others = entry.st_uid != unsafe { libc::geteuid() };
     match unlock_own(dir, name) {
-        Err(error) if error.raw_os_error() == Some(libc::EPERM) && others(dir, name)? => Ok(()),
+        Err(error) if error.raw_os_error() == Some(libc::EPERM) && others => Ok(()),
         unlocked => unlocked,
     }
 }
 
-/// Whether another user owns the entry `name` of the open folder `dir`.
-fn others(dir: RawFd, name: &CStr) -> io::Result<bool> {
+/// The status of the entry `name` of the open folder `dir`, not of a link's target.
+fn stat_at(dir: RawFd, name: &CStr) -> io::Result<libc::stat> {
     let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
     // SAFETY: name is a NUL-terminated string, and fstatat fills the whole stat on success.
     check(unsafe {
@@ -230,8 +253,8 @@ fn others(dir: RawFd, name: &CStr) -> io::Result<bool> {
             libc::AT_SYMLINK_NOFOLLOW,
         )
     })?;
-    // SAFETY: fstatat succeeded; geteuid has no arguments and changes nothing.
-    Ok(unsafe { stat.assume_init().st_uid != libc::geteuid() })
+    // SAFETY: fstatat succeeded.
+    Ok(unsafe { stat.assume_init() })
 }
 
 fn unlock_own(dir: RawFd, name: &CStr) -> io::Result<()> {

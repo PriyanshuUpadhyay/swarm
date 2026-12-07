@@ -50,6 +50,8 @@ pub mod cli {
     pub const CHECK_CONFIG: &str = "--check-config";
     /// flow-wrap's read-back of the agent user: one probe start through the sudoers rule.
     pub const CHECK_AGENT_USER: &str = "--check-agent-user";
+    /// flow-wrap's facts about the agent user, which `agent-user.sh check` compares with its own.
+    pub const PRINT_AGENT_USER_FACTS: &str = "--print-agent-user-facts";
 
     /// The `DIR` of `PROGRAM --state-dir DIR`, the only form of a listener job, and whether the
     /// optional `flag` follows it. Help prints the usage and stops with success; any other form

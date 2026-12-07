@@ -10,7 +10,7 @@ use super::{
     PROGRAM,
     boundary::{Publish, Push},
     commands::{
-        Failure, Gated, LOCK_FD, SIGNALLED, STEP, TOKEN_FD, describe_exit, release,
+        Failure, Gated, LOCK_FD, SIGNALLED, STEP, TOKEN_FD, describe_exit, reap, release,
         required_active_record, spawn_gated, stop_agent_step, stop_signalled, wait_recorded,
     },
     git::{self, FORK_REMOTE, REMOTE, RUN_REF_PREFIX, Use},
@@ -105,8 +105,7 @@ fn start_step(
         .and_then(|()| release(&mut gate).map_err(|_| "step gate failed"));
 
     if let Err(cause) = started {
-        let _ = child.kill();
-        let _ = child.wait();
+        let _ = reap(&mut child);
         return Err(cause);
     }
     Ok(child)
@@ -115,7 +114,7 @@ fn start_step(
 /// Wait for a recorded step of the agent user, then stop what it left in the run's box and reap
 /// it.
 fn finish_agent_step(
-    mut child: Child,
+    child: Child,
     path: &Path,
     record: &mut RunFile,
     deadline: Instant,
@@ -123,18 +122,20 @@ fn finish_agent_step(
 ) -> Result<Option<ExitStatus>, &'static str> {
     let status = wait_recorded(path, record, child.id() as i32, deadline);
     let stopped = stop_agent_step(&child, run);
-    let _ = child.kill();
-    let _ = child.wait();
-    stopped.map_err(|_| "the step's processes could not be stopped")?;
+    ended(stopped, child)?;
     status
 }
 
 /// Stop what an owner step, the push, left in its group, kill its leader if it still runs, and
 /// reap it.
-fn end_step(mut child: Child) -> Result<(), &'static str> {
+fn end_step(child: Child) -> Result<(), &'static str> {
     let stopped = group::stop(&child);
-    let _ = child.kill();
-    let _ = child.wait();
+    ended(stopped, child)
+}
+
+/// Reap a step's leader after its stop, and report the stop.
+fn ended(stopped: io::Result<()>, mut child: Child) -> Result<(), &'static str> {
+    let _ = reap(&mut child);
     stopped.map_err(|_| "the step's processes could not be stopped")
 }
 

@@ -344,15 +344,17 @@ fn stop_group(state: &Path, run: &RunFile, already_claimed: bool) -> bool {
 }
 
 /// Stop the processes of a run's box through the agent side, and say whether none is left. A
-/// missing run folder has none; a sweep that fails leaves the group stop to prove the run
-/// stopped.
+/// missing run folder has none, but a folder that cannot be read is not missing; a sweep that
+/// fails leaves the group stop to prove the run stopped.
 pub fn sweep_box(state: &Path, run_id: &str) -> bool {
     let Ok(home) = runfile::home(state, run_id) else {
         return false;
     };
-    if !home.exists() {
+
+    if matches!(home.try_exists(), Ok(false)) {
         return true;
     }
+
     match agent_user::sweep(&home) {
         Ok(()) => true,
         Err(error) => {

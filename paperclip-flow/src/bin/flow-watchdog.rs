@@ -356,14 +356,8 @@ fn sweep_homes(state: &Path, given_up: &mut HashSet<String>) -> io::Result<()> {
             if guard.active()?.is_some() {
                 return Ok(());
             }
-            agent_user::sweep(&home)?;
-            if let Err(error) = agent_user::remove(&home) {
-                eprintln!(
-                    "{PROGRAM}: the agent side could not empty the run folder of {run_id} ({})",
-                    error.kind()
-                );
-            }
-            runfile::remove_home(&home)
+            sweep_folder(run_id, &home)?;
+            agent_user::remove_run_folder(PROGRAM, &home)
         });
 
         if let Err(error) = removed {
@@ -376,6 +370,20 @@ fn sweep_homes(state: &Path, given_up: &mut HashSet<String>) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Stop what is left of a run folder's box before its removal. The agent side refuses a folder
+/// with no box marker, or one made before Phase 1c, which grants the agent user nothing, and
+/// sudo refuses when there is no agent user; then no box of the agent user ran there, so the
+/// owner's own box stop stands in. A sweep that failed keeps the folder.
+fn sweep_folder(run_id: &str, home: &Path) -> io::Result<()> {
+    match agent_user::sweep(home) {
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            eprintln!("{PROGRAM}: {error} for {run_id}; the owner stops its box");
+            group::stop_boxed(home)
+        }
+        swept => swept,
+    }
 }
 
 fn scan(state: &Path) -> io::Result<()> {
@@ -439,17 +447,15 @@ fn inspect(state: &Path, path: &Path) -> io::Result<()> {
         (false, UNPROVEN)
     } else if pending_cleanup && group::is_empty(run.pgid) {
         (true, trigger)
-    } else {
+    } else if killswitch::sweep_box(state, &run.run_id) && group::is_empty(run.pgid) {
         // The owner cannot signal the agent user's processes, so the agent side stops the box
         // first; sudo then ends with its command, and an empty group proves the stop.
-        if killswitch::sweep_box(state, &run.run_id) && group::is_empty(run.pgid) {
-            (true, trigger)
-        } else {
-            match group::stop_verified(run.pgid, &run.group_members) {
-                Ok(true) => (true, trigger),
-                Ok(false) => (false, UNPROVEN),
-                Err(error) => (false, report_stop_error(error)),
-            }
+        (true, trigger)
+    } else {
+        match group::stop_verified(run.pgid, &run.group_members) {
+            Ok(true) => (true, trigger),
+            Ok(false) => (false, UNPROVEN),
+            Err(error) => (false, report_stop_error(error)),
         }
     };
 

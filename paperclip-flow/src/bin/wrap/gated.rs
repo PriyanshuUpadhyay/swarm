@@ -10,7 +10,6 @@ pub(crate) const EXEC_GATED: &str = "--exec-gated";
 // flow-wrap that dies (the push only).
 pub(crate) const TOKEN_FD: i32 = 4;
 pub(crate) const LOCK_FD: i32 = 5;
-const CANNOT_EXECUTE: u8 = 127;
 
 fn report_start_error(reason: &'static str, error: io::Error) -> &'static str {
     eprintln!("{PROGRAM}: {reason} ({})", error.kind());
@@ -102,6 +101,7 @@ pub(crate) fn spawn_gated(gated: Gated) -> Result<(Child, UnixStream), &'static 
             .and_then(|()| {
                 agent_user::write_payload(&mut gate, gated.cwd, gated.command, gated.env)
             });
+
         if let Err(error) = sent {
             let _ = child.kill();
             let _ = child.wait();
@@ -111,6 +111,7 @@ pub(crate) fn spawn_gated(gated: Gated) -> Result<(Child, UnixStream), &'static 
             ));
         }
     }
+
     Ok((child, gate))
 }
 
@@ -158,7 +159,7 @@ pub(crate) fn release(gate: &mut impl Write) -> io::Result<()> {
 pub(crate) fn exec_gated(command: Vec<OsString>) -> ExitCode {
     let Some((program, args)) = command.split_first() else {
         eprintln!("flow-wrap: gated command is missing");
-        return ExitCode::from(CANNOT_EXECUTE);
+        return ExitCode::from(agent_user::CANNOT_EXECUTE);
     };
 
     let mut ready = 0_u8;
@@ -166,7 +167,7 @@ pub(crate) fn exec_gated(command: Vec<OsString>) -> ExitCode {
     let count = unsafe { libc::read(GATE_FD, (&mut ready as *mut u8).cast(), 1) };
     if count != 1 || ready != GATE_OPEN {
         eprintln!("flow-wrap: command startup gate failed");
-        return ExitCode::from(CANNOT_EXECUTE);
+        return ExitCode::from(agent_user::CANNOT_EXECUTE);
     }
 
     // SAFETY: this internal child owns the startup descriptor and no longer needs it.
@@ -175,14 +176,7 @@ pub(crate) fn exec_gated(command: Vec<OsString>) -> ExitCode {
     }
 
     let error = Command::new(program).args(args).exec();
-    match error.kind() {
-        io::ErrorKind::NotFound => eprintln!("flow-wrap: command not found"),
-        io::ErrorKind::PermissionDenied => {
-            eprintln!("flow-wrap: command is not executable or permission was denied");
-        }
-        kind => eprintln!("flow-wrap: could not execute command ({kind})"),
-    }
-    ExitCode::from(CANNOT_EXECUTE)
+    agent_user::report_exec_error(&error)
 }
 
 #[cfg(test)]
@@ -198,6 +192,7 @@ mod tests {
             secret.clone(),
         ];
         let env = [(OsString::from("CLAUDE_CODE_OAUTH_TOKEN"), secret.clone())];
+
         let gated = Gated {
             as_agent: true,
             command: &command,

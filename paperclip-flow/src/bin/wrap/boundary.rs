@@ -6,10 +6,10 @@ use super::{
     commands::{Gated, Refusal, release, spawn_gated},
     git,
     login::{Login, LoginFile, TOKEN_ENV, claude_login, login_file},
-    places::{Places, places, tool_folders},
+    places::{Places, owner_and_state, places, tool_folders},
     start_env::{
         BUNDLE_INHERITED, GH_TOKEN, GITHUB_TOKEN, HOME, MISE_DATA_DIR, NO_PROXIES, PROXIES,
-        PUSH_INHERITED, PublishEnv, RUSTUP_HOME, TMPDIR, gh_env, passed, setting,
+        PUSH_INHERITED, PublishEnv, RUSTUP_HOME, TMPDIR, gh_env, passed,
     },
 };
 // The profiles are built into flow-wrap and given to sandbox-exec as text, so the binary and
@@ -36,10 +36,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "probe.rs"]
+mod probe;
 #[path = "push_plan.rs"]
 mod push_plan;
 #[path = "run_folder.rs"]
 mod run_folder;
+pub(super) use probe::check_agent_user;
+use probe::probe;
 pub(super) use push_plan::{Push, push_plan};
 pub(super) use run_folder::RunFolder;
 
@@ -157,8 +161,18 @@ fn private_dir(path: &Path) -> Result<PathBuf, Refusal> {
 /// A folder of the run that the agent user may change all of, but not move (Decision 6).
 fn agent_dir(path: &Path) -> Result<PathBuf, Refusal> {
     let dir = private_dir(path)?;
-    agent_user::grant(&dir, Rights::Full).map_err(|_| (NO_BOUNDARY, AGENT_USER_MISSING))?;
+    agent_user::grant(&dir, Rights::Full).map_err(grant_refused)?;
     Ok(dir)
+}
+
+/// A missing agent user names its fix; any other failure of a grant is chmod's.
+fn grant_refused(error: io::Error) -> Refusal {
+    let cause = if error.kind() == io::ErrorKind::NotFound {
+        AGENT_USER_MISSING
+    } else {
+        "the agent user's folder rights could not be set"
+    };
+    (NO_BOUNDARY, cause)
 }
 
 /// The proxy URL, and Paperclip's port, which the profile denies.
@@ -244,7 +258,19 @@ fn define(params: Vec<(String, OsString)>) -> Vec<OsString> {
 
 /// The parameters of both profiles, and then `extra`.
 fn params(places: &Places, paperclip: u16, extra: Vec<(&str, OsString)>) -> Vec<OsString> {
-    let shared = base_params(&places.owner, &places.rustup, &places.mise, paperclip);
+    let tools = (places.rustup.as_path(), places.mise.as_path());
+    owner_params(&places.owner, tools, paperclip, extra)
+}
+
+/// The parameters of both profiles for the owner home and its rustup and mise folders, and then
+/// `extra`.
+fn owner_params(
+    owner: &Path,
+    (rustup, mise): (&Path, &Path),
+    paperclip: u16,
+    extra: Vec<(&str, OsString)>,
+) -> Vec<OsString> {
+    let shared = base_params(owner, rustup, mise, paperclip);
     let pairs = shared.into_iter().chain(extra);
     define(
         pairs
@@ -321,11 +347,11 @@ pub(super) fn prepare(checked: Checked, command: &[OsString]) -> Result<Boundary
     let tmp = agent_dir(&places.tmp())?;
     // git refuses a repo that another user owns, and the owner made the copy; the agent's git
     // and the bundle step read this file through HOME.
+    let refuse_config = || (NO_BOUNDARY, "the agent's git settings could not be made");
+    let copy = git_quoted(&places.copy()).ok_or_else(refuse_config)?;
     runfile::new_file(&home.join(".gitconfig"))
-        .and_then(|mut config| {
-            writeln!(config, "[safe]\n\tdirectory = {}", places.copy().display())
-        })
-        .map_err(|_| (NO_BOUNDARY, "the agent's git settings could not be made"))?;
+        .and_then(|mut config| writeln!(config, "[safe]\n\tdirectory = {copy}"))
+        .map_err(|_| refuse_config())?;
 
     let login = match &checked.login {
         Login::None => None,
@@ -336,6 +362,7 @@ pub(super) fn prepare(checked: Checked, command: &[OsString]) -> Result<Boundary
             content,
         } => {
             let folder = private_dir(&home.join(dir))?;
+
             let copy = login_copy(places, dir);
             runfile::new_file(&copy)
                 .and_then(|mut file| file.write_all(content))
@@ -428,6 +455,16 @@ pub(super) fn prepare(checked: Checked, command: &[OsString]) -> Result<Boundary
     })
 }
 
+/// A path as a quoted git config value, so a `#`, `;` or blank in it stays part of it. A path
+/// that holds a line break, or that is no UTF-8, gets none.
+fn git_quoted(path: &Path) -> Option<String> {
+    let text = path.to_str().filter(|text| !text.contains('\n'))?;
+    Some(format!(
+        "\"{}\"",
+        text.replace('\\', "\\\\").replace('"', "\\\"")
+    ))
+}
+
 /// `sandbox-exec` with `profile` and `params`, ready for a command. `--` ends sandbox-exec's
 /// options, so a command that starts with `-` cannot set a parameter.
 fn sandboxed(profile: &str, params: Vec<OsString>) -> Vec<OsString> {
@@ -438,100 +475,4 @@ fn sandboxed(profile: &str, params: Vec<OsString>) -> Vec<OsString> {
         .collect()
 }
 
-/// Start the agent's sandbox once with `/usr/bin/true` in `cwd`, before the gate, as the run will
-/// start it: as the agent user, through the sudoers rule and the gate. So each run start proves
-/// the user, the rule, the gate and the profile. It also fails when flow-wrap itself runs in a
-/// sandbox, because Seatbelt cannot nest; a refusal here starts nothing and holds no tree slot.
-/// The publish profile shares the base, so a nested flow-wrap fails here before it.
-fn probe(params: &[OsString], cwd: &Path) -> Result<(), Refusal> {
-    let mut start = sandboxed(PROFILE, params.to_vec());
-    start.push("/usr/bin/true".into());
-    // sudo exits 1 when the rule or the user is missing, and the agent side refuses with its own
-    // code; as the owner (the feature), neither runs.
-    let as_owner = cfg!(feature = "same-user-agent");
-    let refused = i32::from(agent_user::AGENT_REFUSED);
-    let user_refused = |code: Option<i32>| !as_owner && (code == Some(1) || code == Some(refused));
-
-    let spawned = spawn_gated(Gated {
-        as_agent: true,
-        command: &start,
-        env: &[],
-        cwd,
-        stdin: Stdio::null(),
-        stdout: Stdio::null(),
-        stderr: Stdio::null(),
-        fds: Vec::new(),
-    });
-    let Ok((mut child, mut gate)) = spawned else {
-        let cause = if as_owner {
-            "sandbox-exec could not be run"
-        } else {
-            AGENT_USER_MISSING
-        };
-        return Err((NO_BOUNDARY, cause));
-    };
-    let released = release(&mut gate);
-    drop(gate);
-
-    let waited = group::wait(child.id() as i32, Instant::now() + PROBE_TIMEOUT);
-    if !matches!(waited, Ok(Some(_))) {
-        let _ = child.kill();
-    }
-    let _ = child.wait();
-
-    let cause = match waited {
-        Ok(Some(status)) if status.success() && released.is_ok() => return Ok(()),
-        Ok(Some(status)) if user_refused(status.code()) || !as_owner && released.is_err() => {
-            AGENT_USER_MISSING
-        }
-        Ok(Some(_)) => SANDBOX_NESTED,
-        Ok(None) => "sandbox start did not finish in time",
-        Err(_) => "sandbox-exec could not be run",
-    };
-    Err((NO_BOUNDARY, cause))
-}
-
-const SANDBOX_NESTED: &str = "sandbox cannot start; flow-wrap may itself run inside a sandbox";
 const AGENT_USER_MISSING: &str = "agent user is not set up; run agent-user.sh install";
-
-/// `flow-wrap --check-agent-user`: the run start's probe, in a scratch run folder under `homes`
-/// that is removed in two passes after it, as a run's is.
-pub(super) fn check_agent_user(state: &Path) -> Result<(), &'static str> {
-    let owner = setting(HOME)
-        .and_then(|home| fs::canonicalize(home).ok())
-        .ok_or("owner home is unknown")?;
-    let state = fs::canonicalize(state).map_err(|_| "state folder is unavailable")?;
-    let run = runfile::home(&state, &format!("check-agent-user-{}", std::process::id()))
-        .map_err(|_| "scratch run ID is invalid")?;
-    let folder = RunFolder::make(&run).map_err(|(_, cause)| cause)?;
-    let run = folder.path();
-
-    let made = [
-        runfile::home_copy(run),
-        runfile::agent_home(run),
-        run.join("tmp"),
-    ]
-    .map(|dir| agent_dir(&dir).map_err(|(_, cause)| cause));
-    let [work, home, tmp] = made;
-    let (work, home, tmp) = (work?, home?, tmp?);
-    let (rustup, mise) = tool_folders(&owner);
-    let marker = runfile::box_marker(run);
-    let own = own(&AgentPlaces {
-        work: &work,
-        home: &home,
-        tmp: &tmp,
-        login: None,
-        marker: &marker,
-        // Any port: /usr/bin/true opens none.
-        proxy: 1,
-    });
-    let shared = base_params(&owner, &rustup, &mise, 2);
-    let params = define(
-        shared
-            .into_iter()
-            .chain(own)
-            .map(|(name, value)| (name.to_owned(), value))
-            .collect(),
-    );
-    probe(&params, &work).map_err(|(_, cause)| cause)
-}

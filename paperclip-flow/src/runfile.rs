@@ -17,8 +17,8 @@ mod tree;
 pub(crate) use config::invalid_config;
 pub use config::{ASK_FIRST_DEADLINE_SECS, Config, DEFAULT_ASK_FIRST_DEADLINE_SECS, InvalidConfig};
 pub use home::{
-    agent_home, box_marker, empty_folder, home, home_copy, home_is_held, homes, make_home,
-    new_file, remove_home,
+    agent_folders, agent_home, agent_tmp, box_marker, empty_folder, home, home_copy, home_is_held,
+    homes, make_home, new_file, remove_home,
 };
 pub(crate) use time::iso_unix_secs;
 pub use time::unix_secs;
@@ -283,6 +283,16 @@ pub(crate) fn stop_claimed(state: &Path, run_id: &str) -> io::Result<bool> {
     }
 }
 
+/// How long a wait for a run's lock lasts: longer than the longest hold, the kill switch's box
+/// sweep and then its group stop, so the wrapper that waits behind it still settles its run.
+const RUN_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+const _: () = assert!(
+    RUN_LOCK_WAIT.as_secs()
+        > crate::agent_user::SWEEP_LIMIT.as_secs()
+            + crate::group::TERM_GRACE.as_secs()
+            + crate::group::KILL_GRACE.as_secs()
+);
+
 pub struct LockedRun {
     path: PathBuf,
     _lock: fs::File,
@@ -296,7 +306,7 @@ impl LockedRun {
     pub fn acquire_reporting_wait(path: PathBuf, on_wait: impl FnOnce()) -> io::Result<Self> {
         let lock = lock::exclusive_reporting_wait(
             &path.with_extension("lock"),
-            Instant::now() + lock::STATE_LOCK_WAIT,
+            Instant::now() + RUN_LOCK_WAIT,
             on_wait,
         )?;
         Ok(Self { path, _lock: lock })
