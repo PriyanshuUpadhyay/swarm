@@ -3,13 +3,13 @@
 
 use serde::Serialize;
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// The app and the guards read no more than this, as the file preview does, and `add` writes no
-/// more, so one long item cannot lock the list.
-const MAX_BYTES: u64 = 256 * 1024;
+/// The app and the guards read no more than the file preview does, and no write goes past it, so
+/// one long item cannot lock the list.
+const MAX_BYTES: u64 = crate::paths::PREVIEW_BYTES;
 /// `add` stops below `MAX_BYTES`, so a `done`, which makes its line longer, still has room.
 const ADD_BYTES: u64 = 192 * 1024;
 /// The largest id a browser reads exactly from JSON (`Number.MAX_SAFE_INTEGER`).
@@ -17,17 +17,33 @@ const MAX_ID: u64 = (1 << 53) - 1;
 /// How long a write waits for a second writer's lock; each write holds it for one small file.
 const LOCK_WAIT: Duration = Duration::from_secs(1);
 const TITLE: &str = "# To do";
-const FOR_YOU: &str = "## For you";
-const FOR_AGENTS: &str = "## For agents";
-// The field separators of an item line; `clean` and `name` keep them out of the free text.
+/// Each side and its heading, in file order; `render` and `parse` share this list.
+const SECTIONS: [(Side, &str); 2] = [(Side::You, "## For you"), (Side::Agents, "## For agents")];
+// The parts of an item line, shared by `render` and `item`:
+// `- [ ] #<id> <text> — <by>, <date>` and, when done, `; closed by <by>, <date>: <reason>`.
+// `clean` and `name` keep the separators out of the free text.
+const OPEN: &str = "- [ ] #";
+const DONE: &str = "- [x] #";
 const DASH: &str = " — ";
+const BY_DATE: &str = ", ";
 const CLOSED: &str = "; closed by ";
+const REASON: &str = ": ";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum Side {
     You,
     Agents,
+}
+
+impl Side {
+    /// The name that `--for` takes and the JSON writes.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Side::You => "you",
+            Side::Agents => "agents",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -59,6 +75,46 @@ pub fn root(cwd: &Path) -> PathBuf {
 
 pub fn file(root: &Path) -> PathBuf {
     root.join("tmp").join("todo.md")
+}
+
+/// Keep `tmp/` out of git status, as the kit's run-folder rule does with `.git/info/exclude`.
+/// Without it, `tmp/todo.md` is an untracked file, and `task drop` and `sweep` refuse the
+/// worktree for that reason.
+pub fn exclude_tmp(root: &Path) -> Result<(), String> {
+    // Not a git folder: nothing to keep out of git status.
+    let Some(common) = crate::task::common_dir(root) else {
+        return Ok(());
+    };
+
+    // `check-ignore -q` exits 0 only for an ignored path.
+    let list = file(root).to_string_lossy().into_owned();
+    let check = ["check-ignore", "-q", list.as_str()];
+    if crate::process::git_text(root, &check, Duration::from_secs(5)).is_some() {
+        return Ok(());
+    }
+
+    let info = common.join("info");
+    std::fs::create_dir_all(&info).map_err(|error| error.to_string())?;
+    let exclude = info.join("exclude");
+    // Bytes, not text: git allows any bytes in the file, and only its last byte matters here.
+    let bytes = match std::fs::read(&exclude) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(error.to_string()),
+    };
+
+    let newline = if bytes.is_empty() || bytes.ends_with(b"\n") {
+        ""
+    } else {
+        "\n"
+    };
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&exclude)
+        .map_err(|error| error.to_string())?;
+    file.write_all(format!("{newline}/tmp/\n").as_bytes())
+        .map_err(|error| error.to_string())
 }
 
 /// All items in file order. A missing file has none. A file that is a symbolic link, too large,
@@ -228,19 +284,19 @@ fn change<T>(
 
 fn render(items: &[Item]) -> String {
     let mut out = format!("{TITLE}\n");
-    for (side, heading) in [(Side::You, FOR_YOU), (Side::Agents, FOR_AGENTS)] {
+    for (side, heading) in SECTIONS {
         out.push_str(&format!("\n{heading}\n\n"));
         for item in items.iter().filter(|item| item.side == side) {
-            let mark = if item.done { 'x' } else { ' ' };
+            let mark = if item.done { DONE } else { OPEN };
             out.push_str(&format!(
-                "- [{mark}] #{} {}{DASH}{}, {}",
+                "{mark}{} {}{DASH}{}{BY_DATE}{}",
                 item.id, item.text, item.by, item.date
             ));
 
             if let (Some(by), Some(date), Some(reason)) =
                 (&item.close_by, &item.close_date, &item.reason)
             {
-                out.push_str(&format!("{CLOSED}{by}, {date}: {reason}"));
+                out.push_str(&format!("{CLOSED}{by}{BY_DATE}{date}{REASON}{reason}"));
             }
             out.push('\n');
         }
@@ -258,11 +314,14 @@ fn parse(text: &str) -> Result<Vec<Item>, String> {
         let bad =
             || format!("tmp/todo.md line {number} is not an item line; ask the owner to repair it");
 
+        if let Some((next, _)) = SECTIONS.iter().find(|(_, heading)| *heading == line) {
+            side = Some(*next);
+            continue;
+        }
+
         match line {
             "" => {}
             TITLE if side.is_none() => {}
-            FOR_YOU => side = Some(Side::You),
-            FOR_AGENTS => side = Some(Side::Agents),
             _ => {
                 let item = side.and_then(|side| item(line, side)).ok_or_else(bad)?;
                 if items.iter().any(|seen| seen.id == item.id) {
@@ -280,10 +339,10 @@ fn parse(text: &str) -> Result<Vec<Item>, String> {
 }
 
 fn item(line: &str, side: Side) -> Option<Item> {
-    let (done, rest) = if let Some(rest) = line.strip_prefix("- [ ] #") {
+    let (done, rest) = if let Some(rest) = line.strip_prefix(OPEN) {
         (false, rest)
     } else {
-        (true, line.strip_prefix("- [x] #")?)
+        (true, line.strip_prefix(DONE)?)
     };
 
     let (id, rest) = rest.split_once(' ')?;
@@ -295,14 +354,14 @@ fn item(line: &str, side: Side) -> Option<Item> {
         _ => return None,
     };
 
-    let (by, date) = made.rsplit_once(", ")?;
+    let (by, date) = made.rsplit_once(BY_DATE)?;
     if !is_date(date) {
         return None;
     }
     let (close_by, close_date, reason) = match closed {
         Some(closed) => {
-            let (who, reason) = closed.split_once(": ")?;
-            let (close_by, close_date) = who.rsplit_once(", ")?;
+            let (who, reason) = closed.split_once(REASON)?;
+            let (close_by, close_date) = who.rsplit_once(BY_DATE)?;
             if !is_date(close_date) {
                 return None;
             }
@@ -343,190 +402,4 @@ pub fn days_between(from: &str, to: &str) -> Option<i64> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn fresh(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("swarm-todo-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    #[test]
-    fn ids_grow_and_a_done_item_keeps_its_id() {
-        let root = fresh("ids");
-        assert_eq!(
-            add(&root, Side::You, "Approve the push", "chair", "2026-12-08"),
-            Ok(1)
-        );
-        assert_eq!(
-            add(&root, Side::Agents, "Fix test X", "chair", "2026-12-08"),
-            Ok(2)
-        );
-        done(&root, 2, "test X passes", "reviewer", "2026-12-09").unwrap();
-        assert_eq!(
-            add(&root, Side::Agents, "Next", "chair", "2026-12-09"),
-            Ok(3)
-        );
-
-        let items = read(&root).unwrap();
-        assert_eq!(items.iter().map(|i| i.id).collect::<Vec<_>>(), [1, 2, 3]);
-        let closed = items.iter().find(|i| i.id == 2).unwrap();
-        assert!(closed.done);
-        assert_eq!(closed.reason.as_deref(), Some("test X passes"));
-        assert_eq!(closed.close_by.as_deref(), Some("reviewer"));
-        assert_eq!(open_for_you(&root).unwrap().len(), 1);
-    }
-
-    #[test]
-    fn done_refuses_an_empty_reason_an_unknown_id_and_a_second_close() {
-        let root = fresh("done");
-        add(&root, Side::You, "Approve", "chair", "2026-12-08").unwrap();
-        assert!(
-            done(&root, 1, "  ", "chair", "2026-12-08")
-                .unwrap_err()
-                .contains("give a reason")
-        );
-        assert_eq!(
-            done(&root, 9, "x", "chair", "2026-12-08"),
-            Err("no item #9".into())
-        );
-
-        done(&root, 1, "approved", "chair", "2026-12-08").unwrap();
-        assert_eq!(
-            done(&root, 1, "again", "chair", "2026-12-08"),
-            Err("#1 is already done".into())
-        );
-    }
-
-    #[test]
-    fn free_text_with_separators_reads_back_the_same() {
-        let root = fresh("text");
-        add(
-            &root,
-            Side::You,
-            "a — b; closed by c, d: e\nnext",
-            "x, y: z",
-            "2026-12-08",
-        )
-        .unwrap();
-
-        done(
-            &root,
-            1,
-            "why — because; closed by: yes",
-            "chair",
-            "2026-12-08",
-        )
-        .unwrap();
-
-        let item = &read(&root).unwrap()[0];
-        assert_eq!(item.text, "a - b; closed by c, d: e next");
-        assert_eq!(item.by, "xyz");
-        assert_eq!(name(", ;: "), "unknown");
-        assert_eq!(
-            item.reason.as_deref(),
-            Some("why - because; closed by: yes")
-        );
-    }
-
-    #[test]
-    fn a_damaged_list_is_an_error_and_never_empty() {
-        let root = fresh("damaged");
-        std::fs::create_dir_all(root.join("tmp")).unwrap();
-        for text in [
-            "# To do\n\n## For you\n\nhand-written note\n",
-            "## For you\n- [ ] #1 x — o, 9223372036854775807-01-01\n",
-        ] {
-            std::fs::write(file(&root), text).unwrap();
-            assert!(
-                open_for_you(&root)
-                    .unwrap_err()
-                    .contains("is not an item line"),
-                "{text}"
-            );
-        }
-
-        std::fs::remove_file(file(&root)).unwrap();
-        std::os::unix::fs::symlink("/etc/hosts", file(&root)).unwrap();
-        assert!(read(&root).unwrap_err().contains("not a plain file"));
-        assert!(add(&root, Side::You, "x", "chair", "2026-12-08").is_err());
-    }
-
-    #[test]
-    fn add_refuses_text_that_would_make_the_list_unreadable() {
-        let root = fresh("size");
-        let long = "a".repeat(MAX_BYTES as usize);
-        assert!(
-            add(&root, Side::You, &long, "chair", "2026-12-08")
-                .unwrap_err()
-                .contains("KiB")
-        );
-
-        add(&root, Side::You, "short", "chair", "2026-12-08").unwrap();
-        assert_eq!(read(&root).unwrap().len(), 1);
-    }
-
-    #[test]
-    fn done_has_room_when_add_reached_its_cap() {
-        let root = fresh("room");
-        let near = "a".repeat(ADD_BYTES as usize - 200);
-        add(&root, Side::You, &near, "chair", "2026-12-08").unwrap();
-        assert!(add(&root, Side::You, &"b".repeat(400), "chair", "2026-12-08").is_err());
-
-        done(&root, 1, &"r".repeat(1000), "chair", "2026-12-08").unwrap();
-        assert!(read(&root).unwrap()[0].done);
-    }
-
-    #[test]
-    fn add_and_done_refuse_a_date_that_is_not_yyyy_mm_dd() {
-        let root = fresh("date");
-        assert!(
-            add(&root, Side::You, "x", "chair", "2026/12/08")
-                .unwrap_err()
-                .contains("YYYY-MM-DD")
-        );
-
-        add(&root, Side::You, "x", "chair", "2026-12-08").unwrap();
-        assert!(
-            done(&root, 1, "ok", "chair", "08-12-2026")
-                .unwrap_err()
-                .contains("YYYY-MM-DD")
-        );
-        assert!(read(&root).is_ok());
-    }
-
-    #[test]
-    fn a_file_named_tmp_holds_no_list() {
-        let root = fresh("tmp-file");
-        std::fs::write(root.join("tmp"), "").unwrap();
-
-        assert_eq!(read(&root), Ok(Vec::new()));
-        assert!(open_for_you(&root).unwrap().is_empty());
-    }
-
-    #[test]
-    fn add_refuses_when_a_hand_edit_used_up_the_ids() {
-        let root = fresh("ids-max");
-        std::fs::create_dir_all(root.join("tmp")).unwrap();
-        let line = format!("## For agents\n- [ ] #{MAX_ID} x — o, 2026-12-08\n");
-        std::fs::write(file(&root), line).unwrap();
-
-        let refused = add(&root, Side::Agents, "y", "chair", "2026-12-08").unwrap_err();
-        assert!(refused.contains("ids are used up"), "{refused}");
-        assert_eq!(read(&root).unwrap().len(), 1);
-
-        // A larger id is one that a browser cannot read exactly, so the line does not parse.
-        let line = format!("## For agents\n- [ ] #{} x — o, 2026-12-08\n", MAX_ID + 1);
-        std::fs::write(file(&root), line).unwrap();
-        assert!(read(&root).unwrap_err().contains("is not an item line"));
-    }
-
-    #[test]
-    fn days_between_counts_whole_days_and_refuses_other_dates() {
-        assert_eq!(days_between("2026-11-30", "2026-12-08"), Some(8));
-        assert_eq!(days_between("2024-02-28", "2024-03-01"), Some(2));
-        assert_eq!(days_between("bad", "2026-12-08"), None);
-    }
-}
+mod tests;

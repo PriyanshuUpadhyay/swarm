@@ -30,6 +30,18 @@ pub(crate) fn replace_text<E>(
     result
 }
 
+/// The most a preview, or a reader that must stay fast in the app, takes of one file.
+pub const PREVIEW_BYTES: u64 = 256 * 1024;
+
+/// A new empty folder for one test, named for the test and the process.
+#[cfg(test)]
+pub(crate) fn scratch(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("swarm-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
 const SWARM_DIR: &str = ".swarm";
 const SWARM_DB: &str = "swarm.db";
 /// The file that proves a `.swarm` folder is swarm's own (ADR 0036).

@@ -249,12 +249,14 @@ pub fn removal_blocker(path: &str) -> Result<Option<String>> {
             "This worktree cannot be removed, because {why}."
         )));
     }
+
     if !check_git(path, &["status", "--porcelain"])?.is_empty() {
         return Ok(Some(
             "This worktree has uncommitted changes. Commit or discard them before removing it."
                 .into(),
         ));
     }
+
     // ADR 0135: swarm lands a task into the local default branch without a push.
     if let Some(default) = crate::task::default_branch(std::path::Path::new(path))
         && git(
@@ -271,6 +273,7 @@ pub fn removal_blocker(path: &str) -> Result<Option<String>> {
     {
         return Ok(None);
     }
+
     let upstream = git(path, &["rev-parse", "--verify", "@{upstream}"])?;
     if upstream.status.success() {
         let count = check_git(path, &["rev-list", "--count", "@{upstream}..HEAD"])?;
@@ -288,5 +291,6 @@ pub fn removal_blocker(path: &str) -> Result<Option<String>> {
                 .into(),
         ));
     }
+
     Ok(None)
 }

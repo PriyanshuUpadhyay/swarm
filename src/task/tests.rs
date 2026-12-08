@@ -123,7 +123,7 @@ fn drop_keeps_a_task_with_an_open_owner_ask_also_with_force() {
         "2026-12-08",
     )
     .unwrap();
-    std::fs::write(dir.join(".bare/info/exclude"), "/tmp/\n").unwrap();
+    crate::todo::exclude_tmp(path).unwrap();
 
     for force in [false, true] {
         let refused = drop(&root, &wt, &dir.join("wt/main"), Some("asks"), force).unwrap_err();

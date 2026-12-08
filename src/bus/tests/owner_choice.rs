@@ -1,12 +1,6 @@
 // Reasoning-summary launch settings yield to an owner's choice.
 use super::super::owner_choice::{CLAUDE_KEY, CODEX_KEY, claude_settings_name, codex_config_names};
-
-fn scratch(name: &str) -> std::path::PathBuf {
-    let root = std::env::temp_dir().join(format!("swarm-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
-    root
-}
+use crate::paths::scratch;
 
 #[test]
 fn a_claude_settings_key_the_owner_set_is_kept() {

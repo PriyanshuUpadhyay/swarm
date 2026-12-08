@@ -621,8 +621,9 @@ fn read_text(root: &str, path: &str) -> Result<Option<String>> {
         return Ok(None);
     };
     let mut source = Vec::new();
-    file.take(256 * 1024 + 1).read_to_end(&mut source)?;
-    if source.len() > 256 * 1024 || source.contains(&0) {
+    let limit = crate::paths::PREVIEW_BYTES;
+    file.take(limit + 1).read_to_end(&mut source)?;
+    if source.len() as u64 > limit || source.contains(&0) {
         return Ok(None);
     }
     Ok(String::from_utf8(source).ok())

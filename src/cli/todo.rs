@@ -2,7 +2,6 @@
 //! the owner's open asks and the agents' to-dos in `<worktree>/tmp/todo.md` (ADR 0181).
 
 use super::*;
-use std::time::Duration;
 use swarm::todo::{self, Side};
 
 pub(crate) fn todo(command: TodoCommand) -> CliResult {
@@ -19,11 +18,13 @@ fn run(command: TodoCommand) -> CliResult {
             let id = todo::add(&root, side, &text, &by, &swarm::process::local_date()?)?;
             println!("#{id}");
         }
+
         TodoCommand::Done { id, reason } => {
             exclude_tmp(&root);
             todo::done(&root, id, &reason, &by, &swarm::process::local_date()?)?;
             println!("#{id} done");
         }
+
         TodoCommand::List { json } => {
             let mut items = todo::read(&root)?;
             // For you first, then for agents; in each side, open items before done ones.
@@ -54,10 +55,7 @@ fn list_text(items: &[todo::Item], today: &str) -> String {
 
     let mut out = String::new();
     for item in items {
-        let side = match item.side {
-            Side::You => "you",
-            Side::Agents => "agents",
-        };
+        let side = item.side.as_str();
         let age = todo::days_between(&item.date, today)
             .map(|days| format!("{days}d"))
             .unwrap_or_else(|| item.date.clone());
@@ -75,53 +73,14 @@ fn list_text(items: &[todo::Item], today: &str) -> String {
     out
 }
 
-/// Keep `tmp/` out of git status, as the kit's run-folder rule does with `.git/info/exclude`.
-/// Without it, `tmp/todo.md` is an untracked file, and `task drop` and `sweep` refuse the
-/// worktree for that reason. A sandbox may refuse the write to the hub's git folder; the item
-/// still goes on the list, and the warning names the effect.
+/// A sandbox may refuse the write to the hub's git folder; the item still goes on the list, and
+/// the warning names the effect.
 fn exclude_tmp(root: &std::path::Path) {
-    if let Err(error) = try_exclude_tmp(root) {
+    if let Err(error) = todo::exclude_tmp(root) {
         eprintln!(
             "swarm todo: warning: could not add /tmp/ to git's exclude file ({error}); tmp/ may show in git status and block `swarm task drop`"
         );
     }
-}
-
-fn try_exclude_tmp(root: &std::path::Path) -> Result<(), String> {
-    // Not a git folder: nothing to keep out of git status.
-    let Some(common) = swarm::task::common_dir(root) else {
-        return Ok(());
-    };
-
-    // `check-ignore -q` exits 0 only for an ignored path.
-    let list = todo::file(root).to_string_lossy().into_owned();
-    let check = ["check-ignore", "-q", list.as_str()];
-    if swarm::process::git_text(root, &check, Duration::from_secs(5)).is_some() {
-        return Ok(());
-    }
-
-    let info = common.join("info");
-    std::fs::create_dir_all(&info).map_err(|error| error.to_string())?;
-    let exclude = info.join("exclude");
-    // Bytes, not text: git allows any bytes in the file, and only its last byte matters here.
-    let bytes = match std::fs::read(&exclude) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(error) => return Err(error.to_string()),
-    };
-
-    let newline = if bytes.is_empty() || bytes.ends_with(b"\n") {
-        ""
-    } else {
-        "\n"
-    };
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&exclude)
-        .map_err(|error| error.to_string())?;
-    std::io::Write::write_all(&mut file, format!("{newline}/tmp/\n").as_bytes())
-        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
