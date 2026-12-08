@@ -10,10 +10,11 @@ import { PAGES, type Page } from "../core/settings-types";
 import { Button } from "../components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "../components/ui/dialog";
 import { chooseTheme, fontMono, fontSans, useTheme } from "./appearance";
+import { FontRow } from "./settings-fonts";
 import { label, Row, Segmented, Toggle, useSettings } from "./settings-shared";
 import { AccountsPage } from "./settings-accounts";
 import { ProfilesPage } from "./settings-profiles";
-import type { FontMono, FontSans, Theme } from "../core/nav";
+import type { Theme } from "../core/nav";
 import { useDialog } from "./lifecycle-shared";
 import { NoticesStatus } from "./settings-notices";
 import { updateStatus } from "./update";
@@ -136,36 +137,34 @@ function AppearancePage({ app }: { app: App }) {
           onChange={(t) => chooseTheme(app, t)}
         />
       </Row>
-      <Row title="UI font">
-        <Segmented<FontSans>
-          label="UI font"
-          testid="pref-font-sans"
-          fitContent
-          value={sans}
-          options={[
-            ["swarm", "Swarm (DM Sans)"],
-            ["system", "System"],
-            ["helvetica", "Helvetica"],
-            ["avenir", "Avenir"],
-          ]}
-          onChange={(f) => fontSans.choose(app, f)}
-        />
-      </Row>
-      <Row title="Code font">
-        <Segmented<FontMono>
-          label="Code font"
-          testid="pref-font-mono"
-          fitContent
-          value={mono}
-          options={[
-            ["swarm", "Swarm (JetBrains Mono)"],
-            ["system", "System"],
-            ["menlo", "Menlo"],
-            ["monaco", "Monaco"],
-          ]}
-          onChange={(f) => fontMono.choose(app, f)}
-        />
-      </Row>
+      <FontRow
+        app={app}
+        title="UI font"
+        kind="sans"
+        testid="pref-font-sans"
+        value={sans}
+        presets={[
+          ["swarm", "Swarm (DM Sans)"],
+          ["system", "System"],
+          ["helvetica", "Helvetica"],
+          ["avenir", "Avenir"],
+        ]}
+        onChange={(f) => fontSans.choose(app, f)}
+      />
+      <FontRow
+        app={app}
+        title="Code font"
+        kind="mono"
+        testid="pref-font-mono"
+        value={mono}
+        presets={[
+          ["swarm", "Swarm (JetBrains Mono)"],
+          ["system", "System"],
+          ["menlo", "Menlo"],
+          ["monaco", "Monaco"],
+        ]}
+        onChange={(f) => fontMono.choose(app, f)}
+      />
       {/* Swarm.app owns zoom in its View menu, so the page has no zoom control of its own. */}
       <div data-testid="zoom-hint">
         <div className="text-sm">Zoom</div>

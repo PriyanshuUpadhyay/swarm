@@ -280,14 +280,7 @@ pub fn apply(
                     })
                 }),
                 "terminalHost" => matches!(value.as_str(), Some("pty" | "tmux")),
-                "fontSans" => matches!(
-                    value.as_str(),
-                    Some("swarm" | "system" | "helvetica" | "avenir")
-                ),
-                "fontMono" => matches!(
-                    value.as_str(),
-                    Some("swarm" | "system" | "menlo" | "monaco")
-                ),
+                "fontSans" | "fontMono" => value.as_str().is_some_and(valid_font_choice),
                 "chatDetail" => matches!(value.as_str(), Some("compact" | "full")),
                 "usageHUDAsked" | "notices.post" | "notices.sound" | "notices.done"
                 | "notices.badge" => value.is_boolean(),
@@ -339,6 +332,17 @@ impl OwnerChoices {
         let value = serde_json::json!({ "provider": provider, "model": model });
         Ok(put_recent(prefs_object(&mut self.prefs, None)?, value))
     }
+}
+
+/// A preset key (`swarm`, `system`, `helvetica`, `avenir`, `menlo`, `monaco`) or an installed font
+/// family name that is safe to quote into CSS `--ui-font` and `--code-font`.
+pub fn valid_font_choice(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value.trim() == value
+        && !value
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '"' | '\'' | '\\' | ';' | '{' | '}' | '<' | '>'))
 }
 
 fn put_recent(prefs: &mut serde_json::Map<String, Value>, value: Value) -> bool {

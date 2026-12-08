@@ -10,7 +10,7 @@ import type { App } from "./app";
 import type { Load } from "./changes";
 import type { Command } from "./commands";
 
-import type { Doctor, Hud, SetupPlan, Usage, Roles, ProviderInfo, AccountList, KeyList, Runner, ProfileOp, Page, DoctorItem } from "./settings-types";
+import type { Doctor, Hud, SetupPlan, Usage, Roles, ProviderInfo, AccountList, KeyList, Runner, ProfileOp, Page, DoctorItem, SystemFont } from "./settings-types";
 import { PAGES, USAGE_PROVIDERS, REFRESH_SECONDS } from "./settings-types";
 
 /** What Set up all runs: each item that needs setup and has no conflict, in row order. A conflict
@@ -47,6 +47,7 @@ export type SettingsState = {
   /** A Set up the owner pressed: the files its plan writes, shown until Apply or Cancel. */
   pending: { items: string[]; files: SetupPlan["files"]; commands: NonNullable<SetupPlan["commands"]>; digest: string } | null;
   keys: Load<KeyList>;
+  fonts: Load<SystemFont[]>;
 };
 
 const CONFLICT = "changed elsewhere. The page was reloaded; try again.";
@@ -98,6 +99,7 @@ export class Settings {
     plan: { state: "idle" },
     pending: null,
     keys: { state: "idle" },
+    fonts: { state: "idle" },
   });
   get state() { return this.store.state; }
   subscribe = this.store.subscribe;
@@ -117,6 +119,7 @@ export class Settings {
   show(page: Page = this.state.page) {
     this.app.life.close("settingsConfirm");
     this.set({ open: true, page, error: null, pending: null });
+    if (page === "appearance") void this.loadFonts();
     if (page === "profiles") void this.loadRoles();
     // loadSetup keeps its errors in state.doctor and state.plan, so nothing waits for it.
     if (page === "setup") void this.loadSetup();
@@ -362,6 +365,17 @@ export class Settings {
       this.set({ keys: { state: "ready", data: await this.api.get<KeyList>("/api/keys") } });
     } catch (err) {
       this.set({ keys: { state: "error", error: message(err) } });
+    }
+  }
+
+  async loadFonts() {
+    if (this.state.fonts.state === "ready" || this.state.fonts.state === "loading") return;
+    this.set({ fonts: { state: "loading" } });
+    try {
+      const reply = await this.api.get<{ fonts?: SystemFont[] }>("/api/fonts");
+      this.set({ fonts: { state: "ready", data: Array.isArray(reply.fonts) ? reply.fonts : [] } });
+    } catch (err) {
+      this.set({ fonts: { state: "error", error: message(err) } });
     }
   }
 

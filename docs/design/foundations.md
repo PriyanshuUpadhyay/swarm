@@ -48,7 +48,7 @@ The design names a role, and `web/src/styles-base.css` holds the CSS variable. T
 - **Instrument Serif appears only as the question on the new-chat screen** (owner). It marks the start of new work.
 - **Every size comes from the scale** (default), because today 34 raw sizes skip it. The scale is 11, 12, 13, 14 and 15 px, plus 44 px for the serif question. The 10 px size of today is dropped (owner).
 
-- **Reply text in the chat is 16 px with a 1.5 line** (owner). Its first two heading levels are 1.3 times that size, levels 3 and 4 are 1.12 times, and levels 5 and 6 use the reply text size. Its inline code is 0.875 times the text around it, which gives 14 px in a paragraph. The code of a fenced block that is not a diff is 12.25 px, because that block is set to 14 px with a 1.45 line and the same 0.875 applies. A reading trial found 13 px too small for long text. All other text follows the type scale.
+- **Reply text in the chat follows the type scale** (owner). Prose uses the 13 px body size with no extra line-width cap, headings level 1 and 2 use 15 px, levels 3 to 6 use 13 px, and inline code, fenced code blocks and tables use 12 px. All text follows the type scale.
 
 ## Layout
 

@@ -645,7 +645,7 @@
       "count": 3
     },
     "@typescript-eslint/require-await": {
-      "count": 15
+      "count": 14
     },
     "max-lines-per-function": {
       "count": 1
@@ -761,23 +761,6 @@
     },
     "@typescript-eslint/no-unsafe-member-access": {
       "count": 2
-    }
-  },
-  "src/react/appearance.ts": {
-    "@typescript-eslint/consistent-type-assertions": {
-      "count": 1
-    },
-    "@typescript-eslint/no-dynamic-delete": {
-      "count": 1
-    },
-    "@typescript-eslint/no-unnecessary-condition": {
-      "count": 1
-    },
-    "@typescript-eslint/no-unsafe-type-assertion": {
-      "count": 1
-    },
-    "@typescript-eslint/unbound-method": {
-      "count": 1
     }
   },
   "src/react/background.tsx": {
@@ -1010,7 +993,7 @@
       "count": 1
     },
     "complexity": {
-      "count": 2
+      "count": 1
     }
   },
   "src/react/model-picker.ts": {

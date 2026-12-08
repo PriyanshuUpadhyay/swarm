@@ -50,6 +50,8 @@ export type AccountList = { provider: string; state: string; revision: string; a
  *  it. No reply holds a key's value. */
 export type ApiKey = { name: string; label: string; used_for: string; get_url: string; saved: boolean };
 export type KeyList = { keys: ApiKey[] };
+/** One installed font family reported by `/api/fonts`. */
+export type SystemFont = { family: string; mono: boolean };
 
 export type ProfileOp =
   | { op: "save"; profile: Profile }

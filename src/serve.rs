@@ -353,6 +353,9 @@ mod flow;
 mod follow;
 use follow::*;
 
+mod fonts;
+use fonts::*;
+
 mod guards;
 use guards::*;
 

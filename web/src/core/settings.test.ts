@@ -6,15 +6,22 @@ import { hudCard, Settings, setUpAll, untilText, waitText } from "./settings";
 import { type Doctor, type Meter, type SetupPlan } from "./settings-types";
 
 const ROLES = { revision: "rev-1", min_usage_left_pct: 5, profiles: [{ name: "chat", runners: [] }] };
+const FONTS = [{ family: "Helvetica", mono: false }, { family: "Menlo", mono: true }];
 
 /** An App stand-in: `get` and `post` answer by path, and every call is recorded. */
-function fakeApp(post: (path: string, body: Record<string, unknown>) => Promise<unknown>) {
+function fakeApp(
+  post: (path: string, body: Record<string, unknown>) => Promise<unknown>,
+  getOverride?: (path: string) => Promise<unknown> | undefined,
+) {
   const calls: string[] = [];
   const app = {
     api: {
       get: async (path: string, query?: Record<string, string>) => {
         calls.push(`GET ${path}${query?.provider ? `?${query.provider}` : ""}${query?.only ? `?${query.only}` : ""}`);
+        const custom = getOverride?.(path);
+        if (custom) return custom;
         if (path === "/api/roles") return ROLES;
+        if (path === "/api/fonts") return { fonts: FONTS };
         if (path === "/api/doctor") return DOCTOR;
         if (path === "/api/setup/plan") return { ...PLAN, digest: `d-${query?.only ?? "all"}` };
         if (path === "/api/providers") return { providers: [] };
@@ -238,6 +245,21 @@ describe("owner writes", () => {
     await settings.setPref("notices.sound", false);
     await settings.mute("/work/proj", true);
     expect(calls).toEqual(['choose {"op":"pref","key":"notices.sound","value":false}', 'choose {"op":"mute_project","project":"/work/proj","muted":true}']);
+  });
+
+  it("loads installed system fonts once for Appearance and surfaces errors", async () => {
+    const { settings, calls } = fakeApp(() => Promise.resolve(null));
+    await settings.loadFonts();
+    await settings.loadFonts();
+    expect(calls).toEqual(["GET /api/fonts"]);
+    expect(settings.state.fonts).toEqual({ state: "ready", data: FONTS });
+
+    const failing = fakeApp(
+      () => Promise.resolve(null),
+      (path) => (path === "/api/fonts" ? Promise.reject(new ApiError(500, "font query failed")) : undefined),
+    );
+    await failing.settings.loadFonts();
+    expect(failing.settings.state.fonts).toEqual({ state: "error", error: "font query failed" });
   });
 });
 
