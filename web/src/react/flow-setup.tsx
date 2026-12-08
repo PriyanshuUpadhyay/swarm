@@ -75,6 +75,7 @@ export function FlowSetup({ feed, now, notSetUp, busy, setBusy }: {
     <span className={`min-w-0 basis-full text-muted-foreground sm:basis-auto sm:grow ${dataText}`}>
       {row.detail}{row.since_unix_secs !== null && ` · ${formatAge(now - row.since_unix_secs)}`}
     </span>
+    {/* run() catches every error and returns it, and the notice shows it. */}
     {row.action && <ActionButton row={row} step={row.action.step} label={row.action.label} busy={busy}
       run={(step) => void run({ step }).then((failure) => { if (failure) setNotice({ text: failure, failed: true }); })} open={setDialog} />}
   </li>)}</ul>;
@@ -108,7 +109,7 @@ export function FlowSetup({ feed, now, notSetUp, busy, setBusy }: {
 /** A step's notice; a failed step reads as an alert. */
 function Notice({ text, failed }: { text: string; failed: boolean }) {
   return <p role={failed ? "alert" : "status"}
-    className={`border-t border-border px-3 py-2 ${failed ? "text-failed" : "text-muted-foreground"}`}>{text}</p>;
+    className={`border-t border-border px-3 py-2 [overflow-wrap:anywhere] ${failed ? "text-failed" : "text-muted-foreground"}`}>{text}</p>;
 }
 
 function ActionButton({ row, step, label, busy, run, open }: {

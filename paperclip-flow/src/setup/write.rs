@@ -39,8 +39,21 @@ fn update(
     Ok(())
 }
 
+/// The refusal of `field`; a limit names its range, which the page does not repeat.
 fn invalid(field: &str) -> SetupError {
-    SetupError::Invalid(format!("invalid {field}"))
+    let range = match field {
+        "tree_task_limit" => Some(MIN_TREE_TASK_LIMIT..=MAX_TREE_TASK_LIMIT),
+        "ask_first_deadline_secs" => Some(ASK_FIRST_DEADLINE_SECS),
+        _ => None,
+    };
+    SetupError::Invalid(match range {
+        Some(range) => format!(
+            "invalid {field}: give a whole number from {} to {}",
+            range.start(),
+            range.end()
+        ),
+        None => format!("invalid {field}"),
+    })
 }
 
 /// Whether the `config.json` field `key` holds a value that its readers take.

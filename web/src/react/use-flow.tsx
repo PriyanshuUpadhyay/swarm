@@ -189,6 +189,7 @@ function controlFailure(kind: FlowControl["kind"], error: unknown) {
     return error.message;
   }
   if (status === 503) return "Flow is busy. Try again.";
+
   if (kind === "stop" && error instanceof ApiError && error.code === FLOW_ERROR.invalidConfiguration) {
     return "Invalid Flow configuration. Flow stays stopped.";
   }

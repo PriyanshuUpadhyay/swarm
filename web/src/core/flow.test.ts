@@ -67,4 +67,7 @@ it("offers each Phase 3 answer only where it applies", () => {
   expect(needActions(need("cost_limit"), settled)).toEqual(["handled"]);
   expect(needActions(need("stopped", { restartable: true, handled_unix_secs: 2, restarted_issue_key: "EX-8" }), settled)).toEqual([]);
   expect(needActions(need("wake_unknown"))).toEqual(["resolve"]);
+  // The server's flag, not the kind, offers a push answer or Start again.
+  expect(needActions(need("ci_change"))).toEqual(["handled"]);
+  expect(needActions(need("stopped"), settled)).toEqual(["handled"]);
 });

@@ -27,7 +27,9 @@ export function Flow({ app }: { app: App }) {
       case "stop-run": return openDialog({ kind: "stop-run", run_id: need.run_id }, element);
       // Approve has no dialog, so its failure shows as a toast.
       case "ask-approve":
-        return void control({ kind: "ask", id: need.id, approve: true }).then((failure) => { if (failure) toast.error(failure.message); });
+        return void control({ kind: "ask", id: need.id, approve: true }).then((failure) => {
+          if (failure) toast.error(<span role="alert" className="[overflow-wrap:anywhere]">{failure.message}</span>);
+        });
       case "ask-decline": return openDialog({ kind: "ask", id: need.id, cause: need.cause }, element);
       case "approve-push":
       case "refuse-push":

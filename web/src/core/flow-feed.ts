@@ -19,6 +19,9 @@ const PROBE_TIMEOUT_MS = 40_000;
 
 type Update = "read" | "write" | "failure";
 
+/** `signal`, also aborted after `ms`. */
+const within = (signal: AbortSignal, ms: number) => AbortSignal.any([signal, AbortSignal.timeout(ms)]);
+
 /** One feed for the App's sidebar badge and the Flow page. */
 export class FlowFeed {
   snapshot: FlowSnapshot | null = null;
@@ -82,7 +85,7 @@ export class FlowFeed {
   }
 
   readSetup(signal: AbortSignal) {
-    return this.api.flowSetup(AbortSignal.any([signal, AbortSignal.timeout(SETUP_READ_TIMEOUT_MS)]));
+    return this.api.flowSetup(within(signal, SETUP_READ_TIMEOUT_MS));
   }
 
   /** A setup step, outside the write slot: a step can take 90 s, and Stop everything and the
@@ -90,13 +93,13 @@ export class FlowFeed {
   async setupStep(body: SetupStep, signal: AbortSignal) {
     const timeout = body.step === "keys" ? KEYS_TIMEOUT_MS
       : body.step === "edge" || body.step === "tunnel" ? PROBE_TIMEOUT_MS : WRITE_TIMEOUT_MS;
-    const next = await this.api.flowSetupStep(body, AbortSignal.any([signal, AbortSignal.timeout(timeout)]));
+    const next = await this.api.flowSetupStep(body, within(signal, timeout));
     this.refresh();
     return next;
   }
 
   resolveOffer(id: string, signal: AbortSignal) {
-    return this.api.resolveOffer(id, AbortSignal.any([signal, AbortSignal.timeout(READ_TIMEOUT_MS)]));
+    return this.api.resolveOffer(id, within(signal, READ_TIMEOUT_MS));
   }
 
   private async write<T extends FlowSnapshot>(call: (signal: AbortSignal) => Promise<T>, signal: AbortSignal, timeout: number) {

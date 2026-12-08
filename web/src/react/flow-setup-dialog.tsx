@@ -32,8 +32,9 @@ const STEPS: Partial<Record<string, { title: string; text: string; fields: Field
     { name: "agent_api_url", label: "flow-proxy address", initial: "http://127.0.0.1:39020" },
   ] },
   limits: { title: "Change limits", text: "flow-wrap stops a task tree that grows past the task limit, and flow-watchdog declines an ask-first request that waits longer than the wait. An empty field keeps the saved value.", fields: [
-    { name: "tree_task_limit", label: "Tasks in one tree (1 to 100)", number: true, hint: "12" },
-    { name: "ask_first_deadline_secs", label: "Ask-first wait in seconds (60 to 86400)", number: true, hint: "1800" },
+    // The server names each limit's range when it refuses a value; the row shows the saved ones.
+    { name: "tree_task_limit", label: "Tasks in one tree", number: true },
+    { name: "ask_first_deadline_secs", label: "Ask-first wait in seconds", number: true },
   ] },
   keys: { title: "Make Paperclip keys", text: "In local_trusted mode this stores a one-time bridge key. Then switch Paperclip to authenticated and restart it (see paperclip-flow/state/proxy.md), and use Make keys again: it makes the board key and the read key and stores them in Keychain. This can take a minute.", fields: [], submit: "Make keys" },
   slack: { title: "Set up Slack", text: "Create the app from this manifest: Socket Mode on, bot scope channels:history only, event message.channels. Make an app-level token with connections:write only. Install the app in the pilot workspace and invite the bot to the channel. flow-receiver restarts after you save.", fields: [
@@ -91,7 +92,10 @@ export function SetupDialog({ step, label, detail, busy, submit, onClose }: {
     for (const field of spec.fields) {
       const value = values[field.name]?.trim() ?? "";
       if (field.list) body[field.name] = value.split(",").map((part) => part.trim()).filter(Boolean);
-      else if (field.number && value && !/^\d+$/.test(value)) return setFailure(`${field.label}: type a whole number`);
+      // A number past 2^53 would lose digits, and past about 1e308 becomes null in JSON.
+      else if (field.number && value && !(/^\d+$/.test(value) && Number.isSafeInteger(Number(value)))) {
+        return setFailure(`${field.label}: type a whole number`);
+      }
       else if (field.number) { if (value) body[field.name] = Number(value); }
       else if (!field.secret || value) body[field.name] = value;
     }
@@ -104,7 +108,7 @@ export function SetupDialog({ step, label, detail, busy, submit, onClose }: {
     testid="flow-setup-dialog" wide>
     {guide}
     {spec.fields.map((field) => <Label key={field.name} text={field.label}>
-      <Input value={values[field.name] ?? ""} placeholder={field.hint} disabled={busy}
+      <Input value={values[field.name] ?? ""} placeholder={field.hint} disabled={busy} className="[@media(pointer:coarse)]:text-[16px]"
         type={field.secret ? "password" : "text"} inputMode={field.number ? "numeric" : undefined} autoComplete="off" spellCheck={false}
         onChange={(event) => setValues((old) => ({ ...old, [field.name]: event.target.value }))} />
     </Label>)}
