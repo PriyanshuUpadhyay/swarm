@@ -13,31 +13,34 @@ that much held, the reader waits, so a consumer that stops reading blocks the CL
 pipe, as an inherited stdout did before the switch. A failed write drops its bytes, so a
 consumer that has gone never blocks the CLI. When a thread cannot start, the run keeps
 flow-wrap's own stdout or stderr: with no stdout reader, a usage limit ends the run. At the end
-of the run, flow-wrap waits at most 10 s for the consumer to take the rest.
+of the run, also of one whose command did not start, flow-wrap waits at most 10 s for the
+consumer to take the rest.
 
 Only the CLI's own top-level stdout events count, never model text, a transcript or stderr, so a
 forged limit makes the run try each account at most once: claude's `rate_limit_event` with
-`rate_limit_info.status` `rejected` (its reset is `resetsAt`), and codex's `error` or
-`turn.failed` event with the text "hit your usage limit" (no reset; codex names only a local
-time). When an attempt exits non-zero and its stdout had such an event, flow-wrap stops the
-attempt's box, and the reader then reads what the pipe still holds without waiting for the
-writer. When the reader has not reached the end of the stdout 2 s later, the run settles
-`failed` with no switch. Each account is tried at most once, and a pick that names a tried
-account ends the loop, so an older `swarm` that ignores `--skip` cannot loop; one that does not
-know it fails the pick.
+`rate_limit_info.status` `rejected` (its reset is `resetsAt`), and codex's `error` or `turn.failed`
+event with the text "hit your usage limit" (no reset; codex names only a local time). When an
+attempt exits non-zero and its stdout had such an event, flow-wrap stops the attempt's box, and the
+reader then reads what the pipe still holds without waiting for the writer; it holds at most 1 MiB
+for the consumer, drops the rest, and says so in one line on flow-wrap's stderr. When a reader, of
+the stdout or of codex's stderr, has not reached the end 2 s later, or a read of the pipe failed,
+the run settles `failed` with no switch, so no reader of an old pipe feeds the next attempt. Each
+account is tried at most once, and a pick that names a tried account ends the loop, so an older
+`swarm` that ignores `--skip` cannot loop; one that does not know it fails the pick.
 
-The pick is `swarm accounts pick --provider <agent> --json` with `--skip=<name>` for each
-account tried, bounded at 20 s: swarm loads the accounts within 2 s and may refresh their usage
-for 15 s. The next attempt needs time: before the pick, at least 50 s (the pick and 30 s) must be
-left of the command's time limit, and after it 30 s; with less, the run settles `blocked` as at
-its time limit, with the cause `account <a> hit its usage limit with <n> s of the time limit
-left, too little to start on another account`. A stop signal or a stopped Flow that comes during
-the pick wins over its answer. A picked account whose login cannot be read or used (no Keychain
-item, no token or expiry, a missing or unreadable codex login file), or whose token does not last
-until the command's deadline plus 300 s, is passed over like a spent one, and the pick runs
-again. The next attempt starts as the bundle step does (it is recorded as the run's group, and a
-run that the owner stopped starts none), in the same run home, with the same environment and the
-same deadline, and logs `flow-wrap: account <a> hit its usage limit; continuing on account <b>`:
+The pick is `swarm accounts pick --provider <agent> --json` with `--skip=<name>` for each account
+tried, bounded at 20 s: swarm loads the accounts within 2 s and may refresh their usage for 15 s.
+The next attempt needs time: before the pick, at least 50 s (the pick and 30 s) must be left of the
+command's time limit, and after it 30 s; with less, the run settles `blocked` as at its time limit,
+with the cause `account <a> hit its usage limit with <n> s of the time limit left, too little to
+start on another account`. A stop signal or a stopped Flow that comes during the pick ends the pick
+and the Keychain read at once, and wins over their answer. A picked account whose login cannot be
+read or used (no Keychain item, no token or expiry, a missing or unreadable codex login file), or
+whose token does not last until the command's deadline plus 300 s, is passed over like a spent one,
+and the pick runs again. The next attempt starts as the bundle step does (it is recorded as the
+run's group, and a run that the owner stopped starts none), in the same run home, with the same
+environment and the same deadline, and logs `flow-wrap: account <a> hit its usage limit; continuing
+on account <b>`:
 
 - claude: CMD with `--continue` at the end and the new `CLAUDE_CODE_OAUTH_TOKEN`; claude 2.1.333
   continues the chat on another account, also after a limit on the first call.

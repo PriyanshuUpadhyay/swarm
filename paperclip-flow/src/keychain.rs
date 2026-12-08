@@ -1,5 +1,5 @@
 use crate::{
-    group::{output_until, wait_child as wait},
+    group::{output_until, output_until_stopped, wait_child as wait},
     invalid, time_left,
 };
 use std::{
@@ -50,7 +50,7 @@ pub fn read_in(
     let mut command = security();
     command.args(["find-generic-password", "-s", service, "-w"]);
     command.args(keychain);
-    read_command(command, deadline, MAX_CREDENTIAL)
+    read_command(command, deadline, MAX_CREDENTIAL, &|| false)
 }
 
 /// Whether a generic password of `service` exists, in one keychain file or the search list. It
@@ -74,21 +74,29 @@ pub fn exists(service: &str, keychain: Option<&Path>, deadline: Instant) -> io::
 }
 
 /// Read one generic password of at most `max` bytes with `program`, which takes the arguments of
-/// macOS `security`.
+/// macOS `security`. The read ends as soon as `stopped` returns true.
 pub fn read_with(
     program: &OsStr,
     service: &str,
     deadline: Instant,
     max: u64,
+    stopped: &dyn Fn() -> bool,
 ) -> io::Result<Option<String>> {
     let mut command = Command::new(program);
     command.args(["find-generic-password", "-s", service, "-w"]);
-    read_command(command, deadline, max)
+    read_command(command, deadline, max, stopped)
 }
 
-fn read_command(mut command: Command, deadline: Instant, max: u64) -> io::Result<Option<String>> {
+fn read_command(
+    mut command: Command,
+    deadline: Instant,
+    max: u64,
+    stopped: &dyn Fn() -> bool,
+) -> io::Result<Option<String>> {
     let (status, value) =
-        output_until(&mut command, deadline, max).map_err(|error| match error.kind() {
+        output_until_stopped(&mut command, deadline, max, stopped).map_err(|error| match error
+            .kind()
+        {
             io::ErrorKind::InvalidData => invalid("credential unreadable"),
             _ => error,
         })?;

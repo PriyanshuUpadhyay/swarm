@@ -25,7 +25,8 @@ const MAX_LINE: usize = 1024 * 1024;
 const CHUNK: usize = 64 * 1024;
 /// The copied output that flow-wrap holds for its consumer. With this much held, the reader
 /// waits until the consumer takes some, so a consumer that stops reading blocks the CLI on its
-/// full pipe, as an inherited stdout did; once the attempt's box has stopped, it no longer waits.
+/// full pipe, as an inherited stdout did; once the attempt's box has stopped, it no longer waits
+/// and drops what is over this.
 const MAX_HELD: usize = 1024 * 1024;
 /// How long flow-wrap waits, after an attempt's box has stopped, for the reader to reach the
 /// end of the attempt's output. The reader no longer waits for the consumer then, so this covers
@@ -114,20 +115,22 @@ impl Output {
     }
 
     /// What the running attempt's output showed. Call it once the box has stopped: it waits up
-    /// to READ_WAIT for the reader to reach the end of the stdout, and None when it did not.
+    /// to READ_WAIT for the readers to reach the end of the stdout and the stderr, and None when
+    /// one did not, so no reader of an old pipe can feed the next attempt.
     pub(super) fn seen_after_stop(&self) -> Option<Seen> {
         let until = Instant::now() + READ_WAIT;
         let mut seen = self.stdout.wait(until, false)?;
-        seen.other_account = self
-            .stderr
-            .as_ref()
-            .and_then(|copy| copy.wait(until, false))
-            .is_some_and(|err| err.other_account);
+        if let Some(copy) = &self.stderr {
+            seen.other_account = copy.wait(until, false)?.other_account;
+        }
         Some(seen)
     }
+}
 
-    /// Let the consumer take the rest of the output, after the run's box has stopped.
-    pub(super) fn finish(&self) {
+impl Drop for Output {
+    /// Let the consumer take the rest of the output, after the run's box has stopped. It runs on
+    /// every way out of the run, also when the command did not start.
+    fn drop(&mut self) {
         let until = Instant::now() + FLUSH_WAIT;
         for copy in [Some(&self.stdout), self.stderr.as_ref()]
             .into_iter()
@@ -162,6 +165,8 @@ struct Held {
     drain: bool,
     /// The running attempt's reader has not reached the end of its output.
     reading: bool,
+    /// A read of the running attempt's output failed, so `seen` may miss a line.
+    failed: bool,
     seen: Seen,
 }
 
@@ -204,6 +209,7 @@ impl Copier {
             let mut held = self.shared.lock();
             held.drain = false;
             held.reading = true;
+            held.failed = false;
             held.seen = Seen::default();
         }
         self.pipes
@@ -214,7 +220,8 @@ impl Copier {
 
     /// Wait until `until` for the reader to reach the end of the attempt's output, which no
     /// process writes once the box has stopped, and with `flushed` also for the writer to write
-    /// all of it. What the output showed, or None when the reader did not reach its end.
+    /// all of it. What the output showed, or None when the reader did not reach its end or a read
+    /// failed.
     fn wait(&self, until: Instant, flushed: bool) -> Option<Seen> {
         let mut held = self.shared.lock();
         held.drain = true;
@@ -231,7 +238,7 @@ impl Copier {
                 Err(poisoned) => poisoned.into_inner().0,
             };
         }
-        (!held.reading).then(|| mem::take(&mut held.seen))
+        (!held.reading && !held.failed).then(|| mem::take(&mut held.seen))
     }
 }
 
@@ -240,26 +247,45 @@ impl Copier {
 fn read_pipe(shared: &Shared, stream: Stream, agent: Agent, mut pipe: PipeReader) {
     let mut buffer = vec![0; CHUNK];
     let mut lines = Lines::default();
+    let mut failed = false;
+    let mut dropped = false;
     loop {
         let read = match pipe.read(&mut buffer) {
             Ok(0) => break,
             Ok(read) => read,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(_) => break,
+            Err(_) => {
+                failed = true;
+                break;
+            }
         };
         let chunk = &buffer[..read];
 
         let mut held = shared.lock();
         lines.feed(chunk, |line| held.seen.note(stream, agent, line));
         let mut held = shared.wait_while(held, |held| held.bytes >= MAX_HELD && !held.drain);
-        held.bytes += read;
-        held.chunks.push_back(chunk.to_vec());
-        shared.changed.notify_all();
+        // Only once the box has stopped is this much held: the reader reads on to the end and
+        // keeps no more.
+        let over = held.bytes >= MAX_HELD;
+        if !over {
+            held.bytes += read;
+            held.chunks.push_back(chunk.to_vec());
+            shared.changed.notify_all();
+        }
+        drop(held);
+
+        if over && !dropped {
+            dropped = true;
+            eprintln!(
+                "flow-wrap: the consumer did not take the agent's output after its box stopped; the output over 1 MiB is dropped"
+            );
+        }
     }
 
     let mut held = shared.lock();
     lines.end(|line| held.seen.note(stream, agent, line));
     held.reading = false;
+    held.failed = failed;
     shared.changed.notify_all();
 }
 

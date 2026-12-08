@@ -27,7 +27,12 @@ pub(crate) fn open_at(
 /// Remove `name` from the open folder `dir`; unlinkat never follows its last part.
 pub(crate) fn unlink(dir: RawFd, name: &CStr, flags: libc::c_int) -> io::Result<()> {
     // SAFETY: name is a NUL-terminated string.
-    if unsafe { libc::unlinkat(dir, name.as_ptr(), flags) } == 0 {
+    check(unsafe { libc::unlinkat(dir, name.as_ptr(), flags) })
+}
+
+/// Ok for a libc call that returned 0, else its error.
+pub(crate) fn check(result: libc::c_int) -> io::Result<()> {
+    if result == 0 {
         Ok(())
     } else {
         Err(io::Error::last_os_error())

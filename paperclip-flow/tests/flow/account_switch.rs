@@ -184,6 +184,18 @@ fn a_claude_usage_limit_continues_the_chat_on_the_next_account() {
                 &["account A hit its usage limit with", "too little"],
             )),
         },
+        // The owner stops Flow while the pick of the next account runs: the stop wins over the
+        // pick's answer.
+        ClaudeCase {
+            run: "stop-in-pick",
+            limit: "300",
+            skip: Skip::Honored,
+            spent: &["A"],
+            ends_soon: &[],
+            unreadable: &[],
+            attempts: &["A /bin/sh first"],
+            need: Some(("failed", &["Flow is stopped"])),
+        },
     ];
 
     for case in cases {
@@ -203,11 +215,22 @@ fn a_claude_usage_limit_continues_the_chat_on_the_next_account() {
                 claude_account(&accounts, name, secs);
             }
         }
+        if run == "stop-in-pick" {
+            let swarm = state.owner().join("fakebin").join("swarm");
+            let flag = state.path().join("stopped.json");
+            let stop = format!(
+                "case \"$*\" in *--skip=*) /usr/bin/touch '{}' ;; esac",
+                flag.display()
+            );
+            let script = fs::read_to_string(&swarm).unwrap();
+            fs::write(&swarm, script.replacen('\n', &format!("\n{stop}\n"), 1)).unwrap();
+        }
 
         // Each attempt names its account by the end of its token, which it keeps out of its
         // stdout, and whether the process that the first attempt left in its box still runs:
         // a signal to a process of another box fails with EPERM, to a gone one with ESRCH.
         let arm = spent_arm(case.spent, |name| format!("*-{name}"), CLAUDE_LIMIT);
+
         let script = format!(
             r#"pid="$HOME/left.pid"
 if [ -f "$pid" ]; then
@@ -220,14 +243,15 @@ fi
 echo "attempt ${{CLAUDE_CODE_OAUTH_TOKEN##*-}} $0 $box"
 case "$CLAUDE_CODE_OAUTH_TOKEN" in {arm} esac"#
         );
+
         let output = wrapper
             .args([cli::AGENT, "claude"])
             .args(shell(&script))
             .stderr(Stdio::piped())
             .output()
             .unwrap();
-        requests.join().unwrap();
 
+        requests.join().unwrap();
         assert_eq!(attempts(&state, run), case.attempts, "{run}");
         let stderr = String::from_utf8_lossy(&output.stderr);
         let out = fs::read_to_string(agent_out(&state, run)).unwrap();
@@ -324,6 +348,7 @@ fn a_codex_usage_limit_resumes_the_thread_on_the_next_account() {
         });
 
         let arm = spent_arm(&["A"], |_| "*acct-A*".into(), &limited);
+
         let script = format!(
             "login=$(/bin/cat \"$CODEX_HOME/auth.json\")
 case \"$login\" in *acct-A*) who=acct-A ;; *acct-B*) who=acct-B ;; esac
@@ -332,6 +357,7 @@ case \"$login\" in *acct-A*) {} ;; esac
 case \"$login\" in {} {arm} esac",
             case.before_limit, case.b_arm
         );
+
         let output = wrapper
             .args([cli::AGENT, "codex"])
             .args(shell(&script))
@@ -339,8 +365,8 @@ case \"$login\" in {} {arm} esac",
             .stderr(Stdio::piped())
             .output()
             .unwrap();
-        requests.join().unwrap();
 
+        requests.join().unwrap();
         assert_eq!(attempts(&state, run), case.attempts, "{run}");
         let out = fs::read_to_string(agent_out(&state, run)).unwrap();
         assert_eq!(out.contains("codex-linked"), run == "linked", "{run}");

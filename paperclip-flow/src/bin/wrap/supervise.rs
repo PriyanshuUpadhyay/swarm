@@ -57,9 +57,8 @@ pub(super) fn supervise(
     let reaped = stop_and_reap(attempt.child, running, &publish.run);
     let swept = stop_box(publish);
     let reaped = swept.and(reaped);
-    if let Some(switch) = &attempt.switch {
-        switch.finish();
-    }
+    // The copy of the agent's output lets the consumer take its rest when `attempt` drops, after
+    // the settlement, so the run lock is not held for that wait.
     let guard = guard?;
     let Some(record) = active_record(&guard)? else {
         return Ok(false);

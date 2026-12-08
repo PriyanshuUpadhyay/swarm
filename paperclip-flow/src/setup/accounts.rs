@@ -1,5 +1,5 @@
 //! The setup row `accounts` (Phase 1b): for each claude or codex agent of the routine, the
-//! account that a run starts on, as serve's own `swarm accounts` names it, names only.
+//! account that serve's own `swarm accounts` picks first, names only.
 
 use super::{Env, Row, State};
 use crate::cli::ACCOUNT_AGENTS;
@@ -7,8 +7,9 @@ use serde_json::Value;
 use std::{process::Command, thread, time::Instant};
 
 /// For each agent of `kinds`, the routine agent's `--agent` values, that switches accounts: how
-/// many accounts are signed in, and the one that swarm's pick (`auto`) names, on which a run
-/// starts. `ok` when each has one; with no read of the agent, the row waits for the routine row.
+/// many accounts are signed in, and the one that swarm's pick (`auto`) names first; a run passes
+/// over it when its login cannot be used. `ok` when each has one; with no read of the agent, the
+/// row waits for the routine row.
 pub(super) fn accounts_row(env: &Env, kinds: Option<&[String]>, deadline: Instant) -> Row {
     let row = |state, detail: String| Row::new("accounts", state, detail);
     let Some(kinds) = kinds else {
@@ -57,6 +58,7 @@ pub(super) fn accounts_row(env: &Env, kinds: Option<&[String]>, deadline: Instan
             .flatten()
             .filter(|account| account["auth_state"] == "signed_in")
             .count();
+
         let Some(auto) = list["auto"].as_str() else {
             lines.push(format!(
                 "{agent}: {signed_in} signed in, no account to start on"
@@ -67,8 +69,9 @@ pub(super) fn accounts_row(env: &Env, kinds: Option<&[String]>, deadline: Instan
             ));
             continue;
         };
+
         lines.push(format!(
-            "{agent}: {signed_in} signed in, a run starts on {auto}"
+            "{agent}: {signed_in} signed in, swarm picks {auto} first"
         ));
     }
 
@@ -143,12 +146,14 @@ mod tests {
         let dir = TempDir::new();
         let swarm = dir.path().join("swarm");
         let calls = dir.path().join("calls");
+
         let claude = json!({"revision": "r1", "auto": "b", "accounts": [
             {"name": "a", "auth_state": "signed_in"},
             {"name": "b", "auth_state": "signed_in"},
             {"name": "c", "auth_state": "signed_out"},
         ]});
         let codex = json!({"revision": "r2", "auto": null, "accounts": []});
+
         executable(
             &swarm,
             &format!(
@@ -162,7 +167,7 @@ mod tests {
             ..Env::for_state(Path::new("/nonexistent/flow"))
         };
         let kinds = |kinds: &[&str]| kinds.iter().map(|kind| kind.to_string()).collect();
-        let claude_line = "claude: 2 signed in, a run starts on b";
+        let claude_line = "claude: 2 signed in, swarm picks b first";
         let codex_line = "codex: 0 signed in, no account to start on; sign one in: swarm accounts login --provider codex --name NAME --revision r2 --json";
 
         // (env, the routine's --agent values, state, detail, the lists read; None: both, in any

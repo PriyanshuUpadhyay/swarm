@@ -147,7 +147,8 @@ names it). A setup body holds secrets, so serve's error log keeps no request bod
   for each `--agent` of the routine's flow-wrap command (its own arguments, before `--`) that is
   `claude` or `codex`, serve's own `swarm accounts --provider <agent> --json`, the reads together
   and in half of the time left, and shows names only: how many accounts are signed in, and the
-  account that swarm's pick (`auto`) names, on which a run starts; swarm owns that rule. It is
+  account that swarm's pick (`auto`) names first (`swarm picks <auto> first`; a run passes over
+  it when its login cannot be used); swarm owns that rule. It is
   `ok` when each has one, or when the routine runs neither, `needs_action` with the command
   `swarm accounts login --provider <agent> --name NAME --revision <revision> --json` when one has
   none, `unavailable` when a list cannot be read, and `waiting` until the routine row reads the

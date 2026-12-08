@@ -139,15 +139,21 @@ pub(super) fn lasts_until(remaining_secs: u64) -> u64 {
 /// The next account of `agent`, claude or codex, that `swarm accounts pick --skip <tried>...`
 /// names, with its login, read outside the box by `deadline`. An account whose login cannot be
 /// read, or ends before `lasts_until`, joins `tried`, and the pick runs again. None when the pick
-/// names no account, or one already tried, so a `swarm` that ignores `--skip` cannot loop.
+/// names no account, or one already tried, so a `swarm` that ignores `--skip` cannot loop. The
+/// pick and the read end as soon as `stopped` returns true, and no pass starts after it; the
+/// caller's own stop check then names the outcome.
 pub(super) fn next_login(
     agent: Agent,
     tried: &mut Vec<Tried>,
     lasts_until: u64,
     deadline: Instant,
+    stopped: &dyn Fn() -> bool,
 ) -> Result<Option<(String, Login)>, Refusal> {
     loop {
-        let pick = pick(agent, tried, deadline)?;
+        if stopped() {
+            return Ok(None);
+        }
+        let pick = pick(agent, tried, deadline, stopped)?;
         // `auto` with no usable account picks name null, which means the CLI's own default login
         // (ADR 0081); an unattended run settles no_account instead.
         let Some(name) = pick["name"].as_str() else {
@@ -159,7 +165,7 @@ pub(super) fn next_login(
 
         let read = match agent {
             Agent::Codex => codex_login(&pick),
-            _ => claude_login(&pick, deadline),
+            _ => claude_login(&pick, deadline, stopped),
         };
         let why = match read {
             Ok((login, expiry)) if expiry.is_none_or(|expiry| expiry >= lasts_until) => {
@@ -178,7 +184,12 @@ pub(super) fn next_login(
 }
 
 /// The answer of `swarm accounts pick` for `agent`, which leaves out each tried account.
-fn pick(agent: Agent, tried: &[Tried], deadline: Instant) -> Result<Value, Refusal> {
+fn pick(
+    agent: Agent,
+    tried: &[Tried],
+    deadline: Instant,
+    stopped: &dyn Fn() -> bool,
+) -> Result<Value, Refusal> {
     let mut pick = Command::new("swarm");
     pick.args(["accounts", "pick", "--provider", agent.name(), "--json"]);
     // `--skip=NAME` keeps a name that starts with `-` a value.
@@ -187,28 +198,38 @@ fn pick(agent: Agent, tried: &[Tried], deadline: Instant) -> Result<Value, Refus
     }
 
     let deadline = deadline.min(Instant::now() + PICK_TIMEOUT);
-    match group::output_until(&mut pick, deadline, MAX_PICK) {
+    match group::output_until_stopped(&mut pick, deadline, MAX_PICK, stopped) {
         Ok((status, output)) if status.success() => serde_json::from_slice::<Value>(&output).ok(),
         _ => None,
     }
     .ok_or_else(|| {
-        let cause = match agent {
-            Agent::Codex => "codex account pick failed",
-            _ => "claude account pick failed",
-        };
-        refusal(NO_ACCOUNT, cause)
+        (
+            NO_ACCOUNT,
+            format!("{} account pick failed", agent.name()).into(),
+        )
     })
 }
 
 /// The subscription token of the claude account that `pick` names, read by `deadline`, and its
 /// expiry; or why that account's login cannot be used.
-fn claude_login(pick: &Value, deadline: Instant) -> Result<(Login, Option<u64>), &'static str> {
+fn claude_login(
+    pick: &Value,
+    deadline: Instant,
+    stopped: &dyn Fn() -> bool,
+) -> Result<(Login, Option<u64>), &'static str> {
     // swarm owns the rule that names a claude account's Keychain item.
     let service = pick["keychain_service"]
         .as_str()
         .ok_or("account pick has no keychain_service")?;
     let deadline = deadline.min(Instant::now() + LOGIN_READ_TIMEOUT);
-    let login = keychain::read_with(SECURITY.as_ref(), service, deadline, MAX_CLAUDE_LOGIN)
+    let read = keychain::read_with(
+        SECURITY.as_ref(),
+        service,
+        deadline,
+        MAX_CLAUDE_LOGIN,
+        stopped,
+    );
+    let login = read
         .ok()
         .flatten()
         .and_then(|login| serde_json::from_str::<Value>(&login).ok())

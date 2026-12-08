@@ -84,11 +84,6 @@ impl Switch {
             output,
         }
     }
-
-    /// Let the consumer take the last attempt's output, after the run's box has stopped.
-    pub(super) fn finish(&self) {
-        self.output.finish();
-    }
 }
 
 impl Attempt {
@@ -138,7 +133,9 @@ impl Attempt {
         go_on(&spent, run.state, deadline, PICK_TIMEOUT + MIN_ATTEMPT)?;
         let remaining = deadline.saturating_duration_since(Instant::now()).as_secs();
         let agent = switch.agent;
-        let next = next_login(agent, &mut switch.tried, lasts_until(remaining), deadline);
+        let lasts = lasts_until(remaining);
+        let stopped = || stop_signalled() || runfile::is_stopped(run.state);
+        let next = next_login(agent, &mut switch.tried, lasts, deadline, &stopped);
         // A stop or the time limit that comes during the pick wins over its result.
         go_on(&spent, run.state, deadline, MIN_ATTEMPT)?;
 
@@ -172,6 +169,7 @@ impl Attempt {
             stderr,
             fds: Vec::new(),
         };
+
         let next = start_step(
             gated,
             run.path,

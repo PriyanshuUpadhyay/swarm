@@ -1,7 +1,7 @@
 //! The run folders: `homes/<run_id>` holds the agent's own home and temp folder.
 
 use crate::{
-    fd::{open_at, unlink},
+    fd::{check, open_at, unlink},
     paperclip::path_id,
 };
 use std::{
@@ -309,14 +309,6 @@ fn id(folder: &OwnedFd) -> io::Result<(libc::dev_t, libc::ino_t)> {
     // SAFETY: fstat succeeded.
     let stat = unsafe { stat.assume_init() };
     Ok((stat.st_dev, stat.st_ino))
-}
-
-fn check(result: libc::c_int) -> io::Result<()> {
-    if result == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
 }
 
 fn open_dir(dir: RawFd, name: &CStr) -> io::Result<OwnedFd> {

@@ -59,20 +59,17 @@ fn accounts_pick_prints_the_account_that_run_would_use() {
         }
 
         // flow-wrap passes over a spent account with --skip, also when it shows usage left.
-        let output = command(
-            &home,
-            &[
-                "accounts",
-                "pick",
-                "--provider",
-                provider,
-                "--skip=work",
-                "--json",
-            ],
-        )
-        .output()
-        .unwrap();
+        let skip = [
+            "accounts",
+            "pick",
+            "--provider",
+            provider,
+            "--skip=work",
+            "--json",
+        ];
+        let output = command(&home, &skip).output().unwrap();
         assert!(output.status.success());
+
         let picked: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_ne!(picked["name"], "work", "{picked}");
 
