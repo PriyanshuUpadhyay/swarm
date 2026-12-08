@@ -1,11 +1,24 @@
-% Reject all-interfaces addresses outside Rust tests.
+% Flag common all-interfaces address literals and `UNSPECIFIED` constants outside Rust tests (ADR 0075).
 %
 % ADR 0075: `swarm serve` binds 127.0.0.1 only; its token and Origin checks
 % assume no other host can reach the port.
-% semguard does not see literals inside macros: `format!("0.0.0.0:{port}")` passes.
-% Project facts cannot tie literals to call arguments. For `Ipv4Addr::new`,
-% look for a zero and no nonzero integer on the callee's line. This can miss
-% split calls or flag calls that pass variables or share a line with other code.
+%
+% Matches outside Rust tests:
+% - A string literal with `0.0.0.0` not preceded by a digit, with `[::]`, or equal to `::`.
+% - `Ipv4Addr::UNSPECIFIED` or `Ipv6Addr::UNSPECIFIED` from `std::net` or `core::net`.
+% - `Ipv4Addr::new(0, 0, 0, 0)` from `std::net` or `core::net` if the callee's
+%   line has at least one `0` and no integer literal other than `0`.
+%
+% Misses:
+% - Literals inside macros: `format!("0.0.0.0:{port}")`.
+% - A call split across lines with no `0` on the callee's line, or a call with a
+%   nonzero port literal on the same line: `TcpListener::bind((Ipv4Addr::new(0, 0, 0, 0), 39010))`.
+% - Array forms: `SocketAddr::from(([0, 0, 0, 0], port))` or `IpAddr::from([0, 0, 0, 0])`.
+% - Other constructors: `Ipv6Addr::new(0, 0, 0, 0, 0, 0, 0, 0)`.
+%
+% False positives:
+% - `Ipv4Addr::new` can take variables and still have a `0` on the same line.
+% - The string literal `"::"` also matches in `parts.join("::")`.
 nonzero_int(F, File, Line) :- rust:literal(F, "int", S, File, Line), S != "0".
 
 rust:literal(F, "str", S, File, Line),

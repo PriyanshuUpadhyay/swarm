@@ -42,7 +42,9 @@ of them style that no swarm rule asks for.
 - Bad: cargo-gc removes what only another `Cargo.lock` or toolchain uses in the same `target/`, so
   switching back rebuilds it; rust-analyzer's own artifacts in `target/` age out the same way.
 - Bad: the rules catch the plain case, not every case. The command check misses `sh -c "find ..."`,
-  and the loopback check misses literals inside macros such as `format!("0.0.0.0:{port}")`.
+  and the loopback check catches only certain literal forms and `UNSPECIFIED` constants. It misses
+  literals in macros such as `format!`, a nonzero port literal on the `Ipv4Addr::new` line, and
+  array forms such as `SocketAddr::from(([0, 0, 0, 0], port))`.
 - Bad: both tools are young single-author projects (v0.2 and v0.8). Because both are optional, a
   removal is a revert of this change.
 - Neutral: `cargo install semguard` needs rustc 1.98, newer than this repo's 1.96.0, so `doctor`
