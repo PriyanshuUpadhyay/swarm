@@ -166,11 +166,7 @@ fn source_commit(source: &Path) -> Option<String> {
 }
 
 fn today() -> Result<String> {
-    let output = Process::new("date").arg("+%Y-%m-%d").output()?;
-    if !output.status.success() {
-        return Err("swarm pages: could not read today's local date".into());
-    }
-    Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+    swarm::process::local_date().map_err(|error| format!("swarm pages: {error}").into())
 }
 
 fn foreground(root: &Path, record: &Path, port: u16, ids: Vec<String>) -> Result<()> {

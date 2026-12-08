@@ -9,6 +9,7 @@ import { message, readStore, writeStore } from "./app-types";
 import { sameRange } from "./changes-range";
 import { TabRead } from "./tab-read";
 import type { ChangeFile, ChangeList, ChangesView, Check, CommentEditor, DiffComment, FileDiff, FilePreview, Layer, Load, Mode, PrView, Tab, TodoView } from "./changes-types";
+import { TABS } from "./changes-types";
 import type { Command } from "./commands";
 
 export type { ChangeFile, ChangeList, ChangesView, Check, CommentEditor, DiffComment, FileDiff, FilePreview, Layer, Load, Mode, PrView, PullRequest, Tab, TodoEntry, TodoView } from "./changes-types";
@@ -77,7 +78,7 @@ export class Changes {
       if (saved) {
         this.open = saved.open === true;
         const tab: unknown = saved.tab;
-        this.tab = tab === "pr" || tab === "todo" ? tab : "changes";
+        this.tab = TABS.find((name) => name === tab) ?? "changes";
         this.mode = saved.mode === "branch" ? "branch" : "local";
 
         this.bases = new Map(stringPairs(saved.bases));
@@ -175,7 +176,7 @@ export class Changes {
   /** Reads the shown tab again. */
   reload(automatic = false) {
     if (this.tab !== "changes") {
-      if (this.workspace) void this[this.tab].load(this.workspace, () => this.workspace);
+      if (this.workspace) void this[this.tab].load(this.workspace);
     } else {
       if (!automatic) {
         if (this.full.state !== "idle") this.seq.diff++;

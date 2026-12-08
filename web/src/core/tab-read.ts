@@ -19,8 +19,8 @@ export class TabRead<T> {
     this.state = { state: "idle" };
   }
 
-  /** Read for `workspace`; `current` names the workspace on screen when the reply comes. */
-  async load(workspace: string, current: () => string | null) {
+  /** Read for `workspace`. A change of workspace calls `reset`, which drops this reply. */
+  async load(workspace: string) {
     const seq = ++this.seq;
     if (this.state.state !== "ready") this.state = { state: "loading" };
     this.notify();
@@ -30,7 +30,7 @@ export class TabRead<T> {
     } catch (err) {
       next = { state: "error", error: message(err) };
     }
-    if (seq !== this.seq || workspace !== current()) return;
+    if (seq !== this.seq) return;
     this.state = next;
     this.notify();
   }

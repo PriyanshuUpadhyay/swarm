@@ -163,6 +163,20 @@ pub(crate) fn stop(child: &mut Child, group: bool) {
     let _ = child.kill();
 }
 
+/// Today's local date as `YYYY-MM-DD`, from `date`.
+pub fn local_date() -> Result<String, String> {
+    let output = Command::new("date")
+        .arg("+%Y-%m-%d")
+        .output()
+        .map_err(|error| format!("could not read today's local date: {error}"))?;
+    if !output.status.success() {
+        return Err("could not read today's local date".into());
+    }
+    String::from_utf8(output.stdout)
+        .map(|date| date.trim().to_owned())
+        .map_err(|_| "could not read today's local date".into())
+}
+
 /// Constructs one Git invocation. Callers keep their run policy and environment.
 pub fn git(root: impl AsRef<std::path::Path>, args: &[&str]) -> Command {
     let mut command = Command::new("git");

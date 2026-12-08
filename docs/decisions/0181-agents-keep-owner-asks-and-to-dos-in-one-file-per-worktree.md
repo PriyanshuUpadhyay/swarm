@@ -21,14 +21,15 @@ shows that the failure is capture and closure, not storage.
 ## Decision Outcome
 
 - **File.** Each worktree keeps `tmp/todo.md` with a `## For you` and a `## For agents` section.
-  Each item has an id, its text, its author, and its date. A done item stays, so an id is never
+  Each item has an id, its text, its author, and its date. The author is `SWARM_AGENT_ID`; outside
+  swarm it is `agent` in an agent CLI's shell and `owner` elsewhere. A done item stays, so an id is never
   used again.
 - **CLI.** `swarm todo add --for <you|agents> <text>` prints `#<id>`. `swarm todo done <id>
   <reason>` closes an item. `swarm todo list [--json]` prints the items with their age. Only the
   CLI writes the file.
 - **Lock.** A write takes a file lock on `tmp/todo.lock` and replaces the file atomically.
-- **Guard (S2b = A).** `swarm task drop` and `swarm task sweep` refuse a worktree with open For-you
-  items and list them. A failed read counts as open. `--force` (ADR 0173) does not pass this guard:
+- **Guard (S2b = A).** `swarm task drop`, `swarm task sweep`, and the app's Delete workspace refuse
+  a worktree with open For-you items and list them. A failed read counts as open. `--force` (ADR 0173) does not pass this guard:
   close each item, or record the owner's withdrawal as its reason, first. Sweep never forces.
 - **Required reason (S6).** `done` refuses an empty reason. The reason shows in the panel.
 - **To do tab.** The workspace panel gets a read-only "To do" tab, read through a GET route with

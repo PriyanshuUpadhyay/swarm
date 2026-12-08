@@ -2,14 +2,16 @@
 //! `<root>/tmp/todo.md`. `swarm todo` is the only writer, under `tmp/todo.lock`; the app reads it.
 
 use serde::Serialize;
-use std::fs::{File, OpenOptions};
-use std::io::{Read, Write};
+use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-/// The app and the guards read no more than this, as the file preview does.
+/// The app and the guards read no more than this, as the file preview does, and `add` writes no
+/// more, so one long item cannot lock the list.
 const MAX_BYTES: u64 = 256 * 1024;
+/// The same bounded wait as the trust lock of `swarm launch`, for a second writer.
+const LOCK_WAIT: Duration = Duration::from_secs(1);
 const TITLE: &str = "# To do";
 const FOR_YOU: &str = "## For you";
 const FOR_AGENTS: &str = "## For agents";
@@ -17,7 +19,7 @@ const FOR_AGENTS: &str = "## For agents";
 const DASH: &str = " — ";
 const CLOSED: &str = "; closed by ";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum Side {
     You,
@@ -43,16 +45,12 @@ pub struct Item {
 
 /// The folder that holds the list: the git top folder of `cwd`, else `cwd` itself.
 pub fn root(cwd: &Path) -> PathBuf {
-    Command::new("git")
-        .arg("-C")
-        .arg(cwd)
-        .args(["rev-parse", "--show-toplevel"])
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .and_then(|output| String::from_utf8(output.stdout).ok())
-        .map(|top| PathBuf::from(top.trim()))
-        .unwrap_or_else(|| cwd.to_path_buf())
+    crate::process::git_text(
+        cwd,
+        &["rev-parse", "--show-toplevel"],
+        Duration::from_secs(5),
+    )
+    .map_or_else(|| cwd.to_path_buf(), PathBuf::from)
 }
 
 pub fn file(root: &Path) -> PathBuf {
@@ -65,7 +63,15 @@ pub fn read(root: &Path) -> Result<Vec<Item>, String> {
     let path = file(root);
     let meta = match std::fs::symlink_metadata(&path) {
         Ok(meta) => meta,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        // A file named `tmp` leaves no place for a list, so it holds none.
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(Vec::new());
+        }
         Err(error) => return Err(format!("tmp/todo.md cannot be read: {error}")),
     };
     if !meta.is_file() {
@@ -74,6 +80,7 @@ pub fn read(root: &Path) -> Result<Vec<Item>, String> {
     if meta.len() > MAX_BYTES {
         return Err(format!("tmp/todo.md exceeds {} KiB", MAX_BYTES / 1024));
     }
+
     let mut bytes = Vec::new();
     File::open(&path)
         .and_then(|mut file| file.read_to_end(&mut bytes))
@@ -97,8 +104,16 @@ pub fn add(root: &Path, side: Side, text: &str, by: &str, date: &str) -> Result<
     if text.is_empty() {
         return Err("give the item's text".into());
     }
+
     change(root, |items| {
-        let id = items.iter().map(|item| item.id).max().unwrap_or(0) + 1;
+        let id = items
+            .iter()
+            .map(|item| item.id)
+            .max()
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or("the item ids are used up; ask the owner to repair tmp/todo.md")?;
+
         items.push(Item {
             id,
             side,
@@ -122,6 +137,7 @@ pub fn done(root: &Path, id: u64, reason: &str, by: &str, date: &str) -> Result<
             "give a reason, such as `swarm todo done {id} \"the owner approved in chat\"`"
         ));
     }
+
     change(root, |items| {
         let item = items
             .iter_mut()
@@ -130,6 +146,7 @@ pub fn done(root: &Path, id: u64, reason: &str, by: &str, date: &str) -> Result<
         if item.done {
             return Err(format!("#{id} is already done"));
         }
+
         item.done = true;
         item.close_by = Some(name(by));
         item.close_date = Some(date.into());
@@ -147,9 +164,13 @@ fn clean(text: &str) -> String {
         .replace(DASH.trim(), "-")
 }
 
-/// An author name sits before the separators `, ` `; ` and `: `, so it keeps none of them.
+/// An author name keeps only name characters, so it holds none of the separators `, ` `; ` and
+/// `: ` that follow it on an item line.
 fn name(by: &str) -> String {
-    let name = clean(by).replace([',', ';', ':'], "");
+    let name: String = by
+        .chars()
+        .filter(|c| c.is_alphanumeric() || "-_.@".contains(*c))
+        .collect();
     if name.is_empty() {
         "owner".into()
     } else {
@@ -164,57 +185,29 @@ fn change<T>(
     let dir = root.join("tmp");
     std::fs::create_dir_all(&dir)
         .map_err(|error| format!("cannot make {}: {error}", dir.display()))?;
-    let _lock = lock(&dir)?;
-    let mut items = read(root)?;
-    let result = edit(&mut items)?;
-    write(&dir, &render(&items))?;
-    Ok(result)
-}
 
-/// The same bounded wait as the owner choices store: a second writer waits, then fails busy.
-fn lock(dir: &Path) -> Result<File, String> {
-    let file = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(dir.join("todo.lock"))
-        .map_err(|error| format!("cannot open tmp/todo.lock: {error}"))?;
-    let deadline = Instant::now() + Duration::from_secs(1);
-    let mut delay = Duration::from_millis(10);
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(file),
-            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
-                std::thread::sleep(delay.min(deadline.saturating_duration_since(Instant::now())));
-                delay = (delay * 2).min(Duration::from_millis(100));
-            }
-            Err(std::fs::TryLockError::WouldBlock) => {
-                return Err("another agent is writing tmp/todo.md; try again".into());
-            }
-            Err(std::fs::TryLockError::Error(error)) => {
-                return Err(format!("cannot lock tmp/todo.lock: {error}"));
-            }
+    crate::managed::with_lock_within(&dir.join("todo.lock"), LOCK_WAIT, || {
+        let mut items = read(root)?;
+        let result = edit(&mut items)?;
+        let text = render(&items);
+        if text.len() as u64 > MAX_BYTES {
+            return Err(format!(
+                "the list would exceed {} KiB; close items or shorten the text",
+                MAX_BYTES / 1024
+            ));
         }
-    }
-}
 
-/// Write a new file and rename it over the list, so a reader never sees half a file.
-fn write(dir: &Path, text: &str) -> Result<(), String> {
-    let temp = dir.join(format!(".todo.md.{}", uuid::Uuid::now_v7()));
-    let result = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(&temp)
-        .and_then(|mut file| {
-            file.write_all(text.as_bytes())?;
-            file.sync_all()
-        })
-        .and_then(|()| std::fs::rename(&temp, dir.join("todo.md")));
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temp);
-    }
-    result.map_err(|error| format!("cannot write tmp/todo.md: {error}"))
+        // A reader sees the old list or the new one, never half a file.
+        crate::paths::replace_text(
+            &file(root),
+            &text,
+            0o666,
+            |e| e.to_string(),
+            |file| file.sync_all().map_err(|e| e.to_string()),
+        )
+        .map_err(|error| format!("cannot write tmp/todo.md: {error}"))?;
+        Ok(result)
+    })
 }
 
 fn render(items: &[Item]) -> String {
@@ -235,15 +228,18 @@ fn render(items: &[Item]) -> String {
             out.push('\n');
         }
     }
+
     out
 }
 
 fn parse(text: &str) -> Result<Vec<Item>, String> {
     let mut side = None;
     let mut items: Vec<Item> = Vec::new();
+
     for (index, line) in text.lines().enumerate() {
         let number = index + 1;
-        let bad = || format!("tmp/todo.md line {number} is not an item line; fix it by hand");
+        let bad =
+            || format!("tmp/todo.md line {number} is not an item line; ask the owner to repair it");
         match line {
             "" => {}
             TITLE if side.is_none() => {}
@@ -261,6 +257,7 @@ fn parse(text: &str) -> Result<Vec<Item>, String> {
             }
         }
     }
+
     Ok(items)
 }
 
@@ -270,6 +267,7 @@ fn item(line: &str, side: Side) -> Option<Item> {
     } else {
         (true, line.strip_prefix("- [x] #")?)
     };
+
     let (id, rest) = rest.split_once(' ')?;
     let id = id.parse().ok().filter(|id| *id > 0)?;
     let (text, meta) = rest.rsplit_once(DASH)?;
@@ -278,15 +276,23 @@ fn item(line: &str, side: Side) -> Option<Item> {
         None if !done => (meta, None),
         _ => return None,
     };
+
     let (by, date) = made.rsplit_once(", ")?;
+    if !is_date(date) {
+        return None;
+    }
     let (close_by, close_date, reason) = match closed {
         Some(closed) => {
             let (who, reason) = closed.split_once(": ")?;
             let (close_by, close_date) = who.rsplit_once(", ")?;
+            if !is_date(close_date) {
+                return None;
+            }
             (Some(close_by), Some(close_date), Some(reason))
         }
         None => (None, None, None),
     };
+
     Some(Item {
         id,
         side,
@@ -300,24 +306,26 @@ fn item(line: &str, side: Side) -> Option<Item> {
     })
 }
 
-/// Whole days from `from` to `to`, both `YYYY-MM-DD`; None when either does not parse.
-pub fn days_between(from: &str, to: &str) -> Option<i64> {
-    Some(day_number(to)? - day_number(from)?)
+/// `YYYY-MM-DD` with four digits for the year, as `swarm todo` writes it.
+fn is_date(text: &str) -> bool {
+    text.len() == 10
+        && text.bytes().enumerate().all(|(i, b)| {
+            if i == 4 || i == 7 {
+                b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }
+        })
 }
 
-/// Days since 1970-01-01 in the proleptic Gregorian calendar (H. Hinnant's days_from_civil).
-fn day_number(date: &str) -> Option<i64> {
-    let mut parts = date.splitn(3, '-').map(|part| part.parse::<i64>().ok());
-    let (y, m, d) = (parts.next()??, parts.next()??, parts.next()??);
-    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
-        return None;
-    }
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    Some(era * 146_097 + doe - 719_468)
+/// Whole days from `from` to `to`, both `YYYY-MM-DD`; None when either is not such a date.
+pub fn days_between(from: &str, to: &str) -> Option<i64> {
+    let day = |date: &str| {
+        is_date(date)
+            .then(|| crate::view::timestamp(&format!("{date}T00:00:00Z")))
+            .flatten()
+    };
+    Some(((day(to)? - day(from)?) / 86_400.0).round() as i64)
 }
 
 #[cfg(test)]
@@ -347,6 +355,7 @@ mod tests {
             add(&root, Side::Agents, "Next", "chair", "2026-12-09"),
             Ok(3)
         );
+
         let items = read(&root).unwrap();
         assert_eq!(items.iter().map(|i| i.id).collect::<Vec<_>>(), [1, 2, 3]);
         let closed = items.iter().find(|i| i.id == 2).unwrap();
@@ -369,6 +378,7 @@ mod tests {
             done(&root, 9, "x", "chair", "2026-12-08"),
             Err("no item #9".into())
         );
+
         done(&root, 1, "approved", "chair", "2026-12-08").unwrap();
         assert_eq!(
             done(&root, 1, "again", "chair", "2026-12-08"),
@@ -395,9 +405,10 @@ mod tests {
             "2026-12-08",
         )
         .unwrap();
+
         let item = &read(&root).unwrap()[0];
         assert_eq!(item.text, "a - b; closed by c, d: e next");
-        assert_eq!(item.by, "x y z");
+        assert_eq!(item.by, "xyz");
         assert_eq!(
             item.reason.as_deref(),
             Some("why - because; closed by: yes")
@@ -408,8 +419,19 @@ mod tests {
     fn a_damaged_list_is_an_error_and_never_empty() {
         let root = fresh("damaged");
         std::fs::create_dir_all(root.join("tmp")).unwrap();
-        std::fs::write(file(&root), "# To do\n\n## For you\n\nhand-written note\n").unwrap();
-        assert!(open_for_you(&root).unwrap_err().contains("line 5"));
+        for text in [
+            "# To do\n\n## For you\n\nhand-written note\n",
+            "## For you\n- [ ] #1 x — o, 9223372036854775807-01-01\n",
+        ] {
+            std::fs::write(file(&root), text).unwrap();
+            assert!(
+                open_for_you(&root)
+                    .unwrap_err()
+                    .contains("is not an item line"),
+                "{text}"
+            );
+        }
+
         std::fs::remove_file(file(&root)).unwrap();
         std::os::unix::fs::symlink("/etc/hosts", file(&root)).unwrap();
         assert!(read(&root).unwrap_err().contains("not a plain file"));
@@ -417,9 +439,45 @@ mod tests {
     }
 
     #[test]
-    fn days_between_counts_whole_days_across_months() {
+    fn add_refuses_text_that_would_make_the_list_unreadable() {
+        let root = fresh("size");
+        let long = "a".repeat(MAX_BYTES as usize);
+        assert!(
+            add(&root, Side::You, &long, "chair", "2026-12-08")
+                .unwrap_err()
+                .contains("KiB")
+        );
+
+        add(&root, Side::You, "short", "chair", "2026-12-08").unwrap();
+        assert_eq!(read(&root).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_file_named_tmp_holds_no_list() {
+        let root = fresh("tmp-file");
+        std::fs::write(root.join("tmp"), "").unwrap();
+
+        assert_eq!(read(&root), Ok(Vec::new()));
+        assert!(open_for_you(&root).unwrap().is_empty());
+    }
+
+    #[test]
+    fn add_refuses_when_a_hand_edit_used_up_the_ids() {
+        let root = fresh("ids-max");
+        std::fs::create_dir_all(root.join("tmp")).unwrap();
+        let line = format!("## For agents\n- [ ] #{} x — o, 2026-12-08\n", u64::MAX);
+        std::fs::write(file(&root), line).unwrap();
+
+        let refused = add(&root, Side::Agents, "y", "chair", "2026-12-08").unwrap_err();
+        assert!(refused.contains("ids are used up"), "{refused}");
+        assert_eq!(read(&root).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn days_between_counts_whole_days_and_refuses_other_dates() {
         assert_eq!(days_between("2026-11-30", "2026-12-08"), Some(8));
         assert_eq!(days_between("2024-02-28", "2024-03-01"), Some(2));
         assert_eq!(days_between("bad", "2026-12-08"), None);
+        assert_eq!(days_between("99999-01-01", "2026-12-08"), None);
     }
 }

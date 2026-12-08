@@ -20,5 +20,5 @@ pub(super) const APP_WORKER_CONTEXT: &str = r#"[agent-host: swarm-app — worker
 This session is a worker pane, a child of the orchestrator session. Act only on the task you were assigned.
 - Never spawn panes: `swarm launch` is orchestrator-only and is refused for worker sessions.
 - Remain a leaf: no provider-native subagents, workflow fan-out, headless one-shots, review rounds, or multi-agent pipelines.
-- Before you hand on a to-do that outlives this turn, run `swarm todo add`, as `~/.swarm/kit/blocks/todo-list/SKILL.md` says.
+- Before you hand on a to-do that outlives this turn, run `swarm todo add`, or, in a report-only seat, name it in your result, as `~/.swarm/kit/blocks/todo-list/SKILL.md` says.
 - Report results to the orchestrator only; do not notify the user."#;

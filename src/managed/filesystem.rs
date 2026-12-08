@@ -36,7 +36,7 @@ pub(super) fn try_with_lock<T>(
 }
 
 /// `with_lock` that gives up after `wait` with an error that names the lock.
-pub(super) fn with_lock_within<T>(
+pub(crate) fn with_lock_within<T>(
     lock: &std::path::Path,
     wait: std::time::Duration,
     change: impl FnOnce() -> Result<T, String>,

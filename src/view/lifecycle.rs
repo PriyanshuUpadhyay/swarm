@@ -1,7 +1,8 @@
 //! Workspace and project rules shared by the guarded HTTP actions.
 mod workspace;
 pub use workspace::{
-    Mode, NewWorkspace, create_workspace, defaults, options, setup_script, worktree_parent,
+    Mode, NewWorkspace, create_workspace, defaults, options, removal_blocker, setup_script,
+    worktree_parent,
 };
 
 use super::{
@@ -464,48 +465,6 @@ pub fn can_delete(project: &Project, workspace: &Workspace) -> bool {
         && project.main_path.as_deref() != Some(&workspace.path)
         && !workspace.missing
         && !workspace.removed
-}
-pub fn removal_blocker(path: &str) -> Result<Option<String>> {
-    if !check_git(path, &["status", "--porcelain"])?.is_empty() {
-        return Ok(Some(
-            "This worktree has uncommitted changes. Commit or discard them before removing it."
-                .into(),
-        ));
-    }
-    // ADR 0135: swarm lands a task into the local default branch without a push.
-    if let Some(default) = crate::task::default_branch(std::path::Path::new(path))
-        && git(
-            path,
-            &[
-                "merge-base",
-                "--is-ancestor",
-                "HEAD",
-                &format!("refs/heads/{default}"),
-            ],
-        )?
-        .status
-        .success()
-    {
-        return Ok(None);
-    }
-    let upstream = git(path, &["rev-parse", "--verify", "@{upstream}"])?;
-    if upstream.status.success() {
-        let count = check_git(path, &["rev-list", "--count", "@{upstream}..HEAD"])?;
-        let count: u64 = count.parse().map_err(|_| {
-            Error::Failed("Git could not check this workspace for unpushed commits.".into())
-        })?;
-        if count > 0 {
-            return Ok(Some(
-                "This worktree has unpushed commits. Push them before removing it.".into(),
-            ));
-        }
-    } else if !check_git(path, &["log", "--oneline", "HEAD", "--not", "--remotes"])?.is_empty() {
-        return Ok(Some(
-            "This worktree has unpushed commits and no upstream. Push them before removing it."
-                .into(),
-        ));
-    }
-    Ok(None)
 }
 pub fn impact(project: &Project, workspace: &Workspace, live_agents: usize) -> Result<Value> {
     let mut dirty_files = Vec::new();

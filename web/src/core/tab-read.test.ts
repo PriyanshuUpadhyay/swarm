@@ -3,9 +3,12 @@ import { TabRead } from "./tab-read";
 
 it("drops a reply that a newer read made old, and keeps the newer answer", async () => {
   const replies: ((value: string) => void)[] = [];
-  const read = new TabRead<string>(() => new Promise((resolve) => replies.push(resolve)), () => {});
-  const first = read.load("w", () => "w");
-  const second = read.load("w", () => "w");
+  const read = new TabRead<string>(() =>
+    new Promise((resolve) => {
+      replies.push(resolve);
+    }), () => {});
+  const first = read.load("w");
+  const second = read.load("w");
   replies[1]("new");
   await second;
   replies[0]("old");
@@ -15,8 +18,11 @@ it("drops a reply that a newer read made old, and keeps the newer answer", async
 
 it("drops a reply after a reset, as when the workspace changes", async () => {
   let reply: (value: string) => void = () => {};
-  const read = new TabRead<string>(() => new Promise((resolve) => (reply = resolve)), () => {});
-  const pending = read.load("w", () => "w");
+  const read = new TabRead<string>(() =>
+    new Promise((resolve) => {
+      reply = resolve;
+    }), () => {});
+  const pending = read.load("w");
   read.reset();
   reply("late");
   await pending;

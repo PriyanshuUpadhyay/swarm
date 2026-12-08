@@ -14,7 +14,7 @@ use filesystem::write_target;
 pub use filesystem::{CHANGED, LOCK_WAIT, with_lock};
 pub(crate) use filesystem::{
     json_object, json_text, read_json_object, read_optional, read_text, refuse_read_only,
-    remove_file, retried, write_text,
+    remove_file, retried, with_lock_within, write_text,
 };
 use links::{LinkLeaf, link_leaf, link_removal, remove_link, validate_link};
 use output::link_text;

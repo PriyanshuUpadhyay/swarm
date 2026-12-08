@@ -68,7 +68,9 @@ export type TodoEntry = {
 };
 export type TodoView = { items: TodoEntry[] };
 
-export type Tab = "changes" | "pr" | "todo";
+/** The panel tabs; a saved tab name is checked against this list. */
+export const TABS = ["changes", "pr", "todo"] as const;
+export type Tab = (typeof TABS)[number];
 
 export type ChangesView = {
   open: boolean;

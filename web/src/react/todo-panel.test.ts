@@ -13,4 +13,6 @@ it("shows open items before done ones and a done reason as literal text", () => 
   expect(html).not.toContain("<b>x</b>");
   expect(html.indexOf("Read the ADR")).toBeLessThan(html.indexOf("Merge the PR"));
   expect(html).toContain("· 1 open");
+  expect(html).toContain('aria-label="Open"');
+  expect(html).not.toContain('aria-label="ended"');
 });

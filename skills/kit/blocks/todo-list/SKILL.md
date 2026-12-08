@@ -21,9 +21,10 @@ metadata:
 - A worker closes a For-agents item only after it checks the result, and the reason names that check.
 - `done` refuses an empty reason. The reason shows in the app's To do tab, so write what closed the item.
 - Run `swarm todo list` to see the open items. Do not restate them in a reply.
-- Only the CLI writes `tmp/todo.md`. Never edit that file by hand, because the CLI holds a lock and keeps ids unique.
+- Only the CLI writes `tmp/todo.md`. Never edit that file by hand, because the CLI holds a lock and keeps ids unique. When `swarm todo` reports a damaged list, report the error to the owner, who repairs the file.
+- A report-only seat does not write the list. It names the to-do in its result, and the chair logs it.
 - Keep kit task-file steps and the CLI's own checklist (TodoWrite, `update_plan`) off this list.
-- `swarm task drop` and `swarm task sweep` keep a worktree that has open For-you items. `--force` does not pass this guard, so close or withdraw each item first.
+- `swarm task drop`, `swarm task sweep`, and the app's Delete keep a worktree that has open For-you items. `--force` does not pass this guard, so close or withdraw each item first.
 
 ## Example
 Initial state: the chair needs the owner to approve a production push in a later turn, and it gives a flaky test to a worker.

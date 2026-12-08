@@ -74,6 +74,23 @@ isolated!(a_branch_merged_into_the_local_default_branch_is_landed, |f| {
     f.git(&["merge", "-q", "--ff-only", "swarm/landed"]);
     assert!(lifecycle::removal_blocker(&path).unwrap().is_none());
 });
+isolated!(an_open_owner_ask_blocks_delete_until_it_is_closed, |f| {
+    f.commit();
+    f.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let path = f.create("Asks", json!({}));
+    let root = PathBuf::from(&path);
+    let side = swarm::todo::Side::You;
+    swarm::todo::add(&root, side, "Approve the push", "chair", "2026-12-08").unwrap();
+
+    // `swarm todo` keeps tmp/ out of git status, so git alone would allow the removal.
+    fs::write(PathBuf::from(&f.repo).join(".git/info/exclude"), "/tmp/\n").unwrap();
+    assert!(lifecycle::check_git(&path, &["status", "--porcelain"]).unwrap().is_empty());
+    let blocker = lifecycle::removal_blocker(&path).unwrap().unwrap();
+    assert!(blocker.contains("1 open item(s) for you: #1"), "{blocker}");
+
+    swarm::todo::done(&root, 1, "owner withdrew it", "owner", "2026-12-08").unwrap();
+    assert!(lifecycle::removal_blocker(&path).unwrap().is_none());
+});
 isolated!(ignored_items_and_delete_policy, |f| {
     f.commit();
     f.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);

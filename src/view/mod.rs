@@ -25,6 +25,7 @@ pub use preview::{
     Diff, DiffHunk, DiffPreview, PREVIEW_TAIL_LINES, TextPreview, diff_patch, last_lines,
     text_chunks,
 };
+pub(crate) use tool::timestamp;
 pub use tool::{
     ToolActivity, ToolState, command, duration, duration_label, exec_commands, exit_code, path,
     reports_failure, shows_diff, title,

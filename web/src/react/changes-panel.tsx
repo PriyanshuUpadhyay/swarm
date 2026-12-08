@@ -40,19 +40,22 @@ export function PanelToggles({ changes }: { changes: Changes }) {
 
 export function WorkspacePanel({ app, changes }: { app: App; changes: Changes }) {
   const view = useSyncExternalStore(changes.subscribe, () => changes.view);
+
   useEffect(() => {
     if (!view.open || !view.workspace) return;
     const refresh = () => {
       const now = changes.view;
       // Only the shown tab's read holds the next one back.
-      const shown = now.tab === "changes" ? now.list : now.tab === "pr" ? now.pr : now.todo;
+      const shown = now.tab === "changes" ? now.list : now[now.tab];
       if (!document.hidden && shown.state !== "loading") changes.reload(true);
     };
     const timer = window.setInterval(refresh, 5000);
     window.addEventListener("focus", refresh);
     return () => { clearInterval(timer); window.removeEventListener("focus", refresh); };
   }, [changes, view.open, view.workspace]);
+
   if (!view.open) return null;
+
   return (
     <aside className="wpanel" aria-label="Workspace panel" data-testid="workspace-panel">
       <div className="wpanel-head">
@@ -320,29 +323,37 @@ function PrPanel({ pr }: { pr: Load<PrView> }) {
 // ---- To do ----
 
 /** Open items first, then done ones; each group keeps the file's order. */
-export const todoOrder = (items: readonly TodoEntry[]) => [...items.filter((t) => !t.done), ...items.filter((t) => t.done)];
+const todoOrder = (items: readonly TodoEntry[]) => [...items.filter((t) => !t.done), ...items.filter((t) => t.done)];
 
 /** The worktree's to-do list, read-only. Every field shows as a text node. */
 export function TodoPanel({ todo }: { todo: Load<TodoView> }) {
-  if (todo.state === "idle" || todo.state === "loading")
+  if (todo.state === "idle" || todo.state === "loading") {
     return (
       <div className="wpanel-body" tabIndex={-1} data-testid="todo-panel" data-state="loading">
         <p className="text-xs text-muted-foreground">Reading this worktree's to-do list…</p>
       </div>
     );
-  if (todo.state === "error")
+  }
+
+  if (todo.state === "error") {
     return (
       <div className="wpanel-body" tabIndex={-1} data-testid="todo-panel" data-state="error">
-        <p className="text-xs break-words text-failed select-text">{todo.error}</p>
+        <p className="text-xs break-words text-failed select-text" role="alert">
+          {todo.error}
+        </p>
       </div>
     );
+  }
+
   const items = todo.data.items;
-  if (!items.length)
+  if (!items.length) {
     return (
       <div className="wpanel-body" tabIndex={-1} data-testid="todo-panel" data-state="none">
         <Note title="No to-dos" body="Agents add items with swarm todo add." />
       </div>
     );
+  }
+
   return (
     <div className="wpanel-body" tabIndex={-1} data-testid="todo-panel" data-state="ready">
       <TodoSection title="For you" items={items.filter((t) => t.side === "you")} />
@@ -353,6 +364,7 @@ export function TodoPanel({ todo }: { todo: Load<TodoView> }) {
 
 function TodoSection({ title, items }: { title: string; items: TodoEntry[] }) {
   const open = items.filter((t) => !t.done).length;
+
   return (
     <section className="mb-4" data-testid="todo-section">
       <h3 className="text-xs font-medium">
@@ -362,7 +374,7 @@ function TodoSection({ title, items }: { title: string; items: TodoEntry[] }) {
         {todoOrder(items).map((t) => (
           <li key={t.id} className="flex items-start gap-2 text-xs" data-testid="todo-item" data-done={t.done}>
             <span className="mt-0.5 shrink-0">
-              <StatusGlyph status={t.done ? "done" : "ended"} />
+              <StatusGlyph status={t.done ? "done" : "ended"} label={t.done ? "Done" : "Open"} />
             </span>
             <div className="min-w-0 flex-1 break-words select-text">
               <div>
