@@ -85,6 +85,14 @@ fn markdown_builds_the_display_tree() {
             Ok(vec![paragraph("[bad](javascript:void)")]),
         ),
         (
+            "local file URI becomes a link while remote file authority stays text",
+            "[agy.rs](file:///Users/a/src/agy.rs#L10-L20) [net](file://host/share)",
+            Ok(vec![Block::Paragraph(vec![
+                link("agy.rs", "file:///Users/a/src/agy.rs#L10-L20"),
+                text(" [net](file://host/share)"),
+            ])]),
+        ),
+        (
             "reference link",
             "[read][docs]\n\n[docs]: https://example.test/docs",
             Ok(vec![Block::Paragraph(vec![link(

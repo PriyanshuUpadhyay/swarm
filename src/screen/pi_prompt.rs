@@ -97,6 +97,7 @@ fn choice_prompt(question: String, choices: Vec<String>, cursor: usize, input: b
         reply: None,
         input,
         screen: false,
+        multi_select: false,
     }
 }
 
@@ -269,6 +270,7 @@ pub(super) fn pi_prompt(screen: &str, log: Option<&std::path::Path>) -> Option<P
         reply: None,
         input: false,
         screen: false,
+        multi_select: false,
     })
 }
 
@@ -298,6 +300,7 @@ fn pi_input_prompt(rows: &[&str]) -> Option<Prompt> {
         reply: None,
         input: true,
         screen: false,
+        multi_select: false,
     })
 }
 

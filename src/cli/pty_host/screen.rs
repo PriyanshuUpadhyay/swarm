@@ -12,6 +12,7 @@ pub(super) fn key_bytes(key: &str, application_cursor: bool) -> Vec<u8> {
     match key {
         "Enter" => b"\r".to_vec(),
         "Escape" => b"\x1b".to_vec(),
+        "Space" => b" ".to_vec(),
         "BSpace" => b"\x7f".to_vec(),
         _ if let Some(letter) = arrow(key) => match application_cursor {
             true => format!("\x1bO{letter}").into_bytes(),
@@ -75,6 +76,7 @@ mod tests {
         assert_eq!(key_bytes("C-e", false), b"\x05");
         assert_eq!(key_bytes("M-Up", false), b"\x1b[1;3A");
         assert_eq!(key_bytes("BSpace", false), b"\x7f");
+        assert_eq!(key_bytes("Space", false), b" ");
     }
 
     #[test]

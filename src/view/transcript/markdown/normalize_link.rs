@@ -1,4 +1,4 @@
-//! The application's HTTP(S) gate. The browser encodes admitted URLs.
+//! The application's link gate: HTTP(S) URLs and local `file:///` paths.
 
 #![deny(
     clippy::wildcard_enum_match_arm,
@@ -12,9 +12,9 @@ pub(crate) fn validate(value: &str) -> bool {
     bytes
         .get(..7)
         .is_some_and(|p| p.eq_ignore_ascii_case(b"http://"))
-        || bytes
-            .get(..8)
-            .is_some_and(|p| p.eq_ignore_ascii_case(b"https://"))
+        || bytes.get(..8).is_some_and(|p| {
+            p.eq_ignore_ascii_case(b"https://") || p.eq_ignore_ascii_case(b"file:///")
+        })
 }
 
 /// ECMAScript 2025 WhiteSpace + LineTerminator, with Unicode 16 Zs.

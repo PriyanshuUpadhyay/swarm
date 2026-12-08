@@ -82,6 +82,23 @@ fn is_uuid(word: &str) -> bool {
         })
 }
 
+/// The text of an AGY `USER_INPUT` record, with `<USER_REQUEST>...</USER_REQUEST>` unwrapped.
+fn agy_user_text(value: &Value) -> Option<String> {
+    if value["type"] != "USER_INPUT" {
+        return None;
+    }
+    let content = value["content"].as_str()?;
+    let leading = content.trim_start();
+    let text = if let Some(request) = leading.strip_prefix("<USER_REQUEST>") {
+        request
+            .rfind("</USER_REQUEST>")
+            .map_or(request, |end| &request[..end])
+    } else {
+        content
+    };
+    Some(text.trim().to_owned())
+}
+
 fn first_message(path: &str) -> Option<String> {
     let file = std::fs::File::open(path).ok()?;
     let mut bytes = Vec::new();
@@ -92,6 +109,8 @@ fn first_message(path: &str) -> Option<String> {
         };
         let text = if let Some(content) = user_content(&value) {
             content_text(content)
+        } else if let Some(text) = agy_user_text(&value) {
+            Some(text)
         } else if value["type"] == "event_msg" && value["payload"]["type"] == "user_message" {
             value["payload"]["message"].as_str().map(str::to_owned)
         } else {
@@ -157,8 +176,19 @@ pub fn last_reply(path: &str) -> Option<String> {
 
         // A user record starts a new turn, so an older turn's reply is not this turn's. A Claude
         // tool result is a user record too, so a turn that ends on a tool has no reply.
-        if user_content(&value).is_some() {
+        if user_content(&value).is_some() || value["type"] == "USER_INPUT" {
             last = None;
+            continue;
+        }
+
+        if value["type"] == "PLANNER_RESPONSE" {
+            if let Some(text) = value["content"]
+                .as_str()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+            {
+                last = Some(text.to_owned());
+            }
             continue;
         }
 
@@ -348,6 +378,16 @@ mod tests {
             ],
         );
         assert_eq!(last_reply(&silent), None);
+
+        let agy = log(
+            "agy-reply.jsonl",
+            &[
+                r#"{"type":"USER_INPUT","step_index":0,"content":"<USER_REQUEST>\nFix AGY titles\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nnow\n</ADDITIONAL_METADATA>"}"#,
+                r#"{"type":"PLANNER_RESPONSE","step_index":1,"content":"Fixed titles."}"#,
+            ],
+        );
+        assert_eq!(read_title(&agy).as_deref(), Some("Fix AGY titles"));
+        assert_eq!(last_reply(&agy).as_deref(), Some("Fixed titles."));
     }
 
     #[test]

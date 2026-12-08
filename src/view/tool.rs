@@ -71,7 +71,7 @@ pub fn shows_diff(command: &str) -> bool {
         && words.next().is_none()
 }
 pub fn path(input: &Value) -> Option<String> {
-    ["file_path", "TargetFile", "AbsolutePath", "path"]
+    ["file_path", "TargetFile", "AbsolutePath", "Path", "path"]
         .into_iter()
         .find_map(|key| input[key].as_str().map(str::to_owned))
 }
@@ -103,6 +103,20 @@ pub fn title(input: &Value, command: Option<&str>, path: Option<&str>) -> String
         return String::new();
     };
     let name = basename(path);
+    let line_num = |key: &str| {
+        input[key]
+            .as_i64()
+            .or_else(|| input[key].as_str().and_then(|s| s.parse::<i64>().ok()))
+    };
+    let start_line = line_num("StartLine");
+    let end_line = line_num("EndLine");
+    if start_line.is_some() || end_line.is_some() {
+        let first = start_line.unwrap_or(1);
+        return match end_line.filter(|value| *value >= first) {
+            Some(last) => format!("{name} · lines {first}–{last}"),
+            None => format!("{name} · from line {first}"),
+        };
+    }
     let offset = input["offset"].as_i64();
     let limit = input["limit"].as_i64();
     if offset.is_none() && limit.is_none() {

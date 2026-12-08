@@ -82,6 +82,19 @@ pub(crate) fn record_pi_log(
     Ok(())
 }
 
+/// An AGY conversation log under `~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/`.
+pub(crate) fn agy_chair_log(id: &str) -> Option<std::path::PathBuf> {
+    let home = env::var_os("HOME").map(std::path::PathBuf::from)?;
+    let logs = home
+        .join(".gemini/antigravity-cli/brain")
+        .join(id)
+        .join(".system_generated/logs");
+    ["transcript_full.jsonl", "transcript.jsonl"]
+        .into_iter()
+        .map(|name| logs.join(name))
+        .find(|path| path.is_file())
+}
+
 pub(crate) fn resolved_chair_log(row: &swarm::store::SessionRow) -> Option<std::path::PathBuf> {
     if let Some(path) = row.chair_log.as_deref().map(std::path::PathBuf::from)
         && path.is_file()
@@ -94,6 +107,7 @@ pub(crate) fn resolved_chair_log(row: &swarm::store::SessionRow) -> Option<std::
         "claude" => claude_chair_log(id),
         "codex" => codex_chair_log(id, &row.chair_days),
         "pi" => pi_chair_log(id),
+        "agy" => agy_chair_log(id),
         _ => None,
     }
 }

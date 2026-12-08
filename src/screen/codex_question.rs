@@ -86,6 +86,7 @@ pub(super) fn open_question(path: &Path) -> Option<Prompt> {
         reply: Some(reply),
         input: false,
         screen: false,
+        multi_select: false,
     })
 }
 

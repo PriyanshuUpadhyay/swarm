@@ -8,28 +8,117 @@
 
 use super::claude_meta::{event, ring};
 use super::native_json::{Fields, object};
-use super::{Event, Meta, NormalizedEvent, ToolCall, ToolCallUpdate};
+use super::{
+    Answer, Event, Meta, NormalizedEvent, Question, QuestionOption, ToolCall, ToolCallUpdate, Usage,
+};
+use crate::view::DiffHunk;
+use crate::view::transcript::source::SnapshotError;
 use serde_json::Value;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Default)]
-pub(crate) struct Fact(Vec<NormalizedEvent>);
+pub(crate) struct ReaderContext {
+    session_id: String,
+    open_questions: HashSet<i64>,
+    open_edits: HashMap<i64, PendingEdit>,
+}
 
-impl Fact {
-    pub(crate) fn project(mut self, session_id: &str) -> Vec<NormalizedEvent> {
-        super::set_session(&mut self.0, session_id);
-        self.0
+#[derive(Debug, Clone)]
+struct PendingEdit {
+    path: String,
+    hunks: Vec<DiffHunk>,
+}
+
+impl ReaderContext {
+    pub(crate) fn new(session_id: &str) -> Self {
+        Self {
+            session_id: session_id.to_owned(),
+            ..Self::default()
+        }
     }
 
+    pub(crate) fn project(
+        &mut self,
+        mut fact: Fact,
+    ) -> Result<Vec<NormalizedEvent>, SnapshotError> {
+        if fact.token_overflow {
+            return Err(SnapshotError::NativeTokenOverflow);
+        }
+        for id in fact.question_ids {
+            self.open_questions.insert(id);
+        }
+        for (id, edit) in fact.edits {
+            self.open_edits.insert(id, edit);
+        }
+        if let Some((step, meta, content, status)) = fact.tool_result {
+            if self.open_questions.remove(&step) && status == "completed" {
+                fact.events.push(event(
+                    &meta,
+                    Event::ElicitationResult {
+                        tool_call_id: step.to_string(),
+                        answers: vec![Answer {
+                            question: String::new(),
+                            answer: content,
+                        }],
+                    },
+                ));
+            } else {
+                let edit = (status == "completed")
+                    .then(|| self.open_edits.remove(&step))
+                    .flatten();
+                if status != "completed" {
+                    self.open_edits.remove(&step);
+                }
+                fact.events.push(event(
+                    &meta,
+                    Event::ToolCallUpdate(ToolCallUpdate {
+                        tool_call_id: step.to_string(),
+                        status,
+                        content,
+                        ..ToolCallUpdate::default()
+                    }),
+                ));
+                if let Some(edit) = edit
+                    && !edit.hunks.is_empty()
+                {
+                    fact.events.push(event(
+                        &meta,
+                        Event::ToolDiff(crate::view::Diff {
+                            tool_call_id: step.to_string(),
+                            path: edit.path,
+                            old_path: None,
+                            hunks: edit.hunks,
+                        }),
+                    ));
+                }
+            }
+        }
+        super::set_session(&mut fact.events, &self.session_id);
+        Ok(fact.events)
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Fact {
+    events: Vec<NormalizedEvent>,
+    token_overflow: bool,
+    question_ids: Vec<i64>,
+    edits: Vec<(i64, PendingEdit)>,
+    tool_result: Option<(i64, Option<Meta>, String, String)>,
+}
+
+impl Fact {
     fn push(&mut self, event_kind: Event, meta: &Option<Meta>) {
-        self.0.push(event(meta, event_kind));
+        self.events.push(event(meta, event_kind));
     }
 
     fn unknown(&mut self, meta: &Option<Meta>, line: &[u8]) {
-        self.0.push(super::claude_meta::unknown(line, meta));
+        self.events.push(super::claude_meta::unknown(line, meta));
     }
 
     fn ignored(&mut self, meta: &Option<Meta>, kind: &str, line: &[u8]) {
-        self.0.push(super::claude_meta::ignored(kind, line, meta));
+        self.events
+            .push(super::claude_meta::ignored(kind, line, meta));
     }
 }
 
@@ -67,7 +156,7 @@ pub(crate) fn parse_fact(line: &[u8]) -> Fact {
         timestamp,
         ..Meta::default()
     });
-    let (Some(kind), Some(status), Some(_source)) = (
+    let (Some(kind), Some(status), Some(source)) = (
         record.optional_text("type"),
         record.optional_text("status"),
         record.optional_text("source"),
@@ -90,18 +179,26 @@ pub(crate) fn parse_fact(line: &[u8]) -> Fact {
             },
             &meta,
         ),
-        "SYSTEM_MESSAGE" | "CHECKPOINT" => fact.push(
-            Event::SystemMessage {
-                kind: (if kind == "CHECKPOINT" {
-                    "compaction"
-                } else {
-                    "system"
-                })
-                .into(),
-                text: record.text("content"),
-            },
-            &meta,
-        ),
+        "SYSTEM_MESSAGE" | "CHECKPOINT" => {
+            let text = record.text("content");
+            let system_kind = if kind == "CHECKPOINT" {
+                "compaction"
+            } else if source == "SYSTEM_SDK"
+                && text
+                    .contains("The following system message was injected by a PreInvocation hook:")
+            {
+                "injected"
+            } else {
+                "system"
+            };
+            fact.push(
+                Event::SystemMessage {
+                    kind: system_kind.into(),
+                    text,
+                },
+                &meta,
+            );
+        }
         "EPHEMERAL_MESSAGE" | "CONVERSATION_HISTORY" | "DIRECTORY_RULES" => {
             fact.ignored(&meta, &kind, line);
         }
@@ -120,15 +217,7 @@ pub(crate) fn parse_fact(line: &[u8]) -> Fact {
                     return fact;
                 }
             };
-            fact.push(
-                Event::ToolCallUpdate(ToolCallUpdate {
-                    tool_call_id: step_index.to_string(),
-                    status: state.into(),
-                    content,
-                    ..ToolCallUpdate::default()
-                }),
-                &meta,
-            );
+            fact.tool_result = Some((step_index, meta, content, state.into()));
         }
         _ => fact.unknown(&meta, line),
     }
@@ -181,6 +270,19 @@ fn planner(
     let mut has_unknown = false;
     let mut replied = false;
     let mut has_tool_call = false;
+    if let Some(model) = record
+        .optional_text("model")
+        .filter(|value| !value.is_empty())
+    {
+        fact.push(
+            Event::SessionInfo {
+                kind: "model".into(),
+                value: model,
+            },
+            meta,
+        );
+    }
+    planner_usage(fact, meta, record);
     for field in ["thinking", "content"] {
         if record.get(field).filter(|value| !value.is_null()).is_some() {
             if let Some(text) = record.optional_text(field) {
@@ -224,16 +326,34 @@ fn planner(
                     has_unknown = true;
                     continue;
                 };
-                fact.push(
-                    Event::ToolCall(ToolCall {
-                        tool_call_id: call_id.to_string(),
-                        name,
-                        status: "pending".into(),
-                        input: input.clone(),
-                        ..ToolCall::default()
-                    }),
-                    meta,
-                );
+                if name == "ask_question" {
+                    fact.question_ids.push(call_id);
+                    fact.push(
+                        Event::Elicitation {
+                            tool_call_id: call_id.to_string(),
+                            questions: agy_questions(input),
+                        },
+                        meta,
+                    );
+                } else {
+                    if name == "edit_file"
+                        && let Some(edit) = pending_edit(input)
+                    {
+                        fact.edits.push((call_id, edit));
+                    }
+                    let group_part = super::groups::agy_part(&name, object(input));
+                    fact.push(
+                        Event::ToolCall(ToolCall {
+                            tool_call_id: call_id.to_string(),
+                            name,
+                            status: "pending".into(),
+                            input: input.clone(),
+                            group: group_part.map(|_| super::groups::READ_SEARCH.into()),
+                            group_part: group_part.map(str::to_owned),
+                        }),
+                        meta,
+                    );
+                }
                 has_tool_call = true;
             }
         } else {
@@ -242,7 +362,7 @@ fn planner(
     }
     if has_unknown {
         fact.unknown(meta, line);
-    } else if fact.0.is_empty() {
+    } else if fact.events.is_empty() {
         fact.ignored(meta, "PLANNER_RESPONSE", line);
     } else if replied && !has_tool_call && status == "DONE" {
         fact.push(
@@ -253,4 +373,112 @@ fn planner(
             meta,
         );
     }
+}
+
+fn planner_usage(fact: &mut Fact, meta: &Option<Meta>, record: &Value) {
+    let input = record.token("input_tokens");
+    let output = record.token("output_tokens");
+    let cache_read = record.token("cache_read_tokens");
+    if input.is_none() && output.is_none() && cache_read.is_none() {
+        return;
+    }
+    let context = match (input, cache_read) {
+        (Some(input), Some(read)) => {
+            let sum = input.checked_add(read);
+            fact.token_overflow = sum.is_none();
+            sum
+        }
+        (Some(input), None) => Some(input),
+        (None, Some(read)) => Some(read),
+        (None, None) => None,
+    };
+    fact.push(
+        Event::Usage(Usage {
+            source: "agy".into(),
+            kind: "context".into(),
+            context_tokens: context,
+            context_capacity_tokens: None,
+            input_tokens: input,
+            output_tokens: output,
+            cache_read_tokens: cache_read,
+            cache_write_tokens: None,
+            session_input_tokens: None,
+            session_output_tokens: None,
+            cost_usd: None,
+            cost_completeness: "unknown".into(),
+        }),
+        meta,
+    );
+}
+
+fn agy_questions(input: &Value) -> Vec<Question> {
+    let Some(items) = input.array("questions") else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(object)
+        .map(|item| {
+            let options = item
+                .array("options")
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|raw| raw.as_str())
+                .map(|label| QuestionOption {
+                    label: label.into(),
+                    description: String::new(),
+                })
+                .collect();
+            Question {
+                question: item.text("question"),
+                header: String::new(),
+                multi_select: item.boolean("is_multi_select") == Some(true),
+                options,
+            }
+        })
+        .collect()
+}
+
+fn pending_edit(input: &Value) -> Option<PendingEdit> {
+    let path = input
+        .optional_text("Path")
+        .filter(|path| !path.is_empty())?;
+    let mut pairs = Vec::new();
+    if let Some(edits) = input.array("Edits") {
+        for raw in edits {
+            if let Some(edit) = object(raw)
+                && let (Some(target), Some(replacement)) = (
+                    edit.optional_text("Target"),
+                    edit.optional_text("Replacement"),
+                )
+            {
+                pairs.push((target, replacement));
+            }
+        }
+    } else if let (Some(target), Some(replacement)) = (
+        input.optional_text("Target"),
+        input.optional_text("Replacement"),
+    ) {
+        pairs.push((target, replacement));
+    }
+    let hunks: Vec<DiffHunk> = pairs
+        .into_iter()
+        .map(|(target, replacement)| {
+            let old: Vec<String> = target.lines().map(|line| format!("-{line}")).collect();
+            let new: Vec<String> = replacement.lines().map(|line| format!("+{line}")).collect();
+            let old_lines = old.len() as i64;
+            let new_lines = new.len() as i64;
+            let mut lines = old;
+            lines.extend(new);
+            DiffHunk {
+                old_start: 1,
+                old_lines,
+                new_start: 1,
+                new_lines,
+                lines,
+            }
+        })
+        .filter(|hunk| !hunk.lines.is_empty())
+        .collect();
+    (!hunks.is_empty()).then_some(PendingEdit { path, hunks })
 }

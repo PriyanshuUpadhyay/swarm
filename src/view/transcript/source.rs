@@ -111,7 +111,7 @@ impl NativeFormat {
 pub(crate) enum NativeContext {
     Claude,
     Codex(super::normalize::codex::ReaderContext),
-    Agy(String),
+    Agy(super::normalize::agy::ReaderContext),
     Pi(String),
 }
 
@@ -120,7 +120,7 @@ impl NativeContext {
         match format {
             NativeFormat::Claude => Self::Claude,
             NativeFormat::Codex => Self::Codex(super::normalize::codex::ReaderContext::default()),
-            NativeFormat::Agy => Self::Agy(session_id.to_owned()),
+            NativeFormat::Agy => Self::Agy(super::normalize::agy::ReaderContext::new(session_id)),
             NativeFormat::Pi => Self::Pi(session_id.to_owned()),
         }
     }
@@ -138,9 +138,7 @@ impl NativeContext {
         match self {
             Self::Claude => Ok(super::normalize::claude_line(line)),
             Self::Codex(context) => Ok(context.project(super::normalize::codex::parse_fact(line))),
-            Self::Agy(session_id) => {
-                Ok(super::normalize::agy::parse_fact(line).project(session_id))
-            }
+            Self::Agy(context) => context.project(super::normalize::agy::parse_fact(line)),
             Self::Pi(session_id) => super::normalize::pi::parse_fact(line).project(session_id),
         }
     }

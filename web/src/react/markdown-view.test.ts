@@ -72,6 +72,12 @@ const cases: Case[] = [
     display: {"blocks": [{"type": "paragraph", "value": [{"type": "text", "value": "[a](/relative) [b](#frag) [c]("}, {"type": "link", "value": {"url": "mailto:x@e.test", "title": null, "children": [{"type": "text", "value": "mailto:x@e.test"}]}}, {"type": "text", "value": ")"}]}]},
     html: "<p>[a](/relative) [b](#frag) [c](mailto:x@e.test)</p>\n",
   },
+  // local file:/// links render as inline code with the path as title, never as a file:// anchor
+  {
+    name: "link_file_uri",
+    display: {"blocks": [{"type": "paragraph", "value": [{"type": "link", "value": {"url": "file:///Users/a/src/agy.rs#L10-L20", "title": null, "children": [{"type": "text", "value": "agy.rs"}]}}]}]},
+    html: "<p><code title=\"/Users/a/src/agy.rs#L10-L20\">agy.rs</code></p>\n",
+  },
   // s2-original-L4: ol with start 3
   {
     name: "ordered_list_from_3",

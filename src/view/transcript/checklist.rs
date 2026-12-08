@@ -21,9 +21,9 @@ pub fn is_task_change(name: &str) -> bool {
 
 fn status(value: &Value) -> Option<&'static str> {
     match value.as_str()? {
-        "pending" => Some("pending"),
+        "pending" | "failed" => Some("pending"),
         "in_progress" => Some("in_progress"),
-        "completed" => Some("completed"),
+        "completed" | "done" | "skipped" => Some("completed"),
         _ => None,
     }
 }
@@ -36,11 +36,11 @@ fn text_of(value: &Value, key: &str) -> String {
 /// does not parse, so the generic tool row stays.
 pub fn tool_row(name: &str, input: &Value, id: String) -> Option<Row> {
     let mut row = match name {
-        "TodoWrite" | "update_plan" => {
-            let (list, text_key, active_key) = if name == "TodoWrite" {
-                (&input["todos"], "content", "activeForm")
-            } else {
-                (&input["plan"], "step", "")
+        "TodoWrite" | "update_plan" | "update_steps" => {
+            let (list, text_key, active_key) = match name {
+                "TodoWrite" => (&input["todos"], "content", "activeForm"),
+                "update_steps" => (&input["steps"], "title", ""),
+                _ => (&input["plan"], "step", ""),
             };
 
             let todo = list

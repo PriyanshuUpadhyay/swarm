@@ -44,11 +44,12 @@ pub(in crate::view) fn subagent_labels(input: &Value, name: &str) -> (String, St
         keys.iter()
             .find_map(|key| input[*key].as_str().filter(|text| !text.is_empty()))
     };
-    let agent_type = first(&["subagent_type", "agent_type", "role"]).unwrap_or(name);
+    let agent_type =
+        first(&["subagent_type", "agent_type", "role", "Role", "TypeName"]).unwrap_or(name);
     let item = input["items"]
         .as_array()
         .and_then(|items| items.iter().find_map(|item| item["text"].as_str()));
-    let description = first(&["description", "message", "prompt", "task"])
+    let description = first(&["description", "message", "prompt", "Prompt", "task"])
         .or(item)
         .unwrap_or("");
     let line = description.lines().next().unwrap_or("");

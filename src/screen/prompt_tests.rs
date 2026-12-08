@@ -272,4 +272,96 @@ mod tests {
             assert_eq!(prompt(rows), None, "{rows}");
         }
     }
+
+    #[test]
+    fn agy_multi_select_prompt_toggles_with_space_and_submits_with_enter() {
+        let rows = "\
+Question
+──────────────────────────────────────────────────────────────────────
+
+Question 2/2: Which metadata gaps hurt most?
+
+> 1. [ ] Missing chat titles in sidebar
+  2. [ ] Missing read_file Path in tool card
+  3. [ ] Missing tool grouping
+  4. Write-in...
+
+  ↑/↓ Navigate · ← Back · space Toggle · enter Submit All · esc Skip
+esc to cancel                           accept-edits · Gemini 4 Hydrogen · high
+";
+        let found = prompt(rows).expect("multi-select prompt");
+        assert_eq!(
+            found.question,
+            "Question 2/2: Which metadata gaps hurt most?"
+        );
+        assert_eq!(
+            found.choices,
+            [
+                "[ ] Missing chat titles in sidebar",
+                "[ ] Missing read_file Path in tool card",
+                "[ ] Missing tool grouping",
+                "Write-in...",
+                "Submit",
+            ]
+        );
+        assert!(found.multi_select);
+        assert!(!found.numbered);
+        assert_eq!(found.keys(0), Some(vec!["Space".to_string()]));
+        assert_eq!(
+            found.keys(2),
+            Some(vec!["Down".into(), "Down".into(), "Space".into()])
+        );
+        assert_eq!(
+            found.keys(3),
+            Some(vec![
+                "Down".into(),
+                "Down".into(),
+                "Down".into(),
+                "Enter".into()
+            ])
+        );
+        assert_eq!(found.keys(4), Some(vec!["Enter".to_string()]));
+        assert_eq!(
+            screen_state(Provider::Agy, rows),
+            Some(AgentState::waiting(None))
+        );
+    }
+
+    #[test]
+    fn agy_question_cut_above_viewport_falls_back_to_jsonl_log() {
+        let dir = std::env::temp_dir().join(format!("swarm-agy-prompt-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("transcript_full.jsonl");
+        let planner = serde_json::json!({
+            "step_index": 13,
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "source": "MODEL",
+            "created_at": "2026-12-08T10:00:00Z",
+            "tool_calls": [{
+                "name": "ask_question",
+                "args": {
+                    "questions": [{
+                        "question": "Full untruncated question from AGY log?",
+                        "options": ["Alpha", "Beta"],
+                        "is_multi_select": false
+                    }]
+                }
+            }]
+        });
+        std::fs::write(&log, format!("{planner}\n")).unwrap();
+        // Top of the question scrolled off the pane with no rule or history row above it.
+        let cut_screen = "\
+> 1. Alpha
+  2. Beta
+  3. Write-in...
+
+  ↑/↓ Navigate · enter Select · esc Skip
+";
+        let found = agent_prompt(Some(Provider::Agy), cut_screen, || None, Some(&log)).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(found.question, "Full untruncated question from AGY log?");
+        assert_eq!(found.choices, ["Alpha", "Beta", "Write-in..."]);
+        assert_eq!(found.keys(1), Some(vec!["2".to_string()]));
+    }
 }

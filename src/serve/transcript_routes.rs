@@ -114,7 +114,8 @@ pub(super) fn resolve_link_log(row: &swarm::store::ContinuationLog) -> Result<Lo
         match format {
             Some(Provider::Claude) => crate::claude_chair_log(id),
             Some(Provider::Codex) => crate::codex_chair_log(id, &row.days),
-            Some(Provider::Pi | Provider::Agy) | None => None,
+            Some(Provider::Agy) => crate::agy_chair_log(id),
+            Some(Provider::Pi) | None => None,
         }
     });
 

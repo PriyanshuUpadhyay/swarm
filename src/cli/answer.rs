@@ -194,7 +194,7 @@ pub(crate) fn answer(
         cursor = match key.as_str() {
             "Down" => cursor + 1,
             "Up" => cursor.saturating_sub(1),
-            "Enter" => cursor,
+            "Enter" | "Space" => cursor,
             _ => choice,
         };
     }

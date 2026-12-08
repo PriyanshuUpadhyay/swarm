@@ -58,12 +58,8 @@ function inlines(nodes: Inline[]): ReactNode[] {
         return <code key={i}>{node.value}</code>;
       case "break":
         return <Fragment key={i}><br />{"\n"}</Fragment>;
-      case "link": {
-        const { url, title, children } = node.value;
-        return /^https?:\/\//i.test(url)
-          ? <a key={i} href={url} title={title ?? undefined} target="_blank" rel="noopener noreferrer">{inlines(children)}</a>
-          : <Fragment key={i}>{inlines(children)}</Fragment>;
-      }
+      case "link":
+        return <InlineLink key={i} value={node.value} />;
       case "image":
         return <Image key={i} alt={node.value.alt} path={node.value.path} />;
       case "later":
@@ -189,4 +185,26 @@ export function cutMarkdown(display: Display, limit: number): { display: Display
 
 export function MarkdownView({ display }: { display: Display }) {
   return <>{blocks(display.blocks)}</>;
+}
+
+function filePathOf(url: string): string {
+  const raw = url.replace(/^file:\/\//i, "");
+  try {
+    return decodeURI(raw);
+  } catch {
+    return raw;
+  }
+}
+
+function InlineLink({ value: { url, title, children } }: { value: Extract<Inline, { type: "link" }>["value"] }) {
+  if (/^https?:\/\//i.test(url)) {
+    return <a href={url} title={title ?? undefined} target="_blank" rel="noopener noreferrer">{inlines(children)}</a>;
+  }
+  if (/^file:\/\/\//i.test(url)) {
+    const path = filePathOf(url);
+    return children.length === 1 && children[0].type === "code"
+      ? <span title={title ?? path}>{inlines(children)}</span>
+      : <code title={title ?? path}>{inlines(children)}</code>;
+  }
+  return <>{inlines(children)}</>;
 }

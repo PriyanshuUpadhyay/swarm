@@ -19,6 +19,18 @@ mod tests {
             turn_text(Provider::Agy, fixture!("agy-turn-spinner")).as_deref(),
             Some("Initial draft focuses on a concise history, starting with the draisine, ev...")
         );
+        // AGY tool status spinner rows are not assistant reply text.
+        assert_eq!(
+            turn_text(
+                Provider::Agy,
+                "⣿ 2/4 steps · Running command... 1s\n────\n> \n────\n"
+            ),
+            None
+        );
+        assert_eq!(
+            turn_text(Provider::Agy, "⣻ Reading file... 2s\n────\n> \n────\n"),
+            None
+        );
     }
 
     #[test]

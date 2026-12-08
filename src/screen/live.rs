@@ -37,7 +37,11 @@ pub fn turn_text(provider: Provider, rows: &str) -> Option<String> {
                     .is_some_and(|c| ('\u{2800}'..='\u{28FF}').contains(&c))
             })?;
             let text = line.chars().skip(1).collect::<String>();
-            return Some(text.trim().to_string()).filter(|text| !text.is_empty());
+            let text = text.trim();
+            if text.is_empty() || agy_status_spinner(text) {
+                return None;
+            }
+            return Some(text.to_string());
         }
         Provider::Pi => return None,
     };
@@ -112,6 +116,31 @@ pub(super) fn ended(provider: Provider, line: &str) -> bool {
 
 fn is_block_start(line: &str, mark: &str) -> bool {
     line.starts_with(mark) && !line.contains("esc to interrupt")
+}
+
+/// AGY draws tool progress on the same Braille spinner row (e.g. `2/4 steps · Running command... 1s`).
+/// Those status lines are not assistant reply text.
+fn agy_status_spinner(text: &str) -> bool {
+    let has_timer = text.rsplit_once(' ').is_some_and(|(_, tail)| {
+        tail.strip_suffix('s')
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    });
+    let has_steps = text.contains(" steps · ");
+    let lower = text.to_lowercase();
+    let status_prefix = [
+        "running command",
+        "reading file",
+        "writing file",
+        "editing file",
+        "searching",
+        "listing",
+        "thinking...",
+        "thinking…",
+        "waiting for",
+    ]
+    .iter()
+    .any(|prefix| lower.starts_with(prefix));
+    has_timer || has_steps || status_prefix
 }
 
 /// The rows joined, blank rows kept as paragraph breaks; None when no text is left.

@@ -117,6 +117,8 @@ fn inline_fixture(format: &str, lines: &[&str]) -> Vec<Value> {
     translated(format, Path::new(""), (lines.join("\n") + "\n").as_bytes())
 }
 
+#[path = "view_rows/agy_rows.rs"]
+mod agy_rows;
 #[path = "view_rows/codex_and_records.rs"]
 mod codex_and_records;
 #[path = "view_rows/commands.rs"]

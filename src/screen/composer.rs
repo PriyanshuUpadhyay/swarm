@@ -122,10 +122,42 @@ pub fn queue(provider: Provider, rows: &str) -> Option<Vec<QueuedMessage>> {
     }
 }
 
-/// Whether swarm can read the input box of `provider`'s CLI. AGY's idle prompt was never
-/// captured, so its box is never read.
+/// The text in AGY's input box: the `>` rows right under the box's top `─` rule, joined, or the
+/// legacy `> Type a message` prompt row. None while a prompt or dialog replaces the box.
+pub fn agy_composer(rows: &str) -> Option<String> {
+    if prompt(rows).is_some() {
+        return None;
+    }
+    let lines: Vec<&str> = rows.trim_end().lines().collect();
+    let rule = |line: &str| line.trim_start().starts_with('─');
+    if let Some(top) = (1..lines.len()).rev().find(|&index| {
+        let line = lines[index].trim_start();
+        rule(lines[index - 1])
+            && (line == ">" || line.starts_with("> "))
+            && super::prompt::numbered_choice(lines[index]).is_none()
+    }) {
+        let text: Vec<&str> = lines[top..]
+            .iter()
+            .take_while(|line| !rule(line))
+            .map(|line| line.trim())
+            .collect();
+        return Some(text.join(" ").trim_start_matches('>').trim().to_string());
+    }
+    let last = lines
+        .iter()
+        .rev()
+        .find(|line| !line.trim().is_empty())?
+        .trim();
+    last.strip_prefix("> Type a message")
+        .map(|rest| format!("Type a message{rest}"))
+}
+
+/// Whether swarm can read the input box of `provider`'s CLI.
 pub fn reads_composer(provider: Provider) -> bool {
-    matches!(provider, Provider::Claude | Provider::Codex | Provider::Pi)
+    matches!(
+        provider,
+        Provider::Claude | Provider::Codex | Provider::Pi | Provider::Agy
+    )
 }
 
 /// The text in the input box of `provider`'s CLI, or None while it is not drawn or swarm cannot
@@ -135,7 +167,7 @@ pub fn composer(provider: Provider, rows: &str) -> Option<String> {
         Provider::Claude => claude_composer(rows),
         Provider::Codex => codex_composer(rows),
         Provider::Pi => pi_composer(rows),
-        Provider::Agy => None,
+        Provider::Agy => agy_composer(rows),
     }
 }
 

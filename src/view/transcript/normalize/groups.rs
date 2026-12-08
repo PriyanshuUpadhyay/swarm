@@ -1,5 +1,5 @@
 //! Which tool calls each agent CLI draws as one group, so the chat groups the same calls.
-//! pi and AGY get no group here: pi draws every call alone, and AGY's rule is not known yet.
+//! pi draws every call alone.
 
 use super::native_json::Fields;
 use serde_json::Value;
@@ -117,6 +117,17 @@ fn segments(command: &str) -> Option<Vec<&str>> {
             .filter(|segment| !segment.trim().is_empty())
             .collect(),
     )
+}
+
+/// The part of an AGY read/search group that a call counts as: "read", "search", or "list".
+pub(super) fn agy_part(name: &str, input: Option<&Value>) -> Option<&'static str> {
+    match name {
+        "read_file" | "view_file" | "view_file_outline" | "view_code_item" => Some("read"),
+        "grep_search" | "find_by_name" => Some("search"),
+        "list_dir" | "list_directory" => Some("list"),
+        "run_command" => bash_part(&input?.text("CommandLine")),
+        _ => None,
+    }
 }
 
 /// Codex explores when every parsed command is a read, a file list, or a search.

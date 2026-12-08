@@ -32,6 +32,10 @@ pub struct Prompt {
     /// (src/screen/screen_prompt.rs).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub screen: bool,
+    /// A multi-select choice list (`space Toggle · enter Submit`): checkbox choices toggle with
+    /// Space, and the final synthetic `"Submit"` choice presses Enter.
+    #[serde(skip)]
+    pub multi_select: bool,
 }
 
 /// Rows that end a choice list on every prompt seen: Claude permission and AskUserQuestion,
@@ -43,6 +47,7 @@ pub(super) const PROMPT_FOOTERS: &[&str] = &[
     "enter continue",
     "enter to select",
     "enter select",
+    "enter submit",
     "enter confirm",
     "tab amend",
 ];
@@ -238,18 +243,27 @@ fn prompt_above(lines: &[&str], footer: usize) -> Option<Prompt> {
     }
     question.reverse();
     let question = question.join("\n");
+    let multi_select = lines.get(footer).is_some_and(|line| {
+        let lower = line.to_lowercase();
+        lower.contains("space toggle") && lower.contains("enter submit")
+    });
+    let mut choices = choices;
+    if multi_select {
+        choices.push("Submit".into());
+    }
     let id = prompt_id(&question, &choices);
     Some(Prompt {
         question,
         choices,
         details: Vec::new(),
-        numbered,
+        numbered: numbered && !multi_select,
         cursor,
         id,
         cut: !bounded,
         reply: None,
         input: false,
         screen: false,
+        multi_select,
     })
 }
 
@@ -280,6 +294,20 @@ impl Prompt {
             return super::screen_prompt::SCREEN_KEYS
                 .get(index)
                 .map(|key| vec![key.to_string()]);
+        }
+        if self.multi_select {
+            if index + 1 == self.choices.len() {
+                return Some(vec!["Enter".to_string()]);
+            }
+            let arrow = if index > self.cursor { "Down" } else { "Up" };
+            let mut keys = vec![arrow.to_string(); index.abs_diff(self.cursor)];
+            let label = self.choices[index].trim_start();
+            let toggle = label.starts_with("[ ]")
+                || label.starts_with("[x]")
+                || label.starts_with("[X]")
+                || label.starts_with("[✓]");
+            keys.push(if toggle { "Space" } else { "Enter" }.to_string());
+            return Some(keys);
         }
         if self.numbered {
             return Some(vec![(index + 1).to_string()]);

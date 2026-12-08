@@ -140,9 +140,9 @@ pub fn screen_state(provider: Provider, rows: &str) -> Option<AgentState> {
             if spinner {
                 return Some(AgentState::Working);
             }
-            // ponytail: AGY's idle prompt was never captured, so any screen without a spinner or
-            // an approval counts as idle; add a prompt pattern from a real capture.
-            (!lower.trim().is_empty()).then_some(AgentState::Idle)
+            // Only count AGY as idle when its input box is drawn, so an unrecognized dialog or
+            // multi-select screen never overturns Waiting to Idle.
+            super::agy_composer(rows).map(|_| AgentState::Idle)
         }
         Provider::Pi => {
             if super::pi_prompt::pi_dialog(rows) {

@@ -88,4 +88,22 @@ mod tests {
         // A starting pi has no box, so its queue is not read.
         assert_eq!(pi_queue("$ pi --model x\n"), None);
     }
+
+    #[test]
+    fn agy_input_box_reads_ruled_composer_and_skips_dialogs() {
+        assert!(reads_composer(Provider::Agy));
+        assert_eq!(
+            composer(Provider::Agy, fixture!("agy-turn-spinner")).as_deref(),
+            Some("")
+        );
+        let draft = "────\n> fix the links\n────\nesc to cancel\n";
+        assert_eq!(
+            composer(Provider::Agy, draft).as_deref(),
+            Some("fix the links")
+        );
+        assert!(holds(Provider::Agy, draft, "fix the links"));
+        assert_eq!(composer(Provider::Agy, fixture!("agy-question")), None);
+        assert_eq!(composer(Provider::Agy, fixture!("agy-waiting")), None);
+        assert_eq!(composer(Provider::Agy, "$ agy\n"), None);
+    }
 }

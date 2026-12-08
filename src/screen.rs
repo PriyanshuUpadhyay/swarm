@@ -36,8 +36,8 @@ mod usage_limit;
 pub use classify::{failure_detail, read_pane, screen_state};
 pub use codex_question::codex_reply;
 pub use composer::{
-    QueuedMessage, claude_composer, codex_composer, codex_input_ready, composer, holds,
-    pi_composer, pi_queue, queue, reads_composer,
+    QueuedMessage, agy_composer, claude_composer, codex_composer, codex_input_ready, composer,
+    holds, pi_composer, pi_queue, queue, reads_composer,
 };
 pub use live::turn_text;
 pub(crate) use log_prompt::log_tail;

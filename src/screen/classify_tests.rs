@@ -27,6 +27,8 @@ mod tests {
             (Provider::Agy, fixture!("agy-idle"), Some(Idle)),
             (Provider::Agy, fixture!("agy-waiting"), Some(BLOCKED)),
             (Provider::Agy, fixture!("agy-working"), Some(Working)),
+            (Provider::Agy, "────\n> \n────\n", Some(Idle)),
+            (Provider::Agy, "Unknown dialog without composer\n", None),
             (Provider::Pi, fixture!("pi-idle"), Some(Idle)),
             (Provider::Pi, fixture!("pi-trust"), Some(BLOCKED)),
             (Provider::Pi, fixture!("pi-ring-unsent"), Some(Idle)),
