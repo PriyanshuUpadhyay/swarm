@@ -96,6 +96,9 @@ pub(crate) use ring::*;
 mod task;
 pub(crate) use task::*;
 
+mod todo;
+pub(crate) use todo::*;
+
 mod roles;
 pub(crate) use roles::*;
 

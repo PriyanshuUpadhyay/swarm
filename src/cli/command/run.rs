@@ -82,6 +82,7 @@ impl Command {
             Notices(args) => notices_command(args),
             HostContext { provider } => host_context(&provider),
             Task(command) => task(command),
+            Todo(command) => todo(command),
             Roles(args) => roles(args.command),
             Providers(_) => print_json(&swarm::providers::info_list()),
             Models { provider, .. } => print_json(&list_models(provider)?),
