@@ -105,6 +105,36 @@ fn drop_refuses_a_task_with_commits_main_lacks() {
 }
 
 #[test]
+fn drop_keeps_a_task_with_an_open_owner_ask_also_with_force() {
+    let Some(wt) = real_wt() else {
+        eprintln!("skipped: Worktrunk is not installed");
+        return;
+    };
+    let dir = hub_fixture("drop-todo");
+    let root = dir.join("home");
+    let task = chat(&root, &dir.join("wt/main"), "asks", None);
+    let path = Path::new(&task.path);
+    crate::todo::add(
+        path,
+        crate::todo::Side::You,
+        "Approve the push",
+        "chair",
+        "2026-12-08",
+    )
+    .unwrap();
+    std::fs::write(dir.join(".bare/info/exclude"), "/tmp/\n").unwrap();
+    for force in [false, true] {
+        let refused = drop(&root, &wt, &dir.join("wt/main"), Some("asks"), force).unwrap_err();
+        assert!(refused.contains("1 open item(s) for you: #1"), "{refused}");
+        assert!(refused.contains("swarm todo done"), "{refused}");
+        assert!(path.is_dir());
+    }
+    crate::todo::done(path, 1, "owner withdrew it", "owner", "2026-12-08").unwrap();
+    drop(&root, &wt, &dir.join("wt/main"), Some("asks"), false).unwrap();
+    assert!(!path.exists());
+}
+
+#[test]
 fn the_ref_hook_stops_an_agent_shell_from_moving_main() {
     let dir = hub_fixture("hook");
     let hub = hub(&dir.join("wt/main")).unwrap();

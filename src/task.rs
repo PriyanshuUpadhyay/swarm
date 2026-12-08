@@ -339,6 +339,22 @@ fn unlanded(
     }))
 }
 
+/// Why the worktree's to-do list keeps it, or None. A list that cannot be read keeps it too.
+pub(crate) fn open_asks(path: &Path) -> Option<String> {
+    match crate::todo::open_for_you(path) {
+        Ok(open) if open.is_empty() => None,
+        Ok(open) => Some(format!(
+            "it has {} open item(s) for you: {}; close or withdraw each with `swarm todo done <id> \"<reason>\"`",
+            open.len(),
+            open.iter()
+                .map(|item| format!("#{} {}", item.id, item.text))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+        Err(error) => Some(format!("its to-do list cannot be read ({error})")),
+    }
+}
+
 /// `swarm task drop [<name>] [--force]`: remove a task worktree that holds no work the default
 /// branch lacks, and its record. `force` also removes one whose commits the default branch
 /// lacks, with its branch.
@@ -367,6 +383,13 @@ pub fn drop(
             "the record of {} does not match its folder",
             task.branch
         ));
+    }
+    // Open owner asks block every drop, also with `force`: the owner's consent to remove the
+    // worktree does not answer its asks (ADR 0181).
+    if Path::new(&task.path).is_dir()
+        && let Some(why) = open_asks(Path::new(&task.path))
+    {
+        return Err(format!("{} was not dropped, because {why}", task.branch));
     }
     if Path::new(&task.path).is_dir()
         && let Some(why) = unlanded(Path::new(&task.path), &task.branch, &hub.default, force)?
