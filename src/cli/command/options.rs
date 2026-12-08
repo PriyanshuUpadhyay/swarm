@@ -325,6 +325,9 @@ pub(crate) struct AccountPickArgs {
     pub(crate) provider: Provider,
     #[arg(long, conflicts_with_all = ["session", "last"])]
     pub(crate) account: Option<String>,
+    /// Leave this account out of the automatic pick; repeat for more.
+    #[arg(long = "skip", conflicts_with_all = ["account", "session", "last"])]
+    pub(crate) skip: Vec<String>,
     #[arg(long, conflicts_with = "last")]
     pub(crate) session: Option<String>,
     #[arg(long)]

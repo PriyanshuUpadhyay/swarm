@@ -170,7 +170,8 @@ pub(crate) fn account_pick(args: AccountPickArgs) -> CliResult {
         provider,
         account_pick_deadline(),
         matches!(requested.as_str(), "auto" | "menu") && session.is_none(),
-    );
+    )
+    .map(|list| without_skipped(list, &args.skip));
     if requested == "menu" {
         requested = ask_account(
             accounts.as_ref().map_err(Clone::clone),
@@ -214,6 +215,16 @@ pub(crate) fn account_pick(args: AccountPickArgs) -> CliResult {
             )
         }),
     }))
+}
+
+/// The list without the accounts that `--skip` names, so the automatic pick never sees them.
+fn without_skipped(
+    mut list: swarm::profiles::AccountList,
+    skip: &[String],
+) -> swarm::profiles::AccountList {
+    list.accounts
+        .retain(|account| !skip.contains(&account.name));
+    list
 }
 
 pub(crate) fn account_login(args: AccountLogin) -> CliResult {
@@ -353,5 +364,59 @@ mod tests {
         assert!(pick(&list, "3\n").0.is_err());
         list.accounts.clear();
         assert!(pick(&list, "1\n").0.unwrap_err().contains("accounts login"));
+    }
+
+    #[test]
+    fn skip_leaves_an_account_out_of_the_automatic_pick() {
+        let mut list = swarm::profiles::empty_accounts(Provider::Claude);
+        for (name, pct) in [("work", 80), ("spare", 40)] {
+            list.accounts.push(swarm::profiles::Account {
+                name: name.into(),
+                email: None,
+                home: format!("/accounts/{name}"),
+                env: Default::default(),
+                auth_state: swarm::profiles::AuthState::SignedIn,
+                usage_state: "fresh".into(),
+                usage_source: None,
+                remaining_pct: Some(pct),
+                summary: None,
+                invalid_home: false,
+                fable_spent: false,
+                renewable: false,
+                login: None,
+            });
+            // select_account reads the usage from the meters, as a loaded list holds them.
+            list.meters.push(swarm::profiles::UsageMeter {
+                provider: Provider::Claude.into(),
+                account: Some(name.into()),
+                label: name.into(),
+                window: Some("5h".into()),
+                window_minutes: None,
+                used_pct: Some(100 - pct),
+                reset_time_seconds: None,
+                state: "fresh".into(),
+                source: None,
+                reason: None,
+                reason_code: None,
+                as_of_seconds: None,
+                reset_credits: None,
+                plan: None,
+            });
+        }
+        let auto = |skip: &[&str]| {
+            let skip: Vec<String> = skip.iter().map(|name| name.to_string()).collect();
+            let list = without_skipped(list.clone(), &skip);
+            select_account(Provider::Claude, "auto", None, 10, Ok(&list))
+                .unwrap()
+                .map(|account| account.name)
+        };
+        // A spent account can still show usage left, so only the skip keeps it out.
+        for (skip, picked) in [
+            (&[][..], Some("work")),
+            (&["work"][..], Some("spare")),
+            (&["work", "spare"][..], None),
+        ] {
+            assert_eq!(auto(skip).as_deref(), picked, "{skip:?}");
+        }
     }
 }
