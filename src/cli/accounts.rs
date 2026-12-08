@@ -165,19 +165,21 @@ pub(crate) fn account_pick(args: AccountPickArgs) -> CliResult {
     if session.is_some() && provider != Provider::Codex {
         return Err("swarm: --session and --last pick only codex accounts".into());
     }
+
     let mut requested = args.account.unwrap_or_else(|| "auto".into());
     let accounts = pick_accounts(
         provider,
         account_pick_deadline(),
         matches!(requested.as_str(), "auto" | "menu") && session.is_none(),
     )
-    .map(|list| without_skipped(list, &args.skip));
+    .map(|list| list.without(&args.skip));
     if requested == "menu" {
         requested = ask_account(
             accounts.as_ref().map_err(Clone::clone),
             args.model.as_deref(),
         )?;
     }
+
     if let Some(session) = &session {
         let list = accounts
             .as_ref()
@@ -193,6 +195,7 @@ pub(crate) fn account_pick(args: AccountPickArgs) -> CliResult {
             .name
             .clone();
     }
+
     let account = select_account(
         provider,
         &requested,
@@ -200,6 +203,7 @@ pub(crate) fn account_pick(args: AccountPickArgs) -> CliResult {
         swarm::config::min_usage_left_pct(),
         accounts.as_ref().map_err(Clone::clone),
     )?;
+
     print_json(&serde_json::json!({
         "schema": "swarm.account-pick.v1",
         "name": account.as_ref().map(|a| &a.name),
@@ -215,16 +219,6 @@ pub(crate) fn account_pick(args: AccountPickArgs) -> CliResult {
             )
         }),
     }))
-}
-
-/// The list without the accounts that `--skip` names, so the automatic pick never sees them.
-fn without_skipped(
-    mut list: swarm::profiles::AccountList,
-    skip: &[String],
-) -> swarm::profiles::AccountList {
-    list.accounts
-        .retain(|account| !skip.contains(&account.name));
-    list
 }
 
 pub(crate) fn account_login(args: AccountLogin) -> CliResult {
@@ -323,35 +317,40 @@ pub(crate) fn account_login(args: AccountLogin) -> CliResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use swarm::profiles::{Account, AccountList, AuthState};
+
+    /// A fresh account `name` with `remaining` percent of its usage left.
+    fn account(name: &str, remaining: Option<i64>, auth_state: AuthState) -> Account {
+        Account {
+            name: name.into(),
+            email: Some(format!("{name}@example.com")),
+            home: format!("/accounts/{name}"),
+            env: Default::default(),
+            auth_state,
+            usage_state: "fresh".into(),
+            usage_source: None,
+            remaining_pct: remaining,
+            summary: None,
+            invalid_home: false,
+            fable_spent: false,
+            renewable: false,
+            login: None,
+        }
+    }
 
     #[test]
     fn the_account_menu_lists_each_account_and_reads_a_number_a_name_or_enter() {
         let mut list = swarm::profiles::empty_accounts(Provider::Claude);
-        for (name, pct, auth) in [
-            ("work", Some(87), swarm::profiles::AuthState::SignedIn),
-            ("personal", None, swarm::profiles::AuthState::SignedOut),
-        ] {
-            list.accounts.push(swarm::profiles::Account {
-                name: name.into(),
-                email: Some(format!("{name}@example.com")),
-                home: String::new(),
-                env: Default::default(),
-                auth_state: auth,
-                usage_state: String::new(),
-                usage_source: None,
-                remaining_pct: pct,
-                summary: None,
-                invalid_home: false,
-                fable_spent: false,
-                renewable: false,
-                login: None,
-            });
-        }
-        let pick = |list: &swarm::profiles::AccountList, typed: &str| {
+        list.accounts = vec![
+            account("work", Some(87), AuthState::SignedIn),
+            account("personal", None, AuthState::SignedOut),
+        ];
+        let pick = |list: &AccountList, typed: &str| {
             let mut out = Vec::new();
             let choice = menu_choice(list, &mut typed.as_bytes(), &mut out);
             (choice, String::from_utf8(out).unwrap())
         };
+
         let (choice, shown) = pick(&list, "2\n");
         assert_eq!(choice.unwrap(), "personal");
         assert!(shown.contains(" 1) work      work@example.com"), "{shown}");
@@ -370,21 +369,8 @@ mod tests {
     fn skip_leaves_an_account_out_of_the_automatic_pick() {
         let mut list = swarm::profiles::empty_accounts(Provider::Claude);
         for (name, pct) in [("work", 80), ("spare", 40)] {
-            list.accounts.push(swarm::profiles::Account {
-                name: name.into(),
-                email: None,
-                home: format!("/accounts/{name}"),
-                env: Default::default(),
-                auth_state: swarm::profiles::AuthState::SignedIn,
-                usage_state: "fresh".into(),
-                usage_source: None,
-                remaining_pct: Some(pct),
-                summary: None,
-                invalid_home: false,
-                fable_spent: false,
-                renewable: false,
-                login: None,
-            });
+            list.accounts
+                .push(account(name, Some(pct), AuthState::SignedIn));
             // select_account reads the usage from the meters, as a loaded list holds them.
             list.meters.push(swarm::profiles::UsageMeter {
                 provider: Provider::Claude.into(),
@@ -403,13 +389,15 @@ mod tests {
                 plan: None,
             });
         }
+
         let auto = |skip: &[&str]| {
             let skip: Vec<String> = skip.iter().map(|name| name.to_string()).collect();
-            let list = without_skipped(list.clone(), &skip);
+            let list = list.clone().without(&skip);
             select_account(Provider::Claude, "auto", None, 10, Ok(&list))
                 .unwrap()
                 .map(|account| account.name)
         };
+
         // A spent account can still show usage left, so only the skip keeps it out.
         for (skip, picked) in [
             (&[][..], Some("work")),

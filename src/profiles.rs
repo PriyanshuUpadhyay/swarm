@@ -49,6 +49,13 @@ impl AccountList {
         apply_usage_for_model(&mut list, &self.meters, model);
         list
     }
+
+    /// The list without the accounts that `skip` names, so the automatic pick never sees them.
+    pub fn without(mut self, skip: &[String]) -> Self {
+        self.accounts
+            .retain(|account| !skip.contains(&account.name));
+        self
+    }
 }
 
 /// `best` is the Claude CLI alias for its most capable model, which is Fable, so a chat on `best`

@@ -58,6 +58,24 @@ fn accounts_pick_prints_the_account_that_run_would_use() {
             assert!(!home.join("child-env").exists(), "pick runs no CLI session");
         }
 
+        // flow-wrap passes over a spent account with --skip, also when it shows usage left.
+        let output = command(
+            &home,
+            &[
+                "accounts",
+                "pick",
+                "--provider",
+                provider,
+                "--skip=work",
+                "--json",
+            ],
+        )
+        .output()
+        .unwrap();
+        assert!(output.status.success());
+        let picked: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_ne!(picked["name"], "work", "{picked}");
+
         let output = command(
             &home,
             &[
