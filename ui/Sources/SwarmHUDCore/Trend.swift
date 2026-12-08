@@ -135,9 +135,11 @@ public struct BestAccount: Equatable, Sendable {
     public let outlook: Outlook
 }
 
-/// The signed-in account whose fullest window is the lowest; on a tie the first in reader order.
+/// The signed-in Claude or Codex account whose fullest window is the lowest; on a tie the first
+/// in reader order. AGY rows stay in the open ledger and do not compete for "Use next" or the
+/// closed notch ring.
 public func bestAccount(_ accounts: [UsageAccount], history: [HistorySample], now: Date) -> BestAccount? {
-    let ready = accounts.filter { !$0.windows.isEmpty }
+    let ready = accounts.filter { !$0.windows.isEmpty && ["claude", "codex"].contains($0.provider) }
     let fullest = { (account: UsageAccount) in account.windows.map(\.usedPct).max() ?? 0 }
     var best: UsageAccount?
     for account in ready where fullest(account) < best.map(fullest) ?? Int.max { best = account }

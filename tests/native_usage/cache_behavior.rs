@@ -393,3 +393,87 @@ fn auto_pick_refreshes_a_missing_or_old_usage_cache_once_per_window() {
     assert_eq!(pick(&home, &["--account", "work"])["name"], "work");
     assert_eq!(reads(&home), 2, "a named pick does not rank by usage");
 }
+
+#[test]
+fn agy_refresh_caches_quota_groups_and_retains_stale_readings_on_failure() {
+    let home = fixture("agy-cache");
+    std::fs::write(
+        home.join("agy-usage.json"),
+        r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0.96,"reset_time":"2026-12-08T13:34:49Z"},{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.99,"reset_time":"2026-12-15T08:34:49Z"}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-5h","window":"5h","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"}]}]}}}"#,
+    )
+    .unwrap();
+    tool(
+        &home,
+        "agy",
+        r#"echo "$*" >> "$HOME/agy-calls"
+cat "$HOME/agy-usage.json""#,
+    );
+    // Installed AGY with no cache yet reports missing (not no_source).
+    let before = json(run(&home, &["usage", "--json"]));
+    let agy_missing = before["meters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["provider"] == "agy")
+        .unwrap();
+    assert_eq!(agy_missing["state"], "missing");
+    assert_eq!(agy_missing["reason_code"], "no_cached_usage");
+    assert_eq!(agy_missing["source"], "agy_cli");
+
+    let refreshed = json(run(
+        &home,
+        &["usage", "--refresh", "--provider", "agy", "--json"],
+    ));
+    let rows: Vec<_> = refreshed["meters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["provider"] == "agy")
+        .collect();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["label"], "Gemini");
+    assert_eq!(rows[0]["used_pct"], 4);
+    assert_eq!(rows[0]["window_minutes"], 300);
+    assert_eq!(rows[2]["label"], "Claude & GPT");
+    assert!(rows[2]["reset_time_seconds"].is_null());
+
+    // Cached read does not call agy again.
+    let cached = json(run(&home, &["usage", "--json"]));
+    assert!(
+        cached["meters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["provider"] == "agy"
+                && row["label"] == "Gemini"
+                && row["used_pct"] == 4)
+    );
+    assert_eq!(
+        std::fs::read_to_string(home.join("agy-calls"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+
+    // Failed refresh retains the previous readings as stale without leaking errors.
+    std::fs::write(
+        home.join("agy-usage.json"),
+        r#"{"status":"ERROR","error":"secret"}"#,
+    )
+    .unwrap();
+    let failed = json(run(
+        &home,
+        &["usage", "--refresh", "--provider", "agy", "--json"],
+    ));
+    assert!(!failed.to_string().contains("secret"));
+    let stale: Vec<_> = failed["meters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["provider"] == "agy")
+        .collect();
+    assert_eq!(stale.len(), 3);
+    assert!(stale.iter().all(|row| row["state"] == "stale"));
+    assert_eq!(stale[0]["used_pct"], 4);
+}

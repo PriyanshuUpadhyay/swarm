@@ -104,6 +104,11 @@ fn openusage_resource(meter: &UsageMeter) -> Option<&'static str> {
                 _ => None,
             }
         }
+        (Provider::Agy, _) => match meter.window_minutes? {
+            300 => Some("session"),
+            10080 => Some("weekly"),
+            _ => None,
+        },
         _ => None,
     }
 }

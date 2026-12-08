@@ -205,13 +205,13 @@ public struct FullAccount: Equatable, Sendable {
     }
 }
 
-/// One account per provider and name, windows in column order. A provider row with no account and
-/// no source (AGY) is left out: it has nothing to show.
+/// One account per provider and name, windows in column order. A `no_source` row is left out:
+/// it has nothing to show.
 public func accounts(from meters: [UsageMeter]) -> [UsageAccount] {
     var order: [String] = []
     var grouped: [String: [UsageMeter]] = [:]
     // Only the providers the HUD can draw; a new provider shows once it has a mark.
-    for meter in meters where meter.state != "no_source" && ["claude", "codex"].contains(meter.provider) {
+    for meter in meters where meter.state != "no_source" && ["claude", "codex", "agy"].contains(meter.provider) {
         let key = "\(meter.provider)/\(meter.account ?? meter.label)"
         if grouped[key] == nil { order.append(key) }
         grouped[key, default: []].append(meter)
@@ -258,7 +258,7 @@ public struct Ledger: Equatable, Sendable {
 }
 
 public func ledger(_ accounts: [UsageAccount]) -> Ledger {
-    let known = ["claude", "codex"]
+    let known = ["claude", "codex", "agy"]
     var providers = known
     for account in accounts where !providers.contains(account.provider) { providers.append(account.provider) }
     let ordered = providers.flatMap { provider in accounts.filter { $0.provider == provider } }

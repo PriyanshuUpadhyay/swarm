@@ -15,7 +15,7 @@ fn resolved_parent(path: &std::path::Path) -> std::path::PathBuf {
     }
 }
 
-fn cache_path(provider: Provider) -> Result<std::path::PathBuf, String> {
+pub(super) fn cache_path(provider: Provider) -> Result<std::path::PathBuf, String> {
     let root = std::path::PathBuf::from(crate::paths::home().map_err(|error| error.to_string())?)
         .join(".swarm");
     let resolved_root = resolved_parent(&root);
@@ -57,7 +57,8 @@ fn source_for(provider: Provider, state: &str) -> Option<String> {
         (_, "no_source") => None,
         (Provider::Codex, _) => Some("codex_app_server".into()),
         (Provider::Claude, _) => Some("claude_api".into()),
-        (Provider::Agy | Provider::Pi, _) => None,
+        (Provider::Agy, _) => Some("agy_cli".into()),
+        (Provider::Pi, _) => None,
     }
 }
 
@@ -100,13 +101,7 @@ pub fn read(deadline: Instant) -> Result<Usage, String> {
         &emails(&claude.accounts),
         for_accounts(&claude, now)?,
     ));
-    meters.push(status_meter(
-        Provider::Agy,
-        None,
-        "no_source",
-        ReasonCode::NoSource,
-        Some("No Swarm usage source"),
-    ));
+    meters.extend(agy::read_agy(now));
     Ok(Usage { meters })
 }
 
@@ -502,22 +497,26 @@ fn refresh_accounts(
         });
         meters.extend(account_meters);
     }
+    write_cache(&path, &cache)?;
+    Ok(Usage { meters })
+}
+
+pub(super) fn write_cache(path: &std::path::Path, cache: &Cache) -> Result<(), String> {
     let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::now_v7()));
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&temporary)
         .map_err(|_| "Cannot write usage cache")?;
-    let written = serde_json::to_writer(&mut file, &cache)
+    let written = serde_json::to_writer(&mut file, cache)
         .map_err(|_| "Cannot encode usage cache")
         .and_then(|_| file.flush().map_err(|_| "Cannot flush usage cache"))
         .and_then(|_| file.sync_all().map_err(|_| "Cannot sync usage cache"))
-        .and_then(|_| std::fs::rename(&temporary, &path).map_err(|_| "Cannot replace usage cache"));
+        .and_then(|_| std::fs::rename(&temporary, path).map_err(|_| "Cannot replace usage cache"));
     if written.is_err() {
         let _ = std::fs::remove_file(temporary);
     }
-    written?;
-    Ok(Usage { meters })
+    written.map_err(String::from)
 }
 
 #[cfg(test)]

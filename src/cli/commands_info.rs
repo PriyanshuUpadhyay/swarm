@@ -184,7 +184,8 @@ pub(crate) fn usage(format: Option<&str>, provider: Option<Provider>) -> CliResu
             None => swarm::usage::read(deadline)?,
             Some(Provider::Codex) => swarm::usage::refresh_codex(deadline)?,
             Some(Provider::Claude) => swarm::usage::refresh_claude(deadline)?,
-            Some(Provider::Pi | Provider::Agy) => {
+            Some(Provider::Agy) => swarm::usage::refresh_agy(deadline)?,
+            Some(Provider::Pi) => {
                 return Err("swarm: unknown usage provider".into());
             }
         },

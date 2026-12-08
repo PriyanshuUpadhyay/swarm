@@ -316,7 +316,7 @@ pub(crate) struct UsageArgs {
     json: bool,
     #[arg(long, requires = "provider")]
     refresh: bool,
-    #[arg(long, requires = "refresh", value_parser = parse_account_provider)]
+    #[arg(long, requires = "refresh", value_parser = parse_usage_provider)]
     pub(super) provider: Option<Provider>,
     #[arg(long)]
     pub(super) format: Option<String>,
@@ -434,6 +434,13 @@ pub(super) fn parse_account_provider(name: &str) -> std::result::Result<Provider
         .has_accounts()
         .then_some(provider)
         .ok_or_else(|| "requires claude or codex".into())
+}
+
+pub(super) fn parse_usage_provider(name: &str) -> std::result::Result<Provider, String> {
+    let provider = name.parse::<Provider>()?;
+    matches!(provider, Provider::Claude | Provider::Codex | Provider::Agy)
+        .then_some(provider)
+        .ok_or_else(|| "requires claude, codex, or agy".into())
 }
 
 #[derive(Subcommand)]

@@ -255,7 +255,7 @@ func providerTitle(_ provider: String) -> String {
     }
 }
 
-/// Gray, so only warnings carry colour; the two shapes still tell the providers apart.
+/// Gray, so only warnings carry colour; the shapes still tell the providers apart.
 struct ProviderMark: View {
     let provider: String
     var size: CGFloat = 14
@@ -271,6 +271,9 @@ struct ProviderMark: View {
                     let turn = CGAffineTransform(translationX: 7 * s, y: 7 * s).rotated(by: angle * .pi / 180).translatedBy(x: -7 * s, y: -7 * s)
                     context.stroke(line.applying(turn), with: .color(Palette.secondary), style: .init(lineWidth: 1.7 * s, lineCap: .round))
                 }
+            } else if provider == "agy" {
+                context.fill(Self.sparkle(cx: 5.8 * s, cy: 6.2 * s, r: 5.0 * s), with: .color(Palette.secondary))
+                context.fill(Self.sparkle(cx: 11.3 * s, cy: 10.6 * s, r: 2.2 * s), with: .color(Palette.secondary.opacity(0.78)))
             } else {
                 context.stroke(Path(roundedRect: CGRect(x: s, y: s, width: 12 * s, height: 12 * s), cornerRadius: 3.5 * s),
                                with: .color(Palette.secondary), lineWidth: 1.6 * s)
@@ -285,6 +288,19 @@ struct ProviderMark: View {
         }
         .frame(width: size, height: size)
         .accessibilityLabel(providerTitle(provider))
+    }
+
+    /// A four-pointed star with concave sides, matching AGY's twin-star mascot.
+    private static func sparkle(cx: CGFloat, cy: CGFloat, r: CGFloat) -> Path {
+        var path = Path()
+        let center = CGPoint(x: cx, y: cy)
+        path.move(to: CGPoint(x: cx, y: cy - r))
+        path.addQuadCurve(to: CGPoint(x: cx + r, y: cy), control: center)
+        path.addQuadCurve(to: CGPoint(x: cx, y: cy + r), control: center)
+        path.addQuadCurve(to: CGPoint(x: cx - r, y: cy), control: center)
+        path.addQuadCurve(to: CGPoint(x: cx, y: cy - r), control: center)
+        path.closeSubpath()
+        return path
     }
 }
 

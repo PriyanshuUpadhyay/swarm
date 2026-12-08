@@ -15,10 +15,12 @@ pub(super) async fn usage_refresh(
     body: Result<Json<UsageRefresh>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let Json(body) = body.map_err(|e| error(e.status(), &e.body_text()))?;
-    let Some(provider @ (Provider::Claude | Provider::Codex)) = body.provider.known() else {
+    let Some(provider @ (Provider::Claude | Provider::Codex | Provider::Agy)) =
+        body.provider.known()
+    else {
         return Err(error(
             StatusCode::BAD_REQUEST,
-            "Usage refresh supports claude or codex",
+            "Usage refresh supports claude, codex, or agy",
         ));
     };
     enqueue_action(&app, Action::UsageRefresh(provider))

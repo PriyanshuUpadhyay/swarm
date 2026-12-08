@@ -43,7 +43,7 @@ private let fixture = """
 }
 
 @Test func renewRequiresClaudeAndTheExpiredReasonCode() {
-    for provider in ["claude", "codex"] {
+    for provider in ["claude", "codex", "agy"] {
         for code in [nil, "relogin_required", "refresh_failed", "no_credentials", "future_code", "token_expired"] {
             let meter = UsageMeter(provider: provider, account: "a", label: "a", window: nil, windowMinutes: nil,
                                    usedPct: nil, resetTimeSeconds: nil, state: "failed", reason: "Token expired", reasonCode: code)
@@ -172,9 +172,10 @@ func account(_ provider: String, _ name: String, _ windows: [UsageWindow]) -> Us
     let tiedFirst = account("codex", "tied-first", [window(.week, 30, resetIn: 160)])
     let tiedSecond = account("claude", "tied-second", [window(.session, 30, resetIn: 2)])
     let signedOut = account("claude", "signed-out", [])
-    let best = bestAccount([signedOut, busy, tiedFirst, tiedSecond], history: [], now: now)
+    let agyFree = account("agy", "Claude & GPT", [window(.session, 0, resetIn: 5), window(.week, 0, resetIn: 160)])
+    let best = bestAccount([signedOut, agyFree, busy, tiedFirst, tiedSecond], history: [], now: now)
     #expect(best == BestAccount(account: tiedFirst, outlook: .lasts))
-    #expect(bestAccount([signedOut], history: [], now: now) == nil)
+    #expect(bestAccount([signedOut, agyFree], history: [], now: now) == nil)
     // Its shortest fill time before a reset: the fable window (1%/h, 52 h) beats a week that lasts.
     let filling = account("claude", "filling", [window(.week, 24, resetIn: 72), window(.fable, 48, resetIn: 120)])
     #expect(bestAccount([filling], history: [], now: now)?.outlook == .left(52 * 3600))
@@ -209,6 +210,22 @@ func account(_ provider: String, _ name: String, _ windows: [UsageWindow]) -> Us
     // One Codex account: only its own kinds, so a Codex-only HUD has no empty Fable column.
     #expect(ledger([codexA]).kinds == [.week])
     #expect(ledger([account("agy", "x", [window(.week, 1)]), codexA]).rows.map(\.provider) == ["codex", "agy"])
+}
+
+@Test func agyGroupsDecodeIntoSeparateRowsWithSessionAndWeekWindows() throws {
+    let json = """
+    {"schema":"swarm.usage.v1","meters":[
+     {"provider":"agy","account":null,"label":"Gemini","window":"gemini-weekly","window_minutes":10080,"used_pct":1,"reset_time_seconds":1797323689,"state":"fresh","source":"agy_cli","as_of_seconds":1796720000},
+     {"provider":"agy","account":null,"label":"Gemini","window":"gemini-5h","window_minutes":300,"used_pct":4,"reset_time_seconds":1796736889,"state":"fresh","source":"agy_cli","as_of_seconds":1796720000},
+     {"provider":"agy","account":null,"label":"Claude & GPT","window":"3p-weekly","window_minutes":10080,"used_pct":0,"reset_time_seconds":null,"state":"fresh","source":"agy_cli","as_of_seconds":1796720000},
+     {"provider":"agy","account":null,"label":"Claude & GPT","window":"3p-5h","window_minutes":300,"used_pct":0,"reset_time_seconds":null,"state":"fresh","source":"agy_cli","as_of_seconds":1796720000}
+    ]}
+    """
+    let list = accounts(from: try UsageSnapshot.decode(Data(json.utf8)).meters)
+    #expect(list.map(\.id) == ["agy/Gemini", "agy/Claude & GPT"])
+    #expect(list[0].windows.map(\.kind) == [.session, .week])
+    #expect(list[0].windows.map(\.usedPct) == [4, 1])
+    #expect(list[1].windows.map(\.resetAt) == [nil, nil])
 }
 
 @Test func codexMetersCarryResetCreditsToTheAccount() throws {

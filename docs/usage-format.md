@@ -1,6 +1,6 @@
 # Usage and account format
 
-`swarm usage --json` and `swarm usage --refresh --provider <claude|codex> --json` print a usage
+`swarm usage --json` and `swarm usage --refresh --provider <claude|codex|agy> --json` print a usage
 object. `swarm accounts --provider <p> --json` prints an account list. This file is the contract for
 the two, and for the OpenUsage export of `swarm usage --format openusage`.
 
@@ -21,13 +21,13 @@ then the first. The automatic account pick still reads every account.
 |---|---|---|
 | `provider` | string | `claude`, `codex`, or `agy` |
 | `account` | string or null | The account name. Null for a provider row with no account, such as `agy` |
-| `label` | string | The name to show: the account name, else the provider |
-| `window` | string or null | The window id: `5h`, `7d`, `fb` (Fable week) for Claude; `primary` or `secondary`, with `<limit id>:` before it for a named Codex limit |
+| `label` | string | The name to show: the account name, the AGY quota group (`Gemini`, `Claude & GPT`), else the provider |
+| `window` | string or null | The window id: `5h`, `7d`, `fb` (Fable week) for Claude; `primary` or `secondary`, with `<limit id>:` before it for a named Codex limit; bucket id (such as `gemini-5h`, `gemini-weekly`, `3p-5h`, `3p-weekly`) for AGY |
 | `window_minutes` | integer or null | The window length in minutes |
 | `used_pct` | integer or null | Percent used, 0 to 100. Null when there is no reading; never a zero in its place |
-| `reset_time_seconds` | integer or null | When the window resets, in seconds since 1970 (UTC) |
+| `reset_time_seconds` | integer or null | When the window resets, in seconds since 1970 (UTC). Null when unknown or untouched (AGY epoch 0) |
 | `state` | string | See the states below |
-| `source` | string or null | Where the reading comes from: `claude_api` or `codex_app_server` |
+| `source` | string or null | Where the reading comes from: `claude_api`, `codex_app_server`, or `agy_cli` |
 | `reason` | string or null | Text for a person. Do not parse it |
 | `reason_code` | string or null | The machine code of `reason`. Set exactly when `reason` is set |
 | `as_of_seconds` | integer or null | When the reading was taken, in seconds since 1970 (UTC) |
@@ -103,7 +103,8 @@ call, and prints an `openusage.limits.v1` object: `schema`, `generatedAt`, `prov
 - `stale` is true when a meter of the account is `stale`. OpenUsage itself means "`expiresAt` has
   passed"; a `stale` meter in swarm is older than 300 seconds, so the two agree for a cached read.
 - Claude `5h` is `session`, `7d` is `weekly`, `fb` is `fable`. The main Codex limit's 300-minute
-  window is `session` and its 10080-minute window is `weekly`. Another window is left out.
+  window is `session` and its 10080-minute window is `weekly`. AGY's 300-minute window is `session`
+  and its 10080-minute window is `weekly`. Another window is left out.
 - A meter with `used_pct` is a resource: `kind` `consumption`, `unit` `percent`, `used`, `limit`
   100, `remaining`, `utilization` (0 to 1), `resetsAt`, and `windowSeconds` when known.
 - A `failed` meter adds `{"providerId", "message"}` to `errors`, once per account. A `missing` or

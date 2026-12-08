@@ -245,7 +245,7 @@ final class UsageModel {
     /// An expired account is renewed first; its renewal fetches its provider, so that one is skipped here.
     func refresh(now: Date = Date()) {
         accounts.filter { $0.renewalArguments != nil }.forEach(renew)
-        let providers = Set(accounts.map(\.provider)).intersection(["claude", "codex"])
+        let providers = Set(accounts.map(\.provider)).intersection(["claude", "codex", "agy"])
             .subtracting(accounts.filter { renewing.contains($0.id) }.map(\.provider))
             .filter { !refreshing.contains($0) && (nextRefresh[$0] ?? .distantPast) <= now }
         guard !providers.isEmpty else { return }
@@ -263,7 +263,7 @@ final class UsageModel {
             let result = await offPool {
                 run(swarm, ["usage", "--refresh", "--provider", provider, "--json"], timeout: 30)
             }
-            if case .failure(let error) = result { refreshError = "\(provider.capitalized): \(error.text)" }
+            if case .failure(let error) = result { refreshError = "\(providerTitle(provider)): \(error.text)" }
             refreshing.remove(provider)
             read()
             if refreshQueued.remove(provider) != nil { refresh(provider: provider) }
@@ -286,7 +286,7 @@ final class UsageModel {
     var canRefresh: Bool {
         let now = Date()
         let renewable = accounts.contains { $0.renewalArguments != nil && !renewing.contains($0.id) }
-        return (renewable || accounts.contains { ["claude", "codex"].contains($0.provider) && (nextRefresh[$0.provider] ?? .distantPast) <= now })
+        return (renewable || accounts.contains { ["claude", "codex", "agy"].contains($0.provider) && (nextRefresh[$0.provider] ?? .distantPast) <= now })
             && refreshing.isEmpty
     }
 }
