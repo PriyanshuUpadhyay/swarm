@@ -113,6 +113,7 @@ impl SetupRequest {
                 channel_ids,
                 app_token,
             }),
+
             Self::Linear {
                 organization_id,
                 team_id,
