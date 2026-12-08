@@ -25,6 +25,15 @@ fn security() -> Command {
     )
 }
 
+/// `keychain` when it names a file. With a keychain file that does not exist, `security -i`
+/// writes to the default keychain, so no call passes a missing one on.
+fn file(keychain: Option<&Path>) -> io::Result<Option<&Path>> {
+    match keychain {
+        Some(path) if !path.is_file() => Err(invalid("keychain file cannot be used")),
+        keychain => Ok(keychain),
+    }
+}
+
 /// Read one generic password of Flow's own, at most MAX_CREDENTIAL bytes. The test override
 /// replaces the system command, not its arguments.
 pub fn read(service: &str, deadline: Instant) -> io::Result<Option<String>> {
@@ -37,6 +46,7 @@ pub fn read_in(
     keychain: Option<&Path>,
     deadline: Instant,
 ) -> io::Result<Option<String>> {
+    let keychain = file(keychain)?;
     let mut command = security();
     command.args(["find-generic-password", "-s", service, "-w"]);
     command.args(keychain);
@@ -46,7 +56,9 @@ pub fn read_in(
 /// Whether a generic password of `service` exists, in one keychain file or the search list. It
 /// reads only the attributes, never the value, and discards them.
 pub fn exists(service: &str, keychain: Option<&Path>, deadline: Instant) -> io::Result<bool> {
+    let keychain = file(keychain)?;
     time_left(deadline)?;
+
     let mut child = security()
         .args(["find-generic-password", "-s", service])
         .args(keychain)
@@ -122,12 +134,12 @@ pub fn store(
         ));
     }
 
-    // With a keychain file that does not exist, `security -i` writes to the default keychain.
+    let keychain = file(keychain)?;
     let path = keychain
         .map(|keychain| {
             keychain
                 .to_str()
-                .filter(|path| quotable(path) && keychain.is_file())
+                .filter(|path| quotable(path))
                 .ok_or_else(|| invalid("keychain file cannot be used"))
         })
         .transpose()?;
@@ -216,7 +228,7 @@ fn other_accounts(
 
 /// Delete every generic password of `service`.
 pub fn delete(service: &str, keychain: Option<&Path>, deadline: Instant) -> io::Result<()> {
-    delete_items(service, None, keychain, deadline)
+    delete_items(service, None, file(keychain)?, deadline)
 }
 
 /// Delete the items of `service`, of one account or of all. `security` deletes one item per call.
@@ -245,4 +257,24 @@ fn delete_items(
     }
 
     Err(invalid("credential cannot be deleted"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn a_missing_keychain_file_is_refused_before_security_runs() {
+        let missing = Some(Path::new("/nonexistent/test.keychain-db"));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let refused = |result: io::Result<()>| {
+            result.is_err_and(|error| error.to_string() == "keychain file cannot be used")
+        };
+
+        assert!(refused(read_in("swarm-test", missing, deadline).map(drop)));
+        assert!(refused(exists("swarm-test", missing, deadline).map(drop)));
+        assert!(refused(store("swarm-test", "a", "s", missing, deadline)));
+        assert!(refused(delete("swarm-test", missing, deadline)));
+    }
 }

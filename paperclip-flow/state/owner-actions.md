@@ -23,8 +23,9 @@ serve calls, with the board key (no key in `local_trusted`) and one 10 s deadlin
    `scheduled_retry` or `running`. The list is newest first by `createdAt`, with no further page
    and no issue filter, and a run of the old issue is never older than the issue. A full page of
    1000 (Paperclip's largest) proves it only when its oldest run is older than the old issue's
-   `createdAt`. An answer that cannot prove it, such as one that is not a list or a full page of
-   newer runs, stops Start again before the cancel. `GET /api/issues/<id>/live-runs` is not
+   `createdAt`. An answer that cannot prove it stops Start again before the cancel: one that is
+   not a list fails as a Paperclip read, and a full page of newer runs says that the agent has
+   more runs since the task than Paperclip lists. `GET /api/issues/<id>/live-runs` is not
    used: it matches the `issueId` column only (some runs carry the issue in
    `contextSnapshot` alone) and leaves out `scheduled_retry`.
 3. `PATCH /api/issues/<old>` `{"status":"cancelled","assigneeAgentId":null}`: 2xx with `status:
@@ -55,9 +56,11 @@ changes nothing else.
 - Only Flow's requests count: a new request's issue (`GET /api/issues/<issueId>`, read key) must
   be in `project_id`. A request with no issue, or on another project's issue, gets no entry and
   no decline, also when the company holds other projects; flow-watchdog does not read it again
-  until it restarts. An issue that Paperclip does not return is read again at the next pass, up
-  to three passes; then the request is treated as not Flow's (one stderr line), so 20 such
-  requests cannot fill every pass. flow-watchdog forgets a request once it leaves the list.
+  until it restarts. An issue read that Paperclip refuses, or that is sent and fails, is tried again
+  at the next pass; after three failed reads the request is read once an hour (one stderr line),
+  so 20 such requests cannot fill every pass. A read that the pass's spent deadline stops
+  before it is sent ends the pass and counts nothing. flow-watchdog forgets a request once it
+  leaves the list.
 - Each Flow request gets one `ask_first` entry; its `at_unix_secs` is the request's `createdAt`
   (RFC 3339, `Z` or an offset). An unreadable `createdAt` counts from the time Flow first saw the
   request. A pass checks and adds at most 20 new requests, in one Needs-you write.

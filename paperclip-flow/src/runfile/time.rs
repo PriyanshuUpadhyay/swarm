@@ -51,11 +51,13 @@ pub(crate) fn iso_unix_secs(text: &str) -> Option<u64> {
         _ if rest.len() == 6 && rest.as_bytes()[3] == b':' => {
             let start = text.len() - 6;
             let (hours, minutes) = (number(start + 1..start + 3)?, number(start + 4..start + 6)?);
+
             let sign = match rest.as_bytes()[0] {
                 b'+' => 1,
                 b'-' => -1,
                 _ => return None,
             };
+
             if hours > 23 || minutes > 59 {
                 return None;
             }

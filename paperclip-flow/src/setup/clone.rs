@@ -104,6 +104,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(10);
         assert!(super::branch_name("main", deadline));
         assert!(super::branch_name("release/2026-12", deadline));
+
         for name in [
             "",
             "-x",

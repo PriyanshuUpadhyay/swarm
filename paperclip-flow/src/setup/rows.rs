@@ -8,6 +8,7 @@ use crate::{
     keychain,
     paperclip::{Client, DeploymentMode, READ_KEY, loopback_origin, path_id},
     paperclip_auth::{BOARD_KEY, BRIDGE_KEY},
+    receiver_config,
     runfile::{self, Config},
 };
 use serde_json::{Map, Value};
@@ -332,6 +333,7 @@ fn limits_row(facts: &Facts) -> Row {
         let ask = config.ask_first_deadline_secs()?;
         Ok((config.tree_task_limit, ask))
     });
+
     match read {
         Ok((tree, ask)) => {
             let wait = if ask % 60 == 0 {
@@ -339,6 +341,7 @@ fn limits_row(facts: &Facts) -> Row {
             } else {
                 format!("{ask} s")
             };
+
             row(
                 State::Ok,
                 format!("Up to {tree} tasks in a tree; ask-first requests wait {wait}"),
@@ -457,7 +460,7 @@ fn source_row(source: Source, facts: &Facts, env: &Env, deadline: Instant) -> Ro
         label,
     } = source;
     let row = |state, detail: &str| Row::new(name, state, detail).act(name, label);
-    if facts.receiver.get(name).is_none() {
+    if receiver_config::source(&facts.receiver, name).is_none() {
         return row(State::NeedsAction, "Not set up");
     }
 
@@ -509,5 +512,41 @@ fn edge_row(facts: &Facts, checks: &Checks) -> Row {
             row(State::Down, check.lines.join("; ")).act("tunnel", "Start tunnel")
         }
         Some(check) => row(State::Down, check.lines.join("; ")).act("edge", "Check edge"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::time::Duration;
+
+    #[test]
+    fn a_null_source_is_not_set_up() {
+        let Value::Object(receiver) = json!({"slack": null, "linear": null}) else {
+            unreachable!()
+        };
+        let facts = Facts {
+            config: Map::new(),
+            receiver,
+            sources: Map::new(),
+            url: None,
+            mode: None,
+            reader: None,
+        };
+
+        let env = Env {
+            keychain: Some("/nonexistent/test.keychain-db".into()),
+            ..Env::for_state(Path::new("/nonexistent/flow"))
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+
+        for source in [SLACK, LINEAR] {
+            let row = source_row(source, &facts, &env, deadline);
+            assert_eq!(
+                (row.state, row.detail.as_str()),
+                (State::NeedsAction, "Not set up")
+            );
+        }
     }
 }

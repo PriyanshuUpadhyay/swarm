@@ -9,6 +9,7 @@ use crate::{
     paperclip::{Client, READ_KEY, path_id},
     paperclip_auth::BOARD_KEY,
     runfile::{Config, iso_unix_secs},
+    time_left,
 };
 use serde_json::{Value, json};
 use std::{
@@ -24,9 +25,10 @@ const TOOL_NAME_LIMIT: usize = 120;
 const PASS_LIMIT: usize = 20;
 /// A late request whose decline failed this many times is left to the owner.
 const DECLINE_TRIES: u32 = 3;
-/// A new request whose issue Paperclip did not return this many times is not read again, so
-/// such requests cannot fill every pass.
+/// A new request whose issue read failed this many times waits READ_REST_SECS before each next
+/// read, so such requests cannot fill every pass.
 const READ_TRIES: u32 = 3;
+const READ_REST_SECS: u64 = 3600;
 
 /// What flow-watchdog's sweeps keep between passes, until it restarts. Each map keeps only
 /// requests that are still pending.
@@ -35,10 +37,16 @@ pub struct Memory {
     /// Failed declines by request ID: one stderr line at the first, none after DECLINE_TRIES.
     declines: HashMap<String, u32>,
     /// Failed issue reads of new requests by request ID.
-    reads: HashMap<String, u32>,
-    /// Requests whose issue is outside the Flow project, or unread READ_TRIES times; they are
-    /// not read again.
+    reads: HashMap<String, Reads>,
+    /// Requests whose issue is outside the Flow project; they are not read again.
     not_flow: HashSet<String>,
+}
+
+#[derive(Default)]
+struct Reads {
+    tries: u32,
+    /// The request is not read before this time.
+    next_unix_secs: u64,
 }
 
 fn list_path(company: &str) -> String {
@@ -165,26 +173,32 @@ pub fn sweep(state: &Path, now: u64, deadline: Instant, memory: &mut Memory) -> 
     let new: Vec<&Pending> = pending
         .iter()
         .filter(|request| {
-            !known.contains_key(request.entry_id.as_str()) && !memory.not_flow.contains(&request.id)
+            !known.contains_key(request.entry_id.as_str())
+                && !memory.not_flow.contains(&request.id)
+                && memory
+                    .reads
+                    .get(&request.id)
+                    .is_none_or(|reads| reads.next_unix_secs <= now)
         })
         .take(PASS_LIMIT)
         .collect();
+
     let mut checked = Vec::new();
     for request in new {
-        match in_flow(&reader, &project, request, deadline) {
-            Some(true) => checked.push(request),
-            Some(false) => drop(memory.not_flow.insert(request.id.clone())),
-            None => {
-                let tries = memory.reads.entry(request.id.clone()).or_default();
-                *tries += 1;
-                if *tries >= READ_TRIES {
-                    eprintln!(
-                        "flow-watchdog: Paperclip did not return the issue of ask-first request {} {READ_TRIES} times; it is not read again",
-                        request.id
-                    );
-                    memory.not_flow.insert(request.id.clone());
-                }
-            }
+        // A read that the spent deadline stops before it is sent says nothing about the issue.
+        if time_left(deadline).is_err() {
+            break;
+        }
+
+        let Some(flow) = in_flow(&reader, &project, request, deadline) else {
+            failed_read(memory, &request.id, now);
+            continue;
+        };
+        memory.reads.remove(&request.id);
+        if flow {
+            checked.push(request);
+        } else {
+            memory.not_flow.insert(request.id.clone());
         }
     }
 
@@ -277,8 +291,25 @@ pub fn sweep(state: &Path, now: u64, deadline: Instant, memory: &mut Memory) -> 
     Ok(())
 }
 
+/// Count a failed issue read of request `id`; from READ_TRIES on, the next read waits
+/// READ_REST_SECS, with one stderr line at the first wait.
+fn failed_read(memory: &mut Memory, id: &str, now: u64) {
+    let reads = memory.reads.entry(id.to_owned()).or_default();
+    reads.tries += 1;
+    if reads.tries < READ_TRIES {
+        return;
+    }
+
+    reads.next_unix_secs = now + READ_REST_SECS;
+    if reads.tries == READ_TRIES {
+        eprintln!(
+            "flow-watchdog: Paperclip did not return the issue of ask-first request {id} {READ_TRIES} times; it is read again once an hour"
+        );
+    }
+}
+
 /// Whether `request` is on an issue of the Flow project; `None` when Paperclip does not return
-/// the issue, so the next pass reads it again. A request with no issue is not Flow's.
+/// the issue. A request with no issue is not Flow's.
 fn in_flow(reader: &Client, project: &str, request: &Pending, deadline: Instant) -> Option<bool> {
     let Some(issue) = &request.issue else {
         return Some(false);

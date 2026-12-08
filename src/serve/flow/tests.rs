@@ -114,8 +114,9 @@ async fn flow_setup_keeps_a_secret_out_of_the_error_log() {
     const TOKEN: &str = "xapp-made-up-secret-4321";
     let fixture = crate::serve::test_support::Fixture::new();
     let absolute = format!("http://127.0.0.1:{}/api/flow/setup", fixture.app.port);
-    // A bad workspace ID fails before Keychain, a list field given a string fails in serde, whose
-    // text quotes the value, and an absolute-form target reaches the same handler.
+    // The Slack body fails before Keychain (no routine is set up), a list field given a string
+    // fails in serde, whose text quotes the value, and an absolute-form target reaches the same
+    // handler.
     let bad_id = json!({"step": "slack", "workspace_id": "bad id", "channel_ids": ["C1"],
         "app_token": TOKEN});
     let wrong_type = json!({"step": "slack", "workspace_id": "w", "channel_ids": TOKEN,
@@ -132,8 +133,45 @@ async fn flow_setup_keeps_a_secret_out_of_the_error_log() {
         assert!(refused.status.is_client_error(), "{route}");
         assert!(!refused.body.to_string().contains(TOKEN), "{route}");
     }
+
+    // A handler with axum's own rejection answers serde's text, which quotes the wrong-typed
+    // secret; only the log's rule for secret routes keeps that reply out.
+    #[derive(serde::Deserialize)]
+    struct Key {
+        #[serde(rename = "value")]
+        _value: Vec<String>,
+    }
+
+    async fn send(
+        mut router: impl axum::ServiceExt<Request, Response = Response, Error = Infallible>,
+        request: Request,
+    ) -> Response {
+        router.call(request).await.unwrap()
+    }
+
+    let quoting = Router::new()
+        .route("/api/keys", post(|_: Json<Key>| async {}))
+        .layer(middleware::from_fn_with_state(fixture.app.clone(), guard));
+
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri("/api/keys")
+        .header(header::HOST, format!("127.0.0.1:{}", fixture.app.port))
+        .header(
+            header::AUTHORIZATION,
+            format!("Bearer {}", fixture.app.token),
+        )
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(HttpBody::from(json!({"value": TOKEN}).to_string()))
+        .unwrap();
+
+    let (parts, reply) = send(quoting, request).await.into_parts();
+    let reply = axum::body::to_bytes(reply, usize::MAX).await.unwrap();
+    assert!(parts.status.is_client_error());
+    assert!(String::from_utf8_lossy(&reply).contains(TOKEN));
+
     let log = std::fs::read_to_string(fixture.app.root.join("errors.jsonl")).unwrap();
-    assert_eq!(log.lines().count(), 3, "{log}");
+    assert_eq!(log.lines().count(), 4, "{log}");
     assert!(!log.contains(TOKEN), "{log}");
 }
 

@@ -42,6 +42,9 @@ pub enum RestartError {
     RunLive,
     /// The old issue is outside the Flow project.
     WrongProject,
+    /// The agent's newest page of runs is full and all of them are newer than the old issue, so
+    /// it cannot prove that no run of the issue is live.
+    TooManyRuns,
     /// A Paperclip read or write failed; nothing after that step ran.
     Paperclip(String),
     LockTimeout,
@@ -57,6 +60,9 @@ impl fmt::Display for RestartError {
             ),
             Self::RunLive => f.write_str("a run of this task is still live in Paperclip"),
             Self::WrongProject => f.write_str("the task is not in the Flow project"),
+            Self::TooManyRuns => f.write_str(
+                "the agent has more runs since this task than Paperclip lists, so no live run can be ruled out",
+            ),
             Self::Paperclip(step) => f.write_str(step),
             Self::LockTimeout => f.write_str("Needs-you is busy; try again"),
             Self::State(error) => error.fmt(f),
@@ -76,15 +82,34 @@ impl From<io::Error> for RestartError {
     }
 }
 
-/// Whether `runs`, an agent's newest runs, hold a live run of the issue `old`; `None` when the
-/// answer cannot prove it: not a list, or a full page whose oldest run is not older than the
-/// issue. A run of the issue is never older than the issue, so such a page holds all of them.
-fn old_run_live(runs: &Value, old: &str, issue_created: &Value) -> Option<bool> {
-    let runs = runs.as_array()?;
+/// Why an agent's newest runs cannot prove whether a run of an issue is live.
+#[derive(Debug, PartialEq)]
+enum Unproven {
+    /// Not a list, or a time that does not read.
+    Unreadable,
+    /// A full page whose oldest run is not older than the issue.
+    FullPage,
+}
+
+/// Whether `runs`, an agent's newest runs, hold a live run of the issue `old`. A run of the
+/// issue is never older than the issue, so a full page that reaches past it holds all of them.
+fn old_run_live(runs: &Value, old: &str, issue_created: &Value) -> Result<bool, Unproven> {
+    let runs = runs.as_array().ok_or(Unproven::Unreadable)?;
     if runs.len() >= RUNS_LIMIT {
         let created = |time: &Value| time.as_str().and_then(iso_unix_secs);
-        let oldest = runs.iter().map(|run| created(&run["createdAt"])).min()??;
-        (oldest < created(issue_created)?).then_some(())?;
+
+        // `None` sorts first, so one unreadable time makes `oldest` `None`.
+        let oldest = runs
+            .iter()
+            .map(|run| created(&run["createdAt"]))
+            .min()
+            .flatten();
+        let (Some(oldest), Some(issue)) = (oldest, created(issue_created)) else {
+            return Err(Unproven::Unreadable);
+        };
+        if oldest >= issue {
+            return Err(Unproven::FullPage);
+        }
     }
 
     let of_old = |run: &Value| {
@@ -93,10 +118,9 @@ fn old_run_live(runs: &Value, old: &str, issue_created: &Value) -> Option<bool> 
             .iter()
             .any(|id| **id == old)
     };
-    Some(
-        runs.iter()
-            .any(|run| of_old(run) && LIVE_RUN.iter().any(|status| run["status"] == *status)),
-    )
+    Ok(runs
+        .iter()
+        .any(|run| of_old(run) && LIVE_RUN.iter().any(|status| run["status"] == *status)))
 }
 
 fn record_path(state: &Path, run_id: &str) -> PathBuf {
@@ -191,9 +215,10 @@ pub fn start_again(
         .and_then(Response::require_success)
         .map_err(|_| failed("Reading the runs of"))?;
     match old_run_live(&runs, &old, &task["createdAt"]) {
-        Some(false) => (),
-        Some(true) => return Err(RestartError::RunLive),
-        None => return Err(failed("Reading the runs of")),
+        Ok(false) => (),
+        Ok(true) => return Err(RestartError::RunLive),
+        Err(Unproven::FullPage) => return Err(RestartError::TooManyRuns),
+        Err(Unproven::Unreadable) => return Err(failed("Reading the runs of")),
     }
 
     // 3. Cancel first, and confirm it: a create next to an open old issue would be deduplicated.
@@ -342,6 +367,7 @@ fn mark(state: &Path, entry_id: &str, id: &str, key: &str) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::Unproven;
     use serde_json::{Value, json};
 
     #[test]
@@ -356,17 +382,17 @@ mod tests {
 
         assert_eq!(
             super::old_run_live(&page("2026-12-08T09:59:59Z"), "i", &issue_created),
-            Some(false)
+            Ok(false)
         );
         assert_eq!(
             super::old_run_live(&page("2026-12-08T10:00:00Z"), "i", &issue_created),
-            None
+            Err(Unproven::FullPage)
         );
         assert_eq!(
             super::old_run_live(&page("not a time"), "i", &issue_created),
-            None
+            Err(Unproven::Unreadable)
         );
         let live = json!([{"contextSnapshot": {"taskId": "i"}, "status": "scheduled_retry"}]);
-        assert_eq!(super::old_run_live(&live, "i", &Value::Null), Some(true));
+        assert_eq!(super::old_run_live(&live, "i", &Value::Null), Ok(true));
     }
 }

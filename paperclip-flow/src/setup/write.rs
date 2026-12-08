@@ -10,7 +10,7 @@ use crate::{
     write_json,
 };
 use serde_json::{Map, Value};
-use std::{io, path::Path, time::Instant};
+use std::{io, ops::RangeInclusive, path::Path, time::Instant};
 
 const LOCK_FILE: &str = "config.lock";
 
@@ -39,14 +39,18 @@ fn update(
     Ok(())
 }
 
-/// The refusal of `field`; a limit names its range, which the page does not repeat.
-fn invalid(field: &str) -> SetupError {
-    let range = match field {
+/// The range of the `config.json` limit `key`; `None` for a field that is not a limit.
+fn limit_range(key: &str) -> Option<RangeInclusive<u64>> {
+    match key {
         "tree_task_limit" => Some(MIN_TREE_TASK_LIMIT..=MAX_TREE_TASK_LIMIT),
         "ask_first_deadline_secs" => Some(ASK_FIRST_DEADLINE_SECS),
         _ => None,
-    };
-    SetupError::Invalid(match range {
+    }
+}
+
+/// The refusal of `field`; a limit names its range, which the page does not repeat.
+fn invalid(field: &str) -> SetupError {
+    SetupError::Invalid(match limit_range(field) {
         Some(range) => format!(
             "invalid {field}: give a whole number from {} to {}",
             range.start(),
@@ -57,11 +61,12 @@ fn invalid(field: &str) -> SetupError {
 }
 
 /// Whether the `config.json` field `key` holds a value that its readers take.
-pub(crate) fn config_field(key: &str, value: &Value, deadline: Instant) -> bool {
-    let text = value.as_str().unwrap_or_default();
-    let within =
-        |range: std::ops::RangeInclusive<u64>| value.as_u64().is_some_and(|n| range.contains(&n));
+fn config_field(key: &str, value: &Value, deadline: Instant) -> bool {
+    if let Some(range) = limit_range(key) {
+        return value.as_u64().is_some_and(|n| range.contains(&n));
+    }
 
+    let text = value.as_str().unwrap_or_default();
     match key {
         // flow-proxy's upstream needs an explicit port.
         "paperclip_api_url" => explicit_loopback_origin(text).is_some(),
@@ -70,8 +75,6 @@ pub(crate) fn config_field(key: &str, value: &Value, deadline: Instant) -> bool 
         "company_id" | "project_id" => path_id(text).is_ok(),
         "repo" => super::repo_name(text).as_deref() == Some(text),
         "base_branch" => branch_name(text, deadline),
-        "tree_task_limit" => within(MIN_TREE_TASK_LIMIT..=MAX_TREE_TASK_LIMIT),
-        "ask_first_deadline_secs" => within(ASK_FIRST_DEADLINE_SECS),
         _ => true,
     }
 }
@@ -161,7 +164,7 @@ pub(crate) fn saved_public_host(receiver: &Map<String, Value>) -> Option<&str> {
 }
 
 /// A DNS host name such as `flow.example.com`.
-pub(crate) fn public_host(host: &str) -> bool {
+fn public_host(host: &str) -> bool {
     host.len() <= 253
         && host.contains('.')
         && host.split('.').all(|label| {

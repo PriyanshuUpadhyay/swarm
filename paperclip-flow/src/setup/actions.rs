@@ -278,6 +278,7 @@ fn company(
     if config.get("tree_task_limit").is_none() {
         fields.insert("tree_task_limit".into(), json!(DEFAULT_TREE_TASK_LIMIT));
     }
+
     let mut planned = fields.clone();
     planned.insert("project_id".into(), json!("planned-project"));
     if text(&config, "company_id").is_none() {

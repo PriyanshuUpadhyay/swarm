@@ -140,7 +140,7 @@ export class FlowFeed {
     const current = () => !lifetime.aborted && seq === this.writeSeq;
 
     try {
-      const signal = AbortSignal.any([lifetime, AbortSignal.timeout(READ_TIMEOUT_MS)]);
+      const signal = within(lifetime, READ_TIMEOUT_MS);
       const next = await this.api.flow(signal);
       if (!current()) return;
 

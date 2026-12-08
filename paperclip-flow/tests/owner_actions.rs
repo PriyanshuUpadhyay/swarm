@@ -12,6 +12,7 @@ use paperclip_flow::{
     ask,
     needs::{self, Entry},
     restart::{self, RestartError},
+    scratch_git::git,
     setup::{self, Checks, CompanyForm, Env, SetupError, SlackForm, Step},
 };
 use serde_json::{Value, json};
@@ -208,20 +209,12 @@ fn the_company_step_checks_the_file_it_will_save_before_paperclip() {
     let dir = TempDir::new();
     let clone = dir.path().join("clone");
     fs::create_dir(&clone).unwrap();
-    for args in [
-        &["init", "-q"][..],
+    git(&clone, &["init", "-q"]).unwrap();
+    git(
+        &clone,
         &["remote", "add", "origin", "git@github.com:o/r.git"],
-    ] {
-        let git = Command::new("/usr/bin/git")
-            .arg("-C")
-            .arg(&clone)
-            .args(args)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .output()
-            .unwrap();
-        assert!(git.status.success(), "{git:?}");
-    }
+    )
+    .unwrap();
 
     let (url, calls) = fake_paperclip(|_, _, _| (201, json!({"id": "made"})));
     // A hand-edited limit out of range, with the company of an earlier try and no project.
@@ -233,9 +226,11 @@ fn the_company_step_checks_the_file_it_will_save_before_paperclip() {
         base_branch: "main".into(),
     };
 
+    // A keychain file that is missing: any Keychain call fails rather than read the owner's.
+    let env = fake_env(dir.path(), Some(dir.path().join("missing.keychain-db")));
     let error = setup::act(
         dir.path(),
-        &fake_env(dir.path(), None),
+        &env,
         &Checks::default(),
         Step::Company(form),
         deadline(),
@@ -247,34 +242,48 @@ fn the_company_step_checks_the_file_it_will_save_before_paperclip() {
 }
 
 #[test]
-fn ask_first_requests_on_unreadable_issues_stop_filling_the_pass() {
+fn ask_first_requests_on_unreadable_issues_stop_filling_the_pass_and_are_read_again_later() {
     let dir = TempDir::new();
     let mut requests: Vec<Value> = (0..20)
         .map(|n| json!({"request": {"id": format!("gone-{n}"), "issueId": "issue-gone"}}))
         .collect();
     requests.push(json!({"request": {"id": "flow", "issueId": "issue-B"}, "toolName": "t"}));
+
+    let back = Arc::new(Mutex::new(false));
+    let issue_back = back.clone();
     let (url, _) = fake_paperclip(move |method, path, _| match (method, path) {
         ("GET", "/api/companies/company-A/tools/action-requests?status=pending") => {
             (200, json!({"actionRequests": requests}))
         }
         ("GET", "/api/issues/issue-B") => (200, json!({"id": "issue-B", "projectId": PROJECT})),
+        ("GET", "/api/issues/issue-gone") if *issue_back.lock().unwrap() => {
+            (200, json!({"id": "issue-gone", "projectId": PROJECT}))
+        }
         _ => (404, json!({})),
     });
     configured(dir.path(), &url);
+
     let mut memory = ask::Memory::default();
-    let listed = |dir: &TempDir| {
+    let listed = |dir: &TempDir, run_id: &str| {
         needs::list(dir.path())
             .unwrap()
             .iter()
-            .any(|entry| entry["run_id"] == "ask:flow")
+            .any(|entry| entry["run_id"] == run_id)
     };
 
     for _ in 0..3 {
         ask::sweep(dir.path(), 1, deadline(), &mut memory).unwrap();
     }
-    assert!(!listed(&dir));
+    assert!(!listed(&dir, "ask:flow"));
     ask::sweep(dir.path(), 1, deadline(), &mut memory).unwrap();
-    assert!(listed(&dir));
+    assert!(listed(&dir, "ask:flow"));
+
+    // Paperclip returns the issue again: the capped requests wait an hour, then are read.
+    *back.lock().unwrap() = true;
+    ask::sweep(dir.path(), 2, deadline(), &mut memory).unwrap();
+    assert!(!listed(&dir, "ask:gone-0"));
+    ask::sweep(dir.path(), 1 + 3600, deadline(), &mut memory).unwrap();
+    assert!(listed(&dir, "ask:gone-0"));
 }
 
 /// A settled stopped run of `OLD` with its open entry.
@@ -378,8 +387,12 @@ fn start_again_cancels_nothing_outside_the_flow_project_or_on_an_unreadable_run_
     other_project["projectId"] = "project-B".into();
     let runs = json!([]);
     let cases = [
-        (other_company, runs.clone(), "wrong project"),
-        (other_project, runs, "wrong project"),
+        (
+            other_company,
+            runs.clone(),
+            "the task is not in the Flow project",
+        ),
+        (other_project, runs, "the task is not in the Flow project"),
         (
             old_issue(),
             json!({"error": "busy"}),
@@ -396,11 +409,7 @@ fn start_again_cancels_nothing_outside_the_flow_project_or_on_an_unreadable_run_
         let error = restart::start_again(dir.path(), "r1", deadline())
             .err()
             .unwrap();
-        let shown = match error {
-            RestartError::WrongProject => "wrong project".to_owned(),
-            other => other.to_string(),
-        };
-        assert_eq!(shown, said);
+        assert_eq!(error.to_string(), said);
         let calls = calls.lock().unwrap();
         assert!(
             calls.iter().all(|(method, ..)| method == "GET"),

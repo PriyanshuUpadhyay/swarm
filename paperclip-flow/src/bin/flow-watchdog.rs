@@ -207,10 +207,8 @@ fn run(state: &Path, action: Action) -> io::Result<()> {
         } => resolve::request_delivery(state, &source, &delivery_id, choice)
             .map_err(io::Error::other),
 
-        // main prints this error; git's text can hold a URL login.
-        Action::Push { run_id, approve } => answer_push(state, &run_id, approve).map_err(|error| {
-            io::Error::new(error.kind(), push_answer::error_line(&error.to_string()))
-        }),
+        // main prints this error; git's text in it already went through `relay`'s error_line.
+        Action::Push { run_id, approve } => answer_push(state, &run_id, approve),
 
         Action::List => {
             for entry in needs::list(state)? {

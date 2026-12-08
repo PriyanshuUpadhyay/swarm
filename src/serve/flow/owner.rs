@@ -175,7 +175,7 @@ pub(in crate::serve) async fn setup_write(
 }
 
 /// The setup programs. A unit test reads and writes only a keychain file in its own state
-/// folder, never the owner's login keychain; `keychain::store` refuses a file that is missing.
+/// folder, never the owner's login keychain; each `keychain` call refuses a file that is missing.
 fn setup_env(state: &Path) -> Env {
     #[cfg(test)]
     return Env {
@@ -217,6 +217,7 @@ pub(super) fn watchdog_command(
     } else {
         paperclip_flow::cli::REFUSE_PUSH
     };
+
     let mut command = std::process::Command::new(watchdog);
     command
         .arg(paperclip_flow::cli::STATE_DIR)
@@ -227,6 +228,7 @@ pub(super) fn watchdog_command(
         .stderr(std::process::Stdio::null())
         // Its own group, so a signal to serve's group does not stop a push.
         .process_group(0);
+
     command
 }
 
@@ -279,6 +281,7 @@ pub(in crate::serve) async fn push(
                         |_| "its exit status could not be read".to_owned(),
                         |status| status.to_string(),
                     );
+
                     let ended = format!(
                         "flow-watchdog ended before the push started ({status}). Answer the push again."
                     );
@@ -289,6 +292,7 @@ pub(in crate::serve) async fn push(
                         );
                     }
                 });
+
                 Ok(None)
             }
 
@@ -369,6 +373,7 @@ fn restart_error(failure: RestartError) -> ControlError {
             ControlCode::RunLive,
             "A run of this task is still live in Paperclip",
         ),
+
         RestartError::NotFound => {
             return ControlError::Reply(error(
                 StatusCode::NOT_FOUND,
@@ -381,6 +386,14 @@ fn restart_error(failure: RestartError) -> ControlError {
                 "The task is not in the Flow project",
             ));
         }
+
+        RestartError::TooManyRuns => {
+            return ControlError::Reply(error(
+                StatusCode::CONFLICT,
+                "The agent has more runs since this task than Paperclip lists, so Flow cannot rule out a live run. Cancel the task and make a new one in Paperclip.",
+            ));
+        }
+
         RestartError::Paperclip(message) => {
             return ControlError::Reply(error(StatusCode::BAD_GATEWAY, &message));
         }
