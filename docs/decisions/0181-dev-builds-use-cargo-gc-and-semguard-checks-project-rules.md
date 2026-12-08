@@ -25,10 +25,10 @@ of them style that no swarm rule asks for.
 
 - `scripts/dev.sh` runs `cargo-build`, `clippy`, `clippy-serve`, `test`, and `test-serve` through
   `cargo gc` when `cargo-gc` is on PATH, and through plain cargo when it is not. `fmt` and
-  `test-flow` keep plain cargo; `paperclip-flow` builds in its own target dir.
+  `test-flow` keep plain cargo.
 - `scripts/dev.sh check` has a `semguard` step after `kit`. It runs `semguard check --no-server`
-  with `semguard.toml` (`packs = []`) and the rules in `.semguard/rules/`, and prints `skip` when
-  semguard is missing.
+  for the `swarm` crate and `paperclip-flow`. Both use the same `.semguard/rules/` and
+  `.semguard/lib/`, with built-in packs off. The step prints `skip` when semguard is missing.
 - The first rules are `no-find-grep` (from the Shell tools rule in the owner's `AGENTS.md`) and
   `serve-loopback` (ADR 0075). Each rule names its source in its header comment.
 - `scripts/dev.sh doctor` prints an `ok` or `fix` line for each tool.
@@ -41,8 +41,8 @@ of them style that no swarm rule asks for.
   rule's reason.
 - Bad: cargo-gc removes what only another `Cargo.lock` or toolchain uses in the same `target/`, so
   switching back rebuilds it; rust-analyzer's own artifacts in `target/` age out the same way.
-- Bad: the rules match literal text, so `sh -c "find ..."` or `Ipv4Addr::UNSPECIFIED` gets past
-  them. They catch the plain case, not every case.
+- Bad: the rules catch the plain case, not every case. For example, `sh -c "find ..."` gets past
+  the command check.
 - Bad: both tools are young single-author projects (v0.2 and v0.8). Because both are optional, a
   removal is a revert of this change.
 - Neutral: `cargo install semguard` needs rustc 1.98, newer than this repo's 1.96.0, so `doctor`

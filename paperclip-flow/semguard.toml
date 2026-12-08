@@ -1,0 +1,5 @@
+# Share swarm's rules and test-code exclusions (ADR 0181).
+[rules]
+packs = []
+dir = "../.semguard/rules"
+lib = "../.semguard/lib"

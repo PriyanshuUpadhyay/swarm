@@ -81,7 +81,14 @@ step() {
         semguard)
             # ADR 0181.
             if command -v semguard >/dev/null; then
-                run "$1" semguard check --no-server
+                run "$1" sh -c '
+                    status=0
+                    for project in . paperclip-flow; do
+                        printf "semguard root: %s\n" "$project"
+                        semguard check --no-server --root "$project" || status=$?
+                    done
+                    exit "$status"
+                '
             else
                 printf 'skip  %-13s semguard is missing; install %s\n' "$1" "$semguard_install"
             fi
