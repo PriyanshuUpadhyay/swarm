@@ -10,6 +10,8 @@ mod git;
 mod limit;
 #[path = "wrap/login.rs"]
 mod login;
+#[path = "wrap/output.rs"]
+mod output;
 #[path = "wrap/owner_push.rs"]
 mod owner_push;
 #[path = "wrap/places.rs"]
@@ -36,6 +38,7 @@ use commands::{
     EXEC_GATED, FLOW_STOPPED, Gated, StartError, catch_stop_signals, exec_gated, find_member,
     open_gate, spawn_gated, spawn_unless_stopped, stop_and_reap,
 };
+use output::Output;
 use paperclip_flow::{
     agent_user,
     cli::{self, is_help},
@@ -422,26 +425,32 @@ fn run(args: Args, publish_env: &start_env::PublishEnv) -> io::Result<bool> {
         let (cwd, checked) = checked?;
         let gated = boundary::prepare(checked, &args.command).map_err(StartError::Refused)?;
 
-        // A claude or codex attempt's stdout goes through flow-wrap, which reads its usage limit.
-        let stdout = match gated.account {
-            Some(_) => Stdio::piped(),
-            None => Stdio::inherit(),
+        // A claude or codex attempt's output goes through flow-wrap, which reads its usage limit.
+        // Its readers start first: with none, the run keeps flow-wrap's output and has no switch.
+        let output = gated
+            .account
+            .as_ref()
+            .and_then(|account| Output::start(account.agent));
+        let (output, stdout, stderr) = match output {
+            Some((output, stdout, stderr)) => (Some(output), stdout, stderr),
+            None => (None, Stdio::inherit(), Stdio::inherit()),
         };
-        let (mut child, gate) = spawn_gated(Gated {
+
+        let (child, gate) = spawn_gated(Gated {
             as_agent: true,
             command: &gated.command,
             env: &gated.env,
             cwd: &gated.publish.copy,
             stdin: Stdio::inherit(),
             stdout,
-            stderr: Stdio::inherit(),
+            stderr,
             fds: Vec::new(),
         })
         .map_err(StartError::Failed)?;
 
-        let switch = gated.account.map(|account| {
-            let cmd_len = args.command.len();
-            Switch::new(account, gated.command, cmd_len, gated.env, &mut child)
+        let cmd_len = args.command.len();
+        let switch = gated.account.zip(output).map(|(account, output)| {
+            Switch::new(account, gated.command, cmd_len, gated.env, output)
         });
         let attempt = Attempt {
             child,

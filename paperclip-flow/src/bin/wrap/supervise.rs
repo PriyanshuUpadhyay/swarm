@@ -57,7 +57,7 @@ pub(super) fn supervise(
     let reaped = stop_and_reap(attempt.child, running, &publish.run);
     let swept = stop_box(publish);
     let reaped = swept.and(reaped);
-    if let Some(switch) = attempt.switch.as_mut() {
+    if let Some(switch) = &attempt.switch {
         switch.finish();
     }
     let guard = guard?;

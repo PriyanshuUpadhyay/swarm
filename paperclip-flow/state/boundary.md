@@ -191,10 +191,11 @@ owns the user, its sudoers rule, the folder rights, the stops through it, and it
   that exists already or cannot be made, or a work folder that cannot be copied. A short lock on
   the run ID (`runs/<run_id>.start`, 10 s) comes before these checks, so a second start of the
   same run waits, then finds its record and refuses with no run folder of its own. These settle `not_started` with kind `no_account`: a failed claude or codex pick or
-  one that names no account (also after every account's token was too short-lived, which the
-  cause lists), a missing codex or pi login file, one with no readable token expiry, a pi login
-  that expires too soon, a pi run with no provider that the login can serve (see `pi` above), or
-  a failed Keychain read or token parse. Both block the issue in
+  one that names no account (also after it named only accounts whose login could not be read or
+  used, such as a failed Keychain read or token parse, a missing codex login file or one with no
+  readable token expiry, or whose token was too short-lived; the cause lists each), a missing pi
+  login file, one with no readable token expiry, a pi login that expires too soon, or a pi run
+  with no provider that the login can serve (see `pi` above). Both block the issue in
   Paperclip with one comment, as the tree limit does, and start nothing.
 - **Nested sandboxes.** `sandbox-exec` cannot start inside another sandbox. Paperclip must run
   flow-wrap unsandboxed, and a test that runs flow-wrap cannot run inside another sandbox. So the

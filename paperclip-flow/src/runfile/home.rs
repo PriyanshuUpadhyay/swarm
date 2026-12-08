@@ -1,12 +1,15 @@
 //! The run folders: `homes/<run_id>` holds the agent's own home and temp folder.
 
-use crate::paperclip::path_id;
+use crate::{
+    fd::{open_at, unlink},
+    paperclip::path_id,
+};
 use std::{
     ffi::{CStr, CString},
     fs::{DirBuilder, File, OpenOptions},
     io::{self, Write},
     os::{
-        fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd},
+        fd::{AsRawFd, IntoRawFd, OwnedFd, RawFd},
         unix::{
             ffi::OsStrExt,
             fs::{DirBuilderExt, OpenOptionsExt},
@@ -317,14 +320,7 @@ fn check(result: libc::c_int) -> io::Result<()> {
 }
 
 fn open_dir(dir: RawFd, name: &CStr) -> io::Result<OwnedFd> {
-    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
-    // SAFETY: name is a NUL-terminated string.
-    let fd = unsafe { libc::openat(dir, name.as_ptr(), flags) };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: openat returned a new descriptor that nothing else owns.
-    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    open_at(dir, name, libc::O_RDONLY | libc::O_DIRECTORY, 0)
 }
 
 /// setattrlistat's value for "no ACL": a `kauth_filesec` whose entry count is
@@ -390,11 +386,6 @@ fn set_attr<T>(
             libc::FSOPT_NOFOLLOW,
         )
     })
-}
-
-fn unlink(dir: RawFd, name: &CStr, flags: libc::c_int) -> io::Result<()> {
-    // SAFETY: name is a NUL-terminated string; unlinkat never follows its last part.
-    check(unsafe { libc::unlinkat(dir, name.as_ptr(), flags) })
 }
 
 /// At most BATCH names in the open folder `dir`, without `.` and `..`, from its start.

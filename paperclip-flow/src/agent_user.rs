@@ -15,7 +15,7 @@ mod rights;
 mod run_folder;
 
 use crate::{group, runfile};
-pub use login_copy::replace_login_copy;
+pub use login_copy::{LOGIN_FILE, replace_login_copy};
 use payload::exec;
 pub use payload::{report_exec_error, write_payload};
 pub use rights::{Rights, grant};

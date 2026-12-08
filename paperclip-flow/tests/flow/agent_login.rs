@@ -1,12 +1,10 @@
 use super::*;
 
-/// A codex login whose access token, a JWT, expires in `secs` seconds.
-fn codex_login(secs: u64) -> String {
-    codex_account_login(secs, "acct")
-}
+/// A token life that outlasts every test run.
+pub(super) const A_DAY: u64 = 86_400;
 
 /// A codex login of the ChatGPT account `account`, whose access token expires in `secs` seconds.
-fn codex_account_login(secs: u64, account: &str) -> String {
+pub(super) fn codex_login(secs: u64, account: &str) -> String {
     let exp = format!(
         "{{\"exp\":{},\"sub\":\"{account}\"}}",
         runfile::unix_secs() + secs
@@ -20,16 +18,30 @@ fn codex_account_login(secs: u64, account: &str) -> String {
 }
 
 /// The access token of a codex login.
-fn codex_token(login: &str) -> String {
+pub(super) fn codex_token(login: &str) -> String {
     let login: Value = serde_json::from_str(login).unwrap();
     login["tokens"]["access_token"].as_str().unwrap().to_owned()
 }
 
+/// How the stand-in `swarm accounts pick` treats `--skip`.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Skip {
+    /// It names the first account that no `--skip` names, or null.
+    Honored,
+    /// It names the accounts in turn, as a `swarm` would that ignored `--skip`.
+    Ignored,
+}
+
 /// Stand-ins for `swarm accounts pick` and `security` that serve the accounts `names` of one
-/// agent, in that order: the pick names the first one that no `--skip` names, or null. A claude
-/// account's Keychain item is the file `keychain` of its folder `<owner>/accounts/<name>`, and a
-/// codex account's home is that folder. Gives the folder of the accounts.
-fn serve_accounts(state: &State, command: &mut Command, names: &[&str]) -> PathBuf {
+/// agent, in that order. A claude account's Keychain item is the file `keychain` of its folder
+/// `<owner>/accounts/<name>`, and a codex account's home is that folder. Gives the folder of the
+/// accounts.
+pub(super) fn serve_accounts(
+    state: &State,
+    command: &mut Command,
+    names: &[&str],
+    skip: Skip,
+) -> PathBuf {
     let bin = state.owner().join("fakebin");
     fs::create_dir(&bin).unwrap();
     let accounts = state.owner().join("accounts");
@@ -37,19 +49,34 @@ fn serve_accounts(state: &State, command: &mut Command, names: &[&str]) -> PathB
         fs::create_dir_all(accounts.join(name)).unwrap();
     }
 
-    let pick = format!(
-        r#"skip=' '
-while [ $# -gt 0 ]; do [ "$1" = --skip ] && skip="$skip$2 "; shift; done
+    let answer = format!(
+        r#"answer() {{ echo "{{\"name\":\"$1\",\"keychain_service\":\"svc-$1\",\"home\":\"{}/$1\"}}"; exit 0; }}"#,
+        accounts.display()
+    );
+
+    let choose = match skip {
+        Skip::Honored => format!(
+            r#"skip=' '
+for arg in "$@"; do case "$arg" in --skip=*) skip="$skip${{arg#--skip=}} " ;; esac; done
 for name in {names}; do
-  case "$skip" in *" $name "*) continue ;; esac
-  echo "{{\"name\":\"$name\",\"keychain_service\":\"svc-$name\",\"home\":\"{accounts}/$name\"}}"
-  exit 0
+  case "$skip" in *" $name "*) ;; *) answer "$name" ;; esac
 done
 echo '{{"name":null}}'"#,
-        names = names.join(" "),
-        accounts = accounts.display(),
-    );
-    common::executable(&bin.join("swarm"), &pick);
+            names = names.join(" "),
+        ),
+        Skip::Ignored => format!(
+            r#"count={count}
+n=$(/bin/cat "$count" 2>/dev/null || echo 0)
+echo $((n + 1)) > "$count"
+set -- {names}
+shift $((n % $#))
+answer "$1""#,
+            count = bin.join("picks").display(),
+            names = names.join(" "),
+        ),
+    };
+    common::executable(&bin.join("swarm"), &format!("{answer}\n{choose}"));
+
     common::executable(
         &bin.join("security"),
         &format!("/bin/cat \"{}/${{3#svc-}}/keychain\"", accounts.display()),
@@ -77,7 +104,7 @@ fn codex_and_pi_read_only_their_own_login_copy() {
             "CODEX_HOME",
             "accounts/sid",
             ".pi/agent",
-            codex_login(3600),
+            codex_login(3600, "acct"),
         ),
         (
             "pi",
@@ -113,7 +140,7 @@ check owner_write /bin/sh -c 'echo x >> {own}'",
         let requests = api.serve(4);
         let mut wrapper = wrap(&state, &api, agent, "5");
         if agent == "codex" {
-            serve_accounts(&state, &mut wrapper, &["sid"]);
+            serve_accounts(&state, &mut wrapper, &["sid"], Skip::Honored);
         }
         wrapper.args([cli::AGENT, agent]).args(shell_out(&script));
         if agent == "pi" {
@@ -171,7 +198,7 @@ pub(super) fn claude_pick(state: &State, command: &mut Command) {
     );
     common::executable(&bin.join("swarm"), &format!("{seen}\necho '{pick}'"));
 
-    let expires_at_ms = (runfile::unix_secs() + 86_400) * 1000;
+    let expires_at_ms = (runfile::unix_secs() + A_DAY) * 1000;
     // The item holds more than 4 KiB, as one with MCP logins can.
     let login = json!({
         "claudeAiOauth": {"accessToken": TOKEN, "expiresAt": expires_at_ms},
@@ -237,282 +264,5 @@ fn claude_token_reaches_only_the_child_environment() {
             !stdout.lines().any(|name| name == removed),
             "{removed} reached the child"
         );
-    }
-}
-
-/// The lines that claude 2.1.333 and codex 0.169 printed at a usage limit (Phase 1b proof,
-/// a fake API, no secret).
-const CLAUDE_LIMIT: &str = include_str!("../fixtures/limits/claude.jsonl");
-const CODEX_LIMIT: &str = include_str!("../fixtures/limits/codex.jsonl");
-const THREAD: &str = "01a254b7-0623-78e2-a8de-32979f483c05";
-
-/// A claude login of account `name` whose token expires in `secs` seconds.
-fn claude_account(accounts: &Path, name: &str, secs: u64) {
-    let token = format!("{TOKEN}-{name}");
-    let expires_at_ms = (runfile::unix_secs() + secs) * 1000;
-    let login = json!({"claudeAiOauth": {"accessToken": token, "expiresAt": expires_at_ms}});
-    fs::write(accounts.join(name).join("keychain"), login.to_string()).unwrap();
-}
-
-/// A shell `case` arm that prints `lines` and exits 1 for each account of `names`, which a
-/// pattern on `subject` tells apart.
-fn spent_arm(names: &[&str], pattern: impl Fn(&str) -> String, lines: &str) -> String {
-    if names.is_empty() {
-        return String::new();
-    }
-    let patterns: Vec<_> = names.iter().map(|name| pattern(name)).collect();
-    format!(
-        "{}) /bin/cat <<'EOF'\n{lines}EOF\nexit 1 ;;",
-        patterns.join("|")
-    )
-}
-
-/// The lines `attempt ...` that each attempt of the agent printed, in order.
-fn attempts(state: &State, run: &str) -> Vec<String> {
-    fs::read_to_string(agent_out(state, run))
-        .unwrap()
-        .lines()
-        .filter_map(|line| line.strip_prefix("attempt "))
-        .map(str::to_owned)
-        .collect()
-}
-
-/// The Needs-you entries of `run` as `(kind, cause)`.
-fn run_needs(state: &State, run: &str) -> Vec<(String, String)> {
-    needs::list(state.path())
-        .unwrap()
-        .iter()
-        .filter(|entry| entry["run_id"] == run)
-        .map(|entry| {
-            let text = |name: &str| entry[name].as_str().unwrap_or_default().to_owned();
-            (text("kind"), text("cause"))
-        })
-        .collect()
-}
-
-/// The Needs-you kind of a run that does not settle `done`, and a part of its cause.
-type Need = Option<(&'static str, &'static str)>;
-/// A claude run of the switch test; see its table.
-type ClaudeCase = (
-    &'static str,
-    &'static [&'static str],
-    &'static [&'static str],
-    Vec<String>,
-    Need,
-);
-/// A codex run of the switch test; see its table.
-type CodexCase = (&'static str, &'static str, &'static str, Vec<String>, Need);
-
-#[test]
-fn a_claude_usage_limit_continues_the_chat_on_the_next_account() {
-    let reversed = |name: &str| format!("{TOKEN}-{name}").chars().rev().collect::<String>();
-    // (run, accounts that hit their limit, accounts whose token ends too soon, attempts as
-    // `<reversed token> <$0>`, the Needs-you kind and a part of its cause).
-    let cases: [ClaudeCase; 3] = [
-        (
-            "switch",
-            &["A"],
-            &[],
-            vec![
-                format!("{} /bin/sh", reversed("A")),
-                format!("{} --continue", reversed("B")),
-            ],
-            None,
-        ),
-        (
-            "all-spent",
-            &["A", "B"],
-            &[],
-            vec![
-                format!("{} /bin/sh", reversed("A")),
-                format!("{} --continue", reversed("B")),
-            ],
-            Some((
-                "no_account",
-                "every claude account is spent or its login ends too soon: A (limit, resets in",
-            )),
-        ),
-        (
-            "ends-soon",
-            &[],
-            &["A"],
-            vec![format!("{} /bin/sh", reversed("B"))],
-            None,
-        ),
-    ];
-
-    for (run, spent, ends_soon, expected, need) in cases {
-        let state = State::configured();
-        let api = Api::new();
-        let requests = api.serve(4);
-        let mut wrapper = wrap(&state, &api, run, "60");
-        let accounts = serve_accounts(&state, &mut wrapper, &["A", "B"]);
-        for name in ["A", "B"] {
-            let secs = if ends_soon.contains(&name) {
-                120
-            } else {
-                86_400
-            };
-            claude_account(&accounts, name, secs);
-        }
-
-        // The agent keeps its token out of its stdout: it prints the token reversed.
-        let arm = spent_arm(spent, |name| format!("*-{name}"), CLAUDE_LIMIT);
-        let script = format!(
-            "echo \"attempt $(printf %s \"$CLAUDE_CODE_OAUTH_TOKEN\" | /usr/bin/rev) $0\"
-case \"$CLAUDE_CODE_OAUTH_TOKEN\" in {arm} esac"
-        );
-        let output = wrapper
-            .args([cli::AGENT, "claude"])
-            .args(shell(&script))
-            .stderr(Stdio::piped())
-            .output()
-            .unwrap();
-        requests.join().unwrap();
-
-        assert_eq!(attempts(&state, run), expected, "{run}");
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let out = fs::read_to_string(agent_out(&state, run)).unwrap();
-        for name in ["A", "B"] {
-            let token = format!("{TOKEN}-{name}");
-            assert!(!stderr.contains(&token) && !out.contains(&token), "{run}");
-            assert_eq!(
-                common::files_holding(state.path(), &token),
-                Vec::<PathBuf>::new()
-            );
-        }
-
-        let settled = settled_run(&state, run)["settled"].clone();
-        match need {
-            None => {
-                assert!(output.status.success(), "{run}: {settled} {stderr}");
-                assert_eq!(settled["outcome"], "done", "{run}");
-                assert_eq!(run_needs(&state, run), [], "{run}");
-            }
-            Some((kind, cause)) => {
-                assert_eq!(output.status.code(), Some(1), "{run}");
-                assert_eq!(settled["outcome"], "blocked", "{run}");
-                let needs = run_needs(&state, run);
-                assert_eq!(needs.len(), 1, "{run}: {needs:?}");
-                assert_eq!(needs[0].0, kind, "{run}");
-                assert!(needs[0].1.contains(cause), "{run}: {needs:?}");
-                assert!(needs[0].1.contains("first reset in"), "{run}: {needs:?}");
-            }
-        }
-        if spent == ["A"] {
-            assert!(
-                stderr.contains("account A hit its usage limit; continuing on account B"),
-                "{stderr}"
-            );
-        }
-    }
-}
-
-#[test]
-fn a_codex_usage_limit_resumes_the_thread_on_the_next_account() {
-    let started = format!("{{\"type\":\"thread.started\",\"thread_id\":\"{THREAD}\"}}\n");
-    let limited = format!("{started}{CODEX_LIMIT}");
-    // (run, what account A does before its limit, what account B does, attempts as `<account
-    // in the login copy> <args>`, the Needs-you kind and a part of its cause).
-    // The profile denies a write of the login copy itself, not a move of its folder.
-    let link = "/bin/mv \"$CODEX_HOME\" \"$HOME/moved\" && /bin/ln -s \"$PWD\" \"$CODEX_HOME\" && echo codex-linked";
-    let refuse = "*acct-B*) exit 1 ;;";
-    let cases: [CodexCase; 3] = [
-        (
-            "resume",
-            "",
-            "",
-            vec![
-                "acct-A codex Do it.".into(),
-                format!("acct-B codex resume {THREAD} Do it."),
-            ],
-            None,
-        ),
-        (
-            "refused",
-            "",
-            refuse,
-            vec![
-                "acct-A codex Do it.".into(),
-                format!("acct-B codex resume {THREAD} Do it."),
-            ],
-            Some((
-                "no_account",
-                "codex did not continue its thread on account B",
-            )),
-        ),
-        // Decision 10: the agent makes its login folder a link to its work folder, which the
-        // bundle step commits; flow-wrap writes no login through it.
-        (
-            "linked",
-            link,
-            "",
-            vec!["acct-A codex Do it.".into()],
-            Some((
-                "failed",
-                "the login of account B could not be given to the agent",
-            )),
-        ),
-    ];
-
-    for (run, before_limit, b_arm, expected, need) in cases {
-        let state = State::configured();
-        let api = Api::new();
-        let requests = api.serve(4);
-        let mut wrapper = wrap(&state, &api, run, "60");
-        let accounts = serve_accounts(&state, &mut wrapper, &["A", "B"]);
-        let logins = ["A", "B"].map(|name| {
-            let login = codex_account_login(86_400, &format!("acct-{name}"));
-            fs::write(accounts.join(name).join("auth.json"), &login).unwrap();
-            codex_token(&login)
-        });
-
-        let arm = spent_arm(&["A"], |_| "*acct-A*".into(), &limited);
-        let script = format!(
-            "login=$(/bin/cat \"$CODEX_HOME/auth.json\")
-case \"$login\" in *acct-A*) who=acct-A ;; *acct-B*) who=acct-B ;; esac
-echo \"attempt $who $0 $*\"
-case \"$login\" in *acct-A*) {before_limit} ;; esac
-case \"$login\" in {b_arm} {arm} esac"
-        );
-        let output = wrapper
-            .args([cli::AGENT, "codex"])
-            .args(shell(&script))
-            .args(["codex", "Do it."])
-            .stderr(Stdio::piped())
-            .output()
-            .unwrap();
-        requests.join().unwrap();
-
-        assert_eq!(attempts(&state, run), expected, "{run}");
-        let out = fs::read_to_string(agent_out(&state, run)).unwrap();
-        assert_eq!(out.contains("codex-linked"), run == "linked", "{run}");
-        for token in &logins {
-            assert_eq!(
-                common::files_holding(state.path(), token),
-                Vec::<PathBuf>::new()
-            );
-            assert_eq!(
-                common::files_holding(&state.work(), token),
-                Vec::<PathBuf>::new()
-            );
-        }
-        assert_eq!(super::publish::remote_refs(&state), "", "{run}");
-
-        let settled = settled_run(&state, run)["settled"].clone();
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        match need {
-            None => {
-                assert!(output.status.success(), "{run}: {settled} {stderr}");
-                assert_eq!(settled["outcome"], "done", "{run}");
-            }
-            Some((kind, cause)) => {
-                assert_eq!(output.status.code(), Some(1), "{run}");
-                let needs = run_needs(&state, run);
-                assert_eq!(needs.len(), 1, "{run}: {needs:?}");
-                assert_eq!(needs[0].0, kind, "{run}");
-                assert!(needs[0].1.contains(cause), "{run}: {needs:?}");
-            }
-        }
     }
 }

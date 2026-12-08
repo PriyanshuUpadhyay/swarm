@@ -184,7 +184,7 @@ An entry is **open** when `handled_unix_secs` and `newer_run_id` are both null. 
 | `source_closed` | receiver | the source item of a working run was closed, canceled, or lost its label |
 | `tree_limit` | wrapper, from stage 2 | a child past `tree_task_limit`, or a child of a child, was refused |
 | `no_boundary` | wrapper | a part of the agent boundary is missing or unsafe; see Agent boundary |
-| `no_account` | wrapper | no claude or codex account, or no codex or pi login, could be used at the start, or every account is spent during the run; a run that parks this way settles `blocked`, and its cause names each tried account and the first reset; Start again offers a fresh start of the task; see Agent boundary |
+| `no_account` | wrapper | no claude or codex account, or no codex or pi login, could be used at the start; or, during the run, every account is spent or unusable, the account pick fails, or codex refuses to resume its thread on another ChatGPT account; a run that parks this way settles `blocked`, and its cause names the reason, for spent accounts each tried account and the first reset; Start again offers a fresh start of the task; see Agent boundary and [`account-switch.md`](account-switch.md) |
 | `ci_change` | wrapper | the run's commits change a CI file, so nothing was pushed; the cause names the files; `flow-watchdog approve-push` or `refuse-push` answers it (owner decision m15) |
 | `no_remote` | wrapper | the work folder has no remote `origin`; the work waits in `refs/flow/<run_id>`; answered the same way |
 | `needs_fork` | wrapper | the push's GitHub login may not push to `origin`, or its check failed; nothing was pushed; an approval pushes to the owner's fork (owner decision m16) |

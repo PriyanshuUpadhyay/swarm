@@ -3,7 +3,7 @@
 //! Every check fails closed: a refusal starts nothing.
 
 use super::{
-    commands::{Gated, Refusal, release, spawn_gated},
+    commands::{Gated, Refusal, refusal, release, spawn_gated},
     git,
     login::{Login, TOKEN_ENV, Tried, lasts_until, next_login, no_account_cause, pi_login},
     places::{Places, owner_and_state, places, tool_folders},
@@ -15,7 +15,7 @@ use super::{
 // The profiles are built into flow-wrap and given to sandbox-exec as text, so the binary and
 // the profiles cannot differ. Each one is the shared base and its own part.
 use paperclip_flow::{
-    agent_user::{self, Rights},
+    agent_user::{self, LOGIN_FILE, Rights},
     group,
     needs::{NO_ACCOUNT, NO_BOUNDARY},
     paperclip::{Client, adapter_env, loopback_origin},
@@ -26,7 +26,6 @@ use paperclip_flow::{
     },
 };
 use std::{
-    borrow::Cow,
     env,
     ffi::{OsStr, OsString},
     fs::{self, DirBuilder},
@@ -188,7 +187,7 @@ fn grant_refused(error: io::Error) -> Refusal {
 
 /// The proxy URL, and Paperclip's port, which the profile denies.
 fn proxy<'a>(start: &Start<'a>) -> Result<(&'a str, u16), Refusal> {
-    let refuse = |cause: &'static str| -> Refusal { (NO_BOUNDARY, cause.into()) };
+    let refuse = |cause| refusal(NO_BOUNDARY, cause);
     let url = start
         .proxy_url
         .ok_or(refuse("config.json has no agent_api_url string"))?;
@@ -337,7 +336,7 @@ fn box_params(
 
 /// The agent's copy of its codex or pi login file, in the run home.
 fn login_copy(places: &Places, dir: &str) -> PathBuf {
-    places.home().join(dir).join("auth.json")
+    places.home().join(dir).join(LOGIN_FILE)
 }
 
 impl Checked {
@@ -381,14 +380,10 @@ pub(super) fn prepare(checked: Checked, command: &[OsString]) -> Result<Boundary
     let [_, home, tmp] = runfile::agent_folders(&places.run);
     let home = agent_dir(&home)?;
     let tmp = agent_dir(&tmp)?;
+
     // git refuses a repo that another user owns, and the owner made the copy; the agent's git
     // and the bundle step read this file through HOME.
-    let refuse_config = || -> Refusal {
-        (
-            NO_BOUNDARY,
-            "the agent's git settings could not be made".into(),
-        )
-    };
+    let refuse_config = || refusal(NO_BOUNDARY, "the agent's git settings could not be made");
     let copy = git_quoted(&places.copy()).ok_or_else(refuse_config)?;
     runfile::new_file(&home.join(".gitconfig"))
         .and_then(|mut config| writeln!(config, "[safe]\n\tdirectory = {copy}"))

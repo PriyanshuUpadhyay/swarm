@@ -253,8 +253,14 @@ pub(super) fn apply_stop_claim(
     }
 }
 
-/// A refused start: `(kind, cause)`. The run settles `not_started` and starts nothing.
+/// A refused start: `(kind, cause)`. The run settles `not_started` and starts nothing. Only the
+/// account steps name a cause that is built at run time, such as each tried account.
 pub(super) type Refusal = (&'static str, Cow<'static, str>);
+
+/// A refused start of `kind` with a fixed cause.
+pub(super) fn refusal(kind: &'static str, cause: &'static str) -> Refusal {
+    (kind, cause.into())
+}
 
 pub(super) enum StartError {
     /// The command could not start; the run settles `blocked`.

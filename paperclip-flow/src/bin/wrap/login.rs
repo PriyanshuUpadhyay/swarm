@@ -5,10 +5,11 @@
 
 use super::{
     boundary::{Agent, LOGIN_READ_TIMEOUT, Start},
-    commands::Refusal,
+    commands::{Refusal, refusal},
     start_env::{CODEX_HOME, PI_CODING_AGENT_DIR, setting},
 };
 use paperclip_flow::{
+    agent_user::LOGIN_FILE,
     base64::base64_text,
     group, keychain,
     needs::NO_ACCOUNT,
@@ -26,8 +27,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// `swarm accounts pick` loads the accounts in 2 s and may then refresh their usage in 8 s.
-const PICK_TIMEOUT: Duration = Duration::from_secs(15);
+/// `swarm accounts pick` loads the accounts within 2 s (account_pick_deadline) and may then
+/// refresh their usage for up to 15 s (USAGE_PICK_REFRESH_TIMEOUT_SECONDS); 3 s more lets it
+/// print its answer.
+pub(super) const PICK_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_PICK: u64 = 64 * 1024;
 /// A claude Keychain item can hold more than the login, such as MCP logins.
 const MAX_CLAUDE_LOGIN: u64 = 64 * 1024;
@@ -121,6 +124,8 @@ pub(super) enum Why {
     Spent,
     /// Its token ends before the command's deadline plus TOKEN_MARGIN_SECS.
     LoginEndsTooSoon,
+    /// Its login could not be read or used, for this cause.
+    LoginUnusable(&'static str),
 }
 
 /// The Unix time that a new login must last until: `remaining_secs` of the command's time from
@@ -132,9 +137,9 @@ pub(super) fn lasts_until(remaining_secs: u64) -> u64 {
 }
 
 /// The next account of `agent`, claude or codex, that `swarm accounts pick --skip <tried>...`
-/// names, with its login, read outside the box. A login that ends before `lasts_until` joins
-/// `tried`, and the pick runs again. None when the pick names no account, or one already tried,
-/// so a `swarm` that ignores `--skip` cannot loop (Decision 7).
+/// names, with its login, read outside the box by `deadline`. An account whose login cannot be
+/// read, or ends before `lasts_until`, joins `tried`, and the pick runs again. None when the pick
+/// names no account, or one already tried, so a `swarm` that ignores `--skip` cannot loop.
 pub(super) fn next_login(
     agent: Agent,
     tried: &mut Vec<Tried>,
@@ -152,19 +157,23 @@ pub(super) fn next_login(
             return Ok(None);
         }
 
-        let (login, expiry) = match agent {
-            Agent::Codex => codex_login(&pick)?,
-            _ => claude_login(&pick)?,
+        let read = match agent {
+            Agent::Codex => codex_login(&pick),
+            _ => claude_login(&pick, deadline),
         };
-        if expiry.is_some_and(|expiry| expiry < lasts_until) {
-            tried.push(Tried {
-                name: name.to_owned(),
-                reset_unix_secs: None,
-                why: Why::LoginEndsTooSoon,
-            });
-            continue;
-        }
-        return Ok(Some((name.to_owned(), login)));
+        let why = match read {
+            Ok((login, expiry)) if expiry.is_none_or(|expiry| expiry >= lasts_until) => {
+                return Ok(Some((name.to_owned(), login)));
+            }
+            Ok(_) => Why::LoginEndsTooSoon,
+            Err(cause) => Why::LoginUnusable(cause),
+        };
+
+        tried.push(Tried {
+            name: name.to_owned(),
+            reset_unix_secs: None,
+            why,
+        });
     }
 }
 
@@ -172,57 +181,57 @@ pub(super) fn next_login(
 fn pick(agent: Agent, tried: &[Tried], deadline: Instant) -> Result<Value, Refusal> {
     let mut pick = Command::new("swarm");
     pick.args(["accounts", "pick", "--provider", agent.name(), "--json"]);
+    // `--skip=NAME` keeps a name that starts with `-` a value.
     for tried in tried {
-        pick.arg("--skip").arg(&tried.name);
+        pick.arg(format!("--skip={}", tried.name));
     }
+
     let deadline = deadline.min(Instant::now() + PICK_TIMEOUT);
     match group::output_until(&mut pick, deadline, MAX_PICK) {
         Ok((status, output)) if status.success() => serde_json::from_slice::<Value>(&output).ok(),
         _ => None,
     }
-    .ok_or_else(|| refused(agent, "account pick failed"))
+    .ok_or_else(|| {
+        let cause = match agent {
+            Agent::Codex => "codex account pick failed",
+            _ => "claude account pick failed",
+        };
+        refusal(NO_ACCOUNT, cause)
+    })
 }
 
-fn refused(agent: Agent, cause: &str) -> Refusal {
-    (NO_ACCOUNT, format!("{} {cause}", agent.name()).into())
-}
-
-/// The subscription token of the claude account that `pick` names, and its expiry.
-fn claude_login(pick: &Value) -> Result<(Login, Option<u64>), Refusal> {
-    let refuse = |cause| refused(Agent::Claude, cause);
+/// The subscription token of the claude account that `pick` names, read by `deadline`, and its
+/// expiry; or why that account's login cannot be used.
+fn claude_login(pick: &Value, deadline: Instant) -> Result<(Login, Option<u64>), &'static str> {
     // swarm owns the rule that names a claude account's Keychain item.
     let service = pick["keychain_service"]
         .as_str()
-        .ok_or_else(|| refuse("account pick has no keychain_service"))?;
-    let deadline = Instant::now() + LOGIN_READ_TIMEOUT;
+        .ok_or("account pick has no keychain_service")?;
+    let deadline = deadline.min(Instant::now() + LOGIN_READ_TIMEOUT);
     let login = keychain::read_with(SECURITY.as_ref(), service, deadline, MAX_CLAUDE_LOGIN)
         .ok()
         .flatten()
         .and_then(|login| serde_json::from_str::<Value>(&login).ok())
-        .ok_or_else(|| refuse("account login could not be read"))?;
+        .ok_or("account login could not be read")?;
 
     let oauth = &login["claudeAiOauth"];
     let token = oauth["accessToken"]
         .as_str()
         .filter(|token| !token.is_empty())
-        .ok_or_else(|| refuse("account login has no token"))?;
-    let expires_millis = oauth["expiresAt"]
-        .as_u64()
-        .ok_or_else(|| refuse("token has no expiry"))?;
+        .ok_or("account login has no token")?;
+    let expires_millis = oauth["expiresAt"].as_u64().ok_or("token has no expiry")?;
     Ok((Login::Claude(token.to_owned()), Some(expires_millis / 1000)))
 }
 
 /// The agent's copy of the login file in the home of the codex account that `pick` names, and
-/// its token's expiry (Decision 9).
-fn codex_login(pick: &Value) -> Result<(Login, Option<u64>), Refusal> {
+/// its token's expiry; or why that account's login cannot be used.
+fn codex_login(pick: &Value) -> Result<(Login, Option<u64>), &'static str> {
     let home = pick["home"]
         .as_str()
         .map(Path::new)
         .filter(|home| home.is_absolute())
-        .ok_or_else(|| refused(Agent::Codex, "account pick has no home"))?;
-    let (copy, expiry) = read_login(&home.join("auth.json"))
-        .and_then(|login| codex_copy(&login))
-        .map_err(|cause| (NO_ACCOUNT, cause.into()))?;
+        .ok_or("account pick has no home")?;
+    let (copy, expiry) = read_login(&home.join(LOGIN_FILE)).and_then(|login| codex_copy(&login))?;
     let (dir_env, dir) = CODEX_DIR;
     let login = Login::File {
         dir_env,
@@ -232,37 +241,42 @@ fn codex_login(pick: &Value) -> Result<(Login, Option<u64>), Refusal> {
     Ok((login, expiry))
 }
 
-/// The cause of a run with no account left: each tried account and why, and the first reset of
-/// the spent ones.
+/// The cause of a run with no account left: each tried account and why, and, when an account
+/// hit its limit, the first reset.
 pub(super) fn no_account_cause(agent: Agent, tried: &[Tried]) -> String {
     if tried.is_empty() {
         return format!("no {} account is usable", agent.name());
     }
+
     let now = unix_secs();
     let named: Vec<_> = tried
         .iter()
-        .map(|tried| match (tried.why, tried.reset_unix_secs) {
-            (Why::Spent, Some(reset)) => format!(
-                "{} (limit, resets in {})",
-                tried.name,
-                span(reset.saturating_sub(now))
-            ),
-            (Why::Spent, None) => format!("{} (limit)", tried.name),
-            (Why::LoginEndsTooSoon, _) => {
-                format!("{} (login ends before the time limit)", tried.name)
-            }
+        .map(|tried| {
+            let why = match (tried.why, tried.reset_unix_secs) {
+                (Why::Spent, Some(reset)) => {
+                    format!("limit, resets in {}", span(reset.saturating_sub(now)))
+                }
+                (Why::Spent, None) => "limit".to_owned(),
+                (Why::LoginEndsTooSoon, _) => "login ends before the time limit".to_owned(),
+                (Why::LoginUnusable(cause), _) => cause.to_owned(),
+            };
+            format!("{} ({why})", tried.name)
         })
         .collect();
-    let first = tried
+
+    let spent: Vec<_> = tried
         .iter()
         .filter(|tried| tried.why == Why::Spent)
-        .filter_map(|tried| tried.reset_unix_secs)
-        .min()
-        .map_or("reset time unknown".to_owned(), |reset| {
-            format!("first reset in {}", span(reset.saturating_sub(now)))
-        });
+        .collect();
+    let first = spent.iter().filter_map(|tried| tried.reset_unix_secs).min();
+    let reset = match (spent.is_empty(), first) {
+        (true, _) => String::new(),
+        (false, Some(first)) => format!("; first reset in {}", span(first.saturating_sub(now))),
+        (false, None) => "; reset time unknown".to_owned(),
+    };
+
     format!(
-        "every {} account is spent or its login ends too soon: {}; {first}",
+        "no {} account is left: {}{reset}",
         agent.name(),
         named.join(", ")
     )
@@ -446,10 +460,10 @@ fn read_login(path: &Path) -> Result<Value, &'static str> {
 /// accepts, and no other provider's entry or key is in it. An API key login has no token to
 /// refresh.
 pub(super) fn pi_login(owner: &Path, copy: &Path, start: &Start) -> Result<Login, Refusal> {
-    let refuse = |cause: &'static str| -> Refusal { (NO_ACCOUNT, cause.into()) };
+    let refuse = |cause| refusal(NO_ACCOUNT, cause);
     let (dir_env, dir) = PI_DIR;
     let folder: PathBuf = setting(dir_env).unwrap_or_else(|| owner.join(dir));
-    let login = read_login(&folder.join("auth.json")).map_err(refuse)?;
+    let login = read_login(&folder.join(LOGIN_FILE)).map_err(refuse)?;
     let (login_copy, expiry) = pi_copy(
         &login,
         &pi_run_provider(start.command, copy).map_err(refuse)?,

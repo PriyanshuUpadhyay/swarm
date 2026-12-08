@@ -298,6 +298,7 @@ pub mod scratch_git {
 
 pub mod agent_user;
 pub mod ask;
+mod fd;
 mod flow_event;
 pub mod group;
 pub mod keychain;

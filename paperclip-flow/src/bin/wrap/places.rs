@@ -2,7 +2,7 @@
 
 use super::{
     boundary::{SANDBOX_EXEC, Start},
-    commands::Refusal,
+    commands::{Refusal, refusal},
     start_env::{HOME, MISE_DATA_DIR, RUSTUP_HOME, SSH_AUTH_SOCK, XDG_DATA_HOME, setting},
 };
 use paperclip_flow::{needs::NO_BOUNDARY, runfile};
@@ -149,7 +149,7 @@ pub(super) fn owner_and_state(state: &Path) -> Result<(PathBuf, PathBuf), &'stat
 }
 
 pub(super) fn places(start: &Start) -> Result<Places, Refusal> {
-    let refuse = |cause: &'static str| -> Refusal { (NO_BOUNDARY, cause.into()) };
+    let refuse = |cause| refusal(NO_BOUNDARY, cause);
     if !Path::new(SANDBOX_EXEC).is_file() {
         return Err(refuse("sandbox-exec is missing"));
     }

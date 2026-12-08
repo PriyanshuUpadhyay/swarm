@@ -18,6 +18,8 @@ use std::{
 
 mod common;
 
+#[path = "flow/account_switch.rs"]
+mod account_switch;
 #[path = "flow/agent_copy.rs"]
 mod agent_copy;
 #[path = "flow/agent_login.rs"]
