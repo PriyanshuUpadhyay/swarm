@@ -1,9 +1,10 @@
-% Rust code does not start `find` or `grep`; it starts `fd` or `rg`.
+% Do not pass literal `find` or `grep` to `process::Command::new`; use `fd` or `rg`.
 %
 % ~/AGENTS.md, Shell tools: use fd for file search and rg for content search,
-% not find or grep. The rule sees only a literal program name on the line of
-% Command::new, so `sh -c "find ..."` gets past it.
+% not find or grep. The rule sees only a literal program name on the same line
+% as a call whose resolved path ends in `::process::Command::new`.
+% It does not catch `sh -c "find ..."`.
 banned("find").
 banned("grep").
-ref(F, "std::process::Command::new", _, File, Line),
+ref(F, T, _, File, Line), endsWith(T, "::process::Command::new"),
 rust:literal(F, "str", P, File, Line), banned(P)
