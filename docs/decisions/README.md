@@ -5,6 +5,7 @@ reversals supersede, never edit. Add one row, newest first, with each new record
 
 | #    | Title                                                                | Tier | Status     | Date       | Refs                    |
 |------|----------------------------------------------------------------------|------|------------|------------|-------------------------|
+| 0181 | Dev builds use cargo-gc, and semguard checks project rules | 2 | accepted | 2026-12-08 | →0075 →0178 |
 | 0180 | Swarm keeps PTY and tmux as its pane hosts | 2 | accepted | 2026-12-07 | ↑0045 ↑0067 ↑0068 ↑0084 ↑0085 ↑0126 →0131 |
 | 0179 | Retire completed imports and the notice Focus check | 2 | accepted | 2026-12-07 | ↑0106 ↑0107 →0031 →0102 |
 | 0178 | Tests follow the TDD rule, and slow, timed and e2e tests are removed | 2 | accepted | 2026-12-07 | →0134 →0172 |

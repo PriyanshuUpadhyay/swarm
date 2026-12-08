@@ -1,0 +1,4 @@
+% Test code: what cfg(test) compiles, and the integration-test crates.
+% With packs = [] the rust pack's rust_test_code relation is missing, so the rules use this one.
+swarm_test(F) :- rust:test_only(M), within(F, M).
+swarm_test(F) :- symbol(F, _, _), startsWith(F, "test:").

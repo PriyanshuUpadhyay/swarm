@@ -1,0 +1,7 @@
+% No code outside tests names the all-interfaces address `0.0.0.0` or `[::]`.
+%
+% ADR 0075: `swarm serve` binds 127.0.0.1 only; its token and Origin checks
+% assume no other host can reach the port. The rule matches literal text only,
+% so Ipv4Addr::UNSPECIFIED gets past it.
+ref(F, _, _, File, Line), rust:literal(F, "str", S, File, Line),
+matchesRegex(S, "(^|[^0-9])0\.0\.0\.0|\[::\]"), !swarm_test(F)

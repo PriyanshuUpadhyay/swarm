@@ -1,0 +1,4 @@
+# semguard checks swarm's own rules (ADR 0181). The built-in packs stay off: on this repo they
+# report about 1,400 findings, most of them style that no swarm rule asks for.
+[rules]
+packs = []
