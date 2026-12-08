@@ -1,5 +1,5 @@
 """Run: python3 test_reach.py"""
-import json, os, subprocess, sys, tempfile
+import json, os, subprocess, sys, tempfile, time
 from pathlib import Path
 
 SCRIPT = Path(__file__).with_name("reach.py")
@@ -35,7 +35,7 @@ def reach(*args, curl=None, page="", key=""):
     (root / "security").write_text(SECURITY)
     for f in ("curl", "playwriter", "security"):
         (root / f).chmod(0o755)
-    env = {k: v for k, v in os.environ.items() if k not in ("S2_API_KEY", "OPENALEX_API_KEY", "TINYFISH_API_KEY")}
+    env = {k: v for k, v in os.environ.items() if k not in ("S2_API_KEY", "OPENALEX_API_KEY", "TINYFISH_API_KEY", "MONID_API_KEY")}
     env.update({"PATH": f"{root}:/usr/bin:/bin", "FAKE_CURL": json.dumps(curl or {}), "FAKE_KEY": key,
                 "FAKE_PAGE": page, "REACH_LAST30DAYS": str(root / "absent.py")})
     return subprocess.run([sys.executable, "-I", SCRIPT, *args], capture_output=True, text=True, env=env)
@@ -73,6 +73,24 @@ def test_read_uses_tinyfish_when_the_reader_is_blocked():
     assert r.returncode == 0, r.stderr
     assert "The rendered text" in r.stdout
     assert "read_tinyfish ok" in r.stderr
+
+
+def test_search_reddit_keeps_only_monid_posts_inside_the_window():
+    today = time.strftime("%Y-%m-%dT00:00:00Z", time.gmtime())
+    run = {"status": "COMPLETED", "output": {"posts": [
+        {"title": "New post", "url": "https://www.reddit.com/r/a/1", "postedAt": today, "likes": 5},
+        {"title": "Old post", "url": "https://www.reddit.com/r/a/2", "postedAt": "2020-01-01T00:00:00Z"}]}}
+    r = reach("search", "reddit", "claude code", "--days", "7", key="k1",
+              curl={"api.monid.ai/v1/run": [json.dumps(run), 200]})
+    assert r.returncode == 0, r.stderr
+    assert [json.loads(l)["title"] for l in r.stdout.splitlines()] == ["New post"]
+
+
+def test_search_reddit_skips_monid_without_a_key():
+    r = reach("search", "reddit", "claude code", page="Reddit results page")
+    assert r.returncode == 0, r.stderr
+    assert "reddit_monid failed: no MONID_API_KEY" in r.stderr
+    assert "Reddit results page" in r.stdout
 
 
 def test_blocked_when_every_route_fails():

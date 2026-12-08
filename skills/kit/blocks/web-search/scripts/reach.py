@@ -10,8 +10,9 @@ or page text from a page route. Stderr holds one line per route tried, then a `b
 every route failed. Exit 0 on content, 3 when blocked, 2 on a usage error.
 
 Routes only read. The browser route uses the user's signed-in browser through browser_read.py.
-Keys are optional: S2_API_KEY (Semantic Scholar), OPENALEX_API_KEY, and TINYFISH_API_KEY (the
-TinyFish search and read routes, which fail without it). Each is read from the environment, else
+Keys are optional: S2_API_KEY (Semantic Scholar), OPENALEX_API_KEY, TINYFISH_API_KEY (the
+TinyFish search and read routes, which fail without it), and MONID_API_KEY (the free Monid Reddit
+and YouTube search routes, which fail without it). Each is read from the environment, else
 from the macOS Keychain entry `swarm-<name>`, so every pane finds it.
 """
 
@@ -131,6 +132,26 @@ def last30days(source):
     return route
 
 
+def monid(platform, field):
+    # Monid's free tier (provider `sft`): 50 calls an hour, 200 a day, $0 a call. Its search takes
+    # no date input, so the window is applied here; Reddit search itself covers only the last month.
+    def route(query, days):
+        key = api_key("MONID_API_KEY")
+        if not key:
+            raise Fail("no MONID_API_KEY")
+        data = get_json("https://api.monid.ai/v1/run", [f"Authorization: Bearer {key}"],
+                        {"provider": "sft", "endpoint": f"/free/{platform}/search",
+                         "input": {"body": {"query": query, "limit": 10}}}, timeout=150)
+        if data.get("status") != "COMPLETED":
+            raise Fail(f"run {data.get('status')}")
+        since = time.strftime("%Y-%m-%d", time.gmtime(time.time() - days * 86400))
+        return lines({"title": i.get("title"), "url": i.get("url"), "date": i["postedAt"][:10],
+                      "points": i.get("likes"), "comments": i.get("comments")}
+                     for i in data["output"][field] if (i.get("postedAt") or "")[:10] >= since)
+    route.__name__ = f"{platform}_monid"
+    return route
+
+
 def reddit_browser(query, days):
     return browser(f"https://old.reddit.com/search?q={q(query)}&sort=new&t={'month' if days <= 31 else 'year'}")
 
@@ -186,11 +207,11 @@ def web_tinyfish(query, days):
 
 SEARCH = {
     "hn": [hn_algolia],
-    "reddit": [last30days("reddit"), reddit_browser],
+    "reddit": [monid("reddit", "posts"), last30days("reddit"), reddit_browser],
     "x": [last30days("x"), x_browser],
     "lobsters": [lobsters_page, lobsters_browser],
     "github": [github_gh],
-    "youtube": [youtube_ytdlp],
+    "youtube": [youtube_ytdlp, monid("youtube", "videos")],
     "web": [web_exa, web_tinyfish],
 }
 

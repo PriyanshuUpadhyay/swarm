@@ -96,8 +96,10 @@ and pages that block a reader) needs `playwriter` on the PATH, its extension on 
 browser, and a seat that may reach local addresses. The Seat mechanics section names the launch
 flag for a Codex seat, whose sandbox blocks them. Use browser routes for reading only. Do not sign
 in, post, like, follow, or type into a page, because that could change the user's browser or account
-state. Reddit and X use the unmodified `~/.local/share/swarm-vendor/last30days-v3.31.0` first and
-use the browser when it gives nothing.
+state. Reddit uses Monid's free search first, which needs the Keychain entry `swarm-MONID_API_KEY`
+and covers only the last month. Reddit and X then use the unmodified
+`~/.local/share/swarm-vendor/last30days-v3.31.0`, and use the browser when it gives nothing.
+YouTube falls back to Monid's free search when `yt-dlp` fails.
 
 ### Depth gate
 
