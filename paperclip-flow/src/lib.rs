@@ -50,6 +50,8 @@ pub mod cli {
     pub const CHECK_CONFIG: &str = "--check-config";
     /// flow-wrap's read-back of the agent user: one probe start through the sudoers rule.
     pub const CHECK_AGENT_USER: &str = "--check-agent-user";
+    /// flow-wrap's box probe: three checks of what the agent profile blocks, as the agent user.
+    pub const PROBE: &str = "--probe";
     /// flow-wrap's facts about the agent user, which `agent-user.sh check` compares with its own.
     pub const PRINT_AGENT_USER_FACTS: &str = "--print-agent-user-facts";
 

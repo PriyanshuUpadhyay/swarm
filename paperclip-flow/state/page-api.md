@@ -143,13 +143,20 @@ names it). A setup body holds secrets, so serve's error log keeps no request bod
   `needs_action`, `waiting` (an outside step that only time or the owner finishes), `down` or
   `unavailable`; `detail` is one line of read-back with no secret; `action` is `{"step",
   "label"}` or null. The rows, in order: `paperclip`, `company`, `routine`, `proxy`, `limits`,
-  `jobs`, `keys`, `box`, `agent_user`, `accounts`, `slack`, `linear`, `edge`. `box` and `agent_user`
-  wait on Phase 1c and `accounts` on Phase 1b. The step `jobs` has no POST: the page shows
-  `paperclip-flow/scripts/launchd.sh install`.
+  `jobs`, `keys`, `agent_user`, `box`, `accounts`, `slack`, `linear`, `edge`. `accounts` waits on
+  Phase 1b. The steps `jobs` and `agent_user` have no POST: the page shows
+  `paperclip-flow/scripts/launchd.sh install` and `sudo paperclip-flow/scripts/agent-user.sh
+  install`, to run once in Terminal.app from the checkout, because sudo needs a password that the
+  page cannot take. `agent_user` runs `<swarm root>/flow-bin/bin/flow-wrap --state-dir <root>/flow
+  --check-agent-user` at each read, with no sudo from serve ([`agent-user.md`](agent-user.md)):
+  `ok`, `needs_action` "Not set up" for the cause "agent user is not set up", `down` with any other
+  cause, or `waiting` until the binaries are installed. `box` shows the last `box` step of this
+  serve: `waiting` until both addresses are saved and `agent_user` is `ok`, then `needs_action`
+  "Not checked since swarm serve started", `ok`, or `down` with each failed check.
 - `POST /api/flow/setup`: `{"step", …fields}`, one object tagged by `step`, with no unknown
   field. Steps and fields: `paperclip` (`api_url`, `web_url`), `company` (`name`, `clone`,
   `base_branch`), `routine`, `proxy` (`agent_api_url`), `limits` (`tree_task_limit`,
-  `ask_first_deadline_secs`, each a number; a missing one keeps the saved value), `keys`,
+  `ask_first_deadline_secs`, each a number; a missing one keeps the saved value), `keys`, `box`,
   `slack` (`workspace_id`, `channel_ids`, `app_token`), `linear` (`organization_id`,
   `team_id`, `trigger_label_id`, `closed_state_ids`, `canceled_state_ids`, `public_host`,
   `signing_secret`), `edge`, `tunnel` (`setup::POST_STEPS`). `report.notice` is the next step
@@ -166,7 +173,13 @@ names it). A setup body holds secrets, so serve's error log keeps no request bod
   restart flow-receiver. `edge` runs three probes of `https://<public_host>` with no secret:
   `GET /linear` and `POST /api/health` must get 403 or 404 at the edge, and `POST /linear` with
   `Linear-Signature: invalid` the receiver's 401; the result stays in serve's memory. `tunnel`
-  runs `$HOME/.local/bin/expose flow-linear` (Decision 8 A).
+  runs `$HOME/.local/bin/expose flow-linear` (Decision 8 A). `box` runs `flow-wrap --state-dir
+  <root>/flow --probe` (35 s), which starts the agent profile as a run start does, as the agent
+  user, in a scratch run folder, with three checks: `paperclip` (curl to Paperclip's port must not
+  connect), `proxy` (`agent_api_url` `/api/agents/me` must answer 401) and `keychain` (the owner's
+  `~/Library/Keychains` must not list). It prints one line `{"ok", "checks": [{"name", "ok",
+  "seen"}]}` and exits 0 only when all pass; a box that does not start is one failed check
+  `start`. The result stays in serve's memory.
 - `POST /api/flow/push`, body `{"run_id", "approve": bool}`: the run must have an open held-push
   entry and no running answer (409 `push_running`). serve claims the answer file and starts
   `<swarm root>/flow-bin/bin/flow-watchdog --state-dir <root>/flow approve-push|refuse-push

@@ -27,7 +27,7 @@ mod timing;
 #[path = "wrap/tree.rs"]
 mod tree;
 
-use args::{Args, parse, state_of_check_agent_user, usage};
+use args::{Args, Check, parse, state_and_check, usage};
 use commands::{
     EXEC_GATED, FLOW_STOPPED, Gated, StartError, catch_stop_signals, exec_gated, find_member,
     open_gate, spawn_gated, spawn_unless_stopped, stop_and_reap,
@@ -108,8 +108,10 @@ fn main() -> ExitCode {
     }
 
     let args: Vec<_> = args.collect();
-    if let Some(state) = state_of_check_agent_user(&args) {
-        return report_agent_user(&state);
+    match state_and_check(&args) {
+        Some((state, Check::AgentUser)) => return report_agent_user(&state),
+        Some((state, Check::Probe)) => return report_probe(&state),
+        None => (),
     }
 
     let Some(args) = parse(args.into_iter()) else {
@@ -139,6 +141,30 @@ fn report_agent_user(state: &Path) -> ExitCode {
             println!("agent user: {cause}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// `--probe`: one JSON line `{"ok", "checks": [{"name", "ok", "seen"}]}`, and success only when
+/// every check passes. A box that does not start is one failed check named `start`.
+fn report_probe(state: &Path) -> ExitCode {
+    let checks = boundary::box_probe(state).unwrap_or_else(|cause| {
+        vec![boundary::BoxCheck {
+            name: "start",
+            ok: false,
+            seen: cause.into(),
+        }]
+    });
+    let ok = checks.iter().all(|check| check.ok);
+    let checks: Vec<_> = checks
+        .iter()
+        .map(|check| json!({"name": check.name, "ok": check.ok, "seen": check.seen}))
+        .collect();
+
+    println!("{}", json!({"ok": ok, "checks": checks}));
+    if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     }
 }
 

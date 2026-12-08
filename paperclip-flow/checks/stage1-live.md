@@ -39,7 +39,8 @@ a setup dialog is a password field, and its value goes only to Keychain.
    `flow-receiver`, `flow-watchdog` and `flow-proxy`. Then, once, run
    `sudo paperclip-flow/scripts/agent-user.sh install` (admin password once) and
    `paperclip-flow/scripts/agent-user.sh check`: every row must be `ok`, the last one
-   `agent user: ok` ([`state/agent-user.md`](../state/agent-user.md)).
+   `agent user: ok` ([`state/agent-user.md`](../state/agent-user.md)). Step 7
+   reads it back in the panel.
    The `jobs` row must read back `ok`. Also check
    `launchctl print gui/$(id -u)/io.github.priyanshuupadhyay.swarm.flow-receiver`
    and the matching `flow-watchdog` and `flow-proxy` jobs: the stable binary,
@@ -122,8 +123,13 @@ a setup dialog is a password field, and its value goes only to Keychain.
      `http://localhost:39010` and a `http_status:404` fallback, with no
      Paperclip or serve mapping.
 
-7. **Box probe (row `box`) `[waits 1c]`.** The row shows "Waits on Phase 1c"
-   until Phase 1c lands. Do not run this step before then.
+7. **Agent user and box probe (rows `agent_user` and `box`).** After step 3's
+   `agent-user.sh install`, the `agent_user` row must read back `ok`; before
+   it, it shows "Not set up" and "Set up" opens the command to run in
+   Terminal.app. Then choose "Run probe" in the `box` row. It must read back
+   `ok` with `paperclip: could not connect`, `proxy: HTTP 401` and
+   `keychain: denied`. Record the three lines. A `down` row names each failed
+   check; do not go on to step 8 until it passes.
 
 8. **Wakes and filters.** Enable the Linear webhook and add the approved label
    to a pilot issue. Check its delivery in `events.jsonl` (`waking`, then one

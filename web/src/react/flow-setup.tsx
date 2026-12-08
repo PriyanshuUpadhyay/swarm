@@ -10,7 +10,7 @@ import { StatusGlyph, type Status } from "./status";
 
 const ROW_NAMES: Record<string, string> = {
   paperclip: "Paperclip", company: "Company and project", routine: "Agent and routine", proxy: "flow-proxy",
-  limits: "Limits", jobs: "Background jobs", keys: "Paperclip keys", box: "Agent box", agent_user: "Agent user",
+  limits: "Limits", jobs: "Background jobs", keys: "Paperclip keys", agent_user: "Agent user", box: "Agent box",
   accounts: "Accounts", slack: "Slack", linear: "Linear", edge: "Cloudflare edge",
 };
 
@@ -21,7 +21,7 @@ const GLYPH: Record<SetupRow["state"], { status: Status; label: string }> = {
 };
 
 /** Steps that run at once; the others open a dialog with their form or guide. */
-const DIRECT = new Set(["edge", "tunnel"]);
+const DIRECT = new Set(["edge", "tunnel", "box"]);
 /** A step that timed out or lost its connection may still have run on the server. */
 const UNCONFIRMED = "Could not confirm this step. Check the setup rows before you try again.";
 
@@ -102,7 +102,8 @@ export function FlowSetup({ feed, now, notSetUp, busy, setBusy }: {
       {body}
     </section>}
     {dialog?.action && <SetupDialog step={dialog.action.step} label={dialog.action.label} detail={dialog.detail}
-      busy={busy} submit={run} onClose={() => setDialog(null)} />}
+      busy={busy} submit={run} onClose={() => setDialog(null)}
+      onCheck={() => { setDialog(null); void read(new AbortController().signal); }} />}
   </>;
 }
 

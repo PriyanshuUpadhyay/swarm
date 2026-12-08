@@ -34,6 +34,9 @@ use std::{
 };
 
 pub const AGENT_USER: &str = "_flowagent";
+/// The cause of a start or a read-back when the user, the rule or the gate is missing; the setup
+/// panel's `agent_user` row reads it as "not set up".
+pub const MISSING: &str = "agent user is not set up; run agent-user.sh install";
 /// flow-wrap's mode for the agent side: `--as-agent exec|sweep RUN|remove RUN`.
 pub const AS_AGENT: &str = "--as-agent";
 /// The only program that the agent side starts: every process of the agent user is in the box.

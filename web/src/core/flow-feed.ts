@@ -14,7 +14,7 @@ export const STOP_TIMEOUT_MS = 60_000;
 const SETUP_READ_TIMEOUT_MS = 10_000;
 // Make keys signs in to Paperclip twice and may wait out its sign-in rate limit.
 const KEYS_TIMEOUT_MS = 90_000;
-// Three 10 s edge probes, or the tunnel start.
+// Three 10 s edge probes, the tunnel start, or the box probe.
 const PROBE_TIMEOUT_MS = 40_000;
 
 type Update = "read" | "write" | "failure";
@@ -92,7 +92,7 @@ export class FlowFeed {
    * Needs-you answers must not wait for it. The server runs one setup step at a time. */
   async setupStep(body: SetupStep, signal: AbortSignal) {
     const timeout = body.step === "keys" ? KEYS_TIMEOUT_MS
-      : body.step === "edge" || body.step === "tunnel" ? PROBE_TIMEOUT_MS : WRITE_TIMEOUT_MS;
+      : ["edge", "tunnel", "box"].includes(body.step) ? PROBE_TIMEOUT_MS : WRITE_TIMEOUT_MS;
     const next = await this.api.flowSetupStep(body, within(signal, timeout));
     this.refresh();
     return next;

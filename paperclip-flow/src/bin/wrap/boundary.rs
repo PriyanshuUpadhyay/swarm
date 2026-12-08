@@ -42,8 +42,8 @@ mod probe;
 mod push_plan;
 #[path = "run_folder.rs"]
 mod run_folder;
-pub(super) use probe::check_agent_user;
 use probe::probe;
+pub(super) use probe::{BoxCheck, box_probe, check_agent_user};
 pub(super) use push_plan::{Push, push_plan};
 pub(super) use run_folder::RunFolder;
 
@@ -477,4 +477,4 @@ fn sandboxed(profile: &str, params: Vec<OsString>) -> Vec<OsString> {
         .collect()
 }
 
-const AGENT_USER_MISSING: &str = "agent user is not set up; run agent-user.sh install";
+const AGENT_USER_MISSING: &str = agent_user::MISSING;

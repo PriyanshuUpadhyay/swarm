@@ -12,7 +12,8 @@ use std::{os::unix::process::CommandExt, time::Instant};
 
 /// The deadline of a Paperclip answer or write that the page waits for.
 const WRITE: Duration = Duration::from_secs(10);
-/// The edge probes run three 10 s requests; the tunnel start waits as long.
+/// The edge probes run three 10 s requests; the tunnel start waits as long, and the box probe
+/// waits up to 20 s for its box.
 const PROBES: Duration = Duration::from_secs(35);
 const SETUP_READ: Duration = Duration::from_secs(5);
 
@@ -57,6 +58,7 @@ pub(in crate::serve) enum SetupRequest {
         ask_first_deadline_secs: Option<u64>,
     },
     Keys,
+    Box,
 
     Slack {
         workspace_id: String,
@@ -103,6 +105,7 @@ impl SetupRequest {
                 ask_first_deadline_secs,
             }),
             Self::Keys => Step::Keys,
+            Self::Box => Step::Box,
 
             Self::Slack {
                 workspace_id,
@@ -152,7 +155,7 @@ pub(in crate::serve) async fn setup_write(
         })?
         .0
         .step();
-    let limit = if matches!(step, Step::Edge | Step::Tunnel) {
+    let limit = if matches!(step, Step::Edge | Step::Tunnel | Step::Box) {
         PROBES
     } else {
         WRITE

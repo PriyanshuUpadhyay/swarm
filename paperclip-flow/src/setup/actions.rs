@@ -57,6 +57,7 @@ pub enum Step {
     Routine,
     Proxy { agent_api_url: String },
     Limits(LimitsForm),
+    Box,
     Slack(SlackForm),
     Linear(LinearForm),
     Edge,
@@ -100,6 +101,7 @@ pub fn act(
             write_fields(state, map([("agent_api_url", json!(agent_api_url))])).map(|()| None)
         }
         Step::Limits(form) => limits(state, form).map(|()| None),
+        Step::Box => super::agent::probe(state, env, checks, deadline).map(|()| None),
 
         Step::Slack(form) => {
             let slack = json!({"workspace_id": form.workspace_id, "channel_ids": form.channel_ids});

@@ -34,7 +34,10 @@ descriptor, the `admin` group's ID and the install path); `check` compares its o
 - **Each run start proves it.** The profile probe starts through the same path, so a missing
   user, rule or gate refuses the start with kind `no_boundary` and the cause "agent user is not
   set up; run agent-user.sh install", and starts nothing. `flow-wrap --state-dir DIR
-  --check-agent-user` runs the same probe in a scratch run folder and prints `agent user: ok`.
+  --check-agent-user` runs the same probe in a scratch run folder and prints `agent user: ok`;
+  the setup panel's `agent_user` row reads it ([`page-api.md`](page-api.md)). `flow-wrap
+  --state-dir DIR --probe` starts the same way with three checks of what the profile blocks,
+  for the `box` row.
 - **Folder rights by ACL.** The owner cannot give a file to another user, so flow-wrap adds ACL
   entries (`chmod +a`): `search` on the run folder; on `home`, `tmp` and `work` (made empty
   before the clone into it) full rights that the folder's entries inherit, but not `delete` on

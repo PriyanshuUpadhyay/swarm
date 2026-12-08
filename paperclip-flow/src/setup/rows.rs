@@ -1,8 +1,10 @@
 //! The read-back of each setup row.
 
 use super::{
-    Checks, Env, JOBS, LINEAR_SECRET, Row, SLACK_TOKEN, State, TRIGGER_BEARER, client_for,
-    clone_origin, job_target, object, text, write::saved_public_host,
+    Checks, Env, JOBS, LINEAR_SECRET, Row, SLACK_TOKEN, State, TRIGGER_BEARER,
+    agent::{agent_user_row, box_row},
+    client_for, clone_origin, job_target, object, text,
+    write::saved_public_host,
 };
 use crate::{
     keychain,
@@ -75,8 +77,10 @@ pub fn read(state: &Path, env: &Env, checks: &Checks, deadline: Instant) -> Vec<
     rows.push(jobs_row(env, deadline));
     rows.push(keys_row(&facts, env, deadline));
 
-    rows.push(Row::new("box", State::Waiting, "Waits on Phase 1c"));
-    rows.push(Row::new("agent_user", State::Waiting, "Waits on Phase 1c"));
+    let user_row = agent_user_row(state, env, deadline);
+    let user_ok = user_row.state == State::Ok;
+    rows.push(user_row);
+    rows.push(box_row(&facts.config, checks, user_ok));
     rows.push(Row::new("accounts", State::Waiting, "Waits on Phase 1b"));
 
     rows.push(source_row(SLACK, &facts, env, deadline));

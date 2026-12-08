@@ -5,6 +5,7 @@
 //! The actions write with the board key. No row or answer holds a secret.
 
 mod actions;
+mod agent;
 mod clone;
 mod routine;
 mod rows;
@@ -42,20 +43,22 @@ const JOBS: [&str; 3] = ["flow-receiver", "flow-watchdog", "flow-proxy"];
 const RECEIVER_JOB: &str = "flow-receiver";
 
 /// The `step` names of `POST /api/flow/setup`; serve's request tags are the same (a serve test),
-/// and a row offers only these or the `jobs` guide.
-pub const POST_STEPS: [&str; 10] = [
+/// and a row offers only these or a guide step.
+pub const POST_STEPS: [&str; 11] = [
     "paperclip",
     "company",
     "routine",
     "proxy",
     "keys",
     "limits",
+    "box",
     "slack",
     "linear",
     "edge",
     "tunnel",
 ];
-const GUIDE_STEP: &str = "jobs";
+/// The steps with no POST: the page shows a one-time command for the owner to run.
+const GUIDE_STEPS: [&str; 2] = ["jobs", "agent_user"];
 /// Held across one whole action, so two requests cannot both make a company or a routine.
 const SETUP_LOCK: &str = "setup.lock";
 
@@ -134,6 +137,7 @@ impl Env {
 #[derive(Default)]
 pub struct Checks {
     edge: Mutex<Option<EdgeCheck>>,
+    probe: Mutex<Option<ProbeCheck>>,
 }
 
 #[derive(Clone)]
@@ -141,6 +145,13 @@ struct EdgeCheck {
     ok: bool,
     /// The first probe got no answer: the tunnel is down.
     no_answer: bool,
+    lines: Vec<String>,
+}
+
+/// The last `flow-wrap --probe`: whether every check passed, and one line per check to show.
+#[derive(Clone)]
+struct ProbeCheck {
+    ok: bool,
     lines: Vec<String>,
 }
 
@@ -187,7 +198,10 @@ impl Row {
     }
 
     fn act(mut self, step: &'static str, label: &'static str) -> Self {
-        debug_assert!(POST_STEPS.contains(&step) || step == GUIDE_STEP, "{step}");
+        debug_assert!(
+            POST_STEPS.contains(&step) || GUIDE_STEPS.contains(&step),
+            "{step}"
+        );
         self.action = Some((step, label));
         self
     }
@@ -269,6 +283,14 @@ impl Checks {
 
     fn edge(&self) -> Option<EdgeCheck> {
         self.edge.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn save_probe(&self, check: ProbeCheck) {
+        *self.probe.lock().unwrap_or_else(|e| e.into_inner()) = Some(check);
+    }
+
+    fn probe(&self) -> Option<ProbeCheck> {
+        self.probe.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 }
 

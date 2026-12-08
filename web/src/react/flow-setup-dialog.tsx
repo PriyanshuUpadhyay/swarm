@@ -51,6 +51,7 @@ const STEPS: Partial<Record<string, { title: string; text: string; fields: Field
     { name: "public_host", label: "Public host", hint: "flow.example.com" },
     { name: "signing_secret", label: "Signing secret (empty keeps the stored one)", secret: true },
   ] },
+  agent_user: { title: "Set up the agent user", text: "Each boxed agent step runs as the hidden user _flowagent. Run this once in Terminal.app from the swarm checkout: sudo asks for your admin password, which this page cannot take. It makes the user and its one sudoers rule. Then choose Check again.", fields: [] },
   jobs: { title: "Install the background jobs", text: "Run this once from the swarm checkout, after the Paperclip, company and flow-proxy rows pass. It installs the Flow binaries under ~/.swarm/flow-bin and loads flow-receiver, flow-watchdog and flow-proxy.", fields: [] },
 };
 
@@ -61,11 +62,16 @@ function CopyLine({ text, what }: { text: string; what: string }) {
   </div>;
 }
 
+/** Steps with no POST: the dialog shows a command that the owner runs once. */
+const GUIDES = new Set(["jobs", "agent_user"]);
+
 /** The dialog of one setup step: its guide, its fields, and one button. */
-export function SetupDialog({ step, label, detail, busy, submit, onClose }: {
+export function SetupDialog({ step, label, detail, busy, submit, onClose, onCheck }: {
   step: string; label: string; detail: string; busy: boolean;
   submit: (body: SetupStep) => Promise<string | null>;
   onClose: () => void;
+  /** Close and read the rows again, after a step outside swarm. */
+  onCheck: () => void;
 }) {
   const spec = STEPS[step] ?? { title: label, text: detail, fields: [] };
   // Secret values live only in this state, which goes when the dialog closes.
@@ -78,6 +84,7 @@ export function SetupDialog({ step, label, detail, busy, submit, onClose }: {
   let guide: ReactNode = null;
   if (step === "slack") guide = <CopyLine text={SLACK_MANIFEST} what="Slack app manifest" />;
   if (step === "jobs") guide = <CopyLine text="paperclip-flow/scripts/launchd.sh install" what="install command" />;
+  if (step === "agent_user") guide = <CopyLine text="sudo paperclip-flow/scripts/agent-user.sh install" what="setup command" />;
   if (step === "linear") guide = <div className="grid gap-2">
     <CopyLine text={`expose define flow-linear ${host} 39010 no`} what="tunnel command" />
     <CopyLine text={`${host} ^/linear$`} what="expose.paths line" />
@@ -113,8 +120,9 @@ export function SetupDialog({ step, label, detail, busy, submit, onClose }: {
         onChange={(event) => setValues((old) => ({ ...old, [field.name]: event.target.value }))} />
     </Label>)}
     <div className="flex justify-end gap-2">
-      <Button type="button" variant="outline" disabled={busy} onClick={onClose}>{step === "jobs" ? "Close" : "Cancel"}</Button>
-      {step !== "jobs" && <Button type="button" disabled={busy} onClick={() => void save()}>
+      <Button type="button" variant="outline" disabled={busy} onClick={onClose}>{GUIDES.has(step) ? "Close" : "Cancel"}</Button>
+      {step === "agent_user" && <Button type="button" disabled={busy} onClick={onCheck}>Check again</Button>}
+      {!GUIDES.has(step) && <Button type="button" disabled={busy} onClick={() => void save()}>
         {busy ? "Working…" : spec.submit ?? (spec.fields.length ? "Save" : label)}
       </Button>}
     </div>
