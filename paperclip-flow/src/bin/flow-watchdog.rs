@@ -1,5 +1,9 @@
+#[path = "watchdog/homes.rs"]
+mod homes;
+
+use homes::{Kept, sweep_homes};
 use paperclip_flow::{
-    agent_user, ask,
+    ask,
     cli::{
         AGENT_ID, API_URL, APPROVE_PUSH, FREE, KEYCHAIN, LIST, ONCE, PAPERCLIP_AUTH, PUSH_APPROVED,
         PUSH_REFUSED, REFUSE_PUSH, RESOLVE, ROTATE, RUN, STATE_DIR, STOP, TICK_SECS, TURN_ON,
@@ -13,7 +17,6 @@ use paperclip_flow::{
     runfile::{self, LockedRun, Outcome, Settlement, field, unix_secs},
 };
 use std::{
-    collections::HashSet,
     env,
     ffi::OsString,
     fs, io,
@@ -31,8 +34,6 @@ const OWNER_STOP_CLEANUP: &str = "owner stop";
 const UNPROVEN: &str = "group identity not proven; processes may remain";
 const UNREADABLE: &str = "run file unreadable; processes may remain";
 const TICK_DEFAULT_SECS: u64 = 15;
-/// A start lock that another process holds is not waited for.
-const START_TRY: Duration = Duration::from_millis(50);
 /// The ask-first sweep's deadline for all its Paperclip calls.
 const ASK_SWEEP: Duration = Duration::from_secs(5);
 
@@ -309,99 +310,6 @@ fn once(state: &Path, tick_secs: u64, kept: &mut Kept, asks: &mut ask::Memory) -
         eprintln!("{PROGRAM}: ask-first sweep failed ({error})");
     }
     swept
-}
-
-/// Remove `homes/<run_id>` of each run with no active record: it settled, or it was never
-/// recorded. A start of flow-wrap holds the run's start lock while it makes the folder, and then
-/// holds the folder until it has removed it, so a folder whose start lock or folder lock is held
-/// is skipped; the sweep holds the start lock itself while it removes a folder. Any process of
-/// the run's box that is still alive is stopped first. This covers a wrapper that died without
-/// its own cleanup, also before a restart of the Mac. A folder that it cannot remove it tries
-/// once and reports once, and it tries again only after a restart, so a stuck folder adds no
-/// line at each tick; the owner removes it by hand. A folder whose box sudo or the agent side
-/// did not stop is kept and tried at each tick, and reported once, until sudo works again.
-fn sweep_homes(state: &Path, kept: &mut Kept) -> io::Result<()> {
-    let entries = match fs::read_dir(runfile::homes(state)) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        entries => entries?,
-    };
-
-    for entry in entries {
-        let name = entry?.file_name();
-        // A name that is no run ID, such as Finder's `.DS_Store`, is not a run folder.
-        let Some((run_id, home)) = name
-            .to_str()
-            .and_then(|id| Some((id, runfile::home(state, id).ok()?)))
-        else {
-            continue;
-        };
-
-        if kept.given_up.contains(run_id) {
-            continue;
-        }
-        let start = match runfile::start_lock(state, run_id, Instant::now() + START_TRY) {
-            Err(error) if error.kind() == io::ErrorKind::TimedOut => continue,
-            start => start,
-        };
-        if runfile::home_is_held(&home) {
-            continue;
-        }
-
-        let removed = start.and_then(|_start| {
-            let guard = LockedRun::acquire(runfile::path(state, run_id)?)?;
-            if guard.active()?.is_some() {
-                return Ok(());
-            }
-            sweep_folder(run_id, &home)?;
-            agent_user::remove_run_folder(PROGRAM, &home)
-        });
-
-        match removed {
-            Ok(()) => {
-                kept.waiting.remove(run_id);
-            }
-            Err(error) if agent_user::not_taken(&error) => {
-                if kept.waiting.insert(run_id.to_owned()) {
-                    eprintln!(
-                        "{PROGRAM}: the run folder of {run_id} stays: {error}, and its box may \
-                         still hold processes of the agent user; run agent-user.sh check, and a \
-                         later sweep removes the folder once sudo works"
-                    );
-                }
-            }
-            Err(error) => {
-                eprintln!(
-                    "{PROGRAM}: could not remove the run folder of {run_id} ({}); no further try \
-                     until flow-watchdog restarts",
-                    error.kind()
-                );
-                kept.given_up.insert(run_id.to_owned());
-            }
-        }
-    }
-    Ok(())
-}
-
-/// The run folders that sweep_homes keeps: the ones it gave up until a restart, and the ones it
-/// reported once and tries again at each tick.
-#[derive(Default)]
-struct Kept {
-    given_up: HashSet<String>,
-    waiting: HashSet<String>,
-}
-
-/// Stop what is left of a run folder's box before its removal. When sudo or the agent side does
-/// not take the sweep, the owner's own box stop stands in only for a folder that cannot hold a
-/// box of the agent user (agent_user::owner_may_stand_in); the owner cannot see that user's
-/// processes. Else the error keeps the folder and its box marker.
-fn sweep_folder(run_id: &str, home: &Path) -> io::Result<()> {
-    match agent_user::sweep(home) {
-        Err(error) if agent_user::not_taken(&error) && agent_user::owner_may_stand_in(home)? => {
-            eprintln!("{PROGRAM}: {error} for {run_id}; the owner stops its box");
-            group::stop_boxed(home)
-        }
-        swept => swept,
-    }
 }
 
 fn scan(state: &Path) -> io::Result<()> {

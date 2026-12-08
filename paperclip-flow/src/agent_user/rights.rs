@@ -3,7 +3,10 @@
 use super::*;
 
 const CHMOD: &str = "/bin/chmod";
+const LS: &str = "/bin/ls";
 const ACL_LIMIT: Duration = Duration::from_secs(10);
+/// `ls -led` of a run folder: its line and its few ACL entries.
+const LS_OUTPUT: u64 = 16 * 1024;
 
 /// The rights that the agent user gets on a folder or file that the owner makes (Decision 6).
 #[derive(Clone, Copy)]
@@ -52,6 +55,26 @@ pub fn grant(path: &Path, rights: Rights) -> io::Result<()> {
         chmod(&[OsStr::new("+a"), OsStr::new(&entry), path.as_os_str()])?;
     }
     Ok(())
+}
+
+/// Whether `path` lets the agent user pass through it by the ACL entry that `grant` adds for
+/// `Search`, read as `agent-user.sh` reads it; a link is not followed.
+pub(super) fn grants_search(path: &Path) -> io::Result<bool> {
+    let mut command = Command::new(LS);
+    command.arg("-led").arg(path).env_clear();
+    let (status, output) =
+        group::output_until(&mut command, Instant::now() + ACL_LIMIT, LS_OUTPUT)?;
+    if !status.success() {
+        return Err(io::Error::other(format!(
+            "ls could not read the folder's ACL ({status})"
+        )));
+    }
+
+    // Each entry is a line such as ` 0: user:_flowagent allow search`.
+    let entry = format!("user:{AGENT_USER} allow search");
+    Ok(String::from_utf8_lossy(&output)
+        .lines()
+        .any(|line| line.split_once(": ").is_some_and(|(_, rest)| rest == entry)))
 }
 
 fn chmod(args: &[&OsStr]) -> io::Result<()> {

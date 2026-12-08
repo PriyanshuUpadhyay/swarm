@@ -3,13 +3,13 @@
 use crate::paperclip::path_id;
 use std::{
     ffi::{CStr, CString},
-    fs::{self, DirBuilder, File, OpenOptions},
-    io,
+    fs::{DirBuilder, File, OpenOptions},
+    io::{self, Write},
     os::{
         fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd},
         unix::{
             ffi::OsStrExt,
-            fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+            fs::{DirBuilderExt, OpenOptionsExt},
         },
     },
     path::{Path, PathBuf},
@@ -45,49 +45,17 @@ pub fn agent_folders(home: &Path) -> [PathBuf; 3] {
     [home_copy(home), agent_home(home), agent_tmp(home)]
 }
 
-/// Whether an agent folder of the run folder holds an entry of another user than this process's,
-/// such as one that the agent user made. A folder that cannot be read counts as one: the agent
-/// user may have closed it. Nothing is followed through a link.
-pub fn holds_entry_of_others(home: &Path) -> io::Result<bool> {
-    // SAFETY: geteuid has no arguments and changes nothing.
-    let me = unsafe { libc::geteuid() };
-    let mut folders = Vec::from(agent_folders(home));
-
-    while let Some(folder) = folders.pop() {
-        let entries = match fs::read_dir(&folder) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return Ok(true),
-            entries => entries?,
-        };
-        for entry in entries {
-            let entry = entry?;
-            // DirEntry::metadata does not follow a link.
-            let meta = match entry.metadata() {
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                meta => meta?,
-            };
-            if meta.uid() != me {
-                return Ok(true);
-            }
-            if meta.is_dir() {
-                folders.push(entry.path());
-            }
-        }
-    }
-    Ok(false)
-}
-
-/// The run's box marker: an empty file in the run folder, outside every folder that the agent
-/// may change. Only this run's agent profile may read it, so whether a process may read it tells
+/// The run's box marker: a small file in the run folder, outside every folder that the agent
+/// may change, that records who the run's box runs as (agent_user::box_marker_text). Only this run's agent profile may read it, so whether a process may read it tells
 /// the processes of this run's box apart from every other process (group::stop_boxed).
 pub fn box_marker(home: &Path) -> PathBuf {
     home.join("box-marker")
 }
 
-/// Make a new run folder with its box marker and hold it: flow-watchdog does not remove a held
-/// folder, so a wrapper can fill it before it takes a lock or records its run. A folder that
-/// exists already is another start's and is an error.
-pub fn make_home(path: &Path) -> io::Result<File> {
+/// Make a new run folder with its box marker, which holds `marker`, and hold it: flow-watchdog
+/// does not remove a held folder, so a wrapper can fill it before it takes a lock or records its
+/// run. A folder that exists already is another start's and is an error.
+pub fn make_home(path: &Path, marker: &[u8]) -> io::Result<File> {
     if let Some(homes) = path.parent() {
         DirBuilder::new()
             .recursive(true)
@@ -97,7 +65,7 @@ pub fn make_home(path: &Path) -> io::Result<File> {
     DirBuilder::new().mode(0o700).create(path)?;
     let folder = File::open(path)?;
     folder.lock()?;
-    new_file(&box_marker(path))?;
+    new_file(&box_marker(path))?.write_all(marker)?;
     Ok(folder)
 }
 

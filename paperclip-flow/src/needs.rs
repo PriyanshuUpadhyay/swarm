@@ -13,6 +13,9 @@ pub const ENTRY_FILE: &str = "needs-you.json";
 pub const RUN_ID: &str = "run_id";
 pub const PROCESSES_MAY_REMAIN: &str = "processes_may_remain";
 pub const RUN_FILE_UNREADABLE: &str = "run_file_unreadable";
+/// A run folder that flow-watchdog keeps because sudo or the agent side did not take its sweep or
+/// removal; `issue_id` is empty.
+pub const RUN_FOLDER_KEPT: &str = "run_folder_kept";
 pub const TREE_LIMIT: &str = "tree_limit";
 pub const TREE_DEPTH_CAUSE: &str = "task is a child of a child";
 pub const WAKE_UNKNOWN: &str = "wake_unknown";
@@ -90,7 +93,10 @@ impl Entry {
     fn can_link_newer(&self) -> bool {
         let kind = self.kind.as_str();
         self.newer_run_id.is_none()
-            && !matches!(kind, PROCESSES_MAY_REMAIN | RUN_FILE_UNREADABLE | ASK_FIRST)
+            && !matches!(
+                kind,
+                PROCESSES_MAY_REMAIN | RUN_FILE_UNREADABLE | RUN_FOLDER_KEPT | ASK_FIRST
+            )
             && !HELD_PUSH.contains(&kind)
     }
 

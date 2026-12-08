@@ -27,8 +27,9 @@ cannot open the owner's terminal through `/dev/tty`; the agent profile's work fo
 A `PAPERCLIP_WORKSPACE_*` path in the trusted clone names the same place in the copy.
 
 When the command exits 0, flow-wrap stops every process of the box, also one that the agent
-moved to its own session (`setsid`), which left the command's group but not the box. `homes/<run_id>/box-marker` is an empty file that
-flow-wrap makes with the run folder, outside every folder that the agent may change; only this
+moved to its own session (`setsid`), which left the command's group but not the box. `homes/<run_id>/box-marker` is a small file that
+flow-wrap makes with the run folder, outside every folder that the agent may change, and that
+records who the box runs as ([`agent-user.md`](agent-user.md)); only this
 run's agent profile may read it, and that profile may not read the run folder itself. So a
 process is in the box when its sandbox may read the marker but not the run folder, whatever the
 agent did to its home. flow-wrap finds them with `proc_listallpids` and the private

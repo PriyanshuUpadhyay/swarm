@@ -19,11 +19,15 @@ impl RunFolder {
     /// Make a new, empty folder, hold it, and let the agent user pass through it. An existing
     /// folder is another start's: it is not taken, and it is not removed.
     pub(crate) fn make(path: &Path) -> Result<Self, Refusal> {
-        let folder = Self::make_held(path, true)?;
+        let mut folder = Self::make_held(path, true)?;
 
         // The agent user passes through the run folder to its home, tmp and work, and may not
         // change the run folder itself.
-        agent_user::grant(&folder.path, Rights::Search).map_err(grant_refused)?;
+        if let Err(error) = agent_user::grant(&folder.path, Rights::Search) {
+            // No box can have started in it, so the owner removes it alone.
+            folder.agent = false;
+            return Err(grant_refused(error));
+        }
         Ok(folder)
     }
 
@@ -34,7 +38,8 @@ impl RunFolder {
     }
 
     fn make_held(path: &Path, agent: bool) -> Result<Self, Refusal> {
-        let held = runfile::make_home(path).map_err(|error| {
+        let marker = agent_user::box_marker_text(agent);
+        let held = runfile::make_home(path, marker).map_err(|error| {
             let cause = if error.kind() == io::ErrorKind::AlreadyExists {
                 "run folder exists already"
             } else {

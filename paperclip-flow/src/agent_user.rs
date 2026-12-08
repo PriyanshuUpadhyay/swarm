@@ -24,6 +24,7 @@ use std::{
         fd::FromRawFd,
         unix::{
             ffi::{OsStrExt, OsStringExt},
+            fs::OpenOptionsExt,
             process::CommandExt,
         },
     },
@@ -63,6 +64,10 @@ const REMOVE_LIMIT: Duration = Duration::from_secs(600);
 const MAX_OUTPUT: u64 = 1024;
 /// The buffer for one user entry's strings.
 const ENTRY_BUFFER: usize = 16 * 1024;
+/// What a run's box marker records: the user its box runs as. A marker from before Phase 1c is
+/// empty.
+const MARKER_AGENT: &[u8] = b"box-user agent\n";
+const MARKER_OWNER: &[u8] = b"box-user owner\n";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Op {
@@ -219,11 +224,34 @@ fn remove(run: &Path) -> io::Result<()> {
     on_agent_side(RunOp::Remove, run, REMOVE_LIMIT)
 }
 
-/// Remove a run folder in two passes: the agent side empties what the agent user made, which the
-/// owner cannot, and then the owner removes the rest. A failed agent pass is reported, and the
-/// owner pass runs only when the owner may stand in (`owner_may_stand_in`); else the folder and
-/// its box marker stay for a later try.
+/// The box marker's text for a new run folder: whether a box of the agent user may run in it.
+/// With the feature, the agent side runs as the owner.
+pub fn box_marker_text(agent: bool) -> &'static [u8] {
+    if agent && !cfg!(feature = "same-user-agent") {
+        MARKER_AGENT
+    } else {
+        MARKER_OWNER
+    }
+}
+
+/// Remove a run folder: stop what is left of its box, let the agent side empty what the agent
+/// user made, which the owner cannot, and then remove the rest as the owner. When sudo or the
+/// agent side does not take the sweep, the owner stops the box only when it may stand in
+/// (`owner_may_stand_in`); a failed agent pass is reported, and the owner pass then runs only
+/// when the owner may stand in. Else, and when the sweep ran and failed, the folder and its box
+/// marker stay, so that a later sweep can still find the box.
 pub fn remove_run_folder(program: &str, run: &Path) -> io::Result<()> {
+    match sweep(run) {
+        Err(error) if not_taken(&error) && owner_may_stand_in(run)? => {
+            eprintln!(
+                "{program}: {error} for {}; the owner stops its box",
+                run.display()
+            );
+            group::stop_boxed(run)?;
+        }
+        swept => swept?,
+    }
+
     if let Err(error) = remove(run) {
         eprintln!(
             "{program}: the agent side could not empty the run folder {} ({error})",
@@ -237,15 +265,28 @@ pub fn remove_run_folder(program: &str, run: &Path) -> io::Result<()> {
 }
 
 /// Whether the owner may stop the box and remove a run folder alone after the agent side did not
-/// take or finish a step: the folder has no box marker, or its agent folders hold no entry of
-/// another user, as in a folder made before Phase 1c. Else the box may hold processes of the
-/// agent user, which the owner can neither see nor stop, and the box marker must stay so that a
-/// later sweep finds them.
-pub fn owner_may_stand_in(run: &Path) -> io::Result<bool> {
-    match runfile::box_marker(run).symlink_metadata() {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
-        Err(error) => Err(error),
-        Ok(_) => Ok(!runfile::holds_entry_of_others(run)?),
+/// take or finish a step: the folder has no box marker, or its marker records a box of the
+/// owner. A marker with no record is from before Phase 1c only when the folder grants the agent
+/// user nothing. Else the box may hold processes of the agent user, which the owner can neither
+/// see nor stop, also one that wrote no file, and the box marker must stay so that a later sweep
+/// finds them.
+fn owner_may_stand_in(run: &Path) -> io::Result<bool> {
+    let mut text = Vec::new();
+    let marker = File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(runfile::box_marker(run));
+    match marker {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
+        marker => marker?
+            .take(MARKER_AGENT.len() as u64)
+            .read_to_end(&mut text)?,
+    };
+
+    match text.as_slice() {
+        MARKER_OWNER => Ok(true),
+        b"" => Ok(!rights::grants_search(run)?),
+        _ => Ok(false),
     }
 }
 
@@ -281,14 +322,17 @@ fn on_agent_side(op: RunOp, run: &Path, limit: Duration) -> io::Result<()> {
     let (status, _) = group::output_until(&mut command, Instant::now() + limit, MAX_OUTPUT)?;
 
     let name = Op::Run(op).name();
+    let not_taken = |cause: String| Err(io::Error::other(NotTaken(cause)));
     match status.code() {
         Some(0) => Ok(()),
         Some(code) if code == i32::from(AGENT_OP_FAILED) => Err(io::Error::other(format!(
             "the agent side could not {name} the run folder"
         ))),
-        _ => Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            NotTaken(format!("the agent side did not take the {name} ({status})")),
+        Some(code) if code == i32::from(AGENT_REFUSED) => {
+            not_taken(format!("the agent side refused the {name} (exit {code})"))
+        }
+        _ => not_taken(format!(
+            "sudo did not run the agent side for the {name} ({status})"
         )),
     }
 }
@@ -428,5 +472,21 @@ mod tests {
         assert_eq!(checked, Ok(run));
         assert!(with_dot.is_err());
         assert!(inner_dot.is_err());
+    }
+
+    #[test]
+    fn owner_stands_in_only_for_a_box_of_the_owner() {
+        let run = std::env::temp_dir().join(format!("agent-user-stand-in-{}", std::process::id()));
+        fs::create_dir_all(&run).unwrap();
+        let mut answers = vec![owner_may_stand_in(&run).ok()];
+        for text in [MARKER_AGENT, MARKER_OWNER, b""] {
+            fs::write(runfile::box_marker(&run), text).unwrap();
+            answers.push(owner_may_stand_in(&run).ok());
+        }
+        fs::remove_dir_all(&run).unwrap();
+
+        // No marker; a box of the agent user that left no file; a box of the owner; a marker
+        // from before Phase 1c in a folder that grants the agent user nothing.
+        assert_eq!(answers, [Some(true), Some(false), Some(true), Some(true)]);
     }
 }

@@ -180,6 +180,7 @@ An entry is **open** when `handled_unix_secs` and `newer_run_id` are both null. 
 | `processes_may_remain` | wrapper, watchdog | a group stop was not proved or not confirmed |
 | `wrapper_gone` | watchdog | the wrapper died or passed its deadline |
 | `run_file_unreadable` | watchdog | stage-0 Change 13; `run_id` is the file stem |
+| `run_folder_kept` | watchdog | sudo or the agent side did not take the sweep or removal of a run folder 20 ticks in a row; the folder and its box marker stay and are tried once an hour; the cause names sudo or the agent side's exit, and `agent-user.sh check`; `issue_id` is empty ([`agent-user.md`](agent-user.md)) |
 | `source_closed` | receiver | the source item of a working run was closed, canceled, or lost its label |
 | `tree_limit` | wrapper, from stage 2 | a child past `tree_task_limit`, or a child of a child, was refused |
 | `no_boundary` | wrapper | a part of the agent boundary is missing or unsafe; see Agent boundary |
@@ -198,8 +199,9 @@ An entry is **open** when `handled_unix_secs` and `newer_run_id` are both null. 
   same non-empty `issue_id`, another `run_id`, and no link yet. A failure of this write does not stop
   CMD; the wrapper reports it on stderr. An entry added later for an older run gets the link at once
   if a run file shows a later CMD start for the same issue. A newer run never links
-  `processes_may_remain`, `run_file_unreadable`, `ci_change`, `no_remote`, `needs_fork` or
-  `ask_first` entries: a held push or a tool request waits for the owner whatever runs later.
+  `processes_may_remain`, `run_file_unreadable`, `run_folder_kept`, `ci_change`, `no_remote`,
+  `needs_fork` or `ask_first` entries: a held push or a tool request waits for the owner whatever
+  runs later.
 - A writer returns its error to the caller. The receiver does not record a close as done when this
   write failed.
 
