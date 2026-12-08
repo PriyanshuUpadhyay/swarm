@@ -10,7 +10,7 @@ metadata:
   gives: "an item #N with its author and date, closed later with a reason"
   conflicts: ""
   users: "swarm-orchestrator, swarm-voice"
-  source: "council 2026-12-08-agent-todo-list changes 1-7 and owner decisions S2b, S6; docs/decisions/0181-agents-keep-owner-asks-and-to-dos-in-one-file-per-worktree.md; docs/decisions/0177-an-agent-that-waits-on-the-owner-asks-with-the-cli-question-tool.md"
+  source: "council 2026-12-08-agent-todo-list changes 1-7 and owner decisions S2b, S6; docs/decisions/0183-agents-keep-owner-asks-and-to-dos-in-one-file-per-worktree.md; docs/decisions/0177-an-agent-that-waits-on-the-owner-asks-with-the-cli-question-tool.md"
 ---
 
 ## Rules

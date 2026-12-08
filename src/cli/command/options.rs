@@ -172,7 +172,7 @@ pub(crate) enum SettingsPane {
     Focus,
 }
 
-/// `swarm todo`: the worktree's list of owner asks and agent to-dos (ADR 0181).
+/// `swarm todo`: the worktree's list of owner asks and agent to-dos (ADR 0183).
 #[derive(clap::Args)]
 pub(crate) struct TodoArgs {
     /// Act on the list of this worktree, not the current folder's.

@@ -11,7 +11,7 @@ pub fn can_delete(project: &Project, workspace: &Workspace) -> bool {
 
 /// Why the app's Delete must keep this worktree, or None.
 pub fn removal_blocker(path: &str) -> Result<Option<String>> {
-    // ADR 0181: `swarm todo` keeps tmp/ out of git status, so open asks need their own check.
+    // ADR 0183: `swarm todo` keeps tmp/ out of git status, so open asks need their own check.
     if let Some(why) = crate::task::open_asks(std::path::Path::new(path)) {
         return Ok(Some(format!(
             "This worktree cannot be removed, because {why}."

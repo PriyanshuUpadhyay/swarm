@@ -1,4 +1,4 @@
-//! The to-do list of one worktree (ADR 0181): the owner's open asks and the agents' to-dos in
+//! The to-do list of one worktree (ADR 0183): the owner's open asks and the agents' to-dos in
 //! `<root>/tmp/todo.md`. `swarm todo` is the only writer, under `tmp/todo.lock`; the app reads it.
 
 use serde::Serialize;

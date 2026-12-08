@@ -1,4 +1,4 @@
-//! Store tests for the to-do list (ADR 0181).
+//! Store tests for the to-do list (ADR 0183).
 use super::*;
 
 fn fresh(name: &str) -> PathBuf {

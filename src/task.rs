@@ -410,7 +410,7 @@ pub fn drop(
     }
 
     // Open owner asks block every drop, also with `force`: the owner's consent to remove the
-    // worktree does not answer its asks (ADR 0181).
+    // worktree does not answer its asks (ADR 0183).
     if Path::new(&task.path).is_dir()
         && let Some(why) = open_asks(Path::new(&task.path))
     {

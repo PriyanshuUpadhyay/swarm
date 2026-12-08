@@ -9,7 +9,7 @@ informed-by:
   - 'owner, 2026-12-08, S6: "Yes, require a reason; it shows in the panel (recommended)"'
 ---
 
-# 0181. Agents keep owner asks and to-dos in one file per worktree
+# 0183. Agents keep owner asks and to-dos in one file per worktree
 
 ## Context and Problem Statement
 

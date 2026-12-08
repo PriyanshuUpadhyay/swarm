@@ -106,7 +106,7 @@ pub(super) async fn panel_read(
             ),
             Panel::File => changes::file(&query.workspace, path()?),
             Panel::Pr => workspace_panel::pr(&query.workspace),
-            // Read-only: `swarm todo` is the only writer (ADR 0181).
+            // Read-only: `swarm todo` is the only writer (ADR 0183).
             Panel::Todo => swarm::todo::read(Path::new(&query.workspace))
                 .map(|items| json!({ "items": items }))
                 .map_err(lifecycle::Error::Read),

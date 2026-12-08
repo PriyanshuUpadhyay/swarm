@@ -1,5 +1,5 @@
 //! `swarm todo [--in <worktree>] add --for <you|agents> <text> | done <id> <reason> | list [--json]`: the list of
-//! the owner's open asks and the agents' to-dos in `<worktree>/tmp/todo.md` (ADR 0181).
+//! the owner's open asks and the agents' to-dos in `<worktree>/tmp/todo.md` (ADR 0183).
 
 use super::*;
 use swarm::todo::{self, Side};
@@ -39,7 +39,7 @@ fn run(TodoArgs { dir, command }: TodoArgs) -> CliResult {
 }
 
 /// Who the list names: the swarm agent, else `agent` in an agent CLI's shell, else the owner. A
-/// panel line "closed by owner" must not come from an agent outside swarm (ADR 0181).
+/// panel line "closed by owner" must not come from an agent outside swarm (ADR 0183).
 fn author(agent_id: Option<String>, agent_shell: bool) -> String {
     match agent_id.filter(|id| !id.is_empty()) {
         Some(id) => id,
