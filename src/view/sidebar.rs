@@ -13,7 +13,6 @@ use std::{
 mod lists;
 mod rows;
 
-pub(super) const NEEDS_YOU: &str = "needs-you";
 pub(super) const PINNED: &str = "pinned";
 pub(super) const MORE_PROJECTS: &str = "more-projects";
 
@@ -59,11 +58,9 @@ pub fn sections(
         .map(|(_, _, chat)| chat.row_id());
 
     let mut sections = Vec::new();
-    let promoted = if archive {
-        BTreeSet::new()
-    } else {
-        lists::append(&view, tree, &mut sections)
-    };
+    if !archive {
+        lists::append(&view, tree, &mut sections);
+    }
 
     let mut names = BTreeMap::new();
     for project in &tree.projects {
@@ -73,7 +70,7 @@ pub fn sections(
     }
     let mut inactive = Vec::new();
     for project in &tree.projects {
-        let section = view.project(project, &promoted, archive, &names);
+        let section = view.project(project, archive, &names);
         if archive {
             if !section.rows.is_empty() {
                 sections.push(section);
@@ -305,13 +302,7 @@ impl<'a> Projection<'a> {
         }
     }
 
-    fn project(
-        &self,
-        p: &'a Project,
-        promoted: &BTreeSet<&str>,
-        archive: bool,
-        names: &BTreeMap<String, usize>,
-    ) -> Section {
+    fn project(&self, p: &'a Project, archive: bool, names: &BTreeMap<String, usize>) -> Section {
         let collapse_id = p.list_id();
         let mut rows = Vec::new();
         let mut folder = false;
@@ -341,7 +332,7 @@ impl<'a> Projection<'a> {
                 self.now,
             ));
         } else {
-            let all = self.project_chats(p, promoted);
+            let all = self.project_chats(p);
             let active: Vec<_> = all
                 .iter()
                 .copied()
@@ -413,20 +404,15 @@ impl<'a> Projection<'a> {
         }
     }
 
-    /// The project's chats outside "Needs you", "Pinned" and the archive, in start order.
-    fn project_chats(&self, p: &'a Project, promoted: &BTreeSet<&str>) -> Vec<Item<'a>> {
+    /// The project's chats outside "Pinned" and the archive, in start order.
+    fn project_chats(&self, p: &'a Project) -> Vec<Item<'a>> {
         let mut all: Vec<_> = p
             .workspaces
             .iter()
             .filter(|w| {
                 !self.owner.archived.contains(&w.path) && !self.owner.pinned.contains(&w.path)
             })
-            .flat_map(|w| {
-                w.chats
-                    .iter()
-                    .filter(|c| !promoted.contains(c.id.as_str()))
-                    .map(move |chat| (w, chat))
-            })
+            .flat_map(|w| w.chats.iter().map(move |chat| (w, chat)))
             .collect();
 
         sort_chats(&mut all);

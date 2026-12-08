@@ -128,7 +128,9 @@ impl Projection<'_> {
             .find_map(|s| s["branch_of"].as_str())
             .and_then(|parent| w.chats.iter().find(|c| c.contains(parent)));
 
-        let detail = if let Some(question) = prompt(c) {
+        let question = prompt(c);
+        let needs_you = question.is_some();
+        let detail = if let Some(question) = question {
             context.text.remove("question");
             if show_prompt {
                 shorten(&one_line(question), 80)
@@ -172,6 +174,7 @@ impl Projection<'_> {
             pinned: self.owner.pinned.contains(&w.path),
             archived: self.owner.archived.contains(&w.path),
             missing: w.missing,
+            needs_you,
             fields,
             selection: Some(Selection {
                 workspace: w.path.clone(),

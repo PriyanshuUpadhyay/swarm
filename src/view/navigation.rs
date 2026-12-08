@@ -33,6 +33,8 @@ pub struct SidebarRow {
     pub starts_chat_worktree: bool,
     pub dimmed: bool,
     #[serde(skip_serializing_if = "super::is_false")]
+    pub needs_you: bool,
+    #[serde(skip_serializing_if = "super::is_false")]
     pub stands_for_workspace: bool,
     pub fields: Vec<FieldValue>,
     pub selection: Option<Selection>,

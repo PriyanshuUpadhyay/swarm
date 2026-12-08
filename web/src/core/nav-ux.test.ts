@@ -49,14 +49,10 @@ describe("navigation UX", () => {
     const catalog = { ...tree, workspaces: { ...tree.workspaces, [pinned]: { ...folderFacts("/project", "Pinned worktree"), pinned: true } } };
     expect(paletteSources(catalog, snapshot).map((item) => item.path)).toEqual([pinned, workspace]);
   });
-  it("selects and expands a chat's project even when another chat from it is in Needs you", () => {
+  it("selects and expands a folded project when opening one of its chats", () => {
     const app = harness();
     const project = { ...tree.sections[0], expanded: false };
-    app.draft.tree = { ...tree, sections: [
-      { ...project, id: "needs-you", kind: "needs-you", path: null, collapseId: "needs-you",
-        expanded: true, title: "Needs you", rows: [chat("one")] },
-      project,
-    ] };
+    app.draft.tree = { ...tree, sections: [project] };
     app.draft.rows = navRows(app.draft.tree);
     app.draft.workspace = "/other";
     const choose = vi.spyOn(app.navigation, "choose").mockResolvedValue(true);

@@ -38,11 +38,8 @@ export const RowView = memo(function RowView({ row, selected, marked, current, o
               <span className="label">Pinned</span>
               {folded && s.status && <StatusGlyph status={s.status} />}
             </>
-          ) : s.kind === "needs-you" || s.kind === "more-projects" ? (
-            <>
-              <span className="label">{s.title}</span>
-              {s.kind === "needs-you" && <span className="sidebar-count">{s.count}</span>}
-            </>
+          ) : s.kind === "more-projects" ? (
+            <span className="label">{s.title}</span>
           ) : (
             <>
               {archive && <span className="avatar" aria-hidden>{Array.from(s.title)[0]}</span>}
@@ -75,7 +72,7 @@ export const RowView = memo(function RowView({ row, selected, marked, current, o
   }
 
   if (r.kind === "chat" && !archive) {
-    const needsYou = row.section.kind === "needs-you";
+    const needsYou = Boolean(r.needsYou);
     const statusField = r.fields.find((f) => f.field === "status");
     const status = statusField?.status ?? r.status;
     const limited = statusField?.status === "blocked" && statusField.text === "Waiting";
@@ -95,19 +92,25 @@ export const RowView = memo(function RowView({ row, selected, marked, current, o
         style={{ paddingLeft: 9 + (row.level - 2) * 11 }}>
         <div className="tline chat-title">
           <span className="chat-mark">
-            {needsYou || limited ? <span className="needs-dot" aria-hidden /> : status && <StatusGlyph status={status} />}
+            {needsYou ? <StatusGlyph status="blocked" label="Needs you" /> : limited ? <span className="needs-dot" aria-hidden /> : status && <StatusGlyph status={status} />}
           </span>
           <span className="label" title={r.title}>{r.title}</span>
           {r.fields.some((f) => f.field === "unread") && <span className="unread" role="img" aria-label="Unread" data-tip="Unread" />}
           <span className="flex-1" />
-          {r.hasChildren && !needsYou && chev()}
+          {r.hasChildren && chev()}
           {r.childrenSummary && (
             <button className="sidebar-count" type="button" tabIndex={-1} data-action="toggle">{r.childrenSummary}</button>
           )}
         </div>
         <div className="tline chat-sub">
-          {!needsYou && status && <span className="fld">{shownStatus(status)}</span>}
-          {needsYou && r.detail && <span className="label" title={r.detail}>{r.detail}</span>}
+          {needsYou ? (
+            <span className="label" title={r.detail ? `Needs you · ${r.detail}` : "Needs you"}>
+              <span className="text-waiting font-medium">Needs you</span>
+              {r.detail && <> · {r.detail}</>}
+            </span>
+          ) : (
+            status && <span className="fld">{shownStatus(status)}</span>
+          )}
           {other.map((f, i) => <FieldView key={i} f={f} row={r} />)}
           <span className="flex-1" />
           <PrChip pr={facts?.pr} choices={facts?.prChoices} branch={facts?.branch} tabIndex={-1} />

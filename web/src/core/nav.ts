@@ -33,6 +33,7 @@ export type SidebarRow = {
   // A hub's main: the composer starts a project's new chat here, in its own worktree (ADR 0146).
   startsChatWorktree: boolean;
   dimmed: boolean;
+  needsYou?: boolean;
   standsForWorkspace?: boolean;
   fields: Field[];
   // Null on a "more" or archived row (Option<Selection> in src/view/sidebar.rs).
@@ -41,7 +42,7 @@ export type SidebarRow = {
 
 export type Section = {
   id: string;
-  kind: "needs-you" | "pinned" | "project" | "more-projects";
+  kind: "pinned" | "project" | "more-projects";
   path: string | null;
   /** A plain folder project: it has no header, and its one workspace row stands for it. */
   folder: boolean;
@@ -207,9 +208,9 @@ export function navRows(tree: TreeView | null, folds: ReadonlyMap<string, boolea
   const out: NavRow[] = [];
   for (const section of tree.sections) {
     if (section.parentId && folds.get(section.parentId) === false) continue;
-    const expanded = archive || section.folder || section.kind === "needs-you" || (folds.get(section.collapseId) ?? section.expanded);
+    const expanded = archive || section.folder || (folds.get(section.collapseId) ?? section.expanded);
     const level = section.parentId ? 2 : 1;
-    if (!section.folder) out.push({ id: section.id, kind: section.kind, level, expanded: archive || section.kind === "needs-you" ? null : expanded, parentId: section.parentId ?? null, section, row: null });
+    if (!section.folder) out.push({ id: section.id, kind: section.kind, level, expanded: archive ? null : expanded, parentId: section.parentId ?? null, section, row: null });
     if (!expanded) continue;
     // Rows under a folded row are skipped until the depth comes back up.
     let hideBelow = Infinity;
@@ -228,7 +229,7 @@ export function navRows(tree: TreeView | null, folds: ReadonlyMap<string, boolea
 
 export function workspaceSection(sections: readonly Section[], workspace: string, project: string | undefined): Section | undefined {
   return sections.find((s) => s.path === project) ?? sections.find((s) =>
-    s.kind !== "needs-you" && s.rows.some((r) => r.selection?.workspace === workspace));
+    s.rows.some((r) => r.selection?.workspace === workspace));
 }
 
 /** The visible chat row, else its workspace row or the header of its folded section. */

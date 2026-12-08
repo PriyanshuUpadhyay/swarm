@@ -189,12 +189,6 @@ components:
     padding: 6px
   sidebar-row-selected:
     backgroundColor: "{colors.dark.selected}"
-  needs-count-badge:
-    backgroundColor: "{colors.dark.selected}"
-    textColor: "{colors.dark.muted}"
-    typography: "{typography.badge}"
-    rounded: "{rounded.full}"
-    height: 16px
   child-badge:
     textColor: "{colors.dark.muted}"
     typography: "{typography.badge}"

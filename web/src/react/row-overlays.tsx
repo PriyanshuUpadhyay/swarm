@@ -32,7 +32,7 @@ export function RowMenu({ app, listRef }: { app: App; listRef: RefObject<HTMLDiv
         return;
       }
       const target = rowOf(app, e.target as Element);
-      if (!target || (e.target as Element).closest("a") || ["more", "needs-you", "child", "archived"].includes(target.kind)) {
+      if (!target || (e.target as Element).closest("a") || ["more", "child", "archived"].includes(target.kind)) {
         // Off a row: no menu at all, not an empty one.
         e.preventDefault();
         e.stopPropagation();

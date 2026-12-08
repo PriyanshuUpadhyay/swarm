@@ -52,7 +52,7 @@ fn continued_tab_key_survives_session_change() {
 }
 
 #[test]
-fn sidebar_prioritizes_real_prompts_and_counts_every_hidden_project_chat() {
+fn sidebar_keeps_waiting_chats_in_place_and_counts_every_hidden_project_chat() {
     let now = 700_000;
     let prompt = waiting_agent("Approve this change?");
     let mut sessions: Vec<_> = (1..=6)
@@ -85,27 +85,19 @@ fn sidebar_prioritizes_real_prompts_and_counts_every_hidden_project_chat() {
 
     assert_eq!(
         display.iter().map(|s| s.kind).collect::<Vec<_>>(),
-        ["needs-you", "project", "more-projects"]
+        ["project", "more-projects"]
     );
-    assert_eq!(
-        display[0]
-            .rows
-            .iter()
-            .map(|r| r.id.as_str())
-            .collect::<Vec<_>>(),
-        ["chat:asks"]
-    );
-    let project = &display[1].rows;
-    assert!(project.iter().any(|r| r.id == "chat:quiet-wait"));
-    assert!(
-        !project
-            .iter()
-            .any(|r| r.id == "chat:asks" || r.id == "chat:old")
-    );
+    let project = &display[0].rows;
+    let asks = project.iter().find(|r| r.id == "chat:asks").unwrap();
+    let quiet_wait = project.iter().find(|r| r.id == "chat:quiet-wait").unwrap();
+    assert!(asks.needs_you);
+    assert_eq!(asks.detail, "Approve this change?");
+    assert!(!quiet_wait.needs_you);
+    assert!(!project.iter().any(|r| r.id == "chat:old"));
     assert_eq!(project.last().unwrap().title, "… 2 more");
 
     state.expanded_lists.insert("project:/repo".into());
-    assert!(show(&state)[1].rows.iter().any(|r| r.id == "chat:old"));
+    assert!(show(&state)[0].rows.iter().any(|r| r.id == "chat:old"));
 }
 
 #[test]
@@ -124,12 +116,15 @@ fn needs_you_sends_one_cut_question_and_keeps_the_full_prompt() {
     let state = ViewState::default();
     let fields = BTreeMap::new();
     let display = tree::sections(&tree, &owner, &state, false, 100, &fields);
+    assert_eq!(display[0].kind, "project");
     let row = &display[0].rows[0];
+    assert!(row.needs_you);
     assert!(row.detail.starts_with("Keep all of this?") && row.detail.ends_with('…'));
     assert!(row.detail.chars().count() <= 80);
     assert!(!row.fields.iter().any(|f| f.field == "question"));
 
     let catalog = tree::chat_catalog(&tree, &owner, &state, 100, &fields);
+    assert!(catalog[0].needs_you);
     assert!(catalog[0].detail.is_empty());
     assert!(!catalog[0].fields.iter().any(|f| f.field == "question"));
     assert_eq!(
@@ -139,22 +134,17 @@ fn needs_you_sends_one_cut_question_and_keeps_the_full_prompt() {
 }
 
 #[test]
-fn needs_you_can_return_to_the_saved_five_chat_cut() {
+fn a_list_can_return_to_the_saved_five_chat_cut_and_needs_you_list_is_gone() {
     use swarm::view::tree;
-    let waiting = waiting_agent("Approve?");
-    let mut agents = serde_json::Map::new();
     let sessions = (0..6)
-        .map(|i| {
-            let id = format!("waiting-{i}");
-            agents.insert(id.clone(), json!([waiting]));
-            session(&id, "/repo/wt/main", i)
-        })
+        .map(|i| session(&format!("chat-{i}"), "/repo/wt/main", i))
         .collect();
 
     let mut owner = owner();
-    let tree = tree::build(&snapshot(sessions, json!(agents)), &owner);
+    owner.pinned.insert("/repo/wt/main".into());
+    let tree = tree::build(&snapshot(sessions, json!({})), &owner);
     let mut state = ViewState::default();
-    state.expanded_lists.insert("needs-you".into());
+    state.expanded_lists.insert("pinned".into());
     let expanded = tree::sections(&tree, &owner, &state, false, 100, &BTreeMap::new());
     assert!(
         expanded[0]
@@ -163,12 +153,17 @@ fn needs_you_can_return_to_the_saved_five_chat_cut() {
             .is_some_and(|r| r.kind == "more" && r.expanded)
     );
 
-    let op = serde_json::from_value(json!({"op":"expand_list","id":"needs-you","expanded":false}))
-        .unwrap();
+    let op =
+        serde_json::from_value(json!({"op":"expand_list","id":"pinned","expanded":false})).unwrap();
     choices::apply(&mut owner, &mut state, &tree, op, 100).unwrap();
-    assert!(!state.expanded_lists.contains("needs-you"));
+    assert!(!state.expanded_lists.contains("pinned"));
     let cut = tree::sections(&tree, &owner, &state, false, 100, &BTreeMap::new());
     assert_eq!(cut[0].rows.last().unwrap().title, "… 1 more");
+
+    let retired =
+        serde_json::from_value(json!({"op":"expand_list","id":"needs-you","expanded":true}))
+            .unwrap();
+    assert!(choices::apply(&mut owner, &mut state, &tree, retired, 100).is_err());
 }
 
 #[test]
@@ -208,11 +203,8 @@ fn the_first_shown_chat_stands_for_its_workspace_without_a_workspace_row() {
             .collect::<Vec<_>>()
     };
     let cut = show(&state);
-    let expected = [
-        "chat:feature-waiting",
-        "chat:main-first",
-        "chat:flat-recent",
-    ];
+    assert!(cut.iter().any(|r| r.kind == "workspace" && r.id == main));
+    let expected = ["chat:feature-waiting", "chat:flat-recent"];
     assert_eq!(stands(&cut), expected);
     assert!(!cut.iter().any(|r| r.id == "chat:feature-old"));
 

@@ -1,5 +1,5 @@
 use super::super::{
-    sidebar::{MORE_PROJECTS, NEEDS_YOU, PINNED},
+    sidebar::{MORE_PROJECTS, PINNED},
     tree::Tree,
 };
 use super::{OwnerChoices, ViewState, state::object, tabs::apply_tab};
@@ -142,7 +142,7 @@ pub fn apply(
         }
 
         ChoiceOp::ExpandList { id, expanded } => {
-            if !matches!(id.as_str(), NEEDS_YOU | PINNED)
+            if id != PINNED
                 && !id
                     .strip_prefix("project:")
                     .is_some_and(|path| tree.projects.iter().any(|p| p.path == path))
