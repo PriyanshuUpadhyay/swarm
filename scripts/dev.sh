@@ -55,7 +55,7 @@ run() {
 }
 
 # cargo-gc removes what no recent build of target/ uses, so target/ stops growing with each commit
-# (ADR 0181). It is optional; without it the steps run plain cargo. test-flow keeps plain cargo.
+# (ADR 0181). Without it the steps run plain cargo. Formatting always runs plain cargo.
 if command -v cargo-gc >/dev/null; then cargo_cmd='cargo gc'; else cargo_cmd=cargo; fi
 cargo_gc_install='cargo install cargo-gc --locked'
 semguard_install='the release binary from https://github.com/leostera/semguard/releases (cargo install semguard needs rustc 1.98)'
@@ -73,13 +73,13 @@ step() {
         test-serve) run "$1" $cargo_cmd test --features serve -- --include-ignored ;;
         test-flow) run "$1" sh -c '
             cargo fmt --manifest-path paperclip-flow/Cargo.toml --check &&
-            cargo clippy --manifest-path paperclip-flow/Cargo.toml --all-targets -- -D warnings &&
-            cargo test --manifest-path paperclip-flow/Cargo.toml
-        ' ;;
+            "$@" clippy --manifest-path paperclip-flow/Cargo.toml --all-targets -- -D warnings &&
+            "$@" test --manifest-path paperclip-flow/Cargo.toml
+        ' sh $cargo_cmd ;;
 
         kit) run "$1" sh scripts/kit-checks.sh ;;
+
         semguard)
-            # ADR 0181.
             if command -v semguard >/dev/null; then
                 run "$1" sh -c '
                     status=0
