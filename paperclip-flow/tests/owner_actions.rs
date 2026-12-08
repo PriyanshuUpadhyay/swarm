@@ -95,6 +95,7 @@ fn fake_env(dir: &Path, keychain: Option<PathBuf>) -> Env {
         curl: "/usr/bin/false".into(),
         expose: "/usr/bin/false".into(),
         flow_bin: dir.join("flow-bin/bin"),
+        swarm: "/usr/bin/false".into(),
     }
 }
 
@@ -283,10 +284,15 @@ fn ask_first_requests_on_unreadable_issues_stop_filling_the_pass_and_are_read_ag
 
 /// A settled stopped run of `OLD` with its open entry.
 fn stopped_run(state: &Path) {
+    settled_run(state, "stopped", "stopped");
+}
+
+/// A settled run of `OLD` with its open entry of `kind`.
+fn settled_run(state: &Path, outcome: &str, kind: &str) {
     fs::create_dir_all(state.join("runs")).unwrap();
-    let record = json!({"run_id": "r1", "issue_id": OLD, "settled": {"outcome": "stopped"}});
+    let record = json!({"run_id": "r1", "issue_id": OLD, "settled": {"outcome": outcome}});
     fs::write(state.join("runs/r1.json.settled"), record.to_string()).unwrap();
-    let mut entry = Entry::new(OLD, "r1", "stopped", "owner stop", 1);
+    let mut entry = Entry::new(OLD, "r1", kind, "owner stop", 1);
     entry.issue_key = Some("ENG-7".into());
     needs::upsert(state, entry).unwrap();
 }
@@ -329,7 +335,21 @@ fn start_again_cancels_first_and_makes_one_new_task() {
     let restarted = restart::start_again(dir.path(), "r1", deadline()).unwrap();
     assert_eq!(restarted.new_issue_key, "ENG-8");
     assert!(!restarted.comment_failed);
+    start_again_steps(&calls, dir.path());
 
+    // A run that every account's usage limit parked starts the task again, fresh: its home is
+    // gone, as for every settled run.
+    let dir = TempDir::new();
+    settled_run(dir.path(), "blocked", needs::NO_ACCOUNT);
+    let (url, calls) = restart_paperclip((201, json!({"id": "issue-new", "identifier": "ENG-8"})));
+    configured(dir.path(), &url);
+    let restarted = restart::start_again(dir.path(), "r1", deadline()).unwrap();
+    assert_eq!(restarted.new_issue_key, "ENG-8");
+    start_again_steps(&calls, dir.path());
+}
+
+/// Start again's Paperclip calls, cancel first, and its handled entry.
+fn start_again_steps(calls: &Calls, state: &Path) {
     let calls = calls.lock().unwrap();
     let steps: Vec<_> = calls
         .iter()
@@ -353,7 +373,7 @@ fn start_again_cancels_first_and_makes_one_new_task() {
         (&json!("lead-A"), &json!("agent-A"))
     );
 
-    let entry = &needs::list(dir.path()).unwrap()[0];
+    let entry = &needs::list(state).unwrap()[0];
     assert_eq!(entry["restarted_issue_key"], "ENG-8");
     assert!(entry["handled_unix_secs"].is_u64());
 }

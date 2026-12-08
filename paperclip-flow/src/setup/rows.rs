@@ -2,6 +2,7 @@
 
 use super::{
     Checks, Env, JOBS, LINEAR_SECRET, Row, SLACK_TOKEN, State, TRIGGER_BEARER,
+    accounts::accounts_row,
     agent::{agent_user_row, box_row},
     client_for, clone_origin, job_target, object, text,
     write::saved_public_host,
@@ -68,8 +69,9 @@ pub fn read(state: &Path, env: &Env, checks: &Checks, deadline: Instant) -> Vec<
 
     rows.push(paperclip_row(&facts));
     rows.push(company_row(state, &facts, paperclip, deadline));
+    let mut kinds = None;
     rows.push(match &receiver {
-        Ok(_) => routine_row(state, &facts, env, paperclip, deadline),
+        Ok(_) => routine_row(state, &facts, env, (paperclip, deadline), &mut kinds),
         Err(_) => unreadable("routine", "receiver.json"),
     });
     rows.push(proxy_row(&facts, deadline));
@@ -81,7 +83,7 @@ pub fn read(state: &Path, env: &Env, checks: &Checks, deadline: Instant) -> Vec<
     let user_ok = user_row.state == State::Ok;
     rows.push(user_row);
     rows.push(box_row(&facts.config, checks, user_ok));
-    rows.push(Row::new("accounts", State::Waiting, "Waits on Phase 1b"));
+    rows.push(accounts_row(env, kinds.as_deref(), deadline));
 
     rows.push(source_row(SLACK, &facts, env, deadline));
     rows.push(source_row(LINEAR, &facts, env, deadline));
@@ -206,12 +208,14 @@ fn company_row(state: &Path, facts: &Facts, paperclip: Instant, deadline: Instan
     )
 }
 
+/// The routine's row. `kinds` gets the `--agent` values of the routine's agent once its
+/// flow-wrap command is read.
 fn routine_row(
     state: &Path,
     facts: &Facts,
     env: &Env,
-    paperclip: Instant,
-    deadline: Instant,
+    (paperclip, deadline): (Instant, Instant),
+    kinds: &mut Option<Vec<String>>,
 ) -> Row {
     let row = |state, detail: &str| Row::new("routine", state, detail);
     let redo = |detail: String| {
@@ -285,6 +289,14 @@ fn routine_row(
     }) {
         return wrong("agent --state-dir");
     }
+    let args = args.into_iter().flatten().filter_map(Value::as_str);
+    let after_agent = args.clone().skip(1);
+    *kinds = Some(
+        args.zip(after_agent)
+            .filter(|(flag, _)| *flag == crate::cli::AGENT)
+            .map(|(_, kind)| kind.to_owned())
+            .collect(),
+    );
 
     match keychain::exists(TRIGGER_BEARER, env.keychain.as_deref(), deadline) {
         Ok(true) => row(

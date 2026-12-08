@@ -34,8 +34,10 @@ pub const HELD_PUSH: [&str; 3] = [CI_CHANGE, NO_REMOTE, NEEDS_FORK];
 /// A Paperclip tool call that waits for the owner's approval; `run_id` is `ask:<request id>`.
 pub const ASK_FIRST: &str = "ask_first";
 pub const ASK_PREFIX: &str = "ask:";
-/// The kinds of a settled run that "Start again" offers (Decision 5 A).
-pub const RESTARTABLE: [&str; 3] = ["stopped", "wrapper_gone", "failed"];
+/// The kinds of a settled run that "Start again" offers (Decision 5 A), and `no_account`: such a
+/// run's home is gone, as every settled run's is, so the task starts again fresh (owner decision
+/// m25, Phase 1b).
+pub const RESTARTABLE: [&str; 4] = ["stopped", "wrapper_gone", "failed", NO_ACCOUNT];
 pub const RESTARTED_ISSUE_ID: &str = "restarted_issue_id";
 pub const RESTARTED_ISSUE_KEY: &str = "restarted_issue_key";
 

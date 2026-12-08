@@ -6,8 +6,9 @@ is in [`push.md`](push.md).
 
 ## Start again
 
-"Start again" is offered on an open `stopped`, `wrapper_gone` or `failed` entry of a settled run
-(Decision 5 A), never on `cost_limit` (H-14). It is library code (`restart::start_again`) that
+"Start again" is offered on an open `stopped`, `wrapper_gone`, `failed` or `no_account` entry of
+a settled run (Decision 5 A; owner decision m25 for `no_account`, whose run home is gone, so the
+task starts fresh), never on `cost_limit` (H-14). It is library code (`restart::start_again`) that
 serve calls, with the board key (no key in `local_trusted`) and one 10 s deadline, cancel first
 (`phase0/step3-restart.md`, "API call sequence that works"):
 

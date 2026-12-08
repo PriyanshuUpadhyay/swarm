@@ -29,6 +29,7 @@ fn the_agent_user_and_box_rows_run_only_flow_wraps_read_backs() {
         curl: "/usr/bin/false".into(),
         expose: "/usr/bin/false".into(),
         flow_bin: dir.path().join("flow-bin/bin"),
+        swarm: "/usr/bin/false".into(),
     };
 
     fs::create_dir_all(&env.flow_bin).unwrap();

@@ -78,7 +78,7 @@ The page asks again every 5 s while it is open.
   "Mark as handled".
 - A held-push entry (`needs::HELD_PUSH`: `ci_change`, `no_remote`, `needs_fork`) has
   `held_push: true`, and an entry that Start again may answer (`needs::RESTARTABLE`: `stopped`,
-  `wrapper_gone`, `failed`) has `restartable: true`; the page offers its buttons from these
+  `wrapper_gone`, `failed`, `no_account`) has `restartable: true`; the page offers its buttons from these
   flags, so the kinds have one list. An open held-push entry has `push: {"state",
   "at_unix_secs", "error"}` while its answer file exists ([`push.md`](push.md), Push answer).
   An `ask_first` entry has `deadline_unix_secs`, when flow-watchdog declines it (null without a
@@ -143,8 +143,13 @@ names it). A setup body holds secrets, so serve's error log keeps no request bod
   `needs_action`, `waiting` (an outside step that only time or the owner finishes), `down` or
   `unavailable`; `detail` is one line of read-back with no secret; `action` is `{"step",
   "label"}` or null. The rows, in order: `paperclip`, `company`, `routine`, `proxy`, `limits`,
-  `jobs`, `keys`, `agent_user`, `box`, `accounts`, `slack`, `linear`, `edge`. `accounts` waits on
-  Phase 1b. The steps `jobs` and `agent_user` have no POST: the page shows
+  `jobs`, `keys`, `agent_user`, `box`, `accounts`, `slack`, `linear`, `edge`. `accounts` runs
+  serve's own `swarm accounts --provider claude|codex --json` at each read and shows names only:
+  for each, how many accounts are signed in and which are usable now (signed in, with usage left
+  or unknown). It is `ok` when each `--agent` of the routine's flow-wrap command (`claude` or
+  `codex`) has a usable account, `needs_action` with the command `swarm accounts login --provider
+  <agent> --name NAME --revision <revision> --json` when one has none, `unavailable` when the list
+  of an agent in use cannot be read, and `waiting` until the routine row reads the agent. The steps `jobs` and `agent_user` have no POST: the page shows
   `paperclip-flow/scripts/launchd.sh install` and `sudo paperclip-flow/scripts/agent-user.sh
   install`, to run once in Terminal.app from the checkout, because sudo needs a password that the
   page cannot take. `agent_user` runs `<swarm root>/flow-bin/bin/flow-wrap --state-dir <root>/flow

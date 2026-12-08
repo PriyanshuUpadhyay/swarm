@@ -179,14 +179,19 @@ pub(in crate::serve) async fn setup_write(
 
 /// The setup programs. A unit test reads and writes only a keychain file in its own state
 /// folder, never the owner's login keychain; each `keychain` call refuses a file that is missing.
+/// The `accounts` row reads this swarm's own account list; a unit test reads none.
 fn setup_env(state: &Path) -> Env {
     #[cfg(test)]
     return Env {
         keychain: Some(state.join("test.keychain-db")),
+        swarm: "/usr/bin/false".into(),
         ..Env::for_state(state)
     };
     #[cfg(not(test))]
-    Env::for_state(state)
+    Env {
+        swarm: std::env::current_exe().unwrap_or_else(|_| "swarm".into()),
+        ..Env::for_state(state)
+    }
 }
 
 fn setup_error(failure: SetupError) -> ControlError {

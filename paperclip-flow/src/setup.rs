@@ -4,6 +4,7 @@
 //! The rows read Paperclip with the read key, or no key in `local_trusted`, never the board key.
 //! The actions write with the board key. No row or answer holds a secret.
 
+mod accounts;
 mod actions;
 mod agent;
 mod clone;
@@ -113,6 +114,8 @@ pub struct Env {
     pub expose: PathBuf,
     /// The folder of the installed Flow binaries, `<swarm root>/flow-bin/bin`.
     pub flow_bin: PathBuf,
+    /// `swarm`, whose account list the `accounts` row reads.
+    pub swarm: PathBuf,
 }
 
 impl Env {
@@ -128,6 +131,7 @@ impl Env {
             curl: "/usr/bin/curl".into(),
             expose: home.join(".local/bin/expose"),
             flow_bin: root.join("flow-bin/bin"),
+            swarm: "swarm".into(),
         }
     }
 }

@@ -7,6 +7,17 @@ enable automation writes to Slack, Linear or GitHub. Only the owner makes
 the pilot fixture changes below. Do not run a real agent CLI until Phase 1b
 and 1c have landed.
 
+When the agent's command is a real CLI, it has the shape that the account
+switch reads ([`state/account-switch.md`](../state/account-switch.md)):
+`--agent claude` with `claude -p <prompt> --output-format stream-json
+--verbose ...`, and `--agent codex` with `codex exec --json
+--dangerously-bypass-approvals-and-sandbox ... <prompt>`, the prompt last.
+Without these, a usage limit settles the run `blocked` with no switch. The
+`swarm` on Paperclip's `PATH` must know `swarm accounts pick --skip`; an
+older one fails the pick, and the run parks as `no_account`. Before the first
+real CLI run, the `accounts` row must read back `ok`: each `--agent` of the
+routine's command has a usable account. Record the row's line (names only).
+
 Each setup step is a row of the Setup panel at the top of the Flow page
 (`state/page-api.md`, "Setup, push, ask-first and Start again routes"). The
 panel writes `config.json` and `receiver.json` and puts each secret in
