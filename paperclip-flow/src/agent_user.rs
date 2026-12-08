@@ -61,7 +61,8 @@ const INSTALLED_WRAP: &str = ".swarm/flow-bin/bin/flow-wrap";
 const SUDO: &str = "/usr/bin/sudo";
 /// The `admin` group, whose members may become root.
 const ADMIN_GID: u32 = 80;
-/// sudo, the agent side and chmod write nothing to stdout.
+/// sudo, the agent side and chmod write nothing to stdout; sudo -n and the agent side write one
+/// line to stderr when they fail.
 const MAX_OUTPUT: u64 = 1024;
 /// The buffer for one user entry's strings.
 const ENTRY_BUFFER: usize = 16 * 1024;
@@ -248,7 +249,8 @@ pub fn agent_side(args: Vec<OsString>) -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             let name = Op::Run(op).name();
-            eprintln!("flow-wrap: agent side: {name} failed ({})", error.kind());
+            // The OS error tells EACCES from EPERM, which the kind does not.
+            eprintln!("flow-wrap: agent side: {name} failed ({error})");
             ExitCode::from(AGENT_OP_FAILED)
         }
     }

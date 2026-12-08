@@ -229,8 +229,10 @@ fn remove_folder(dir: RawFd, name: &CStr) -> io::Result<()> {
 
 /// Clear the file flags and the ACL of one entry and give it owner rights, all without following
 /// a link. An entry of the other user (the owner's or the agent user's, Phase 1c) refuses this
-/// with EPERM and is left as it is: the folder's rights decide whether the unlink after it may
-/// remove it, and a real refusal shows there.
+/// and is left as it is: the folder's rights decide whether the unlink after it may remove it,
+/// and a real refusal shows there. The kernel refuses with EPERM for chmod, but with EACCES for
+/// setattrlist on an ACL that the user may not change (no `writesecurity`), such as the owner's
+/// cloned file that inherited the agent user's ACL entry.
 ///
 /// A file with more than one hard link may share its inode with a name outside this folder, such
 /// as an owner file that the agent linked here, so it is left unchanged and only its name here is
@@ -248,7 +250,11 @@ fn unlock(dir: RawFd, name: &CStr, pass: Pass) -> io::Result<()> {
     }
 
     match unlock_own(dir, name) {
-        Err(error) if error.raw_os_error() == Some(libc::EPERM) && others => Ok(()),
+        Err(error)
+            if others && matches!(error.raw_os_error(), Some(libc::EPERM | libc::EACCES)) =>
+        {
+            Ok(())
+        }
         unlocked => unlocked,
     }
 }

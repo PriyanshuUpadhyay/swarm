@@ -125,7 +125,9 @@ fn on_agent_side(op: RunOp, run: &Path, limit: Duration) -> io::Result<()> {
     let name = Op::Run(op).name();
     let not_taken = |cause: String| Err(io::Error::other(NotTaken(cause)));
     // A step past its limit may have left the box running, so its folder stays for a retry.
-    let (status, _) = match group::output_until(&mut command, Instant::now() + limit, MAX_OUTPUT) {
+    let deadline = Instant::now() + limit;
+    let (status, output) = match group::output_and_errors_until(&mut command, deadline, MAX_OUTPUT)
+    {
         Err(error) if error.kind() == io::ErrorKind::TimedOut => {
             return not_taken(format!(
                 "the agent side did not finish the {name} in {} s",
@@ -135,17 +137,39 @@ fn on_agent_side(op: RunOp, run: &Path, limit: Duration) -> io::Result<()> {
         output => output?,
     };
 
+    let said = last_line(&output);
     match status.code() {
         Some(0) => Ok(()),
         Some(code) if code == i32::from(AGENT_OP_FAILED) => Err(io::Error::other(format!(
-            "the agent side could not {name} the run folder"
+            "the agent side could not {name} the run folder: {said}"
         ))),
-        Some(code) if code == i32::from(AGENT_REFUSED) => {
-            not_taken(format!("the agent side refused the {name} (exit {code})"))
-        }
-        _ => not_taken(format!(
-            "sudo did not run the agent side for the {name} ({status})"
+        Some(code) if code == i32::from(AGENT_REFUSED) => not_taken(format!(
+            "the agent side refused the {name} (exit {code}): {said}"
         )),
+        _ => not_taken(format!(
+            "sudo did not run the agent side for the {name} ({status}): {said}"
+        )),
+    }
+}
+
+/// The most characters of the agent side's last line that an error keeps.
+const MAX_SAID: usize = 200;
+
+/// The last line that sudo or the agent side wrote, for the error text. No secret can be in it:
+/// the step starts with an empty environment and only the run folder's path, sudo -n writes only
+/// its own refusals, and the agent side writes only fixed causes with an OS error. Control
+/// characters are replaced, so the line cannot change the log or terminal that shows it.
+fn last_line(output: &[u8]) -> String {
+    let text = String::from_utf8_lossy(output);
+    let line = text.lines().rev().find(|line| !line.trim().is_empty());
+    match line {
+        Some(line) => line
+            .trim()
+            .chars()
+            .take(MAX_SAID)
+            .map(|char| if char.is_control() { '?' } else { char })
+            .collect(),
+        None => "no error text".to_owned(),
     }
 }
 
@@ -227,6 +251,18 @@ mod tests {
 
         assert_eq!(not_in_homes, Err("the run folder is not in a homes folder"));
         assert_eq!(no_marker, Err("the run folder has no box marker"));
+    }
+
+    #[test]
+    fn error_text_keeps_the_last_line_bounded_and_without_control_characters() {
+        let long = format!("sudo: first\nflow-wrap: {}\x1b[2J\n\n", "x".repeat(300));
+
+        let said = last_line(long.as_bytes());
+
+        assert!(said.starts_with("flow-wrap: xxx"));
+        assert_eq!(said.chars().count(), MAX_SAID);
+        assert_eq!(last_line(b"a\nremove failed (\x07)\n"), "remove failed (?)");
+        assert_eq!(last_line(b""), "no error text");
     }
 
     #[test]
