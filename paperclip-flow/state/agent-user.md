@@ -50,14 +50,19 @@ descriptor, the `admin` group's ID and the install path); `check` compares its o
   and each entry of `~/.pi/agent` but `bin` and `install`, which the agent's pi runs from.
   It records each old mode in `~/.swarm/flow/agent-user-modes` before its first change, also for
   a place that appeared after an earlier install, and `remove` restores only those. Seatbelt
-  still blocks those reads; the modes are a second guard. A fixed place that another user owns,
-  such as a `swarm.db-wal` that a root process made, cannot be closed as the owner: `check`
-  prints a failing row for it, and install names it at the end and exits 1.
+  still blocks those reads; the modes are a second guard. A place that install would close but
+  that another user owns and others may use (a right of "others", or an ACL entry for
+  everyone), such as a world-readable `swarm.db-wal` that a root process made, cannot be closed
+  as the owner: `check` prints a failing row for it, and install names it at the end with
+  `sudo chown <owner> <path>` and exits 1. Such a place that others may not use, such as a root
+  0600 file, passes.
 - **Root changes no owner file.** Every `chmod` and `chmod +a` in the owner home runs as the
   owner, with `chmod -h`. `chmod -h` guards only the last part of a path, so install refuses a
-  link at `~/.swarm`, `~/.swarm/flow`, `~/.pi` or `~/.pi/agent` before it changes anything,
-  refuses a link at a fixed place, and skips a listed entry that is a link; `remove` restores no
-  mode and drops no search entry through a link in any part of the path. The owner may write the
+  link at `~/.swarm`, `~/.swarm/flow`, `~/.pi`, `~/.pi/agent`, a fixed place or the modes file
+  before it changes anything, and skips a listed entry that is a link; `remove` restores no
+  mode and drops no search entry through a link in any part of the path, and prints one line
+  for each such skip. A mode that `remove` cannot restore is named; it goes on with the rest,
+  deletes the rule and the user, keeps the modes file for that place, and exits 1. The owner may write the
   modes file, so `remove` restores a line only when its mode is plain and its path has the form
   of a place that install closes; with the owner's rights, a changed line can change no file of
   another user.
