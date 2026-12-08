@@ -113,9 +113,9 @@ impl Output {
         Ok((self.stdout.attempt()?, stderr))
     }
 
-    /// What the running attempt's output showed, once its box has stopped; None when its stdout
-    /// did not end within READ_WAIT.
-    pub(super) fn seen(&self) -> Option<Seen> {
+    /// What the running attempt's output showed. Call it once the box has stopped: it waits up
+    /// to READ_WAIT for the reader to reach the end of the stdout, and None when it did not.
+    pub(super) fn seen_after_stop(&self) -> Option<Seen> {
         let until = Instant::now() + READ_WAIT;
         let mut seen = self.stdout.wait(until, false)?;
         seen.other_account = self

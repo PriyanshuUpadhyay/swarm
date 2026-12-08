@@ -105,7 +105,7 @@ impl Attempt {
         // The box holds the pipes open until no process of it runs.
         stop_agent_step(&self.child, &run.plan.run)
             .map_err(|_| "the processes of the agent's box could not be stopped")?;
-        let Some(seen) = switch.output.seen() else {
+        let Some(seen) = switch.output.seen_after_stop() else {
             eprintln!("flow-wrap: the agent's output did not end after its box stopped");
             return Err(failed.into());
         };

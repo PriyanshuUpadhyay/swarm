@@ -327,25 +327,21 @@ fn restart_paperclip_with(issue: Value, runs: Value, created: (u16, Value)) -> (
 
 #[test]
 fn start_again_cancels_first_and_makes_one_new_task() {
-    let dir = TempDir::new();
-    stopped_run(dir.path());
-    let (url, calls) = restart_paperclip((201, json!({"id": "issue-new", "identifier": "ENG-8"})));
-    configured(dir.path(), &url);
+    // A stopped run, and a run that every account's usage limit parked: each starts the task
+    // again, fresh; the parked run's home is gone, as for every settled run.
+    let no_account = |state: &Path| settled_run(state, "blocked", needs::NO_ACCOUNT);
+    for set_up in [stopped_run, no_account] {
+        let dir = TempDir::new();
+        set_up(dir.path());
+        let (url, calls) =
+            restart_paperclip((201, json!({"id": "issue-new", "identifier": "ENG-8"})));
+        configured(dir.path(), &url);
 
-    let restarted = restart::start_again(dir.path(), "r1", deadline()).unwrap();
-    assert_eq!(restarted.new_issue_key, "ENG-8");
-    assert!(!restarted.comment_failed);
-    start_again_steps(&calls, dir.path());
-
-    // A run that every account's usage limit parked starts the task again, fresh: its home is
-    // gone, as for every settled run.
-    let dir = TempDir::new();
-    settled_run(dir.path(), "blocked", needs::NO_ACCOUNT);
-    let (url, calls) = restart_paperclip((201, json!({"id": "issue-new", "identifier": "ENG-8"})));
-    configured(dir.path(), &url);
-    let restarted = restart::start_again(dir.path(), "r1", deadline()).unwrap();
-    assert_eq!(restarted.new_issue_key, "ENG-8");
-    start_again_steps(&calls, dir.path());
+        let restarted = restart::start_again(dir.path(), "r1", deadline()).unwrap();
+        assert_eq!(restarted.new_issue_key, "ENG-8");
+        assert!(!restarted.comment_failed);
+        start_again_steps(&calls, dir.path());
+    }
 }
 
 /// Start again's Paperclip calls, cancel first, and its handled entry.
