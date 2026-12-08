@@ -88,6 +88,7 @@ export function FlowSetup({ feed, now, notSetUp, busy, setBusy }: {
   </>;
 
   const allPass = rows !== null && open === 0 && !notSetUp;
+
   return <>
     {allPass ? <details className={panel}>
       <summary className={`cursor-pointer px-3 py-2 text-muted-foreground hover:text-foreground ${focusRing}`}>Setup · all checks pass</summary>

@@ -23,7 +23,7 @@ const START_TRY: Duration = Duration::from_millis(50);
 /// its own cleanup, also before a restart of the Mac. A folder that it cannot remove it tries
 /// once and reports once, and it tries again only after a restart, so a stuck folder adds no
 /// line at each tick; the owner removes it by hand. A folder whose sweep or removal sudo or the
-/// agent side did not take is kept with its box marker: it is reported on the first try, tried
+/// agent side did not take, or did not finish in its limit, is kept with its box marker: it is reported on the first try, tried
 /// at each tick FAST_TRIES times, then gets one Needs-you entry and is tried once per SLOW_RETRY,
 /// until sudo works again.
 pub(super) fn sweep_homes(state: &Path, kept: &mut Kept) -> io::Result<()> {
@@ -65,12 +65,14 @@ pub(super) fn sweep_homes(state: &Path, kept: &mut Kept) -> io::Result<()> {
             Ok(()) => {
                 kept.not_taken.remove(run_id);
             }
+
             Err(error) if agent_user::not_taken(&error) => report_kept(
                 state,
                 run_id,
                 &error,
                 kept.count_not_taken(run_id, Instant::now()),
             ),
+
             Err(error) => {
                 eprintln!(
                     "{PROGRAM}: could not remove the run folder of {run_id} ({}); no further try \
@@ -81,6 +83,7 @@ pub(super) fn sweep_homes(state: &Path, kept: &mut Kept) -> io::Result<()> {
             }
         }
     }
+
     Ok(())
 }
 

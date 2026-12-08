@@ -37,7 +37,8 @@ descriptor, the `admin` group's ID and the install path); `check` compares its o
   --check-agent-user` runs the same probe in a scratch run folder and prints `agent user: ok`;
   the setup panel's `agent_user` row reads it ([`page-api.md`](page-api.md)). `flow-wrap
   --state-dir DIR --probe` starts the same way with three checks of what the profile blocks,
-  for the `box` row.
+  for the `box` row. When sudo or the agent side refuses the start of either check, no box ran,
+  so the owner removes the scratch folder at once.
 - **Folder rights by ACL.** The owner cannot give a file to another user, so flow-wrap adds ACL
   entries (`chmod +a`): `search` on the run folder; on `home`, `tmp` and `work` (made empty
   before the clone into it) full rights that the folder's entries inherit, but not `delete` on
@@ -64,8 +65,9 @@ descriptor, the `admin` group's ID and the install path); `check` compares its o
   link at `~/.swarm`, `~/.swarm/flow`, `~/.pi`, `~/.pi/agent`, a fixed place or the modes file
   before it changes anything, and skips a listed entry that is a link; `remove` restores no
   mode and drops no search entry through a link in any part of the path, and prints one line
-  for each such skip. A mode that `remove` cannot restore is named; it goes on with the rest,
-  deletes the rule and the user, keeps the modes file for that place, and exits 1. The owner may write the
+  for each such skip. A mode that `remove` cannot restore, or a recorded place that is a link
+  now, is named; it goes on with the rest, deletes the rule and the user, keeps the modes file
+  for that place, and exits 1. The owner may write the
   modes file, so `remove` restores a line only when its mode is plain and its path has the form
   of a place that install closes; with the owner's rights, a changed line can change no file of
   another user.
@@ -86,13 +88,15 @@ descriptor, the `admin` group's ID and the install path); `check` compares its o
   records nothing (made before Phase 1c) and that grants the agent user no `search`: it stops
   the box and removes the folder as the owner. Else the owner cannot see the agent user's
   processes, also one that wrote no file, so the folder and its box marker stay. They stay too
-  when the sweep ran and failed, so a later sweep can still find the box. flow-watchdog writes
-  one line that names the cause (sudo, or the agent side's refusal with its exit) and
+  when the sweep ran and failed, or ran past its limit, so a later sweep can still find the box. flow-watchdog writes
+  one line that names the cause (sudo, the agent side's refusal with its exit, or the limit) and
   `agent-user.sh check`, tries again at each tick, and after 20 tries writes one Needs-you entry
   `run_folder_kept` and tries once an hour until sudo works. It gives up until a restart only
   when a sweep or a removal ran and failed.
-  `agent-user.sh remove` first lets the agent side empty each run folder that grants the agent
-  user `search`, and stops before it deletes the rule or the user when one cannot be emptied.
+  `agent-user.sh remove` refuses while a flow-wrap runs. It first lets the agent side sweep and
+  empty each run folder that the owner may not remove alone, and then writes `box-user owner`
+  into its marker, so flow-watchdog removes the rest as the owner. When one cannot be emptied,
+  it names it and stops before it changes anything else, so a later remove can finish.
 - **Tests run as one user.** The cargo feature `same-user-agent` runs the same agent side as the
   owner, with no sudo, no identity check and no ACL. Only `scripts/dev.sh` and the CI job
   `flow-tests` turn it on; `launchd.sh install` never does.

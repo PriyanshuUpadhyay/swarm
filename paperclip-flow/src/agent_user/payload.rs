@@ -106,16 +106,24 @@ pub fn report_exec_error(error: &io::Error) -> ExitCode {
 }
 
 pub(super) fn exec() -> ExitCode {
-    // SAFETY: the gate is this process's descriptor 3, which flow-wrap or sudo passed open and
+    let refuse = |cause: &str| {
+        eprintln!("flow-wrap: agent side: {cause}");
+        ExitCode::from(AGENT_REFUSED)
+    };
+    // A start with no descriptor 3, which only a direct start gives, is refused before a File
+    // takes it: dropping a File of a closed descriptor aborts.
+    // SAFETY: F_GETFD reads the descriptor's flags and changes nothing.
+    if unsafe { libc::fcntl(GATE_FD, libc::F_GETFD) } == -1 {
+        return refuse("the startup gate is not open");
+    }
+
+    // SAFETY: the gate is this process's open descriptor 3, which flow-wrap or sudo passed and
     // nothing else here owns; the reader closes it when it drops, before the exec.
     let gate = unsafe { File::from_raw_fd(GATE_FD) };
     let payload = gated_command(&mut BufReader::new(gate));
     let payload = match payload {
         Ok(payload) => payload,
-        Err(cause) => {
-            eprintln!("flow-wrap: agent side: {cause}");
-            return ExitCode::from(AGENT_REFUSED);
-        }
+        Err(cause) => return refuse(cause),
     };
 
     let error = Command::new(&payload.argv[0])

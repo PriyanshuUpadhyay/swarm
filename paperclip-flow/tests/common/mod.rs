@@ -31,6 +31,12 @@ impl Drop for TempDir {
     }
 }
 
+/// A deadline for one library call that reads or starts a stand-in program.
+#[allow(dead_code)] // Some test crates wait for no call.
+pub fn deadline() -> std::time::Instant {
+    std::time::Instant::now() + std::time::Duration::from_secs(10)
+}
+
 /// The `config.json` fields that `runfile::Config` needs; a test adds its own.
 #[allow(dead_code)] // Some test crates write no config.
 pub fn base_config() -> serde_json::Value {

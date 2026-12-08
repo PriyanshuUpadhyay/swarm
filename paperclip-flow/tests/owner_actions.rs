@@ -5,7 +5,7 @@
 mod common;
 
 use common::{
-    ScratchKeychain, TempDir, base_config, executable, files_holding, read_http_request,
+    ScratchKeychain, TempDir, base_config, deadline, executable, files_holding, read_http_request,
     write_http_response,
 };
 use paperclip_flow::{
@@ -24,7 +24,6 @@ use std::{
     process::Command,
     sync::{Arc, Mutex},
     thread,
-    time::{Duration, Instant},
 };
 
 const WATCHDOG: &str = env!("CARGO_BIN_EXE_flow-watchdog");
@@ -97,10 +96,6 @@ fn fake_env(dir: &Path, keychain: Option<PathBuf>) -> Env {
         expose: "/usr/bin/false".into(),
         flow_bin: dir.join("flow-bin/bin"),
     }
-}
-
-fn deadline() -> Instant {
-    Instant::now() + Duration::from_secs(10)
 }
 
 #[test]

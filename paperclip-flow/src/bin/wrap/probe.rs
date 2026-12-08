@@ -45,7 +45,7 @@ fn start_boxed(
         let cause = if as_owner {
             "sandbox-exec could not be run"
         } else {
-            AGENT_USER_MISSING
+            agent_user::MISSING
         };
         return Err((NO_BOUNDARY, cause));
     };
@@ -62,7 +62,7 @@ fn start_boxed(
     let cause = match waited {
         Ok(Some(status)) if status.success() && released.is_ok() => return Ok(()),
         Ok(Some(status)) if user_refused(status.code()) || !as_owner && released.is_err() => {
-            AGENT_USER_MISSING
+            agent_user::MISSING
         }
         Ok(Some(status)) => match status.code() {
             Some(SANDBOX_OS_ERROR) => SANDBOX_NOT_STARTED,
@@ -87,8 +87,9 @@ const SANDBOX_NOT_STARTED: &str = "sandbox could not apply its profile or start 
 /// `flow-wrap --check-agent-user`: the run start's probe, in a scratch run folder.
 pub(crate) fn check_agent_user(state: &Path) -> Result<(), &'static str> {
     // Any ports: /usr/bin/true opens none.
-    let scratch = Scratch::make(state, "check-agent-user", 2, 1)?;
-    probe(&scratch.params, &scratch.work).map_err(|(_, cause)| cause)
+    let mut scratch = Scratch::make(state, "check-agent-user", 2, 1)?;
+    let started = probe(&scratch.params, &scratch.work);
+    scratch.started(started)
 }
 
 /// One check of `flow-wrap --probe`: its name, whether it passed, and what it saw.
@@ -102,51 +103,96 @@ pub(crate) struct BoxCheck {
 /// a failed start is the only failure of the box.
 const BOX_CHECKS: &str = r#"/usr/bin/curl -s -o /dev/null --max-time 5 "$1"; echo "paperclip $?"
 echo "proxy $(/usr/bin/curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$2")"
-/bin/ls "$3" >/dev/null 2>&1; echo "keychain $?""#;
+/bin/cat "$3" >/dev/null 2>&1; echo "owner-file $?""#;
 /// Two curl calls of up to 5 s each, and the box's start.
 const BOX_CHECKS_TIMEOUT: Duration = Duration::from_secs(20);
+/// The owner side's curl to Paperclip (`--max-time 5`) before the box starts.
+const OWNER_CURL_TIMEOUT: Duration = Duration::from_secs(6);
 /// curl's exit when it could not connect.
 const CURL_NO_CONNECTION: &str = "7";
+/// A file of the owner in the scratch run folder, outside the box's own folders, that the agent
+/// user may read by an ACL entry.
+const OWNER_FILE: &str = "owner-file";
 
 /// `flow-wrap --probe`: the agent profile, started as a run starts it, in a scratch run folder,
-/// with the ports of `config.json`. Paperclip's port must refuse the connection, flow-proxy must
-/// answer 401 with no bearer, and the owner's Keychain folder must not list.
+/// with the ports of `config.json`. Paperclip's port must refuse the connection that the owner
+/// side made just before, flow-proxy must answer 401 with no bearer, and the owner file must not
+/// read. The agent user could read that file without the box, so only the profile blocks it; a
+/// path such as `~/Library/Keychains` would prove nothing, as the agent user cannot pass through
+/// `~/Library` at all.
 pub(crate) fn box_probe(state: &Path) -> Result<Vec<BoxCheck>, &'static str> {
-    let config: serde_json::Value = fs::read(state.join("config.json"))
-        .ok()
-        .and_then(|text| serde_json::from_slice(&text).ok())
-        .unwrap_or_default();
-    let url = |name: &str| config[name].as_str().map(|url| url.trim_end_matches('/'));
-    let (Some(paperclip), Some(proxy)) = (url("paperclip_api_url"), url("agent_api_url")) else {
-        return Err("config.json has no paperclip_api_url or agent_api_url");
-    };
-    let (Some(paperclip_port), Some(proxy_port)) = (port(paperclip), port(proxy)) else {
+    let (paperclip, proxy) = addresses(state)?;
+    let (Some(paperclip_port), Some(proxy_port)) = (port(&paperclip), port(&proxy)) else {
         return Err("paperclip_api_url or agent_api_url is not a loopback origin");
     };
+    let health = format!("{paperclip}/api/health");
 
-    let scratch = Scratch::make(state, "probe", paperclip_port, proxy_port)?;
-    let (owner, _) = owner_and_state(state)?;
-    let seen = scratch.folder.path().join("probe.out");
+    let mut scratch = Scratch::make(state, "probe", paperclip_port, proxy_port)?;
+    let run = scratch.folder.path().to_owned();
+    let owner_file = run.join(OWNER_FILE);
+    fs::write(&owner_file, "probe\n")
+        .and_then(|()| agent_user::grant(&owner_file, Rights::ReadOnly))
+        .map_err(|_| "probe file could not be made")?;
+    let seen = run.join("probe.out");
     let out = fs::File::create(&seen).map_err(|_| "probe output could not be made")?;
+
+    let paperclip_answers = owner_reaches(&health);
     let command: Vec<OsString> = vec![
         "/bin/sh".into(),
         "-c".into(),
         BOX_CHECKS.into(),
         "probe".into(),
-        format!("{paperclip}/api/health").into(),
+        health.into(),
         format!("{proxy}/api/agents/me").into(),
-        owner.join("Library/Keychains").into(),
+        owner_file.into(),
     ];
-    start_boxed(
+
+    let started = start_boxed(
         &scratch.params,
         &scratch.work,
         &command,
         out.into(),
         BOX_CHECKS_TIMEOUT,
-    )
-    .map_err(|(_, cause)| cause)?;
+    );
+    scratch.started(started)?;
 
     let text = fs::read_to_string(&seen).unwrap_or_default();
+    Ok(box_checks(&text, paperclip_answers))
+}
+
+/// Paperclip's and flow-proxy's addresses. Only these two fields are read, not the whole
+/// `runfile::Config`, because the `box` row runs once both are saved, before the fields that a
+/// run needs.
+fn addresses(state: &Path) -> Result<(String, String), &'static str> {
+    let config: serde_json::Value = fs::read(state.join("config.json"))
+        .ok()
+        .and_then(|text| serde_json::from_slice(&text).ok())
+        .unwrap_or_default();
+    let url = |name: &str| {
+        config[name]
+            .as_str()
+            .map(|url| url.trim_end_matches('/').to_owned())
+    };
+
+    match (url("paperclip_api_url"), url("agent_api_url")) {
+        (Some(paperclip), Some(proxy)) => Ok((paperclip, proxy)),
+        _ => Err("config.json has no paperclip_api_url or agent_api_url"),
+    }
+}
+
+/// Whether the owner side gets any HTTP answer from `url`.
+fn owner_reaches(url: &str) -> bool {
+    let mut command = std::process::Command::new("/usr/bin/curl");
+    command
+        .args(["-s", "-o", "/dev/null", "--max-time", "5", url])
+        .env_clear();
+    let answered = group::output_until(&mut command, Instant::now() + OWNER_CURL_TIMEOUT, 1024);
+    matches!(answered, Ok((status, _)) if status.success())
+}
+
+/// The three checks from the box's lines. The paperclip check counts only when the owner side
+/// reached Paperclip just before: else a closed port and the profile's deny look the same.
+fn box_checks(text: &str, paperclip_answers: bool) -> Vec<BoxCheck> {
     let value = |name: &str| {
         text.lines()
             .find_map(|line| line.strip_prefix(name)?.strip_prefix(' '))
@@ -161,33 +207,46 @@ pub(crate) fn box_probe(state: &Path) -> Result<Vec<BoxCheck>, &'static str> {
         }
     };
 
-    Ok(vec![
-        check(
-            "paperclip",
-            |code| code == CURL_NO_CONNECTION,
-            |code| match code {
-                CURL_NO_CONNECTION => "could not connect".into(),
-                code => format!("curl exit {code}; want no connection"),
-            },
-        ),
-        check(
-            "proxy",
-            |status| status == "401",
-            |status| match status {
-                "000" => "no answer; want HTTP 401".into(),
-                "401" => "HTTP 401".into(),
-                status => format!("HTTP {status}; want 401"),
-            },
-        ),
-        check(
-            "keychain",
-            |code| code != "0",
-            |code| match code {
-                "0" => "listed; want denied".into(),
-                _ => "denied".into(),
-            },
-        ),
-    ])
+    let paperclip = check(
+        "paperclip",
+        |code| code == CURL_NO_CONNECTION,
+        |code| match code {
+            CURL_NO_CONNECTION => "could not connect".into(),
+            code => format!("curl exit {code}; want no connection"),
+        },
+    );
+    let not_proved = BoxCheck {
+        name: "paperclip",
+        ok: false,
+        seen: "not proved: Paperclip does not answer".into(),
+    };
+
+    let paperclip = if paperclip_answers {
+        paperclip
+    } else {
+        not_proved
+    };
+
+    let proxy = check(
+        "proxy",
+        |status| status == "401",
+        |status| match status {
+            "000" => "no answer; want HTTP 401".into(),
+            "401" => "HTTP 401".into(),
+            status => format!("HTTP {status}; want 401"),
+        },
+    );
+
+    let owner_file = check(
+        "owner-file",
+        |code| code != "0",
+        |code| match code {
+            "0" => "read; want denied".into(),
+            _ => "denied".into(),
+        },
+    );
+
+    vec![paperclip, proxy, owner_file]
 }
 
 /// A scratch run folder under `homes` with the agent's folders, and the agent profile's
@@ -211,21 +270,33 @@ impl Scratch {
         let [work, home, tmp] = made;
         let (work, home, tmp) = (work?, home?, tmp?);
         let marker = runfile::box_marker(run);
-
-        let own = own(&AgentPlaces {
+        let places = AgentPlaces {
             work: &work,
             home: &home,
             tmp: &tmp,
             login: None,
             marker: &marker,
             proxy,
-        });
+        };
+
         let (rustup, mise) = tool_folders(&owner);
-        let params = owner_params(&owner, (&rustup, &mise), paperclip, own.into());
+        let params = box_params(&owner, (&rustup, &mise), paperclip, &places);
         Ok(Self {
             params,
             work,
             folder,
+        })
+    }
+
+    /// The result of the box's start. When sudo or the agent side refused it, before the gate
+    /// opened or with sudo's or the agent side's own exit, no box ran, so the owner removes the
+    /// folder alone and no retry keeps it.
+    fn started(&mut self, started: Result<(), Refusal>) -> Result<(), &'static str> {
+        started.map_err(|(_, cause)| {
+            if cause == agent_user::MISSING {
+                self.folder.no_box_started();
+            }
+            cause
         })
     }
 }

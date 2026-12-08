@@ -20,10 +20,14 @@
 #   check (as the owner, no root): prints one row per item, "ok" or "missing", and exits 1 when a
 #     row is missing; it compares this script's facts with flow-wrap's, and the last row starts
 #     the agent side once through the rule
-#   remove (as root): stops every process of _flowagent, lets the agent side empty each run
-#     folder, removes the ACL entries, restores the recorded modes, and deletes
-#     /etc/sudoers.d/swarm-flow, the user and its group; a mode that it cannot restore is named,
-#     the modes file is kept for it, and remove exits 1 at the end
+#   remove (as root): refuses while a flow-wrap runs (press Stop everything first), stops every
+#     process of _flowagent, lets the agent side stop the box of each run folder that the owner
+#     cannot remove alone and empty it, then marks it a box of the owner, so that flow-watchdog
+#     removes it; a folder that the agent side cannot empty is named, and remove stops before it
+#     changes anything else, so that a later remove can finish. Then it removes the ACL entries,
+#     restores the recorded modes, and deletes /etc/sudoers.d/swarm-flow, the user and its group;
+#     a mode that it cannot restore, or a recorded place that is a link now, is named, the modes
+#     file is kept for it, and remove exits 1 at the end
 #   --dry-run (after install or remove): prints each change and makes none; needs no root
 #
 # Root changes no file in the owner home itself: each chmod there runs as the owner, never
@@ -49,6 +53,9 @@ EXEC_OP='exec'
 RUN_OPS='sweep remove'
 GATE_FD=3
 WRAP_PATH=.swarm/flow-bin/bin/flow-wrap
+# A run folder's box marker and what it records (agent_user.rs, runfile/home.rs).
+BOX_MARKER=box-marker
+MARKER_OWNER='box-user owner'
 NEWLINE='
 '
 
@@ -262,12 +269,12 @@ EOF
 
 # Put back each mode that install recorded, as the owner; a line of another form is skipped. The
 # line is split by hand, because read would trim a space at the start or end of a name. A mode
-# that cannot be put back, such as on a place that another user owns now, is named and sets
-# unrestored, the rest go on, and the modes file is kept for a later remove.
+# that cannot be put back, such as on a place that another user owns now or that is a link now,
+# is named and sets unrestored, the rest go on, and the modes file is kept for a later remove.
 unrestored=0
 restore_modes() {
     [ -f "$modes" ] || return 0
-    ! linked "$modes" || fail "$modes or a folder on its path is a link"
+
     while IFS= read -r line; do
         mode=${line%% *}
         path=${line#* }
@@ -275,25 +282,53 @@ restore_modes() {
         case $mode in [0-7]|[0-7][0-7]|[0-7][0-7][0-7]) ;; *) continue ;; esac
         closed_form "$path" || continue
         if linked "$path"; then
-            printf 'agent-user.sh: %s or a folder on its path is a link now; no mode is restored through it\n' "$path" >&2
+            printf 'agent-user.sh: %s or a folder on its path is a link now; no mode is restored through it, and %s is kept for it\n' "$path" "$modes" >&2
+            unrestored=1
         elif [ -e "$path" ] && ! as_owner /bin/chmod -h "$mode" "$path"; then
             printf 'agent-user.sh: could not restore mode %s on %s; %s is kept for it\n' "$mode" "$path" "$modes" >&2
             unrestored=1
         fi
     done <"$modes"
+
     [ "$unrestored" = 1 ] || as_owner /bin/rm -f "$modes"
 }
 
-# The agent side empties what the agent user made in each run folder while its rule and user
-# exist; after them, nobody could. flow-watchdog then removes the rest as the owner.
+# Whether the owner may remove the run folder $1 alone, as agent_user::owner_may_stand_in
+# decides: it has no box marker, its marker records a box of the owner, or its marker is from
+# before Phase 1c (empty) and the folder grants the agent user nothing.
+owner_folder() {
+    marker=$1/$BOX_MARKER
+    if [ ! -e "$marker" ] && [ ! -L "$marker" ]; then return 0; fi
+    [ ! -L "$marker" ] || return 1
+    case $(/bin/cat "$marker") in
+        "$MARKER_OWNER") return 0 ;;
+        '') ! has_acl "$1" ;;
+        *) return 1 ;;
+    esac
+}
+
+# While the rule and the user exist, the agent side stops the box of each run folder that the
+# owner cannot remove alone and empties what the agent user made in it; after them, nobody
+# could. No box of the agent user is then left in it, so its marker records a box of the owner,
+# and flow-watchdog, or a later run of flow-wrap, removes the rest as the owner. A folder that
+# the agent side cannot empty is named, and remove stops before it changes anything else.
 empty_run_folders() {
     [ -d "$state/homes" ] || return 0
+    kept=0
     for run in "$state/homes"/*; do
-        if [ ! -d "$run" ] || [ -L "$run" ] || ! has_acl "$run"; then continue; fi
+        if [ ! -d "$run" ] || [ -L "$run" ] || owner_folder "$run"; then continue; fi
         [ -x "$wrap" ] || fail "$wrap is missing, so the agent side cannot empty $run; run launchd.sh install, then remove again"
-        act /usr/bin/sudo -u "$AGENT" "$wrap" "$AS_AGENT" remove "$run" ||
-            fail "the agent side could not empty $run; the user and its rule are kept, so run remove again"
+        if act /usr/bin/sudo -u "$AGENT" "$wrap" "$AS_AGENT" sweep "$run" &&
+            act /usr/bin/sudo -u "$AGENT" "$wrap" "$AS_AGENT" remove "$run"; then
+            # shellcheck disable=SC2016 # the inner shell expands $1 and $2
+            as_owner /bin/sh -c '[ ! -L "$1" ] && printf "%s\n" "$2" >"$1"' sh "$run/$BOX_MARKER" "$MARKER_OWNER"
+        else
+            printf 'agent-user.sh: the agent side could not empty %s\n' "$run" >&2
+            kept=1
+        fi
     done
+
+    [ "$kept" = 0 ] || fail 'nothing else is changed, so the agent side can empty the folders named above when you run remove again'
 }
 
 check() {
@@ -404,10 +439,18 @@ EOF
         ;;
 
     remove)
+        # Before any change: a run that flow-wrap holds could start a new box in its folder, and
+        # restore_modes reads no modes file through a link.
+        if /usr/bin/pgrep -u "$owner" -x flow-wrap >/dev/null 2>&1; then
+            fail 'a Flow run is live; press Stop everything on the Flow page, then run remove again'
+        fi
+        ! linked "$modes" || fail "$modes or a folder on its path is a link"
+
         if /usr/bin/pgrep -u "$AGENT" >/dev/null 2>&1; then
             printf '%s\n' "agent-user.sh: $AGENT has processes; they are stopped, and a run that uses them fails" >&2
             act /usr/bin/pkill -KILL -u "$AGENT" || true
         fi
+
         if /usr/bin/id "$AGENT" >/dev/null 2>&1; then
             empty_run_folders
             for path in $(search_paths); do
@@ -419,6 +462,7 @@ EOF
             done
         fi
         restore_modes
+
         [ ! -e "$SUDOERS" ] || act /bin/rm -f "$SUDOERS"
         if /usr/bin/dscl . -read "/Users/$AGENT" >/dev/null 2>&1; then
             act /usr/bin/dscl . -delete "/Users/$AGENT"

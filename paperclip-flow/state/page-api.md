@@ -176,8 +176,10 @@ names it). A setup body holds secrets, so serve's error log keeps no request bod
   runs `$HOME/.local/bin/expose flow-linear` (Decision 8 A). `box` runs `flow-wrap --state-dir
   <root>/flow --probe` (35 s), which starts the agent profile as a run start does, as the agent
   user, in a scratch run folder, with three checks: `paperclip` (curl to Paperclip's port must not
-  connect), `proxy` (`agent_api_url` `/api/agents/me` must answer 401) and `keychain` (the owner's
-  `~/Library/Keychains` must not list). It prints one line `{"ok", "checks": [{"name", "ok",
+  connect, and counts only when the owner side reached it just before; else it fails with "not
+  proved: Paperclip does not answer"), `proxy` (`agent_api_url` `/api/agents/me` must answer 401)
+  and `owner-file` (a file in the scratch folder that the agent user may read by an ACL entry
+  must not read in the box). It prints one line `{"ok", "checks": [{"name", "ok",
   "seen"}]}` and exits 0 only when all pass; a box that does not start is one failed check
   `start`. The result stays in serve's memory.
 - `POST /api/flow/push`, body `{"run_id", "approve": bool}`: the run must have an open held-push

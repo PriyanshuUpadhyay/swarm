@@ -168,7 +168,7 @@ fn agent_dir(path: &Path) -> Result<PathBuf, Refusal> {
 /// A missing agent user names its fix; any other failure of a grant is chmod's.
 fn grant_refused(error: io::Error) -> Refusal {
     let cause = if error.kind() == io::ErrorKind::NotFound {
-        AGENT_USER_MISSING
+        agent_user::MISSING
     } else {
         "the agent user's folder rights could not be set"
     };
@@ -290,15 +290,27 @@ fn agent_params(
     };
     let (work, home, tmp, marker) = (places.copy(), places.home(), places.tmp(), places.marker());
 
-    let own = own(&AgentPlaces {
+    let own = AgentPlaces {
         work: &work,
         home: &home,
         tmp: &tmp,
         login: login.as_deref(),
         marker: &marker,
         proxy: port(proxy_url).unwrap_or_default(),
-    });
-    params(places, paperclip, own.into())
+    };
+    let tools = (places.rustup.as_path(), places.mise.as_path());
+    box_params(&places.owner, tools, paperclip, &own)
+}
+
+/// The agent profile's parameters: the shared ones for the owner home and its rustup and mise
+/// folders, and then the run's own places.
+fn box_params(
+    owner: &Path,
+    tools: (&Path, &Path),
+    paperclip: u16,
+    places: &AgentPlaces,
+) -> Vec<OsString> {
+    owner_params(owner, tools, paperclip, own(places).into())
 }
 
 /// The agent's copy of its codex or pi login file, in the run home.
@@ -476,5 +488,3 @@ fn sandboxed(profile: &str, params: Vec<OsString>) -> Vec<OsString> {
         .chain([OsString::from("--")])
         .collect()
 }
-
-const AGENT_USER_MISSING: &str = agent_user::MISSING;

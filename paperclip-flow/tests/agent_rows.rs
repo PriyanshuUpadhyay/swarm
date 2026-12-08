@@ -4,17 +4,10 @@
 
 mod common;
 
-use common::{TempDir, base_config, executable};
+use common::{TempDir, base_config, deadline, executable};
 use paperclip_flow::setup::{self, Checks, Env, Step};
 use serde_json::json;
-use std::{
-    fs,
-    time::{Duration, Instant},
-};
-
-fn deadline() -> Instant {
-    Instant::now() + Duration::from_secs(10)
-}
+use std::fs;
 
 /// serve reaches the agent user only through flow-wrap's two read-backs, never through sudo; the
 /// box row waits for the agent user and then keeps the probe's failed check.
@@ -37,6 +30,7 @@ fn the_agent_user_and_box_rows_run_only_flow_wraps_read_backs() {
         expose: "/usr/bin/false".into(),
         flow_bin: dir.path().join("flow-bin/bin"),
     };
+
     fs::create_dir_all(&env.flow_bin).unwrap();
     let (log, answer) = (dir.path().join("wrap.log"), dir.path().join("answer"));
     fs::write(
@@ -44,10 +38,12 @@ fn the_agent_user_and_box_rows_run_only_flow_wraps_read_backs() {
         "agent user: agent user is not set up; run agent-user.sh install",
     )
     .unwrap();
+
     let probe = json!({"ok": false, "checks": [
         {"name": "paperclip", "ok": true, "seen": "could not connect"},
         {"name": "proxy", "ok": false, "seen": "no answer; want HTTP 401"},
     ]});
+
     executable(
         &env.flow_bin.join("flow-wrap"),
         &format!(

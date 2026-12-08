@@ -7,7 +7,12 @@ use crate::{
     cli::{CHECK_AGENT_USER, PROBE, STATE_DIR},
 };
 use serde_json::{Map, Value};
-use std::{path::Path, process::Command, time::Instant};
+use std::{
+    io,
+    path::Path,
+    process::{Command, ExitStatus},
+    time::Instant,
+};
 
 /// `flow-wrap --check-agent-user`, the read-back of Phase 1c: one start of the agent profile as
 /// the agent user, through its sudoers rule, in a scratch run folder. serve passes no sudo, and
@@ -15,14 +20,11 @@ use std::{path::Path, process::Command, time::Instant};
 pub(super) fn agent_user_row(state: &Path, env: &Env, deadline: Instant) -> Row {
     let row = |state, detail: &str| Row::new("agent_user", state, detail);
     let set_up = |state, detail: &str| row(state, detail).act("agent_user", "Set up");
-    let wrap = env.flow_bin.join("flow-wrap");
-    if !wrap.is_file() {
+    if !env.flow_bin.join("flow-wrap").is_file() {
         return row(State::Waiting, "Install the background jobs first");
     }
 
-    let mut command = Command::new(&wrap);
-    command.arg(STATE_DIR).arg(state).arg(CHECK_AGENT_USER);
-    let Ok((status, text)) = crate::group::output_until(&mut command, deadline, 64 * 1024) else {
+    let Ok((status, text)) = run_wrap(state, env, CHECK_AGENT_USER, deadline) else {
         return set_up(
             State::Down,
             "flow-wrap --check-agent-user did not finish in time",
@@ -76,18 +78,15 @@ pub(super) fn probe(
     checks: &Checks,
     deadline: Instant,
 ) -> Result<(), SetupError> {
-    let wrap = env.flow_bin.join("flow-wrap");
-    if !wrap.is_file() {
+    if !env.flow_bin.join("flow-wrap").is_file() {
         return Err(SetupError::Local("Flow binaries are not installed".into()));
     }
 
-    let mut command = Command::new(&wrap);
-    command.arg(STATE_DIR).arg(state).arg(PROBE);
     let failed = |line: &str| ProbeCheck {
         ok: false,
         lines: vec![line.into()],
     };
-    let check = match crate::group::output_until(&mut command, deadline, 64 * 1024) {
+    let check = match run_wrap(state, env, PROBE, deadline) {
         Ok((_, text)) => serde_json::from_slice::<Value>(&text)
             .ok()
             .and_then(|answer| probe_check(&answer))
@@ -97,6 +96,18 @@ pub(super) fn probe(
 
     checks.save_probe(check);
     Ok(())
+}
+
+/// `flow-wrap --state-dir STATE FLAG`, and its exit and stdout.
+fn run_wrap(
+    state: &Path,
+    env: &Env,
+    flag: &str,
+    deadline: Instant,
+) -> io::Result<(ExitStatus, Vec<u8>)> {
+    let mut command = Command::new(env.flow_bin.join("flow-wrap"));
+    command.arg(STATE_DIR).arg(state).arg(flag);
+    crate::group::output_until(&mut command, deadline, 64 * 1024)
 }
 
 /// The line of each check, `name: seen`; a failed probe keeps only its failed checks.

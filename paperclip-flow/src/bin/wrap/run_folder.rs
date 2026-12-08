@@ -60,6 +60,12 @@ impl RunFolder {
     pub(crate) fn path(&self) -> &Path {
         &self.path
     }
+
+    /// No box started in it, as sudo or the agent side refused the start, so the owner removes it
+    /// alone.
+    pub(crate) fn no_box_started(&mut self) {
+        self.agent = false;
+    }
 }
 
 impl Drop for RunFolder {
