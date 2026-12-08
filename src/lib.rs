@@ -21,6 +21,7 @@ pub mod screen;
 pub mod store;
 mod str_enum;
 pub mod task;
+pub mod todo;
 pub mod usage;
 pub mod view;
 
