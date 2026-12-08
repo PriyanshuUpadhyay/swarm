@@ -1,8 +1,16 @@
-% Reject all-interfaces address literals and `UNSPECIFIED` references outside Rust tests.
+% Reject all-interfaces addresses outside Rust tests.
 %
 % ADR 0075: `swarm serve` binds 127.0.0.1 only; its token and Origin checks
 % assume no other host can reach the port.
+% semguard does not see literals inside macros: `format!("0.0.0.0:{port}")` passes.
+% Project facts cannot tie literals to call arguments. For `Ipv4Addr::new`,
+% look for a zero and no nonzero integer on the callee's line. This can miss
+% split calls or flag calls that pass variables or share a line with other code.
+nonzero_int(F, File, Line) :- rust:literal(F, "int", S, File, Line), S != "0".
+
 rust:literal(F, "str", S, File, Line),
-matchesRegex(S, "(^|[^0-9])0\.0\.0\.0|\[::\]"), !swarm_test(F);
+matchesRegex(S, "(^|[^0-9])0\.0\.0\.0|\[::\]|^::$"), !swarm_test(F);
 ref(F, T, _, File, Line),
-matchesRegex(T, "^std::net::Ipv[46]Addr::UNSPECIFIED$"), !swarm_test(F)
+matchesRegex(T, "^(std|core)::net::Ipv[46]Addr::UNSPECIFIED$"), !swarm_test(F);
+ref(F, T, _, File, Line), matchesRegex(T, "^(std|core)::net::Ipv4Addr::new$"),
+rust:literal(F, "int", "0", File, Line), !nonzero_int(F, File, Line), !swarm_test(F)
