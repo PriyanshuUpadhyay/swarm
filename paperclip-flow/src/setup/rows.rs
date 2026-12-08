@@ -2,14 +2,13 @@
 
 use super::{
     Checks, Env, JOBS, LINEAR_SECRET, Row, SLACK_TOKEN, State, TRIGGER_BEARER, client_for,
-    clone_origin, job_target, object, text,
-    write::{config_field, public_host},
+    clone_origin, job_target, object, text, write::saved_public_host,
 };
 use crate::{
     keychain,
     paperclip::{Client, DeploymentMode, READ_KEY, loopback_origin, path_id},
     paperclip_auth::{BOARD_KEY, BRIDGE_KEY},
-    runfile::{self, DEFAULT_ASK_FIRST_DEADLINE_SECS, DEFAULT_TREE_TASK_LIMIT},
+    runfile::{self, Config},
 };
 use serde_json::{Map, Value};
 use std::{
@@ -41,7 +40,8 @@ pub fn read(state: &Path, env: &Env, checks: &Checks, deadline: Instant) -> Vec<
     };
     let receiver = object(&state.join("receiver.json"));
 
-    // The Paperclip reads get half the time, so a slow Paperclip leaves time for the local rows.
+    // The Paperclip reads get half the time, so a slow Paperclip leaves time for the local rows
+    // and checks, which keep the whole `deadline`.
     let paperclip = Instant::now() + deadline.saturating_duration_since(Instant::now()) / 2;
     let url = text(&config, "paperclip_api_url").map(str::to_owned);
     let mode = url
@@ -64,13 +64,13 @@ pub fn read(state: &Path, env: &Env, checks: &Checks, deadline: Instant) -> Vec<
     };
 
     rows.push(paperclip_row(&facts));
-    rows.push(company_row(state, &facts, paperclip));
+    rows.push(company_row(state, &facts, paperclip, deadline));
     rows.push(match &receiver {
-        Ok(_) => routine_row(state, &facts, env, paperclip),
+        Ok(_) => routine_row(state, &facts, env, paperclip, deadline),
         Err(_) => unreadable("routine", "receiver.json"),
     });
     rows.push(proxy_row(&facts, deadline));
-    rows.push(limits_row(&facts, deadline));
+    rows.push(limits_row(&facts));
     rows.push(jobs_row(env, deadline));
     rows.push(keys_row(&facts, env, deadline));
 
@@ -127,7 +127,7 @@ fn get(client: &Client, path: &str, deadline: Instant) -> io::Result<Value> {
         .require_success()
 }
 
-fn company_row(state: &Path, facts: &Facts, deadline: Instant) -> Row {
+fn company_row(state: &Path, facts: &Facts, paperclip: Instant, deadline: Instant) -> Row {
     let row = |state, detail: String| Row::new("company", state, detail);
     let (Some(company), Some(project)) = (
         text(&facts.config, "company_id"),
@@ -152,12 +152,12 @@ fn company_row(state: &Path, facts: &Facts, deadline: Instant) -> Row {
         let company = get(
             reader,
             &format!("/api/companies/{}", path_id(company)?),
-            deadline,
+            paperclip,
         )?;
         let project = get(
             reader,
             &format!("/api/projects/{}", path_id(project)?),
-            deadline,
+            paperclip,
         )?;
         Ok::<_, io::Error>((company, project))
     })();
@@ -201,7 +201,13 @@ fn company_row(state: &Path, facts: &Facts, deadline: Instant) -> Row {
     )
 }
 
-fn routine_row(state: &Path, facts: &Facts, env: &Env, deadline: Instant) -> Row {
+fn routine_row(
+    state: &Path,
+    facts: &Facts,
+    env: &Env,
+    paperclip: Instant,
+    deadline: Instant,
+) -> Row {
     let row = |state, detail: &str| Row::new("routine", state, detail);
     let redo = |detail: String| {
         Row::new("routine", State::NeedsAction, detail).act("routine", "Create agent and routine")
@@ -225,7 +231,7 @@ fn routine_row(state: &Path, facts: &Facts, env: &Env, deadline: Instant) -> Row
 
     let reader = facts.reader.as_ref().expect("checked by paperclip_wait");
     let Ok(found) =
-        path_id(routine).and_then(|id| get(reader, &format!("/api/routines/{id}"), deadline))
+        path_id(routine).and_then(|id| get(reader, &format!("/api/routines/{id}"), paperclip))
     else {
         return row(State::Down, "Paperclip did not return the routine");
     };
@@ -257,7 +263,7 @@ fn routine_row(state: &Path, facts: &Facts, env: &Env, deadline: Instant) -> Row
 
     let agent = found["assigneeAgentId"].as_str().unwrap_or_default();
     let Ok(agent) =
-        path_id(agent).and_then(|id| get(reader, &format!("/api/agents/{id}"), deadline))
+        path_id(agent).and_then(|id| get(reader, &format!("/api/agents/{id}"), paperclip))
     else {
         return row(State::Down, "Paperclip did not return the routine's agent");
     };
@@ -313,35 +319,32 @@ fn proxy_row(facts: &Facts, deadline: Instant) -> Row {
     }
 }
 
-/// The limits that flow-wrap and the ask-first sweep read; empty fields keep the saved ones.
-fn limits_row(facts: &Facts, deadline: Instant) -> Row {
+/// The limits that flow-wrap and the ask-first sweep read, by their own reader; empty fields keep
+/// the saved ones.
+fn limits_row(facts: &Facts) -> Row {
     let row =
         |state, detail: String| Row::new("limits", state, detail).act("limits", "Change limits");
     if text(&facts.config, "project_id").is_none() {
         return Row::new("limits", State::Waiting, "Create the company first");
     }
 
-    let field = |key: &str, default: u64| match facts.config.get(key) {
-        None => Some(default),
-        Some(value) if config_field(key, value, deadline) => value.as_u64(),
-        Some(_) => None,
-    };
-    let tree = field("tree_task_limit", DEFAULT_TREE_TASK_LIMIT);
-    let ask = field("ask_first_deadline_secs", DEFAULT_ASK_FIRST_DEADLINE_SECS);
-
-    match (tree, ask) {
-        (Some(tree), Some(ask)) => row(
-            State::Ok,
-            format!(
-                "Up to {tree} tasks in a tree; ask-first requests wait {} min",
-                ask / 60
-            ),
-        ),
-        (None, _) => row(State::NeedsAction, "tree_task_limit is invalid".into()),
-        (_, None) => row(
-            State::NeedsAction,
-            "ask_first_deadline_secs is invalid".into(),
-        ),
+    let read = Config::from_value(&Value::Object(facts.config.clone())).and_then(|config| {
+        let ask = config.ask_first_deadline_secs()?;
+        Ok((config.tree_task_limit, ask))
+    });
+    match read {
+        Ok((tree, ask)) => {
+            let wait = if ask % 60 == 0 {
+                format!("{} min", ask / 60)
+            } else {
+                format!("{ask} s")
+            };
+            row(
+                State::Ok,
+                format!("Up to {tree} tasks in a tree; ask-first requests wait {wait}"),
+            )
+        }
+        Err(error) => row(State::NeedsAction, error.to_string()),
     }
 }
 
@@ -489,16 +492,9 @@ fn source_row(source: Source, facts: &Facts, env: &Env, deadline: Instant) -> Ro
     row
 }
 
-/// The saved Linear public host, when the edge check takes it.
-fn saved_public_host(facts: &Facts) -> Option<&str> {
-    facts.receiver.get("linear")?["public_host"]
-        .as_str()
-        .filter(|host| public_host(host))
-}
-
 fn edge_row(facts: &Facts, checks: &Checks) -> Row {
     let row = |state, detail: String| Row::new("edge", state, detail);
-    if saved_public_host(facts).is_none() {
+    if saved_public_host(&facts.receiver).is_none() {
         return row(State::Waiting, "Save the Linear public host first".into());
     }
 

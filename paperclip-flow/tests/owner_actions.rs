@@ -9,9 +9,10 @@ use common::{
     write_http_response,
 };
 use paperclip_flow::{
+    ask,
     needs::{self, Entry},
     restart::{self, RestartError},
-    setup::{self, Checks, Env, SlackForm, Step},
+    setup::{self, Checks, CompanyForm, Env, SetupError, SlackForm, Step},
 };
 use serde_json::{Value, json};
 use std::{
@@ -184,7 +185,8 @@ fn the_trigger_bearer_and_the_slack_token_reach_only_keychain() {
     for secret in [BEARER, TOKEN] {
         assert_eq!(files_holding(&state, secret), Vec::<PathBuf>::new());
     }
-    // launchctl and security get the secrets in no argument.
+    // launchctl gets the secrets in no argument; keychain::store gives security the secret on
+    // stdin.
     let launchctl = fs::read_to_string(dir.path().join("launchctl.log")).unwrap();
     assert!(!launchctl.contains(BEARER) && !launchctl.contains(TOKEN));
     for answer in [notice, slack_notice].into_iter().flatten() {
@@ -199,6 +201,80 @@ fn the_trigger_bearer_and_the_slack_token_reach_only_keychain() {
     assert_eq!(agent.2["adapterConfig"]["args"][1], json!(state));
     let restarts = fs::read_to_string(dir.path().join("launchctl.log")).unwrap();
     assert_eq!(restarts.matches("kickstart -k").count(), 2, "{restarts}");
+}
+
+#[test]
+fn the_company_step_checks_the_file_it_will_save_before_paperclip() {
+    let dir = TempDir::new();
+    let clone = dir.path().join("clone");
+    fs::create_dir(&clone).unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["remote", "add", "origin", "git@github.com:o/r.git"],
+    ] {
+        let git = Command::new("/usr/bin/git")
+            .arg("-C")
+            .arg(&clone)
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(git.status.success(), "{git:?}");
+    }
+
+    let (url, calls) = fake_paperclip(|_, _, _| (201, json!({"id": "made"})));
+    // A hand-edited limit out of range, with the company of an earlier try and no project.
+    let config = json!({"paperclip_api_url": url, "company_id": COMPANY, "tree_task_limit": 5000});
+    fs::write(dir.path().join("config.json"), config.to_string()).unwrap();
+    let form = CompanyForm {
+        name: "Flow".into(),
+        clone: clone.to_string_lossy().into_owned(),
+        base_branch: "main".into(),
+    };
+
+    let error = setup::act(
+        dir.path(),
+        &fake_env(dir.path(), None),
+        &Checks::default(),
+        Step::Company(form),
+        deadline(),
+    )
+    .err()
+    .unwrap();
+    assert!(matches!(error, SetupError::Invalid(_)), "{error:?}");
+    assert_eq!(*calls.lock().unwrap(), Vec::new());
+}
+
+#[test]
+fn ask_first_requests_on_unreadable_issues_stop_filling_the_pass() {
+    let dir = TempDir::new();
+    let mut requests: Vec<Value> = (0..20)
+        .map(|n| json!({"request": {"id": format!("gone-{n}"), "issueId": "issue-gone"}}))
+        .collect();
+    requests.push(json!({"request": {"id": "flow", "issueId": "issue-B"}, "toolName": "t"}));
+    let (url, _) = fake_paperclip(move |method, path, _| match (method, path) {
+        ("GET", "/api/companies/company-A/tools/action-requests?status=pending") => {
+            (200, json!({"actionRequests": requests}))
+        }
+        ("GET", "/api/issues/issue-B") => (200, json!({"id": "issue-B", "projectId": PROJECT})),
+        _ => (404, json!({})),
+    });
+    configured(dir.path(), &url);
+    let mut memory = ask::Memory::default();
+    let listed = |dir: &TempDir| {
+        needs::list(dir.path())
+            .unwrap()
+            .iter()
+            .any(|entry| entry["run_id"] == "ask:flow")
+    };
+
+    for _ in 0..3 {
+        ask::sweep(dir.path(), 1, deadline(), &mut memory).unwrap();
+    }
+    assert!(!listed(&dir));
+    ask::sweep(dir.path(), 1, deadline(), &mut memory).unwrap();
+    assert!(listed(&dir));
 }
 
 /// A settled stopped run of `OLD` with its open entry.

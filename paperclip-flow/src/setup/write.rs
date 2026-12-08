@@ -5,7 +5,7 @@ use super::{SetupError, clone::branch_name};
 use crate::{
     lock::{self, STATE_LOCK_WAIT},
     paperclip::{explicit_loopback_origin, listen_origin, loopback_origin, path_id},
-    receiver_config::{TriggerSettings, linear_valid, slack_valid},
+    receiver_config::{TriggerSettings, linear_valid, slack_valid, source},
     runfile::{ASK_FIRST_DEADLINE_SECS, Config, MAX_TREE_TASK_LIMIT, MIN_TREE_TASK_LIMIT},
     write_json,
 };
@@ -71,6 +71,16 @@ pub fn write_fields(state: &Path, fields: Map<String, Value>) -> Result<(), Setu
     update(state, "config.json", fields, check, || Ok(()))
 }
 
+/// `write_fields`'s check of `fields` merged into `config`, with no write.
+pub(crate) fn check_merged(
+    mut config: Map<String, Value>,
+    fields: Map<String, Value>,
+) -> Result<(), SetupError> {
+    let named: Vec<String> = fields.keys().cloned().collect();
+    config.extend(fields);
+    check_config(&config, &named)
+}
+
 fn check_config(config: &Map<String, Value>, named: &[String]) -> Result<(), SetupError> {
     let deadline = Instant::now() + STATE_LOCK_WAIT;
     if let Some(key) = named
@@ -119,17 +129,22 @@ fn check_receiver(receiver: &Map<String, Value>) -> Result<(), SetupError> {
         return Err(invalid("routine settings"));
     }
 
-    if !receiver.get("slack").is_none_or(slack_valid) {
+    if !source(receiver, "slack").is_none_or(slack_valid) {
         return Err(invalid("Slack settings"));
     }
     let host = |linear: &Value| linear["public_host"].as_str().is_none_or(public_host);
-    if !receiver
-        .get("linear")
-        .is_none_or(|linear| linear_valid(linear) && host(linear))
-    {
+    if !source(receiver, "linear").is_none_or(|linear| linear_valid(linear) && host(linear)) {
         return Err(invalid("Linear settings"));
     }
     Ok(())
+}
+
+/// The saved Linear public host of `receiver.json`, when it is a host name that the edge check
+/// takes.
+pub(crate) fn saved_public_host(receiver: &Map<String, Value>) -> Option<&str> {
+    source(receiver, "linear")?["public_host"]
+        .as_str()
+        .filter(|host| public_host(host))
 }
 
 /// A DNS host name such as `flow.example.com`.

@@ -55,7 +55,9 @@ changes nothing else.
 - Only Flow's requests count: a new request's issue (`GET /api/issues/<issueId>`, read key) must
   be in `project_id`. A request with no issue, or on another project's issue, gets no entry and
   no decline, also when the company holds other projects; flow-watchdog does not read it again
-  until it restarts. An issue that Paperclip does not return is read again at the next pass.
+  until it restarts. An issue that Paperclip does not return is read again at the next pass, up
+  to three passes; then the request is treated as not Flow's (one stderr line), so 20 such
+  requests cannot fill every pass. flow-watchdog forgets a request once it leaves the list.
 - Each Flow request gets one `ask_first` entry; its `at_unix_secs` is the request's `createdAt`
   (RFC 3339, `Z` or an offset). An unreadable `createdAt` counts from the time Flow first saw the
   request. A pass checks and adds at most 20 new requests, in one Needs-you write.
@@ -72,3 +74,14 @@ changes nothing else.
 - The owner's answer from the page (`ask::answer`) posts `approve` `{"companyId",
   "rememberAction": false}` or `decline` `{"companyId"}` with the board key and handles the entry
   on 2xx. Paperclip's 409 means the request is no longer pending.
+
+## Limit: the trigger bearer is rotated before it is stored
+
+The setup step "Create agent and routine" rotates (or makes) the routine trigger's bearer in
+Paperclip first, and only then stores it in Keychain (`swarm-flow-trigger-bearer`) and writes
+`receiver.json`. Paperclip shows a bearer once, so there is no older bearer to restore. When the
+store or the write fails after the rotate, the old bearer no longer fires the trigger. Recovery:
+run the step again; with no stored item, or a `receiver.json` that names another trigger, it
+rotates again and stores the new bearer. When the receiver still gets 401 from the trigger with
+the same trigger saved, delete the Keychain item (`security delete-generic-password -s
+swarm-flow-trigger-bearer`) and run the step again.

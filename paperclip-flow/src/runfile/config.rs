@@ -1,5 +1,5 @@
 use super::{MAX_TREE_TASK_LIMIT, MIN_TREE_TASK_LIMIT};
-use crate::read_json;
+use crate::{read_json, read_object};
 use serde_json::Value;
 use std::{io, path::Path};
 
@@ -52,12 +52,10 @@ impl Config {
     /// company pause: a file with them but no `project_id` (setup in progress) still names a
     /// company. A missing file or field is `None`; a field that is not a string is invalid.
     pub fn read_company(state: &Path) -> io::Result<Option<(String, String)>> {
-        let value = match read_json(&state.join("config.json")) {
-            Ok(value) if value.is_object() => value,
-            Ok(_) => return Err(invalid_config(None)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
+        let Some(fields) = read_object(&state.join("config.json"), || invalid_config(None))? else {
+            return Ok(None);
         };
+        let value = Value::Object(fields);
 
         let url = optional(&value, "paperclip_api_url")?;
         let company = optional(&value, "company_id")?;

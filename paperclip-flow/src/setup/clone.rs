@@ -42,17 +42,18 @@ pub(crate) fn clone_origin(folder: &Path, deadline: Instant) -> Result<String, &
     repo_name(&url).ok_or("origin is not an owner/repo address")
 }
 
-/// A branch name that git takes: `git check-ref-format` of `refs/heads/<name>`, which owns the
-/// rule, and no leading `-`.
+/// A branch name that git takes: `git check-ref-format --branch`, which owns the rule and refuses
+/// `HEAD`, and no leading `-`. It runs in `/`, outside any repository, so `@{-1}` names no branch,
+/// and git must print the name back unchanged.
 pub(crate) fn branch_name(name: &str, deadline: Instant) -> bool {
     !name.is_empty()
         && !name.starts_with('-')
         && git(
-            None,
-            &["check-ref-format", &format!("refs/heads/{name}")],
+            Some(Path::new("/")),
+            &["check-ref-format", "--branch", name],
             deadline,
         )
-        .is_some()
+        .is_some_and(|printed| printed == name)
 }
 
 /// `owner/repo` from a git remote address such as `git@github.com:owner/repo.git`.
@@ -112,6 +113,8 @@ mod tests {
             "a//b",
             ".hidden",
             "x@{1}",
+            "@{-1}",
+            "HEAD",
         ] {
             assert!(!super::branch_name(name, deadline), "{name}");
         }

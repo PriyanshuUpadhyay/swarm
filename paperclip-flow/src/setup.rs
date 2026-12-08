@@ -6,6 +6,7 @@
 
 mod actions;
 mod clone;
+mod routine;
 mod rows;
 mod write;
 
@@ -202,7 +203,7 @@ impl Row {
 
 /// A JSON object file; a missing file is empty.
 fn object(path: &Path) -> io::Result<Map<String, Value>> {
-    Ok(read_object(path, "not a JSON object")?.unwrap_or_default())
+    Ok(read_object(path, || crate::invalid("not a JSON object"))?.unwrap_or_default())
 }
 
 fn lock_error(error: io::Error) -> SetupError {

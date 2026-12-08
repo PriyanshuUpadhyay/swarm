@@ -40,6 +40,11 @@ impl TriggerSettings {
     }
 }
 
+/// The source `key` of `receiver.json`; a missing key and `null` both mean no source.
+pub(crate) fn source<'a>(fields: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
+    fields.get(key).filter(|value| !value.is_null())
+}
+
 /// The receiver's rule for the `slack` value: path-safe IDs and at least one channel. The setup
 /// panel's writer checks a value with it before it saves one.
 pub(crate) fn slack_valid(slack: &Value) -> bool {
@@ -67,10 +72,9 @@ fn id(value: &Value) -> bool {
 }
 
 fn read_fields(state: &Path) -> io::Result<Option<Map<String, Value>>> {
-    read_object(
-        &state.join("receiver.json"),
-        "invalid receiver configuration",
-    )
+    read_object(&state.join("receiver.json"), || {
+        invalid("invalid receiver configuration")
+    })
 }
 
 #[cfg(feature = "receiver")]
@@ -141,8 +145,8 @@ impl Config {
             return Ok(None);
         };
         let trigger = TriggerSettings::take(&mut fields)?;
-        if !fields.get("slack").is_none_or(slack_valid)
-            || !fields.get("linear").is_none_or(linear_valid)
+        if !source(&fields, "slack").is_none_or(slack_valid)
+            || !source(&fields, "linear").is_none_or(linear_valid)
         {
             return Err(invalid("invalid receiver configuration"));
         }
@@ -169,5 +173,23 @@ impl Config {
         }
 
         Ok(Some(config))
+    }
+}
+
+#[cfg(all(test, feature = "receiver"))]
+mod tests {
+    use crate::test_support::TempDir;
+
+    #[test]
+    fn a_null_source_means_no_source() {
+        let dir = TempDir::new();
+        let receiver = serde_json::json!({
+            "routine_trigger_id": "t1", "paperclip_api_url": "http://127.0.0.1:3100",
+            "slack": {"workspace_id": "W1", "channel_ids": ["C1"]}, "linear": null,
+        });
+        std::fs::write(dir.path().join("receiver.json"), receiver.to_string()).unwrap();
+
+        let config = super::Config::load(dir.path()).unwrap().unwrap();
+        assert!(config.slack.is_some() && config.linear.is_none());
     }
 }

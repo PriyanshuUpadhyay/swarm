@@ -24,13 +24,20 @@ const TOOL_NAME_LIMIT: usize = 120;
 const PASS_LIMIT: usize = 20;
 /// A late request whose decline failed this many times is left to the owner.
 const DECLINE_TRIES: u32 = 3;
+/// A new request whose issue Paperclip did not return this many times is not read again, so
+/// such requests cannot fill every pass.
+const READ_TRIES: u32 = 3;
 
-/// What flow-watchdog's sweeps keep between passes, until it restarts.
+/// What flow-watchdog's sweeps keep between passes, until it restarts. Each map keeps only
+/// requests that are still pending.
 #[derive(Default)]
 pub struct Memory {
     /// Failed declines by request ID: one stderr line at the first, none after DECLINE_TRIES.
     declines: HashMap<String, u32>,
-    /// Requests whose issue is outside the Flow project; they are not read again.
+    /// Failed issue reads of new requests by request ID.
+    reads: HashMap<String, u32>,
+    /// Requests whose issue is outside the Flow project, or unread READ_TRIES times; they are
+    /// not read again.
     not_flow: HashSet<String>,
 }
 
@@ -136,6 +143,11 @@ pub fn sweep(state: &Path, now: u64, deadline: Instant, memory: &mut Memory) -> 
         .filter_map(Pending::read)
         .collect();
 
+    let still: HashSet<&str> = pending.iter().map(|request| request.id.as_str()).collect();
+    memory.declines.retain(|id, _| still.contains(id.as_str()));
+    memory.reads.retain(|id, _| still.contains(id.as_str()));
+    memory.not_flow.retain(|id| still.contains(id.as_str()));
+
     let entries = needs::read_entries(state)?;
     let known: HashMap<&str, &Entry> = entries
         .iter()
@@ -162,7 +174,17 @@ pub fn sweep(state: &Path, now: u64, deadline: Instant, memory: &mut Memory) -> 
         match in_flow(&reader, &project, request, deadline) {
             Some(true) => checked.push(request),
             Some(false) => drop(memory.not_flow.insert(request.id.clone())),
-            None => (),
+            None => {
+                let tries = memory.reads.entry(request.id.clone()).or_default();
+                *tries += 1;
+                if *tries >= READ_TRIES {
+                    eprintln!(
+                        "flow-watchdog: Paperclip did not return the issue of ask-first request {} {READ_TRIES} times; it is not read again",
+                        request.id
+                    );
+                    memory.not_flow.insert(request.id.clone());
+                }
+            }
         }
     }
 
@@ -238,6 +260,7 @@ pub fn sweep(state: &Path, now: u64, deadline: Instant, memory: &mut Memory) -> 
             failed => {
                 let tries = memory.declines.entry(request.id.clone()).or_default();
                 *tries += 1;
+
                 if *tries == 1 {
                     let why = failed.map_or_else(
                         |error| error.to_string(),

@@ -1,17 +1,15 @@
 //! The one action of each setup row. Secret fields go to Keychain and nowhere else.
 
 use super::{
-    AGENT_NAME, Checks, EdgeCheck, Env, LINEAR_SECRET, ROUTINE_TITLE, SETUP_LOCK, SLACK_TOKEN,
-    SetupError, TIME_LIMIT_SECS, TRIGGER_BEARER, client_for,
+    Checks, EdgeCheck, Env, LINEAR_SECRET, SETUP_LOCK, SLACK_TOKEN, SetupError, client_for,
     clone::branch_name,
     clone_origin, lock_error, object, restart_receiver, text,
-    write::{public_host, write_fields, write_receiver},
+    write::{check_merged, saved_public_host, write_fields, write_receiver},
 };
 use crate::{
-    cli, keychain, lock,
+    keychain, lock,
     paperclip::{Client, Response, path_id},
     paperclip_auth::{self, BOARD_KEY, KEYCHAIN_ACCOUNT},
-    push_answer::OWNER_PUSH_LIMIT,
     runfile::DEFAULT_TREE_TASK_LIMIT,
 };
 use serde_json::{Map, Value, json};
@@ -97,7 +95,7 @@ pub fn act(
             .map(|stored| Some(stored.message()))
             .map_err(|error| SetupError::Paperclip(error.to_string())),
         Step::Company(form) => company(state, env, form, deadline).map(|()| None),
-        Step::Routine => routine(state, env, deadline).map(Some),
+        Step::Routine => super::routine::routine(state, env, deadline).map(Some),
         Step::Proxy { agent_api_url } => {
             write_fields(state, map([("agent_api_url", json!(agent_api_url))])).map(|()| None)
         }
@@ -130,7 +128,7 @@ pub fn act(
     }
 }
 
-fn map<const N: usize>(fields: [(&str, Value); N]) -> Map<String, Value> {
+pub(super) fn map<const N: usize>(fields: [(&str, Value); N]) -> Map<String, Value> {
     fields
         .into_iter()
         .map(|(key, value)| (key.to_owned(), value))
@@ -139,7 +137,7 @@ fn map<const N: usize>(fields: [(&str, Value); N]) -> Map<String, Value> {
 
 /// Store a secret field and read it back, because `security -i` exits 0 also when its command
 /// failed. An empty field keeps a stored item; a missing item is an error.
-fn store_secret(
+pub(super) fn store_secret(
     service: &str,
     secret: Option<&str>,
     env: &Env,
@@ -156,6 +154,12 @@ fn store_secret(
         };
     };
 
+    // A secret that Keychain's command line cannot take is the request's fault, not the Mac's.
+    if !keychain::storable(secret) {
+        return Err(SetupError::Invalid(
+            "the secret has a character (\", \\ or a control character) or length that Keychain cannot take".into(),
+        ));
+    }
     keychain::store(service, KEYCHAIN_ACCOUNT, secret, keychain, deadline)
         .map_err(|_| refused())?;
     match keychain::read_in(service, keychain, deadline) {
@@ -166,13 +170,13 @@ fn store_secret(
 
 /// The address and board client of a write, with the board key in `authenticated` mode, and the
 /// deadline of all its calls.
-struct Board {
+pub(super) struct Board {
     client: Client,
-    url: String,
-    deadline: Instant,
+    pub(super) url: String,
+    pub(super) deadline: Instant,
 }
 
-fn board(state: &Path, env: &Env, deadline: Instant) -> Result<Board, SetupError> {
+pub(super) fn board(state: &Path, env: &Env, deadline: Instant) -> Result<Board, SetupError> {
     let config = object(&state.join("config.json"))?;
     let url = text(&config, "paperclip_api_url")
         .ok_or_else(|| SetupError::Invalid("save the Paperclip address first".into()))?
@@ -192,7 +196,7 @@ fn board(state: &Path, env: &Env, deadline: Instant) -> Result<Board, SetupError
 
 impl Board {
     /// One Paperclip call that must succeed; `what` names the step in the error.
-    fn call(
+    pub(super) fn call(
         &self,
         method: &str,
         path: &str,
@@ -206,12 +210,12 @@ impl Board {
     }
 
     /// `call`, and the `id` of its answer.
-    fn make(&self, path: &str, body: Value, what: &str) -> Result<String, SetupError> {
+    pub(super) fn make(&self, path: &str, body: Value, what: &str) -> Result<String, SetupError> {
         id_of(&self.call("POST", path, Some(body), what)?, what)
     }
 }
 
-fn id_of(value: &Value, what: &str) -> Result<String, SetupError> {
+pub(super) fn id_of(value: &Value, what: &str) -> Result<String, SetupError> {
     value["id"]
         .as_str()
         .filter(|id| path_id(id).is_ok())
@@ -220,7 +224,7 @@ fn id_of(value: &Value, what: &str) -> Result<String, SetupError> {
 }
 
 /// The list item whose `key` is `name`, by its ID.
-fn named(list: &Value, key: &str, name: &str) -> Option<String> {
+pub(super) fn named(list: &Value, key: &str, name: &str) -> Option<String> {
     list.as_array()
         .into_iter()
         .flatten()
@@ -255,6 +259,32 @@ fn company(
             "Flow already has a company and project".into(),
         ));
     }
+    let Some(api_url) = text(&config, "paperclip_api_url") else {
+        return Err(SetupError::Invalid(
+            "save the Paperclip address first".into(),
+        ));
+    };
+
+    // The file that the last write saves, with stand-in IDs, must pass that write's check before
+    // the first Paperclip call: a refused write after the project exists would leave its ID
+    // unsaved, and a retry would make a second project.
+    let mut fields = map([
+        ("repo", json!(repo)),
+        ("base_branch", json!(form.base_branch)),
+    ]);
+    if text(&config, "paperclip_web_url").is_none() {
+        fields.insert("paperclip_web_url".into(), json!(api_url));
+    }
+    if config.get("tree_task_limit").is_none() {
+        fields.insert("tree_task_limit".into(), json!(DEFAULT_TREE_TASK_LIMIT));
+    }
+    let mut planned = fields.clone();
+    planned.insert("project_id".into(), json!("planned-project"));
+    if text(&config, "company_id").is_none() {
+        planned.insert("company_id".into(), json!("planned-company"));
+    }
+    check_merged(config.clone(), planned)?;
+
     let board = board(state, env, deadline)?;
 
     // A company made by an earlier try is kept, so a retry makes no second one.
@@ -276,17 +306,7 @@ fn company(
     let path = format!("/api/companies/{company}/projects");
     let project = board.make(&path, body, "Making the project")?;
 
-    let mut fields = map([
-        ("project_id", json!(project)),
-        ("repo", json!(repo)),
-        ("base_branch", json!(form.base_branch)),
-    ]);
-    if text(&config, "paperclip_web_url").is_none() {
-        fields.insert("paperclip_web_url".into(), json!(board.url));
-    }
-    if config.get("tree_task_limit").is_none() {
-        fields.insert("tree_task_limit".into(), json!(DEFAULT_TREE_TASK_LIMIT));
-    }
+    fields.insert("project_id".into(), json!(project));
     write_fields(state, fields)
 }
 
@@ -304,160 +324,11 @@ fn limits(state: &Path, form: LimitsForm) -> Result<(), SetupError> {
     write_fields(state, fields)
 }
 
-/// Make or repair the agent, the routine and its webhook trigger; store the trigger bearer in
-/// Keychain (it never reaches a screen) and save the routine in `receiver.json`.
-fn routine(state: &Path, env: &Env, deadline: Instant) -> Result<String, SetupError> {
-    let config = object(&state.join("config.json"))?;
-    let (Some(company), Some(project)) = (text(&config, "company_id"), text(&config, "project_id"))
-    else {
-        return Err(SetupError::Invalid("create the company first".into()));
-    };
-    let (company, project) = (path_id(company)?.to_owned(), path_id(project)?.to_owned());
-    let board = board(state, env, deadline)?;
-
-    let agent = agent(&board, &company, state, env)?;
-    let routine = flow_routine(&board, &company, &project, &agent)?;
-    let (public, secret) = trigger(&board, &routine, state, env)?;
-
-    let fields = map([
-        ("routine_id", json!(routine)),
-        ("routine_trigger_id", json!(public)),
-        ("paperclip_api_url", json!(board.url)),
-    ]);
-    write_receiver(state, fields, || match &secret {
-        Some(secret) => store_secret(TRIGGER_BEARER, Some(secret), env, deadline),
-        None => Ok(()),
-    })?;
-    Ok(restart_receiver(env, deadline))
-}
-
-/// The Flow agent: it runs flow-wrap, which runs `/usr/bin/true` until Phase 1 gives it work.
-fn agent(board: &Board, company: &str, state: &Path, env: &Env) -> Result<String, SetupError> {
-    let adapter = json!({
-        "command": env.flow_bin.join("flow-wrap"),
-        "args": [cli::STATE_DIR, state, cli::TIME_LIMIT_SECS, TIME_LIMIT_SECS.to_string(),
-            cli::COMMAND_START, "/usr/bin/true"],
-        // The time limit, the owner's push and a minute of margin.
-        "timeoutSec": TIME_LIMIT_SECS + OWNER_PUSH_LIMIT.as_secs() + 60, "graceSec": 30,
-    });
-    let path = format!("/api/companies/{company}/agents");
-    let agents = board.call("GET", &path, None, "Listing agents")?;
-
-    let Some(agent) = named(&agents, "name", AGENT_NAME) else {
-        let body = json!({"name": AGENT_NAME, "adapterType": "process", "adapterConfig": adapter});
-        return board.make(&path, body, "Making the agent");
-    };
-    let body =
-        json!({"adapterType": "process", "adapterConfig": adapter, "replaceAdapterConfig": true});
-    board.call(
-        "PATCH",
-        &format!("/api/agents/{agent}"),
-        Some(body),
-        "Changing the agent",
-    )?;
-    Ok(agent)
-}
-
-/// The Flow routine, which queues each wake for `agent`.
-fn flow_routine(
-    board: &Board,
-    company: &str,
-    project: &str,
-    agent: &str,
-) -> Result<String, SetupError> {
-    let policy = json!({
-        "title": ROUTINE_TITLE, "projectId": project, "assigneeAgentId": agent,
-        "concurrencyPolicy": "always_enqueue", "activityGatePolicy": "always",
-    });
-    let path = format!("/api/companies/{company}/routines");
-    let routines = board.call("GET", &path, None, "Listing routines")?;
-
-    let Some(routine) = named(&routines, "title", ROUTINE_TITLE) else {
-        return board.make(&path, policy, "Making the routine");
-    };
-    let path = format!("/api/routines/{routine}");
-    board.call("PATCH", &path, Some(policy), "Changing the routine")?;
-    Ok(routine)
-}
-
-/// The routine's enabled bearer webhook trigger: its public ID, and a new bearer when this made
-/// or rotated one. The bearer is shown once, so a trigger whose bearer is not stored gets a new one.
-fn trigger(
-    board: &Board,
-    routine: &str,
-    state: &Path,
-    env: &Env,
-) -> Result<(String, Option<String>), SetupError> {
-    let path = format!("/api/routines/{routine}");
-    let found = board.call("GET", &path, None, "Reading the routine")?;
-    let trigger = found["triggers"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|trigger| {
-            trigger["kind"] == "webhook"
-                && trigger["signingMode"] == "bearer"
-                && trigger["enabled"] == true
-        });
-
-    let receiver = object(&state.join("receiver.json"))?;
-    let saved = trigger
-        .filter(|trigger| trigger["publicId"].as_str() == text(&receiver, "routine_trigger_id"));
-    if let Some(saved) = saved {
-        let stored = keychain::exists(TRIGGER_BEARER, env.keychain.as_deref(), board.deadline)
-            .map_err(|_| SetupError::Local("Keychain could not be read".into()))?;
-        if stored {
-            let public = saved["publicId"].as_str().unwrap_or_default();
-            return Ok((public.to_owned(), None));
-        }
-    }
-
-    let (public, secret) = match trigger {
-        Some(trigger) => {
-            let id = id_of(trigger, "Reading the trigger")?;
-            let path = format!("/api/routine-triggers/{id}/rotate-secret");
-            let rotated = board.call(
-                "POST",
-                &path,
-                Some(json!({})),
-                "Rotating the trigger bearer",
-            )?;
-            (
-                trigger["publicId"].clone(),
-                rotated["secretMaterial"]["webhookSecret"].clone(),
-            )
-        }
-
-        None => {
-            let body = json!({"kind": "webhook", "signingMode": "bearer"});
-            let path = format!("/api/routines/{routine}/triggers");
-            let made = board.call("POST", &path, Some(body), "Making the trigger")?;
-            (
-                made["trigger"]["publicId"].clone(),
-                made["secretMaterial"]["webhookSecret"].clone(),
-            )
-        }
-    };
-
-    let public = public
-        .as_str()
-        .filter(|id| path_id(id).is_ok())
-        .ok_or_else(|| SetupError::Paperclip("Paperclip returned no trigger ID".into()))?;
-    // Without the bearer the receiver cannot call the trigger, so a reply with none fails here.
-    let secret = secret
-        .as_str()
-        .ok_or_else(|| SetupError::Paperclip("Paperclip returned no trigger bearer".into()))?;
-    Ok((public.to_owned(), Some(secret.to_owned())))
-}
-
 /// Three probes of the public Linear host, with no secret: two must be refused at the edge,
 /// and a bad signature must reach the receiver and get its 401.
 fn edge(state: &Path, env: &Env, checks: &Checks, deadline: Instant) -> Result<(), SetupError> {
     let receiver = object(&state.join("receiver.json"))?;
-    let host = receiver
-        .get("linear")
-        .and_then(|linear| linear["public_host"].as_str())
-        .filter(|host| public_host(host))
+    let host = saved_public_host(&receiver)
         .ok_or_else(|| SetupError::Invalid("save the Linear public host first".into()))?
         .to_owned();
 

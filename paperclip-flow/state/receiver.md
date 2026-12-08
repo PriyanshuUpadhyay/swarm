@@ -15,7 +15,7 @@ by default). The page does not read it; the setup panel reads it back.
 | `paperclip_api_url` | Paperclip loopback origin |
 | `listen` | Linear loopback IP and port; defaults to `127.0.0.1:39010` |
 | `linear` | Optional; `organization_id`, `team_id`, `trigger_label_id`, `closed_state_ids`, `canceled_state_ids`, and optional `public_host`, the Linear host name of the tunnel, which only the setup panel's edge check reads |
-| `slack` | Optional; `workspace_id`, `channel_ids` |
+| `slack` | Optional; `workspace_id`, `channel_ids`. For `slack` and `linear`, `null` means no source, like a missing key |
 
 **Secrets** are in the macOS login Keychain as generic passwords, never in a file, an argument or a
 launchd plist. The setup panel stores the Slack app token, the Linear signing secret and the

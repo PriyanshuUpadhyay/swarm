@@ -372,11 +372,11 @@ pub(crate) fn read_json(path: &Path) -> io::Result<Value> {
 /// A file that holds one JSON object; `None` when it is missing, `not_object` for other JSON.
 pub(crate) fn read_object(
     path: &Path,
-    not_object: &'static str,
+    not_object: impl FnOnce() -> io::Error,
 ) -> io::Result<Option<serde_json::Map<String, Value>>> {
     match read_json(path) {
         Ok(Value::Object(fields)) => Ok(Some(fields)),
-        Ok(_) => Err(invalid(not_object)),
+        Ok(_) => Err(not_object()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }

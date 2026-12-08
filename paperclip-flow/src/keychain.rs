@@ -91,6 +91,20 @@ fn read_command(mut command: Command, deadline: Instant, max: u64) -> io::Result
     Ok((!value.is_empty()).then(|| value.to_owned()))
 }
 
+/// `security -i` reads each value in double quotes, which cannot hold `"`, `\` or a line break.
+fn quotable(value: &str) -> bool {
+    !value.is_empty()
+        && !value
+            .chars()
+            .any(|c| matches!(c, '"' | '\\') || c.is_control())
+}
+
+/// Whether `store` can take `secret`: no `"`, `\` or control character, at most MAX_CREDENTIAL
+/// bytes.
+pub fn storable(secret: &str) -> bool {
+    quotable(secret) && secret.len() as u64 <= MAX_CREDENTIAL
+}
+
 /// Make `account`'s item the only generic password of `service`, holding `secret`. The item is
 /// added or changed in place first, and only then are items of other accounts deleted, so a read
 /// never finds no item. The secret goes on `security -i`'s stdin, never in argv. `security -i`
@@ -102,19 +116,7 @@ pub fn store(
     keychain: Option<&Path>,
     deadline: Instant,
 ) -> io::Result<()> {
-    // `security -i` reads each value in double quotes, which cannot hold `"`, `\` or a line break.
-    let quotable = |value: &str| {
-        !value.is_empty()
-            && !value
-                .chars()
-                .any(|c| matches!(c, '"' | '\\') || c.is_control())
-    };
-
-    if !quotable(service)
-        || !quotable(account)
-        || !quotable(secret)
-        || secret.len() as u64 > MAX_CREDENTIAL
-    {
+    if !quotable(service) || !quotable(account) || !storable(secret) {
         return Err(invalid(
             "credential has a character or length that Keychain cannot take",
         ));
