@@ -3,10 +3,11 @@
 # Usage: scripts/dev.sh doctor | build | check [step...]
 #   doctor  report what a build needs; change nothing
 #   build   web install, web build, cargo build --features serve --bins
-#   check   build, then the ci.yml checks in order
+#   check   build, then the CI checks and optional semguard
 #   check <step>...  run only the named steps; the step names are in `step` below
-# Each step writes tmp/dev/<step>.log and prints one line. The first failure prints the log's
-# end and exits with the step's code. Steps run one at a time, so no step waits on a cargo lock.
+# Each step prints one line. A step that runs writes tmp/dev/<step>.log.
+# The first failure prints the log's end and exits with the step's code.
+# Steps run one at a time, so no step waits on a cargo lock.
 set -eu
 
 die() { printf '%s\n' "dev: $*" >&2; exit 1; }
@@ -54,9 +55,8 @@ run() {
 }
 
 # cargo-gc removes what no recent build of target/ uses, so target/ stops growing with each commit
-# (ADR 0181). It is optional; without it the steps run plain cargo. test-flow keeps plain cargo,
-# because paperclip-flow builds in its own target dir.
-if command -v cargo-gc >/dev/null; then cargo_gc='cargo gc'; else cargo_gc=cargo; fi
+# (ADR 0181). It is optional; without it the steps run plain cargo. test-flow keeps plain cargo.
+if command -v cargo-gc >/dev/null; then cargo_cmd='cargo gc'; else cargo_cmd=cargo; fi
 cargo_gc_install='cargo install cargo-gc --locked'
 semguard_install='the release binary from https://github.com/leostera/semguard/releases (cargo install semguard needs rustc 1.98)'
 
@@ -64,30 +64,33 @@ step() {
     case $1 in
         web-install) run "$1" pnpm --dir web install --frozen-lockfile --prefer-offline ;;
         web-build) run "$1" pnpm --dir web build ;;
-        cargo-build) run "$1" $cargo_gc build --features serve --bins ;;
+
+        cargo-build) run "$1" $cargo_cmd build --features serve --bins ;;
         fmt) run "$1" cargo fmt --check ;;
-        clippy) run "$1" $cargo_gc clippy --all-targets -- -D warnings ;;
-        clippy-serve) run "$1" $cargo_gc clippy --all-targets --features serve -- -D warnings ;;
-        test) run "$1" $cargo_gc test ;;
-        test-serve) run "$1" $cargo_gc test --features serve -- --include-ignored ;;
+        clippy) run "$1" $cargo_cmd clippy --all-targets -- -D warnings ;;
+        clippy-serve) run "$1" $cargo_cmd clippy --all-targets --features serve -- -D warnings ;;
+        test) run "$1" $cargo_cmd test ;;
+        test-serve) run "$1" $cargo_cmd test --features serve -- --include-ignored ;;
         test-flow) run "$1" sh -c '
             cargo fmt --manifest-path paperclip-flow/Cargo.toml --check &&
             cargo clippy --manifest-path paperclip-flow/Cargo.toml --all-targets -- -D warnings &&
             cargo test --manifest-path paperclip-flow/Cargo.toml
         ' ;;
+
         kit) run "$1" sh scripts/kit-checks.sh ;;
         semguard)
-            # The project rules in .semguard/ (ADR 0181); semguard is optional, so a missing one skips.
+            # ADR 0181.
             if command -v semguard >/dev/null; then
-                run "$1" semguard check --no-server --root .
+                run "$1" semguard check --no-server
             else
                 printf 'skip  %-13s semguard is missing; install %s\n' "$1" "$semguard_install"
             fi
             ;;
+
         web-typecheck) run "$1" pnpm --dir web typecheck ;;
         web-lint) run "$1" pnpm --dir web lint ;;
         web-test) run "$1" pnpm --dir web test ;;
-        *) die "unknown step $1; steps: web-install web-build cargo-build fmt clippy clippy-serve test test-serve test-flow kit semguard web-typecheck web-lint web-test" ;;
+        *) die "unknown step $1; steps: $build_steps $check_steps" ;;
     esac
 }
 build_steps='web-install web-build cargo-build'
@@ -115,6 +118,7 @@ doctor() {
             *) fix "rust $channel is not installed; the first build installs it, which needs the network" ;;
         esac
     fi
+
     if pinned; then
         ok "node $(node --version), pnpm $pnpm_pin"
     elif command -v mise >/dev/null && mise exec "pnpm@$pnpm_pin" "node@$node_major" -- node --version >/dev/null 2>&1; then
@@ -122,6 +126,7 @@ doctor() {
     else
         fix "need node $node_major and pnpm $pnpm_pin; run: mise install node@$node_major pnpm@$pnpm_pin"
     fi
+
     if command -v cargo-gc >/dev/null; then
         ok "$(cargo-gc --version 2>/dev/null || echo cargo-gc)"
     else
@@ -132,6 +137,7 @@ doctor() {
     else
         fix "semguard is missing, so the semguard step skips; install $semguard_install"
     fi
+
     if command -v tmux >/dev/null; then ok tmux; else fix "tmux is missing; the tests or kit checks need it"; fi
     # macOS /usr/bin/ctags is BSD ctags; the kit loop-snapshot test needs Universal Ctags.
     if ! command -v ctags >/dev/null; then
@@ -142,6 +148,7 @@ doctor() {
             *) fix "ctags at $(command -v ctags) is not Universal Ctags, so the kit tests fail; run: brew install universal-ctags, then put it first on PATH" ;;
         esac
     fi
+
     # macOS /usr/bin/python3 is 3.9; a PATH that puts /usr/bin first fails the kit tests (tomllib).
     if python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
         ok "python3 $(python3 -c 'import sys; print(sys.version.split()[0])')"
@@ -159,6 +166,7 @@ doctor() {
     else
         fix 'web/dist is missing, so a serve build embeds no UI; run: scripts/dev.sh build'
     fi
+
     bin=$root/target/debug/swarm
     if [ ! -x "$bin" ]; then
         fix 'target/debug/swarm is missing; run: scripts/dev.sh build'
