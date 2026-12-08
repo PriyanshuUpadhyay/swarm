@@ -5,7 +5,7 @@
 use super::{
     commands::{Gated, Refusal, release, spawn_gated},
     git,
-    login::{Login, LoginFile, TOKEN_ENV, claude_login, login_file},
+    login::{Login, TOKEN_ENV, Tried, lasts_until, next_login, no_account_cause, pi_login},
     places::{Places, owner_and_state, places, tool_folders},
     start_env::{
         BUNDLE_INHERITED, GH_TOKEN, GITHUB_TOKEN, HOME, MISE_DATA_DIR, NO_PROXIES, PROXIES,
@@ -17,7 +17,7 @@ use super::{
 use paperclip_flow::{
     agent_user::{self, Rights},
     group,
-    needs::NO_BOUNDARY,
+    needs::{NO_ACCOUNT, NO_BOUNDARY},
     paperclip::{Client, adapter_env, loopback_origin},
     runfile,
     sandbox::{
@@ -26,6 +26,7 @@ use paperclip_flow::{
     },
 };
 use std::{
+    borrow::Cow,
     env,
     ffi::{OsStr, OsString},
     fs::{self, DirBuilder},
@@ -88,6 +89,15 @@ pub(super) struct Boundary {
     pub(super) env: Vec<(OsString, OsString)>,
     pub(super) publish: Publish,
     pub(super) folder: RunFolder,
+    /// The claude or codex account of the first attempt, which the account switch starts from.
+    pub(super) account: Option<Account>,
+}
+
+/// A claude or codex run's account, and the accounts that the run tried before it.
+pub(super) struct Account {
+    pub(super) agent: Agent,
+    pub(super) name: String,
+    pub(super) tried: Vec<Tried>,
 }
 
 /// What the publish steps need (owner decisions m13 and m15): the bundle step's start in the
@@ -136,6 +146,7 @@ pub(super) struct Checked {
     paperclip_url: String,
     paperclip: u16,
     login: Login,
+    account: Option<Account>,
     publish_port: Option<u16>,
     publish_env: PublishEnv,
     folder: RunFolder,
@@ -155,7 +166,7 @@ fn private_dir(path: &Path) -> Result<PathBuf, Refusal> {
         .mode(0o700)
         .create(path)
         .and_then(|()| fs::canonicalize(path))
-        .map_err(|_| (NO_BOUNDARY, "run folder could not be made"))
+        .map_err(|_| (NO_BOUNDARY, "run folder could not be made".into()))
 }
 
 /// A folder of the run that the agent user may change all of, but not move (Decision 6).
@@ -172,12 +183,12 @@ fn grant_refused(error: io::Error) -> Refusal {
     } else {
         "the agent user's folder rights could not be set"
     };
-    (NO_BOUNDARY, cause)
+    (NO_BOUNDARY, cause.into())
 }
 
 /// The proxy URL, and Paperclip's port, which the profile denies.
 fn proxy<'a>(start: &Start<'a>) -> Result<(&'a str, u16), Refusal> {
-    let refuse = |cause| (NO_BOUNDARY, cause);
+    let refuse = |cause: &'static str| -> Refusal { (NO_BOUNDARY, cause.into()) };
     let url = start
         .proxy_url
         .ok_or(refuse("config.json has no agent_api_url string"))?;
@@ -214,15 +225,25 @@ pub(super) fn check(start: Start) -> Result<Checked, Refusal> {
         git::clone(&places.work, &copy, deadline).and_then(|()| git::head(&copy, deadline));
     let base = copied.map_err(|error| {
         eprintln!("flow-wrap: the work folder could not be copied ({error})");
-        (NO_BOUNDARY, "work folder could not be copied for the run")
+        (
+            NO_BOUNDARY,
+            "work folder could not be copied for the run".into(),
+        )
     })?;
 
     // pi may read its settings in the agent's copy, so the login is read after the copy is made.
-    let login = match start.agent {
-        None => Login::None,
-        Some(Agent::Claude) => claude_login(start.limit_secs)?,
-        Some(Agent::Codex) => login_file(LoginFile::Codex, &places.owner, &copy, &start)?,
-        Some(Agent::Pi) => login_file(LoginFile::Pi, &places.owner, &copy, &start)?,
+    // An account whose token ends too soon is skipped, and the run starts on the next one.
+    let (login, account) = match start.agent {
+        None => (Login::None, None),
+        Some(Agent::Pi) => (pi_login(&places.owner, &copy, &start)?, None),
+        Some(agent) => {
+            let mut tried = Vec::new();
+            let lasts = lasts_until(start.limit_secs);
+            match next_login(agent, &mut tried, lasts, deadline)? {
+                Some((name, login)) => (login, Some(Account { agent, name, tried })),
+                None => return Err((NO_ACCOUNT, no_account_cause(agent, &tried).into())),
+            }
+        }
     };
 
     let paths = (proxy_url, &places);
@@ -236,6 +257,7 @@ pub(super) fn check(start: Start) -> Result<Checked, Refusal> {
         paperclip_url: start.paperclip_url.trim_end_matches('/').to_owned(),
         paperclip,
         login,
+        account,
         publish_port: start.publish_port,
         publish_env: start.publish_env.clone(),
         folder,
@@ -361,7 +383,12 @@ pub(super) fn prepare(checked: Checked, command: &[OsString]) -> Result<Boundary
     let tmp = agent_dir(&tmp)?;
     // git refuses a repo that another user owns, and the owner made the copy; the agent's git
     // and the bundle step read this file through HOME.
-    let refuse_config = || (NO_BOUNDARY, "the agent's git settings could not be made");
+    let refuse_config = || -> Refusal {
+        (
+            NO_BOUNDARY,
+            "the agent's git settings could not be made".into(),
+        )
+    };
     let copy = git_quoted(&places.copy()).ok_or_else(refuse_config)?;
     runfile::new_file(&home.join(".gitconfig"))
         .and_then(|mut config| writeln!(config, "[safe]\n\tdirectory = {copy}"))
@@ -381,7 +408,7 @@ pub(super) fn prepare(checked: Checked, command: &[OsString]) -> Result<Boundary
             runfile::new_file(&copy)
                 .and_then(|mut file| file.write_all(content))
                 .and_then(|()| agent_user::grant(&copy, Rights::ReadOnly))
-                .map_err(|_| (NO_BOUNDARY, "login copy could not be made"))?;
+                .map_err(|_| (NO_BOUNDARY, "login copy could not be made".into()))?;
             Some((*dir_env, folder.into_os_string()))
         }
     };
@@ -466,6 +493,7 @@ pub(super) fn prepare(checked: Checked, command: &[OsString]) -> Result<Boundary
         env,
         publish,
         folder: checked.folder,
+        account: checked.account,
     })
 }
 

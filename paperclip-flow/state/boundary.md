@@ -148,19 +148,23 @@ owns the user, its sudoers rule, the folder rights, the stops through it, and it
     pick without it settles `no_account`), and passes
     `claudeAiOauth.accessToken` to the child only as `CLAUDE_CODE_OAUTH_TOKEN`. The token never
     goes in a file, a log, an error or argv. claude does not refresh a token from its
-    environment, so a token whose `expiresAt` is earlier than the start plus the time limit plus
-    300 s refuses the start.
+    environment, so an account whose token's `expiresAt` is earlier than the start plus the time
+    limit plus 300 s is skipped: the pick runs again with `--skip <account>`, and the run starts
+    on the next account (see Account switch).
   - `codex`: `CODEX_HOME` is `<home>/.codex`, with `auth.json` a copy that flow-wrap makes of
-    the owner's login file: `$CODEX_HOME/auth.json` from flow-wrap's environment, else
-    `~/.codex/auth.json`. The agent never gets the owner's file, and the profile lets it only
+    the login file of the codex account that `swarm accounts pick --provider codex --json`
+    names: `<home>/auth.json` of the pick's `home` (Phase 1b, Decision 9). flow-wrap no longer
+    reads `CODEX_HOME` from its own environment for the login; the pick may. The agent never
+    gets the owner's file, and the profile lets it only
     read the copy (`LOGIN`), so a boxed CLI cannot change a login that the owner's own CLI then
     runs. The copy holds only what codex needs to use the current access token: `auth_mode`,
     `last_refresh`, and `tokens` with `id_token`, `access_token`, `account_id` and an empty
     `refresh_token` (codex 0.169 accepts it: `codex login status` reads such a file), so an
     agent cannot take a login that outlives the run. codex refreshes a token whose JWT `exp`
     is less than 5 minutes away, and reads `last_refresh` only for a token with no readable
-    `exp`, so a login whose access token expires before the start plus the time limit plus
-    300 s refuses the start with `no_account`, as one with no readable expiry does. A login with
+    `exp`, so an account whose access token expires before the start plus the time limit plus
+    300 s is skipped as claude's is; a login with no readable expiry refuses the start with
+    `no_account`. A login with
     an `OPENAI_API_KEY` only gets that key and has no token to expire. The codex command must use
     `--dangerously-bypass-approvals-and-sandbox`: codex's own sandbox cannot start inside the
     profile (`sandbox_apply` fails with rc 71), and the profile is the boundary.
@@ -176,6 +180,8 @@ owns the user, its sudoers rule, the folder rights, the stops through it, and it
     An `oauth` entry gets an empty `refresh` (pi 1.6 accepts it), and its `expires`
     (milliseconds) is checked as codex's token is, since pi refreshes 5 minutes before it; an
     `api_key` entry has none, and an entry of another type refuses the start.
+- **Account switch.** A claude or codex run that hits a usage limit continues on the next
+  account; [`account-switch.md`](account-switch.md) owns it.
 - **Refusals.** flow-wrap makes every check that needs no lock, the proxy check, the agent's
   copy, the login and the profile start included, in that order, before it takes the run lock
   and the tree lock, and records the result under them. These settle `not_started` with kind `no_boundary`: a missing
@@ -184,11 +190,11 @@ owns the user, its sudoers rule, the folder rights, the stops through it, and it
   missing, non-loopback or silent `agent_api_url`, one on Paperclip's own port, a run folder
   that exists already or cannot be made, or a work folder that cannot be copied. A short lock on
   the run ID (`runs/<run_id>.start`, 10 s) comes before these checks, so a second start of the
-  same run waits, then finds its record and refuses with no run folder of its own. These settle `not_started` with kind `no_account`: a missing codex or pi
-  login file, one with no readable token expiry or one that expires too soon, a pi run with no
-  provider that the login can serve (see `pi` above), a failed claude
-  pick or one that names no account,
-  Keychain read or token parse, or a token that expires too soon. Both block the issue in
+  same run waits, then finds its record and refuses with no run folder of its own. These settle `not_started` with kind `no_account`: a failed claude or codex pick or
+  one that names no account (also after every account's token was too short-lived, which the
+  cause lists), a missing codex or pi login file, one with no readable token expiry, a pi login
+  that expires too soon, a pi run with no provider that the login can serve (see `pi` above), or
+  a failed Keychain read or token parse. Both block the issue in
   Paperclip with one comment, as the tree limit does, and start nothing.
 - **Nested sandboxes.** `sandbox-exec` cannot start inside another sandbox. Paperclip must run
   flow-wrap unsandboxed, and a test that runs flow-wrap cannot run inside another sandbox. So the

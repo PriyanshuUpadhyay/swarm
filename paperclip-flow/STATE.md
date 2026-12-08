@@ -79,6 +79,8 @@ The sections of each file are in four part files:
   requests.
 - [`state/boundary.md`](state/boundary.md): the agent boundary, with `homes/<run_id>`.
 - [`state/agent-user.md`](state/agent-user.md): the agent user `_flowagent` that runs each boxed step.
+- [`state/account-switch.md`](state/account-switch.md): a claude or codex run that moves to the
+  next account at a usage limit.
 - [`state/push.md`](state/push.md): the publish step, one fixed push outside the box.
 - [`state/receiver.md`](state/receiver.md): `receiver.json` with the Keychain secrets and the routine,
   `events.jsonl` with Resolve, and `sources.json`.

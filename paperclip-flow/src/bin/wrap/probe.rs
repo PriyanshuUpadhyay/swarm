@@ -11,17 +11,18 @@ use super::*;
 pub(super) fn probe(params: &[OsString], cwd: &Path) -> Result<(), Refusal> {
     let command = ["/usr/bin/true".into()];
     start_boxed(params, cwd, &command, Stdio::null(), PROBE_TIMEOUT)
+        .map_err(|cause| (NO_BOUNDARY, cause.into()))
 }
 
 /// Start `command` in the agent's sandbox as [`probe`] does, and wait up to `timeout` for it to
-/// exit 0.
+/// exit 0, or the cause of the failure.
 fn start_boxed(
     params: &[OsString],
     cwd: &Path,
     command: &[OsString],
     stdout: Stdio,
     timeout: Duration,
-) -> Result<(), Refusal> {
+) -> Result<(), &'static str> {
     let mut start = sandboxed(PROFILE, params.to_vec());
     start.extend_from_slice(command);
     // sudo exits 1 when the rule or the user is missing, and the agent side refuses with its own
@@ -47,7 +48,7 @@ fn start_boxed(
         } else {
             agent_user::MISSING
         };
-        return Err((NO_BOUNDARY, cause));
+        return Err(cause);
     };
 
     let released = release(&mut gate);
@@ -75,7 +76,7 @@ fn start_boxed(
         Err(_) => "sandbox-exec could not be run",
     };
 
-    Err((NO_BOUNDARY, cause))
+    Err(cause)
 }
 
 /// sandbox-exec's exit (EX_OSERR) when the kernel refuses its profile, as inside another sandbox,
@@ -88,7 +89,14 @@ const SANDBOX_NOT_STARTED: &str = "sandbox could not apply its profile or start 
 pub(crate) fn check_agent_user(state: &Path) -> Result<(), &'static str> {
     // Any ports: /usr/bin/true opens none.
     let mut scratch = Scratch::make(state, "check-agent-user", 2, 1)?;
-    let started = probe(&scratch.params, &scratch.work);
+    let command = ["/usr/bin/true".into()];
+    let started = start_boxed(
+        &scratch.params,
+        &scratch.work,
+        &command,
+        Stdio::null(),
+        PROBE_TIMEOUT,
+    );
     scratch.started(started)
 }
 
@@ -251,6 +259,14 @@ fn box_checks(text: &str, paperclip_answers: bool) -> Vec<BoxCheck> {
 
 /// A scratch run folder under `homes` with the agent's folders, and the agent profile's
 /// parameters for it. The folder goes in two passes when this drops, as a run's does.
+/// The cause of a refused scratch folder; the folder steps refuse only with fixed text.
+fn fixed_cause((_, cause): Refusal) -> &'static str {
+    match cause {
+        Cow::Borrowed(cause) => cause,
+        Cow::Owned(_) => "scratch run folder could not be made",
+    }
+}
+
 struct Scratch {
     params: Vec<OsString>,
     work: PathBuf,
@@ -262,11 +278,10 @@ impl Scratch {
         let (owner, state) = owner_and_state(state)?;
         let run = runfile::home(&state, &format!("{name}-{}", std::process::id()))
             .map_err(|_| "scratch run ID is invalid")?;
-        let folder = RunFolder::make(&run).map_err(|(_, cause)| cause)?;
+        let folder = RunFolder::make(&run).map_err(fixed_cause)?;
         let run = folder.path();
 
-        let made =
-            runfile::agent_folders(run).map(|dir| agent_dir(&dir).map_err(|(_, cause)| cause));
+        let made = runfile::agent_folders(run).map(|dir| agent_dir(&dir).map_err(fixed_cause));
         let [work, home, tmp] = made;
         let (work, home, tmp) = (work?, home?, tmp?);
         let marker = runfile::box_marker(run);
@@ -291,12 +306,11 @@ impl Scratch {
     /// The result of the box's start. When sudo or the agent side refused it, before the gate
     /// opened or with sudo's or the agent side's own exit, no box ran, so the owner removes the
     /// folder alone and no retry keeps it.
-    fn started(&mut self, started: Result<(), Refusal>) -> Result<(), &'static str> {
-        started.map_err(|(_, cause)| {
-            if cause == agent_user::MISSING {
+    fn started(&mut self, started: Result<(), &'static str>) -> Result<(), &'static str> {
+        started.inspect_err(|cause| {
+            if *cause == agent_user::MISSING {
                 self.folder.no_box_started();
             }
-            cause
         })
     }
 }

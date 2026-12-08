@@ -149,7 +149,7 @@ pub(super) fn owner_and_state(state: &Path) -> Result<(PathBuf, PathBuf), &'stat
 }
 
 pub(super) fn places(start: &Start) -> Result<Places, Refusal> {
-    let refuse = |cause| (NO_BOUNDARY, cause);
+    let refuse = |cause: &'static str| -> Refusal { (NO_BOUNDARY, cause.into()) };
     if !Path::new(SANDBOX_EXEC).is_file() {
         return Err(refuse("sandbox-exec is missing"));
     }

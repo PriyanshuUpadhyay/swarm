@@ -9,11 +9,13 @@
 //! agent-side code runs as the owner, with no sudo, no identity check and no ACL, because CI
 //! cannot make users or run sudo.
 
+mod login_copy;
 mod payload;
 mod rights;
 mod run_folder;
 
 use crate::{group, runfile};
+pub use login_copy::replace_login_copy;
 use payload::exec;
 pub use payload::{report_exec_error, write_payload};
 pub use rights::{Rights, grant};

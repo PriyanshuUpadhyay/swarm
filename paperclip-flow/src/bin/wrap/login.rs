@@ -1,9 +1,10 @@
-//! The agent's login, read outside the box before any lock: claude's token from the account
-//! that `swarm accounts pick` names, or the content of the codex or pi login file, which the agent
-//! gets as its own copy.
+//! The agent's login, read outside the box: claude's token from the account that `swarm accounts
+//! pick` names, or the content of the login file of the codex account that it names or of pi's
+//! one login file, which the agent gets as its own copy. A run that switches accounts reads the
+//! next one here too.
 
 use super::{
-    boundary::{LOGIN_READ_TIMEOUT, Start},
+    boundary::{Agent, LOGIN_READ_TIMEOUT, Start},
     commands::Refusal,
     start_env::{CODEX_HOME, PI_CODING_AGENT_DIR, setting},
 };
@@ -102,78 +103,177 @@ pub(super) enum Login {
     },
 }
 
-/// The agents whose login is a file, with its folder setting, its default folder below the
-/// owner home, and the rule that finds its token's expiry.
-#[derive(Clone, Copy)]
-pub(super) enum LoginFile {
-    Codex,
-    Pi,
+/// codex's login folder setting, and its folder below a home.
+pub(super) const CODEX_DIR: (&str, &str) = (CODEX_HOME, ".codex");
+/// pi's login folder setting, and its folder below a home.
+const PI_DIR: (&str, &str) = (PI_CODING_AGENT_DIR, ".pi/agent");
+
+/// An account that this run has tried, and why it is out: each account is tried at most once.
+pub(super) struct Tried {
+    pub(super) name: String,
+    pub(super) reset_unix_secs: Option<u64>,
+    pub(super) why: Why,
 }
 
-/// Pick the claude account and read its subscription token, outside the sandbox.
-pub(super) fn claude_login(limit_secs: u64) -> Result<Login, Refusal> {
-    let refuse = |cause| (NO_ACCOUNT, cause);
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Why {
+    /// An attempt on it hit its usage limit.
+    Spent,
+    /// Its token ends before the command's deadline plus TOKEN_MARGIN_SECS.
+    LoginEndsTooSoon,
+}
+
+/// The Unix time that a new login must last until: `remaining_secs` of the command's time from
+/// now, and the margin (Decision 8).
+pub(super) fn lasts_until(remaining_secs: u64) -> u64 {
+    unix_secs()
+        .saturating_add(remaining_secs)
+        .saturating_add(TOKEN_MARGIN_SECS)
+}
+
+/// The next account of `agent`, claude or codex, that `swarm accounts pick --skip <tried>...`
+/// names, with its login, read outside the box. A login that ends before `lasts_until` joins
+/// `tried`, and the pick runs again. None when the pick names no account, or one already tried,
+/// so a `swarm` that ignores `--skip` cannot loop (Decision 7).
+pub(super) fn next_login(
+    agent: Agent,
+    tried: &mut Vec<Tried>,
+    lasts_until: u64,
+    deadline: Instant,
+) -> Result<Option<(String, Login)>, Refusal> {
+    loop {
+        let pick = pick(agent, tried, deadline)?;
+        // `auto` with no usable account picks name null, which means the CLI's own default login
+        // (ADR 0081); an unattended run settles no_account instead.
+        let Some(name) = pick["name"].as_str() else {
+            return Ok(None);
+        };
+        if tried.iter().any(|tried| tried.name == name) {
+            return Ok(None);
+        }
+
+        let (login, expiry) = match agent {
+            Agent::Codex => codex_login(&pick)?,
+            _ => claude_login(&pick)?,
+        };
+        if expiry.is_some_and(|expiry| expiry < lasts_until) {
+            tried.push(Tried {
+                name: name.to_owned(),
+                reset_unix_secs: None,
+                why: Why::LoginEndsTooSoon,
+            });
+            continue;
+        }
+        return Ok(Some((name.to_owned(), login)));
+    }
+}
+
+/// The answer of `swarm accounts pick` for `agent`, which leaves out each tried account.
+fn pick(agent: Agent, tried: &[Tried], deadline: Instant) -> Result<Value, Refusal> {
     let mut pick = Command::new("swarm");
-    pick.args(["accounts", "pick", "--provider", "claude", "--json"]);
-    let pick = match group::output_until(&mut pick, Instant::now() + PICK_TIMEOUT, MAX_PICK) {
+    pick.args(["accounts", "pick", "--provider", agent.name(), "--json"]);
+    for tried in tried {
+        pick.arg("--skip").arg(&tried.name);
+    }
+    let deadline = deadline.min(Instant::now() + PICK_TIMEOUT);
+    match group::output_until(&mut pick, deadline, MAX_PICK) {
         Ok((status, output)) if status.success() => serde_json::from_slice::<Value>(&output).ok(),
         _ => None,
     }
-    .ok_or(refuse("claude account pick failed"))?;
+    .ok_or_else(|| refused(agent, "account pick failed"))
+}
 
-    // `auto` with no usable account picks name null, which means claude's own default login
-    // (ADR 0081); an unattended run settles no_account instead.
-    if !pick["name"].is_string() {
-        return Err(refuse("no claude account is usable"));
-    }
+fn refused(agent: Agent, cause: &str) -> Refusal {
+    (NO_ACCOUNT, format!("{} {cause}", agent.name()).into())
+}
 
+/// The subscription token of the claude account that `pick` names, and its expiry.
+fn claude_login(pick: &Value) -> Result<(Login, Option<u64>), Refusal> {
+    let refuse = |cause| refused(Agent::Claude, cause);
     // swarm owns the rule that names a claude account's Keychain item.
     let service = pick["keychain_service"]
         .as_str()
-        .ok_or(refuse("claude account pick has no keychain_service"))?;
+        .ok_or_else(|| refuse("account pick has no keychain_service"))?;
     let deadline = Instant::now() + LOGIN_READ_TIMEOUT;
     let login = keychain::read_with(SECURITY.as_ref(), service, deadline, MAX_CLAUDE_LOGIN)
         .ok()
         .flatten()
         .and_then(|login| serde_json::from_str::<Value>(&login).ok())
-        .ok_or(refuse("claude account login could not be read"))?;
+        .ok_or_else(|| refuse("account login could not be read"))?;
 
     let oauth = &login["claudeAiOauth"];
     let token = oauth["accessToken"]
         .as_str()
         .filter(|token| !token.is_empty())
-        .ok_or(refuse("claude account login has no token"))?;
+        .ok_or_else(|| refuse("account login has no token"))?;
     let expires_millis = oauth["expiresAt"]
         .as_u64()
-        .ok_or(refuse("claude token has no expiry"))?;
-    if !outlives(expires_millis / 1000, limit_secs) {
-        return Err(refuse("claude token expires before the run's time limit"));
-    }
-    Ok(Login::Claude(token.to_owned()))
+        .ok_or_else(|| refuse("token has no expiry"))?;
+    Ok((Login::Claude(token.to_owned()), Some(expires_millis / 1000)))
 }
 
-fn outlives(expires_secs: u64, limit_secs: u64) -> bool {
-    expires_secs >= unix_secs().saturating_add(limit_secs.saturating_add(TOKEN_MARGIN_SECS))
+/// The agent's copy of the login file in the home of the codex account that `pick` names, and
+/// its token's expiry (Decision 9).
+fn codex_login(pick: &Value) -> Result<(Login, Option<u64>), Refusal> {
+    let home = pick["home"]
+        .as_str()
+        .map(Path::new)
+        .filter(|home| home.is_absolute())
+        .ok_or_else(|| refused(Agent::Codex, "account pick has no home"))?;
+    let (copy, expiry) = read_login(&home.join("auth.json"))
+        .and_then(|login| codex_copy(&login))
+        .map_err(|cause| (NO_ACCOUNT, cause.into()))?;
+    let (dir_env, dir) = CODEX_DIR;
+    let login = Login::File {
+        dir_env,
+        dir,
+        content: copy.to_string().into_bytes(),
+    };
+    Ok((login, expiry))
 }
 
-impl LoginFile {
-    fn names(self) -> (&'static str, &'static str) {
-        match self {
-            Self::Codex => (CODEX_HOME, ".codex"),
-            Self::Pi => (PI_CODING_AGENT_DIR, ".pi/agent"),
-        }
+/// The cause of a run with no account left: each tried account and why, and the first reset of
+/// the spent ones.
+pub(super) fn no_account_cause(agent: Agent, tried: &[Tried]) -> String {
+    if tried.is_empty() {
+        return format!("no {} account is usable", agent.name());
     }
+    let now = unix_secs();
+    let named: Vec<_> = tried
+        .iter()
+        .map(|tried| match (tried.why, tried.reset_unix_secs) {
+            (Why::Spent, Some(reset)) => format!(
+                "{} (limit, resets in {})",
+                tried.name,
+                span(reset.saturating_sub(now))
+            ),
+            (Why::Spent, None) => format!("{} (limit)", tried.name),
+            (Why::LoginEndsTooSoon, _) => {
+                format!("{} (login ends before the time limit)", tried.name)
+            }
+        })
+        .collect();
+    let first = tried
+        .iter()
+        .filter(|tried| tried.why == Why::Spent)
+        .filter_map(|tried| tried.reset_unix_secs)
+        .min()
+        .map_or("reset time unknown".to_owned(), |reset| {
+            format!("first reset in {}", span(reset.saturating_sub(now)))
+        });
+    format!(
+        "every {} account is spent or its login ends too soon: {}; {first}",
+        agent.name(),
+        named.join(", ")
+    )
+}
 
-    /// The agent's copy of `login` and the expiry of the token in it that the CLI would refresh,
-    /// in Unix seconds, or the cause of a refusal. `copy` is the agent's work folder. The copy keeps only what the
-    /// CLI needs to use the current access token of the run's provider: the refresh token is
-    /// empty, which both CLIs accept (codex 0.169 `login status` and pi 1.6 read such a copy),
-    /// and no other provider's entry or key is in it. An API key login has no token to refresh.
-    fn agent_copy(self, login: &Value, copy: &Path, start: &Start) -> Copied {
-        match self {
-            Self::Codex => codex_copy(login),
-            Self::Pi => pi_copy(login, &pi_run_provider(start.command, copy)?),
-        }
+/// A time span in whole minutes, rounded up, such as `1 h 48 min`.
+fn span(secs: u64) -> String {
+    let minutes = secs.div_ceil(60);
+    match (minutes / 60, minutes % 60) {
+        (0, minutes) => format!("{minutes} min"),
+        (hours, minutes) => format!("{hours} h {minutes} min"),
     }
 }
 
@@ -328,34 +428,34 @@ fn jwt_expiry(token: &str) -> Option<u64> {
     serde_json::from_str::<Value>(&payload).ok()?["exp"].as_u64()
 }
 
-/// Read the codex or pi login file once, outside the box, make the agent's copy of it, and check
-/// that its token would need no refresh during the run. The owner's own setting names the
-/// folder, as it does when the owner runs the CLI. The agent gets the copy, never the owner's
-/// file. `copy` is the agent's work folder, whose pi settings pi may read.
-pub(super) fn login_file(
-    agent: LoginFile,
-    owner: &Path,
-    copy: &Path,
-    start: &Start,
-) -> Result<Login, Refusal> {
-    let refuse = |cause| (NO_ACCOUNT, cause);
-    let (dir_env, dir) = agent.names();
-    let folder: PathBuf = setting(dir_env).unwrap_or_else(|| owner.join(dir));
-    let content = match read_at_most(&folder.join("auth.json"), MAX_LOGIN_FILE) {
-        Ok(content) => content,
-        Err(error) => {
-            return Err(refuse(match error.kind() {
-                ErrorKind::NotFound => "agent login file is missing",
-                ErrorKind::FileTooLarge => "agent login file is too large",
-                _ => "agent login file could not be read",
-            }));
-        }
-    };
+/// The login file at `path` as JSON, or the cause of a refusal.
+fn read_login(path: &Path) -> Result<Value, &'static str> {
+    let content = read_at_most(path, MAX_LOGIN_FILE).map_err(|error| match error.kind() {
+        ErrorKind::NotFound => "agent login file is missing",
+        ErrorKind::FileTooLarge => "agent login file is too large",
+        _ => "agent login file could not be read",
+    })?;
+    serde_json::from_slice::<Value>(&content).map_err(|_| "agent login file is not JSON")
+}
 
-    let login = serde_json::from_slice::<Value>(&content)
-        .map_err(|_| refuse("agent login file is not JSON"))?;
-    let (login_copy, expiry) = agent.agent_copy(&login, copy, start).map_err(refuse)?;
-    if expiry.is_some_and(|expiry| !outlives(expiry, start.limit_secs)) {
+/// Read the pi login file once, outside the box, make the agent's copy of it, and check that its
+/// token would need no refresh during the run. The owner's own setting names the folder, as it
+/// does when the owner runs pi. The agent gets the copy, never the owner's file. `copy` is the
+/// agent's work folder, whose pi settings pi may read. The copy keeps only what pi needs to use
+/// the current access token of the run's provider: the refresh token is empty, which pi 1.6
+/// accepts, and no other provider's entry or key is in it. An API key login has no token to
+/// refresh.
+pub(super) fn pi_login(owner: &Path, copy: &Path, start: &Start) -> Result<Login, Refusal> {
+    let refuse = |cause: &'static str| -> Refusal { (NO_ACCOUNT, cause.into()) };
+    let (dir_env, dir) = PI_DIR;
+    let folder: PathBuf = setting(dir_env).unwrap_or_else(|| owner.join(dir));
+    let login = read_login(&folder.join("auth.json")).map_err(refuse)?;
+    let (login_copy, expiry) = pi_copy(
+        &login,
+        &pi_run_provider(start.command, copy).map_err(refuse)?,
+    )
+    .map_err(refuse)?;
+    if expiry.is_some_and(|expiry| expiry < lasts_until(start.limit_secs)) {
         return Err(refuse(
             "agent login token expires before the run's time limit",
         ));

@@ -3,6 +3,7 @@ use super::{
     boundary::Publish,
     git::RUN_REF_PREFIX,
     publish::{self, Bundled, PublishStep, Publisher},
+    switch::{self, Attempt},
 };
 use paperclip_flow::{
     agent_user::{self, GATE_FD, GATE_OPEN},
@@ -11,6 +12,7 @@ use paperclip_flow::{
 };
 use serde_json::{Value, json};
 use std::{
+    borrow::Cow,
     env,
     ffi::OsString,
     io::{self, Write},
@@ -128,24 +130,37 @@ fn not_stopped() -> Result<(), String> {
     Ok(())
 }
 
+/// Wait for the agent's command and run the publish steps. A claude or codex attempt that ends
+/// on a usage limit continues on another account within the same deadline.
 pub(super) fn run_commands(
     args: &Args,
     path: &Path,
     record: &mut RunFile,
-    deadline: Instant,
     publish: &mut PublishStep,
     result: &mut Settlement,
     reported_stop_claim_error: &mut bool,
+    attempt: &mut Attempt,
 ) -> Result<(), Failure> {
-    result.command_result = "command exit not observed".into();
-    let cmd = wait_recorded(path, record, record.pgid, deadline)
-        .map_err(|cause| format!("command: {cause}"))?
-        .ok_or_else(|| format!("command hit the time limit of {} s", args.limit))?;
+    loop {
+        result.command_result = "command exit not observed".into();
+        let cmd = wait_recorded(path, record, record.pgid, attempt.deadline)
+            .map_err(|cause| format!("command: {cause}"))?
+            .ok_or_else(|| format!("command hit the time limit of {} s", args.limit))?;
 
-    result.command_result = describe_exit(cmd);
-    result.exit_code = cmd.code();
-    if !cmd.success() {
-        return Err(format!("command: {}", result.command_result).into());
+        result.command_result = describe_exit(cmd);
+        result.exit_code = cmd.code();
+        if cmd.success() {
+            break;
+        }
+        let run = switch::Run {
+            plan: publish.plan,
+            path,
+            state: &args.state,
+            record,
+            reported_stop_claim_error,
+        };
+        let failed = format!("command: {}", result.command_result);
+        attempt.after_failure(run, failed)?;
     }
 
     // What the agent left running stops before any publish step: each process of its box, as
@@ -239,7 +254,7 @@ pub(super) fn apply_stop_claim(
 }
 
 /// A refused start: `(kind, cause)`. The run settles `not_started` and starts nothing.
-pub(super) type Refusal = (&'static str, &'static str);
+pub(super) type Refusal = (&'static str, Cow<'static, str>);
 
 pub(super) enum StartError {
     /// The command could not start; the run settles `blocked`.

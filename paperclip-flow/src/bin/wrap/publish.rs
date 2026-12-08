@@ -89,9 +89,10 @@ fn record_step(
         .map_err(|_| "step start could not be recorded")
 }
 
-/// Start a gated step, record it as the run's group, and let it run. A step that could not be
-/// recorded is stopped before it ran.
-fn start_step(
+/// Start a gated step, such as the bundle step, the push or the agent's next attempt, record it
+/// as the run's group, and let it run. A step that could not be recorded is stopped before it
+/// ran.
+pub(super) fn start_step(
     gated: Gated,
     path: &Path,
     state: &Path,

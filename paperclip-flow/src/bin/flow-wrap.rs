@@ -6,6 +6,8 @@ mod boundary;
 mod commands;
 #[path = "wrap/git.rs"]
 mod git;
+#[path = "wrap/limit.rs"]
+mod limit;
 #[path = "wrap/login.rs"]
 mod login;
 #[path = "wrap/owner_push.rs"]
@@ -20,6 +22,8 @@ mod settle;
 mod start_env;
 #[path = "wrap/supervise.rs"]
 mod supervise;
+#[path = "wrap/switch.rs"]
+mod switch;
 #[path = "wrap/text.rs"]
 mod text;
 #[path = "wrap/timing.rs"]
@@ -48,6 +52,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use switch::{Attempt, Switch};
 use timing::Timing;
 
 const GROUP_NOT_STOPPED: &str = "wrapper could not stop the process group; processes may remain";
@@ -413,23 +418,37 @@ fn run(args: Args, publish_env: &start_env::PublishEnv) -> io::Result<bool> {
     };
 
     // `_folder` removes the run folder when this function returns, after the run has settled.
-    let (cwd, child, mut gate, publish, _folder) = match spawn_unless_stopped(state, || {
+    let (cwd, attempt, mut gate, publish, _folder) = match spawn_unless_stopped(state, || {
         let (cwd, checked) = checked?;
         let gated = boundary::prepare(checked, &args.command).map_err(StartError::Refused)?;
 
-        let (child, gate) = spawn_gated(Gated {
+        // A claude or codex attempt's stdout goes through flow-wrap, which reads its usage limit.
+        let stdout = match gated.account {
+            Some(_) => Stdio::piped(),
+            None => Stdio::inherit(),
+        };
+        let (mut child, gate) = spawn_gated(Gated {
             as_agent: true,
             command: &gated.command,
             env: &gated.env,
             cwd: &gated.publish.copy,
             stdin: Stdio::inherit(),
-            stdout: Stdio::inherit(),
+            stdout,
             stderr: Stdio::inherit(),
             fds: Vec::new(),
         })
         .map_err(StartError::Failed)?;
 
-        Ok((cwd, child, gate, gated.publish, gated.folder))
+        let switch = gated.account.map(|account| {
+            let cmd_len = args.command.len();
+            Switch::new(account, gated.command, cmd_len, gated.env, &mut child)
+        });
+        let attempt = Attempt {
+            child,
+            switch,
+            deadline: timing.deadline,
+        };
+        Ok((cwd, attempt, gate, gated.publish, gated.folder))
     }) {
         Ok(spawned) => spawned,
 
@@ -439,11 +458,11 @@ fn run(args: Args, publish_env: &start_env::PublishEnv) -> io::Result<bool> {
         }
     };
 
-    let identity = match run.identity(child.id() as i32, &timing) {
+    let identity = match run.identity(attempt.child.id() as i32, &timing) {
         Ok(identity) => identity,
         Err(cause) => {
             drop(gate);
-            let cleaned = stop_and_reap(child, None, &publish.run).is_ok();
+            let cleaned = stop_and_reap(attempt.child, None, &publish.run).is_ok();
             drop(tree_lock);
             let finished = failed_start(guard, cause);
 
@@ -474,7 +493,7 @@ fn run(args: Args, publish_env: &start_env::PublishEnv) -> io::Result<bool> {
     drop(gate);
 
     if let Err(result) = launch {
-        let cleaned = stop_and_reap(child, None, &publish.run).is_ok();
+        let cleaned = stop_and_reap(attempt.child, None, &publish.run).is_ok();
         if cleaned {
             record = run.info.record(None);
         } else {
@@ -505,14 +524,6 @@ fn run(args: Args, publish_env: &start_env::PublishEnv) -> io::Result<bool> {
             );
         }
 
-        supervise::supervise(
-            &run,
-            &args,
-            &publish,
-            path,
-            identity,
-            timing.deadline,
-            child,
-        )
+        supervise::supervise(&run, &args, &publish, path, identity, attempt)
     })
 }

@@ -1,4 +1,4 @@
-use super::{RUN_ALREADY_RECORDED, Run, commands::Refusal, record_exists, record_refusal};
+use super::{RUN_ALREADY_RECORDED, Run, record_exists, record_refusal};
 use paperclip_flow::{
     needs,
     paperclip::parent_id,
@@ -6,6 +6,9 @@ use paperclip_flow::{
 };
 use serde_json::Value;
 use std::{fs, io, path::Path};
+
+/// A refused admission: `(kind, cause)`.
+type TreeRefusal = (&'static str, &'static str);
 
 pub(super) struct Admitted {
     pub(super) run_lock: LockedRun,
@@ -60,7 +63,7 @@ pub(super) fn admit(
     Ok(None)
 }
 
-fn read_children(run: &Run, parent: &str) -> Result<Vec<Value>, Refusal> {
+fn read_children(run: &Run, parent: &str) -> Result<Vec<Value>, TreeRefusal> {
     let deadline = run.admission_deadline;
     let parent_issue = run
         .api
@@ -86,7 +89,12 @@ fn read_children(run: &Run, parent: &str) -> Result<Vec<Value>, Refusal> {
         .map_err(|_| ("api_failed", "Paperclip child list lookup failed"))
 }
 
-fn reserve(state: &Path, run: &Run, parent: &str, children: &[Value]) -> Result<fs::File, Refusal> {
+fn reserve(
+    state: &Path,
+    run: &Run,
+    parent: &str,
+    children: &[Value],
+) -> Result<fs::File, TreeRefusal> {
     // Keep the lock until the wrapper records the start, so another child sees this slot.
     let tree_lock = runfile::lock_tree(state, parent)
         .map_err(|_| ("failed", "could not lock the task tree"))?;

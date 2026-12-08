@@ -86,10 +86,10 @@ fn answer_push(
         publish_env,
         command: &[],
     };
-    let places = places::places(&start).map_err(|(_, cause)| cause.to_owned())?;
+    let places = places::places(&start).map_err(|(_, cause)| cause.into_owned())?;
 
     let tmp = env::temp_dir().join(format!("flow-push-{run_id}-{}", std::process::id()));
-    let tmp = boundary::RunFolder::make_owner(&tmp).map_err(|(_, cause)| cause.to_owned())?;
+    let tmp = boundary::RunFolder::make_owner(&tmp).map_err(|(_, cause)| cause.into_owned())?;
     let push = boundary::push_plan(
         &places,
         paperclip,
