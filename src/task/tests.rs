@@ -135,6 +135,39 @@ fn drop_keeps_a_task_with_an_open_owner_ask_also_with_force() {
 }
 
 #[test]
+fn sweep_keeps_a_worktree_with_an_open_owner_ask() {
+    let dir = hub_fixture("sweep-todo");
+    let root = dir.join("home");
+    let task = chat(&root, &dir.join("wt/main"), "asks", None);
+    crate::todo::add(
+        Path::new(&task.path),
+        crate::todo::Side::You,
+        "Approve the push",
+        "chair",
+        "2026-12-08",
+    )
+    .unwrap();
+    let report = sweep(
+        &root,
+        &dir.join("wt/main"),
+        false,
+        std::time::Duration::ZERO,
+    )
+    .unwrap();
+    let entry = report
+        .worktrees
+        .iter()
+        .find(|entry| entry.branch.as_deref() == Some("swarm/asks"))
+        .unwrap();
+    assert_eq!(entry.verdict, "keep");
+    assert!(
+        entry.reason.contains("1 open item(s) for you"),
+        "{}",
+        entry.reason
+    );
+}
+
+#[test]
 fn the_ref_hook_stops_an_agent_shell_from_moving_main() {
     let dir = hub_fixture("hook");
     let hub = hub(&dir.join("wt/main")).unwrap();

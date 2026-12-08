@@ -135,6 +135,9 @@ impl Inspection<'_> {
         if tree.missing || !path.is_dir() {
             return Err("the folder is missing; leave it to git worktree prune".into());
         }
+        if let Some(why) = super::open_asks(&path) {
+            return Err(why);
+        }
         match self.activity {
             Ok(activity) => activity.check(&path)?,
             Err(error) => return Err(format!("agent activity is unknown: {error}")),
