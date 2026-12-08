@@ -16,6 +16,13 @@ search_paths() {
     done
 }
 
+# The trees whose folders the agent user may read and search: pi's installer makes each release
+# folder 0700, and the agent runs pi from it. The claude and node trees are open to others
+# already. Each new folder there, such as a release of a pi update, inherits TREE_ENTRY.
+read_trees() {
+    [ ! -d "$home/.pi/agent/install" ] || printf '%s\n' "$home/.pi/agent/install"
+}
+
 # Whether $1, or a folder on its path below the owner home, is a link: chmod -h guards only the
 # last part.
 linked() {

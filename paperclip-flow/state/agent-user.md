@@ -6,7 +6,9 @@ folder; this file owns the separate user that runs each boxed step (Phase 1c).
 Any process can read the environment that another process of
 its own user started with (`KERN_PROCARGS2`); Seatbelt does not check that read. So every boxed
 step, the agent's command and the bundle step, runs as the hidden user `_flowagent`: its own
-group, no password, shell `/usr/bin/false`, home `/var/empty`, not in `admin` or `staff`. It
+group, no password, shell `/usr/bin/false`, home `/var/db/flowagent` (an empty folder of root;
+not `/var/empty`, because macOS then makes every user preference volatile and codex fails to
+start with "Failed to synchronize managed preferences"), not in `admin` or `staff`. It
 cannot read the start environment, the 0600 files, the home folder (mode 750, group `staff`) or
 the Keychain of the owner, nor signal the owner's processes. The owner makes it once with
 `sudo paperclip-flow/scripts/agent-user.sh install`, which also writes the one sudoers rule
@@ -47,7 +49,10 @@ descriptor, the `admin` group's ID and the install path); `check` compares its o
   made the copy, so flow-wrap writes `[safe] directory` for it into the run home's
   `.gitconfig`, which the agent's git and the bundle step read through `HOME`. `agent-user.sh`
   gives `search` on `~`, `~/.swarm`, `~/.swarm/flow`, `~/.swarm/flow/homes` and pi's `~/.pi`,
-  `~/.pi/agent`. With `search` on `~` the agent user could open any file there that others may
+  `~/.pi/agent`, and `list` and `search` on each folder of pi's `~/.pi/agent/install` by an entry
+  that a new folder there inherits, because pi's installer makes each release folder 0700;
+  `remove` takes the entry, also an inherited one, from each folder there. With `search` on `~`
+  the agent user could open any file there that others may
   read when it knows the path, so install takes every right of "others" from `~/.paperclip` and
   `~/.swarm/swarm.db` (owner decision D3 B) and, with the same intent, from `swarm.db-wal`,
   `swarm.db-shm`, the `swarm.db.pre-*-rollback*` copies, `~/.swarm/runs`, `~/.swarm/reports`
@@ -62,7 +67,8 @@ descriptor, the `admin` group's ID and the install path); `check` compares its o
   0600 file, passes.
 - **Root changes no owner file.** Every `chmod` and `chmod +a` in the owner home runs as the
   owner, with `chmod -h`. `chmod -h` guards only the last part of a path, so install refuses a
-  link at `~/.swarm`, `~/.swarm/flow`, `~/.pi`, `~/.pi/agent`, a fixed place or the modes file
+  link at `~/.swarm`, `~/.swarm/flow`, `~/.pi`, `~/.pi/agent`, `~/.pi/agent/install`, a fixed
+  place or the modes file
   before it changes anything, and skips a listed entry that is a link; `remove` restores no
   mode and drops no search entry through a link in any part of the path, and prints one line
   for each such skip. A mode that `remove` cannot restore, or a recorded place that is a link

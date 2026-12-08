@@ -4,14 +4,18 @@
 # What it does and changes:
 #   install (as root: `sudo paperclip-flow/scripts/agent-user.sh install`; the owner is $SUDO_USER)
 #     - makes the hidden service account _flowagent and its own group: the first free ID from
-#       ID_FIRST to ID_LAST below, no password, shell /usr/bin/false, home /var/empty, not in
-#       admin or staff; an existing _flowagent is checked and kept
+#       ID_FIRST to ID_LAST below, no password, shell /usr/bin/false, home AGENT_HOME, not in
+#       admin or staff; an existing _flowagent is checked and kept, and gets that home
+#     - makes AGENT_HOME, an empty folder of root (mode 0755)
 #     - writes /etc/sudoers.d/swarm-flow (mode 0440, root:wheel) after `visudo -cf`: the owner may
 #       run only `flow-wrap --as-agent exec|sweep|remove` of ~/.swarm/flow-bin as _flowagent,
 #       with no password, and the gate descriptor stays open
 #     - makes ~/.swarm/flow/homes (mode 0700) as the owner
 #     - adds the ACL entry "user:_flowagent allow search" to ~, ~/.swarm, ~/.swarm/flow,
 #       ~/.swarm/flow/homes, and ~/.pi and ~/.pi/agent when they exist
+#     - adds the entry "user:_flowagent allow list,search,readattr,readextattr,readsecurity,
+#       directory_inherit" to each folder of ~/.pi/agent/install when it exists (read_trees),
+#       because pi's installer makes each release folder 0700; a new folder there inherits it
 #     - takes every right of "others" from the places that closed_paths lists, such as
 #       ~/.paperclip and ~/.swarm/swarm.db; each old mode goes to ~/.swarm/flow/agent-user-modes
 #       for remove
@@ -25,9 +29,11 @@
 #     cannot remove alone and empty it, then marks it a box of the owner, so that flow-watchdog
 #     removes it; a folder that the agent side cannot empty is named, and remove stops before it
 #     changes anything else, so that a later remove can finish. Then it removes the ACL entries,
-#     restores the recorded modes, and deletes /etc/sudoers.d/swarm-flow, the user and its group;
-#     a mode that it cannot restore, or a recorded place that is a link now, is named, the modes
-#     file is kept for it, and remove exits 1 at the end
+#     also the inherited ones in read_trees (a folder whose entry it cannot remove is named, and
+#     remove exits 1 at the end), restores the recorded modes, and deletes
+#     /etc/sudoers.d/swarm-flow, the user, its group and AGENT_HOME; a mode that it cannot
+#     restore, or a recorded place that is a link now, is named, the modes file is kept for it,
+#     and remove exits 1 at the end
 #   --dry-run (after install or remove): prints each change and makes none; needs no root
 #
 # Root changes no file in the owner home itself: each chmod there runs as the owner, never
@@ -47,6 +53,14 @@ NOT_A_MEMBER=67
 # The service-account IDs that the agent user may take.
 ID_FIRST=400
 ID_LAST=499
+# The agent user's home in the user database, an empty folder of root. Not /var/empty: macOS
+# makes every user preference volatile in a process whose user's home starts with /var/empty, and
+# codex then fails at its start with "Failed to synchronize managed preferences". Each box sets
+# HOME to its run home; CFPreferences reads this one.
+AGENT_HOME=/var/db/flowagent
+# The entry that gives the agent user read and search on each folder of read_trees; a new folder
+# there inherits it.
+TREE_ENTRY="user:$AGENT allow list,search,readattr,readextattr,readsecurity,directory_inherit"
 # The facts that flow-wrap states too (`flow-wrap --print-agent-user-facts`); check compares them.
 AS_AGENT=--as-agent
 EXEC_OP='exec'
@@ -130,6 +144,9 @@ modes=$state/agent-user-modes
 # The places that install opens to the agent user or closes to others.
 # shellcheck source-path=SCRIPTDIR source=agent-user-places.sh
 . "$(/usr/bin/dirname "$0")/agent-user-places.sh"
+# The changes to their rights, and the undo.
+# shellcheck source-path=SCRIPTDIR source=agent-user-rights.sh
+. "$(/usr/bin/dirname "$0")/agent-user-rights.sh"
 
 # The service account's own facts, as flow-wrap prints them.
 admin_gid() {
@@ -163,6 +180,11 @@ has_acl() {
     esac
 }
 
+agent_home_ok() {
+    [ "$(attribute NFSHomeDirectory)" = "$AGENT_HOME" ] && [ -d "$AGENT_HOME" ] && [ ! -L "$AGENT_HOME" ] &&
+        [ "$(/usr/bin/stat -f %Su "$AGENT_HOME")" = root ]
+}
+
 # 0 when the agent user is in the group $1, 1 when it is not; a failed lookup stops the script.
 member() {
     status=0
@@ -174,8 +196,11 @@ member() {
     esac
 }
 
+# One attribute of the agent user; dscl names one that is not a standard type, such as IsHidden,
+# with the prefix dsAttrTypeNative:.
 attribute() {
-    /usr/bin/dscl . -read "/Users/$AGENT" "$1" 2>/dev/null | /usr/bin/sed -n "s/^$1: //p"
+    /usr/bin/dscl . -read "/Users/$AGENT" "$1" 2>/dev/null |
+        /usr/bin/sed -n -e "s/^$1: //p" -e "s/^dsAttrTypeNative:$1: //p"
 }
 
 others() {
@@ -188,6 +213,10 @@ make_user() {
         [ "$(attribute IsHidden)" = 1 ] || fail "$AGENT exists and is not hidden; remove it first"
         ! member "$ADMIN_GROUP" || fail "$AGENT exists in the admin group; remove it first"
         printf '%s\n' "$AGENT exists; it is kept"
+        if [ "$(attribute NFSHomeDirectory)" != "$AGENT_HOME" ]; then
+            act /usr/bin/dscl . -create "/Users/$AGENT" NFSHomeDirectory "$AGENT_HOME"
+            act /usr/bin/dscacheutil -flushcache
+        fi
         return
     fi
 
@@ -211,7 +240,7 @@ make_user() {
     act /usr/bin/dscl . -create "/Users/$AGENT" UniqueID "$id"
     act /usr/bin/dscl . -create "/Users/$AGENT" PrimaryGroupID "$id"
     act /usr/bin/dscl . -create "/Users/$AGENT" UserShell /usr/bin/false
-    act /usr/bin/dscl . -create "/Users/$AGENT" NFSHomeDirectory /var/empty
+    act /usr/bin/dscl . -create "/Users/$AGENT" NFSHomeDirectory "$AGENT_HOME"
     act /usr/bin/dscl . -create "/Users/$AGENT" RealName 'Flow agent'
     act /usr/bin/dscl . -create "/Users/$AGENT" Password '*'
     act /usr/bin/dscl . -create "/Users/$AGENT" IsHidden 1
@@ -232,65 +261,6 @@ write_rules() {
     fi
     /usr/bin/install -m 0440 -o root -g wheel "$tmp" "$SUDOERS"
     /bin/rm -f "$tmp"
-}
-
-# Whether the modes file has a line for the place $1.
-recorded() {
-    [ -f "$modes" ] || return 1
-    RECORDED=$1 /usr/bin/awk '{ sub(/^[^ ]* /, "") } $0 == ENVIRON["RECORDED"] { found = 1 } END { exit !found }' "$modes"
-}
-
-# Add one "mode path" line to the modes file, which the owner keeps.
-record() {
-    if [ "$dry" = true ]; then
-        printf '+ append "%s" to %s\n' "$1" "$modes"
-        return
-    fi
-    # shellcheck disable=SC2016 # the inner shell expands $1
-    printf '%s\n' "$1" | as_owner /bin/sh -c 'umask 077; cat >>"$1"' sh "$modes"
-}
-
-# Take the rights of "others" from each place of closed_paths. A place gets its line in the modes
-# file before its first change, also when it appeared after an earlier install.
-close_others() {
-    # shellcheck disable=SC2016 # the inner shell expands $1
-    as_owner /bin/sh -c 'umask 077; /bin/mkdir -p "$1"' sh "$state/homes"
-    ! linked "$modes" || fail "$modes or a folder on its path is a link"
-    paths=$(closed_paths)
-    while IFS= read -r path; do
-        [ -n "$path" ] || continue
-        [ "$(others "$path")" != 0 ] || continue
-        recorded "$path" || record "$(/usr/bin/stat -f %Lp "$path") $path"
-        as_owner /bin/chmod -h o-rwx "$path"
-    done <<EOF
-$paths
-EOF
-}
-
-# Put back each mode that install recorded, as the owner; a line of another form is skipped. The
-# line is split by hand, because read would trim a space at the start or end of a name. A mode
-# that cannot be put back, such as on a place that another user owns now or that is a link now,
-# is named and sets unrestored, the rest go on, and the modes file is kept for a later remove.
-unrestored=0
-restore_modes() {
-    [ -f "$modes" ] || return 0
-
-    while IFS= read -r line; do
-        mode=${line%% *}
-        path=${line#* }
-        # stat -f %Lp, which install records, prints 1 to 3 digits.
-        case $mode in [0-7]|[0-7][0-7]|[0-7][0-7][0-7]) ;; *) continue ;; esac
-        closed_form "$path" || continue
-        if linked "$path"; then
-            printf 'agent-user.sh: %s or a folder on its path is a link now; no mode is restored through it, and %s is kept for it\n' "$path" "$modes" >&2
-            unrestored=1
-        elif [ -e "$path" ] && ! as_owner /bin/chmod -h "$mode" "$path"; then
-            printf 'agent-user.sh: could not restore mode %s on %s; %s is kept for it\n' "$mode" "$path" "$modes" >&2
-            unrestored=1
-        fi
-    done <"$modes"
-
-    [ "$unrestored" = 1 ] || as_owner /bin/rm -f "$modes"
 }
 
 # Whether the owner may remove the run folder $1 alone, as agent_user::owner_may_stand_in
@@ -355,6 +325,7 @@ check() {
         row_if 'no login shell' [ "$(attribute UserShell)" = /usr/bin/false ]
         row_if 'not in admin' not member "$ADMIN_GROUP"
         row_if 'not in staff' not member staff
+        row_if "home $AGENT_HOME, a folder of root" agent_home_ok
     else
         row missing "user $AGENT"
     fi
@@ -368,6 +339,9 @@ check() {
     # The home holds no space (checked above), so the list splits on its lines.
     for path in $(search_paths); do
         row_if "search on $path" has_acl "$path"
+    done
+    for tree in $(read_trees); do
+        row_if "read and search on the closed folders of $tree" tree_open "$tree"
     done
 
     paths=$(closed_paths)
@@ -406,19 +380,22 @@ case $action in
         # Before any change: closed_paths globs in ~/.swarm and ~/.pi/agent, each search entry
         # must be on the real folder, and close_others changes no fixed place and writes no modes
         # file through a link. The folders above them are in the list.
-        for path in $(search_paths) "$home/.pi" "$home/.pi/agent" "$modes"; do
+        for path in $(search_paths) "$home/.pi" "$home/.pi/agent" "$home/.pi/agent/install" "$modes"; do
             [ ! -L "$path" ] || fail "$path is a link; install changes nothing through a link"
         done
         for place in $FIXED; do
             [ ! -L "$home/$place" ] || fail "$home/$place is a link; install changes nothing through a link"
         done
 
+        [ ! -L "$AGENT_HOME" ] || fail "$AGENT_HOME is a link; install changes nothing through a link"
+        act /usr/bin/install -d -m 0755 -o root -g wheel "$AGENT_HOME"
         make_user
         write_rules
         close_others
         for path in $(search_paths); do
             has_acl "$path" || as_owner /bin/chmod -h +a "user:$AGENT allow search" "$path"
         done
+        open_trees
 
         status=0
         if [ "$dry" = true ]; then
@@ -460,6 +437,7 @@ EOF
                     as_owner /bin/chmod -h -a "user:$AGENT allow search" "$path"
                 fi
             done
+            close_trees
         fi
         restore_modes
 
@@ -471,6 +449,8 @@ EOF
             act /usr/bin/dscl . -delete "/Groups/$AGENT"
         fi
         act /usr/bin/dscacheutil -flushcache
-        exit "$unrestored"
+        # Only root may write in /var/db; rm removes a link itself and follows none.
+        [ ! -e "$AGENT_HOME" ] && [ ! -L "$AGENT_HOME" ] || act /bin/rm -rf "$AGENT_HOME"
+        [ "$unrestored" = 0 ] && [ "$kept_entries" = 0 ] || exit 1
         ;;
 esac
