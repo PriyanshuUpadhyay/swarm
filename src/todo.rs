@@ -17,8 +17,6 @@ const MAX_ID: u64 = (1 << 53) - 1;
 /// How long a write waits for a second writer's lock; each write holds it for one small file.
 const LOCK_WAIT: Duration = Duration::from_secs(1);
 const TITLE: &str = "# To do";
-/// Each side and its heading, in file order; `render` and `parse` share this list.
-const SECTIONS: [(Side, &str); 2] = [(Side::You, "## For you"), (Side::Agents, "## For agents")];
 // The parts of an item line, shared by `render` and `item`:
 // `- [ ] #<id> <text> — <by>, <date>` and, when done, `; closed by <by>, <date>: <reason>`.
 // `clean` and `name` keep the separators out of the free text.
@@ -29,20 +27,35 @@ const BY_DATE: &str = ", ";
 const CLOSED: &str = "; closed by ";
 const REASON: &str = ": ";
 
+/// Clap names each side from its variant (`you`, `agents`); the JSON and `list` use that name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, clap::ValueEnum)]
-#[serde(rename_all = "lowercase")]
+#[serde(into = "String")]
 pub enum Side {
     You,
     Agents,
 }
 
 impl Side {
-    /// The name that `--for` takes and the JSON writes.
-    pub fn as_str(self) -> &'static str {
+    /// The name that `--for` takes.
+    pub fn name(self) -> String {
+        clap::ValueEnum::to_possible_value(&self)
+            .map(|value| value.get_name().to_owned())
+            .unwrap_or_default()
+    }
+
+    /// The heading of this side's section in the file; the order of `value_variants` is the
+    /// file order.
+    fn heading(self) -> &'static str {
         match self {
-            Side::You => "you",
-            Side::Agents => "agents",
+            Side::You => "## For you",
+            Side::Agents => "## For agents",
         }
+    }
+}
+
+impl From<Side> for String {
+    fn from(side: Side) -> String {
+        side.name()
     }
 }
 
@@ -73,7 +86,7 @@ pub fn root(cwd: &Path) -> PathBuf {
     .map_or_else(|| cwd.to_path_buf(), PathBuf::from)
 }
 
-pub fn file(root: &Path) -> PathBuf {
+fn file(root: &Path) -> PathBuf {
     root.join("tmp").join("todo.md")
 }
 
@@ -102,6 +115,13 @@ pub fn exclude_tmp(root: &Path) -> Result<(), String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(error) => return Err(error.to_string()),
     };
+    // `check-ignore` fails outside a work tree, such as at a hub root; the line is there already.
+    if bytes
+        .split(|byte| *byte == b'\n')
+        .any(|line| line == b"/tmp/")
+    {
+        return Ok(());
+    }
 
     let newline = if bytes.is_empty() || bytes.ends_with(b"\n") {
         ""
@@ -168,14 +188,10 @@ pub fn add(root: &Path, side: Side, text: &str, by: &str, date: &str) -> Result<
     check_date(date)?;
 
     change(root, ADD_BYTES, |items| {
-        let id = items
-            .iter()
-            .map(|item| item.id)
-            .max()
-            .unwrap_or(0)
-            .checked_add(1)
-            .filter(|id| *id <= MAX_ID)
-            .ok_or("the item ids are used up; ask the owner to repair tmp/todo.md")?;
+        let id = items.iter().map(|item| item.id).max().unwrap_or(0) + 1;
+        if id > MAX_ID {
+            return Err("the item ids are used up; ask the owner to repair tmp/todo.md".into());
+        }
 
         items.push(Item {
             id,
@@ -289,8 +305,8 @@ fn change<T>(
 
 fn render(items: &[Item]) -> String {
     let mut out = format!("{TITLE}\n");
-    for (side, heading) in SECTIONS {
-        out.push_str(&format!("\n{heading}\n\n"));
+    for &side in <Side as clap::ValueEnum>::value_variants() {
+        out.push_str(&format!("\n{}\n\n", side.heading()));
         for item in items.iter().filter(|item| item.side == side) {
             let mark = if item.done { DONE } else { OPEN };
             out.push_str(&format!(
@@ -316,10 +332,16 @@ fn parse(text: &str) -> Result<Vec<Item>, String> {
 
     for (index, line) in text.lines().enumerate() {
         let number = index + 1;
-        let bad =
-            || format!("tmp/todo.md line {number} is not an item line; ask the owner to repair it");
+        let bad = |why: &str| {
+            format!(
+                "tmp/todo.md line {number} is not an item line, because {why}; ask the owner to repair it"
+            )
+        };
 
-        if let Some((next, _)) = SECTIONS.iter().find(|(_, heading)| *heading == line) {
+        if let Some(next) = <Side as clap::ValueEnum>::value_variants()
+            .iter()
+            .find(|side| side.heading() == line)
+        {
             side = Some(*next);
             continue;
         }
@@ -328,7 +350,8 @@ fn parse(text: &str) -> Result<Vec<Item>, String> {
             "" => {}
             TITLE if side.is_none() => {}
             _ => {
-                let item = side.and_then(|side| item(line, side)).ok_or_else(bad)?;
+                let side = side.ok_or_else(|| bad("it comes before a section heading"))?;
+                let item = item(line, side).map_err(bad)?;
                 if items.iter().any(|seen| seen.id == item.id) {
                     return Err(format!(
                         "tmp/todo.md line {number} repeats item #{}",
@@ -343,39 +366,49 @@ fn parse(text: &str) -> Result<Vec<Item>, String> {
     Ok(items)
 }
 
-fn item(line: &str, side: Side) -> Option<Item> {
-    let (done, rest) = if let Some(rest) = line.strip_prefix(OPEN) {
-        (false, rest)
-    } else {
-        (true, line.strip_prefix(DONE)?)
+/// One item line, or why it is not one; `parse` names the reason for the owner who repairs it.
+fn item(line: &str, side: Side) -> Result<Item, &'static str> {
+    let (done, rest) = match (line.strip_prefix(OPEN), line.strip_prefix(DONE)) {
+        (Some(rest), _) => (false, rest),
+        (None, Some(rest)) => (true, rest),
+        (None, None) => return Err("it does not start with `- [ ] #` or `- [x] #`"),
     };
 
-    let (id, rest) = rest.split_once(' ')?;
-    let id = id.parse().ok().filter(|id| (1..=MAX_ID).contains(id))?;
-    let (text, meta) = rest.rsplit_once(DASH)?;
+    let (id, rest) = rest.split_once(' ').ok_or("it has no text")?;
+    let id = id
+        .parse()
+        .ok()
+        .filter(|id| (1..=MAX_ID).contains(id))
+        .ok_or("its id is not a number from 1 to 2^53 - 1")?;
+    let (text, meta) = rest
+        .rsplit_once(DASH)
+        .ok_or("it has no ` — ` before the author")?;
     let (made, closed) = match meta.split_once(CLOSED) {
         Some((made, closed)) if done => (made, Some(closed)),
         None if !done => (meta, None),
-        _ => return None,
+        _ => return Err("its close part does not match its mark"),
     };
 
-    let (by, date) = made.rsplit_once(BY_DATE)?;
+    let (by, date) = made
+        .rsplit_once(BY_DATE)
+        .ok_or("it has no author and date")?;
     if !is_date(date) {
-        return None;
+        return Err("its date is not YYYY-MM-DD");
     }
+
     let (close_by, close_date, reason) = match closed {
         Some(closed) => {
-            let (who, reason) = closed.split_once(REASON)?;
-            let (close_by, close_date) = who.rsplit_once(BY_DATE)?;
+            let (who, reason) = closed.split_once(REASON).ok_or("its close has no reason")?;
+            let (close_by, close_date) = who.rsplit_once(BY_DATE).ok_or("its close has no date")?;
             if !is_date(close_date) {
-                return None;
+                return Err("its close date is not YYYY-MM-DD");
             }
             (Some(close_by), Some(close_date), Some(reason))
         }
         None => (None, None, None),
     };
 
-    Some(Item {
+    Ok(Item {
         id,
         side,
         text: text.into(),

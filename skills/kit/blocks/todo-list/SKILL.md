@@ -15,7 +15,7 @@ metadata:
 
 ## Rules
 - Before you ask the owner something that outlives this turn, run `swarm todo add --for you "<text>"`. Before you decide or delegate a to-do, run `swarm todo add --for agents "<text>"`.
-- Put the id (`#N`) that `add` prints in the handoff, the brief, or the ask, so the next turn finds the item.
+- Put the id (`#N`) that `add` prints in the handoff, the brief, or the ask, so the next turn finds the item. Ids start at 1 in each worktree, so when the reader may work in another worktree, write the worktree too, such as `#3 in wt/fix-x`.
 - The list records the ask; it does not replace the question. Ask the owner with the question tool that the agent-host contract names (ADR 0177).
 - The chair closes a For-you item with `swarm todo done <id> "<reason>"` after the owner answers or acts. When the owner withdraws the ask, the reason records that withdrawal.
 - A worker closes a For-agents item only after it checks the result, and the reason names that check.

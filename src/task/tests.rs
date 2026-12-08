@@ -251,3 +251,19 @@ fn an_open_ask_reason_stays_short_for_long_and_many_items() {
     assert!(why.contains("7 open item(s) for you: #1 aaa"), "{why}");
     assert!(why.contains("and 2 more"), "{why}");
 }
+
+#[test]
+fn the_exclude_line_is_written_once_at_a_hub_root() {
+    let dir = hub_fixture("exclude-once");
+    std::fs::write(dir.join(".git"), "gitdir: ./.bare\n").unwrap();
+
+    crate::todo::exclude_tmp(&dir).unwrap();
+    crate::todo::exclude_tmp(&dir).unwrap();
+
+    let exclude = std::fs::read_to_string(dir.join(".bare/info/exclude")).unwrap();
+    assert_eq!(
+        exclude.lines().filter(|line| *line == "/tmp/").count(),
+        1,
+        "{exclude}"
+    );
+}

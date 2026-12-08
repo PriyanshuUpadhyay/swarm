@@ -34,6 +34,11 @@ impl Fixture {
     fn git(&self, args: &[&str]) -> String {
         lifecycle::check_git(&self.repo, args).unwrap()
     }
+    /// A first commit that `origin/main` already holds, so nothing counts as unpushed.
+    fn published(&self) {
+        self.commit();
+        self.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    }
     fn commit(&self) {
         self.git(&[
             "-c",

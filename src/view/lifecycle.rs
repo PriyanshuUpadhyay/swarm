@@ -1,8 +1,9 @@
 //! Workspace and project rules shared by the guarded HTTP actions.
+mod removal;
 mod workspace;
+pub use removal::{can_delete, removal_blocker};
 pub use workspace::{
-    Mode, NewWorkspace, create_workspace, defaults, options, removal_blocker, setup_script,
-    worktree_parent,
+    Mode, NewWorkspace, create_workspace, defaults, options, setup_script, worktree_parent,
 };
 
 use super::{
@@ -458,13 +459,6 @@ pub fn clear_selection(state: &mut ViewState, workspace: &str) {
     }
     state.selected_chats.remove(workspace);
     state.tab_history.remove(workspace);
-}
-pub fn can_delete(project: &Project, workspace: &Workspace) -> bool {
-    project.id.starts_with("repository:")
-        && workspace.path != project.path
-        && project.main_path.as_deref() != Some(&workspace.path)
-        && !workspace.missing
-        && !workspace.removed
 }
 pub fn impact(project: &Project, workspace: &Workspace, live_agents: usize) -> Result<Value> {
     let mut dirty_files = Vec::new();

@@ -55,7 +55,7 @@ fn list_text(items: &[todo::Item], today: &str) -> String {
 
     let mut out = String::new();
     for item in items {
-        let side = item.side.as_str();
+        let side = item.side.name();
         let age = todo::days_between(&item.date, today)
             .map(|days| format!("{days}d"))
             .unwrap_or_else(|| item.date.clone());

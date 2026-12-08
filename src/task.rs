@@ -404,6 +404,7 @@ pub fn drop(
             task.branch
         ));
     }
+
     // Open owner asks block every drop, also with `force`: the owner's consent to remove the
     // worktree does not answer its asks (ADR 0181).
     if Path::new(&task.path).is_dir()
@@ -411,6 +412,7 @@ pub fn drop(
     {
         return Err(format!("{} was not dropped, because {why}", task.branch));
     }
+
     if Path::new(&task.path).is_dir()
         && let Some(why) = unlanded(Path::new(&task.path), &task.branch, &hub.default, force)?
     {

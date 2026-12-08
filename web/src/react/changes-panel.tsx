@@ -3,9 +3,10 @@
 // and the diff pane paints it with @pierre/diffs. One list per tab; rows are plain elements.
 
 import { FileDiffIcon, GitPullRequestIcon, ListTodoIcon, RefreshCwIcon, SendIcon, XIcon } from "lucide-react";
-import { lazy, memo, Suspense, useEffect, useMemo, useRef, useSyncExternalStore, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { lazy, memo, Suspense, useEffect, useMemo, useRef, useSyncExternalStore, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import type { App } from "../core/app";
-import { checkState, fileKey, safeUrl, type ChangeFile, type Changes, type Check, type Load, type PrView, type TodoEntry, type TodoView } from "../core/changes";
+import { checkState, fileKey, safeUrl, type ChangeFile, type Changes, type Check, type Load, type PrView, type Tab, type TodoEntry, type TodoView } from "../core/changes";
+import { TABS } from "../core/changes-types";
 import { Button } from "../components/ui/button";
 import { StatusGlyph, type Status } from "./status";
 import { plural } from "./cut-line";
@@ -38,6 +39,8 @@ export function PanelToggles({ changes }: { changes: Changes }) {
   );
 }
 
+const TAB_LABEL: Record<Tab, string> = { changes: "Changes", pr: "Pull request", todo: "To do" };
+
 export function WorkspacePanel({ app, changes }: { app: App; changes: Changes }) {
   const view = useSyncExternalStore(changes.subscribe, () => changes.view);
 
@@ -56,19 +59,22 @@ export function WorkspacePanel({ app, changes }: { app: App; changes: Changes })
 
   if (!view.open) return null;
 
+  // One entry per tab, so a new tab in TABS does not compile until it has a body here.
+  const body: Record<Tab, () => ReactNode> = {
+    changes: () => <ChangesPanel app={app} changes={changes} />,
+    pr: () => <PrPanel pr={view.pr} />,
+    todo: () => <TodoPanel todo={view.todo} />,
+  };
+
   return (
     <aside className="wpanel" aria-label="Workspace panel" data-testid="workspace-panel">
       <div className="wpanel-head">
         <div className="seg" role="tablist" aria-label="Panel">
-          <button type="button" role="tab" aria-pressed={view.tab === "changes"} aria-selected={view.tab === "changes"} onClick={() => changes.show("changes")}>
-            Changes
-          </button>
-          <button type="button" role="tab" aria-pressed={view.tab === "pr"} aria-selected={view.tab === "pr"} onClick={() => changes.show("pr")}>
-            Pull request
-          </button>
-          <button type="button" role="tab" aria-pressed={view.tab === "todo"} aria-selected={view.tab === "todo"} onClick={() => changes.show("todo")}>
-            To do
-          </button>
+          {TABS.map((tab) => (
+            <button key={tab} type="button" role="tab" aria-pressed={view.tab === tab} aria-selected={view.tab === tab} onClick={() => changes.show(tab)}>
+              {TAB_LABEL[tab]}
+            </button>
+          ))}
         </div>
         <span className="flex-1" />
         <button className="icon-btn" aria-label="Refresh" title="Refresh" data-testid="panel-refresh" onClick={() => changes.reload()}>
@@ -78,15 +84,7 @@ export function WorkspacePanel({ app, changes }: { app: App; changes: Changes })
           <XIcon />
         </button>
       </div>
-      {!view.workspace ? (
-        <Note title="No workspace" body="Open a workspace to see its changes." />
-      ) : view.tab === "pr" ? (
-        <PrPanel pr={view.pr} />
-      ) : view.tab === "todo" ? (
-        <TodoPanel todo={view.todo} />
-      ) : (
-        <ChangesPanel app={app} changes={changes} />
-      )}
+      {!view.workspace ? <Note title="No workspace" body="Open a workspace to see its changes." /> : body[view.tab]()}
     </aside>
   );
 }
@@ -325,40 +323,48 @@ function PrPanel({ pr }: { pr: Load<PrView> }) {
 /** Open items first, then done ones; each group keeps the file's order. */
 const todoOrder = (items: readonly TodoEntry[]) => [...items.filter((t) => !t.done), ...items.filter((t) => t.done)];
 
+function TodoBody({ state, children }: { state: string; children: ReactNode }) {
+  return (
+    <div className="wpanel-body" tabIndex={-1} data-testid="todo-panel" data-state={state}>
+      {children}
+    </div>
+  );
+}
+
 /** The worktree's to-do list, read-only. Every field shows as a text node. */
 export function TodoPanel({ todo }: { todo: Load<TodoView> }) {
   if (todo.state === "idle" || todo.state === "loading") {
     return (
-      <div className="wpanel-body" tabIndex={-1} data-testid="todo-panel" data-state="loading">
+      <TodoBody state="loading">
         <p className="text-xs text-muted-foreground">Reading this worktree's to-do list…</p>
-      </div>
+      </TodoBody>
     );
   }
 
   if (todo.state === "error") {
     return (
-      <div className="wpanel-body" tabIndex={-1} data-testid="todo-panel" data-state="error">
+      <TodoBody state="error">
         <p className="text-xs break-words text-failed select-text" role="alert">
           {todo.error}
         </p>
-      </div>
+      </TodoBody>
     );
   }
 
   const items = todo.data.items;
   if (!items.length) {
     return (
-      <div className="wpanel-body" tabIndex={-1} data-testid="todo-panel" data-state="none">
+      <TodoBody state="none">
         <Note title="No to-dos" body="Agents add items with swarm todo add." />
-      </div>
+      </TodoBody>
     );
   }
 
   return (
-    <div className="wpanel-body" tabIndex={-1} data-testid="todo-panel" data-state="ready">
+    <TodoBody state="ready">
       <TodoSection title="For you" items={items.filter((t) => t.side === "you")} />
       <TodoSection title="For agents" items={items.filter((t) => t.side === "agents")} />
-    </div>
+    </TodoBody>
   );
 }
 

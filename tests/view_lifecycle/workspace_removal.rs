@@ -1,7 +1,6 @@
 // Workspace removal, paths, and saved defaults tests.
 isolated!(dirty_unpushed_and_clean_removal, |f| {
-    f.commit();
-    f.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    f.published();
     f.git(&[
         "config",
         "remote.origin.url",
@@ -61,8 +60,7 @@ isolated!(dirty_unpushed_and_clean_removal, |f| {
     assert!(lifecycle::removal_blocker(&path).is_err());
 });
 isolated!(a_branch_merged_into_the_local_default_branch_is_landed, |f| {
-    f.commit();
-    f.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    f.published();
     f.git(&["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
     let path = f.create("Landed", json!({}));
     lifecycle::check_git(
@@ -75,8 +73,7 @@ isolated!(a_branch_merged_into_the_local_default_branch_is_landed, |f| {
     assert!(lifecycle::removal_blocker(&path).unwrap().is_none());
 });
 isolated!(an_open_owner_ask_blocks_delete_until_it_is_closed, |f| {
-    f.commit();
-    f.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    f.published();
     let path = f.create("Asks", json!({}));
     let root = PathBuf::from(&path);
     let side = swarm::todo::Side::You;
@@ -92,8 +89,7 @@ isolated!(an_open_owner_ask_blocks_delete_until_it_is_closed, |f| {
     assert!(lifecycle::removal_blocker(&path).unwrap().is_none());
 });
 isolated!(ignored_items_and_delete_policy, |f| {
-    f.commit();
-    f.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    f.published();
     let path = f.create("Feature", json!({}));
     fs::write(PathBuf::from(&f.repo).join(".git/info/exclude"), "tmp/\n").unwrap();
     fs::create_dir(PathBuf::from(&path).join("tmp")).unwrap();
