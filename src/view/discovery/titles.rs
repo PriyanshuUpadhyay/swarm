@@ -88,15 +88,12 @@ fn agy_user_text(value: &Value) -> Option<String> {
         return None;
     }
     let content = value["content"].as_str()?;
-    let leading = content.trim_start();
-    let text = if let Some(request) = leading.strip_prefix("<USER_REQUEST>") {
-        request
-            .rfind("</USER_REQUEST>")
-            .map_or(request, |end| &request[..end])
-    } else {
-        content
-    };
-    Some(text.trim().to_owned())
+    Some(
+        super::super::transcript::agy_user_request(content)
+            .0
+            .trim()
+            .to_owned(),
+    )
 }
 
 fn first_message(path: &str) -> Option<String> {
@@ -353,6 +350,17 @@ mod tests {
             )
             .as_deref(),
             Some("Fix the build")
+        );
+        let agy = log(
+            "agy-user.jsonl",
+            &[
+                r#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\nswarm: new message. Run swarm inbox\n</USER_REQUEST>"}"#,
+                r#"{"step_index":1,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\n/h/.swarm/uploads/01a1.png\n\nFix prompt submit and sidebar title\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-08.\n</ADDITIONAL_METADATA>"}"#,
+            ],
+        );
+        assert_eq!(
+            read_title(&agy).as_deref(),
+            Some("Fix prompt submit and sidebar title")
         );
     }
 

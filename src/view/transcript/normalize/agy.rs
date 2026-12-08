@@ -224,19 +224,23 @@ pub(crate) fn parse_fact(line: &[u8]) -> Fact {
     fact
 }
 
-fn user_input(fact: &mut Fact, meta: &Option<Meta>, content: &str) {
-    let mut text = content;
-    let mut context = "";
-    let leading = text.trim_start_matches([' ', '\t', '\r', '\n']);
+/// Unwraps AGY's `<USER_REQUEST>...</USER_REQUEST>` envelope into `(request, trailing_context)`.
+pub(crate) fn user_request(content: &str) -> (&str, &str) {
+    let leading = content.trim_start_matches([' ', '\t', '\r', '\n']);
     if let Some(request) = leading.strip_prefix("<USER_REQUEST>") {
         if let Some(end) = request.rfind("</USER_REQUEST>") {
-            text = request[..end].trim_matches([' ', '\t', '\r', '\n']);
-            context =
-                request[end + "</USER_REQUEST>".len()..].trim_matches([' ', '\t', '\r', '\n']);
-        } else {
-            text = request.trim_matches([' ', '\t', '\r', '\n']);
+            return (
+                request[..end].trim_matches([' ', '\t', '\r', '\n']),
+                request[end + "</USER_REQUEST>".len()..].trim_matches([' ', '\t', '\r', '\n']),
+            );
         }
+        return (request.trim_matches([' ', '\t', '\r', '\n']), "");
     }
+    (content, "")
+}
+
+fn user_input(fact: &mut Fact, meta: &Option<Meta>, content: &str) {
+    let (text, context) = user_request(content);
     if ring(text) {
         fact.push(
             Event::SystemMessage {

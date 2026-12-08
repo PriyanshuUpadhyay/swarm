@@ -85,6 +85,40 @@ mod cases {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A starting AGY pane draws its `─` / `>` / `─` box after startup, holds the first prompt
+    /// unsent until Enter, and clears the box once submitted.
+    #[test]
+    fn typed_text_to_starting_agy_waits_for_the_input_box_and_retries_enter() {
+        let (dir, connection, session) =
+            ring_session("type-agy", Some("agy"), "", "$ agy --model gemini\n");
+        let box_rows =
+            |text: &str| format!("────\n> {text}\n────\n? for shortcuts   accept-edits · Gemini\n");
+        std::fs::write(dir.join("empty"), box_rows("")).unwrap();
+        std::fs::write(
+            dir.join("working"),
+            "────\n> hi\n\n⣯  Generating...\n────\n> \n────\nesc to cancel\n",
+        )
+        .unwrap();
+        let d = dir.display();
+        let adapter = swarm::adapter::parse(
+            "fake",
+            &format!(
+                "self = true\nspawn = true\nlist = true\nclose = true\n\
+                 capture = n=$(($(cat '{d}/reads' 2>/dev/null || echo 0) + 1)); echo $n > '{d}/reads'; \
+                 [ $n = 2 ] && cp '{d}/empty' '{d}/screen'; echo read >> '{d}/log'; cat '{d}/screen'\n\
+                 ring = echo ring >> '{d}/log'; printf '────\\n> %s\\n────\\n? for shortcuts\\n' \"$SWARM_TEXT\" > '{d}/screen'\n\
+                 key = echo \"$SWARM_KEY\" >> '{d}/log'; cp '{d}/working' '{d}/screen'\n"
+            ),
+        )
+        .unwrap();
+        type_text(&connection, &adapter, &dir, &session, CODER, "%2", "hi").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("log")).unwrap(),
+            "read\nread\nring\nread\nEnter\nread\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A fake pi box of lines: M-Up puts the queue in it, and BSpace takes the last line, as the
     /// C-e, C-u, BSpace round does in pi.
     #[test]

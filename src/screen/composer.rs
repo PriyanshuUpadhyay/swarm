@@ -51,6 +51,35 @@ pub fn codex_input_ready(rows: &str) -> bool {
     prompt(&bottom).is_none() && codex_composer(&bottom).is_some()
 }
 
+/// The text in AGY's input box: the `>` row and any wrapped rows between the last two `─` rules.
+/// AGY draws its box between two full-width `─` rules above its short footer row, both while idle
+/// and while a turn runs. None until the box is drawn, or while a question, trust prompt, or
+/// picker holds the screen.
+pub fn agy_composer(rows: &str) -> Option<String> {
+    if prompt(rows).is_some() {
+        return None;
+    }
+    let lines: Vec<&str> = rows.trim_end().lines().collect();
+    let rule = |line: &&str| line.trim_start().starts_with('─');
+    let bottom = lines.iter().rposition(rule)?;
+    // AGY draws only a short footer below its input box, so a rule far above the bottom belongs to
+    // history (such as above an open picker that replaced the box).
+    if lines.len() - bottom > 4 {
+        return None;
+    }
+    let top = lines[..bottom].iter().rposition(rule)?;
+    let box_lines = &lines[top + 1..bottom];
+    let first = box_lines.first()?;
+    let trimmed = first.trim_start();
+    if !(trimmed == ">" || trimmed.starts_with("> "))
+        || super::prompt::numbered_choice(first).is_some()
+    {
+        return None;
+    }
+    let text: Vec<&str> = box_lines.iter().map(|line| line.trim()).collect();
+    Some(text.join(" ").trim_start_matches('>').trim().to_string())
+}
+
 /// The text in pi's input box: the rows between the last two rules, joined. Pi draws its folder
 /// and model rows under the box, and while a turn runs the top rule reads `── ⠋ Working ──`.
 /// None until the box is drawn, and while a question such as pi's folder trust screen sits
@@ -122,41 +151,11 @@ pub fn queue(provider: Provider, rows: &str) -> Option<Vec<QueuedMessage>> {
     }
 }
 
-/// The text in AGY's input box: the `>` rows right under the box's top `─` rule, joined, or the
-/// legacy `> Type a message` prompt row. None while a prompt or dialog replaces the box.
-pub fn agy_composer(rows: &str) -> Option<String> {
-    if prompt(rows).is_some() {
-        return None;
-    }
-    let lines: Vec<&str> = rows.trim_end().lines().collect();
-    let rule = |line: &str| line.trim_start().starts_with('─');
-    if let Some(top) = (1..lines.len()).rev().find(|&index| {
-        let line = lines[index].trim_start();
-        rule(lines[index - 1])
-            && (line == ">" || line.starts_with("> "))
-            && super::prompt::numbered_choice(lines[index]).is_none()
-    }) {
-        let text: Vec<&str> = lines[top..]
-            .iter()
-            .take_while(|line| !rule(line))
-            .map(|line| line.trim())
-            .collect();
-        return Some(text.join(" ").trim_start_matches('>').trim().to_string());
-    }
-    let last = lines
-        .iter()
-        .rev()
-        .find(|line| !line.trim().is_empty())?
-        .trim();
-    last.strip_prefix("> Type a message")
-        .map(|rest| format!("Type a message{rest}"))
-}
-
 /// Whether swarm can read the input box of `provider`'s CLI.
 pub fn reads_composer(provider: Provider) -> bool {
     matches!(
         provider,
-        Provider::Claude | Provider::Codex | Provider::Pi | Provider::Agy
+        Provider::Claude | Provider::Codex | Provider::Agy | Provider::Pi
     )
 }
 
@@ -166,8 +165,8 @@ pub fn composer(provider: Provider, rows: &str) -> Option<String> {
     match provider {
         Provider::Claude => claude_composer(rows),
         Provider::Codex => codex_composer(rows),
-        Provider::Pi => pi_composer(rows),
         Provider::Agy => agy_composer(rows),
+        Provider::Pi => pi_composer(rows),
     }
 }
 

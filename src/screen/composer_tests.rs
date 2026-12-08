@@ -50,6 +50,41 @@ mod tests {
     }
 
     #[test]
+    fn agy_input_box_holds_only_an_unsent_prompt() {
+        let prompt_text = "Fix the sidebar title and prompt submission for AGY.";
+        assert!(reads_composer(Provider::Agy));
+        let box_rows = |body: &str| {
+            format!(
+                "────────────────────────────────────────────────────────────────────────────────\n\
+                 > {body}\n\
+                 ────────────────────────────────────────────────────────────────────────────────\n\
+                 ? for shortcuts                                 accept-edits · Gemini 4 · high\n"
+            )
+        };
+        assert!(holds(Provider::Agy, &box_rows(prompt_text), prompt_text));
+        // The box wraps a long prompt onto a second row.
+        let wrapped = box_rows("Fix the sidebar title and\n  prompt submission for AGY.");
+        assert!(holds(Provider::Agy, &wrapped, prompt_text));
+        // A sent prompt stays in history above an empty box while a turn runs.
+        assert_eq!(
+            composer(Provider::Agy, fixture!("agy-turn-spinner")).as_deref(),
+            Some("")
+        );
+        assert!(!holds(
+            Provider::Agy,
+            fixture!("agy-turn-spinner"),
+            "Run the shell command"
+        ));
+        // A starting AGY pane, a question, a trust screen, or a picker below an old rule has no box.
+        assert_eq!(composer(Provider::Agy, "$ agy --model gemini\n"), None);
+        assert_eq!(composer(Provider::Agy, fixture!("agy-trust")), None);
+        assert_eq!(composer(Provider::Agy, fixture!("agy-question")), None);
+        assert_eq!(composer(Provider::Agy, fixture!("agy-waiting")), None);
+        let picker = "────\n> old prompt\n────\nSelect model\n1. A\n2. B\n3. C\n4. D\n";
+        assert_eq!(composer(Provider::Agy, picker), None);
+    }
+
+    #[test]
     fn pi_queue_lists_the_queued_lines_above_its_box() {
         let queued = |mode: &str, text: &str| QueuedMessage {
             mode: mode.into(),
@@ -87,23 +122,5 @@ mod tests {
         assert_eq!(pi_queue(&quoted.replace("↳ ", "")), Some(vec![]));
         // A starting pi has no box, so its queue is not read.
         assert_eq!(pi_queue("$ pi --model x\n"), None);
-    }
-
-    #[test]
-    fn agy_input_box_reads_ruled_composer_and_skips_dialogs() {
-        assert!(reads_composer(Provider::Agy));
-        assert_eq!(
-            composer(Provider::Agy, fixture!("agy-turn-spinner")).as_deref(),
-            Some("")
-        );
-        let draft = "────\n> fix the links\n────\nesc to cancel\n";
-        assert_eq!(
-            composer(Provider::Agy, draft).as_deref(),
-            Some("fix the links")
-        );
-        assert!(holds(Provider::Agy, draft, "fix the links"));
-        assert_eq!(composer(Provider::Agy, fixture!("agy-question")), None);
-        assert_eq!(composer(Provider::Agy, fixture!("agy-waiting")), None);
-        assert_eq!(composer(Provider::Agy, "$ agy\n"), None);
     }
 }

@@ -29,3 +29,7 @@ fn set_session(events: &mut [NormalizedEvent], session: &str) {
 pub(crate) fn claude_line(line: &[u8]) -> Vec<NormalizedEvent> {
     claude::line(line)
 }
+
+pub(in crate::view) fn agy_user_request(content: &str) -> (&str, &str) {
+    agy::user_request(content)
+}

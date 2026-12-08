@@ -11,8 +11,9 @@ Bottom rows of agent panes for the screen check tests in `src/screen.rs`.
   error cell in `codex-rs/tui/src/history_cell/notices.rs` (`new_error_event`, a red `■ message`
   row), not captured.
 - `agy-trust.txt` and `agy-question.txt` are real captures from Antigravity CLI 1.2.13 on
-  2026-09-29 (the folder trust screen and an `ask_question` prompt). The other `agy-*.txt` are
-  synthesized from Herdr 0.9.1's AGY detection rules, not captured. `agy-waiting.txt` stays
+  2026-09-29 (the folder trust screen and an `ask_question` prompt). `agy-idle.txt` matches the
+  real `─` / `>` / `─` box and `? for shortcuts` footer captured from AGY 1.4.7–1.4.10. The other
+  `agy-*.txt` are synthesized from Herdr 0.9.1's AGY detection rules, not captured. `agy-waiting.txt` stays
   synthesized: with the terminal sandbox on, AGY ran every probe command without an approval.
 - `pi-*.txt` are real `tmux capture-pane -p -J` output from pi 1.2.0 on 2026-10-15 (an empty
   input box, a ring left unsent in it, and a running turn), cut to the rows from the box up and

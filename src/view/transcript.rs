@@ -27,6 +27,7 @@ mod state;
 pub use checklist::TodoItem;
 pub use events::row;
 pub(super) use events::{pi_child_facts, subagent_run};
+pub(in crate::view) use normalize::agy_user_request;
 pub use reader_rows::is_collapsed;
 pub use records::Record;
 pub use row_model::{Row, RowBody, RowKind, SystemKind, TurnMark};

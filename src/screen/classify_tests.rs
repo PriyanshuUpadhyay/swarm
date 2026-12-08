@@ -29,6 +29,7 @@ mod tests {
             (Provider::Agy, fixture!("agy-working"), Some(Working)),
             (Provider::Agy, "────\n> \n────\n", Some(Idle)),
             (Provider::Agy, "Unknown dialog without composer\n", None),
+            (Provider::Agy, "$ agy --model gemini\n", None),
             (Provider::Pi, fixture!("pi-idle"), Some(Idle)),
             (Provider::Pi, fixture!("pi-trust"), Some(BLOCKED)),
             (Provider::Pi, fixture!("pi-ring-unsent"), Some(Idle)),
