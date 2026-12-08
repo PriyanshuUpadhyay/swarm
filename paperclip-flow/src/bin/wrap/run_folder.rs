@@ -45,11 +45,11 @@ impl RunFolder {
             } else {
                 "run folder could not be made"
             };
-            (NO_BOUNDARY, cause.into())
+            refusal(NO_BOUNDARY, cause)
         })?;
 
         let path = fs::canonicalize(path)
-            .map_err(|_| (NO_BOUNDARY, "run folder is unavailable".into()))?;
+            .map_err(|_| refusal(NO_BOUNDARY, "run folder is unavailable"))?;
         Ok(Self {
             path,
             _held: held,

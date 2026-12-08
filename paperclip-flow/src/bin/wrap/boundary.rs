@@ -166,7 +166,7 @@ fn private_dir(path: &Path) -> Result<PathBuf, Refusal> {
         .mode(0o700)
         .create(path)
         .and_then(|()| fs::canonicalize(path))
-        .map_err(|_| (NO_BOUNDARY, "run folder could not be made".into()))
+        .map_err(|_| refusal(NO_BOUNDARY, "run folder could not be made"))
 }
 
 /// A folder of the run that the agent user may change all of, but not move (Decision 6).
@@ -183,7 +183,7 @@ fn grant_refused(error: io::Error) -> Refusal {
     } else {
         "the agent user's folder rights could not be set"
     };
-    (NO_BOUNDARY, cause.into())
+    refusal(NO_BOUNDARY, cause)
 }
 
 /// The proxy URL, and Paperclip's port, which the profile denies.
@@ -225,10 +225,7 @@ pub(super) fn check(start: Start) -> Result<Checked, Refusal> {
         git::clone(&places.work, &copy, deadline).and_then(|()| git::head(&copy, deadline));
     let base = copied.map_err(|error| {
         eprintln!("flow-wrap: the work folder could not be copied ({error})");
-        (
-            NO_BOUNDARY,
-            "work folder could not be copied for the run".into(),
-        )
+        refusal(NO_BOUNDARY, "work folder could not be copied for the run")
     })?;
 
     // pi may read its settings in the agent's copy, so the login is read after the copy is made.
@@ -404,7 +401,7 @@ pub(super) fn prepare(checked: Checked, command: &[OsString]) -> Result<Boundary
             runfile::new_file(&copy)
                 .and_then(|mut file| file.write_all(content))
                 .and_then(|()| agent_user::grant(&copy, Rights::ReadOnly))
-                .map_err(|_| (NO_BOUNDARY, "login copy could not be made".into()))?;
+                .map_err(|_| refusal(NO_BOUNDARY, "login copy could not be made"))?;
             Some((*dir_env, folder.into_os_string()))
         }
     };
@@ -511,4 +508,19 @@ fn sandboxed(profile: &str, params: Vec<OsString>) -> Vec<OsString> {
         .chain(params)
         .chain([OsString::from("--")])
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The lib's ACCOUNT_AGENTS and the `agents!` list above name the agents by hand, so a
+    /// rename on one side would leave a switch that never starts.
+    #[test]
+    fn each_account_agent_is_an_agent_with_a_login_pick() {
+        for name in ACCOUNT_AGENTS {
+            let switched = matches!(Agent::parse(name), Some(Agent::Claude | Agent::Codex));
+            assert!(switched, "{name}");
+        }
+    }
 }

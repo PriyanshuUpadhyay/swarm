@@ -23,10 +23,11 @@ use std::{
 const MAX_LINE: usize = 1024 * 1024;
 /// The most that one read of an attempt's output takes.
 const CHUNK: usize = 64 * 1024;
-/// The copied output that flow-wrap holds for its consumer. With this much held, the reader
-/// waits until the consumer takes some, so a consumer that stops reading blocks the CLI on its
-/// full pipe, as an inherited stdout did; once the attempt's box has stopped, it no longer waits
-/// and drops what is over this.
+/// The most copied output, in bytes, that flow-wrap holds for its consumer, with the chunk that
+/// the writer is writing. A read that would hold more waits until the consumer takes some, so a
+/// consumer that stops reading blocks the CLI on its full pipe, as an inherited stdout did. Once
+/// the attempt's box has stopped, the reader no longer waits: it drops that whole read and every
+/// later read of the attempt, so the consumer gets the output up to a cut and nothing after it.
 const MAX_HELD: usize = 1024 * 1024;
 /// How long flow-wrap waits, after an attempt's box has stopped, for the reader to reach the
 /// end of the attempt's output. The reader no longer waits for the consumer then, so this covers
@@ -132,11 +133,25 @@ impl Drop for Output {
     /// every way out of the run, also when the command did not start.
     fn drop(&mut self) {
         let until = Instant::now() + FLUSH_WAIT;
-        for copy in [Some(&self.stdout), self.stderr.as_ref()]
-            .into_iter()
-            .flatten()
-        {
+        let copies = [Some(&self.stdout), self.stderr.as_ref()];
+        let mut dropped = 0;
+        for copy in copies.into_iter().flatten() {
             copy.wait(until, true);
+            dropped += copy.shared.lock().dropped;
+        }
+
+        // The readers never write to flow-wrap's stderr, so no full or closed stderr can keep
+        // them from their end. A stderr copy that still holds output may hold std's stderr lock
+        // in a write that waits for the consumer, so the line is left out then.
+        let stderr_held = self
+            .stderr
+            .as_ref()
+            .is_some_and(|copy| copy.shared.lock().bytes > 0);
+        if dropped > 0 && !stderr_held {
+            let _ = writeln!(
+                io::stderr(),
+                "flow-wrap: the consumer did not take the agent's output after its box stopped; {dropped} bytes over the {MAX_HELD} bytes held were dropped"
+            );
         }
     }
 }
@@ -159,15 +174,24 @@ struct Shared {
 struct Held {
     /// The bytes that the reader has read and the writer has not yet taken.
     chunks: VecDeque<Vec<u8>>,
+    /// The bytes of `chunks` and of the chunk that the writer is writing, at most MAX_HELD.
     bytes: usize,
-    writing: bool,
+    /// The bytes of all attempts that the reader dropped over MAX_HELD.
+    dropped: usize,
     /// The running attempt's box has stopped, so the reader no longer waits for the writer.
     drain: bool,
-    /// The running attempt's reader has not reached the end of its output.
-    reading: bool,
-    /// A read of the running attempt's output failed, so `seen` may miss a line.
-    failed: bool,
+    read: ReadState,
     seen: Seen,
+}
+
+/// How far the reader is in the running attempt's output.
+#[derive(Default, PartialEq)]
+enum ReadState {
+    Reading,
+    #[default]
+    Ended,
+    /// A read failed, so `seen` may miss a line.
+    Failed,
 }
 
 impl Shared {
@@ -208,8 +232,7 @@ impl Copier {
         {
             let mut held = self.shared.lock();
             held.drain = false;
-            held.reading = true;
-            held.failed = false;
+            held.read = ReadState::Reading;
             held.seen = Seen::default();
         }
         self.pipes
@@ -228,7 +251,7 @@ impl Copier {
         self.shared.changed.notify_all();
 
         loop {
-            let busy = held.reading || flushed && (held.writing || !held.chunks.is_empty());
+            let busy = held.read == ReadState::Reading || flushed && held.bytes > 0;
             let left = until.saturating_duration_since(Instant::now());
             if !busy || left.is_zero() {
                 break;
@@ -238,24 +261,25 @@ impl Copier {
                 Err(poisoned) => poisoned.into_inner().0,
             };
         }
-        (!held.reading && !held.failed).then(|| mem::take(&mut held.seen))
+        (held.read == ReadState::Ended).then(|| mem::take(&mut held.seen))
     }
 }
 
 /// Read one attempt's `pipe` to its end. Each line is noted before its bytes wait for the
-/// writer, so a consumer that does not read cannot hide a limit.
+/// writer, so a consumer that does not read cannot hide a limit. The reader writes nothing to
+/// flow-wrap's own streams, so it always reaches the end.
 fn read_pipe(shared: &Shared, stream: Stream, agent: Agent, mut pipe: PipeReader) {
     let mut buffer = vec![0; CHUNK];
     let mut lines = Lines::default();
-    let mut failed = false;
-    let mut dropped = false;
+    let mut read_state = ReadState::Ended;
+    let mut dropping = false;
     loop {
         let read = match pipe.read(&mut buffer) {
             Ok(0) => break,
             Ok(read) => read,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(_) => {
-                failed = true;
+                read_state = ReadState::Failed;
                 break;
             }
         };
@@ -263,44 +287,35 @@ fn read_pipe(shared: &Shared, stream: Stream, agent: Agent, mut pipe: PipeReader
 
         let mut held = shared.lock();
         lines.feed(chunk, |line| held.seen.note(stream, agent, line));
-        let mut held = shared.wait_while(held, |held| held.bytes >= MAX_HELD && !held.drain);
-        // Only once the box has stopped is this much held: the reader reads on to the end and
-        // keeps no more.
-        let over = held.bytes >= MAX_HELD;
-        if !over {
+        let over = |held: &Held| held.bytes + read > MAX_HELD;
+        let mut held = shared.wait_while(held, |held| over(held) && !held.drain);
+        // Only once the box has stopped can a read be over: the reader reads on to the end, and
+        // from the first read that is over keeps nothing more of this attempt.
+        dropping = dropping || over(&held);
+        if dropping {
+            held.dropped += read;
+        } else {
             held.bytes += read;
             held.chunks.push_back(chunk.to_vec());
             shared.changed.notify_all();
-        }
-        drop(held);
-
-        if over && !dropped {
-            dropped = true;
-            eprintln!(
-                "flow-wrap: the consumer did not take the agent's output after its box stopped; the output over 1 MiB is dropped"
-            );
         }
     }
 
     let mut held = shared.lock();
     lines.end(|line| held.seen.note(stream, agent, line));
-    held.reading = false;
-    held.failed = failed;
+    held.read = read_state;
     shared.changed.notify_all();
 }
 
 /// Write what the reader holds to flow-wrap's own `stream`, in order. A failed write drops its
 /// bytes, so a consumer that has gone never blocks the CLI.
 fn write_held(shared: &Shared, stream: Stream) {
+    let mut held = shared.lock();
     loop {
-        let held = shared.lock();
-        let mut held = shared.wait_while(held, |held| held.chunks.is_empty());
         let Some(chunk) = held.chunks.pop_front() else {
+            held = shared.wait_while(held, |held| held.chunks.is_empty());
             continue;
         };
-        held.bytes -= chunk.len();
-        held.writing = true;
-        shared.changed.notify_all();
         drop(held);
 
         let _ = match stream {
@@ -310,7 +325,8 @@ fn write_held(shared: &Shared, stream: Stream) {
             }
             Stream::Stderr => io::stderr().write_all(&chunk),
         };
-        shared.lock().writing = false;
+        held = shared.lock();
+        held.bytes -= chunk.len();
         shared.changed.notify_all();
     }
 }
@@ -349,5 +365,41 @@ impl Lines {
         if !self.too_long && !self.line.is_empty() {
             note(&self.line);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn after_the_box_stops_the_reader_keeps_a_cut_of_at_most_max_held() {
+        // Output that the consumer has not taken, and the box has stopped.
+        let shared = Shared::default();
+        let waiting = MAX_HELD - CHUNK + 1;
+        {
+            let mut held = shared.lock();
+            held.chunks.push_back(vec![0; waiting]);
+            held.bytes = waiting;
+            held.drain = true;
+        }
+
+        // 251 is prime, so a gap of whole reads would not keep the bytes in order.
+        let output: Vec<u8> = (0..3 * CHUNK).map(|index| (index % 251) as u8).collect();
+        let (pipe, mut write) = io::pipe().unwrap();
+        let writer = thread::spawn({
+            let output = output.clone();
+            move || write.write_all(&output)
+        });
+        read_pipe(&shared, Stream::Stdout, Agent::Claude, pipe);
+        writer.join().unwrap().unwrap();
+
+        let held = shared.lock();
+        let kept: Vec<u8> = held.chunks.iter().skip(1).flatten().copied().collect();
+        assert!(held.bytes <= MAX_HELD, "{} held", held.bytes);
+        assert_eq!(held.bytes, waiting + kept.len());
+        assert_eq!(kept.len() + held.dropped, output.len());
+        assert!(output.starts_with(&kept));
+        assert!(held.read == ReadState::Ended);
     }
 }

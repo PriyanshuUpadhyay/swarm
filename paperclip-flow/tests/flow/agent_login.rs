@@ -30,6 +30,8 @@ pub(super) enum Skip {
     Honored,
     /// It names the accounts in turn, as a `swarm` would that ignored `--skip`.
     Ignored,
+    /// As Honored, but a pick with a `--skip` first stops Flow, as the owner would while it runs.
+    StopsFlow,
 }
 
 /// Stand-ins for `swarm accounts pick` and `security` that serve the accounts `names` of one
@@ -54,8 +56,15 @@ pub(super) fn serve_accounts(
         accounts.display()
     );
 
+    let stop = match skip {
+        Skip::StopsFlow => format!(
+            "case \"$*\" in *--skip=*) /usr/bin/touch '{}' ;; esac\n",
+            state.path().join("stopped.json").display()
+        ),
+        _ => String::new(),
+    };
     let choose = match skip {
-        Skip::Honored => format!(
+        Skip::Honored | Skip::StopsFlow => format!(
             r#"skip=' '
 for arg in "$@"; do case "$arg" in --skip=*) skip="$skip${{arg#--skip=}} " ;; esac; done
 for name in {names}; do
@@ -75,7 +84,7 @@ answer "$1""#,
             names = names.join(" "),
         ),
     };
-    common::executable(&bin.join("swarm"), &format!("{answer}\n{choose}"));
+    common::executable(&bin.join("swarm"), &format!("{answer}\n{stop}{choose}"));
 
     common::executable(
         &bin.join("security"),

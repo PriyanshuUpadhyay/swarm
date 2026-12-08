@@ -8,7 +8,7 @@ use super::{
     write::write_receiver,
 };
 use crate::{cli, keychain, paperclip::path_id, push_answer::OWNER_PUSH_LIMIT};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{path::Path, time::Instant};
 
 /// Make or repair the agent, the routine and its webhook trigger; store the trigger bearer in
@@ -155,4 +155,40 @@ fn trigger(
         .as_str()
         .ok_or_else(|| SetupError::Paperclip("Paperclip returned no trigger bearer".into()))?;
     Ok((public.to_owned(), Some(secret.to_owned())))
+}
+
+/// The value after each `--agent` of flow-wrap's own arguments, which end at `--`, in the
+/// args of the agent that `agent` makes.
+pub(super) fn agent_kinds<'a>(args: impl Iterator<Item = &'a Value>) -> Vec<String> {
+    let args: Vec<_> = args
+        .filter_map(Value::as_str)
+        .take_while(|arg| *arg != cli::COMMAND_START)
+        .collect();
+    args.windows(2)
+        .filter(|pair| pair[0] == cli::AGENT)
+        .map(|pair| pair[1].to_owned())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_routine_agents_are_the_values_of_flow_wraps_own_agent_flags() {
+        let args = json!([
+            "--state-dir",
+            "/s",
+            "--agent",
+            "claude",
+            "--agent",
+            "codex",
+            "--",
+            "claude",
+            "--agent",
+            "pi"
+        ]);
+        let kinds = agent_kinds(args.as_array().unwrap().iter());
+        assert_eq!(kinds, ["claude", "codex"]);
+    }
 }

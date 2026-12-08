@@ -4,6 +4,7 @@
 //! as a limit; model text is inside a message and never matches.
 
 use super::boundary::Agent;
+use paperclip_flow::uuid_shape;
 use serde_json::Value;
 
 /// codex's usage-limit text, as codex 0.169 prints it in an `error` and a `turn.failed` event
@@ -12,8 +13,6 @@ const CODEX_LIMIT: &str = "hit your usage limit";
 /// codex's stderr text when `cli_resume_account_check` refuses to resume a thread that another
 /// ChatGPT account made.
 const CODEX_OTHER_ACCOUNT: &str = "created with a different ChatGPT account";
-/// The hex digits of each dash-separated group of a UUID, 8-4-4-4-12.
-const UUID_GROUPS: [usize; 5] = [8, 4, 4, 4, 12];
 
 /// A usage limit that the CLI reported, and its reset when the CLI named one.
 #[derive(Debug, PartialEq)]
@@ -62,9 +61,7 @@ pub(super) fn codex_thread(line: &[u8]) -> Option<String> {
         return None;
     }
     let id = event["thread_id"].as_str()?;
-    let groups: Vec<_> = id.split('-').map(str::len).collect();
-    let uuid = groups == UUID_GROUPS && id.chars().all(|c| c == '-' || c.is_ascii_hexdigit());
-    uuid.then(|| id.to_owned())
+    uuid_shape(id, |byte| byte.is_ascii_hexdigit()).then(|| id.to_owned())
 }
 
 /// Whether a stderr line of codex refuses to resume a thread of another ChatGPT account. Only a

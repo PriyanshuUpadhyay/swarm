@@ -221,6 +221,7 @@ fn claude_login(
     let service = pick["keychain_service"]
         .as_str()
         .ok_or("account pick has no keychain_service")?;
+
     let deadline = deadline.min(Instant::now() + LOGIN_READ_TIMEOUT);
     let read = keychain::read_with(
         SECURITY.as_ref(),

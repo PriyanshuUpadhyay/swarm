@@ -2,9 +2,11 @@
 
 use super::{
     Checks, Env, JOBS, LINEAR_SECRET, Row, SLACK_TOKEN, State, TRIGGER_BEARER,
-    accounts::{accounts_row, agent_kinds},
+    accounts::accounts_row,
     agent::{agent_user_row, box_row},
-    client_for, clone_origin, job_target, object, text,
+    client_for, clone_origin, job_target, object,
+    routine::agent_kinds,
+    text,
     write::saved_public_host,
 };
 use crate::{
@@ -247,7 +249,6 @@ fn routine_agent(
     paperclip: Instant,
 ) -> Result<Vec<String>, Row> {
     let row = |state, detail: &str| Row::new("routine", state, detail);
-    let redo = redo_routine;
     let Some(project) = text(&facts.config, "project_id") else {
         return Err(row(State::Waiting, "Create the company first"));
     };
@@ -259,7 +260,7 @@ fn routine_agent(
         if !matches!(facts.mode, Some(Ok(_))) {
             return Err(row(State::Waiting, "Set up Paperclip first"));
         }
-        return Err(redo("Flow has no agent and routine yet".into()));
+        return Err(redo_routine("Flow has no agent and routine yet".into()));
     };
     if let Some(wait) = paperclip_wait("routine", facts) {
         return Err(wait);
@@ -272,7 +273,7 @@ fn routine_agent(
         return Err(row(State::Down, "Paperclip did not return the routine"));
     };
 
-    let wrong = |field: &str| redo(format!("The routine's {field} is not Flow's"));
+    let wrong = |field: &str| redo_routine(format!("The routine's {field} is not Flow's"));
     if found["projectId"] != project {
         return Err(wrong("project"));
     }

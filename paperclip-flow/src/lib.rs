@@ -363,8 +363,7 @@ pub(crate) fn single_header(
 }
 
 /// The 8-4-4-4-12 shape of a UUID: hyphens at 8, 13, 18 and 23, and `hex` for each other byte.
-#[cfg(feature = "receiver")]
-pub(crate) fn uuid_shape(id: &str, hex: impl Fn(u8) -> bool) -> bool {
+pub fn uuid_shape(id: &str, hex: impl Fn(u8) -> bool) -> bool {
     id.len() == 36
         && id.bytes().enumerate().all(|(index, byte)| match index {
             8 | 13 | 18 | 23 => byte == b'-',

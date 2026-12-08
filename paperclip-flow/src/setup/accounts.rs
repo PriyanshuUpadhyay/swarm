@@ -85,18 +85,6 @@ pub(super) fn accounts_row(env: &Env, kinds: Option<&[String]>, deadline: Instan
     row(state, [lines, missing].concat().join("; "))
 }
 
-/// The value after each `--agent` of flow-wrap's own arguments, which end at `--`.
-pub(super) fn agent_kinds<'a>(args: impl Iterator<Item = &'a Value>) -> Vec<String> {
-    let args: Vec<_> = args
-        .filter_map(Value::as_str)
-        .take_while(|arg| *arg != crate::cli::COMMAND_START)
-        .collect();
-    args.windows(2)
-        .filter(|pair| pair[0] == crate::cli::AGENT)
-        .map(|pair| pair[1].to_owned())
-        .collect()
-}
-
 /// `swarm accounts --provider <agent> --json`, or None when it fails.
 fn account_list(env: &Env, agent: &str, deadline: Instant) -> Option<Value> {
     let mut list = Command::new(&env.swarm);
@@ -113,24 +101,6 @@ mod tests {
     use crate::test_support::{TempDir, executable};
     use serde_json::json;
     use std::{fs, path::Path, time::Duration};
-
-    #[test]
-    fn the_routine_agents_are_the_values_of_flow_wraps_own_agent_flags() {
-        let args = json!([
-            "--state-dir",
-            "/s",
-            "--agent",
-            "claude",
-            "--agent",
-            "codex",
-            "--",
-            "claude",
-            "--agent",
-            "pi"
-        ]);
-        let kinds = agent_kinds(args.as_array().unwrap().iter());
-        assert_eq!(kinds, ["claude", "codex"]);
-    }
 
     /// A setup of the accounts row test; see its table.
     type Case = (

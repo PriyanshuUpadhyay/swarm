@@ -189,7 +189,7 @@ fn a_claude_usage_limit_continues_the_chat_on_the_next_account() {
         ClaudeCase {
             run: "stop-in-pick",
             limit: "300",
-            skip: Skip::Honored,
+            skip: Skip::StopsFlow,
             spent: &["A"],
             ends_soon: &[],
             unreadable: &[],
@@ -203,6 +203,7 @@ fn a_claude_usage_limit_continues_the_chat_on_the_next_account() {
         let state = State::configured();
         let api = Api::new();
         let requests = api.serve(4);
+
         let mut wrapper = wrap(&state, &api, run, case.limit);
         let accounts = serve_accounts(&state, &mut wrapper, &["A", "B", "C"], case.skip);
         for name in ["A", "B", "C"] {
@@ -214,16 +215,6 @@ fn a_claude_usage_limit_continues_the_chat_on_the_next_account() {
             if !case.unreadable.contains(&name) {
                 claude_account(&accounts, name, secs);
             }
-        }
-        if run == "stop-in-pick" {
-            let swarm = state.owner().join("fakebin").join("swarm");
-            let flag = state.path().join("stopped.json");
-            let stop = format!(
-                "case \"$*\" in *--skip=*) /usr/bin/touch '{}' ;; esac",
-                flag.display()
-            );
-            let script = fs::read_to_string(&swarm).unwrap();
-            fs::write(&swarm, script.replacen('\n', &format!("\n{stop}\n"), 1)).unwrap();
         }
 
         // Each attempt names its account by the end of its token, which it keeps out of its

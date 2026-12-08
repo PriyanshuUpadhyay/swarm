@@ -29,21 +29,18 @@ pub const LOGIN_FILE: &str = "auth.json";
 /// the two. `dir` is one name, such as `.codex`.
 pub fn replace_login_copy(run: &Path, dir: &str, content: &[u8]) -> io::Result<()> {
     let invalid = || io::Error::from(io::ErrorKind::InvalidInput);
-    if dir.contains('/') || matches!(dir, "" | "." | "..") {
+    if dir.contains('/') {
         return Err(invalid());
     }
     let name = |text: &str| CString::new(text).map_err(|_| invalid());
-    // runfile owns the name of the agent's home in a run folder.
     let home_path = runfile::agent_home(run);
-    let home_name = home_path.file_name().and_then(|name| name.to_str());
 
-    let folder: OwnedFd = OpenOptions::new()
+    // The agent may not change the run folder, so only the last name of the path can be a link.
+    let home: OwnedFd = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(run)?
+        .open(&home_path)?
         .into();
-    let home_name = name(home_name.ok_or_else(invalid)?)?;
-    let home = open_at(folder.as_raw_fd(), &home_name, libc::O_DIRECTORY, 0)?;
     let login = open_at(home.as_raw_fd(), &name(dir)?, libc::O_DIRECTORY, 0)?;
     let file = name(LOGIN_FILE)?;
 
