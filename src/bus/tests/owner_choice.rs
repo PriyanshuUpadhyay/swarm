@@ -4,7 +4,7 @@ use crate::paths::scratch;
 
 #[test]
 fn a_claude_settings_key_the_owner_set_is_kept() {
-    let root = scratch("claude-summary");
+    let root = scratch("claude-summary").unwrap();
     assert!(!claude_settings_name(Some(&root), &root, CLAUDE_KEY));
 
     // Even `false` is a choice.
@@ -17,7 +17,7 @@ fn a_claude_settings_key_the_owner_set_is_kept() {
 
 #[test]
 fn a_codex_key_counts_at_top_level_or_in_the_active_profile_only() {
-    let root = scratch("codex-summary");
+    let root = scratch("codex-summary").unwrap();
     let key = CODEX_KEY;
     let write = |text: &str| std::fs::write(root.join("config.toml"), text).unwrap();
     assert!(!codex_config_names(&root, key));

@@ -275,11 +275,13 @@ pub fn removal_blocker(path: &str) -> Result<Option<String>> {
     }
 
     let upstream = git(path, &["rev-parse", "--verify", "@{upstream}"])?;
+
     if upstream.status.success() {
         let count = check_git(path, &["rev-list", "--count", "@{upstream}..HEAD"])?;
         let count: u64 = count.parse().map_err(|_| {
             Error::Failed("Git could not check this workspace for unpushed commits.".into())
         })?;
+
         if count > 0 {
             return Ok(Some(
                 "This worktree has unpushed commits. Push them before removing it.".into(),

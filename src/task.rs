@@ -74,8 +74,8 @@ pub fn resolve(cwd: &Path, path: &Path) -> PathBuf {
     }
 }
 
-/// The git common folder of the checkout that `path`, or its nearest existing parent, is in.
-/// The git common folder that holds `path`, or None outside git.
+/// The git common folder of the checkout that `path`, or its nearest existing parent, is in, or
+/// None outside git.
 pub fn common_dir(path: &Path) -> Option<PathBuf> {
     let mut dir = resolve(Path::new("/"), path);
     while !dir.is_dir() {
@@ -340,18 +340,37 @@ fn unlanded(
     }))
 }
 
-/// Why the worktree's to-do list keeps it, or None. A list that cannot be read keeps it too.
+/// Why the worktree's to-do list keeps it, or None. A list that cannot be read keeps it too. The
+/// reason names at most `SHOWN` items, each cut short, because it goes into reports and the app.
 pub(crate) fn open_asks(path: &Path) -> Option<String> {
+    const SHOWN: usize = 5;
     match crate::todo::open_for_you(path) {
         Ok(open) if open.is_empty() => None,
-        Ok(open) => Some(format!(
-            "it has {} open item(s) for you: {}; close or withdraw each with `swarm todo done <id> \"<reason>\"`",
-            open.len(),
-            open.iter()
-                .map(|item| format!("#{} {}", item.id, item.text))
-                .collect::<Vec<_>>()
-                .join(", ")
-        )),
+        Ok(open) => {
+            let mut named: Vec<String> = open
+                .iter()
+                .take(SHOWN)
+                .map(|item| {
+                    format!(
+                        "#{} {}",
+                        item.id,
+                        crate::view::tree::shorten(&item.text, 80)
+                    )
+                })
+                .collect();
+            if open.len() > SHOWN {
+                named.push(format!(
+                    "and {} more (`swarm todo list`)",
+                    open.len() - SHOWN
+                ));
+            }
+
+            Some(format!(
+                "it has {} open item(s) for you: {}; close or withdraw each with `swarm todo done <id> \"<reason>\"`",
+                open.len(),
+                named.join(", ")
+            ))
+        }
         Err(error) => Some(format!("its to-do list cannot be read ({error})")),
     }
 }

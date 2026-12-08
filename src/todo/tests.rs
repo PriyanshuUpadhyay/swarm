@@ -2,7 +2,7 @@
 use super::*;
 
 fn fresh(name: &str) -> PathBuf {
-    crate::paths::scratch(&format!("todo-{name}"))
+    crate::paths::scratch(&format!("todo-{name}")).unwrap()
 }
 
 #[test]
@@ -77,6 +77,7 @@ fn free_text_with_separators_reads_back_the_same() {
     assert_eq!(item.text, "a - b; closed by c, d: e next");
     assert_eq!(item.by, "xyz");
     assert_eq!(name(", ;: "), "unknown");
+    assert_eq!(clean("a\u{1b}[2J\u{1b}]0;x\u{7}b\tc"), "a[2J]0;xb c");
     assert_eq!(
         item.reason.as_deref(),
         Some("why - because; closed by: yes")

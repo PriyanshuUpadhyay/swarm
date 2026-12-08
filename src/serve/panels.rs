@@ -112,6 +112,7 @@ pub(super) async fn panel_read(
                 .map_err(lifecycle::Error::Read),
             Panel::Issues => unreachable!("issues uses a project path"),
         };
+
         result.map(Json).map_err(lifecycle_error)
     })
     .await?

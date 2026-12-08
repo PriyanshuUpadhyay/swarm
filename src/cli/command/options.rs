@@ -175,15 +175,15 @@ pub(crate) enum SettingsPane {
 /// `swarm todo`: the worktree's list of owner asks and agent to-dos (ADR 0181).
 #[derive(Subcommand)]
 pub(crate) enum TodoCommand {
+    /// Add an item for the owner (`you`) or for agents, and print its id.
     Add {
         #[arg(long = "for", value_enum)]
         side: swarm::todo::Side,
         text: String,
     },
-    Done {
-        id: u64,
-        reason: String,
-    },
+    /// Close an item with the reason the app shows.
+    Done { id: u64, reason: String },
+    /// Print the items, open ones first, or JSON with `--json`.
     List {
         #[arg(long)]
         json: bool,

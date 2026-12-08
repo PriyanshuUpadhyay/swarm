@@ -236,3 +236,18 @@ fn a_record_answers_only_for_its_own_branch() {
     assert_eq!(task_name("swarm/swarm/x"), "swarm/x");
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn an_open_ask_reason_stays_short_for_long_and_many_items() {
+    let dir = crate::paths::scratch("task-asks-short").unwrap();
+    let side = crate::todo::Side::You;
+    crate::todo::add(&dir, side, &"a".repeat(150_000), "chair", "2026-12-08").unwrap();
+    for n in 2..=7 {
+        crate::todo::add(&dir, side, &format!("ask {n}"), "chair", "2026-12-08").unwrap();
+    }
+
+    let why = open_asks(&dir).unwrap();
+    assert!(why.len() < 500, "{} bytes", why.len());
+    assert!(why.contains("7 open item(s) for you: #1 aaa"), "{why}");
+    assert!(why.contains("and 2 more"), "{why}");
+}

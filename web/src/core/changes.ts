@@ -176,7 +176,9 @@ export class Changes {
   /** Reads the shown tab again. */
   reload(automatic = false) {
     if (this.tab !== "changes") {
-      if (this.workspace) void this[this.tab].load(this.workspace);
+      const read = this[this.tab];
+      // A poll waits for a read that still runs; an owner's Refresh starts a new one.
+      if (this.workspace && !(automatic && read.busy)) void read.load(this.workspace);
     } else {
       if (!automatic) {
         if (this.full.state !== "idle") this.seq.diff++;

@@ -222,7 +222,12 @@ pub fn done(root: &Path, id: u64, reason: &str, by: &str, date: &str) -> Result<
 /// One line of free text without the dash that ends the text. The parser splits at the last
 /// dash, so later separators in a reason stay text.
 fn clean(text: &str) -> String {
-    crate::view::tree::one_line(text).replace(DASH.trim(), "-")
+    // A control byte such as ESC would reach the owner's terminal in `list` and the drop refusal.
+    let text: String = text
+        .chars()
+        .filter(|c| c.is_whitespace() || !c.is_control())
+        .collect();
+    crate::view::tree::one_line(&text).replace(DASH.trim(), "-")
 }
 
 /// An author name keeps only name characters, so it holds none of the separators `, ` `; ` and
@@ -384,7 +389,7 @@ fn item(line: &str, side: Side) -> Option<Item> {
 }
 
 /// `YYYY-MM-DD` with four digits for the year, as `swarm todo` writes it.
-fn is_date(text: &str) -> bool {
+pub fn is_date(text: &str) -> bool {
     text.len() == 10
         && text.bytes().enumerate().all(|(i, b)| {
             if i == 4 || i == 7 {
