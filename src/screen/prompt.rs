@@ -152,25 +152,41 @@ fn prompt_above(lines: &[&str], footer: usize) -> Option<Prompt> {
         rows.reverse();
         // A label takes every row up to the next choice, so a wrapped path or a description
         // is shown and hashed with it. A row left of the label column is not the label's, so
-        // the list is not a prompt.
+        // the list is not a prompt — except in AGY's `↑/↓ Navigate` prompts, whose Bubbletea
+        // list wraps long choices at col 0 or the number column without hanging indent.
         let ends = rows[1..].iter().copied().chain([footer]);
+        let nav_footer = lines
+            .get(footer)
+            .is_some_and(|line| line.to_lowercase().contains("↑/↓ navigate"));
+        let has_cursor = rows
+            .iter()
+            .any(|&row| lines[row].trim_start().starts_with(CURSORS));
+        let allow_unindented_wrap = nav_footer && has_cursor;
         let labels: Vec<String> = rows
             .iter()
             .zip(ends)
             .map(|(&row, end)| {
                 let (_, label, column) = numbered_choice(lines[row])?;
-                let mut parts = vec![label];
+                let mut joined = label.to_string();
                 for line in &lines[row + 1..end] {
                     let text = line.trim();
                     if text.is_empty() || text.starts_with('─') {
                         continue;
                     }
                     if indent(line) < column {
-                        return None;
+                        if !allow_unindented_wrap || text.starts_with(CURSORS) {
+                            return None;
+                        }
+                        if !joined.ends_with('-') {
+                            joined.push(' ');
+                        }
+                        joined.push_str(text);
+                    } else {
+                        joined.push('\n');
+                        joined.push_str(text);
                     }
-                    parts.push(text);
                 }
-                Some(parts.join("\n"))
+                Some(joined)
             })
             .collect::<Option<_>>()?;
         let cursor = rows

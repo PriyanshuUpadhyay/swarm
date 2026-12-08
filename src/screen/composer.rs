@@ -51,24 +51,36 @@ pub fn codex_input_ready(rows: &str) -> bool {
     prompt(&bottom).is_none() && codex_composer(&bottom).is_some()
 }
 
-/// The text in AGY's input box: the `>` row and any wrapped rows between the last two `─` rules.
+/// The text in AGY's input box: the `>` row and any wrapped rows between its `─` rules.
 /// AGY draws its box between two full-width `─` rules above its short footer row, both while idle
-/// and while a turn runs. None until the box is drawn, or while a question, trust prompt, or
-/// picker holds the screen.
+/// and while a turn runs (with an optional `• ...` background-task tray bounded by one more rule
+/// below the box). None until the box is drawn, or while a question, trust prompt, or picker holds
+/// the screen.
 pub fn agy_composer(rows: &str) -> Option<String> {
     if prompt(rows).is_some() {
         return None;
     }
     let lines: Vec<&str> = rows.trim_end().lines().collect();
     let rule = |line: &&str| line.trim_start().starts_with('─');
-    let bottom = lines.iter().rposition(rule)?;
-    // AGY draws only a short footer below its input box, so a rule far above the bottom belongs to
-    // history (such as above an open picker that replaced the box).
+    let mut bottom = lines.iter().rposition(rule)?;
+    // AGY draws only a short footer below its input box (or below the background-task tray under
+    // it), so a rule far above the bottom belongs to history (such as above an open picker).
     if lines.len() - bottom > 4 {
         return None;
     }
-    let top = lines[..bottom].iter().rposition(rule)?;
-    let box_lines = &lines[top + 1..bottom];
+    let mut top = lines[..bottom].iter().rposition(rule)?;
+    let mut box_lines = &lines[top + 1..bottom];
+    // When a background task runs, AGY draws a `• [HH:MM:SS] ...` tray between the box's bottom
+    // rule and one extra rule above `? for shortcuts`; step up past that tray once.
+    if box_lines
+        .iter()
+        .find(|line| !line.trim().is_empty())
+        .is_some_and(|line| line.trim_start().starts_with("• "))
+    {
+        bottom = top;
+        top = lines[..bottom].iter().rposition(rule)?;
+        box_lines = &lines[top + 1..bottom];
+    }
     let first = box_lines.first()?;
     let trimmed = first.trim_start();
     if !(trimmed == ">" || trimmed.starts_with("> "))

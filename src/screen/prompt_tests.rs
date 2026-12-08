@@ -359,9 +359,96 @@ esc to cancel                           accept-edits · Gemini 4 Hydrogen · hig
   ↑/↓ Navigate · enter Select · esc Skip
 ";
         let found = agent_prompt(Some(Provider::Agy), cut_screen, || None, Some(&log)).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(found.question, "Full untruncated question from AGY log?");
         assert_eq!(found.choices, ["Alpha", "Beta", "Write-in..."]);
         assert_eq!(found.keys(1), Some(vec!["2".to_string()]));
+
+        // Wrapped option with AGY's `esc to cancel` status row below the navigation footer.
+        let long =
+            "(Recommended) Fix M1 + m1 + m2 now; defer M2 deletion fix (update base-do.ts doc)";
+        let wrapped_planner = serde_json::json!({
+            "step_index": 15,
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "source": "MODEL",
+            "created_at": "2026-12-08T10:01:00Z",
+            "tool_calls": [{
+                "name": "ask_question",
+                "args": {
+                    "questions": [{
+                        "question": "Which review findings should we fix before updating PR #2460?",
+                        "options": [long, "Skip review fixes"],
+                        "is_multi_select": false
+                    }]
+                }
+            }]
+        });
+        std::fs::write(&log, format!("{wrapped_planner}\n")).unwrap();
+        let cut_wrapped = "\
+> 1. (Recommended) Fix M1 + m1 + m2 now; defer M2 deletion fix (update
+base-do.ts doc)
+  2. Skip review fixes
+  3. Write-in...
+
+↑/↓ Navigate · enter Select · esc Skip
+esc to cancel                           accept-edits · Gemini 4 Neon · high
+";
+        let found = agent_prompt(Some(Provider::Agy), cut_wrapped, || None, Some(&log)).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            found.question,
+            "Which review findings should we fix before updating PR #2460?"
+        );
+        assert_eq!(found.choices, [long, "Skip review fixes", "Write-in..."]);
+    }
+
+    #[test]
+    fn agy_wrapped_choice_at_80_cols_reads_prompt_and_waiting_state() {
+        let wide = "\
+Question
+────────────────────────────────────────────────────────────────────────────────────────────────────
+
+Question 1/1: How do you want to address Kunal's review comments?
+
+> 1. (Recommended) Fix all clear wins + Option A for both Dataplane speakers and MCP opt-out
+  2. Fix all clear wins + Option A for Dataplane speakers, keep MCP seeding as-is
+  3. Fix only the clear wins (defer Dataplane speaker backfill and keep MCP as-is)
+  4. Discuss one of the items further before editing
+  5. Write-in...
+
+  ↑/↓ Navigate · enter Select · esc Skip
+esc to cancel                           accept-edits · Gemini 4 Neon · high
+";
+        let expected = prompt(wide).expect("wide AGY prompt");
+        for pad in ["", "  "] {
+            let narrow = format!(
+                "\
+Question
+──────────────────────────────────────────────────────────────────────────────
+
+Question 1/1: How do you want to address Kunal's review comments?
+
+> 1. (Recommended) Fix all clear wins + Option A for both Dataplane speakers and
+{pad}MCP opt-out
+  2. Fix all clear wins + Option A for Dataplane speakers, keep MCP seeding as-
+{pad}is
+  3. Fix only the clear wins (defer Dataplane speaker backfill and keep MCP as-
+{pad}is)
+  4. Discuss one of the items further before editing
+  5. Write-in...
+
+  ↑/↓ Navigate · enter Select · esc Skip
+esc to cancel                           accept-edits · Gemini 4 Neon · high
+"
+            );
+            let found = prompt(&narrow).unwrap_or_else(|| panic!("no prompt for pad {pad:?}"));
+            assert_eq!(found.question, expected.question);
+            assert_eq!(found.choices, expected.choices);
+            assert_eq!(found.id, expected.id);
+            assert_eq!(
+                screen_state(Provider::Agy, &narrow),
+                Some(AgentState::waiting(None))
+            );
+        }
     }
 }

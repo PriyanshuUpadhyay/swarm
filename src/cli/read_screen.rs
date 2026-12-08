@@ -55,7 +55,9 @@ fn read_screen_inner(
     let prompt = owner_prompt(provider, state, &output, capture, log);
     let read = prompt.as_ref().is_some_and(|prompt| !prompt.screen);
     let state = match seen {
-        _ if provider == Some(Provider::Claude) && read => AgentState::waiting(None),
+        _ if matches!(provider, Some(Provider::Claude | Provider::Agy)) && read => {
+            AgentState::waiting(None)
+        }
         Some(found) => found,
         // A screen card shows that the agent waits on the owner, also on a screen whose state
         // the reader does not know.

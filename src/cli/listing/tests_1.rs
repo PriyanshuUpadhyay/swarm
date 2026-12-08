@@ -249,4 +249,53 @@ mod cases {
         );
         std::fs::remove_dir_all(root).unwrap();
     }
+
+    #[test]
+    fn an_agy_log_backed_question_shows_waiting_and_prompt_in_the_listing() {
+        let screen = "\
+  2. Fix M1 + m1 + m2 + m3 now; defer M2 deletion fix
+  3. Write-in...
+
+↑/↓ Navigate · enter Select · esc Skip
+esc to cancel                           accept-edits · Gemini 4 Neon · high
+";
+        let (root, mut connection, session) = ring_session(
+            "agy-log-prompt-listing",
+            Some("agy"),
+            "ring = true\nscreen = cat '{screen}'",
+            screen,
+        );
+        let log = root.join("transcript_full.jsonl");
+        let planner = serde_json::json!({
+            "step_index": 7,
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "source": "MODEL",
+            "tool_calls": [{
+                "name": "ask_question",
+                "args": {
+                    "questions": [{
+                        "question": "Which review findings should we fix?",
+                        "options": [
+                            "(Recommended) Fix M1 + m1 + m2 now",
+                            "Fix M1 + m1 + m2 + m3 now; defer M2 deletion fix"
+                        ],
+                        "is_multi_select": false
+                    }]
+                }
+            }]
+        });
+        std::fs::write(&log, format!("{planner}\n")).unwrap();
+        swarm::store::set_log(&connection, &session, CODER, &log).unwrap();
+        let adapter = swarm::adapter::load(&root, "fake").unwrap();
+
+        let listed = list_agents(&mut connection, &root, &session, &adapter).unwrap();
+        let coder = listed.agents.iter().find(|a| a.id == CODER).unwrap();
+        assert_eq!(coder.state, Some(AgentState::waiting(None)));
+        assert_eq!(
+            coder.prompt.as_ref().map(|p| p.question.as_str()),
+            Some("Which review findings should we fix?")
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

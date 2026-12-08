@@ -60,11 +60,11 @@ pub fn agent_prompt(
         choices.extend(["Type something.".into(), "Chat about this".into()]);
         if question.question.trim().is_empty()
             || choices.iter().any(|choice| choice.trim().is_empty())
-            || tail.last()?.0 != choices.len()
-            || !tail.iter().all(|(number, label)| {
+            || tail.last()?.number != choices.len()
+            || !tail.iter().all(|item| {
                 choices
-                    .get(number - 1)
-                    .is_some_and(|choice| choice == label)
+                    .get(item.number - 1)
+                    .is_some_and(|choice| choice == item.label)
             })
         {
             return None;
@@ -101,8 +101,14 @@ pub fn agent_prompt(
     matches.next().is_none().then_some(found)
 }
 
+struct VisibleChoice<'a> {
+    number: usize,
+    label: &'a str,
+    full: String,
+}
+
 struct VisibleTail<'a> {
-    choices: Vec<(usize, &'a str)>,
+    choices: Vec<VisibleChoice<'a>>,
     cursor: usize,
     multi_select: bool,
 }
@@ -116,9 +122,12 @@ fn visible_tail(screen: &str) -> Option<VisibleTail<'_>> {
             return None;
         }
         let lower = line.to_lowercase();
-        if PROMPT_FOOTERS.iter().any(|hint| lower.contains(hint)) {
+        // AGY's status row also says "esc to cancel", so try each footer candidate near the bottom.
+        if PROMPT_FOOTERS.iter().any(|hint| lower.contains(hint))
+            && let Some((choices, cursor)) =
+                visible_choices(&lines, footer, lower.contains("↑/↓ navigate"))
+        {
             let multi_select = lower.contains("space toggle") && lower.contains("enter submit");
-            let (choices, cursor) = visible_choices(&lines, footer)?;
             return Some(VisibleTail {
                 choices,
                 cursor,
@@ -132,13 +141,41 @@ fn visible_tail(screen: &str) -> Option<VisibleTail<'_>> {
     None
 }
 
-fn visible_choices<'a>(lines: &[&'a str], footer: usize) -> Option<(Vec<(usize, &'a str)>, usize)> {
+fn choice_continuation(
+    lines: &[&str],
+    label: &str,
+    column: usize,
+    allow_unindented_wrap: bool,
+) -> Option<String> {
+    let mut parts = vec![label];
+    for line in lines {
+        let text = line.trim();
+        if text.is_empty() || text.starts_with('─') {
+            continue;
+        }
+        let indent = line.chars().count() - line.trim_start().chars().count();
+        if indent < column && (!allow_unindented_wrap || text.starts_with(CURSORS)) {
+            return None;
+        }
+        parts.push(text);
+    }
+    Some(parts.join(" "))
+}
+
+fn visible_choices<'a>(
+    lines: &[&'a str],
+    footer: usize,
+    allow_unindented_wrap: bool,
+) -> Option<(Vec<VisibleChoice<'a>>, usize)> {
     let last = (0..footer)
         .rev()
         .find(|&row| !lines[row].trim().is_empty())?;
-    let (mut number, _, _) = numbered_choice(lines[last])?;
-    let mut rows = vec![last];
-    for row in (0..last).rev() {
+    let last_choice = (last.saturating_sub(3)..=last)
+        .rev()
+        .find(|&row| numbered_choice(lines[row]).is_some())?;
+    let (mut number, _, _) = numbered_choice(lines[last_choice])?;
+    let mut rows = vec![last_choice];
+    for row in (0..last_choice).rev() {
         if number == 1 {
             break;
         }
@@ -158,20 +195,18 @@ fn visible_choices<'a>(lines: &[&'a str], footer: usize) -> Option<(Vec<(usize, 
         .zip(rows.iter().skip(1).copied().chain([footer]))
     {
         let (number, label, column) = numbered_choice(lines[row])?;
-        if number == 0
-            || lines[row + 1..end].iter().any(|line| {
-                let text = line.trim();
-                !text.is_empty()
-                    && !text.starts_with('─')
-                    && line.chars().count() - line.trim_start().chars().count() < column
-            })
-        {
+        if number == 0 {
             return None;
         }
+        let full = choice_continuation(&lines[row + 1..end], label, column, allow_unindented_wrap)?;
         if lines[row].trim_start().starts_with(CURSORS) {
             cursor = number - 1;
         }
-        tail.push((number, label));
+        tail.push(VisibleChoice {
+            number,
+            label,
+            full,
+        });
     }
     Some((tail, cursor))
 }
@@ -225,11 +260,27 @@ struct AgyQuestion {
     is_multi_select: bool,
 }
 
-fn strip_checkbox(label: &str) -> &str {
+fn checkbox_prefix(label: &str) -> Option<&'static str> {
     ["[ ] ", "[x] ", "[X] ", "[✓] "]
         .iter()
-        .find_map(|prefix| label.strip_prefix(prefix))
+        .copied()
+        .find(|prefix| label.starts_with(prefix))
+}
+
+fn strip_checkbox(label: &str) -> &str {
+    checkbox_prefix(label)
+        .and_then(|prefix| label.strip_prefix(prefix))
         .unwrap_or(label)
+}
+
+fn choice_matches(expected: &str, visible: &str) -> bool {
+    let visible = strip_checkbox(visible);
+    if expected == visible {
+        return true;
+    }
+    // Wrapped rows can split either on whitespace or mid-word at column 80.
+    let squash = |text: &str| text.split_whitespace().collect::<String>();
+    squash(expected) == squash(visible)
 }
 
 fn agy_prompt(screen: &str, log: &Path) -> Option<Prompt> {
@@ -250,11 +301,11 @@ fn agy_match(question: AgyQuestion, visible: &VisibleTail<'_>) -> Option<Prompt>
     }
     let mut expected = question.options.clone();
     expected.push("Write-in...".into());
-    if tail.last()?.0 != expected.len()
-        || !tail.iter().all(|(number, label)| {
+    if tail.last()?.number != expected.len()
+        || !tail.iter().all(|item| {
             expected
-                .get(number - 1)
-                .is_some_and(|choice| choice == strip_checkbox(label))
+                .get(item.number - 1)
+                .is_some_and(|choice| choice_matches(choice, &item.full))
         })
     {
         return None;
@@ -264,16 +315,15 @@ fn agy_match(question: AgyQuestion, visible: &VisibleTail<'_>) -> Option<Prompt>
         .into_iter()
         .enumerate()
         .map(|(idx, option)| {
-            tail.iter().find(|(n, _)| *n == idx + 1).map_or_else(
-                || {
-                    if multi && option != "Write-in..." {
-                        format!("[ ] {option}")
-                    } else {
-                        option
-                    }
-                },
-                |(_, label)| (*label).to_string(),
-            )
+            let prefix = tail
+                .iter()
+                .find(|item| item.number == idx + 1)
+                .and_then(|item| checkbox_prefix(item.label));
+            if multi && option != "Write-in..." {
+                format!("{}{option}", prefix.unwrap_or("[ ] "))
+            } else {
+                option
+            }
         })
         .collect();
     if multi {

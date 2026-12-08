@@ -75,6 +75,22 @@ mod tests {
             fixture!("agy-turn-spinner"),
             "Run the shell command"
         ));
+        // When a background task runs, AGY draws a `• [HH:MM:SS] ...` tray between the box's
+        // bottom rule and one more rule right above `? for shortcuts`.
+        let with_task_tray = "\
+────────────────────────────────────────────────────────────────────────────────
+>
+────────────────────────────────────────────────────────────────────────────────
+• [18:17:06] /Users/you/proj/scripts/dev.sh check test running
+────────────────────────────────────────────────────────────────────────────────
+? for shortcuts                  accept-edits · Gemini 4 Neon · high · 1 task(s) · /tasks
+";
+        assert_eq!(composer(Provider::Agy, with_task_tray).as_deref(), Some(""));
+        assert!(!waits_on_owner(
+            Some(Provider::Agy),
+            Some(&AgentState::DONE),
+            with_task_tray
+        ));
         // A starting AGY pane, a question, a trust screen, or a picker below an old rule has no box.
         assert_eq!(composer(Provider::Agy, "$ agy --model gemini\n"), None);
         assert_eq!(composer(Provider::Agy, fixture!("agy-trust")), None);

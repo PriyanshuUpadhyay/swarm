@@ -29,12 +29,19 @@ pub(super) fn key_bytes(key: &str, application_cursor: bool) -> Vec<u8> {
     }
 }
 
-/// The visible rows, as `tmux capture-pane -p` prints them.
+/// The visible rows, with wrapped rows joined, as `tmux capture-pane -p -J` prints them.
 pub(super) fn screen(parser: &vt100::Parser) -> String {
     let screen = parser.screen();
-    let (_, cols) = screen.size();
-    let rows: Vec<String> = screen.rows(0, cols).collect();
-    rows.join("\n")
+    let (rows, cols) = screen.size();
+    let mut text = String::new();
+    for (index, line) in screen.rows(0, cols).enumerate() {
+        text.push_str(&line);
+        let row = u16::try_from(index).unwrap_or(u16::MAX);
+        if !screen.row_wrapped(row) && row + 1 < rows {
+            text.push('\n');
+        }
+    }
+    text
 }
 
 /// The history and the visible rows, with wrapped rows joined, as `capture-pane -p -J -S -`.
@@ -86,5 +93,10 @@ mod tests {
         assert_eq!(capture(&mut parser), "one\ntwo\nabcdefg\nend\n");
         assert_eq!(screen(&parser), "efg\nend");
         assert_eq!(parser.screen().scrollback(), 0);
+
+        // A wrapped line that stays on screen is joined too, as `tmux capture-pane -p -J` does.
+        let mut visible = vt100::Parser::new(3, 4, 10);
+        visible.process(b"abcdefg\r\nend");
+        assert_eq!(screen(&visible), "abcdefg\nend");
     }
 }
