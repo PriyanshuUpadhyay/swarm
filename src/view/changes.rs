@@ -631,8 +631,9 @@ fn read_text(root: &str, path: &str) -> Result<Option<String>> {
 pub fn file(root: &str, path: &str) -> Result<Value> {
     match read_text(root, path)? {
         Some(source) => Ok(json!({"path":path,"preview":TextPreview::new(&source, 200)})),
-        None => Ok(
-            json!({"path":path,"notice":"Binary, symbolic link, or file exceeds the 256 KiB preview limit"}),
-        ),
+        None => Ok(json!({"path":path,"notice":format!(
+            "Binary, symbolic link, or file exceeds the {} KiB preview limit",
+            crate::paths::PREVIEW_BYTES / 1024
+        )})),
     }
 }

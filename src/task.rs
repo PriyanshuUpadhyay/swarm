@@ -341,9 +341,11 @@ fn unlanded(
 }
 
 /// Why the worktree's to-do list keeps it, or None. A list that cannot be read keeps it too. The
-/// reason names at most `SHOWN` items, each cut short, because it goes into reports and the app.
+/// reason names at most `SHOWN` items, each cut to `TEXT_CHARS`, because it goes into reports and the app.
 pub(crate) fn open_asks(path: &Path) -> Option<String> {
     const SHOWN: usize = 5;
+    const TEXT_CHARS: usize = 80;
+
     match crate::todo::open_for_you(path) {
         Ok(open) if open.is_empty() => None,
         Ok(open) => {
@@ -354,10 +356,11 @@ pub(crate) fn open_asks(path: &Path) -> Option<String> {
                     format!(
                         "#{} {}",
                         item.id,
-                        crate::view::tree::shorten(&item.text, 80)
+                        crate::view::tree::shorten(&item.text, TEXT_CHARS)
                     )
                 })
                 .collect();
+
             if open.len() > SHOWN {
                 named.push(format!(
                     "and {} more (`swarm todo list`)",

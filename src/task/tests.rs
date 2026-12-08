@@ -249,7 +249,8 @@ fn an_open_ask_reason_stays_short_for_long_and_many_items() {
     let why = open_asks(&dir).unwrap();
     assert!(why.len() < 500, "{} bytes", why.len());
     assert!(why.contains("7 open item(s) for you: #1 aaa"), "{why}");
-    assert!(why.contains("and 2 more"), "{why}");
+    assert!(why.contains("#5 ask 5, and 2 more"), "{why}");
+    assert!(!why.contains("#6"), "{why}");
 }
 
 #[test]

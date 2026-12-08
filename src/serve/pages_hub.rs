@@ -45,7 +45,7 @@ pub(super) fn publish(
     {
         return Err("swarm pages: slug must contain only a-z, 0-9 and -".into());
     }
-    if !swarm::todo::is_date(date) {
+    if !swarm::process::is_date(date) {
         return Err("swarm pages: date must have the form YYYY-MM-DD".into());
     }
     refuse_link(source.components().as_path())?;

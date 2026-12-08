@@ -177,6 +177,18 @@ pub fn local_date() -> Result<String, String> {
         .map_err(|_| "could not read today's local date".into())
 }
 
+/// `YYYY-MM-DD` with four digits for the year, the form `local_date` gives.
+pub fn is_date(text: &str) -> bool {
+    text.len() == 10
+        && text.bytes().enumerate().all(|(i, b)| {
+            if i == 4 || i == 7 {
+                b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }
+        })
+}
+
 /// Constructs one Git invocation. Callers keep their run policy and environment.
 pub fn git(root: impl AsRef<std::path::Path>, args: &[&str]) -> Command {
     let mut command = Command::new("git");

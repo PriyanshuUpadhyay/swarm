@@ -109,6 +109,7 @@ pub fn exclude_tmp(root: &Path) -> Result<(), String> {
     let info = common.join("info");
     std::fs::create_dir_all(&info).map_err(|error| error.to_string())?;
     let exclude = info.join("exclude");
+
     // Bytes, not text: git allows any bytes in the file, and only its last byte matters here.
     let bytes = match std::fs::read(&exclude) {
         Ok(bytes) => bytes,
@@ -190,7 +191,10 @@ pub fn add(root: &Path, side: Side, text: &str, by: &str, date: &str) -> Result<
     change(root, ADD_BYTES, |items| {
         let id = items.iter().map(|item| item.id).max().unwrap_or(0) + 1;
         if id > MAX_ID {
-            return Err("the item ids are used up; ask the owner to repair tmp/todo.md".into());
+            return Err(
+                "the item ids are used up; repair tmp/todo.md by hand (an agent asks the owner)"
+                    .into(),
+            );
         }
 
         items.push(Item {
@@ -262,7 +266,7 @@ fn name(by: &str) -> String {
 
 /// A wrong date would make the next read refuse the whole list.
 fn check_date(date: &str) -> Result<(), String> {
-    if is_date(date) {
+    if crate::process::is_date(date) {
         Ok(())
     } else {
         Err(format!("the date {date:?} is not YYYY-MM-DD"))
@@ -285,7 +289,7 @@ fn change<T>(
         let text = render(&items);
         if text.len() as u64 > cap {
             return Err(format!(
-                "the list would exceed {} KiB; shorten the text, or ask the owner to repair tmp/todo.md",
+                "the list would exceed {} KiB; shorten the text, or repair tmp/todo.md by hand (an agent asks the owner)",
                 cap / 1024
             ));
         }
@@ -301,6 +305,8 @@ fn change<T>(
         .map_err(|error| format!("cannot write tmp/todo.md: {error}"))?;
         Ok(result)
     })
+    // The lock's own errors start with `swarm: `; the CLI adds `swarm todo: `.
+    .map_err(|error| error.trim_start_matches("swarm: ").to_owned())
 }
 
 fn render(items: &[Item]) -> String {
@@ -334,7 +340,7 @@ fn parse(text: &str) -> Result<Vec<Item>, String> {
         let number = index + 1;
         let bad = |why: &str| {
             format!(
-                "tmp/todo.md line {number} is not an item line, because {why}; ask the owner to repair it"
+                "tmp/todo.md line {number} is not an item line, because {why}; repair it by hand (an agent asks the owner)"
             )
         };
 
@@ -392,7 +398,7 @@ fn item(line: &str, side: Side) -> Result<Item, &'static str> {
     let (by, date) = made
         .rsplit_once(BY_DATE)
         .ok_or("it has no author and date")?;
-    if !is_date(date) {
+    if !crate::process::is_date(date) {
         return Err("its date is not YYYY-MM-DD");
     }
 
@@ -400,7 +406,7 @@ fn item(line: &str, side: Side) -> Result<Item, &'static str> {
         Some(closed) => {
             let (who, reason) = closed.split_once(REASON).ok_or("its close has no reason")?;
             let (close_by, close_date) = who.rsplit_once(BY_DATE).ok_or("its close has no date")?;
-            if !is_date(close_date) {
+            if !crate::process::is_date(close_date) {
                 return Err("its close date is not YYYY-MM-DD");
             }
             (Some(close_by), Some(close_date), Some(reason))
@@ -419,18 +425,6 @@ fn item(line: &str, side: Side) -> Result<Item, &'static str> {
         close_date: close_date.map(Into::into),
         reason: reason.map(Into::into),
     })
-}
-
-/// `YYYY-MM-DD` with four digits for the year, as `swarm todo` writes it.
-pub fn is_date(text: &str) -> bool {
-    text.len() == 10
-        && text.bytes().enumerate().all(|(i, b)| {
-            if i == 4 || i == 7 {
-                b == b'-'
-            } else {
-                b.is_ascii_digit()
-            }
-        })
 }
 
 /// Whole days from `from` to `to`, both `YYYY-MM-DD`; None when either is not a date.

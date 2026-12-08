@@ -32,16 +32,19 @@ export class TabRead<T> {
   async load(workspace: string) {
     const seq = ++this.seq;
     this.running = seq;
+
     // Only a first read shows "loading"; a poll keeps the answer or the error on screen, so an
     // error alert is not removed and added again every 5 s.
     if (this.state.state === "idle") this.state = { state: "loading" };
     this.notify();
+
     let next: Load<T>;
     try {
       next = { state: "ready", data: await this.get(workspace) };
     } catch (err) {
       next = { state: "error", error: message(err) };
     }
+
     if (seq !== this.seq) return;
     this.running = 0;
     this.state = next;
