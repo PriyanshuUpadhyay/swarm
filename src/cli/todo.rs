@@ -40,7 +40,7 @@ fn run(command: TodoCommand) -> CliResult {
 /// Who the list names: the swarm agent, else `agent` in an agent CLI's shell, else the owner. A
 /// panel line "closed by owner" must not come from an agent outside swarm (ADR 0181).
 fn author(agent_id: Option<String>, agent_shell: bool) -> String {
-    match agent_id {
+    match agent_id.filter(|id| !id.is_empty()) {
         Some(id) => id,
         None if agent_shell => "agent".into(),
         None => "owner".into(),
@@ -88,25 +88,19 @@ fn exclude_tmp(root: &std::path::Path) {
 }
 
 fn try_exclude_tmp(root: &std::path::Path) -> Result<(), String> {
-    let git_timeout = Duration::from_secs(5);
-    let Some(common) = swarm::process::git_text(
-        root,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-        git_timeout,
-    ) else {
-        // Not a git folder: nothing to keep out of git status.
+    // Not a git folder: nothing to keep out of git status.
+    let Some(common) = swarm::task::common_dir(root) else {
         return Ok(());
     };
-    let list = todo::file(root);
-    let ignored = swarm::process::git(root, &["check-ignore", "-q"])
-        .arg(&list)
-        .status()
-        .map_err(|error| error.to_string())?;
-    if ignored.success() {
+
+    // `check-ignore -q` exits 0 only for an ignored path.
+    let list = todo::file(root).to_string_lossy().into_owned();
+    let check = ["check-ignore", "-q", list.as_str()];
+    if swarm::process::git_text(root, &check, Duration::from_secs(5)).is_some() {
         return Ok(());
     }
 
-    let info = std::path::PathBuf::from(common).join("info");
+    let info = common.join("info");
     std::fs::create_dir_all(&info).map_err(|error| error.to_string())?;
     let exclude = info.join("exclude");
     // Bytes, not text: git allows any bytes in the file, and only its last byte matters here.
@@ -115,6 +109,7 @@ fn try_exclude_tmp(root: &std::path::Path) -> Result<(), String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(error) => return Err(error.to_string()),
     };
+
     let newline = if bytes.is_empty() || bytes.ends_with(b"\n") {
         ""
     } else {
@@ -138,5 +133,6 @@ mod tests {
         assert_eq!(author(Some("rv-1".into()), true), "rv-1");
         assert_eq!(author(None, true), "agent");
         assert_eq!(author(None, false), "owner");
+        assert_eq!(author(Some(String::new()), true), "agent");
     }
 }

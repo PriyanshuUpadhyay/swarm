@@ -28,3 +28,19 @@ it("drops a reply after a reset, as when the workspace changes", async () => {
   await pending;
   expect(read.state).toEqual({ state: "idle" });
 });
+
+it("keeps an error on screen while it reads again", async () => {
+  let fail = true;
+  const read = new TabRead<string>(
+    () => (fail ? Promise.reject(new Error("tmp/todo.md line 3 is not an item line")) : Promise.resolve("ok")),
+    () => {},
+  );
+  await read.load("w");
+  const states: string[] = [];
+  fail = false;
+  const again = read.load("w");
+  states.push(read.state.state);
+  await again;
+  expect(states).toEqual(["error"]);
+  expect(read.state).toEqual({ state: "ready", data: "ok" });
+});

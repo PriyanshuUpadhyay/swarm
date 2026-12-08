@@ -75,7 +75,8 @@ pub fn resolve(cwd: &Path, path: &Path) -> PathBuf {
 }
 
 /// The git common folder of the checkout that `path`, or its nearest existing parent, is in.
-fn common_dir(path: &Path) -> Option<PathBuf> {
+/// The git common folder that holds `path`, or None outside git.
+pub fn common_dir(path: &Path) -> Option<PathBuf> {
     let mut dir = resolve(Path::new("/"), path);
     while !dir.is_dir() {
         dir = dir.parent()?.to_path_buf();

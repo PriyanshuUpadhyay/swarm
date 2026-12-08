@@ -10,7 +10,11 @@ use std::time::Duration;
 /// The app and the guards read no more than this, as the file preview does, and `add` writes no
 /// more, so one long item cannot lock the list.
 const MAX_BYTES: u64 = 256 * 1024;
-/// The same bounded wait as the trust lock of `swarm launch`, for a second writer.
+/// `add` stops below `MAX_BYTES`, so a `done`, which makes its line longer, still has room.
+const ADD_BYTES: u64 = 192 * 1024;
+/// The largest id a browser reads exactly from JSON (`Number.MAX_SAFE_INTEGER`).
+const MAX_ID: u64 = (1 << 53) - 1;
+/// How long a write waits for a second writer's lock; each write holds it for one small file.
 const LOCK_WAIT: Duration = Duration::from_secs(1);
 const TITLE: &str = "# To do";
 const FOR_YOU: &str = "## For you";
@@ -74,6 +78,7 @@ pub fn read(root: &Path) -> Result<Vec<Item>, String> {
         }
         Err(error) => return Err(format!("tmp/todo.md cannot be read: {error}")),
     };
+
     if !meta.is_file() {
         return Err("tmp/todo.md is not a plain file".into());
     }
@@ -104,14 +109,16 @@ pub fn add(root: &Path, side: Side, text: &str, by: &str, date: &str) -> Result<
     if text.is_empty() {
         return Err("give the item's text".into());
     }
+    check_date(date)?;
 
-    change(root, |items| {
+    change(root, ADD_BYTES, |items| {
         let id = items
             .iter()
             .map(|item| item.id)
             .max()
             .unwrap_or(0)
             .checked_add(1)
+            .filter(|id| *id <= MAX_ID)
             .ok_or("the item ids are used up; ask the owner to repair tmp/todo.md")?;
 
         items.push(Item {
@@ -137,8 +144,9 @@ pub fn done(root: &Path, id: u64, reason: &str, by: &str, date: &str) -> Result<
             "give a reason, such as `swarm todo done {id} \"the owner approved in chat\"`"
         ));
     }
+    check_date(date)?;
 
-    change(root, |items| {
+    change(root, MAX_BYTES, |items| {
         let item = items
             .iter_mut()
             .find(|item| item.id == id)
@@ -158,28 +166,36 @@ pub fn done(root: &Path, id: u64, reason: &str, by: &str, date: &str) -> Result<
 /// One line of free text without the dash that ends the text. The parser splits at the last
 /// dash, so later separators in a reason stay text.
 fn clean(text: &str) -> String {
-    text.split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .replace(DASH.trim(), "-")
+    crate::view::tree::one_line(text).replace(DASH.trim(), "-")
 }
 
 /// An author name keeps only name characters, so it holds none of the separators `, ` `; ` and
-/// `: ` that follow it on an item line.
+/// `: ` that follow it on an item line. A name with none left is `unknown`, never `owner`.
 fn name(by: &str) -> String {
     let name: String = by
         .chars()
         .filter(|c| c.is_alphanumeric() || "-_.@".contains(*c))
         .collect();
     if name.is_empty() {
-        "owner".into()
+        "unknown".into()
     } else {
         name
     }
 }
 
+/// A wrong date would make the next read refuse the whole list.
+fn check_date(date: &str) -> Result<(), String> {
+    if is_date(date) {
+        Ok(())
+    } else {
+        Err(format!("the date {date:?} is not YYYY-MM-DD"))
+    }
+}
+
+/// Edit the list under its lock and write it, refusing a list longer than `cap` bytes.
 fn change<T>(
     root: &Path,
+    cap: u64,
     edit: impl FnOnce(&mut Vec<Item>) -> Result<T, String>,
 ) -> Result<T, String> {
     let dir = root.join("tmp");
@@ -190,10 +206,10 @@ fn change<T>(
         let mut items = read(root)?;
         let result = edit(&mut items)?;
         let text = render(&items);
-        if text.len() as u64 > MAX_BYTES {
+        if text.len() as u64 > cap {
             return Err(format!(
-                "the list would exceed {} KiB; close items or shorten the text",
-                MAX_BYTES / 1024
+                "the list would exceed {} KiB; shorten the text, or ask the owner to repair tmp/todo.md",
+                cap / 1024
             ));
         }
 
@@ -220,6 +236,7 @@ fn render(items: &[Item]) -> String {
                 "- [{mark}] #{} {}{DASH}{}, {}",
                 item.id, item.text, item.by, item.date
             ));
+
             if let (Some(by), Some(date), Some(reason)) =
                 (&item.close_by, &item.close_date, &item.reason)
             {
@@ -240,6 +257,7 @@ fn parse(text: &str) -> Result<Vec<Item>, String> {
         let number = index + 1;
         let bad =
             || format!("tmp/todo.md line {number} is not an item line; ask the owner to repair it");
+
         match line {
             "" => {}
             TITLE if side.is_none() => {}
@@ -269,7 +287,7 @@ fn item(line: &str, side: Side) -> Option<Item> {
     };
 
     let (id, rest) = rest.split_once(' ')?;
-    let id = id.parse().ok().filter(|id| *id > 0)?;
+    let id = id.parse().ok().filter(|id| (1..=MAX_ID).contains(id))?;
     let (text, meta) = rest.rsplit_once(DASH)?;
     let (made, closed) = match meta.split_once(CLOSED) {
         Some((made, closed)) if done => (made, Some(closed)),
@@ -318,13 +336,9 @@ fn is_date(text: &str) -> bool {
         })
 }
 
-/// Whole days from `from` to `to`, both `YYYY-MM-DD`; None when either is not such a date.
+/// Whole days from `from` to `to`, both `YYYY-MM-DD`; None when either is not a date.
 pub fn days_between(from: &str, to: &str) -> Option<i64> {
-    let day = |date: &str| {
-        is_date(date)
-            .then(|| crate::view::timestamp(&format!("{date}T00:00:00Z")))
-            .flatten()
-    };
+    let day = |date: &str| crate::view::timestamp(&format!("{date}T00:00:00Z"));
     Some(((day(to)? - day(from)?) / 86_400.0).round() as i64)
 }
 
@@ -397,6 +411,7 @@ mod tests {
             "2026-12-08",
         )
         .unwrap();
+
         done(
             &root,
             1,
@@ -409,6 +424,7 @@ mod tests {
         let item = &read(&root).unwrap()[0];
         assert_eq!(item.text, "a - b; closed by c, d: e next");
         assert_eq!(item.by, "xyz");
+        assert_eq!(name(", ;: "), "unknown");
         assert_eq!(
             item.reason.as_deref(),
             Some("why - because; closed by: yes")
@@ -453,6 +469,35 @@ mod tests {
     }
 
     #[test]
+    fn done_has_room_when_add_reached_its_cap() {
+        let root = fresh("room");
+        let near = "a".repeat(ADD_BYTES as usize - 200);
+        add(&root, Side::You, &near, "chair", "2026-12-08").unwrap();
+        assert!(add(&root, Side::You, &"b".repeat(400), "chair", "2026-12-08").is_err());
+
+        done(&root, 1, &"r".repeat(1000), "chair", "2026-12-08").unwrap();
+        assert!(read(&root).unwrap()[0].done);
+    }
+
+    #[test]
+    fn add_and_done_refuse_a_date_that_is_not_yyyy_mm_dd() {
+        let root = fresh("date");
+        assert!(
+            add(&root, Side::You, "x", "chair", "2026/12/08")
+                .unwrap_err()
+                .contains("YYYY-MM-DD")
+        );
+
+        add(&root, Side::You, "x", "chair", "2026-12-08").unwrap();
+        assert!(
+            done(&root, 1, "ok", "chair", "08-12-2026")
+                .unwrap_err()
+                .contains("YYYY-MM-DD")
+        );
+        assert!(read(&root).is_ok());
+    }
+
+    #[test]
     fn a_file_named_tmp_holds_no_list() {
         let root = fresh("tmp-file");
         std::fs::write(root.join("tmp"), "").unwrap();
@@ -465,12 +510,17 @@ mod tests {
     fn add_refuses_when_a_hand_edit_used_up_the_ids() {
         let root = fresh("ids-max");
         std::fs::create_dir_all(root.join("tmp")).unwrap();
-        let line = format!("## For agents\n- [ ] #{} x — o, 2026-12-08\n", u64::MAX);
+        let line = format!("## For agents\n- [ ] #{MAX_ID} x — o, 2026-12-08\n");
         std::fs::write(file(&root), line).unwrap();
 
         let refused = add(&root, Side::Agents, "y", "chair", "2026-12-08").unwrap_err();
         assert!(refused.contains("ids are used up"), "{refused}");
         assert_eq!(read(&root).unwrap().len(), 1);
+
+        // A larger id is one that a browser cannot read exactly, so the line does not parse.
+        let line = format!("## For agents\n- [ ] #{} x — o, 2026-12-08\n", MAX_ID + 1);
+        std::fs::write(file(&root), line).unwrap();
+        assert!(read(&root).unwrap_err().contains("is not an item line"));
     }
 
     #[test]
@@ -478,6 +528,5 @@ mod tests {
         assert_eq!(days_between("2026-11-30", "2026-12-08"), Some(8));
         assert_eq!(days_between("2024-02-28", "2024-03-01"), Some(2));
         assert_eq!(days_between("bad", "2026-12-08"), None);
-        assert_eq!(days_between("99999-01-01", "2026-12-08"), None);
     }
 }

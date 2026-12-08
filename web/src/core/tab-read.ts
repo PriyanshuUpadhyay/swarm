@@ -22,7 +22,9 @@ export class TabRead<T> {
   /** Read for `workspace`. A change of workspace calls `reset`, which drops this reply. */
   async load(workspace: string) {
     const seq = ++this.seq;
-    if (this.state.state !== "ready") this.state = { state: "loading" };
+    // Only a first read shows "loading"; a poll keeps the answer or the error on screen, so an
+    // error alert is not removed and added again every 5 s.
+    if (this.state.state === "idle") this.state = { state: "loading" };
     this.notify();
     let next: Load<T>;
     try {
