@@ -9,7 +9,7 @@ import { message, readStore, writeStore } from "./app-types";
 import { sameRange } from "./changes-range";
 import { TabRead } from "./tab-read";
 import type { ChangeFile, ChangeList, ChangesView, Check, CommentEditor, DiffComment, FileDiff, FilePreview, Layer, Load, Mode, PrView, Tab, TodoView } from "./changes-types";
-import { TABS } from "./changes-types";
+import { TAB_BODY, TABS } from "./changes-types";
 import type { Command } from "./commands";
 
 export type { ChangeFile, ChangeList, ChangesView, Check, CommentEditor, DiffComment, FileDiff, FilePreview, Layer, Load, Mode, PrView, PullRequest, Tab, TodoEntry, TodoView } from "./changes-types";
@@ -104,6 +104,7 @@ export class Changes {
       open: this.open,
       tab: this.tab,
       workspace: this.workspace,
+
       mode: this.mode,
       base: this.base(),
       list: this.list,
@@ -114,6 +115,7 @@ export class Changes {
       file: this.file,
       comments: (this.workspace && this.drafts.get(this.workspace)) || NO_COMMENTS,
       sending: this.sending,
+
       pr: this.pr.state,
       todo: this.todo.state,
     };
@@ -160,7 +162,7 @@ export class Changes {
     if (this.workspace !== this.app.state.workspace) this.follow();
     else if (!wasOpen || (tab === "changes" ? this.list : this[tab].state).state === "idle") this.reload();
     else this.notify();
-    const list = { changes: '[data-testid="changes-list"]', pr: '[data-testid="pr-panel"]', todo: '[data-testid="todo-panel"]' }[tab];
+    const list = `[data-testid="${TAB_BODY[tab]}"]`;
     const before = document.activeElement;
     requestAnimationFrame(() => {
       if (document.activeElement === before || document.activeElement === document.body) document.querySelector<HTMLElement>(list)?.focus();

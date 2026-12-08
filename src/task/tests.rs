@@ -128,7 +128,8 @@ fn drop_keeps_a_task_with_an_open_owner_ask_also_with_force() {
     for force in [false, true] {
         let refused = drop(&root, &wt, &dir.join("wt/main"), Some("asks"), force).unwrap_err();
         assert!(refused.contains("1 open item(s) for you: #1"), "{refused}");
-        assert!(refused.contains("swarm todo done"), "{refused}");
+        let command = format!("swarm todo --in '{}' done <id>", path.display());
+        assert!(refused.contains(&command), "{refused}");
         assert!(path.is_dir());
     }
 

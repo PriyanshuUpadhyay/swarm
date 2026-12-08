@@ -101,8 +101,7 @@ pub(crate) enum Command {
     },
     #[command(subcommand)]
     Task(TaskCommand),
-    #[command(subcommand)]
-    Todo(TodoCommand),
+    Todo(TodoArgs),
     Roles(RolesArgs),
     Providers(Json),
     Models {

@@ -71,6 +71,8 @@ export type TodoView = { items: TodoEntry[] };
 /** The panel tabs; a saved tab name is checked against this list. */
 export const TABS = ["changes", "pr", "todo"] as const;
 export type Tab = (typeof TABS)[number];
+/** The test id of each tab's body, which `show` focuses. */
+export const TAB_BODY: Record<Tab, string> = { changes: "changes-list", pr: "pr-panel", todo: "todo-panel" };
 
 export type ChangesView = {
   open: boolean;

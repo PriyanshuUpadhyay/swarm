@@ -173,6 +173,15 @@ pub(crate) enum SettingsPane {
 }
 
 /// `swarm todo`: the worktree's list of owner asks and agent to-dos (ADR 0181).
+#[derive(clap::Args)]
+pub(crate) struct TodoArgs {
+    /// Act on the list of this worktree, not the current folder's.
+    #[arg(long = "in", global = true, value_name = "WORKTREE")]
+    pub(crate) dir: Option<std::path::PathBuf>,
+    #[command(subcommand)]
+    pub(crate) command: TodoCommand,
+}
+
 #[derive(Subcommand)]
 pub(crate) enum TodoCommand {
     /// Add an item for the owner (`you`) or for agents, and print its id.

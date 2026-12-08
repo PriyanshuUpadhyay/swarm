@@ -6,9 +6,7 @@
     /// with every other byte as it was.
     #[test]
     fn a_typed_toml_value_is_recorded_compared_and_set_back() {
-        let dir = std::env::temp_dir().join(format!("swarm-managed-bool-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::paths::scratch("managed-bool").unwrap();
         let file = dir.join("config.toml");
         let owners = "# my settings\n[ui.sound]\nenabled = true # loud\nvolume = 3\n";
         std::fs::write(&file, owners).unwrap();
@@ -56,9 +54,7 @@
     /// row stays on (R4).
     #[test]
     fn an_array_in_the_middle_of_a_json_path_is_an_error_not_gone() {
-        let dir = std::env::temp_dir().join(format!("swarm-managed-array-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::paths::scratch("managed-array").unwrap();
         let file = dir.join("settings.json");
         let group = serde_json::json!({"matcher": "", "hooks": []});
         let with_group = serde_json::json!({"hooks": {"PreToolUse": [group]}}).to_string();
@@ -110,9 +106,7 @@
     /// writer's array item in a file that is also named `hooks.json` goes with items after it.
     #[test]
     fn only_an_item_that_must_stay_last_has_an_order_conflict() {
-        let dir = std::env::temp_dir().join(format!("swarm-managed-last-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::paths::scratch("managed-last").unwrap();
         let file = dir.join("hooks.json");
         let swarms = serde_json::json!({"hooks": [{"command": "swarm"}]});
         let owners = serde_json::json!({"hooks": [{"command": "owner"}]});
@@ -164,9 +158,7 @@
     /// name, because the row's own handler names Codex. A Claude guard group need not.
     #[test]
     fn a_stored_codex_guard_group_stays_last_under_any_file_name() {
-        let dir = std::env::temp_dir().join(format!("swarm-managed-name-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::paths::scratch("managed-name").unwrap();
         let store = crate::store::open(std::path::Path::new(":memory:")).unwrap();
         let event = crate::guard::EVENTS[0];
         let group = |provider: crate::providers::Provider, file: &std::path::Path| {
@@ -215,9 +207,7 @@
     /// revert edits, so the revert refuses it and never removes the new value.
     #[test]
     fn a_revert_refuses_a_value_that_changed_after_the_list_read() {
-        let dir = std::env::temp_dir().join(format!("swarm-managed-reread-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::paths::scratch("managed-reread").unwrap();
         let file = dir.join("config.toml");
         let owners = "[hooks.state.\"stop\"]\ntrusted_hash = \"owner's\"\n";
         std::fs::write(&file, owners).unwrap();

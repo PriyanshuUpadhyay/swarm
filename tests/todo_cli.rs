@@ -70,3 +70,26 @@ fn add_records_the_item_when_the_exclude_cannot_be_written() {
     let listed = todo(&home, &repo, &["list"]);
     assert!(String::from_utf8_lossy(&listed.stdout).contains("#1 [agents, open] Fix test X"));
 }
+
+/// A drop or sweep refusal names the worktree, because the reader often runs from main.
+#[test]
+fn in_acts_on_another_worktree_from_any_folder() {
+    let home = Home::marked("todo-cli-in");
+    let repo = repo(&home, Some(b""));
+    let elsewhere = home.join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    let path = repo.to_str().unwrap();
+
+    let added = todo(
+        &home,
+        &elsewhere,
+        &["--in", path, "add", "--for", "you", "Approve"],
+    );
+    assert!(added.status.success(), "{added:?}");
+    let closed = todo(&home, &elsewhere, &["done", "1", "approved", "--in", path]);
+    assert!(closed.status.success(), "{closed:?}");
+
+    let listed = todo(&home, &repo, &["list"]);
+    assert!(String::from_utf8_lossy(&listed.stdout).contains("#1 [you, done] Approve"));
+    assert!(!elsewhere.join("tmp").exists());
+}

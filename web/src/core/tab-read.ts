@@ -7,9 +7,9 @@ import type { Load } from "./changes-types";
 export class TabRead<T> {
   state: Load<T> = { state: "idle" };
   private seq = 0;
-  /** The seq of the read in flight, or 0. The state alone cannot say this: a poll keeps an
+  /** True while the newest read is in flight. The state alone cannot say this: a poll keeps an
    * answer or an error on screen while it reads. */
-  private running = 0;
+  private running = false;
 
   constructor(
     private readonly get: (workspace: string) => Promise<T>,
@@ -19,19 +19,19 @@ export class TabRead<T> {
   /** Forget the answer; a reply that is still on its way is dropped. */
   reset() {
     this.seq++;
-    this.running = 0;
+    this.running = false;
     this.state = { state: "idle" };
   }
 
   /** True while a read runs, so a 5 s poll waits for a slow one instead of dropping it. */
   get busy() {
-    return this.running !== 0;
+    return this.running;
   }
 
   /** Read for `workspace`. A change of workspace calls `reset`, which drops this reply. */
   async load(workspace: string) {
     const seq = ++this.seq;
-    this.running = seq;
+    this.running = true;
 
     // Only a first read shows "loading"; a poll keeps the answer or the error on screen, so an
     // error alert is not removed and added again every 5 s.
@@ -46,7 +46,7 @@ export class TabRead<T> {
     }
 
     if (seq !== this.seq) return;
-    this.running = 0;
+    this.running = false;
     this.state = next;
     this.notify();
   }

@@ -6,7 +6,7 @@ import { FileDiffIcon, GitPullRequestIcon, ListTodoIcon, RefreshCwIcon, SendIcon
 import { lazy, memo, Suspense, useEffect, useMemo, useRef, useSyncExternalStore, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import type { App } from "../core/app";
 import { checkState, fileKey, safeUrl, type ChangeFile, type Changes, type Check, type Load, type PrView, type Tab, type TodoEntry, type TodoView } from "../core/changes";
-import { TABS } from "../core/changes-types";
+import { TAB_BODY, TABS } from "../core/changes-types";
 import { Button } from "../components/ui/button";
 import { StatusGlyph, type Status } from "./status";
 import { plural } from "./cut-line";
@@ -151,7 +151,7 @@ function ChangesPanel({ app, changes }: { app: App; changes: Changes }) {
         role="listbox"
         aria-label="Changed files"
         tabIndex={0}
-        data-testid="changes-list"
+        data-testid={TAB_BODY.changes}
         data-state={list.state}
         onKeyDown={onKey}
         onClick={onClick}
@@ -243,20 +243,20 @@ const checkName = (c: Check) => [c.workflowName, c.name ?? c.context].filter(Boo
 function PrPanel({ pr }: { pr: Load<PrView> }) {
   if (pr.state === "idle" || pr.state === "loading")
     return (
-      <div className="wpanel-body" tabIndex={-1} data-testid="pr-panel" data-state="loading">
+      <div className="wpanel-body" tabIndex={-1} data-testid={TAB_BODY.pr} data-state="loading">
         <p className="text-xs text-muted-foreground">Asking GitHub for this branch's pull request…</p>
       </div>
     );
   if (pr.state === "error")
     return (
-      <div className="wpanel-body" tabIndex={-1} data-testid="pr-panel" data-state="error">
+      <div className="wpanel-body" tabIndex={-1} data-testid={TAB_BODY.pr} data-state="error">
         <p className="text-xs break-words text-failed select-text">{pr.error}</p>
       </div>
     );
   const p = pr.data.pullRequest;
   if (!p)
     return (
-      <div className="wpanel-body" tabIndex={-1} data-testid="pr-panel" data-state="none">
+      <div className="wpanel-body" tabIndex={-1} data-testid={TAB_BODY.pr} data-state="none">
         <Note title="No open pull request" body="GitHub has no open pull request for this branch." />
       </div>
     );
@@ -265,7 +265,7 @@ function PrPanel({ pr }: { pr: Load<PrView> }) {
   const state = p.isDraft ? "Draft" : p.state[0] + p.state.slice(1).toLowerCase();
   const url = safeUrl(p.url);
   return (
-    <div className="wpanel-body" tabIndex={-1} data-testid="pr-panel" data-state="ready">
+    <div className="wpanel-body" tabIndex={-1} data-testid={TAB_BODY.pr} data-state="ready">
       <div className="grid gap-1.5">
         <div className="flex items-start gap-2">
           <span className={`pr-state ${p.isDraft ? "draft" : p.state.toLowerCase()}`} data-testid="pr-state">
@@ -325,7 +325,7 @@ const todoOrder = (items: readonly TodoEntry[]) => [...items.filter((t) => !t.do
 
 function TodoBody({ state, children }: { state: string; children: ReactNode }) {
   return (
-    <div className="wpanel-body" tabIndex={-1} data-testid="todo-panel" data-state={state}>
+    <div className="wpanel-body" tabIndex={-1} data-testid={TAB_BODY.todo} data-state={state}>
       {children}
     </div>
   );

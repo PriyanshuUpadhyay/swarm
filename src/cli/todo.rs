@@ -1,15 +1,15 @@
-//! `swarm todo add --for <you|agents> <text> | done <id> <reason> | list [--json]`: the list of
+//! `swarm todo [--in <worktree>] add --for <you|agents> <text> | done <id> <reason> | list [--json]`: the list of
 //! the owner's open asks and the agents' to-dos in `<worktree>/tmp/todo.md` (ADR 0181).
 
 use super::*;
 use swarm::todo::{self, Side};
 
-pub(crate) fn todo(command: TodoCommand) -> CliResult {
-    run(command).map_err(|error| format!("swarm todo: {error}").into())
+pub(crate) fn todo(args: TodoArgs) -> CliResult {
+    run(args).map_err(|error| format!("swarm todo: {error}").into())
 }
 
-fn run(command: TodoCommand) -> CliResult {
-    let root = todo::root(&env::current_dir()?);
+fn run(TodoArgs { dir, command }: TodoArgs) -> CliResult {
+    let root = todo::root(&dir.map_or_else(env::current_dir, Ok)?);
     let by = author(env::var("SWARM_AGENT_ID").ok(), swarm::task::agent_shell());
 
     match command {

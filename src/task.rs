@@ -369,9 +369,10 @@ pub(crate) fn open_asks(path: &Path) -> Option<String> {
             }
 
             Some(format!(
-                "it has {} open item(s) for you: {}; close or withdraw each with `swarm todo done <id> \"<reason>\"`",
+                "it has {} open item(s) for you: {}; close or withdraw each with `swarm todo --in '{}' done <id> \"<reason>\"`",
                 open.len(),
-                named.join(", ")
+                named.join(", "),
+                path.display()
             ))
         }
         Err(error) => Some(format!("its to-do list cannot be read ({error})")),
