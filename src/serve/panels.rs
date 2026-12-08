@@ -30,6 +30,7 @@ pub(super) enum Panel {
     File,
     Pr,
     Issues,
+    Todo,
 }
 
 pub(super) fn panel(route: Panel) -> MethodRouter<App> {
@@ -105,6 +106,10 @@ pub(super) async fn panel_read(
             ),
             Panel::File => changes::file(&query.workspace, path()?),
             Panel::Pr => workspace_panel::pr(&query.workspace),
+            // Read-only: `swarm todo` is the only writer (ADR 0181).
+            Panel::Todo => swarm::todo::read(Path::new(&query.workspace))
+                .map(|items| json!({ "items": items }))
+                .map_err(lifecycle::Error::Read),
             Panel::Issues => unreachable!("issues uses a project path"),
         };
         result.map(Json).map_err(lifecycle_error)

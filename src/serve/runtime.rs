@@ -147,6 +147,7 @@ pub(super) fn router(app: App) -> Router {
         .route("/api/changes/comment-range", post(comment_range))
         .route("/api/changes/file", panel(Panel::File))
         .route("/api/pr", panel(Panel::Pr))
+        .route("/api/todo", panel(Panel::Todo))
         .route("/api/issues", panel(Panel::Issues))
         .route("/api/flow", get(flow::read))
         .route("/api/flow/handled", post(flow::write_handled))
