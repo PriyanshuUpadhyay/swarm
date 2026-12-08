@@ -83,28 +83,39 @@ enum RunOp {
     Remove,
 }
 
-/// Every op. The match in `name` names each variant, so a new one fails to build until it has a
-/// name; add it here too, so that parse and the facts list it.
-const OPS: [Op; 3] = [Op::Exec, Op::Run(RunOp::Sweep), Op::Run(RunOp::Remove)];
+/// One table of the ops and their names, from which this builds both `OPS` and the match in
+/// `Op::name`; a new variant that the table leaves out fails to build in that match.
+macro_rules! ops {
+    ($(($($op:tt)+) => $name:literal),+ $(,)?) => {
+        /// Every op, which parse and the facts read.
+        const OPS: &[Op] = &[$($($op)+),+];
+
+        impl Op {
+            /// The op's name in the sudoers rule, which `agent-user.sh` writes from the same names.
+            fn name(self) -> &'static str {
+                match self {
+                    $($($op)+ => $name),+
+                }
+            }
+        }
+    };
+}
+
+ops! {
+    (Op::Exec) => "exec",
+    (Op::Run(RunOp::Sweep)) => "sweep",
+    (Op::Run(RunOp::Remove)) => "remove",
+}
 
 impl Op {
-    /// The op's name in the sudoers rule, which `agent-user.sh` writes from the same names.
-    fn name(self) -> &'static str {
-        match self {
-            Op::Exec => "exec",
-            Op::Run(RunOp::Sweep) => "sweep",
-            Op::Run(RunOp::Remove) => "remove",
-        }
-    }
-
     fn parse(name: &OsStr) -> Option<Self> {
-        OPS.into_iter().find(|op| name == op.name())
+        OPS.iter().copied().find(|op| name == op.name())
     }
 }
 
 /// The facts that `agent-user.sh` states too, one per line, for its check.
 pub fn facts() -> String {
-    let ops: Vec<_> = OPS.into_iter().map(Op::name).collect();
+    let ops: Vec<_> = OPS.iter().copied().map(Op::name).collect();
     format!(
         "user {AGENT_USER}\nflag {AS_AGENT}\nops {}\ngate-fd {GATE_FD}\nadmin-gid {ADMIN_GID}\nwrap {INSTALLED_WRAP}",
         ops.join(" ")
