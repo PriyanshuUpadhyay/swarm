@@ -36,3 +36,4 @@ line. Use
 - Route a question to the orchestrator with `swarm send` as above.
 - Answer from the message and what you already know unless the message asks you to inspect files.
 - If a `swarm` command fails with a sandbox error, run the same command once more before you report it.
+- Log a to-do that outlives this turn with `swarm todo add`, as `~/.swarm/kit/blocks/todo-list/SKILL.md` says.

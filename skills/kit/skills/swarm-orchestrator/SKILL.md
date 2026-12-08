@@ -76,6 +76,8 @@ is done, or you need the owner for something else, run
 `swarm notify "swarm: <project> done" --body "<one line>"`. Only the orchestrator notifies the
 owner, as `blocks/subagent-brief/SKILL.md` says for workers. When your host contract says swarm notifies at your
 turn end, that contract owns the done notice.
+Before an owner ask or a delegated to-do that outlives this turn, run `swarm todo add`, as
+`~/.swarm/kit/blocks/todo-list/SKILL.md` says.
 
 ## Health and cleanup
 

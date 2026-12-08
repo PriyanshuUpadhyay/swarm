@@ -5,6 +5,7 @@ reversals supersede, never edit. Add one row, newest first, with each new record
 
 | #    | Title                                                                | Tier | Status     | Date       | Refs                    |
 |------|----------------------------------------------------------------------|------|------------|------------|-------------------------|
+| 0181 | Agents keep owner asks and to-dos in one file per worktree | 2 | accepted | 2026-12-08 | →0124 →0151 →0170 →0173 →0177 |
 | 0182 | Waiting chats stay in place in the sidebar | 2 | accepted | 2026-12-08 | ↑0166 ↑0170 ↑0176 →0164 →0177 |
 | 0181 | Dev builds use cargo-gc, and semguard checks project rules | 2 | accepted | 2026-12-08 | →0075 →0178 |
 | 0180 | Swarm keeps PTY and tmux as its pane hosts | 2 | accepted | 2026-12-07 | ↑0045 ↑0067 ↑0068 ↑0084 ↑0085 ↑0126 →0131 |
