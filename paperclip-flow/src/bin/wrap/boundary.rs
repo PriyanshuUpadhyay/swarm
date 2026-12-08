@@ -16,6 +16,7 @@ use super::{
 // the profiles cannot differ. Each one is the shared base and its own part.
 use paperclip_flow::{
     agent_user::{self, LOGIN_FILE, Rights},
+    cli::ACCOUNT_AGENTS,
     group,
     needs::{NO_ACCOUNT, NO_BOUNDARY},
     paperclip::{Client, adapter_env, loopback_origin},
@@ -234,8 +235,7 @@ pub(super) fn check(start: Start) -> Result<Checked, Refusal> {
     // An account whose token ends too soon is skipped, and the run starts on the next one.
     let (login, account) = match start.agent {
         None => (Login::None, None),
-        Some(Agent::Pi) => (pi_login(&places.owner, &copy, &start)?, None),
-        Some(agent) => {
+        Some(agent) if ACCOUNT_AGENTS.contains(&agent.name()) => {
             let mut tried = Vec::new();
             let lasts = lasts_until(start.limit_secs);
             match next_login(agent, &mut tried, lasts, deadline)? {
@@ -243,6 +243,7 @@ pub(super) fn check(start: Start) -> Result<Checked, Refusal> {
                 None => return Err((NO_ACCOUNT, no_account_cause(agent, &tried).into())),
             }
         }
+        Some(_) => (pi_login(&places.owner, &copy, &start)?, None),
     };
 
     let paths = (proxy_url, &places);

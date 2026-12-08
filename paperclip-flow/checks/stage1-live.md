@@ -16,7 +16,7 @@ Without these, a usage limit settles the run `blocked` with no switch. The
 `swarm` on Paperclip's `PATH` must know `swarm accounts pick --skip`; an
 older one fails the pick, and the run parks as `no_account`. Before the first
 real CLI run, the `accounts` row must read back `ok`: each `--agent` of the
-routine's command has a usable account. Record the row's line (names only).
+routine's command has an account that a run starts on. Record the row's line (names only).
 
 Each setup step is a row of the Setup panel at the top of the Flow page
 (`state/page-api.md`, "Setup, push, ask-first and Start again routes"). The

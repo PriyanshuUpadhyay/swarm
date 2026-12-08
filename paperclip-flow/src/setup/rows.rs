@@ -2,7 +2,7 @@
 
 use super::{
     Checks, Env, JOBS, LINEAR_SECRET, Row, SLACK_TOKEN, State, TRIGGER_BEARER,
-    accounts::accounts_row,
+    accounts::{accounts_row, agent_kinds},
     agent::{agent_user_row, box_row},
     client_for, clone_origin, job_target, object, text,
     write::saved_public_host,
@@ -69,11 +69,11 @@ pub fn read(state: &Path, env: &Env, checks: &Checks, deadline: Instant) -> Vec<
 
     rows.push(paperclip_row(&facts));
     rows.push(company_row(state, &facts, paperclip, deadline));
-    let mut kinds = None;
-    rows.push(match &receiver {
-        Ok(_) => routine_row(state, &facts, env, (paperclip, deadline), &mut kinds),
-        Err(_) => unreadable("routine", "receiver.json"),
-    });
+    let (routine, kinds) = match &receiver {
+        Ok(_) => routine_row(state, &facts, env, paperclip, deadline),
+        Err(_) => (unreadable("routine", "receiver.json"), None),
+    };
+    rows.push(routine);
     rows.push(proxy_row(&facts, deadline));
     rows.push(limits_row(&facts));
     rows.push(jobs_row(env, deadline));
@@ -208,21 +208,48 @@ fn company_row(state: &Path, facts: &Facts, paperclip: Instant, deadline: Instan
     )
 }
 
-/// The routine's row. `kinds` gets the `--agent` values of the routine's agent once its
-/// flow-wrap command is read.
+/// The routine's row, and the `--agent` values of the routine's agent once its flow-wrap
+/// command is read.
 fn routine_row(
     state: &Path,
     facts: &Facts,
     env: &Env,
-    (paperclip, deadline): (Instant, Instant),
-    kinds: &mut Option<Vec<String>>,
-) -> Row {
-    let row = |state, detail: &str| Row::new("routine", state, detail);
-    let redo = |detail: String| {
-        Row::new("routine", State::NeedsAction, detail).act("routine", "Create agent and routine")
+    paperclip: Instant,
+    deadline: Instant,
+) -> (Row, Option<Vec<String>>) {
+    let kinds = match routine_agent(state, facts, env, paperclip) {
+        Ok(kinds) => kinds,
+        Err(row) => return (row, None),
     };
+
+    let row = match keychain::exists(TRIGGER_BEARER, env.keychain.as_deref(), deadline) {
+        Ok(true) => Row::new(
+            "routine",
+            State::Ok,
+            "Agent runs flow-wrap, routine always_enqueue, trigger bearer stored",
+        ),
+        Ok(false) => redo_routine("The trigger bearer is not in Keychain".into()),
+        Err(_) => Row::new("routine", State::Unavailable, "Keychain could not be read"),
+    };
+    (row, Some(kinds))
+}
+
+fn redo_routine(detail: String) -> Row {
+    Row::new("routine", State::NeedsAction, detail).act("routine", "Create agent and routine")
+}
+
+/// The `--agent` values of the routine's agent, once Paperclip shows that the routine and its
+/// agent are Flow's; else the routine's row.
+fn routine_agent(
+    state: &Path,
+    facts: &Facts,
+    env: &Env,
+    paperclip: Instant,
+) -> Result<Vec<String>, Row> {
+    let row = |state, detail: &str| Row::new("routine", state, detail);
+    let redo = redo_routine;
     let Some(project) = text(&facts.config, "project_id") else {
-        return row(State::Waiting, "Create the company first");
+        return Err(row(State::Waiting, "Create the company first"));
     };
 
     let (Some(routine), Some(public)) = (
@@ -230,30 +257,30 @@ fn routine_row(
         text(&facts.receiver, "routine_trigger_id"),
     ) else {
         if !matches!(facts.mode, Some(Ok(_))) {
-            return row(State::Waiting, "Set up Paperclip first");
+            return Err(row(State::Waiting, "Set up Paperclip first"));
         }
-        return redo("Flow has no agent and routine yet".into());
+        return Err(redo("Flow has no agent and routine yet".into()));
     };
     if let Some(wait) = paperclip_wait("routine", facts) {
-        return wait;
+        return Err(wait);
     }
 
     let reader = facts.reader.as_ref().expect("checked by paperclip_wait");
     let Ok(found) =
         path_id(routine).and_then(|id| get(reader, &format!("/api/routines/{id}"), paperclip))
     else {
-        return row(State::Down, "Paperclip did not return the routine");
+        return Err(row(State::Down, "Paperclip did not return the routine"));
     };
 
     let wrong = |field: &str| redo(format!("The routine's {field} is not Flow's"));
     if found["projectId"] != project {
-        return wrong("project");
+        return Err(wrong("project"));
     }
     if found["concurrencyPolicy"] != "always_enqueue" {
-        return wrong("concurrencyPolicy (always_enqueue)");
+        return Err(wrong("concurrencyPolicy (always_enqueue)"));
     }
     if found["activityGatePolicy"] != "always" {
-        return wrong("activityGatePolicy (always)");
+        return Err(wrong("activityGatePolicy (always)"));
     }
 
     let trigger = found["triggers"]
@@ -267,45 +294,33 @@ fn routine_row(
                 && trigger["enabled"] == true
         });
     if trigger.is_none() {
-        return wrong("webhook trigger (bearer, enabled)");
+        return Err(wrong("webhook trigger (bearer, enabled)"));
     }
 
     let agent = found["assigneeAgentId"].as_str().unwrap_or_default();
     let Ok(agent) =
         path_id(agent).and_then(|id| get(reader, &format!("/api/agents/{id}"), paperclip))
     else {
-        return row(State::Down, "Paperclip did not return the routine's agent");
+        return Err(row(
+            State::Down,
+            "Paperclip did not return the routine's agent",
+        ));
     };
 
     let wrap = env.flow_bin.join("flow-wrap");
     let config = &agent["adapterConfig"];
     if agent["adapterType"] != "process" || config["command"] != wrap.to_string_lossy().as_ref() {
-        return wrong("agent command (flow-wrap)");
+        return Err(wrong("agent command (flow-wrap)"));
     }
     let state_arg = state.to_string_lossy();
     let args = config["args"].as_array();
     if !args.is_some_and(|args| {
         args.len() > 2 && args[0] == crate::cli::STATE_DIR && args[1] == state_arg.as_ref()
     }) {
-        return wrong("agent --state-dir");
+        return Err(wrong("agent --state-dir"));
     }
-    let args = args.into_iter().flatten().filter_map(Value::as_str);
-    let after_agent = args.clone().skip(1);
-    *kinds = Some(
-        args.zip(after_agent)
-            .filter(|(flag, _)| *flag == crate::cli::AGENT)
-            .map(|(_, kind)| kind.to_owned())
-            .collect(),
-    );
 
-    match keychain::exists(TRIGGER_BEARER, env.keychain.as_deref(), deadline) {
-        Ok(true) => row(
-            State::Ok,
-            "Agent runs flow-wrap, routine always_enqueue, trigger bearer stored",
-        ),
-        Ok(false) => redo("The trigger bearer is not in Keychain".into()),
-        Err(_) => row(State::Unavailable, "Keychain could not be read"),
-    }
+    Ok(agent_kinds(args.into_iter().flatten()))
 }
 
 fn proxy_row(facts: &Facts, deadline: Instant) -> Row {
@@ -534,6 +549,7 @@ fn edge_row(facts: &Facts, checks: &Checks) -> Row {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use serde_json::json;
     use std::time::Duration;
 

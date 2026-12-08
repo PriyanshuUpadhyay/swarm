@@ -143,13 +143,15 @@ names it). A setup body holds secrets, so serve's error log keeps no request bod
   `needs_action`, `waiting` (an outside step that only time or the owner finishes), `down` or
   `unavailable`; `detail` is one line of read-back with no secret; `action` is `{"step",
   "label"}` or null. The rows, in order: `paperclip`, `company`, `routine`, `proxy`, `limits`,
-  `jobs`, `keys`, `agent_user`, `box`, `accounts`, `slack`, `linear`, `edge`. `accounts` runs
-  serve's own `swarm accounts --provider claude|codex --json` at each read and shows names only:
-  for each, how many accounts are signed in and which are usable now (signed in, with usage left
-  or unknown). It is `ok` when each `--agent` of the routine's flow-wrap command (`claude` or
-  `codex`) has a usable account, `needs_action` with the command `swarm accounts login --provider
-  <agent> --name NAME --revision <revision> --json` when one has none, `unavailable` when the list
-  of an agent in use cannot be read, and `waiting` until the routine row reads the agent. The steps `jobs` and `agent_user` have no POST: the page shows
+  `jobs`, `keys`, `agent_user`, `box`, `accounts`, `slack`, `linear`, `edge`. `accounts` reads,
+  for each `--agent` of the routine's flow-wrap command (its own arguments, before `--`) that is
+  `claude` or `codex`, serve's own `swarm accounts --provider <agent> --json`, the reads together
+  and in half of the time left, and shows names only: how many accounts are signed in, and the
+  account that swarm's pick (`auto`) names, on which a run starts; swarm owns that rule. It is
+  `ok` when each has one, or when the routine runs neither, `needs_action` with the command
+  `swarm accounts login --provider <agent> --name NAME --revision <revision> --json` when one has
+  none, `unavailable` when a list cannot be read, and `waiting` until the routine row reads the
+  agent. The steps `jobs` and `agent_user` have no POST: the page shows
   `paperclip-flow/scripts/launchd.sh install` and `sudo paperclip-flow/scripts/agent-user.sh
   install`, to run once in Terminal.app from the checkout, because sudo needs a password that the
   page cannot take. `agent_user` runs `<swarm root>/flow-bin/bin/flow-wrap --state-dir <root>/flow
