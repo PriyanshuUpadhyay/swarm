@@ -88,6 +88,18 @@ function Transcript({ app, view, testid = "transcript", empty }: { app: Reader; 
     if (!view.shift && atBottom.current && lines.length) handle.current?.scrollToIndex(lines.length - 1, { align: "end" });
   }, [lines, view.shift]);
 
+  // A shorter list, such as when a question card opens below it, keeps the same scrollTop and sends
+  // no scroll event or row change, so the reader at the bottom is kept there here (ADR 0028).
+  useEffect(() => {
+    const box = scrollRef.current;
+    if (!box) return;
+    const watch = new ResizeObserver(() => {
+      if (atBottom.current) box.scrollTop = box.scrollHeight;
+    });
+    watch.observe(box);
+    return () => watch.disconnect();
+  }, []);
+
   // A find step brings its match into view. Declared after the follow effect, so it wins.
   useLayoutEffect(() => {
     if (!current || !selectedMatch) return;
