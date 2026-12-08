@@ -7,10 +7,11 @@ import { ApiError } from "./api";
 import type { App } from "./app";
 import { message, readStore, writeStore } from "./app-types";
 import { sameRange } from "./changes-range";
-import type { ChangeFile, ChangeList, ChangesView, Check, CommentEditor, DiffComment, FileDiff, FilePreview, Layer, Load, Mode, PrView, Tab } from "./changes-types";
+import { TabRead } from "./tab-read";
+import type { ChangeFile, ChangeList, ChangesView, Check, CommentEditor, DiffComment, FileDiff, FilePreview, Layer, Load, Mode, PrView, Tab, TodoView } from "./changes-types";
 import type { Command } from "./commands";
 
-export type { ChangeFile, ChangeList, ChangesView, Check, CommentEditor, DiffComment, FileDiff, FilePreview, Layer, Load, Mode, PrView, PullRequest, Tab } from "./changes-types";
+export type { ChangeFile, ChangeList, ChangesView, Check, CommentEditor, DiffComment, FileDiff, FilePreview, Layer, Load, Mode, PrView, PullRequest, Tab, TodoEntry, TodoView } from "./changes-types";
 
 const IDLE = { state: "idle" } as const;
 const LOADING = { state: "loading" } as const;
@@ -59,9 +60,10 @@ export class Changes {
   private commentSeq = 0;
   private sending = false;
   private adding = false;
-  private pr: Load<PrView> = IDLE;
-  /** Bumped by each list, diff, file or PR read; an older reply is dropped. */
-  private seq = { list: 0, diff: 0, file: 0, pr: 0 };
+  private readonly pr = new TabRead<PrView>((workspace) => this.app.api.get<PrView>("/api/pr", { workspace }), () => this.notify());
+  private readonly todo = new TabRead<TodoView>((workspace) => this.app.api.get<TodoView>("/api/todo", { workspace }), () => this.notify());
+  /** Bumped by each list, diff or file read; an older reply is dropped. */
+  private seq = { list: 0, diff: 0, file: 0 };
 
   private editors = new Map<string, CommentEditor>();
   private unfinished = new Map<string, string>();
@@ -74,7 +76,8 @@ export class Changes {
       const saved = JSON.parse(readStore("swarm.changes.v1") ?? "null");
       if (saved) {
         this.open = saved.open === true;
-        this.tab = saved.tab === "pr" ? "pr" : "changes";
+        const tab: unknown = saved.tab;
+        this.tab = tab === "pr" || tab === "todo" ? tab : "changes";
         this.mode = saved.mode === "branch" ? "branch" : "local";
 
         this.bases = new Map(stringPairs(saved.bases));
@@ -110,7 +113,8 @@ export class Changes {
       file: this.file,
       comments: (this.workspace && this.drafts.get(this.workspace)) || NO_COMMENTS,
       sending: this.sending,
-      pr: this.pr,
+      pr: this.pr.state,
+      todo: this.todo.state,
     };
   }
 
@@ -123,10 +127,10 @@ export class Changes {
 
   private follow() {
     this.seq.list++;
-    this.seq.pr++;
     this.workspace = this.app.state.workspace;
     this.list = IDLE;
-    this.pr = IDLE;
+    this.pr.reset();
+    this.todo.reset();
     this.clearFile();
     if (this.open) this.reload();
     else this.notify();
@@ -153,9 +157,9 @@ export class Changes {
     this.open = true;
     this.tab = tab;
     if (this.workspace !== this.app.state.workspace) this.follow();
-    else if (!wasOpen || (tab === "changes" ? this.list : this.pr).state === "idle") this.reload();
+    else if (!wasOpen || (tab === "changes" ? this.list : this[tab].state).state === "idle") this.reload();
     else this.notify();
-    const list = tab === "changes" ? '[data-testid="changes-list"]' : '[data-testid="pr-panel"]';
+    const list = { changes: '[data-testid="changes-list"]', pr: '[data-testid="pr-panel"]', todo: '[data-testid="todo-panel"]' }[tab];
     const before = document.activeElement;
     requestAnimationFrame(() => {
       if (document.activeElement === before || document.activeElement === document.body) document.querySelector<HTMLElement>(list)?.focus();
@@ -170,8 +174,9 @@ export class Changes {
 
   /** Reads the shown tab again. */
   reload(automatic = false) {
-    if (this.tab === "pr") void this.loadPr();
-    else {
+    if (this.tab !== "changes") {
+      if (this.workspace) void this[this.tab].load(this.workspace, () => this.workspace);
+    } else {
       if (!automatic) {
         if (this.full.state !== "idle") this.seq.diff++;
         this.full = IDLE;
@@ -338,23 +343,6 @@ export class Changes {
     }
     if (seq !== this.seq.file) return;
     this.file = next;
-    this.notify();
-  }
-
-  private async loadPr() {
-    if (!this.workspace) return;
-    const workspace = this.workspace;
-    const seq = ++this.seq.pr;
-    if (this.pr.state !== "ready") this.pr = LOADING;
-    this.notify();
-    let next: Load<PrView>;
-    try {
-      next = { state: "ready", data: await this.app.api.get<PrView>("/api/pr", { workspace: this.workspace }) };
-    } catch (err) {
-      next = { state: "error", error: message(err) };
-    }
-    if (seq !== this.seq.pr || workspace !== this.workspace) return;
-    this.pr = next;
     this.notify();
   }
 

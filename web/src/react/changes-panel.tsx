@@ -1,11 +1,11 @@
-// The workspace panel beside the chat: Changes (file list, diff, file preview, line comments) and the
-// branch's PR with its checks, in jean's look. The diff preview is capped at 200 lines by the server,
+// The workspace panel beside the chat: Changes (file list, diff, file preview, line comments), the
+// branch's PR with its checks, and the worktree's read-only to-do list, in jean's look. The diff preview is capped at 200 lines by the server,
 // and the diff pane paints it with @pierre/diffs. One list per tab; rows are plain elements.
 
-import { FileDiffIcon, GitPullRequestIcon, RefreshCwIcon, SendIcon, XIcon } from "lucide-react";
+import { FileDiffIcon, GitPullRequestIcon, ListTodoIcon, RefreshCwIcon, SendIcon, XIcon } from "lucide-react";
 import { lazy, memo, Suspense, useEffect, useMemo, useRef, useSyncExternalStore, useState, type KeyboardEvent, type MouseEvent } from "react";
 import type { App } from "../core/app";
-import { checkState, fileKey, safeUrl, type ChangeFile, type Changes, type Check, type Load, type PrView } from "../core/changes";
+import { checkState, fileKey, safeUrl, type ChangeFile, type Changes, type Check, type Load, type PrView, type TodoEntry, type TodoView } from "../core/changes";
 import { Button } from "../components/ui/button";
 import { StatusGlyph, type Status } from "./status";
 import { plural } from "./cut-line";
@@ -19,7 +19,7 @@ const DiffPane = lazy(() => import("./changes-diff").then((m) => ({ default: m.D
 
 const LAYER: Record<string, string> = { staged: "Staged", unstaged: "Unstaged", untracked: "Untracked", conflicted: "Conflict", branch: "" };
 
-/** The two toggles at the end of the tab strip row. */
+/** The three toggles at the end of the tab strip row. */
 export function PanelToggles({ changes }: { changes: Changes }) {
   const open = useSyncExternalStore(changes.subscribe, () => changes.view.open);
   const tab = useSyncExternalStore(changes.subscribe, () => changes.view.tab);
@@ -31,6 +31,9 @@ export function PanelToggles({ changes }: { changes: Changes }) {
       <button className="icon-btn" aria-label="Pull request" aria-pressed={open && tab === "pr"} title="Pull request (⌥⌘P)" data-testid="show-pr" onClick={() => changes.toggle("pr")}>
         <GitPullRequestIcon />
       </button>
+      <button className="icon-btn" aria-label="To do" aria-pressed={open && tab === "todo"} title="To do" data-testid="show-todo" onClick={() => changes.toggle("todo")}>
+        <ListTodoIcon />
+      </button>
     </div>
   );
 }
@@ -41,7 +44,9 @@ export function WorkspacePanel({ app, changes }: { app: App; changes: Changes })
     if (!view.open || !view.workspace) return;
     const refresh = () => {
       const now = changes.view;
-      if (!document.hidden && now.list.state !== "loading" && now.pr.state !== "loading") changes.reload(true);
+      // Only the shown tab's read holds the next one back.
+      const shown = now.tab === "changes" ? now.list : now.tab === "pr" ? now.pr : now.todo;
+      if (!document.hidden && shown.state !== "loading") changes.reload(true);
     };
     const timer = window.setInterval(refresh, 5000);
     window.addEventListener("focus", refresh);
@@ -58,6 +63,9 @@ export function WorkspacePanel({ app, changes }: { app: App; changes: Changes })
           <button type="button" role="tab" aria-pressed={view.tab === "pr"} aria-selected={view.tab === "pr"} onClick={() => changes.show("pr")}>
             Pull request
           </button>
+          <button type="button" role="tab" aria-pressed={view.tab === "todo"} aria-selected={view.tab === "todo"} onClick={() => changes.show("todo")}>
+            To do
+          </button>
         </div>
         <span className="flex-1" />
         <button className="icon-btn" aria-label="Refresh" title="Refresh" data-testid="panel-refresh" onClick={() => changes.reload()}>
@@ -71,6 +79,8 @@ export function WorkspacePanel({ app, changes }: { app: App; changes: Changes })
         <Note title="No workspace" body="Open a workspace to see its changes." />
       ) : view.tab === "pr" ? (
         <PrPanel pr={view.pr} />
+      ) : view.tab === "todo" ? (
+        <TodoPanel todo={view.todo} />
       ) : (
         <ChangesPanel app={app} changes={changes} />
       )}
@@ -304,6 +314,73 @@ function PrPanel({ pr }: { pr: Load<PrView> }) {
         })}
       </ul>
     </div>
+  );
+}
+
+// ---- To do ----
+
+/** Open items first, then done ones; each group keeps the file's order. */
+export const todoOrder = (items: readonly TodoEntry[]) => [...items.filter((t) => !t.done), ...items.filter((t) => t.done)];
+
+/** The worktree's to-do list, read-only. Every field shows as a text node. */
+export function TodoPanel({ todo }: { todo: Load<TodoView> }) {
+  if (todo.state === "idle" || todo.state === "loading")
+    return (
+      <div className="wpanel-body" tabIndex={-1} data-testid="todo-panel" data-state="loading">
+        <p className="text-xs text-muted-foreground">Reading this worktree's to-do list…</p>
+      </div>
+    );
+  if (todo.state === "error")
+    return (
+      <div className="wpanel-body" tabIndex={-1} data-testid="todo-panel" data-state="error">
+        <p className="text-xs break-words text-failed select-text">{todo.error}</p>
+      </div>
+    );
+  const items = todo.data.items;
+  if (!items.length)
+    return (
+      <div className="wpanel-body" tabIndex={-1} data-testid="todo-panel" data-state="none">
+        <Note title="No to-dos" body="Agents add items with swarm todo add." />
+      </div>
+    );
+  return (
+    <div className="wpanel-body" tabIndex={-1} data-testid="todo-panel" data-state="ready">
+      <TodoSection title="For you" items={items.filter((t) => t.side === "you")} />
+      <TodoSection title="For agents" items={items.filter((t) => t.side === "agents")} />
+    </div>
+  );
+}
+
+function TodoSection({ title, items }: { title: string; items: TodoEntry[] }) {
+  const open = items.filter((t) => !t.done).length;
+  return (
+    <section className="mb-4" data-testid="todo-section">
+      <h3 className="text-xs font-medium">
+        {title} <span className="text-muted-foreground">· {open} open</span>
+      </h3>
+      <ul className="mt-1 grid gap-1.5">
+        {todoOrder(items).map((t) => (
+          <li key={t.id} className="flex items-start gap-2 text-xs" data-testid="todo-item" data-done={t.done}>
+            <span className="mt-0.5 shrink-0">
+              <StatusGlyph status={t.done ? "done" : "ended"} />
+            </span>
+            <div className="min-w-0 flex-1 break-words select-text">
+              <div>
+                <span className="text-muted-foreground">#{t.id}</span> {t.text}
+              </div>
+              <div className="text-muted-foreground">
+                by {t.by}, {t.date}
+              </div>
+              {t.done && (
+                <div className="text-muted-foreground">
+                  closed by {t.closeBy}, {t.closeDate}: {t.reason}
+                </div>
+              )}
+            </div>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 

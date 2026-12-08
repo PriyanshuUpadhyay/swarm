@@ -54,7 +54,21 @@ export type DiffComment = { id: number; path: string; layer: Layer; lines: strin
 
 export type CommentEditor = { anchor: number; cursor: number; text: string; open?: boolean };
 
-export type Tab = "changes" | "pr";
+/** One item of the worktree's to-do list (`GET /api/todo`). Close fields are present only when done. */
+export type TodoEntry = {
+  id: number;
+  side: "you" | "agents";
+  text: string;
+  by: string;
+  date: string;
+  done: boolean;
+  closeBy?: string;
+  closeDate?: string;
+  reason?: string;
+};
+export type TodoView = { items: TodoEntry[] };
+
+export type Tab = "changes" | "pr" | "todo";
 
 export type ChangesView = {
   open: boolean;
@@ -74,4 +88,5 @@ export type ChangesView = {
   comments: DiffComment[];
   sending: boolean;
   pr: Load<PrView>;
+  todo: Load<TodoView>;
 };
