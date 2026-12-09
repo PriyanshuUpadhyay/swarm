@@ -28,8 +28,8 @@ Keep the task file as the kit block `blocks/task-file/SKILL.md` says, at
 - `Repository: <absolute path>` of the product repository, on its own line;
 - `Status: active`, on its own line. It stays active through Verify and review, so a review fix
   also lands only through `patch`. Flip it to `Status: done` when the user says the change shipped,
-  or when the review passed and the user says done. `swarm guard` (`pair_diff` in `src/guard/walls.rs`)
-  reads `Status: active` to block chained `cat <file>.diff` calls; edit approval is enforced by this
+  or when the review passed and the user says done. `swarm guard` (`pair_diff`) reads
+  `Status: active` to block chained `cat <file>.diff` calls; edit approval is enforced by this
   skill (and any out-of-repo edit hook);
 - `Base: <upstream ref> <short hash>`, from the base check below;
 - the Align record from the section below;

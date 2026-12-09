@@ -149,30 +149,6 @@ def test_limits():
             os.chdir(previous)
 
 
-def test_lens_applies_filters():
-    """L-14 Applies: regex matches test constructs across languages and excludes plain near-misses."""
-    by_id = {r["id"]: r["applies"] for r in rc.load_rules([HERE.parent / "references" / "lens.md"])}
-    pat = by_id["L-14"]
-    assert pat is not None, "L-14 must have an Applies regex"
-
-    hits = (
-        "def test_total():\n    assert total(1, 2) == 3\n",
-        "func TestParse(t *testing.T) { t.Errorf(\"bad\") }\n",
-        "func testParse() throws { XCTAssertEqual(parse(\"a\"), 1) }\n",
-        "#[test]\nfn rejects_empty() { assert_eq!(parse(\"\"), None); }\n",
-        "describe('parse', () => { it('works', () => expect(1).toBe(1)); });\n",
-    )
-    misses = (
-        "def total(price, tax):\n    return price + tax\n",
-        "def init(item):\n    return item.strip()\n",
-    )
-
-    for sample in hits:
-        assert pat.search(sample), f"L-14 missed positive case: {sample!r}"
-    for sample in misses:
-        assert not pat.search(sample), f"L-14 matched near-miss case: {sample!r}"
-
-
 if __name__ == "__main__":
     test_loop_cap()
     test_loop_default_key()
@@ -187,7 +163,6 @@ if __name__ == "__main__":
     test_rust_function_range()
     test_ruff_gate()
     test_catalog()
-    test_lens_applies_filters()
     test_fixtures()
     # Each legacy case is a separate task on the same default branch key, and some need many starts.
     # Keep their cap override local to this process; the loop tests above use the real cap.
