@@ -15,11 +15,11 @@ The following scopes use these paths, including when invoked from a repository.
 
 | Run kind | Run state | Durable result |
 |---|---|---|
-| research | `<repo-root>/tmp/research/<YYYY-MM-DD>-<slug>/` (or `<reports>/<YYYY-MM-DD>-<slug>/` outside a repo) | `<reports>/<YYYY-MM-DD>-<slug>.md` |
+| research | `<reports>/<YYYY-MM-DD>-<slug>/` | `<reports>/<YYYY-MM-DD>-<slug>.md` |
 | web-search | `<reports>/<YYYY-MM-DD>-<slug>-seats/`; launch scratch at `<repo-root>/tmp/web-search/<run>/`, or `~/.swarm/ws/<run>` when the run starts outside a repository | `<reports>/<YYYY-MM-DD>-<slug>-web.md`, with seat reports in the run folder |
-| council | `<log>/<YYYY-MM-DD>-<slug>/` beside the log file; temporary input at `$TMPDIR/councils/<run-id>/` | caller-pinned external log path, or `~/dotfiles/docs/council/<YYYY-MM-DD>-<slug>.md` |
-| implement | `<repo-root>/tmp/work/<YYYY-MM-DD>-<slug>.md` | commits, PR, or ADR |
-| pair | `<repo-root>/tmp/pair/<YYYY-MM-DD>-<slug>.md` | commits, PR, or ADR |
+| council | `$TMPDIR/councils/<run-id>/` while running (removed after the log is saved) | caller-pinned external log path, or `~/dotfiles/docs/council/<YYYY-MM-DD>-<slug>.md` |
+| implement (`auto`) | `<repo-root>/tmp/work/<YYYY-MM-DD>-<slug>.md` | commits, PR, or ADR |
+| implement (`pair`) / pair | `<repo-root>/tmp/pair/<YYYY-MM-DD>-<slug>.md` | commits, PR, or ADR |
 
 Scratch, such as copies, builds, and launch folders, goes in the worktree's `tmp/` too. `/tmp/` is
 ignored, and `swarm task drop` deletes ignored files with the worktree, so no one must clean up

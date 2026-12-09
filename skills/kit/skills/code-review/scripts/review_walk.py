@@ -157,7 +157,7 @@ def status(name=None):
     state = {s: (d / f"{s}.md").read_text(encoding="utf-8").splitlines()[0].removeprefix("Status: ") for s in STEPS}
     print(d)
     for s, uses in STEPS.items():
-        # step-run.md owns stale and ready: no waiting step and no stale done step on the chain before it.
+        # references/walk.md owns stale and ready: no waiting step and no stale done step on the chain before it.
         # A hand-written Uses name with no file has no revision, so the step that uses it reads as stale.
         rev = lambda folder, n: revision(Path(folder) / f"{n}.md") if (Path(folder) / f"{n}.md").exists() else ""
         stale = review_io.stale(d, s, rev)

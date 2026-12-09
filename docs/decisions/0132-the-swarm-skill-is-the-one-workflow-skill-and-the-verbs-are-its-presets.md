@@ -1,5 +1,6 @@
 ---
-status: accepted
+status: superseded
+superseded-by: "0186"
 date: 2026-10-31
 deciders: [user]
 related: ["0080", "0111", "0113"]

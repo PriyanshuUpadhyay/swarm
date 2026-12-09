@@ -1,8 +1,7 @@
 """Atomic file writes, non-blocking flock locks, and step-input staleness helpers.
 
 Single owner for `write_step`, `step_lock`, `needs`, `status_of`, `waiting`, `stale`, and
-`stale_before`; `review_check.py`, `review_walk.py`, and legacy `references/step_*.py` all import
-from here so there is no second copy.
+`stale_before`; `review_check.py` and `review_walk.py` both import from here so there is no second copy.
 """
 
 from contextlib import contextmanager

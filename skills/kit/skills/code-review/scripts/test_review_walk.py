@@ -174,7 +174,7 @@ def test_four_checks_on_main():
 
 @isolated
 def test_status_uses_the_stale_chain_rule():
-    """step-run.md owns ready: a walk step is not ready while a done step behind it is stale."""
+    """references/walk.md owns ready: a walk step is not ready while a done step behind it is stale."""
     d = rw.home() / "pr-1-01"
     d.mkdir(parents=True)
     (d / "target.json").write_text(json.dumps({"head": sh("git", "rev-parse", "HEAD")}), encoding="utf-8")

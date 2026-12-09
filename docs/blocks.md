@@ -1,5 +1,7 @@
 # Blocks: the split map
 
+> Historical — retired by [ADR 0186](decisions/0186-retire-kit-compiler-presets-and-web-skills-page.md). The kit now ships 10 self-contained skills and 9 shared blocks without `blocks.toml`, `step_run.py`, or `implement_run.py`.
+
 This file maps the kit's skills into blocks: small units that each own one concern and combine into
 a workflow for one task. It is a draft that changes as blocks are cut and used. `progress.md` track B
 tracks the work. `skills/kit/blocks/blocks.toml` owns the block format that the loader reads today.

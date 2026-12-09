@@ -45,7 +45,7 @@ pub fn context(provider: &str, env: impl Fn(&str) -> Option<String>) -> Option<S
 fn runtime_context(provider: &str, is_seat: bool) -> String {
     let mut context = format!("[agent-runtime: {provider}]");
     if !is_seat {
-        context.push_str(&format!("\nBefore a plan step that requests workers, load `~/.swarm/kit/blocks/run-workers/SKILL.md` and follow its `{provider}` runtime line.\nThe active agent-host contract owns worker lifecycle and visibility."));
+        context.push_str(&format!("\nBefore a task step that requests workers, load `~/.swarm/kit/blocks/run-workers/SKILL.md` and follow its `{provider}` runtime line.\nThe active agent-host contract owns worker lifecycle and visibility."));
     }
     context
 }

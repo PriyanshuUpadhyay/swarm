@@ -162,10 +162,10 @@ go with it, not into a later behavior. Show the list inline in the chat, then as
 approval or edits with the question tool that the agent-host contract names (a small task with one behavior does not wait here; see "Small task"). The copy
 in the task file is a record, not the reply. No design essay, no option survey.
 
-When an `implement` run calls this skill for its build step, take the behaviors and confirmed
-playback block from its `tmp/work/<slug>.md` task file without a second Align exchange. When a cheap
-local test fits a behavior, follow `<kit root>/skills/tdd/SKILL.md` (failing test first, then fix)
-inside the behavior's chunks.
+When an `implement` run enters `pair` mode, `tmp/pair/<YYYY-MM-DD>-<slug>.md` is the single
+durable task file (no second `tmp/work/` file); reuse any behaviors and confirmed playback block
+already recorded there without a second Align exchange. When a cheap local test fits a behavior,
+follow `<kit root>/skills/tdd/SKILL.md` (failing test first, then fix) inside the behavior's chunks.
 
 Every behavior ends with `Standards: <row ids>` or `Standards: none`. Select them using
 the kit's `blocks/engineering-standards/SKILL.md`. The agent checks this selection against the

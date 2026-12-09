@@ -9,7 +9,12 @@ Direct-start workflow for delivering a code change with a plain Markdown task fi
 
 ## Task file and resume
 
-Keep one task file at `<repo-root>/tmp/work/<YYYY-MM-DD>-<slug>.md` (separate from `pair-programming`'s `tmp/pair/*.md` edit guard), following `<kit root>/blocks/task-file/SKILL.md`. Record:
+Keep one durable task file following `<kit root>/blocks/task-file/SKILL.md`:
+
+- **`auto` mode:** `<repo-root>/tmp/work/<YYYY-MM-DD>-<slug>.md`
+- **`pair` mode:** `<repo-root>/tmp/pair/<YYYY-MM-DD>-<slug>.md` (the same file `pair-programming` and its edit guard use — never keep a second `tmp/work/` file in `pair` mode)
+
+Record:
 
 - `Worktree:` and `Branch:` (verify both match the current checkout before editing);
 - `Mode:` (`pair` by default, or `auto, owner said: "<quoted owner words>"`);
@@ -20,10 +25,10 @@ Log asks or delegated to-dos that outlive this turn with `swarm todo add` (`<kit
 
 ## Steps
 
-1. **First run the tests.** Before editing any file, run the repository's documented test command (such as `scripts/dev.sh check` or its quick unit check) to establish a known baseline. Record the command and result in the task file.
+1. **First run the tests.** Check repo docs and, if present, `~/.flow/<repo>/profile.md` (repo rules and `Checks:` commands) and `~/.flow/domains.md` (matching domain skills and rules). Before editing any file, run the repository's documented test command (such as `scripts/dev.sh check` or its quick unit check) to establish a known baseline. Record the command and result in the task file.
 2. **Frame and align.** Confirm the assigned repo and branch. For non-trivial changes, shape the fewest-parts design per [references/simplest-design.md](references/simplest-design.md). Run Align from `<kit root>/skills/pair-programming/SKILL.md` for any unresolved direction-changing choice (public API, data/state ownership, dependency, failure policy, blast radius, rollout, or irreversible action). Ask the owner to choose `pair` or `auto` mode unless already named; start `auto` mode only on explicit owner words.
 3. **Build.**
-   - **`pair` mode:** hand off to `<kit root>/skills/pair-programming/SKILL.md` (one approved diff at a time, using `tmp/pair/<YYYY-MM-DD>-<slug>.md`).
+   - **`pair` mode:** hand off to `<kit root>/skills/pair-programming/SKILL.md` (one approved diff at a time, keeping all task state and chunk logs in `tmp/pair/<YYYY-MM-DD>-<slug>.md`).
    - **`auto` mode:** build in small checked units per [references/build-rules.md](references/build-rules.md), without stopping after approval up to a push, PR, or irreversible action.
    - Use Red/Green TDD (`<kit root>/skills/tdd/SKILL.md`) whenever a cheap local test fits: failing test first, confirm red, smallest fix, confirm green.
    - When touching API payloads, data models/queries, retries/deadlines, quotas/limits, authorization, or new dependencies/tools, apply `<kit root>/blocks/engineering-standards/SKILL.md`.
@@ -39,6 +44,6 @@ Log asks or delegated to-dos that outlive this turn with `swarm todo add` (`<kit
 
 ## Guards
 
-- Keep no second plan file: `tmp/work/<YYYY-MM-DD>-<slug>.md` is the single durable record across compaction and resume.
+- Keep no second plan file: use `tmp/work/<YYYY-MM-DD>-<slug>.md` in `auto` mode or `tmp/pair/<YYYY-MM-DD>-<slug>.md` in `pair` mode as the single durable record across compaction and resume.
 - A build or lint pass alone does not prove behavior; cite real test/command output per `<kit root>/blocks/prove-it-works/SKILL.md`.
 - Do not write or edit `03-verdict.md` by hand; only `review_check.py verdict` writes verdicts.

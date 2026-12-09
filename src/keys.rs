@@ -13,7 +13,7 @@ pub struct Key {
     pub get_url: &'static str,
 }
 
-/// The names `skills/research/scripts/reach.py` reads with `api_key()`.
+/// The Settings › Keys names that `skills/research/scripts/reach.py` reads with `api_key()`.
 pub const KEYS: [Key; 3] = [
     Key {
         name: "TINYFISH_API_KEY",

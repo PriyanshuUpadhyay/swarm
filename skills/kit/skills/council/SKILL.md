@@ -29,7 +29,7 @@ The first sentence of the reply says which case applies.
 
 Start directly with no plan ceremony: create `$COUNCIL_DIR` below, write the pinned brief, launch the three seats, run Rounds 0–3, write the durable decision log, close the seats, and remove `$COUNCIL_DIR`.
 
-On `council continue <folder>`, read `<folder>/transcript.md` and the latest round files, reuse resolved constraints, and continue from the next unfinished round. This skill is tested by `skills/skill-eval/SKILL.md`, with its cases and results in `evals/`.
+On `council continue <folder>`, read `<folder>/transcript.md` and the latest round files from an active `$COUNCIL_DIR` (before close removes it), reuse resolved constraints, and continue from the next unfinished round. This skill is tested by `skills/skill-eval/SKILL.md`, with its cases and results in `evals/`.
 
 ## Execution backend
 

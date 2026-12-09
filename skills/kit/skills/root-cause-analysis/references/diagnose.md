@@ -20,3 +20,5 @@ Find the cause of a bug or slowdown with one failing command, a minimized case, 
 Initial state: users report that saving a draft sometimes loses the title.
 Action: a script saves 200 drafts against the dev server and counts empty titles: `12 of 200 empty`. Removing the autosave timer keeps it red; removing the second tab turns it green. The cause "two tabs race on the same row" predicts that a version check stops it. A test with two writers fails, the fix adds the check, and the test passes.
 Result: the script prints `0 of 200 empty` on the original case, the commit names the race, and `rg 'DEBUG-' src` prints nothing.
+
+Source: adapted from `mattpocock-skills` (`skills/engineering/diagnosing-bugs/SKILL.md`, MIT).

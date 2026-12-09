@@ -11,7 +11,7 @@ folders up from this skill's folder. `reach` below means
 
 ## Start or continue
 
-Start directly with no plan ceremony. Create a plain run folder at `<repo-root>/tmp/research/<YYYY-MM-DD>-<slug>/` (or `~/.swarm/reports/` when outside a repo, per `<kit root>/references/run-folder.md`) containing `notes.md` with:
+Start directly with no plan ceremony. Create a plain run folder at `<reports>/<YYYY-MM-DD>-<slug>/` (per `<kit root>/references/run-folder.md`, so run state stays shared across CLIs and outlives worktree drops per ADR 0141) containing `notes.md` with:
 
 - `Question:` in one line and `Decision:` in one line;
 - `Known:` answers you already know (baseline only, not findings);

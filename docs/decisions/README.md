@@ -5,7 +5,7 @@ reversals supersede, never edit. Add one row, newest first, with each new record
 
 | #    | Title                                                                | Tier | Status     | Date       | Refs                    |
 |------|----------------------------------------------------------------------|------|------------|------------|-------------------------|
-| 0186 | Retire the kit compiler, presets, and Web Skills page for 1-hop skills | 2 | accepted | 2026-12-09 | ↑0111 ↑0113 ↑0132 ↑0137 →0136 →0172 →0178 →0185 |
+| 0186 | Retire the kit compiler, presets, and Web Skills page for 1-hop skills | 2 | accepted | 2026-12-09 | ↑0111 ↑0113 ↑0132 ↑0133 ↑0137 ↑0175 →0136 →0172 →0178 →0185 |
 | 0185 | `swarm task land` requires a completed `review_check` `APPROVE` | 2 | accepted | 2026-12-09 | ↑0150 ↑0151 →0135 →0145 →0146 →0173 →0183 |
 | 0184 | AGY chats on the PTY host run over ACP | 2 | accepted | 2026-12-09 | ↑0120 ↑0131 ↑0159 →0099 →0140 →0177 →0180 |
 | 0183 | Agents keep owner asks and to-dos in one file per worktree | 2 | accepted | 2026-12-08 | →0124 →0151 →0170 →0173 →0177 |
@@ -55,7 +55,7 @@ reversals supersede, never edit. Add one row, newest first, with each new record
 | 0136 | The plugin ships chosen standalone skills, each tested by skill-eval | 2 | accepted | 2026-11-05 | ↑0132 →0133 |
 | 0135 | Agents edit only in task worktrees, and main is read-only for them | 3 | accepted | 2026-11-03 | ↑0019 →0040 →0042 →0046 →0055 |
 | 0134 | Tests cover the main path and real bugs, not every edge case | 2 | accepted | 2026-11-03 | →0133 |
-| 0133 | A small change takes a short route with one review seat | 2 | accepted | 2026-11-02 | →0132 |
+| 0133 | A small change takes a short route with one review seat | 2 | superseded | 2026-11-02 | ~0186 →0132 |
 | 0132 | The swarm skill is the one workflow skill, and the verbs are its presets | 2 | superseded | 2026-10-31 | ~0186 →0080 →0111 →0113 |
 | 0131 | Each chat runs on a PTY host, and the chat streams the current turn | 3 | accepted | 2026-10-29 | ↑0099 ↑0120 ↑0123 ↑0126 →0084 →0104 →0118 |
 | 0130 | The chat shows a sent message only as the CLI shows it | 2 | accepted | 2026-10-28 | ↑0038 →0021 →0012 |

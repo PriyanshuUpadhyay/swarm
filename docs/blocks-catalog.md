@@ -1,5 +1,7 @@
 # Blocks: the catalog
 
+> Historical — retired by [ADR 0186](decisions/0186-retire-kit-compiler-presets-and-web-skills-page.md).
+
 The split map is in [blocks.md](blocks.md).
 
 Status: ✅ exists, ✂️ cut from a skill next, ⬜ later, 🆕 new, 🔒 stays inside its owner.

@@ -29,7 +29,7 @@ before you add a `Check:`. Type-aware oxlint rules also need `oxlint-tsgolint` o
 
 `~/.review-check/rules/<repo>.md` holds what the team of that repo cares about, from its own past
 reviews. `<repo>` is the folder name above the git common dir. It stays out of this public skill,
-because it names internal code. This preset owns the format and the upkeep of those files. A rule
+because it names internal code. Check mode owns the format and the upkeep of those files. A rule
 that the repo's own docs already state points to that doc and is not copied. Add a rule when a
 review raises the same point on a third PR.
 

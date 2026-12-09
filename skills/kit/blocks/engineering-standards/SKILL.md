@@ -35,7 +35,7 @@ known-bad case before trusting it; a green tool result does not prove a `judgmen
 
 **Refusals.**
 
-- No `APPROVE` or `REQUEST CHANGES` verdict, and no coverage claim. The review check preset owns those.
+- No `APPROVE` or `REQUEST CHANGES` verdict, and no coverage claim. The code-review check mode owns those.
 - No ADR, no decision record.
 - No general security review; the global agent instructions own trust boundaries. Rows A2 and R4 stay, because they are protocol and entitlement rules.
 - This block supplies no implementation workflow, migrations, or installs; the caller owns them.

@@ -29,4 +29,4 @@ More references, each read on its own trigger:
 
 ## Continue
 
-`review continue <run>` goes directly to the mode that owns that run folder (`tmp/review-walk/` is walk, `tmp/review-check/` is check). Walk runs `review_walk.py status <run>` and takes the first ready step, as [references/walk.md](references/walk.md) says. Check runs `review_check.py verdict <run>` again on the same run, as the Asks section of [references/check.md](references/check.md) says. Callers that need a verdict (such as `implement` or `swarm task land`, ADR 0185) run check mode directly from [references/check.md](references/check.md).
+`review continue <run>` goes directly to the mode that owns that run folder (`tmp/review-walk/` is walk, `tmp/review-check/` is check). Walk runs `review_walk.py status <run>` and takes the first ready step, as [references/walk.md](references/walk.md) says. Check runs `review_check.py verdict <run>` again on the same run, as the Asks section of [references/check.md](references/check.md) says. Callers such as `implement` run check mode directly from [references/check.md](references/check.md); `swarm task land` reads its completed `03-verdict.md` (ADR 0185).

@@ -2,7 +2,8 @@
 status: accepted
 date: 2026-12-09
 deciders: [user]
-supersedes: ["0111", "0113", "0132", "0137"]
+supersedes: ["0111", "0113", "0132", "0133", "0137"]
+amends: ["0175"]
 related: ["0136", "0172", "0178", "0185"]
 informed-by:
   - 'owner, 2026-12-09: approved moving `skills/kit/` to 10 self-contained 1-hop skills plus 9 shared blocks, dropping `skills/swarm/`, `presets/`, `blocks.toml`, `step_run.py`, `implement_run.py`, `plan_chart.py`, `start_plan.py`, `preset.py`, `swarm kit`, `/api/kit`, `/api/kit/check`, and the Web UI Skills page'
@@ -13,7 +14,7 @@ informed-by:
 
 ## Context and Problem Statement
 
-The kit grew to 56 blocks, 2 presets (`build`, `explain`), and a Python dynamic-plan compiler
+The kit grew to 57 blocks, 2 presets (`build`, `explain`), and a Python dynamic-plan compiler
 (`preset.py`, `step_run.py`, `implement_run.py`, `plan_chart.py`, `start_plan.py`, `blocks.toml`).
 Chat-log evidence across repositories showed that the compiler added multi-hop indirection and step
 ceremony while the real enforcement lived in action-time Rust guards (`src/guard/`, `src/task/`),
@@ -39,10 +40,13 @@ dynamic plan compiler, no presets, and no Web Skills UI:
   (ADR 0185).
 - **Removed compiler and UI surface:** `skills/swarm/`, `skills/simplest-design/` (folded into
   `implement/references/simplest-design.md`), `skills/socratic-tutor/`, `presets/`, `contracts/`,
-  `references/step_*.py`, `references/block_*.py`, `implement/scripts/`, 47 single-skill or unused
-  blocks, `swarm kit`, `GET /api/kit`, `POST /api/kit/check`, and the Web UI Skills dialog
+  `references/step_*.py`, `references/block_*.py`, `implement/scripts/` (including `size_gate.py`,
+  superseding ADR 0133), `start_plan.py` (amending ADR 0175 so Align playback stays in
+  `pair-programming` prose rather than a plan-compiler script), 48 single-skill or unused blocks,
+  `swarm kit`, `GET /api/kit`, `POST /api/kit/check`, the Web UI Skills dialog
   (`web/src/core/skills*.ts`, `web/src/core/skill-*.ts`, `web/src/react/skills*.tsx`,
-  `web/src/react/skill-graph.tsx`).
+  `web/src/react/skill-graph.tsx`), and its sole-consumer vendored layout
+  `web/src/vendor/pele-layered.ts` (and `web/NOTICE` Pele entry).
 - **Contract checks:** `test_plugin_skills.py` asserts the exact 10 skills and 9 blocks plus
   ADR 0172 description limits; `test_block_refs.py` verifies block paths without `blocks.toml`;
   `test_kit_contract.py` guards Rust/TS hardcoded kit paths, `pi_voice_gate.ts`, and `review_*.py`

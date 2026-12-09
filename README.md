@@ -148,38 +148,34 @@ AGY has no account source yet.
 
 ### Bundled workflow skills
 
-The plugin `swarm` holds twelve skills in `skills/kit/skills/`, the verb presets in
-`skills/kit/presets/`, and the blocks in `skills/kit/blocks/`. `swarm` is the one workflow skill: it
-matches the task to a preset, or plans from the blocks with no preset. A block is never called by
-itself; the `swarm` skill puts blocks into the steps of a run. Claude Code shows a skill as `/swarm:<name>`, pi
-as `/skill:<name>`.
+The plugin `swarm` holds ten self-contained skills in `skills/kit/skills/` and nine shared blocks in
+`skills/kit/blocks/` (ADR 0186). Each user-invocable skill starts directly from its own `SKILL.md`
+with no plan compiler or presets folder. Claude Code shows a skill as `/swarm:<name>`, pi as
+`/skill:<name>`.
 
-| Skill or preset | Use |
+| Skill | Use |
 |---|---|
-| `swarm` (skill) | Plan any task from blocks, starting from a preset; show the flowchart, run it after approval |
-| `research` (skill) | Answer one question in a short report, with recent underrated finds and the origin of each claim; `reach.py` runs each site's routes (ADR 0137) |
-| `council` (skill) | Claude, GPT, and Gemini voices debate in panes and end in one verdict; Claude and GPT seats carry method cards (ADR 0137) |
-| `implement` (skill) | Run one change through frame, design, contracts, impact, build, review, and close, in `pair` mode (one approved diff at a time) or `auto` mode (stops before a push or merge) (ADR 0137) |
-| `pair-programming` (skill) | Write code with you one approved diff of up to about 100 related lines at a time, after a check that the branch is not behind its upstream; the `implement` skill's `pair` mode uses it (ADR 0137) |
-| `simplest-design` (skill) | Propose the design with the fewest parts that meets your needs, with each part traced to a need, existing code reused, and one walked input as proof |
-| `root-cause-analysis` (skill) | Find why a production issue happened from existing data, with one real instance, each claim checked by a quoted query, and what broke named before any fix; private repo sources go in `~/.root-cause-analysis/rules/<repo>.md` |
-| `tdd` (skill) | Fix a bug test-first with one cheap regression test; start it with `/tdd` (ADR 0178) |
-| `socratic-tutor` (skill) | Teach through one question at a time, with a skill map, review, and learner evidence saved in a task file for resume |
-| `code-review` (skill) | Judge a diff with a script verdict, walk a PR into a pending review, or run a cleanup pass; a second seat tries to refute each fix (ADR 0137) |
-| `build` | Pictures, films, and sites drawn by code |
-| `explain` | Explain a subject with one running example |
-| `swarm-orchestrator`, `swarm-voice` (skills) | The parent and child sides of a swarm session |
-| `skill-eval` (skill) | Test whether a skill helps, with a cold name check and blind runs with and without it (ADR 0136) |
+| `implement` | Build, verify, review, and deliver a code change in `pair` mode (one approved diff at a time) or `auto` mode |
+| `pair-programming` | Write code with you one approved diff of up to about 100 related lines at a time, gated by `tmp/pair/*.md` |
+| `code-review` | Judge a diff with a script verdict (`check`), walk a GitHub PR (`walk`), or run a cleanup pass (`cleanup`) |
+| `research` | Answer one question in a short report with checked links and optional wide search seats; `reach.py` runs each site's routes |
+| `council` | Claude, GPT, and Gemini voices debate in panes and end in one verdict; Claude and GPT seats carry method cards |
+| `root-cause-analysis` | Find why a production issue happened from existing data, with quoted queries and a failing reproduction before any fix |
+| `tdd` | Decide when a test is worth adding and fix bugs test-first with one cheap behavioral test (ADR 0178) |
+| `skill-eval` | Test whether a skill helps, with a cold name check and blind runs with and without it (ADR 0136) |
+| `swarm-orchestrator`, `swarm-voice` | Background skills (`user-invocable: false`) for the parent and child sides of a swarm session |
 
-`skills/kit/README.md` lists the removed skill names and what to type now.
+Retired names (ADR 0186): `swarm`, `simplest-design` (folded into `implement/references/simplest-design.md`),
+`socratic-tutor`, and presets `build` and `explain` are removed. Call `/swarm:implement`,
+`/swarm:code-review`, `/swarm:research`, `/swarm:council`, `/swarm:pair-programming`,
+`/swarm:root-cause-analysis`, or `/swarm:tdd` directly.
 
-The proof, code extraction, and checked-unit rules live in `skills/kit/blocks/prove-it-works/SKILL.md`,
-`skills/kit/blocks/when-to-extract/SKILL.md`, and `skills/kit/blocks/checked-units/SKILL.md`.
+Shared cross-skill rules live in `skills/kit/blocks/` (`engineering-standards`, `prove-it-works`,
+`run-workers`, `subagent-brief`, `task-file`, `todo-list`, `voice-pr`, `voice-reply`, `voice-review`).
 The web composer's `/` menu omits the swarm pane skills. They stay available to the model.
 
 The roles these skills ask for (`council.gpt`, `search.web`, `review.deep`, and others) are the
-profile names in `default-profiles.json`. Some workflows also need the dotfiles references,
-scripts, or private expert packs that `skills/kit/README.md` describes.
+profile names in `default-profiles.json`. See `skills/kit/README.md` for install commands and runtime notes.
 
 ## Use it
 

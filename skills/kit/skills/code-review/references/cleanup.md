@@ -12,7 +12,7 @@ diff, so the review budget goes to design instead of style churn.
 **Activation.** The six-step pass runs only when the user explicitly asked for a cleanup,
 readability, simplification, dead-code, or review-comment pass over work already written, or when a
 substantial branch or pull-request diff has reached its delivery gate. A routine diff does not
-activate this pass, and an `implement` build in `pair` mode does not, because its per-chunk `approve` is the gate. This preset
+activate this pass, and an `implement` build in `pair` mode does not, because its per-chunk `approve` is the gate. This mode
 owns that decision — no other instruction file states it — and six
 emitted steps over a two-file edit cost more than they return. When the pass is not activated, do
 not emit its steps and do not announce that it was skipped.

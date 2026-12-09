@@ -44,7 +44,7 @@ def test_each_skill_name_is_its_folder_name():
 
 def test_each_description_is_short_and_says_when():
     # Owner rule 2026-11-26: at most 160 characters, with "Use when" starting in the first 120, for every
-    # skill, preset, and block. Codex shortens long descriptions from the end, so the trigger goes early.
+    # skill and block. Codex shortens long descriptions from the end, so the trigger goes early.
     bad = []
     for path in sorted((KIT / "skills").glob("*/SKILL.md")) + sorted((KIT / "blocks").glob("*/SKILL.md")):
         frontmatter = path.read_text(encoding="utf-8").split("---", 2)[1]
