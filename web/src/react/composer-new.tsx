@@ -12,12 +12,11 @@ import { type Profile } from "../core/settings-types";
 import { DEFAULT_ROLE, defaultRun, type ComposerRun } from "../core/new-chat";
 import { defaultPlace, placeLabel, placeReady, defaultTarget, targets, type Place, type Target } from "../core/new-chat-places";
 import { Button } from "../components/ui/button";
-import { Kbd } from "../components/ui/kbd";
 import { hasPendingImage } from "../core/images";
 import { pick, toSend, type MenuRow } from "../core/slash";
 import type { Draft } from "../core/images";
 import { DROP_RING, dropFiles } from "./composer-image";
-import { Chip, ProjectMenu, RunMenu } from "./composer-new-parts";
+import { Chip, ComposerKeyHints, ProjectList, ProjectMenu, RunMenu } from "./composer-new-parts";
 import { CliMark } from "./cli-mark";
 import { PreviewCard, usePreview } from "./composer-new-preview";
 import { PromptBox, PromptImages } from "./prompt-box";
@@ -29,16 +28,16 @@ import { useSlashMenu } from "./slash-menu-state";
 
 /** A read of NewChat that also renders again when navSeq moves, because shown() and composing() read it. */
 export function useNewChat<T>(app: App, read: () => T): T {
-  useSyncExternalStore(app.subscribe, () => app.navSeq);
-  return useSyncExternalStore(app.newChat.subscribe, read);
+  useSyncExternalStore(app.subscribe, () => app.navSeq, () => app.navSeq);
+  return useSyncExternalStore(app.newChat.subscribe, read, read);
 }
 
 /** The start page: the composer on the open workspace's project, or on the one ⌘N picked. */
 export function ComposerPage({ app }: { app: App }) {
   const composer = useNewChat(app, () => app.newChat.composing());
   const unsent = useNewChat(app, () => app.newChat.state.unsent);
-  const tree = useSyncExternalStore(app.subscribe, () => app.state.tree);
-  const workspace = useSyncExternalStore(app.subscribe, () => app.state.workspace);
+  const tree = useSyncExternalStore(app.subscribe, () => app.state.tree, () => app.state.tree);
+  const workspace = useSyncExternalStore(app.subscribe, () => app.state.workspace, () => app.state.workspace);
   const list = targets(tree, composer?.cwd ?? workspace);
   const target = (composer && list.find((t) => t.cwd === composer.cwd)) || defaultTarget(list, tree, workspace);
   if (!target) return null;
@@ -48,7 +47,7 @@ export function ComposerPage({ app }: { app: App }) {
 /** The overlay over an open chat, while ⌘N or a "+" has it open. */
 export function ComposerOverlay({ app }: { app: App }) {
   const composer = useNewChat(app, () => app.newChat.composing());
-  const tree = useSyncExternalStore(app.subscribe, () => app.state.tree);
+  const tree = useSyncExternalStore(app.subscribe, () => app.state.tree, () => app.state.tree);
   if (!composer) return null;
   const target = targets(tree, composer.cwd).find((t) => t.cwd === composer.cwd) ?? null;
   if (!target) return null;
@@ -60,7 +59,7 @@ export function ComposerOverlay({ app }: { app: App }) {
 function Overlay({ app, target, place, text, run }: { app: App; target: Target; place: Place; text: string; run: ComposerRun | null }) {
   const root = useRef<HTMLDivElement>(null);
   // Read in the first render, before the composer's own effect moves the focus into it.
-  const [before] = useState(() => (document.activeElement instanceof HTMLElement ? document.activeElement : null));
+  const [before] = useState(() => (typeof document !== "undefined" && document.activeElement instanceof HTMLElement ? document.activeElement : null));
   useEffect(() => () => before?.focus(), [before]);
 
   const trap = (e: KeyboardEvent) => {
@@ -82,7 +81,7 @@ function Overlay({ app, target, place, text, run }: { app: App; target: Target; 
   };
 
   return (
-    <div ref={root} role="dialog" data-state="open" aria-modal="true" aria-label="New chat" className="absolute inset-0 z-40 grid place-items-start justify-center bg-background/70 pt-[12vh] backdrop-blur-[2px]" data-testid="composer-overlay" onMouseDown={backdrop} onKeyDown={trap}>
+    <div ref={root} role="dialog" data-state="open" aria-modal="true" aria-label="New chat" className="absolute inset-0 z-40 flex items-start justify-center overflow-y-auto bg-background/70 pt-[12vh] pb-8 backdrop-blur-[2px]" data-testid="composer-overlay" onMouseDown={backdrop} onKeyDown={trap}>
       <NewChatComposer app={app} initial={target} place={place} text={text} run={run} focus overlay />
     </div>
   );
@@ -91,7 +90,8 @@ function Overlay({ app, target, place, text, run }: { app: App; target: Target; 
 type Menu = "project" | "place" | "run" | null;
 
 function NewChatComposer({ app, initial, place: firstPlace, text: firstText, run: firstRun, focus, overlay = false }: { app: App; initial: Target; place: Place; text: string; run: ComposerRun | null; focus: boolean; overlay?: boolean }) {
-  const tree = useSyncExternalStore(app.subscribe, () => app.state.tree);
+  const tree = useSyncExternalStore(app.subscribe, () => app.state.tree, () => app.state.tree);
+  const sendKey = sendKeyOf(tree?.prefs);
   const [cwd, setCwd] = useState(initial.cwd);
   const list = targets(tree, cwd);
   const target = list.find((t) => t.cwd === cwd) ?? initial;
@@ -249,7 +249,7 @@ function NewChatComposer({ app, initial, place: firstPlace, text: firstText, run
     } else if (slash.row && e.key === "Enter" && plain) {
       insert(slash.row);
       done = true;
-    } else if (e.key === "Enter" && plain && sendKeyOf(app.state.tree?.prefs) === "return") {
+    } else if (e.key === "Enter" && plain && sendKey === "return") {
       // In Return mode a bare Return starts the chat; ⇧Return adds a line, and ⌘Return starts it from anywhere.
       void send();
       done = true;
@@ -283,15 +283,15 @@ function NewChatComposer({ app, initial, place: firstPlace, text: firstText, run
   const runText = shown ? [cliName(shown.provider), shown.model ?? "Default model", shown.effort && levelWord(shown.effort)].filter(Boolean).join(" · ") : typeof profiles === "string" ? `Profiles unavailable: ${profiles}` : "Reading profiles…";
 
   return (
-    <div className={`grid w-full min-w-0 gap-3 ${overlay ? "max-w-[min(680px,calc(100vw-32px))]" : "max-w-[min(680px,calc(100%-32px))]"}`} data-testid="new-chat-composer" data-cwd={target.cwd} data-overlay={overlay || undefined} onKeyDown={onKeyDown}>
+    <div className="grid w-[min(680px,calc(100%-32px))] min-w-0 shrink-0 gap-3" data-testid="new-chat-composer" data-cwd={target.cwd} data-overlay={overlay || undefined} onKeyDown={onKeyDown}>
       <h1 className="text-center font-display text-display font-normal">What should we work on?</h1>
       <div className="grid min-w-0 gap-3">
-        <div className={`grid gap-2 rounded-2xl border border-border bg-surface p-3 has-[textarea:focus-visible]:ring-2 has-[textarea:focus-visible]:ring-ring ${DROP_RING}`} {...dropFiles(app, imageDraft)}>
+        <div className={`grid min-w-0 gap-2 rounded-2xl border border-border bg-surface p-3 has-[textarea:focus-visible]:ring-2 has-[textarea:focus-visible]:ring-ring ${DROP_RING}`} {...dropFiles(app, imageDraft)}>
           <PromptImages app={app} text={text} change={prompt.change} />
-          <div className="relative grid">
+          <div className="relative grid min-w-0">
             <PromptBox app={app} draft={imageDraft} slash={slash}
               ref={box}
-              rows={overlay ? 4 : 5}
+              rows={4}
               data-testid="new-chat-prompt"
               aria-label="First prompt"
               placeholder="Describe the task…"
@@ -306,7 +306,7 @@ function NewChatComposer({ app, initial, place: firstPlace, text: firstText, run
             {/* Under the box, because the overlay sits near the window's top. */}
             {slash.open && slash.menu && <SlashMenu id={slash.listId} menu={slash.menu} rows={slash.rows} current={slash.current} list={slash.shownList} below select={slash.setSelected} choose={insert} />}
           </div>
-          <div className="relative">
+          <div className="relative min-w-0">
           <div className="flex items-center gap-1.5 text-sm">
             <Chip testid="chip-project" on={menu === "project"} title="Project (⌘↑ ⌘↓ change it, ⌘P lists)" onClick={() => setMenu((m) => (m === "project" ? null : "project"))}>
               {target.title}
@@ -359,10 +359,15 @@ function NewChatComposer({ app, initial, place: firstPlace, text: firstText, run
           )}
           </div>
         </div>
-        <p data-testid="new-chat-keys" className="px-3 text-xs text-muted-foreground">
-          <Kbd>⌘↵</Kbd> start · <Kbd>↵</Kbd> new line · <Kbd>⌘↑↓</Kbd> project{overlay ? <> · <Kbd>Esc</Kbd> close</> : null}
-        </p>
-        <PreviewCard target={target} place={place} worktree={worktree} preview={preview} />
+        <ComposerKeyHints sendKey={sendKey} overlay={overlay} />
+        {list.length > 1 ? (
+          <div className="grid min-w-0 gap-3 sm:grid-cols-[220px_minmax(0,1fr)]">
+            <ProjectList list={list} current={target.cwd} pick={pickTarget} />
+            <PreviewCard target={target} place={place} worktree={worktree} preview={preview} />
+          </div>
+        ) : (
+          <PreviewCard target={target} place={place} worktree={worktree} preview={preview} />
+        )}
       </div>
     </div>
   );
