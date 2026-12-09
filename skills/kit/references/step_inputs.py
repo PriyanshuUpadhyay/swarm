@@ -3,7 +3,12 @@ and whether a step is ready or stale. step_run.py imports each name, so `step_ru
 
 import hashlib
 import re
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/code-review/scripts"))
+import review_io  # noqa: E402
+from review_io import needs, status_of, waiting  # noqa: E402,F401
 
 
 def need_files(need, names):
@@ -53,11 +58,6 @@ def check_needs(rows):
     return uses
 
 
-def needs(folder, step):
-    line = (Path(folder) / f"{step}.md").read_text(encoding="utf-8").splitlines()[1]
-    return [n.strip().split("@")[0] for n in line.removeprefix("Uses:").split(",") if n.strip()]
-
-
 def revision(folder, step):
     """A hash of the step file below its status line. A name with no step file, which a hand-written Uses line can
     hold, has the revision "", so a step that took it reads as stale."""
@@ -65,10 +65,6 @@ def revision(folder, step):
         return ""
     rest = (Path(folder) / f"{step}.md").read_text(encoding="utf-8").split("\n", 1)[1]
     return hashlib.sha1(rest.encode()).hexdigest()[:12]
-
-
-def status_of(folder, step):
-    return (Path(folder) / f"{step}.md").read_text(encoding="utf-8").splitlines()[0].removeprefix("Status: ")
 
 
 def steps(folder):
@@ -81,33 +77,14 @@ def ready(folder, step, need=None, rev=revision):
     return not waiting(folder, need) and not stale_before(folder, need, rev)
 
 
-def waiting(folder, need):
-    """The needed steps that are not done or skipped yet."""
-    return [n for n in need if status_of(folder, n).split()[0] not in ("done", "skipped")]
-
-
 def stale(folder, step, rev=revision):
     """The needed steps whose revision changed after this step took them."""
-    line = (Path(folder) / f"{step}.md").read_text(encoding="utf-8").splitlines()[1]
-    used = dict(u.strip().split("@", 1) for u in line.removeprefix("Uses:").split(",") if "@" in u)
-    return [n for n, r in used.items() if rev(folder, n) != r]
+    return review_io.stale(folder, step, rev)
 
 
 def stale_before(folder, need, rev=revision):
-    """(step, its changed inputs) for each done step on the chain before a step, its needed steps first and then
-    the steps they need, whose own input changed after it was taken. Its result is old, so a step that uses it,
-    even two links on, would build on an old result. A step that is not done ends the walk on its branch, and
-    so does a name with no step file, which a hand-written Uses line can hold."""
-    found, seen, queue = [], set(), list(need)
-    while queue:
-        step = queue.pop(0)
-        if step in seen or not (Path(folder) / f"{step}.md").exists() or status_of(folder, step).split()[0] != "done":
-            continue
-        seen.add(step)
-        if old := stale(folder, step, rev):
-            found.append((step, old))
-        queue += needs(folder, step)
-    return found
+    """(step, its changed inputs) for each done step on the chain before a step whose own input changed."""
+    return review_io.stale_before(folder, need, rev)
 
 
 def stale_note(folder, chain, rev=revision):

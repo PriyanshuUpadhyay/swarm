@@ -3,6 +3,11 @@
 
 use super::*;
 
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::time::SystemTime;
+
+const SHORT_HASH: usize = 12;
+
 #[derive(serde::Serialize, serde::Deserialize)]
 struct LandingRequest {
     #[serde(flatten)]
@@ -11,6 +16,56 @@ struct LandingRequest {
     pr: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     skip_review: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct ReviewTarget {
+    #[serde(default)]
+    base: String,
+    #[serde(default)]
+    head: String,
+    #[serde(default)]
+    patch: bool,
+}
+
+fn short_hash(value: &str) -> String {
+    value.chars().take(SHORT_HASH).collect()
+}
+
+fn with_skip_note(mut output: String, skip_review: &Option<String>) -> String {
+    if let Some(reason) = skip_review {
+        output.push_str(&format!("\nSkipped review: {reason}"));
+    }
+    output
+}
+
+fn run_mtime(run: &Path) -> SystemTime {
+    [run.join("03-verdict.md"), run.join("target.json")]
+        .into_iter()
+        .filter_map(|file| std::fs::metadata(file).ok()?.modified().ok())
+        .max()
+        .unwrap_or(SystemTime::UNIX_EPOCH)
+}
+
+fn stale_verdict_input(run: &Path, uses_line: &str, verdict_mtime: SystemTime) -> Option<String> {
+    let rest = uses_line.strip_prefix("Uses:")?;
+    for token in rest.split(',') {
+        let Some((name, _stamp)) = token.trim().split_once('@') else {
+            continue;
+        };
+        if name.is_empty() || name.contains('/') || name.contains("..") {
+            continue;
+        }
+        let ext = if name == "build" { "json" } else { "md" };
+        let file = run.join(format!("{name}.{ext}"));
+        let Ok(modified) = std::fs::metadata(&file).and_then(|meta| meta.modified()) else {
+            return Some(format!("{name}.{ext}"));
+        };
+        if modified > verdict_mtime {
+            return Some(format!("{name}.{ext}"));
+        }
+    }
+    None
 }
 
 /// `swarm task land`, agent side: check the task and leave a request for the server. It returns
@@ -48,11 +103,16 @@ fn normalize_skip_review(skip_review: Option<&str>) -> Result<Option<String>, St
     }
 }
 
-/// Refuse landing unless `tmp/review-check/` holds a completed, non-patch `APPROVE` verdict
-/// whose `target.json` matches current `HEAD` and covers the full `default_branch..HEAD` range.
+/// Refuse landing unless `tmp/review-check/` holds completed, non-patch `APPROVE` verdict(s)
+/// whose newest run per `(base, head)` range reaches current `HEAD` from `default_branch` (either
+/// directly or as an approved incremental chain matching `check.md`).
+///
+/// Trust model: like `swarm task drop --force` (ADR 0173), this guards against unreviewed or stale
+/// landings by agents; `tmp/review-check/` and `landings/` remain writable by the agent process.
 fn verify_review_approved(path: &Path, default_branch: &str) -> Result<(), String> {
     let head =
         git(path, &["rev-parse", "HEAD"]).ok_or("cannot read HEAD commit for review gate")?;
+
     let mut valid_bases: Vec<String> = Vec::new();
     let origin_default = format!("origin/{default_branch}");
     for candidate in [
@@ -75,94 +135,173 @@ fn verify_review_approved(path: &Path, default_branch: &str) -> Result<(), Strin
     }
 
     let checks_dir = path.join("tmp/review-check");
-    let mut runs: Vec<PathBuf> = std::fs::read_dir(&checks_dir)
+    let mut runs: Vec<(SystemTime, String, PathBuf)> = std::fs::read_dir(&checks_dir)
         .ok()
         .into_iter()
         .flatten()
         .filter_map(|entry| Some(entry.ok()?.path()))
         .filter(|dir| dir.is_dir())
+        .map(|dir| {
+            let name = dir
+                .file_name()
+                .map(|value| value.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            (run_mtime(&dir), name, dir)
+        })
         .collect();
-    runs.sort();
-    runs.reverse();
+    runs.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
 
+    let mut seen_ranges: HashSet<(String, String)> = HashSet::new();
+    let mut approved_edges: HashMap<String, Vec<String>> = HashMap::new();
+    let mut head_note: Option<String> = None;
     let mut latest_note: Option<String> = None;
-    for run in runs {
+
+    for (_, run_name, run) in runs {
         let target_path = run.join("target.json");
         let verdict_path = run.join("03-verdict.md");
         if !target_path.is_file() && !verdict_path.is_file() {
             continue;
         }
-        let run_name = run
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let target: serde_json::Value = match std::fs::read_to_string(&target_path)
+
+        let target: ReviewTarget = match std::fs::read_to_string(&target_path)
             .ok()
-            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .and_then(|text| serde_json::from_str(&text).ok())
         {
-            Some(value) if value.is_object() => value,
-            _ => {
+            Some(parsed) => parsed,
+            None => {
                 latest_note.get_or_insert_with(|| format!("{run_name} has no valid target.json"));
                 continue;
             }
         };
-        if target.get("patch").and_then(|v| v.as_bool()) == Some(true) {
-            latest_note.get_or_insert_with(|| format!("{run_name} is a --patch partial review"));
+
+        let is_head = target.head == head;
+        let record_note =
+            |msg: String, head_note: &mut Option<String>, latest: &mut Option<String>| {
+                if is_head {
+                    head_note.get_or_insert_with(|| msg.clone());
+                }
+                latest.get_or_insert(msg);
+            };
+
+        if target.patch {
+            record_note(
+                format!("{run_name} is a --patch partial review"),
+                &mut head_note,
+                &mut latest_note,
+            );
             continue;
         }
-        let target_head = target
-            .get("head")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default();
-        if target_head != head {
-            let covered = &target_head[..target_head.len().min(12)];
+
+        if target.head.is_empty() || target.base.is_empty() {
+            record_note(
+                format!("{run_name} has incomplete base/head in target.json"),
+                &mut head_note,
+                &mut latest_note,
+            );
+            continue;
+        }
+
+        let range_key = (target.base.clone(), target.head.clone());
+        if !seen_ranges.insert(range_key) {
+            // A newer run for this exact (base, head) already decided its status.
+            continue;
+        }
+
+        let Ok(verdict_text) = std::fs::read_to_string(&verdict_path) else {
+            record_note(
+                format!("{run_name} has no 03-verdict.md"),
+                &mut head_note,
+                &mut latest_note,
+            );
+            continue;
+        };
+
+        let verdict_mtime = std::fs::metadata(&verdict_path)
+            .and_then(|meta| meta.modified())
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        let mut lines = verdict_text.lines();
+        let status_line = lines.next().unwrap_or_default();
+        let uses_line = lines.next().unwrap_or_default();
+        let verdict_line = lines.next().unwrap_or_default();
+
+        if !status_line.starts_with("Status: done ") {
+            record_note(
+                format!("{run_name} status is `{status_line}`"),
+                &mut head_note,
+                &mut latest_note,
+            );
+            continue;
+        }
+
+        if let Some(changed) = stale_verdict_input(&run, uses_line, verdict_mtime) {
+            record_note(
+                format!("{run_name} verdict is stale ({changed} changed after verdict)"),
+                &mut head_note,
+                &mut latest_note,
+            );
+            continue;
+        }
+
+        if verdict_line != "Verdict: APPROVE" && !verdict_line.starts_with("Verdict: APPROVE ") {
+            record_note(
+                format!("{run_name} says `{verdict_line}`"),
+                &mut head_note,
+                &mut latest_note,
+            );
+            continue;
+        }
+
+        if !is_head {
+            let covered = short_hash(&target.head);
             latest_note.get_or_insert_with(|| {
                 format!(
                     "{run_name} covers {}, not HEAD {}",
                     if covered.is_empty() {
-                        "no head"
+                        "no head".to_owned()
                     } else {
                         covered
                     },
-                    &head[..head.len().min(12)]
+                    short_hash(&head)
                 )
             });
-            continue;
         }
-        let target_base = target
-            .get("base")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default();
-        if !valid_bases.iter().any(|base| base == target_base) {
-            latest_note.get_or_insert_with(|| {
-                format!("{run_name} does not cover the full {default_branch}..HEAD range")
-            });
-            continue;
-        }
-        let Ok(verdict_text) = std::fs::read_to_string(&verdict_path) else {
-            latest_note.get_or_insert_with(|| format!("{run_name} has no 03-verdict.md"));
-            continue;
-        };
-        let mut lines = verdict_text.lines();
-        let status_line = lines.next().unwrap_or_default();
-        let _uses_line = lines.next();
-        let verdict_line = lines.next().unwrap_or_default();
-        if !status_line.starts_with("Status: done ") {
-            latest_note.get_or_insert_with(|| format!("{run_name} status is `{status_line}`"));
-            continue;
-        }
-        if verdict_line != "Verdict: APPROVE" && !verdict_line.starts_with("Verdict: APPROVE ") {
-            latest_note.get_or_insert_with(|| format!("{run_name} says `{verdict_line}`"));
-            continue;
-        }
-        return Ok(());
+
+        approved_edges
+            .entry(target.base)
+            .or_default()
+            .push(target.head);
     }
 
-    let detail =
-        latest_note.unwrap_or_else(|| "no review run found under tmp/review-check/".to_owned());
+    let mut visited: HashSet<String> = valid_bases.iter().cloned().collect();
+    let mut queue: VecDeque<String> = valid_bases.into_iter().collect();
+    while let Some(commit) = queue.pop_front() {
+        if let Some(next_commits) = approved_edges.get(&commit) {
+            for next in next_commits {
+                if next == &head {
+                    return Ok(());
+                }
+                if visited.insert(next.clone()) {
+                    queue.push_back(next.clone());
+                }
+            }
+        }
+    }
+
+    let head_covered_only_partially = approved_edges
+        .values()
+        .any(|heads| heads.iter().any(|h| h == &head));
+    let detail = head_note
+        .or_else(|| {
+            head_covered_only_partially.then(|| {
+                format!("review does not cover the full {default_branch}..HEAD range from base")
+            })
+        })
+        .or(latest_note)
+        .unwrap_or_else(|| "no review run found under tmp/review-check/".to_owned());
+
     Err(format!(
         "landing needs a completed full-range review_check `APPROVE` on HEAD {} ({detail}); run review_check on {default_branch}..HEAD, or ask the owner to pass `--skip-review \"<reason>\"`",
-        &head[..head.len().min(12)]
+        short_hash(&head)
     ))
 }
 
@@ -178,11 +317,13 @@ fn request(
     let (_, task) = find_task(root, cwd, name)?;
     let name = request_key(&task.repo, &task.branch, pr);
     let request = dir.join(format!("{name}.json"));
+
     // A land run again after its wait ran out keeps waiting on the first request, before the
     // checks below, which a landing in progress can change.
     if dir.join(format!("{name}.taking")).exists() {
         return Ok((request, task.branch));
     }
+
     let path = Path::new(&task.path);
     if !git(path, &["status", "--porcelain"])
         .ok_or("git status failed")?
@@ -190,6 +331,7 @@ fn request(
     {
         return Err("commit your changes first; land takes only commits".into());
     }
+
     let ahead = git(
         path,
         &["rev-list", "--count", &format!("{}..HEAD", task.default)],
@@ -206,9 +348,11 @@ fn request(
             task.branch, task.default
         ));
     }
+
     if skip_review.is_none() {
         verify_review_approved(path, &task.default)?;
     }
+
     // The record is still here, so an answer left here is from an earlier task of this name, or a
     // failed landing that this run tries again.
     let _ = std::fs::remove_file(request.with_extension("result.json"));
@@ -311,10 +455,12 @@ fn takings(dir: &Path) -> Vec<PathBuf> {
 fn land(root: &Path, wt: &Path, request: &Path) -> Result<(String, String), String> {
     let text = std::fs::read_to_string(request).map_err(|error| error.to_string())?;
     let asked: LandingRequest = serde_json::from_str(&text).map_err(|error| error.to_string())?;
+
     // Only a chat worktree that swarm recorded lands, and only from its own folder.
     let task = read_record(root, &asked.task.repo, &asked.task.branch)
         .filter(|task| task.path == asked.task.path && task.branch.starts_with(PREFIX))
         .ok_or("no task record matches this request")?;
+
     // The record is a file an agent can write, so the hub, the target branch, and the task's
     // branch come from git, not from it.
     let path = Path::new(&task.path);
@@ -324,30 +470,35 @@ fn land(root: &Path, wt: &Path, request: &Path) -> Result<(String, String), Stri
     if git(path, &["symbolic-ref", "-q", "--short", "HEAD"]).as_deref() != Some(&task.branch) {
         return Err(format!("the task folder is not on {}", task.branch));
     }
+
     let skip_review = normalize_skip_review(asked.skip_review.as_deref())?;
     if skip_review.is_none() {
         verify_review_approved(path, &hub.default)?;
     }
+
     let base = fresh_origin_base(&hub.common, &hub.default)?;
     // The server writes the ref hook too, because a sandboxed agent cannot write the hub's hooks.
     let _ = install_hook(&hub);
+
     if let Some(base) = base {
-        let mut output = if asked.pr {
+        let output = if asked.pr {
             origin::pull_request(&task, &hub, &base, skip_review.as_deref())?
         } else {
             origin::land(&task, &hub, wt, &base)?
         };
-        if let Some(reason) = &skip_review {
-            output.push_str(&format!("\nSkipped review: {reason}"));
-        }
-        return Ok((output, next(&task.branch, asked.pr)));
+        return Ok((
+            with_skip_note(output, &skip_review),
+            next(&task.branch, asked.pr),
+        ));
     }
+
     if asked.pr {
         return Err(
             "this hub has no origin; use `swarm task land --merge` for a local landing".into(),
         );
     }
-    let mut output = run(
+
+    let output = run(
         wt,
         path,
         &[
@@ -361,10 +512,10 @@ fn land(root: &Path, wt: &Path, request: &Path) -> Result<(String, String), Stri
         ],
         true,
     )?;
-    if let Some(reason) = &skip_review {
-        output.push_str(&format!("\nSkipped review: {reason}"));
-    }
-    Ok((output, next(&task.branch, false)))
+    Ok((
+        with_skip_note(output, &skip_review),
+        next(&task.branch, false),
+    ))
 }
 
 fn next(branch: &str, pr: bool) -> String {

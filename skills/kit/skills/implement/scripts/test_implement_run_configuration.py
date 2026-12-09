@@ -26,7 +26,7 @@ def test_start_kit_without_blocks(tmp):
     for part in ("skills/implement/scripts/implement_run.py", "skills/implement/scripts/implement_context.py",
                  "skills/implement/SKILL.md", "references/step_run.py", "references/step_checks.py",
                  "references/step_scope.py", "references/step_brief.py", "references/step_inputs.py", "references/step_links.py",
-                 "references/block_ledger.py", "references/block_resolver.py"):
+                 "references/block_ledger.py", "references/block_resolver.py", "skills/code-review/scripts/review_io.py"):
         (kit / part).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(SCRIPT.parents[3] / part, kit / part)
     _, before, _, _ = blocks_start(tmp, "no-block-a", "", None)

@@ -116,6 +116,7 @@ pub(super) fn pull_request(
     let warning = sync_default(hub, base).err();
     let path = Path::new(&task.path);
     remote_git(path, &["push", "--set-upstream", "origin", &task.branch])?;
+
     let gh = |args: &[&str]| -> Result<String, String> {
         let output = Command::new("gh")
             .current_dir(path)
@@ -129,6 +130,7 @@ pub(super) fn pull_request(
         }
         Ok(String::from_utf8_lossy(&output.stdout).trim().into())
     };
+
     // A retry after a lost answer reuses the open PR instead of creating another one.
     let existing = gh(&[
         "pr",
@@ -144,8 +146,20 @@ pub(super) fn pull_request(
         "--jq",
         ".[0].url // empty",
     ]);
+
     let url = match existing {
-        Ok(url) if !url.is_empty() => url,
+        Ok(url) if !url.is_empty() => {
+            if let Some(reason) = skip_review {
+                let _ = gh(&[
+                    "pr",
+                    "comment",
+                    &url,
+                    "--body",
+                    &format!("Skipped review: {reason}"),
+                ]);
+            }
+            url
+        }
         _ => {
             let title = git(
                 path,
@@ -153,6 +167,7 @@ pub(super) fn pull_request(
             )
             .and_then(|log| log.lines().next().map(str::to_owned))
             .unwrap_or_else(|| task.branch.clone());
+
             let mut body = format!(
                 "Task: {}\n\nCreated by `swarm task land`. The task worktree stays after the PR merges, until the owner approves its cleanup.",
                 task.branch
@@ -160,6 +175,7 @@ pub(super) fn pull_request(
             if let Some(reason) = skip_review {
                 body.push_str(&format!("\n\nSkipped review: {reason}"));
             }
+
             gh(&[
                 "pr",
                 "create",
@@ -174,6 +190,7 @@ pub(super) fn pull_request(
             ])?
         }
     };
+
     Ok(match warning {
         Some(warning) => format!("{url}\nwarning: {warning}"),
         None => url,
