@@ -528,7 +528,7 @@
       "count": 4
     },
     "@typescript-eslint/require-await": {
-      "count": 22
+      "count": 18
     },
     "max-lines-per-function": {
       "count": 1
@@ -1256,11 +1256,6 @@
     }
   },
   "src/react/slash-menu-state.ts": {
-    "@typescript-eslint/no-unnecessary-condition": {
-      "count": 2
-    }
-  },
-  "src/react/starting-view.tsx": {
     "@typescript-eslint/no-unnecessary-condition": {
       "count": 2
     }

@@ -36,7 +36,7 @@ export type Starting = {
   setup: SetupRun | null;
   error: string | null;
   queued: string[];
-  /** Text in the start view's box that the owner has not queued yet; it goes too. */
+  /** Text in the starting chat's composer that was not queued; it stays in the composer when the chat opens. */
   draft: string;
 };
 
@@ -288,6 +288,13 @@ export class NewChat {
     if (start?.draft.trim()) this.setStart(id, { queued: [...start.queued, start.draft.trim()], draft: "" });
   }
 
+  /** Moves queued messages back into an empty draft for editing, matching the live composer's Up key. */
+  pullQueued(id: string) {
+    const start = Object.hasOwn(this.state.starts, id) ? this.state.starts[id] : undefined;
+    if (!start || !start.queued.length || start.draft) return;
+    this.setStart(id, { queued: [], draft: start.queued.join("\n\n") });
+  }
+
   setDraft(id: string, draft: string) {
     this.setStart(id, { draft });
   }
@@ -368,8 +375,23 @@ export class NewChat {
     });
   }
 
-  /** The chat runs: open it where the owner still looks at its start, then send the queued text
-   *  and the box's draft. Text that did not send goes in the chat's text box, so none is lost. */
+  /** Sends queued messages one by one; on failure, puts the unsent messages ahead of any draft. */
+  private async sendQueued(session: string, queued: string[], fallbackDraft: string) {
+    for (const [i, text] of queued.entries()) {
+      try {
+        await this.app.api.action("/api/chat/send", { session, agent: "chair", text });
+      } catch (err) {
+        const live = this.app.composing.draft(session) || fallbackDraft;
+        const kept = [...queued.slice(i), live].filter(Boolean).join("\n\n");
+        this.app.composing.replaceDraft(session, kept);
+        this.app.notice(`Your next message did not send: ${message(err)}. It is in the chat's text box.`, true);
+        return;
+      }
+    }
+  }
+
+  /** The chat runs: open it where the owner still looks at its start, keep any unsubmitted draft
+   *  in the chat's composer, and send queued messages. Text that did not send goes in the box. */
   private async opened(start: Starting, session: string, sendError?: string) {
     // The chat runs, but its first prompt or the issue's text did not go: nothing goes before it,
     // and the chat's text box keeps the rest.
@@ -377,27 +399,25 @@ export class NewChat {
     // The start's view stays while the tree lists the chat, so the page behind does not show.
     await this.app.actions.openNew(session, () => this.shown()?.id === start.id).catch((err) => this.app.notice(message(err), true));
     await this.uploaded(start.id);
-    const now = this.state.starts[start.id] ?? start;
-    const texts = [...now.queued, now.draft.trim()].filter(Boolean);
+    const now = Object.hasOwn(this.state.starts, start.id) ? this.state.starts[start.id] : start;
+    const { queued, draft } = now;
     this.dismiss(start.id);
     this.opening.delete(start.id);
 
     if (sendError || failed) {
-      const kept = [start.prompt, ...texts].filter(Boolean).join("\n\n");
-      if (kept) this.app.composing.setDraft(session, kept);
+      const kept = [start.prompt, ...queued, draft.trim()].filter(Boolean).join("\n\n");
+      if (kept) this.app.composing.replaceDraft(session, kept);
       const what = start.prompt ? "Your first prompt" : "The issue's text";
       const where = kept ? " Your text is in the chat's text box." : "";
       return this.app.notice(`${what} did not send: ${sendError ?? failed?.error ?? "the send failed"}.${where}`, true);
     }
 
-    for (const [i, text] of texts.entries()) {
-      try {
-        await this.app.api.action("/api/chat/send", { session, agent: "chair", text });
-      } catch (err) {
-        this.app.composing.setDraft(session, texts.slice(i).join("\n\n"));
-        this.app.notice(`Your next message did not send: ${message(err)}. It is in the chat's text box.`, true);
-        return;
-      }
+    if (draft) {
+      const live = this.app.composing.draft(session);
+      const carried = live ? [draft.trimEnd(), live].filter(Boolean).join("\n\n") : draft;
+      this.app.composing.replaceDraft(session, carried);
     }
+
+    await this.sendQueued(session, queued, draft);
   }
 }

@@ -15,26 +15,41 @@ const tree = {
 } as unknown as TreeView;
 
 /** An App stand-in on the hub's fix worktree, with the fields that a test adds. */
-const stub = <T extends object>(extra: T) => ({ navSeq: 1, draft: { tree }, state: { tree, workspace: "/hub/wt/fix", openId: null }, notice: (_text: string) => {}, ...extra });
+const stub = <T extends object>(extra: T) => ({
+  navSeq: 1,
+  draft: { tree },
+  state: { tree, workspace: "/hub/wt/fix", openId: null },
+  notice: (_text: string) => {},
+  composing: { draft: () => "", setDraft: () => {}, replaceDraft: () => {} },
+  ...extra,
+});
+
+const chatsFor = (extra: object) => new NewChat(stub(extra) as unknown as App);
 
 describe("new chat composer", () => {
-  it("posts the prompt, place and run, shows the steps, then opens the chat and sends queued text", async () => {
-    // A frame can beat the POST reply, and a failed send of the box's text shows a notice.
+  it("posts the prompt, place and run, shows the steps, then opens the chat, sends queued text, and keeps the draft in the composer", async () => {
+    // A frame can beat the POST reply, queued messages auto-send, and an unsubmitted draft stays in the composer.
     const calls: string[] = [];
 
-    const app = stub({
+    const chats = chatsFor({
       notice: (text: string) => calls.push(`notice ${text}`),
       api: {
-        post: async (path: string, body: unknown) => (calls.push(`${path} ${JSON.stringify(body)}`), { start: "s1" }),
-        action: async (path: string, body: { text: string }) => {
-          if (body.text === "Then the docs") throw new Error("chair is gone");
+        post: (path: string, body: unknown) => {
           calls.push(`${path} ${JSON.stringify(body)}`);
+          return Promise.resolve({ start: "s1" });
+        },
+        action: (path: string, body: { text: string }) => {
+          calls.push(`${path} ${JSON.stringify(body)}`);
+          return Promise.resolve();
         },
       },
-      actions: { openNew: async (session: string, shouldOpen: () => boolean) => void calls.push(`open ${session} ${shouldOpen()}`) },
-      composing: { setDraft: (session: string, text: string) => void calls.push(`draft ${session} ${text}`) },
+      actions: { openNew: (session: string, shouldOpen: () => boolean) => Promise.resolve(void calls.push(`open ${session} ${shouldOpen()}`)) },
+      composing: {
+        draft: () => "",
+        setDraft: (session: string, text: string) => void calls.push(`draft ${session} ${text}`),
+        replaceDraft: (session: string, text: string) => void calls.push(`draft ${session} ${text}`),
+      },
     });
-    const chats = new NewChat(app as unknown as App);
 
     chats.open();
     expect(chats.state.composer).toMatchObject({ cwd: "/hub/wt/main", place: { kind: "new" } });
@@ -60,9 +75,8 @@ describe("new chat composer", () => {
     expect(chats.state.starts).toEqual({});
     expect(calls.slice(1)).toEqual([
       "open chat-9 true",
-      '/api/chat/send {"session":"chat-9","agent":"chair","text":"Also run the e2e suite"}',
       "draft chat-9 Then the docs",
-      "notice Your next message did not send: chair is gone. It is in the chat's text box.",
+      '/api/chat/send {"session":"chat-9","agent":"chair","text":"Also run the e2e suite"}',
     ]);
   });
 
@@ -94,7 +108,11 @@ describe("new chat composer", () => {
       notice: (text: string) => calls.push(`notice ${text}`),
       api: { post: async () => ({ start: "s1" }), action: async (path: string) => void calls.push(path) },
       actions: { openNew: async (session: string) => void calls.push(`open ${session}`) },
-      composing: { setDraft: (session: string, text: string) => void calls.push(`draft ${session} ${text}`) },
+      composing: {
+        draft: () => "",
+        setDraft: (session: string, text: string) => void calls.push(`draft ${session} ${text}`),
+        replaceDraft: (session: string, text: string) => void calls.push(`draft ${session} ${text}`),
+      },
     });
     const chats = new NewChat(app as unknown as App);
     await chats.start("/hub/wt/main", "Fix it", { kind: "new" }, { role: "chat", run: null });
@@ -119,15 +137,21 @@ describe("new chat composer", () => {
     expect(chats.shown()).toMatchObject({ prompt: "Fix it", draft: "Then the docs" });
   });
 
-  it("sends an image pasted during Start without repeating the first prompt", async () => {
+  it("keeps an image pasted during Start in the opened chat's draft without repeating the first prompt", async () => {
     let accept = (_value: { start: string }) => {};
     let store = (_path: string) => {};
     const post = new Promise<{ start: string }>((resolve) => { accept = resolve; });
     const upload = new Promise<string>((resolve) => { store = resolve; });
     const sent: string[] = [];
+    const drafts: string[] = [];
     const app = stub({
       api: { post: () => post, image: () => upload, action: async (_path: string, body: { text: string }) => void sent.push(body.text) },
       actions: { openNew: async () => {} },
+      composing: {
+        draft: () => "",
+        setDraft: (_session: string, text: string) => void drafts.push(text),
+        replaceDraft: (_session: string, text: string) => void drafts.push(text),
+      },
     }) as unknown as App;
     const chats = new NewChat(app);
     chats.open();
@@ -158,7 +182,7 @@ describe("new chat composer", () => {
     const path = "/tmp/uploads/12345678-1234-1234-1234-123456789abc.png";
     store(path);
     await done;
-    expect({ sent, unsent: chats.state.unsent }).toEqual({ sent: [path], unsent: "" });
+    expect({ sent, drafts, unsent: chats.state.unsent }).toEqual({ sent: [], drafts: [path + " "], unsent: "" });
   });
 
   it("does not leave the selected chat when a pending start gets listed", async () => {
@@ -278,30 +302,40 @@ describe("new chat composer", () => {
     expect(chats.composing()?.text).toBe("Draft one");
   });
 
-  it("keeps the start on screen until its chat opens, and sends text typed meanwhile", async () => {
+  it("keeps the start on screen until its chat opens, and carries text typed meanwhile into the composer", async () => {
     const calls: string[] = [];
     const app = stub({
-      api: { post: async () => ({ start: "s1" }), action: async (_path: string, body: { text: string }) => void calls.push(body.text) },
+      api: { post: async () => ({ start: "s1" }), action: async (_path: string, body: { text: string }) => void calls.push(`send ${body.text}`) },
       actions: {
         openNew: async () => {
           calls.push(`start shown ${chats.shown()?.id}`);
           chats.setDraft("s1", "Typed while it opens");
         },
       },
+      composing: {
+        draft: () => "",
+        setDraft: (session: string, text: string) => void calls.push(`draft ${session} ${text}`),
+        replaceDraft: (session: string, text: string) => void calls.push(`draft ${session} ${text}`),
+      },
     });
     const chats = new NewChat(app as unknown as App);
     await chats.start("/hub/wt/main", "Fix it", { kind: "new" }, { run: null });
 
     await chats.onFrame("chat-start", { start: "s1", step: "done", state: "completed", session: "chat-9" });
-    expect(calls).toEqual(["start shown s1", "Typed while it opens"]);
+    expect(calls).toEqual(["start shown s1", "draft chat-9 Typed while it opens"]);
     expect(chats.state.starts).toEqual({});
   });
 
-  it("waits for an image upload in the start's box, so the send carries its path, not the marker", async () => {
-    const sent: string[] = [];
+  it("waits for an image upload in the start's box, so the composer gets its path, not the marker", async () => {
+    const drafts: string[] = [];
     const app = stub({
-      api: { post: async () => ({ start: "s1" }), action: async (_path: string, body: { text: string }) => void sent.push(body.text) },
+      api: { post: async () => ({ start: "s1" }), action: async () => {} },
       actions: { openNew: async () => {} },
+      composing: {
+        draft: () => "",
+        setDraft: (_session: string, text: string) => void drafts.push(text),
+        replaceDraft: (_session: string, text: string) => void drafts.push(text),
+      },
     });
     const chats = new NewChat(app as unknown as App);
     await chats.start("/hub/wt/main", "Fix it", { kind: "new" }, { run: null });
@@ -309,10 +343,10 @@ describe("new chat composer", () => {
 
     const opened = chats.onFrame("chat-start", { start: "s1", step: "done", state: "completed", session: "chat-9" });
     await new Promise((r) => setTimeout(r, 0));
-    expect(sent).toEqual([]);
+    expect(drafts).toEqual([]);
     chats.setDraft("s1", "See /tmp/uploads/a.png ");
     await opened;
-    expect(sent).toEqual(["See /tmp/uploads/a.png"]);
+    expect(drafts).toEqual(["See /tmp/uploads/a.png "]);
   });
 
   it("opens a start's chat once when a reconnect reads its done frame again", async () => {

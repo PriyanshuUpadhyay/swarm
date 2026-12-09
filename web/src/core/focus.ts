@@ -40,6 +40,9 @@ export function focusOpenedChat(session: string, byKey: boolean, current: () => 
   // A pick in the palette leaves a closing dialog, which gives the keyboard back on its own.
   const before = document.activeElement?.closest('[role="dialog"]') ? null : document.activeElement;
   if (byKey && before?.closest(SIDEBAR)) return;
+  const caret = before instanceof HTMLTextAreaElement && before.closest('[data-testid="starting-chat"]')
+    ? { start: before.selectionStart, end: before.selectionEnd }
+    : null;
   const page = () => document.querySelector(`${CHAT}:has([data-testid="transcript"][data-chat="${CSS.escape(session)}"])`);
   whenPainted(
     () => !current() || (!document.querySelector('[role="dialog"]') && page() !== null),
@@ -48,7 +51,9 @@ export function focusOpenedChat(session: string, byKey: boolean, current: () => 
       const moved = before !== null && a !== before && a !== null && a !== document.body && a.isConnected;
       if (!current() || moved) return;
       const p = page();
-      if (p) inputOf(p)?.focus();
+      const target = p && inputOf(p);
+      target?.focus();
+      if (caret && target instanceof HTMLTextAreaElement) target.setSelectionRange(caret.start, caret.end);
     },
   );
 }
