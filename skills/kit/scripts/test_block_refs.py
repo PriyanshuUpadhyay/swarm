@@ -1,10 +1,10 @@
 """Run: python3 test_block_refs.py
 
-Every block id that a kit file names resolves to a block folder, so a rename with no alias cannot leave a
-caller pointing at nothing. It reads `blocks/<id>/` paths, `block:<id>` catalog names, the Block cell of
-plan tables, `conflicts`, and the base and alias lists of blocks.toml.
+Every block id that a kit file names resolves to a block folder, so a rename cannot leave a
+caller pointing at nothing. It reads `blocks/<id>/` paths, `block:<id>` names, the Block cell of
+plan tables, and `conflicts`.
 """
-import re, tomllib
+import re
 from pathlib import Path
 
 KIT = Path(__file__).resolve().parents[1]
@@ -26,10 +26,8 @@ def refs(path, text):
 
 
 def test_every_named_block_exists():
-    catalog = tomllib.loads((BLOCKS / "blocks.toml").read_text(encoding="utf-8"))
-    ids = {p.name for p in BLOCKS.iterdir() if (p / "SKILL.md").is_file()}
-    known = ids | set(catalog["aliases"])
-    bad = [f"blocks.toml: {id}" for id in catalog["base"] + sum(catalog["aliases"].values(), []) if id not in ids]
+    known = {p.name for p in BLOCKS.iterdir() if (p / "SKILL.md").is_file()}
+    bad = []
     for path in sorted(KIT.rglob("*")):
         if path.suffix not in (".md", ".py", ".toml", ".json") or {"vendor", "__pycache__"} & set(path.parts):
             continue

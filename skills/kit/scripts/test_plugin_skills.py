@@ -15,11 +15,16 @@ def test_plugin_ships_the_workflow_verbs():
     source = next(p["source"] for p in marketplace["plugins"] if p["name"] == plugin["name"])
     assert (KIT / source).resolve() == KIT
     skills = KIT / "skills"  # Each plugin uses its default skills/ folder.
-    # ADR 0132: swarm is the one workflow skill, and the verbs are presets. ADR 0136: chosen standalone skills ship beside it.
-    assert {p.parent.name for p in skills.glob("*/SKILL.md")} == {"swarm", "swarm-orchestrator", "swarm-voice", "skill-eval", "council", "research", "code-review", "pair-programming", "simplest-design", "implement", "root-cause-analysis", "socratic-tutor", "tdd"}
-    presets = {p.parent.name for p in (KIT / "presets").glob("*/PRESET.md")}
-    # ADR 0137: a verb that becomes a skill leaves presets/ in the same change.
-    assert presets == {"build", "explain"}, presets
+    # ADR 0186: ten self-contained 1-hop skills (eight user-invocable workflows, two background pane skills).
+    assert {p.parent.name for p in skills.glob("*/SKILL.md")} == {
+        "code-review", "council", "implement", "pair-programming", "research",
+        "root-cause-analysis", "skill-eval", "swarm-orchestrator", "swarm-voice", "tdd",
+    }
+    assert not (KIT / "presets").exists(), "presets/ is retired (ADR 0186)"
+    assert {p.parent.name for p in (KIT / "blocks").glob("*/SKILL.md")} == {
+        "engineering-standards", "prove-it-works", "run-workers", "subagent-brief",
+        "task-file", "todo-list", "voice-pr", "voice-reply", "voice-review",
+    }
 
 
 def test_background_skills_stay_available_to_the_model_and_out_of_the_menu():
@@ -41,7 +46,7 @@ def test_each_description_is_short_and_says_when():
     # Owner rule 2026-11-26: at most 160 characters, with "Use when" starting in the first 120, for every
     # skill, preset, and block. Codex shortens long descriptions from the end, so the trigger goes early.
     bad = []
-    for path in sorted((KIT / "skills").glob("*/SKILL.md")) + sorted((KIT / "presets").glob("*/PRESET.md")) + sorted((KIT / "blocks").glob("*/SKILL.md")):
+    for path in sorted((KIT / "skills").glob("*/SKILL.md")) + sorted((KIT / "blocks").glob("*/SKILL.md")):
         frontmatter = path.read_text(encoding="utf-8").split("---", 2)[1]
         text = re.search(r"^description: (.+)$", frontmatter, re.M)[1].strip().strip("\"'")
         if len(text) > 160 or not 0 <= text.find("Use when") < 120:

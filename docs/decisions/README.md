@@ -5,6 +5,7 @@ reversals supersede, never edit. Add one row, newest first, with each new record
 
 | #    | Title                                                                | Tier | Status     | Date       | Refs                    |
 |------|----------------------------------------------------------------------|------|------------|------------|-------------------------|
+| 0186 | Retire the kit compiler, presets, and Web Skills page for 1-hop skills | 2 | accepted | 2026-12-09 | ↑0111 ↑0113 ↑0132 ↑0137 →0136 →0172 →0178 →0185 |
 | 0185 | `swarm task land` requires a completed `review_check` `APPROVE` | 2 | accepted | 2026-12-09 | ↑0150 ↑0151 →0135 →0145 →0146 →0173 →0183 |
 | 0184 | AGY chats on the PTY host run over ACP | 2 | accepted | 2026-12-09 | ↑0120 ↑0131 ↑0159 →0099 →0140 →0177 →0180 |
 | 0183 | Agents keep owner asks and to-dos in one file per worktree | 2 | accepted | 2026-12-08 | →0124 →0151 →0170 →0173 →0177 |
@@ -50,12 +51,12 @@ reversals supersede, never edit. Add one row, newest first, with each new record
 | 0140 | A subagent call is a row, and its work opens as a read-only chat | 2 | accepted | 2026-11-11 | ↑0099 →0104 →0120 |
 | 0139 | The chat counts records no parser maps | 2 | accepted | 2026-11-11 | ↑0099 →0120 |
 | 0138 | Swarm notifies when the app chair ends a turn | 2 | accepted | 2026-11-06 | ↑0044 →0077 |
-| 0137 | A verb that becomes a skill leaves presets in the same change | 2 | accepted | 2026-11-05 | →0132 →0136 |
+| 0137 | A verb that becomes a skill leaves presets in the same change | 2 | superseded | 2026-11-05 | ~0186 →0132 →0136 |
 | 0136 | The plugin ships chosen standalone skills, each tested by skill-eval | 2 | accepted | 2026-11-05 | ↑0132 →0133 |
 | 0135 | Agents edit only in task worktrees, and main is read-only for them | 3 | accepted | 2026-11-03 | ↑0019 →0040 →0042 →0046 →0055 |
 | 0134 | Tests cover the main path and real bugs, not every edge case | 2 | accepted | 2026-11-03 | →0133 |
 | 0133 | A small change takes a short route with one review seat | 2 | accepted | 2026-11-02 | →0132 |
-| 0132 | The swarm skill is the one workflow skill, and the verbs are its presets | 2 | accepted | 2026-10-31 | →0080 →0111 →0113 |
+| 0132 | The swarm skill is the one workflow skill, and the verbs are its presets | 2 | superseded | 2026-10-31 | ~0186 →0080 →0111 →0113 |
 | 0131 | Each chat runs on a PTY host, and the chat streams the current turn | 3 | accepted | 2026-10-29 | ↑0099 ↑0120 ↑0123 ↑0126 →0084 →0104 →0118 |
 | 0130 | The chat shows a sent message only as the CLI shows it | 2 | accepted | 2026-10-28 | ↑0038 →0021 →0012 |
 | 0129 | A building Codex seat reaches the package hosts, and only those | 2 | accepted | 2026-10-27 | →0128 |
@@ -73,9 +74,9 @@ reversals supersede, never edit. Add one row, newest first, with each new record
 | 0116 | A plain folder project shows one row with its chats | 1 | accepted | 2026-10-23 | →0115 →0097 |
 | 0115 | The sidebar lists every chat, and a tab only shows what is open | 2 | accepted | 2026-10-23 | ↑0093 ↑0096 →0085 →0098 →0054 |
 | 0114 | The usage HUD shows one ledger table and the running models | 1 | accepted | 2026-10-22 | →0089 →0087 |
-| 0113 | A preset may offer blocks, and the Skills page shows the plan front door and duty blocks | 2 | accepted | 2026-10-22 | →0111 |
+| 0113 | A preset may offer blocks, and the Skills page shows the plan front door and duty blocks | 2 | superseded | 2026-10-22 | ~0186 →0111 |
 | 0112 | The run popover shows notes, limits, and cost, and blocks a switch while the agent works | 2 | accepted | 2026-10-22 | →0110 →0109 |
-| 0111 | The web app shows the kit's skills from the kit's own script | 2 | accepted | 2026-10-22 | →0076 →0109 |
+| 0111 | The web app shows the kit's skills from the kit's own script | 2 | superseded | 2026-10-22 | ~0186 →0076 →0109 |
 | 0110 | A model switch resumes the same CLI session, and a CLI change asks what to bring | 2 | accepted | 2026-10-21 | ↑0017 →0107 →0086 →0071 →0033 |
 | 0109 | The sidebar drops its usage meters | 1 | accepted | 2026-10-21 | →0076 |
 | 0108 | swarm close asks the child for a wrap-up, and drain is gone | 2 | accepted | 2026-10-21 | →0041 →0007 |

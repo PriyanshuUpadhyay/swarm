@@ -244,9 +244,9 @@ def test_non_test_rust_lines_handles_edge_cases():
 
 
 def test_kit_path_regex_strips_prefix():
-    sample = '"skills/kit/blocks/x/SKILL.md" "kit/contracts/a.json"'
+    sample = '"skills/kit/blocks/x/SKILL.md" "kit/references/a.md"'
     found = [m.group(1) or m.group(2) for m in KIT_PATH_RE.finditer(sample)]
-    assert found == ["blocks/x/SKILL.md", "contracts/a.json"]
+    assert found == ["blocks/x/SKILL.md", "references/a.md"]
 
 
 def test_pi_voice_gate_contract():

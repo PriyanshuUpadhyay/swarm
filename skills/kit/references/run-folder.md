@@ -5,8 +5,7 @@ description: Where a skill keeps the files of a run that must outlive one chat (
 # Run folder
 
 For repository task state, use `<repo-root>/tmp/<skill>/`. `<repo-root>` is
-`git rev-parse --show-toplevel`, so each worktree has its own runs. The `implement` preset keeps
-`tmp/flow/` and `~/.flow/`, so existing runs and profiles still work.
+`git rev-parse --show-toplevel`, so each worktree has its own runs.
 
 For research and web-search, `<reports>` is `~/.swarm/reports/` for every runtime, so a report
 from one agent CLI is there for the others and outlives a worktree (ADR 0141). The old Claude path
@@ -16,11 +15,11 @@ The following scopes use these paths, including when invoked from a repository.
 
 | Run kind | Run state | Durable result |
 |---|---|---|
-| research | `<reports>/<YYYY-MM-DD>-<slug>/` | `<reports>/<YYYY-MM-DD>-<slug>.md` |
+| research | `<repo-root>/tmp/research/<YYYY-MM-DD>-<slug>/` (or `<reports>/<YYYY-MM-DD>-<slug>/` outside a repo) | `<reports>/<YYYY-MM-DD>-<slug>.md` |
 | web-search | `<reports>/<YYYY-MM-DD>-<slug>-seats/`; launch scratch at `<repo-root>/tmp/web-search/<run>/`, or `~/.swarm/ws/<run>` when the run starts outside a repository | `<reports>/<YYYY-MM-DD>-<slug>-web.md`, with seat reports in the run folder |
 | council | `<log>/<YYYY-MM-DD>-<slug>/` beside the log file; temporary input at `$TMPDIR/councils/<run-id>/` | caller-pinned external log path, or `~/dotfiles/docs/council/<YYYY-MM-DD>-<slug>.md` |
-| build piece | `<piece>/ink/` | source and export stay in `<piece>/` |
-| plan | the verb's run state folder above, or `<repo-root>/tmp/plan/<YYYY-MM-DD>-<slug>/` for a verb with no row | `plan.md` and `plan.html` in that folder |
+| implement | `<repo-root>/tmp/work/<YYYY-MM-DD>-<slug>.md` | commits, PR, or ADR |
+| pair | `<repo-root>/tmp/pair/<YYYY-MM-DD>-<slug>.md` | commits, PR, or ADR |
 
 Scratch, such as copies, builds, and launch folders, goes in the worktree's `tmp/` too. `/tmp/` is
 ignored, and `swarm task drop` deletes ignored files with the worktree, so no one must clean up
@@ -30,11 +29,8 @@ Outside a repository, make scratch with `mktemp -d`. It lands in `$TMPDIR`, whic
 account can open. Use that folder, not a bare `/tmp/<name>`, because `swarm launch` cannot pre-trust a seat
 there, so each seat stops at its folder-trust question.
 
-For build, `<piece>` is the folder the owner names. When none is named, ask the owner at intake,
-and use a product repo's root only when the task calls for it. Keep its source and export there, with the `ink/` progress folder inside it.
-
 For council, `<log>` is the chosen log file's parent folder. The caller keeps its artifact names
-and passes the run kind here. This table changes no saved history or piece assets.
+and passes the run kind here. This table changes no saved history.
 
 Example. An `implement` task in `pair` mode in `~/work/app/wt/feat-login` writes
 `~/work/app/wt/feat-login/tmp/pair/2026-09-30-login-rate-limit.md`. `git status` does not show it,

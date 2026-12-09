@@ -34,14 +34,14 @@ The caller may replace any set. Every seat also gets one non-SEO index (Marginal
 
 ## Reach tools
 
-`<kit root>/blocks/web-search/scripts/reach.py` holds the fixed fallback routes for each site and prints a `blocked:` line when all routes fail. Before writing the brief, probe each row below once with a short query from the question, keep only rows returning content, and paste the kept rows verbatim with `<kit root>` resolved to its real path:
+`<kit root>/skills/research/scripts/reach.py` holds the fixed fallback routes for each site and prints a `blocked:` line when all routes fail. Before writing the brief, probe each row below once with a short query from the question, keep only rows returning content, and paste the kept rows verbatim with `<kit root>` resolved to its real path:
 
 ```text
-Search:  python3 <kit root>/blocks/web-search/scripts/reach.py search <site> "<query>" [--days N]
+Search:  python3 <kit root>/skills/research/scripts/reach.py search <site> "<query>" [--days N]
          site: hn, reddit, x, lobsters, github, youtube, web
-Page:    python3 <kit root>/blocks/web-search/scripts/reach.py read "<url>"
+Page:    python3 <kit root>/skills/research/scripts/reach.py read "<url>"
          an X post, a Reddit thread, a login wall, a JS-only page, an arXiv abstract
-Paper:   python3 <kit root>/blocks/web-search/scripts/reach.py paper <arxiv id> refs|cites
+Paper:   python3 <kit root>/skills/research/scripts/reach.py paper <arxiv id> refs|cites
          the papers it cites, or the papers that cite it, for origins and forward search
 YouTube: yt-dlp --write-auto-sub --skip-download -o "/tmp/%(id)s" "<url>"
 ```

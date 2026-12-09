@@ -192,29 +192,6 @@ pub(crate) fn usage(format: Option<&str>, provider: Option<Provider>) -> CliResu
     })
 }
 
-/// `swarm kit --json | check`: the installed kit's own script gives every fact the Skills page
-/// shows, so the page cannot draw a skill that the kit would run another way (ADR 0111).
-pub(crate) fn kit(check: bool) -> CliResult {
-    let script = swarm::paths::root_dir()?.join("kit/skills/swarm/scripts/preset.py");
-    // -I keeps the owner's site packages and cwd out; -B writes no bytecode into the kit.
-    let status = std::process::Command::new("python3")
-        .arg("-I")
-        .arg("-B")
-        .arg(&script)
-        .arg(if check { "--check" } else { "--json" })
-        .status()
-        .map_err(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                "swarm kit: python3 not found; the Skills page needs Python 3.11 or newer".into()
-            } else {
-                format!("swarm kit: {error}")
-            }
-        })?;
-    if !status.success() {
-        std::process::exit(status.code().unwrap_or(1));
-    }
-    Ok(())
-}
 /// `swarm keys [--json]`, `swarm keys set <NAME>` with the value on stdin, and
 /// `swarm keys remove <NAME>`. Only the owner writes a key; a worker only lists them.
 pub(crate) fn keys(json: bool, command: Option<KeysCommand>) -> CliResult {

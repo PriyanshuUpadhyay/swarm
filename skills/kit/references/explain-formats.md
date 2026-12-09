@@ -37,7 +37,7 @@ For example, a retry flow with two outcomes can show where each path ends. A cha
 config value is usually clear in a sentence. A branch, lifecycle, or schema change alone does
 not require a diagram. Use a table when shared attributes make items easier to compare.
 
-Pick the type from the table above. `blocks/diagram/SKILL.md` owns the shared diagram rules.
+Pick the type from the table above. Keep labels plain and concrete, and show only the steps or branches the reader needs.
 
 The format depends on where it is read:
 
@@ -45,8 +45,7 @@ The format depends on where it is read:
   terminal does not render Mermaid.
 - In a doc or file read on GitHub or in a browser, use Mermaid (`sequenceDiagram`, `flowchart`,
   `stateDiagram-v2`, `erDiagram`, `timeline`).
-- In a page the kit builds, use HTML/CSS boxes by
-  `blocks/html-diagram/SKILL.md`.
+- In a local HTML page, use plain semantic HTML/CSS boxes that reflow cleanly on narrow viewports.
 - For an answer sent to chat and saved to a file, follow where the owner reads it first.
   A chat answer uses a text diagram, and a saved copy keeps that form.
 
@@ -59,6 +58,3 @@ folder, draw its diagrams by the page form above, and give its path in one line 
 
 The page is extra. Apply the session's agent instructions to the reply. Keep the page local and give the owner its path to open, so the owner controls its display and distribution.
 
-## Not yet
-
-An explainer video is an open item. It waits for a test of the tools against the `build` preset.

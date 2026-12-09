@@ -34,7 +34,7 @@ product's repository instead of here.
 | D3 | Name the storage topology before choosing a key. A time-ordered key keeps inserts near the tail on one node, and the same key hotspots one shard when the store is sharded. | ADVICE | **forks: single-node vs sharded** | judgment | RFC 9562; Spanner guidance |
 
 Contested, so it gets no row. A `deleted` boolean does not scale, and neither does a large
-`DELETE`, yet a hard delete with an audit table breaks its own trade-off. It is an open trade-off for the owner, as `blocks/decision-with-default/SKILL.md` says.
+`DELETE`, yet a hard delete with an audit table breaks its own trade-off. Leave it as an open trade-off for the owner, with a marked default.
 
 A clean linter run does not prove normal form. Normalisation stays `judgment`.
 
@@ -58,7 +58,7 @@ A plan shows query shape. Measure production cost separately; P2 passing is not 
 | J1 | Test and reserve against a limit in one statement, e.g. `UPDATE ... SET used = used + 1 WHERE used < limit`. A separate check then write lets two callers both pass, and a tally written after the work reserves nothing. | PROJECT | a counter or tally compared against a limit | judgment | local incident, `GET /usage` |
 
 Whether retry-with-backoff or backpressure and load-shedding should be the default primitive is
-**contested**. It gets no row. It is an open trade-off for the owner, as `blocks/decision-with-default/SKILL.md` says.
+**contested**. It gets no row. Leave it as an open trade-off for the owner, with a marked default.
 
 ## 5. Dependencies
 

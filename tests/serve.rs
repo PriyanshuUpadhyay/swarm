@@ -222,7 +222,7 @@ key = printf 'key %s %s\n' "$SWARM_PANE" "$SWARM_KEY" >> "$HOME/actions"
         auth: bool,
     ) -> (u16, String, String) {
         let mut stream = self.connection();
-        if path == "/api/chat/continue" || path.starts_with("/api/kit") {
+        if path == "/api/chat/continue" {
             stream
                 .set_read_timeout(Some(Duration::from_secs(20)))
                 .unwrap();

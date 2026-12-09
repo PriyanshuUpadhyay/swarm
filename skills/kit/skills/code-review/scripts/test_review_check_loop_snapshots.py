@@ -10,13 +10,6 @@ def test_loop_cap():
             (run / "snapshot.json").unlink(missing_ok=True)
             assert json.loads((run / "target.json").read_text())["parent_loop"] == "task-a"
         loop_refused(base, head, "task-a", "cap")
-        script = HERE.parents[2] / "skills" / "implement" / "scripts" / "implement_run.py"
-        folder = Path("tmp/flow/implement-replan")
-        folder.mkdir(parents=True)
-        (folder / "loop.json").write_text(json.dumps({"parent_loop": "task-a"}))
-        out = subprocess.run([sys.executable, str(script), "review", str(folder), f"{base}..{head}"],
-                             capture_output=True, text=True)
-        assert out.returncode == 1 and "3 rounds used" in out.stderr, out
         loop_round(base, head, "task-b")
         changed = commit({"value.py": "def value():\n    return 2\n"}, "fix and re-plan")
         loop_refused(head, changed, "task-a", "cap")

@@ -21,7 +21,6 @@ import { composerInPage } from "../core/new-chat-places";
 import { LifecycleDialogs } from "./lifecycle";
 import { SettingsDialog } from "./settings";
 import { LoadFailed } from "./load-failed";
-import { SkillsDialog } from "./skills";
 import { BranchPicker, Palette } from "./palette";
 import { PaneStrip } from "./panes";
 import { Sidebar } from "./sidebar";
@@ -120,7 +119,6 @@ function Root({ app, changes }: { app: App; changes: Changes }) {
         <AskDialog app={app} />
         <LifecycleDialogs app={app} />
         <SettingsDialog app={app} />
-        <SkillsDialog app={app} />
         <Toaster theme={theme} position="bottom-right" />
       </Offline.Provider>
     </TooltipProvider>

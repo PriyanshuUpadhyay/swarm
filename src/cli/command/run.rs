@@ -65,7 +65,6 @@ impl Command {
             PruneStaleTrust { reason } => { trust_maintenance(reason); Ok(()) }
             Init => init(),
             Doctor { json } => doctor(json),
-            Kit { mode, .. } => kit(mode.is_some()),
             Setup(args) => setup(&args),
             Hooks(HooksCommand::Status(_)) => hooks_status(),
             Hooks(HooksCommand::Setup { .. }) => Err("swarm: `swarm hooks setup` is now `swarm setup hooks`".into()),

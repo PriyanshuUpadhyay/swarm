@@ -30,12 +30,6 @@ pub(crate) enum Command {
         #[arg(long)]
         json: bool,
     },
-    Kit {
-        #[arg(long, required_unless_present = "mode", conflicts_with = "mode")]
-        json: bool,
-        #[arg(value_parser = ["check"])]
-        mode: Option<String>,
-    },
     Setup(SetupArgs),
     #[command(subcommand)]
     Hooks(HooksCommand),

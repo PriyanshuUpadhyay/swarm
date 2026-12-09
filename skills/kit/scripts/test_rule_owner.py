@@ -17,7 +17,6 @@ SHOW = 100  # characters of a sentence that a message shows
 # Copies that existed when this check came in. Remove an entry once its copies point to the owner.
 ALLOWED = {
     "run swarm board for the flags; a refused post prints how to fix it.",
-    "the kit root, with its blocks/ and references/ folders, is two folders up from this preset's folder.",
     "the kit root, with its blocks/ and references/ folders, is two folders up from this skill's folder.",
 }
 

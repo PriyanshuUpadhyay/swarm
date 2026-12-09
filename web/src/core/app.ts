@@ -10,7 +10,6 @@ import { type HistoryEntry } from "./history";
 import { Lifecycle } from "./lifecycle";
 import { type SkillPick } from "./slash";
 import { Settings } from "./settings";
-import { Skills } from "./skills";
 import { Notices } from "./notices";
 import { Notes } from "./notes";
 import { NewChat } from "./new-chat";
@@ -63,8 +62,6 @@ export class App {
   readonly life = new Lifecycle(this);
   /** Usage meters and Settings (S5). */
   readonly settings = new Settings(this);
-  /** The kit's blocks and skills (ADR 0111). */
-  readonly skills = new Skills(this);
   /** The new chat composer and the chats it starts (ADR 0149). */
   readonly newChat = new NewChat(this);
   /** Whether macOS lets swarm's notices through (ADR 0102). */
@@ -146,7 +143,7 @@ export class App {
 
   constructor(readonly api: Api) {
     this.flow = new FlowFeed(api);
-    this.registry.add(...this.actions.commands(), ...this.settings.commands(), ...this.skills.commands());
+    this.registry.add(...this.actions.commands(), ...this.settings.commands());
   }
 
   notify() {

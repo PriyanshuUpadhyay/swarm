@@ -174,8 +174,6 @@ pub(super) fn router(app: App) -> Router {
         .route("/api/doctor", get(doctor_read))
         .route("/api/update", get(update_read).post(update_write))
         .route("/api/update/restart", post(update_restart))
-        .route("/api/kit", get(kit_read))
-        .route("/api/kit/check", post(kit_check))
         .route("/api/setup/plan", get(setup_plan))
         .route("/api/setup/apply", post(setup_write))
         .route("/api/roles", menu("roles").merge(owner_write(Profile)))

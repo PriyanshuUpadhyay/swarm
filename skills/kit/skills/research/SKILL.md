@@ -7,7 +7,7 @@ description: Research one question in a short report with checked links. Use whe
 
 Answer one question from evidence in a short report with links that open. The kit root is two
 folders up from this skill's folder. `reach` below means
-`python3 <kit root>/blocks/web-search/scripts/reach.py`.
+`python3 <kit root>/skills/research/scripts/reach.py`.
 
 ## Start or continue
 
