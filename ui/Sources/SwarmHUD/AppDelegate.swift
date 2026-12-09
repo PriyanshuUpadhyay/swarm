@@ -14,10 +14,10 @@ let panelSize = NSSize(width: Layout.openWidth + 40, height: Layout.maxOpenHeigh
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = UsageModel()
-    private var panel: HUDPanel!
+    var panel: HUDPanel!
 
-    // The exact set is re-asserted after unlock and during wedge recovery (below).
-    private let collectionBehavior: NSWindow.CollectionBehavior = [
+    // The exact set is re-asserted after unlock and during wedge recovery (AppDelegateRecovery.swift).
+    let collectionBehavior: NSWindow.CollectionBehavior = [
         .canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle,
     ]
     /// Hover opens the card only once the cursor rests this long, so a cursor that passes the notch
@@ -26,26 +26,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// A move larger than this, in points, restarts the rest.
     private let restSlop: CGFloat = 6
     private let closeDelay: TimeInterval = 0.15
-    private let visibilityCheckDelay: TimeInterval = 1.0
-    private let maxWedgeRecoveries = 3
+    let visibilityCheckDelay: TimeInterval = 1.0
+    let maxWedgeRecoveries = 3
 
     private var pendingOpen: DispatchWorkItem?
     /// Where the cursor was when `pendingOpen` started its rest.
     private var restFrom: NSPoint = .zero
-    private var pendingClose: DispatchWorkItem?
-    private var pendingVisibilityCheck: DispatchWorkItem?
-    private var wedgeRecoveries = 0
+    var pendingClose: DispatchWorkItem?
+    var pendingVisibilityCheck: DispatchWorkItem?
+    var wedgeRecoveries = 0
     private var mouseMonitors: [Any] = []
     private var hotKey: EventHotKeyRef?
     /// Opened by the hot key: it stays open when the cursor leaves, until Esc, the key again, or a click elsewhere.
-    private var keyOpen = false
+    var keyOpen = false
     /// Closed by the keyboard with the cursor on the notch: hover may not reopen it until the cursor leaves.
-    private var hoverHeld = false
+    var hoverHeld = false
     private var readTimer: Timer?
     /// The change signal's registration and its pending read (AppDelegateChanges.swift).
     var changeToken: Int32 = 0
     var pendingChange: DispatchWorkItem?
     var workingTimer: Timer?
+    /// macOS Focus / Do Not Disturb tracking (AppDelegateFocus.swift).
+    var focus = DoNotDisturbState()
+    var focusTimer: Timer?
+    var hiddenForFocus = false
     private var phaseTimer: Timer?
     private var clickThrough: Bool?
 
@@ -77,10 +81,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 MainActor.assumeIsolated { self.schedulePhaseChange() }
             }
         }
-        panel.orderFrontRegardless()
+        startFocusMonitor()
+        if focus.isActive {
+            hiddenForFocus = true
+            setClickThrough(true)
+        } else {
+            panel.orderFrontRegardless()
+            scheduleVisibilityCheck()
+        }
         startMouseMonitors()
         registerHotKey()
-        scheduleVisibilityCheck()
     }
 
     // MARK: Theme by the clock
@@ -97,7 +107,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Panel
 
-    private func buildPanel() {
+    func buildPanel() {
         panel = HUDPanel(
             contentRect: NSRect(origin: .zero, size: panelSize),
             styleMask: [.nonactivatingPanel, .borderless, .fullSizeContentView],
@@ -127,11 +137,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.toggleFromKeyboard = { [weak self] in self?.toggleFromKeyboard() }
         model.closeHUD = { [weak self] in self?.closeFromClick() }
         model.swarmInFront = { NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "io.github.priyanshuupadhyay.swarm" }
+        model.isDoNotDisturb = { [weak self] in self?.refreshFocus() ?? false }
 
         // The popup takes no focus, so VoiceOver hears its new line as an announcement.
         // A system sound, so nothing is bundled; no other swarm notice uses it.
-        model.chime = { NSSound(named: "Glass")?.play() }
-        model.announce = { text in
+        model.chime = { [weak self] in
+            guard let self, !self.refreshFocus() else { return }
+            NSSound(named: "Glass")?.play()
+        }
+        model.announce = { [weak self] text in
+            guard let self, !self.refreshFocus() else { return }
             NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
                                  userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
         }
@@ -156,7 +171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } ?? NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.screens.first
     }
 
-    private func reposition() {
+    func reposition() {
         // No screen at all (lid closed, no display): keep the old frame until one returns.
         guard let screen = notchScreen() else { return }
         let menuBar = screen.frame.maxY - screen.visibleFrame.maxY
@@ -195,6 +210,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func unlocked() {
         // A new unlock earns new tries, so a slow wake that used them all does not hide the HUD for good.
         wedgeRecoveries = 0
+        guard !refreshFocus() else { return }
         reassertCollectionBehavior()
         scheduleVisibilityCheck()
     }
@@ -223,7 +239,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }) { mouseMonitors.append(scroll) }
     }
 
-    private func cancelRest() {
+    func cancelRest() {
         pendingOpen?.cancel(); pendingOpen = nil
     }
 
@@ -231,14 +247,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// a popup only on the notch row, which is as wide as the closed wings, not the wider popup.
     private func hoverMayOpen() -> Bool {
         let cursor = NSEvent.mouseLocation
-        guard !model.isOpen, !hoverHeld, hoverRectInScreen().contains(cursor) else { return false }
+        guard panel.isVisible, !focus.isActive, !model.isOpen, !hoverHeld, hoverRectInScreen().contains(cursor) else { return false }
         guard model.popup != nil else { return true }
         let visible = visibleRectInScreen()
         return cursor.y >= visible.maxY - model.notch.height && abs(cursor.x - visible.midX) <= model.closedSize.width / 2
     }
 
     /// The one place hover and click-through are decided, from the cursor position.
-    private func mouseMoved() {
+    func mouseMoved() {
         guard panel.isVisible else { return }
         let inside = hoverRectInScreen().contains(NSEvent.mouseLocation)
         setClickThrough(!inside)
@@ -295,6 +311,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func setOpen(_ open: Bool) {
+        if open, focus.isActive { return }
         guard model.isOpen != open else { return }
         pendingOpen?.cancel(); pendingOpen = nil
         model.isOpen = open
@@ -310,7 +327,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // next keys would come here, not to their app; ordering it out and in hands it back.
             if panel.isKeyWindow {
                 panel.orderOut(nil)
-                panel.orderFrontRegardless()
+                if !focus.isActive { panel.orderFrontRegardless() }
             }
         }
         mouseMoved()
@@ -335,6 +352,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func toggleFromKeyboard() {
+        guard !refreshFocus() else { return }
         if keyOpen { closeFromKeyboard(); return }
         pendingClose?.cancel(); pendingClose = nil
         keyOpen = true
@@ -361,58 +379,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setOpen(false)
     }
 
-    private func setClickThrough(_ ignore: Bool) {
+    func setClickThrough(_ ignore: Bool) {
         guard clickThrough != ignore else { return }
         clickThrough = ignore
         panel.ignoresMouseEvents = ignore
-    }
-
-    // MARK: Lock-screen wedge recovery
-    //
-    // After an overnight lock the panel's WindowServer window can lose its all-spaces tag: the app
-    // thinks it is visible, but it never reaches the active Space. Re-tag it; if that fails, rebuild.
-
-    private func panelIsOnScreen() -> Bool {
-        guard panel.windowNumber > 0,
-              let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(panel.windowNumber)) as? [[String: AnyObject]],
-              let info = list.first else { return false }
-        return (info[kCGWindowIsOnscreen as String] as? Bool) ?? false
-    }
-
-    /// Through [] first, because assigning the value the window already holds may not re-tag it.
-    private func reassertCollectionBehavior() {
-        panel.collectionBehavior = []
-        panel.collectionBehavior = collectionBehavior
-    }
-
-    private func scheduleVisibilityCheck() {
-        pendingVisibilityCheck?.cancel()
-        let item = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            self.pendingVisibilityCheck = nil
-            guard self.panel.isVisible else { return }
-            if self.panelIsOnScreen() { self.wedgeRecoveries = 0 } else { self.recover(rebuild: false) }
-        }
-        pendingVisibilityCheck = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + visibilityCheckDelay, execute: item)
-    }
-
-    private func recover(rebuild: Bool) {
-        guard wedgeRecoveries < maxWedgeRecoveries else { return }
-        wedgeRecoveries += 1
-        if rebuild {
-            let frame = panel.frame
-            panel.orderOut(nil)
-            buildPanel()
-            panel.setFrame(frame, display: false)
-        } else {
-            panel.orderOut(nil)
-            reassertCollectionBehavior()
-        }
-        panel.orderFrontRegardless()
-        DispatchQueue.main.asyncAfter(deadline: .now() + visibilityCheckDelay) { [weak self] in
-            guard let self, self.panel.isVisible else { return }
-            if self.panelIsOnScreen() { self.wedgeRecoveries = 0 } else { self.recover(rebuild: !rebuild) }
-        }
     }
 }

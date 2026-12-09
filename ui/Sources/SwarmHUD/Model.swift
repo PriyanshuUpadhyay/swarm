@@ -70,6 +70,8 @@ final class UsageModel {
     @ObservationIgnored var closeHUD: (() -> Void)?
     /// Set by the app delegate: Swarm.app is the front app, so only a wait gets a popup.
     @ObservationIgnored var swarmInFront: (() -> Bool)?
+    /// Set by the app delegate: a macOS Focus mode (such as Do Not Disturb) is active.
+    @ObservationIgnored var isDoNotDisturb: (() -> Bool)?
     /// ⌃⌥⇧⌘U was registered; another app may hold it.
     var hotKeyReady = false
     /// A theme the owner pinned from the menu; nil follows the clock.
@@ -213,15 +215,23 @@ final class UsageModel {
     }
 
     func apply(inbox: InboxSnapshot, now: Date) {
+        let dnd = isDoNotDisturb?() == true
         let new = newPopupItems(inbox, known: knownKeys)
         knownKeys = inboxKeys(inbox)
         // One sound per read, so a burst of chats that end together plays once.
-        if playsSound(inbox, new: new) { chime?() }
+        if playsSound(inbox, new: new, doNotDisturb: dnd) { chime?() }
         if inbox != self.inbox { self.inbox = inbox }
+
+        if dnd {
+            popup = nil
+            return
+        }
 
         var next = prunePopup(popup, inbox: inbox)
         // The open card lists the same items, so it needs no popup.
-        if !isOpen { next = mergePopup(next, new: popupItems(new, swarmInFront: swarmInFront?() == true), now: now) }
+        if !isOpen {
+            next = mergePopup(next, new: popupItems(new, swarmInFront: swarmInFront?() == true, doNotDisturb: dnd), now: now)
+        }
         popup = next
 
         // The open card shows a new item at once, so VoiceOver hears it there too.
