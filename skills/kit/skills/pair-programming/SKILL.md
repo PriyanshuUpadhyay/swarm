@@ -28,9 +28,9 @@ Keep the task file as the kit block `blocks/task-file/SKILL.md` says, at
 - `Repository: <absolute path>` of the product repository, on its own line;
 - `Status: active`, on its own line. It stays active through Verify and review, so a review fix
   also lands only through `patch`. Flip it to `Status: done` when the user says the change shipped,
-  or when the review passed and the user says done. The edit gate hook reads `Repository:` and
-  `Status:` and denies Edit and Write inside that repository while the status is active, so a chunk
-  can land only through `patch`;
+  or when the review passed and the user says done. `swarm guard` (`pair_diff`) reads
+  `Status: active` to block chained `cat <file>.diff` calls; edit approval is enforced by this
+  skill (and any out-of-repo edit hook);
 - `Base: <upstream ref> <short hash>`, from the base check below;
 - the Align record from the section below;
 - the confirmed playback block (`Goal:`, `Built:`, `Not built:`, `Acceptance:`), from the align section below;
@@ -60,9 +60,8 @@ Before chunk 1, run the repository's existing test command (or the narrowest sui
 
 ## Align in rounds
 
-This section owns Align for standalone pairs and for plans, including `implement` in either mode.
-Run it before plan approval or, for a standalone pair, before approval of the behavior list (except
-the small task below).
+This section owns Align for standalone pairs and for `implement` in either mode.
+Run it before approval of the behavior list (except the small task below).
 Read the request, the code, and the available task records first. Then ask only unresolved choices
 that change behavior. Keep each round short. Group independent questions whose prerequisites are
 settled, and give each a recommended answer. A plain `yes` accepts the recommendations in that round.
@@ -87,19 +86,16 @@ Acceptance: <a short list of criteria, each a start state, an action, and an exp
   writes is marked `assumption`. Each criterion is a result that Verify can run.
 - The user confirms or corrects the block in the same reply as the answers; it needs no turn of
   its own. A `yes` to the round confirms it and takes the default of each numbered question. When
-  an answer changes the block, show the changed block with the behavior list or in the plan, and
-  the approval of that covers it.
-- A research, review, or explain run has no behavior list, so its block is `Goal:`, `Answers:`
-  (the questions the result answers), and `Not covered:`.
+  an answer changes the block, show the changed block with the behavior list, and the approval of
+  that covers it.
 
 Before the round, check each kind of direction-changing choice: accepted behavior, a public
 surface, data or state ownership (who writes it, and what two runs at the same time do to it), a
 dependency or substrate, failure policy (timeouts, retries, partial success), blast radius (which
 other callers get the change), rollout order, downstream callers, and an irreversible action. When
 at least one choice is open on a code task, show the check under the block as one line per kind:
-`settled by <source>` or the number of its question. Ask each open one with its default. A research,
-review, or explain run shows no such list, because the kinds are about code. When an open choice
-depends on a project or code to copy and the repository has no precedent, ask for one.
+`settled by <source>` or the number of its question. Ask each open one with its default. When an
+open choice depends on a project or code to copy and the repository has no precedent, ask for one.
 
 - Before any question, here and under a diff, test it: does the request text, an A-line, or the
   current code already answer it? If yes, state the fact with its source in one line instead, such
@@ -125,12 +121,10 @@ the owner's `yes` message as its source.
 Do not ask the user to write an example or a boundary. When the user gives one, use their words
 in the block and mark the line `typed`.
 
-For a plan or task file, keep the confirmed playback block under `## Playback` and the A-lines under `## Align`.
+For a task file, keep the confirmed playback block under `## Playback` and the A-lines under `## Align`.
 
 Small task. When, after reading the code, no direction-changing choice is open, Align is one short
-block in the same reply as the behavior list, with no question round and no line per kind. A research, review, or
-explain run with no open question writes `Align: no open question` as its first line, because the nine
-kinds are about code. This is the template for code tasks:
+block in the same reply as the behavior list, with no question round and no line per kind:
 
 ```
 Align: no open choice in the nine kinds
