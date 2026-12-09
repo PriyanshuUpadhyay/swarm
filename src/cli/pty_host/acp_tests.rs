@@ -206,3 +206,288 @@ for line in sys.stdin:
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn python_acp_config(dir: &Path, script: &Path, seen_prompts: &Path) -> AcpSpawnConfig {
+    AcpSpawnConfig {
+        cwd: dir.to_string_lossy().into_owned(),
+        env: HashMap::new(),
+        executable: "python3".into(),
+        args: vec![
+            script.to_string_lossy().into_owned(),
+            seen_prompts.to_string_lossy().into_owned(),
+        ],
+        model: None,
+        effort: None,
+        mode: None,
+        resume_id: None,
+        initial_prompt: None,
+        live_file: dir.join("orchestrator.live").to_string_lossy().into_owned(),
+        log_file: dir.join("acp.log").to_string_lossy().into_owned(),
+        session_file: dir.join("acp.session").to_string_lossy().into_owned(),
+        root: dir.to_string_lossy().into_owned(),
+        session: String::new(),
+        agent: String::new(),
+    }
+}
+
+fn with_acp<T>(children: &Children, id: u64, f: impl FnOnce(&AcpChild) -> T) -> T {
+    let guard = lock(children);
+    let Some(Child::Acp(acp)) = guard.get(&id) else {
+        panic!("expected AcpChild {id}");
+    };
+    f(acp)
+}
+
+#[test]
+fn acp_child_auto_retries_agy_404_once_and_marks_second_404_failed() {
+    let dir = std::env::temp_dir().join(format!("swarm-acp-404-test-{}", uuid::Uuid::now_v7()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("fake-agy-404.py");
+    let seen_prompts = dir.join("prompts.log");
+    std::fs::write(
+        &script,
+        r#"import json, sys
+
+seen_path = sys.argv[1]
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+def emit_text(text):
+    send({"jsonrpc": "2.0", "method": "session/update", "params": {
+        "sessionId": "conv-404",
+        "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}
+    }})
+
+err_chunk = "\n\u26a0 NOT_FOUND (code 404): Requested entity was not found.\n"
+mode = ""
+for line in sys.stdin:
+    m = json.loads(line)
+    method = m.get("method")
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": m["id"], "result": {"protocolVersion": 1}})
+    elif method == "session/new":
+        send({"jsonrpc": "2.0", "id": m["id"], "result": {"sessionId": "conv-404"}})
+    elif method in ("session/set_model", "session/set_config_option", "session/close"):
+        send({"jsonrpc": "2.0", "id": m["id"], "result": {}})
+    elif method == "session/prompt":
+        pid = m["id"]
+        text = m["params"]["prompt"][0]["text"]
+        with open(seen_path, "a") as f:
+            f.write(text + "\n")
+        if text == "transient":
+            mode = "transient"
+            emit_text(err_chunk)
+            send({"jsonrpc": "2.0", "id": pid, "result": {"stopReason": "end_turn"}})
+        elif text == "rpc-error":
+            mode = "rpc-error"
+            send({"jsonrpc": "2.0", "id": pid, "error": {
+                "code": -32000,
+                "message": "NOT_FOUND (code 404): Requested entity was not found."
+            }})
+        elif text == "persist":
+            mode = "persist"
+            emit_text(err_chunk)
+            send({"jsonrpc": "2.0", "id": pid, "result": {"stopReason": "end_turn"}})
+        elif text == "continue" and mode in ("transient", "rpc-error"):
+            emit_text("recovered cleanly")
+            send({"jsonrpc": "2.0", "id": pid, "result": {"stopReason": "end_turn"}})
+        elif text == "continue" and mode == "persist":
+            emit_text(err_chunk)
+            send({"jsonrpc": "2.0", "id": pid, "result": {"stopReason": "end_turn"}})
+        elif text == "prose":
+            emit_text("About ")
+            emit_text(err_chunk)
+            emit_text(" in prose.")
+            send({"jsonrpc": "2.0", "id": pid, "result": {"stopReason": "end_turn"}})
+"#,
+    )
+    .unwrap();
+
+    let children = Children::default();
+    let config = python_acp_config(&dir, &script, &seen_prompts);
+    let sid = spawn_with_retry_delay("pty:test:404", config, children.clone(), 2, || {
+        Duration::ZERO
+    })
+    .unwrap();
+    assert_eq!(sid, "conv-404");
+
+    // 1. Transient 404 chunk auto-retries once with "continue" and settles to idle.
+    with_acp(&children, 2, |acp| acp.send_prompt("transient").unwrap());
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        let seen = std::fs::read_to_string(&seen_prompts).unwrap_or_default();
+        let status = with_acp(&children, 2, AcpChild::status);
+        if seen.lines().collect::<Vec<_>>() == ["transient", "continue"] && status.state == "idle" {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "expected transient 404 to auto-retry once with continue; seen={seen:?}, status={status:?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // 2. Transient 404 returned as a JSON-RPC error also auto-retries once and recovers.
+    with_acp(&children, 2, |acp| acp.send_prompt("rpc-error").unwrap());
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        let seen = std::fs::read_to_string(&seen_prompts).unwrap_or_default();
+        let status = with_acp(&children, 2, AcpChild::status);
+        if seen.lines().collect::<Vec<_>>() == ["transient", "continue", "rpc-error", "continue"]
+            && status.state == "idle"
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "expected JSON-RPC 404 error to auto-retry once; seen={seen:?}, status={status:?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // 3. Persistent 404 retries once, then stops and marks the turn as error.
+    with_acp(&children, 2, |acp| acp.send_prompt("persist").unwrap());
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        let status = with_acp(&children, 2, AcpChild::status);
+        if status.state == "error" {
+            assert!(
+                status
+                    .detail
+                    .as_deref()
+                    .is_some_and(|d| d.contains("NOT_FOUND (code 404)")),
+                "unexpected failure detail: {:?}",
+                status.detail
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "expected persistent 404 to settle as error; status={status:?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let seen = std::fs::read_to_string(&seen_prompts).unwrap_or_default();
+    assert_eq!(
+        seen.lines().collect::<Vec<_>>(),
+        [
+            "transient",
+            "continue",
+            "rpc-error",
+            "continue",
+            "persist",
+            "continue"
+        ]
+    );
+
+    // 4. Prose that merely quotes the 404 string must not trigger a retry.
+    with_acp(&children, 2, |acp| acp.send_prompt("prose").unwrap());
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        let status = with_acp(&children, 2, AcpChild::status);
+        if status.state == "idle" {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "prose turn did not settle to idle"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let seen = std::fs::read_to_string(&seen_prompts).unwrap_or_default();
+    assert_eq!(
+        seen.lines().collect::<Vec<_>>(),
+        [
+            "transient",
+            "continue",
+            "rpc-error",
+            "continue",
+            "persist",
+            "continue",
+            "prose"
+        ]
+    );
+
+    if let Some(Child::Acp(acp)) = lock(&children).remove(&2) {
+        acp.close();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn acp_child_interrupt_cancels_pending_404_retry_backoff() {
+    let dir = std::env::temp_dir().join(format!("swarm-acp-404-cancel-{}", uuid::Uuid::now_v7()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("fake-agy-cancel.py");
+    let seen_prompts = dir.join("prompts.log");
+    std::fs::write(
+        &script,
+        r#"import json, sys
+
+seen_path = sys.argv[1]
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+err_chunk = "\n\u26a0 NOT_FOUND (code 404): Requested entity was not found.\n"
+for line in sys.stdin:
+    m = json.loads(line)
+    method = m.get("method")
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": m["id"], "result": {"protocolVersion": 1}})
+    elif method == "session/new":
+        send({"jsonrpc": "2.0", "id": m["id"], "result": {"sessionId": "conv-cancel"}})
+    elif method in ("session/set_model", "session/set_config_option", "session/close"):
+        send({"jsonrpc": "2.0", "id": m["id"], "result": {}})
+    elif method == "session/prompt":
+        pid = m["id"]
+        text = m["params"]["prompt"][0]["text"]
+        with open(seen_path, "a") as f:
+            f.write(text + "\n")
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {
+            "sessionId": "conv-cancel",
+            "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": err_chunk}}
+        }})
+        send({"jsonrpc": "2.0", "id": pid, "result": {"stopReason": "end_turn"}})
+"#,
+    )
+    .unwrap();
+
+    let children = Children::default();
+    let config = python_acp_config(&dir, &script, &seen_prompts);
+    // Long backoff guarantees `interrupt()` lands during the backoff window without timing flakes.
+    let sid = spawn_with_retry_delay("pty:test:cancel", config, children.clone(), 3, || {
+        Duration::from_secs(10)
+    })
+    .unwrap();
+    assert_eq!(sid, "conv-cancel");
+
+    with_acp(&children, 3, |acp| acp.send_prompt("drop").unwrap());
+
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        let waiting_for_retry = with_acp(&children, 3, |acp| {
+            let st = lock(&acp.state);
+            st.retried_not_found && st.active_prompt_id.is_none()
+        });
+        if waiting_for_retry {
+            break;
+        }
+        assert!(Instant::now() < deadline, "did not enter retry backoff");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    with_acp(&children, 3, |acp| {
+        acp.interrupt().unwrap();
+        assert_eq!(acp.status().state, "idle");
+    });
+
+    let seen = std::fs::read_to_string(&seen_prompts).unwrap_or_default();
+    assert_eq!(seen.lines().collect::<Vec<_>>(), ["drop"]);
+
+    if let Some(Child::Acp(acp)) = lock(&children).remove(&3) {
+        acp.close();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -35,6 +35,19 @@ const STDIN_QUEUE: usize = 64;
 const DEBUG_LOG_BYTES: usize = 64 * 1024;
 /// Max queued chunks per debug viewer.
 const VIEW_QUEUE: usize = 256;
+/// Base backoff before auto-retrying a transient AGY 404 NOT_FOUND once.
+const NOT_FOUND_RETRY_BASE_MS: u64 = 2_000;
+/// Upper bound of jitter added to the 404 auto-retry backoff (2-3 s total).
+const NOT_FOUND_RETRY_JITTER_MS: u64 = 1_000;
+
+fn default_not_found_retry_delay() -> Duration {
+    let jitter = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| {
+            u64::from(d.subsec_nanos()) % NOT_FOUND_RETRY_JITTER_MS
+        });
+    Duration::from_millis(NOT_FOUND_RETRY_BASE_MS + jitter)
+}
 
 static NEXT_VIEWER: AtomicU64 = AtomicU64::new(1);
 
@@ -88,9 +101,22 @@ pub(super) struct AcpChild {
     pub(super) activity: Arc<AtomicU64>,
     viewers: Viewers,
     session_id: String,
-    next_id: AtomicU64,
+    next_id: Arc<AtomicU64>,
     live_file: PathBuf,
     store_ctx: StoreCtx,
+}
+
+#[derive(Clone)]
+pub(super) struct PromptRetryCtx {
+    pub(super) stdin: SyncSender<String>,
+    pub(super) state: Arc<Mutex<AcpState>>,
+    pub(super) activity: Arc<AtomicU64>,
+    pub(super) viewers: Viewers,
+    pub(super) session_id: String,
+    pub(super) next_id: Arc<AtomicU64>,
+    pub(super) live_file: PathBuf,
+    pub(super) store_ctx: StoreCtx,
+    pub(super) retry_delay: fn() -> Duration,
 }
 
 #[derive(Clone)]
@@ -106,6 +132,14 @@ pub(super) struct AcpState {
     pub(super) pending: Option<PendingDialog>,
     pub(super) live_thinking: String,
     pub(super) live_text: String,
+    /// Set only when the latest `agent_message_chunk` in the active turn is AGY's standalone
+    /// 404 NOT_FOUND notification; cleared by any subsequent stream update or new prompt.
+    pub(super) last_chunk_was_not_found_404: bool,
+    /// Enforces at most one automatic `"continue"` retry per user turn (reset on `send_prompt`).
+    pub(super) retried_not_found: bool,
+    /// Monotonic counter bumped on new prompts, interrupts, close, or child exit so a sleeping
+    /// retry timer cannot fire after its turn was superseded.
+    pub(super) retry_generation: u64,
     debug_log: VecDeque<u8>,
 }
 
@@ -117,6 +151,9 @@ impl Default for AcpState {
             pending: None,
             live_thinking: String::new(),
             live_text: String::new(),
+            last_chunk_was_not_found_404: false,
+            retried_not_found: false,
+            retry_generation: 0,
             debug_log: VecDeque::new(),
         }
     }
@@ -127,6 +164,16 @@ pub(super) fn spawn(
     config: AcpSpawnConfig,
     children: Children,
     n: u64,
+) -> Result<String, Box<dyn std::error::Error>> {
+    spawn_with_retry_delay(pane, config, children, n, default_not_found_retry_delay)
+}
+
+pub(super) fn spawn_with_retry_delay(
+    pane: &str,
+    config: AcpSpawnConfig,
+    children: Children,
+    n: u64,
+    retry_delay: fn() -> Duration,
 ) -> Result<String, Box<dyn std::error::Error>> {
     let log_path = PathBuf::from(&config.log_file);
     if let Some(parent) = log_path.parent() {
@@ -214,6 +261,7 @@ pub(super) fn spawn(
     );
     append_debug(&state, &viewers, &header);
 
+    let next_id = Arc::new(AtomicU64::new(100));
     let acp = AcpChild {
         pid,
         stdin: stdin_tx.clone(),
@@ -221,9 +269,20 @@ pub(super) fn spawn(
         activity: activity.clone(),
         viewers: viewers.clone(),
         session_id: session_id.clone(),
-        next_id: AtomicU64::new(100),
+        next_id: next_id.clone(),
         live_file: live_file.clone(),
         store_ctx: store_ctx.clone(),
+    };
+    let retry_ctx = PromptRetryCtx {
+        stdin: stdin_tx,
+        state: state.clone(),
+        activity,
+        viewers: viewers.clone(),
+        session_id: session_id.clone(),
+        next_id,
+        live_file: live_file.clone(),
+        store_ctx: store_ctx.clone(),
+        retry_delay,
     };
 
     if let Some(prompt) = config
@@ -237,9 +296,11 @@ pub(super) fn spawn(
     lock(&children).insert(n, Child::Acp(acp));
 
     std::thread::spawn(move || {
-        read_loop(
-            line_rx, &stdin_tx, &state, &activity, &viewers, &live_file, &store_ctx,
-        );
+        read_loop(line_rx, &retry_ctx);
+        {
+            let mut guard = lock(&state);
+            guard.retry_generation = guard.retry_generation.wrapping_add(1);
+        }
         lock(&viewers).take();
         let _ = std::fs::remove_file(&live_file);
         lock(&children).remove(&n);
@@ -253,24 +314,20 @@ pub(super) fn spawn(
 impl AcpChild {
     pub(super) fn send_prompt(&self, text: &str) -> Result<(), String> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let req = json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": "session/prompt",
-            "params": {
-                "sessionId": self.session_id,
-                "prompt": [{ "type": "text", "text": text }],
-            },
-        });
+        let req = prompt_request(id, &self.session_id, text);
+        let _ = write_atomic(&self.live_file, "");
+        store_host_state(&self.store_ctx, &AgentState::Working);
         {
             let mut guard = lock(&self.state);
+            send_rpc(&self.stdin, &req)?;
+            guard.retried_not_found = false;
+            guard.last_chunk_was_not_found_404 = false;
+            guard.retry_generation = guard.retry_generation.wrapping_add(1);
             guard.active_prompt_id = Some(id);
             guard.agent_state = AgentState::Working;
             guard.live_thinking.clear();
             guard.live_text.clear();
         }
-        let _ = write_atomic(&self.live_file, "");
-        send_rpc(&self.stdin, &req)?;
         if let Ok(now) = crate::cli::unix_now() {
             self.activity.store(now as u64, Ordering::Relaxed);
         }
@@ -279,17 +336,36 @@ impl AcpChild {
             &self.viewers,
             &format!("\r\n> {}\r\n", text.replace('\n', "\r\n")),
         );
-        store_host_state(&self.store_ctx, &AgentState::Working);
         Ok(())
     }
 
     pub(super) fn interrupt(&self) -> Result<(), String> {
-        let cancel_reply = {
+        let (cancel_reply, cancelled_pending_retry) = {
             let mut guard = lock(&self.state);
-            guard.pending.take().map(|dialog| dialog.cancel_response())
+            guard.retry_generation = guard.retry_generation.wrapping_add(1);
+            let pending_retry = guard.retried_not_found
+                && guard.active_prompt_id.is_none()
+                && matches!(guard.agent_state, AgentState::Working);
+            // Suppress auto-retry if an interrupted turn still closes with `end_turn` + 404.
+            guard.retried_not_found = true;
+            if pending_retry {
+                guard.agent_state = AgentState::Idle;
+            }
+            (
+                guard.pending.take().map(|dialog| dialog.cancel_response()),
+                pending_retry,
+            )
         };
         if let Some(reply) = cancel_reply {
             let _ = send_rpc(&self.stdin, &reply);
+        }
+        if cancelled_pending_retry {
+            let report = AgentState::Done {
+                reply: None,
+                by_owner: true,
+            };
+            append_debug(&self.state, &self.viewers, "\r\n[auto-retry cancelled]\r\n");
+            store_host_state(&self.store_ctx, &report);
         }
         send_rpc(
             &self.stdin,
@@ -418,6 +494,18 @@ pub(super) fn attach_stream(
         viewers.retain(|(viewer, _)| *viewer != id);
     }
     Ok(())
+}
+
+pub(super) fn prompt_request(id: u64, session_id: &str, text: &str) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "session/prompt",
+        "params": {
+            "sessionId": session_id,
+            "prompt": [{ "type": "text", "text": text }],
+        },
+    })
 }
 
 pub(super) fn send_rpc(stdin: &SyncSender<String>, value: &Value) -> Result<(), String> {

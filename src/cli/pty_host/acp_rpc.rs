@@ -8,16 +8,13 @@
 )]
 
 use super::acp::{
-    AcpSpawnConfig, AcpState, StoreCtx, append_debug, error_text, send_rpc, store_host_state,
-    write_atomic,
+    AcpSpawnConfig, AcpState, PromptRetryCtx, append_debug, error_text, prompt_request, send_rpc,
+    store_host_state, write_atomic,
 };
 use super::acp_prompt::{parse_elicitation, parse_permission};
-use super::attach::Viewers;
 use super::lock;
 use serde_json::{Value, json};
-use std::path::Path;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, SyncSender};
 use std::time::{Duration, Instant};
 use swarm::agent_state::AgentState;
@@ -26,6 +23,10 @@ use swarm::agent_state::AgentState;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Per-config RPC budget after the session is open.
 const CONFIG_TIMEOUT: Duration = Duration::from_secs(10);
+/// Upstream 404 body that `agy` (`1.5.27`) treats as non-retryable.
+const AGY_NOT_FOUND_404: &str = "NOT_FOUND (code 404): Requested entity was not found.";
+/// Exact standalone `agent_message_chunk` emitted by `agy acp` before `end_turn` on that 404.
+const AGY_NOT_FOUND_404_CHUNK: &str = "⚠ NOT_FOUND (code 404): Requested entity was not found.";
 
 pub(super) fn run_handshake(
     stdin: &SyncSender<String>,
@@ -145,65 +146,35 @@ fn wait_response(lines: &Receiver<String>, id: u64, deadline: Instant) -> Result
     }
 }
 
-pub(super) fn read_loop(
-    lines: Receiver<String>,
-    stdin: &SyncSender<String>,
-    state: &Mutex<AcpState>,
-    activity: &AtomicU64,
-    viewers: &Viewers,
-    live_file: &Path,
-    store_ctx: &StoreCtx,
-) {
+pub(super) fn read_loop(lines: Receiver<String>, ctx: &PromptRetryCtx) {
     for line in lines {
         if let Ok(now) = crate::cli::unix_now() {
-            activity.store(now as u64, Ordering::Relaxed);
+            ctx.activity.store(now as u64, Ordering::Relaxed);
         }
         let Ok(msg) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
         if let Some(method) = msg.get("method").and_then(Value::as_str) {
             if let Some(rpc_id) = msg.get("id") {
-                handle_server_request(
-                    method,
-                    rpc_id.clone(),
-                    &msg["params"],
-                    stdin,
-                    state,
-                    viewers,
-                    live_file,
-                    store_ctx,
-                );
+                handle_server_request(method, rpc_id.clone(), &msg["params"], ctx);
             } else if method == "session/update" {
-                handle_update(&msg["params"]["update"], state, viewers, live_file);
+                handle_update(&msg["params"]["update"], ctx);
             }
         } else if let Some(id) = msg.get("id").and_then(Value::as_u64)
             && (msg.get("result").is_some() || msg.get("error").is_some())
         {
-            handle_prompt_response(id, &msg, state, viewers, live_file, store_ctx);
+            handle_prompt_response(id, &msg, ctx);
         }
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Inbound RPC dispatch carries shared host state handles."
-)]
-fn handle_server_request(
-    method: &str,
-    rpc_id: Value,
-    params: &Value,
-    stdin: &SyncSender<String>,
-    state: &Mutex<AcpState>,
-    viewers: &Viewers,
-    live_file: &Path,
-    store_ctx: &StoreCtx,
-) {
+fn handle_server_request(method: &str, rpc_id: Value, params: &Value, ctx: &PromptRetryCtx) {
     let parsed = match method {
         "elicitation/create" => parse_elicitation(rpc_id.clone(), params),
         "session/request_permission" => parse_permission(rpc_id.clone(), params),
         _ => {
             let _ = send_rpc(
-                stdin,
+                &ctx.stdin,
                 &json!({
                     "jsonrpc": "2.0",
                     "id": rpc_id,
@@ -219,32 +190,33 @@ fn handle_server_request(
         } else {
             json!({ "jsonrpc": "2.0", "id": rpc_id, "result": { "outcome": { "outcome": "cancelled" } } })
         };
-        let _ = send_rpc(stdin, &reply);
+        let _ = send_rpc(&ctx.stdin, &reply);
         return;
     };
     let kind = dialog.wait_kind();
     let preview = dialog.to_prompt().question;
     {
-        let mut guard = lock(state);
+        let mut guard = lock(&ctx.state);
         guard.pending = Some(dialog);
         guard.agent_state = AgentState::waiting(Some(kind));
         guard.live_thinking.clear();
         guard.live_text.clear();
+        guard.last_chunk_was_not_found_404 = false;
     }
-    let _ = write_atomic(live_file, "");
+    let _ = write_atomic(&ctx.live_file, "");
     append_debug(
-        state,
-        viewers,
+        &ctx.state,
+        &ctx.viewers,
         &format!(
             "\r\n[waiting ({})]: {}\r\n",
             kind.as_str(),
             preview.replace('\n', "\r\n")
         ),
     );
-    store_host_state(store_ctx, &AgentState::waiting(Some(kind)));
+    store_host_state(&ctx.store_ctx, &AgentState::waiting(Some(kind)));
 }
 
-fn handle_update(update: &Value, state: &Mutex<AcpState>, viewers: &Viewers, live_file: &Path) {
+fn handle_update(update: &Value, ctx: &PromptRetryCtx) {
     let Some(kind) = update.get("sessionUpdate").and_then(Value::as_str) else {
         return;
     };
@@ -254,15 +226,16 @@ fn handle_update(update: &Value, state: &Mutex<AcpState>, viewers: &Viewers, liv
                 && !chunk.is_empty()
             {
                 let payload = {
-                    let mut guard = lock(state);
+                    let mut guard = lock(&ctx.state);
                     if !matches!(guard.agent_state, AgentState::Waiting { .. }) {
                         guard.agent_state = AgentState::Working;
                     }
+                    guard.last_chunk_was_not_found_404 = false;
                     guard.live_thinking.push_str(chunk);
                     live_payload(&guard)
                 };
-                let _ = write_atomic(live_file, &payload);
-                append_debug(state, viewers, &chunk.replace('\n', "\r\n"));
+                let _ = write_atomic(&ctx.live_file, &payload);
+                append_debug(&ctx.state, &ctx.viewers, &chunk.replace('\n', "\r\n"));
             }
         }
         "agent_message_chunk" => {
@@ -270,78 +243,194 @@ fn handle_update(update: &Value, state: &Mutex<AcpState>, viewers: &Viewers, liv
                 && !chunk.is_empty()
             {
                 let payload = {
-                    let mut guard = lock(state);
+                    let mut guard = lock(&ctx.state);
                     if !matches!(guard.agent_state, AgentState::Waiting { .. }) {
                         guard.agent_state = AgentState::Working;
+                    }
+                    if !chunk.trim().is_empty() {
+                        guard.last_chunk_was_not_found_404 = is_not_found_404_chunk(chunk);
                     }
                     guard.live_text.push_str(chunk);
                     live_payload(&guard)
                 };
-                let _ = write_atomic(live_file, &payload);
-                append_debug(state, viewers, &chunk.replace('\n', "\r\n"));
+                let _ = write_atomic(&ctx.live_file, &payload);
+                append_debug(&ctx.state, &ctx.viewers, &chunk.replace('\n', "\r\n"));
             }
         }
         "tool_call" => {
             let name = update["name"].as_str().unwrap_or("tool");
             let title = update["title"].as_str().unwrap_or("");
             {
-                let mut guard = lock(state);
+                let mut guard = lock(&ctx.state);
                 guard.live_thinking.clear();
                 guard.live_text.clear();
+                guard.last_chunk_was_not_found_404 = false;
             }
-            let _ = write_atomic(live_file, "");
-            append_debug(state, viewers, &format!("\r\n[tool {name}] {title}\r\n"));
+            let _ = write_atomic(&ctx.live_file, "");
+            append_debug(
+                &ctx.state,
+                &ctx.viewers,
+                &format!("\r\n[tool {name}] {title}\r\n"),
+            );
         }
         "tool_call_update" => {
             let name = update["name"].as_str().unwrap_or("tool");
             let status = update["status"].as_str().unwrap_or("");
+            {
+                let mut guard = lock(&ctx.state);
+                guard.last_chunk_was_not_found_404 = false;
+            }
             if matches!(status, "completed" | "failed") {
-                append_debug(state, viewers, &format!("[tool {name}: {status}]\r\n"));
+                append_debug(
+                    &ctx.state,
+                    &ctx.viewers,
+                    &format!("[tool {name}: {status}]\r\n"),
+                );
             }
         }
         _ => {}
     }
 }
 
-fn handle_prompt_response(
-    id: u64,
-    msg: &Value,
-    state: &Mutex<AcpState>,
-    viewers: &Viewers,
-    live_file: &Path,
-    store_ctx: &StoreCtx,
-) {
-    let report = {
-        let mut guard = lock(state);
+enum PromptOutcome {
+    Report(AgentState),
+    RetryNotFound { retry_gen: u64 },
+}
+
+fn handle_prompt_response(id: u64, msg: &Value, ctx: &PromptRetryCtx) {
+    let outcome = {
+        let mut guard = lock(&ctx.state);
         if guard.active_prompt_id != Some(id) {
             return;
         }
+        let saw_not_found_chunk = std::mem::take(&mut guard.last_chunk_was_not_found_404);
         guard.active_prompt_id = None;
         guard.pending = None;
         guard.live_thinking.clear();
         guard.live_text.clear();
-        if let Some(err) = msg.get("error") {
-            let text = error_text(err);
-            guard.agent_state = AgentState::Failed(Some(text.clone()));
-            Some(AgentState::Failed(Some(text)))
-        } else {
-            let stop = msg["result"]["stopReason"].as_str().unwrap_or("end_turn");
-            guard.agent_state = AgentState::Idle;
-            Some(AgentState::Done {
-                reply: None,
-                by_owner: stop == "cancelled",
-            })
-        }
+        classify_prompt_outcome(&mut guard, msg, saw_not_found_chunk)
     };
-    let _ = write_atomic(live_file, "");
-    if let Some(report) = report {
-        append_debug(
-            state,
-            viewers,
-            &format!("\r\n[turn {}]\r\n", report.as_sql()),
-        );
-        store_host_state(store_ctx, &report);
+    let _ = write_atomic(&ctx.live_file, "");
+    match outcome {
+        PromptOutcome::Report(report) => {
+            append_debug(
+                &ctx.state,
+                &ctx.viewers,
+                &format!("\r\n[turn {}]\r\n", report.as_sql()),
+            );
+            store_host_state(&ctx.store_ctx, &report);
+        }
+        PromptOutcome::RetryNotFound { retry_gen } => {
+            schedule_not_found_retry(ctx.clone(), retry_gen);
+        }
     }
+}
+
+fn classify_prompt_outcome(
+    guard: &mut AcpState,
+    msg: &Value,
+    saw_not_found_chunk: bool,
+) -> PromptOutcome {
+    if let Some(err) = msg.get("error") {
+        let text = error_text(err);
+        if is_not_found_404_error(&text) && !guard.retried_not_found {
+            return reserve_not_found_retry(guard);
+        }
+        guard.agent_state = AgentState::Failed(Some(text.clone()));
+        return PromptOutcome::Report(AgentState::Failed(Some(text)));
+    }
+    let stop = msg["result"]["stopReason"].as_str().unwrap_or("end_turn");
+    if stop != "cancelled" && saw_not_found_chunk {
+        if !guard.retried_not_found {
+            return reserve_not_found_retry(guard);
+        }
+        let detail = AGY_NOT_FOUND_404_CHUNK.to_owned();
+        guard.agent_state = AgentState::Failed(Some(detail.clone()));
+        return PromptOutcome::Report(AgentState::Failed(Some(detail)));
+    }
+    guard.agent_state = AgentState::Idle;
+    PromptOutcome::Report(AgentState::Done {
+        reply: None,
+        by_owner: stop == "cancelled",
+    })
+}
+
+fn reserve_not_found_retry(guard: &mut AcpState) -> PromptOutcome {
+    guard.retried_not_found = true;
+    guard.retry_generation = guard.retry_generation.wrapping_add(1);
+    guard.agent_state = AgentState::Working;
+    PromptOutcome::RetryNotFound {
+        retry_gen: guard.retry_generation,
+    }
+}
+
+fn schedule_not_found_retry(ctx: PromptRetryCtx, retry_gen: u64) {
+    let delay = (ctx.retry_delay)();
+    append_debug(
+        &ctx.state,
+        &ctx.viewers,
+        &format!(
+            "\r\n[auto-retry 1/1 after AGY 404 NOT_FOUND in {}ms]\r\n",
+            delay.as_millis()
+        ),
+    );
+    std::thread::spawn(move || {
+        std::thread::sleep(delay);
+        {
+            let guard = lock(&ctx.state);
+            if guard.retry_generation != retry_gen || guard.active_prompt_id.is_some() {
+                return;
+            }
+        }
+        let _ = write_atomic(&ctx.live_file, "");
+        // Write `Working` before `send_rpc` so a fast second 404 cannot store `Failed` first
+        // and get overwritten by a late `Working` update.
+        store_host_state(&ctx.store_ctx, &AgentState::Working);
+        let failure = {
+            let mut guard = lock(&ctx.state);
+            if guard.retry_generation != retry_gen || guard.active_prompt_id.is_some() {
+                return;
+            }
+            let id = ctx.next_id.fetch_add(1, Ordering::Relaxed);
+            let req = prompt_request(id, &ctx.session_id, "continue");
+            match send_rpc(&ctx.stdin, &req) {
+                Ok(()) => {
+                    guard.active_prompt_id = Some(id);
+                    guard.agent_state = AgentState::Working;
+                    guard.live_thinking.clear();
+                    guard.live_text.clear();
+                    guard.last_chunk_was_not_found_404 = false;
+                    None
+                }
+                Err(error) => {
+                    let detail = format!("agy 404 retry failed: {error}");
+                    guard.agent_state = AgentState::Failed(Some(detail.clone()));
+                    Some(AgentState::Failed(Some(detail)))
+                }
+            }
+        };
+        if let Some(report) = failure {
+            append_debug(
+                &ctx.state,
+                &ctx.viewers,
+                &format!("\r\n[turn {}]\r\n", report.as_sql()),
+            );
+            store_host_state(&ctx.store_ctx, &report);
+            return;
+        }
+        if let Ok(now) = crate::cli::unix_now() {
+            ctx.activity.store(now as u64, Ordering::Relaxed);
+        }
+        append_debug(&ctx.state, &ctx.viewers, "\r\n> continue\r\n");
+    });
+}
+
+fn is_not_found_404_chunk(chunk: &str) -> bool {
+    chunk.trim() == AGY_NOT_FOUND_404_CHUNK
+}
+
+fn is_not_found_404_error(text: &str) -> bool {
+    text.contains(AGY_NOT_FOUND_404)
 }
 
 fn live_payload(guard: &AcpState) -> String {
