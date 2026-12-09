@@ -58,7 +58,7 @@ The design names a role, and `web/src/styles-base.css` holds the CSS variable. T
 - **The child badge "3 · 1 waiting" sits at the right end of the title line** (owner), so a parent shows its children's state at a glance.
 - **A thin 36 px branch bar sits under the 40 px tab strip** (owner), so the open chat's branch and PR stay in view.
 - **There are no tab groups for now** (owner), because the owner said "not now".
-- **Above the composer there are two lines** (owner for the second). The background line ("In background · 2 agents · 1 shell") stays outside the chat log, because background work is not part of the conversation.
+- **Above the composer sits the status line, and below the composer sits the background line** (owner). The background line ("In background · 2 agents · 1 shell") stays outside the chat log and shares the quiet space under the composer, because background work is not part of the conversation.
 - **The layout does not move while text streams** (default). A live thought shows a fixed 4-line window, because a person cannot read text that jumps. The window has no border box (owner), because a boxed thought looks heavy.
 - **In a narrow window the sidebar becomes a 52 px rail of state marks** (owner), so the chat keeps its width. The rail holds the app mark, a "+", and one state mark per chat. The rail starts under a window width of 1024 px (owner), because the sidebar and the chat column need 264 px and 760 px. The app has no rail today, so this is new behaviour.
 - **Spacing uses the 4 px step** (default). Whether to round the board values 6 and 10 px is open (open).

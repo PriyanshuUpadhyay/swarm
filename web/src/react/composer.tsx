@@ -1,5 +1,5 @@
 import { ArrowUpIcon, Maximize2Icon, Minimize2Icon } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { SENT, type Composer } from "../core/app-types";
 import { type App } from "../core/app";
 import { hasPendingImage } from "../core/images";
@@ -17,7 +17,7 @@ import { cn } from "../lib/utils";
 /** Two Escapes within this many ms count as Esc Esc. */
 const DOUBLE_ESC_MS = 500;
 
-export function ComposerBox({ app, composer, lockDraft }: { app: App; composer: Composer; lockDraft: boolean }) {
+export function ComposerBox({ app, composer, lockDraft, background }: { app: App; composer: Composer; lockDraft: boolean; background?: ReactNode }) {
   const { id: sessionId, agent: chair, state } = composer;
   const sendKey = useSyncExternalStore(app.subscribe, () => sendKeyOf(app.state.tree?.prefs));
   // "the chair" means nothing to a new owner, so the chat's own agent is named.
@@ -312,9 +312,12 @@ export function ComposerBox({ app, composer, lockDraft }: { app: App; composer: 
           )}
         </div>
       </div>
-      <div role="status" className="flex min-h-9 items-center gap-2 px-1 pt-1 text-xs text-muted-foreground" data-testid="composer-status">
-        <span className="flex-1">{chair.disabled ?? caption}</span>
-        <RunChip.Status app={app} sessionId={sessionId} chair={chair} />
+      <div className="flex min-h-9 flex-col justify-center px-1 pt-1">
+        <div role="status" className="flex items-center gap-2 text-xs text-muted-foreground" data-testid="composer-status">
+          <span className="flex-1">{chair.disabled ?? caption}</span>
+          <RunChip.Status app={app} sessionId={sessionId} chair={chair} />
+        </div>
+        {background}
       </div>
     </div>
   );

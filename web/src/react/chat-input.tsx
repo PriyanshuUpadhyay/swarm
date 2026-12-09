@@ -34,11 +34,11 @@ export function ChatInput({ app, composer }: { app: App; composer: Composer }) {
   }, [app, id, promptId, agent.who]);
 
   const lockDraft = agent.waiting && arrival !== null && arrival.chat === id && arrival.prompt === promptId && !arrival.activeDraft;
+  const background = !agent.who ? <BackgroundLine key={`background:${id}`} session={id} /> : null;
   return (
     <div ref={root} className="chat-input shrink-0 px-6 pt-1 pb-4">
       <div className="mx-auto grid max-w-[760px] grid-cols-1 gap-2">
         <StatusLine key={`status:${id}`} app={app} composer={composer} />
-        {!agent.who && <BackgroundLine key={`background:${id}`} session={id} />}
         {state.banner && <ChatBanner app={app} sessionId={id} banner={state.banner} />}
         {agent.prompt && <PromptCard app={app} sessionId={id} who={agent.who} prompt={agent.prompt} state={state} />}
         {!agent.unreachable && <RunChip.Pending app={app} sessionId={id} chair={agent} />}
@@ -48,9 +48,12 @@ export function ChatInput({ app, composer }: { app: App; composer: Composer }) {
             {agent.disabled}
           </p>
         ) : agent.unreachable ? (
-          <EndedControls app={app} sessionId={id} chair={agent} />
+          <>
+            <EndedControls app={app} sessionId={id} chair={agent} />
+            {background}
+          </>
         ) : (
-          <ComposerBox key={id} app={app} composer={composer} lockDraft={lockDraft} />
+          <ComposerBox key={id} app={app} composer={composer} lockDraft={lockDraft} background={background} />
         )}
       </div>
     </div>

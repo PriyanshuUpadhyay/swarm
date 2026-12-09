@@ -12,3 +12,9 @@ export function leftByHand(left: boolean, s: { offset: number; lastOffset: numbe
   if (s.atRealBottom) return false;
   return left || (s.offset < s.lastOffset && (s.held || s.now - s.lastInput < USER_SCROLL_MS));
 }
+
+/** Whether the transcript stays pinned to the bottom after one scroll event. At the element's real
+ *  bottom it stays true even while a virtualizer's cached viewportSize lags a container resize. */
+export function staysAtBottom(userLeft: boolean, s: { atRealBottom: boolean; end: number; scrollSize: number }): boolean {
+  return !userLeft && (s.atRealBottom || s.end >= s.scrollSize - 8);
+}
