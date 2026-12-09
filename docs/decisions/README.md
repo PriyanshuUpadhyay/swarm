@@ -5,6 +5,7 @@ reversals supersede, never edit. Add one row, newest first, with each new record
 
 | #    | Title                                                                | Tier | Status     | Date       | Refs                    |
 |------|----------------------------------------------------------------------|------|------------|------------|-------------------------|
+| 0185 | `swarm task land` requires a completed `review_check` `APPROVE` | 2 | accepted | 2026-12-09 | ↑0150 ↑0151 →0135 →0145 →0146 →0173 →0183 |
 | 0184 | AGY chats on the PTY host run over ACP | 2 | accepted | 2026-12-09 | ↑0120 ↑0131 ↑0159 →0099 →0140 →0177 →0180 |
 | 0183 | Agents keep owner asks and to-dos in one file per worktree | 2 | accepted | 2026-12-08 | →0124 →0151 →0170 →0173 →0177 |
 | 0182 | Waiting chats stay in place in the sidebar | 2 | accepted | 2026-12-08 | ↑0166 ↑0170 ↑0176 →0164 →0177 |

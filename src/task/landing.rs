@@ -12,6 +12,44 @@ struct LandingRequest {
     pr: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     skip_review: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    head: Option<String>,
+}
+
+/// True when `git status --porcelain` holds anything other than untracked `tmp/` scratch, so
+/// pre-existing chats in repos without `/tmp/` in `.gitignore` can still land after `review_check`.
+fn has_dirty_changes(status: &str) -> bool {
+    let prefix = format!("{SCRATCH}/");
+    status.lines().any(|line| {
+        !line.is_empty()
+            && !matches!(
+                line.strip_prefix("?? "),
+                Some(path) if path == SCRATCH || path.starts_with(&prefix)
+            )
+    })
+}
+
+pub(super) fn check_server_review(
+    path: &Path,
+    default_branch: &str,
+    skip_review: Option<&str>,
+    requested_head: Option<&str>,
+) -> Result<Option<String>, String> {
+    let skip_review = normalize_skip_review(skip_review)?;
+    if skip_review.is_some() {
+        let current_head =
+            git(path, &["rev-parse", "HEAD"]).ok_or("cannot read HEAD commit for review gate")?;
+        if requested_head != Some(current_head.as_str()) {
+            return Err(
+                "HEAD moved after `--skip-review` was requested; ask the owner to re-run with `--skip-review` on the current HEAD"
+                    .into(),
+            );
+        }
+        return Ok(skip_review);
+    }
+
+    verify_review_approved(path, default_branch)?;
+    Ok(None)
 }
 
 /// `swarm task land`, agent side: check the task and leave a request for the server. It returns
@@ -55,10 +93,8 @@ fn request(
     }
 
     let path = Path::new(&task.path);
-    if !git(path, &["status", "--porcelain"])
-        .ok_or("git status failed")?
-        .is_empty()
-    {
+    let status = git(path, &["status", "--porcelain"]).ok_or("git status failed")?;
+    if has_dirty_changes(&status) {
         return Err("commit your changes first; land takes only commits".into());
     }
 
@@ -79,6 +115,7 @@ fn request(
         ));
     }
 
+    let head = git(path, &["rev-parse", "HEAD"]).ok_or("cannot read HEAD commit")?;
     if skip_review.is_none() {
         verify_review_approved(path, &task.default)?;
     }
@@ -92,6 +129,7 @@ fn request(
             task: task.clone(),
             pr,
             skip_review,
+            head: Some(head),
         },
     )
     .map_err(|error| error.to_string())?;
@@ -201,10 +239,12 @@ fn land(root: &Path, wt: &Path, request: &Path) -> Result<(String, String), Stri
         return Err(format!("the task folder is not on {}", task.branch));
     }
 
-    let skip_review = normalize_skip_review(asked.skip_review.as_deref())?;
-    if skip_review.is_none() {
-        verify_review_approved(path, &hub.default)?;
-    }
+    let skip_review = check_server_review(
+        path,
+        &hub.default,
+        asked.skip_review.as_deref(),
+        asked.head.as_deref(),
+    )?;
 
     let base = fresh_origin_base(&hub.common, &hub.default)?;
     // The server writes the ref hook too, because a sandboxed agent cannot write the hub's hooks.

@@ -1,37 +1,5 @@
-use super::tests::{chat, commit, hub_fixture};
+use super::tests::{chat, commit, commit_with_hooks, hub_fixture};
 use super::*;
-
-fn advance_main(main_dir: &Path, file: &str) -> String {
-    std::fs::write(main_dir.join(file), "x\n").unwrap();
-    let run_git = |args: &[&str]| {
-        assert!(
-            Command::new("git")
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .arg("-C")
-                .arg(main_dir)
-                .args(args)
-                .status()
-                .unwrap()
-                .success()
-        );
-    };
-
-    run_git(&["add", file]);
-    // Bypass the agent ref-hook so tests can simulate upstream commits advancing main.
-    run_git(&[
-        "-c",
-        "core.hooksPath=/dev/null",
-        "-c",
-        "user.email=t@t",
-        "-c",
-        "user.name=t",
-        "commit",
-        "-q",
-        "-m",
-        file,
-    ]);
-    git(main_dir, &["rev-parse", "HEAD"]).unwrap()
-}
 
 #[test]
 fn landing_requires_full_range_approve_on_current_head() {
@@ -43,37 +11,44 @@ fn landing_requires_full_range_approve_on_current_head() {
     let base = git(path, &["merge-base", "main", "HEAD"]).unwrap();
     let head1 = git(path, &["rev-parse", "HEAD"]).unwrap();
 
-    // Missing review must refuse.
-    let err = request_landing(&root, path, None, None).unwrap_err();
-    assert!(err.contains("review"), "{err}");
+    let assert_refused = |needle: &str| {
+        let err = request_landing(&root, path, None, None).unwrap_err();
+        assert!(err.contains(needle), "expected `{needle}` in `{err}`");
+    };
 
-    // Blank --skip-review reason must refuse; non-empty reason succeeds and records the override.
+    assert_refused("review");
     assert!(request_landing(&root, path, None, Some("   ")).is_err());
+
     let (override_req, _) =
         request_landing(&root, path, None, Some("owner approved docs-only fix")).unwrap();
     let saved: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&override_req).unwrap()).unwrap();
     assert_eq!(saved["skip_review"], "owner approved docs-only fix");
+    assert_eq!(saved["head"], head1);
     let _ = std::fs::remove_file(&override_req);
+
+    // Server-side skip verification accepts matching HEAD and refuses moved HEAD.
+    assert!(landing::check_server_review(path, "main", Some("owner fix"), Some(&head1)).is_ok());
+    assert!(
+        landing::check_server_review(path, "main", Some("owner fix"), Some("000000000000"))
+            .unwrap_err()
+            .contains("HEAD moved")
+    );
 
     let write_run = |name: &str, target: serde_json::Value, verdict: &str| {
         let run = path.join("tmp/review-check").join(name);
         std::fs::create_dir_all(&run).unwrap();
         std::fs::write(run.join("target.json"), target.to_string()).unwrap();
         std::fs::write(run.join("03-verdict.md"), verdict).unwrap();
+        run
     };
 
-    // Local reviews (`"head": null`) give a clear refusal, not a JSON parse error.
     write_run(
         "local-01",
         serde_json::json!({"base": base, "head": serde_json::Value::Null, "patch": false}),
         "Status: done 101010101010\nUses:\nVerdict: APPROVE (1 of 1 units)\n",
     );
-    assert!(
-        request_landing(&root, path, None, None)
-            .unwrap_err()
-            .contains("local review")
-    );
+    assert_refused("local review");
 
     // Multi-byte non-ASCII head in target.json must not panic when formatting refusal detail.
     write_run(
@@ -81,58 +56,44 @@ fn landing_requires_full_range_approve_on_current_head() {
         serde_json::json!({"base": base, "head": "aaaaaaaaaaaé", "patch": false}),
         "Status: done 000000000000\nUses:\nVerdict: APPROVE (1 of 1 units)\n",
     );
-    assert!(
-        request_landing(&root, path, None, None)
-            .unwrap_err()
-            .contains("not HEAD")
-    );
+    assert_refused("not HEAD");
 
-    // REQUEST CHANGES, blocked status, STALE, and patch-only runs must refuse.
     write_run(
         "range-01",
         serde_json::json!({"base": base, "head": head1, "patch": false}),
         "Status: done 111111111111\nUses:\nVerdict: REQUEST CHANGES (1 fix)\n",
     );
-    assert!(
-        request_landing(&root, path, None, None)
-            .unwrap_err()
-            .contains("REQUEST CHANGES")
-    );
+    assert_refused("REQUEST CHANGES");
 
     write_run(
         "range-02",
         serde_json::json!({"base": base, "head": head1, "patch": false}),
         "Status: blocked gate failed\nUses:\nVerdict: APPROVE (0 fix)\n",
     );
-    assert!(
-        request_landing(&root, path, None, None)
-            .unwrap_err()
-            .contains("Status: blocked")
-    );
+    assert_refused("Status: blocked");
 
     write_run(
         "range-03",
         serde_json::json!({"base": base, "head": head1, "patch": false}),
         "Status: done 121212121212\nUses:\nVerdict: STALE (1 of 1 units)\n",
     );
-    assert!(
-        request_landing(&root, path, None, None)
-            .unwrap_err()
-            .contains("STALE")
-    );
+    assert_refused("STALE");
 
     write_run(
         "range-04",
         serde_json::json!({"base": base, "head": head1, "patch": true}),
         "Status: done 222222222222\nUses:\nVerdict: APPROVE (0 fix)\n",
     );
-    assert!(
-        request_landing(&root, path, None, None)
-            .unwrap_err()
-            .contains("--patch")
-    );
+    assert_refused("--patch");
 
-    // Valid full-range APPROVE on HEAD1 succeeds.
+    // A missing Uses input makes evaluate_verdict refuse as stale end-to-end.
+    write_run(
+        "range-04b",
+        serde_json::json!({"base": base, "head": head1, "patch": false}),
+        "Status: done 232323232323\nUses: 01-units@aaaa\nVerdict: APPROVE (1 of 1 units)\n",
+    );
+    assert_refused("verdict is stale");
+
     write_run(
         "range-05",
         serde_json::json!({"base": base, "head": head1, "patch": false}),
@@ -143,63 +104,53 @@ fn landing_requires_full_range_approve_on_current_head() {
     assert!(req.exists());
     let _ = std::fs::remove_file(&req);
 
-    // A newer REQUEST CHANGES on the exact same (base, head1) supersedes the older APPROVE.
+    // Pre-existing chat without /tmp/ in info/exclude still lands when only tmp/ is untracked.
+    let _ = std::fs::remove_file(dir.join(".bare/info/exclude"));
+    let (req, _) = request_landing(&root, path, None, None).unwrap();
+    let _ = std::fs::remove_file(&req);
+
     write_run(
         "range-06",
         serde_json::json!({"base": base, "head": head1, "patch": false}),
         "Status: done 343434343434\nUses:\nVerdict: REQUEST CHANGES (1 fix)\n",
     );
-    assert!(
-        request_landing(&root, path, None, None)
-            .unwrap_err()
-            .contains("REQUEST CHANGES")
-    );
+    assert_refused("REQUEST CHANGES");
 
-    // Re-approving head1 restores approval on head1.
-    write_run(
-        "range-07",
-        serde_json::json!({"base": base, "head": head1, "patch": false}),
-        "Status: done 353535353535\nUses:\nVerdict: APPROVE (1 of 1 units)\n",
-    );
-    let (req, _) = request_landing(&root, path, None, None).unwrap();
-    let _ = std::fs::remove_file(&req);
-
-    // A new commit invalidates HEAD1's APPROVE; even if HEAD1's run was rewritten to STALE,
-    // an incremental head1..head2 APPROVE chains cleanly through it.
+    // On HEAD2, newer range-06 (REQUEST CHANGES on base..head1) must supersede older range-05
+    // (APPROVE on base..head1) so seen_ranges blocks an incremental head1..head2 chain.
     commit(path, "two.txt");
     let head2 = git(path, &["rev-parse", "HEAD"]).unwrap();
+    write_run(
+        "range-06b",
+        serde_json::json!({"base": head1, "head": head2, "patch": false}),
+        "Status: done 345454545454\nUses:\nVerdict: APPROVE (1 of 1 units)\n",
+    );
+    assert_refused("full main..HEAD range");
+
+    // Re-approving base..head1 (even if later marked STALE) lets the incremental chain pass.
     write_run(
         "range-07",
         serde_json::json!({"base": base, "head": head1, "patch": false}),
         "Status: done 353535353535\nUses:\nVerdict: STALE (1 of 1 units)\n",
     );
-    assert!(
-        request_landing(&root, path, None, None)
-            .unwrap_err()
-            .contains("not HEAD")
-    );
-
-    write_run(
-        "range-08",
-        serde_json::json!({"base": head1, "head": head2, "patch": false}),
-        "Status: done 444444444444\nUses:\nVerdict: APPROVE (1 of 1 units)\n",
-    );
     let (req, _) = request_landing(&root, path, None, None).unwrap();
     let _ = std::fs::remove_file(&req);
 
-    // A newer full-range REQUEST CHANGES on HEAD2 overrides the older incremental chain.
+    // A full-range REQUEST CHANGES on HEAD2 blocks even when a newer narrow head1..head2 approves.
     write_run(
-        "range-08b",
+        "range-08",
         serde_json::json!({"base": base, "head": head2, "patch": false}),
         "Status: done 454545454545\nUses:\nVerdict: REQUEST CHANGES (1 fix)\n",
     );
-    assert!(
-        request_landing(&root, path, None, None)
-            .unwrap_err()
-            .contains("REQUEST CHANGES")
-    );
+    assert_refused("REQUEST CHANGES");
 
-    // Without an approved base->head2 path, a standalone partial review head2..head3 must refuse.
+    write_run(
+        "range-08b",
+        serde_json::json!({"base": head1, "head": head2, "patch": false}),
+        "Status: done 464646464646\nUses:\nVerdict: APPROVE (1 of 1 units)\n",
+    );
+    assert_refused("REQUEST CHANGES");
+
     std::fs::remove_dir_all(path.join("tmp/review-check")).unwrap();
     commit(path, "three.txt");
     let head3 = git(path, &["rev-parse", "HEAD"]).unwrap();
@@ -208,15 +159,12 @@ fn landing_requires_full_range_approve_on_current_head() {
         serde_json::json!({"base": head2, "head": head3, "patch": false}),
         "Status: done 555555555555\nUses:\nVerdict: APPROVE (1 of 1 units)\n",
     );
-    assert!(
-        request_landing(&root, path, None, None)
-            .unwrap_err()
-            .contains("full main..HEAD range")
-    );
+    assert_refused("full main..HEAD range");
 
     // Full-range APPROVE covering HEAD3 succeeds even after main advances past the reviewed base.
-    let moved_main = advance_main(&dir.join("wt/main"), "main-moved.txt");
-    let _latest_main = advance_main(&dir.join("wt/main"), "main-moved-2.txt");
+    commit_with_hooks(&dir.join("wt/main"), "main-moved.txt", true);
+    let moved_main = git(&dir.join("wt/main"), &["rev-parse", "HEAD"]).unwrap();
+    commit_with_hooks(&dir.join("wt/main"), "main-moved-2.txt", true);
     write_run(
         "range-10",
         serde_json::json!({"base": moved_main, "head": head3, "patch": false}),
@@ -294,10 +242,8 @@ fn landing_gate_reads_real_review_check_output() {
             .trim(),
     );
 
-    // Before verdict runs, landing must refuse.
     assert!(request_landing(&root, path, None, None).is_err());
 
-    // Satisfy every seat in checklist.json and let the real script write 03-verdict.md.
     let checklist: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(run_dir.join("checklist.json")).unwrap())
             .unwrap();
