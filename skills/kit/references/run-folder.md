@@ -29,8 +29,7 @@ Outside a repository, make scratch with `mktemp -d`. It lands in `$TMPDIR`, whic
 account can open. Use that folder, not a bare `/tmp/<name>`, because `swarm launch` cannot pre-trust a seat
 there, so each seat stops at its folder-trust question.
 
-For council, `<log>` is the chosen log file's parent folder. The caller keeps its artifact names
-and passes the run kind here. This table changes no saved history.
+The caller keeps its artifact names and passes the run kind here. This table changes no saved history.
 
 Example. An `implement` task in `pair` mode in `~/work/app/wt/feat-login` writes
 `~/work/app/wt/feat-login/tmp/pair/2026-09-30-login-rate-limit.md`. `git status` does not show it,

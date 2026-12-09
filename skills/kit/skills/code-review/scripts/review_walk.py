@@ -4,6 +4,7 @@ the pending review. The agent owns every judgment; this script owns every git an
 
   start <target>            make <repo>/tmp/review-walk/<run>/ and write 01-scope.md
   status [<run>]            print each step's status, readiness, and staleness
+  done <run> <step>         stamp Uses revisions and mark <step> done with its SHA-1 revision
   viewed <run>              record GitHub viewed marks and pending comments for 05-walk
   remark <run>              mark files viewed on GitHub again when they did not change since view
   post <run> <comments.json>  add comments to your pending review; it never submits
@@ -149,6 +150,11 @@ def start(target):
     print(d)
 
 
+def step_rev(folder, step):
+    path = Path(folder) / f"{step}.md"
+    return revision(path) if path.exists() else ""
+
+
 def status(name=None):
     runs = sorted(p for p in home().glob("*-[0-9][0-9]") if (p / "target.json").exists())
     d = home() / name if name else (runs[-1] if runs else None)
@@ -159,15 +165,42 @@ def status(name=None):
     for s, uses in STEPS.items():
         # references/walk.md owns stale and ready: no waiting step and no stale done step on the chain before it.
         # A hand-written Uses name with no file has no revision, so the step that uses it reads as stale.
-        rev = lambda folder, n: revision(Path(folder) / f"{n}.md") if (Path(folder) / f"{n}.md").exists() else ""
-        stale = review_io.stale(d, s, rev)
-        waits, chain = review_io.waiting(d, list(uses)), review_io.stale_before(d, list(uses), rev)
+        stale = review_io.stale(d, s, step_rev)
+        waits, chain = review_io.waiting(d, list(uses)), review_io.stale_before(d, list(uses), step_rev)
         why = f"waits for {', '.join(waits)}" if waits else f"{chain[0][0]} before it is stale" if chain else ""
         note = ("stale: " + ", ".join(stale) if stale else "" if state[s] != "open" else
                 f"not ready: {why}" if why else "ready")
         print(f"{s:12} {state[s]:30} {note}")
     for problem in checks(d, state):
         print("problem:", problem)
+
+
+def done(name, step):
+    step = step.removesuffix(".md")
+    if step not in STEPS or step == "01-scope":
+        raise SystemExit(f"unknown walk step: {step}")
+    if not name or "/" in name or "\\" in name or name in (".", ".."):
+        raise SystemExit(f"invalid run name: {name}")
+
+    d = home() / name
+    if not (d / "target.json").is_file():
+        raise SystemExit(f"no walk run: {name}")
+
+    waits = review_io.waiting(d, list(STEPS[step]))
+    if waits:
+        raise SystemExit(f"{step} waits for {', '.join(waits)}")
+    chain = review_io.stale_before(d, list(STEPS[step]), step_rev)
+    if chain:
+        raise SystemExit(f"{step}: {chain[0][0]} before it is stale")
+
+    path = d / f"{step}.md"
+    lines = path.read_text(encoding="utf-8").splitlines(True)
+    body = "".join(lines[2:])
+    uses = ", ".join(f"{u}@{revision(d / f'{u}.md')}" for u in STEPS[step])
+    rest = f"Uses: {uses}\n{body}" if uses else f"Uses:\n{body}"
+    digest = hashlib.sha1(rest.encode("utf-8")).hexdigest()[:12]
+    review_io.write_step(path, f"Status: done {digest}\n{rest}")
+    print(f"{step} done {digest}")
 
 
 def checks(d, state):
@@ -329,7 +362,7 @@ def post(name, comments_file):
 
 
 if __name__ == "__main__":
-    commands = {"start": start, "status": status, "viewed": viewed, "remark": remark, "post": post}
+    commands = {"start": start, "status": status, "done": done, "viewed": viewed, "remark": remark, "post": post}
     if len(sys.argv) < 2 or sys.argv[1] not in commands:
         raise SystemExit(__doc__)
     commands[sys.argv[1]](*sys.argv[2:])

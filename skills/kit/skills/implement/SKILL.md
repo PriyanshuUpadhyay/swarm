@@ -25,7 +25,7 @@ Log asks or delegated to-dos that outlive this turn with `swarm todo add` (`<kit
 
 ## Steps
 
-1. **First run the tests.** Check repo docs and, if present, `~/.flow/<repo>/profile.md` (repo rules and `Checks:` commands) and `~/.flow/domains.md` (matching domain skills and rules). Before editing any file, run the repository's documented test command (such as `scripts/dev.sh check` or its quick unit check) to establish a known baseline. Record the command and result in the task file.
+1. **First run the tests.** Check repo docs and, if present, `~/.flow/<repo>/profile.md` (`<repo>` is the folder name above `git rev-parse --git-common-dir`, for repo rules and `Checks:` commands) and `~/.flow/domains.md` (matching domain skills and rules; ignore any `block:` line whose block was retired by ADR 0186). Before editing any file, run the repository's documented test command (such as `scripts/dev.sh check` or its quick unit check) to establish a known baseline. Record the command and result in the task file.
 2. **Frame and align.** Confirm the assigned repo and branch. For non-trivial changes, shape the fewest-parts design per [references/simplest-design.md](references/simplest-design.md). Run Align from `<kit root>/skills/pair-programming/SKILL.md` for any unresolved direction-changing choice (public API, data/state ownership, dependency, failure policy, blast radius, rollout, or irreversible action). Ask the owner to choose `pair` or `auto` mode unless already named; start `auto` mode only on explicit owner words.
 3. **Build.**
    - **`pair` mode:** hand off to `<kit root>/skills/pair-programming/SKILL.md` (one approved diff at a time, keeping all task state and chunk logs in `tmp/pair/<YYYY-MM-DD>-<slug>.md`).

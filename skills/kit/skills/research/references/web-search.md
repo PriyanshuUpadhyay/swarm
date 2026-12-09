@@ -17,8 +17,8 @@ Run the wide search when any of these holds (otherwise search in this session an
 
 Run the seats per `<kit root>/blocks/run-workers/SKILL.md` on the cheap `search.web` route in visible panes, sharing one brief:
 
-- Name seats `ws-<voice>-<run>` so a search and a council can run concurrently.
-- Use the web-search launch scratch in `<kit root>/references/run-folder.md` as each seat's `--cwd` (never `~/.swarm/runs`, which is swarm's own message store).
+- Name seats `ws-<voice>-<run-id>` so a search and a council can run concurrently.
+- Keep durable seat outputs in `<seats-dir>` = `<reports>/<YYYY-MM-DD>-<slug>-seats/` (from `<kit root>/references/run-folder.md`), and use the separate launch scratch `<repo-root>/tmp/web-search/<run-id>/` (or `~/.swarm/ws/<run-id>` outside a repo) as each seat's `--cwd` (never `~/.swarm/runs`, which is swarm's own message store).
 - Resolve `search.web` (not `council.*`).
 - A Codex `search.web` seat gets `-- -c features.network_proxy.allow_local_binding=true` at `swarm launch` so its browser rows reach the local `playwriter` relay. No other Codex seat gets this flag.
 
@@ -67,5 +67,5 @@ Gate each seat report as it arrives:
 
 1. Reject any report whose findings are all known, stops at "nothing found" without searches tried, misses Floor, claims blocked without a blocked log, or leaves a sub-question with neither sources nor a gap note. Resend once only with the rules quoted, recording `sent back: <seat> 1` in `notes.md`. Drop any finding repeating seed words without a supporting page.
 2. Check every cited link per [report.md](report.md).
-3. Merge reports into `<run>/merged.md` with a seat coverage table (seat, model, sites, threads read, blocked) and a sub-question matrix. Run a second round (<350 words) only if seats contradict each other on the answer.
-4. Keep the seat reports in the run folder, close all seats per `<kit root>/blocks/run-workers/SKILL.md`, and remove the launch scratch directory last.
+3. Merge reports into `<seats-dir>/merged.md` with a seat coverage table (seat, model, sites, threads read, blocked) and a sub-question matrix. Run a second round (<350 words) only if seats contradict each other on the answer.
+4. Keep the seat reports and `merged.md` in `<seats-dir>`, close all seats per `<kit root>/blocks/run-workers/SKILL.md`, and remove only the launch scratch directory last.

@@ -28,7 +28,7 @@ On `research continue <folder>`, read `<folder>/notes.md`, skip only URLs alread
 3. **Web search (recent, off-path, origins).** Set a recent window from the question (or 90 days / newest survey date).
    - Search where practitioners write first (`reach search <site> "<query>" --days N` across `hn`, `reddit`, `x`, `lobsters`, `github`, `youtube`, `web`), including one query for the opposite view.
    - Follow [references/sources.md](references/sources.md) for survey-first mapping, deep off-path search, primary-source origins (`reach paper <arxiv id> refs|cites`, `reach read <url>`), and citation rules.
-   - When the user asks for wide/forum/community views, opinion/practice research, or when local fetches are blocked, run three visible search seats per [references/web-search.md](references/web-search.md). If this session cannot open visible seats, search with your own tools and record the missing seat coverage in `Gaps:`.
+   - When the user asks for wide/forum/community views, opinion/practice research, or when local fetches are blocked, run three visible search seats per [references/web-search.md](references/web-search.md) (which also owns what to do when no visible host is available).
 4. **Write the report and check every link.** Follow [references/report.md](references/report.md) for report structure, link opening/verification, and saving to the `<reports>` path in `<kit root>/references/run-folder.md`.
 5. **Reply.** Deliver the complete report in the reply by the loaded session reply rules, plus its saved file path on one line.
 

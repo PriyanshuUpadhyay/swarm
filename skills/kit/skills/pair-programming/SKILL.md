@@ -104,7 +104,7 @@ depends on a project or code to copy and the repository has no precedent, ask fo
 - Before any question, here and under a diff, test it: does the request text, an A-line, or the
   current code already answer it? If yes, state the fact with its source in one line instead, such
   as "`*.lock` only, as the request says" or "extra arguments keep the usage error,
-  `size_gate.py:NN`". When the task text states a value, record it as an A-line marked `typed` with
+  `review_gate.rs:NN`". When the task text states a value, record it as an A-line marked `typed` with
   the words `from the request`. A question is for a choice whose answers lead to different code and
   that none of the three sources settles. Stories behind this rule: `evals/results.md`.
 - Each number, size, or limit that the agent invents is a question, with the number as its default.
@@ -141,7 +141,7 @@ Not built: nothing beyond the request
 Quote `Acceptance:` from the task text when it states a result; write one criterion in your own
 words, marked `(assumption)`, when it states none. The `(assumption)` mark here is only a label. Do
 not number it, and do not ask the owner to confirm the block. Here "small task" means no open
-choice; it is not the small route of `implement`.
+choice.
 
 - In a standalone pair, when the small task has one behavior, the same reply shows the block, that
   behavior, and its first chunk. The owner's `approve` of the chunk, asked as the chunk loop says,
@@ -150,7 +150,6 @@ choice; it is not the small route of `implement`.
   nothing.
 - When the `Base:` check shows the branch behind, the first reply asks for the rebase or merge
   only. The block and the chunk come in the next reply.
-- In a plan, the plan approval accepts the block, as the lines above say.
 - With more than one behavior, the owner's approval of the behavior list accepts the block.
 
 ## Plan first, short

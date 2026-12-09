@@ -32,13 +32,14 @@ to `.git/info/exclude`, so no one else sees the folder.
 W=<kit root>/skills/code-review/scripts/review_walk.py
 python3 $W start <pr-number|url|local|base..head>   # makes the run and writes 01-scope.md
 python3 $W status [<run>]                            # status, ready, stale, and each problem it can prove
+python3 $W done <run> <step>                         # stamps Uses revisions and marks <step> done
 python3 $W post <run> <run>/comments.json            # drafts into your pending review
 python3 $W viewed <run>                              # records viewed marks for the next round
 python3 $W remark <run>                              # marks unchanged-since-view files viewed
 ```
 
 Run the script from the repo root. To continue in a new chat, run `status` and take the first
-ready step. Each step file's line 1 is `Status: open | active <who> #<n> | done <rev> | skipped <reason> | blocked <reason>` and line 2 is `Uses: <step>@<rev>, ...`; `review_walk.py status` checks readiness and staleness against those lines.
+ready step. Each step file's line 1 is `Status: open | active <who> #<n> | done <rev> | skipped <reason> | blocked <reason>` and line 2 is `Uses: <step>@<rev>, ...`. `<rev>` is the first 12 hex characters of the SHA-1 of lines 2+ of that step file; finish each step by running `python3 $W done <run> <step>` so the script stamps every `Uses:` revision and `Status: done <rev>`. A step is ready when every step it uses is `done` or `skipped` and no done step on the chain before it is stale; a done step is stale when any file named on its `Uses:` line changed revision. `review_walk.py status` checks readiness and staleness against these rules.
 
 ## Steps
 

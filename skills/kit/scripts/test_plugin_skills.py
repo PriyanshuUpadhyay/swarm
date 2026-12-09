@@ -14,12 +14,14 @@ def test_plugin_ships_the_workflow_verbs():
     assert (plugin["name"], plugin["version"]) == (claude["name"], claude["version"])
     source = next(p["source"] for p in marketplace["plugins"] if p["name"] == plugin["name"])
     assert (KIT / source).resolve() == KIT
+
     skills = KIT / "skills"  # Each plugin uses its default skills/ folder.
     # ADR 0186: ten self-contained 1-hop skills (eight user-invocable workflows, two background pane skills).
     assert {p.parent.name for p in skills.glob("*/SKILL.md")} == {
         "code-review", "council", "implement", "pair-programming", "research",
         "root-cause-analysis", "skill-eval", "swarm-orchestrator", "swarm-voice", "tdd",
     }
+
     assert not (KIT / "presets").exists(), "presets/ is retired (ADR 0186)"
     assert {p.parent.name for p in (KIT / "blocks").glob("*/SKILL.md")} == {
         "engineering-standards", "prove-it-works", "run-workers", "subagent-brief",

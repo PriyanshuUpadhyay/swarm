@@ -202,8 +202,45 @@ def test_status_uses_the_stale_chain_rule():
     assert line().endswith("not ready: 04-comments before it is stale"), line()
 
 
+@isolated
+def test_done_stamps_revisions_and_refuses_unready_steps():
+    """review_walk.done stamps Uses revisions and Status: done <rev>, and refuses unready steps."""
+    sh("git", "commit", "--allow-empty", "-q", "-m", "second")
+    base = sh("git", "rev-parse", "HEAD~1")
+    head = sh("git", "rev-parse", "HEAD")
+
+    out = io.StringIO()
+    with redirect_stdout(out):
+        rw.start(f"{base}..{head}")
+    d = Path(out.getvalue().strip())
+
+    try:
+        rw.done(d.name, "04-comments")
+    except SystemExit as err:
+        assert "waits for" in str(err), str(err)
+    else:
+        raise AssertionError("done accepted an unready step")
+
+    (d / "02-map.md").write_text("Status: open\nUses: 01-scope\n\nAll files mapped.\n", encoding="utf-8")
+    out = io.StringIO()
+    with redirect_stdout(out):
+        rw.done(d.name, "02-map")
+    rev_02 = rw.revision(d / "02-map.md")
+    assert out.getvalue().strip() == f"02-map done {rev_02}", out.getvalue()
+
+    lines = (d / "02-map.md").read_text(encoding="utf-8").splitlines()
+    assert lines[0] == f"Status: done {rev_02}", lines[0]
+    assert lines[1] == f"Uses: 01-scope@{rw.revision(d / '01-scope.md')}", lines[1]
+
+    out = io.StringIO()
+    with redirect_stdout(out):
+        rw.status(d.name)
+    assert "stale:" not in out.getvalue(), out.getvalue()
+
+
 if __name__ == "__main__":
     for t in (test_since_view_hides_base_merges, test_new_round_patch_and_status, test_secret_pattern,
-              test_anchor_uses_new_side_lines, test_four_checks_on_main, test_status_uses_the_stale_chain_rule):
+              test_anchor_uses_new_side_lines, test_four_checks_on_main, test_status_uses_the_stale_chain_rule,
+              test_done_stamps_revisions_and_refuses_unready_steps):
         t()
     print("ok")

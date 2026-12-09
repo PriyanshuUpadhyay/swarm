@@ -47,10 +47,19 @@ dynamic plan compiler, no presets, and no Web Skills UI:
   (`web/src/core/skills*.ts`, `web/src/core/skill-*.ts`, `web/src/react/skills*.tsx`,
   `web/src/react/skill-graph.tsx`), and its sole-consumer vendored layout
   `web/src/vendor/pele-layered.ts` (and `web/NOTICE` Pele entry).
-- **Contract checks:** `test_plugin_skills.py` asserts the exact 10 skills and 9 blocks plus
-  ADR 0172 description limits; `test_block_refs.py` verifies block paths without `blocks.toml`;
-  `test_kit_contract.py` guards Rust/TS hardcoded kit paths, `pi_voice_gate.ts`, and `review_*.py`
-  independence.
+- **Contract checks and behavioral preflight:** `test_plugin_skills.py` asserts the exact 10 skills
+  and 9 blocks plus ADR 0172 description limits; `test_block_refs.py` verifies `blocks/<id>` and
+  `skills/<skill>/references/<path>.md` paths without `blocks.toml`; `test_kit_contract.py` guards
+  Rust/TS hardcoded kit paths, `pi_voice_gate.ts`, and `review_*.py` independence. Before Phase 3
+  deletions, four behavioral preflight checks ran (cold cross-CLI `pi` seat on `research continue`,
+  `review_check.py` `APPROVE`/`STALE`, live `swarm task land` refusal on unreviewed `HEAD`, and
+  `test_reach.py` browser fallback); full `skill-eval` reruns across the rewritten skills are
+  deferred past this overhaul.
+- **Migration and enforcement boundaries:** `Mode: auto` quoted-owner-words gating moves from
+  deleted `implement_context.py` to prompt instructions in `implement/SKILL.md`, while landing
+  protection stays code-enforced in `swarm task land` (ADR 0185) and pair edit gating stays in
+  `src/guard/walls.rs`. Any pre-existing open `tmp/flow/<date>-<branch>/` step-run folder can be
+  finished manually or resumed in a new `tmp/work/` or `tmp/pair/` task file.
 
 ## Consequences
 
