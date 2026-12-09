@@ -149,6 +149,26 @@ def test_limits():
             os.chdir(previous)
 
 
+def test_lens_applies_filters():
+    """Narrowed lens.md Applies: regexes match real constructs and exclude plain near-miss units."""
+    by_id = {r["id"]: r["applies"] for r in rc.load_rules([HERE.parent / "references" / "lens.md"])}
+    plain = "def total(price, tax):\n    return price + tax\n"
+    cases = {
+        "C-6": ("def run(fast: bool, dry=False):\n    pass\n", plain),
+        "L-6": ("res = fetch('https://example.com/api')\n", plain),
+        "L-7": ("while pending:\n    pending.pop()\n", plain),
+        "L-9": ("short = msg[:120]\n", plain),
+        "L-10": ("cut = datetime.now(timezone.utc) + timedelta(days=1)\n", plain),
+        "L-11": ("ALTER TABLE runs ADD COLUMN kind TEXT;\n", plain),
+        "L-14": ("def test_total():\n    assert total(1, 2) == 3\n", plain),
+    }
+    for rid, (hit, miss) in cases.items():
+        pat = by_id[rid]
+        assert pat is not None, f"{rid} must have an Applies regex"
+        assert pat.search(hit), f"{rid} missed expected positive case"
+        assert not pat.search(miss), f"{rid} matched plain near-miss unit"
+
+
 if __name__ == "__main__":
     test_loop_cap()
     test_loop_default_key()
@@ -163,6 +183,7 @@ if __name__ == "__main__":
     test_rust_function_range()
     test_ruff_gate()
     test_catalog()
+    test_lens_applies_filters()
     test_fixtures()
     # Each legacy case is a separate task on the same default branch key, and some need many starts.
     # Keep their cap override local to this process; the loop tests above use the real cap.

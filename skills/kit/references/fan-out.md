@@ -23,7 +23,7 @@ the step's verdict needs all of them.
 - A step that reads another step's result.
 - Landing and integration.
 - Verification of a stack position.
-- Deep review seats; a run has only one at a time.
+- Deep review seats past the cap below (`refute` always runs after the first `verdict`).
 - More seats than the caps allow.
 
 ## Caps
@@ -31,7 +31,7 @@ the step's verdict needs all of them.
 - 8 live child seats per run, including fix seats.
 - 2 coding seats.
 - 3 shards per cheap review aspect.
-- 1 live deep review seat.
+- 2 live deep review seats (allows `refs` and `whole` in parallel; keep `refute` serial after first `verdict`).
 
 ## Liveness
 
