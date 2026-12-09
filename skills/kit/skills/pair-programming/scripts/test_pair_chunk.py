@@ -39,10 +39,12 @@ class PairChunkTests(unittest.TestCase):
         config_repo(self.repo)
         (self.repo / "a.txt").write_text("one\ntwo", encoding="utf-8")
         (self.repo / "q.sql").write_text("SELECT 1;\n-- old comment\nSELECT 2;\n", encoding="utf-8")
+        (self.repo / "win.txt").write_bytes(b"l1\r\nl2\r\nl3\r\n")
+        (self.repo / "latin.txt").write_bytes(b"caf\xe9 one\ntwo\n")
         run_sh = self.repo / "run.sh"
         run_sh.write_text("#!/bin/sh\necho old\n", encoding="utf-8")
         os.chmod(run_sh, 0o755)
-        git(self.repo, "add", "a.txt", "q.sql", "run.sh")
+        git(self.repo, "add", "a.txt", "q.sql", "win.txt", "latin.txt", "run.sh")
         git(self.repo, "commit", "-q", "-m", "initial")
         git(self.repo, "push", "-q", "-u", "origin", "main")
 
@@ -108,28 +110,31 @@ class PairChunkTests(unittest.TestCase):
         self.assertEqual(bin_res.returncode, 1)
         self.assertIn("binary file differs", bin_res.stderr)
 
-        # Multi-file chunk: no-EOL target, SQL -- comment + ++ text, +x script written 0644, new file, empty file.
+        # Multi-file chunk: no-EOL, SQL comment, CRLF, Latin-1, +x script written 0644, new file, empty file.
         (self.scratch / "a.txt").write_text("one\n++ added line", encoding="utf-8")
         (self.scratch / "q.sql").write_text("SELECT 1;\nSELECT 2;\n", encoding="utf-8")
+        (self.scratch / "win.txt").write_bytes(b"l1\r\nL2\r\nl3\r\n")
+        (self.scratch / "latin.txt").write_bytes(b"caf\xe9 ONE\ntwo\n")
         (self.scratch / "run.sh").write_text("#!/bin/sh\necho new\n", encoding="utf-8")
         (self.scratch / "new.txt").write_text("hello\n", encoding="utf-8")
         (self.scratch / "empty.txt").write_text("", encoding="utf-8")
 
         diff_res = self.cli(
             "diff", str(task_file), "1", "--scratch", str(self.scratch),
-            "--file", "a.txt", "--file", "q.sql", "--file", "run.sh", "--file", "new.txt", "--file", "empty.txt",
+            "--file", "a.txt", "--file", "q.sql", "--file", "win.txt", "--file", "latin.txt",
+            "--file", "run.sh", "--file", "new.txt", "--file", "empty.txt",
         )
         self.assertEqual(diff_res.returncode, 0, diff_res.stderr)
         diff_info = json.loads(diff_res.stdout)
-        self.assertEqual(diff_info["files"], ["a.txt", "q.sql", "run.sh", "new.txt", "empty.txt"])
+        self.assertEqual(diff_info["files"], ["a.txt", "q.sql", "win.txt", "latin.txt", "run.sh", "new.txt", "empty.txt"])
         self.assertGreater(diff_info["added"], 0)
 
-        diff_text = Path(diff_info["diff_path"]).read_text(encoding="utf-8")
-        self.assertNotIn(str(self.scratch), diff_text)
-        self.assertIn("+++ b/a.txt", diff_text)
-        self.assertIn("+++ added line", diff_text)
-        self.assertIn("--- old comment", diff_text)
-        self.assertNotIn("old mode", diff_text)
+        diff_bytes = Path(diff_info["diff_path"]).read_bytes()
+        self.assertNotIn(str(self.scratch).encode("utf-8"), diff_bytes)
+        self.assertIn(b"+++ b/a.txt", diff_bytes)
+        self.assertIn(b"+++ added line", diff_bytes)
+        self.assertIn(b"--- old comment", diff_bytes)
+        self.assertNotIn(b"old mode", diff_bytes)
 
         apply_res = self.cli(
             "apply", str(task_file), "1", "--diff", diff_info["diff_path"],
@@ -137,6 +142,8 @@ class PairChunkTests(unittest.TestCase):
         )
         self.assertEqual(apply_res.returncode, 0, apply_res.stderr)
         self.assertEqual((self.repo / "a.txt").read_text(encoding="utf-8"), "one\n++ added line")
+        self.assertEqual((self.repo / "win.txt").read_bytes(), b"l1\r\nL2\r\nl3\r\n")
+        self.assertEqual((self.repo / "latin.txt").read_bytes(), b"caf\xe9 ONE\ntwo\n")
         self.assertEqual((self.repo / "run.sh").stat().st_mode & 0o111, 0o111)
 
         # Subject of 60 chars and unpunctuated 3-line body must both fail.

@@ -27,6 +27,8 @@ SLUG_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 CTRL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
 CHUNK_LOG_COLUMNS = ("Chunk", "Intent", "Target", "Outcome")
+CHUNK_LOG_HEADING = "## Chunk log"
+# Matches the marker defined in pair-programming/SKILL.md and checked by src/guard/walls.rs.
 ACTIVE_STATUS_LINE = "Status: active"
 REPOSITORY_KEY = "Repository:"
 
@@ -197,14 +199,14 @@ def cmd_init(args: argparse.Namespace) -> None:
         f"{ACTIVE_STATUS_LINE}\n"
         f"Base: {args.base or 'pending'}\n"
         f"Baseline: pending\n\n"
-        f"## Playback\n\n## Align\n\n## Behaviors\n\n## Chunk log\n\n"
+        f"## Playback\n\n## Align\n\n## Behaviors\n\n{CHUNK_LOG_HEADING}\n\n"
         f"{header_row}{sep_row}"
     )
     task_file.write_text(content, encoding="utf-8")
     print(json.dumps({"task_file": str(task_file), "repository": str(repo)}))
 
 
-def build_file_diff(repo: Path, scratch_root: Path, rel_str: str) -> tuple[str, int, int]:
+def build_file_diff(repo: Path, scratch_root: Path, rel_str: str) -> tuple[bytes, int, int]:
     rel = Path(rel_str)
     if rel.is_absolute() or ".." in rel.parts:
         raise err(f"file path must be repo-relative: {rel_str}")
@@ -216,51 +218,59 @@ def build_file_diff(repo: Path, scratch_root: Path, rel_str: str) -> tuple[str, 
     target = repo / rel
     is_new = not target.is_file()
     rel_posix = rel.as_posix()
+    rel_bytes = rel_posix.encode("utf-8")
     if is_new and proposed.stat().st_size == 0:
-        return f"diff --git a/{rel_posix} b/{rel_posix}\nnew file mode 100644\nindex 0000000..e69de29\n", 0, 0
+        header = (
+            b"diff --git a/" + rel_bytes + b" b/" + rel_bytes + b"\n"
+            b"new file mode 100644\nindex 0000000..e69de29\n"
+        )
+        return header, 0, 0
 
     old_arg = "/dev/null" if is_new else str(target)
-    proc = run_git(repo, "diff", "--no-index", "--no-ext-diff", "--no-color", "--", old_arg, str(proposed))
+    proc = subprocess.run(
+        ["git", "-C", str(repo), "diff", "--no-index", "--no-ext-diff", "--no-color", "--", old_arg, str(proposed)],
+        capture_output=True, check=False,
+    )
     if proc.returncode == 0:
-        return "", 0, 0
+        return b"", 0, 0
     if proc.returncode != 1:
-        raise err(f"git diff --no-index failed: {proc.stderr.strip()}")
+        raise err(f"git diff --no-index failed: {proc.stderr.decode('utf-8', errors='replace').strip()}")
 
-    out_lines: list[str] = []
+    out_lines: list[bytes] = []
     added = 0
     removed = 0
     in_hunk = False
 
     for line in proc.stdout.splitlines(keepends=True):
-        if not in_hunk and line.startswith("@@ "):
+        if not in_hunk and line.startswith(b"@@ "):
             in_hunk = True
             out_lines.append(line)
             continue
 
         if not in_hunk:
-            if line.startswith("Binary files "):
+            if line.startswith(b"Binary files "):
                 raise err(f"binary file differs (apply binary changes outside text chunk diff): {rel_posix}")
-            if line.startswith("diff --git "):
-                out_lines.append(f"diff --git a/{rel_posix} b/{rel_posix}\n")
-            elif line.startswith("--- "):
-                out_lines.append("--- /dev/null\n" if is_new else f"--- a/{rel_posix}\n")
-            elif line.startswith("+++ "):
-                out_lines.append(f"+++ b/{rel_posix}\n")
-            elif not is_new and (line.startswith("old mode ") or line.startswith("new mode ")):
+            if line.startswith(b"diff --git "):
+                out_lines.append(b"diff --git a/" + rel_bytes + b" b/" + rel_bytes + b"\n")
+            elif line.startswith(b"--- "):
+                out_lines.append(b"--- /dev/null\n" if is_new else b"--- a/" + rel_bytes + b"\n")
+            elif line.startswith(b"+++ "):
+                out_lines.append(b"+++ b/" + rel_bytes + b"\n")
+            elif not is_new and (line.startswith(b"old mode ") or line.startswith(b"new mode ")):
                 continue
             else:
                 out_lines.append(line)
             continue
 
         out_lines.append(line)
-        if line.startswith("+"):
+        if line.startswith(b"+"):
             added += 1
-        elif line.startswith("-"):
+        elif line.startswith(b"-"):
             removed += 1
 
     if not in_hunk:
-        return "", 0, 0
-    return "".join(out_lines), added, removed
+        return b"", 0, 0
+    return b"".join(out_lines), added, removed
 
 
 def cmd_diff(args: argparse.Namespace) -> None:
@@ -270,15 +280,15 @@ def cmd_diff(args: argparse.Namespace) -> None:
         raise err(f"task is not {ACTIVE_STATUS_LINE}: {task_file}")
 
     scratch = Path(args.scratch).resolve()
-    parts: list[str] = []
+    parts: list[bytes] = []
     changed_files: list[str] = []
     total_added = 0
     total_removed = 0
 
     for rel in args.file:
-        chunk_text, added, removed = build_file_diff(repo, scratch, rel)
-        if chunk_text:
-            parts.append(chunk_text)
+        chunk_bytes, added, removed = build_file_diff(repo, scratch, rel)
+        if chunk_bytes:
+            parts.append(chunk_bytes)
             changed_files.append(rel)
             total_added += added
             total_removed += removed
@@ -287,7 +297,7 @@ def cmd_diff(args: argparse.Namespace) -> None:
         raise err("empty diff: proposed files match the working tree")
 
     diff_path = scratch / f"chunk-{args.chunk_n}.diff"
-    diff_path.write_text("".join(parts), encoding="utf-8")
+    diff_path.write_bytes(b"".join(parts))
 
     check = run_git(repo, "apply", "--check", str(diff_path))
     if check.returncode != 0:
@@ -305,7 +315,7 @@ def cmd_diff(args: argparse.Namespace) -> None:
 def append_chunk_row(task_file: Path, row: str) -> None:
     raw = task_file.read_text(encoding="utf-8")
     lines = raw.splitlines(keepends=True)
-    log_idx = next((i for i, ln in enumerate(lines) if ln.strip() == "## Chunk log"), None)
+    log_idx = next((i for i, ln in enumerate(lines) if ln.strip() == CHUNK_LOG_HEADING), None)
 
     if log_idx is not None:
         insert_at = log_idx + 1
@@ -313,7 +323,7 @@ def append_chunk_row(task_file: Path, row: str) -> None:
             insert_at += 1
         while insert_at < len(lines) and lines[insert_at].lstrip().startswith("|"):
             insert_at += 1
-        if insert_at > 0 and not lines[insert_at - 1].endswith("\n"):
+        if not lines[insert_at - 1].endswith("\n"):
             lines[insert_at - 1] += "\n"
         lines.insert(insert_at, row)
         task_file.write_text("".join(lines), encoding="utf-8")
@@ -432,7 +442,7 @@ def main() -> None:
         devnull = os.open(os.devnull, os.O_WRONLY)
         os.dup2(devnull, sys.stdout.fileno())
         os.close(devnull)
-        sys.exit(0)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

@@ -15,6 +15,8 @@ from typing import Iterator
 FAMILIES = ("Claude", "GPT", "Gemini")
 VS_ARMS = ("baseline", "placebo")
 RUNS = (1, 2, 3)
+SIDES = ("A", "B")
+WINNERS = (*SIDES, "tie")
 CTRL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -32,6 +34,21 @@ def run_git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
 
 def skill_name_re(skill_name: str) -> re.Pattern[str]:
     return re.compile(rf"\b{re.escape(skill_name)}\b", re.IGNORECASE)
+
+
+def make_key_entry(
+    case: str, family: str, vs: str, run: int, skill_letter: str,
+    blind_dir: str = "", script_a: int | str | None = None, script_b: int | str | None = None,
+) -> dict:
+    return {
+        "case": case, "family": family, "vs": vs, "run": run,
+        "skill_letter": skill_letter, "blind_dir": blind_dir,
+        "script_a": script_a, "script_b": script_b,
+    }
+
+
+def make_grade_entry(winner: str, note: str = "") -> dict:
+    return {"winner": winner, "note": note}
 
 
 def validate_date(raw: str | None) -> str:

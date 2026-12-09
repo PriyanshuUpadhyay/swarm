@@ -140,7 +140,8 @@ class CouncilScriptTests(unittest.TestCase):
         heading_ok = cdir / "r2-ok.md"
         heading_ok.write_text(
             "**CONCEDED:**\n- Makefile:1 confirms target\n\n"
-            "### REFUTED (to seat B)\n\n- app.py:8 exists in pinned root\n- https://example.com/spec\n",
+            "### REFUTED (to seat B)\n\n- app.py:8 exists in pinned root\n- https://example.com/spec\n\n"
+            "**My current verdict:** GO\n- Strongest reason: low latency\n",
             encoding="utf-8",
         )
         self.assertEqual(
@@ -170,15 +171,22 @@ class CouncilScriptTests(unittest.TestCase):
         self.assertEqual(missing_fields.returncode, 1)
         self.assertIn("missing required fields", missing_fields.stderr)
 
-        # Cleanup on a non-councils folder holding state.json must be refused.
+        # Cleanup on a non-councils folder holding state.json must be refused; corrupt state.json gives clean error.
         fake_dir = self.tmp / "app-dir"
         fake_dir.mkdir()
-        (fake_dir / "state.json").write_text('{"workspace": "' + str(self.repo) + '"}\n', encoding="utf-8")
+        (fake_dir / "state.json").write_text('{"workspace": "' + str(self.repo) + '", "rounds": {}}\n', encoding="utf-8")
         good_log = self.external / "2026-12-09-topic.md"
         good_log.write_text(valid_body, encoding="utf-8")
         bad_clean = self.cli("finalize", str(fake_dir), "--log", str(good_log), "--cleanup")
         self.assertEqual(bad_clean.returncode, 1)
         self.assertTrue(fake_dir.exists())
+
+        corrupt_dir = self.tmp / "corrupt-dir"
+        corrupt_dir.mkdir()
+        (corrupt_dir / "state.json").write_text("{not-json", encoding="utf-8")
+        corrupt_res = self.cli("round-start", str(corrupt_dir), "1")
+        self.assertEqual(corrupt_res.returncode, 1)
+        self.assertIn("corrupt state.json", corrupt_res.stderr)
 
         res = self.cli("finalize", str(cdir), "--log", str(good_log), "--cleanup")
         self.assertEqual(res.returncode, 0, res.stderr)

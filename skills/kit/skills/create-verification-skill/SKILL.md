@@ -7,7 +7,7 @@ description: "Create a repo-specific live verification skill. Use when setting u
 
 Build a repo-local `verify-<app>` skill so any agent can launch, drive, inspect, and tear down the real surface without touching live user data.
 
-The kit root is two folders up from this skill's folder. Proof-ladder rules, test rules, and evidence standards live in `<kit root>/blocks/prove-it-works/SKILL.md`. Scratch and artifact folder placement lives in `<kit root>/references/run-folder.md`. Do not restate those rules in the generated skill; point to them.
+The kit root is two folders up from this skill's folder. Proof-ladder rules, test rules, and evidence standards live in `<kit root>/blocks/prove-it-works/SKILL.md`. Scratch and artifact folder placement lives in `<kit root>/references/run-folder.md`. Do not restate those rules in the generated skill; point to them (use the repo-relative path when the repo vendors the kit, or `~/.swarm/kit/...` otherwise).
 
 ## 1. Interview the repo, not the user
 

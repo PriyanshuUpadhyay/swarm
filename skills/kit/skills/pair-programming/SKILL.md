@@ -216,7 +216,7 @@ The check line is the check's own output, such as `1 passed`, and `1 passed, a1b
 behavior commit.
 
 On `approve`, apply the shown file yourself with
-`patch <target> <scratchpad>/chunk-<N>.diff`. Do the apply yourself, with no chunk writer or other worker; the
+`patch <target> <scratchpad>/chunk-<N>.diff` (or `python3 -I scripts/pair_chunk.py apply ...`, which uses `git apply` and handles multi-file diffs). Do the apply yourself, with no chunk writer or other worker; the
 diff already is the change, and a worker would only re-type it. Pair mode is an explicit exception
 to a host contract that sends edits to a coding seat.
 

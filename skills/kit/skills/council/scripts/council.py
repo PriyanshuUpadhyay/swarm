@@ -55,6 +55,11 @@ def err(message: str) -> SystemExit:
     return SystemExit(f"council: {CTRL_RE.sub(' ', message).strip()}")
 
 
+def validate_id(value: str, label: str) -> None:
+    if value in (".", "..") or not RUN_ID_RE.fullmatch(value):
+        raise err(f"invalid {label} (use letters, digits, ., _, - only): {value}")
+
+
 def councils_base() -> Path:
     return (Path(tempfile.gettempdir()) / "councils").resolve()
 
@@ -77,7 +82,13 @@ def load_state(council_dir: Path) -> dict:
     path = council_dir / "state.json"
     if not path.is_file():
         raise err(f"missing state.json in {council_dir}")
-    return json.loads(path.read_text(encoding="utf-8"))
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise err(f"corrupt state.json in {council_dir}: {exc.msg}") from exc
+    if not isinstance(data, dict) or "workspace" not in data or not isinstance(data.get("rounds"), dict):
+        raise err(f"invalid state.json schema in {council_dir}")
+    return data
 
 
 def save_state(council_dir: Path, state: dict) -> None:
@@ -102,12 +113,9 @@ def cmd_start(args: argparse.Namespace) -> None:
     if not workspace.is_dir():
         raise err(f"workspace does not exist: {workspace}")
 
-    if args.slug in (".", "..") or not RUN_ID_RE.fullmatch(args.slug):
-        raise err(f"invalid slug (use letters, digits, ., _, - only): {args.slug}")
-
+    validate_id(args.slug, "slug")
     run_id = args.run_id or f"{args.slug}-{int(time.time())}"
-    if run_id in (".", "..") or not RUN_ID_RE.fullmatch(run_id):
-        raise err(f"invalid --run-id (use letters, digits, ., _, - only): {run_id}")
+    validate_id(run_id, "--run-id")
 
     repo_root = repo_root_of(workspace)
     log_path = Path(args.log_path).expanduser().resolve() if args.log_path else None
@@ -199,7 +207,7 @@ def check_citation(raw_path: str, start: int, end: int | None, roots: list[Path]
             with cand.open("r", encoding="utf-8", errors="replace") as fh:
                 line_count = sum(1 for _ in fh)
             last = end if end is not None else start
-            if line_count > 0 and 1 <= start <= last <= line_count:
+            if 1 <= start <= last <= line_count:
                 return None
             oob_reason = oob_reason or f"{raw_path}:{start} out of bounds (file has {line_count} lines)"
 
@@ -272,7 +280,11 @@ def lint_cross_exam(text: str, roots: list[Path]) -> list[str]:
         if HEADING_RE.match(line):
             in_section = True
             continue
-        if in_section and stripped and (stripped.startswith("#") or re.match(r"^[A-Z][A-Z _-]+:", stripped)):
+        if in_section and stripped and (
+            stripped.startswith("#")
+            or stripped.startswith("**")
+            or re.match(r"^[A-Z][A-Z _-]+:", stripped)
+        ):
             in_section = False
 
         if (in_section and BULLET_RE.match(line)) or MARKER_RE.search(line):
@@ -301,18 +313,15 @@ def cmd_lint(args: argparse.Namespace) -> None:
         raise err("; ".join(errors))
 
     key = str(args.round)
-    rinfo = state["rounds"].setdefault(key, {})
-    elapsed = None
-    if "started_at" in rinfo:
-        elapsed = round(time.time() - rinfo["started_at"], 1)
-        rinfo["elapsed_s"] = elapsed
-
-    save_state(council_dir, state)
+    rinfo = state["rounds"].get(key, {})
+    elapsed = round(time.time() - rinfo["started_at"], 1) if "started_at" in rinfo else None
     print(json.dumps({"ok": True, "artifact": artifact.name, "round": args.round, "elapsed_s": elapsed}))
 
 
 def cmd_check_buckets(args: argparse.Namespace) -> None:
-    load_state(Path(args.council_dir).resolve())
+    council_dir = Path(args.council_dir).resolve()
+    if not (council_dir / "state.json").is_file():
+        raise err(f"missing state.json in {council_dir}")
 
     verdicts: dict[str, str] = {}
     for raw in args.artifacts:
@@ -410,7 +419,7 @@ def main() -> None:
         devnull = os.open(os.devnull, os.O_WRONLY)
         os.dup2(devnull, sys.stdout.fileno())
         os.close(devnull)
-        sys.exit(0)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

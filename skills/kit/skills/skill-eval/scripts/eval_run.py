@@ -13,6 +13,7 @@ import os
 import re
 import secrets
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -28,22 +29,14 @@ from eval_blind import (
 )
 
 from eval_io import (
-    FAMILIES,
-    RUNS,
-    VS_ARMS,
-    err,
-    load_json,
-    parse_cases,
-    parse_kv,
-    run_git,
-    run_lock,
-    save_json,
-    skill_commit_label,
-    validate_date,
+    FAMILIES, RUNS, SIDES, VS_ARMS, WINNERS,
+    err, load_json, make_grade_entry, make_key_entry, parse_cases,
+    parse_kv, run_git, run_lock, save_json, skill_commit_label, validate_date,
 )
 
 ARMS_PER_CASE = len(VS_ARMS) + 1
 PLACEBO_RATIO_BOUNDS = (0.75, 1.25)
+LEAK_PREVIEW_CAP = 10
 RESULTS_HEADER = (
     "| date | skill commit | baseline | case | family | model | effort "
     "| trigger | vs baseline | vs placebo | grader note |"
@@ -54,6 +47,60 @@ RESULTS_SEP = "|" + "---|" * (RESULTS_PIPE_COUNT - 1)
 
 def clean_cell(value: str) -> str:
     return re.sub(r"[\r\n]+", " ", value).replace("|", "/").strip() or "-"
+
+
+def snapshot_baseline_folder(repo_root: Path, skill_dir: Path, baseline_ref: str, run_dir: Path) -> str | None:
+    verify = run_git(repo_root, "rev-parse", "--verify", "--end-of-options", f"{baseline_ref}^{{commit}}")
+    if verify.returncode != 0:
+        raise err(f"unknown --baseline-ref '{baseline_ref}'")
+
+    rel_dir = skill_dir.relative_to(repo_root).as_posix()
+    ls = run_git(repo_root, "ls-tree", "-r", "--name-only", baseline_ref, "--", rel_dir)
+    if ls.returncode != 0:
+        raise err(f"git ls-tree failed for {baseline_ref}:{rel_dir}: {ls.stderr.strip()}")
+
+    prefix = rel_dir + "/"
+    committed: dict[str, bytes] = {}
+    for entry in ls.stdout.splitlines():
+        if not entry.startswith(prefix):
+            continue
+        sub = entry[len(prefix):]
+        if sub.startswith("evals/"):
+            continue
+        blob = subprocess.run(
+            ["git", "-C", str(repo_root), "show", "--end-of-options", f"{baseline_ref}:{entry}"],
+            capture_output=True, check=False,
+        )
+        if blob.returncode == 0:
+            committed[sub] = blob.stdout
+
+    if not committed:
+        return None
+
+    working: dict[str, bytes] = {}
+    for file_path in sorted(skill_dir.rglob("*")):
+        if not file_path.is_file():
+            continue
+        sub = file_path.relative_to(skill_dir).as_posix()
+        if sub.startswith("evals/") or "__pycache__" in file_path.parts:
+            continue
+        working[sub] = file_path.read_bytes()
+
+    if committed == working:
+        raise err(
+            f"working skill folder is identical to {baseline_ref}:{rel_dir}; "
+            f"pass --new-skill to compare against no skill, or edit the skill first"
+        )
+
+    baseline_dir = run_dir / "baseline"
+    if baseline_dir.exists():
+        shutil.rmtree(baseline_dir)
+    for sub, content in committed.items():
+        dest = baseline_dir / sub
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(content)
+
+    return str(baseline_dir / "SKILL.md")
 
 
 def cmd_init(args: argparse.Namespace) -> None:
@@ -96,25 +143,11 @@ def cmd_init(args: argparse.Namespace) -> None:
         (run_dir / "grades.json").unlink(missing_ok=True)
 
     run_dir.mkdir(parents=True, exist_ok=True)
-
-    baseline_snapshot = None
-    if not args.new_skill and top.returncode == 0:
-        verify = run_git(repo_root, "rev-parse", "--verify", "--end-of-options", f"{args.baseline_ref}^{{commit}}")
-        if verify.returncode != 0:
-            raise err(f"unknown --baseline-ref '{args.baseline_ref}'")
-
-        rel = skill_md.relative_to(repo_root).as_posix()
-        show = run_git(repo_root, "show", "--end-of-options", f"{args.baseline_ref}:{rel}")
-        if show.returncode == 0:
-            if show.stdout == skill_text:
-                raise err(
-                    f"working SKILL.md is identical to {args.baseline_ref}:{rel}; "
-                    f"pass --new-skill to compare against no skill, or edit SKILL.md first"
-                )
-            snap_path = run_dir / "baseline" / "SKILL.md"
-            snap_path.parent.mkdir(parents=True, exist_ok=True)
-            snap_path.write_text(show.stdout, encoding="utf-8")
-            baseline_snapshot = str(snap_path)
+    baseline_snapshot = (
+        snapshot_baseline_folder(repo_root, skill_dir, args.baseline_ref, run_dir)
+        if not args.new_skill and top.returncode == 0
+        else None
+    )
 
     state = {
         "skill": skill_name,
@@ -177,31 +210,30 @@ def cmd_blind(args: argparse.Namespace) -> None:
             if old_dir.is_dir() and old_dir.is_relative_to(tmp_base) and old_dir.name.startswith("blind-"):
                 old_to_remove = old_dir
 
-        skill_letter = secrets.choice("AB")
-        other_letter = "B" if skill_letter == "A" else "A"
+        skill_letter = secrets.choice(SIDES)
+        other_letter = SIDES[1] if skill_letter == SIDES[0] else SIDES[0]
         blind_dir = Path(tempfile.mkdtemp(prefix=f"blind-{args.run}-"))
-        dest = {skill_letter: blind_dir / skill_letter, other_letter: blind_dir / other_letter}
-        shutil.copytree(skill_arm, dest[skill_letter])
-        shutil.copytree(other_arm, dest[other_letter])
+        shutil.copytree(skill_arm, blind_dir / skill_letter)
+        shutil.copytree(other_arm, blind_dir / other_letter)
 
-        extra_paths = [str(skill_arm), str(other_arm), str(run_dir), state["skill_dir"]]
-        for letter in ("A", "B"):
+        extra_paths = [args.skill_dir, args.other_dir, str(skill_arm), str(other_arm), str(run_dir), state["skill_dir"]]
+        for letter in SIDES:
             sanitize_notes(blind_dir / letter / "notes.md", skill_name, extra_paths)
 
         hard_leaks, warnings = scan_leaks(blind_dir, skill_name, run_dir)
         if hard_leaks:
             shutil.rmtree(blind_dir, ignore_errors=True)
-            raise err("blinding leak detected: " + ", ".join(hard_leaks[:10]))
+            extra = f" (+{len(hard_leaks) - LEAK_PREVIEW_CAP} more)" if len(hard_leaks) > LEAK_PREVIEW_CAP else ""
+            raise err("blinding leak detected: " + ", ".join(hard_leaks[:LEAK_PREVIEW_CAP]) + extra)
 
         check_cmd = args.check_cmd if args.check_cmd is not None else case["check"]
-        script_a = run_check_script(check_cmd, blind_dir / "A")
-        script_b = run_check_script(check_cmd, blind_dir / "B")
+        script_a = run_check_script(check_cmd, blind_dir / SIDES[0])
+        script_b = run_check_script(check_cmd, blind_dir / SIDES[1])
 
-        keys[pair_id] = {
-            "case": args.case, "family": args.family, "vs": args.vs, "run": args.run,
-            "skill_letter": skill_letter, "blind_dir": str(blind_dir),
-            "script_a": script_a, "script_b": script_b,
-        }
+        keys[pair_id] = make_key_entry(
+            args.case, args.family, args.vs, args.run, skill_letter,
+            str(blind_dir), script_a, script_b,
+        )
         save_json(keys_path, keys, private=True)
         if old_to_remove:
             shutil.rmtree(old_to_remove, ignore_errors=True)
@@ -214,14 +246,18 @@ def cmd_blind(args: argparse.Namespace) -> None:
 
 def cmd_record(args: argparse.Namespace) -> None:
     run_dir = Path(args.run_dir).resolve()
+    keys_path = run_dir / "keys.json"
+    if not keys_path.is_file():
+        raise err(f"missing keys.json in {run_dir}")
+
     with run_lock(run_dir):
-        keys = load_json(run_dir / "keys.json") or {}
+        keys = load_json(keys_path) or {}
         if args.pair not in keys:
             raise err(f"unknown pair id '{args.pair}'")
 
         grades_path = run_dir / "grades.json"
         grades = load_json(grades_path) or {}
-        grades[args.pair] = {"winner": args.winner, "note": args.note or ""}
+        grades[args.pair] = make_grade_entry(args.winner, args.note or "")
         save_json(grades_path, grades)
 
     print(json.dumps({"recorded": args.pair, "winner": args.winner}))
@@ -307,7 +343,7 @@ def main() -> None:
     p_rec = sub.add_parser("record", help="Record a blind grader winner (A, B, or tie).")
     p_rec.add_argument("run_dir", help="Eval run folder.")
     p_rec.add_argument("--pair", required=True, help="Pair id returned by blind.")
-    p_rec.add_argument("--winner", choices=("A", "B", "tie"), required=True, help="Grader winner.")
+    p_rec.add_argument("--winner", choices=WINNERS, required=True, help="Grader winner.")
     p_rec.add_argument("--note", help="Optional grader note.")
     p_rec.set_defaults(func=cmd_record)
 
@@ -332,7 +368,7 @@ def main() -> None:
         devnull = os.open(os.devnull, os.O_WRONLY)
         os.dup2(devnull, sys.stdout.fileno())
         os.close(devnull)
-        sys.exit(0)
+        sys.exit(1)
 
 
 if __name__ == "__main__":
