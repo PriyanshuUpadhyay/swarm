@@ -17,7 +17,7 @@ import { cn } from "../lib/utils";
 /** Two Escapes within this many ms count as Esc Esc. */
 const DOUBLE_ESC_MS = 500;
 
-export function ComposerBox({ app, composer, lockDraft, background }: { app: App; composer: Composer; lockDraft: boolean; background?: ReactNode }) {
+export function ComposerBox({ app, composer, lockDraft, background }: { app: App; composer: Composer; lockDraft: boolean; background: ReactNode }) {
   const { id: sessionId, agent: chair, state } = composer;
   const sendKey = useSyncExternalStore(app.subscribe, () => sendKeyOf(app.state.tree?.prefs));
   // "the chair" means nothing to a new owner, so the chat's own agent is named.
@@ -224,8 +224,14 @@ export function ComposerBox({ app, composer, lockDraft, background }: { app: App
               ? `pi runs one skill per message, so ${extraSkills.join(", ")} goes as text`
               : null;
 
+  const status = chair.disabled ?? caption;
+
   return (
     <div>
+      <div role="status" className={`flex items-center gap-2 px-1 text-xs text-muted-foreground has-[button]:pb-1 ${status ? "pb-1" : ""}`} data-testid="composer-status">
+        <span className="flex-1">{status}</span>
+        <RunChip.Status app={app} sessionId={sessionId} chair={chair} />
+      </div>
       <div
         data-testid="composer-box"
         className={`relative rounded-2xl border border-border bg-surface focus-within:border-ring has-[textarea:disabled]:opacity-70 ${DROP_RING}`}
@@ -313,10 +319,6 @@ export function ComposerBox({ app, composer, lockDraft, background }: { app: App
         </div>
       </div>
       <div className="flex min-h-9 flex-col justify-center px-1 pt-1">
-        <div role="status" className="flex items-center gap-2 text-xs text-muted-foreground" data-testid="composer-status">
-          <span className="flex-1">{chair.disabled ?? caption}</span>
-          <RunChip.Status app={app} sessionId={sessionId} chair={chair} />
-        </div>
         {background}
       </div>
     </div>
