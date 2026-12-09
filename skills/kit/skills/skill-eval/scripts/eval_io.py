@@ -1,27 +1,26 @@
-"""Shared constants, IO, git, and cases.md parsing for skill-eval."""
+"""Shared constants, IO, locking, git, and cases.md parsing for skill-eval."""
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
+import fcntl
 import json
 import os
 import re
 import subprocess
 import tempfile
 from pathlib import Path
+from typing import Iterator
 
 FAMILIES = ("Claude", "GPT", "Gemini")
 VS_ARMS = ("baseline", "placebo")
 RUNS = (1, 2, 3)
-MIN_CASES = 3
-ARMS_PER_CASE = len(VS_ARMS) + 1
-PLACEBO_RATIO_BOUNDS = (0.75, 1.25)
-CHECK_TIMEOUT_S = 60
-CTRL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+CTRL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def err(message: str) -> SystemExit:
-    return SystemExit(f"eval_run: {CTRL_RE.sub('', message)}")
+    return SystemExit(f"eval_run: {CTRL_RE.sub(' ', message).strip()}")
 
 
 def run_git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -47,6 +46,18 @@ def validate_date(raw: str | None) -> str:
     return raw
 
 
+@contextlib.contextmanager
+def run_lock(run_dir: Path) -> Iterator[None]:
+    lock_path = run_dir / ".lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+", encoding="utf-8") as fh:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
 def parse_cases(cases_md: Path, skill_name: str) -> list[dict]:
     if not cases_md.is_file():
         raise err(f"missing cases file: {cases_md}")
@@ -57,6 +68,7 @@ def parse_cases(cases_md: Path, skill_name: str) -> list[dict]:
 
     name_pat = skill_name_re(skill_name)
     cases: list[dict] = []
+    seen_names: set[str] = set()
     field_map = (("task", "Task:"), ("check", "Check (script):"))
     stop_prefixes = ("Source:", "Files:")
 
@@ -65,6 +77,9 @@ def parse_cases(cases_md: Path, skill_name: str) -> list[dict]:
         case_name = lines[0].strip() if lines else ""
         if not case_name:
             raise err("empty case name after '## case:'")
+        if case_name in seen_names:
+            raise err(f"duplicate case name '{case_name}' in {cases_md}")
+        seen_names.add(case_name)
 
         fields: dict = {"name": case_name, "task": "", "check": "none", "expect": []}
         active_key: str | None = None
@@ -79,6 +94,7 @@ def parse_cases(cases_md: Path, skill_name: str) -> list[dict]:
             if any(stripped.startswith(p) for p in stop_prefixes):
                 active_key = None
                 continue
+
             matched_field = next(((k, p) for k, p in field_map if stripped.startswith(p)), None)
             if matched_field:
                 active_key, prefix = matched_field

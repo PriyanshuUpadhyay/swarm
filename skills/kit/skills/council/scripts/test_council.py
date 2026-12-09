@@ -120,7 +120,7 @@ class CouncilScriptTests(unittest.TestCase):
 
         for name, body, expected_msg in (
             ("empty.md", "   \n", "empty"),
-            ("uncited-blank.md", "## CONCEDED\n\n- seat B is right\n", "lacks file:line"),
+            ("uncited-blank.md", "## Conceded\n\n- seat B is right\n", "lacks file:line"),
             ("abs-outside.md", f"- CONCEDED: see {outside}:1\n", "outside pinned roots"),
             ("rel-escape.md", "- REFUTED: see ../external/secret.py:1\n", "outside pinned roots"),
             ("missing.md", "- CONCEDED: see nothere.py:1\n", "file not found"),
@@ -133,12 +133,20 @@ class CouncilScriptTests(unittest.TestCase):
             self.assertEqual(res.returncode, 1, name)
             self.assertIn(expected_msg, res.stderr, name)
 
+        # Bold colon heading, titled heading, extensionless file, and multi-root fallback all pass.
+        pin_dir = self.external / "pin-root"
+        pin_dir.mkdir()
+        (pin_dir / "app.py").write_text("line\n" * 10, encoding="utf-8")
         heading_ok = cdir / "r2-ok.md"
         heading_ok.write_text(
-            "## CONCEDED\n\n- Makefile:1 confirms target\n\n## REFUTED\n\n- https://example.com/spec\n",
+            "**CONCEDED:**\n- Makefile:1 confirms target\n\n"
+            "### REFUTED (to seat B)\n\n- app.py:8 exists in pinned root\n- https://example.com/spec\n",
             encoding="utf-8",
         )
-        self.assertEqual(self.cli("lint", str(cdir), "2", str(heading_ok), "--role", "council.claude").returncode, 0)
+        self.assertEqual(
+            self.cli("lint", str(cdir), "2", str(heading_ok), "--role", "council.claude", "--pinned", str(pin_dir)).returncode,
+            0,
+        )
 
     def test_finalize_gates_location_fields_and_cleanup_scope(self) -> None:
         cdir = Path(json.loads(self.cli("start", "topic", "--workspace", str(self.repo), "--run-id", "run3").stdout)["council_dir"])
@@ -155,6 +163,12 @@ class CouncilScriptTests(unittest.TestCase):
         in_repo = self.repo / "log.md"
         in_repo.write_text(valid_body, encoding="utf-8")
         self.assertEqual(self.cli("finalize", str(cdir), "--log", str(in_repo)).returncode, 1)
+
+        incomplete_log = self.external / "2026-12-09-incomplete.md"
+        incomplete_log.write_text("# Council log\nCouncil verdict: GO\n", encoding="utf-8")
+        missing_fields = self.cli("finalize", str(cdir), "--log", str(incomplete_log))
+        self.assertEqual(missing_fields.returncode, 1)
+        self.assertIn("missing required fields", missing_fields.stderr)
 
         # Cleanup on a non-councils folder holding state.json must be refused.
         fake_dir = self.tmp / "app-dir"

@@ -48,7 +48,7 @@ env -u TMUX -u TMUX_PANE $(env | sed -n 's/^\(SWARM_[A-Za-z0-9_]*\)=.*/-u \1/p')
   CLAUDE_CONFIG_DIR="$VERIFY_HOME/.claude" CODEX_HOME="$VERIFY_HOME/.codex" \
   SWARM_CLAUDE_CMD=/usr/bin/false SWARM_CODEX_CMD=/usr/bin/false \
   "$ROOT/target/debug/swarm" serve --port 0 --assets "$ROOT/web/dist" > "$RUN/serve.url" 2> "$RUN/serve.log" &
-SERVE_PID=$!
+echo $! > "$RUN/serve.pid"
 ```
 
 Line 1 of `$RUN/serve.url` prints `http://127.0.0.1:<port>/#token=<token>`. Omit `--assets` to verify the binary-embedded `WEB_ASSETS`. For fast Vite HMR iteration, pass `--dev-origin http://127.0.0.1:<vite_port>` and start `SWARM_SERVE_URL=<url> pnpm --dir "$ROOT/web" dev --port <vite_port>`.
@@ -79,9 +79,9 @@ Save screenshots and logs under `$RUN/`:
 ## 6. Cleanup
 
 ```sh
-kill -TERM "$SERVE_PID" 2>/dev/null || true
-wait "$SERVE_PID" 2>/dev/null || true
-rm -rf "$VERIFY_HOME"
+SERVE_PID=$(cat "$RUN/serve.pid" 2>/dev/null || true)
+[ -n "$SERVE_PID" ] && kill -TERM "$SERVE_PID" 2>/dev/null || true
+rm -rf "$VERIFY_HOME" "$RUN/serve.pid"
 ```
 
 Confirm no listener remains on the ephemeral port and `git status --short` shows no stray files.

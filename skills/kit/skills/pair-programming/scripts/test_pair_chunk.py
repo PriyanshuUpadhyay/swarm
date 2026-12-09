@@ -89,9 +89,10 @@ class PairChunkTests(unittest.TestCase):
         self.assertEqual(bad_slug.returncode, 1)
         self.assertIn("invalid slug", bad_slug.stderr)
 
-        bad_date = self.cli("init", "demo", "--repo", str(self.repo), "--date", "../../escape")
-        self.assertEqual(bad_date.returncode, 1)
-        self.assertIn("invalid --date", bad_date.stderr)
+        for bad in ("../../escape", "20261209"):
+            bad_date = self.cli("init", "demo", "--repo", str(self.repo), "--date", bad)
+            self.assertEqual(bad_date.returncode, 1)
+            self.assertIn("invalid --date", bad_date.stderr)
 
         init_res = self.cli("init", "demo", "--repo", str(self.repo), "--date", "2026-12-09")
         self.assertEqual(init_res.returncode, 0, init_res.stderr)
@@ -100,19 +101,29 @@ class PairChunkTests(unittest.TestCase):
 
         self.assertEqual(self.cli("init", "second", "--repo", str(self.repo), "--date", "2026-12-09").returncode, 1)
 
-        # Multi-file chunk: no-EOL target, SQL -- comment + ++ text, +x script written 0644, and new file.
+        # Binary change is explicitly refused instead of reported unchanged; empty new file diffs cleanly.
+        (self.repo / "logo.bin").write_bytes(b"\x00\x01old")
+        (self.scratch / "logo.bin").write_bytes(b"\x00\x02new")
+        bin_res = self.cli("diff", str(task_file), "9", "--scratch", str(self.scratch), "--file", "logo.bin")
+        self.assertEqual(bin_res.returncode, 1)
+        self.assertIn("binary file differs", bin_res.stderr)
+
+        # Multi-file chunk: no-EOL target, SQL -- comment + ++ text, +x script written 0644, new file, empty file.
         (self.scratch / "a.txt").write_text("one\n++ added line", encoding="utf-8")
         (self.scratch / "q.sql").write_text("SELECT 1;\nSELECT 2;\n", encoding="utf-8")
         (self.scratch / "run.sh").write_text("#!/bin/sh\necho new\n", encoding="utf-8")
         (self.scratch / "new.txt").write_text("hello\n", encoding="utf-8")
+        (self.scratch / "empty.txt").write_text("", encoding="utf-8")
+
         diff_res = self.cli(
             "diff", str(task_file), "1", "--scratch", str(self.scratch),
-            "--file", "a.txt", "--file", "q.sql", "--file", "run.sh", "--file", "new.txt",
+            "--file", "a.txt", "--file", "q.sql", "--file", "run.sh", "--file", "new.txt", "--file", "empty.txt",
         )
         self.assertEqual(diff_res.returncode, 0, diff_res.stderr)
         diff_info = json.loads(diff_res.stdout)
-        self.assertEqual(diff_info["files"], ["a.txt", "q.sql", "run.sh", "new.txt"])
+        self.assertEqual(diff_info["files"], ["a.txt", "q.sql", "run.sh", "new.txt", "empty.txt"])
         self.assertGreater(diff_info["added"], 0)
+
         diff_text = Path(diff_info["diff_path"]).read_text(encoding="utf-8")
         self.assertNotIn(str(self.scratch), diff_text)
         self.assertIn("+++ b/a.txt", diff_text)

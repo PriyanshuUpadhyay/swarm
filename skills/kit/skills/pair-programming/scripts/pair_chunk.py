@@ -21,17 +21,18 @@ MAX_SUBJECT_LEN = 59
 MAX_BODY_SENTENCES = 2
 CHUNK_LINE_BUDGET = 120
 COMMIT_CAP = 50
+STAT_LINE_CAP = 50
 FETCH_TIMEOUT_S = 30
 SLUG_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-CTRL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+CTRL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
 CHUNK_LOG_COLUMNS = ("Chunk", "Intent", "Target", "Outcome")
 ACTIVE_STATUS_LINE = "Status: active"
 REPOSITORY_KEY = "Repository:"
 
 
 def err(message: str) -> SystemExit:
-    return SystemExit(f"pair_chunk: {CTRL_RE.sub('', message)}")
+    return SystemExit(f"pair_chunk: {CTRL_RE.sub(' ', message).strip()}")
 
 
 def run_git(repo: Path, *args: str, timeout: int | None = None) -> subprocess.CompletedProcess[str]:
@@ -96,6 +97,7 @@ def cmd_base(args: argparse.Namespace) -> None:
 
     log_lines: list[str] = []
     stat = ""
+    stat_truncated = False
     if behind > 0:
         log_proc = run_git(repo, "log", f"-n{COMMIT_CAP}", "--oneline", f"HEAD..{upstream}")
         if log_proc.returncode != 0:
@@ -105,13 +107,19 @@ def cmd_base(args: argparse.Namespace) -> None:
         stat_proc = run_git(repo, "diff", "--stat", f"HEAD...{upstream}")
         if stat_proc.returncode != 0:
             raise err(f"git diff --stat failed: {stat_proc.stderr.strip()}")
-        stat = stat_proc.stdout.strip()
+        stat_lines = stat_proc.stdout.strip().splitlines()
+        if len(stat_lines) > STAT_LINE_CAP:
+            stat_truncated = True
+            stat = "\n".join(stat_lines[:STAT_LINE_CAP - 1] + [stat_lines[-1]])
+        else:
+            stat = "\n".join(stat_lines)
 
     print(json.dumps({
         "upstream": upstream,
         "hash": short_hash.stdout.strip(),
         "behind": behind,
         "commits_truncated": behind > COMMIT_CAP,
+        "stat_truncated": stat_truncated,
         "fetch_warning": fetch_warning,
         "commits": log_lines,
         "stat": stat,
@@ -207,6 +215,10 @@ def build_file_diff(repo: Path, scratch_root: Path, rel_str: str) -> tuple[str, 
 
     target = repo / rel
     is_new = not target.is_file()
+    rel_posix = rel.as_posix()
+    if is_new and proposed.stat().st_size == 0:
+        return f"diff --git a/{rel_posix} b/{rel_posix}\nnew file mode 100644\nindex 0000000..e69de29\n", 0, 0
+
     old_arg = "/dev/null" if is_new else str(target)
     proc = run_git(repo, "diff", "--no-index", "--no-ext-diff", "--no-color", "--", old_arg, str(proposed))
     if proc.returncode == 0:
@@ -214,7 +226,6 @@ def build_file_diff(repo: Path, scratch_root: Path, rel_str: str) -> tuple[str, 
     if proc.returncode != 1:
         raise err(f"git diff --no-index failed: {proc.stderr.strip()}")
 
-    rel_posix = rel.as_posix()
     out_lines: list[str] = []
     added = 0
     removed = 0
@@ -224,7 +235,11 @@ def build_file_diff(repo: Path, scratch_root: Path, rel_str: str) -> tuple[str, 
         if not in_hunk and line.startswith("@@ "):
             in_hunk = True
             out_lines.append(line)
-        elif not in_hunk:
+            continue
+
+        if not in_hunk:
+            if line.startswith("Binary files "):
+                raise err(f"binary file differs (apply binary changes outside text chunk diff): {rel_posix}")
             if line.startswith("diff --git "):
                 out_lines.append(f"diff --git a/{rel_posix} b/{rel_posix}\n")
             elif line.startswith("--- "):
@@ -235,12 +250,13 @@ def build_file_diff(repo: Path, scratch_root: Path, rel_str: str) -> tuple[str, 
                 continue
             else:
                 out_lines.append(line)
-        else:
-            out_lines.append(line)
-            if line.startswith("+"):
-                added += 1
-            elif line.startswith("-"):
-                removed += 1
+            continue
+
+        out_lines.append(line)
+        if line.startswith("+"):
+            added += 1
+        elif line.startswith("-"):
+            removed += 1
 
     if not in_hunk:
         return "", 0, 0
@@ -283,8 +299,29 @@ def cmd_diff(args: argparse.Namespace) -> None:
         "added": total_added,
         "removed": total_removed,
         "over_budget": (total_added + total_removed) > CHUNK_LINE_BUDGET,
-        "show_command": f"cat {diff_path}",
     }))
+
+
+def append_chunk_row(task_file: Path, row: str) -> None:
+    raw = task_file.read_text(encoding="utf-8")
+    lines = raw.splitlines(keepends=True)
+    log_idx = next((i for i, ln in enumerate(lines) if ln.strip() == "## Chunk log"), None)
+
+    if log_idx is not None:
+        insert_at = log_idx + 1
+        while insert_at < len(lines) and not lines[insert_at].strip():
+            insert_at += 1
+        while insert_at < len(lines) and lines[insert_at].lstrip().startswith("|"):
+            insert_at += 1
+        if insert_at > 0 and not lines[insert_at - 1].endswith("\n"):
+            lines[insert_at - 1] += "\n"
+        lines.insert(insert_at, row)
+        task_file.write_text("".join(lines), encoding="utf-8")
+        return
+
+    prefix = "\n" if raw and not raw.endswith("\n") else ""
+    with task_file.open("a", encoding="utf-8") as fh:
+        fh.write(prefix + row)
 
 
 def cmd_apply(args: argparse.Namespace) -> None:
@@ -302,8 +339,7 @@ def cmd_apply(args: argparse.Namespace) -> None:
         raise err(f"git apply failed: {applied.stderr.strip()}")
 
     row = format_table_row((f"chunk-{args.chunk_n}", args.intent, args.target, "approved"))
-    with task_file.open("a", encoding="utf-8") as fh:
-        fh.write(row)
+    append_chunk_row(task_file, row)
     print(json.dumps({"applied": f"chunk-{args.chunk_n}", "diff": str(diff_path)}))
 
 

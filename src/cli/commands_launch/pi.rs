@@ -47,31 +47,16 @@ fn extension_args(
     // Load the installed bridge entry point, not an npm spec that Pi may install again.
     let installed = [
         Some(pi_dir.join("npm/node_modules/pi-claude-bridge/src/index.ts")),
+        // Native Pi children run ~/.swarm/guards.json via `swarm guard` (`guard_cmd::child_bash`),
+        // while panes skip owner rules in `guard_cmd` and load these two extensions instead.
+        pane.then(|| pi_dir.join("extensions/command-guard.ts")),
+        pane.then(|| pi_dir.join("extensions/plannotator-guard.ts")),
         // FreeHand twins of models (`openai-codex/freehand-gpt-6-astra`), so a profile can name one.
         Some(pi_dir.join("extensions/freehand.ts")),
         // A native child is a leaf; the hint tests SWARM_AGENT_ID, which the child lacks.
         pane.then(|| pi_dir.join("extensions/composio-hint.ts")),
         picked_codex_account.then(|| pi_dir.join("extensions/codex-profile.ts")),
     ];
-
-    // Native Pi children run ~/.swarm/guards.json via `swarm guard` (`guard_cmd::child_bash`),
-    // while panes skip owner rules in `guard_cmd` and load these two extensions instead.
-    if pane {
-        for name in [
-            "extensions/command-guard.ts",
-            "extensions/plannotator-guard.ts",
-        ] {
-            let path = pi_dir.join(name);
-            if path.is_file() {
-                args.extend(["--extension".into(), path.display().to_string()]);
-            } else {
-                eprintln!(
-                    "swarm: warning: Pi guard extension missing: {}",
-                    path.display()
-                );
-            }
-        }
-    }
 
     for path in installed
         .into_iter()
@@ -180,8 +165,7 @@ mod tests {
 
     #[test]
     fn pane_loads_pi_guard_extensions_and_native_child_omits_them() {
-        let dir = std::env::temp_dir().join(format!("swarm-pi-ext-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = swarm::paths::scratch("pi-ext").unwrap();
         let root = dir.join("root");
         let pi_dir = dir.join("pi");
         let ext_dir = pi_dir.join("extensions");

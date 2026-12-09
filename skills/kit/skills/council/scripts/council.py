@@ -29,12 +29,21 @@ ROLE_METHOD = {
     "council.gemini": "none",
 }
 VALID_VERDICTS = ("GO", "GO-WITH-CHANGES", "NO-GO")
-VERDICT_RE = re.compile(r"(?m)^VERDICT\s*:\s*(GO-WITH-CHANGES|GO|NO-GO)\s*$")
+VERDICT_RE = re.compile(
+    r"(?m)^VERDICT\s*:\s*(" + "|".join(sorted(VALID_VERDICTS, key=len, reverse=True)) + r")\s*$"
+)
 BULLET_RE = re.compile(r"^\s*(?:[-*]|\d+[.)])\s+\S")
+
 URL_RE = re.compile(r"https?://\S+")
 RUN_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
-CTRL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
-HEADING_RE = re.compile(r"^\s*(?:#+\s*|\*\*)?(CONCEDED|REFUTED)(?:\*\*)?\s*:?\s*$")
+CTRL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
+MARKERS = ("CONCEDED", "REFUTED")
+MARKER_PAT = "|".join(MARKERS)
+HEADING_RE = re.compile(
+    rf"^\s*(?:#+\s*(?:{MARKER_PAT})\b.*|(?:\*\*)?(?:{MARKER_PAT}):?(?:\*\*)?:?\s*)$",
+    re.IGNORECASE,
+)
+MARKER_RE = re.compile(rf"\b(?:{MARKER_PAT})\b", re.IGNORECASE)
 FILE_LINE_RE = re.compile(
     r"(?<![A-Za-z0-9._~/-])"
     r"(/?(?=[A-Za-z0-9._~/-]*[A-Za-z])(?:[A-Za-z0-9._~-]+/)*[A-Za-z0-9._~-]+)"
@@ -43,7 +52,7 @@ FILE_LINE_RE = re.compile(
 
 
 def err(message: str) -> SystemExit:
-    return SystemExit(f"council: {CTRL_RE.sub('', message)}")
+    return SystemExit(f"council: {CTRL_RE.sub(' ', message).strip()}")
 
 
 def councils_base() -> Path:
@@ -53,6 +62,7 @@ def councils_base() -> Path:
 def repo_root_of(workspace: Path) -> Path | None:
     proc = subprocess.run(
         ["git", "-C", str(workspace), "rev-parse", "--show-toplevel"],
+        env=dict(os.environ, LC_ALL="C"),
         capture_output=True, text=True, check=False,
     )
     if proc.returncode == 0:
@@ -124,15 +134,16 @@ def cmd_start(args: argparse.Namespace) -> None:
     prior_truncated = False
     if args.prior_dir:
         prior_dir = Path(args.prior_dir).expanduser()
-        if prior_dir.is_dir():
-            tokens = [t.lower() for t in re.split(r"[-_]+", args.slug) if len(t) >= MIN_TOKEN_LEN]
-            for md in sorted(prior_dir.glob("*.md"), reverse=True):
-                low = md.name.lower()
-                if args.slug.lower() in low or (tokens and all(t in low for t in tokens)):
-                    if len(prior_matches) >= PRIOR_LOG_CAP:
-                        prior_truncated = True
-                        break
-                    prior_matches.append(str(md))
+        if not prior_dir.is_dir():
+            raise err(f"prior-dir does not exist: {prior_dir}")
+        tokens = [t.lower() for t in re.split(r"[-_]+", args.slug) if len(t) >= MIN_TOKEN_LEN]
+        for md in sorted(prior_dir.glob("*.md"), reverse=True):
+            low = md.name.lower()
+            if args.slug.lower() in low or (tokens and all(t in low for t in tokens)):
+                if len(prior_matches) >= PRIOR_LOG_CAP:
+                    prior_truncated = True
+                    break
+                prior_matches.append(str(md))
 
     prior_state = load_state(council_dir) if (council_dir / "state.json").is_file() else {}
     state = {
@@ -170,6 +181,7 @@ def check_citation(raw_path: str, start: int, end: int | None, roots: list[Path]
             candidates.append(resolved)
         else:
             escaped = True
+
     else:
         for root in roots:
             if root.is_file() and (root.name == raw_path or root.as_posix().endswith("/" + raw_path)):
@@ -181,6 +193,7 @@ def check_citation(raw_path: str, start: int, end: int | None, roots: list[Path]
                 else:
                     escaped = True
 
+    oob_reason: str | None = None
     for cand in candidates:
         if cand.is_file():
             with cand.open("r", encoding="utf-8", errors="replace") as fh:
@@ -188,8 +201,10 @@ def check_citation(raw_path: str, start: int, end: int | None, roots: list[Path]
             last = end if end is not None else start
             if line_count > 0 and 1 <= start <= last <= line_count:
                 return None
-            return f"{raw_path}:{start} out of bounds (file has {line_count} lines)"
+            oob_reason = oob_reason or f"{raw_path}:{start} out of bounds (file has {line_count} lines)"
 
+    if oob_reason:
+        return oob_reason
     if escaped:
         return f"{raw_path}:{start} outside pinned roots"
     return f"{raw_path}:{start} file not found"
@@ -260,7 +275,7 @@ def lint_cross_exam(text: str, roots: list[Path]) -> list[str]:
         if in_section and stripped and (stripped.startswith("#") or re.match(r"^[A-Z][A-Z _-]+:", stripped)):
             in_section = False
 
-        if (in_section and BULLET_RE.match(line)) or re.search(r"\b(CONCEDED|REFUTED)\b", line):
+        if (in_section and BULLET_RE.match(line)) or MARKER_RE.search(line):
             bad = line_citation_error(lineno, line, roots)
             if bad:
                 errors.append(bad)
@@ -287,8 +302,9 @@ def cmd_lint(args: argparse.Namespace) -> None:
 
     key = str(args.round)
     rinfo = state["rounds"].setdefault(key, {})
-    elapsed = round(time.time() - rinfo["started_at"], 1) if "started_at" in rinfo else None
-    if elapsed is not None:
+    elapsed = None
+    if "started_at" in rinfo:
+        elapsed = round(time.time() - rinfo["started_at"], 1)
         rinfo["elapsed_s"] = elapsed
 
     save_state(council_dir, state)

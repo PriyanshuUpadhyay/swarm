@@ -26,10 +26,9 @@ from eval_blind import (
     sanitize_notes,
     scan_leaks,
 )
+
 from eval_io import (
-    ARMS_PER_CASE,
     FAMILIES,
-    PLACEBO_RATIO_BOUNDS,
     RUNS,
     VS_ARMS,
     err,
@@ -37,17 +36,20 @@ from eval_io import (
     parse_cases,
     parse_kv,
     run_git,
+    run_lock,
     save_json,
     skill_commit_label,
     validate_date,
 )
 
+ARMS_PER_CASE = len(VS_ARMS) + 1
+PLACEBO_RATIO_BOUNDS = (0.75, 1.25)
 RESULTS_HEADER = (
     "| date | skill commit | baseline | case | family | model | effort "
     "| trigger | vs baseline | vs placebo | grader note |"
 )
-RESULTS_SEP = "|---|---|---|---|---|---|---|---|---|---|---|"
 RESULTS_PIPE_COUNT = RESULTS_HEADER.count("|")
+RESULTS_SEP = "|" + "---|" * (RESULTS_PIPE_COUNT - 1)
 
 
 def clean_cell(value: str) -> str:
@@ -150,22 +152,6 @@ def cmd_blind(args: argparse.Namespace) -> None:
     if not skill_arm.is_dir() or not other_arm.is_dir():
         raise err("both --skill-dir and --other-dir must exist")
 
-    pair_id = f"{args.case}__{args.family}__{args.vs}__r{args.run}"
-    keys_path = run_dir / "keys.json"
-    keys = load_json(keys_path) or {}
-    grades = load_json(run_dir / "grades.json") or {}
-    if pair_id in keys:
-        if not args.force:
-            raise err(f"pair '{pair_id}' already blinded; pass --force to replace")
-        if pair_id in grades:
-            raise err(f"pair '{pair_id}' is already graded; refusing to overwrite key")
-        raw_old = keys[pair_id]["blind_dir"]
-        tmp_base = Path(tempfile.gettempdir()).resolve()
-        if raw_old:
-            old_dir = Path(raw_old).resolve()
-            if old_dir.is_dir() and old_dir.is_relative_to(tmp_base) and old_dir != tmp_base:
-                shutil.rmtree(old_dir, ignore_errors=True)
-
     if args.vs == "baseline":
         other_notes = other_arm / "notes.md"
         if other_notes.is_file():
@@ -174,49 +160,70 @@ def cmd_blind(args: argparse.Namespace) -> None:
             if baseline_read_skill(notes_text, skill_name, live_skill_dir=live_dir):
                 raise err("void: baseline read skill")
 
-    skill_letter = secrets.choice("AB")
-    other_letter = "B" if skill_letter == "A" else "A"
-    blind_dir = Path(tempfile.mkdtemp(prefix=f"blind-{args.run}-"))
-    dest = {skill_letter: blind_dir / skill_letter, other_letter: blind_dir / other_letter}
-    shutil.copytree(skill_arm, dest[skill_letter])
-    shutil.copytree(other_arm, dest[other_letter])
+    pair_id = f"{args.case}__{args.family}__{args.vs}__r{args.run}"
+    keys_path = run_dir / "keys.json"
 
-    extra_paths = [str(skill_arm), str(other_arm), str(run_dir), state["skill_dir"]]
-    for letter in ("A", "B"):
-        sanitize_notes(blind_dir / letter / "notes.md", skill_name, extra_paths)
+    with run_lock(run_dir):
+        keys = load_json(keys_path) or {}
+        grades = load_json(run_dir / "grades.json") or {}
+        old_to_remove: Path | None = None
+        if pair_id in keys:
+            if not args.force:
+                raise err(f"pair '{pair_id}' already blinded; pass --force to replace")
+            if pair_id in grades:
+                raise err(f"pair '{pair_id}' is already graded; refusing to overwrite key")
+            old_dir = Path(keys[pair_id]["blind_dir"]).resolve()
+            tmp_base = Path(tempfile.gettempdir()).resolve()
+            if old_dir.is_dir() and old_dir.is_relative_to(tmp_base) and old_dir.name.startswith("blind-"):
+                old_to_remove = old_dir
 
-    leaks = scan_leaks(blind_dir, skill_name, run_dir)
-    if leaks:
-        shutil.rmtree(blind_dir, ignore_errors=True)
-        raise err("blinding leak detected: " + ", ".join(leaks[:10]))
+        skill_letter = secrets.choice("AB")
+        other_letter = "B" if skill_letter == "A" else "A"
+        blind_dir = Path(tempfile.mkdtemp(prefix=f"blind-{args.run}-"))
+        dest = {skill_letter: blind_dir / skill_letter, other_letter: blind_dir / other_letter}
+        shutil.copytree(skill_arm, dest[skill_letter])
+        shutil.copytree(other_arm, dest[other_letter])
 
-    check_cmd = args.check_cmd if args.check_cmd is not None else case["check"]
-    script_a = run_check_script(check_cmd, blind_dir / "A")
-    script_b = run_check_script(check_cmd, blind_dir / "B")
+        extra_paths = [str(skill_arm), str(other_arm), str(run_dir), state["skill_dir"]]
+        for letter in ("A", "B"):
+            sanitize_notes(blind_dir / letter / "notes.md", skill_name, extra_paths)
 
-    keys[pair_id] = {
-        "case": args.case, "family": args.family, "vs": args.vs, "run": args.run,
-        "skill_letter": skill_letter, "blind_dir": str(blind_dir),
-        "script_a": script_a, "script_b": script_b,
-    }
-    save_json(keys_path, keys, private=True)
+        hard_leaks, warnings = scan_leaks(blind_dir, skill_name, run_dir)
+        if hard_leaks:
+            shutil.rmtree(blind_dir, ignore_errors=True)
+            raise err("blinding leak detected: " + ", ".join(hard_leaks[:10]))
+
+        check_cmd = args.check_cmd if args.check_cmd is not None else case["check"]
+        script_a = run_check_script(check_cmd, blind_dir / "A")
+        script_b = run_check_script(check_cmd, blind_dir / "B")
+
+        keys[pair_id] = {
+            "case": args.case, "family": args.family, "vs": args.vs, "run": args.run,
+            "skill_letter": skill_letter, "blind_dir": str(blind_dir),
+            "script_a": script_a, "script_b": script_b,
+        }
+        save_json(keys_path, keys, private=True)
+        if old_to_remove:
+            shutil.rmtree(old_to_remove, ignore_errors=True)
 
     print(json.dumps({
         "pair_id": pair_id, "blind_dir": str(blind_dir),
-        "script_a": script_a, "script_b": script_b,
+        "script_a": script_a, "script_b": script_b, "warnings": warnings,
     }))
 
 
 def cmd_record(args: argparse.Namespace) -> None:
     run_dir = Path(args.run_dir).resolve()
-    keys = load_json(run_dir / "keys.json") or {}
-    if args.pair not in keys:
-        raise err(f"unknown pair id '{args.pair}'")
+    with run_lock(run_dir):
+        keys = load_json(run_dir / "keys.json") or {}
+        if args.pair not in keys:
+            raise err(f"unknown pair id '{args.pair}'")
 
-    grades_path = run_dir / "grades.json"
-    grades = load_json(grades_path) or {}
-    grades[args.pair] = {"winner": args.winner, "note": args.note or ""}
-    save_json(grades_path, grades)
+        grades_path = run_dir / "grades.json"
+        grades = load_json(grades_path) or {}
+        grades[args.pair] = {"winner": args.winner, "note": args.note or ""}
+        save_json(grades_path, grades)
+
     print(json.dumps({"recorded": args.pair, "winner": args.winner}))
 
 
