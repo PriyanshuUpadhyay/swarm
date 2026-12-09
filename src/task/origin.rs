@@ -107,7 +107,12 @@ pub(super) fn land(task: &Task, hub: &Hub, wt: &Path, base: &str) -> Result<Stri
     }
 }
 
-pub(super) fn pull_request(task: &Task, hub: &Hub, base: &str) -> Result<String, String> {
+pub(super) fn pull_request(
+    task: &Task,
+    hub: &Hub,
+    base: &str,
+    skip_review: Option<&str>,
+) -> Result<String, String> {
     let warning = sync_default(hub, base).err();
     let path = Path::new(&task.path);
     remote_git(path, &["push", "--set-upstream", "origin", &task.branch])?;
@@ -148,6 +153,13 @@ pub(super) fn pull_request(task: &Task, hub: &Hub, base: &str) -> Result<String,
             )
             .and_then(|log| log.lines().next().map(str::to_owned))
             .unwrap_or_else(|| task.branch.clone());
+            let mut body = format!(
+                "Task: {}\n\nCreated by `swarm task land`. The task worktree stays after the PR merges, until the owner approves its cleanup.",
+                task.branch
+            );
+            if let Some(reason) = skip_review {
+                body.push_str(&format!("\n\nSkipped review: {reason}"));
+            }
             gh(&[
                 "pr",
                 "create",
@@ -158,10 +170,7 @@ pub(super) fn pull_request(task: &Task, hub: &Hub, base: &str) -> Result<String,
                 "--title",
                 &title,
                 "--body",
-                &format!(
-                    "Task: {}\n\nCreated by `swarm task land`. The task worktree stays after the PR merges, until the owner approves its cleanup.",
-                    task.branch
-                ),
+                &body,
             ])?
         }
     };

@@ -29,13 +29,26 @@ pub(crate) fn task(command: TaskCommand) -> CliResult {
             return Ok(());
         }
         TaskCommand::Land {
-            merge, name, json, ..
+            merge,
+            name,
+            skip_review,
+            json,
+            ..
         } => {
             let name = name.as_deref();
+            let skip_review = skip_review.as_deref();
+            if skip_review.is_some() && swarm::task::agent_shell() {
+                return Err(format!(
+                    "swarm: `--skip-review` is the owner's override, and an agent cannot run it; run review_check on HEAD, or ask the owner to run `swarm task land{}{} --skip-review \"<reason>\"` in their own terminal",
+                    name.map(|name| format!(" {name}")).unwrap_or_default(),
+                    if merge { " --merge" } else { "" }
+                )
+                .into());
+            }
             let (request, branch) = if !merge {
-                swarm::task::request_pull_request(&root, &cwd, name)?
+                swarm::task::request_pull_request(&root, &cwd, name, skip_review)?
             } else {
-                swarm::task::request_landing(&root, &cwd, name)?
+                swarm::task::request_landing(&root, &cwd, name, skip_review)?
             };
             let deadline = Instant::now() + LAND_WAIT;
             loop {

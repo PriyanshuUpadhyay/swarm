@@ -49,7 +49,7 @@ OPTIONS = {"--patch": "FILE", "--parent-loop": "KEY", "--continue": "FILE", "--i
 
 
 def start_locked(target, *opts, ledger_home, ledger_writable):
-    from review_check import DEFINES, PLAIN, ROUND_CAP, ci_of, family, git, glob_match, home, lint_config, load_rules, local_patch, parse_diff, references, repo_name, revision, seat_map, stale_verdict, step_run, tool_owned, units_of
+    from review_check import DEFINES, PLAIN, ROUND_CAP, ci_of, family, git, glob_match, home, lint_config, load_rules, local_patch, parse_diff, references, repo_name, review_io, revision, seat_map, stale_verdict, tool_owned, units_of
     options = {}
     while opts:
         if opts == ("--patch",):
@@ -145,7 +145,7 @@ def start_locked(target, *opts, ledger_home, ledger_writable):
                       "continued": shared["continued"] or ledger["continued"],
                       "runs": list(dict.fromkeys([*shared["runs"], *ledger["runs"]]))}
         if ledger_writable and loop_runs:
-            step_run.write_step(ledger_file, json.dumps(ledger, indent=2) + "\n")
+            review_io.write_step(ledger_file, json.dumps(ledger, indent=2) + "\n")
     used, continued = ledger["used"], ledger["continued"]
     snapshots = []
     for folder in map(Path, ledger["runs"][-2:]):
@@ -219,7 +219,7 @@ def start_locked(target, *opts, ledger_home, ledger_writable):
                                              "round": used + 1, "continued": extension}, indent=2) + "\n", encoding="utf-8")
     if ledger_file and ledger_writable:
         ledger.update(used=used + 1, continued=continued or extension, runs=[*ledger["runs"], str(d)])
-        step_run.write_step(ledger_file, json.dumps(ledger, indent=2) + "\n")
+        review_io.write_step(ledger_file, json.dumps(ledger, indent=2) + "\n")
     diff = parse_diff(patch)
     checklist = {}
     for u in units:

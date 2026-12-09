@@ -13,8 +13,8 @@ the pending review. The agent owns every judgment; this script owns every git an
 import hashlib, json, re, subprocess, sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "references"))
-import step_inputs  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import review_io  # noqa: E402
 
 SECRET = re.compile(r"AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36,}|sk-[A-Za-z0-9_-]{20,}|xox[abposr]-[A-Za-z0-9-]{10,}"
                     r"|-----BEGIN [A-Z ]*PRIVATE KEY-----")
@@ -160,8 +160,8 @@ def status(name=None):
         # step-run.md owns stale and ready: no waiting step and no stale done step on the chain before it.
         # A hand-written Uses name with no file has no revision, so the step that uses it reads as stale.
         rev = lambda folder, n: revision(Path(folder) / f"{n}.md") if (Path(folder) / f"{n}.md").exists() else ""
-        stale = step_inputs.stale(d, s, rev)
-        waits, chain = step_inputs.waiting(d, list(uses)), step_inputs.stale_before(d, list(uses), rev)
+        stale = review_io.stale(d, s, rev)
+        waits, chain = review_io.waiting(d, list(uses)), review_io.stale_before(d, list(uses), rev)
         why = f"waits for {', '.join(waits)}" if waits else f"{chain[0][0]} before it is stale" if chain else ""
         note = ("stale: " + ", ".join(stale) if stale else "" if state[s] != "open" else
                 f"not ready: {why}" if why else "ready")

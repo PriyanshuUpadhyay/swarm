@@ -88,7 +88,7 @@ def refuted(path):
 
 def verdict(name, only=None):
     """Gate the rows and write 03-verdict.md; with `only` (a seat file name), check only that file's rows and write nothing."""
-    from review_check import GENERIC, KINDS, answers, git, home, parse_diff, revision, rows, step_run, tree_digest
+    from review_check import GENERIC, KINDS, answers, git, home, parse_diff, review_io, revision, rows, tree_digest
     d = home() / name
     units = {u["id"]: u for u in json.loads((d / "units.json").read_text(encoding="utf-8"))}
     diff = parse_diff((d / "diff.patch").read_text(encoding="utf-8"))
@@ -320,7 +320,7 @@ def verdict(name, only=None):
     snapshot["checks"] = sorted(snapshot["checks"])
     snapshot["open"] = sorted(snapshot["open"])
     snapshot["verdict"] = revision(d / "03-verdict.md")
-    step_run.write_step(d / "snapshot.json", json.dumps(snapshot, indent=2) + "\n")
+    review_io.write_step(d / "snapshot.json", json.dumps(snapshot, indent=2) + "\n")
     print(*(re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", line) for line in body if line), sep="\n")
     return 1 if problems else 0
 
