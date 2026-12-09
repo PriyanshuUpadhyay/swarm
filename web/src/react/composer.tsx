@@ -224,12 +224,10 @@ export function ComposerBox({ app, composer, lockDraft, background }: { app: App
               ? `pi runs one skill per message, so ${extraSkills.join(", ")} goes as text`
               : null;
 
-  const status = chair.disabled ?? caption;
-
   return (
     <div>
-      <div role="status" className={`flex items-center gap-2 px-1 text-xs text-muted-foreground has-[button]:pb-1 ${status ? "pb-1" : ""}`} data-testid="composer-status">
-        <span className="flex-1">{status}</span>
+      <div role="status" className={`flex items-center gap-2 px-1 text-xs text-muted-foreground has-[button]:pb-1 ${caption ? "pb-1" : ""}`} data-testid="composer-status">
+        <span className="flex-1">{caption}</span>
         <RunChip.Status app={app} sessionId={sessionId} chair={chair} />
       </div>
       <div
