@@ -6,9 +6,10 @@ import re
 import sys
 from pathlib import Path
 
+# Temporary shim into code-review's review_io while legacy references/step_*.py remains.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/code-review/scripts"))
 import review_io  # noqa: E402
-from review_io import needs, status_of, waiting  # noqa: E402,F401
+from review_io import needs, waiting  # noqa: E402,F401
 
 
 def need_files(need, names):

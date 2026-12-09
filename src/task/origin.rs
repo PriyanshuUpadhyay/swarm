@@ -57,6 +57,7 @@ pub(super) fn land(task: &Task, hub: &Hub, wt: &Path, base: &str) -> Result<Stri
     sync_default(hub, base)?;
     let path = Path::new(&task.path);
     let fetched = git(path, &["rev-parse", base]).ok_or("cannot read fetched origin commit")?;
+
     // Worktrunk must run its merge hooks before the push, without moving main first.
     let target = format!("swarm-landing/{}", key(&task.repo, &task.branch));
     run(
@@ -65,6 +66,7 @@ pub(super) fn land(task: &Task, hub: &Hub, wt: &Path, base: &str) -> Result<Stri
         &["branch", "-f", &target, &fetched],
         true,
     )?;
+
     let result = (|| {
         let output = run(
             wt,
@@ -82,17 +84,20 @@ pub(super) fn land(task: &Task, hub: &Hub, wt: &Path, base: &str) -> Result<Stri
             ],
             true,
         )?;
+
         let landed = git(path, &["rev-parse", &target]).ok_or("cannot read landing commit")?;
         // Explicit refspec and no force: a concurrent remote update must refuse this push.
         remote_git(path, &["push", "origin", &format!("{landed}:refs/heads/{}", hub.default)])
-            .map_err(|error| format!("origin push was refused; the task stays and local {} was not advanced to the task; run `swarm task land --merge` again: {error}", hub.default))?;
+            .map_err(|error| format!("origin push was refused; the task stays on rebased HEAD and local {} was not advanced; run review_check on the new HEAD (or ask the owner to pass `--skip-review`) before running `swarm task land --merge` again: {error}", hub.default))?;
         sync_default(hub, &landed)
-            .map_err(|error| format!("origin accepted {landed}, but local sync failed; the task stays; land again: {error}"))?;
+            .map_err(|error| format!("origin accepted {landed}, but local sync failed; the task stays on rebased HEAD; run review_check on the new HEAD (or ask the owner to pass `--skip-review`) before running `swarm task land --merge` again: {error}"))?;
+
         Ok(format!(
             "{output}\norigin/{} and local {} are at {landed}; the worktree stays",
             hub.default, hub.default
         ))
     })();
+
     let cleanup = run(
         Path::new("git"),
         &hub.main,
@@ -150,16 +155,26 @@ pub(super) fn pull_request(
     let url = match existing {
         Ok(url) if !url.is_empty() => {
             if let Some(reason) = skip_review {
-                let _ = gh(&[
+                let note = review_gate::skip_note(reason);
+                let existing_text = gh(&[
                     "pr",
-                    "comment",
+                    "view",
                     &url,
-                    "--body",
-                    &format!("Skipped review: {reason}"),
-                ]);
+                    "--json",
+                    "body,comments",
+                    "--jq",
+                    "[.body, (.comments[].body)] | join(\"\\n\")",
+                ])
+                .unwrap_or_default();
+
+                if !existing_text.contains(&note) {
+                    gh(&["pr", "comment", &url, "--body", &note])
+                        .map_err(|error| format!("failed to record skip note on {url}: {error}"))?;
+                }
             }
             url
         }
+
         _ => {
             let title = git(
                 path,
@@ -173,7 +188,8 @@ pub(super) fn pull_request(
                 task.branch
             );
             if let Some(reason) = skip_review {
-                body.push_str(&format!("\n\nSkipped review: {reason}"));
+                body.push_str("\n\n");
+                body.push_str(&review_gate::skip_note(reason));
             }
 
             gh(&[

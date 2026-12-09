@@ -451,11 +451,16 @@ mod landing;
 pub use landing::{request_landing, request_pull_request, serve_landings, take_result};
 #[path = "task/origin.rs"]
 mod origin;
+#[path = "task/review_gate.rs"]
+mod review_gate;
 
 #[path = "task/sweep.rs"]
 mod sweep;
 pub use sweep::{SweepEntry, SweepReport, sweep};
 
+#[cfg(test)]
+#[path = "task/review_gate_tests.rs"]
+mod review_gate_tests;
 #[cfg(test)]
 #[path = "task/tests.rs"]
 pub(crate) mod tests;

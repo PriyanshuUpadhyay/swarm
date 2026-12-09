@@ -25,14 +25,15 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+# Temporary shim into code-review's review_io while legacy references/step_*.py remains.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/code-review/scripts"))
-from review_io import step_lock, write_step  # noqa: E402,F401
+from review_io import status_of, step_lock, write_step  # noqa: E402,F401
 from step_checks import run_checks, work_root  # noqa: E402
 import step_scope  # noqa: E402
 import step_brief  # noqa: E402
 import step_links  # noqa: E402
 from step_inputs import (check_needs, need_files, needs, ready, revision, stale, stale_before,  # noqa: E402,F401
-                         stale_note, status_of, steps, waiting)
+                         stale_note, steps, waiting)
 SKILLS_HEAD = "Skills read: "
 
 TODO_HEAD = "## Todo (check a box only with its evidence after the colon; `done` refuses an empty one)"

@@ -14,7 +14,6 @@ import tempfile
 
 
 def write_step(file, text):
-    file = Path(file)
     fd, name = tempfile.mkstemp(dir=file.parent, prefix=f"{file.stem}.", suffix=".tmp")
     temporary = Path(name)
     try:
@@ -51,6 +50,7 @@ def status_of(folder, step):
 
 
 def waiting(folder, need):
+    """The needed steps that are not done or skipped yet."""
     return [n for n in need if status_of(folder, n).split()[0] not in ("done", "skipped")]
 
 
@@ -61,6 +61,9 @@ def stale(folder, step, rev):
 
 
 def stale_before(folder, need, rev):
+    """(step, its changed inputs) for each done step on the chain before a step whose own input changed.
+    A step that is not done ends the walk on its branch, and so does a name with no step file, which a
+    hand-written Uses line can hold."""
     found, seen, queue = [], set(), list(need)
     while queue:
         step = queue.pop(0)
