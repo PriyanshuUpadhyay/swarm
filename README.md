@@ -156,7 +156,7 @@ with no plan compiler or presets folder. Claude Code shows a skill as `/swarm:<n
 | Skill | Use |
 |---|---|
 | `implement` | Build, verify, review, and deliver a code change in `pair` mode (one approved diff at a time) or `auto` mode |
-| `pair-programming` | Write code with you one approved diff of up to about 100 related lines at a time, gated by `tmp/pair/*.md` |
+| `pair-programming` | Write code with you one approved diff of up to about 100 related lines at a time, tracked in `tmp/pair/*.md` (diff-card gating in `src/guard/walls.rs`) |
 | `code-review` | Judge a diff with a script verdict (`check`), walk a GitHub PR (`walk`), or run a cleanup pass (`cleanup`) |
 | `research` | Answer one question in a short report with checked links and optional wide search seats; `reach.py` runs each site's routes |
 | `council` | Claude, GPT, and Gemini voices debate in panes and end in one verdict; Claude and GPT seats carry method cards |

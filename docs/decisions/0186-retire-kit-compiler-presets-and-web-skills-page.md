@@ -58,9 +58,14 @@ dynamic plan compiler, no presets, and no Web Skills UI:
   `skill-eval` reruns across the rewritten skills past this overhaul.
 - **Migration and enforcement boundaries:** `Mode: auto` quoted-owner-words gating moves from
   deleted `implement_context.py` to prompt instructions in `implement/SKILL.md`, while landing
-  protection stays code-enforced in `swarm task land` (ADR 0185) and pair edit gating stays in
-  `src/guard/walls.rs`. Any pre-existing open `tmp/flow/<date>-<branch>/` step-run folder can be
-  finished manually or resumed in a new `tmp/work/` or `tmp/pair/` task file.
+  protection stays code-enforced in `swarm task land` (ADR 0185) and pair diff-card gating
+  (blocking chained `cat <file>.diff` while `tmp/pair/*.md` says `Status: active`) stays in
+  `src/guard/walls.rs`; pair edit approval remains a prompt rule (and any out-of-repo hook). Any
+  pre-existing open `tmp/flow/<date>-<branch>/` step-run folder can be finished manually or resumed
+  in a new `tmp/work/` or `tmp/pair/` task file. After installing this release, run
+  `swarm setup plugin` and verify copied plugin installs (such as AGY and Codex) do not keep
+  retired `swarm`, `simplest-design`, or `socratic-tutor` skill folders; uninstall and reinstall a
+  CLI's plugin copy if its installer merges rather than replaces files.
 
 ## Consequences
 

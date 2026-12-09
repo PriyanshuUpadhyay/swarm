@@ -248,13 +248,14 @@ def test_done_stamps_revisions_and_refuses_unready_steps():
     refused("03-check", "no done review-check verdict")
     assert (d / "03-check.md").read_text(encoding="utf-8").startswith("Status: open\n")
 
-    # Refuses overwriting a step marked skipped on non-PR runs.
+    # Accepts a ready 03-check without a pre-existing Uses: line (proves checks()
+    # validates the stamped candidate via overrides, not the unstamped file on disk).
     good_rc = d.parent.parent / "review-check" / "range-good-01"
     good_rc.mkdir(parents=True)
     (good_rc / "target.json").write_text(json.dumps({"head": head}), encoding="utf-8")
     (good_rc / "03-verdict.md").write_text("Status: done abc\nUses:\nVerdict: APPROVE\n", encoding="utf-8")
     (d / "03-check.md").write_text(
-        "Status: open\nUses: 01-scope\nVerdict: APPROVE\nRun: tmp/review-check/range-good-01\n",
+        "Status: open\nVerdict: APPROVE\nRun: tmp/review-check/range-good-01\n",
         encoding="utf-8",
     )
     with redirect_stdout(io.StringIO()):
@@ -262,6 +263,7 @@ def test_done_stamps_revisions_and_refuses_unready_steps():
     (d / "04-comments.md").write_text("Status: open\nUses: 02-map, 03-check\nVerdict: APPROVE\n", encoding="utf-8")
     with redirect_stdout(io.StringIO()):
         rw.done(d.name, "04-comments")
+    # Refuses overwriting a step marked skipped on non-PR runs.
     refused("05-walk", "skipped not a PR")
 
     out = io.StringIO()

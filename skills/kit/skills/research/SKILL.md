@@ -26,8 +26,8 @@ On `research continue <folder>`, read `<folder>/notes.md`, skip only URLs alread
 1. **Frame.** Write `Question:` and `Decision:` in `notes.md`. If two readings lead to different work, ask one clarifying question before searching.
 2. **Local first.** Check the repository, its docs, prior reports in `<reports>`, and council logs under `~/dotfiles/docs/council/`, per [references/sources.md](references/sources.md).
 3. **Web search (recent, off-path, origins).** Set a recent window from the question (or 90 days / newest survey date).
-   - Search where practitioners write first (`reach search <site> "<query>" --days N` across `hn`, `reddit`, `x`, `lobsters`, `github`, `youtube`, `web`), including one query for the opposite view.
-   - Follow [references/sources.md](references/sources.md) for survey-first mapping, deep off-path search, primary-source origins (`reach paper <arxiv id> refs|cites`, `reach read <url>`), and citation rules.
+   - Search where practitioners write first (`reach search <site> "<query>" --days N` across `hn`, `reddit`, `x`, `lobsters`, `github`, `youtube`, `web`), including one query for the opposite view. Keep an item only when you opened it and its own page dates it inside the window.
+   - Follow [references/sources.md](references/sources.md) for survey-first mapping, deep off-path search, primary-source origins (`reach paper <arxiv id> refs|cites`, `reach read <url>`), and citation rules. Use the newest version of a paper; when versions give different numbers, say which version says what.
    - When the user asks for wide/forum/community views, opinion/practice research, or when local fetches are blocked, run three visible search seats per [references/web-search.md](references/web-search.md) (which also owns what to do when no visible host is available).
 4. **Write the report and check every link.** Follow [references/report.md](references/report.md) for report structure, link opening/verification, and saving to the `<reports>` path in `<kit root>/references/run-folder.md`.
 5. **Reply.** Deliver the complete report in the reply by the loaded session reply rules, plus its saved file path on one line.
