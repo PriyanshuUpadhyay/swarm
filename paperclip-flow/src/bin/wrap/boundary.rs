@@ -372,7 +372,11 @@ impl Checked {
 
 /// Make the run's home, temp folder and login link, and build the command. It runs under the
 /// run lock.
-pub(super) fn prepare(checked: Checked, command: &[OsString]) -> Result<Boundary, Refusal> {
+pub(super) fn prepare(
+    checked: Checked,
+    issue_id: Option<&str>,
+    command: &[OsString],
+) -> Result<Boundary, Refusal> {
     let places = &checked.places;
     // `check` made the work folder, the first agent folder, before the clone into it.
     let [_, home, tmp] = runfile::agent_folders(&places.run);
@@ -406,18 +410,30 @@ pub(super) fn prepare(checked: Checked, command: &[OsString]) -> Result<Boundary
         }
     };
 
+    // Paperclip's process adapter does not export PAPERCLIP_TASK_ID; fill it from the run's
+    // issue so boxed CLIs can read and comment through flow-proxy.
+    let task_id = issue_id
+        .filter(|id| !id.is_empty())
+        .map(|id| (adapter_env::TASK_ID, OsString::from(id)));
+
     // CARGO_HOME stays in the run home, so cargo's registry cache is writable.
+    // macOS zsh ignores TMPDIR for heredocs and uses TMPPREFIX (default /tmp/zsh).
     let fixed = [
         (HOME, home.into_os_string()),
         (TMPDIR, tmp.clone().into_os_string()),
+        ("TMPPREFIX", tmp.join("zsh").into_os_string()),
         ("CLAUDE_CODE_TMPDIR", tmp.into_os_string()),
         (adapter_env::API_URL, checked.proxy_url.clone().into()),
         (RUSTUP_HOME, places.rustup.clone().into_os_string()),
         (MISE_DATA_DIR, places.mise.clone().into_os_string()),
     ];
 
+    let has_task_id = task_id.is_some();
     let passed_env = env::vars_os()
-        .filter(|(name, _)| name.to_str().is_some_and(passed))
+        .filter(move |(name, _)| {
+            name.to_str()
+                .is_some_and(|name| passed(name) && !(has_task_id && name == adapter_env::TASK_ID))
+        })
         .map(|(name, value)| {
             let value = checked.through_proxy(value);
             let workspace = name
@@ -439,6 +455,7 @@ pub(super) fn prepare(checked: Checked, command: &[OsString]) -> Result<Boundary
         .chain(
             fixed
                 .into_iter()
+                .chain(task_id)
                 .chain(login)
                 .map(|(name, value)| (name.into(), value)),
         )

@@ -423,7 +423,8 @@ fn run(args: Args, publish_env: &start_env::PublishEnv) -> io::Result<bool> {
     // `_folder` removes the run folder when this function returns, after the run has settled.
     let (cwd, attempt, mut gate, publish, _folder) = match spawn_unless_stopped(state, || {
         let (cwd, checked) = checked?;
-        let gated = boundary::prepare(checked, &args.command).map_err(StartError::Refused)?;
+        let gated = boundary::prepare(checked, run.info.issue_id.as_deref(), &args.command)
+            .map_err(StartError::Refused)?;
 
         // A claude or codex attempt's output goes through flow-wrap, which reads its usage limit.
         // Its readers start first: with none, the run keeps flow-wrap's output and has no switch.

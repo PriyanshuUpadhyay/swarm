@@ -199,9 +199,11 @@ check trusted_clone /bin/ls {}",
 
     assert_eq!(Path::new(&env["HOME"]), run.join("home"));
     assert_eq!(Path::new(&env["TMPDIR"]), run.join("tmp"));
+    assert_eq!(Path::new(&env["TMPPREFIX"]), run.join("tmp/zsh"));
     assert_eq!(Path::new(&env["CLAUDE_CODE_TMPDIR"]), run.join("tmp"));
     assert_eq!(env["PAPERCLIP_API_URL"], state.proxy.url);
     assert_eq!(env["PAPERCLIP_RUN_ID"], "boxed");
+    assert_eq!(env["PAPERCLIP_TASK_ID"], ISSUE);
     assert_eq!(
         env["PAPERCLIP_RUNTIME_TOOLS_MCP_URL"],
         format!("{}/mcp/runtime-tools", state.proxy.url)
