@@ -12,7 +12,7 @@ Direct-start workflow for delivering a code change with a plain Markdown task fi
 Keep one durable task file following `<kit root>/blocks/task-file/SKILL.md`:
 
 - **`auto` mode:** `<repo-root>/tmp/work/<YYYY-MM-DD>-<slug>.md`
-- **`pair` mode:** `<repo-root>/tmp/pair/<YYYY-MM-DD>-<slug>.md` (the same file `pair-programming` and its edit guard use — never keep a second `tmp/work/` file in `pair` mode)
+- **`pair` mode:** `<repo-root>/tmp/pair/<YYYY-MM-DD>-<slug>.md` (the same file `pair-programming` and its `pair_diff` guard in `src/guard/walls.rs` use — never keep a second `tmp/work/` file in `pair` mode)
 
 Record:
 

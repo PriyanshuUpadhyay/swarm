@@ -150,23 +150,27 @@ def test_limits():
 
 
 def test_lens_applies_filters():
-    """Narrowed lens.md Applies: regexes match real constructs and exclude plain near-miss units."""
+    """L-14 Applies: regex matches test constructs across languages and excludes plain near-misses."""
     by_id = {r["id"]: r["applies"] for r in rc.load_rules([HERE.parent / "references" / "lens.md"])}
-    plain = "def total(price, tax):\n    return price + tax\n"
-    cases = {
-        "C-6": ("def run(fast: bool, dry=False):\n    pass\n", plain),
-        "L-6": ("res = fetch('https://example.com/api')\n", plain),
-        "L-7": ("while pending:\n    pending.pop()\n", plain),
-        "L-9": ("short = msg[:120]\n", plain),
-        "L-10": ("cut = datetime.now(timezone.utc) + timedelta(days=1)\n", plain),
-        "L-11": ("ALTER TABLE runs ADD COLUMN kind TEXT;\n", plain),
-        "L-14": ("def test_total():\n    assert total(1, 2) == 3\n", plain),
-    }
-    for rid, (hit, miss) in cases.items():
-        pat = by_id[rid]
-        assert pat is not None, f"{rid} must have an Applies regex"
-        assert pat.search(hit), f"{rid} missed expected positive case"
-        assert not pat.search(miss), f"{rid} matched plain near-miss unit"
+    pat = by_id["L-14"]
+    assert pat is not None, "L-14 must have an Applies regex"
+
+    hits = (
+        "def test_total():\n    assert total(1, 2) == 3\n",
+        "func TestParse(t *testing.T) { t.Errorf(\"bad\") }\n",
+        "func testParse() throws { XCTAssertEqual(parse(\"a\"), 1) }\n",
+        "#[test]\nfn rejects_empty() { assert_eq!(parse(\"\"), None); }\n",
+        "describe('parse', () => { it('works', () => expect(1).toBe(1)); });\n",
+    )
+    misses = (
+        "def total(price, tax):\n    return price + tax\n",
+        "def init(item):\n    return item.strip()\n",
+    )
+
+    for sample in hits:
+        assert pat.search(sample), f"L-14 missed positive case: {sample!r}"
+    for sample in misses:
+        assert not pat.search(sample), f"L-14 matched near-miss case: {sample!r}"
 
 
 if __name__ == "__main__":

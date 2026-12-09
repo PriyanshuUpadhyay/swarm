@@ -182,7 +182,7 @@ The `whole` seat follows [whole.md](whole.md). It reads `intent.md`, which `star
 `--intent FILE` and the commit messages, states what the change does and why, and then attacks
 that across files. Give it the PR title and body when a PR exists. `verdict` names the seat when
 its file has no `Intent:` line. Start it in parallel with `refs` (cap: 2 live deep review seats in
-`fan-out.md`), keeping the 8-child live cap; record per-seat timings and any rate-limit retries.
+`fan-out.md`), keeping the 8-child live cap.
 
 REF stays on `review.deep`, because it judges a changed signature, return shape, or meaning at
 each caller, and it must search past the first 20 references on its own.
