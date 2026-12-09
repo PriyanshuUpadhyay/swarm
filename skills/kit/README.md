@@ -5,7 +5,7 @@ with a `SKILL.md` that the agent loads directly when the task matches its descri
 
 ## Skills
 
-The plugin ships ten skills: eight user-invocable workflows and two background skills that serve
+The plugin ships eleven skills: nine user-invocable workflows and two background skills that serve
 swarm panes (ADR 0186). Each skill is self-contained (one hop from `SKILL.md` to its local
 `references/` and `scripts/`), plus nine shared cross-skill blocks in `blocks/`.
 
@@ -13,6 +13,7 @@ swarm panes (ADR 0186). Each skill is self-contained (one hop from `SKILL.md` to
 |---|---|
 | `code-review` | Review code, walk a GitHub PR, or run a cleanup pass (`check`, `walk`, `cleanup`) |
 | `council` | Debate one pinned question with three independent voices for one recommendation |
+| `create-verification-skill` | Interview a repo and generate a local `verify-<app>` live verification skill |
 | `implement` | Build one change directly with a plain task file, baseline tests, TDD, and review |
 | `pair-programming` | Write code with the user one approved diff at a time (`tmp/pair/*.md`) |
 | `research` | Research one question in a short report with checked links and optional wide search seats |

@@ -26,6 +26,9 @@ checks = [
     "skills/kit/skills/code-review/scripts/test_review_walk.py",
     "skills/kit/skills/code-review/scripts/test_validate_citations.py",
     "skills/kit/skills/research/scripts/test_reach.py",
+    "skills/kit/skills/skill-eval/scripts/test_eval_run.py",
+    "skills/kit/skills/council/scripts/test_council.py",
+    "skills/kit/skills/pair-programming/scripts/test_pair_chunk.py",
     "scripts/test_stamp_kit.py",
     "scripts/test_public_safety_copy.py",
 ]

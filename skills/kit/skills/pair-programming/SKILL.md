@@ -180,7 +180,9 @@ lines is two behaviors, so split the list, not the chunk. Show three things and 
    description and not a retyped copy.
 
 To make the diff, `cp` the target file into the scratchpad, make the one edit on that copy, and
-run `diff -u <target> <copy> > <scratchpad>/chunk-<N>.diff`. The copy plus one edit types only the
+run `diff -u <target> <copy> > <scratchpad>/chunk-<N>.diff` — or run `python3 -I scripts/pair_chunk.py`
+(in this skill's folder) for `base`, `init`, clean single- or multi-file `diff` without scratch-path
+headers, `apply`, and `<= 60`-char `commit` checks. The copy plus one edit types only the
 changed lines; writing the whole proposed file by hand costs output and can drift. For a new file, write it in the
 scratchpad and diff against `/dev/null`. Keep the diff to the hunks of the chunk.
 

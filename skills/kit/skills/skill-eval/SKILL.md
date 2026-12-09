@@ -13,7 +13,9 @@ Result: the name passes, the skill wins one task and ties the other on all three
 is kept, and one row per task and family goes into `evals/results.md`.
 
 The kit root, with its `blocks/` and `references/` folders, is two folders up from this skill's
-folder. This skill's own `references/` folder holds the grader prompts.
+folder. This skill's own `references/` folder holds the grader prompts, and `scripts/eval_run.py`
+(`python3 -I scripts/eval_run.py --help`) runs deterministic case linting, baseline snapshots,
+coin-flip blinding, leak checks, majority-of-3 verdicts, and 11-column `results.md` updates.
 
 A skill earns its place only when runs with it beat runs without it. Before you build or change a
 skill, check that the same failure happened in at least two real runs.

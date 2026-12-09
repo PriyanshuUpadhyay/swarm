@@ -66,7 +66,10 @@ Without that script, each seat's CLI must be able to read and write `$COUNCIL_DI
 that cannot write there names it in its reply.
 
 Persist the selected backend, every captured pane/surface/thread identifier, voice outputs, and one
-append-only `transcript.md`. Relay prompt-file paths and concise answers; do not copy raw tool
+append-only `transcript.md`. Run `python3 -I scripts/council.py --help` (in this skill's folder)
+for deterministic `0700` scratch setup, prior-log search, 3-round cap and timing, Round-1 schema
+linting, Round-2/3 `CONCEDED`/`REFUTED` citation checks, and external log gating before cleanup.
+Relay prompt-file paths and concise answers; do not copy raw tool
 streams into the chair context.
 
 ## Pinned brief

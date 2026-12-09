@@ -47,7 +47,10 @@ fn extension_args(
     // Load the installed bridge entry point, not an npm spec that Pi may install again.
     let installed = [
         Some(pi_dir.join("npm/node_modules/pi-claude-bridge/src/index.ts")),
-        Some(pi_dir.join("extensions/command-guard.ts")),
+        // Native Pi children run ~/.swarm/guards.json via `swarm guard` (ADR 0086);
+        // panes load command-guard.ts and plannotator-guard.ts instead so rules run once.
+        pane.then(|| pi_dir.join("extensions/command-guard.ts")),
+        pane.then(|| pi_dir.join("extensions/plannotator-guard.ts")),
         // FreeHand twins of models (`openai-codex/freehand-gpt-6-astra`), so a profile can name one.
         Some(pi_dir.join("extensions/freehand.ts")),
         // A native child is a leaf; the hint tests SWARM_AGENT_ID, which the child lacks.
@@ -154,4 +157,35 @@ pub(crate) fn child_argv(
     ]);
     println!("{}", serde_json::to_string(&argv)?);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pane_loads_pi_guard_extensions_and_native_child_omits_them() {
+        let dir = std::env::temp_dir().join(format!("swarm-pi-ext-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("root");
+        let pi_dir = dir.join("pi");
+        let ext_dir = pi_dir.join("extensions");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&ext_dir).unwrap();
+        for name in ["command-guard.ts", "plannotator-guard.ts", "freehand.ts"] {
+            std::fs::write(ext_dir.join(name), "// fixture\n").unwrap();
+        }
+
+        let pane_args = extension_args(&root, &pi_dir, false, true).unwrap();
+        let child_args = extension_args(&root, &pi_dir, false, false).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let has = |args: &[String], suffix: &str| args.iter().any(|arg| arg.ends_with(suffix));
+        assert!(has(&pane_args, "command-guard.ts"));
+        assert!(has(&pane_args, "plannotator-guard.ts"));
+        assert!(has(&pane_args, "freehand.ts"));
+        assert!(!has(&child_args, "command-guard.ts"));
+        assert!(!has(&child_args, "plannotator-guard.ts"));
+        assert!(has(&child_args, "freehand.ts"));
+    }
 }

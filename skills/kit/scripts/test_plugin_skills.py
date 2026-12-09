@@ -16,10 +16,11 @@ def test_plugin_ships_the_workflow_verbs():
     assert (KIT / source).resolve() == KIT
 
     skills = KIT / "skills"  # Each plugin uses its default skills/ folder.
-    # ADR 0186: ten self-contained 1-hop skills (eight user-invocable workflows, two background pane skills).
+    # ADR 0186: eleven self-contained 1-hop skills (nine user-invocable workflows, two background pane skills).
     assert {p.parent.name for p in skills.glob("*/SKILL.md")} == {
-        "code-review", "council", "implement", "pair-programming", "research",
-        "root-cause-analysis", "skill-eval", "swarm-orchestrator", "swarm-voice", "tdd",
+        "code-review", "council", "create-verification-skill", "implement",
+        "pair-programming", "research", "root-cause-analysis", "skill-eval",
+        "swarm-orchestrator", "swarm-voice", "tdd",
     }
 
     assert not (KIT / "presets").exists(), "presets/ is retired (ADR 0186)"
