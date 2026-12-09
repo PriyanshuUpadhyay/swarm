@@ -36,20 +36,26 @@ fn real_wt() -> Option<PathBuf> {
 }
 
 pub(super) fn commit(dir: &Path, file: &str) {
+    commit_with_hooks(dir, file, false);
+}
+
+pub(super) fn commit_with_hooks(dir: &Path, file: &str, bypass_hooks: bool) {
     std::fs::write(dir.join(file), "x\n").unwrap();
-    for args in [
-        vec!["add", file],
-        vec![
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "user.name=t",
-            "commit",
-            "-q",
-            "-m",
-            file,
-        ],
-    ] {
+    let mut commit_args = vec![];
+    if bypass_hooks {
+        commit_args.extend(["-c", "core.hooksPath=/dev/null"]);
+    }
+    commit_args.extend([
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "user.name=t",
+        "commit",
+        "-q",
+        "-m",
+        file,
+    ]);
+    for args in [vec!["add", file], commit_args] {
         assert!(
             Command::new("git")
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")

@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 const SHORT_HASH: usize = 12;
+const REVIEW_DIR: &str = "tmp/review-check";
 const TARGET_FILE: &str = "target.json";
 const VERDICT_FILE: &str = "03-verdict.md";
 
@@ -136,22 +137,9 @@ pub(super) fn stale_verdict_input(
     None
 }
 
-fn resolve_bases(path: &Path, default_branch: &str) -> Result<(Vec<String>, Vec<String>), String> {
+fn resolve_default_tips(path: &Path, default_branch: &str) -> Result<Vec<String>, String> {
     let origin_default = format!("origin/{default_branch}");
-    let mut merge_bases = Vec::new();
-    for commit in [
-        git(path, &["merge-base", default_branch, "HEAD"]),
-        git(path, &["merge-base", &origin_default, "HEAD"]),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        if !merge_bases.contains(&commit) {
-            merge_bases.push(commit);
-        }
-    }
-
-    let mut default_tips = Vec::new();
+    let mut tips = Vec::new();
     for commit in [
         git(path, &["rev-parse", default_branch]),
         git(path, &["rev-parse", &origin_default]),
@@ -159,35 +147,28 @@ fn resolve_bases(path: &Path, default_branch: &str) -> Result<(Vec<String>, Vec<
     .into_iter()
     .flatten()
     {
-        if !default_tips.contains(&commit) {
-            default_tips.push(commit);
+        if !tips.contains(&commit) {
+            tips.push(commit);
         }
     }
 
-    if merge_bases.is_empty() && default_tips.is_empty() {
+    if tips.is_empty() {
         return Err(format!(
             "cannot resolve base commit for {default_branch}..HEAD review gate"
         ));
     }
 
-    Ok((merge_bases, default_tips))
+    Ok(tips)
 }
 
-fn is_valid_base(
-    path: &Path,
-    base: &str,
-    head: &str,
-    merge_bases: &[String],
-    default_tips: &[String],
-) -> bool {
+fn is_valid_base(path: &Path, base: &str, head: &str, default_tips: &[String]) -> bool {
     if base == head || is_ancestor(path, head, base) {
         return false;
     }
 
-    merge_bases.iter().any(|mb| mb == base)
-        || default_tips
-            .iter()
-            .any(|tip| base == tip || is_ancestor(path, base, tip))
+    default_tips
+        .iter()
+        .any(|tip| base == tip || is_ancestor(path, base, tip))
 }
 
 fn list_runs(checks_dir: &Path) -> Vec<(SystemTime, String, PathBuf)> {
@@ -270,12 +251,13 @@ fn reaches_head(starts: Vec<String>, head: &str, edges: &HashMap<String, Vec<Str
 pub(super) fn verify_review_approved(path: &Path, default_branch: &str) -> Result<(), String> {
     let head =
         git(path, &["rev-parse", "HEAD"]).ok_or("cannot read HEAD commit for review gate")?;
-    let (merge_bases, default_tips) = resolve_bases(path, default_branch)?;
-    let runs = list_runs(&path.join("tmp/review-check"));
+    let default_tips = resolve_default_tips(path, default_branch)?;
+    let runs = list_runs(&path.join(REVIEW_DIR));
 
     let mut seen_ranges: HashSet<(String, String)> = HashSet::new();
     let mut approved_edges: HashMap<String, Vec<String>> = HashMap::new();
-    let mut head_decided: Option<Result<(), String>> = None;
+    let mut head_decided: Option<bool> = None;
+    let mut full_head_decided: Option<Result<(), String>> = None;
     let mut notes = Notes::default();
 
     for (_, run_name, run) in runs {
@@ -323,16 +305,23 @@ pub(super) fn verify_review_approved(path: &Path, default_branch: &str) -> Resul
             continue;
         }
 
+        let is_full_head = is_head && is_valid_base(path, &target_base, &head, &default_tips);
         if let Err(reason) = evaluate_verdict(&run, &run_name, is_head) {
-            if is_head && head_decided.is_none() {
-                head_decided = Some(Err(reason.clone()));
+            if is_head {
+                head_decided.get_or_insert(false);
+            }
+            if is_full_head && full_head_decided.is_none() {
+                full_head_decided = Some(Err(reason.clone()));
             }
             notes.record(is_head, reason);
             continue;
         }
 
         if is_head {
-            head_decided.get_or_insert(Ok(()));
+            head_decided.get_or_insert(true);
+            if is_full_head {
+                full_head_decided.get_or_insert(Ok(()));
+            }
         } else {
             notes.latest.get_or_insert_with(|| {
                 format!(
@@ -349,14 +338,20 @@ pub(super) fn verify_review_approved(path: &Path, default_branch: &str) -> Resul
             .push(target_head);
     }
 
-    if let Some(Err(reason)) = head_decided {
-        let detail = notes.head.unwrap_or(reason);
+    if head_decided == Some(false) {
+        let detail = notes
+            .head
+            .unwrap_or_else(|| "newest review on HEAD did not approve".to_owned());
         return Err(refusal(&head, default_branch, &detail));
+    }
+
+    if let Some(Err(reason)) = full_head_decided {
+        return Err(refusal(&head, default_branch, &reason));
     }
 
     let starts: Vec<String> = approved_edges
         .keys()
-        .filter(|base| is_valid_base(path, base, &head, &merge_bases, &default_tips))
+        .filter(|base| is_valid_base(path, base, &head, &default_tips))
         .cloned()
         .collect();
     if reaches_head(starts, &head, &approved_edges) {
@@ -374,7 +369,7 @@ pub(super) fn verify_review_approved(path: &Path, default_branch: &str) -> Resul
             })
         })
         .or(notes.latest)
-        .unwrap_or_else(|| "no review run found under tmp/review-check/".to_owned());
+        .unwrap_or_else(|| format!("no review run found under {REVIEW_DIR}/"));
 
     Err(refusal(&head, default_branch, &detail))
 }

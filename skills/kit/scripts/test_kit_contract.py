@@ -17,51 +17,125 @@ KIT_PATH_RE = re.compile(
     r"|(?<![A-Za-z0-9_./-])((?:blocks|skills|references|presets)/[A-Za-z0-9_./-]+\.(?:md|py|sh|toml|json))"
 )
 
+ITEM_KEYWORDS = {
+    "async",
+    "const",
+    "enum",
+    "extern",
+    "fn",
+    "impl",
+    "macro_rules",
+    "mod",
+    "static",
+    "struct",
+    "trait",
+    "type",
+    "unsafe",
+    "use",
+}
 
-def strip_rust_code(line):
-    """Remove string/char literals and // comments so brace and semicolon counting sees only syntax."""
-    out = []
-    i, n = 0, len(line)
-    while i < n:
-        ch = line[i]
-        if ch == "/" and i + 1 < n and line[i + 1] == "/":
-            break
 
-        if ch == '"':
-            i += 1
-            while i < n:
+def strip_rust_lines(lines):
+    """Strip Rust comments and string/char literals across lines so syntax scanning sees code only."""
+    block_depth = 0
+    in_string = False
+    raw_hashes = None
+
+    for line in lines:
+        out = []
+        i, n = 0, len(line)
+
+        while i < n:
+            if block_depth > 0:
+                if line[i : i + 2] == "/*":
+                    block_depth += 1
+                    i += 2
+                elif line[i : i + 2] == "*/":
+                    block_depth -= 1
+                    i += 2
+                else:
+                    i += 1
+                continue
+
+            if raw_hashes is not None:
+                closing = '"' + "#" * raw_hashes
+                end = line.find(closing, i)
+                if end == -1:
+                    break
+                i = end + len(closing)
+                raw_hashes = None
+                continue
+
+            if in_string:
                 if line[i] == "\\" and i + 1 < n:
                     i += 2
                 elif line[i] == '"':
+                    in_string = False
                     i += 1
-                    break
                 else:
                     i += 1
-            continue
+                continue
 
-        if ch == "'" and i + 2 < n and (line[i + 2] == "'" or (line[i + 1] == "\\" and i + 3 < n)):
-            i += 4 if line[i + 1] == "\\" else 3
-            continue
+            ch = line[i]
+            if line[i : i + 2] == "//":
+                break
 
-        out.append(ch)
-        i += 1
+            if line[i : i + 2] == "/*":
+                block_depth = 1
+                i += 2
+                continue
 
-    return "".join(out)
+            raw_match = re.match(r"b?r(#*)\"", line[i:]) if ch in ("r", "b") else None
+            if raw_match and (i == 0 or not (line[i - 1].isalnum() or line[i - 1] == "_")):
+                raw_hashes = len(raw_match.group(1))
+                i += raw_match.end()
+                continue
+
+            if ch == '"':
+                in_string = True
+                i += 1
+                continue
+
+            if ch == "'" and i + 1 < n:
+                if line[i + 1] == "\\":
+                    end = line.find("'", i + 2)
+                    if end != -1:
+                        i = end + 1
+                        continue
+                elif i + 2 < n and line[i + 2] == "'":
+                    i += 3
+                    continue
+
+            out.append(ch)
+            i += 1
+
+        yield "".join(out)
+
+
+def is_item_start(stripped):
+    """True when a stripped Rust line starts an item rather than a struct field or enum variant."""
+    rest = re.sub(r"^pub(?:\([^)]*\))?\s+", "", stripped)
+    match = re.match(r"([A-Za-z_][A-Za-z0-9_]*)", rest)
+    return bool(match and match.group(1) in ITEM_KEYWORDS)
 
 
 def non_test_rust_lines(lines):
-    """Yield (1-based line_no, line) outside #[cfg(test)] items or blocks."""
+    """Yield (1-based line_no, line) outside #[cfg(test)] items, blocks, or struct fields."""
     skip_item = False
+    is_field = None
     saw_brace = False
     brace_depth = 0
+    paren_depth = 0
+    bracket_depth = 0
+    angle_depth = 0
 
-    for line_no, line in enumerate(lines, 1):
-        code = strip_rust_code(line)
+    for line_no, (line, code) in enumerate(zip(lines, strip_rust_lines(lines)), 1):
         stripped = code.strip()
         if not skip_item and stripped.startswith("#[cfg(test)]"):
             skip_item = True
+            is_field = None
             saw_brace = False
-            brace_depth = 0
+            brace_depth = paren_depth = bracket_depth = angle_depth = 0
             tail = stripped.removeprefix("#[cfg(test)]").strip()
             if not tail:
                 continue
@@ -69,16 +143,37 @@ def non_test_rust_lines(lines):
             stripped = tail
 
         if skip_item:
-            if not saw_brace and (stripped.startswith("#[") or not stripped):
+            if not saw_brace and is_field is None and (stripped.startswith("#[") or not stripped):
                 continue
-            opens, closes = code.count("{"), code.count("}")
-            if opens > 0:
-                saw_brace = True
-            brace_depth += opens - closes
-            if (saw_brace and brace_depth <= 0) or (not saw_brace and ";" in code):
-                skip_item = False
-                saw_brace = False
-                brace_depth = 0
+            if is_field is None:
+                is_field = not is_item_start(stripped)
+
+            for ch in code:
+                if ch == "{":
+                    saw_brace = True
+                    brace_depth += 1
+                elif ch == "}":
+                    brace_depth -= 1
+                elif ch == "(":
+                    paren_depth += 1
+                elif ch == ")":
+                    paren_depth = max(0, paren_depth - 1)
+                elif ch == "[":
+                    bracket_depth += 1
+                elif ch == "]":
+                    bracket_depth = max(0, bracket_depth - 1)
+                elif ch == "<" and is_field:
+                    angle_depth += 1
+                elif ch == ">" and is_field:
+                    angle_depth = max(0, angle_depth - 1)
+
+                at_top = paren_depth == 0 and bracket_depth == 0 and angle_depth == 0
+                if (saw_brace and brace_depth <= 0) or (not saw_brace and at_top and (ch == ";" or (is_field and ch == ","))):
+                    skip_item = False
+                    is_field = None
+                    saw_brace = False
+                    brace_depth = paren_depth = bracket_depth = angle_depth = 0
+                    break
             continue
 
         yield line_no, line
@@ -102,8 +197,6 @@ def hardcoded_kit_paths():
             for line_no, line in scanned:
                 for match in KIT_PATH_RE.finditer(line):
                     rel = match.group(1) or match.group(2)
-                    if "*" in rel or "<" in rel:
-                        continue
                     yield path.relative_to(ROOT), line_no, rel
 
 
@@ -114,15 +207,25 @@ def test_src_and_web_kit_paths_exist():
     assert not missing, "hardcoded kit paths missing on disk:\n" + "\n".join(missing)
 
 
-def test_non_test_rust_lines_resets_after_single_item():
+def test_non_test_rust_lines_handles_edge_cases():
     sample = [
         "#[cfg(test)]",
         "use super::*;",
         'const LIVE: &str = "blocks/run-workers/SKILL.md";',
+        "struct S {",
+        "    #[cfg(test)]",
+        "    clock: Option<Result<u8, ()>>,",
+        '    live_field: &str, // "blocks/run-workers/SKILL.md"',
+        "}",
         "#[cfg(test)]",
         "// helper; comment must not end skip",
-        "mod tests {",
-        '    const BRACE: &str = "}";',
+        "fn helper(",
+        "    a: [u8; 4],",
+        ") {",
+        "    const C: char = '\\u{1F600}';",
+        '    const RAW: &str = r#"a"b{"#;',
+        '    const MULTI: &str = "line1',
+        '        { line2"; /* { */',
         '    const FAKE: &str = "blocks/fake/SKILL.md";',
         "}",
         '#[cfg(test)] mod one_line { const INLINE_FAKE: &str = "blocks/inline/SKILL.md"; }',
@@ -131,11 +234,19 @@ def test_non_test_rust_lines_resets_after_single_item():
 
     kept = [line for _, line in non_test_rust_lines(sample)]
     assert any("run-workers" in line for line in kept)
+    assert any("live_field" in line for line in kept)
     assert any("fan-out" in line for line in kept)
-    assert not any("fake" in line or "inline" in line for line in kept)
+    assert not any("fake" in line or "inline" in line or "clock:" in line for line in kept)
 
-    repo_rel = [m.group(1) or m.group(2) for m in KIT_PATH_RE.finditer('"skills/kit/blocks/x/SKILL.md" "kit/contracts/a.json"')]
-    assert repo_rel == ["blocks/x/SKILL.md", "contracts/a.json"]
+    serve_lines = (ROOT / "src/serve.rs").read_text(encoding="utf-8").splitlines()
+    serve_kept = [line for _, line in non_test_rust_lines(serve_lines)]
+    assert any("port: u16," in line for line in serve_kept), "field-level #[cfg(test)] swallowed live src/serve.rs fields"
+
+
+def test_kit_path_regex_strips_prefix():
+    sample = '"skills/kit/blocks/x/SKILL.md" "kit/contracts/a.json"'
+    found = [m.group(1) or m.group(2) for m in KIT_PATH_RE.finditer(sample)]
+    assert found == ["blocks/x/SKILL.md", "contracts/a.json"]
 
 
 def test_pi_voice_gate_contract():
@@ -174,7 +285,8 @@ def test_review_scripts_do_not_depend_on_step_run_or_step_inputs():
 
 
 if __name__ == "__main__":
-    test_non_test_rust_lines_resets_after_single_item()
+    test_non_test_rust_lines_handles_edge_cases()
+    test_kit_path_regex_strips_prefix()
     test_src_and_web_kit_paths_exist()
     test_pi_voice_gate_contract()
     test_review_scripts_do_not_depend_on_step_run_or_step_inputs()

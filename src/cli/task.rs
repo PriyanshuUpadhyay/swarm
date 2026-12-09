@@ -8,10 +8,6 @@ use std::time::{Duration, Instant};
 /// A Claude shell call stops at 2 minutes, so land waits less, and running it again keeps waiting.
 const LAND_WAIT: Duration = Duration::from_secs(100);
 
-fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
-}
-
 pub(crate) fn task(command: TaskCommand) -> CliResult {
     let root = swarm::paths::root_dir()?;
     let cwd = env::current_dir()?;
@@ -44,7 +40,7 @@ pub(crate) fn task(command: TaskCommand) -> CliResult {
 
             if skip_review.is_some() && swarm::task::agent_shell() {
                 return Err(format!(
-                    "swarm: `--skip-review` is the owner's override, and an agent cannot run it; run review_check on HEAD, or ask the owner to run `swarm task land{}{} --skip-review \"<reason>\"` in their own terminal",
+                    "swarm: `--skip-review` is the owner's override, and an agent cannot run it; run review_check on $(git merge-base <default> HEAD)..HEAD, or ask the owner to run `swarm task land{}{} --skip-review \"<reason>\"` in their own terminal",
                     name.map(|name| format!(" {name}")).unwrap_or_default(),
                     if merge { " --merge" } else { "" }
                 )
@@ -83,7 +79,12 @@ pub(crate) fn task(command: TaskCommand) -> CliResult {
                     };
 
                     let skip_flag = skip_review
-                        .map(|reason| format!(" --skip-review {}", shell_quote(reason.trim())))
+                        .map(|reason| {
+                            format!(
+                                " --skip-review {}",
+                                swarm::adapter::shell_line(&[reason.trim().to_owned()])
+                            )
+                        })
                         .unwrap_or_default();
                     // With the name, the command works again after the worktree is gone.
                     return Err(format!(

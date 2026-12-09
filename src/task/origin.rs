@@ -86,11 +86,12 @@ pub(super) fn land(task: &Task, hub: &Hub, wt: &Path, base: &str) -> Result<Stri
         )?;
 
         let landed = git(path, &["rev-parse", &target]).ok_or("cannot read landing commit")?;
+        let retry_hint = "run review_check on the new HEAD (or ask the owner to pass `--skip-review`) before running `swarm task land --merge` again";
         // Explicit refspec and no force: a concurrent remote update must refuse this push.
         remote_git(path, &["push", "origin", &format!("{landed}:refs/heads/{}", hub.default)])
-            .map_err(|error| format!("origin push was refused; the task stays on rebased HEAD and local {} was not advanced; run review_check on the new HEAD (or ask the owner to pass `--skip-review`) before running `swarm task land --merge` again: {error}", hub.default))?;
+            .map_err(|error| format!("origin push was refused; the task stays on rebased HEAD and local {} was not advanced; {retry_hint}: {error}", hub.default))?;
         sync_default(hub, &landed)
-            .map_err(|error| format!("origin accepted {landed}, but local sync failed; the task stays on rebased HEAD; run review_check on the new HEAD (or ask the owner to pass `--skip-review`) before running `swarm task land --merge` again: {error}"))?;
+            .map_err(|error| format!("origin accepted {landed}, but local sync failed; the task stays on rebased HEAD; {retry_hint}: {error}"))?;
 
         Ok(format!(
             "{output}\norigin/{} and local {} are at {landed}; the worktree stays",
@@ -167,7 +168,8 @@ pub(super) fn pull_request(
                 ])
                 .unwrap_or_default();
 
-                if !existing_text.contains(&note) {
+                let already_recorded = existing_text.lines().any(|line| line.trim() == note);
+                if !already_recorded {
                     gh(&["pr", "comment", &url, "--body", &note])
                         .map_err(|error| format!("failed to record skip note on {url}: {error}"))?;
                 }
