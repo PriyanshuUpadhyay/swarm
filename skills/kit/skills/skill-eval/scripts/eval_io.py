@@ -1,20 +1,23 @@
 """Shared constants, IO, git, and cases.md parsing for skill-eval."""
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 import re
-import secrets
 import subprocess
+import tempfile
 from pathlib import Path
 
 FAMILIES = ("Claude", "GPT", "Gemini")
 VS_ARMS = ("baseline", "placebo")
 RUNS = (1, 2, 3)
+MIN_CASES = 3
 ARMS_PER_CASE = len(VS_ARMS) + 1
 PLACEBO_RATIO_BOUNDS = (0.75, 1.25)
 CHECK_TIMEOUT_S = 60
-CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
+CTRL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def err(message: str) -> SystemExit:
@@ -28,6 +31,22 @@ def run_git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+def skill_name_re(skill_name: str) -> re.Pattern[str]:
+    return re.compile(rf"\b{re.escape(skill_name)}\b", re.IGNORECASE)
+
+
+def validate_date(raw: str | None) -> str:
+    if not raw:
+        return dt.date.today().isoformat()
+    if not DATE_RE.fullmatch(raw):
+        raise err(f"invalid --date (expected YYYY-MM-DD): {raw}")
+    try:
+        dt.date.fromisoformat(raw)
+    except ValueError as exc:
+        raise err(f"invalid --date calendar value: {raw}") from exc
+    return raw
+
+
 def parse_cases(cases_md: Path, skill_name: str) -> list[dict]:
     if not cases_md.is_file():
         raise err(f"missing cases file: {cases_md}")
@@ -36,9 +55,10 @@ def parse_cases(cases_md: Path, skill_name: str) -> list[dict]:
     if len(blocks) < 2:
         raise err(f"no '## case:' sections found in {cases_md}")
 
-    name_pat = re.compile(rf"(?i)\b{re.escape(skill_name)}\b")
+    name_pat = skill_name_re(skill_name)
     cases: list[dict] = []
-    field_map = (("source", "Source:"), ("task", "Task:"), ("files", "Files:"), ("check", "Check (script):"))
+    field_map = (("task", "Task:"), ("check", "Check (script):"))
+    stop_prefixes = ("Source:", "Files:")
 
     for raw in blocks[1:]:
         lines = raw.splitlines()
@@ -46,7 +66,7 @@ def parse_cases(cases_md: Path, skill_name: str) -> list[dict]:
         if not case_name:
             raise err("empty case name after '## case:'")
 
-        fields: dict = {"name": case_name, "source": "", "task": "", "files": "none", "check": "none", "expect": []}
+        fields: dict = {"name": case_name, "task": "", "check": "none", "expect": []}
         active_key: str | None = None
 
         for line in lines[1:]:
@@ -55,6 +75,9 @@ def parse_cases(cases_md: Path, skill_name: str) -> list[dict]:
                 break
             if stripped.startswith("Expect:"):
                 active_key = "expect"
+                continue
+            if any(stripped.startswith(p) for p in stop_prefixes):
+                active_key = None
                 continue
             matched_field = next(((k, p) for k, p in field_map if stripped.startswith(p)), None)
             if matched_field:
@@ -82,13 +105,39 @@ def load_json(path: Path) -> dict | None:
 
 def save_json(path: Path, data: dict, private: bool = False) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    mode = 0o600 if private else 0o644
-    tmp_path = path.parent / f".{path.name}.{secrets.token_hex(6)}.tmp"
-    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    tmp_path = Path(tmp)
     try:
+        if not private:
+            os.fchmod(fd, 0o644)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(json.dumps(data, indent=2) + "\n")
         os.replace(tmp_path, path)
     except BaseException:
         tmp_path.unlink(missing_ok=True)
         raise
+
+
+def parse_kv(items: list[str]) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for item in items:
+        if "=" not in item:
+            raise err(f"expected key=value, got '{item}'")
+        k, v = item.split("=", 1)
+        key = k.strip()
+        if not key:
+            raise err(f"empty key in '{item}'")
+        out[key] = v.strip()
+    return out
+
+
+def skill_commit_label(repo_root: Path, skill_dir: Path) -> str:
+    head = run_git(repo_root, "rev-parse", "--short", "HEAD")
+    if head.returncode != 0:
+        return "uncommitted"
+
+    short = head.stdout.strip()
+    dirty = run_git(repo_root, "status", "--porcelain", "--", str(skill_dir))
+    if dirty.returncode != 0:
+        return f"{short}+unknown"
+    return f"{short}+dirty" if dirty.stdout.strip() else short

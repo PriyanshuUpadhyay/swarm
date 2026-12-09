@@ -11,8 +11,10 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 MAX_SUBJECT_LEN = 59
@@ -21,22 +23,22 @@ CHUNK_LINE_BUDGET = 120
 COMMIT_CAP = 50
 FETCH_TIMEOUT_S = 30
 SLUG_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+CTRL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 CHUNK_LOG_COLUMNS = ("Chunk", "Intent", "Target", "Outcome")
 ACTIVE_STATUS_LINE = "Status: active"
+REPOSITORY_KEY = "Repository:"
 
 
 def err(message: str) -> SystemExit:
-    return SystemExit(f"pair_chunk: {message}")
+    return SystemExit(f"pair_chunk: {CTRL_RE.sub('', message)}")
 
 
 def run_git(repo: Path, *args: str, timeout: int | None = None) -> subprocess.CompletedProcess[str]:
-    try:
-        return subprocess.run(
-            ["git", "-C", str(repo), *args],
-            capture_output=True, text=True, check=False, timeout=timeout,
-        )
-    except subprocess.TimeoutExpired:
-        raise err(f"git {args[0]} timed out after {timeout}s")
+    return subprocess.run(
+        ["git", "-C", str(repo), *args],
+        capture_output=True, text=True, check=False, timeout=timeout,
+    )
 
 
 def repo_root(raw: str | None) -> Path:
@@ -76,9 +78,12 @@ def cmd_base(args: argparse.Namespace) -> None:
 
     if not args.no_fetch:
         remote = upstream.split("/", 1)[0] if "/" in upstream else "origin"
-        fetched = run_git(repo, "fetch", "--", remote, timeout=FETCH_TIMEOUT_S)
-        if fetched.returncode != 0:
-            fetch_warning = fetched.stderr.strip() or f"git fetch {remote} failed"
+        try:
+            fetched = run_git(repo, "fetch", "--", remote, timeout=FETCH_TIMEOUT_S)
+            if fetched.returncode != 0:
+                fetch_warning = fetched.stderr.strip() or f"git fetch {remote} failed"
+        except subprocess.TimeoutExpired:
+            fetch_warning = f"git fetch {remote} timed out after {FETCH_TIMEOUT_S}s"
 
     short_hash = run_git(repo, "rev-parse", "--short", "--verify", "--end-of-options", upstream)
     if short_hash.returncode != 0:
@@ -92,8 +97,15 @@ def cmd_base(args: argparse.Namespace) -> None:
     log_lines: list[str] = []
     stat = ""
     if behind > 0:
-        log_lines = run_git(repo, "log", f"-n{COMMIT_CAP}", "--oneline", f"HEAD..{upstream}").stdout.splitlines()
-        stat = run_git(repo, "diff", "--stat", f"HEAD...{upstream}").stdout.strip()
+        log_proc = run_git(repo, "log", f"-n{COMMIT_CAP}", "--oneline", f"HEAD..{upstream}")
+        if log_proc.returncode != 0:
+            raise err(f"git log failed: {log_proc.stderr.strip()}")
+        log_lines = log_proc.stdout.splitlines()
+
+        stat_proc = run_git(repo, "diff", "--stat", f"HEAD...{upstream}")
+        if stat_proc.returncode != 0:
+            raise err(f"git diff --stat failed: {stat_proc.stderr.strip()}")
+        stat = stat_proc.stdout.strip()
 
     print(json.dumps({
         "upstream": upstream,
@@ -111,8 +123,11 @@ def read_task_repo(task_file: Path) -> Path:
         raise err(f"task file not found: {task_file}")
 
     for line in task_file.read_text(encoding="utf-8").splitlines():
-        if line.startswith("Repository:"):
-            return Path(line.split(":", 1)[1].strip()).resolve()
+        if line.startswith(REPOSITORY_KEY):
+            raw = line[len(REPOSITORY_KEY):].strip()
+            if not raw:
+                raise err(f"empty {REPOSITORY_KEY} line in {task_file}")
+            return Path(raw).resolve()
     return repo_root(str(task_file.parent))
 
 
@@ -124,12 +139,26 @@ def task_is_active(task_file: Path) -> bool:
 
 
 def format_table_row(values: tuple[str, ...]) -> str:
-    return "| " + " | ".join(v.replace("|", "/").strip() for v in values) + " |\n"
+    cleaned = [re.sub(r"[\r\n]+", " ", v).replace("|", "/").strip() for v in values]
+    return "| " + " | ".join(cleaned) + " |\n"
+
+
+def validate_date(raw: str | None) -> str:
+    if not raw:
+        return dt.date.today().isoformat()
+    if not DATE_RE.fullmatch(raw):
+        raise err(f"invalid --date (expected YYYY-MM-DD): {raw}")
+    try:
+        dt.date.fromisoformat(raw)
+    except ValueError as exc:
+        raise err(f"invalid --date calendar value: {raw}") from exc
+    return raw
 
 
 def cmd_init(args: argparse.Namespace) -> None:
     if args.slug in (".", "..") or not SLUG_RE.fullmatch(args.slug):
         raise err(f"invalid slug (use letters, digits, ., _, - only): {args.slug}")
+    date_str = validate_date(args.date)
 
     repo = repo_root(args.repo)
     common = run_git(repo, "rev-parse", "--git-common-dir")
@@ -148,7 +177,6 @@ def cmd_init(args: argparse.Namespace) -> None:
         if task_is_active(existing):
             raise err(f"another pair task is already {ACTIVE_STATUS_LINE}: {existing}")
 
-    date_str = args.date or dt.date.today().isoformat()
     task_file = pair_dir / f"{date_str}-{args.slug}.md"
     if task_file.exists():
         raise err(f"task file already exists: {task_file}")
@@ -157,7 +185,7 @@ def cmd_init(args: argparse.Namespace) -> None:
     sep_row = "|" + "---|" * len(CHUNK_LOG_COLUMNS) + "\n"
     content = (
         f"# Pair: {args.slug}\n\n"
-        f"Repository: {repo}\n"
+        f"{REPOSITORY_KEY} {repo}\n"
         f"{ACTIVE_STATUS_LINE}\n"
         f"Base: {args.base or 'pending'}\n"
         f"Baseline: pending\n\n"
@@ -178,7 +206,8 @@ def build_file_diff(repo: Path, scratch_root: Path, rel_str: str) -> tuple[str, 
         raise err(f"proposed scratch copy missing: {proposed}")
 
     target = repo / rel
-    old_arg = str(target) if target.is_file() else "/dev/null"
+    is_new = not target.is_file()
+    old_arg = "/dev/null" if is_new else str(target)
     proc = run_git(repo, "diff", "--no-index", "--no-ext-diff", "--no-color", "--", old_arg, str(proposed))
     if proc.returncode == 0:
         return "", 0, 0
@@ -189,14 +218,23 @@ def build_file_diff(repo: Path, scratch_root: Path, rel_str: str) -> tuple[str, 
     out_lines: list[str] = []
     added = 0
     removed = 0
+    in_hunk = False
 
     for line in proc.stdout.splitlines(keepends=True):
-        if line.startswith("diff --git "):
-            out_lines.append(f"diff --git a/{rel_posix} b/{rel_posix}\n")
-        elif line.startswith("--- "):
-            out_lines.append("--- /dev/null\n" if old_arg == "/dev/null" else f"--- a/{rel_posix}\n")
-        elif line.startswith("+++ "):
-            out_lines.append(f"+++ b/{rel_posix}\n")
+        if not in_hunk and line.startswith("@@ "):
+            in_hunk = True
+            out_lines.append(line)
+        elif not in_hunk:
+            if line.startswith("diff --git "):
+                out_lines.append(f"diff --git a/{rel_posix} b/{rel_posix}\n")
+            elif line.startswith("--- "):
+                out_lines.append("--- /dev/null\n" if is_new else f"--- a/{rel_posix}\n")
+            elif line.startswith("+++ "):
+                out_lines.append(f"+++ b/{rel_posix}\n")
+            elif not is_new and (line.startswith("old mode ") or line.startswith("new mode ")):
+                continue
+            else:
+                out_lines.append(line)
         else:
             out_lines.append(line)
             if line.startswith("+"):
@@ -204,6 +242,8 @@ def build_file_diff(repo: Path, scratch_root: Path, rel_str: str) -> tuple[str, 
             elif line.startswith("-"):
                 removed += 1
 
+    if not in_hunk:
+        return "", 0, 0
     return "".join(out_lines), added, removed
 
 
@@ -268,7 +308,14 @@ def cmd_apply(args: argparse.Namespace) -> None:
 
 
 def count_sentences(text: str) -> int:
-    return len([p.strip() for p in re.split(r"[.!?]+(?:\s+|$)", text.strip()) if p.strip()])
+    total = 0
+    for line in text.strip().splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        parts = [p.strip() for p in re.split(r"[.!?]+(?:\s+|$)", line) if p.strip()]
+        total += max(len(parts), 1)
+    return total
 
 
 def cmd_commit(args: argparse.Namespace) -> None:
@@ -336,16 +383,20 @@ def main() -> None:
 
     p_com = sub.add_parser("commit", help="Lint commit message and commit only the named --file paths.")
     p_com.add_argument("task_file", help="Active tmp/pair/*.md task file.")
-    p_com.add_argument("--subject", required=True, help="Imperative subject under 60 chars.")
-    p_com.add_argument("--body", help="Optional body (at most 2 sentences).")
+    p_com.add_argument("--subject", required=True, help=f"Imperative subject under {MAX_SUBJECT_LEN + 1} chars.")
+    p_com.add_argument("--body", help=f"Optional body (at most {MAX_BODY_SENTENCES} sentences).")
     p_com.add_argument("--file", action="append", required=True, help="Repo-relative path to commit.")
     p_com.set_defaults(func=cmd_commit)
 
     args = parser.parse_args()
     try:
         args.func(args)
+        sys.stdout.flush()
     except BrokenPipeError:
-        pass
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+        os.close(devnull)
+        sys.exit(0)
 
 
 if __name__ == "__main__":

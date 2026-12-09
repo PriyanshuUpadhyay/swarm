@@ -8,8 +8,9 @@ majority-of-3 verdict math, and 11-column evals/results.md recording.
 from __future__ import annotations
 
 import argparse
-import datetime as dt
 import json
+import os
+import re
 import secrets
 import shutil
 import sys
@@ -19,15 +20,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from eval_blind import (
-    RESULTS_HEADER,
-    RESULTS_SEP,
     baseline_read_skill,
     compute_verdict,
-    parse_kv,
     run_check_script,
     sanitize_notes,
     scan_leaks,
-    skill_commit_label,
 )
 from eval_io import (
     ARMS_PER_CASE,
@@ -38,9 +35,23 @@ from eval_io import (
     err,
     load_json,
     parse_cases,
+    parse_kv,
     run_git,
     save_json,
+    skill_commit_label,
+    validate_date,
 )
+
+RESULTS_HEADER = (
+    "| date | skill commit | baseline | case | family | model | effort "
+    "| trigger | vs baseline | vs placebo | grader note |"
+)
+RESULTS_SEP = "|---|---|---|---|---|---|---|---|---|---|---|"
+RESULTS_PIPE_COUNT = RESULTS_HEADER.count("|")
+
+
+def clean_cell(value: str) -> str:
+    return re.sub(r"[\r\n]+", " ", value).replace("|", "/").strip() or "-"
 
 
 def cmd_init(args: argparse.Namespace) -> None:
@@ -74,8 +85,14 @@ def cmd_init(args: argparse.Namespace) -> None:
             with exclude.open("a", encoding="utf-8") as fh:
                 fh.write(("\n" if raw and not raw.endswith("\n") else "") + "/tmp/\n")
 
-    date_str = args.date or dt.date.today().isoformat()
+    date_str = validate_date(args.date)
     run_dir = repo_root / "tmp" / "skill-eval" / f"{skill_name}-{date_str}"
+    if (run_dir / "keys.json").exists() or (run_dir / "grades.json").exists():
+        if not args.force:
+            raise err(f"run dir already has keys/grades: {run_dir} (pass --force to reset)")
+        (run_dir / "keys.json").unlink(missing_ok=True)
+        (run_dir / "grades.json").unlink(missing_ok=True)
+
     run_dir.mkdir(parents=True, exist_ok=True)
 
     baseline_snapshot = None
@@ -142,14 +159,20 @@ def cmd_blind(args: argparse.Namespace) -> None:
             raise err(f"pair '{pair_id}' already blinded; pass --force to replace")
         if pair_id in grades:
             raise err(f"pair '{pair_id}' is already graded; refusing to overwrite key")
-        old_dir = Path(keys[pair_id].get("blind_dir", ""))
-        if old_dir.is_dir():
-            shutil.rmtree(old_dir, ignore_errors=True)
+        raw_old = keys[pair_id]["blind_dir"]
+        tmp_base = Path(tempfile.gettempdir()).resolve()
+        if raw_old:
+            old_dir = Path(raw_old).resolve()
+            if old_dir.is_dir() and old_dir.is_relative_to(tmp_base) and old_dir != tmp_base:
+                shutil.rmtree(old_dir, ignore_errors=True)
 
-    if args.vs == "baseline" and not state.get("baseline_snapshot"):
+    if args.vs == "baseline":
         other_notes = other_arm / "notes.md"
-        if other_notes.is_file() and baseline_read_skill(other_notes.read_text(encoding="utf-8"), skill_name):
-            raise err("void: baseline read skill")
+        if other_notes.is_file():
+            notes_text = other_notes.read_text(encoding="utf-8", errors="replace")
+            live_dir = state["skill_dir"] if state.get("baseline_snapshot") else None
+            if baseline_read_skill(notes_text, skill_name, live_skill_dir=live_dir):
+                raise err("void: baseline read skill")
 
     skill_letter = secrets.choice("AB")
     other_letter = "B" if skill_letter == "A" else "A"
@@ -208,18 +231,21 @@ def cmd_append_results(args: argparse.Namespace) -> None:
     models = parse_kv(args.model)
     triggers = parse_kv(args.trigger)
 
-    commit = skill_commit_label(Path(state["repo_root"]), Path(state["skill_dir"]) / "SKILL.md")
+    commit = skill_commit_label(Path(state["repo_root"]), Path(state["skill_dir"]))
     baseline_label = state["baseline_ref"] if state.get("baseline_snapshot") else "no-skill"
     results_path = Path(args.results_md).resolve()
 
     need_header = True
+    need_leading_nl = False
     if not results_path.exists():
         results_path.parent.mkdir(parents=True, exist_ok=True)
         results_path.write_text(f"# Eval results: {state['skill']}\n\n{RESULTS_HEADER}\n{RESULTS_SEP}\n", encoding="utf-8")
         need_header = False
     else:
-        existing_lines = [ln.strip() for ln in results_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
-        if existing_lines and existing_lines[-1].startswith("|") and existing_lines[-1].count("|") == 12:
+        raw_existing = results_path.read_text(encoding="utf-8")
+        need_leading_nl = bool(raw_existing) and not raw_existing.endswith("\n")
+        existing_lines = [ln.strip() for ln in raw_existing.splitlines() if ln.strip()]
+        if existing_lines and existing_lines[-1].startswith("|") and existing_lines[-1].count("|") == RESULTS_PIPE_COUNT:
             need_header = False
 
     rows: list[str] = []
@@ -227,14 +253,17 @@ def cmd_append_results(args: argparse.Namespace) -> None:
         for family, vs_map in sorted(fam_map.items()):
             model_spec = models.get(family, "unknown:unknown")
             model, effort = model_spec.split(":", 1) if ":" in model_spec else (model_spec, "-")
-            note = summary["notes"].get(f"{case}::{family}", "-").replace("|", "/") or "-"
-            rows.append(
-                f"| {state['date']} | {commit} | {baseline_label} | {case} | {family} | "
-                f"{model} | {effort} | {triggers.get(family, 'not-run')} | "
-                f"{vs_map.get('baseline', '-')} | {vs_map.get('placebo', '-')} | {note} |"
+            cells = (
+                state["date"], commit, baseline_label, case, family,
+                model, effort, triggers.get(family, "not-run"),
+                vs_map.get("baseline", "-"), vs_map.get("placebo", "-"),
+                summary["notes"].get(f"{case}::{family}", "-"),
             )
+            rows.append("| " + " | ".join(clean_cell(c) for c in cells) + " |")
 
     with results_path.open("a", encoding="utf-8") as fh:
+        if need_leading_nl:
+            fh.write("\n")
         if need_header:
             fh.write(f"\n{RESULTS_HEADER}\n{RESULTS_SEP}\n")
         for row in rows:
@@ -253,6 +282,7 @@ def main() -> None:
     p_init.add_argument("--new-skill", action="store_true", help="Compare against no skill (skip baseline snapshot).")
     p_init.add_argument("--placebo", help="Optional placebo markdown file to check length against SKILL.md.")
     p_init.add_argument("--date", help="Override YYYY-MM-DD run date.")
+    p_init.add_argument("--force", action="store_true", help="Reset existing keys/grades in same-day run_dir.")
     p_init.set_defaults(func=cmd_init)
 
     p_blind = sub.add_parser("blind", help="Coin-flip blind a pair, sanitize notes, and scan for leaks.")
@@ -260,7 +290,7 @@ def main() -> None:
     p_blind.add_argument("--case", required=True, help="Case name from cases.md.")
     p_blind.add_argument("--family", choices=FAMILIES, required=True, help="Model family.")
     p_blind.add_argument("--vs", choices=VS_ARMS, required=True, help="Comparison arm (baseline or placebo).")
-    p_blind.add_argument("--run", type=int, choices=RUNS, required=True, help="Run number (1..3).")
+    p_blind.add_argument("--run", type=int, choices=RUNS, required=True, help=f"Run number ({RUNS[0]}..{RUNS[-1]}).")
     p_blind.add_argument("--skill-dir", required=True, help="Working folder of the skill arm.")
     p_blind.add_argument("--other-dir", required=True, help="Working folder of the baseline/placebo arm.")
     p_blind.add_argument("--check-cmd", help="Override executable shell check command.")
@@ -274,24 +304,28 @@ def main() -> None:
     p_rec.add_argument("--note", help="Optional grader note.")
     p_rec.set_defaults(func=cmd_record)
 
-    p_ver = sub.add_parser("verdict", help="Unblind grades and compute majority-of-3 verdict.")
+    p_ver = sub.add_parser("verdict", help=f"Unblind grades and compute majority-of-{len(RUNS)} verdict.")
     p_ver.add_argument("run_dir", help="Eval run folder.")
-    p_ver.add_argument("--partial", action="store_true", help="Allow cells with fewer than 3 graded runs.")
+    p_ver.add_argument("--partial", action="store_true", help=f"Allow cells with fewer than {len(RUNS)} graded runs.")
     p_ver.set_defaults(func=cmd_verdict)
 
-    p_app = sub.add_parser("append-results", help="Append 11-column rows to evals/results.md.")
+    p_app = sub.add_parser("append-results", help="Append rows to evals/results.md.")
     p_app.add_argument("run_dir", help="Eval run folder.")
     p_app.add_argument("results_md", help="Path to evals/results.md.")
     p_app.add_argument("--model", action="append", default=[], help="Family=model:effort mapping.")
     p_app.add_argument("--trigger", action="append", default=[], help="Family=pass|fail|not-run mapping.")
-    p_app.add_argument("--partial", action="store_true", help="Allow cells with fewer than 3 graded runs.")
+    p_app.add_argument("--partial", action="store_true", help=f"Allow cells with fewer than {len(RUNS)} graded runs.")
     p_app.set_defaults(func=cmd_append_results)
 
     args = parser.parse_args()
     try:
         args.func(args)
+        sys.stdout.flush()
     except BrokenPipeError:
-        pass
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+        os.close(devnull)
+        sys.exit(0)
 
 
 if __name__ == "__main__":

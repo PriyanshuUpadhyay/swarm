@@ -13,31 +13,41 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
 
 MAX_ROUND = 3
-VALID_ROUNDS = range(0, MAX_ROUND + 1)
+VALID_ROUNDS = tuple(range(0, MAX_ROUND + 1))
+MAX_TOP_REASONS = 3
 PRIOR_LOG_CAP = 20
+MIN_TOKEN_LEN = 3
 ROLE_METHOD = {
     "council.claude": "first-principles",
     "council.gpt": "evidence-check",
     "council.gemini": "none",
 }
 VALID_VERDICTS = ("GO", "GO-WITH-CHANGES", "NO-GO")
-VERDICT_RE = re.compile(r"(?m)^VERDICT\s*:\s*([A-Z-]+)")
+VERDICT_RE = re.compile(r"(?m)^VERDICT\s*:\s*(GO-WITH-CHANGES|GO|NO-GO)\s*$")
+BULLET_RE = re.compile(r"^\s*(?:[-*]|\d+[.)])\s+\S")
 URL_RE = re.compile(r"https?://\S+")
 RUN_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
-CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
+CTRL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 HEADING_RE = re.compile(r"^\s*(?:#+\s*|\*\*)?(CONCEDED|REFUTED)(?:\*\*)?\s*:?\s*$")
 FILE_LINE_RE = re.compile(
-    r"(?<![A-Za-z0-9_])((?:[~/.A-Za-z0-9_-]+/)*[A-Za-z0-9_.-]+\.[A-Za-z0-9]+):(\d+)(?:-(\d+))?"
+    r"(?<![A-Za-z0-9._~/-])"
+    r"(/?(?=[A-Za-z0-9._~/-]*[A-Za-z])(?:[A-Za-z0-9._~-]+/)*[A-Za-z0-9._~-]+)"
+    r":(\d+)(?:-(\d+))?"
 )
 
 
 def err(message: str) -> SystemExit:
     return SystemExit(f"council: {CTRL_RE.sub('', message)}")
+
+
+def councils_base() -> Path:
+    return (Path(tempfile.gettempdir()) / "councils").resolve()
 
 
 def repo_root_of(workspace: Path) -> Path | None:
@@ -74,9 +84,7 @@ def save_state(council_dir: Path, state: dict) -> None:
 
 def parse_verdict(text: str) -> str | None:
     match = VERDICT_RE.search(text)
-    if match and match.group(1) in VALID_VERDICTS:
-        return match.group(1)
-    return None
+    return match.group(1) if match else None
 
 
 def cmd_start(args: argparse.Namespace) -> None:
@@ -84,22 +92,28 @@ def cmd_start(args: argparse.Namespace) -> None:
     if not workspace.is_dir():
         raise err(f"workspace does not exist: {workspace}")
 
-    repo_root = repo_root_of(workspace)
-    log_path = Path(args.log_path).expanduser().resolve() if args.log_path else None
-    if log_path and repo_root and log_path.is_relative_to(repo_root):
-        raise err(f"decision log path must be outside inspected repo {repo_root}: {log_path}")
+    if args.slug in (".", "..") or not RUN_ID_RE.fullmatch(args.slug):
+        raise err(f"invalid slug (use letters, digits, ., _, - only): {args.slug}")
 
     run_id = args.run_id or f"{args.slug}-{int(time.time())}"
     if run_id in (".", "..") or not RUN_ID_RE.fullmatch(run_id):
         raise err(f"invalid --run-id (use letters, digits, ., _, - only): {run_id}")
 
-    base = (Path(tempfile.gettempdir()) / "councils").resolve()
-    base.mkdir(parents=True, exist_ok=True)
+    repo_root = repo_root_of(workspace)
+    log_path = Path(args.log_path).expanduser().resolve() if args.log_path else None
+    if log_path and repo_root and log_path.is_relative_to(repo_root):
+        raise err(f"decision log path must be outside inspected repo {repo_root}: {log_path}")
+
+    base = councils_base()
+    base.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if hasattr(os, "geteuid") and base.stat().st_uid != os.geteuid():
+        raise err(f"councils base directory is not owned by current user: {base}")
+
     council_dir = (base / run_id).resolve()
     if not council_dir.is_relative_to(base) or council_dir == base:
         raise err(f"run-id escapes councils dir: {run_id}")
 
-    council_dir.mkdir(parents=True, exist_ok=True)
+    council_dir.mkdir(mode=0o700, exist_ok=True)
     os.chmod(council_dir, 0o700)
 
     transcript = council_dir / "transcript.md"
@@ -107,38 +121,36 @@ def cmd_start(args: argparse.Namespace) -> None:
         transcript.write_text(f"# Council transcript: {args.slug}\n\n", encoding="utf-8")
 
     prior_matches: list[str] = []
+    prior_truncated = False
     if args.prior_dir:
         prior_dir = Path(args.prior_dir).expanduser()
         if prior_dir.is_dir():
-            tokens = [t.lower() for t in re.split(r"[-_]+", args.slug) if len(t) >= 3]
-            for md in sorted(prior_dir.glob("*.md")):
+            tokens = [t.lower() for t in re.split(r"[-_]+", args.slug) if len(t) >= MIN_TOKEN_LEN]
+            for md in sorted(prior_dir.glob("*.md"), reverse=True):
                 low = md.name.lower()
                 if args.slug.lower() in low or (tokens and all(t in low for t in tokens)):
-                    prior_matches.append(str(md))
                     if len(prior_matches) >= PRIOR_LOG_CAP:
+                        prior_truncated = True
                         break
+                    prior_matches.append(str(md))
 
     prior_state = load_state(council_dir) if (council_dir / "state.json").is_file() else {}
     state = {
-        "slug": args.slug,
-        "run_id": run_id,
         "workspace": str(workspace),
         "repo_root": str(repo_root) if repo_root else None,
-        "log_path": str(log_path) if log_path else None,
         "rounds": prior_state.get("rounds", {}),
     }
     save_state(council_dir, state)
+
     print(json.dumps({
         "council_dir": str(council_dir),
         "transcript": str(transcript),
         "prior_logs": prior_matches,
+        "prior_truncated": prior_truncated,
     }))
 
 
 def cmd_round_start(args: argparse.Namespace) -> None:
-    if args.round not in VALID_ROUNDS:
-        raise err(f"round must be in 0..{MAX_ROUND} (council allows at most {MAX_ROUND} rounds)")
-
     council_dir = Path(args.council_dir).resolve()
     state = load_state(council_dir)
     key = str(args.round)
@@ -149,12 +161,15 @@ def cmd_round_start(args: argparse.Namespace) -> None:
 
 def check_citation(raw_path: str, start: int, end: int | None, roots: list[Path]) -> str | None:
     candidates: list[Path] = []
+    escaped = False
     expanded = Path(os.path.expanduser(raw_path))
 
     if expanded.is_absolute():
         resolved = expanded.resolve()
         if any(resolved == r or (r.is_dir() and resolved.is_relative_to(r)) for r in roots):
             candidates.append(resolved)
+        else:
+            escaped = True
     else:
         for root in roots:
             if root.is_file() and (root.name == raw_path or root.as_posix().endswith("/" + raw_path)):
@@ -163,16 +178,21 @@ def check_citation(raw_path: str, start: int, end: int | None, roots: list[Path]
                 cand = (root / raw_path).resolve()
                 if cand.is_relative_to(root):
                     candidates.append(cand)
+                else:
+                    escaped = True
 
     for cand in candidates:
         if cand.is_file():
-            line_count = len(cand.read_text(encoding="utf-8", errors="replace").splitlines())
+            with cand.open("r", encoding="utf-8", errors="replace") as fh:
+                line_count = sum(1 for _ in fh)
             last = end if end is not None else start
             if line_count > 0 and 1 <= start <= last <= line_count:
                 return None
             return f"{raw_path}:{start} out of bounds (file has {line_count} lines)"
 
-    return f"{raw_path}:{start} outside pinned coordinates or missing"
+    if escaped:
+        return f"{raw_path}:{start} outside pinned roots"
+    return f"{raw_path}:{start} file not found"
 
 
 def lint_round01(text: str, role: str, allow_questions_only: bool) -> list[str]:
@@ -184,7 +204,7 @@ def lint_round01(text: str, role: str, allow_questions_only: bool) -> list[str]:
     expected = ROLE_METHOD[role]
     if not role_match:
         errors.append("missing ROLE: line")
-    elif role_match.group(1).strip().lower() != expected:
+    elif role_match.group(1).lower() != expected:
         errors.append(f"ROLE '{role_match.group(1)}' does not match '{expected}' for {role}")
 
     if parse_verdict(text) is None:
@@ -194,12 +214,9 @@ def lint_round01(text: str, role: str, allow_questions_only: bool) -> list[str]:
     if not reasons_block:
         errors.append("missing TOP REASONS: section")
     else:
-        items = [
-            ln for ln in reasons_block.group(1).splitlines()
-            if re.match(r"^\s*(?:[-*]|\d+[.)])\s+\S", ln)
-        ]
-        if not (1 <= len(items) <= MAX_ROUND):
-            errors.append(f"TOP REASONS must have 1 to {MAX_ROUND} items (found {len(items)})")
+        items = [ln for ln in reasons_block.group(1).splitlines() if BULLET_RE.match(ln)]
+        if not (1 <= len(items) <= MAX_TOP_REASONS):
+            errors.append(f"TOP REASONS must have 1 to {MAX_TOP_REASONS} items (found {len(items)})")
 
     if not re.search(r"(?m)^BIGGEST RISK\b", text):
         errors.append("missing BIGGEST RISK")
@@ -240,14 +257,10 @@ def lint_cross_exam(text: str, roots: list[Path]) -> list[str]:
         if HEADING_RE.match(line):
             in_section = True
             continue
-        if not stripped or (in_section and (stripped.startswith("#") or re.match(r"^[A-Z][A-Z _-]+:", stripped))):
+        if in_section and stripped and (stripped.startswith("#") or re.match(r"^[A-Z][A-Z _-]+:", stripped)):
             in_section = False
 
-        if in_section and re.match(r"^\s*(?:[-*]|\d+[.)])\s+\S", line):
-            bad = line_citation_error(lineno, line, roots)
-            if bad:
-                errors.append(bad)
-        elif re.search(r"\b(CONCEDED|REFUTED)\b", line):
+        if (in_section and BULLET_RE.match(line)) or re.search(r"\b(CONCEDED|REFUTED)\b", line):
             bad = line_citation_error(lineno, line, roots)
             if bad:
                 errors.append(bad)
@@ -256,16 +269,13 @@ def lint_cross_exam(text: str, roots: list[Path]) -> list[str]:
 
 
 def cmd_lint(args: argparse.Namespace) -> None:
-    if args.round not in VALID_ROUNDS:
-        raise err(f"round must be in 0..{MAX_ROUND}")
-
     council_dir = Path(args.council_dir).resolve()
     state = load_state(council_dir)
     artifact = Path(args.artifact).resolve()
     if not artifact.is_file():
         raise err(f"artifact not found: {artifact}")
 
-    text = artifact.read_text(encoding="utf-8")
+    text = artifact.read_text(encoding="utf-8", errors="replace")
     roots = [Path(state["workspace"]).resolve(), *(Path(p).expanduser().resolve() for p in args.pinned)]
     errors = (
         lint_round01(text, args.role, allow_questions_only=(args.round == 0))
@@ -277,9 +287,7 @@ def cmd_lint(args: argparse.Namespace) -> None:
 
     key = str(args.round)
     rinfo = state["rounds"].setdefault(key, {})
-    now = time.time()
-    elapsed = round(now - rinfo["started_at"], 1) if "started_at" in rinfo else None
-    rinfo["last_accepted_at"] = now
+    elapsed = round(time.time() - rinfo["started_at"], 1) if "started_at" in rinfo else None
     if elapsed is not None:
         rinfo["elapsed_s"] = elapsed
 
@@ -295,13 +303,13 @@ def cmd_check_buckets(args: argparse.Namespace) -> None:
         path = Path(raw).resolve()
         if not path.is_file():
             raise err(f"missing artifact: {path}")
-        verdict = parse_verdict(path.read_text(encoding="utf-8"))
+        verdict = parse_verdict(path.read_text(encoding="utf-8", errors="replace"))
         if verdict is None:
             raise err(f"missing valid VERDICT: in {path}")
         verdicts[str(path)] = verdict
 
-    if len(verdicts) < 2:
-        raise err("need at least 2 distinct Round-1 artifacts to check buckets")
+    if not (2 <= len(verdicts) <= len(ROLE_METHOD)):
+        raise err(f"need 2 to {len(ROLE_METHOD)} distinct Round-1 artifacts to check buckets (got {len(verdicts)})")
 
     print(json.dumps({
         "buckets_match": len(set(verdicts.values())) == 1,
@@ -322,7 +330,7 @@ def cmd_finalize(args: argparse.Namespace) -> None:
     if state.get("repo_root") and log_path.is_relative_to(Path(state["repo_root"]).resolve()):
         raise err(f"decision log must be outside inspected repo {state['repo_root']}")
 
-    text = log_path.read_text(encoding="utf-8")
+    text = log_path.read_text(encoding="utf-8", errors="replace")
     required = (
         ("Council verdict:", r"(?i)council verdict\s*:"),
         ("Per-seat trail", r"(?i)per-seat trail"),
@@ -334,7 +342,11 @@ def cmd_finalize(args: argparse.Namespace) -> None:
         raise err("decision log missing required fields: " + ", ".join(missing))
 
     if args.cleanup:
+        base = councils_base()
+        if not council_dir.is_relative_to(base) or council_dir == base:
+            raise err(f"refusing --cleanup outside councils base {base}: {council_dir}")
         shutil.rmtree(council_dir)
+
     print(json.dumps({"ok": True, "log": str(log_path), "cleaned": bool(args.cleanup)}))
 
 
@@ -343,21 +355,21 @@ def main() -> None:
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_start = sub.add_parser("start", help="Create 0700 council scratch dir and search prior logs.")
-    p_start.add_argument("slug", help="Short topic slug for the council run.")
+    p_start.add_argument("slug", help="Short topic slug (alphanumeric, ., _, -).")
     p_start.add_argument("--workspace", required=True, help="Inspected workspace path.")
     p_start.add_argument("--run-id", help="Explicit run id (alphanumeric, ., _, -).")
     p_start.add_argument("--log-path", help="External decision log path to validate.")
     p_start.add_argument("--prior-dir", help="Optional folder of prior council logs to search.")
     p_start.set_defaults(func=cmd_start)
 
-    p_rs = sub.add_parser("round-start", help="Enforce round cap (0..3) and record start timestamp.")
+    p_rs = sub.add_parser("round-start", help=f"Enforce round cap (0..{MAX_ROUND}) and record start timestamp.")
     p_rs.add_argument("council_dir", help="Council scratch directory.")
-    p_rs.add_argument("round", type=int, help="Round number (0..3).")
+    p_rs.add_argument("round", type=int, choices=VALID_ROUNDS, help=f"Round number (0..{MAX_ROUND}).")
     p_rs.set_defaults(func=cmd_round_start)
 
     p_lint = sub.add_parser("lint", help="Lint a seat artifact for Round 0/1 schema or Round 2/3 citations.")
     p_lint.add_argument("council_dir", help="Council scratch directory.")
-    p_lint.add_argument("round", type=int, help="Round number (0..3).")
+    p_lint.add_argument("round", type=int, choices=VALID_ROUNDS, help=f"Round number (0..{MAX_ROUND}).")
     p_lint.add_argument("artifact", help="Path to the seat artifact markdown file.")
     p_lint.add_argument("--role", choices=sorted(ROLE_METHOD), required=True, help="Council seat role.")
     p_lint.add_argument("--pinned", action="append", default=[], help="Extra pinned file or dir root.")
@@ -365,7 +377,7 @@ def main() -> None:
 
     p_cb = sub.add_parser("check-buckets", help="Compare Round-1 VERDICT buckets across seats.")
     p_cb.add_argument("council_dir", help="Council scratch directory.")
-    p_cb.add_argument("artifacts", nargs="+", help="Paths to 2 or 3 Round-1 seat artifacts.")
+    p_cb.add_argument("artifacts", nargs="+", help=f"Paths to 2..{len(ROLE_METHOD)} Round-1 seat artifacts.")
     p_cb.set_defaults(func=cmd_check_buckets)
 
     p_fin = sub.add_parser("finalize", help="Verify external decision log before removing scratch.")
@@ -377,8 +389,12 @@ def main() -> None:
     args = parser.parse_args()
     try:
         args.func(args)
+        sys.stdout.flush()
     except BrokenPipeError:
-        pass
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+        os.close(devnull)
+        sys.exit(0)
 
 
 if __name__ == "__main__":

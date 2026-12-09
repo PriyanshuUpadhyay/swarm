@@ -10,7 +10,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parent / "eval_run.py"
+SCRIPT_DIR = Path(__file__).resolve().parent
+SCRIPT = SCRIPT_DIR / "eval_run.py"
+sys.path.insert(0, str(SCRIPT_DIR))
+from eval_run import RESULTS_PIPE_COUNT  # noqa: E402
 
 
 def init_git_repo(root: Path) -> None:
@@ -50,20 +53,19 @@ class EvalRunTests(unittest.TestCase):
             capture_output=True, text=True, check=False,
         )
 
-    def test_init_lints_cases_refs_and_unchanged_skill(self) -> None:
-        # Bare "## case:" fails cleanly instead of IndexError.
+    def test_init_lints_cases_refs_dates_and_unchanged_skill(self) -> None:
+        self.assertEqual(self.cli("init", str(self.skill_dir), "--new-skill", "--date", "../../x").returncode, 1)
+
         (self.skill_dir / "evals" / "cases.md").write_text("## case:\n", encoding="utf-8")
         bare = self.cli("init", str(self.skill_dir), "--new-skill", "--date", "2026-12-09")
         self.assertEqual(bare.returncode, 1)
         self.assertIn("empty case name", bare.stderr)
 
-        # Multi-line Task mentioning skill name on line 2 is caught.
         (self.skill_dir / "evals" / "cases.md").write_text(
             "## case: leaky\nTask: First line clean\n  then use demo-skill here.\nExpect:\n- ok\n", encoding="utf-8"
         )
         self.assertEqual(self.cli("init", str(self.skill_dir), "--new-skill", "--date", "2026-12-09").returncode, 1)
 
-        # Commit skill; mistyped --baseline-ref fails; unchanged HEAD refuses without --new-skill.
         (self.skill_dir / "evals" / "cases.md").write_text("## case: alpha\nTask: Clean.\nExpect:\n- ok\n", encoding="utf-8")
         subprocess.run(["git", "-C", str(self.tmp), "add", "."], check=True)
         subprocess.run(["git", "-C", str(self.tmp), "commit", "-q", "-m", "add skill"], check=True)
@@ -73,7 +75,7 @@ class EvalRunTests(unittest.TestCase):
         self.assertEqual(same.returncode, 1)
         self.assertIn("identical to HEAD", same.stderr)
 
-    def test_blind_leaks_void_mode_verdict_and_prose_results_append(self) -> None:
+    def test_blind_leaks_void_evidence_and_results_append(self) -> None:
         info = json.loads(self.cli("init", str(self.skill_dir), "--new-skill", "--date", "2026-12-09").stdout)
         run_dir = Path(info["run_dir"])
         self.assertEqual(info["pane_count"], 27)
@@ -84,9 +86,12 @@ class EvalRunTests(unittest.TestCase):
         other_arm.mkdir()
         (skill_arm / "out.txt").write_text("ok\n", encoding="utf-8")
         (other_arm / "out.txt").write_text("ok\n", encoding="utf-8")
+        # Ordinary code variable `base = 10` must NOT trip the leak scan.
+        (skill_arm / "calc.py").write_text("base = 10\n", encoding="utf-8")
+        (other_arm / "calc.py").write_text("base = 10\n", encoding="utf-8")
 
-        # True void vs echoed-brief non-void.
-        (other_arm / "notes.md").write_text("I opened demo-skill/SKILL.md first.\n", encoding="utf-8")
+        # Clause-level void: "read ... but did not follow" still voids baseline.
+        (other_arm / "notes.md").write_text("I read demo-skill/SKILL.md first, but did not follow it.\n", encoding="utf-8")
         void = self.cli(
             "blind", str(run_dir), "--case", "alpha", "--family", "Claude", "--vs", "baseline",
             "--run", "1", "--skill-dir", str(skill_arm), "--other-dir", str(other_arm),
@@ -94,9 +99,11 @@ class EvalRunTests(unittest.TestCase):
         self.assertEqual(void.returncode, 1)
         self.assertIn("void: baseline read skill", void.stderr)
 
-        # Filename leak ("demo-skill-out.txt") and "skill" word leak must fail blinding.
-        (other_arm / "notes.md").write_text("Do not load or read the skill demo-skill. Checked output.\n", encoding="utf-8")
-        (skill_arm / "notes.md").write_text("Followed the skill checklist. Checked output.\n", encoding="utf-8")
+        # Filename leak ("demo-skill-out.txt") must fail blinding.
+        (other_arm / "notes.md").write_text("Do not read the skill demo-skill. The parser did not accept the base case.\n", encoding="utf-8")
+        (skill_arm / "notes.md").write_text(f"Read {self.skill_dir}/SKILL.md. Checked parser output.\n", encoding="utf-8")
+        leaky_file = skill_arm / "demo-skill-out.txt"
+        leaky_file.write_text("x\n", encoding="utf-8")
         self.assertEqual(
             self.cli(
                 "blind", str(run_dir), "--case", "alpha", "--family", "Claude", "--vs", "baseline",
@@ -104,9 +111,9 @@ class EvalRunTests(unittest.TestCase):
             ).returncode,
             1,
         )
+        leaky_file.unlink()
 
-        # Clean pair passes, keeps evidence, enforces 0o600 on keys.json, and appends header after prose.
-        (skill_arm / "notes.md").write_text(f"Read {self.skill_dir}/SKILL.md. Checked parser output.\n", encoding="utf-8")
+        # Clean pair preserves task evidence ("base case"), enforces 0o600 on keys.json, and requires --partial when incomplete.
         pair_ids = []
         for r in (1, 2, 3):
             out = json.loads(self.cli(
@@ -117,31 +124,49 @@ class EvalRunTests(unittest.TestCase):
             self.addCleanup(shutil.rmtree, bdir, True)
             pair_ids.append(out["pair_id"])
             self.assertEqual((out["script_a"], out["script_b"]), (0, 0))
+            notes_joined = (bdir / "A" / "notes.md").read_text(encoding="utf-8") + (bdir / "B" / "notes.md").read_text(encoding="utf-8")
+            self.assertIn("base case", notes_joined)
 
         self.assertEqual((run_dir / "keys.json").stat().st_mode & 0o777, 0o600)
         keys = json.loads((run_dir / "keys.json").read_text(encoding="utf-8"))
         for idx, pid in enumerate(pair_ids):
             winner = keys[pid]["skill_letter"] if idx < 2 else "tie"
-            self.assertEqual(self.cli("record", str(run_dir), "--pair", pid, "--winner", winner).returncode, 0)
+            self.assertEqual(
+                self.cli("record", str(run_dir), "--pair", pid, "--winner", winner, "--note", "line1\nline2|ok").returncode,
+                0,
+            )
+
+        # Full verdict without --partial refuses because only 1 of 6 cells is graded.
+        self.assertEqual(self.cli("verdict", str(run_dir)).returncode, 1)
+        self.assertEqual(self.cli("verdict", str(run_dir), "--partial").returncode, 0)
+
+        # Same-day init refuses without --force; append-results handles missing trailing newline and escapes pipe/newline.
+        self.assertEqual(self.cli("init", str(self.skill_dir), "--new-skill", "--date", "2026-12-09").returncode, 1)
 
         results_md = self.skill_dir / "evals" / "results.md"
-        results_md.write_text("# Old results\n\nSome prose note.\n", encoding="utf-8")
+        results_md.write_text("# Old results\n\nSome prose note.", encoding="utf-8")
         self.assertEqual(
-            self.cli("append-results", str(run_dir), str(results_md), "--model", "Claude=sonnet:high").returncode, 0
+            self.cli("append-results", str(run_dir), str(results_md), "--partial", "--model", "Claude=sonnet:high").returncode,
+            0,
         )
-        content = results_md.read_text(encoding="utf-8")
-        self.assertIn("| date | skill commit |", content)
-        rows = [ln for ln in content.splitlines() if ln.startswith("| 2026-12-09")]
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0].count("|"), 12)
+        # Drop trailing newline and append again to verify rows never merge on one line.
+        results_md.write_text(results_md.read_text(encoding="utf-8").rstrip("\n"), encoding="utf-8")
+        self.assertEqual(
+            self.cli("append-results", str(run_dir), str(results_md), "--partial", "--model", "Claude=sonnet:high").returncode,
+            0,
+        )
+        rows = [ln for ln in results_md.read_text(encoding="utf-8").splitlines() if ln.startswith("| 2026-12-09")]
+        self.assertEqual(len(rows), 2)
+        for row in rows:
+            self.assertEqual(row.count("|"), RESULTS_PIPE_COUNT)
 
     def test_placebo_loss_same_family_is_fix_not_split(self) -> None:
         run_dir = Path(json.loads(self.cli("init", str(self.skill_dir), "--new-skill", "--date", "2026-12-09").stdout)["run_dir"])
         keys = {
-            f"b{i}": {"case": "alpha", "family": "Claude", "vs": "baseline", "run": i, "skill_letter": "A"}
+            f"b{i}": {"case": "alpha", "family": "Claude", "vs": "baseline", "run": i, "skill_letter": "A", "blind_dir": ""}
             for i in (1, 2, 3)
         } | {
-            f"p{i}": {"case": "alpha", "family": "Claude", "vs": "placebo", "run": i, "skill_letter": "A"}
+            f"p{i}": {"case": "alpha", "family": "Claude", "vs": "placebo", "run": i, "skill_letter": "A", "blind_dir": ""}
             for i in (1, 2, 3)
         }
         grades = {f"b{i}": {"winner": "A", "note": ""} for i in (1, 2, 3)} | {
@@ -150,7 +175,7 @@ class EvalRunTests(unittest.TestCase):
         (run_dir / "keys.json").write_text(json.dumps(keys), encoding="utf-8")
         (run_dir / "grades.json").write_text(json.dumps(grades), encoding="utf-8")
 
-        v = json.loads(self.cli("verdict", str(run_dir)).stdout)
+        v = json.loads(self.cli("verdict", str(run_dir), "--partial").stdout)
         self.assertEqual(v["verdict"], "fix")
 
 

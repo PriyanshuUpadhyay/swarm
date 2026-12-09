@@ -18,22 +18,21 @@ VERIFY_HOME="$RUN/home"
 mkdir -p "$VERIFY_HOME"
 ```
 
-Run every dev binary command with `TMUX`, `TMUX_PANE`, and all `SWARM_*` variables unset, plus `SWARM_HOME="$VERIFY_HOME"`, `HOME="$VERIFY_HOME"`, `CLAUDE_CONFIG_DIR="$VERIFY_HOME/.claude"`, `CODEX_HOME="$VERIFY_HOME/.codex"`, `SWARM_CLAUDE_CMD=/usr/bin/false`, and `SWARM_CODEX_CMD=/usr/bin/false` (exact pattern in `web/perf/run.mjs`).
+Run every dev binary command with `TMUX`, `TMUX_PANE`, and all `SWARM_*` variables unset (as in `scripts/dev.sh`), plus `SWARM_HOME="$VERIFY_HOME"`, `HOME="$VERIFY_HOME"`, `CLAUDE_CONFIG_DIR="$VERIFY_HOME/.claude"`, `CODEX_HOME="$VERIFY_HOME/.codex"`, `SWARM_CLAUDE_CMD=/usr/bin/false`, and `SWARM_CODEX_CMD=/usr/bin/false`.
 
 ## 2. Doctor
 
-Run the repo preflight first and build if `web/dist` or `target/debug/swarm` is missing or stale:
+Run the read-only repo preflight and check that `web/dist` and `target/debug/swarm` exist:
 
 ```sh
-"$ROOT/scripts/dev.sh" doctor
-"$ROOT/scripts/dev.sh" build
+"$ROOT/scripts/dev.sh" doctor && test -d "$ROOT/web/dist" && test -x "$ROOT/target/debug/swarm"
 ```
 
 Run matching CI checks via `scripts/dev.sh check <step>...` (`web-typecheck web-lint web-test` includes `design-tokens.test.ts` against `DESIGN.md`; `test test-serve test-flow`; `kit`).
 
 ## 3. Launch
 
-Seed a fast synthetic fixture (projects, worktree, sessions, 4-pane chat, zero live logs):
+Build `web/dist` and `target/debug/swarm` first if missing or stale (`"$ROOT/scripts/dev.sh" build`), then seed a fast synthetic fixture (projects, worktree, sessions, 4-pane chat, zero live logs):
 
 ```sh
 mise exec node@22 pnpm@12.16.1 -- node "$ROOT/web/perf/gen.mjs" setup \
@@ -66,8 +65,8 @@ Line 1 of `$RUN/serve.url` prints `http://127.0.0.1:<port>/#token=<token>`. Omit
   - Panels/overlays: `[data-testid="show-changes"]`, `[data-testid="show-pr"]`, `[data-testid="show-todo"]`, `[data-testid="workspace-panel"]`, `[data-testid="background-panel"]`, `[data-testid="palette"]`, `[data-testid="settings"]`.
   - Flow: `a[aria-label="Flow"]`, `[role="tablist"][aria-label="Flow view"]`.
 - **API checks:** Pass `-H "Authorization: Bearer <token>"` to `GET /api/snapshot`, `/api/tree`, `/api/tabs`, `/api/doctor`, `/api/flow`, `/api/badge`; `POST /api/*` also requires `Content-Type: application/json`.
-- **Perf checks (transcript/scroll/sidebar/pane edits):**
-  `PERF_SWARM="$ROOT/target/debug/swarm" mise exec node@22 pnpm@12.16.1 -- node "$ROOT/web/perf/run.mjs" --only cold,warm,key --live-seconds 5`.
+- **Perf checks (transcript/scroll/sidebar/pane edits):** `web/perf/run.mjs` budgets target a release binary (`cargo build --release --features serve --bin swarm`), so build release and scrub `SWARM_*`/`TMUX` before running:
+  `env -u TMUX -u TMUX_PANE $(env | sed -n 's/^\(SWARM_[A-Za-z0-9_]*\)=.*/-u \1/p') mise exec node@22 pnpm@12.16.1 -- node "$ROOT/web/perf/run.mjs" --only cold,warm,key --live-seconds 5`.
 
 ## 5. Evidence
 

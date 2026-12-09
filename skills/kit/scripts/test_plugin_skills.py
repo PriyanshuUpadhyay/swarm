@@ -15,8 +15,7 @@ def test_plugin_ships_the_workflow_verbs():
     source = next(p["source"] for p in marketplace["plugins"] if p["name"] == plugin["name"])
     assert (KIT / source).resolve() == KIT
 
-    skills = KIT / "skills"  # Each plugin uses its default skills/ folder.
-    # Eleven self-contained 1-hop skills (nine user-invocable workflows, two background pane skills; ADR 0186 retired presets).
+    skills = KIT / "skills"  # Each plugin uses its default skills/ folder; see skills/kit/README.md.
     assert {p.parent.name for p in skills.glob("*/SKILL.md")} == {
         "code-review", "council", "create-verification-skill", "implement",
         "pair-programming", "research", "root-cause-analysis", "skill-eval",
