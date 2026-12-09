@@ -19,16 +19,14 @@ and `rev`.
 """
 
 import datetime
-import fcntl
 import os
 import re
-import stat
 import sys
-import tempfile
-from contextlib import contextmanager
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/code-review/scripts"))
+from review_io import step_lock, write_step  # noqa: E402,F401
 from step_checks import run_checks, work_root  # noqa: E402
 import step_scope  # noqa: E402
 import step_brief  # noqa: E402
@@ -119,19 +117,6 @@ def log(folder, step, event):
         f.write(f"{datetime.datetime.now().isoformat(timespec='seconds')}\t{step}\t{event}\n")
 
 
-def write_step(file, text):
-    fd, name = tempfile.mkstemp(dir=file.parent, prefix=f"{file.stem}.", suffix=".tmp")
-    temporary = Path(name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            mode = stat.S_IMODE(file.stat().st_mode) if file.exists() else 0o644
-            os.fchmod(stream.fileno(), mode)
-            stream.write(text)
-        os.replace(temporary, file)
-    finally:
-        temporary.unlink(missing_ok=True)
-
-
 def resolve_start_blocks(folder, rows):
     """{step: (Skills read items, rules, todos)} for the rows that name blocks, as start writes them."""
     if not (selected := {name: ids for name, _, _, ids, *_ in rows if ids is not None}):
@@ -176,20 +161,6 @@ def status(folder, need_of=None, rev=revision):
         note = (f"  (stale: {', '.join(old)})" if old
                 else "  (ready)" if s == "open" and ready(folder, step, need_of and need_of.get(step), rev) else "")
         print(f"{step}: {s}{note}")
-
-
-@contextmanager
-def step_lock(folder, step, command="take"):
-    lock = Path(folder) / f"{step}.lock"
-    fd = os.open(lock, os.O_CREAT | os.O_WRONLY, 0o600)
-    try:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise SystemExit(f"{step} is locked by a running {command}; wait for it") from None
-        yield
-    finally:
-        os.close(fd)
 
 
 def take(folder, step, who, need=None, rev=revision, force=False, on_claim=None):

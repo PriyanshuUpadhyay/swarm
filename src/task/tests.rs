@@ -302,11 +302,23 @@ fn landing_requires_full_range_approve_on_current_head() {
         std::fs::write(run.join("03-verdict.md"), verdict).unwrap();
     };
 
+    // Multi-byte non-ASCII head in target.json must not panic when formatting refusal detail.
+    write_run(
+        "range-00-utf8",
+        serde_json::json!({"base": base, "head": "aaaaaaaaaaaé", "patch": false}),
+        "Status: done 000000000000\nUses:\nVerdict: APPROVE (1 of 1 units)\n",
+    );
+    assert!(
+        request_landing(&root, path, None, None)
+            .unwrap_err()
+            .contains("not HEAD")
+    );
+
     // REQUEST CHANGES, blocked status, STALE, and patch-only runs must refuse.
     write_run(
         "range-01",
         serde_json::json!({"base": base, "head": head1, "patch": false}),
-        "Status: done 111111111111\nUses: x\nVerdict: REQUEST CHANGES (1 fix)\n",
+        "Status: done 111111111111\nUses:\nVerdict: REQUEST CHANGES (1 fix)\n",
     );
     assert!(
         request_landing(&root, path, None, None)
@@ -317,7 +329,7 @@ fn landing_requires_full_range_approve_on_current_head() {
     write_run(
         "range-02",
         serde_json::json!({"base": base, "head": head1, "patch": false}),
-        "Status: blocked gate failed\nUses: x\nVerdict: APPROVE (0 fix)\n",
+        "Status: blocked gate failed\nUses:\nVerdict: APPROVE (0 fix)\n",
     );
     assert!(
         request_landing(&root, path, None, None)
@@ -327,8 +339,19 @@ fn landing_requires_full_range_approve_on_current_head() {
 
     write_run(
         "range-03",
+        serde_json::json!({"base": base, "head": head1, "patch": false}),
+        "Status: done 121212121212\nUses:\nVerdict: STALE (1 of 1 units)\n",
+    );
+    assert!(
+        request_landing(&root, path, None, None)
+            .unwrap_err()
+            .contains("STALE")
+    );
+
+    write_run(
+        "range-04",
         serde_json::json!({"base": base, "head": head1, "patch": true}),
-        "Status: done 222222222222\nUses: x\nVerdict: APPROVE (0 fix)\n",
+        "Status: done 222222222222\nUses:\nVerdict: APPROVE (0 fix)\n",
     );
     assert!(
         request_landing(&root, path, None, None)
@@ -338,16 +361,37 @@ fn landing_requires_full_range_approve_on_current_head() {
 
     // Valid full-range APPROVE on HEAD1 succeeds.
     write_run(
-        "range-04",
+        "range-05",
         serde_json::json!({"base": base, "head": head1, "patch": false}),
-        "Status: done 333333333333\nUses: x\nVerdict: APPROVE (1 of 1 units)\n",
+        "Status: done 333333333333\nUses:\nVerdict: APPROVE (1 of 1 units)\n",
     );
     let (req, branch) = request_landing(&root, path, None, None).unwrap();
     assert_eq!(branch, "swarm/gated");
     assert!(req.exists());
     let _ = std::fs::remove_file(&req);
 
-    // A new commit invalidates the old APPROVE, and a partial-range (head1..head2) review must refuse.
+    // A newer REQUEST CHANGES on the exact same (base, head1) supersedes the older APPROVE.
+    write_run(
+        "range-06",
+        serde_json::json!({"base": base, "head": head1, "patch": false}),
+        "Status: done 343434343434\nUses:\nVerdict: REQUEST CHANGES (1 fix)\n",
+    );
+    assert!(
+        request_landing(&root, path, None, None)
+            .unwrap_err()
+            .contains("REQUEST CHANGES")
+    );
+
+    // Re-approving head1 restores approval on head1.
+    write_run(
+        "range-07",
+        serde_json::json!({"base": base, "head": head1, "patch": false}),
+        "Status: done 353535353535\nUses:\nVerdict: APPROVE (1 of 1 units)\n",
+    );
+    let (req, _) = request_landing(&root, path, None, None).unwrap();
+    let _ = std::fs::remove_file(&req);
+
+    // A new commit invalidates HEAD1's APPROVE, and an incremental head1..head2 APPROVE chains cleanly.
     commit(path, "two.txt");
     let head2 = git(path, &["rev-parse", "HEAD"]).unwrap();
     assert!(
@@ -357,9 +401,21 @@ fn landing_requires_full_range_approve_on_current_head() {
     );
 
     write_run(
-        "range-05",
+        "range-08",
         serde_json::json!({"base": head1, "head": head2, "patch": false}),
-        "Status: done 444444444444\nUses: x\nVerdict: APPROVE (1 of 1 units)\n",
+        "Status: done 444444444444\nUses:\nVerdict: APPROVE (1 of 1 units)\n",
+    );
+    let (req, _) = request_landing(&root, path, None, None).unwrap();
+    let _ = std::fs::remove_file(&req);
+
+    // Without an approved base->head2 path, a standalone partial review head2..head3 must refuse.
+    std::fs::remove_dir_all(path.join("tmp/review-check")).unwrap();
+    commit(path, "three.txt");
+    let head3 = git(path, &["rev-parse", "HEAD"]).unwrap();
+    write_run(
+        "range-09",
+        serde_json::json!({"base": head2, "head": head3, "patch": false}),
+        "Status: done 555555555555\nUses:\nVerdict: APPROVE (1 of 1 units)\n",
     );
     assert!(
         request_landing(&root, path, None, None)
@@ -367,13 +423,104 @@ fn landing_requires_full_range_approve_on_current_head() {
             .contains("full main..HEAD range")
     );
 
-    // Full-range APPROVE covering HEAD2 succeeds again.
+    // Full-range APPROVE covering HEAD3 succeeds.
     write_run(
-        "range-06",
-        serde_json::json!({"base": base, "head": head2, "patch": false}),
-        "Status: done 555555555555\nUses: x\nVerdict: APPROVE (2 of 2 units)\n",
+        "range-10",
+        serde_json::json!({"base": base, "head": head3, "patch": false}),
+        "Status: done 666666666666\nUses:\nVerdict: APPROVE (3 of 3 units)\n",
     );
     assert!(request_landing(&root, path, None, None).is_ok());
 
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn landing_gate_reads_real_review_check_output() {
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("skills/kit/skills/code-review/scripts/review_check.py");
+    let dir = hub_fixture("land-real-review-check");
+    let root = dir.join("home");
+    let task = chat(&root, &dir.join("wt/main"), "realcheck", None);
+    let path = Path::new(&task.path);
+    commit(path, "note.txt");
+
+    let start = Command::new("python3")
+        .args(["-I", script.to_str().unwrap(), "start", "main..HEAD"])
+        .current_dir(path)
+        .output()
+        .unwrap();
+    assert!(
+        start.status.success(),
+        "review_check start failed: {}",
+        String::from_utf8_lossy(&start.stderr)
+    );
+    let run_dir = PathBuf::from(
+        String::from_utf8_lossy(&start.stdout)
+            .lines()
+            .next()
+            .unwrap()
+            .trim(),
+    );
+
+    // Before verdict runs, landing must refuse.
+    assert!(request_landing(&root, path, None, None).is_err());
+
+    // Satisfy every seat in checklist.json and let the real script write 03-verdict.md.
+    let checklist: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(run_dir.join("checklist.json")).unwrap())
+            .unwrap();
+    let mut rows_by_seat: std::collections::HashMap<String, Vec<String>> = Default::default();
+    for (uid, info) in checklist.as_object().unwrap() {
+        if uid == "seats" {
+            continue;
+        }
+        let Some(owners) = info.get("owners").and_then(|v| v.as_object()) else {
+            continue;
+        };
+        let mut rules_by_seat: std::collections::HashMap<String, Vec<String>> = Default::default();
+        for (rule, seat) in owners {
+            rules_by_seat
+                .entry(seat.as_str().unwrap().to_owned())
+                .or_default()
+                .push(rule.clone());
+        }
+        for (seat, rules) in rules_by_seat {
+            rows_by_seat.entry(seat).or_default().push(format!(
+                "| {uid} | {} | note.txt:1 | `x` | n/a | plain text fixture | single-line test file |",
+                rules.join(", ")
+            ));
+        }
+    }
+    for (seat, rows) in rows_by_seat {
+        let content = format!(
+            "| unit | rule | file:line | quote | kind | problem | proof |\n|---|---|---|---|---|---|---|\n{}\n",
+            rows.join("\n")
+        );
+        std::fs::write(run_dir.join(format!("02-review-{seat}.md")), content).unwrap();
+    }
+    std::fs::write(
+        run_dir.join("02-review-whole.md"),
+        "Status: done\nUses:\n\nIntent: add note.txt fixture.\n\n| unit | rule | file:line | quote | kind | problem | proof |\n|---|---|---|---|---|---|---|\n| u1 | - | note.txt:1 | `x` | pass | fixture matches intent | traced single added file |\n",
+    )
+    .unwrap();
+
+    let verdict = Command::new("python3")
+        .args([
+            "-I",
+            script.to_str().unwrap(),
+            "verdict",
+            run_dir.file_name().unwrap().to_str().unwrap(),
+        ])
+        .current_dir(path)
+        .output()
+        .unwrap();
+    assert!(
+        verdict.status.success(),
+        "review_check verdict failed: {}\n{}",
+        String::from_utf8_lossy(&verdict.stdout),
+        String::from_utf8_lossy(&verdict.stderr)
+    );
+
+    assert!(request_landing(&root, path, None, None).is_ok());
     std::fs::remove_dir_all(&dir).unwrap();
 }

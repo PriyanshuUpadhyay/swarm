@@ -37,6 +37,7 @@ pub(crate) fn task(command: TaskCommand) -> CliResult {
         } => {
             let name = name.as_deref();
             let skip_review = skip_review.as_deref();
+
             if skip_review.is_some() && swarm::task::agent_shell() {
                 return Err(format!(
                     "swarm: `--skip-review` is the owner's override, and an agent cannot run it; run review_check on HEAD, or ask the owner to run `swarm task land{}{} --skip-review \"<reason>\"` in their own terminal",
@@ -45,11 +46,13 @@ pub(crate) fn task(command: TaskCommand) -> CliResult {
                 )
                 .into());
             }
+
             let (request, branch) = if !merge {
                 swarm::task::request_pull_request(&root, &cwd, name, skip_review)?
             } else {
                 swarm::task::request_landing(&root, &cwd, name, skip_review)?
             };
+
             let deadline = Instant::now() + LAND_WAIT;
             loop {
                 if let Some(answer) = swarm::task::take_result(&request) {
@@ -67,20 +70,24 @@ pub(crate) fn task(command: TaskCommand) -> CliResult {
                     );
                     break (json, answer, text);
                 }
+
                 if Instant::now() >= deadline {
                     let why = if request.exists() {
                         "no swarm server took the request; open the Swarm app, then run"
                     } else {
                         "swarm is still landing it; to keep waiting, run"
                     };
+                    let skip_flag = skip_review
+                        .map(|reason| format!(" --skip-review {:?}", reason.trim()))
+                        .unwrap_or_default();
                     // With the name, the command works again after the worktree is gone.
                     return Err(format!(
-                        "swarm: {why} `swarm task land {}{}` again",
-                        branch,
+                        "swarm: {why} `swarm task land {branch}{}{skip_flag}` again",
                         if !merge { "" } else { " --merge" }
                     )
                     .into());
                 }
+
                 std::thread::sleep(Duration::from_millis(500));
             }
         }

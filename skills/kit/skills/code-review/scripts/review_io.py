@@ -1,12 +1,12 @@
-"""Atomic file writes, non-blocking flock locks, and step-input staleness helpers for code-review scripts.
+"""Atomic file writes, non-blocking flock locks, and step-input staleness helpers.
 
-Extracted from kit references/step_run.py and references/step_inputs.py so review_check.py and
-review_walk.py have no dependency on the dynamic step-run compiler.
+Single owner for `write_step`, `step_lock`, `needs`, `status_of`, `waiting`, `stale`, and
+`stale_before`; `review_check.py`, `review_walk.py`, and legacy `references/step_*.py` all import
+from here so there is no second copy.
 """
 
 from contextlib import contextmanager
 import fcntl
-import hashlib
 import os
 from pathlib import Path
 import stat
@@ -46,13 +46,6 @@ def needs(folder, step):
     return [n.strip().split("@")[0] for n in line.removeprefix("Uses:").split(",") if n.strip()]
 
 
-def revision(folder, step):
-    if not (Path(folder) / f"{step}.md").exists():
-        return ""
-    rest = (Path(folder) / f"{step}.md").read_text(encoding="utf-8").split("\n", 1)[1]
-    return hashlib.sha1(rest.encode()).hexdigest()[:12]
-
-
 def status_of(folder, step):
     return (Path(folder) / f"{step}.md").read_text(encoding="utf-8").splitlines()[0].removeprefix("Status: ")
 
@@ -61,13 +54,13 @@ def waiting(folder, need):
     return [n for n in need if status_of(folder, n).split()[0] not in ("done", "skipped")]
 
 
-def stale(folder, step, rev=revision):
+def stale(folder, step, rev):
     line = (Path(folder) / f"{step}.md").read_text(encoding="utf-8").splitlines()[1]
     used = dict(u.strip().split("@", 1) for u in line.removeprefix("Uses:").split(",") if "@" in u)
     return [n for n, r in used.items() if rev(folder, n) != r]
 
 
-def stale_before(folder, need, rev=revision):
+def stale_before(folder, need, rev):
     found, seen, queue = [], set(), list(need)
     while queue:
         step = queue.pop(0)
