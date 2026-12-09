@@ -4,6 +4,7 @@ import { Button } from "../components/ui/button";
 import type { App } from "../core/app";
 import { flowBlockers, flowNotices, isOpenNeed, type FlowNeed, type NeedAction } from "../core/flow";
 import { FlowControlDialog, type FlowDialog } from "./flow-control-dialog";
+import { FlowPaperclipFrame } from "./flow-paperclip";
 import { Count, Events, NeedRow, Notices, RunRow, SectionNote, dataText, focusRing, panel, rowList, sectionHead } from "./flow-rows";
 import { FlowSetup } from "./flow-setup";
 import { TaskTree } from "./flow-tree";
@@ -13,7 +14,14 @@ export function Flow({ app }: { app: App }) {
   const { snapshot, readError, busy, rowsWaiting, lists, title, holdRows, setHandled, control } = useFlow(app.flow);
   const [dialog, setDialog] = useState<FlowDialog | null>(null);
   const [setupBusy, setSetupBusy] = useState(false);
+  const [view, setView] = useState<"overview" | "paperclip">("overview");
+  const [paperclipUrl, setPaperclipUrl] = useState<string | null>(null);
   const trigger = useRef<HTMLButtonElement | null>(null);
+
+  function openPaperclip(href: string) {
+    setPaperclipUrl(href);
+    setView("paperclip");
+  }
 
   function openDialog(next: FlowDialog, element: HTMLButtonElement) {
     trigger.current = element;
@@ -40,7 +48,7 @@ export function Flow({ app }: { app: App }) {
     }
   }
 
-  const needActions = { setHandled, act };
+  const needActions = { setHandled, act, openPaperclip };
   const notices = snapshot && flowNotices(snapshot);
   // One key in one parent, so the panel keeps its open dialog when the config appears. With a
   // config it sits below Needs you and Runs, so its rows arriving do not move their buttons.
@@ -59,10 +67,18 @@ export function Flow({ app }: { app: App }) {
   }
 
   return (
-    <main className="min-h-0 min-w-0 flex-1 overflow-auto">
-      <header className="border-b border-border px-4 py-3 sm:px-6">
+    <main className={view === "paperclip" ? "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" : "min-h-0 min-w-0 flex-1 overflow-auto"}>
+      <header className="shrink-0 border-b border-border px-4 py-3 sm:px-6">
         <div className="mx-auto flex max-w-[1360px] flex-wrap items-center justify-between gap-x-4 gap-y-1">
-          <h1 ref={title} tabIndex={-1} className="text-md font-semibold">Flow</h1>
+          <div className="flex flex-wrap items-center gap-3">
+            <h1 ref={title} tabIndex={-1} className="text-md font-semibold">Flow</h1>
+            <div className="seg" role="tablist" aria-label="Flow view">
+              <button type="button" role="tab" aria-pressed={view === "overview"} aria-selected={view === "overview"}
+                className={`h-7 cursor-pointer ${focusRing}`} onClick={() => setView("overview")}>Overview</button>
+              <button type="button" role="tab" aria-pressed={view === "paperclip"} aria-selected={view === "paperclip"}
+                className={`h-7 cursor-pointer ${focusRing}`} onClick={() => setView("paperclip")}>Paperclip</button>
+            </div>
+          </div>
           <div className="flex flex-wrap items-center gap-3">
             {header && <p className={`text-muted-foreground ${dataText}`}>{header.repo} · {header.base}</p>}
             {snapshot && <Button type="button" size="sm" variant="outline" className="text-failed hover:text-failed"
@@ -71,7 +87,13 @@ export function Flow({ app }: { app: App }) {
         </div>
       </header>
 
-      <div className="mx-auto grid max-w-[1360px] gap-4 px-4 py-4 sm:px-6">
+      {view === "paperclip" ? <FlowPaperclipFrame
+        baseUrl={snapshot?.config?.paperclip_web_url ?? null}
+        targetUrl={paperclipUrl}
+        state={snapshot?.paperclip.state ?? "no_data"}
+        onResetTarget={() => setPaperclipUrl(null)}
+        onOpenSetup={() => setView("overview")}
+      /> : <div className="mx-auto grid max-w-[1360px] gap-4 px-4 py-4 sm:px-6">
         {!snapshot && !readError && <p role="status" className="text-muted-foreground">Loading Flow…</p>}
         <Notices notices={notices} readError={readError} busy={busy !== null}
           turnOn={(element) => openDialog({ kind: "turn-on" }, element)} />
@@ -112,7 +134,7 @@ export function Flow({ app }: { app: App }) {
                   snapshot.runs.length === 0 ? <SectionNote>No runs to show.</SectionNote> :
                   <ul className={rowList}>{snapshot.runs.map((run) => {
                     const events = snapshot.events?.filter((event) => event.issue_id === run.issue_id && event.issue_id !== null) ?? [];
-                    return <RunRow key={run.run_id} run={run} need={runNeeds.get(run.run_id)} now={snapshot.now_unix_secs} events={events} />;
+                    return <RunRow key={run.run_id} run={run} need={runNeeds.get(run.run_id)} now={snapshot.now_unix_secs} events={events} openPaperclip={openPaperclip} />;
                   })}</ul>}
               </section>
             </div>
@@ -124,7 +146,7 @@ export function Flow({ app }: { app: App }) {
                 <Count value={snapshot.trees.length} />
               </div>
               <ul className={rowList}>{snapshot.trees.map((tree) => <TaskTree key={tree.parent_issue_id}
-                tree={tree} blockers={blockers} event={oldestEvents.get(tree.parent_issue_id)} />)}</ul>
+                tree={tree} blockers={blockers} event={oldestEvents.get(tree.parent_issue_id)} openPaperclip={openPaperclip} />)}</ul>
             </section>}
 
             <details {...holdRows} className={panel}>
@@ -136,7 +158,7 @@ export function Flow({ app }: { app: App }) {
             </details>
           </div>
         </>}
-      </div>
+      </div>}
       {dialog && <FlowControlDialog dialog={dialog} feed={app.flow} busy={busy !== null}
         onClose={() => setDialog(null)} commit={control}
         onReturnFocus={() => {

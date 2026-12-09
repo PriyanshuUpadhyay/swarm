@@ -16,8 +16,8 @@ function leadText({ kind, tasks, limit, reason }: FlowTree["lead_result"]) {
   }
 }
 
-export function TaskTree({ tree, blockers, event }: {
-  tree: FlowTree; blockers: FlowBlockers; event?: FlowEvent;
+export function TaskTree({ tree, blockers, event, openPaperclip }: {
+  tree: FlowTree; blockers: FlowBlockers; event?: FlowEvent; openPaperclip?: (href: string) => void;
 }) {
   const source = event && sourceName(event.source);
 
@@ -36,10 +36,10 @@ export function TaskTree({ tree, blockers, event }: {
 
         <div className="px-3 pb-2">
           {source && <p className="text-xs text-muted-foreground">From {source}{event?.item_key && ` · ${event.item_key}`}{event?.action && ` · ${event.action}`}{event?.sender && ` by ${event.sender}`}</p>}
-          {tree.paperclip_url && <PaperclipLink href={tree.paperclip_url} />}
+          {tree.paperclip_url && <PaperclipLink href={tree.paperclip_url} onOpen={openPaperclip} />}
           {tree.truncated && <p className="text-xs text-muted-foreground">This list is not complete. See the other children in Paperclip.</p>}
           {tree.children.length > 0 && <ul aria-label="Child tasks" className="ml-1 mt-1 divide-y divide-border border-l border-border pl-3">
-            {tree.children.map((child) => <Child key={child.issue_id} child={child} blockers={blockers} />)}
+            {tree.children.map((child) => <Child key={child.issue_id} child={child} blockers={blockers} openPaperclip={openPaperclip} />)}
           </ul>}
         </div>
       </section>
@@ -47,7 +47,9 @@ export function TaskTree({ tree, blockers, event }: {
   </li>;
 }
 
-function Child({ child, blockers }: { child: FlowChild; blockers: FlowBlockers }) {
+function Child({ child, blockers, openPaperclip }: {
+  child: FlowChild; blockers: FlowBlockers; openPaperclip?: (href: string) => void;
+}) {
   const waiting = blockers.blockedBy.get(child.issue_id) ?? [];
 
   return <li className="py-2">
@@ -66,7 +68,7 @@ function Child({ child, blockers }: { child: FlowChild; blockers: FlowBlockers }
 
     <div className="flex flex-wrap items-center gap-2 empty:hidden">
       {child.run_id && <a className="text-xs underline" href={`#flow-run-${encodeURIComponent(child.run_id)}`}>Run {child.run_id}</a>}
-      {child.paperclip_url && <PaperclipLink href={child.paperclip_url} />}
+      {child.paperclip_url && <PaperclipLink href={child.paperclip_url} onOpen={openPaperclip} />}
     </div>
   </li>;
 }

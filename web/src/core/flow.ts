@@ -298,3 +298,26 @@ export function changesLayout(before: ReadView, after: ReadView) {
   return changesRows(before.snapshot, after.snapshot) || trees(before.snapshot) !== trees(after.snapshot)
     || flowNoticeLayout(before.snapshot) !== flowNoticeLayout(after.snapshot);
 }
+
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
+
+/** Only loopback http(s) URLs may load in the embedded Paperclip frame. */
+export function paperclipFrameUrl(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  try {
+    const url = new URL(raw);
+    if ((url.protocol !== "http:" && url.protocol !== "https:") || !LOOPBACK_HOSTS.has(url.hostname)) return null;
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
+/** Keeps an issue link inside the configured Paperclip loopback origin. */
+export function paperclipTargetUrl(base: string | null | undefined, target: string | null | undefined): string | null {
+  const baseUrl = paperclipFrameUrl(base);
+  if (!baseUrl) return null;
+  const targetUrl = paperclipFrameUrl(target);
+  if (!targetUrl) return baseUrl;
+  return new URL(targetUrl).origin === new URL(baseUrl).origin ? targetUrl : baseUrl;
+}

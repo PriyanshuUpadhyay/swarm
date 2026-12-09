@@ -122,10 +122,11 @@ export function Notices({ notices, readError, busy, turnOn }: {
   </>;
 }
 
-export function NeedRow({ need, run, now, busy, waits, setHandled, act }: {
+export function NeedRow({ need, run, now, busy, waits, setHandled, act, openPaperclip }: {
   need: FlowNeed; run?: FlowRun; now: number; busy: string | null; waits?: number;
   setHandled: (need: FlowNeed, handled: boolean) => Promise<void>;
   act: (action: NeedAction, need: FlowNeed, trigger: HTMLButtonElement) => void;
+  openPaperclip?: (href: string) => void;
 }) {
   const open = isOpenNeed(need);
   const actions = needActions(need, run);
@@ -169,19 +170,22 @@ export function NeedRow({ need, run, now, busy, waits, setHandled, act }: {
         aria-disabled={busy !== null} data-flow-need-action onClick={() => void setHandled(need, open)}>
         {busy === need.id ? "Saving…" : keepWorking ? "Keep working" : open ? "Mark as handled" : "Undo"}
       </Button>}
-      {link && <PaperclipLink href={link} />}
+      {link && <PaperclipLink href={link} onOpen={openPaperclip} />}
     </div>
   </li>;
 }
 
-export function PaperclipLink({ href }: { href: string }) {
+export function PaperclipLink({ href, onOpen }: { href: string; onOpen?: (href: string) => void }) {
+  if (onOpen) {
+    return <Button type="button" variant="ghost" size="sm" onClick={() => onOpen(href)}>Open in Paperclip</Button>;
+  }
   return <Button asChild variant="ghost" size="sm"><a href={href} target="_blank" rel="noopener noreferrer">
     <ExternalLinkIcon aria-hidden />Open in Paperclip
   </a></Button>;
 }
 
-export function RunRow({ run, need, now, events }: {
-  run: FlowRun; need?: FlowNeed; now: number; events: FlowEvent[];
+export function RunRow({ run, need, now, events, openPaperclip }: {
+  run: FlowRun; need?: FlowNeed; now: number; events: FlowEvent[]; openPaperclip?: (href: string) => void;
 }) {
   const needsYou = need !== undefined && isOpenNeed(need);
   const presentation: Record<FlowRunState, { glyph: Status; label: string }> = {
@@ -225,7 +229,7 @@ export function RunRow({ run, need, now, events }: {
           <dt key={`${label}-label`} className="text-muted-foreground">{label}</dt>, <dd key={label} className={dataText}>{value}</dd>,
         ])}
       </dl>
-      {link && <div className="mt-2"><PaperclipLink href={link} /></div>}
+      {link && <div className="mt-2"><PaperclipLink href={link} onOpen={openPaperclip} /></div>}
       {events.length > 0 && <div className="mt-2"><p className="py-1 text-xs text-muted-foreground">Events for this issue</p><Events events={events} now={now} /></div>}
     </details>
   </li>;

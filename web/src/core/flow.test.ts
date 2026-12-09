@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { changesLayout, flowBlockers, needActions, type FlowNeed, type FlowRun, type FlowSnapshot, type FlowSource } from "./flow";
+import { changesLayout, flowBlockers, needActions, paperclipFrameUrl, paperclipTargetUrl, type FlowNeed, type FlowRun, type FlowSnapshot, type FlowSource } from "./flow";
 
 const empty: FlowSnapshot = {
   version: 1, now_unix_secs: 360, day_start_unix_secs: 0, config: null, stopped: null,
@@ -70,4 +70,13 @@ it("offers each Phase 3 answer only where it applies", () => {
   // The server's flag, not the kind, offers a push answer or Start again.
   expect(needActions(need("ci_change"))).toEqual(["handled"]);
   expect(needActions(need("stopped"), settled)).toEqual(["handled"]);
+});
+
+it("allows only loopback Paperclip origins in the embedded view", () => {
+  expect(paperclipFrameUrl("http://127.0.0.1:3100")).toBe("http://127.0.0.1:3100/");
+  expect(paperclipFrameUrl("http://localhost:3100/EX/issues/EX-7")).toBe("http://localhost:3100/EX/issues/EX-7");
+  expect(paperclipFrameUrl("https://example.com")).toBeNull();
+  expect(paperclipFrameUrl("javascript:alert(1)")).toBeNull();
+  expect(paperclipTargetUrl("http://127.0.0.1:3100", "http://127.0.0.1:3100/EX/issues/EX-7")).toBe("http://127.0.0.1:3100/EX/issues/EX-7");
+  expect(paperclipTargetUrl("http://127.0.0.1:3100", "http://127.0.0.1:9999/other")).toBe("http://127.0.0.1:3100/");
 });
