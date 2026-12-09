@@ -32,6 +32,8 @@ mod held_push;
 mod kill_switch;
 #[path = "flow/paperclip_api.rs"]
 mod paperclip_api;
+#[path = "flow/profile.rs"]
+mod profile;
 #[path = "flow/publish.rs"]
 mod publish;
 #[path = "flow/push_token.rs"]

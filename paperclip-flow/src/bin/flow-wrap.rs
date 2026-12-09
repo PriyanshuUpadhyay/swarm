@@ -16,6 +16,8 @@ mod output;
 mod owner_push;
 #[path = "wrap/places.rs"]
 mod places;
+#[path = "wrap/profile.rs"]
+mod profile;
 #[path = "wrap/publish.rs"]
 mod publish;
 #[path = "wrap/settle.rs"]
@@ -36,7 +38,7 @@ mod tree;
 use args::{Args, Check, parse, state_and_check, usage};
 use commands::{
     EXEC_GATED, FLOW_STOPPED, Gated, StartError, catch_stop_signals, exec_gated, find_member,
-    open_gate, spawn_gated, spawn_unless_stopped, stop_and_reap,
+    open_gate, spawn_gated, spawn_unless_stopped, stop_and_reap, stop_signalled,
 };
 use output::Output;
 use paperclip_flow::{
@@ -364,20 +366,30 @@ fn run(args: Args, publish_env: &start_env::PublishEnv) -> io::Result<bool> {
             return Err(StartError::Failed(FLOW_STOPPED));
         }
 
+        let (agent, command) = match args.profile.as_deref() {
+            Some(name) => {
+                let stopped = || stop_signalled() || runfile::is_stopped(state);
+                let (agent, command) = profile::resolve(name, &args.command[0], &stopped)
+                    .map_err(StartError::Refused)?;
+                (Some(agent), command)
+            }
+            None => (args.agent, args.command.clone()),
+        };
+
         let start = boundary::Start {
             state,
             run_id: &run.info.run_id,
             work: &cwd,
-            agent: args.agent,
+            agent,
             limit_secs: args.limit,
             paperclip_url: run.info.api_url.as_deref().unwrap_or_default(),
             proxy_url: config.and_then(|config| config.agent_api_url.as_deref()),
             publish_port: config.and_then(|config| config.publish_loopback_port),
             publish_env,
-            command: &args.command,
+            command: &command,
         };
         let checked = boundary::check(start).map_err(StartError::Refused)?;
-        Ok((cwd, checked))
+        Ok((cwd, command, checked))
     });
 
     // The checks have their own budgets, so the tree reads get a fresh admission deadline.
@@ -422,8 +434,8 @@ fn run(args: Args, publish_env: &start_env::PublishEnv) -> io::Result<bool> {
 
     // `_folder` removes the run folder when this function returns, after the run has settled.
     let (cwd, attempt, mut gate, publish, _folder) = match spawn_unless_stopped(state, || {
-        let (cwd, checked) = checked?;
-        let gated = boundary::prepare(checked, run.info.issue_id.as_deref(), &args.command)
+        let (cwd, command, checked) = checked?;
+        let gated = boundary::prepare(checked, run.info.issue_id.as_deref(), &command)
             .map_err(StartError::Refused)?;
 
         // A claude or codex attempt's output goes through flow-wrap, which reads its usage limit.
@@ -449,7 +461,7 @@ fn run(args: Args, publish_env: &start_env::PublishEnv) -> io::Result<bool> {
         })
         .map_err(StartError::Failed)?;
 
-        let cmd_len = args.command.len();
+        let cmd_len = command.len();
         let switch = gated.account.zip(output).map(|(account, output)| {
             Switch::new(account, gated.command, cmd_len, gated.env, output)
         });

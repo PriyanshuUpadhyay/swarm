@@ -27,6 +27,7 @@ pub mod cli {
     pub const STATE_DIR: &str = "--state-dir";
     pub const TIME_LIMIT_SECS: &str = "--time-limit-secs";
     pub const AGENT: &str = "--agent";
+    pub const PROFILE: &str = "--profile";
     /// The `--agent` values whose runs start on the account that `swarm accounts pick` names
     /// and move to the next one at a usage limit (Phase 1b); pi keeps its one login.
     pub const ACCOUNT_AGENTS: [&str; 2] = ["claude", "codex"];
