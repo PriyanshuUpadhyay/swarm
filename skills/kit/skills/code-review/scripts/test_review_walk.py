@@ -204,7 +204,7 @@ def test_status_uses_the_stale_chain_rule():
 
 @isolated
 def test_done_stamps_revisions_and_refuses_unready_steps():
-    """review_walk.done stamps Uses revisions and Status: done <rev>, and refuses unready steps."""
+    """review_walk.done stamps revisions, preserves body, and refuses unready, skipped, or failing-check steps."""
     sh("git", "commit", "--allow-empty", "-q", "-m", "second")
     base = sh("git", "rev-parse", "HEAD~1")
     head = sh("git", "rev-parse", "HEAD")
@@ -214,14 +214,17 @@ def test_done_stamps_revisions_and_refuses_unready_steps():
         rw.start(f"{base}..{head}")
     d = Path(out.getvalue().strip())
 
-    try:
-        rw.done(d.name, "04-comments")
-    except SystemExit as err:
-        assert "waits for" in str(err), str(err)
-    else:
-        raise AssertionError("done accepted an unready step")
+    def refused(step, expected):
+        try:
+            rw.done(d.name, step)
+        except SystemExit as err:
+            assert expected in str(err), str(err)
+        else:
+            raise AssertionError(f"done accepted {step}")
 
-    (d / "02-map.md").write_text("Status: open\nUses: 01-scope\n\nAll files mapped.\n", encoding="utf-8")
+    refused("04-comments", "waits for")
+
+    (d / "02-map.md").write_text("Status: open\n## Map\nAll files mapped.\n", encoding="utf-8")
     out = io.StringIO()
     with redirect_stdout(out):
         rw.done(d.name, "02-map")
@@ -231,11 +234,40 @@ def test_done_stamps_revisions_and_refuses_unready_steps():
     lines = (d / "02-map.md").read_text(encoding="utf-8").splitlines()
     assert lines[0] == f"Status: done {rev_02}", lines[0]
     assert lines[1] == f"Uses: 01-scope@{rw.revision(d / '01-scope.md')}", lines[1]
+    assert lines[2] == "## Map", lines[2]
+
+    # Refuses 03-check when the referenced review-check run is INCOMPLETE.
+    bad_rc = d.parent.parent / "review-check" / "range-bad-01"
+    bad_rc.mkdir(parents=True)
+    (bad_rc / "target.json").write_text(json.dumps({"head": head}), encoding="utf-8")
+    (bad_rc / "03-verdict.md").write_text("Status: blocked gate failed\nUses:\nVerdict: INCOMPLETE\n", encoding="utf-8")
+    (d / "03-check.md").write_text(
+        "Status: open\nUses: 01-scope\nVerdict: INCOMPLETE\nRun: tmp/review-check/range-bad-01\n",
+        encoding="utf-8",
+    )
+    refused("03-check", "no done review-check verdict")
+    assert (d / "03-check.md").read_text(encoding="utf-8").startswith("Status: open\n")
+
+    # Refuses overwriting a step marked skipped on non-PR runs.
+    good_rc = d.parent.parent / "review-check" / "range-good-01"
+    good_rc.mkdir(parents=True)
+    (good_rc / "target.json").write_text(json.dumps({"head": head}), encoding="utf-8")
+    (good_rc / "03-verdict.md").write_text("Status: done abc\nUses:\nVerdict: APPROVE\n", encoding="utf-8")
+    (d / "03-check.md").write_text(
+        "Status: open\nUses: 01-scope\nVerdict: APPROVE\nRun: tmp/review-check/range-good-01\n",
+        encoding="utf-8",
+    )
+    with redirect_stdout(io.StringIO()):
+        rw.done(d.name, "03-check")
+    (d / "04-comments.md").write_text("Status: open\nUses: 02-map, 03-check\nVerdict: APPROVE\n", encoding="utf-8")
+    with redirect_stdout(io.StringIO()):
+        rw.done(d.name, "04-comments")
+    refused("05-walk", "skipped not a PR")
 
     out = io.StringIO()
     with redirect_stdout(out):
         rw.status(d.name)
-    assert "stale:" not in out.getvalue(), out.getvalue()
+    assert "stale:" not in out.getvalue() and "problem:" not in out.getvalue(), out.getvalue()
 
 
 if __name__ == "__main__":

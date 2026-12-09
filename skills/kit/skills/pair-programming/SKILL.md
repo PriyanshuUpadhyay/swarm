@@ -247,8 +247,8 @@ When every chunk of the current behavior is applied and its check passes, show, 
 3. the test command and its result.
 
 Then propose the first chunk of the next behavior. No commit question; the behavior commits
-are the record. After the last behavior, go to Verify below. Inside an `implement` run, print the
-implement workflow's `Next:` line for the review step and stop; do not start the review. There is
+are the record. After the last behavior, go to Verify below — or, inside an `implement` run,
+return to `implement` step 4 for full verification, walkthrough, and `review_check`. There is
 no cleanup gate, no readability review, and no extra tooling to set up or tear down.
 
 ## Verify, review, ship

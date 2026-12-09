@@ -77,7 +77,7 @@ round numbers of the design run; the file names are the ones in the table.
 | Changes panel, PR tab, ⌘J panel | `docs/design/boards/swarm-b-panels-eye.fig` |
 | Settings, command palette, dialogs, thinking | `docs/design/boards/swarm-b-other-screens.fig` |
 | More than one PR | `docs/design/boards/swarm-b-more-prs.fig` |
-| Skills dialog | `docs/design/boards/swarm-b-skills.fig` |
+| Skills dialog (retired by ADR 0186) | `docs/design/boards/swarm-b-skills.fig` |
 | Edge cases | `docs/design/boards/swarm-b-edge-cases-eye.fig`, `docs/design/boards/swarm-b-edge-cases-2-eye.fig` |
 | Shown diff, queued messages | `docs/design/boards/swarm-b-diff-and-queue.fig` |
 | Nine edge cases, drawn again | `docs/design/boards/swarm-b-open-nine.fig` |

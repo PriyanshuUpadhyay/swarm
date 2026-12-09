@@ -58,8 +58,15 @@ def home():
     return root / "tmp" / "review-walk"
 
 
+REV_LEN = 12
+
+
+def digest(text):
+    return hashlib.sha1(text.encode("utf-8")).hexdigest()[:REV_LEN]
+
+
 def revision(path):
-    return hashlib.sha1("".join(path.read_text(encoding="utf-8").splitlines(True)[1:]).encode()).hexdigest()[:12]
+    return digest("".join(path.read_text(encoding="utf-8").splitlines(True)[1:]))
 
 
 def resolve(target):
@@ -142,7 +149,7 @@ def start(target):
             "`unchanged.txt` lists the files that `remark` can mark viewed on GitHub again.", "",
             "| File | State |", "|---|---|", *rows, *(f"| `{f}` | untracked |" for f in untracked)]
     rest = "Uses:\n" + "\n".join(body) + "\n"
-    (d / "01-scope.md").write_text(f"Status: done {hashlib.sha1(rest.encode()).hexdigest()[:12]}\n{rest}", encoding="utf-8")
+    (d / "01-scope.md").write_text(f"Status: done {digest(rest)}\n{rest}", encoding="utf-8")
     skipped = t["kind"] != "pr"
     for step, uses in list(STEPS.items())[1:]:
         status = "skipped not a PR" if skipped and step == "05-walk" else "open"
@@ -186,28 +193,42 @@ def done(name, step):
     if not (d / "target.json").is_file():
         raise SystemExit(f"no walk run: {name}")
 
-    waits = review_io.waiting(d, list(STEPS[step]))
-    if waits:
-        raise SystemExit(f"{step} waits for {', '.join(waits)}")
-    chain = review_io.stale_before(d, list(STEPS[step]), step_rev)
-    if chain:
-        raise SystemExit(f"{step}: {chain[0][0]} before it is stale")
+    with review_io.step_lock(d, step, command="done"):
+        waits = review_io.waiting(d, list(STEPS[step]))
+        if waits:
+            raise SystemExit(f"{step} waits for {', '.join(waits)}")
+        chain = review_io.stale_before(d, list(STEPS[step]), step_rev)
+        if chain:
+            raise SystemExit(f"{step}: {chain[0][0]} before it is stale")
 
-    path = d / f"{step}.md"
-    lines = path.read_text(encoding="utf-8").splitlines(True)
-    body = "".join(lines[2:])
-    uses = ", ".join(f"{u}@{revision(d / f'{u}.md')}" for u in STEPS[step])
-    rest = f"Uses: {uses}\n{body}" if uses else f"Uses:\n{body}"
-    digest = hashlib.sha1(rest.encode("utf-8")).hexdigest()[:12]
-    review_io.write_step(path, f"Status: done {digest}\n{rest}")
-    print(f"{step} done {digest}")
+        path = d / f"{step}.md"
+        lines = path.read_text(encoding="utf-8").splitlines(True)
+        status_line = lines[0].strip() if lines else ""
+        if status_line.startswith(("Status: skipped", "Status: blocked")):
+            raise SystemExit(f"{step} is {status_line.removeprefix('Status: ')}; cannot mark done")
+
+        body = "".join(lines[2:] if len(lines) > 1 and lines[1].startswith("Uses:") else lines[1:])
+        uses = ", ".join(f"{u}@{revision(d / f'{u}.md')}" for u in STEPS[step])
+        rest = f"Uses: {uses}\n{body}"
+        rev = digest(rest)
+        new_text = f"Status: done {rev}\n{rest}"
+
+        state = {s: review_io.status_of(d, s) for s in STEPS}
+        state[step] = f"done {rev}"
+        problems = [p for p in checks(d, state, overrides={step: new_text}) if p.startswith(f"{step}:")]
+        if problems:
+            raise SystemExit("; ".join(problems))
+
+        review_io.write_step(path, new_text)
+        print(f"{step} done {rev}")
 
 
-def checks(d, state):
+def checks(d, state, overrides=None):
     """What a done step claims and the files can disprove: every file mapped once, and the verdict line
     copied from a done review-check run of this head."""
     out = []
-    text = {s: (d / f"{s}.md").read_text(encoding="utf-8") for s in STEPS}
+    text = {s: (overrides[s] if overrides and s in overrides else (d / f"{s}.md").read_text(encoding="utf-8"))
+            for s in STEPS}
 
     if state["02-map"].startswith("done"):
         files = re.findall(r"^\| `([^`]+)` \|", text["01-scope"], re.M)

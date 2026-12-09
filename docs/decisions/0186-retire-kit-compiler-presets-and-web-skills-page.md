@@ -3,8 +3,8 @@ status: accepted
 date: 2026-12-09
 deciders: [user]
 supersedes: ["0111", "0113", "0132", "0133", "0137"]
-amends: ["0175"]
-related: ["0136", "0172", "0178", "0185"]
+amends: ["0136", "0175"]
+related: ["0172", "0178", "0185"]
 informed-by:
   - 'owner, 2026-12-09: approved moving `skills/kit/` to 10 self-contained 1-hop skills plus 9 shared blocks, dropping `skills/swarm/`, `presets/`, `blocks.toml`, `step_run.py`, `implement_run.py`, `plan_chart.py`, `start_plan.py`, `preset.py`, `swarm kit`, `/api/kit`, `/api/kit/check`, and the Web UI Skills page'
   - 'council `2026-12-09-kit-folder-overhaul`: unanimous GO-WITH-CHANGES recommending code-enforced landing guards (ADR 0185), standalone `review_io.py`, contract tests, and behavioral preflight before deleting the compiler'
@@ -53,8 +53,9 @@ dynamic plan compiler, no presets, and no Web Skills UI:
   Rust/TS hardcoded kit paths, `pi_voice_gate.ts`, and `review_*.py` independence. Before Phase 3
   deletions, four behavioral preflight checks ran (cold cross-CLI `pi` seat on `research continue`,
   `review_check.py` `APPROVE`/`STALE`, live `swarm task land` refusal on unreviewed `HEAD`, and
-  `test_reach.py` browser fallback); full `skill-eval` reruns across the rewritten skills are
-  deferred past this overhaul.
+  `test_reach.py` browser fallback). This amends ADR 0136 by generalizing its standalone-skill model
+  to all ten shipped skills while removing its `swarm` front door/presets clause and deferring full
+  `skill-eval` reruns across the rewritten skills past this overhaul.
 - **Migration and enforcement boundaries:** `Mode: auto` quoted-owner-words gating moves from
   deleted `implement_context.py` to prompt instructions in `implement/SKILL.md`, while landing
   protection stays code-enforced in `swarm task land` (ADR 0185) and pair edit gating stays in

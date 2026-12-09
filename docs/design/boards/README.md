@@ -10,7 +10,7 @@ Final `.fig` boards of the design run for direction B. OpenPencil opens them. `D
 | `swarm-b-panels-eye.fig` | 10 | Changes panel, PR tab, ⌘J panel |
 | `swarm-b-other-screens.fig` | 11 | Settings, command palette, dialogs, thinking |
 | `swarm-b-more-prs.fig` | 12 | More than one PR |
-| `swarm-b-skills.fig` | 13 | Skills dialog |
+| `swarm-b-skills.fig` | 13 | Skills dialog (retired by ADR 0186) |
 | `swarm-b-edge-cases-eye.fig` | 14 | Edge cases, part 1 |
 | `swarm-b-edge-cases-2-eye.fig` | 14 | Edge cases, part 2 |
 | `swarm-b-diff-and-queue.fig` | 15 | Shown diff, queued messages |

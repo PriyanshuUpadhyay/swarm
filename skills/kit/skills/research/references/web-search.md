@@ -67,5 +67,5 @@ Gate each seat report as it arrives:
 
 1. Reject any report whose findings are all known, stops at "nothing found" without searches tried, misses Floor, claims blocked without a blocked log, or leaves a sub-question with neither sources nor a gap note. Resend once only with the rules quoted, recording `sent back: <seat> 1` in `notes.md`. Drop any finding repeating seed words without a supporting page.
 2. Check every cited link per [report.md](report.md).
-3. Merge reports into `<seats-dir>/merged.md` with a seat coverage table (seat, model, sites, threads read, blocked) and a sub-question matrix. Run a second round (<350 words) only if seats contradict each other on the answer.
-4. Keep the seat reports and `merged.md` in `<seats-dir>`, close all seats per `<kit root>/blocks/run-workers/SKILL.md`, and remove only the launch scratch directory last.
+3. Merge reports into `<reports>/<YYYY-MM-DD>-<slug>-web.md` (matching `<kit root>/references/run-folder.md`) with a seat coverage table (seat, model, sites, threads read, blocked) and a sub-question matrix. Run a second round (<350 words) only if seats contradict each other on the answer.
+4. Keep the seat reports in `<seats-dir>`, close all seats per `<kit root>/blocks/run-workers/SKILL.md`, and remove only the launch scratch directory last.
