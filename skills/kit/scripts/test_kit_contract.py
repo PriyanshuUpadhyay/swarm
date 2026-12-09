@@ -11,9 +11,42 @@ import re
 ROOT = Path(__file__).resolve().parents[3]
 KIT = ROOT / "skills/kit"
 
+KIT_DIRS = "|".join(re.escape(p.name) for p in sorted(KIT.iterdir()) if p.is_dir())
 KIT_PATH_RE = re.compile(
-    r"(?:kit/|(?<![A-Za-z0-9_./-]))((?:blocks|skills|references|presets)/[A-Za-z0-9_./-]+\.(?:md|py|sh|toml|json))"
+    rf"(?:skills/kit/|kit/)((?:{KIT_DIRS})/[A-Za-z0-9_./-]+\.(?:md|py|sh|toml|json))"
+    r"|(?<![A-Za-z0-9_./-])((?:blocks|skills|references|presets)/[A-Za-z0-9_./-]+\.(?:md|py|sh|toml|json))"
 )
+
+
+def strip_rust_code(line):
+    """Remove string/char literals and // comments so brace and semicolon counting sees only syntax."""
+    out = []
+    i, n = 0, len(line)
+    while i < n:
+        ch = line[i]
+        if ch == "/" and i + 1 < n and line[i + 1] == "/":
+            break
+
+        if ch == '"':
+            i += 1
+            while i < n:
+                if line[i] == "\\" and i + 1 < n:
+                    i += 2
+                elif line[i] == '"':
+                    i += 1
+                    break
+                else:
+                    i += 1
+            continue
+
+        if ch == "'" and i + 2 < n and (line[i + 2] == "'" or (line[i + 1] == "\\" and i + 3 < n)):
+            i += 4 if line[i + 1] == "\\" else 3
+            continue
+
+        out.append(ch)
+        i += 1
+
+    return "".join(out)
 
 
 def non_test_rust_lines(lines):
@@ -23,21 +56,26 @@ def non_test_rust_lines(lines):
     brace_depth = 0
 
     for line_no, line in enumerate(lines, 1):
-        stripped = line.strip()
+        code = strip_rust_code(line)
+        stripped = code.strip()
         if not skip_item and stripped.startswith("#[cfg(test)]"):
             skip_item = True
             saw_brace = False
             brace_depth = 0
-            continue
+            tail = stripped.removeprefix("#[cfg(test)]").strip()
+            if not tail:
+                continue
+            code = tail
+            stripped = tail
 
         if skip_item:
             if not saw_brace and (stripped.startswith("#[") or not stripped):
                 continue
-            opens, closes = line.count("{"), line.count("}")
+            opens, closes = code.count("{"), code.count("}")
             if opens > 0:
                 saw_brace = True
             brace_depth += opens - closes
-            if (saw_brace and brace_depth <= 0) or (not saw_brace and ";" in line):
+            if (saw_brace and brace_depth <= 0) or (not saw_brace and ";" in code):
                 skip_item = False
                 saw_brace = False
                 brace_depth = 0
@@ -63,7 +101,7 @@ def hardcoded_kit_paths():
 
             for line_no, line in scanned:
                 for match in KIT_PATH_RE.finditer(line):
-                    rel = match.group(1)
+                    rel = match.group(1) or match.group(2)
                     if "*" in rel or "<" in rel:
                         continue
                     yield path.relative_to(ROOT), line_no, rel
@@ -82,15 +120,22 @@ def test_non_test_rust_lines_resets_after_single_item():
         "use super::*;",
         'const LIVE: &str = "blocks/run-workers/SKILL.md";',
         "#[cfg(test)]",
+        "// helper; comment must not end skip",
         "mod tests {",
+        '    const BRACE: &str = "}";',
         '    const FAKE: &str = "blocks/fake/SKILL.md";',
         "}",
+        '#[cfg(test)] mod one_line { const INLINE_FAKE: &str = "blocks/inline/SKILL.md"; }',
         'const AFTER: &str = "references/fan-out.md";',
     ]
+
     kept = [line for _, line in non_test_rust_lines(sample)]
     assert any("run-workers" in line for line in kept)
     assert any("fan-out" in line for line in kept)
-    assert not any("fake" in line for line in kept)
+    assert not any("fake" in line or "inline" in line for line in kept)
+
+    repo_rel = [m.group(1) or m.group(2) for m in KIT_PATH_RE.finditer('"skills/kit/blocks/x/SKILL.md" "kit/contracts/a.json"')]
+    assert repo_rel == ["blocks/x/SKILL.md", "contracts/a.json"]
 
 
 def test_pi_voice_gate_contract():

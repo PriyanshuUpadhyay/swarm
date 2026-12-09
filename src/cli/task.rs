@@ -8,6 +8,10 @@ use std::time::{Duration, Instant};
 /// A Claude shell call stops at 2 minutes, so land waits less, and running it again keeps waiting.
 const LAND_WAIT: Duration = Duration::from_secs(100);
 
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
 pub(crate) fn task(command: TaskCommand) -> CliResult {
     let root = swarm::paths::root_dir()?;
     let cwd = env::current_dir()?;
@@ -77,8 +81,9 @@ pub(crate) fn task(command: TaskCommand) -> CliResult {
                     } else {
                         "swarm is still landing it; to keep waiting, run"
                     };
+
                     let skip_flag = skip_review
-                        .map(|reason| format!(" --skip-review {:?}", reason.trim()))
+                        .map(|reason| format!(" --skip-review {}", shell_quote(reason.trim())))
                         .unwrap_or_default();
                     // With the name, the command works again after the worktree is gone.
                     return Err(format!(

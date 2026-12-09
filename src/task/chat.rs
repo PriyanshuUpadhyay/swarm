@@ -135,10 +135,14 @@ pub fn record_chat(
 
     write_json(&record_path(root, &repo, &branch), &task)
         .map_err(|error| format!("cannot write the task record: {error}"))?;
-    let warnings: Vec<_> = [sync_warning, install_hook(&hub)]
-        .into_iter()
-        .flatten()
-        .collect();
+    let warnings: Vec<_> = [
+        sync_warning,
+        install_hook(&hub),
+        crate::todo::exclude_tmp(path).err(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     Ok((task, (!warnings.is_empty()).then(|| warnings.join("; "))))
 }
 
