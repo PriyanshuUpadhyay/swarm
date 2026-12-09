@@ -282,6 +282,10 @@ pub fn apply(
                 "terminalHost" => matches!(value.as_str(), Some("pty" | "tmux")),
                 "fontSans" | "fontMono" => value.as_str().is_some_and(valid_font_choice),
                 "chatDetail" => matches!(value.as_str(), Some("compact" | "full")),
+                "chatExpand.thinking" | "chatExpand.toolGroups" => value.is_boolean(),
+                "chatExpand.commands" | "chatExpand.edits" | "chatExpand.otherTools" => {
+                    matches!(value.as_str(), Some("collapsed" | "preview" | "expanded"))
+                }
                 "usageHUDAsked" | "notices.post" | "notices.sound" | "notices.done"
                 | "notices.badge" => value.is_boolean(),
                 _ => return Err("unknown preference".into()),

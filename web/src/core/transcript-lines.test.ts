@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Row } from "./api";
+import { resolveChatExpand } from "./nav";
 import { FoldChoices, lines } from "./transcript";
 
 // A row as the server sends it; `order` is [source offset, event ordinal].
@@ -59,11 +60,12 @@ describe("folds and lines", () => {
     expect(lines([failed], { folds: new FoldChoices(), opened: new Map([["cargo-test", false]]) })[0].open).toBe(false);
   });
 
-  it("opens folds and thinking in Full chat detail, previews the last lines of a closed command, and the reader's choice wins", () => {
+  it("opens folds and thinking under legacy Full chat detail, previews the last lines of a closed command, and the reader's choice wins", () => {
     const text = ["building", "", ...Array.from({ length: 5 }, (_, i) => `step ${i + 1}`)].join("\n");
     const ran = { ...tool("run-tests", 102), tool: { ...tool("run-tests", 102).tool!, command: "make test", output: { id: "o", text, full_lines: 7, full_bytes: text.length, hidden_lines: 0 } } };
     const rows = [row("thinking", 1, "thought"), fold("run", [tool("read-config", 100), ran])];
-    const full = lines(rows, { folds: new FoldChoices(), opened: new Map(), full: true });
+    const expand = resolveChatExpand({ chatDetail: "full" });
+    const full = lines(rows, { folds: new FoldChoices(), opened: new Map(), expand });
     expect(full.map((l) => [l.id, l.open, l.preview])).toEqual([
       ["thinking", true, undefined],
       ["run", true, undefined],
@@ -72,6 +74,45 @@ describe("folds and lines", () => {
     ]);
     const folds = new FoldChoices();
     folds.set(rows[1], false);
-    expect(ids(lines(rows, { folds, opened: new Map([["thinking", false]]), full: true }))).toEqual(["thinking", "run"]);
+    expect(ids(lines(rows, { folds, opened: new Map([["thinking", false]]), expand }))).toEqual(["thinking", "run"]);
+  });
+
+  it("applies per-element expand settings for thinking, tool groups, commands, file edits, and other tools", () => {
+    const bash: Row = {
+      id: "bash-1", order: [10, 0], text: "bash-1", kind: "toolUse",
+      tool: { name: "Bash", command: "ls -la", input: {}, state: "finished", header_title: "ls -la", output: { id: "o1", text: "file-a\nfile-b", full_lines: 2, full_bytes: 13, hidden_lines: 0 } },
+    };
+    const edit: Row = {
+      id: "edit-1", order: [20, 0], text: "edit-1", kind: "toolUse",
+      tool: { name: "Edit", path: "a.ts", input: {}, state: "finished", header_title: "a.ts", diffs: [{ id: "d1", path: "a.ts", patch: "@@ -1 +1 @@\n-old\n+new", full_lines: 3, full_bytes: 20, omitted_lines: 0, shortened_lines: 0, added: 1, removed: 1 }] },
+    };
+    const read: Row = {
+      id: "read-1", order: [30, 0], text: "read-1", kind: "toolUse",
+      tool: { name: "Read", path: "b.ts", input: {}, state: "finished", header_title: "b.ts", output: { id: "o2", text: "line 1\nline 2", full_lines: 2, full_bytes: 13, hidden_lines: 0 } },
+    };
+    const rows: Row[] = [row("thought-1", 1, "thought"), fold("group-1", [tool("step-1", 5)]), bash, edit, read];
+
+    // Thinking expanded, bash commands collapsed, file edits expanded, other tools previewed, tool groups collapsed.
+    const mixed = resolveChatExpand({
+      chatDetail: "full",
+      chatExpand: { toolGroups: false, commands: "collapsed", edits: "expanded", otherTools: "preview" },
+    });
+    expect(mixed).toEqual({ thinking: true, toolGroups: false, commands: "collapsed", edits: "expanded", otherTools: "preview" });
+    const out = lines(rows, { folds: new FoldChoices(), opened: new Map(), expand: mixed });
+    expect(out.map((l) => [l.id, l.open, l.preview])).toEqual([
+      ["thought-1", true, undefined],
+      ["group-1", false, undefined],
+      ["bash-1", false, undefined],
+      ["edit-1", true, undefined],
+      ["read-1", false, "line 1\nline 2"],
+    ]);
+
+    // Closing an expanded card manually keeps it collapsed with no preview; preview on an edit without text output falls back to its patch.
+    const editPreview = resolveChatExpand({ chatExpand: { commands: "expanded", edits: "preview" } });
+    const overridden = lines([bash, edit], { folds: new FoldChoices(), opened: new Map([["bash-1", false]]), expand: editPreview });
+    expect(overridden.map((l) => [l.id, l.open, l.preview])).toEqual([
+      ["bash-1", false, undefined],
+      ["edit-1", false, "@@ -1 +1 @@\n-old\n+new"],
+    ]);
   });
 });

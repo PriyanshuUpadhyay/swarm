@@ -112,6 +112,38 @@ export function validFontChoice(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= 128 && value.trim() === value && !BAD_FONT_CHARS.test(value);
 }
 
+export const TOOL_EXPAND_MODES = ["collapsed", "preview", "expanded"] as const;
+export type ToolExpandMode = (typeof TOOL_EXPAND_MODES)[number];
+export type ChatExpand = {
+  thinking: boolean;
+  toolGroups: boolean;
+  commands: ToolExpandMode;
+  edits: ToolExpandMode;
+  otherTools: ToolExpandMode;
+};
+export type ChatExpandPrefs = Partial<ChatExpand>;
+
+const isToolExpandMode = (value: unknown): value is ToolExpandMode =>
+  value === "collapsed" || value === "preview" || value === "expanded";
+
+/** Resolves per-element chat defaults from `prefs.chatExpand`, falling back to legacy `prefs.chatDetail`
+ *  so existing Full users keep thinking, tool groups, and tool previews on until changed (ADR 0047). */
+export function resolveChatExpand(prefs?: Prefs): ChatExpand {
+  const full = prefs?.chatDetail === "full";
+  const saved = prefs?.chatExpand;
+  const fallbackTool: ToolExpandMode = full ? "preview" : "collapsed";
+  return {
+    thinking: typeof saved?.thinking === "boolean" ? saved.thinking : full,
+    toolGroups: typeof saved?.toolGroups === "boolean" ? saved.toolGroups : full,
+    commands: isToolExpandMode(saved?.commands) ? saved.commands : fallbackTool,
+    edits: isToolExpandMode(saved?.edits) ? saved.edits : fallbackTool,
+    otherTools: isToolExpandMode(saved?.otherTools) ? saved.otherTools : fallbackTool,
+  };
+}
+
+export const chatExpandKey = (e: ChatExpand): string =>
+  `${e.thinking ? 1 : 0}${e.toolGroups ? 1 : 0}:${e.commands}:${e.edits}:${e.otherTools}`;
+
 export type Prefs = {
   theme?: Theme;
   /** The key that sends a prompt: `commandReturn` (absent) or `return`. */
@@ -125,8 +157,10 @@ export type Prefs = {
   terminalHost?: "pty" | "tmux";
   fontSans?: FontSans;
   fontMono?: FontMono;
-  /** How much of a chat shows without a click: `compact` (absent) or `full` (ADR 0047). */
+  /** Legacy preset (`compact` or `full`); unset fields in `chatExpand` inherit from it (ADR 0047). */
   chatDetail?: "compact" | "full";
+  /** Per-element default expand state in chats (ADR 0047). */
+  chatExpand?: ChatExpandPrefs;
   usageHUDAsked?: boolean;
   notices?: { post?: boolean; sound?: boolean; done?: boolean; badge?: boolean; mutedProjects?: string[] };
 };

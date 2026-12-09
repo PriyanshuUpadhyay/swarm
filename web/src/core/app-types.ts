@@ -36,7 +36,7 @@ export type Chat = {
   folds: FoldChoices;
   opened: Map<string, boolean>;
   full: Map<string, FullText>;
-  built: { version: number; full: boolean; lines: Line[] } | null;
+  built: { version: number; detail: string; lines: Line[] } | null;
   usage: Usage;
   /** The queue that the agent's CLI shows, as rows after the log's rows. */
   queue: Row[];

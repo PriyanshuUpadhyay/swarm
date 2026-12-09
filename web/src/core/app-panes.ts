@@ -7,6 +7,7 @@ import { type Chat, type Pane, paneId, NO_FIND, NO_PANE, NO_CELLS } from "./app-
 import type { App } from "./app";
 import { hasLinkedHistory } from "./api";
 import { canPullQueued } from "./composer";
+import { chatExpandKey } from "./nav";
 import { LIVE_THOUGHT, type Line } from "./transcript";
 
 function workLabel(lines: readonly Line[]): string {
@@ -42,9 +43,9 @@ export class AppPanes {
   paneView(chat: Chat, hasLog = true): Pane {
     const finds = chat.id === (this.app.findId ?? this.app.draft.openId);
     const find = finds ? this.app.find : NO_FIND;
-    const full = this.app.reading.fullDetail;
+    const detail = chatExpandKey(this.app.reading.chatExpand);
     const draftEmpty = this.app.composing.draft(chat.id) === "";
-    if (chat.built?.version !== chat.version || chat.built.full !== full) chat.built = { version: chat.version, full, lines: this.app.reading.build(chat) };
+    if (chat.built?.version !== chat.version || chat.built.detail !== detail) chat.built = { version: chat.version, detail, lines: this.app.reading.build(chat) };
     const composer = this.app.composing.composerView(chat);
     if (composer.agent.running) composer.workLabel = workLabel(chat.built.lines);
     const main = this.app.chats.get(chat.sessionId);

@@ -5,7 +5,7 @@ import { XIcon, TriangleAlertIcon } from "lucide-react";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import type { App } from "../core/app";
 import { CARRY_OPTIONS, savedCarry } from "../core/composer";
-import type { Prefs } from "../core/nav";
+import { resolveChatExpand, type Prefs, type Theme, type ToolExpandMode } from "../core/nav";
 import { PAGES, type Page } from "../core/settings-types";
 import { Button } from "../components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "../components/ui/dialog";
@@ -14,7 +14,6 @@ import { FontRow } from "./settings-fonts";
 import { label, Row, Segmented, Toggle, useSettings } from "./settings-shared";
 import { AccountsPage } from "./settings-accounts";
 import { ProfilesPage } from "./settings-profiles";
-import type { Theme } from "../core/nav";
 import { useDialog } from "./lifecycle-shared";
 import { NoticesStatus } from "./settings-notices";
 import { updateStatus } from "./update";
@@ -116,6 +115,47 @@ function usePrefs(app: App): Prefs {
 }
 const NO_PREFS: Prefs = {};
 
+const TOOL_EXPAND_OPTIONS: [ToolExpandMode, string][] = [
+  ["collapsed", "Collapsed"],
+  ["preview", "Preview"],
+  ["expanded", "Expanded"],
+];
+
+const CHAT_TOOL_ROWS: ["commands" | "edits" | "otherTools", string, string, string][] = [
+  ["commands", "Commands (Bash)", "Shell and Bash calls. Preview shows the last 5 output lines.", "pref-expand-commands"],
+  ["edits", "File edits", "File edits and writes. Preview shows the first 5 lines.", "pref-expand-edits"],
+  ["otherTools", "Other tools", "Read, search, and other tools. Preview shows the first 5 lines.", "pref-expand-other-tools"],
+];
+
+function ChatDetailSection({ app, prefs }: { app: App; prefs: Prefs }) {
+  const expand = resolveChatExpand(prefs);
+  return (
+    <>
+      <div className="mt-2 grid gap-1" data-testid="chat-detail-section">
+        <h3 className="text-sm font-semibold">Chat detail</h3>
+        <p className="text-xs text-muted-foreground">Default state for each element in chat. Failed tools still open, and clicking any row overrides its default.</p>
+      </div>
+      <Row title="Thinking" detail="Start thinking blocks expanded.">
+        <Toggle label="Thinking" testid="pref-expand-thinking" checked={expand.thinking} onChange={(on) => void app.settings.setPref("chatExpand.thinking", on)} />
+      </Row>
+      <Row title="Tool groups" detail="Start grouped read and search calls expanded.">
+        <Toggle label="Tool groups" testid="pref-expand-tool-groups" checked={expand.toolGroups} onChange={(on) => void app.settings.setPref("chatExpand.toolGroups", on)} />
+      </Row>
+      {CHAT_TOOL_ROWS.map(([key, title, detail, testid]) => (
+        <Row key={key} title={title} detail={detail}>
+          <Segmented<ToolExpandMode>
+            label={title}
+            testid={testid}
+            value={expand[key]}
+            options={TOOL_EXPAND_OPTIONS}
+            onChange={(v) => void app.settings.setPref(`chatExpand.${key}`, v)}
+          />
+        </Row>
+      ))}
+    </>
+  );
+}
+
 function AppearancePage({ app }: { app: App }) {
   const theme = useTheme();
   const sans = fontSans.useChoice();
@@ -170,18 +210,7 @@ function AppearancePage({ app }: { app: App }) {
         <div className="text-sm">Zoom</div>
         <div className="text-xs text-muted-foreground">In Swarm.app, use View › Zoom In, Zoom Out or Actual Size (⌘+, ⌘−, ⌘0). In a browser, use the browser's zoom.</div>
       </div>
-      <Row title="Chat detail" detail="Full opens tool groups and thinking, and shows the first output line of each closed tool.">
-        <Segmented
-          label="Chat detail"
-          testid="pref-chat-detail"
-          value={prefs.chatDetail === "full" ? "full" : "compact"}
-          options={[
-            ["compact", "Compact"],
-            ["full", "Full"],
-          ]}
-          onChange={(v) => void app.settings.setPref("chatDetail", v)}
-        />
-      </Row>
+      <ChatDetailSection app={app} prefs={prefs} />
       <Row title="Send with" detail="The other key adds a new line in the chat box.">
         <Segmented
           label="Send with"

@@ -4,6 +4,7 @@
 
 import { plural } from "./count";
 import type { Block, Display, Inline, PatchInfo, PatchLineWire, Row, TodoItem } from "./api";
+import type { ChatExpand, ToolExpandMode } from "./nav";
 
 /** A shown diff opens its fold step in place. */
 export const showsDiff = (row: Row) => !!row.tool?.output && "lines" in (row.patch?.[row.tool.output.id] ?? {});
@@ -202,49 +203,100 @@ export class FoldChoices {
     for (const step of fold.steps ?? []) this.map.set(step.id, { open, at });
   }
 
-  /** With `full` (the owner's Full chat detail), a fold the reader has not touched starts open. */
-  isOpen(fold: Row, full = false): boolean {
+  /** With `openByDefault` (from `chatExpand.toolGroups`), a fold the reader has not touched starts open. */
+  isOpen(fold: Row, openByDefault = false): boolean {
     let best: { open: boolean; at: number } | undefined;
     for (const step of fold.steps ?? []) {
       const c = this.map.get(step.id);
       if (c && (!best || c.at > best.at)) best = c;
     }
-    return best ? best.open : full || !!fold.default_open;
+    return best ? best.open : openByDefault || !!fold.default_open;
   }
 }
 
+const DEFAULT_CHAT_EXPAND: ChatExpand = {
+  thinking: false,
+  toolGroups: false,
+  commands: "collapsed",
+  edits: "collapsed",
+  otherTools: "collapsed",
+};
+
+const COMMAND_TOOLS = new Set(["bash", "run_command", "exec_command", "shell", "shell_command"]);
+const EDIT_TOOLS = new Set([
+  "edit",
+  "write",
+  "multiedit",
+  "notebookedit",
+  "apply_patch",
+  "edit_file",
+  "write_file",
+  "write_to_file",
+  "replace_file_content",
+  "multi_replace_file_content",
+]);
+
+export type ToolCategory = "commands" | "edits" | "otherTools";
+
+/** Maps a `toolUse` row to its settings group across Claude, Codex, pi, and AGY. */
+export function toolCategory(row: Row): ToolCategory {
+  const t = row.tool;
+  if (!t) return "otherTools";
+  const name = t.name.toLowerCase();
+  if (t.command || COMMAND_TOOLS.has(name)) return "commands";
+  if (t.diffs?.length || EDIT_TOOLS.has(name)) return "edits";
+  return "otherTools";
+}
+
+function toolMode(row: Row, expand: ChatExpand): ToolExpandMode {
+  return expand[toolCategory(row)];
+}
+
 /** One list line: a row, a fold, or a step of an open fold. `open` is the fold's or the card's state.
- *  `preview` is the output that a closed tool card shows in Full chat detail. */
+ *  `preview` is the output that a closed tool card shows when its tool category is set to `preview`. */
 export type Line = { id: string; row: Row; fold: Row | null; open: boolean; preview?: string };
 
-/** `full` is the owner's Full chat detail: folds and thinking start open, closed tool cards show a preview. */
-export type LineState = { folds: FoldChoices; opened: ReadonlyMap<string, boolean>; full?: boolean };
+/** `expand` holds the owner's per-element defaults for thinking, tool groups, and tool cards. */
+export type LineState = { folds: FoldChoices; opened: ReadonlyMap<string, boolean>; expand?: ChatExpand };
 
 /** The id of the live row of pi's streaming thinking. */
 export const LIVE_THOUGHT = "live-thought";
 
-/** A failed tool card and the streaming thinking start open, and in Full chat detail every thought;
- *  the reader's choice wins. */
-export const cardOpen = (row: Row, opened: ReadonlyMap<string, boolean>, full = false) =>
-  opened.get(row.id) ?? (row.id === LIVE_THOUGHT || (full && row.kind === "thought") || row.tool?.state === "failed" || showsDiff(row));
+/** Failed tool cards, streaming thinking, and review diffs always start open; other thoughts and tool
+ *  cards follow `expand`. The reader's manual choice on a row always wins. */
+export function cardOpen(row: Row, opened: ReadonlyMap<string, boolean>, expand: ChatExpand = DEFAULT_CHAT_EXPAND): boolean {
+  const choice = opened.get(row.id);
+  if (choice !== undefined) return choice;
+  if (row.id === LIVE_THOUGHT || row.tool?.state === "failed" || showsDiff(row)) return true;
+  if (row.kind === "thought") return expand.thinking;
+  if (row.kind === "toolUse") return toolMode(row, expand) === "expanded";
+  return false;
+}
 
 /** pi shows this many output lines of a closed tool call; the server cuts `tail` to the same count. */
 const PREVIEW_LINES = 5;
 
-/** The output a closed tool card shows in Full chat detail, as pi shows it: the last lines of a
- *  command, the first lines of any other tool. */
+/** The output a closed tool card shows in Preview mode: the last lines of a command, the first lines
+ *  of any other tool (falling back to the first patch when a file edit has no text output). */
 export function toolPreview(row: Row): string | undefined {
   const t = row.tool;
-  if (!t?.output) return undefined;
-  const lines = t.output.text.split("\n").filter((l) => l.trim());
-  const text = t.command ? t.output.tail || lines.slice(-PREVIEW_LINES).join("\n") : lines.slice(0, PREVIEW_LINES).join("\n");
+  if (!t) return undefined;
+  if (t.output) {
+    const lines = t.output.text.split("\n").filter((l) => l.trim());
+    const text = t.command ? t.output.tail || lines.slice(-PREVIEW_LINES).join("\n") : lines.slice(0, PREVIEW_LINES).join("\n");
+    return text || undefined;
+  }
+  const patch = t.diffs?.[0]?.patch;
+  if (!patch) return undefined;
+  const text = patch.split("\n").filter((l) => l.trim()).slice(0, PREVIEW_LINES).join("\n");
   return text || undefined;
 }
 
-/** A line of the list, with the output preview of a closed tool card in Full chat detail. */
+/** A line of the list, with the output preview of a closed tool card when its category uses Preview. */
 function lineOf(row: Row, fold: Row | null, s: LineState): Line {
-  const open = cardOpen(row, s.opened, s.full);
-  const preview = s.full && !open ? toolPreview(row) : undefined;
+  const expand = s.expand ?? DEFAULT_CHAT_EXPAND;
+  const open = cardOpen(row, s.opened, expand);
+  const preview = !open && row.kind === "toolUse" && toolMode(row, expand) === "preview" ? toolPreview(row) : undefined;
   return preview ? { id: row.id, row, fold, open, preview } : { id: row.id, row, fold, open };
 }
 
@@ -256,6 +308,7 @@ export const UNMAPPED = "unmapped";
 export function lines(rows: readonly Row[], s: LineState): Line[] {
   const out: Line[] = [];
   const unmapped: Row[] = [];
+  const expand = s.expand ?? DEFAULT_CHAT_EXPAND;
 
   for (const row of rows) {
     if (row.collapsed) {
@@ -268,7 +321,7 @@ export function lines(rows: readonly Row[], s: LineState): Line[] {
     }
     // The server nests a hidden record between two tool calls in the fold's steps.
     unmapped.push(...(row.steps ?? []).filter((step) => step.collapsed && step.system_kind === UNMAPPED));
-    const open = s.folds.isOpen(row, s.full);
+    const open = s.folds.isOpen(row, expand.toolGroups);
     out.push({ id: row.id, row, fold: null, open });
     for (const step of row.steps ?? []) if (!step.collapsed && (open || showsDiff(step))) out.push(lineOf(step, row, s));
   }

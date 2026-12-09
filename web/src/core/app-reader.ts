@@ -1,6 +1,7 @@
 
 
 import { canBranch, type Usage } from "./composer";
+import { chatExpandKey, resolveChatExpand, type ChatExpand } from "./nav";
 import { FoldChoices, LIVE_THOUGHT, cut, lines, mergeRows, sourceLocator, type Line } from "./transcript";
 import { ApiError, hasLinkedHistory, type Row, type RowPage } from "./api";
 import { TAIL, LRU_SIZE, type FullText, type Chat, type Find, type Reader, paneId } from "./app-types";
@@ -21,9 +22,9 @@ export class AppReader {
 
   constructor(private readonly app: App) {}
 
-  /** The owner's Full chat detail, from `prefs.chatDetail`; absent is Compact. */
-  get fullDetail(): boolean {
-    return this.app.draft.tree?.prefs?.chatDetail === "full";
+  /** Per-element chat expand defaults, resolved from `prefs.chatExpand` with legacy `chatDetail` fallback. */
+  get chatExpand(): ChatExpand {
+    return resolveChatExpand(this.app.draft.tree?.prefs);
   }
 
   build(chat: Chat) {
@@ -41,7 +42,7 @@ export class AppReader {
       row.body_mode = tree ? "tree" : "plain";
     }
     const rows = live.length || chat.queue.length ? [...chat.rows, ...live, ...chat.queue] : chat.rows;
-    return lines(rows, { folds: chat.folds, opened: chat.opened, full: this.fullDetail });
+    return lines(rows, { folds: chat.folds, opened: chat.opened, expand: this.chatExpand });
   }
 
   // ---- chats ----
@@ -323,11 +324,12 @@ export class AppReader {
   reveal(chat: Chat, f: Find) {
     const m = f.matches[f.index];
     if (!m) return;
-    if (m.fold && !chat.folds.isOpen(m.fold, this.fullDetail)) chat.folds.set(m.fold, true);
+    const expand = this.chatExpand;
+    if (m.fold && !chat.folds.isOpen(m.fold, expand.toolGroups)) chat.folds.set(m.fold, true);
     chat.opened.set(m.id, true);
     chat.version++;
     chat.shift = false;
-    chat.built = { version: chat.version, full: this.fullDetail, lines: this.build(chat) };
+    chat.built = { version: chat.version, detail: chatExpandKey(expand), lines: this.build(chat) };
     if (this.findRequest?.chat === chat) this.findRequest.version = chat.version;
     this.app.findVersion = `${chat.id}:${chat.version}:${f.open}:${f.query}`;
     this.app.find = { ...f, seq: f.seq + 1 };
