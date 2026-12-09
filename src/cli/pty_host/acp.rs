@@ -1,0 +1,503 @@
+//! ACP-backed AGY child inside `swarm pty host` (ADR 0184).
+//!
+//! Runs `agy acp` over JSON-RPC stdio, streams live thought/text chunks to `runs/<session>/<agent>.live`,
+//! tracks exact turn state and pending `elicitation/create` or `session/request_permission` dialogs,
+//! and serves structured `Status`, `Answer`, `Ring`, `Interrupt`, `Attach`, and `Close` requests.
+
+#![deny(
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants,
+    clippy::unwrap_used,
+    clippy::expect_used
+)]
+
+use super::acp_prompt::PendingDialog;
+use super::acp_rpc::{read_loop, run_handshake};
+use super::attach::{Viewers, show};
+use super::{Child, Children, lock};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{HashMap, VecDeque};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, SyncSender};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use swarm::agent_state::{AgentState, Source, WaitKind};
+use swarm::screen::Prompt;
+
+/// Outbound JSON-RPC messages queued to `agy acp`'s stdin.
+const STDIN_QUEUE: usize = 64;
+/// Bounded debug log kept for `Cmd+J` attach snapshots.
+const DEBUG_LOG_BYTES: usize = 64 * 1024;
+/// Max queued chunks per debug viewer.
+const VIEW_QUEUE: usize = 256;
+
+static NEXT_VIEWER: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct AcpSpawnConfig {
+    pub(crate) cwd: String,
+    pub(crate) env: HashMap<String, String>,
+    pub(crate) executable: String,
+    pub(crate) args: Vec<String>,
+    pub(crate) model: Option<String>,
+    pub(crate) effort: Option<String>,
+    pub(crate) mode: Option<String>,
+    pub(crate) resume_id: Option<String>,
+    pub(crate) initial_prompt: Option<String>,
+    pub(crate) live_file: String,
+    pub(crate) log_file: String,
+    pub(crate) session_file: String,
+    pub(crate) root: String,
+    pub(crate) session: String,
+    pub(crate) agent: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct AcpWireStatus {
+    pub(crate) state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) prompt: Option<Prompt>,
+}
+
+impl AcpWireStatus {
+    pub(crate) fn into_parts(self) -> Option<(AgentState, Option<Prompt>)> {
+        let state = match self.state.as_str() {
+            "idle" => AgentState::Idle,
+            other => {
+                let kind = self.kind.as_deref().and_then(WaitKind::parse);
+                AgentState::from_sql(other, kind, self.detail)?
+            }
+        };
+        Some((state, self.prompt))
+    }
+}
+
+pub(super) struct AcpChild {
+    pid: libc::pid_t,
+    stdin: SyncSender<String>,
+    state: Arc<Mutex<AcpState>>,
+    pub(super) activity: Arc<AtomicU64>,
+    viewers: Viewers,
+    session_id: String,
+    next_id: AtomicU64,
+    live_file: PathBuf,
+    store_ctx: StoreCtx,
+}
+
+#[derive(Clone)]
+pub(super) struct StoreCtx {
+    root: PathBuf,
+    session: String,
+    agent: String,
+}
+
+pub(super) struct AcpState {
+    pub(super) agent_state: AgentState,
+    pub(super) active_prompt_id: Option<u64>,
+    pub(super) pending: Option<PendingDialog>,
+    pub(super) live_thinking: String,
+    pub(super) live_text: String,
+    debug_log: VecDeque<u8>,
+}
+
+impl Default for AcpState {
+    fn default() -> Self {
+        Self {
+            agent_state: AgentState::Idle,
+            active_prompt_id: None,
+            pending: None,
+            live_thinking: String::new(),
+            live_text: String::new(),
+            debug_log: VecDeque::new(),
+        }
+    }
+}
+
+pub(super) fn spawn(
+    pane: &str,
+    config: AcpSpawnConfig,
+    children: Children,
+    n: u64,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let log_path = PathBuf::from(&config.log_file);
+    if let Some(parent) = log_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let stderr_file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)?;
+
+    let mut command = Command::new(&config.executable);
+    command
+        .args(&config.args)
+        .current_dir(&config.cwd)
+        .env_remove("TMUX")
+        .env_remove("TMUX_PANE")
+        .env_remove("SWARM_PTY_HOST")
+        .envs(&config.env)
+        .env("SWARM_PTY_PANE", pane)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(stderr_file);
+
+    let mut child = command.spawn()?;
+    let pid = child.id() as libc::pid_t;
+    let mut child_stdin = child.stdin.take().ok_or("agy acp: missing stdin")?;
+    let child_stdout = child.stdout.take().ok_or("agy acp: missing stdout")?;
+
+    let (stdin_tx, stdin_rx) = mpsc::sync_channel::<String>(STDIN_QUEUE);
+    std::thread::spawn(move || {
+        for line in stdin_rx {
+            if writeln!(child_stdin, "{line}").is_err() || child_stdin.flush().is_err() {
+                break;
+            }
+        }
+    });
+
+    let (line_tx, line_rx) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        for line in BufReader::new(child_stdout).lines() {
+            match line {
+                Ok(line) => {
+                    if line_tx.send(line).is_err() {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let handshake = run_handshake(&stdin_tx, &line_rx, &config);
+    let session_id = match handshake {
+        Ok(id) => id,
+        Err(error) => {
+            terminate_pid(pid);
+            let _ = child.wait();
+            return Err(error.into());
+        }
+    };
+
+    if !config.session_file.is_empty() {
+        let _ = write_atomic(Path::new(&config.session_file), &session_id);
+    }
+
+    let live_file = PathBuf::from(&config.live_file);
+    if let Some(parent) = live_file.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = write_atomic(&live_file, "");
+
+    let activity = Arc::new(AtomicU64::new(
+        crate::cli::unix_now().map_or(0, |now| now as u64),
+    ));
+    let viewers = Viewers::new(Mutex::new(Some(Vec::new())));
+    let state = Arc::new(Mutex::new(AcpState::default()));
+    let store_ctx = StoreCtx {
+        root: PathBuf::from(&config.root),
+        session: config.session.clone(),
+        agent: config.agent.clone(),
+    };
+
+    let header = format!(
+        "AGY ACP session {session_id}\r\nRun `agy -r {session_id}` in a shell for the TUI.\r\n\r\n"
+    );
+    append_debug(&state, &viewers, &header);
+
+    let acp = AcpChild {
+        pid,
+        stdin: stdin_tx.clone(),
+        state: state.clone(),
+        activity: activity.clone(),
+        viewers: viewers.clone(),
+        session_id: session_id.clone(),
+        next_id: AtomicU64::new(100),
+        live_file: live_file.clone(),
+        store_ctx: store_ctx.clone(),
+    };
+
+    if let Some(prompt) = config
+        .initial_prompt
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        let _ = acp.send_prompt(prompt);
+    }
+
+    lock(&children).insert(n, Child::Acp(acp));
+
+    std::thread::spawn(move || {
+        read_loop(
+            line_rx, &stdin_tx, &state, &activity, &viewers, &live_file, &store_ctx,
+        );
+        lock(&viewers).take();
+        let _ = std::fs::remove_file(&live_file);
+        lock(&children).remove(&n);
+        let _ = child.wait();
+        clear_exited_pane(&store_ctx);
+    });
+
+    Ok(session_id)
+}
+
+impl AcpChild {
+    pub(super) fn send_prompt(&self, text: &str) -> Result<(), String> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "session/prompt",
+            "params": {
+                "sessionId": self.session_id,
+                "prompt": [{ "type": "text", "text": text }],
+            },
+        });
+        {
+            let mut guard = lock(&self.state);
+            guard.active_prompt_id = Some(id);
+            guard.agent_state = AgentState::Working;
+            guard.live_thinking.clear();
+            guard.live_text.clear();
+        }
+        let _ = write_atomic(&self.live_file, "");
+        send_rpc(&self.stdin, &req)?;
+        if let Ok(now) = crate::cli::unix_now() {
+            self.activity.store(now as u64, Ordering::Relaxed);
+        }
+        append_debug(
+            &self.state,
+            &self.viewers,
+            &format!("\r\n> {}\r\n", text.replace('\n', "\r\n")),
+        );
+        store_host_state(&self.store_ctx, &AgentState::Working);
+        Ok(())
+    }
+
+    pub(super) fn interrupt(&self) -> Result<(), String> {
+        let cancel_reply = {
+            let mut guard = lock(&self.state);
+            guard.pending.take().map(|dialog| dialog.cancel_response())
+        };
+        if let Some(reply) = cancel_reply {
+            let _ = send_rpc(&self.stdin, &reply);
+        }
+        send_rpc(
+            &self.stdin,
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/cancel",
+                "params": { "sessionId": self.session_id },
+            }),
+        )
+    }
+
+    pub(super) fn status(&self) -> AcpWireStatus {
+        let guard = lock(&self.state);
+        let prompt = guard.pending.as_ref().map(PendingDialog::to_prompt);
+        let (state, kind, detail) = match &guard.agent_state {
+            AgentState::Idle => ("idle".to_owned(), None, None),
+            other @ (AgentState::Working
+            | AgentState::Waiting { .. }
+            | AgentState::Done { .. }
+            | AgentState::Failed(_)) => (
+                other.as_sql().to_owned(),
+                other.kind().map(|k| k.as_str().to_owned()),
+                other.detail().map(str::to_owned),
+            ),
+        };
+        AcpWireStatus {
+            state,
+            kind,
+            detail,
+            prompt,
+        }
+    }
+
+    pub(super) fn answer(
+        &self,
+        prompt_id: &str,
+        choice: Option<usize>,
+        text: Option<&str>,
+    ) -> Result<(), String> {
+        let reply = {
+            let mut guard = lock(&self.state);
+            let dialog = guard
+                .pending
+                .as_mut()
+                .ok_or_else(|| "swarm: agent shows no question now".to_owned())?;
+            let reply = dialog.apply_answer(prompt_id, choice, text)?;
+            if reply.is_some() {
+                guard.pending = None;
+                guard.agent_state = AgentState::Working;
+            }
+            reply
+        };
+        if let Some(reply) = reply {
+            send_rpc(&self.stdin, &reply)?;
+            if let Ok(now) = crate::cli::unix_now() {
+                self.activity.store(now as u64, Ordering::Relaxed);
+            }
+            store_host_state(&self.store_ctx, &AgentState::Working);
+        }
+        Ok(())
+    }
+
+    pub(super) fn attach_handles(&self) -> (Arc<Mutex<AcpState>>, Viewers) {
+        (self.state.clone(), self.viewers.clone())
+    }
+
+    pub(super) fn close(&self) {
+        let _ = self.interrupt();
+        let _ = send_rpc(
+            &self.stdin,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": self.next_id.fetch_add(1, Ordering::Relaxed),
+                "method": "session/close",
+                "params": { "sessionId": self.session_id },
+            }),
+        );
+        let _ = std::fs::remove_file(&self.live_file);
+        terminate_pid(self.pid);
+    }
+
+    pub(super) fn pid(&self) -> libc::pid_t {
+        self.pid
+    }
+}
+
+pub(super) fn attach_stream(
+    mut stream: UnixStream,
+    state: Arc<Mutex<AcpState>>,
+    viewers: Viewers,
+) -> Result<(), String> {
+    let mut out = stream.try_clone().map_err(|error| error.to_string())?;
+    let id = NEXT_VIEWER.fetch_add(1, Ordering::Relaxed);
+    let (queue, queued) = mpsc::sync_channel::<Vec<u8>>(VIEW_QUEUE);
+    {
+        let guard = lock(&state);
+        let mut first = b"{\"ok\":true,\"out\":\"\"}\n".to_vec();
+        let (a, b) = guard.debug_log.as_slices();
+        first.extend_from_slice(a);
+        first.extend_from_slice(b);
+        queue.try_send(first).map_err(|error| error.to_string())?;
+        lock(&viewers)
+            .as_mut()
+            .ok_or("swarm pty: the pane ended")?
+            .push((id, queue));
+    }
+    std::thread::spawn(move || {
+        for bytes in queued {
+            if out.write_all(&bytes).is_err() {
+                break;
+            }
+        }
+        let _ = out.shutdown(std::net::Shutdown::Both);
+    });
+    let _ = stream.set_read_timeout(None);
+    let mut chunk = [0; 4096];
+    loop {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+    if let Some(viewers) = lock(&viewers).as_mut() {
+        viewers.retain(|(viewer, _)| *viewer != id);
+    }
+    Ok(())
+}
+
+pub(super) fn send_rpc(stdin: &SyncSender<String>, value: &Value) -> Result<(), String> {
+    stdin
+        .try_send(value.to_string())
+        .map_err(|_| "agy acp: stdin queue is full or closed".to_owned())
+}
+
+pub(super) fn error_text(err: &Value) -> String {
+    err.get("message")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .unwrap_or_else(|| err.to_string())
+}
+
+pub(super) fn append_debug(state: &Mutex<AcpState>, viewers: &Viewers, text: &str) {
+    let bytes = text.as_bytes();
+    {
+        let mut guard = lock(state);
+        guard.debug_log.extend(bytes);
+        while guard.debug_log.len() > DEBUG_LOG_BYTES {
+            guard.debug_log.pop_front();
+        }
+    }
+    show(viewers, bytes);
+}
+
+pub(super) fn write_atomic(path: &Path, content: &str) -> std::io::Result<()> {
+    let tmp = PathBuf::from(format!("{}.tmp", path.display()));
+    std::fs::write(&tmp, content)?;
+    std::fs::rename(&tmp, path)
+}
+
+pub(super) fn store_host_state(ctx: &StoreCtx, report: &AgentState) {
+    if ctx.session.is_empty() || ctx.agent.is_empty() {
+        return;
+    }
+    let db = ctx.root.join("swarm.db");
+    if !db.is_file() {
+        return;
+    }
+    let Ok(now) = crate::cli::unix_now() else {
+        return;
+    };
+    if let Ok(connection) = swarm::store::open(&db) {
+        let _ = connection.busy_timeout(Duration::from_secs(1));
+        let _ = crate::cli::hooks::store_state(
+            &connection,
+            &ctx.session,
+            &ctx.agent,
+            report,
+            Source::Host,
+            now,
+        );
+    }
+}
+
+fn clear_exited_pane(ctx: &StoreCtx) {
+    if ctx.session.is_empty() || ctx.agent.is_empty() {
+        return;
+    }
+    let db = ctx.root.join("swarm.db");
+    if !db.is_file() {
+        return;
+    }
+    if let Ok(connection) = swarm::store::open(&db) {
+        let _ = connection.busy_timeout(Duration::from_secs(1));
+        let _ = swarm::store::clear_pane(&connection, &ctx.session, &ctx.agent);
+    }
+}
+
+fn terminate_pid(pid: libc::pid_t) {
+    if pid > 1 {
+        // SAFETY: kill takes plain pid and signal numbers.
+        unsafe {
+            libc::kill(pid, libc::SIGTERM);
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "acp_tests.rs"]
+mod tests;

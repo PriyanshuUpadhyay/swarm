@@ -2,7 +2,7 @@
 //! that reads its output.
 
 use super::attach::{Viewers, show};
-use super::{Children, Hosted, hang_up, lock};
+use super::{Child, Children, Hosted, hang_up, lock};
 use crate::cli::pty::{CHUNK, QUERIES, QueryScanner, Reply};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -143,14 +143,14 @@ pub(super) fn spawn(
     // In the list before the reader runs, so a shell that exits at once is removed after it.
     lock(&children).insert(
         n,
-        Hosted {
+        Child::Pty(Hosted {
             master: master_file,
             input,
             group: child.id() as libc::pid_t,
             parser: parser.clone(),
             activity: activity.clone(),
             viewers: viewers.clone(),
-        },
+        }),
     );
     std::thread::spawn(move || {
         let mut feed_in = feed_in;
@@ -162,7 +162,7 @@ pub(super) fn spawn(
         lock(&viewers).take();
         // The pane is gone once its shell and everything it left have exited, as in tmux.
         let gone = lock(&children).remove(&n);
-        if let (Err(_), Some(hosted)) = (read, &gone) {
+        if let (Err(_), Some(Child::Pty(hosted))) = (read, &gone) {
             hang_up(hosted);
         }
         drop((gone, replies, feed_in));

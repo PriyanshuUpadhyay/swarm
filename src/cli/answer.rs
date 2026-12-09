@@ -47,6 +47,14 @@ pub(crate) fn answer(
     let lock = std::fs::File::create(root.join(format!("answer-{}.lock", pane.replace('/', "_"))))?;
     lock.try_lock()
         .map_err(|_| format!("swarm: an answer to {agent_id} is still being sent"))?;
+    if super::pty_host::acp_answer(
+        &pane,
+        prompt_id,
+        text.is_none().then_some(choice),
+        text.as_deref(),
+    )? {
+        return Ok(());
+    }
     let read = || {
         let pane = [("pane", pane.as_str())];
         let screen = adapter.screen(&pane, std::time::Duration::from_secs(1))?;

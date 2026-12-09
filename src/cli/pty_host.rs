@@ -2,19 +2,22 @@
 //! The tmux-swarm adapter sends a `pty:` pane's verbs to `swarm pty <verb>`, which talks to the
 //! host over a Unix socket. The children end with the host.
 
+mod acp;
+mod acp_prompt;
+mod acp_rpc;
 mod attach;
 mod client;
+mod dispatch;
 mod pane;
 mod screen;
 
-pub(crate) use client::client;
-use pane::spawn;
-use screen::{capture, key_bytes, screen};
+pub(crate) use acp::AcpSpawnConfig;
+pub(crate) use client::{acp_answer, acp_status, client, host_supports_acp};
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
 /// A request is a few ids and a ring's text; more than this is no client of ours.
@@ -22,6 +25,8 @@ const MAX_REQUEST: u64 = 1 << 20;
 
 /// A host answers at once, so a request that takes longer meets a stuck host or a stuck client.
 pub(super) const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+/// Booting `agy acp` includes starting its language server, so `SpawnAcp` gets a longer budget.
+pub(super) const SPAWN_ACP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(35);
 /// A start holds the folder lock for a few ms. A holder that is stopped must not stop every later
 /// chair, so after this wait a chair runs with no host.
 const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -44,6 +49,20 @@ struct Hosted {
     viewers: attach::Viewers,
 }
 
+enum Child {
+    Pty(Hosted),
+    Acp(acp::AcpChild),
+}
+
+impl Child {
+    fn activity(&self) -> &AtomicU64 {
+        match self {
+            Self::Pty(hosted) => &hosted.activity,
+            Self::Acp(acp) => &acp.activity,
+        }
+    }
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 enum Request {
@@ -52,7 +71,26 @@ enum Request {
         env: HashMap<String, String>,
         feed: String,
     },
+    SpawnAcp {
+        config: Box<AcpSpawnConfig>,
+    },
     List,
+    Ring {
+        n: u64,
+        text: String,
+    },
+    Interrupt {
+        n: u64,
+    },
+    Status {
+        n: u64,
+    },
+    Answer {
+        n: u64,
+        prompt_id: String,
+        choice: Option<usize>,
+        text: Option<String>,
+    },
     Write {
         n: u64,
         text: String,
@@ -99,7 +137,7 @@ impl TerminalSize {
     }
 }
 
-type Children = Arc<Mutex<HashMap<u64, Hosted>>>;
+type Children = Arc<Mutex<HashMap<u64, Child>>>;
 
 /// A panic in one pane's thread, such as in the parser, must not stop the other panes, the
 /// hang-up, or the chair's terminal restore, so a poisoned lock is still used.
@@ -205,7 +243,7 @@ impl Host {
                     continue;
                 };
                 let (children, next, session) = (served.clone(), next.clone(), session.clone());
-                std::thread::spawn(move || serve(stream, &children, &next, &session));
+                std::thread::spawn(move || dispatch::serve(stream, &children, &next, &session));
             }
         });
         Ok(Host {
@@ -314,14 +352,21 @@ impl Drop for Host {
             let _ = std::fs::remove_file(&self.socket);
         }
         let children = std::mem::take(&mut *lock(&self.children));
-        for hosted in children.values() {
-            hang_up(hosted);
+        for child in children.values() {
+            match child {
+                Child::Pty(hosted) => hang_up(hosted),
+                Child::Acp(acp) => acp.close(),
+            }
         }
         // bash passes the hangup on to its background jobs only while its terminal is open; a
         // master closed at once can let it exit on end of input first and leave them running.
         let deadline = std::time::Instant::now() + HANG_UP_WAIT;
-        for hosted in children.values() {
-            while !exited(hosted.group) && std::time::Instant::now() < deadline {
+        for child in children.values() {
+            let pid = match child {
+                Child::Pty(hosted) => hosted.group,
+                Child::Acp(acp) => acp.pid(),
+            };
+            while !exited(pid) && std::time::Instant::now() < deadline {
                 std::thread::sleep(LOCK_POLL);
             }
         }
@@ -355,120 +400,4 @@ fn hang_up(hosted: &Hosted) {
         }
         libc::kill(-hosted.group, libc::SIGHUP);
     }
-}
-
-fn serve(stream: UnixStream, children: &Children, next: &AtomicU64, session: &str) {
-    let _ = stream.set_write_timeout(Some(REQUEST_TIMEOUT));
-    let request = read_request(&stream)
-        .map_err(|error| error.to_string())
-        .and_then(|line| serde_json::from_str::<Request>(&line).map_err(|error| error.to_string()));
-    // A viewer keeps its connection, and the first line of its stream is the reply.
-    let reply = match request {
-        Ok(Request::Attach { n, size }) => {
-            let attached = stream
-                .try_clone()
-                .map_err(|error| error.to_string())
-                .and_then(|viewer| attach::attach(viewer, n, size, children));
-            match attached {
-                Ok(()) => return,
-                Err(error) => Err(error),
-            }
-        }
-        other => other.and_then(|request| handle(request, children, next, session)),
-    };
-    let reply = match reply {
-        Ok(out) => serde_json::json!({"ok": true, "out": out}),
-        Err(error) => serde_json::json!({"ok": false, "error": error}),
-    };
-    let _ = writeln!(&stream, "{reply}");
-}
-
-/// One request line, read under one deadline for the whole line, so a client that sends a byte at a
-/// time holds no thread for longer.
-fn read_request(mut stream: &UnixStream) -> std::io::Result<String> {
-    let deadline = std::time::Instant::now() + REQUEST_TIMEOUT;
-    let mut line = Vec::new();
-    let mut chunk = [0; 4096];
-    while !line.contains(&b'\n') {
-        let left = deadline
-            .checked_duration_since(std::time::Instant::now())
-            .filter(|left| !left.is_zero())
-            .ok_or(std::io::ErrorKind::TimedOut)?;
-        stream.set_read_timeout(Some(left))?;
-        let read = stream.read(&mut chunk)?;
-        if read == 0 {
-            break;
-        }
-        line.extend_from_slice(&chunk[..read]);
-        if line.len() as u64 > MAX_REQUEST {
-            return Err(std::io::Error::other("swarm pty: request too long"));
-        }
-    }
-    String::from_utf8(line).map_err(std::io::Error::other)
-}
-
-fn handle(
-    request: Request,
-    children: &Children,
-    next: &AtomicU64,
-    session: &str,
-) -> Result<String, String> {
-    use Request::*;
-    let n = match &request {
-        Spawn { cwd, env, feed } => {
-            let n = next.fetch_add(1, Ordering::Relaxed);
-            let pane = format!("pty:{session}:{n}");
-            spawn(&pane, cwd, env, feed, children.clone(), n)
-                .map_err(|error| format!("swarm pty: spawn: {error}"))?;
-            return Ok(pane);
-        }
-        List => {
-            let now = super::unix_now().map_or(0, |now| now as u64);
-            return Ok(lock(children)
-                .iter()
-                .map(|(n, hosted)| {
-                    let active = hosted.activity.load(Ordering::Relaxed).min(now);
-                    format!("pty:{session}:{n} - activity={active}\n")
-                })
-                .collect());
-        }
-        Write { n, .. }
-        | Key { n, .. }
-        | Screen { n }
-        | Capture { n }
-        | Resize { n, .. }
-        | Close { n } => *n,
-        Attach { .. } => return Err("swarm pty: attach requires a viewer connection".into()),
-    };
-    let mut children = lock(children);
-    let missing = || format!("swarm pty: no pane pty:{session}:{n}");
-    if matches!(request, Close { .. }) {
-        hang_up(&children.remove(&n).ok_or_else(missing)?);
-        return Ok(String::new());
-    }
-    let hosted = children.get(&n).ok_or_else(missing)?;
-    let bytes = match request {
-        Write { text, .. } => text.into_bytes(),
-        Key { key, .. } => key_bytes(&key, lock(&hosted.parser).screen().application_cursor()),
-        Screen { .. } => return Ok(screen(&lock(&hosted.parser))),
-        Capture { .. } => return Ok(capture(&mut lock(&hosted.parser))),
-        Resize { size, .. } => {
-            let (rows, cols) = size.dimensions();
-            attach::resize(&hosted.master, &hosted.parser, rows, cols);
-            return Ok(String::new());
-        }
-        Spawn { .. } | List | Close { .. } | Attach { .. } => unreachable!(),
-    };
-    hosted
-        .input
-        .try_send(bytes)
-        .map(|()| String::new())
-        .map_err(|error| match error {
-            std::sync::mpsc::TrySendError::Full(_) => {
-                format!("swarm pty: pane pty:{session}:{n} reads no input")
-            }
-            std::sync::mpsc::TrySendError::Disconnected(_) => {
-                format!("swarm pty: pane pty:{session}:{n} takes no input")
-            }
-        })
 }

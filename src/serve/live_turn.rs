@@ -49,9 +49,13 @@ pub(super) async fn watch_turn(
         return;
     };
     let adapter = Arc::new(adapter);
-    // pi's extension writes the streaming message to this file, so its live row needs no screen.
-    let pi_file = (provider == swarm::providers::Provider::Pi)
-        .then(|| swarm::bus::pi_live_file(&root, &session, &agent));
+    // pi's extension and AGY's ACP host (ADR 0184) write streaming `{thinking, text}` to this
+    // file, so their live row needs no screen capture.
+    let live_file = matches!(
+        provider,
+        swarm::providers::Provider::Pi | swarm::providers::Provider::Agy
+    )
+    .then(|| swarm::bus::pi_live_file(&root, &session, &agent));
     let Some(server) = app.upgrade() else {
         return;
     };
@@ -107,12 +111,15 @@ pub(super) async fn watch_turn(
             let live = match pane {
                 // A failed or slow read keeps the shown text, so the row does not blink.
                 Some(pane) => {
-                    let (adapter, provider, file) = (adapter.clone(), provider, pi_file.clone());
+                    let (adapter, provider, file) = (adapter.clone(), provider, live_file.clone());
                     let read = tokio::task::spawn_blocking(move || match file {
-                        Some(file) => {
+                        Some(file)
+                            if provider == swarm::providers::Provider::Pi
+                                || (pane.starts_with("pty:") && file.is_file()) =>
+                        {
                             Some(pi_live(&std::fs::read_to_string(file).unwrap_or_default()))
                         }
-                        None => {
+                        _ => {
                             let rows = adapter.capture_within(&[("pane", &pane)], CAPTURE)?;
                             Some(Live {
                                 text: swarm::screen::turn_text(provider, &rows),

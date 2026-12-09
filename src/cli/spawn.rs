@@ -252,6 +252,15 @@ pub(crate) fn spawn_agent(
         } else {
             None
         };
+    let active_pty_host = pty_host
+        .clone()
+        .or_else(|| env::var("SWARM_PTY_HOST").ok().filter(|v| !v.is_empty()));
+    let use_acp = acp::should_use_acp(
+        provider,
+        &adapter,
+        active_pty_host.as_deref(),
+        options.command,
+    );
     let mut vars = vec![
         ("session_id", session.as_str()),
         ("agent_id", agent_id),
@@ -261,8 +270,24 @@ pub(crate) fn spawn_agent(
     if let Some(socket) = &pty_host {
         vars.push(("pty_host", socket));
     }
+    let acp_files = if use_acp {
+        Some(acp::prepare_acp_launch(
+            options.command,
+            root,
+            &home,
+            &current_adapter,
+            &session_id,
+            agent_id,
+            active_pty_host.as_deref(),
+        )?)
+    } else {
+        None
+    };
+    if let Some(files) = &acp_files {
+        vars.push(("acp_config", files.config_arg.as_str()));
+    }
     let line = || {
-        if options.command.is_empty() {
+        if use_acp || options.command.is_empty() {
             return Ok(None);
         }
         // When run through the pane's `runs/<session>/bin/swarm` link, current_exe is that link,
@@ -323,7 +348,7 @@ pub(crate) fn spawn_agent(
         account: options.account.map(|account| account.name.as_str()),
         cli_default_model: options.cli_default_model,
     };
-    let (pane, ring) = register_spawned_pane(
+    let spawned = register_spawned_pane(
         connection,
         &adapter,
         &session_id,
@@ -333,7 +358,20 @@ pub(crate) fn spawn_agent(
         &vars,
         Some(launch),
         line,
-    )?;
+    );
+    let (pane, ring) = match spawned {
+        Ok(result) => result,
+        Err(error) => {
+            if let Some(files) = acp_files {
+                files.cleanup();
+            }
+            return Err(error);
+        }
+    };
+
+    if let Some(files) = acp_files {
+        files.finish(connection, &session_id, agent_id);
+    }
 
     if let Some(text) = ring {
         // The leading space keeps the line out of the pane shell's history when the shell ignores
@@ -351,6 +389,9 @@ pub(crate) fn spawn_agent(
     }
     Ok(())
 }
+
+#[path = "spawn/acp.rs"]
+mod acp;
 
 #[path = "spawn/run_files.rs"]
 mod run_files;

@@ -96,6 +96,7 @@ impl Bus<'_> {
             deadline: Some(deadline),
             ..adapter.clone()
         };
+        let acp = super::pty_host::acp_status(pane).is_some();
         let vars = [("pane", pane)];
         let read = || {
             adapter
@@ -107,7 +108,7 @@ impl Bus<'_> {
         ) {
             return Ok(Some(RingResult::Held));
         }
-        if proof == Proof::Wait {
+        if !acp && proof == Proof::Wait {
             match provider {
                 Some(provider) if swarm::screen::reads_composer(provider) => {
                     let _ = wait_for_input_box(provider, &read);
@@ -125,7 +126,7 @@ impl Bus<'_> {
             std::thread::sleep(RING_POLL);
             match self.settle_one(&adapter, agent, Some(pane), provider, rung_at, Proof::Wait) {
                 Ok(RingStep::Held) => {
-                    if enters < RING_ENTER_RETRIES && adapter.key.is_some() {
+                    if !acp && enters < RING_ENTER_RETRIES && adapter.key.is_some() {
                         ring_enter(&adapter, pane)?;
                         enters += 1;
                     }
@@ -155,6 +156,18 @@ impl Bus<'_> {
         rung_at: i64,
         proof: Proof,
     ) -> CliResult<RingStep> {
+        if let Some((state, _)) = pane.and_then(super::pty_host::acp_status) {
+            if swarm::store::turn_started(self.conn, self.session, agent, rung_at)? {
+                return Ok(RingStep::Read(Some(Delivery::Hook)));
+            }
+            if state.busy() {
+                return Ok(RingStep::Read(Some(Delivery::Screen)));
+            }
+            return Ok(RingStep::Read(
+                swarm::store::seen_since(self.conn, self.session, agent, rung_at)?
+                    .then_some(Delivery::Seen),
+            ));
+        }
         let (rows, screen) = if let Some(pane) = pane {
             let vars = [("pane", pane)];
             let rows = adapter.capture_within(&vars, PANE_READ_TIMEOUT);
@@ -285,6 +298,9 @@ fn waits_on_question(
         Some(AgentState::Waiting { .. })
     ) {
         return true;
+    }
+    if let Some((state, prompt)) = super::pty_host::acp_status(pane) {
+        return prompt.is_some() || matches!(state, AgentState::Waiting { .. });
     }
     if provider.is_none() {
         return false;

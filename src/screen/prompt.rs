@@ -3,13 +3,13 @@
 use super::pi_prompt::PI_PLAN_TITLE;
 
 /// A question on an agent's screen and the choices it offers, in screen order.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Prompt {
     /// The rows above the choices, up to a rule, an earlier history row, or a header row.
     pub question: String,
     pub choices: Vec<String>,
     /// Log-backed descriptions in choice order, with empty entries for choices without one.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub details: Vec<String>,
     /// Numbered choices take their number as the key; unnumbered ones take arrow keys.
     pub numbered: bool,
@@ -26,15 +26,15 @@ pub struct Prompt {
     #[serde(skip)]
     pub reply: Option<String>,
     /// The question takes typed text, not a choice: Pi's `ctx.ui.input` dialog.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub input: bool,
     /// A screen card: `question` holds the pane's rows, and each choice presses one key
     /// (src/screen/screen_prompt.rs).
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub screen: bool,
     /// A multi-select choice list (`space Toggle · enter Submit`): checkbox choices toggle with
     /// Space, and the final synthetic `"Submit"` choice presses Enter.
-    #[serde(skip)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub multi_select: bool,
 }
 

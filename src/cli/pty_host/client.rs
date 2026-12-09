@@ -1,18 +1,30 @@
 //! `swarm pty <verb>`, the client half that the tmux-swarm adapter runs for a `pty:` pane.
 
-use super::{REQUEST_TIMEOUT, Request, TerminalSize, socket_dir, socket_of};
+use super::acp::{AcpSpawnConfig, AcpWireStatus};
+use super::{REQUEST_TIMEOUT, Request, SPAWN_ACP_TIMEOUT, TerminalSize, socket_dir, socket_of};
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::os::unix::net::UnixStream;
+use std::time::Duration;
+use swarm::agent_state::AgentState;
+use swarm::screen::Prompt;
 
 /// One request to the host behind `socket`, and its `out`.
 fn request(
     socket: &std::path::Path,
     request: Request,
 ) -> Result<String, Box<dyn std::error::Error>> {
+    request_within(socket, request, REQUEST_TIMEOUT)
+}
+
+fn request_within(
+    socket: &std::path::Path,
+    request: Request,
+    timeout: Duration,
+) -> Result<String, Box<dyn std::error::Error>> {
     let stream = UnixStream::connect(socket)
         .map_err(|error| format!("swarm pty: no host at {}: {error}", socket.display()))?;
-    stream.set_read_timeout(Some(REQUEST_TIMEOUT))?;
+    stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(REQUEST_TIMEOUT))?;
     write_request(&stream, request)?;
     let mut line = String::new();
@@ -43,11 +55,81 @@ fn pane_of(pane: &str) -> Result<(&str, u64), Box<dyn std::error::Error>> {
     Ok((session, n.parse().map_err(|_| bad())?))
 }
 
+/// The structured state and open prompt of an ACP-backed `pty:` pane, or None for a PTY pane or
+/// non-`pty:` pane.
+pub(crate) fn acp_status(pane: &str) -> Option<(AgentState, Option<Prompt>)> {
+    let (session, n) = pane_of(pane).ok()?;
+    let socket = socket_of(session).ok()?;
+    let raw = request_within(&socket, Request::Status { n }, Duration::from_millis(500)).ok()?;
+    if raw.trim().is_empty() {
+        return None;
+    }
+    serde_json::from_str::<AcpWireStatus>(&raw)
+        .ok()?
+        .into_parts()
+}
+
+/// True when an already-running `swarm pty host` daemon from before ADR 0184 rejected a newer
+/// request variant (`status`, `ring`, `interrupt`, `answer`, `spawnacp`).
+fn is_legacy_host_error(error: &(dyn std::error::Error + 'static)) -> bool {
+    error.to_string().contains("unknown variant")
+}
+
+/// Whether the running `swarm pty host` at `socket` understands ADR 0184 ACP requests.
+/// A new host answers `Status { n: 0 }` with `ok` or `swarm pty: no pane ...`; an older host
+/// returns `unknown variant \`status\``, and an unreachable host fails safe to `false`.
+pub(crate) fn host_supports_acp(socket: &std::path::Path) -> bool {
+    match request_within(socket, Request::Status { n: 0 }, Duration::from_millis(500)) {
+        Ok(_) => true,
+        Err(error) => error.to_string().contains("no pane"),
+    }
+}
+
+/// Answer an ACP-backed `pty:` pane's open question or permission directly over JSON-RPC.
+/// Returns `Ok(true)` when handled by ACP, `Ok(false)` when `pane` is not an ACP pane or runs
+/// on a pre-ACP `swarm pty host` daemon.
+pub(crate) fn acp_answer(
+    pane: &str,
+    prompt_id: &str,
+    choice: Option<usize>,
+    text: Option<&str>,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    let Ok((session, n)) = pane_of(pane) else {
+        return Ok(false);
+    };
+    let socket = socket_of(session)?;
+    match request(
+        &socket,
+        Request::Answer {
+            n,
+            prompt_id: prompt_id.to_owned(),
+            choice,
+            text: text.map(str::to_owned),
+        },
+    ) {
+        Ok(out) => Ok(out == "acp"),
+        Err(error) if is_legacy_host_error(&*error) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 /// `swarm pty <verb>`: one tmux-swarm verb for a `pty:` pane. It reads the `SWARM_*` vars that
 /// the adapter runtime exports.
 pub(crate) fn client(verb: &str) -> Result<String, Box<dyn std::error::Error>> {
     let var = |name: &str| std::env::var(format!("SWARM_{name}")).unwrap_or_default();
     if verb == "spawn" {
+        let acp_config = var("ACP_CONFIG");
+        if !acp_config.is_empty() {
+            let text = std::fs::read_to_string(&acp_config)?;
+            let config: AcpSpawnConfig = serde_json::from_str(&text)?;
+            return request_within(
+                std::path::Path::new(&var("PTY_HOST")),
+                Request::SpawnAcp {
+                    config: Box::new(config),
+                },
+                SPAWN_ACP_TIMEOUT,
+            );
+        }
         let mut env: HashMap<String, String> = ["SESSION_ID", "AGENT_ID", "HOME", "ADAPTER"]
             .iter()
             .map(|name| (format!("SWARM_{name}"), var(name)))
@@ -80,15 +162,27 @@ pub(crate) fn client(verb: &str) -> Result<String, Box<dyn std::error::Error>> {
     let key = |key| send(Request::Key { n, key });
     match verb {
         "ring" => {
-            send(Request::Write {
+            let text = var("TEXT");
+            match send(Request::Ring {
                 n,
-                text: var("TEXT"),
-            })?;
+                text: text.clone(),
+            }) {
+                Ok(mode) if mode == "acp" => return Ok(String::new()),
+                Ok(_) => {}
+                Err(error) if is_legacy_host_error(&*error) => {
+                    send(Request::Write { n, text })?;
+                }
+                Err(error) => return Err(error),
+            }
             // A CLI that reads a fast Enter as part of a paste keeps it.
             std::thread::sleep(std::time::Duration::from_millis(500));
             key("Enter".into())
         }
-        "interrupt" => key("Escape".into()),
+        "interrupt" => match send(Request::Interrupt { n }) {
+            Ok(out) => Ok(out),
+            Err(error) if is_legacy_host_error(&*error) => key("Escape".into()),
+            Err(error) => Err(error),
+        },
         "key" => key(var("KEY")),
         "screen" => send(Request::Screen { n }),
         "capture" => send(Request::Capture { n }),
@@ -210,5 +304,34 @@ mod tests {
         assert_eq!(pane_of(&pane).unwrap(), (session.as_str(), 12));
         assert!(pane_of("pty:../x:1").is_err());
         assert!(pane_of("%3").is_err());
+    }
+
+    #[test]
+    fn detects_pre_acp_host_by_unknown_variant_reply() {
+        let sock = std::path::PathBuf::from(format!("/tmp/swarm-leg-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&sock);
+        let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        let server = std::thread::spawn(move || {
+            for (idx, stream) in listener.incoming().take(3).enumerate() {
+                let mut stream = stream.unwrap();
+                let mut line = String::new();
+                std::io::BufReader::new(stream.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .unwrap();
+                let reply = match idx {
+                    0 => {
+                        r#"{"ok":false,"error":"unknown variant `status`, expected one of `spawn`, `list`, `write`"}"#
+                    }
+                    1 => r#"{"ok":false,"error":"swarm pty: no pane pty:s:0"}"#,
+                    _ => r#"{"ok":true,"out":""}"#,
+                };
+                writeln!(stream, "{reply}").unwrap();
+            }
+        });
+        assert!(!host_supports_acp(&sock));
+        assert!(host_supports_acp(&sock));
+        assert!(request(&sock, Request::List).is_ok());
+        server.join().unwrap();
+        let _ = std::fs::remove_file(&sock);
     }
 }

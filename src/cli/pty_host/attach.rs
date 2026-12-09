@@ -2,7 +2,7 @@
 //! the pane's screen, then its live bytes, and sends its keys and size back.
 
 use super::pane::{COLS, ROWS};
-use super::{Children, TerminalSize, lock};
+use super::{Child, Children, TerminalSize, lock};
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -50,19 +50,40 @@ pub(super) fn attach(
     size: TerminalSize,
     children: &Children,
 ) -> Result<(), String> {
-    let (input, viewers, parser, master) = {
+    enum Target {
+        Pty(
+            SyncSender<Vec<u8>>,
+            Viewers,
+            Arc<Mutex<vt100::Parser>>,
+            std::fs::File,
+        ),
+        Acp(Arc<Mutex<super::acp::AcpState>>, Viewers),
+    }
+    let target = {
         let children = lock(children);
-        let hosted = children.get(&n).ok_or("swarm pty: no such pane")?;
-        let master = hosted
-            .master
-            .try_clone()
-            .map_err(|error| error.to_string())?;
-        (
-            hosted.input.clone(),
-            hosted.viewers.clone(),
-            hosted.parser.clone(),
-            master,
-        )
+        let child = children.get(&n).ok_or("swarm pty: no such pane")?;
+        match child {
+            Child::Acp(acp) => {
+                let (state, viewers) = acp.attach_handles();
+                Target::Acp(state, viewers)
+            }
+            Child::Pty(hosted) => {
+                let master = hosted
+                    .master
+                    .try_clone()
+                    .map_err(|error| error.to_string())?;
+                Target::Pty(
+                    hosted.input.clone(),
+                    hosted.viewers.clone(),
+                    hosted.parser.clone(),
+                    master,
+                )
+            }
+        }
+    };
+    let (input, viewers, parser, master) = match target {
+        Target::Acp(state, viewers) => return super::acp::attach_stream(stream, state, viewers),
+        Target::Pty(input, viewers, parser, master) => (input, viewers, parser, master),
     };
     // Before the viewer joins the list, so a failure leaves no viewer behind.
     let mut out = stream.try_clone().map_err(|error| error.to_string())?;

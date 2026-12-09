@@ -23,6 +23,10 @@ pub(crate) fn type_text(
     pane: &str,
     text: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    if crate::cli::pty_host::acp_status(pane).is_some() {
+        adapter.run("ring", &[("pane", pane), ("text", text)])?;
+        return Ok(());
+    }
     let provider = swarm::store::provider_of(connection, session_id, agent_id)?
         .filter(|provider| swarm::screen::reads_composer(*provider));
     let vars = [("pane", pane)];

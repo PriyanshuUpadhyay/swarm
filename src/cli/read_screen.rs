@@ -47,6 +47,11 @@ fn read_screen_inner(
     state: Option<&AgentState>,
     read_limit: bool,
 ) -> Option<ListingScreen> {
+    // ACP-backed AGY panes report structured state and prompts directly from `swarm pty host`
+    // without reading terminal rows (ADR 0184).
+    if let Some((acp_state, prompt)) = super::pty_host::acp_status(pane) {
+        return Some(((acp_state, prompt, None), None));
+    }
     let captured = std::cell::OnceCell::new();
     let rows = || captured.get_or_init(|| adapter.capture_within(&[("pane", pane)], SCREEN_READ));
     let capture = || rows().clone();
