@@ -190,3 +190,46 @@ pub fn files_holding(dir: &Path, secret: &str) -> Vec<PathBuf> {
     }
     found
 }
+
+#[allow(dead_code)] // Some test crates use no Paperclip stand-in.
+pub type Calls = std::sync::Arc<std::sync::Mutex<Vec<(String, String, serde_json::Value)>>>;
+
+/// A `local_trusted` Paperclip stand-in: `answer` gives the status and body of each request
+/// but `GET /api/health`, and each request is recorded.
+#[allow(dead_code)] // Some test crates use no Paperclip stand-in.
+pub fn fake_paperclip(
+    answer: impl Fn(&str, &str, &serde_json::Value) -> (u16, serde_json::Value) + Send + 'static,
+) -> (String, Calls) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let calls = Calls::default();
+    let recorded = calls.clone();
+
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let (start, _, body) = read_http_request(&mut std::io::BufReader::new(&stream));
+            let mut parts = start.split(' ');
+            let (method, path) = (
+                parts.next().unwrap().to_owned(),
+                parts.next().unwrap().to_owned(),
+            );
+
+            let body: serde_json::Value =
+                serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
+            let (status, reply) = if path == "/api/health" {
+                (200, serde_json::json!({"deploymentMode": "local_trusted"}))
+            } else {
+                recorded
+                    .lock()
+                    .unwrap()
+                    .push((method.clone(), path.clone(), body.clone()));
+                answer(&method, &path, &body)
+            };
+            let _ =
+                write_http_response(&mut stream, &format!("{status} X"), "", &reply.to_string());
+        }
+    });
+
+    (url, calls)
+}

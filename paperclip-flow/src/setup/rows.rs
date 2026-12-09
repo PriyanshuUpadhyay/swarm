@@ -1,19 +1,18 @@
 //! The read-back of each setup row.
 
 use super::{
-    Checks, Env, JOBS, LINEAR_SECRET, Row, SLACK_TOKEN, State, TRIGGER_BEARER,
+    Checks, Env, JOBS, Row, State, TRIGGER_BEARER,
     accounts::accounts_row,
     agent::{agent_user_row, box_row},
     client_for, clone_origin, job_target, object,
     routine::agent_kinds,
+    sources::{LINEAR, SLACK, edge_row, source_row},
     text,
-    write::saved_public_host,
 };
 use crate::{
     keychain,
     paperclip::{Client, DeploymentMode, READ_KEY, loopback_origin, path_id},
     paperclip_auth::{BOARD_KEY, BRIDGE_KEY},
-    receiver_config,
     runfile::{self, Config},
 };
 use serde_json::{Map, Value};
@@ -70,9 +69,17 @@ pub fn read(state: &Path, env: &Env, checks: &Checks, deadline: Instant) -> Vec<
     };
 
     rows.push(paperclip_row(&facts));
-    rows.push(company_row(state, &facts, paperclip, deadline));
+    let (company, workspace_cwd) = company_row(state, &facts, paperclip, deadline);
+    rows.push(company);
     let (routine, kinds) = match &receiver {
-        Ok(_) => routine_row(state, &facts, env, paperclip, deadline),
+        Ok(_) => routine_row(
+            state,
+            &facts,
+            env,
+            workspace_cwd.as_deref(),
+            paperclip,
+            deadline,
+        ),
         Err(_) => (unreadable("routine", "receiver.json"), None),
     };
     rows.push(routine);
@@ -87,9 +94,21 @@ pub fn read(state: &Path, env: &Env, checks: &Checks, deadline: Instant) -> Vec<
     rows.push(box_row(&facts.config, checks, user_ok));
     rows.push(accounts_row(env, kinds.as_deref(), deadline));
 
-    rows.push(source_row(SLACK, &facts, env, deadline));
-    rows.push(source_row(LINEAR, &facts, env, deadline));
-    rows.push(edge_row(&facts, checks));
+    rows.push(source_row(
+        SLACK,
+        &facts.receiver,
+        &facts.sources,
+        env,
+        deadline,
+    ));
+    rows.push(source_row(
+        LINEAR,
+        &facts.receiver,
+        &facts.sources,
+        env,
+        deadline,
+    ));
+    rows.push(edge_row(&facts.receiver, checks));
     rows
 }
 
@@ -136,24 +155,39 @@ fn get(client: &Client, path: &str, deadline: Instant) -> io::Result<Value> {
         .require_success()
 }
 
-fn company_row(state: &Path, facts: &Facts, paperclip: Instant, deadline: Instant) -> Row {
+pub(super) fn project_cwd(project: &Value) -> Option<&str> {
+    project["primaryWorkspace"]["cwd"]
+        .as_str()
+        .or_else(|| project["workspaces"][0]["cwd"].as_str())
+        .filter(|cwd| !cwd.is_empty())
+}
+
+fn company_row(
+    state: &Path,
+    facts: &Facts,
+    paperclip: Instant,
+    deadline: Instant,
+) -> (Row, Option<String>) {
     let row = |state, detail: String| Row::new("company", state, detail);
     let (Some(company), Some(project)) = (
         text(&facts.config, "company_id"),
         text(&facts.config, "project_id"),
     ) else {
         if !matches!(facts.mode, Some(Ok(_))) {
-            return row(State::Waiting, "Set up Paperclip first".into());
+            return (row(State::Waiting, "Set up Paperclip first".into()), None);
         }
-        return row(
-            State::NeedsAction,
-            "Flow has no Paperclip company yet".into(),
-        )
-        .act("company", "Create company");
+        return (
+            row(
+                State::NeedsAction,
+                "Flow has no Paperclip company yet".into(),
+            )
+            .act("company", "Create company"),
+            None,
+        );
     };
 
     if let Some(wait) = paperclip_wait("company", facts) {
-        return wait;
+        return (wait, None);
     }
 
     let reader = facts.reader.as_ref().expect("checked by paperclip_wait");
@@ -172,41 +206,50 @@ fn company_row(state: &Path, facts: &Facts, paperclip: Instant, deadline: Instan
     })();
 
     let Ok((company, project)) = read else {
-        return row(
-            State::Down,
-            "Paperclip did not return the company and project".into(),
+        return (
+            row(
+                State::Down,
+                "Paperclip did not return the company and project".into(),
+            ),
+            None,
         );
     };
 
-    let cwd = project["primaryWorkspace"]["cwd"]
-        .as_str()
-        .or_else(|| project["workspaces"][0]["cwd"].as_str());
-    let Some(cwd) = cwd else {
-        return row(
-            State::NeedsAction,
-            "The Flow project has no workspace folder".into(),
+    let Some(cwd) = project_cwd(&project) else {
+        return (
+            row(
+                State::NeedsAction,
+                "The Flow project has no workspace folder".into(),
+            ),
+            None,
         );
     };
     let origin = match clone_origin(Path::new(cwd), deadline) {
         Ok(origin) => origin,
-        Err(reason) => return row(State::NeedsAction, format!("{cwd}: {reason}")),
+        Err(reason) => return (row(State::NeedsAction, format!("{cwd}: {reason}")), None),
     };
 
     let name = company["name"].as_str().unwrap_or("Flow");
     let status = company["status"].as_str().unwrap_or("unknown");
     if status == "paused" && !runfile::is_stopped(state) {
-        return row(
-            State::Down,
-            format!("{name} is paused in Paperclip while Flow is not stopped"),
+        return (
+            row(
+                State::Down,
+                format!("{name} is paused in Paperclip while Flow is not stopped"),
+            ),
+            Some(cwd.to_owned()),
         );
     }
 
-    row(
-        State::Ok,
-        format!(
-            "{name} ({status}), project {}, clone {cwd}, origin {origin}",
-            project["name"].as_str().unwrap_or("Flow")
+    (
+        row(
+            State::Ok,
+            format!(
+                "{name} ({status}), project {}, clone {cwd}, origin {origin}",
+                project["name"].as_str().unwrap_or("Flow")
+            ),
         ),
+        Some(cwd.to_owned()),
     )
 }
 
@@ -216,10 +259,11 @@ fn routine_row(
     state: &Path,
     facts: &Facts,
     env: &Env,
+    workspace_cwd: Option<&str>,
     paperclip: Instant,
     deadline: Instant,
 ) -> (Row, Option<Vec<String>>) {
-    let kinds = match routine_agent(state, facts, env, paperclip) {
+    let kinds = match routine_agent(state, facts, env, workspace_cwd, paperclip) {
         Ok(kinds) => kinds,
         Err(row) => return (row, None),
     };
@@ -246,6 +290,7 @@ fn routine_agent(
     state: &Path,
     facts: &Facts,
     env: &Env,
+    workspace_cwd: Option<&str>,
     paperclip: Instant,
 ) -> Result<Vec<String>, Row> {
     let row = |state, detail: &str| Row::new("routine", state, detail);
@@ -319,6 +364,11 @@ fn routine_agent(
         args.len() > 2 && args[0] == crate::cli::STATE_DIR && args[1] == state_arg.as_ref()
     }) {
         return Err(wrong("agent --state-dir"));
+    }
+    if let Some(expected_cwd) = workspace_cwd
+        && config["cwd"].as_str() != Some(expected_cwd)
+    {
+        return Err(wrong("agent working folder"));
     }
 
     Ok(agent_kinds(args.into_iter().flatten()))
@@ -464,122 +514,5 @@ fn keys_row(facts: &Facts, env: &Env, deadline: Instant) -> Row {
             "No board or read key; Make keys needs the bridge key of local_trusted mode",
         )
         .act("keys", "Make keys"),
-    }
-}
-
-/// A source of flow-receiver: its row and step name, its Keychain item and its button.
-struct Source {
-    name: &'static str,
-    secret: &'static str,
-    label: &'static str,
-}
-
-const SLACK: Source = Source {
-    name: "slack",
-    secret: SLACK_TOKEN,
-    label: "Set up Slack",
-};
-const LINEAR: Source = Source {
-    name: "linear",
-    secret: LINEAR_SECRET,
-    label: "Set up Linear",
-};
-
-fn source_row(source: Source, facts: &Facts, env: &Env, deadline: Instant) -> Row {
-    let Source {
-        name,
-        secret,
-        label,
-    } = source;
-    let row = |state, detail: &str| Row::new(name, state, detail).act(name, label);
-    if receiver_config::source(&facts.receiver, name).is_none() {
-        return row(State::NeedsAction, "Not set up");
-    }
-
-    match keychain::exists(secret, env.keychain.as_deref(), deadline) {
-        Ok(true) => (),
-        Ok(false) => {
-            return row(
-                State::NeedsAction,
-                "Saved, but its secret is not in Keychain",
-            );
-        }
-        Err(_) => return row(State::Unavailable, "Keychain could not be read"),
-    }
-
-    let source = facts.sources.get(name).cloned().unwrap_or_default();
-    let error = source["last_error"].as_str().unwrap_or("no error text");
-    let mut row = match source["state"].as_str() {
-        Some("listening") if name == "linear" && !source["last_event_unix_secs"].is_u64() => row(
-            State::Waiting,
-            "Listening; waiting for the first verified event from Linear",
-        ),
-        Some("listening") => row(State::Ok, "Listening"),
-        Some("token_refused") => row(
-            State::Down,
-            &format!("The source refused the token: {error}"),
-        ),
-        Some("down") => row(State::Down, &format!("Down: {error}")),
-        _ => row(State::Waiting, "Saved; the receiver is not listening yet"),
-    };
-
-    row.since_unix_secs = source["since_unix_secs"].as_u64();
-    row
-}
-
-fn edge_row(facts: &Facts, checks: &Checks) -> Row {
-    let row = |state, detail: String| Row::new("edge", state, detail);
-    if saved_public_host(&facts.receiver).is_none() {
-        return row(State::Waiting, "Save the Linear public host first".into());
-    }
-
-    match checks.edge() {
-        None => row(
-            State::NeedsAction,
-            "Not checked since swarm serve started".into(),
-        )
-        .act("edge", "Check edge"),
-        Some(check) if check.ok => row(State::Ok, check.lines.join("; ")).act("edge", "Check edge"),
-        Some(check) if check.no_answer => {
-            row(State::Down, check.lines.join("; ")).act("tunnel", "Start tunnel")
-        }
-        Some(check) => row(State::Down, check.lines.join("; ")).act("edge", "Check edge"),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    use serde_json::json;
-    use std::time::Duration;
-
-    #[test]
-    fn a_null_source_is_not_set_up() {
-        let Value::Object(receiver) = json!({"slack": null, "linear": null}) else {
-            unreachable!()
-        };
-        let facts = Facts {
-            config: Map::new(),
-            receiver,
-            sources: Map::new(),
-            url: None,
-            mode: None,
-            reader: None,
-        };
-
-        let env = Env {
-            keychain: Some("/nonexistent/test.keychain-db".into()),
-            ..Env::for_state(Path::new("/nonexistent/flow"))
-        };
-        let deadline = Instant::now() + Duration::from_secs(5);
-
-        for source in [SLACK, LINEAR] {
-            let row = source_row(source, &facts, &env, deadline);
-            assert_eq!(
-                (row.state, row.detail.as_str()),
-                (State::NeedsAction, "Not set up")
-            );
-        }
     }
 }

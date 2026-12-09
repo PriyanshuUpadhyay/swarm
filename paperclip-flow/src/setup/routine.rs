@@ -4,7 +4,9 @@
 use super::{
     AGENT_NAME, Env, ROUTINE_TITLE, SetupError, TIME_LIMIT_SECS, TRIGGER_BEARER,
     actions::{Board, board, id_of, map, named, store_secret},
-    object, restart_receiver, text,
+    object, restart_receiver,
+    rows::project_cwd,
+    text,
     write::write_receiver,
 };
 use crate::{cli, keychain, paperclip::path_id, push_answer::OWNER_PUSH_LIMIT};
@@ -22,7 +24,19 @@ pub(super) fn routine(state: &Path, env: &Env, deadline: Instant) -> Result<Stri
     let (company, project) = (path_id(company)?.to_owned(), path_id(project)?.to_owned());
     let board = board(state, env, deadline)?;
 
-    let agent = agent(&board, &company, state, env)?;
+    let project_info = board.call(
+        "GET",
+        &format!("/api/projects/{project}"),
+        None,
+        "Reading the project",
+    )?;
+    let Some(cwd) = project_cwd(&project_info) else {
+        return Err(SetupError::Invalid(
+            "the Flow project has no workspace folder".into(),
+        ));
+    };
+
+    let agent = agent(&board, &company, cwd, state, env)?;
     let routine = flow_routine(&board, &company, &project, &agent)?;
     let (public, secret) = trigger(&board, &routine, state, env)?;
 
@@ -39,11 +53,20 @@ pub(super) fn routine(state: &Path, env: &Env, deadline: Instant) -> Result<Stri
 }
 
 /// The Flow agent: it runs flow-wrap, which runs `/usr/bin/true` until Phase 1 gives it work.
-fn agent(board: &Board, company: &str, state: &Path, env: &Env) -> Result<String, SetupError> {
+fn agent(
+    board: &Board,
+    company: &str,
+    cwd: &str,
+    state: &Path,
+    env: &Env,
+) -> Result<String, SetupError> {
     let adapter = json!({
         "command": env.flow_bin.join("flow-wrap"),
         "args": [cli::STATE_DIR, state, cli::TIME_LIMIT_SECS, TIME_LIMIT_SECS.to_string(),
             cli::COMMAND_START, "/usr/bin/true"],
+        // Paperclip's process adapter uses adapterConfig.cwd (not the project workspace) and
+        // otherwise falls back to the server's own working directory.
+        "cwd": cwd,
         // The time limit, the owner's push and a minute of margin.
         "timeoutSec": TIME_LIMIT_SECS + OWNER_PUSH_LIMIT.as_secs() + 60, "graceSec": 30,
     });
