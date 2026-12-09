@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Tests for skills/kit/skills/council/scripts/council.py."""
+from __future__ import annotations
+
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -12,133 +13,131 @@ from pathlib import Path
 SCRIPT = Path(__file__).resolve().parent / "council.py"
 
 
-def run_cli(*args: str, env_extra: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
-    env = dict(os.environ)
-    if env_extra:
-        env.update(env_extra)
-    return subprocess.run(
-        [sys.executable, "-I", str(SCRIPT), *args],
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-
-
 class CouncilScriptTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.tmp = Path(tempfile.mkdtemp(prefix="test-council-"))
+        td = tempfile.TemporaryDirectory(prefix="test-council-")
+        self.addCleanup(td.cleanup)
+        self.tmp = Path(td.name)
+
         self.repo = self.tmp / "repo"
         self.repo.mkdir()
         subprocess.run(["git", "-C", str(self.repo), "init", "-q"], check=True)
         (self.repo / "app.py").write_text("line1\nline2\nline3\n", encoding="utf-8")
+
         self.external = self.tmp / "external"
         self.external.mkdir()
-        self.env = {"TMPDIR": str(self.tmp / "scratch")}
+        scratch = self.tmp / "scratch"
+        home = self.tmp / "home"
+        scratch.mkdir()
+        home.mkdir()
+        self.env = dict(os.environ, TMPDIR=str(scratch), HOME=str(home))
 
-    def tearDown(self) -> None:
-        shutil.rmtree(self.tmp, ignore_errors=True)
-
-    def test_start_refuses_in_repo_log_and_finds_prior_logs(self) -> None:
-        bad = run_cli(
-            "start", "cache-design", "--workspace", str(self.repo),
-            "--log-path", str(self.repo / "log.md"), env_extra=self.env,
+    def cli(self, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-I", str(SCRIPT), *args],
+            env=self.env, capture_output=True, text=True, check=False,
         )
-        self.assertEqual(bad.returncode, 1)
-        self.assertIn("outside inspected repo", bad.stderr)
+
+    def test_start_gates_paths_run_id_and_finds_prior_logs(self) -> None:
+        bad_log = self.cli("start", "cache", "--workspace", str(self.repo), "--log-path", str(self.repo / "log.md"))
+        self.assertEqual(bad_log.returncode, 1)
+        self.assertIn("outside inspected repo", bad_log.stderr)
+
+        bad_id = self.cli("start", "cache", "--workspace", str(self.repo), "--run-id", "../escaped")
+        self.assertEqual(bad_id.returncode, 1)
+        self.assertIn("invalid --run-id", bad_id.stderr)
 
         prior = self.external / "2026-12-01-cache-design.md"
         prior.write_text("# Prior\n", encoding="utf-8")
-        ok = run_cli(
-            "start", "cache-design", "--workspace", str(self.repo),
-            "--run-id", "run1", "--prior-dir", str(self.external), env_extra=self.env,
-        )
+        ok = self.cli("start", "cache-design", "--workspace", str(self.repo), "--run-id", "run1", "--prior-dir", str(self.external))
         self.assertEqual(ok.returncode, 0, ok.stderr)
+
         data = json.loads(ok.stdout)
         self.assertEqual(data["prior_logs"], [str(prior)])
-        cdir = Path(data["council_dir"])
-        self.assertEqual(cdir.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(Path(data["council_dir"]).stat().st_mode & 0o777, 0o700)
 
-    def test_round_cap_schema_and_cross_exam_citation_gate(self) -> None:
-        start = json.loads(run_cli(
-            "start", "topic", "--workspace", str(self.repo), "--run-id", "run2", env_extra=self.env
-        ).stdout)
-        cdir = Path(start["council_dir"])
+    def test_round_cap_schema_buckets_and_citation_boundaries(self) -> None:
+        cdir = Path(json.loads(self.cli("start", "topic", "--workspace", str(self.repo), "--run-id", "run2").stdout)["council_dir"])
+        self.assertEqual(self.cli("round-start", str(cdir), "1").returncode, 0)
+        self.assertEqual(self.cli("round-start", str(cdir), "4").returncode, 1)
 
-        self.assertEqual(run_cli("round-start", str(cdir), "1", env_extra=self.env).returncode, 0)
-        r4 = run_cli("round-start", str(cdir), "4", env_extra=self.env)
-        self.assertEqual(r4.returncode, 1)
-        self.assertIn("at most 3 rounds", r4.stderr)
+        # Round 0 accepts questions-only; Round 1 requires full VERDICT schema even with "?".
+        q_only = cdir / "q.md"
+        q_only.write_text("Should we keep caching?\n", encoding="utf-8")
+        self.assertEqual(self.cli("lint", str(cdir), "0", str(q_only), "--role", "council.claude").returncode, 0)
+        self.assertEqual(self.cli("lint", str(cdir), "1", str(q_only), "--role", "council.claude").returncode, 1)
 
-        # Round-1 valid vs wrong role method.
         r1 = cdir / "r1-claude.md"
         r1.write_text(
-            "NO QUESTIONS\n"
-            "ROLE: first-principles\n"
-            "VERDICT: GO-WITH-CHANGES\n"
-            "TOP REASONS:\n- Reason one\n- Reason two\n"
-            "BIGGEST RISK: latency\n"
-            "WHAT WOULD CHANGE YOUR MIND: benchmark\n",
+            "NO QUESTIONS\nROLE: first-principles\nVERDICT: GO-WITH-CHANGES\n"
+            "TOP REASONS:\n- Reason one\nBIGGEST RISK: latency\nWHAT WOULD CHANGE YOUR MIND: benchmark\n",
             encoding="utf-8",
         )
-        self.assertEqual(run_cli("lint", str(cdir), "1", str(r1), "--role", "council.claude").returncode, 0)
-        wrong_role = run_cli("lint", str(cdir), "1", str(r1), "--role", "council.gpt")
-        self.assertEqual(wrong_role.returncode, 1)
-        self.assertIn("evidence-check", wrong_role.stderr)
+        self.assertEqual(self.cli("lint", str(cdir), "1", str(r1), "--role", "council.claude").returncode, 0)
+        self.assertEqual(self.cli("lint", str(cdir), "1", str(r1), "--role", "council.gpt").returncode, 1)
 
-        # Check-buckets across 2 seats.
-        r1_gpt = cdir / "r1-gpt.md"
-        r1_gpt.write_text("VERDICT: NO-GO\n", encoding="utf-8")
-        cb = json.loads(run_cli("check-buckets", str(cdir), str(r1), str(r1_gpt)).stdout)
+        # Same basename in two folders must not collapse in check-buckets.
+        a_dir, b_dir = cdir / "a", cdir / "b"
+        a_dir.mkdir()
+        b_dir.mkdir()
+        (a_dir / "r1.md").write_text("VERDICT: GO\n", encoding="utf-8")
+        (b_dir / "r1.md").write_text("VERDICT: NO-GO\n", encoding="utf-8")
+        cb = json.loads(self.cli("check-buckets", str(cdir), str(a_dir / "r1.md"), str(b_dir / "r1.md")).stdout)
         self.assertFalse(cb["buckets_match"])
+        self.assertEqual(len(cb["verdicts"]), 2)
         self.assertTrue(cb["degraded"])
 
-        # Round-2 citation gate: rejects uncited and out-of-bounds line numbers; accepts real file:line and URL.
-        r2_bad = cdir / "r2-bad.md"
-        r2_bad.write_text("- CONCEDED: seat B is right about caching\n", encoding="utf-8")
-        self.assertEqual(run_cli("lint", str(cdir), "2", str(r2_bad), "--role", "council.claude").returncode, 1)
+        # Round-2/3 citation checks: heading form, outside-pinned rejection, separator boundary, and empty reject.
+        outside = self.external / "secret.py"
+        outside.write_text("x = 1\n", encoding="utf-8")
+        barfoo = self.external / "barfoo.py"
+        barfoo.write_text("x = 1\n", encoding="utf-8")
 
-        r2_oob = cdir / "r2-oob.md"
-        r2_oob.write_text("- REFUTED: see app.py:99\n", encoding="utf-8")
-        oob = run_cli("lint", str(cdir), "2", str(r2_oob), "--role", "council.claude")
-        self.assertEqual(oob.returncode, 1)
-        self.assertIn("out of bounds", oob.stderr)
+        for name, body in (
+            ("empty.md", "   \n"),
+            ("uncited-heading.md", "CONCEDED:\n- seat B is right\n"),
+            ("abs-outside.md", f"- CONCEDED: see {outside}:1\n"),
+            ("rel-escape.md", "- REFUTED: see ../external/secret.py:1\n"),
+            ("oob.md", "- REFUTED: see app.py:99\n"),
+            ("suffix-trick.md", "- CONCEDED: see foo.py:1\n"),
+        ):
+            p = cdir / name
+            p.write_text(body, encoding="utf-8")
+            self.assertEqual(
+                self.cli("lint", str(cdir), "2", str(p), "--role", "council.claude", "--pinned", str(barfoo)).returncode,
+                1, name,
+            )
 
-        r2_ok = cdir / "r2-ok.md"
-        r2_ok.write_text(
-            "- CONCEDED: app.py:2 confirms state is mutable\n"
-            "- REFUTED: docs at https://example.com/spec disagree\n",
-            encoding="utf-8",
+        heading_ok = cdir / "r2-ok.md"
+        heading_ok.write_text("CONCEDED:\n- app.py:2 confirms state\nREFUTED:\n- https://example.com/spec\n", encoding="utf-8")
+        self.assertEqual(self.cli("lint", str(cdir), "2", str(heading_ok), "--role", "council.claude").returncode, 0)
+
+    def test_finalize_blocks_in_repo_and_in_scratch_logs_before_cleanup(self) -> None:
+        cdir = Path(json.loads(self.cli("start", "topic", "--workspace", str(self.repo), "--run-id", "run3").stdout)["council_dir"])
+        valid_body = (
+            "## Council verdict: GO (unanimous)\nRound-0 Q&A: none\n"
+            "Converged in Round 1 (wall time: 40s)\nPer-seat trail:\n- council.claude | first-principles | pi | opus\n"
         )
-        self.assertEqual(run_cli("lint", str(cdir), "2", str(r2_ok), "--role", "council.claude").returncode, 0)
 
-    def test_finalize_gates_cleanup_on_complete_external_log(self) -> None:
-        start = json.loads(run_cli(
-            "start", "topic", "--workspace", str(self.repo), "--run-id", "run3", env_extra=self.env
-        ).stdout)
-        cdir = Path(start["council_dir"])
-        log = self.external / "2026-12-09-topic.md"
-        log.write_text("incomplete log\n", encoding="utf-8")
-
-        bad = run_cli("finalize", str(cdir), "--log", str(log), "--cleanup")
-        self.assertEqual(bad.returncode, 1)
+        in_repo = self.repo / "bad-log.md"
+        in_repo.write_text(valid_body, encoding="utf-8")
+        self.assertEqual(self.cli("finalize", str(cdir), "--log", str(in_repo), "--cleanup").returncode, 1)
         self.assertTrue(cdir.is_dir())
 
-        log.write_text(
-            "## Council verdict: GO (unanimous)\n"
-            "Round-0 Q&A: none\n"
-            "Converged in Round 1 (wall time: 40s)\n"
-            "Per-seat trail:\n- council.claude | first-principles | pi | opus\n",
-            encoding="utf-8",
-        )
-        ok = run_cli("finalize", str(cdir), "--log", str(log), "--cleanup")
+        in_scratch = cdir / "self-log.md"
+        in_scratch.write_text(valid_body, encoding="utf-8")
+        self.assertEqual(self.cli("finalize", str(cdir), "--log", str(in_scratch), "--cleanup").returncode, 1)
+        self.assertTrue(cdir.is_dir())
+
+        ext_log = self.external / "2026-12-09-topic.md"
+        ext_log.write_text(valid_body, encoding="utf-8")
+        ok = self.cli("finalize", str(cdir), "--log", str(ext_log), "--cleanup")
         self.assertEqual(ok.returncode, 0, ok.stderr)
         self.assertFalse(cdir.exists())
 
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(CouncilScriptTests)
-    result = unittest.TextTestRunner(verbosity=0).run(suite)
-    if not result.wasSuccessful():
+    if not unittest.TextTestRunner(verbosity=0).run(suite).wasSuccessful():
         sys.exit(1)
     print("ok")

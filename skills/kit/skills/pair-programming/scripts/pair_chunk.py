@@ -4,99 +4,102 @@
 The agent owns Align, behavior planning, and chunk authoring; this script owns
 base checks, swarm-guard-compatible task-file scaffolding, normalized single- or
 multi-file chunk diffs without scratch-path leaks, git apply + chunk logging, and
-<=60-char behavior commit linting.
+under-60-char behavior commit linting.
 """
+from __future__ import annotations
+
 import argparse
 import datetime as dt
-import difflib
 import json
 import re
 import subprocess
-import sys
 from pathlib import Path
 
+MAX_SUBJECT_LEN = 59
+MAX_BODY_SENTENCES = 2
+CHUNK_LINE_BUDGET = 120
+COMMIT_CAP = 50
+FETCH_TIMEOUT_S = 30
+SLUG_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+CHUNK_LOG_COLUMNS = ("Chunk", "Intent", "Target", "Outcome")
+ACTIVE_STATUS_LINE = "Status: active"
 
-def fail(message: str) -> None:
-    print(f"pair_chunk: {message}", file=sys.stderr)
-    raise SystemExit(1)
+
+def err(message: str) -> SystemExit:
+    return SystemExit(f"pair_chunk: {message}")
 
 
-def git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["git", "-C", str(repo), *args],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+def run_git(repo: Path, *args: str, timeout: int | None = None) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(
+            ["git", "-C", str(repo), *args],
+            capture_output=True, text=True, check=False, timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        raise err(f"git {args[0]} timed out after {timeout}s")
 
 
 def repo_root(raw: str | None) -> Path:
     base = Path(raw).resolve() if raw else Path.cwd().resolve()
-    top = git(base, "rev-parse", "--show-toplevel")
+    top = run_git(base, "rev-parse", "--show-toplevel")
     if top.returncode != 0:
-        fail(f"not inside a git repository: {base}")
+        raise err(f"not inside a git repository: {base}")
     return Path(top.stdout.strip()).resolve()
-
-
-def ensure_tmp_excluded(repo: Path) -> None:
-    common = git(repo, "rev-parse", "--git-common-dir")
-    if common.returncode != 0:
-        return
-    common_dir = Path(common.stdout.strip())
-    if not common_dir.is_absolute():
-        common_dir = (repo / common_dir).resolve()
-    exclude = common_dir / "info" / "exclude"
-    exclude.parent.mkdir(parents=True, exist_ok=True)
-    lines = exclude.read_text(encoding="utf-8").splitlines() if exclude.exists() else []
-    if "/tmp/" not in [line.strip() for line in lines]:
-        with exclude.open("a", encoding="utf-8") as fh:
-            if lines and lines[-1] != "":
-                fh.write("\n")
-            fh.write("/tmp/\n")
 
 
 def resolve_upstream(repo: Path, explicit: str | None) -> str:
     if explicit:
+        if explicit.startswith("-"):
+            raise err(f"upstream ref must not start with '-': {explicit}")
         return explicit
-    tracked = git(repo, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
+
+    tracked = run_git(repo, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
     if tracked.returncode == 0 and tracked.stdout.strip():
         return tracked.stdout.strip()
-    origin_head = git(repo, "symbolic-ref", "refs/remotes/origin/HEAD")
+
+    origin_head = run_git(repo, "symbolic-ref", "refs/remotes/origin/HEAD")
     if origin_head.returncode == 0:
         ref = origin_head.stdout.strip()
         if ref.startswith("refs/remotes/"):
             return ref[len("refs/remotes/"):]
+
     for candidate in ("origin/main", "origin/master"):
-        if git(repo, "rev-parse", "--verify", candidate).returncode == 0:
+        if run_git(repo, "rev-parse", "--verify", "--end-of-options", candidate).returncode == 0:
             return candidate
-    fail("could not determine upstream ref; pass --upstream <ref>")
+    raise err("could not determine upstream ref; pass --upstream <ref>")
 
 
 def cmd_base(args: argparse.Namespace) -> None:
     repo = repo_root(args.repo)
     upstream = resolve_upstream(repo, args.upstream)
     fetch_warning = None
+
     if not args.no_fetch:
         remote = upstream.split("/", 1)[0] if "/" in upstream else "origin"
-        fetched = git(repo, "fetch", remote)
+        fetched = run_git(repo, "fetch", "--", remote, timeout=FETCH_TIMEOUT_S)
         if fetched.returncode != 0:
             fetch_warning = fetched.stderr.strip() or f"git fetch {remote} failed"
 
-    short_hash = git(repo, "rev-parse", "--short", upstream)
+    short_hash = run_git(repo, "rev-parse", "--short", "--verify", "--end-of-options", upstream)
     if short_hash.returncode != 0:
-        fail(f"cannot resolve upstream ref '{upstream}'")
-    count_proc = git(repo, "rev-list", "--count", f"HEAD..{upstream}")
-    behind = int(count_proc.stdout.strip() or "0")
-    log_lines = []
+        raise err(f"cannot resolve upstream ref '{upstream}'")
+
+    count_proc = run_git(repo, "rev-list", "--count", f"HEAD..{upstream}")
+    if count_proc.returncode != 0:
+        raise err(f"git rev-list failed for HEAD..{upstream}: {count_proc.stderr.strip()}")
+    behind = int(count_proc.stdout.strip())
+
+    log_lines: list[str] = []
     stat = ""
     if behind > 0:
-        log_lines = git(repo, "log", "--oneline", f"HEAD..{upstream}").stdout.splitlines()
-        stat = git(repo, "diff", "--stat", f"HEAD...{upstream}").stdout.strip()
+        log_lines = run_git(repo, "log", f"-n{COMMIT_CAP}", "--oneline", f"HEAD..{upstream}").stdout.splitlines()
+        stat = run_git(repo, "diff", "--stat", f"HEAD...{upstream}").stdout.strip()
 
     print(json.dumps({
         "upstream": upstream,
         "hash": short_hash.stdout.strip(),
         "behind": behind,
+        "commits_truncated": behind > COMMIT_CAP,
         "fetch_warning": fetch_warning,
         "commits": log_lines,
         "stat": stat,
@@ -105,7 +108,8 @@ def cmd_base(args: argparse.Namespace) -> None:
 
 def read_task_repo(task_file: Path) -> Path:
     if not task_file.is_file():
-        fail(f"task file not found: {task_file}")
+        raise err(f"task file not found: {task_file}")
+
     for line in task_file.read_text(encoding="utf-8").splitlines():
         if line.startswith("Repository:"):
             return Path(line.split(":", 1)[1].strip()).resolve()
@@ -114,36 +118,51 @@ def read_task_repo(task_file: Path) -> Path:
 
 def task_is_active(task_file: Path) -> bool:
     return any(
-        line.strip() == "Status: active"
+        line.strip() == ACTIVE_STATUS_LINE
         for line in task_file.read_text(encoding="utf-8").splitlines()
     )
 
 
+def format_table_row(values: tuple[str, ...]) -> str:
+    return "| " + " | ".join(v.replace("|", "/").strip() for v in values) + " |\n"
+
+
 def cmd_init(args: argparse.Namespace) -> None:
+    if args.slug in (".", "..") or not SLUG_RE.fullmatch(args.slug):
+        raise err(f"invalid slug (use letters, digits, ., _, - only): {args.slug}")
+
     repo = repo_root(args.repo)
-    ensure_tmp_excluded(repo)
+    common = run_git(repo, "rev-parse", "--git-common-dir")
+    if common.returncode == 0:
+        cdir = Path(common.stdout.strip())
+        exclude = (cdir if cdir.is_absolute() else (repo / cdir).resolve()) / "info" / "exclude"
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        raw = exclude.read_text(encoding="utf-8", errors="replace") if exclude.exists() else ""
+        if "/tmp/" not in [ln.strip() for ln in raw.splitlines()]:
+            with exclude.open("a", encoding="utf-8") as fh:
+                fh.write(("\n" if raw and not raw.endswith("\n") else "") + "/tmp/\n")
+
     pair_dir = repo / "tmp" / "pair"
     pair_dir.mkdir(parents=True, exist_ok=True)
     for existing in sorted(pair_dir.glob("*.md")):
         if task_is_active(existing):
-            fail(f"another pair task is already Status: active: {existing}")
+            raise err(f"another pair task is already {ACTIVE_STATUS_LINE}: {existing}")
+
     date_str = args.date or dt.date.today().isoformat()
     task_file = pair_dir / f"{date_str}-{args.slug}.md"
     if task_file.exists():
-        fail(f"task file already exists: {task_file}")
-    base_line = args.base or "pending"
+        raise err(f"task file already exists: {task_file}")
+
+    header_row = format_table_row(CHUNK_LOG_COLUMNS)
+    sep_row = "|" + "---|" * len(CHUNK_LOG_COLUMNS) + "\n"
     content = (
         f"# Pair: {args.slug}\n\n"
         f"Repository: {repo}\n"
-        f"Status: active\n"
-        f"Base: {base_line}\n"
+        f"{ACTIVE_STATUS_LINE}\n"
+        f"Base: {args.base or 'pending'}\n"
         f"Baseline: pending\n\n"
-        f"## Playback\n\n"
-        f"## Align\n\n"
-        f"## Behaviors\n\n"
-        f"## Chunk log\n\n"
-        f"| Chunk | Intent | Target | Outcome |\n"
-        f"|---|---|---|---|\n"
+        f"## Playback\n\n## Align\n\n## Behaviors\n\n## Chunk log\n\n"
+        f"{header_row}{sep_row}"
     )
     task_file.write_text(content, encoding="utf-8")
     print(json.dumps({"task_file": str(task_file), "repository": str(repo)}))
@@ -152,65 +171,78 @@ def cmd_init(args: argparse.Namespace) -> None:
 def build_file_diff(repo: Path, scratch_root: Path, rel_str: str) -> tuple[str, int, int]:
     rel = Path(rel_str)
     if rel.is_absolute() or ".." in rel.parts:
-        fail(f"file path must be repo-relative: {rel_str}")
+        raise err(f"file path must be repo-relative: {rel_str}")
+
     proposed = scratch_root / rel
     if not proposed.is_file():
-        fail(f"proposed scratch copy missing: {proposed}")
+        raise err(f"proposed scratch copy missing: {proposed}")
+
     target = repo / rel
-    new_lines = proposed.read_text(encoding="utf-8").splitlines(keepends=True)
-    if target.is_file():
-        old_lines = target.read_text(encoding="utf-8").splitlines(keepends=True)
-        from_hdr = f"a/{rel.as_posix()}"
-    else:
-        old_lines = []
-        from_hdr = "/dev/null"
-    to_hdr = f"b/{rel.as_posix()}"
-    # Ensure newline termination so git apply handles EOF cleanly.
-    if old_lines and not old_lines[-1].endswith("\n"):
-        old_lines[-1] += "\n"
-    if new_lines and not new_lines[-1].endswith("\n"):
-        new_lines[-1] += "\n"
-    diff_lines = list(difflib.unified_diff(old_lines, new_lines, fromfile=from_hdr, tofile=to_hdr, n=3))
-    if not diff_lines:
+    old_arg = str(target) if target.is_file() else "/dev/null"
+    proc = run_git(repo, "diff", "--no-index", "--no-ext-diff", "--no-color", "--", old_arg, str(proposed))
+    if proc.returncode == 0:
         return "", 0, 0
-    header = f"diff --git a/{rel.as_posix()} b/{rel.as_posix()}\n"
-    if from_hdr == "/dev/null":
-        header += "new file mode 100644\n"
-    added = sum(1 for ln in diff_lines if ln.startswith("+") and not ln.startswith("+++"))
-    removed = sum(1 for ln in diff_lines if ln.startswith("-") and not ln.startswith("---"))
-    return header + "".join(diff_lines), added, removed
+    if proc.returncode != 1:
+        raise err(f"git diff --no-index failed: {proc.stderr.strip()}")
+
+    rel_posix = rel.as_posix()
+    out_lines: list[str] = []
+    added = 0
+    removed = 0
+
+    for line in proc.stdout.splitlines(keepends=True):
+        if line.startswith("diff --git "):
+            out_lines.append(f"diff --git a/{rel_posix} b/{rel_posix}\n")
+        elif line.startswith("--- "):
+            out_lines.append("--- /dev/null\n" if old_arg == "/dev/null" else f"--- a/{rel_posix}\n")
+        elif line.startswith("+++ "):
+            out_lines.append(f"+++ b/{rel_posix}\n")
+        else:
+            out_lines.append(line)
+            if line.startswith("+"):
+                added += 1
+            elif line.startswith("-"):
+                removed += 1
+
+    return "".join(out_lines), added, removed
 
 
 def cmd_diff(args: argparse.Namespace) -> None:
     task_file = Path(args.task_file).resolve()
     repo = read_task_repo(task_file)
     if not task_is_active(task_file):
-        fail(f"task is not Status: active: {task_file}")
+        raise err(f"task is not {ACTIVE_STATUS_LINE}: {task_file}")
+
     scratch = Path(args.scratch).resolve()
-    parts = []
+    parts: list[str] = []
+    changed_files: list[str] = []
     total_added = 0
     total_removed = 0
-    changed_files = []
+
     for rel in args.file:
         chunk_text, added, removed = build_file_diff(repo, scratch, rel)
         if chunk_text:
             parts.append(chunk_text)
+            changed_files.append(rel)
             total_added += added
             total_removed += removed
-            changed_files.append(rel)
+
     if not parts:
-        fail("empty diff: proposed files match the working tree")
+        raise err("empty diff: proposed files match the working tree")
+
     diff_path = scratch / f"chunk-{args.chunk_n}.diff"
     diff_path.write_text("".join(parts), encoding="utf-8")
-    check = git(repo, "apply", "--check", str(diff_path))
+
+    check = run_git(repo, "apply", "--check", str(diff_path))
     if check.returncode != 0:
-        fail(f"git apply --check failed: {check.stderr.strip()}")
+        raise err(f"git apply --check failed: {check.stderr.strip()}")
+
     print(json.dumps({
         "diff_path": str(diff_path),
         "files": changed_files,
         "added": total_added,
         "removed": total_removed,
-        "over_budget": (total_added + total_removed) > 120,
+        "over_budget": (total_added + total_removed) > CHUNK_LINE_BUDGET,
         "show_command": f"cat {diff_path}",
     }))
 
@@ -219,50 +251,54 @@ def cmd_apply(args: argparse.Namespace) -> None:
     task_file = Path(args.task_file).resolve()
     repo = read_task_repo(task_file)
     if not task_is_active(task_file):
-        fail(f"task is not Status: active: {task_file}")
+        raise err(f"task is not {ACTIVE_STATUS_LINE}: {task_file}")
+
     diff_path = Path(args.diff).resolve()
     if not diff_path.is_file():
-        fail(f"diff file not found: {diff_path}")
-    applied = git(repo, "apply", str(diff_path))
+        raise err(f"diff file not found: {diff_path}")
+
+    applied = run_git(repo, "apply", str(diff_path))
     if applied.returncode != 0:
-        fail(f"git apply failed: {applied.stderr.strip()}")
-    intent = args.intent.replace("|", "/").strip()
-    target = args.target.replace("|", "/").strip()
-    row = f"| chunk-{args.chunk_n} | {intent} | {target} | approved |\n"
+        raise err(f"git apply failed: {applied.stderr.strip()}")
+
+    row = format_table_row((f"chunk-{args.chunk_n}", args.intent, args.target, "approved"))
     with task_file.open("a", encoding="utf-8") as fh:
         fh.write(row)
     print(json.dumps({"applied": f"chunk-{args.chunk_n}", "diff": str(diff_path)}))
 
 
 def count_sentences(text: str) -> int:
-    parts = [p.strip() for p in re.split(r"[.!?]+(?:\s+|$)", text.strip()) if p.strip()]
-    return len(parts)
+    return len([p.strip() for p in re.split(r"[.!?]+(?:\s+|$)", text.strip()) if p.strip()])
 
 
 def cmd_commit(args: argparse.Namespace) -> None:
     task_file = Path(args.task_file).resolve()
     repo = read_task_repo(task_file)
     subject = args.subject.strip()
-    if not subject or "\n" in subject:
-        fail("commit subject must be a single non-empty line")
-    if len(subject) > 60:
-        fail(f"commit subject is {len(subject)} chars (max 60)")
-    body = (args.body or "").strip()
-    if body and count_sentences(body) > 2:
-        fail(f"commit body has {count_sentences(body)} sentences (max 2)")
-    if not args.file:
-        fail("pass at least one --file to stage explicitly")
 
-    add = git(repo, "add", "--", *args.file)
+    if not subject or "\n" in subject:
+        raise err("commit subject must be a single non-empty line")
+    if len(subject) > MAX_SUBJECT_LEN:
+        raise err(f"commit subject is {len(subject)} chars (must be under {MAX_SUBJECT_LEN + 1})")
+
+    body = (args.body or "").strip()
+    if body and count_sentences(body) > MAX_BODY_SENTENCES:
+        raise err(f"commit body has {count_sentences(body)} sentences (max {MAX_BODY_SENTENCES})")
+
+    add = run_git(repo, "add", "--", *args.file)
     if add.returncode != 0:
-        fail(f"git add failed: {add.stderr.strip()}")
+        raise err(f"git add failed: {add.stderr.strip()}")
+
     cmd = ["commit", "-m", subject]
     if body:
         cmd.extend(["-m", body])
-    res = git(repo, *cmd)
+    cmd.extend(["--", *args.file])
+
+    res = run_git(repo, *cmd)
     if res.returncode != 0:
-        fail(f"git commit failed: {res.stderr.strip() or res.stdout.strip()}")
-    short = git(repo, "rev-parse", "--short", "HEAD").stdout.strip()
+        raise err(f"git commit failed: {res.stderr.strip() or res.stdout.strip()}")
+
+    short = run_git(repo, "rev-parse", "--short", "HEAD").stdout.strip()
     print(json.dumps({"commit": short, "subject": subject}))
 
 
@@ -270,43 +306,46 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Deterministic helper for pair-programming chunks.")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_base = sub.add_parser("base")
-    p_base.add_argument("--repo")
-    p_base.add_argument("--upstream")
-    p_base.add_argument("--no-fetch", action="store_true")
+    p_base = sub.add_parser("base", help="Fetch upstream and report how many commits HEAD is behind.")
+    p_base.add_argument("--repo", help="Repository path (default: cwd).")
+    p_base.add_argument("--upstream", help="Explicit upstream ref (default: tracked or origin/HEAD).")
+    p_base.add_argument("--no-fetch", action="store_true", help="Skip git fetch before comparing.")
     p_base.set_defaults(func=cmd_base)
 
-    p_init = sub.add_parser("init")
-    p_init.add_argument("slug")
-    p_init.add_argument("--repo")
-    p_init.add_argument("--date")
-    p_init.add_argument("--base")
+    p_init = sub.add_parser("init", help="Create tmp/pair/<date>-<slug>.md with Status: active.")
+    p_init.add_argument("slug", help="Task slug (alphanumeric, ., _, -).")
+    p_init.add_argument("--repo", help="Repository path (default: cwd).")
+    p_init.add_argument("--date", help="Override YYYY-MM-DD date prefix.")
+    p_init.add_argument("--base", help="Base summary line from base check.")
     p_init.set_defaults(func=cmd_init)
 
-    p_diff = sub.add_parser("diff")
-    p_diff.add_argument("task_file")
-    p_diff.add_argument("chunk_n", type=int)
-    p_diff.add_argument("--scratch", required=True)
-    p_diff.add_argument("--file", action="append", required=True)
+    p_diff = sub.add_parser("diff", help="Build a normalized unified diff from scratch copies.")
+    p_diff.add_argument("task_file", help="Active tmp/pair/*.md task file.")
+    p_diff.add_argument("chunk_n", type=int, help="Chunk number.")
+    p_diff.add_argument("--scratch", required=True, help="Scratch dir mirroring repo-relative file paths.")
+    p_diff.add_argument("--file", action="append", required=True, help="Repo-relative path to diff.")
     p_diff.set_defaults(func=cmd_diff)
 
-    p_app = sub.add_parser("apply")
-    p_app.add_argument("task_file")
-    p_app.add_argument("chunk_n", type=int)
-    p_app.add_argument("--diff", required=True)
-    p_app.add_argument("--intent", required=True)
-    p_app.add_argument("--target", required=True)
+    p_app = sub.add_parser("apply", help="Apply an approved chunk diff and append to Chunk log.")
+    p_app.add_argument("task_file", help="Active tmp/pair/*.md task file.")
+    p_app.add_argument("chunk_n", type=int, help="Chunk number.")
+    p_app.add_argument("--diff", required=True, help="Path to chunk-<N>.diff.")
+    p_app.add_argument("--intent", required=True, help="One-line chunk intent.")
+    p_app.add_argument("--target", required=True, help="Target file:line.")
     p_app.set_defaults(func=cmd_apply)
 
-    p_com = sub.add_parser("commit")
-    p_com.add_argument("task_file")
-    p_com.add_argument("--subject", required=True)
-    p_com.add_argument("--body")
-    p_com.add_argument("--file", action="append", required=True)
+    p_com = sub.add_parser("commit", help="Lint commit message and commit only the named --file paths.")
+    p_com.add_argument("task_file", help="Active tmp/pair/*.md task file.")
+    p_com.add_argument("--subject", required=True, help="Imperative subject under 60 chars.")
+    p_com.add_argument("--body", help="Optional body (at most 2 sentences).")
+    p_com.add_argument("--file", action="append", required=True, help="Repo-relative path to commit.")
     p_com.set_defaults(func=cmd_commit)
 
     args = parser.parse_args()
-    args.func(args)
+    try:
+        args.func(args)
+    except BrokenPipeError:
+        pass
 
 
 if __name__ == "__main__":

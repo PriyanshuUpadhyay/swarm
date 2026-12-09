@@ -148,9 +148,8 @@ AGY has no account source yet.
 
 ### Bundled workflow skills
 
-The plugin `swarm` holds ten self-contained skills in `skills/kit/skills/` and nine shared blocks in
-`skills/kit/blocks/` (ADR 0186). Each user-invocable skill starts directly from its own `SKILL.md`
-with no plan compiler or presets folder. Claude Code shows a skill as `/swarm:<name>`, pi as
+The plugin `swarm` holds eleven self-contained skills in `skills/kit/skills/` and nine shared blocks in
+`skills/kit/blocks/` (ADR 0186 retired the presets folder and plan compiler). Each user-invocable skill starts directly from its own `SKILL.md`. Claude Code shows a skill as `/swarm:<name>`, pi as
 `/skill:<name>`.
 
 | Skill | Use |
@@ -160,6 +159,7 @@ with no plan compiler or presets folder. Claude Code shows a skill as `/swarm:<n
 | `code-review` | Judge a diff with a script verdict (`check`), walk a GitHub PR (`walk`), or run a cleanup pass (`cleanup`) |
 | `research` | Answer one question in a short report with checked links and optional wide search seats; `reach.py` runs each site's routes |
 | `council` | Claude, GPT, and Gemini voices debate in panes and end in one verdict; Claude and GPT seats carry method cards |
+| `create-verification-skill` | Interview a repo first and generate a repo-local `verify-<app>` live verification skill |
 | `root-cause-analysis` | Find why a production issue happened from existing data, with quoted queries and a failing reproduction before any fix |
 | `tdd` | Decide when a test is worth adding and fix bugs test-first with one cheap behavioral test (ADR 0178) |
 | `skill-eval` | Test whether a skill helps, with a cold name check and blind runs with and without it (ADR 0136) |

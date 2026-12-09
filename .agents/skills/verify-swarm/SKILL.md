@@ -44,7 +44,7 @@ mise exec node@22 pnpm@12.16.1 -- node "$ROOT/web/perf/gen.mjs" setup \
 Start the isolated server on an ephemeral loopback port (mode A, matching embedded bundle and CSP):
 
 ```sh
-env -u TMUX -u TMUX_PANE \
+env -u TMUX -u TMUX_PANE $(env | sed -n 's/^\(SWARM_[A-Za-z0-9_]*\)=.*/-u \1/p') \
   SWARM_HOME="$VERIFY_HOME" HOME="$VERIFY_HOME" \
   CLAUDE_CONFIG_DIR="$VERIFY_HOME/.claude" CODEX_HOME="$VERIFY_HOME/.codex" \
   SWARM_CLAUDE_CMD=/usr/bin/false SWARM_CODEX_CMD=/usr/bin/false \

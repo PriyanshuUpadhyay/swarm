@@ -47,8 +47,8 @@ fn extension_args(
     // Load the installed bridge entry point, not an npm spec that Pi may install again.
     let installed = [
         Some(pi_dir.join("npm/node_modules/pi-claude-bridge/src/index.ts")),
-        // Native Pi children run ~/.swarm/guards.json via `swarm guard` (ADR 0086);
-        // panes load command-guard.ts and plannotator-guard.ts instead so rules run once.
+        // Native Pi children run ~/.swarm/guards.json via `swarm guard` (`guard_cmd::child_bash`),
+        // while panes skip owner rules in `guard_cmd` and load these two extensions instead.
         pane.then(|| pi_dir.join("extensions/command-guard.ts")),
         pane.then(|| pi_dir.join("extensions/plannotator-guard.ts")),
         // FreeHand twins of models (`openai-codex/freehand-gpt-6-astra`), so a profile can name one.
