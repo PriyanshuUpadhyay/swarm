@@ -2,15 +2,6 @@
 name: engineering-standards
 description: "Select engineering rules. Use when work touches API payloads, data models or queries, retries, deadlines, quotas, limits, or auth, or adds a dependency or tool."
 license: MIT
-metadata:
-  kind: rule
-  owns: "the engineering standards rows and how to apply them"
-  serves: "build, review"
-  needs: "the requested behavior and the repo's contracts"
-  gives: "the rows that apply, each with its check result"
-  conflicts: ""
-  users: "implement, review, planner, AGENTS.md"
-  source: "skills/engineering-standards/SKILL.md (the skill, made a block 2026-10-31; the rows moved to references/standards.md)"
 ---
 
 ## Rules
@@ -37,8 +28,8 @@ known-bad case before trusting it; a green tool result does not prove a `judgmen
    repository. Keep them in the existing plan or task record, not a second document.
 2. Read the sections of [`references/standards.md`](references/standards.md) in this block's folder that contain those rows, and check their scope.
 3. Run each `Check` that fits the actual engine. Report what you could not run.
-4. When a `Scope` forks, two rows conflict, or the question is contested, stop and explain the
-   trade-off as the kit block `blocks/decision-with-default/SKILL.md` says. Leave that trade-off to the owner.
+4. When a `Scope` forks, two rows conflict, or the question is contested, stop, compare the
+   trade-offs with a marked default, and leave the decision to the owner.
 5. End with `pass N / fail N / judgment M / not checked K`. A fail quotes the row
    and the output that failed it.
 
@@ -55,10 +46,3 @@ known-bad case before trusting it; a green tool result does not prove a `judgmen
 Initial state: a change adds an API field `limit` where unlimited is `-1`.
 Action: rows A9 (variants under `oneOf`) and J2 (stored-to-wire mapping) apply. A9 is ADVICE and the repo has no variant shape, so it is an open trade-off for the owner; J2 is PROJECT, and its judgment fails because no mapping is written.
 Result: `pass 0 / fail 1 / judgment 1 / not checked 0`, and the fail quotes J2 and the missing mapping.
-
-## Check (script)
-- none: which rows apply is a question of scope, and the checks differ for each row.
-
-## Check (judge)
-- Does the step list each applying row ID with its result, and end with the `pass / fail / judgment / not checked` line? Quote the line.
-- Does each fail quote the row and the output that failed it? Quote one, or write "no fail".

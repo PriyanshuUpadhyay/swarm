@@ -6,17 +6,15 @@ description: 'Review code, walk a GitHub PR, or run a cleanup pass. Use when ask
 # Code review
 
 Example. The owner types `/swarm:code-review` on a branch with open work. The reply asks one question: check
-the range, walk a GitHub PR, or run a cleanup pass. The owner answers "walk 42", so the front door
-plans from `Preset: code-review walk`, and the walk starts after the owner approves the plan.
+the range, walk a GitHub PR, or run a cleanup pass. The owner answers "walk 42", so the walk starts directly from [references/walk.md](references/walk.md).
 
 The kit root, with its `blocks/` and `references/` folders, is two folders up from this skill's folder.
 
 ## Modes
 
-Pick the mode from the request. Ask the owner only when the request neither names nor implies a mode,
-and not when the Activation section of `references/cleanup.md` starts cleanup at a delivery gate. The mode picks the preset.
+Pick the mode from the request and start directly from its reference file. Ask the owner only when the request neither names nor implies a mode, and not when the Activation section of [references/cleanup.md](references/cleanup.md) starts cleanup at a delivery gate.
 
-| Mode | Runs | Preset and rules |
+| Mode | Runs | Rules |
 |---|---|---|
 | `check` | a script verdict on a commit range or on local changes | [references/check.md](references/check.md) |
 | `walk` | a GitHub PR walk with comments in the reviewer's voice in a pending review | [references/walk.md](references/walk.md) |
@@ -29,9 +27,6 @@ More references, each read on its own trigger:
 - [references/cleanup-rules.md](references/cleanup-rules.md): read at cleanup steps 2 to 5, for the user's rules the global file lacks.
 - [references/lens.md](references/lens.md): read when you add or change a rule; a review seat reads the run's `rules.md` instead.
 
-Run the front door in `skills/swarm/SKILL.md` with `Preset: code-review <mode>`, then follow the mode
-file. `review continue <run>` makes no new plan. It goes to the mode that owns that run folder
-(`tmp/review-walk/` is walk, `tmp/review-check/` is check). Walk runs `status` on the run and takes
-the first ready step, as `references/walk.md` says. Check runs `verdict <run>` again on the same run,
-as the Asks section of `references/check.md` says. A caller that needs only a verdict, such as `implement` step 06 or the `change-review`
-block, runs the check mode's script as `references/check.md` says, with no plan of its own.
+## Continue
+
+`review continue <run>` goes directly to the mode that owns that run folder (`tmp/review-walk/` is walk, `tmp/review-check/` is check). Walk runs `review_walk.py status <run>` and takes the first ready step, as [references/walk.md](references/walk.md) says. Check runs `review_check.py verdict <run>` again on the same run, as the Asks section of [references/check.md](references/check.md) says. Callers that need a verdict (such as `implement` or `swarm task land`, ADR 0185) run check mode directly from [references/check.md](references/check.md).

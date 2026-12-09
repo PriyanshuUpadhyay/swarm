@@ -44,7 +44,7 @@ The kit root, with its `blocks/` and `references/` folders, is two folders up fr
    from the data.
 8. **Reply.** Give what broke, the cause, the proof (queries and rows), and the scope, with one plain
    example. Put fix options last, as options for the owner. When the cause is a code bug that a
-   local command can repeat, continue with `<kit root>/blocks/diagnose/SKILL.md`.
+   local command can repeat, continue with [references/diagnose.md](references/diagnose.md).
 
 ## Rules
 

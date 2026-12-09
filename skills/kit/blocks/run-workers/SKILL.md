@@ -2,15 +2,6 @@
 name: run-workers
 description: "Start, brief, collect, and close worker seats through the host. Use when a skill asks for seats, a council, a review, or a parallel search."
 license: MIT
-metadata:
-  kind: rule
-  owns: "how a root session runs worker seats on its host"
-  serves: "every step that uses seats"
-  needs: "a skill's seat list or orchestration.json, and an injected agent-host contract"
-  gives: "visible seats with accepted results, closed at the end"
-  conflicts: ""
-  users: "council, web-search, review, the agent-runtime hook"
-  source: "skills/orchestrate-claude, -codex, and -agy SKILL.md (the shared text, moved here 2026-10-13; the runtime lines, moved here 2026-10-31); presets/council/PRESET.md (Execution backend); council 2026-10-26-board-roles-blocks (the take-the-task move)"
 ---
 
 ## Rules
@@ -41,12 +32,3 @@ metadata:
 ## Example
 - Bad: after two failed pane launches, pick a model outside the role's fallback list.
 - Good: launch the next declared fallback in a visible pane and report the degraded route. Check that the run's panes are gone after close.
-
-## Check (script)
-- none: seats and their results live in the host's state and the chair's run folder, not in the commit range.
-
-## Check (judge)
-- Was each seat's role resolved with `swarm roles get` before launch? Quote the routed model of each seat.
-- Was any seat headless or detached, or hidden when the skill asked for visible seats? Quote the launch line, or write "none".
-- Were all seats this run started closed and checked gone at the end? Quote the close and the check.
-- Was each relaunch after `blocked: tried` one relaunch on `code.complex` with the worker's result as its brief? Quote the launch, or write "no relaunch".

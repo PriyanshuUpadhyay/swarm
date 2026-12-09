@@ -2,19 +2,10 @@
 name: prove-it-works
 description: "Prove a change on the real thing with a check, its command, and output. Use when you test a change, judge a worker's result, or say done."
 license: MIT
-metadata:
-  kind: rule
-  owns: "what counts as proof that a change works"
-  serves: "build, review, close"
-  needs: "a behavior or a claim"
-  gives: "a failing then passing check with its output, and each claim's ladder step"
-  conflicts: ""
-  users: "implement, review, checked-units"
-  source: "blocks/prove-it-works/SKILL.md (rule moved from its former skill on 2026-10-13); blocks/red-first-check (merged here 2026-10-13)"
 ---
 
 ## Rules
-- This block answers how a claim was proven. For source agreement, see `blocks/cite-sources/SKILL.md`; for the claim-to-proof map, see `blocks/done-when-evidence/SKILL.md`.
+- This block answers how a claim was proven. For source agreement in research, see `skills/research/references/sources.md`.
 - Check the real thing. A build, a green lint, a file timestamp, a cached screenshot, a tool's success message, or a worker's summary is a proxy, and a proxy does not prove the change. A receipt is not the new state, so for a file result, open the saved file and read its values.
 - Choose the expected result from the requested behavior, the repository's contracts, and the standards that apply, before you use the code as evidence. Choose failure cases by the test rule below.
 - Whether to add a test at all, and what makes a test bad, is owned by `skills/tdd/SKILL.md` (ADR 0178). Write no test that it calls bad, even when the rule below allows one.
@@ -45,15 +36,5 @@ Initial state: a parser change must reject an empty phone number. Expected: `par
 Action: add the case to `tests/test_parse.py` and run `pytest tests/test_parse.py -q`: it fails, `1 failed`. Make the change. Run it again: `1 passed`.
 Result: the evidence line reads `pytest tests/test_parse.py -q -> 1 failed` then `-> 1 passed`, ladder step 4. "The code returns early on an empty string" alone would be step 3 and stays marked unproven.
 
-## Check (script)
-- Run `python3 <kit>/blocks/prove-it-works/scripts/proof.py --help` for the test-result, canary, and comparison checks. Run `python3 <kit>/blocks/prove-it-works/scripts/test_proof.py` to check the helper's main paths and evidence guards.
-
-## Check (judge)
-- Does each changed behavior show its failing then passing check, or follow this block's canary procedure for a change that must keep behavior? Quote the evidence and the command result.
-- Does each test-run claim cite the kept runner result and the proof command's output? Quote both. For a canary, also inspect the scratch patch and confirm that the tests ran against the broken copy.
-- Does each golden or expected-output comparison cite the real comparator's self-check output and its masks or tolerances? Quote them, or write "no output comparison".
-- Does each UI behavior have a screenshot and at least one runnable check, such as an overflow, contrast, or timing check? Quote both.
-- Does any claim cite only a build, a lint, or a self-report as proof? Quote it, or write "none".
-- Does each claim name its ladder step, and is anything below step 4 marked unproven? Quote the claims.
-- Do taste items read "awaiting the user's review"? Quote them.
-- Does any new or changed test break the test rule (a wording pin, an edge case with no user bug or guard, a real wait, a second layer for one fix)? Quote it, or write "none".
+## Proof script
+Run `python3 <kit>/blocks/prove-it-works/scripts/proof.py --help` for the test-result, canary, and comparison checks, and `test_proof.py` to test the helper itself.

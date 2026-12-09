@@ -5,135 +5,43 @@ description: Research one question in a short report with checked links. Use whe
 
 # Research
 
-Answer one question from evidence, in a short report with links that open. The kit root is two
+Answer one question from evidence in a short report with links that open. The kit root is two
 folders up from this skill's folder. `reach` below means
 `python3 <kit root>/blocks/web-search/scripts/reach.py`.
 
+## Start or continue
+
+Start directly with no plan ceremony. Create a plain run folder at `<repo-root>/tmp/research/<YYYY-MM-DD>-<slug>/` (or `~/.swarm/reports/` when outside a repo, per `<kit root>/references/run-folder.md`) containing `notes.md` with:
+
+- `Question:` in one line and `Decision:` in one line;
+- `Known:` answers you already know (baseline only, not findings);
+- `Fetched:` URLs whose page content was read, with saved evidence;
+- `Gaps:` any `blocked:` lines from `reach` or sub-questions with thin evidence;
+- `Report:` final report path once written.
+
+On `research continue <folder>`, read `<folder>/notes.md`, skip only URLs already on `Fetched:` with saved evidence (refreshing any source the question or final link check needs current content for), and complete the remaining steps.
+
 ## Method
 
-1. **Frame.** Write the question in one line and the decision it serves in one line. List the
-   answers you already know. They are background, not findings.
-2. **Local first.** Read earlier reports in the `<reports>` folder that
-   `<kit root>/references/run-folder.md` names, and the repository files that the question names, as `<kit root>/blocks/local-research/SKILL.md` says.
-3. **Recent and underrated.** Set a window from the question, or 90 days. Search where
-   practitioners write first.
-   - `reach search <site> "<query>" --days N` on the sites where people who practice the subject
-     write (`hn`, `reddit`, `x`, `lobsters`, `github`, `youtube`, `web`). Add one query for the
-     opposite view.
-   - Forward search: `reach paper <arxiv id> cites` on the key paper finds newer work that builds
-     on it.
-   - Keep an item only when you opened it and its own page dates it inside the window.
-4. **Origins.** For each core claim, find the paper, spec, or code that first made it. Read the
-   exact section, and quote it with its location.
-   - `reach paper <arxiv id> refs` walks back to older sources. `reach read <url>` opens a page that
-     blocks a plain fetch.
-   - Use the newest version of a paper. When versions give different numbers, say which version
-     says what.
-   - A blog, a summary, or an abstract is a lead, not the origin. Name it "(secondary)" when you
-     cannot reach the origin.
-5. **Write the report** as `<kit root>/blocks/report/SKILL.md` says.
-6. **Check every link** as `<kit root>/blocks/link-check/SKILL.md` says. When a link backs a number or a
-   quote, compare the number or the words, its unit, what it measures (odds or a rate), its scope
-   (which files, models, or tasks), and the version on the page you open, and fix or drop each
-   claim that does not match. A reader must be able to open each link without your browser. When a page opens only through the browser, such as an X
-   post or a page that answers 403 to a plain fetch, cite a `web.archive.org` copy next to it, or
-   drop the claim.
+1. **Frame.** Write `Question:` and `Decision:` in `notes.md`. If two readings lead to different work, ask one clarifying question before searching.
+2. **Local first.** Check the repository, its docs, prior reports in `<reports>`, and council logs under `~/dotfiles/docs/council/`, per [references/sources.md](references/sources.md).
+3. **Web search (recent, off-path, origins).** Set a recent window from the question (or 90 days / newest survey date).
+   - Search where practitioners write first (`reach search <site> "<query>" --days N` across `hn`, `reddit`, `x`, `lobsters`, `github`, `youtube`, `web`), including one query for the opposite view.
+   - Follow [references/sources.md](references/sources.md) for survey-first mapping, deep off-path search, primary-source origins (`reach paper <arxiv id> refs|cites`, `reach read <url>`), and citation rules.
+   - When the user asks for wide/forum/community views, opinion/practice research, or when local fetches are blocked, run three visible search seats per [references/web-search.md](references/web-search.md). If this session cannot open visible seats, search with your own tools and record the missing seat coverage in `Gaps:`.
+4. **Write the report and check every link.** Follow [references/report.md](references/report.md) for report structure, link opening/verification, and saving to the `<reports>` path in `<kit root>/references/run-folder.md`.
+5. **Reply.** Deliver the complete report in the reply by the loaded session reply rules, plus its saved file path on one line.
 
-When `reach` prints a `blocked:` line, copy it into your notes, and name the gap in one plain
-sentence in the report. Do not call a site blocked without that line.
+When `reach` prints a `blocked:` line, copy it into `notes.md` and name the gap in one plain sentence in the report. Do not call a site blocked without that line.
 
 ## Example
 
-Question: "A blog says LSM-trees were designed for SSDs. Is that right?" Step 4 finds the origin,
+Question: "A blog says LSM-trees were designed for SSDs. Is that right?" Step 3 finds the origin,
 the 1996 paper by O'Neil and others, and reads its introduction, which frames the cost as disk arm
 movement under high insert rates. The report quotes that passage with its section, and names the
 blog as the lead.
 
-## Start or continue
-
-A planned run (`/swarm:swarm research ...`, or a plan with `Preset: research`) runs the
-method above as the step run below.
-
-Research is a step run, so the kit's `references/step-run.md` owns the status line, pick-up,
-close, and when a step waits for the user. `references/run-folder.md` owns the research run and
-report paths. "research continue <folder>" picks up that run.
-
-Run the front door in `skills/swarm/SKILL.md` with the preset below, and write `plan.md` in the
-research run folder. When local facts set the web query, set `03-web.md`'s Needs cell to `local`;
-otherwise keep `question`. Close each step with
-`python3 <kit root>/references/step_run.py done <folder> <step> <n>`. The saved `plan.md` keeps this
-run's chosen inputs.
-
-## Preset
-
-Stop: owner
-Offers: tool-trial, decision-with-default, when-to-diagram, html-diagram, scratch-home
-
-When the question picks a tool, library, or service for later use, the planner adds a step with the
-offered `tool-trial` block before `04-report`, so the candidates are tested hands-on. Leave it out otherwise.
-
-| File | Needs | Holds | Block | Why |
-|---|---|---|---|---|
-| `01-question.md` | none | the question in one line and the decision it serves in one line | requirements | the question and its decision frame the run |
-| `02-local.md` | question | what the local sources say, with paths | local-research | local sources come first |
-| `03-web.md` | question | the `web-search` run folder, or the reason no trigger below held; a `Fetched:` list of URLs whose page content was read; the map table from `blocks/literature-map/SKILL.md`, or `skipped: <reason>`; the origin rows from `blocks/primary-sources/SKILL.md`, or `skipped: <reason>`; the recent-window rows from `blocks/deep-search/SKILL.md`; what the web says, with links to the sources that own the claims; the off-path ideas and the searches that found them | literature-map, deep-search, primary-sources, cite-sources, web-search | the web part maps the field, then goes past the known answers |
-| `04-report.md` | local, web | the report path and the result of the link check | report, link-check, done-when-evidence | the report keeps the answer with checked links and a row per source type |
-| `05-close.md` | report | the reply as sent | voice-reply | the owner reads the answer |
-
-## 01-question
-
-Do Method step 1 (show the question and its decision, then go on). If two readings of the question
-lead to different work, set the step to `waiting` with one question.
-
-## 02-local
-
-Do Method step 2, and carry each decision's open question, evidence, contrary evidence, and gap
-into the report.
-
-## 03-web
-
-Start this step when its Needs in `<folder>/plan.md` are done. With `question` as its input,
-start the web work after `01-question.md` by the host split below, then do `02-local`
-while it runs. With `local` as its input, use the local findings in the first brief. Brief seeds
-also come from prior reports and the chair's knowledge. A later local seed goes as one follow-up
-ask only when it changes the search.
-
-On continue, skip only URLs on the `Fetched:` list with saved evidence. Refresh a source when the
-question or final link check needs current content.
-
-Do Method steps 3 and 4. The `web-search` block names when its seats run the wide search;
-otherwise this session searches with its own tools. Either way the web part follows the kit block
-`blocks/deep-search/SKILL.md` and the blocked-site ladder (the brief's **method** item) in
-`web-search`. Start the wide search as its own step run with this run's slug, at the web-search path in
-`references/run-folder.md`. Close `03-web.md` when its
-merged report is written. Its report is one source among the others, not the answer. If a trigger
-holds but this session cannot open visible seats, do the web part yourself and write in the gaps
-that `web-search` did not run and why. When no user can answer a web-seat gate,
-`blocks/subagent-brief/SKILL.md` applies, and this is its default.
-
-When the question has a body of papers or reports behind it, map it first by
-`blocks/literature-map/SKILL.md`, before the open search.
-
-When the question is about how or why a technique, protocol, or implementation works, also apply
-the kit block `blocks/primary-sources/SKILL.md`.
-
-Every run also searches off the usual path, as `blocks/deep-search/SKILL.md` says.
-
-For X, Reddit, and other pages that a plain fetch cannot open, use the browser rows of the Reach
-tools in `web-search`. They read the page in the user's own signed-in browser. Each claim cites its
-source as `blocks/cite-sources/SKILL.md` says.
-
-## 04-report
-
-Do Method steps 5 and 6, with the report at the research path in `references/run-folder.md`.
-
-## 05-close
-
-Send the reply by the loaded session reply rules. The kit's `blocks/report/SKILL.md` owns the report sections, and
-`references/run-folder.md` owns its file path.
-
 ## Guards
 
-- Every claim cites the source that owns it, as `<kit root>/blocks/cite-sources/SKILL.md` says.
-- A research run, top-level session and seats alike, edits no repository, because research reports and does not change code. Seats also follow `blocks/subagent-brief/SKILL.md`.
-- The source blocks named here share the rules in their parent `<kit root>/blocks/sources/SKILL.md`.
+- Every claim cites the source that owns it, per [references/sources.md](references/sources.md).
+- A research run (chair and seats alike) edits no repository, because research reports and does not change code. Seats also follow `<kit root>/blocks/subagent-brief/SKILL.md`.

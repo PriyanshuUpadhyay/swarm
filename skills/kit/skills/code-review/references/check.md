@@ -2,7 +2,7 @@
 
 The `code-review` skill owns the mode choice. This file owns the review gate, its script, and its verdict.
 
-Contents: Preset, Contract, Run, Review (row format and kinds), Asks, Seats, Refute findings, Callers, Output.
+Contents: Contract, Run, Review (row format and kinds), Asks, Seats, Refute findings, Callers, Output.
 
 Example. An `auto` build finishes on `feat-x` and runs a check of `a1b2c3d..HEAD`. The script finds 14
 units in 6 files. For `index.ts` `hunk 2365-2380` it lists 23 checks: the lens rules whose `Files:`
@@ -13,20 +13,9 @@ changed method. `start` prints the seats and their check counts. `verdict` print
 answer them, and the result is `REQUEST CHANGES`, because `C-7` found `bytes / 32000` next to a
 helper that already does that math.
 
-## Preset
-
-Stop: owner
-Offers: prove-it-works, call-tree, headless-shot, lean-review
-
-| File | Needs | Holds | Block | Why |
-|---|---|---|---|---|
-| 01-units | none | the run folder that `review_check.py start` printed, and its seat map | subagent-brief | each seat needs a brief from the seat map |
-| 02-seats | units | each seat's `02-review-<seat>.md` | run-workers, when-to-extract | new seats answer every unit-rule pair |
-| 03-verdict | seats | line 3 of `03-verdict.md`, then each kept row | voice-reply | the owner reads the script's verdict |
-
 ## Contract
 
-For a gate to new seats and the `implement` handoff from a leaf, apply `blocks/subagent-brief/SKILL.md`; this preset names no default that replaces fresh seats.
+For a gate to new seats and the `implement` handoff from a leaf, apply `blocks/subagent-brief/SKILL.md`; check mode names no default that replaces fresh seats.
 
 
 - The review is report-only, as `blocks/subagent-brief/SKILL.md` says: leave the user's checkout unedited, uncommitted, unstashed, on its branch, and unreset.
@@ -220,8 +209,7 @@ again. A refuted `fix` becomes an `ask`, not a pass, so only the owner can close
 
 ## Callers
 
-`implement` step 06 (both modes), the `change-review` block, and walk mode step 03 read line 3 of `03-verdict.md`. A caller treats
-`INCOMPLETE`, `STALE`, or a verdict file older than its range, as no review.
+`swarm task land` (ADR 0185), `implement`, and walk mode step 03 read `03-verdict.md`. A caller treats `INCOMPLETE`, `STALE` on `HEAD`, or a verdict file older than its inputs as no approval.
 `verdict` prints `STALE` in place of `APPROVE` when the checkout has a commit after the reviewed head,
 and lists each one as `- not reviewed: <hash> <subject>`. Run `start <reviewed head>..HEAD` for those commits.
 

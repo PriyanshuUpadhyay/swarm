@@ -2,7 +2,7 @@
 
 The `code-review` skill owns the mode choice. This file owns the PR walk, its steps, and its GitHub writes.
 
-Contents: Preset, Contract, Run folder, Status line, Steps, Roles, Voice, Callers, Output.
+Contents: Contract, Run folder, Steps, Roles, Voice, Callers, Output.
 
 Example. A walk of PR 42 (`review_walk.py start 42`) makes `<repo>/tmp/review-walk/pr-42-01/` with five step files.
 The agent maps the files into groups, runs check mode on the PR range, and drafts 15
@@ -10,20 +10,6 @@ short comments in your voice. You say yes, and they go into your pending review 
 the PR there, mark files viewed, edit or delete drafts, and submit. The author pushes again.
 A second walk of PR 42 then makes `pr-42-02`, which shows only what changed in each file after you
 viewed it, and marks the unchanged files viewed again on GitHub after you say yes.
-
-## Preset
-
-Stop: owner
-Start: python3 <kit root>/skills/code-review/scripts/review_walk.py start <pr-number|url|local|base..head>
-Offers: html-diagram, diagram-check, prove-it-works, headless-shot, drive-app
-
-| File | Needs | Holds | Block | Why |
-|---|---|---|---|---|
-| 01-scope | none | target, base, head, and each file's state | base-rules | the script scopes what the reviewer sees |
-| 02-map | scope | file groups, intent, critical path, and a diagram when one helps | when-to-diagram, call-tree | the reader meets a type before its users |
-| 03-check | scope | the check verdict line and its run folder | change-review | check mode owns the findings |
-| 04-comments | map, check | the comments in the reviewer's voice | voice-review | findings become the reviewer's own comments |
-| 05-walk | comments | viewed marks, the reviewer's comments, what was submitted | voice-review | the reviewer submits on GitHub |
 
 ## Contract
 
@@ -52,14 +38,7 @@ python3 $W remark <run>                              # marks unchanged-since-vie
 ```
 
 Run the script from the repo root. To continue in a new chat, run `status` and take the first
-ready step.
-
-## Status line
-
-A review walk is a step run, so the kit's `references/step-run.md` (the kit root is
-two folders up from the `code-review` skill's folder) owns the status line, ready
-and stale steps, pick-up, close, and when a step waits for the user. The script reads the same
-status line.
+ready step. Each step file's line 1 is `Status: open | active <who> #<n> | done <rev> | skipped <reason> | blocked <reason>` and line 2 is `Uses: <step>@<rev>, ...`; `review_walk.py status` checks readiness and staleness against those lines.
 
 ## Steps
 
@@ -126,7 +105,7 @@ The repo rules belong to check mode.
 
 ## Callers
 
-`implement` and the `change-review` block call check mode, not this mode.
+`implement` and `swarm task land` call check mode, not this mode.
 
 ## Output
 

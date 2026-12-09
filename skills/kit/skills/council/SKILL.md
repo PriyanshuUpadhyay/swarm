@@ -23,31 +23,13 @@ A council only refines what it receives. Three voices cannot supply the goal or 
 - When you can state the intent and have the context, do not pick a council. Write the intent and context first, then plan, implement, and verify with one model.
 - When the task needs both, settle the intent and context first. Then convene the council on the one open question.
 
-The first sentence of the plan or reply says which case applies. `skills/swarm/SKILL.md` points here and does not restate this rule.
+The first sentence of the reply says which case applies.
 
 ## Start or continue
 
-A council is a step run, so the kit's `references/step-run.md` owns the status line, pick-up,
-close, and when a step waits for the user. Choose the council run and log paths by
-`references/run-folder.md`. "council continue <folder>" picks it up. Make the folder with the
-front door in `skills/swarm/SKILL.md`, with `Preset: council` and the preset below, and close each
-step with `done`. This skill is tested by `skills/skill-eval/SKILL.md`, with its cases and results
-in `evals/`.
+Start directly with no plan ceremony: create `$COUNCIL_DIR` below, write the pinned brief, launch the three seats, run Rounds 0–3, write the durable decision log, close the seats, and remove `$COUNCIL_DIR`.
 
-## Preset
-
-Stop: chat
-Offers: local-research, deep-search, primary-sources, cite-sources
-
-| File | Needs | Holds | Block | Why |
-|---|---|---|---|---|
-| `01-brief.md` | none | the pinned brief path, the seat names, and their routed models | subagent-brief | each seat judges one pinned brief |
-| `02-round1.md` | brief | the combined Round-0 and Round-1 ask, any questions and user answers, and each seat's Round-1 verdict and file | run-workers | three visible seats answer the question |
-| `03-cross.md` | round1 | Rounds 2-3 per seat, or `skipped converged at round 1` | run-workers | seats test each other's claims |
-| `04-verdict.md` | cross | the Output block | decision-with-default | the options keep the decision with the user |
-| `05-close.md` | verdict | the decision-log path, the seats closed and verified, and the scratch removed | voice-reply | the user reads the verdict and its log |
-
-Round-0 questions that survive the filter, and a split after Round 3, set the step to `waiting`.
+On `council continue <folder>`, read `<folder>/transcript.md` and the latest round files, reuse resolved constraints, and continue from the next unfinished round. This skill is tested by `skills/skill-eval/SKILL.md`, with its cases and results in `evals/`.
 
 ## Execution backend
 
@@ -135,7 +117,7 @@ Run only when the convergence check fails. Round 2 and 3 asks send only the brie
 seats' latest position files, and the list of points still split. The path lets a resumed seat
 re-read its coordinates. Do not resend the brief text. A seat keeps its role in every round, and
 changes its position only for new evidence, which it names. Agreement alone is not a reason. After each round, the
-chair writes settled points as `Resolved:` lines in `03-cross.md`. Each line cites the position
+chair writes settled points as `Resolved:` lines in `transcript.md`. Each line cites the position
 file of each seat that agrees, or the user's decision. A point that any seat still contests stays
 in the split list. Each next ask names the resolved points as
 settled, not to be re-argued. Ask each voice to address the other positions by name, concede where

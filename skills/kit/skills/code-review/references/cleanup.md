@@ -2,7 +2,7 @@
 
 The `code-review` skill owns the mode choice. This file owns the cleanup pass and when it activates.
 
-Contents: Activation, Entry contract, Step list, Working set, Rules, Preset, the six steps (scope delta, dead weight, readability, comments, constant locality, test and review triage), Output, Red flags.
+Contents: Activation, Entry contract, Step list, Working set, Rules, the six steps (scope delta, dead weight, readability, comments, constant locality, test and review triage), Output, Red flags.
 
 One pass over the working tree, run BEFORE a substantial diff, patch, or pull request is presented.
 It replaces the three after-the-fact passes the user otherwise pays for one at a time — readability
@@ -31,21 +31,6 @@ every step, including step 3 and step 4.
 **Rules.** The global coding rules are authoritative for the smallest clear change, comments,
 direct control flow and plain data, dead code, and unrelated cleanup. `references/cleanup-rules.md` adds
 only the rules the global file does not state, public contracts among them.
-
-## Preset
-
-Stop: owner
-Offers: call-tree, lean-review
-
-| File | Needs | Holds | Block | Why |
-|---|---|---|---|---|
-| 01-scope-delta | none | each changed file mapped to a scope item, and the ride-alongs | requirements | step 1 decides what later steps may touch |
-| 02-dead-weight | scope-delta | each removal with its reason, or `none` | when-to-extract | remove what no requirement needs |
-| 03-readability | dead-weight | each edit, or `none` | when-to-extract | collapse indirection that only an old iteration needed |
-| 04-comments | readability | comments added and deleted, or `none` | base-rules | comments only for what code cannot say |
-| 05-constants | comments | each constant moved, renamed, or kept, or `none` | base-rules | a constant lives next to its consumers |
-| 06-triage | constants | each test, fixture, and bot comment with its verdict | prove-it-works | keep required tests and settle each bot comment |
-| 07-reply | triage | the step list above the diff | voice-reply | the owner reads the cleaned diff |
 
 ## The pass
 

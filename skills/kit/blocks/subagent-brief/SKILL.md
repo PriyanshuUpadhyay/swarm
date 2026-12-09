@@ -2,20 +2,11 @@
 name: subagent-brief
 description: "Write a worker brief with its scope, checks, result path, and stop rule. Use when you send work to a seat or worker."
 license: MIT
-metadata:
-  kind: rule
-  owns: "what a worker brief holds, how a worker behaves, and what a skill does at an owner gate when no user can answer"
-  serves: "every step that sends work to a seat"
-  needs: "a task for one seat"
-  gives: "a brief that a seat can follow alone"
-  conflicts: ""
-  users: "run-workers, council, web-search, review, implement"
-  source: "council 2026-10-22-agent-role-boards changes 4, 6, 10 and council 2026-10-26-board-roles-blocks (board field, ask rule, checker inputs); blocks/run-workers/SKILL.md (worker contract, report-only seats); skills/council/SKILL.md (pinned brief, report-only seat brief); blocks/web-search/SKILL.md (Guards)"
 ---
 
 ## Rules
 - An owner gate is a question, approval, or new seats the session cannot start. When no user can answer it, a skill that changes code, commits, or writes outside its run folder stops and reports `blocked: needs owner: <the question>`, except for the seat routes below. A read-only skill (`explain`, `research`, `plan` up to approval, or `web-search`) takes only the default its skill names and records `default taken: <what>` in its result. With no named default, it reports the same blocked form.
-- For `implement`, a session that cannot start seats finishes `05-build`, then reports `blocked: needs review seats: <base>..<head>`. The chair that sent it runs `06-review` with new seats, then `07-close`. For `build`, when no `build` seat can start, the session runs steps 4-7 itself with the `build` seat's limits and records `degraded: no build seat`. With no `review.visual` seat, its own inspection stands and the result says `unverified by critic`. These routes cover seat gates only; questions and approvals still use the owner gate above.
+- For `implement`, a session that cannot start seats finishes building and reports `blocked: needs review seats: <base>..<head>`. The chair that sent it runs `skills/code-review/references/check.md` with new seats before landing. These routes cover seat gates only; questions and approvals still use the owner gate above.
 - Every brief says six things: what the worker may change, what it must check and how, what it leaves to another seat, where its result goes as a literal path the worker can open, when it stops, and the board posts that apply. The last one is the board revision from `swarm board read` (`board rev B-n`) and each post that applies by `B-n`, or `board: none apply`; with no swarm board, `board: none`. Send the brief when all six fields are present.
 - A judgment brief for a council, search, or review pins the question or artifact word for word, the owner's decisions, and the answer format. Name the exact files, URLs, or commits it may use and add "do not look outside these" to enforce that evidence boundary.
 - Name the instruction and standards files the worker reads first, with the expected behavior and checks. Point to each rule's owner, since the worker does not inherit the chair's loaded rules. A seat of another provider gets this block's text in the brief, or as a copy pinned by its digest in the run folder.
@@ -36,12 +27,3 @@ metadata:
 ## Example
 - Bad: ask a review seat to check a diff and fix anything it finds.
 - Good: give it named rows, evidence, and a literal result path. The seat writes only that file and leaves fixes to the editor.
-
-## Check (script)
-- none: the brief and the seat's result live in the chair's run folder, and the commit range cannot show who wrote a file.
-
-## Check (judge)
-- Does each brief say what the worker may change, what it checks and how, what it leaves to others, its literal result path, when it stops, and the board posts that apply? Quote the six lines of one brief.
-- Did a report-only seat change any file other than its result file? Quote the `git status` or the diff, or write "no change".
-- Did each worker end with one result marked complete, blocked, or failed? Quote it.
-- Did a checker's brief name its permitted evidence and posts, with no worker reasoning in it? Quote the line, or write "no checker".

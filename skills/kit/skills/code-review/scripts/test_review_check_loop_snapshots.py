@@ -72,13 +72,6 @@ def test_loop_snapshots():
         loop_round(head, changed, "new-issue", quote="return 2")
         final = loop_round(head, changed, "new-issue", "pass", "return 2")
         assert "Verdict: APPROVE" in (final / "03-verdict.md").read_text()
-        folder = Path("tmp/flow/close-on-three")
-        folder.mkdir(parents=True)
-        (folder / "06-review.md").write_text(f"Status: done x\nUses:\n\nRun: tmp/review-check/{final.name}\n")
-        (folder / "07-close.md").write_text("Status: open\nUses: 06-review\n\n## Result\n")
-        script = HERE.parents[2] / "skills" / "implement" / "scripts" / "implement_run.py"
-        out = subprocess.run([sys.executable, str(script), "take", str(folder), "07-close", "test"], capture_output=True, text=True)
-        assert out.returncode == 0, out.stderr
         assert rc.verdict(final.name) == 0, "answer-only verdict must not spend another round"
         assert len([p for p in Path("tmp/review-check").glob("*/target.json")
                     if json.loads(p.read_text())["parent_loop"] == "new-issue"]) == 3

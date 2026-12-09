@@ -2,15 +2,6 @@
 name: voice-pr
 description: "Draft a PR title and body from the repo template and the author's voice file for owner approval. Use when a task needs PR text."
 license: MIT
-metadata:
-  kind: rule
-  owns: "how PR titles and bodies read"
-  serves: "close"
-  needs: "the change, its tests, and their results"
-  gives: "a PR title and body draft"
-  conflicts: ""
-  users: "planner"
-  source: "docs/council 2026-10-13 block rules (V6: PR text is the author's text, apart from review comments); mined rows s4#14, s4#43"
 ---
 
 ## Rules
@@ -26,10 +17,3 @@ metadata:
 Initial state: the repo has a template with Summary, Testing, and Risk, and the change adds dark mode.
 Action: fill the three sections, with `npm test -> 42 passed` under Testing and "Safari not checked" under Risk.
 Result: the title "settings page follows the system dark mode" and the body go to the owner as a draft.
-
-## Check (script)
-- none: the draft goes to chat, and no file in the commit range holds it.
-
-## Check (judge)
-- Does the body fill every section of the template, and give each test command with its result? Quote each section heading and one command with its result.
-- With no PR template, does the body hold a Before and After pair and a risk line? Quote them, or write "template used".

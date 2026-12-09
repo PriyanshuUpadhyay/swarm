@@ -54,6 +54,10 @@ A branch behind the shared branch causes later conflicts and duplicate helpers (
 
 When the fetch fails, say so in one line and go on.
 
+## Baseline tests first
+
+Before chunk 1, run the repository's existing test command (or the narrowest suite for the touched area) and record `Baseline: <command> -> <result>` in the task file. Knowing the baseline prevents mistaking a pre-existing failure for a regression.
+
 ## Align in rounds
 
 This section owns Align for standalone pairs and for plans, including `implement` in either mode.
@@ -121,24 +125,10 @@ the owner's `yes` message as its source.
 Do not ask the user to write an example or a boundary. When the user gives one, use their words
 in the block and mark the line `typed`.
 
-For a plan, write the confirmed block under a `## Playback` heading in `plan.md`, directly before
-`## Align`. Save the answers in one short `## Align` section. Use the required-answer table shown in
-the docstring of `blocks/plan-review/scripts/start_plan.py`. Its `Playback` row holds the `Goal`
-line, a pointer to `## Playback`, and the message in which the owner confirmed or corrected the
-block.
-`start_plan.py` refuses an Align table with no `Playback` row, and also when `plan.md` has no
-`## Playback` heading. The `Owner message` cells point to
-chat message ids or saved owner messages. Keep open choices in that table until the owner answers.
-Then show that version for approval through `blocks/plan-review/SKILL.md`. Run
-`python3 -I <kit root>/blocks/plan-review/scripts/start_plan.py <run>` to start it.
-For a standalone pair, keep the A-lines and the confirmed block in its task file.
-A research, review, or explain plan with a table writes its `Goal:`, `Answers:`, `Not covered:` block under
-`## Playback` like any other plan with a table.
+For a plan or task file, keep the confirmed playback block under `## Playback` and the A-lines under `## Align`.
 
 Small task. When, after reading the code, no direction-changing choice is open, Align is one short
-block in the same reply as the behavior list, with no question round and no line per kind. A plan
-for such a task writes this block as its `## Align` section, with no table and no `## Playback`
-section. `start_plan.py` refuses a plan with no `## Align` section. A plan for a research, review, or
+block in the same reply as the behavior list, with no question round and no line per kind. A research, review, or
 explain run with no open question writes `Align: no open question` as its first line, because the nine
 kinds are about code. This is the template for code tasks:
 
@@ -172,11 +162,10 @@ go with it, not into a later behavior. Show the list inline in the chat, then as
 approval or edits with the question tool that the agent-host contract names (a small task with one behavior does not wait here; see "Small task"). The copy
 in the task file is a record, not the reply. No design essay, no option survey.
 
-When an `implement` run calls this skill for its build step, take the behaviors from the done-when
-of its `01-frame.md` and the contracts in its `03-contracts.md`, and hold its build step. Before the
-first chunk, apply the rules and the todo list in its `05-build.md`. Reuse Align and the confirmed
-playback block from its approved `plan.md`, without a second exchange. Also skip Verify, review,
-ship, because the run's review steps own them.
+When an `implement` run calls this skill for its build step, take the behaviors and confirmed
+playback block from its `tmp/work/<slug>.md` task file without a second Align exchange. When a cheap
+local test fits a behavior, follow `<kit root>/skills/tdd/SKILL.md` (failing test first, then fix)
+inside the behavior's chunks.
 
 Every behavior ends with `Standards: <row ids>` or `Standards: none`. Select them using
 the kit's `blocks/engineering-standards/SKILL.md`. The agent checks this selection against the
@@ -214,13 +203,8 @@ name, such as a whitespace-only or very long value next to "reject an empty name
 one line under the diff, not code in it, and only after the Align test above finds that the
 request, an A-line, and the current code leave it open. Otherwise state the settled fact with its
 source in that line. Before you write a helper, search the repository for one
-that does the same job, and call it. Apply the kit block `blocks/checked-units/SKILL.md` for a new
-symbol and its caller. An edited function stays where it is, so the diff shows an edit, not a delete
+that does the same job, and call it. Apply `<kit root>/skills/implement/references/build-rules.md` for checked unit order and when to extract (name the extraction reason in the intent line before splitting out a function, file, or module). An edited function stays where it is, so the diff shows an edit, not a delete
 plus an add; a move is its own chunk.
-
-Code stays inline by default. Before a chunk adds or splits out a function, file, or module, apply
-the kit block `blocks/when-to-extract/SKILL.md`, and name the reason that holds in the
-intent line.
 
 A file delete, a rename, or a merge-conflict resolution is its own chunk, apart from any edit. Its diff is `git diff --stat` for that change plus the file list, and for a
 conflict the resolved hunk from `diff -u`. It waits for `approve` like any other chunk.
@@ -274,13 +258,13 @@ After the last behavior of a standalone run:
 
 1. Run each acceptance criterion on the real build through the user entry point. Show the revision
    (short hash), the action, and the observed output or screenshot path. When no tool can drive the
-   product, say so and name the nearest check.
-2. Ask for one fresh review seat on `Base..HEAD`, with the question tool that the agent-host
-   contract names, one round, by the small route's review rule in
-   `<kit root>/skills/implement/references/small.md`, steps 4-5. Each fix is an approved chunk. A
-   second `REQUEST CHANGES` goes to the user. When the session cannot start a seat, say
-   `needs review seat: <base>..<head>` and stop there.
-3. The user ships. `Status: active` stays until the user says so.
+   product, say so and name the nearest check. On a non-trivial change, add a short linear
+   walkthrough (files and control flow in reading order) so the user keeps the mental model.
+2. Run independent `review_check` (`<kit root>/skills/code-review/references/check.md`) on
+   `$(git merge-base <default> HEAD)..HEAD` to get a completed `APPROVE` on `HEAD` (enforced by
+   `swarm task land`, ADR 0185). Each review fix is an approved chunk. When the session cannot start
+   a seat, say `needs review seat: <base>..<head>` and stop there.
+3. The user ships (or approves `swarm task land`). `Status: active` stays until the user says so.
 
 When Verify or review shows a wrong intent, go back to Align and amend the A-line. When the intent
 is right and the code is wrong, it is a fix chunk.
