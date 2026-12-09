@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import { changesLayout, flowBlockers, needActions, paperclipFrameUrl, paperclipTargetUrl, type FlowNeed, type FlowRun, type FlowSnapshot, type FlowSource } from "./flow";
 
@@ -79,4 +80,19 @@ it("allows only loopback Paperclip origins in the embedded view", () => {
   expect(paperclipFrameUrl("javascript:alert(1)")).toBeNull();
   expect(paperclipTargetUrl("http://127.0.0.1:3100", "http://127.0.0.1:3100/EX/issues/EX-7")).toBe("http://127.0.0.1:3100/EX/issues/EX-7");
   expect(paperclipTargetUrl("http://127.0.0.1:3100", "http://127.0.0.1:9999/other")).toBe("http://127.0.0.1:3100/");
+});
+
+it("allows loopback frames in the built shell CSP", () => {
+  const html = readFileSync(new URL("../../index.html", import.meta.url), "utf8");
+  const csp = html.match(/http-equiv="Content-Security-Policy"\s+content="([^"]+)"/)?.[1] ?? "";
+  const frameSrc = csp
+    .split(";")
+    .map((directive) => directive.trim())
+    .find((directive) => directive.startsWith("frame-src "));
+  expect(frameSrc?.split(/\s+/).slice(1)).toEqual([
+    "'self'",
+    "http://127.0.0.1:*",
+    "http://localhost:*",
+    "http://[::1]:*",
+  ]);
 });
