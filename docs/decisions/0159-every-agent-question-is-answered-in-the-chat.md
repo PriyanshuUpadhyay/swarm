@@ -58,3 +58,7 @@ A question that Swarm can read keeps its ordinary card. The screen card is the l
 - Good, because no question sends the owner to the pane.
 - Bad, because a screen card shows raw terminal rows, which are harder to read than a choice
   list. A better reader for a CLI's dialog still replaces the screen card for that dialog.
+
+### Amendment (2026-12-09)
+
+The owner removed the composer's caption row (including the blocked-agent sentence `"The agent is asking a question. Answer it above first."`) because the prompt card and status line above the box already show the pending question. `AgentInput.disabled` still carries the string for send guards and the Changes panel.

@@ -35,6 +35,7 @@ export function ChatInput({ app, composer }: { app: App; composer: Composer }) {
 
   const lockDraft = agent.waiting && arrival !== null && arrival.chat === id && arrival.prompt === promptId && !arrival.activeDraft;
   const background = !agent.who ? <BackgroundLine key={`background:${id}`} session={id} /> : null;
+
   return (
     <div ref={root} className="chat-input shrink-0 px-6 pt-1 pb-4">
       <div className="mx-auto grid max-w-[760px] grid-cols-1 gap-2">

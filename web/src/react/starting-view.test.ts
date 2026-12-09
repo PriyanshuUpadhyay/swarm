@@ -61,7 +61,7 @@ describe("StartingView", () => {
     expect(html).toContain("Fix the parser");
     expect(html).toContain("Also run tests");
     expect(html).toContain('class="bubble queued"');
-    expect(html).toContain("↑ to edit queued messages");
+    expect(html).toContain("</kbd> to edit queued messages");
   });
 
   it("shows failure controls without an active composer when the start fails", () => {

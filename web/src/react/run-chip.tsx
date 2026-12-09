@@ -115,16 +115,9 @@ export function useRunState(app: App) {
   return useSyncExternalStore(app.life.subscribe, snapshot, snapshot);
 }
 
-function RunSwitchStatus({ app, sessionId, chair }: { app: App; sessionId: string; chair: AgentInput }) {
-  const state = useRunState(app);
-  const open = state.switchModel === sessionId;
-  if (chair.who || chair.unreachable || !open || !canStopRun(chair, !!state.limitPicker)) return null;
-  return <StopRun app={app} sessionId={sessionId} variant="ghost" />;
-}
-
-function StopRun({ app, sessionId, variant }: { app: App; sessionId: string; variant: "ghost" | "outline" }) {
+function StopRun({ app, sessionId }: { app: App; sessionId: string }) {
   // interrupt puts a refusal in the composer's error banner.
-  return <Button type="button" size="sm" variant={variant} disabled={app.composing.input(sessionId).stopping} onClick={() => void app.composing.interrupt(sessionId)}>Stop</Button>;
+  return <Button type="button" size="sm" variant="outline" disabled={app.composing.input(sessionId).stopping} onClick={() => void app.composing.interrupt(sessionId)}>Stop</Button>;
 }
 
 function RunSwitchBanner({ app, sessionId, chair }: { app: App; sessionId: string; chair: AgentInput }) {
@@ -144,7 +137,6 @@ function RunSwitchBanner({ app, sessionId, chair }: { app: App; sessionId: strin
   );
 }
 
-RunChip.Status = RunSwitchStatus;
 RunChip.Pending = RunSwitchBanner;
 
 function RunBody({ app, sessionId, chair, ended }: { app: App; sessionId: string; chair: AgentInput; ended: boolean }) {
@@ -193,7 +185,7 @@ function RunBody({ app, sessionId, chair, ended }: { app: App; sessionId: string
         <div className="flex items-center justify-between gap-2">
           <span role="status" className="sr-only">{help(draft)}</span>
           <span aria-hidden data-testid="run-outcome" className="min-h-[3lh] min-w-0 break-words">{help(preview ?? draft)}</span>
-          {!ended && canStopRun(chair, limit) && <StopRun app={app} sessionId={sessionId} variant="outline" />}
+          {!ended && canStopRun(chair, limit) && <StopRun app={app} sessionId={sessionId} />}
         </div>
         {/* cancelSwitch posts a refusal as an app notice. */}
         {switching && <Button className="justify-self-end" type="button" size="sm" variant="outline" data-testid="run-cancel" disabled={!handoff?.canCancel} onClick={() => void app.life.cancelSwitch(sessionId)}>Cancel switch</Button>}

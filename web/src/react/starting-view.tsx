@@ -159,16 +159,6 @@ function Failed({ app, start }: { app: App; start: Starting }) {
   );
 }
 
-function startingCaption(start: Starting, sendKey: SendKey): string {
-  if (hasPendingImage(start.draft)) return "Uploading image… Queue waits for the upload.";
-  const waiting = start.queued.length;
-  if (waiting > 0 && !start.draft) return "↑ to edit queued messages · Sends when ready.";
-  if (waiting > 0) return `${waiting === 1 ? "1 message queued." : `${waiting} messages queued.`} Draft stays here until you send it.`;
-  return sendKey === "return"
-    ? "Draft stays here when ready. Press Return to queue."
-    : "Draft stays here when ready. Press ⌘Return to queue.";
-}
-
 type KeyArgs = {
   e: React.KeyboardEvent<HTMLTextAreaElement>;
   start: Starting;
@@ -305,9 +295,7 @@ function StartingComposer({ app, start, statusLabel }: { app: App; start: Starti
               queueMessage={queueMessage}
             />
           </div>
-          <div role="status" className="flex min-h-9 items-center gap-2 px-1 pt-1 text-xs text-muted-foreground" data-testid="start-queued">
-            <span className="flex-1">{startingCaption(start, sendKey)}</span>
-          </div>
+          <div className="min-h-9 pt-1" aria-hidden />
         </div>
       </div>
     </div>

@@ -5,7 +5,7 @@ import { type App } from "../core/app";
 import { hasPendingImage } from "../core/images";
 import { historyStep, type Browse } from "../core/history";
 import { canBranch, canPullQueued, inputTarget, outgoing, sendKeyOf, sends, usageLabel, usageTitle } from "../core/composer";
-import { editPicks, menuAt, pick, picksAndSends, skillFirst, skillNames, toSend, type MenuRow, type SkillPick } from "../core/slash";
+import { editPicks, menuAt, pick, picksAndSends, toSend, type MenuRow, type SkillPick } from "../core/slash";
 import { Button } from "../components/ui/button";
 import { DROP_RING, dropFiles } from "./composer-image";
 import { PromptBox, PromptImages } from "./prompt-box";
@@ -101,7 +101,6 @@ export function ComposerBox({ app, composer, lockDraft, background }: { app: App
   const canPullBack = canPullQueued(chair, composer.queued, text === "");
   const branchable = canBranch(chair);
   const lastEscape = useRef(-Infinity);
-  const skills = skillNames(list);
   const loadingSkills = useRef(false);
   /** pi runs a skill only at the message's start, so the draft shows the moved text it sends. */
   const submit = async () => {
@@ -207,29 +206,9 @@ export function ComposerBox({ app, composer, lockDraft, background }: { app: App
 
   const showStop = chair.running;
   const chips = chair.provider === "pi" ? picks : [];
-  const extraSkills = chair.provider === "pi" ? skillFirst(text, skills, chips).extra : [];
-  const caption = hasPendingImage(text) ? "Uploading image… Send waits for the upload." : state.busy === "send" || listing
-    ? "Sending…"
-    : state.stopping
-      ? "Stopping…"
-      : state.busy === "pull"
-        ? "Pulling back…"
-        : state.alreadySent
-          ? "Already sent"
-          : canPullBack
-            ? "↑ to edit queued messages"
-            : text === "" && app.composing.stashed(sessionId)
-              ? "Draft cleared. Esc brings it back."
-            : extraSkills.length
-              ? `pi runs one skill per message, so ${extraSkills.join(", ")} goes as text`
-              : null;
 
   return (
     <div>
-      <div role="status" className={`flex items-center gap-2 px-1 text-xs text-muted-foreground has-[button]:pb-1 ${caption ? "pb-1" : ""}`} data-testid="composer-status">
-        <span className="flex-1">{caption}</span>
-        <RunChip.Status app={app} sessionId={sessionId} chair={chair} />
-      </div>
       <div
         data-testid="composer-box"
         className={`relative rounded-2xl border border-border bg-surface focus-within:border-ring has-[textarea:disabled]:opacity-70 ${DROP_RING}`}
