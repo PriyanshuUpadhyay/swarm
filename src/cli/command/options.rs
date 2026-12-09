@@ -207,6 +207,8 @@ pub(crate) enum TaskCommand {
         merge: bool,
         #[arg(long, conflicts_with = "merge")]
         pr: bool,
+        #[arg(long = "skip-review", value_name = "REASON")]
+        skip_review: Option<String>,
         #[arg(long)]
         json: bool,
     },

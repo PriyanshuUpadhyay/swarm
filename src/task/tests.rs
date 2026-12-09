@@ -269,3 +269,111 @@ fn the_exclude_line_is_written_once_at_a_hub_root() {
         "{exclude}"
     );
 }
+
+#[test]
+fn landing_requires_full_range_approve_on_current_head() {
+    let dir = hub_fixture("land-review-gate");
+    // review_check.py puts /tmp/ in git-common-dir/info/exclude so review runs stay untracked.
+    std::fs::write(dir.join(".bare/info/exclude"), "/tmp/\n").unwrap();
+    let root = dir.join("home");
+    let task = chat(&root, &dir.join("wt/main"), "gated", None);
+    let path = Path::new(&task.path);
+    commit(path, "one.txt");
+    let base = git(path, &["merge-base", "main", "HEAD"]).unwrap();
+    let head1 = git(path, &["rev-parse", "HEAD"]).unwrap();
+
+    // Missing review must refuse.
+    let err = request_landing(&root, path, None, None).unwrap_err();
+    assert!(err.contains("review"), "{err}");
+
+    // Blank --skip-review reason must refuse; non-empty reason succeeds and records the override.
+    assert!(request_landing(&root, path, None, Some("   ")).is_err());
+    let (override_req, _) =
+        request_landing(&root, path, None, Some("owner approved docs-only fix")).unwrap();
+    let saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&override_req).unwrap()).unwrap();
+    assert_eq!(saved["skip_review"], "owner approved docs-only fix");
+    let _ = std::fs::remove_file(&override_req);
+
+    let write_run = |name: &str, target: serde_json::Value, verdict: &str| {
+        let run = path.join("tmp/review-check").join(name);
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::write(run.join("target.json"), target.to_string()).unwrap();
+        std::fs::write(run.join("03-verdict.md"), verdict).unwrap();
+    };
+
+    // REQUEST CHANGES, blocked status, STALE, and patch-only runs must refuse.
+    write_run(
+        "range-01",
+        serde_json::json!({"base": base, "head": head1, "patch": false}),
+        "Status: done 111111111111\nUses: x\nVerdict: REQUEST CHANGES (1 fix)\n",
+    );
+    assert!(
+        request_landing(&root, path, None, None)
+            .unwrap_err()
+            .contains("REQUEST CHANGES")
+    );
+
+    write_run(
+        "range-02",
+        serde_json::json!({"base": base, "head": head1, "patch": false}),
+        "Status: blocked gate failed\nUses: x\nVerdict: APPROVE (0 fix)\n",
+    );
+    assert!(
+        request_landing(&root, path, None, None)
+            .unwrap_err()
+            .contains("Status: blocked")
+    );
+
+    write_run(
+        "range-03",
+        serde_json::json!({"base": base, "head": head1, "patch": true}),
+        "Status: done 222222222222\nUses: x\nVerdict: APPROVE (0 fix)\n",
+    );
+    assert!(
+        request_landing(&root, path, None, None)
+            .unwrap_err()
+            .contains("--patch")
+    );
+
+    // Valid full-range APPROVE on HEAD1 succeeds.
+    write_run(
+        "range-04",
+        serde_json::json!({"base": base, "head": head1, "patch": false}),
+        "Status: done 333333333333\nUses: x\nVerdict: APPROVE (1 of 1 units)\n",
+    );
+    let (req, branch) = request_landing(&root, path, None, None).unwrap();
+    assert_eq!(branch, "swarm/gated");
+    assert!(req.exists());
+    let _ = std::fs::remove_file(&req);
+
+    // A new commit invalidates the old APPROVE, and a partial-range (head1..head2) review must refuse.
+    commit(path, "two.txt");
+    let head2 = git(path, &["rev-parse", "HEAD"]).unwrap();
+    assert!(
+        request_landing(&root, path, None, None)
+            .unwrap_err()
+            .contains("not HEAD")
+    );
+
+    write_run(
+        "range-05",
+        serde_json::json!({"base": head1, "head": head2, "patch": false}),
+        "Status: done 444444444444\nUses: x\nVerdict: APPROVE (1 of 1 units)\n",
+    );
+    assert!(
+        request_landing(&root, path, None, None)
+            .unwrap_err()
+            .contains("full main..HEAD range")
+    );
+
+    // Full-range APPROVE covering HEAD2 succeeds again.
+    write_run(
+        "range-06",
+        serde_json::json!({"base": base, "head": head2, "patch": false}),
+        "Status: done 555555555555\nUses: x\nVerdict: APPROVE (2 of 2 units)\n",
+    );
+    assert!(request_landing(&root, path, None, None).is_ok());
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}

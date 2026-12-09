@@ -41,7 +41,7 @@ def build_signals():
 
 def build(name, *opts):
     """Write build.json from CI or a command on the reviewed commit's verify worktree."""
-    from review_check import BUILD_TIMEOUT, CLEANUP_SECONDS, build_signals, git, home, proof, step_run, tree_digest, verify_tree
+    from review_check import BUILD_TIMEOUT, CLEANUP_SECONDS, build_signals, git, home, proof, review_io, tree_digest, verify_tree
     if opts not in ((), ("--run",)):
         raise SystemExit("build accepts only --run; --force cannot override a running build")
     d = home() / name
@@ -55,7 +55,7 @@ def build(name, *opts):
     if opts[:1] == ("--run",):
         if not head:
             print("build: local target; proof is from the live tree")
-        with (step_run.step_lock(home(), "verify", command="build --run") if head else nullcontext()), build_signals():
+        with (review_io.step_lock(home(), "verify", command="build --run") if head else nullcontext()), build_signals():
             if head:
                 cwd = verify_tree(head)
             process = None

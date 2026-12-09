@@ -9,6 +9,8 @@ struct LandingRequest {
     task: Task,
     #[serde(default)]
     pr: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    skip_review: Option<String>,
 }
 
 /// `swarm task land`, agent side: check the task and leave a request for the server. It returns
@@ -17,8 +19,9 @@ pub fn request_landing(
     root: &Path,
     cwd: &Path,
     name: Option<&str>,
+    skip_review: Option<&str>,
 ) -> Result<(PathBuf, String), String> {
-    request(root, cwd, name, false)
+    request(root, cwd, name, false, skip_review)
 }
 
 /// Publish a PR request for the server; the task remains available after it succeeds.
@@ -26,8 +29,141 @@ pub fn request_pull_request(
     root: &Path,
     cwd: &Path,
     name: Option<&str>,
+    skip_review: Option<&str>,
 ) -> Result<(PathBuf, String), String> {
-    request(root, cwd, name, true)
+    request(root, cwd, name, true, skip_review)
+}
+
+fn normalize_skip_review(skip_review: Option<&str>) -> Result<Option<String>, String> {
+    match skip_review {
+        None => Ok(None),
+        Some(reason) => {
+            let trimmed = reason.trim();
+            if trimmed.is_empty() {
+                Err("`--skip-review` needs a non-empty reason".into())
+            } else {
+                Ok(Some(trimmed.to_owned()))
+            }
+        }
+    }
+}
+
+/// Refuse landing unless `tmp/review-check/` holds a completed, non-patch `APPROVE` verdict
+/// whose `target.json` matches current `HEAD` and covers the full `default_branch..HEAD` range.
+fn verify_review_approved(path: &Path, default_branch: &str) -> Result<(), String> {
+    let head =
+        git(path, &["rev-parse", "HEAD"]).ok_or("cannot read HEAD commit for review gate")?;
+    let mut valid_bases: Vec<String> = Vec::new();
+    let origin_default = format!("origin/{default_branch}");
+    for candidate in [
+        git(path, &["merge-base", default_branch, "HEAD"]),
+        git(path, &["rev-parse", default_branch]),
+        git(path, &["merge-base", &origin_default, "HEAD"]),
+        git(path, &["rev-parse", &origin_default]),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !candidate.is_empty() && !valid_bases.contains(&candidate) {
+            valid_bases.push(candidate);
+        }
+    }
+    if valid_bases.is_empty() {
+        return Err(format!(
+            "cannot resolve base commit for {default_branch}..HEAD review gate"
+        ));
+    }
+
+    let checks_dir = path.join("tmp/review-check");
+    let mut runs: Vec<PathBuf> = std::fs::read_dir(&checks_dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .filter(|dir| dir.is_dir())
+        .collect();
+    runs.sort();
+    runs.reverse();
+
+    let mut latest_note: Option<String> = None;
+    for run in runs {
+        let target_path = run.join("target.json");
+        let verdict_path = run.join("03-verdict.md");
+        if !target_path.is_file() && !verdict_path.is_file() {
+            continue;
+        }
+        let run_name = run
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let target: serde_json::Value = match std::fs::read_to_string(&target_path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        {
+            Some(value) if value.is_object() => value,
+            _ => {
+                latest_note.get_or_insert_with(|| format!("{run_name} has no valid target.json"));
+                continue;
+            }
+        };
+        if target.get("patch").and_then(|v| v.as_bool()) == Some(true) {
+            latest_note.get_or_insert_with(|| format!("{run_name} is a --patch partial review"));
+            continue;
+        }
+        let target_head = target
+            .get("head")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        if target_head != head {
+            let covered = &target_head[..target_head.len().min(12)];
+            latest_note.get_or_insert_with(|| {
+                format!(
+                    "{run_name} covers {}, not HEAD {}",
+                    if covered.is_empty() {
+                        "no head"
+                    } else {
+                        covered
+                    },
+                    &head[..head.len().min(12)]
+                )
+            });
+            continue;
+        }
+        let target_base = target
+            .get("base")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        if !valid_bases.iter().any(|base| base == target_base) {
+            latest_note.get_or_insert_with(|| {
+                format!("{run_name} does not cover the full {default_branch}..HEAD range")
+            });
+            continue;
+        }
+        let Ok(verdict_text) = std::fs::read_to_string(&verdict_path) else {
+            latest_note.get_or_insert_with(|| format!("{run_name} has no 03-verdict.md"));
+            continue;
+        };
+        let mut lines = verdict_text.lines();
+        let status_line = lines.next().unwrap_or_default();
+        let _uses_line = lines.next();
+        let verdict_line = lines.next().unwrap_or_default();
+        if !status_line.starts_with("Status: done ") {
+            latest_note.get_or_insert_with(|| format!("{run_name} status is `{status_line}`"));
+            continue;
+        }
+        if verdict_line != "Verdict: APPROVE" && !verdict_line.starts_with("Verdict: APPROVE ") {
+            latest_note.get_or_insert_with(|| format!("{run_name} says `{verdict_line}`"));
+            continue;
+        }
+        return Ok(());
+    }
+
+    let detail =
+        latest_note.unwrap_or_else(|| "no review run found under tmp/review-check/".to_owned());
+    Err(format!(
+        "landing needs a completed full-range review_check `APPROVE` on HEAD {} ({detail}); run review_check on {default_branch}..HEAD, or ask the owner to pass `--skip-review \"<reason>\"`",
+        &head[..head.len().min(12)]
+    ))
 }
 
 fn request(
@@ -35,7 +171,9 @@ fn request(
     cwd: &Path,
     name: Option<&str>,
     pr: bool,
+    skip_review: Option<&str>,
 ) -> Result<(PathBuf, String), String> {
+    let skip_review = normalize_skip_review(skip_review)?;
     let dir = root.join("landings");
     let (_, task) = find_task(root, cwd, name)?;
     let name = request_key(&task.repo, &task.branch, pr);
@@ -68,6 +206,9 @@ fn request(
             task.branch, task.default
         ));
     }
+    if skip_review.is_none() {
+        verify_review_approved(path, &task.default)?;
+    }
     // The record is still here, so an answer left here is from an earlier task of this name, or a
     // failed landing that this run tries again.
     let _ = std::fs::remove_file(request.with_extension("result.json"));
@@ -76,6 +217,7 @@ fn request(
         &LandingRequest {
             task: task.clone(),
             pr,
+            skip_review,
         },
     )
     .map_err(|error| error.to_string())?;
@@ -182,15 +324,22 @@ fn land(root: &Path, wt: &Path, request: &Path) -> Result<(String, String), Stri
     if git(path, &["symbolic-ref", "-q", "--short", "HEAD"]).as_deref() != Some(&task.branch) {
         return Err(format!("the task folder is not on {}", task.branch));
     }
+    let skip_review = normalize_skip_review(asked.skip_review.as_deref())?;
+    if skip_review.is_none() {
+        verify_review_approved(path, &hub.default)?;
+    }
     let base = fresh_origin_base(&hub.common, &hub.default)?;
     // The server writes the ref hook too, because a sandboxed agent cannot write the hub's hooks.
     let _ = install_hook(&hub);
     if let Some(base) = base {
-        let output = if asked.pr {
-            origin::pull_request(&task, &hub, &base)?
+        let mut output = if asked.pr {
+            origin::pull_request(&task, &hub, &base, skip_review.as_deref())?
         } else {
             origin::land(&task, &hub, wt, &base)?
         };
+        if let Some(reason) = &skip_review {
+            output.push_str(&format!("\nSkipped review: {reason}"));
+        }
         return Ok((output, next(&task.branch, asked.pr)));
     }
     if asked.pr {
@@ -198,7 +347,7 @@ fn land(root: &Path, wt: &Path, request: &Path) -> Result<(String, String), Stri
             "this hub has no origin; use `swarm task land --merge` for a local landing".into(),
         );
     }
-    let output = run(
+    let mut output = run(
         wt,
         path,
         &[
@@ -212,6 +361,9 @@ fn land(root: &Path, wt: &Path, request: &Path) -> Result<(String, String), Stri
         ],
         true,
     )?;
+    if let Some(reason) = &skip_review {
+        output.push_str(&format!("\nSkipped review: {reason}"));
+    }
     Ok((output, next(&task.branch, false)))
 }
 

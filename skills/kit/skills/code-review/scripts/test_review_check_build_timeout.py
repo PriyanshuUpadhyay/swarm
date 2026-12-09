@@ -24,7 +24,7 @@ def check_verify_reset(run, verify):
 
 def check_verify_lock_refuses(run, verify):
     original = (run / "build.json").read_text()
-    with rc.step_run.step_lock(verify.parent, "verify", command="build --run"):
+    with rc.review_io.step_lock(verify.parent, "verify", command="build --run"):
         try:
             rc.build(run.name, "--run")
             raise AssertionError("build must refuse a held verify lock")
