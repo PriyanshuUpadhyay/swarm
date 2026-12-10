@@ -28,20 +28,25 @@ export function useFlow(feed: FlowFeed) {
   async function togglePaused(pause: boolean) {
     const signal = lifetime.current?.signal;
     if (!signal || signal.aborted || busy) return;
+    const active = () => !signal.aborted;
+
     setBusy(true);
+
     try {
       if (pause) {
         await feed.pause(signal);
-        toast("Flow paused. New triggers will be skipped until resumed.");
+        if (active()) toast("Flow paused. New triggers will be skipped until resumed.");
       } else {
         await feed.resume(signal);
-        toast("Flow resumed.");
+        if (active()) toast("Flow resumed.");
       }
     } catch (error) {
-      const msg = error instanceof ApiError ? error.message : "Could not update Flow pause state.";
-      toast.error(msg);
+      if (active()) {
+        const msg = error instanceof ApiError ? error.message : "Could not update Flow pause state.";
+        toast.error(msg);
+      }
     } finally {
-      setBusy(false);
+      if (active()) setBusy(false);
     }
   }
 

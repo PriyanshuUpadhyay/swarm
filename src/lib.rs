@@ -27,7 +27,7 @@ pub mod todo;
 pub mod usage;
 pub mod view;
 
-pub(crate) fn now() -> u64 {
+pub fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()

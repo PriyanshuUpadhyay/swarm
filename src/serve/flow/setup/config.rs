@@ -7,27 +7,8 @@ use std::path::{Path, PathBuf};
 
 pub(in crate::serve::flow) const DEFAULT_HOST: &str = "127.0.0.1";
 pub(in crate::serve::flow) const DEFAULT_PORT: u16 = 39015;
+pub(super) const DEFAULT_LABEL_NAME: &str = "ready-for-agent";
 pub(super) const KEYCHAIN_SERVICE: &str = "swarm-flow-composio-webhook-secret";
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(in crate::serve::flow) struct RolesConfig {
-    #[serde(default = "default_chat_role")]
-    pub(in crate::serve::flow) slack_mention: String,
-    #[serde(default = "default_build_role")]
-    pub(in crate::serve::flow) linear: String,
-    #[serde(default = "default_chat_role")]
-    pub(in crate::serve::flow) github_pr: String,
-}
-
-impl Default for RolesConfig {
-    fn default() -> Self {
-        Self {
-            slack_mention: default_chat_role(),
-            linear: default_build_role(),
-            github_pr: default_chat_role(),
-        }
-    }
-}
 
 pub(super) fn default_chat_role() -> String {
     "chat".into()
@@ -37,6 +18,9 @@ pub(super) fn default_build_role() -> String {
 }
 pub(super) fn default_true() -> bool {
     true
+}
+pub(super) fn default_api_url() -> String {
+    format!("http://{DEFAULT_HOST}:{}", crate::serve::ui::UI_PORT)
 }
 fn default_host() -> String {
     DEFAULT_HOST.into()
@@ -59,10 +43,33 @@ fn default_start_timeout_secs() -> u64 {
 fn default_base_branch() -> String {
     "main".into()
 }
+fn default_label_name() -> String {
+    DEFAULT_LABEL_NAME.into()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(in crate::serve::flow) struct RolesConfig {
+    #[serde(default = "default_chat_role")]
+    pub(in crate::serve::flow) slack_mention: String,
+    #[serde(default = "default_build_role")]
+    pub(in crate::serve::flow) linear: String,
+    #[serde(default = "default_chat_role")]
+    pub(in crate::serve::flow) github_pr: String,
+}
+
+impl Default for RolesConfig {
+    fn default() -> Self {
+        Self {
+            slack_mention: default_chat_role(),
+            linear: default_build_role(),
+            github_pr: default_chat_role(),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(in crate::serve::flow) struct SwarmSection {
-    #[serde(default)]
+    #[serde(default = "default_api_url")]
     pub(in crate::serve::flow) api_url: String,
     #[serde(default)]
     pub(in crate::serve::flow) token_path: String,
@@ -77,7 +84,7 @@ pub(in crate::serve::flow) struct SwarmSection {
 impl Default for SwarmSection {
     fn default() -> Self {
         Self {
-            api_url: "http://127.0.0.1:4747".into(),
+            api_url: default_api_url(),
             token_path: String::new(),
             project_cwd: String::new(),
             start_timeout_secs: default_start_timeout_secs(),
@@ -113,7 +120,7 @@ pub(in crate::serve::flow) struct SlackSection {
 impl Default for SlackSection {
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: default_true(),
             team_id: String::new(),
             workspace_url: String::new(),
             user_id: String::new(),
@@ -122,12 +129,12 @@ impl Default for SlackSection {
             ignore_channels: Vec::new(),
             channel_allowlist: Vec::new(),
             ignore_own_messages: false,
-            deliver_to_draft_dm: true,
+            deliver_to_draft_dm: default_true(),
         }
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(in crate::serve::flow) struct LinearSection {
     #[serde(default)]
     pub(in crate::serve::flow) enabled: bool,
@@ -135,10 +142,19 @@ pub(in crate::serve::flow) struct LinearSection {
     pub(in crate::serve::flow) team_id: String,
     #[serde(default)]
     pub(in crate::serve::flow) label_id: String,
-    #[serde(default)]
+    #[serde(default = "default_label_name")]
     pub(in crate::serve::flow) label_name: String,
-    #[serde(default)]
-    pub(in crate::serve::flow) reply_comment: bool,
+}
+
+impl Default for LinearSection {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            team_id: String::new(),
+            label_id: String::new(),
+            label_name: default_label_name(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -160,12 +176,12 @@ pub(in crate::serve::flow) struct GithubSection {
 impl Default for GithubSection {
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: default_true(),
             repo: String::new(),
             base_branch: default_base_branch(),
             username: String::new(),
-            trigger_on_review_requested: true,
-            trigger_on_assigned: true,
+            trigger_on_review_requested: default_true(),
+            trigger_on_assigned: default_true(),
         }
     }
 }
@@ -225,37 +241,38 @@ impl FlowConfig {
             swarm: SwarmSection {
                 api_url: env.swarm_api_url.clone(),
                 token_path: env.token_path.to_string_lossy().into_owned(),
-                project_cwd: String::new(),
-                start_timeout_secs: default_start_timeout_secs(),
-                roles: RolesConfig::default(),
+                ..SwarmSection::default()
             },
             slack: SlackSection::default(),
-            linear: LinearSection {
-                label_name: "ready-for-agent".into(),
-                ..LinearSection::default()
-            },
+            linear: LinearSection::default(),
             github: GithubSection::default(),
         }
     }
 }
 
-pub(in crate::serve::flow) fn load_config(dir: &Path) -> Option<FlowConfig> {
-    let raw = std::fs::read_to_string(dir.join("config.json")).ok()?;
-    serde_json::from_str(&raw).ok()
+pub(in crate::serve::flow) fn load_config(dir: &Path) -> Result<Option<FlowConfig>, String> {
+    let path = dir.join("config.json");
+    let raw = match std::fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(format!("Could not read {}: {err}", path.display())),
+    };
+
+    serde_json::from_str(&raw)
+        .map(Some)
+        .map_err(|err| format!("Invalid Flow config {}: {err}", path.display()))
 }
 
 pub(super) fn save_config(dir: &Path, cfg: &FlowConfig) -> Result<(), StepError> {
     std::fs::create_dir_all(dir)
         .map_err(|e| StepError::Failed(format!("Could not create Flow directory: {e}")))?;
     let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+
     let json = serde_json::to_string_pretty(cfg)
         .map_err(|e| StepError::Failed(format!("Could not serialize config: {e}")))?;
+
     let path = dir.join("config.json");
-    let tmp = dir.join(format!(".config.{}.tmp", uuid::Uuid::new_v4()));
-    std::fs::write(&tmp, format!("{json}\n"))
-        .map_err(|e| StepError::Failed(format!("Could not write config: {e}")))?;
-    let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-    std::fs::rename(&tmp, &path)
+    swarm::paths::write_atomic(&path, &format!("{json}\n"))
         .map_err(|e| StepError::Failed(format!("Could not save config: {e}")))?;
     Ok(())
 }
@@ -265,9 +282,11 @@ pub(in crate::serve::flow) fn effective_composio_project(dir: &Path, cfg: &FlowC
     if !cfg.composio_project.trim().is_empty() {
         return cfg.composio_project.trim().to_owned();
     }
+
     let Ok(script) = std::fs::read_to_string(dir.join("run-listener.sh")) else {
         return String::new();
     };
+
     let mut parts = script.split_whitespace();
     while let Some(part) = parts.next() {
         if part == "--project-name"
@@ -301,14 +320,16 @@ pub(super) fn detect_gh_bin() -> String {
     "gh".into()
 }
 
+fn is_safe_ident(s: &str, max_len: usize) -> bool {
+    !s.is_empty()
+        && s.len() <= max_len
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
 pub(super) fn validate_project_name(name: &str) -> Result<String, StepError> {
     let trimmed = name.trim();
-    if trimmed.is_empty()
-        || trimmed.len() > 128
-        || !trimmed
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
-    {
+    if !is_safe_ident(trimmed, 128) {
         return Err(StepError::BadRequest(
             "Composio project name must be 1–128 letters, digits, '.', '_' or '-'. Run `composio dev init` first to see your project name.".into(),
         ));
@@ -323,13 +344,10 @@ pub(super) fn validate_repo(repo: &str) -> Result<String, StepError> {
             "GitHub repo must look like owner/repo.".into(),
         ));
     };
-    let valid_part = |s: &str| {
-        !s.is_empty()
-            && !s.contains("..")
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
-    };
-    if !valid_part(owner) || !valid_part(name) {
+
+    let part_ok = |s: &str| is_safe_ident(s, 100) && !s.contains("..");
+
+    if !part_ok(owner) || !part_ok(name) {
         return Err(StepError::BadRequest(
             "GitHub repo must look like owner/repo.".into(),
         ));
@@ -339,12 +357,7 @@ pub(super) fn validate_repo(repo: &str) -> Result<String, StepError> {
 
 pub(super) fn validate_role(role: &str) -> Result<String, StepError> {
     let trimmed = role.trim();
-    if trimmed.is_empty()
-        || trimmed.len() > 64
-        || !trimmed
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
-    {
+    if !is_safe_ident(trimmed, 64) {
         return Err(StepError::BadRequest(format!(
             "Invalid Swarm role name: {role}"
         )));

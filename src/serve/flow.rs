@@ -6,7 +6,6 @@ mod tests;
 
 use super::*;
 use rusqlite::{Connection, OpenFlags};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(super) const BRIDGE_DIR_REL: &str = "flow/composio-bridge";
 
@@ -14,23 +13,18 @@ pub(super) fn bridge_dir(app: &App) -> PathBuf {
     app.root.join(BRIDGE_DIR_REL)
 }
 
-fn now_unix_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
+fn pause_path(dir: &Path, cfg: Option<&setup::FlowConfig>) -> PathBuf {
+    cfg.and_then(|c| (!c.pause_file.is_empty()).then(|| PathBuf::from(&c.pause_file)))
+        .unwrap_or_else(|| dir.join("paused"))
 }
 
-fn read_snapshot(app: &App) -> Value {
+fn read_snapshot(app: &App) -> Result<Value, String> {
     let dir = bridge_dir(app);
-    let now = now_unix_secs();
-    let cfg = setup::load_config(&dir);
-    let pause_path = cfg
-        .as_ref()
-        .and_then(|c| (!c.pause_file.is_empty()).then(|| PathBuf::from(&c.pause_file)))
-        .unwrap_or_else(|| dir.join("paused"));
-    let paused = pause_path.exists();
+    let now = swarm::now();
+    let cfg = setup::load_config(&dir)?;
+    let paused = pause_path(&dir, cfg.as_ref()).exists();
 
-    let (items, events) = read_sqlite(&dir.join("state.sqlite"));
+    let (items, events) = read_sqlite(&dir.join("state.sqlite"))?;
     let listen_port = cfg.as_ref().map_or(setup::DEFAULT_PORT, |c| c.listen_port);
     let listen_host = cfg
         .as_ref()
@@ -38,10 +32,11 @@ fn read_snapshot(app: &App) -> Value {
     let listen_url = format!("http://{listen_host}:{listen_port}");
 
     let (bridge_running, listener_running) = if cfg.is_some() && setup::probe_enabled() {
-        (
-            setup::probe_bridge_health(listen_host, listen_port),
-            setup::probe_launchd_running(setup::LISTENER_LABEL),
-        )
+        std::thread::scope(|s| {
+            let b = s.spawn(|| setup::probe_bridge_health(listen_host, listen_port));
+            let l = s.spawn(|| setup::probe_launchd_running(setup::LISTENER_LABEL));
+            (b.join().unwrap_or(false), l.join().unwrap_or(false))
+        })
     } else {
         (false, false)
     };
@@ -63,7 +58,7 @@ fn read_snapshot(app: &App) -> Value {
         })
     });
 
-    json!({
+    Ok(json!({
         "version": 2,
         "now_unix_secs": now,
         "configured": cfg.is_some(),
@@ -76,24 +71,21 @@ fn read_snapshot(app: &App) -> Value {
         },
         "items": items,
         "events": events,
-    })
+    }))
 }
 
-fn read_sqlite(db_path: &Path) -> (Vec<Value>, Vec<Value>) {
-    if !db_path.exists() {
-        return (Vec::new(), Vec::new());
-    }
-    let Ok(conn) = Connection::open_with_flags(
-        db_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    ) else {
-        return (Vec::new(), Vec::new());
+fn read_sqlite(db_path: &Path) -> Result<(Vec<Value>, Vec<Value>), String> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = match Connection::open_with_flags(db_path, flags) {
+        Ok(conn) => conn,
+        Err(_) if !db_path.exists() => return Ok((Vec::new(), Vec::new())),
+        Err(err) => return Err(format!("Could not open Flow database: {err}")),
     };
-    let _ = conn.busy_timeout(Duration::from_millis(500));
 
-    let items = read_threads(&conn).unwrap_or_default();
-    let events = read_events(&conn).unwrap_or_default();
-    (items, events)
+    let _ = conn.busy_timeout(Duration::from_millis(500));
+    let items = read_threads(&conn).map_err(|e| format!("Could not read Flow threads: {e}"))?;
+    let events = read_events(&conn).map_err(|e| format!("Could not read Flow events: {e}"))?;
+    Ok((items, events))
 }
 
 fn read_threads(conn: &Connection) -> rusqlite::Result<Vec<Value>> {
@@ -103,6 +95,7 @@ fn read_threads(conn: &Connection) -> rusqlite::Result<Vec<Value>> {
          FROM threads WHERE status != 'seeded' \
          ORDER BY created_unix_secs DESC LIMIT 50",
     )?;
+
     let rows = stmt.query_map([], |row| {
         Ok(json!({
             "item_key": row.get::<_, String>(0)?,
@@ -118,7 +111,8 @@ fn read_threads(conn: &Connection) -> rusqlite::Result<Vec<Value>> {
             "replied_unix_secs": row.get::<_, Option<i64>>(10)?,
         }))
     })?;
-    Ok(rows.filter_map(Result::ok).collect())
+
+    rows.collect()
 }
 
 fn read_events(conn: &Connection) -> rusqlite::Result<Vec<Value>> {
@@ -126,6 +120,7 @@ fn read_events(conn: &Connection) -> rusqlite::Result<Vec<Value>> {
         "SELECT event_key, item_key, source, received_unix_secs, disposition \
          FROM events ORDER BY received_unix_secs DESC LIMIT 20",
     )?;
+
     let rows = stmt.query_map([], |row| {
         Ok(json!({
             "event_key": row.get::<_, String>(0)?,
@@ -135,13 +130,18 @@ fn read_events(conn: &Connection) -> rusqlite::Result<Vec<Value>> {
             "disposition": row.get::<_, String>(4)?,
         }))
     })?;
-    Ok(rows.filter_map(Result::ok).collect())
+
+    rows.collect()
 }
 
 pub(super) async fn read(State(app): State<App>) -> Result<Json<Value>, ApiError> {
-    tokio::task::spawn_blocking(move || Json(read_snapshot(&app)))
-        .await
-        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "Could not read Flow"))
+    tokio::task::spawn_blocking(move || {
+        read_snapshot(&app)
+            .map(Json)
+            .map_err(|msg| error(StatusCode::INTERNAL_SERVER_ERROR, &msg))
+    })
+    .await
+    .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "Could not read Flow"))?
 }
 
 #[derive(Deserialize)]
@@ -153,16 +153,21 @@ pub(super) async fn pause(
     body: Result<Json<Empty>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let _ = body.map_err(|e| error(e.status(), &e.body_text()))?;
+
     tokio::task::spawn_blocking(move || {
         let dir = bridge_dir(&app);
         std::fs::create_dir_all(&dir)
             .map_err(|err| error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()))?;
-        let pause_path = setup::load_config(&dir)
-            .and_then(|c| (!c.pause_file.is_empty()).then(|| PathBuf::from(c.pause_file)))
-            .unwrap_or_else(|| dir.join("paused"));
-        std::fs::write(&pause_path, format!("paused_at={}\n", now_unix_secs()))
+
+        let cfg = setup::load_config(&dir)
+            .map_err(|msg| error(StatusCode::INTERNAL_SERVER_ERROR, &msg))?;
+        let target = pause_path(&dir, cfg.as_ref());
+        std::fs::write(&target, format!("paused_at={}\n", swarm::now()))
             .map_err(|err| error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()))?;
-        Ok(Json(read_snapshot(&app)))
+
+        read_snapshot(&app)
+            .map(Json)
+            .map_err(|msg| error(StatusCode::INTERNAL_SERVER_ERROR, &msg))
     })
     .await
     .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "Could not pause Flow"))?
@@ -173,17 +178,22 @@ pub(super) async fn resume(
     body: Result<Json<Empty>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let _ = body.map_err(|e| error(e.status(), &e.body_text()))?;
+
     tokio::task::spawn_blocking(move || {
         let dir = bridge_dir(&app);
-        let pause_path = setup::load_config(&dir)
-            .and_then(|c| (!c.pause_file.is_empty()).then(|| PathBuf::from(c.pause_file)))
-            .unwrap_or_else(|| dir.join("paused"));
-        if let Err(err) = std::fs::remove_file(&pause_path)
+        let cfg = setup::load_config(&dir)
+            .map_err(|msg| error(StatusCode::INTERNAL_SERVER_ERROR, &msg))?;
+        let target = pause_path(&dir, cfg.as_ref());
+
+        if let Err(err) = std::fs::remove_file(&target)
             && err.kind() != std::io::ErrorKind::NotFound
         {
             return Err(error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()));
         }
-        Ok(Json(read_snapshot(&app)))
+
+        read_snapshot(&app)
+            .map(Json)
+            .map_err(|msg| error(StatusCode::INTERNAL_SERVER_ERROR, &msg))
     })
     .await
     .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "Could not resume Flow"))?
@@ -192,8 +202,7 @@ pub(super) async fn resume(
 pub(super) async fn setup_read(State(app): State<App>) -> Result<Json<Value>, ApiError> {
     tokio::task::spawn_blocking(move || {
         let env = setup::FlowEnv::for_app(&app);
-        let report = setup::read_setup(&env);
-        Json(report)
+        Json(setup::read_setup(&env))
     })
     .await
     .map_err(|_| {
@@ -223,7 +232,9 @@ pub(super) async fn setup_write(
             setup::StepError::BadRequest(msg) => error(StatusCode::BAD_REQUEST, &msg),
             setup::StepError::Failed(msg) => error(StatusCode::INTERNAL_SERVER_ERROR, &msg),
         })?;
-        let mut snap = read_snapshot(&app);
+
+        let mut snap =
+            read_snapshot(&app).map_err(|msg| error(StatusCode::INTERNAL_SERVER_ERROR, &msg))?;
         snap["report"] = result;
         Ok(Json(snap))
     })

@@ -2,7 +2,8 @@ import { ExternalLinkIcon, TriangleAlertIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { Button } from "../components/ui/button";
 import { formatAge } from "../core/age";
-import { flowCount, safeHref, shortWorkspace, sourceLabel, type FlowEvent, type FlowItem } from "../core/flow";
+import { safeUrl } from "../core/changes";
+import { flowCount, shortWorkspace, sourceLabel, type FlowEvent, type FlowItem } from "../core/flow";
 import { StatusGlyph, type Status } from "./status";
 
 export const focusRing = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
@@ -20,7 +21,8 @@ export function SectionNote({ children }: { children: ReactNode }) {
 }
 
 export function Banner({ children, failed = false }: { children: ReactNode; failed?: boolean }) {
-  return <div className={`flex min-w-0 items-start gap-2 rounded-lg border bg-surface px-3 py-2 [overflow-wrap:anywhere] ${failed ? "border-failed/35" : "border-border"}`}>
+  return <div role={failed ? "alert" : "status"} aria-live={failed ? "assertive" : "polite"}
+    className={`flex min-w-0 items-start gap-2 rounded-lg border bg-surface px-3 py-2 [overflow-wrap:anywhere] ${failed ? "border-failed/35" : "border-border"}`}>
     <TriangleAlertIcon aria-hidden className={`mt-0.5 size-4 shrink-0 ${failed ? "text-failed" : "text-waiting"}`} />
     <div className="min-w-0">{children}</div>
   </div>;
@@ -34,6 +36,7 @@ function itemGlyph(status: string): { status: Status; label: string } {
     case "replied": return { status: "done", label: "Delivered" };
     case "skipped": return { status: "done", label: "Skipped" };
     case "start_failed":
+    case "delivery_failed":
     case "missing":
     case "ended_empty": return { status: "error", label: status.replaceAll("_", " ") };
     default: return { status: "idle", label: status };
@@ -44,12 +47,11 @@ export function ItemRow({ item, now, openChat }: {
   item: FlowItem; now: number; openChat: (sessionId: string) => void;
 }) {
   const glyph = itemGlyph(item.status);
-  const srcHref = safeHref(item.source_url);
-  const prHref = safeHref(item.draft_pr_url);
+  const srcHref = safeUrl(item.source_url ?? undefined);
+  const prHref = safeUrl(item.draft_pr_url ?? undefined);
   const wt = shortWorkspace(item.swarm_workspace);
-  const age = formatAge(Math.max(0, now - item.created_unix_secs));
-
-  const sessionId = item.swarm_session_id && item.swarm_session_id !== "seeded" ? item.swarm_session_id : null;
+  const age = formatAge(now - item.created_unix_secs);
+  const sessionId = item.swarm_session_id;
 
   return <li className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 px-3 py-2.5">
     <StatusGlyph status={glyph.status} label={glyph.label} />
@@ -79,6 +81,6 @@ export function Events({ events, now }: { events: FlowEvent[]; now: number }) {
     <span className="rounded-full border border-border px-2 py-0.5 text-muted-foreground">{sourceLabel(event.source)}</span>
     <span className={dataText}>{event.disposition}</span>
     <span className={`min-w-0 grow text-muted-foreground ${dataText}`}>{event.item_key ?? event.event_key}</span>
-    <span className="text-muted-foreground tabular-nums">{formatAge(Math.max(0, now - event.received_unix_secs))} ago</span>
+    <span className="text-muted-foreground tabular-nums">{formatAge(now - event.received_unix_secs)} ago</span>
   </li>)}</ul>;
 }

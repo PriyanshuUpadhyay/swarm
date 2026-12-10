@@ -186,7 +186,7 @@ const STATUS_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
 /// The step of each wait on launchctl below.
 const POLL: std::time::Duration = std::time::Duration::from_millis(100);
 
-fn domain() -> String {
+pub fn domain() -> String {
     // SAFETY: getuid has no preconditions and cannot fail.
     format!("gui/{}", unsafe { getuid() })
 }
@@ -196,6 +196,38 @@ fn launchctl(args: &[&str]) -> std::io::Result<std::process::Output> {
         .args(args)
         .stdin(std::process::Stdio::null())
         .output()
+}
+
+/// Boot out `label` from the current user's GUI launchd domain and wait until it is gone.
+/// Returns `true` when the job is no longer loaded after waiting.
+pub fn bootout_wait(label: &str) -> bool {
+    let target = format!("{}/{label}", domain());
+    let _ = launchctl(&["bootout", &target]);
+
+    for _ in 0..30 {
+        if !launchctl(&["print", &target]).is_ok_and(|output| output.status.success()) {
+            return true;
+        }
+        std::thread::sleep(POLL);
+    }
+
+    false
+}
+
+/// Replace and bootstrap a LaunchAgent plist in the current user's GUI launchd domain.
+pub fn bootstrap_plist(label: &str, path: &Path) -> Result<(), String> {
+    // A loaded job keeps its old plist until it is booted out, and bootout returns before the job
+    // is gone; a bootstrap before then fails with error 5. Not loaded at all is fine.
+    let _ = bootout_wait(label);
+
+    match launchctl(&["bootstrap", &domain(), &path.to_string_lossy()]) {
+        Ok(output) if output.status.success() => Ok(()),
+        Ok(output) => {
+            let reason = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            Err(format!("swarm: launchctl bootstrap failed: {reason}"))
+        }
+        Err(error) => Err(format!("swarm: launchctl bootstrap failed: {error}")),
+    }
 }
 
 /// The login item's launchctl service target, `gui/<uid>/<label>`.
@@ -292,16 +324,8 @@ pub fn restart(home: &Path) -> Result<Status, Box<dyn std::error::Error>> {
 }
 
 fn reload(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    // A loaded job keeps its old plist until it is booted out, and bootout returns before the job
-    // is gone; a bootstrap before then fails with error 5. Not loaded at all is fine.
-    let target = service_target();
-    let _ = launchctl(&["bootout", &target]);
-    for _ in 0..30 {
-        if !launchctl(&["print", &target]).is_ok_and(|output| output.status.success()) {
-            break;
-        }
-        std::thread::sleep(POLL);
-    }
+    let _ = bootout_wait(LABEL);
+
     // The job is gone now, so each HUD left is a stray; one HUD runs after the bootstrap.
     stop(&strays(None));
     match launchctl(&["bootstrap", &domain(), &path.to_string_lossy()]) {

@@ -71,7 +71,7 @@ step() {
         clippy-serve) run "$1" $cargo_cmd clippy --all-targets --features serve -- -D warnings ;;
         test) run "$1" $cargo_cmd test ;;
         test-serve) run "$1" $cargo_cmd test --features serve -- --include-ignored ;;
-        test-flow-bridge) run "$1" /usr/bin/python3 -m unittest discover -s src/serve/flow/assets -p 'test_*.py' -v ;;
+        test-flow-bridge) run "$1" /usr/bin/python3 -B -m unittest discover -s src/serve/flow/assets -p 'test_*.py' -v ;;
 
         kit) run "$1" sh scripts/kit-checks.sh ;;
 

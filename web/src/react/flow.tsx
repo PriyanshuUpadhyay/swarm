@@ -17,7 +17,7 @@ export function Flow({ app }: { app: App }) {
   const bridge = snapshot?.bridge ?? null;
 
   const setupPanel = snapshot && <FlowSetup key="setup" feed={app.flow} notSetUp={!snapshot.configured}
-    busy={setupBusy || busy} setBusy={setSetupBusy} />;
+    listenUrl={snapshot.bridge.listen_url} busy={setupBusy || busy} setBusy={setSetupBusy} />;
 
   return <main className="min-h-0 min-w-0 flex-1 overflow-auto">
     <header className="shrink-0 border-b border-border px-4 py-3 sm:px-6">
@@ -41,12 +41,14 @@ export function Flow({ app }: { app: App }) {
 
     <div className="mx-auto grid max-w-[1360px] gap-4 px-4 py-4 sm:px-6">
       {!snapshot && !readError && <p role="status" className="text-muted-foreground">Loading Flow…</p>}
-      {readError && <Banner failed>Could not refresh Flow. Showing the last read.</Banner>}
+      {readError && <Banner failed>
+        {snapshot ? "Could not refresh Flow. Showing the last read." : "Could not load Flow. Check that Swarm is running; this page retries automatically."}
+      </Banner>}
       {snapshot?.paused && <Banner>
         <strong>Flow is paused.</strong> Incoming Slack, GitHub, and Linear triggers are ignored until you click Resume Flow.
       </Banner>}
       {snapshot?.configured && !snapshot.bridge.running && !snapshot.paused && <Banner>
-        <strong>Local Flow bridge is stopped.</strong> Open step 8 in Setup below and click Install &amp; start.
+        <strong>Local Flow bridge is stopped.</strong> Open Bridge &amp; listener in Setup below and click Install &amp; start.
       </Banner>}
 
       {snapshot && <>

@@ -209,15 +209,15 @@ export function forgetToken(saved?: Saved) {
 /** The server's `error` text, else the body, else the status. */
 function apiError(text: string, res: Response): ApiError {
   try {
-    const { error, code } = JSON.parse(text);
-    return new ApiError(res.status, String(error ?? text), typeof code === "string" ? code : undefined);
+    const { error } = JSON.parse(text);
+    return new ApiError(res.status, String(error ?? text));
   } catch {
     return new ApiError(res.status, text || `${res.status} ${res.statusText}`);
   }
 }
 
 export class ApiError extends Error {
-  constructor(readonly status: number, message: string, readonly code?: string) {
+  constructor(readonly status: number, message: string) {
     super(message);
   }
 }

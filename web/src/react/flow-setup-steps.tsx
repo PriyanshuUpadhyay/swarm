@@ -9,6 +9,7 @@ import { ErrorLine, Frame, Label } from "./lifecycle-shared";
 export type SubmitFn = (body: SetupStep) => Promise<{ error: string | null; result?: FlowStepResult }>;
 export type StepProps = {
   prefill: SetupPrefill;
+  listenUrl: string;
   busy: boolean;
   submit: SubmitFn;
   onClose: () => void;
@@ -31,7 +32,7 @@ export function StepBox({ n, title, children }: { n: number; title: string; chil
   </div>;
 }
 
-export function Toggle({ checked, onChange, label, disabled }: {
+export function FlowToggle({ checked, onChange, label, disabled }: {
   checked: boolean; onChange: (next: boolean) => void; label: string; disabled: boolean;
 }) {
   return <label className="flex cursor-pointer items-center gap-2 text-sm text-foreground">
@@ -73,7 +74,7 @@ export function GithubDialog({ prefill, busy, submit, onClose }: StepProps) {
   }
 
   return <DialogShell title="5. GitHub PR code review intake"
-    description="Uses your local GitHub CLI (gh) to poll PRs where your review is requested or you are assigned every 60 s. Each PR opens a Swarm chat running /swarm:code-review walk and stops before posting anything to GitHub."
+    description={`Uses your local GitHub CLI (gh) to poll PRs where your review is requested or you are assigned every ${prefill.github_poll_interval_secs} s. Each PR opens a Swarm chat running /swarm:code-review walk and stops before posting anything to GitHub.`}
     busy={busy} onClose={onClose} failure={failure} footer={<>
       <Button type="button" variant="outline" disabled={busy} onClick={onClose}>Cancel</Button>
       <Button type="button" disabled={busy} onClick={() => void save()}>{busy ? "Saving…" : "Save"}</Button>
@@ -82,14 +83,14 @@ export function GithubDialog({ prefill, busy, submit, onClose }: StepProps) {
       <StepBox n={1} title="Ensure GitHub CLI is installed and signed in">
         <CopyLine text="brew install gh && gh auth login" what="GitHub CLI login command" />
       </StepBox>
-      <Toggle checked={enabled} onChange={setEnabled} disabled={busy} label="Enable GitHub PR review intake" />
+      <FlowToggle checked={enabled} onChange={setEnabled} disabled={busy} label="Enable GitHub PR review intake" />
       {enabled && <>
         <Label text="GitHub username (leave blank to auto-detect from gh)">
           <Input value={username} placeholder="your-github-handle" disabled={busy} className={INPUT_CLASS}
             autoComplete="off" spellCheck={false} onChange={(e) => setUsername(e.target.value)} />
         </Label>
-        <Toggle checked={reviewReq} onChange={setReviewReq} disabled={busy} label="Trigger when review is requested (review-requested:@me)" />
-        <Toggle checked={assigned} onChange={setAssigned} disabled={busy} label="Trigger when assigned to PR (assignee:@me)" />
+        <FlowToggle checked={reviewReq} onChange={setReviewReq} disabled={busy} label="Trigger when review is requested (review-requested:@me)" />
+        <FlowToggle checked={assigned} onChange={setAssigned} disabled={busy} label="Trigger when assigned to PR (assignee:@me)" />
       </>}
     </div>
   </DialogShell>;
@@ -115,7 +116,7 @@ export function LinearDialog({ prefill, busy, submit, onClose }: StepProps) {
   }
 
   return <DialogShell title="6. Linear ticket intake (optional)"
-    description="Polls your Linear team every 60 s via Composio for issues carrying a trigger label. Read-only on Linear, and requires no Linear admin role or public webhook."
+    description={`Polls your Linear team every ${prefill.linear_poll_interval_secs} s via Composio for issues carrying a trigger label. Read-only on Linear, and requires no Linear admin role or public webhook.`}
     busy={busy} onClose={onClose} failure={failure} footer={<>
       <Button type="button" variant="outline" disabled={busy} onClick={onClose}>Cancel</Button>
       <Button type="button" disabled={busy} onClick={() => void save()}>{busy ? "Saving…" : "Save"}</Button>
@@ -124,7 +125,7 @@ export function LinearDialog({ prefill, busy, submit, onClose }: StepProps) {
       <StepBox n={1} title="Connect Linear in Composio">
         <CopyLine text="composio link linear" what="Composio Linear link command" />
       </StepBox>
-      <Toggle checked={enabled} onChange={setEnabled} disabled={busy} label="Enable Linear ready-for-agent polling" />
+      <FlowToggle checked={enabled} onChange={setEnabled} disabled={busy} label="Enable Linear ready-for-agent polling" />
       {enabled && <>
         <Label text="Linear Team ID (UUID)">
           <Input value={teamId} placeholder="ae431e16-..." disabled={busy} className={INPUT_CLASS}
@@ -145,6 +146,8 @@ export function LinearDialog({ prefill, busy, submit, onClose }: StepProps) {
 
 export function PromptsDialog({ prefill, busy, submit, onClose }: StepProps) {
   const [failure, setFailure] = useState<string | null>(null);
+  const [confirmReset, setConfirmReset] = useState(false);
+
   async function write(overwrite: boolean) {
     setFailure(null);
     const { error } = await submit({ step: "prompts", overwrite });
@@ -153,20 +156,28 @@ export function PromptsDialog({ prefill, busy, submit, onClose }: StepProps) {
 
   return <DialogShell title="7. Multi-agent prompts"
     description="Each triggered Swarm chat follows an editable Markdown prompt: Chair triages and plans, spawns Coder (code.complex) and Checker (checker) panes, runs independent Reviewer seats (review.check + review.deep) up to 3 rounds, and opens a Draft PR only after checks and review pass."
-    busy={busy} onClose={onClose} failure={failure} footer={<>
+    busy={busy} onClose={onClose} failure={failure} footer={confirmReset ? <>
+      <Button type="button" variant="outline" disabled={busy} onClick={() => setConfirmReset(false)}>Keep my edits</Button>
+      <Button type="button" variant="outline" disabled={busy} className="text-failed hover:text-failed"
+        onClick={() => void write(true)}>Overwrite all prompts</Button>
+    </> : <>
       <Button type="button" variant="outline" disabled={busy} onClick={onClose}>Close</Button>
-      <Button type="button" variant="outline" disabled={busy} onClick={() => void write(true)}>Reset all defaults</Button>
+      <Button type="button" variant="outline" disabled={busy} onClick={() => setConfirmReset(true)}>Reset all defaults</Button>
       <Button type="button" disabled={busy} onClick={() => void write(false)}>{busy ? "Writing…" : "Write missing defaults"}</Button>
     </>}>
     <div className="grid gap-2">
       <p className="text-xs text-muted-foreground">Prompt folder (slack-mention.md, linear-task.md, pr-review.md):</p>
       <CopyLine text={prefill.prompts_dir} what="prompts folder path" />
+      {confirmReset && <p role="alert" className="text-xs text-failed">
+        Overwriting replaces your local edits in slack-mention.md, linear-task.md, and pr-review.md with Swarm defaults.
+      </p>}
     </div>
   </DialogShell>;
 }
 
-export function BridgeDialog({ busy, submit, onClose }: StepProps) {
+export function BridgeDialog({ listenUrl, busy, submit, onClose }: StepProps) {
   const [failure, setFailure] = useState<string | null>(null);
+
   async function run(step: "bridge_install" | "bridge_uninstall") {
     setFailure(null);
     const { error } = await submit({ step });
@@ -174,7 +185,7 @@ export function BridgeDialog({ busy, submit, onClose }: StepProps) {
   }
 
   return <DialogShell title="8. Install & start local Flow bridge"
-    description="Writes Swarm's bundled bridge.py, run-listener.sh, config.json, and missing prompt files, stores a random HMAC signing secret in macOS Keychain, and loads both local LaunchAgents (flow-composio-bridge on 127.0.0.1:39015 and flow-composio-listener)."
+    description={`Writes Swarm's bundled bridge.py, run-listener.sh, config.json, and missing prompt files, stores a random HMAC signing secret in macOS Keychain, and loads both local LaunchAgents (flow-composio-bridge on ${listenUrl} and flow-composio-listener).`}
     busy={busy} onClose={onClose} failure={failure} footer={<>
       <Button type="button" variant="outline" disabled={busy} onClick={onClose}>Cancel</Button>
       <Button type="button" variant="outline" disabled={busy} className="text-failed hover:text-failed"
@@ -184,7 +195,7 @@ export function BridgeDialog({ busy, submit, onClose }: StepProps) {
       </Button>
     </>}>
     <p className="text-xs text-muted-foreground">
-      Triggered chats run as your normal macOS user in fresh git worktrees, never merge PRs, and never post to public Slack channels or GitHub reviews without your approval.
+      Triggered chats run as your normal macOS user in fresh git worktrees using your local tools. The prompt templates instruct every chat to open draft PRs and draft replies only and wait for your approval before merging or posting publicly.
     </p>
   </DialogShell>;
 }

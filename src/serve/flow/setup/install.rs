@@ -2,14 +2,23 @@
 
 use super::StepError;
 use super::config::{DEFAULT_HOST, FlowConfig};
-use super::probe::{probe_keychain_secret, run_with_timeout};
+use super::probe::{probe_keychain_secret, run_cmd};
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 pub(super) const BRIDGE_LABEL: &str = "io.github.priyanshuupadhyay.swarm.flow-composio-bridge";
 pub(in crate::serve::flow) const LISTENER_LABEL: &str =
     "io.github.priyanshuupadhyay.swarm.flow-composio-listener";
+
+/// Legacy Paperclip Flow LaunchAgent labels removed when installing or uninstalling Swarm Flow.
+const LEGACY_LABELS: [&str; 3] = [
+    "io.github.priyanshuupadhyay.swarm.flow-receiver",
+    "io.github.priyanshuupadhyay.swarm.flow-watchdog",
+    "io.github.priyanshuupadhyay.swarm.flow-proxy",
+];
 
 pub(super) const PROMPT_FILES: [(&str, &str); 3] = [
     (
@@ -26,8 +35,9 @@ pub(super) const PROMPT_FILES: [(&str, &str); 3] = [
     ),
 ];
 
-const BRIDGE_FILES: [(&str, &str, u32); 5] = [
+const BRIDGE_FILES: [(&str, &str, u32); 6] = [
     ("bridge.py", include_str!("../assets/bridge.py"), 0o700),
+    ("schema.sql", include_str!("../assets/schema.sql"), 0o600),
     (
         "flow_store.py",
         include_str!("../assets/flow_store.py"),
@@ -53,6 +63,7 @@ const BRIDGE_FILES: [(&str, &str, u32); 5] = [
 pub(super) fn write_prompts(dir: &Path, overwrite: bool) -> Result<usize, StepError> {
     std::fs::create_dir_all(dir)
         .map_err(|e| StepError::Failed(format!("Could not create prompts folder: {e}")))?;
+
     let mut written = 0;
     for (name, content) in PROMPT_FILES {
         let path = dir.join(name);
@@ -69,6 +80,7 @@ pub(super) fn write_bridge_files(dir: &Path) -> Result<(), StepError> {
     std::fs::create_dir_all(dir)
         .map_err(|e| StepError::Failed(format!("Could not create Flow dir: {e}")))?;
     let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+
     for (name, content, mode) in BRIDGE_FILES {
         let path = dir.join(name);
         std::fs::write(&path, content)
@@ -76,6 +88,14 @@ pub(super) fn write_bridge_files(dir: &Path) -> Result<(), StepError> {
         let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode));
     }
     Ok(())
+}
+
+pub(super) fn bridge_assets_current(dir: &Path) -> bool {
+    BRIDGE_FILES.iter().all(|(name, expected, _)| {
+        std::fs::read_to_string(dir.join(name))
+            .map(|actual| actual == *expected)
+            .unwrap_or(false)
+    })
 }
 
 pub(super) fn render_listener_script(cfg: &FlowConfig, project: &str) -> String {
@@ -91,18 +111,19 @@ pub(super) fn render_listener_script(cfg: &FlowConfig, project: &str) -> String 
         cfg.listen_host.trim()
     };
     let service = &cfg.webhook_secret_keychain_service;
+
     format!(
         "#!/bin/sh\n\
          # Managed by Swarm Flow Setup. Streams Slack channel mentions to the local bridge.\n\
          set -eu\n\
          export PATH=\"/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:/usr/bin:/bin\"\n\
-         secret=$(/usr/bin/security find-generic-password -s '{service}' -w)\n\
+         COMPOSIO_WEBHOOK_SECRET=$(/usr/bin/security find-generic-password -s '{service}' -w)\n\
+         export COMPOSIO_WEBHOOK_SECRET\n\
          exec '{bin}' dev triggers listen \\\n\
            --project-name '{project}' \\\n\
            --toolkits slack \\\n\
            --trigger-slug SLACK_CHANNEL_MESSAGE_RECEIVED \\\n\
-           --forward 'http://{host}:{port}/hook' \\\n\
-           --webhook-secret \"$secret\"\n"
+           --forward 'http://{host}:{port}/hook'\n"
     )
 }
 
@@ -110,26 +131,84 @@ pub(super) fn ensure_keychain_secret(service: &str) -> Result<(), StepError> {
     if probe_keychain_secret(service) {
         return Ok(());
     }
+
     let secret = format!(
         "{}{}",
         uuid::Uuid::new_v4().simple(),
         uuid::Uuid::new_v4().simple()
     );
-    let stdin = format!("add-generic-password -a flow -s {service} -w {secret}\n");
-    let (code, _, err) = run_with_timeout(
-        "/usr/bin/security",
-        &["-i"],
-        Some(stdin.as_bytes()),
-        Duration::from_secs(5),
-    )
-    .map_err(StepError::Failed)?;
-    if code != 0 {
+    let stdin_line = format!("add-generic-password -a flow -s {service} -w {secret}\n");
+
+    let mut child = Command::new("/usr/bin/security")
+        .arg("-i")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| StepError::Failed(format!("Could not launch security CLI: {e}")))?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(stdin_line.as_bytes());
+    }
+
+    let output = child
+        .wait_with_output()
+        .map_err(|e| StepError::Failed(format!("Could not save Keychain secret: {e}")))?;
+    if !output.status.success() {
+        let err = String::from_utf8_lossy(&output.stderr);
         return Err(StepError::Failed(format!(
             "Could not store webhook secret in Keychain: {}",
             err.trim()
         )));
     }
     Ok(())
+}
+
+fn run_plutil(args: &[&str]) -> Result<(), StepError> {
+    let (code, _, err) =
+        run_cmd("/usr/bin/plutil", args, Duration::from_secs(5)).map_err(StepError::Failed)?;
+    if code != 0 {
+        return Err(StepError::Failed(format!("plutil failed: {}", err.trim())));
+    }
+    Ok(())
+}
+
+fn build_plist_file(
+    tmp_s: &str,
+    label: &str,
+    program_args: &[String],
+    log_s: &str,
+) -> Result<(), StepError> {
+    run_plutil(&["-create", "xml1", "--", tmp_s])?;
+    run_plutil(&["-insert", "Label", "-string", label, "--", tmp_s])?;
+    run_plutil(&[
+        "-insert",
+        "ProgramArguments",
+        "-xml",
+        "<array/>",
+        "--",
+        tmp_s,
+    ])?;
+
+    for (idx, arg) in program_args.iter().enumerate() {
+        let key = format!("ProgramArguments.{idx}");
+        run_plutil(&["-insert", &key, "-string", arg, "--", tmp_s])?;
+    }
+
+    run_plutil(&["-insert", "RunAtLoad", "-bool", "YES", "--", tmp_s])?;
+    run_plutil(&["-insert", "KeepAlive", "-bool", "YES", "--", tmp_s])?;
+    run_plutil(&["-insert", "ThrottleInterval", "-integer", "15", "--", tmp_s])?;
+
+    run_plutil(&["-insert", "StandardOutPath", "-string", log_s, "--", tmp_s])?;
+    run_plutil(&[
+        "-insert",
+        "StandardErrorPath",
+        "-string",
+        log_s,
+        "--",
+        tmp_s,
+    ])?;
+    run_plutil(&["-lint", "--", tmp_s])
 }
 
 pub(super) fn install_launch_agent(
@@ -152,95 +231,30 @@ pub(super) fn install_launch_agent(
         .to_string_lossy()
         .into_owned();
 
-    let run_plutil = |args: &[&str]| -> Result<(), StepError> {
-        let (code, _, err) =
-            run_with_timeout("/usr/bin/plutil", args, None, Duration::from_secs(5))
-                .map_err(StepError::Failed)?;
-        if code != 0 {
-            return Err(StepError::Failed(format!("plutil failed: {}", err.trim())));
-        }
-        Ok(())
-    };
-
-    run_plutil(&["-create", "xml1", "--", &tmp_s])?;
-    run_plutil(&["-insert", "Label", "-string", label, "--", &tmp_s])?;
-    run_plutil(&[
-        "-insert",
-        "ProgramArguments",
-        "-xml",
-        "<array/>",
-        "--",
-        &tmp_s,
-    ])?;
-    for (idx, arg) in program_args.iter().enumerate() {
-        let key = format!("ProgramArguments.{idx}");
-        run_plutil(&["-insert", &key, "-string", arg, "--", &tmp_s])?;
+    if let Err(err) = build_plist_file(&tmp_s, label, program_args, &log_s) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
     }
-    run_plutil(&["-insert", "RunAtLoad", "-bool", "YES", "--", &tmp_s])?;
-    run_plutil(&["-insert", "KeepAlive", "-bool", "YES", "--", &tmp_s])?;
-    run_plutil(&[
-        "-insert",
-        "ThrottleInterval",
-        "-integer",
-        "15",
-        "--",
-        &tmp_s,
-    ])?;
-    run_plutil(&[
-        "-insert",
-        "StandardOutPath",
-        "-string",
-        &log_s,
-        "--",
-        &tmp_s,
-    ])?;
-    run_plutil(&[
-        "-insert",
-        "StandardErrorPath",
-        "-string",
-        &log_s,
-        "--",
-        &tmp_s,
-    ])?;
-    run_plutil(&["-lint", "--", &tmp_s])?;
-    std::fs::rename(&tmp, &plist)
-        .map_err(|e| StepError::Failed(format!("Could not write plist {label}: {e}")))?;
 
-    let uid = unsafe { libc::geteuid() };
-    let domain = format!("gui/{uid}");
-    let target = format!("{domain}/{label}");
-    let _ = run_with_timeout(
-        "/bin/launchctl",
-        &["bootout", &target],
-        None,
-        Duration::from_secs(5),
-    );
-    std::thread::sleep(Duration::from_millis(600));
-    let plist_s = plist.to_string_lossy().into_owned();
-    let (code, _, err) = run_with_timeout(
-        "/bin/launchctl",
-        &["bootstrap", &domain, &plist_s],
-        None,
-        Duration::from_secs(10),
-    )
-    .map_err(StepError::Failed)?;
-    if code != 0 {
+    if let Err(err) = std::fs::rename(&tmp, &plist) {
+        let _ = std::fs::remove_file(&tmp);
         return Err(StepError::Failed(format!(
-            "launchctl bootstrap {label} failed: {}",
-            err.trim()
+            "Could not write plist {label}: {err}"
         )));
     }
-    Ok(())
+
+    swarm::hud::bootstrap_plist(label, &plist).map_err(StepError::Failed)
 }
 
-pub(super) fn uninstall_launch_agent(agents_dir: &Path, label: &str) {
-    let uid = unsafe { libc::geteuid() };
-    let target = format!("gui/{uid}/{label}");
-    let _ = run_with_timeout(
-        "/bin/launchctl",
-        &["bootout", &target],
-        None,
-        Duration::from_secs(5),
-    );
+pub(super) fn uninstall_launch_agent(agents_dir: &Path, label: &str) -> bool {
+    let unloaded = swarm::hud::bootout_wait(label);
     let _ = std::fs::remove_file(agents_dir.join(format!("{label}.plist")));
+    unloaded
+}
+
+pub(super) fn uninstall_legacy_agents(agents_dir: &Path) {
+    for label in LEGACY_LABELS {
+        let _ = swarm::hud::bootout_wait(label);
+        let _ = std::fs::remove_file(agents_dir.join(format!("{label}.plist")));
+    }
 }

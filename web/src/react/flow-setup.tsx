@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "../components/ui/button";
 import { ApiError } from "../core/api";
-import type { FlowStepResult, SetupPrefill, SetupRow, SetupStep } from "../core/flow";
+import type { SetupPrefill, SetupRow } from "../core/flow";
 import type { FlowFeed } from "../core/flow-feed";
 import { Count, dataText, focusRing, panel, rowList, sectionHead, SectionNote } from "./flow-rows";
 import { SetupDialog } from "./flow-setup-dialog";
+import type { SubmitFn } from "./flow-setup-steps";
 import { StatusGlyph, type Status } from "./status";
 
 const ROW_LABELS: Record<string, string> = {
@@ -22,7 +23,6 @@ const GLYPH: Record<SetupRow["state"], { status: Status; label: string }> = {
   ok: { status: "done", label: "Ready" },
   needs_action: { status: "blocked", label: "Needs setup" },
   waiting: { status: "blocked", label: "Waiting" },
-  down: { status: "error", label: "Down" },
 };
 
 const UNCONFIRMED = "Could not confirm this step. Check the setup rows before trying again.";
@@ -37,16 +37,15 @@ function SetupIntro() {
 }
 
 function SetupRows({ rows, busy, onOpen }: { rows: SetupRow[]; busy: boolean; onOpen: (step: string) => void }) {
-  return <ul className={rowList} aria-label="Setup steps">{rows.map((row) => {
-    const action = row.action;
-    return <li key={row.id} className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 px-3 py-2.5">
+  return <ul className={rowList} aria-label="Setup steps">{rows.map((row) => (
+    <li key={row.id} className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 px-3 py-2.5">
       <StatusGlyph status={GLYPH[row.state].status} label={GLYPH[row.state].label} />
       <span className="font-medium">{ROW_LABELS[row.id] ?? row.id}</span>
       <span className={`min-w-0 basis-full text-muted-foreground sm:basis-auto sm:grow ${dataText}`}>{row.detail}</span>
-      {action && <Button type="button" size="sm" variant="outline" disabled={busy} className="ml-auto"
-        onClick={() => onOpen(action.step)}>{action.label}</Button>}
-    </li>;
-  })}</ul>;
+      <Button type="button" size="sm" variant="outline" disabled={busy} className="ml-auto"
+        onClick={() => onOpen(row.action.step)}>{row.action.label}</Button>
+    </li>
+  ))}</ul>;
 }
 
 function SetupBody({ rows, readFailed, notice, busy, onOpen }: {
@@ -65,9 +64,10 @@ function SetupBody({ rows, readFailed, notice, busy, onOpen }: {
   </>;
 }
 
-export function FlowSetup({ feed, notSetUp, busy, setBusy }: {
+export function FlowSetup({ feed, notSetUp, listenUrl, busy, setBusy }: {
   feed: FlowFeed;
   notSetUp: boolean;
+  listenUrl: string;
   busy: boolean;
   setBusy: (busy: boolean) => void;
 }) {
@@ -98,10 +98,11 @@ export function FlowSetup({ feed, notSetUp, busy, setBusy }: {
     return () => controller.abort();
   }, [read]);
 
-  async function submit(body: SetupStep): Promise<{ error: string | null; result?: FlowStepResult }> {
+  const submit: SubmitFn = async (body) => {
     setBusy(true);
     setNotice(null);
     const controller = new AbortController();
+
     try {
       const result = await feed.setupStep(body, controller.signal);
       if (result.report?.notice) setNotice({ text: result.report.notice, failed: false });
@@ -112,7 +113,7 @@ export function FlowSetup({ feed, notSetUp, busy, setBusy }: {
       setBusy(false);
       void read(new AbortController().signal);
     }
-  }
+  };
 
   const openCount = rows?.filter((row) => row.state !== "ok").length ?? 0;
   const allPass = rows !== null && openCount === 0 && !notSetUp;
@@ -121,7 +122,7 @@ export function FlowSetup({ feed, notSetUp, busy, setBusy }: {
   return <>
     {allPass ? <details className={panel}>
       <summary className={`cursor-pointer px-3 py-2 text-muted-foreground hover:text-foreground ${focusRing}`}>
-        Setup · all 8 checks pass
+        Setup · all {rows.length} checks pass
       </summary>
       {body}
     </details> : <section className={panel} aria-labelledby="flow-setup-title">
@@ -133,8 +134,8 @@ export function FlowSetup({ feed, notSetUp, busy, setBusy }: {
       </div>
       {body}
     </section>}
-    {dialogStep && prefill && <SetupDialog step={dialogStep} prefill={prefill} busy={busy} submit={submit}
-      onClose={() => setDialogStep(null)}
+    {dialogStep && prefill && <SetupDialog step={dialogStep} prefill={prefill} listenUrl={listenUrl}
+      busy={busy} submit={submit} onClose={() => setDialogStep(null)}
       onCheck={() => { setDialogStep(null); void read(new AbortController().signal); }} />}
   </>;
 }

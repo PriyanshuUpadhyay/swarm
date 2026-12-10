@@ -6,10 +6,8 @@ const CLOSED_POLL_MS = 30_000;
 const MAX_BACKOFF_MS = 60_000;
 const READ_TIMEOUT_MS = 5_000;
 const WRITE_TIMEOUT_MS = 15_000;
-const SETUP_READ_TIMEOUT_MS = 12_000;
+const SETUP_READ_TIMEOUT_MS = 15_000;
 const SETUP_STEP_TIMEOUT_MS = 35_000;
-
-type Update = "read" | "write" | "failure";
 
 const within = (signal: AbortSignal, ms: number) => AbortSignal.any([signal, AbortSignal.timeout(ms)]);
 
@@ -21,16 +19,16 @@ export class FlowFeed {
   private lifetime?: AbortSignal;
   private timer?: ReturnType<typeof setTimeout>;
   private failures = 0;
+  private writeSeq = 0;
   private reading = false;
-  private refreshing = false;
   private writing = false;
-  private listeners = new Set<(update: Update) => void>();
+  private listeners = new Set<() => void>();
 
   constructor(private readonly api: Api) {}
 
   count = () => waitingCount(this.snapshot);
 
-  subscribe = (listener: (update: Update) => void) => {
+  subscribe = (listener: () => void) => {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };
   };
@@ -47,10 +45,13 @@ export class FlowFeed {
     this.open = open;
     const lifetime = this.lifetime;
     if (!lifetime || lifetime.aborted || this.reading) return;
+
     if (open && !this.writing) {
       clearTimeout(this.timer);
       void this.read(lifetime);
-    } else this.schedule(lifetime);
+    } else {
+      this.schedule(lifetime);
+    }
   }
 
   pause(signal: AbortSignal) {
@@ -61,36 +62,28 @@ export class FlowFeed {
     return this.write((deadline) => this.api.flowResume(deadline), signal);
   }
 
-  refresh() {
-    const lifetime = this.lifetime;
-    if (!lifetime || lifetime.aborted || this.writing) return;
-    if (this.reading) {
-      this.refreshing = true;
-      return;
-    }
-    clearTimeout(this.timer);
-    void this.read(lifetime);
-  }
-
   readSetup(signal: AbortSignal) {
     return this.api.flowSetup(within(signal, SETUP_READ_TIMEOUT_MS));
   }
 
   async setupStep(body: SetupStep, signal: AbortSignal) {
     const next = await this.api.flowSetupStep(body, within(signal, SETUP_STEP_TIMEOUT_MS));
-    this.publish(next, "write");
+    this.writeSeq++;
+    this.publish(next);
     return next;
   }
 
   private async write(call: (signal: AbortSignal) => Promise<FlowSnapshot>, signal: AbortSignal) {
     const lifetime = this.lifetime;
     if (this.writing || !lifetime || lifetime.aborted || signal.aborted) return;
+
     this.writing = true;
     try {
       const deadline = AbortSignal.any([lifetime, signal, AbortSignal.timeout(WRITE_TIMEOUT_MS)]);
       const next = await call(deadline);
       if (deadline.aborted) throw deadline.reason;
-      this.publish(next, "write");
+      this.writeSeq++;
+      this.publish(next);
       return next;
     } finally {
       this.writing = false;
@@ -100,36 +93,33 @@ export class FlowFeed {
   private async read(lifetime: AbortSignal) {
     if (this.reading || lifetime.aborted) return;
     this.reading = true;
+    const seq = this.writeSeq;
     const active = () => !lifetime.aborted;
+
     try {
       const next = await this.api.flow(within(lifetime, READ_TIMEOUT_MS));
-      if (!active()) return;
+      if (!active() || seq !== this.writeSeq) return;
       this.failures = 0;
-      this.publish(next, "read");
+      this.publish(next);
     } catch {
       if (!active()) return;
       this.failures++;
       this.readError = true;
-      this.emit("failure");
+      this.emit();
     } finally {
       this.reading = false;
-      if (active()) {
-        if (this.refreshing) {
-          this.refreshing = false;
-          void this.read(lifetime);
-        } else this.schedule(lifetime);
-      }
+      if (active()) this.schedule(lifetime);
     }
   }
 
-  private publish(next: FlowSnapshot, update: Update) {
+  private publish(next: FlowSnapshot) {
     this.snapshot = next;
     this.readError = false;
-    this.emit(update);
+    this.emit();
   }
 
-  private emit(update: Update) {
-    for (const listener of this.listeners) listener(update);
+  private emit() {
+    for (const listener of this.listeners) listener();
   }
 
   private schedule(lifetime: AbortSignal) {

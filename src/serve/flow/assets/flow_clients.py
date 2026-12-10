@@ -6,6 +6,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import pathlib
 import re
 import subprocess
@@ -21,6 +22,9 @@ SUBPROCESS_TIMEOUT_SECS = 30
 
 LINEAR_KEY_RE = re.compile(r"\b([A-Z][A-Z0-9]{1,9}-\d+)\b")
 GH_PR_HASH_RE = re.compile(r"(?:^|[\s(])#(\d{1,6})\b")
+TEMPLATE_VAR_RE = re.compile(r"\{([a-zA-Z0-9_]+)\}")
+
+LOG = logging.getLogger("flow-composio-bridge")
 
 
 def read_keychain(service: str) -> str:
@@ -43,27 +47,30 @@ def verify_composio_signature(
     """Verify Composio V3 webhook HMAC-SHA256 signature fail-closed."""
     if not secret or not webhook_id or not webhook_timestamp or not webhook_signature:
         return False
+
     try:
         ts_val = int(webhook_timestamp)
     except ValueError:
         return False
+
     now = time.time() if now_unix_secs is None else now_unix_secs
     if abs(now - ts_val) > SIGNATURE_TOLERANCE_SECS:
         return False
 
     signed_payload = f"{webhook_id}.{webhook_timestamp}.".encode("utf-8") + raw_body
-    expected_b64 = base64.b64encode(
+    expected_bytes = base64.b64encode(
         hmac.new(secret.encode("utf-8"), signed_payload, hashlib.sha256).digest()
-    ).decode("ascii")
+    )
 
     candidates = [
-        part[3:]
+        part[3:].encode("utf-8")
         for part in webhook_signature.split()
         if part.startswith("v1,") and len(part) > 3
     ]
     if not candidates:
         return False
-    return any(hmac.compare_digest(cand, expected_b64) for cand in candidates)
+
+    return any(hmac.compare_digest(cand, expected_bytes) for cand in candidates)
 
 
 def message_mentions_owner(text: str, user_id: str, mention_names: list[str]) -> bool:
@@ -71,6 +78,7 @@ def message_mentions_owner(text: str, user_id: str, mention_names: list[str]) ->
         return False
     if user_id and f"<@{user_id}>" in text:
         return True
+
     for name in mention_names:
         cleaned = name.strip()
         if cleaned and re.search(rf"\b{re.escape(cleaned)}\b", text, re.IGNORECASE):
@@ -83,10 +91,11 @@ def extract_references(text: str, repo: str = "") -> tuple[list[str], list[int]]
     for key in LINEAR_KEY_RE.findall(text):
         if key not in linear_keys:
             linear_keys.append(key)
+
     pr_nums: list[int] = []
-    url_matches: list[str] = []
-    if repo:
-        url_matches = re.findall(rf"github\.com/{re.escape(repo)}/pull/(\d+)", text)
+    url_matches = (
+        re.findall(rf"github\.com/{re.escape(repo)}/pull/(\d+)", text) if repo else []
+    )
     for raw in url_matches + GH_PR_HASH_RE.findall(text):
         num = int(raw)
         if num not in pr_nums:
@@ -102,12 +111,20 @@ def slack_permalink(workspace_url: str, channel: str, ts: str) -> str:
     return f"{base}/archives/{channel}/p{compact}"
 
 
+def sanitize_untrusted(text: str) -> str:
+    """Prevent untrusted text from closing the prompt's untrusted_context block."""
+    return re.sub(r"</\s*untrusted_context\s*>", "&lt;/untrusted_context&gt;", text, flags=re.IGNORECASE)
+
+
+def truncate_text(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    return text[:limit] + " ...[truncated]"
+
+
 def render_template(template_text: str, values: dict[str, str]) -> str:
-    """Substitute {key} placeholders without str.format brace hazards."""
-    rendered = template_text
-    for key, val in values.items():
-        rendered = rendered.replace("{" + key + "}", val)
-    return rendered
+    """Single-pass {key} substitution so inserted values are never re-expanded."""
+    return TEMPLATE_VAR_RE.sub(lambda m: values.get(m.group(1), m.group(0)), template_text)
 
 
 def extract_section(text: str, heading: str, max_chars: int = 1600) -> str | None:
@@ -116,7 +133,7 @@ def extract_section(text: str, heading: str, max_chars: int = 1600) -> str | Non
     if not m:
         return None
     content = m.group(1).strip()
-    return content[:max_chars] if content else None
+    return truncate_text(content, max_chars) if content else None
 
 
 def extract_draft_pr_url(text: str, repo: str) -> str | None:
@@ -138,30 +155,41 @@ def short_workspace_label(workspace: str | None) -> str:
 
 
 def extract_trigger_envelope(body: dict[str, Any]) -> tuple[str, dict[str, Any], str | None]:
-    slug = (
-        body.get("type")
+    meta = body.get("metadata") if isinstance(body.get("metadata"), dict) else {}
+    raw_slug = (
+        meta.get("trigger_slug")
         or body.get("trigger_slug")
         or body.get("triggerSlug")
-        or (body.get("metadata") or {}).get("trigger_slug")
+        or body.get("type")
         or ""
     )
-    slug = str(slug).upper()
+    slug = str(raw_slug).upper()
+
     data = body.get("data")
     if not isinstance(data, dict):
         data = body.get("payload") if isinstance(body.get("payload"), dict) else body
-    event_id = (
-        body.get("id")
-        or body.get("event_id")
-        or (body.get("metadata") or {}).get("id")
-    )
+
+    event_id = body.get("id") or body.get("event_id") or meta.get("id")
     return slug, data, str(event_id) if event_id else None
 
 
+def _composio_data(res: Any) -> dict[str, Any]:
+    data = res.get("data") if isinstance(res, dict) else None
+    if isinstance(data, dict) and isinstance(data.get("data"), dict):
+        return data["data"]
+    return data if isinstance(data, dict) else {}
+
+
+def _slack_messages(res: Any) -> list[dict[str, Any]]:
+    data = res.get("data") if isinstance(res, dict) else None
+    msgs = data.get("messages") if isinstance(data, dict) else None
+    return msgs if isinstance(msgs, list) else []
+
+
 class SwarmClient:
-    def __init__(self, base_url: str, token_path: str, start_timeout_secs: int = 90) -> None:
+    def __init__(self, base_url: str, token_path: str) -> None:
         self.base_url = base_url.rstrip("/")
         self.token_path = pathlib.Path(token_path)
-        self.start_timeout_secs = max(15, int(start_timeout_secs))
 
     def _read_token(self) -> str:
         tok = self.token_path.read_text(encoding="utf-8").strip()
@@ -175,12 +203,14 @@ class SwarmClient:
         headers = {"Authorization": f"Bearer {token}"}
         if data is not None:
             headers["Content-Type"] = "application/json"
+
         req = urllib.request.Request(
             f"{self.base_url}{path}",
             data=data,
             method=method,
             headers=headers,
         )
+
         try:
             with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_SECS) as resp:
                 raw = resp.read().decode("utf-8")
@@ -203,6 +233,7 @@ class SwarmClient:
             "place": place if place is not None else {"kind": "new"},
             "prompt": prompt,
         }
+
         started = self._req("POST", "/api/chat/new", payload)
         start_id = str((started or {}).get("start") or "")
         if not start_id:
@@ -250,6 +281,7 @@ class ComposioClient:
             raise RuntimeError(
                 f"composio execute {slug} failed ({proc.returncode}): {proc.stderr.strip()[:240]}"
             )
+
         text = proc.stdout
         start = text.find("{")
         if start < 0:
@@ -262,6 +294,7 @@ class ComposioClient:
         payload: dict[str, Any] = {"channel": channel, "markdown_text": markdown_text}
         if thread_ts:
             payload["thread_ts"] = thread_ts
+
         res = self.execute("SLACK_SEND_MESSAGE", payload)
         data = res.get("data") if isinstance(res, dict) else None
         if isinstance(data, dict):
@@ -274,7 +307,8 @@ class ComposioClient:
             ch = (res.get("data") or {}).get("channel") or {}
             name = ch.get("name")
             return f"#{name}" if name else channel
-        except Exception:
+        except Exception as exc:
+            LOG.warning("slack channel name lookup failed for %s: %s", channel, exc)
             return channel
 
     def fetch_slack_thread(self, channel: str, root_ts: str, limit: int = 25) -> list[dict[str, Any]]:
@@ -282,37 +316,32 @@ class ComposioClient:
             "SLACK_FETCH_MESSAGE_THREAD_FROM_A_CONVERSATION",
             {"channel": channel, "ts": root_ts, "limit": limit},
         )
-        data = res.get("data") if isinstance(res, dict) else None
-        msgs = data.get("messages") if isinstance(data, dict) else None
-        return msgs if isinstance(msgs, list) else []
+        return _slack_messages(res)
 
     def fetch_slack_history(self, channel: str, limit: int = 8) -> list[dict[str, Any]]:
         res = self.execute(
             "SLACK_FETCH_CONVERSATION_HISTORY",
             {"channel": channel, "limit": limit},
         )
-        data = res.get("data") if isinstance(res, dict) else None
-        msgs = data.get("messages") if isinstance(data, dict) else None
-        return msgs if isinstance(msgs, list) else []
+        return _slack_messages(res)
 
     def fetch_linear_issue_by_key(self, identifier: str) -> dict[str, Any] | None:
         m = re.match(r"^([A-Z0-9]+)-(\d+)$", identifier)
         if not m:
             return None
+
         team_key, num = m.group(1), int(m.group(2))
         query = (
             "query($teamKey: String!, $num: Float!) { "
             "issues(first: 1, filter: { team: { key: { eq: $teamKey } }, number: { eq: $num } }) { "
             "nodes { id identifier title description url state { name type } } } }"
         )
+
         res = self.execute(
             "LINEAR_RUN_QUERY_OR_MUTATION",
             {"query_or_mutation": query, "variables": {"teamKey": team_key, "num": num}},
         )
-        data = res.get("data", {})
-        if isinstance(data, dict) and isinstance(data.get("data"), dict):
-            data = data["data"]
-        nodes = ((data or {}).get("issues") or {}).get("nodes") or []
+        nodes = ((_composio_data(res)).get("issues") or {}).get("nodes") or []
         return nodes[0] if nodes else None
 
     def fetch_linear_labeled_issues(
@@ -325,6 +354,7 @@ class ComposioClient:
             "nodes { id identifier title description url team { id } "
             "state { id name type } labels { nodes { id name } } } } }"
         )
+
         res = self.execute(
             "LINEAR_RUN_QUERY_OR_MUTATION",
             {
@@ -332,10 +362,7 @@ class ComposioClient:
                 "variables": {"teamId": team_id, "labelId": label_id, "after": updated_after_iso},
             },
         )
-        data = res.get("data", {})
-        if isinstance(data, dict) and isinstance(data.get("data"), dict):
-            data = data["data"]
-        nodes = ((data or {}).get("issues") or {}).get("nodes")
+        nodes = ((_composio_data(res)).get("issues") or {}).get("nodes")
         return nodes if isinstance(nodes, list) else []
 
 
@@ -361,6 +388,7 @@ class GitHubClient:
     def list_my_prs(self, review_requested: bool, assigned: bool) -> list[dict[str, Any]]:
         if not self.repo:
             return []
+
         fields = "number,title,url,author,baseRefName,headRefName,headRefOid,updatedAt,body,isDraft"
         by_num: dict[int, dict[str, Any]] = {}
         queries: list[tuple[str, str]] = []
@@ -368,6 +396,7 @@ class GitHubClient:
             queries.append(("review_requested", "review-requested:@me is:open"))
         if assigned:
             queries.append(("assigned", "assignee:@me is:open"))
+
         for reason, search in queries:
             out = self._run_gh([
                 "pr", "list", "--repo", self.repo, "--search", search,
@@ -380,16 +409,19 @@ class GitHubClient:
                 else:
                     pr["_reasons"] = [reason]
                     by_num[num] = pr
+
         return list(by_num.values())
 
-    def view_pr(self, number: int) -> dict[str, Any] | None:
+    def view_pr(self, number: int) -> tuple[dict[str, Any] | None, str | None]:
         if not self.repo:
-            return None
+            return None, "github.repo not configured"
+
         try:
             out = self._run_gh([
                 "pr", "view", str(number), "--repo", self.repo,
                 "--json", "number,title,state,url,author,baseRefName,headRefName,body",
             ])
-            return json.loads(out)
-        except Exception:
-            return None
+            return json.loads(out), None
+        except (RuntimeError, subprocess.TimeoutExpired, ValueError, OSError) as exc:
+            LOG.warning("gh pr view #%d failed: %s", number, exc)
+            return None, str(exc)

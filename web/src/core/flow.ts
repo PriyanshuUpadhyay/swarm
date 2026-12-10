@@ -58,9 +58,9 @@ export type FlowSnapshot = {
 
 export type SetupRow = {
   id: string;
-  state: "ok" | "needs_action" | "waiting" | "down";
+  state: "ok" | "needs_action" | "waiting";
   detail: string;
-  action: { step: string; label: string } | null;
+  action: { step: string; label: string };
 };
 
 export type SetupPrefill = {
@@ -83,12 +83,13 @@ export type SetupPrefill = {
   github_username: string;
   github_trigger_on_review_requested: boolean;
   github_trigger_on_assigned: boolean;
+  github_poll_interval_secs: number;
   linear_enabled: boolean;
   linear_team_id: string;
   linear_label_id: string;
   linear_label_name: string;
+  linear_poll_interval_secs: number;
   prompts_dir: string;
-  configured: boolean;
 };
 
 export type SetupReadResponse = {
@@ -137,15 +138,4 @@ export function shortWorkspace(path: string | null): string | null {
   const wt = parts.lastIndexOf("wt");
   if (wt > 0 && wt < parts.length - 1) return `${parts[wt - 1]}/wt/${parts[wt + 1]}`;
   return parts[parts.length - 1] ?? path;
-}
-
-/** Allow only http/https URLs for external links in Flow rows. */
-export function safeHref(url: string | null | undefined): string | null {
-  if (!url) return null;
-  try {
-    const parsed = new URL(url);
-    return parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed.toString() : null;
-  } catch {
-    return null;
-  }
 }

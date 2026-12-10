@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import pathlib
+import shutil
 import signal
 import sys
 import threading
@@ -21,10 +22,7 @@ from flow_clients import (
     read_keychain,
     verify_composio_signature,
 )
-from flow_delivery import (
-    poll_completions_once as _poll_completions_once,
-    resolve_starting_chats_once as _resolve_starting_chats_once,
-)
+from flow_delivery import poll_completions_once as _poll_completions_once
 from flow_intake import (
     handle_linear_issue as _handle_linear_issue,
     handle_slack_mention as _handle_slack_mention,
@@ -51,6 +49,7 @@ class Bridge:
         composio: ComposioClient,
         github: GitHubClient,
         webhook_secret: str,
+        config_path: pathlib.Path | None = None,
     ) -> None:
         self.config = config
         self.store = store
@@ -58,40 +57,88 @@ class Bridge:
         self.composio = composio
         self.github = github
         self.webhook_secret = webhook_secret
-        self._ingest_lock = threading.Lock()
+        self.ingest_lock = threading.Lock()
+        self._config_path = config_path
+        self._config_mtime_ns = self._read_mtime_ns(config_path)
+        self._failures: dict[str, int] = {}
+
+    @staticmethod
+    def _read_mtime_ns(path: pathlib.Path | None) -> int | None:
+        if path is None:
+            return None
+        try:
+            return path.stat().st_mtime_ns
+        except OSError:
+            return None
+
+    def reload_config_if_changed(self) -> None:
+        """Pick up saved Setup changes without requiring a manual LaunchAgent restart."""
+        if self._config_path is None:
+            return
+        mtime = self._read_mtime_ns(self._config_path)
+        if mtime is None or mtime == self._config_mtime_ns:
+            return
+
+        try:
+            updated = json.loads(self._config_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            LOG.warning("config reload failed, keeping previous config: %s", exc)
+            return
+
+        self.config = updated
+        self._config_mtime_ns = mtime
+        gh_cfg = updated.get("github") or {}
+        self.github.repo = str(gh_cfg.get("repo") or "").strip()
+        self.github.base_branch = str(gh_cfg.get("base_branch") or "").strip()
+        if updated.get("gh_bin"):
+            self.github.gh_bin = str(updated["gh_bin"])
+        if updated.get("composio_bin"):
+            self.composio.composio_bin = str(updated["composio_bin"])
+        LOG.info("reloaded Flow config from %s", self._config_path)
+
+    def record_failure(self, key: str) -> int:
+        self._failures[key] = self._failures.get(key, 0) + 1
+        return self._failures[key]
+
+    def failure_count(self, key: str) -> int:
+        return self._failures.get(key, 0)
+
+    def clear_failure(self, key: str) -> None:
+        self._failures.pop(key, None)
 
     def is_paused(self) -> bool:
+        self.reload_config_if_changed()
         pause_file = self.config.get("pause_file")
         return bool(pause_file and pathlib.Path(pause_file).exists())
 
-    def _load_prompt_template(self, filename: str) -> str:
+    def load_prompt_template(self, filename: str) -> str:
         prompts_dir = pathlib.Path(
             self.config.get("prompts_dir")
             or pathlib.Path(__file__).resolve().parent / "prompts"
         )
         return (prompts_dir / filename).read_text(encoding="utf-8")
 
-    def _swarm_role(self, source: str) -> str:
+    def swarm_role(self, source: str) -> str:
         roles = (self.config.get("swarm") or {}).get("roles") or {}
         return str(roles.get(source) or "chat")
 
-    def _project_cwd(self) -> str:
+    def project_cwd(self) -> str:
         cwd = str((self.config.get("swarm") or {}).get("project_cwd") or "").strip()
         if not cwd:
             raise RuntimeError("swarm.project_cwd is not configured")
         return cwd
 
-    def _repo(self) -> str:
+    def repo(self) -> str:
         return str((self.config.get("github") or {}).get("repo") or "").strip()
 
-    def _repo_name(self) -> str:
-        repo = self._repo()
-        return repo.rsplit("/", 1)[-1] if repo else pathlib.Path(self._project_cwd()).name
+    def repo_name(self) -> str:
+        repo = self.repo()
+        return repo.rsplit("/", 1)[-1] if repo else pathlib.Path(self.project_cwd()).name
 
-    def _base_branch(self) -> str:
+    def base_branch(self) -> str:
         return str((self.config.get("github") or {}).get("base_branch") or "main").strip()
 
-    def _owner_label(self) -> str:
+    def owner_label(self) -> str:
         names = (self.config.get("slack") or {}).get("mention_names") or []
         for name in names:
             cleaned = str(name).strip()
@@ -103,6 +150,7 @@ class Bridge:
     def handle_webhook_request(
         self, headers: dict[str, str], raw_body: bytes, now_unix_secs: float | None = None
     ) -> tuple[int, dict[str, Any]]:
+        self.reload_config_if_changed()
         if not self.webhook_secret:
             return 503, {"error": "webhook secret not configured"}
 
@@ -120,7 +168,7 @@ class Bridge:
 
         try:
             body = json.loads(raw_body.decode("utf-8"))
-        except Exception:
+        except (UnicodeDecodeError, ValueError):
             return 400, {"error": "invalid JSON"}
         if not isinstance(body, dict):
             return 400, {"error": "JSON body must be an object"}
@@ -132,9 +180,9 @@ class Bridge:
     def process_trigger(
         self, slug: str, data: dict[str, Any], delivery_id: str = ""
     ) -> dict[str, Any]:
-        with self._ingest_lock:
+        with self.ingest_lock:
             if "SLACK_CHANNEL_MESSAGE" in slug or slug == "SLACK_RECEIVE_MESSAGE":
-                return _handle_slack_mention(self, data, delivery_id=delivery_id)
+                return _handle_slack_mention(self, data)
             if "SLACK_DIRECT_MESSAGE" in slug:
                 return {"status": "filtered", "reason": "self-DM trigger disabled"}
             if "LINEAR" in slug:
@@ -146,9 +194,6 @@ class Bridge:
 
     def run_github_poll_once(self) -> int:
         return _run_github_poll_once(self)
-
-    def resolve_starting_chats_once(self, now_unix_secs: float | None = None) -> int:
-        return _resolve_starting_chats_once(self, now_unix_secs=now_unix_secs)
 
     def poll_completions_once(self, now_unix_secs: float | None = None) -> int:
         return _poll_completions_once(self, now_unix_secs=now_unix_secs)
@@ -177,19 +222,51 @@ def make_handler(bridge: Bridge) -> type[BaseHTTPRequestHandler]:
             if self.path != "/hook":
                 self._send_json(404, {"error": "not found"})
                 return
+
             try:
                 length = int(self.headers.get("Content-Length") or "0")
             except ValueError:
                 self._send_json(400, {"error": "bad content-length"})
                 return
+
             if length < 0 or length > MAX_BODY_BYTES:
                 self._send_json(413, {"error": "payload too large"})
                 return
+
             raw_body = self.rfile.read(length)
-            status, body = bridge.handle_webhook_request(dict(self.headers.items()), raw_body)
+            try:
+                status, body = bridge.handle_webhook_request(dict(self.headers.items()), raw_body)
+            except Exception:
+                LOG.exception("unhandled error in webhook handler")
+                self._send_json(500, {"ok": False, "error": "internal_error"})
+                return
             self._send_json(status, body)
 
     return Handler
+
+
+def _start_poll_threads(bridge: Bridge, config: dict[str, Any], stop_event: threading.Event) -> None:
+    def loop(name: str, fn: Any, interval: int, initial_delay: int = 0) -> None:
+        if initial_delay and stop_event.wait(initial_delay):
+            return
+        if initial_delay:
+            try:
+                fn()
+            except Exception:
+                LOG.exception("poll loop %s failed on initial tick", name)
+        while not stop_event.wait(interval):
+            try:
+                fn()
+            except Exception:
+                LOG.exception("poll loop %s failed", name)
+
+    threads = [
+        ("completions", bridge.poll_completions_once, max(10, int(config["watcher_interval_secs"])), 0),
+        ("linear", bridge.run_linear_poll_once, max(30, int(config["linear_poll_interval_secs"])), 15),
+        ("github", bridge.run_github_poll_once, max(30, int(config["github_poll_interval_secs"])), 5),
+    ]
+    for name, fn, interval, delay in threads:
+        threading.Thread(target=loop, args=(name, fn, interval, delay), daemon=True).start()
 
 
 def main() -> int:
@@ -207,48 +284,20 @@ def main() -> int:
         LOG.error("missing webhook secret in Keychain; refusing to start")
         return 1
 
-    swarm_cfg = config.get("swarm") or {}
-    swarm = SwarmClient(
-        base_url=swarm_cfg.get("api_url", "http://127.0.0.1:4747"),
-        token_path=swarm_cfg.get("token_path", str(pathlib.Path.home() / ".swarm" / "ui-token")),
-        start_timeout_secs=int(swarm_cfg.get("start_timeout_secs", 90)),
-    )
-    composio = ComposioClient(config.get("composio_bin", "composio"))
-    gh_cfg = config.get("github") or {}
-    github = GitHubClient(
-        gh_bin=config.get("gh_bin", "/opt/homebrew/bin/gh"),
-        repo=gh_cfg.get("repo", ""),
-        base_branch=gh_cfg.get("base_branch", "main"),
-    )
-    bridge = Bridge(config, store, swarm, composio, github, webhook_secret)
+    swarm_cfg = config["swarm"]
+    swarm = SwarmClient(base_url=swarm_cfg["api_url"], token_path=swarm_cfg["token_path"])
+    composio = ComposioClient(config["composio_bin"])
+
+    gh_cfg = config["github"]
+    gh_bin = config["gh_bin"] or shutil.which("gh") or "gh"
+    github = GitHubClient(gh_bin=gh_bin, repo=gh_cfg["repo"], base_branch=gh_cfg["base_branch"])
+    bridge = Bridge(config, store, swarm, composio, github, webhook_secret, config_path=config_path)
+
     stop_event = threading.Event()
+    _start_poll_threads(bridge, config, stop_event)
 
-    def loop(fn: Any, interval: int, initial_delay: int = 0) -> None:
-        if initial_delay and stop_event.wait(initial_delay):
-            return
-        if initial_delay:
-            fn()
-        while not stop_event.wait(interval):
-            fn()
-
-    threading.Thread(
-        target=loop,
-        args=(bridge.poll_completions_once, max(10, int(config.get("watcher_interval_secs", 20)))),
-        daemon=True,
-    ).start()
-    threading.Thread(
-        target=loop,
-        args=(bridge.run_linear_poll_once, max(30, int(config.get("linear_poll_interval_secs", 60))), 15),
-        daemon=True,
-    ).start()
-    threading.Thread(
-        target=loop,
-        args=(bridge.run_github_poll_once, max(30, int(config.get("github_poll_interval_secs", 60))), 5),
-        daemon=True,
-    ).start()
-
-    host = config.get("listen_host", "127.0.0.1")
-    port = int(config.get("listen_port", 39015))
+    host = config["listen_host"]
+    port = int(config["listen_port"])
     server = ThreadingHTTPServer((host, port), make_handler(bridge))
 
     def _shutdown(_signum: int, _frame: Any) -> None:
@@ -257,6 +306,7 @@ def main() -> int:
 
     signal.signal(signal.SIGTERM, _shutdown)
     signal.signal(signal.SIGINT, _shutdown)
+
     LOG.info("flow-composio-bridge (swarm mode) listening on http://%s:%s", host, port)
     try:
         server.serve_forever()

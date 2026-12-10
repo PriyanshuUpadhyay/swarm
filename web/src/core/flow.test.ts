@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { flowCount, safeHref, shortWorkspace, sourceLabel, waitingCount, type FlowSnapshot } from "./flow";
+import { flowCount, shortWorkspace, sourceLabel, waitingCount, type FlowSnapshot } from "./flow";
 
 function sampleSnapshot(): FlowSnapshot {
   return {
@@ -57,12 +57,10 @@ describe("Swarm-native Flow helpers", () => {
     expect(flowCount(105)).toBe("99+");
   });
 
-  it("formats sources, worktree labels, and safe external URLs", () => {
+  it("formats sources and worktree labels", () => {
     expect(sourceLabel("slack_mention")).toBe("Slack");
     expect(sourceLabel("github_pr")).toBe("GitHub PR");
     expect(sourceLabel("linear")).toBe("Linear");
     expect(shortWorkspace("/tmp/work/demo/wt/fix-retry")).toBe("demo/wt/fix-retry");
-    expect(safeHref("https://github.com/acme/demo/pull/42")).toBe("https://github.com/acme/demo/pull/42");
-    expect(safeHref("javascript:alert(1)")).toBeNull();
   });
 });

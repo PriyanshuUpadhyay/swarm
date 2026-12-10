@@ -29,7 +29,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - run: /usr/bin/python3 -m unittest discover -s src/serve/flow/assets -p 'test_*.py' -v
+      - run: /usr/bin/python3 -B -m unittest discover -s src/serve/flow/assets -p 'test_*.py' -v
 
   # swarm needs nothing from a dotfiles checkout: an empty HOME launches a chat and a shipped role.
   # The stub agent CLIs keep the panes alive; `debug` fails so the model check is skipped.

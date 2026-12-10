@@ -6,12 +6,12 @@ import {
   BridgeDialog,
   CopyLine,
   DialogShell,
+  FlowToggle,
   GithubDialog,
   INPUT_CLASS,
   LinearDialog,
   PromptsDialog,
   StepBox,
-  Toggle,
   type StepProps,
 } from "./flow-setup-steps";
 
@@ -40,15 +40,16 @@ function ComposioProjectDialog({ prefill, busy, submit, onClose }: StepProps) {
   const [projectName, setProjectName] = useState(prefill.composio_project);
   const [composioBin, setComposioBin] = useState(prefill.composio_bin);
   const [failure, setFailure] = useState<string | null>(null);
-  const triggerCmd = projectName.trim()
-    ? `composio dev triggers create SLACK_CHANNEL_MESSAGE_RECEIVED --project-name ${projectName.trim()}`
+  const trimmedProject = projectName.trim();
+  const triggerCmd = trimmedProject
+    ? `composio dev triggers create SLACK_CHANNEL_MESSAGE_RECEIVED --project-name "${trimmedProject}"`
     : "composio dev triggers create SLACK_CHANNEL_MESSAGE_RECEIVED";
 
   async function save() {
     setFailure(null);
     const { error } = await submit({
       step: "composio_project",
-      project_name: projectName.trim(),
+      project_name: trimmedProject,
       composio_bin: composioBin.trim(),
     });
     if (error) setFailure(error); else onClose();
@@ -66,9 +67,9 @@ function ComposioProjectDialog({ prefill, busy, submit, onClose }: StepProps) {
         <CopyLine text="composio dev init" what="composio dev init" />
       </StepBox>
       <StepBox n={2} title="Connect Slack for BOTH scopes (important)">
-        <p className="text-xs text-muted-foreground">First connects thread reads + self-DM delivery; second connects live trigger streaming.</p>
+        <p className="text-xs text-muted-foreground">First connects thread reads + self-DM delivery; second connects live trigger streaming for your developer project.</p>
         <CopyLine text="composio link slack" what="consumer Slack link" />
-        <CopyLine text="composio dev link slack" what="developer Slack link" />
+        <CopyLine text="composio dev connected-accounts link slack" what="developer Slack link" />
       </StepBox>
       <StepBox n={3} title="Create the channel-mention trigger (do NOT pick DM trigger)">
         <p className="text-xs text-muted-foreground">If prompted for config JSON, keep bot messages off: {"{\"is_bot_message\":false}"}.</p>
@@ -162,6 +163,7 @@ function SlackDialog({ prefill, busy, submit, onClose }: StepProps) {
     setInfo(null);
     const { error, result } = await submit({ step: "slack_autodetect" });
     if (error) { setFailure(error); return; }
+
     const d = result?.report?.detected;
     if (d) {
       if (d.team_id) setTeamId(d.team_id);
@@ -189,13 +191,13 @@ function SlackDialog({ prefill, busy, submit, onClose }: StepProps) {
   }
 
   return <DialogShell title="4. Slack channel mentions & private self-DM"
-    description="Flow listens only to channel messages mentioning your Slack user ID or name (never DMs), and delivers drafts privately to your own self-DM. It never posts to public channels."
+    description="Flow listens only to channel messages mentioning your Slack user ID or name (never DMs), and delivers drafts privately to your own self-DM."
     busy={busy} onClose={onClose} failure={failure} info={info} footer={<>
       <Button type="button" variant="outline" disabled={busy} onClick={onClose}>Cancel</Button>
       <Button type="button" disabled={busy} onClick={() => void save()}>{busy ? "Saving…" : "Save"}</Button>
     </>}>
     <div className="grid gap-2.5">
-      <Toggle checked={enabled} onChange={setEnabled} disabled={busy} label="Enable Slack channel mention intake" />
+      <FlowToggle checked={enabled} onChange={setEnabled} disabled={busy} label="Enable Slack channel mention intake" />
       {enabled && <>
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border px-3 py-2">
           <p className="text-xs text-muted-foreground">Already ran <code>composio link slack</code>? Fill these IDs automatically.</p>
@@ -214,7 +216,7 @@ function SlackDialog({ prefill, busy, submit, onClose }: StepProps) {
           </Label>
         </div>
         <Label text="Slack workspace URL">
-          <Input value={workspaceUrl} placeholder="https://yourteam.slack.com" disabled={busy} className={INPUT_CLASS}
+          <Input type="url" value={workspaceUrl} placeholder="https://yourteam.slack.com" disabled={busy} className={INPUT_CLASS}
             autoComplete="off" spellCheck={false} onChange={(e) => setWorkspaceUrl(e.target.value)} />
         </Label>
         <div className="grid gap-2 sm:grid-cols-2">
@@ -227,7 +229,7 @@ function SlackDialog({ prefill, busy, submit, onClose }: StepProps) {
               autoComplete="off" spellCheck={false} onChange={(e) => setDraftDmId(e.target.value)} />
           </Label>
         </div>
-        <Toggle checked={ignoreOwn} onChange={setIgnoreOwn} disabled={busy} label="Ignore channel messages I send myself" />
+        <FlowToggle checked={ignoreOwn} onChange={setIgnoreOwn} disabled={busy} label="Ignore channel messages I send myself" />
       </>}
     </div>
   </DialogShell>;

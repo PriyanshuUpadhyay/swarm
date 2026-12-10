@@ -506,8 +506,8 @@ mod pi_run;
 /// searches for, names none.
 fn pi_provider(model: &str) -> Option<String> {
     let model = (model != "default").then_some(model);
-    match pi_run::pi_provider(None, model, None, || pi_settings().ok_or(())) {
-        Ok(pi_run::PiProvider::Named(provider)) => Some(provider),
+    match pi_run::pi_provider(model, pi_settings) {
+        Some(pi_run::PiProvider::Named(provider)) => Some(provider),
         _ => None,
     }
 }

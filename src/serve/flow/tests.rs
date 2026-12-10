@@ -1,6 +1,10 @@
 use crate::serve::test_support::{Fixture, post_route};
 use crate::serve::*;
 use rusqlite::Connection;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+
+const FLOW_SCHEMA: &str = include_str!("assets/schema.sql");
 
 #[tokio::test]
 async fn flow_setup_saves_config_writes_assets_and_reports_rows() {
@@ -36,6 +40,7 @@ async fn flow_setup_saves_config_writes_assets_and_reports_rows() {
     )
     .await
     .unwrap();
+
     assert_eq!(res.0["config"]["repo"], "acme/demo");
     assert_eq!(res.0["config"]["base_branch"], "develop");
 
@@ -94,11 +99,15 @@ async fn flow_setup_saves_config_writes_assets_and_reports_rows() {
 
     let dir = super::bridge_dir(&fixture.app);
     assert!(dir.join("bridge.py").is_file());
+    assert!(dir.join("schema.sql").is_file());
     assert!(dir.join("config.json").is_file());
     assert!(dir.join("prompts/slack-mention.md").is_file());
     assert!(dir.join("prompts/linear-task.md").is_file());
     assert!(dir.join("prompts/pr-review.md").is_file());
+
     let listener = std::fs::read_to_string(dir.join("run-listener.sh")).unwrap();
+    assert!(listener.contains("export COMPOSIO_WEBHOOK_SECRET"));
+    assert!(!listener.contains("--webhook-secret"));
     assert!(listener.contains("--project-name 'acme_dev_project'"));
     assert!(listener.contains("--trigger-slug SLACK_CHANNEL_MESSAGE_RECEIVED"));
 
@@ -108,6 +117,7 @@ async fn flow_setup_saves_config_writes_assets_and_reports_rows() {
         .0;
     let rows = setup_json["rows"].as_array().unwrap();
     assert_eq!(rows.len(), 8);
+
     for id in [
         "composio_project",
         "workspace",
@@ -123,7 +133,7 @@ async fn flow_setup_saves_config_writes_assets_and_reports_rows() {
 }
 
 #[tokio::test]
-async fn flow_setup_rejects_unsafe_project_name_and_bad_repo() {
+async fn flow_setup_rejects_unsafe_inputs_and_preserves_corrupt_config() {
     let fixture = Fixture::new();
 
     let bad_proj = post_route(
@@ -158,6 +168,24 @@ async fn flow_setup_rejects_unsafe_project_name_and_bad_repo() {
     .unwrap_err();
     assert_eq!(bad_field.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(!bad_field.body.to_string().contains("SUPER_SECRET"));
+
+    let dir = super::bridge_dir(&fixture.app);
+    std::fs::create_dir_all(&dir).unwrap();
+    let corrupt = "{ \"slack\": { \"team_id\": \"T_KEEP\", } }";
+    std::fs::write(dir.join("config.json"), corrupt).unwrap();
+
+    let err = post_route(
+        &fixture.app,
+        "/api/flow/setup",
+        json!({ "step": "prompts", "overwrite": false }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("config.json")).unwrap(),
+        corrupt
+    );
 }
 
 #[tokio::test]
@@ -167,40 +195,25 @@ async fn flow_pause_resume_and_sqlite_projection() {
     std::fs::create_dir_all(&dir).unwrap();
 
     let conn = Connection::open(dir.join("state.sqlite")).unwrap();
+    conn.execute_batch(FLOW_SCHEMA).unwrap();
     conn.execute_batch(
-        "CREATE TABLE threads (
-            item_key TEXT PRIMARY KEY,
-            source TEXT NOT NULL,
-            status TEXT NOT NULL,
-            chat_title TEXT,
-            swarm_session_id TEXT,
-            swarm_workspace TEXT,
-            swarm_role TEXT,
-            source_url TEXT,
-            draft_pr_url TEXT,
-            created_unix_secs INTEGER NOT NULL,
-            replied_unix_secs INTEGER
-        );
-        CREATE TABLE events (
-            event_key TEXT PRIMARY KEY,
-            item_key TEXT REFERENCES threads(item_key),
-            source TEXT NOT NULL,
-            received_unix_secs INTEGER NOT NULL,
-            disposition TEXT NOT NULL
-        );
-        INSERT INTO threads VALUES (
-            'github_pr:10', 'github_pr', 'seeded', NULL, 'seeded', NULL, NULL,
-            'https://github.com/acme/demo/pull/10', NULL, 100, NULL
-        );
-        INSERT INTO threads VALUES (
+        "INSERT INTO threads (
+            item_key, source, status, swarm_session_id, source_url, created_unix_secs
+         ) VALUES (
+            'github_pr:10', 'github_pr', 'seeded', 'seeded',
+            'https://github.com/acme/demo/pull/10', 100
+         );
+         INSERT INTO threads (
+            item_key, source, status, chat_title, swarm_session_id, swarm_workspace,
+            swarm_role, source_url, draft_pr_url, created_unix_secs
+         ) VALUES (
             'slack_mention:C1:1:1', 'slack_mention', 'waiting', 'Slack #eng: fix retry',
             'sess-123', '/tmp/work/demo/wt/fix-retry', 'chat',
-            'https://acme.slack.com/archives/C1/p1', 'https://github.com/acme/demo/pull/99',
-            200, NULL
-        );
-        INSERT INTO events VALUES (
+            'https://acme.slack.com/archives/C1/p1', 'https://github.com/acme/demo/pull/99', 200
+         );
+         INSERT INTO events VALUES (
             'slack_mention:C1:1', 'slack_mention:C1:1:1', 'slack_mention', 200, 'chat_starting'
-        );",
+         );",
     )
     .unwrap();
     drop(conn);
@@ -220,4 +233,29 @@ async fn flow_pause_resume_and_sqlite_projection() {
         .unwrap()
         .0;
     assert_eq!(resumed["paused"], false);
+}
+
+#[test]
+fn probe_bridge_health_reads_split_header_and_body_writes() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut req = [0u8; 256];
+        let _ = stream.read(&mut req);
+        let body = r#"{"ok": true, "mode": "swarm"}"#;
+        let headers = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        stream.write_all(headers.as_bytes()).unwrap();
+        stream.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(30));
+        stream.write_all(body.as_bytes()).unwrap();
+        stream.flush().unwrap();
+    });
+
+    assert!(super::setup::probe_bridge_health("127.0.0.1", port));
+    server.join().unwrap();
 }
