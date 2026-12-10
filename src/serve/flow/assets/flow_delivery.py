@@ -221,7 +221,12 @@ def _deliver_finished_chair(
             bridge.store.mark_thread_status(item_key, "skipped", last_delivered_hash=digest)
             return 0
 
-        draft_pr_url = extract_draft_pr_url(reply, bridge.repo())
+        draft_pr_url: str | None = None
+        if row["source"] != SOURCE_GITHUB_PR:
+            candidate = extract_draft_pr_url(reply, bridge.repo())
+            if candidate and candidate != row.get("source_url"):
+                draft_pr_url = candidate
+
         sent = _send_dm(bridge, build_delivery_message(row, reply, draft_pr_url))
         final_status = "replied" if sent else "done"
         bridge.store.mark_thread_status(
@@ -269,11 +274,16 @@ def poll_completions_once(bridge: Bridge, now_unix_secs: float | None = None) ->
             continue
 
         if _child_agent_still_active(agents):
+            if row.get("status") == "waiting" and chair_state in WORKING_AGENT_STATES:
+                bridge.store.clear_waiting(row["item_key"])
             continue
 
         if chair_state in BLOCKED_AGENT_STATES and chair_alive:
             delivered += _handle_waiting_chair(bridge, row, session_id)
             continue
+
+        if row.get("status") == "waiting" and chair_alive:
+            bridge.store.clear_waiting(row["item_key"])
 
         if chair_alive and chair_state not in FINISHED_AGENT_STATES:
             continue

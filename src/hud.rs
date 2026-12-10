@@ -151,6 +151,11 @@ pub fn launch_agent_plist(
 	<key>ProgramArguments</key>
 	<array>
 {args_xml}	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+	</dict>
 	<key>RunAtLoad</key>
 	<true/>
 	<key>KeepAlive</key>
@@ -239,8 +244,9 @@ pub fn domain() -> String {
 
 fn launchctl(args: &[&str]) -> std::io::Result<std::process::Output> {
     let mut command = std::process::Command::new("/bin/launchctl");
-    command.args(args).stdin(std::process::Stdio::null());
-    match run(&mut command, Limit::quiet(LAUNCHCTL_WITHIN)) {
+    command.args(args);
+    let limit = Limit::until(std::time::Instant::now() + LAUNCHCTL_WITHIN);
+    match run(&mut command, limit) {
         Ok(Outcome::Exited(output, _)) => Ok(output),
         Ok(Outcome::TimedOut) => Err(std::io::Error::new(
             std::io::ErrorKind::TimedOut,
@@ -251,13 +257,13 @@ fn launchctl(args: &[&str]) -> std::io::Result<std::process::Output> {
 }
 
 /// Boot out `label` from the current user's GUI launchd domain and wait until it is gone.
-/// Returns `true` when the job is no longer loaded after waiting.
+/// Returns `true` only when `launchctl print` confirms the job is no longer loaded.
 pub fn bootout_wait(label: &str) -> bool {
     let target = format!("{}/{label}", domain());
     let _ = launchctl(&["bootout", &target]);
 
     for _ in 0..30 {
-        if !launchctl(&["print", &target]).is_ok_and(|output| output.status.success()) {
+        if matches!(launchctl(&["print", &target]), Ok(output) if !output.status.success()) {
             return true;
         }
         std::thread::sleep(POLL);

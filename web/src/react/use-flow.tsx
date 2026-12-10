@@ -38,7 +38,7 @@ export function useFlow(feed: FlowFeed) {
       if (!next) {
         toast.error("Could not confirm Flow pause update. Please try again.");
       } else if (pause) {
-        toast("Flow paused. New triggers will be skipped until resumed.");
+        toast("Flow paused. New Slack mentions are skipped, and polling and Lead queue are held until resumed.");
       } else {
         toast("Flow resumed.");
       }

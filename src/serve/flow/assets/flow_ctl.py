@@ -13,6 +13,13 @@ from typing import Any
 from flow_clients import ComposioClient, SwarmClient, chair_of, project_cwd_of, reply_hash
 from flow_store import Store
 
+CMD_LIST = "list-chats"
+CMD_READ = "read-chat"
+CMD_SPAWN = "spawn"
+CMD_FOLLOWUP = "followup"
+CMD_SKIP = "skip"
+CMD_NOTIFY = "notify-dm"
+
 
 def _load_runtime(config_path: pathlib.Path) -> tuple[dict[str, Any], Store, SwarmClient, ComposioClient]:
     cfg = json.loads(config_path.read_text(encoding="utf-8"))
@@ -23,21 +30,32 @@ def _load_runtime(config_path: pathlib.Path) -> tuple[dict[str, Any], Store, Swa
     return cfg, store, swarm, composio
 
 
-def _starting_chat_row(row: dict[str, Any]) -> dict[str, Any]:
+def _chat_row(
+    *,
+    session_id: str,
+    title: str,
+    workspace: str,
+    status: str,
+    chair_alive: bool,
+    chair_state: str,
+    age: str,
+    fields: list[str],
+    flow_row: dict[str, Any],
+) -> dict[str, Any]:
     return {
-        "session_id": "",
-        "title": str(row.get("chat_title") or row["item_key"]),
-        "workspace": str(row.get("swarm_workspace") or ""),
-        "status": "starting",
-        "chair_alive": False,
-        "chair_state": "starting",
-        "age": "0s",
-        "fields": [],
-        "flow_item_key": row["item_key"],
-        "flow_source": row["source"],
-        "flow_status": "starting",
-        "source_url": str(row.get("source_url") or ""),
-        "draft_pr_url": "",
+        "session_id": session_id,
+        "title": title,
+        "workspace": workspace,
+        "status": status,
+        "chair_alive": chair_alive,
+        "chair_state": chair_state,
+        "age": age,
+        "fields": fields,
+        "flow_item_key": str(flow_row.get("item_key") or ""),
+        "flow_source": str(flow_row.get("source") or ""),
+        "flow_status": str(flow_row.get("status") or ""),
+        "source_url": str(flow_row.get("source_url") or ""),
+        "draft_pr_url": str(flow_row.get("draft_pr_url") or ""),
     }
 
 
@@ -77,24 +95,35 @@ def list_chats(store: Store, swarm: SwarmClient, limit: int = 30) -> dict[str, A
             if isinstance(f, dict) and f.get("text")
         ]
 
-        rows.append({
-            "session_id": sid,
-            "title": str(chat.get("title") or sid),
-            "workspace": str(sel.get("workspace") or sess.get("workspace") or ""),
-            "status": str(chat.get("status") or ""),
-            "chair_alive": chair_alive,
-            "chair_state": chair_state,
-            "age": str(chat.get("age") or ""),
-            "fields": fields,
-            "flow_item_key": str(flow_row.get("item_key") or ""),
-            "flow_source": str(flow_row.get("source") or ""),
-            "flow_status": str(flow_row.get("status") or ""),
-            "source_url": str(flow_row.get("source_url") or ""),
-            "draft_pr_url": str(flow_row.get("draft_pr_url") or ""),
-        })
+        rows.append(
+            _chat_row(
+                session_id=sid,
+                title=str(chat.get("title") or sid),
+                workspace=str(sel.get("workspace") or sess.get("workspace") or ""),
+                status=str(chat.get("status") or ""),
+                chair_alive=chair_alive,
+                chair_state=chair_state,
+                age=str(chat.get("age") or ""),
+                fields=fields,
+                flow_row=flow_row,
+            )
+        )
 
     for row in store.list_starting_threads():
-        rows.insert(0, _starting_chat_row(row))
+        rows.insert(
+            0,
+            _chat_row(
+                session_id="",
+                title=str(row.get("chat_title") or row["item_key"]),
+                workspace=str(row.get("swarm_workspace") or ""),
+                status="starting",
+                chair_alive=False,
+                chair_state="starting",
+                age="0s",
+                fields=[],
+                flow_row=row,
+            ),
+        )
 
     return {
         "chats": rows[:limit],
@@ -103,7 +132,7 @@ def list_chats(store: Store, swarm: SwarmClient, limit: int = 30) -> dict[str, A
     }
 
 
-def read_chat(swarm: SwarmClient, session_id: str, tail: int = 20) -> list[dict[str, str]]:
+def read_chat(swarm: SwarmClient, session_id: str, tail: int = 20) -> dict[str, Any]:
     rows = swarm.get_rows(session_id, agent="orchestrator", tail=tail)
     out: list[dict[str, str]] = []
     for row in rows:
@@ -114,7 +143,7 @@ def read_chat(swarm: SwarmClient, session_id: str, tail: int = 20) -> list[dict[
         text = str(row.get("text") or "").strip()
         if text:
             out.append({"role": kind, "text": text[:2000]})
-    return out
+    return {"messages": out, "truncated": len(rows) >= tail}
 
 
 def spawn_chat(
@@ -166,14 +195,20 @@ def followup_chat(
     prior_hash = reply_hash(swarm.last_assistant_text(session_id)) or None
     swarm.send_message(session_id, message_text)
 
+    # Match by item_key first, then by session_id so one live chat never gets duplicate thread rows.
     existing = store.get_thread(item_key)
+    if not existing or existing.get("swarm_session_id") != session_id:
+        existing = store.get_thread_by_session(session_id)
+
     if existing and existing.get("swarm_session_id") == session_id:
+        tracked_key = str(existing["item_key"])
         store.reopen_for_followup(
-            item_key,
+            tracked_key,
             github_head_oid=head_oid or None,
             last_delivered_hash=prior_hash,
         )
     else:
+        tracked_key = item_key
         store.save_thread(
             item_key=item_key,
             source=source,
@@ -186,8 +221,13 @@ def followup_chat(
             last_delivered_hash=prior_hash,
         )
 
-    store.record_event(f"lead_followup:{item_key}:{session_id[:8]}", source, "lead_followup", item_key=item_key)
-    return {"ok": True, "action": "followup", "session_id": session_id, "item_key": item_key}
+    store.record_event(
+        f"lead_followup:{item_key}:{session_id[:8]}",
+        source,
+        "lead_followup",
+        item_key=tracked_key,
+    )
+    return {"ok": True, "action": "followup", "session_id": session_id, "item_key": tracked_key}
 
 
 def skip_trigger(store: Store, *, source: str, item_key: str, reason: str) -> dict[str, Any]:
@@ -212,14 +252,14 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_list = sub.add_parser("list-chats")
+    p_list = sub.add_parser(CMD_LIST)
     p_list.add_argument("--limit", type=int, default=30)
 
-    p_read = sub.add_parser("read-chat")
+    p_read = sub.add_parser(CMD_READ)
     p_read.add_argument("session_id")
     p_read.add_argument("--tail", type=int, default=20)
 
-    p_spawn = sub.add_parser("spawn")
+    p_spawn = sub.add_parser(CMD_SPAWN)
     p_spawn.add_argument("--source", required=True)
     p_spawn.add_argument("--item-key", required=True)
     p_spawn.add_argument("--title", required=True)
@@ -229,7 +269,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_spawn.add_argument("--pr", type=int, default=None)
     p_spawn.add_argument("--head-oid", default="")
 
-    p_fu = sub.add_parser("followup")
+    p_fu = sub.add_parser(CMD_FOLLOWUP)
     p_fu.add_argument("--session", required=True)
     p_fu.add_argument("--source", required=True)
     p_fu.add_argument("--item-key", required=True)
@@ -239,12 +279,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p_fu.add_argument("--pr", type=int, default=None)
     p_fu.add_argument("--head-oid", default="")
 
-    p_skip = sub.add_parser("skip")
+    p_skip = sub.add_parser(CMD_SKIP)
     p_skip.add_argument("--source", required=True)
     p_skip.add_argument("--item-key", required=True)
     p_skip.add_argument("--reason", required=True)
 
-    p_dm = sub.add_parser("notify-dm")
+    p_dm = sub.add_parser(CMD_NOTIFY)
     p_dm.add_argument("--message-file", required=True)
     return parser
 
@@ -256,12 +296,12 @@ def _dispatch(
     swarm: SwarmClient,
     composio: ComposioClient,
 ) -> Any:
-    if args.cmd == "list-chats":
+    if args.cmd == CMD_LIST:
         return list_chats(store, swarm, limit=args.limit)
-    if args.cmd == "read-chat":
+    if args.cmd == CMD_READ:
         return read_chat(swarm, args.session_id, tail=args.tail)
 
-    if args.cmd == "spawn":
+    if args.cmd == CMD_SPAWN:
         prompt_text = pathlib.Path(args.prompt_file).read_text(encoding="utf-8")
         return spawn_chat(
             cfg, store, swarm,
@@ -270,7 +310,7 @@ def _dispatch(
             pr_number=args.pr, head_oid=args.head_oid,
         )
 
-    if args.cmd == "followup":
+    if args.cmd == CMD_FOLLOWUP:
         msg_text = pathlib.Path(args.message_file).read_text(encoding="utf-8")
         return followup_chat(
             store, swarm,
@@ -279,7 +319,7 @@ def _dispatch(
             pr_number=args.pr, head_oid=args.head_oid,
         )
 
-    if args.cmd == "skip":
+    if args.cmd == CMD_SKIP:
         return skip_trigger(store, source=args.source, item_key=args.item_key, reason=args.reason)
 
     msg_text = pathlib.Path(args.message_file).read_text(encoding="utf-8")
@@ -293,6 +333,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         result = _dispatch(args, cfg, store, swarm, composio)
         print(json.dumps(result, indent=2))
+        sys.stdout.flush()
         return 0
     except BrokenPipeError:
         devnull = os.open(os.devnull, os.O_WRONLY)

@@ -146,21 +146,17 @@ pub fn save_service(service_name: &str, account: &str, value: &str) -> Result<()
     drop(stdin);
 
     let deadline = Instant::now() + SECURITY_TIMEOUT;
-
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!(
-                    "swarm: security timed out after {}s while saving {service_name}",
-                    SECURITY_TIMEOUT.as_secs()
-                ));
-            }
-            Err(err) => return Err(format!("swarm: security failed: {err}")),
+    match crate::process::wait_before(&mut child, deadline) {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!(
+                "swarm: security timed out after {}s while saving {service_name}",
+                SECURITY_TIMEOUT.as_secs()
+            ));
         }
+        Err(err) => return Err(format!("swarm: security failed: {err}")),
     }
 
     let output = child

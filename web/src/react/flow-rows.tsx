@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { Button } from "../components/ui/button";
 import { formatAge } from "../core/age";
 import { safeUrl } from "../core/changes";
-import { flowCount, shortWorkspace, sourceLabel, type FlowEvent, type FlowItem } from "../core/flow";
+import { flowCount, shortWorkspace, sourceLabel, type FlowEvent, type FlowItem, type FlowItemStatus } from "../core/flow";
 import { StatusGlyph, type Status } from "./status";
 
 export const focusRing = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
@@ -28,20 +28,23 @@ export function Banner({ children, failed = false }: { children: ReactNode; fail
   </div>;
 }
 
-function itemGlyph(status: string): { status: Status; label: string } {
-  switch (status) {
-    case "starting":
-    case "open": return { status: "working", label: status === "starting" ? "Starting" : "Running" };
-    case "waiting": return { status: "blocked", label: "Needs input" };
-    case "replied": return { status: "done", label: "Delivered" };
-    case "done": return { status: "done", label: "Done" };
-    case "skipped": return { status: "done", label: "Skipped" };
-    case "start_failed":
-    case "delivery_failed":
-    case "missing":
-    case "ended_empty": return { status: "error", label: status.replaceAll("_", " ") };
-    default: return { status: "idle", label: status };
-  }
+const ITEM_GLYPHS: Record<FlowItemStatus, { status: Status; label: string }> = {
+  starting: { status: "working", label: "Starting" },
+  open: { status: "working", label: "Running" },
+  waiting: { status: "blocked", label: "Needs input" },
+  replied: { status: "done", label: "Delivered" },
+  done: { status: "done", label: "Done" },
+  skipped: { status: "done", label: "Skipped" },
+  start_failed: { status: "error", label: "start failed" },
+  delivery_failed: { status: "error", label: "delivery failed" },
+  missing: { status: "error", label: "missing" },
+  ended_empty: { status: "error", label: "ended empty" },
+};
+
+const ITEM_GLYPH_MAP: ReadonlyMap<string, { status: Status; label: string }> = new Map(Object.entries(ITEM_GLYPHS));
+
+function itemGlyph(status: FlowItem["status"]): { status: Status; label: string } {
+  return ITEM_GLYPH_MAP.get(status) ?? { status: "idle", label: status };
 }
 
 export function ItemRow({ item, now, openChat }: {

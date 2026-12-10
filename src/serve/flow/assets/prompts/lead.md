@@ -22,7 +22,7 @@ Use `{bridge_dir}/flow_ctl.py` (with `--config {config_path}`) to inspect Swarm 
 
 1. **List all active & recent Swarm chats (both manual and Flow-triggered; returns `{"chats": [...], "total": N, "truncated": bool}`):**
    `python3 '{bridge_dir}/flow_ctl.py' --config '{config_path}' list-chats`
-2. **Read recent messages of any related or older chat:**
+2. **Read recent messages of any related or older chat (returns `{"messages": [...], "truncated": bool}`):**
    `python3 '{bridge_dir}/flow_ctl.py' --config '{config_path}' read-chat <session_id>`
 3. **Skip duplicate or FYI trigger (no chat opened):**
    `python3 '{bridge_dir}/flow_ctl.py' --config '{config_path}' skip --source <source> --item-key <item_key> --reason "<short reason>"`

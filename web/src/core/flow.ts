@@ -10,25 +10,22 @@ export type FlowBridgeState = {
   listen_url: string;
 };
 
-export const FLOW_ITEM_STATUSES = [
-  "starting",
-  "open",
-  "waiting",
-  "replied",
-  "done",
-  "skipped",
-  "start_failed",
-  "delivery_failed",
-  "missing",
-  "ended_empty",
-] as const;
-
-export type FlowItemStatus = (typeof FLOW_ITEM_STATUSES)[number];
+export type FlowItemStatus =
+  | "starting"
+  | "open"
+  | "waiting"
+  | "replied"
+  | "done"
+  | "skipped"
+  | "start_failed"
+  | "delivery_failed"
+  | "missing"
+  | "ended_empty";
 
 export type FlowItem = {
   item_key: string;
   source: string;
-  status: string;
+  status: FlowItemStatus | (string & {});
   title: string | null;
   swarm_session_id: string | null;
   swarm_workspace: string | null;

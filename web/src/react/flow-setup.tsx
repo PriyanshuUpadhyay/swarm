@@ -72,6 +72,7 @@ export function FlowSetup({ feed, notSetUp, listenUrl, busy, setBusy }: {
     const seq = ++lastRead.current;
     const current = () => !signal.aborted && seq === lastRead.current;
     setRefreshing(true);
+
     return feed.readSetup(signal).then(
       (data) => {
         if (!current()) return;

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import pathlib
 import time
@@ -30,30 +31,39 @@ BUSY_LEAD_STATES = WORKING_AGENT_STATES | BLOCKED_AGENT_STATES
 LOG = logging.getLogger("flow-composio-bridge")
 
 
+def _json_utf8_len(text: str) -> int:
+    return len(json.dumps(text, ensure_ascii=False).encode("utf-8"))
+
+
 def _select_batch(
-    pending: list[dict[str, Any]], max_bytes: int = MAX_BATCH_BYTES
+    bridge: Bridge, pending: list[dict[str, Any]], max_bytes: int = MAX_BATCH_BYTES
 ) -> tuple[list[dict[str, Any]], str]:
+    bridge_dir = pathlib.Path(__file__).resolve().parent
+    ctl = bridge_dir / "flow_ctl.py"
+    cfg = bridge.config_path or bridge_dir / "config.json"
     header = (
         "Incoming Flow trigger batch. "
-        "Inspect active and recent chats with `flow_ctl.py list-chats` and decide whether to skip, follow up, notify-dm, or spawn."
+        f"Inspect active and recent chats with `python3 '{ctl}' --config '{cfg}' list-chats` "
+        "and decide whether to skip, follow up, notify-dm, or spawn."
     )
     selected: list[dict[str, Any]] = []
     parts = [header]
-    total_bytes = len(header.encode("utf-8"))
+    total_bytes = _json_utf8_len(header)
 
     for idx, ev in enumerate(pending, 1):
         payload = truncate_text(str(ev["payload"]), MAX_EVENT_PAYLOAD_CHARS)
         entry = f"---\n### Trigger {idx}: {ev['source']} (`{ev['item_key']}`)\n{payload}"
-        entry_bytes = len(entry.encode("utf-8")) + 2
+        entry_bytes = _json_utf8_len(entry) + 4
 
         if selected and (total_bytes + entry_bytes) > max_bytes:
             break
         if not selected and (total_bytes + entry_bytes) > max_bytes:
-            budget = max(512, max_bytes - total_bytes - 256)
+            budget = max(256, (max_bytes - total_bytes - 256) // 4)
             entry = (
                 f"---\n### Trigger 1: {ev['source']} (`{ev['item_key']}`)\n"
                 f"{truncate_text(payload, budget)}"
             )
+            entry_bytes = _json_utf8_len(entry) + 4
         selected.append(ev)
         parts.append(entry)
         total_bytes += entry_bytes
@@ -145,7 +155,7 @@ def _lead_chair_status(snapshot: dict[str, Any], session_id: str) -> tuple[bool,
 
 
 def _start_new_lead(bridge: Bridge, pending: list[dict[str, Any]], now: float) -> int:
-    selected, batch_text = _select_batch(pending)
+    selected, batch_text = _select_batch(bridge, pending)
     prompt = _render_lead_bootstrap(bridge, batch_text)
     role = bridge.swarm_role("slack_mention")
 
@@ -208,7 +218,7 @@ def _pump_lead_queue_locked(bridge: Bridge, now: float) -> int:
     if state in BUSY_LEAD_STATES:
         return 0
 
-    selected, batch_text = _select_batch(pending)
+    selected, batch_text = _select_batch(bridge, pending)
     try:
         bridge.swarm.send_message(lead_sid, batch_text)
     except Exception:

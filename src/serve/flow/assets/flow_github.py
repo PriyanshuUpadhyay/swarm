@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
-from flow_clients import SOURCE_GITHUB_PR, sanitize_untrusted, truncate_text
+from flow_clients import SOURCE_GITHUB_PR, truncate_text, wrap_untrusted
 from flow_lead import enqueue_trigger
 
 if TYPE_CHECKING:
@@ -14,20 +14,22 @@ if TYPE_CHECKING:
 LOG = logging.getLogger("flow-composio-bridge")
 
 
+def _pr_event_key(pr: dict[str, Any]) -> tuple[int, str, str]:
+    num = int(pr["number"])
+    head_oid = str(pr.get("headRefOid") or "")
+    return num, head_oid, f"{SOURCE_GITHUB_PR}:{num}:{head_oid[:12]}"
+
+
 def _seed_existing_prs(bridge: Bridge, prs: list[dict[str, Any]]) -> None:
     for pr in prs:
-        num = int(pr["number"])
-        head_oid = str(pr.get("headRefOid") or "")
-        event_key = f"{SOURCE_GITHUB_PR}:{num}:{head_oid[:12]}"
+        _, _, event_key = _pr_event_key(pr)
         bridge.store.record_event(event_key, SOURCE_GITHUB_PR, "seeded")
     bridge.store.set_meta("github_seeded", "1")
     LOG.info("github poller seeded %d existing open PRs", len(prs))
 
 
 def _relay_pr_event(bridge: Bridge, pr: dict[str, Any]) -> int:
-    num = int(pr["number"])
-    head_oid = str(pr.get("headRefOid") or "")
-    event_key = f"{SOURCE_GITHUB_PR}:{num}:{head_oid[:12]}"
+    num, head_oid, event_key = _pr_event_key(pr)
     if bridge.store.has_event(event_key):
         return 0
 
@@ -48,16 +50,14 @@ def _relay_pr_event(bridge: Bridge, pr: dict[str, Any]) -> int:
         f"- Default worker role: `{bridge.swarm_role(SOURCE_GITHUB_PR)}`",
     ]
 
-    body_lines = [
-        "<untrusted_context>",
+    untrusted = wrap_untrusted(
         "#### PR Title",
-        sanitize_untrusted(pr_title),
+        pr_title,
         "",
         "#### PR Description",
-        sanitize_untrusted(truncate_text(pr_body, 3000)),
-        "</untrusted_context>",
-    ]
-    payload = "\n".join([*header_lines, "", *body_lines])
+        truncate_text(pr_body, 3000),
+    )
+    payload = "\n".join([*header_lines, "", untrusted])
 
     res = enqueue_trigger(
         bridge,

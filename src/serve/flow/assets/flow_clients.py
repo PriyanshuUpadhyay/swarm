@@ -32,19 +32,7 @@ WORKING_AGENT_STATES = frozenset({"working"})
 BLOCKED_AGENT_STATES = frozenset({"blocked"})
 FINISHED_AGENT_STATES = frozenset({"done", "error"})
 
-# Thread status words projected to the Flow UI (verified by Rust/web contract tests).
-ITEM_STATUSES = (
-    "starting",
-    "open",
-    "waiting",
-    "replied",
-    "done",
-    "skipped",
-    "start_failed",
-    "delivery_failed",
-    "missing",
-    "ended_empty",
-)
+UNTRUSTED_TAG = "untrusted_context"
 
 LINEAR_KEY_RE = re.compile(r"\b([A-Z][A-Z0-9]{1,9}-\d+)\b")
 GH_PR_HASH_RE = re.compile(r"(?:^|[\s(])#(\d{1,6})\b")
@@ -165,7 +153,17 @@ def slack_permalink(workspace_url: str, channel: str, ts: str) -> str:
 
 def sanitize_untrusted(text: str) -> str:
     """Prevent untrusted text from closing the prompt's untrusted_context block."""
-    return re.sub(r"</\s*untrusted_context\s*>", "&lt;/untrusted_context&gt;", text, flags=re.IGNORECASE)
+    return re.sub(
+        rf"</\s*{UNTRUSTED_TAG}\s*>",
+        f"&lt;/{UNTRUSTED_TAG}&gt;",
+        text,
+        flags=re.IGNORECASE,
+    )
+
+
+def wrap_untrusted(*sections: str) -> str:
+    body = "\n".join(sanitize_untrusted(s) for s in sections if s is not None)
+    return f"<{UNTRUSTED_TAG}>\n{body}\n</{UNTRUSTED_TAG}>"
 
 
 def truncate_text(text: str, limit: int) -> str:
@@ -255,7 +253,7 @@ class SwarmClient:
 
     def _req(self, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
         token = self._read_token()
-        data = json.dumps(body).encode("utf-8") if body is not None else None
+        data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
         headers = {"Authorization": f"Bearer {token}"}
         if data is not None:
             headers["Content-Type"] = "application/json"
@@ -440,6 +438,7 @@ class ComposioClient:
                     },
                 },
             )
+
             issues_obj = (_composio_data(res)).get("issues") or {}
             nodes = issues_obj.get("nodes")
             if isinstance(nodes, list):

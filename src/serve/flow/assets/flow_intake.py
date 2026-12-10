@@ -11,9 +11,9 @@ from flow_clients import (
     SOURCE_SLACK_MENTION,
     extract_references,
     message_mentions_owner,
-    sanitize_untrusted,
     slack_permalink,
     truncate_text,
+    wrap_untrusted,
 )
 from flow_lead import enqueue_trigger
 from flow_store import iso_utc
@@ -174,18 +174,19 @@ def handle_slack_mention(bridge: Bridge, data: dict[str, Any]) -> dict[str, Any]
     item_key = f"{SOURCE_SLACK_MENTION}:{channel}:{thread_ts}:{ts}"
     headline = f"Slack {ch_name}: {text.splitlines()[0].strip()[:90]}"
 
+    untrusted = wrap_untrusted(
+        "#### Mention Message",
+        truncate_text(text, 4000),
+        "",
+        truncate_text(enriched, 8000) if enriched else "",
+    )
     payload = "\n".join([
         f"- Channel: {ch_name} (`{channel}`, thread `{thread_ts}`)",
         f"- Author user ID: `{user}`",
         f"- Link: {permalink}",
         f"- Default worker role: `{bridge.swarm_role(SOURCE_SLACK_MENTION)}`",
         "",
-        "<untrusted_context>",
-        "#### Mention Message",
-        sanitize_untrusted(truncate_text(text, 4000)),
-        "",
-        sanitize_untrusted(truncate_text(enriched, 8000)) if enriched else "",
-        "</untrusted_context>",
+        untrusted,
     ])
 
     return enqueue_trigger(
@@ -244,19 +245,20 @@ def handle_linear_issue(
     lin_url = str(data.get("url") or issue.get("url") or "")
     headline = f"[{lin_key}] {lin_title[:90]}"
 
+    untrusted = wrap_untrusted(
+        "#### Title",
+        lin_title,
+        "",
+        "#### Description",
+        truncate_text(lin_desc, 3000),
+    )
     payload = "\n".join([
         f"- Linear Key: `{lin_key}`",
         f"- Link: {lin_url or 'n/a'}",
         f"- Updated: `{updated}`",
         f"- Default worker role: `{bridge.swarm_role(SOURCE_LINEAR)}`",
         "",
-        "<untrusted_context>",
-        "#### Title",
-        sanitize_untrusted(lin_title),
-        "",
-        "#### Description",
-        sanitize_untrusted(truncate_text(lin_desc, 3000)),
-        "</untrusted_context>",
+        untrusted,
     ])
 
     return enqueue_trigger(

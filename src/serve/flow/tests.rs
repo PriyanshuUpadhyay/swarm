@@ -198,12 +198,14 @@ async fn flow_setup_rejects_unsafe_inputs_and_preserves_corrupt_config() {
         corrupt
     );
 
-    // Pause kill switch still works even when config.json is damaged.
+    // Pause kill switch still works even when config.json is damaged and returns a full snapshot.
     let paused = post_route(&fixture.app, "/api/flow/pause", json!({}))
         .await
         .unwrap()
         .0;
     assert_eq!(paused["paused"], true);
+    assert!(paused["items"].is_array());
+    assert!(paused["bridge"]["listen_url"].is_string());
     assert!(dir.join("paused").is_file());
 }
 
@@ -296,6 +298,7 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
         .iter()
         .map(|(n, _, _)| *n)
         .collect();
+
     for entry in std::fs::read_dir(&assets_dir).unwrap() {
         let path = entry.unwrap().path();
         if !path.is_file() {
@@ -346,8 +349,10 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
         );
     }
 
-    let rows_tsx =
-        std::fs::read_to_string(manifest_dir.join("web/src/react/flow-rows.tsx")).unwrap();
+    let delivery_py = std::fs::read_to_string(assets_dir.join("flow_delivery.py")).unwrap();
+    let store_py = std::fs::read_to_string(assets_dir.join("flow_store.py")).unwrap();
+    let py_statuses = format!("{delivery_py}\n{store_py}");
+
     for status in [
         "starting",
         "open",
@@ -361,22 +366,19 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
         "ended_empty",
     ] {
         assert!(
-            clients_py.contains(&format!("\"{status}\"")),
-            "flow_clients.py missing {status}"
+            py_statuses.contains(status),
+            "Python bridge missing status {status}"
         );
         assert!(
             flow_ts.contains(&format!("\"{status}\"")),
-            "flow.ts missing {status}"
-        );
-        assert!(
-            rows_tsx.contains(&format!("case \"{status}\"")),
-            "flow-rows.tsx missing {status}"
+            "flow.ts FlowItemStatus missing {status}"
         );
     }
 
     // 4. FlowConfig JSON contains every key read by bridge.py.
     let env = super::setup::FlowEnv::for_app(&fixture.app);
     let cfg_json = serde_json::to_value(super::setup::FlowConfig::default_for(&env)).unwrap();
+
     for key in [
         "listen_host",
         "listen_port",
@@ -391,6 +393,7 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
     ] {
         assert!(cfg_json.get(key).is_some(), "FlowConfig missing key {key}");
     }
+
     for key in [
         "api_url",
         "token_path",

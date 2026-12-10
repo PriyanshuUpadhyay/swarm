@@ -4,17 +4,38 @@ from __future__ import annotations
 
 import os
 import pathlib
+import re
 import sqlite3
 import threading
 import time
 from typing import Any
 
 SCHEMA_PATH = pathlib.Path(__file__).resolve().with_name("schema.sql")
+THREADS_TABLE_RE = re.compile(
+    r"CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+threads\s*\((.*?)\);",
+    re.DOTALL | re.IGNORECASE,
+)
 
 
 def iso_utc(unix_secs: float | None = None) -> str:
     ts = time.time() if unix_secs is None else unix_secs
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))
+
+
+def _schema_thread_columns(schema_sql: str) -> list[tuple[str, str]]:
+    """Derive threads column definitions directly from schema.sql for in-place DB upgrades."""
+    match = THREADS_TABLE_RE.search(schema_sql)
+    if not match:
+        return []
+    cols: list[tuple[str, str]] = []
+    for raw_line in match.group(1).splitlines():
+        line = raw_line.strip().rstrip(",")
+        if not line or line.upper().startswith(("PRIMARY ", "FOREIGN ", "UNIQUE ", "CHECK ")):
+            continue
+        parts = line.split(None, 1)
+        if len(parts) == 2:
+            cols.append((parts[0], parts[1]))
+    return cols
 
 
 class Store:
@@ -37,6 +58,17 @@ class Store:
         with self._lock:
             self._conn.execute("PRAGMA foreign_keys = ON")
             self._conn.execute("PRAGMA journal_mode = WAL")
+
+            # Add any newly introduced columns to an existing threads table before creating indexes.
+            existing = {
+                row["name"]
+                for row in self._conn.execute("PRAGMA table_info(threads)").fetchall()
+            }
+            if existing:
+                for col_name, col_def in _schema_thread_columns(schema_sql):
+                    if col_name not in existing:
+                        self._conn.execute(f"ALTER TABLE threads ADD COLUMN {col_name} {col_def}")
+
             self._conn.executescript(schema_sql)
             self._conn.commit()
 
@@ -160,6 +192,17 @@ class Store:
             ).fetchone()
             return dict(row) if row else None
 
+    def get_thread_by_session(self, session_id: str) -> dict[str, Any] | None:
+        if not session_id:
+            return None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM threads WHERE swarm_session_id = ? "
+                "ORDER BY created_unix_secs DESC LIMIT 1",
+                (session_id,),
+            ).fetchone()
+            return dict(row) if row else None
+
     def list_recent_threads(self, limit: int = 100) -> list[dict[str, Any]]:
         with self._lock:
             rows = self._conn.execute(
@@ -180,10 +223,6 @@ class Store:
         swarm_role: str | None = None,
         chat_title: str | None = None,
         status: str = "open",
-        slack_channel: str | None = None,
-        slack_thread_ts: str | None = None,
-        linear_issue_id: str | None = None,
-        linear_identifier: str | None = None,
         source_url: str | None = None,
         github_pr_number: int | None = None,
         github_head_oid: str | None = None,
@@ -195,16 +234,12 @@ class Store:
         params = {
             "item_key": item_key,
             "source": source,
-            "slack_channel": slack_channel,
-            "slack_thread_ts": slack_thread_ts,
-            "linear_issue_id": linear_issue_id,
-            "linear_identifier": linear_identifier,
             "status": status,
             "created_unix_secs": ts,
-
             "source_url": source_url,
             "github_pr_number": github_pr_number,
             "github_head_oid": github_head_oid,
+
             "swarm_start_id": swarm_start_id,
             "swarm_session_id": swarm_session_id,
             "swarm_workspace": swarm_workspace,
@@ -215,16 +250,14 @@ class Store:
 
         sql = """
             INSERT INTO threads(
-                item_key, source, slack_channel, slack_thread_ts,
-                linear_issue_id, linear_identifier, status, created_unix_secs,
-                replied_unix_secs, source_url, github_pr_number, github_head_oid,
-                draft_pr_url, swarm_start_id, swarm_session_id, swarm_workspace,
+                item_key, source, status, created_unix_secs, replied_unix_secs,
+                source_url, github_pr_number, github_head_oid, draft_pr_url,
+                swarm_start_id, swarm_session_id, swarm_workspace,
                 swarm_role, chat_title, waiting_notified, last_delivered_hash
             ) VALUES (
-                :item_key, :source, :slack_channel, :slack_thread_ts,
-                :linear_issue_id, :linear_identifier, :status, :created_unix_secs,
-                NULL, :source_url, :github_pr_number, :github_head_oid,
-                NULL, :swarm_start_id, :swarm_session_id, :swarm_workspace,
+                :item_key, :source, :status, :created_unix_secs, NULL,
+                :source_url, :github_pr_number, :github_head_oid, NULL,
+                :swarm_start_id, :swarm_session_id, :swarm_workspace,
                 :swarm_role, :chat_title, 0, :last_delivered_hash
             )
             ON CONFLICT(item_key) DO UPDATE SET
@@ -297,6 +330,14 @@ class Store:
         with self._lock:
             self._conn.execute(
                 "UPDATE threads SET status = 'waiting', waiting_notified = 1 WHERE item_key = ?",
+                (item_key,),
+            )
+            self._conn.commit()
+
+    def clear_waiting(self, item_key: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE threads SET status = 'open', waiting_notified = 0 WHERE item_key = ?",
                 (item_key,),
             )
             self._conn.commit()

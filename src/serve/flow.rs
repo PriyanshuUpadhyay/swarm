@@ -27,6 +27,32 @@ fn config_summary(cfg: Option<&setup::FlowConfig>) -> Option<Value> {
     })
 }
 
+fn snapshot_json(
+    now: u64,
+    configured: bool,
+    paused: bool,
+    listen_url: &str,
+    bridge_running: bool,
+    cfg: Option<&setup::FlowConfig>,
+    db: FlowDbState,
+) -> Value {
+    json!({
+        "version": 2,
+        "now_unix_secs": now,
+        "configured": configured,
+        "paused": paused,
+        "lead_session_id": db.lead_session_id,
+        "waiting_total": db.waiting_total,
+        "config": config_summary(cfg),
+        "bridge": {
+            "running": bridge_running,
+            "listen_url": listen_url,
+        },
+        "items": db.items,
+        "events": db.events,
+    })
+}
+
 fn read_snapshot(app: &App) -> Result<Value, String> {
     let dir = bridge_dir(app);
     let now = swarm::now();
@@ -44,21 +70,21 @@ fn read_snapshot(app: &App) -> Result<Value, String> {
         && setup::probe_enabled()
         && setup::probe_bridge_health(listen_host, listen_port);
 
-    Ok(json!({
-        "version": 2,
-        "now_unix_secs": now,
-        "configured": cfg.is_some(),
-        "paused": paused,
-        "lead_session_id": db.lead_session_id,
-        "waiting_total": db.waiting_total,
-        "config": config_summary(cfg.as_ref()),
-        "bridge": {
-            "running": bridge_running,
-            "listen_url": listen_url,
-        },
-        "items": db.items,
-        "events": db.events,
-    }))
+    Ok(snapshot_json(
+        now,
+        cfg.is_some(),
+        paused,
+        &listen_url,
+        bridge_running,
+        cfg.as_ref(),
+        db,
+    ))
+}
+
+fn fallback_pause_snapshot(dir: &Path, paused: bool) -> Value {
+    let db = read_sqlite(&dir.join("state.sqlite")).unwrap_or_default();
+    let listen_url = format!("http://{}:{}", setup::DEFAULT_HOST, setup::DEFAULT_PORT);
+    snapshot_json(swarm::now(), false, paused, &listen_url, false, None, db)
 }
 
 #[derive(Default)]
@@ -110,7 +136,7 @@ fn read_threads(conn: &Connection) -> rusqlite::Result<Vec<Value>> {
         "SELECT item_key, source, status, chat_title, swarm_session_id, swarm_workspace, \
          swarm_role, source_url, draft_pr_url, created_unix_secs, replied_unix_secs \
          FROM threads WHERE status != 'seeded' \
-         ORDER BY created_unix_secs DESC LIMIT 50",
+         ORDER BY (status = 'waiting') DESC, created_unix_secs DESC LIMIT 50",
     )?;
 
     let rows = stmt.query_map([], |row| {
@@ -183,7 +209,7 @@ pub(super) async fn pause(
             .map_err(|err| error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()))?;
 
         Ok(Json(
-            read_snapshot(&app).unwrap_or_else(|_| json!({ "paused": true })),
+            read_snapshot(&app).unwrap_or_else(|_| fallback_pause_snapshot(&dir, true)),
         ))
     })
     .await
@@ -208,7 +234,7 @@ pub(super) async fn resume(
         }
 
         Ok(Json(
-            read_snapshot(&app).unwrap_or_else(|_| json!({ "paused": false })),
+            read_snapshot(&app).unwrap_or_else(|_| fallback_pause_snapshot(&dir, false)),
         ))
     })
     .await

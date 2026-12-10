@@ -51,7 +51,7 @@ export function Flow({ app }: { app: App }) {
         {snapshot ? "Could not refresh Flow. Showing the last read." : "Could not load Flow. Check that Swarm is running; this page retries automatically."}
       </Banner>}
       {snapshot?.paused && <Banner>
-        <strong>Flow is paused.</strong> Incoming Slack, GitHub, and Linear triggers and queued Lead events are held until you click Resume Flow.
+        <strong>Flow is paused.</strong> New Slack mentions are skipped, and GitHub/Linear polling and queued Lead triggers are held until you click Resume Flow.
       </Banner>}
       {snapshot?.configured && !snapshot.bridge.running && !snapshot.paused && <Banner>
         <strong>Local Flow bridge is stopped.</strong> Open Bridge &amp; listener in Setup below and click Install &amp; start.

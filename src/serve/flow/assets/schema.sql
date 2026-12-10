@@ -1,10 +1,6 @@
 CREATE TABLE IF NOT EXISTS threads (
     item_key TEXT PRIMARY KEY,
     source TEXT NOT NULL,
-    slack_channel TEXT,
-    slack_thread_ts TEXT,
-    linear_issue_id TEXT,
-    linear_identifier TEXT,
     status TEXT NOT NULL,
     created_unix_secs INTEGER NOT NULL,
     replied_unix_secs INTEGER,
@@ -22,6 +18,7 @@ CREATE TABLE IF NOT EXISTS threads (
 );
 
 CREATE INDEX IF NOT EXISTS idx_threads_created ON threads(created_unix_secs DESC);
+CREATE INDEX IF NOT EXISTS idx_threads_session ON threads(swarm_session_id);
 
 CREATE TABLE IF NOT EXISTS events (
     event_key TEXT PRIMARY KEY,

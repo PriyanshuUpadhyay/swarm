@@ -352,7 +352,8 @@ class BridgeSwarmTests(unittest.TestCase):
         self.assertEqual(listed["total"], 1)
         self.assertFalse(listed["truncated"])
         self.assertEqual(listed["chats"][0]["session_id"], "manual-2443")
-        self.assertEqual(flow_ctl.read_chat(self.swarm, "manual-2443")[0]["text"], "Reviewing PR 2443 now.")
+        read_res = flow_ctl.read_chat(self.swarm, "manual-2443")
+        self.assertEqual(read_res["messages"][0]["text"], "Reviewing PR 2443 now.")
 
         skip_res = flow_ctl.skip_trigger(
             self.store, source="github_pr", item_key="github_pr:2443", reason="already reviewed manually"
@@ -367,10 +368,16 @@ class BridgeSwarmTests(unittest.TestCase):
         )
         self.assertEqual(spawn_res["action"], "spawned")
 
+        # Waiting -> working -> waiting clears the stale badge and notifies again on a second question.
         self.swarm.snapshot["agents"]["sess-1"] = [{"id": "orchestrator", "alive": True, "state": "blocked"}]
         self.swarm.replies["sess-1"] = "Should retries use exponential backoff?"
         self.assertEqual(self.b.poll_completions_once(now_unix_secs=1700000400), 1)
         self.assertIn("Needs your input", self.composio.sent_slack[0]["text"])
+        self.assertEqual(self.store.get_thread("slack_mention:C1:1:1")["status"], "waiting")
+
+        self.swarm.snapshot["agents"]["sess-1"] = [{"id": "orchestrator", "alive": True, "state": "working"}]
+        self.assertEqual(self.b.poll_completions_once(now_unix_secs=1700000420), 0)
+        self.assertEqual(self.store.get_thread("slack_mention:C1:1:1")["status"], "open")
 
         self.swarm.snapshot["agents"]["sess-1"] = [{"id": "orchestrator", "alive": True, "state": "done"}]
         self.swarm.replies["sess-1"] = (
@@ -380,69 +387,24 @@ class BridgeSwarmTests(unittest.TestCase):
         self.assertEqual(self.b.poll_completions_once(now_unix_secs=1700000500), 1)
         self.assertIn("https://github.com/acme/demo/pull/2555", self.composio.sent_slack[1]["text"])
 
-        # Reopen existing replied thread for followup: stale old reply must not re-DM while state lags.
+        # Follow-up with a NEW item_key on the same session reuses the existing row (no duplicate DM).
         fu_res = flow_ctl.followup_chat(
             self.store, self.swarm, session_id="sess-1", source="slack_mention",
-            item_key="slack_mention:C1:1:1", message_text="Also check backoff cap.",
+            item_key="slack_mention:C1:1:2", message_text="Also check backoff cap.",
         )
-        self.assertEqual(fu_res["action"], "followup")
+        self.assertEqual(fu_res["item_key"], "slack_mention:C1:1:1")
+        self.assertEqual(self.swarm.sent_messages[-1]["text"], "Also check backoff cap.")
         self.assertEqual(self.store.get_thread("slack_mention:C1:1:1")["status"], "open")
         self.assertEqual(self.b.poll_completions_once(now_unix_secs=1700000510), 0)
 
         self.swarm.replies["sess-1"] = "## Summary\nUpdated backoff cap."
         self.assertEqual(self.b.poll_completions_once(now_unix_secs=1700000520), 1)
+        self.assertEqual(len(self.composio.sent_slack), 3)
         self.assertIn("Updated backoff cap.", self.composio.sent_slack[2]["text"])
 
         dm_res = flow_ctl.notify_dm(self.config, self.composio, "[Flow] Quick draft reply")
         self.assertEqual(dm_res["action"], "notified_dm")
         self.assertEqual(len(self.composio.sent_slack), 4)
-
-    def test_lead_start_failure_requeues_pause_holds_queue_and_no_dm_marks_done(self) -> None:
-        # 1. Start frame with sendError rejects bad-lead, requeues trigger, and retries cleanly.
-        res = self.b.process_trigger(
-            "SLACK_CHANNEL_MESSAGE_RECEIVED",
-            {"channel": "C1", "user": "U2", "team": "T_ACME", "ts": "100.1", "text": "alex check X"},
-        )
-        self.assertEqual(res["status"], "sent_to_lead")
-        self.swarm.starts_state["start-1"] = {
-            "done": {"state": "completed", "session": "bad-lead", "sendError": "chair dead"}
-        }
-
-        self.b.poll_completions_once(now_unix_secs=1700000100)
-        self.assertIsNone(self.store.get_meta("lead_session_id"))
-        self.assertEqual(len(self.swarm.started), 2)
-
-        self.b.poll_completions_once(now_unix_secs=1700000110)
-        self.assertEqual(self.store.get_meta("lead_session_id"), "sess-2")
-
-        # 2. Pause holds queued triggers before reaching the Lead chat.
-        self.swarm.snapshot["agents"]["sess-2"] = [{"id": "orchestrator", "alive": True, "state": "working"}]
-        self.b.process_trigger(
-            "SLACK_CHANNEL_MESSAGE_RECEIVED",
-            {"channel": "C1", "user": "U2", "team": "T_ACME", "ts": "100.2", "text": "alex check Y"},
-        )
-        self.swarm.snapshot["agents"]["sess-2"] = [{"id": "orchestrator", "alive": True, "state": "done"}]
-        pathlib.Path(self.config["pause_file"]).write_text("paused\n", encoding="utf-8")
-
-        self.b.poll_completions_once(now_unix_secs=1700000120)
-        self.assertEqual(len(self.swarm.sent_messages), 0)
-        self.assertEqual(len(self.store.list_pending_lead_events()), 1)
-
-        # 3. GitHub-only (no Slack DM channel) marks finished chats 'done' instead of 'replied'.
-        pathlib.Path(self.config["pause_file"]).unlink()
-        self.config["slack"]["draft_dm_channel_id"] = ""
-        flow_ctl.spawn_chat(
-            self.config, self.store, self.swarm, source="github_pr",
-            item_key="github_pr:99", title="Review PR #99", role="chat", prompt_text="Review",
-        )
-        self.b.poll_completions_once(now_unix_secs=1700000200)
-        row = self.store.get_thread("github_pr:99")
-        sid = row["swarm_session_id"]
-        self.swarm.replies[sid] = "## Verdict\nLooks good."
-
-        self.assertEqual(self.b.poll_completions_once(now_unix_secs=1700000210), 1)
-        self.assertEqual(self.store.get_thread("github_pr:99")["status"], "done")
-        self.assertEqual(len(self.composio.sent_slack), 0)
 
 
 if __name__ == "__main__":

@@ -15,9 +15,9 @@ pub(super) use probe::{probe_bridge_health, probe_enabled};
 pub(super) use rows::read_setup;
 
 use config::{
-    DEFAULT_LABEL_NAME, default_api_url, default_build_role, default_chat_role, default_true,
-    effective_composio_project, save_config, validate_branch, validate_project_name, validate_repo,
-    validate_role, validate_safe_path,
+    DEFAULT_LABEL_NAME, RolesConfig, default_api_url, default_build_role, default_chat_role,
+    default_true, effective_composio_project, save_config, validate_branch, validate_project_name,
+    validate_repo, validate_role, validate_safe_path,
 };
 use install::{
     BRIDGE_LABEL, LISTENER_LABEL, PROMPT_FILES, ensure_keychain_secret, install_launch_agent,
@@ -167,19 +167,13 @@ fn apply_composio_project(
     }))
 }
 
-struct RolesInput {
-    slack_mention: String,
-    linear: String,
-    github_pr: String,
-}
-
 fn apply_workspace(
     env: &FlowEnv,
     cfg: &mut FlowConfig,
     project_cwd: String,
     repo: String,
     base_branch: String,
-    roles: RolesInput,
+    roles: RolesConfig,
 ) -> Result<Value, StepError> {
     let cwd = validate_safe_path(&project_cwd, "workspace folder")?;
     if !Path::new(&cwd).is_absolute() || !Path::new(&cwd).is_dir() {
@@ -467,7 +461,7 @@ pub(super) fn apply_step(env: &FlowEnv, req: SetupRequest) -> Result<Value, Step
                 project_cwd,
                 repo,
                 base_branch,
-                RolesInput {
+                RolesConfig {
                     slack_mention: slack_role,
                     linear: linear_role,
                     github_pr: github_role,
