@@ -7,7 +7,6 @@ import { type Chat, type Pane, paneId, NO_FIND, NO_PANE, NO_CELLS } from "./app-
 import type { App } from "./app";
 import { hasLinkedHistory } from "./api";
 import { canPullQueued } from "./composer";
-import { chatExpandKey } from "./nav";
 import { LIVE_THOUGHT, type Line } from "./transcript";
 
 function workLabel(lines: readonly Line[]): string {
@@ -43,16 +42,11 @@ export class AppPanes {
   paneView(chat: Chat, hasLog = true): Pane {
     const finds = chat.id === (this.app.findId ?? this.app.draft.openId);
     const find = finds ? this.app.find : NO_FIND;
-    const detail = chatExpandKey(this.app.reading.chatExpand);
     const draftEmpty = this.app.composing.draft(chat.id) === "";
-
-    if (chat.built?.version !== chat.version || chat.built.detail !== detail) {
-      // Any rebuild outside loadOlder updates lines in place rather than shifting the start.
-      chat.built = { version: chat.version, detail, lines: this.app.reading.build(chat), shift: false };
-    }
+    const built = this.app.reading.built(chat);
 
     const composer = this.app.composing.composerView(chat);
-    if (composer.agent.running) composer.workLabel = workLabel(chat.built.lines);
+    if (composer.agent.running) composer.workLabel = workLabel(built.lines);
     const main = this.app.chats.get(chat.sessionId);
 
     return {
@@ -60,10 +54,10 @@ export class AppPanes {
       // A child's column loads when it first shows; with no log yet it has nothing to load.
       chatState: chat.loaded ? chat.state : hasLog ? "loading" : "none",
       chatError: chat.error,
-      lines: chat.built.lines,
+      lines: built.lines,
       hasOlder: !!chat.older,
       loadingOlder: chat.loadingOlder,
-      shift: chat.built.shift,
+      shift: built.shift,
       full: chat.full,
       find,
       composer,

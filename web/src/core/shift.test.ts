@@ -1,12 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Api, type Row, type Snapshot } from "./api";
+import { Api, type Row, type RowPage, type Snapshot } from "./api";
 import { App } from "./app";
 import { stubBrowser } from "./browser-stubs";
 import { chair, openChat, session } from "./chat-fixtures";
 import type { QueuedMessage } from "./composer";
 import { tree } from "./nav-fixtures";
 
-type OlderReply = { rows: Row[]; remove?: string[] };
+type OlderReply = Pick<RowPage, "rows" | "remove">;
+
+const DEFAULT_QUEUE: QueuedMessage[] = [{ id: "q1", mode: "queue", text: "next", detail: "Queued" }];
 
 function readyChat(initial: Row[], nextPage: () => OlderReply) {
   const api = new Api("token", () => {
@@ -28,15 +30,15 @@ function readyChat(initial: Row[], nextPage: () => OlderReply) {
 }
 
 async function prependedChat() {
-  const { app, chat } = readyChat(
+  const { app } = readyChat(
     [{ id: "later", kind: "assistant", text: "second", order: [2, 0] }],
     () => ({ rows: [{ id: "older", kind: "assistant", text: "first", order: [0, 0] }] }),
   );
   await app.reading.loadOlder();
-  return { app, chat };
+  return app;
 }
 
-function queueSnapshot(queue: QueuedMessage[]): Snapshot {
+function queueSnapshot(queue: QueuedMessage[] = DEFAULT_QUEUE): Snapshot {
   return {
     version: 1,
     sessions: [session({ chair_log: "/tmp/log" })],
@@ -49,7 +51,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 describe("transcript shift flag", () => {
   it("sets shift when loadOlder prepends visible lines", async () => {
-    const { app } = await prependedChat();
+    const app = await prependedChat();
     expect(app.state.chair.shift).toBe(true);
   });
 
@@ -70,7 +72,7 @@ describe("transcript shift flag", () => {
     const { app } = readyChat([], () => ({
       rows: [{ id: "older", kind: "assistant", text: "first", order: [0, 0] }],
     }));
-    app.streaming.applySnapshot(queueSnapshot([{ id: "q1", mode: "queue", text: "next", detail: "Queued" }]));
+    app.streaming.applySnapshot(queueSnapshot());
     app.notify();
 
     await app.reading.loadOlder();
@@ -109,16 +111,16 @@ describe("transcript shift flag", () => {
   });
 
   it("clears shift when applySnapshot changes the queue", async () => {
-    const { app } = await prependedChat();
+    const app = await prependedChat();
     expect(app.state.chair.shift).toBe(true);
 
-    app.streaming.applySnapshot(queueSnapshot([{ id: "q1", mode: "queue", text: "next", detail: "Queued" }]));
+    app.streaming.applySnapshot(queueSnapshot());
     app.notify();
     expect(app.state.chair.shift).toBe(false);
   });
 
   it("clears shift when chatExpand preferences change", async () => {
-    const { app } = await prependedChat();
+    const app = await prependedChat();
     expect(app.state.chair.shift).toBe(true);
 
     app.draft.tree = { ...tree([]), prefs: { chatExpand: { thinking: true } } };
@@ -127,10 +129,10 @@ describe("transcript shift flag", () => {
   });
 
   it("clears shift after streaming.reset drops the built cache", async () => {
-    const { app } = await prependedChat();
+    const app = await prependedChat();
     expect(app.state.chair.shift).toBe(true);
 
-    // Keep the tail reload pending so notify rebuilds lines right after freshReaderState.
+    // Keep the tail reload unsettled so notify rebuilds right after freshReaderState; reset cannot reject.
     app.api.rows = () => new Promise(() => {});
     void app.streaming.reset("chat:chair");
     app.notify();

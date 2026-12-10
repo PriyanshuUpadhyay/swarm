@@ -56,6 +56,21 @@ export class AppReader {
     return lines(rows, { folds: chat.folds, opened: chat.opened, expand: this.chatExpand });
   }
 
+  /** Stores `lines` in the chat's render cache under the current expand key. */
+  private cacheBuilt(chat: Chat, builtLines: Line[], shift = false): NonNullable<Chat["built"]> {
+    const built = { version: chat.version, detail: chatExpandKey(this.chatExpand), lines: builtLines, shift };
+    chat.built = built;
+    return built;
+  }
+
+  /** Returns cached lines when fresh, or rebuilds and caches them with `shift = false`. */
+  built(chat: Chat): NonNullable<Chat["built"]> {
+    const detail = chatExpandKey(this.chatExpand);
+    if (chat.built?.version === chat.version && chat.built.detail === detail) return chat.built;
+    // Any rebuild outside loadOlder updates lines in place rather than shifting the start.
+    return this.cacheBuilt(chat, this.build(chat));
+  }
+
   // ---- chats ----
 
   newChat(sessionId: string, agent = "chair"): Chat {
@@ -267,16 +282,12 @@ export class AppReader {
       const page = await this.app.api.rows(chat.sessionId, chat.agent, TAIL, chat.older);
       if (chat.linkedTail !== linked) return;
 
-      const detail = chatExpandKey(this.chatExpand);
-      const before = chat.built?.version === chat.version && chat.built.detail === detail
-        ? chat.built.lines
-        : this.build(chat);
+      const before = this.built(chat).lines;
       chat.rows = mergeRows(chat.rows, page.rows, page.remove);
       chat.older = nextOlder(page);
       const after = this.build(chat);
-      const shift = shiftedStart(before, after);
       chat.version++;
-      chat.built = { version: chat.version, detail, lines: after, shift };
+      this.cacheBuilt(chat, after, shiftedStart(before, after));
     } catch (err) {
       if (chat.linkedTail === linked) chat.error = String(err);
     } finally {
@@ -347,7 +358,7 @@ export class AppReader {
     if (m.fold && !chat.folds.isOpen(m.fold, expand.toolGroups)) chat.folds.set(m.fold, true);
     chat.opened.set(m.id, true);
     chat.version++;
-    chat.built = { version: chat.version, detail: chatExpandKey(expand), lines: this.build(chat), shift: false };
+    this.built(chat);
     if (this.findRequest?.chat === chat) this.findRequest.version = chat.version;
     this.app.findVersion = `${chat.id}:${chat.version}:${f.open}:${f.query}`;
     this.app.find = { ...f, seq: f.seq + 1 };
