@@ -146,9 +146,6 @@ impl Fixture {
         let (actions, action_queue) = mpsc::channel(64);
         let app = Arc::new(Server {
             root,
-            flow_clock: None,
-            flow_paperclip: Default::default(),
-            flow_setup: Default::default(),
             port: 1,
             ui: true,
             token: "test".into(),

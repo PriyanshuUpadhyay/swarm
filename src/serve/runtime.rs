@@ -35,10 +35,6 @@ pub(super) fn start(
 
     let app = Arc::new(Server {
         root,
-        #[cfg(test)]
-        flow_clock: None,
-        flow_paperclip: Default::default(),
-        flow_setup: Default::default(),
         port,
         ui: record.is_some(),
         token,
@@ -151,20 +147,11 @@ pub(super) fn router(app: App) -> Router {
         .route("/api/todo", panel(Panel::Todo))
         .route("/api/issues", panel(Panel::Issues))
         .route("/api/flow", get(flow::read))
-        .route("/api/flow/handled", post(flow::write_handled))
-        .route("/api/flow/stop", post(flow::stop))
-        .route("/api/flow/turn-on", post(flow::turn_on))
-        .route("/api/flow/stop-run", post(flow::stop_run))
+        .route("/api/flow/pause", post(flow::pause))
+        .route("/api/flow/resume", post(flow::resume))
         .route(
             "/api/flow/setup",
             get(flow::setup_read).post(flow::setup_write),
-        )
-        .route("/api/flow/push", post(flow::push))
-        .route("/api/flow/ask", post(flow::ask))
-        .route("/api/flow/start-again", post(flow::start_again))
-        .route(
-            "/api/flow/resolve",
-            get(flow::read_resolve).post(flow::write_resolve),
         )
         .route("/api/usage", get(usage_read))
         .route("/api/usage/refresh", post(usage_refresh))

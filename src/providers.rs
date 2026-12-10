@@ -16,9 +16,12 @@ use crate::str_enum;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// The claude account names: one list, which paperclip-flow's flow-wrap also keeps across its
-/// environment restart, so that `swarm accounts pick` reads the same account there.
-const CLAUDE_ACCOUNT_ENV: [&str; 3] = include!("../paperclip-flow/src/claude_account_env.rs");
+/// The claude account names that `swarm accounts pick` reads.
+const CLAUDE_ACCOUNT_ENV: [&str; 3] = [
+    "CLAUDE_CONFIG_DIR",
+    "CLAUDE_SECURESTORAGE_CONFIG_DIR",
+    "AGENT_PROFILE_LABEL",
+];
 /// The claude account name that holds an account's login storage folder, which
 /// `Provider::launch_env` writes and `swarm accounts pick` reads back: the list's second entry.
 pub const CLAUDE_STORAGE_ENV: &str = CLAUDE_ACCOUNT_ENV[1];
@@ -495,9 +498,8 @@ fn agy_models(output: &str) -> Vec<Model> {
         .collect()
 }
 
-mod pi_run {
-    include!("../paperclip-flow/src/pi_provider.rs");
-}
+#[path = "providers/pi_run.rs"]
+mod pi_run;
 
 /// The pi provider a launch on `model` runs, as pi chooses it: the model's prefix, or for
 /// `default`, which passes no `--model`, the default of pi's settings. A bare model id, which pi

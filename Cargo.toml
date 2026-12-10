@@ -8,7 +8,6 @@ repository = "https://github.com/PriyanshuUpadhyay/swarm"
 
 [dependencies]
 clap = { version = "4.6", features = ["derive"] }
-paperclip-flow = { path = "paperclip-flow", optional = true, default-features = false }
 markdown = { version = "=1.0.0", path = "vendor/markdown-1.0.0" }
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
@@ -27,7 +26,7 @@ vt100 = "0.16"
 
 [features]
 # `swarm serve`, the local HTTP server for the web UI. Off by default, so hook calls keep a small CLI.
-serve = ["dep:axum", "dep:tokio", "dep:tokio-stream", "dep:portable-pty", "dep:paperclip-flow"]
+serve = ["dep:axum", "dep:tokio", "dep:tokio-stream", "dep:portable-pty"]
 
 # The lint gate for simple, strictly typed code. A lint is set here once it has no hits in the
 # crate. Until then, a module that has been rewritten turns it on with its own #![deny(...)].

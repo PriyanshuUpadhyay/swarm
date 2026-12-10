@@ -1,347 +1,237 @@
-//! Flow snapshot and owner actions.
+//! Swarm-native Flow API: read bridge state/SQLite items, pause/resume, and guided setup.
+
+mod setup;
+#[cfg(test)]
+mod tests;
 
 use super::*;
-use paperclip_flow::{
-    killswitch::{self, StopRunError, TurnOnError},
-    needs::{self, HandledError},
-    page::{self, Clock},
-    resolve::{self, Choice, ResolveError},
-};
-use std::io;
+use rusqlite::{Connection, OpenFlags};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-fn state_dir(app: &App) -> PathBuf {
-    app.root.join("flow")
+pub(super) const BRIDGE_DIR_REL: &str = "flow/composio-bridge";
+
+pub(super) fn bridge_dir(app: &App) -> PathBuf {
+    app.root.join(BRIDGE_DIR_REL)
+}
+
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn read_snapshot(app: &App) -> Value {
+    let dir = bridge_dir(app);
+    let now = now_unix_secs();
+    let cfg = setup::load_config(&dir);
+    let pause_path = cfg
+        .as_ref()
+        .and_then(|c| (!c.pause_file.is_empty()).then(|| PathBuf::from(&c.pause_file)))
+        .unwrap_or_else(|| dir.join("paused"));
+    let paused = pause_path.exists();
+
+    let (items, events) = read_sqlite(&dir.join("state.sqlite"));
+    let listen_port = cfg.as_ref().map_or(setup::DEFAULT_PORT, |c| c.listen_port);
+    let listen_host = cfg
+        .as_ref()
+        .map_or(setup::DEFAULT_HOST, |c| c.listen_host.as_str());
+    let listen_url = format!("http://{listen_host}:{listen_port}");
+
+    let (bridge_running, listener_running) = if cfg.is_some() && setup::probe_enabled() {
+        (
+            setup::probe_bridge_health(listen_host, listen_port),
+            setup::probe_launchd_running(setup::LISTENER_LABEL),
+        )
+    } else {
+        (false, false)
+    };
+
+    let config_summary = cfg.as_ref().map(|c| {
+        json!({
+            "project_cwd": c.swarm.project_cwd,
+            "repo": c.github.repo,
+            "base_branch": c.github.base_branch,
+            "composio_project": setup::effective_composio_project(&dir, c),
+            "slack_enabled": c.slack.enabled,
+            "github_enabled": c.github.enabled,
+            "linear_enabled": c.linear.enabled,
+            "roles": {
+                "slack_mention": c.swarm.roles.slack_mention,
+                "linear": c.swarm.roles.linear,
+                "github_pr": c.swarm.roles.github_pr,
+            }
+        })
+    });
+
+    json!({
+        "version": 2,
+        "now_unix_secs": now,
+        "configured": cfg.is_some(),
+        "paused": paused,
+        "config": config_summary,
+        "bridge": {
+            "running": bridge_running,
+            "listener_running": listener_running,
+            "listen_url": listen_url,
+        },
+        "items": items,
+        "events": events,
+    })
+}
+
+fn read_sqlite(db_path: &Path) -> (Vec<Value>, Vec<Value>) {
+    if !db_path.exists() {
+        return (Vec::new(), Vec::new());
+    }
+    let Ok(conn) = Connection::open_with_flags(
+        db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    ) else {
+        return (Vec::new(), Vec::new());
+    };
+    let _ = conn.busy_timeout(Duration::from_millis(500));
+
+    let items = read_threads(&conn).unwrap_or_default();
+    let events = read_events(&conn).unwrap_or_default();
+    (items, events)
+}
+
+fn read_threads(conn: &Connection) -> rusqlite::Result<Vec<Value>> {
+    let mut stmt = conn.prepare(
+        "SELECT item_key, source, status, chat_title, swarm_session_id, swarm_workspace, \
+         swarm_role, source_url, draft_pr_url, created_unix_secs, replied_unix_secs \
+         FROM threads WHERE status != 'seeded' \
+         ORDER BY created_unix_secs DESC LIMIT 50",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok(json!({
+            "item_key": row.get::<_, String>(0)?,
+            "source": row.get::<_, String>(1)?,
+            "status": row.get::<_, String>(2)?,
+            "title": row.get::<_, Option<String>>(3)?,
+            "swarm_session_id": row.get::<_, Option<String>>(4)?,
+            "swarm_workspace": row.get::<_, Option<String>>(5)?,
+            "swarm_role": row.get::<_, Option<String>>(6)?,
+            "source_url": row.get::<_, Option<String>>(7)?,
+            "draft_pr_url": row.get::<_, Option<String>>(8)?,
+            "created_unix_secs": row.get::<_, i64>(9)?,
+            "replied_unix_secs": row.get::<_, Option<i64>>(10)?,
+        }))
+    })?;
+    Ok(rows.filter_map(Result::ok).collect())
+}
+
+fn read_events(conn: &Connection) -> rusqlite::Result<Vec<Value>> {
+    let mut stmt = conn.prepare(
+        "SELECT event_key, item_key, source, received_unix_secs, disposition \
+         FROM events ORDER BY received_unix_secs DESC LIMIT 20",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok(json!({
+            "event_key": row.get::<_, String>(0)?,
+            "item_key": row.get::<_, Option<String>>(1)?,
+            "source": row.get::<_, String>(2)?,
+            "received_unix_secs": row.get::<_, i64>(3)?,
+            "disposition": row.get::<_, String>(4)?,
+        }))
+    })?;
+    Ok(rows.filter_map(Result::ok).collect())
 }
 
 pub(super) async fn read(State(app): State<App>) -> Result<Json<Value>, ApiError> {
-    tokio::task::spawn_blocking(move || {
-        let state = state_dir(&app);
-        let clock = flow_clock(&app)?;
-        let mut snapshot = page::snapshot(&state, clock);
-        app.flow_paperclip.refresh(&state, &snapshot, clock);
-        app.flow_paperclip.view(&state, &mut snapshot);
-        Ok(Json(snapshot))
-    })
-    .await
-    .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "Could not read Flow"))?
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct HandledRequest {
-    id: String,
-    handled: bool,
-}
-
-pub(super) async fn write_handled(
-    State(app): State<App>,
-    body: Result<Json<HandledRequest>, JsonRejection>,
-) -> Result<Json<Value>, ControlError> {
-    let body = payload(body)?;
-    mutate(app, move |state, clock| {
-        needs::set_handled(state, &body.id, body.handled, clock.now_unix_secs)
-            .map_err(handled_error)?;
-        Ok(None)
-    })
-    .await
+    tokio::task::spawn_blocking(move || Json(read_snapshot(&app)))
+        .await
+        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "Could not read Flow"))
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Empty {}
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct StopRunRequest {
-    run_id: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct ResolveRequest {
-    id: String,
-    #[serde(deserialize_with = "deserialize_choice")]
-    choice: Choice,
-}
-
-fn deserialize_choice<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Choice, D::Error> {
-    let word = String::deserialize(input)?;
-    Choice::from_wire(&word)
-        .ok_or_else(|| serde::de::Error::unknown_variant(&word, Choice::WIRE_NAMES))
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct ResolveQuery {
-    id: String,
-}
-
-pub(super) async fn stop(
+pub(super) async fn pause(
     State(app): State<App>,
     body: Result<Json<Empty>, JsonRejection>,
-) -> Result<Json<Value>, ControlError> {
-    payload(body)?;
-
-    mutate(app, |state, _| {
-        let report = killswitch::stop(state).map_err(|cause| {
-            if cause
-                .get_ref()
-                .is_some_and(|error| error.is::<paperclip_flow::runfile::InvalidConfig>())
-            {
-                return coded_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    ControlCode::InvalidFlowConfiguration,
-                    "Invalid flow configuration",
-                );
-            }
-
-            state_error(cause)
-        })?;
-
-        Ok(Some(report.to_json()))
-    })
-    .await
-}
-
-pub(super) async fn turn_on(
-    State(app): State<App>,
-    body: Result<Json<Empty>, JsonRejection>,
-) -> Result<Json<Value>, ControlError> {
-    payload(body)?;
-    mutate(app, |state, _| {
-        let notice = killswitch::turn_on(state).map_err(|failure| match failure {
-            TurnOnError::State(cause) => state_error(cause),
-            TurnOnError::Resume => {
-                ControlError::Reply(error(StatusCode::BAD_GATEWAY, &failure.to_string()))
-            }
-        })?;
-
-        Ok(notice.map(|notice| json!({"notice": notice})))
-    })
-    .await
-}
-
-pub(super) async fn stop_run(
-    State(app): State<App>,
-    body: Result<Json<StopRunRequest>, JsonRejection>,
-) -> Result<Json<Value>, ControlError> {
-    let body = payload(body)?;
-
-    mutate(app, move |state, _| {
-        killswitch::stop_run(state, &body.run_id).map_err(stop_run_error)?;
-        Ok(None)
-    })
-    .await
-}
-
-pub(super) async fn read_resolve(
-    State(app): State<App>,
-    Query(query): Query<ResolveQuery>,
-) -> Result<Json<Value>, ControlError> {
+) -> Result<Json<Value>, ApiError> {
+    let _ = body.map_err(|e| error(e.status(), &e.body_text()))?;
     tokio::task::spawn_blocking(move || {
-        resolve::offer(&state_dir(&app), &query.id)
-            .map(|offer| Json(offer.to_json()))
-            .map_err(resolve_error)
+        let dir = bridge_dir(&app);
+        std::fs::create_dir_all(&dir)
+            .map_err(|err| error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()))?;
+        let pause_path = setup::load_config(&dir)
+            .and_then(|c| (!c.pause_file.is_empty()).then(|| PathBuf::from(c.pause_file)))
+            .unwrap_or_else(|| dir.join("paused"));
+        std::fs::write(&pause_path, format!("paused_at={}\n", now_unix_secs()))
+            .map_err(|err| error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()))?;
+        Ok(Json(read_snapshot(&app)))
+    })
+    .await
+    .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "Could not pause Flow"))?
+}
+
+pub(super) async fn resume(
+    State(app): State<App>,
+    body: Result<Json<Empty>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let _ = body.map_err(|e| error(e.status(), &e.body_text()))?;
+    tokio::task::spawn_blocking(move || {
+        let dir = bridge_dir(&app);
+        let pause_path = setup::load_config(&dir)
+            .and_then(|c| (!c.pause_file.is_empty()).then(|| PathBuf::from(c.pause_file)))
+            .unwrap_or_else(|| dir.join("paused"));
+        if let Err(err) = std::fs::remove_file(&pause_path)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()));
+        }
+        Ok(Json(read_snapshot(&app)))
+    })
+    .await
+    .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "Could not resume Flow"))?
+}
+
+pub(super) async fn setup_read(State(app): State<App>) -> Result<Json<Value>, ApiError> {
+    tokio::task::spawn_blocking(move || {
+        let env = setup::FlowEnv::for_app(&app);
+        let report = setup::read_setup(&env);
+        Json(report)
     })
     .await
     .map_err(|_| {
-        ControlError::Reply(error(
+        error(
             StatusCode::INTERNAL_SERVER_ERROR,
-            "Could not check the wake",
-        ))
-    })?
-}
-
-pub(super) async fn write_resolve(
-    State(app): State<App>,
-    body: Result<Json<ResolveRequest>, JsonRejection>,
-) -> Result<Json<Value>, ControlError> {
-    let body = payload(body)?;
-    mutate(app, move |state, _| {
-        resolve::request(state, &body.id, body.choice).map_err(resolve_error)?;
-        Ok(None)
-    })
-    .await
-}
-
-fn payload<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, ControlError> {
-    body.map(|Json(body)| body)
-        .map_err(|e| ControlError::Reply(error(e.status(), &e.body_text())))
-}
-
-async fn mutate(
-    app: App,
-    action: impl FnOnce(&Path, Clock) -> Result<Option<Value>, ControlError> + Send + 'static,
-) -> Result<Json<Value>, ControlError> {
-    tokio::task::spawn_blocking(move || {
-        let state = state_dir(&app);
-        let clock = flow_clock(&app).map_err(ControlError::Reply)?;
-        let report = action(&state, clock)?;
-
-        let mut snapshot = page::snapshot(&state, clock);
-        app.flow_paperclip.view(&state, &mut snapshot);
-        if let Some(report) = report {
-            snapshot["report"] = report;
-        }
-        Ok(Json(snapshot))
-    })
-    .await
-    .map_err(|_| {
-        ControlError::Reply(error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Could not update Flow",
-        ))
-    })?
-}
-
-pub(super) enum ControlError {
-    Reply(ApiError),
-    LockTimeout(&'static str),
-}
-
-impl IntoResponse for ControlError {
-    fn into_response(self) -> Response {
-        match self {
-            Self::Reply(reply) => reply.into_response(),
-            Self::LockTimeout(message) => error_with_retry_after(
-                StatusCode::SERVICE_UNAVAILABLE,
-                message,
-                Duration::from_secs(1),
-            ),
-        }
-    }
-}
-
-macro_rules! control_codes {
-    ($($variant:ident),+ $(,)?) => {
-        #[derive(serde::Serialize)]
-        #[serde(rename_all = "snake_case")]
-        enum ControlCode { $($variant),+ }
-
-        #[cfg(test)]
-        impl ControlCode {
-            const ALL: &'static [Self] = &[$(Self::$variant),+];
-        }
-    };
-}
-
-control_codes! {
-    InvalidFlowConfiguration,
-    NoOpenSourceClosure,
-    StopNotProved,
-    StopClaimed,
-    Superseded,
-    WakeUnknown,
-    PushRunning,
-    AskNotPending,
-    NotBlockedYet,
-    RunLive,
-}
-
-fn coded_error(status: StatusCode, code: ControlCode, message: &'static str) -> ControlError {
-    ControlError::Reply(ApiError {
-        status,
-        body: Json(json!({"error": message, "code": code})),
-    })
-}
-
-fn resolve_error(failure: ResolveError) -> ControlError {
-    match failure {
-        ResolveError::NotFound => {
-            ControlError::Reply(error(StatusCode::NOT_FOUND, &failure.to_string()))
-        }
-        ResolveError::ChoiceNotOffered
-        | ResolveError::WakeChanged
-        | ResolveError::RequestPending => {
-            ControlError::Reply(error(StatusCode::CONFLICT, &failure.to_string()))
-        }
-        ResolveError::State(cause) => state_error(cause),
-    }
-}
-
-fn state_error(cause: io::Error) -> ControlError {
-    if cause.kind() == io::ErrorKind::TimedOut {
-        return ControlError::LockTimeout("Flow is busy. Try again.");
-    }
-    write_error(cause, "Could not read or write Flow state")
-}
-
-fn write_error(cause: io::Error, message: &'static str) -> ControlError {
-    eprintln!("swarm serve: {message} ({})", cause.kind());
-    ControlError::Reply(error(StatusCode::INTERNAL_SERVER_ERROR, message))
-}
-
-fn handled_error(failure: HandledError) -> ControlError {
-    let (code, message) = match failure {
-        HandledError::Superseded => (ControlCode::Superseded, "A newer run supersedes this entry"),
-        HandledError::WakeUnknown => (
-            ControlCode::WakeUnknown,
-            "Only Resolve closes an unknown wake",
-        ),
-        HandledError::StopClaimed => (
-            ControlCode::StopClaimed,
-            "A stop is already claimed for this run",
-        ),
-
-        HandledError::NotFound => {
-            return ControlError::Reply(error(StatusCode::NOT_FOUND, "Needs-you entry not found"));
-        }
-        HandledError::LockTimeout => {
-            return ControlError::LockTimeout("Needs-you is busy. Try again.");
-        }
-        HandledError::Io(cause) => {
-            return write_error(cause, "Could not read or write Needs-you entries");
-        }
-    };
-
-    coded_error(StatusCode::CONFLICT, code, message)
-}
-
-fn stop_run_error(failure: StopRunError) -> ControlError {
-    let (code, message) = match failure {
-        StopRunError::NoOpenSourceClosure => (
-            ControlCode::NoOpenSourceClosure,
-            "The run has no open source closure",
-        ),
-        StopRunError::NotProved => (
-            ControlCode::StopNotProved,
-            "Could not verify that the run group stopped",
-        ),
-        StopRunError::NotFound => {
-            return ControlError::Reply(error(StatusCode::NOT_FOUND, "No such working run"));
-        }
-        StopRunError::State(cause) => return state_error(cause),
-    };
-
-    coded_error(StatusCode::CONFLICT, code, message)
-}
-
-fn flow_clock(
-    #[cfg_attr(
-        not(test),
-        expect(
-            unused_variables,
-            reason = "Only tests read a fixed Flow clock from the app."
+            "Could not read Flow setup",
         )
-    )]
-    app: &App,
-) -> Result<Clock, ApiError> {
-    #[cfg(test)]
-    if let Some(clock) = app.flow_clock {
-        return clock.map_err(|()| flow_clock_error());
-    }
-    Clock::now().map_err(|_| flow_clock_error())
+    })
 }
 
-fn flow_clock_error() -> ApiError {
-    error(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "Could not read Flow clock",
-    )
+pub(super) async fn setup_write(
+    State(app): State<App>,
+    body: Result<Json<setup::SetupRequest>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let request = body
+        .map_err(|rejection| {
+            error(
+                rejection.status(),
+                "The setup request has a missing, unknown or wrong-typed field.",
+            )
+        })?
+        .0;
+
+    tokio::task::spawn_blocking(move || {
+        let env = setup::FlowEnv::for_app(&app);
+        let result = setup::apply_step(&env, request).map_err(|err| match err {
+            setup::StepError::BadRequest(msg) => error(StatusCode::BAD_REQUEST, &msg),
+            setup::StepError::Failed(msg) => error(StatusCode::INTERNAL_SERVER_ERROR, &msg),
+        })?;
+        let mut snap = read_snapshot(&app);
+        snap["report"] = result;
+        Ok(Json(snap))
+    })
+    .await
+    .map_err(|_| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not save Flow setup",
+        )
+    })?
 }
-
-mod owner;
-pub(super) use owner::{ask, push, setup_read, setup_write, start_again};
-
-#[cfg(test)]
-mod tests;

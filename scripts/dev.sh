@@ -71,27 +71,13 @@ step() {
         clippy-serve) run "$1" $cargo_cmd clippy --all-targets --features serve -- -D warnings ;;
         test) run "$1" $cargo_cmd test ;;
         test-serve) run "$1" $cargo_cmd test --features serve -- --include-ignored ;;
-        # same-user-agent runs flow-wrap's agent side as the owner, with no sudo and no agent
-        # user (paperclip-flow/src/agent_user.rs); clippy also checks the build without it.
-        test-flow) run "$1" sh -c '
-            cargo fmt --manifest-path paperclip-flow/Cargo.toml --check &&
-            "$@" clippy --manifest-path paperclip-flow/Cargo.toml --all-targets -- -D warnings &&
-            "$@" clippy --manifest-path paperclip-flow/Cargo.toml --all-targets --features same-user-agent -- -D warnings &&
-            "$@" test --manifest-path paperclip-flow/Cargo.toml --features same-user-agent
-        ' sh $cargo_cmd ;;
+        test-flow-bridge) run "$1" /usr/bin/python3 -m unittest discover -s src/serve/flow/assets -p 'test_*.py' -v ;;
 
         kit) run "$1" sh scripts/kit-checks.sh ;;
 
         semguard)
             if command -v semguard >/dev/null; then
-                run "$1" sh -c '
-                    status=0
-                    for project in . paperclip-flow; do
-                        printf "semguard root: %s\n" "$project"
-                        semguard check --no-server --root "$project" || status=$?
-                    done
-                    exit "$status"
-                '
+                run "$1" semguard check --no-server --root .
             else
                 printf 'skip  %-13s semguard is missing; install %s\n' "$1" "$semguard_install"
             fi
@@ -104,7 +90,7 @@ step() {
     esac
 }
 build_steps='web-install web-build cargo-build'
-check_steps='fmt clippy clippy-serve test test-serve test-flow kit semguard web-typecheck web-lint web-test'
+check_steps='fmt clippy clippy-serve test test-serve test-flow-bridge kit semguard web-typecheck web-lint web-test'
 
 doctor() {
     ok() { printf 'ok    %s\n' "$*"; }

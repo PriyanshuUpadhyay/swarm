@@ -1,0 +1,395 @@
+"""External clients and parsing helpers for the Swarm-native Flow bridge."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import pathlib
+import re
+import subprocess
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any
+
+SIGNATURE_TOLERANCE_SECS = 300
+HTTP_TIMEOUT_SECS = 20
+SUBPROCESS_TIMEOUT_SECS = 30
+
+LINEAR_KEY_RE = re.compile(r"\b([A-Z][A-Z0-9]{1,9}-\d+)\b")
+GH_PR_HASH_RE = re.compile(r"(?:^|[\s(])#(\d{1,6})\b")
+
+
+def read_keychain(service: str) -> str:
+    out = subprocess.check_output(
+        ["/usr/bin/security", "find-generic-password", "-s", service, "-w"],
+        text=True,
+        timeout=5,
+    )
+    return out.strip()
+
+
+def verify_composio_signature(
+    secret: str,
+    webhook_id: str,
+    webhook_timestamp: str,
+    webhook_signature: str,
+    raw_body: bytes,
+    now_unix_secs: float | None = None,
+) -> bool:
+    """Verify Composio V3 webhook HMAC-SHA256 signature fail-closed."""
+    if not secret or not webhook_id or not webhook_timestamp or not webhook_signature:
+        return False
+    try:
+        ts_val = int(webhook_timestamp)
+    except ValueError:
+        return False
+    now = time.time() if now_unix_secs is None else now_unix_secs
+    if abs(now - ts_val) > SIGNATURE_TOLERANCE_SECS:
+        return False
+
+    signed_payload = f"{webhook_id}.{webhook_timestamp}.".encode("utf-8") + raw_body
+    expected_b64 = base64.b64encode(
+        hmac.new(secret.encode("utf-8"), signed_payload, hashlib.sha256).digest()
+    ).decode("ascii")
+
+    candidates = [
+        part[3:]
+        for part in webhook_signature.split()
+        if part.startswith("v1,") and len(part) > 3
+    ]
+    if not candidates:
+        return False
+    return any(hmac.compare_digest(cand, expected_b64) for cand in candidates)
+
+
+def message_mentions_owner(text: str, user_id: str, mention_names: list[str]) -> bool:
+    if not text:
+        return False
+    if user_id and f"<@{user_id}>" in text:
+        return True
+    for name in mention_names:
+        cleaned = name.strip()
+        if cleaned and re.search(rf"\b{re.escape(cleaned)}\b", text, re.IGNORECASE):
+            return True
+    return False
+
+
+def extract_references(text: str, repo: str = "") -> tuple[list[str], list[int]]:
+    linear_keys: list[str] = []
+    for key in LINEAR_KEY_RE.findall(text):
+        if key not in linear_keys:
+            linear_keys.append(key)
+    pr_nums: list[int] = []
+    url_matches: list[str] = []
+    if repo:
+        url_matches = re.findall(rf"github\.com/{re.escape(repo)}/pull/(\d+)", text)
+    for raw in url_matches + GH_PR_HASH_RE.findall(text):
+        num = int(raw)
+        if num not in pr_nums:
+            pr_nums.append(num)
+    return linear_keys[:3], pr_nums[:3]
+
+
+def slack_permalink(workspace_url: str, channel: str, ts: str) -> str:
+    compact = ts.replace(".", "")
+    base = workspace_url.rstrip("/")
+    if not base:
+        return f"slack://{channel}/{ts}"
+    return f"{base}/archives/{channel}/p{compact}"
+
+
+def render_template(template_text: str, values: dict[str, str]) -> str:
+    """Substitute {key} placeholders without str.format brace hazards."""
+    rendered = template_text
+    for key, val in values.items():
+        rendered = rendered.replace("{" + key + "}", val)
+    return rendered
+
+
+def extract_section(text: str, heading: str, max_chars: int = 1600) -> str | None:
+    pattern = rf"(?im)^##\s*{re.escape(heading)}\s*$\n(.*?)(?=^##\s|\Z)"
+    m = re.search(pattern, text, re.DOTALL)
+    if not m:
+        return None
+    content = m.group(1).strip()
+    return content[:max_chars] if content else None
+
+
+def extract_draft_pr_url(text: str, repo: str) -> str | None:
+    if not repo:
+        return None
+    pattern = rf"https://github\.com/{re.escape(repo)}/pull/\d+"
+    m = re.search(pattern, text)
+    return m.group(0) if m else None
+
+
+def short_workspace_label(workspace: str | None) -> str:
+    if not workspace:
+        return ""
+    p = pathlib.Path(workspace)
+    parts = p.parts
+    if len(parts) >= 3 and parts[-2] == "wt":
+        return f"{parts[-3]}/wt/{parts[-1]}"
+    return p.name or workspace
+
+
+def extract_trigger_envelope(body: dict[str, Any]) -> tuple[str, dict[str, Any], str | None]:
+    slug = (
+        body.get("type")
+        or body.get("trigger_slug")
+        or body.get("triggerSlug")
+        or (body.get("metadata") or {}).get("trigger_slug")
+        or ""
+    )
+    slug = str(slug).upper()
+    data = body.get("data")
+    if not isinstance(data, dict):
+        data = body.get("payload") if isinstance(body.get("payload"), dict) else body
+    event_id = (
+        body.get("id")
+        or body.get("event_id")
+        or (body.get("metadata") or {}).get("id")
+    )
+    return slug, data, str(event_id) if event_id else None
+
+
+class SwarmClient:
+    def __init__(self, base_url: str, token_path: str, start_timeout_secs: int = 90) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.token_path = pathlib.Path(token_path)
+        self.start_timeout_secs = max(15, int(start_timeout_secs))
+
+    def _read_token(self) -> str:
+        tok = self.token_path.read_text(encoding="utf-8").strip()
+        if not tok:
+            raise RuntimeError(f"swarm ui token empty at {self.token_path}")
+        return tok
+
+    def _req(self, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
+        token = self._read_token()
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        headers = {"Authorization": f"Bearer {token}"}
+        if data is not None:
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(
+            f"{self.base_url}{path}",
+            data=data,
+            method=method,
+            headers=headers,
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_SECS) as resp:
+                raw = resp.read().decode("utf-8")
+                return json.loads(raw) if raw else None
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")[:300]
+            raise RuntimeError(f"swarm {method} {path} returned HTTP {exc.code}: {detail}") from exc
+
+    def begin_chat(
+        self,
+        *,
+        cwd: str,
+        role: str,
+        prompt: str,
+        place: dict[str, Any] | None = None,
+    ) -> str:
+        payload: dict[str, Any] = {
+            "cwd": cwd,
+            "role": role,
+            "place": place if place is not None else {"kind": "new"},
+            "prompt": prompt,
+        }
+        started = self._req("POST", "/api/chat/new", payload)
+        start_id = str((started or {}).get("start") or "")
+        if not start_id:
+            raise RuntimeError(f"swarm /api/chat/new returned no start id: {started}")
+        return start_id
+
+    def poll_start(self, start_id: str) -> dict[str, Any]:
+        qs = urllib.parse.urlencode({"id": start_id})
+        res = self._req("GET", f"/api/chat/start?{qs}")
+        return res if isinstance(res, dict) else {}
+
+    def get_snapshot(self) -> dict[str, Any]:
+        res = self._req("GET", "/api/snapshot")
+        return res if isinstance(res, dict) else {}
+
+    def get_rows(self, session_id: str, agent: str = "orchestrator", tail: int = 50) -> list[dict[str, Any]]:
+        qs = urllib.parse.urlencode({"session": session_id, "agent": agent, "tail": tail})
+        res = self._req("GET", f"/api/rows?{qs}")
+        rows = (res or {}).get("rows")
+        return rows if isinstance(rows, list) else []
+
+    def last_assistant_text(self, session_id: str) -> str:
+        rows = self.get_rows(session_id, agent="orchestrator", tail=60)
+        for row in reversed(rows):
+            body = row.get("body")
+            if isinstance(body, dict) and body.get("kind") == "assistant":
+                text = str(row.get("text") or "").strip()
+                if text:
+                    return text
+        return ""
+
+
+class ComposioClient:
+    def __init__(self, composio_bin: str) -> None:
+        self.composio_bin = composio_bin
+
+    def execute(self, slug: str, payload: dict[str, Any]) -> dict[str, Any]:
+        proc = subprocess.run(
+            [self.composio_bin, "execute", slug, "-d", json.dumps(payload)],
+            capture_output=True,
+            text=True,
+            timeout=SUBPROCESS_TIMEOUT_SECS,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"composio execute {slug} failed ({proc.returncode}): {proc.stderr.strip()[:240]}"
+            )
+        text = proc.stdout
+        start = text.find("{")
+        if start < 0:
+            raise RuntimeError(f"composio execute {slug} returned non-JSON output")
+        return json.loads(text[start:])
+
+    def send_slack_message(
+        self, channel: str, markdown_text: str, thread_ts: str | None = None
+    ) -> str | None:
+        payload: dict[str, Any] = {"channel": channel, "markdown_text": markdown_text}
+        if thread_ts:
+            payload["thread_ts"] = thread_ts
+        res = self.execute("SLACK_SEND_MESSAGE", payload)
+        data = res.get("data") if isinstance(res, dict) else None
+        if isinstance(data, dict):
+            return data.get("ts") or (data.get("message") or {}).get("ts")
+        return None
+
+    def fetch_slack_channel_name(self, channel: str) -> str:
+        try:
+            res = self.execute("SLACK_RETRIEVE_CONVERSATION_INFORMATION", {"channel": channel})
+            ch = (res.get("data") or {}).get("channel") or {}
+            name = ch.get("name")
+            return f"#{name}" if name else channel
+        except Exception:
+            return channel
+
+    def fetch_slack_thread(self, channel: str, root_ts: str, limit: int = 25) -> list[dict[str, Any]]:
+        res = self.execute(
+            "SLACK_FETCH_MESSAGE_THREAD_FROM_A_CONVERSATION",
+            {"channel": channel, "ts": root_ts, "limit": limit},
+        )
+        data = res.get("data") if isinstance(res, dict) else None
+        msgs = data.get("messages") if isinstance(data, dict) else None
+        return msgs if isinstance(msgs, list) else []
+
+    def fetch_slack_history(self, channel: str, limit: int = 8) -> list[dict[str, Any]]:
+        res = self.execute(
+            "SLACK_FETCH_CONVERSATION_HISTORY",
+            {"channel": channel, "limit": limit},
+        )
+        data = res.get("data") if isinstance(res, dict) else None
+        msgs = data.get("messages") if isinstance(data, dict) else None
+        return msgs if isinstance(msgs, list) else []
+
+    def fetch_linear_issue_by_key(self, identifier: str) -> dict[str, Any] | None:
+        m = re.match(r"^([A-Z0-9]+)-(\d+)$", identifier)
+        if not m:
+            return None
+        team_key, num = m.group(1), int(m.group(2))
+        query = (
+            "query($teamKey: String!, $num: Float!) { "
+            "issues(first: 1, filter: { team: { key: { eq: $teamKey } }, number: { eq: $num } }) { "
+            "nodes { id identifier title description url state { name type } } } }"
+        )
+        res = self.execute(
+            "LINEAR_RUN_QUERY_OR_MUTATION",
+            {"query_or_mutation": query, "variables": {"teamKey": team_key, "num": num}},
+        )
+        data = res.get("data", {})
+        if isinstance(data, dict) and isinstance(data.get("data"), dict):
+            data = data["data"]
+        nodes = ((data or {}).get("issues") or {}).get("nodes") or []
+        return nodes[0] if nodes else None
+
+    def fetch_linear_labeled_issues(
+        self, team_id: str, label_id: str, updated_after_iso: str
+    ) -> list[dict[str, Any]]:
+        query = (
+            "query($teamId: ID!, $labelId: ID!, $after: DateTimeOrDuration!) { "
+            "issues(first: 25, filter: { team: { id: { eq: $teamId } }, "
+            "labels: { id: { eq: $labelId } }, updatedAt: { gte: $after } }) { "
+            "nodes { id identifier title description url team { id } "
+            "state { id name type } labels { nodes { id name } } } } }"
+        )
+        res = self.execute(
+            "LINEAR_RUN_QUERY_OR_MUTATION",
+            {
+                "query_or_mutation": query,
+                "variables": {"teamId": team_id, "labelId": label_id, "after": updated_after_iso},
+            },
+        )
+        data = res.get("data", {})
+        if isinstance(data, dict) and isinstance(data.get("data"), dict):
+            data = data["data"]
+        nodes = ((data or {}).get("issues") or {}).get("nodes")
+        return nodes if isinstance(nodes, list) else []
+
+
+class GitHubClient:
+    def __init__(self, gh_bin: str, repo: str, base_branch: str) -> None:
+        self.gh_bin = gh_bin
+        self.repo = repo
+        self.base_branch = base_branch
+
+    def _run_gh(self, args: list[str]) -> str:
+        proc = subprocess.run(
+            [self.gh_bin, *args],
+            capture_output=True,
+            text=True,
+            timeout=SUBPROCESS_TIMEOUT_SECS,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"gh {' '.join(args[:3])} failed ({proc.returncode}): {proc.stderr.strip()[:240]}"
+            )
+        return proc.stdout
+
+    def list_my_prs(self, review_requested: bool, assigned: bool) -> list[dict[str, Any]]:
+        if not self.repo:
+            return []
+        fields = "number,title,url,author,baseRefName,headRefName,headRefOid,updatedAt,body,isDraft"
+        by_num: dict[int, dict[str, Any]] = {}
+        queries: list[tuple[str, str]] = []
+        if review_requested:
+            queries.append(("review_requested", "review-requested:@me is:open"))
+        if assigned:
+            queries.append(("assigned", "assignee:@me is:open"))
+        for reason, search in queries:
+            out = self._run_gh([
+                "pr", "list", "--repo", self.repo, "--search", search,
+                "--limit", "20", "--json", fields,
+            ])
+            for pr in json.loads(out or "[]"):
+                num = int(pr["number"])
+                if num in by_num:
+                    by_num[num].setdefault("_reasons", []).append(reason)
+                else:
+                    pr["_reasons"] = [reason]
+                    by_num[num] = pr
+        return list(by_num.values())
+
+    def view_pr(self, number: int) -> dict[str, Any] | None:
+        if not self.repo:
+            return None
+        try:
+            out = self._run_gh([
+                "pr", "view", str(number), "--repo", self.repo,
+                "--json", "number,title,state,url,author,baseRefName,headRefName,body",
+            ])
+            return json.loads(out)
+        except Exception:
+            return None

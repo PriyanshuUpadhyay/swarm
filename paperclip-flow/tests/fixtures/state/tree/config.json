@@ -1,9 +1,0 @@
-{
-  "project_id": "tree-project",
-  "repo": "example-org/example-repo",
-  "base_branch": "main",
-  "paperclip_web_url": "https://paperclip.example.invalid",
-  "tree_task_limit": 12,
-  "agent_api_url": "http://127.0.0.1:39020",
-  "paperclip_api_url": "http://127.0.0.1:1"
-}

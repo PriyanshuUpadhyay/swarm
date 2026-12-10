@@ -1,7 +1,7 @@
 // HTTP client for `swarm serve`. The page saves the token in local storage (ADR 0088).
 
 import { imagePaths } from "./images";
-import { FLOW_ERROR, type FlowControl, type FlowControlResult, type FlowErrorCode, type FlowSnapshot, type HandledRequest, type ResolveOffer, type SetupRow, type SetupStep } from "./flow";
+import { type FlowSnapshot, type FlowStepResult, type SetupReadResponse, type SetupStep } from "./flow";
 import type { ChoiceOp, TreeName, TreeView, TabsView } from "./nav";
 
 export type Session = {
@@ -210,14 +210,14 @@ export function forgetToken(saved?: Saved) {
 function apiError(text: string, res: Response): ApiError {
   try {
     const { error, code } = JSON.parse(text);
-    return new ApiError(res.status, String(error ?? text), Object.values(FLOW_ERROR).find((known) => known === code));
+    return new ApiError(res.status, String(error ?? text), typeof code === "string" ? code : undefined);
   } catch {
     return new ApiError(res.status, text || `${res.status} ${res.statusText}`);
   }
 }
 
 export class ApiError extends Error {
-  constructor(readonly status: number, message: string, readonly code?: FlowErrorCode) {
+  constructor(readonly status: number, message: string, readonly code?: string) {
     super(message);
   }
 }
@@ -293,29 +293,20 @@ export class Api {
     return this.json("/api/flow", { signal });
   }
 
-  flowControl(control: FlowControl, signal: AbortSignal): Promise<FlowControlResult> {
-    const body = control.kind === "stop-run" || control.kind === "start-again" ? { run_id: control.run_id }
-      : control.kind === "resolve" ? { id: control.id, choice: control.choice }
-      : control.kind === "push" ? { run_id: control.run_id, approve: control.approve }
-      : control.kind === "ask" ? { id: control.id, approve: control.approve }
-      : {};
-    return this.post<FlowControlResult>(`/api/flow/${control.kind}`, body, signal);
+  flowPause(signal: AbortSignal): Promise<FlowSnapshot> {
+    return this.post<FlowSnapshot>("/api/flow/pause", {}, signal);
   }
 
-  flowSetup(signal: AbortSignal): Promise<{ rows: SetupRow[] }> {
+  flowResume(signal: AbortSignal): Promise<FlowSnapshot> {
+    return this.post<FlowSnapshot>("/api/flow/resume", {}, signal);
+  }
+
+  flowSetup(signal: AbortSignal): Promise<SetupReadResponse> {
     return this.json("/api/flow/setup", { signal });
   }
 
-  flowSetupStep(body: SetupStep, signal: AbortSignal): Promise<FlowControlResult> {
-    return this.post<FlowControlResult>("/api/flow/setup", body, signal);
-  }
-
-  resolveOffer(id: string, signal: AbortSignal): Promise<ResolveOffer> {
-    return this.json(`/api/flow/resolve?${new URLSearchParams({ id })}`, { signal });
-  }
-
-  setFlowHandled(body: HandledRequest, signal: AbortSignal): Promise<FlowSnapshot> {
-    return this.post("/api/flow/handled", body, signal);
+  flowSetupStep(body: SetupStep, signal: AbortSignal): Promise<FlowStepResult> {
+    return this.post<FlowStepResult>("/api/flow/setup", body, signal);
   }
 
   /** A GET with query values. A failure throws the server's `error` text as the message. */

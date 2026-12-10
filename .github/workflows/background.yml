@@ -24,18 +24,12 @@ jobs:
       # The HUD unit tests run here, because the Swift build first runs in release.yml otherwise.
       - run: swift test --package-path ui
 
-  flow-tests:
+  flow-bridge-tests:
     runs-on: macos-26
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      # The same steps as `scripts/dev.sh check test-flow`: no runner has the agent user, so the
-      # tests run flow-wrap's agent side as the owner (same-user-agent); clippy also checks the
-      # build without it.
-      - run: cargo fmt --manifest-path paperclip-flow/Cargo.toml --check
-      - run: cargo clippy --manifest-path paperclip-flow/Cargo.toml --all-targets -- -D warnings
-      - run: cargo clippy --manifest-path paperclip-flow/Cargo.toml --all-targets --features same-user-agent -- -D warnings
-      - run: cargo test --manifest-path paperclip-flow/Cargo.toml --features same-user-agent
+      - run: /usr/bin/python3 -m unittest discover -s src/serve/flow/assets -p 'test_*.py' -v
 
   # swarm needs nothing from a dotfiles checkout: an empty HOME launches a chat and a shipped role.
   # The stub agent CLIs keep the panes alive; `debug` fails so the model check is skipped.

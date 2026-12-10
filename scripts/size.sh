@@ -45,7 +45,3 @@ set -- $( (rust_test "$root/src"; fd -e rs . "$root/tests") | measure "$rust_bra
 row "rust tests" "$1" "$2"
 set -- $( fd -e ts -e tsx '\.test\.tsx?$' "$root/web/src" | measure "$ts_branch")
 row "web tests" "$1" "$2"
-if [ -d "$root/paperclip-flow" ]; then
-    set -- $(fd -e rs . "$root/paperclip-flow" | measure "$rust_branch")
-    row "paperclip-flow" "$1" "$2"
-fi

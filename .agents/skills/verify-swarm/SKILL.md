@@ -28,7 +28,7 @@ Run the read-only repo preflight and check that `web/dist` and `target/debug/swa
 "$ROOT/scripts/dev.sh" doctor && test -d "$ROOT/web/dist" && test -x "$ROOT/target/debug/swarm"
 ```
 
-Run matching CI checks via `scripts/dev.sh check <step>...` (`web-typecheck web-lint web-test` includes `design-tokens.test.ts` against `DESIGN.md`; `test test-serve test-flow`; `kit`).
+Run matching CI checks via `scripts/dev.sh check <step>...` (`web-typecheck web-lint web-test` includes `design-tokens.test.ts` against `DESIGN.md`; `test test-serve test-flow-bridge`; `kit`).
 
 ## 3. Launch
 
@@ -63,7 +63,7 @@ Line 1 of `$RUN/serve.url` prints `http://127.0.0.1:<port>/#token=<token>`. Omit
   - Shell/nav: `[data-testid="home-button"]`, `[data-testid="settings-button"]`, `[data-testid="tree-row"]`, `[data-testid="tab-strip"]`, `[data-testid="tab"]`, `[data-testid="tab-new-chat"]`.
   - Chat/panes: `[data-testid="transcript"]`, `[data-testid="row"]`, `[data-testid="composer"]`, `[data-testid="send"]`, `[data-testid="pane-strip"]`, `[data-testid="pane"]`, `[data-testid="chat-status-line"]`.
   - Panels/overlays: `[data-testid="show-changes"]`, `[data-testid="show-pr"]`, `[data-testid="show-todo"]`, `[data-testid="workspace-panel"]`, `[data-testid="background-panel"]`, `[data-testid="palette"]`, `[data-testid="settings"]`.
-  - Flow: `a[aria-label="Flow"]`, `[role="tablist"][aria-label="Flow view"]`.
+  - Flow: `a[aria-label="Flow"]`, `[aria-label="Setup steps"]`, `[data-testid="flow-setup-dialog"]`.
 - **API checks:** Pass `-H "Authorization: Bearer <token>"` to `GET /api/snapshot`, `/api/tree`, `/api/tabs`, `/api/doctor`, `/api/flow`, `/api/badge`; `POST /api/*` also requires `Content-Type: application/json`.
 - **Perf checks (transcript/scroll/sidebar/pane edits):** `web/perf/run.mjs` budgets target a release binary (`cargo build --release --features serve --bin swarm`), so build release and scrub `SWARM_*`/`TMUX` before running:
   `env -u TMUX -u TMUX_PANE $(env | sed -n 's/^\(SWARM_[A-Za-z0-9_]*\)=.*/-u \1/p') mise exec node@22 pnpm@12.16.1 -- node "$ROOT/web/perf/run.mjs" --only cold,warm,key --live-seconds 5`.

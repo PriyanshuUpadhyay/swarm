@@ -1,122 +1,140 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "../components/ui/button";
-import { formatAge } from "../core/age";
 import { ApiError } from "../core/api";
-import type { SetupRow, SetupStep } from "../core/flow";
+import type { FlowStepResult, SetupPrefill, SetupRow, SetupStep } from "../core/flow";
 import type { FlowFeed } from "../core/flow-feed";
 import { Count, dataText, focusRing, panel, rowList, sectionHead, SectionNote } from "./flow-rows";
 import { SetupDialog } from "./flow-setup-dialog";
 import { StatusGlyph, type Status } from "./status";
 
-const ROW_NAMES: Record<string, string> = {
-  paperclip: "Paperclip", company: "Company and project", routine: "Agent and routine", proxy: "flow-proxy",
-  limits: "Limits", jobs: "Background jobs", keys: "Paperclip keys", agent_user: "Agent user", box: "Agent box",
-  accounts: "Accounts", slack: "Slack", linear: "Linear", edge: "Cloudflare edge",
+const ROW_LABELS: Record<string, string> = {
+  composio_cli: "1. Composio CLI",
+  composio_project: "2. Composio project & Slack trigger",
+  workspace: "3. Workspace & Swarm roles",
+  slack: "4. Slack mentions & self-DM",
+  github: "5. GitHub PR reviews",
+  linear: "6. Linear intake (optional)",
+  prompts: "7. Multi-agent prompts",
+  bridge: "8. Bridge & listener",
 };
 
 const GLYPH: Record<SetupRow["state"], { status: Status; label: string }> = {
-  ok: { status: "done", label: "Done" }, needs_action: { status: "blocked", label: "Needs you" },
-  waiting: { status: "blocked", label: "Waiting" }, down: { status: "error", label: "Down" },
-  unavailable: { status: "error", label: "Unavailable" },
+  ok: { status: "done", label: "Ready" },
+  needs_action: { status: "blocked", label: "Needs setup" },
+  waiting: { status: "blocked", label: "Waiting" },
+  down: { status: "error", label: "Down" },
 };
 
-/** Steps that run at once; the others open a dialog with their form or guide. */
-const DIRECT = new Set(["edge", "tunnel", "box"]);
-/** A step that timed out or lost its connection may still have run on the server. */
-const UNCONFIRMED = "Could not confirm this step. Check the setup rows before you try again.";
+const UNCONFIRMED = "Could not confirm this step. Check the setup rows before trying again.";
 
-/** The setup rows of Flow: one read-back line and one action each. */
-export function FlowSetup({ feed, now, notSetUp, busy, setBusy }: {
-  feed: FlowFeed; now: number; notSetUp: boolean; busy: boolean; setBusy: (busy: boolean) => void;
+function SetupIntro() {
+  return <div className="border-t border-border bg-selected/40 px-3 py-2.5 text-xs text-muted-foreground">
+    <p className="font-medium text-foreground">How Swarm Flow works (and why it uses Composio)</p>
+    <p className="mt-1">
+      Flow uses <strong>Composio</strong> so your Mac can receive Slack channel mentions in real time and poll Linear without creating a Slack app, running a public server, or setting up Cloudflare tunnels. GitHub PR reviews run directly through your local <code>gh</code> CLI. Every trigger opens a real Swarm chat on a fresh worktree with <strong>Chair → Coder → Checker → Reviewer</strong>, and sends drafts only to your private Slack self-DM.
+    </p>
+  </div>;
+}
+
+function SetupRows({ rows, busy, onOpen }: { rows: SetupRow[]; busy: boolean; onOpen: (step: string) => void }) {
+  return <ul className={rowList} aria-label="Setup steps">{rows.map((row) => {
+    const action = row.action;
+    return <li key={row.id} className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 px-3 py-2.5">
+      <StatusGlyph status={GLYPH[row.state].status} label={GLYPH[row.state].label} />
+      <span className="font-medium">{ROW_LABELS[row.id] ?? row.id}</span>
+      <span className={`min-w-0 basis-full text-muted-foreground sm:basis-auto sm:grow ${dataText}`}>{row.detail}</span>
+      {action && <Button type="button" size="sm" variant="outline" disabled={busy} className="ml-auto"
+        onClick={() => onOpen(action.step)}>{action.label}</Button>}
+    </li>;
+  })}</ul>;
+}
+
+function SetupBody({ rows, readFailed, notice, busy, onOpen }: {
+  rows: SetupRow[] | null; readFailed: boolean; notice: { text: string; failed: boolean } | null;
+  busy: boolean; onOpen: (step: string) => void;
+}) {
+  return <>
+    <SetupIntro />
+    {readFailed && <SectionNote>Could not read the setup steps.</SectionNote>}
+    {!rows && !readFailed && <SectionNote>Checking local tools and Flow config…</SectionNote>}
+    {notice && <p role={notice.failed ? "alert" : "status"}
+      className={`border-t border-border px-3 py-2 text-xs [overflow-wrap:anywhere] ${notice.failed ? "text-failed" : "text-muted-foreground"}`}>
+      {notice.text}
+    </p>}
+    {rows && <SetupRows rows={rows} busy={busy} onOpen={onOpen} />}
+  </>;
+}
+
+export function FlowSetup({ feed, notSetUp, busy, setBusy }: {
+  feed: FlowFeed;
+  notSetUp: boolean;
+  busy: boolean;
+  setBusy: (busy: boolean) => void;
 }) {
   const [rows, setRows] = useState<SetupRow[] | null>(null);
+  const [prefill, setPrefill] = useState<SetupPrefill | null>(null);
   const [readFailed, setReadFailed] = useState(false);
-  const [dialog, setDialog] = useState<SetupRow | null>(null);
+  const [dialogStep, setDialogStep] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ text: string; failed: boolean } | null>(null);
   const lastRead = useRef(0);
 
-  // Only the newest read shows, so a slow older read cannot replace newer rows.
   const read = useCallback((signal: AbortSignal) => {
     const seq = ++lastRead.current;
     const current = () => !signal.aborted && seq === lastRead.current;
     return feed.readSetup(signal).then(
-      ({ rows }) => { if (current()) { setRows(rows); setReadFailed(false); } },
+      (data) => {
+        if (!current()) return;
+        setRows(data.rows);
+        setPrefill(data.prefill);
+        setReadFailed(false);
+      },
       () => { if (current()) setReadFailed(true); },
     );
   }, [feed]);
+
   useEffect(() => {
     const controller = new AbortController();
     void read(controller.signal);
     return () => controller.abort();
   }, [read]);
 
-  async function run(body: SetupStep) {
+  async function submit(body: SetupStep): Promise<{ error: string | null; result?: FlowStepResult }> {
     setBusy(true);
     setNotice(null);
     const controller = new AbortController();
     try {
-      const next = await feed.setupStep(body, controller.signal);
-      const report = next.report;
-      if (report && "notice" in report && report.notice) setNotice({ text: report.notice, failed: false });
-      return null;
+      const result = await feed.setupStep(body, controller.signal);
+      if (result.report?.notice) setNotice({ text: result.report.notice, failed: false });
+      return { error: null, result };
     } catch (error) {
-      // The server's refusals are plain words; a browser timeout or network error is not.
-      return error instanceof ApiError ? error.message : UNCONFIRMED;
+      return { error: error instanceof ApiError ? error.message : UNCONFIRMED };
     } finally {
       setBusy(false);
       void read(new AbortController().signal);
     }
   }
 
-  const open = rows?.filter((row) => row.state !== "ok").length ?? 0;
-  const list = rows && <ul className={rowList} aria-label="Setup steps">{rows.map((row) => <li key={row.id} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2.5">
-    <StatusGlyph status={GLYPH[row.state].status} label={GLYPH[row.state].label} />
-    <span className="font-medium">{ROW_NAMES[row.id] ?? row.id}</span>
-    <span className={`min-w-0 basis-full text-muted-foreground sm:basis-auto sm:grow ${dataText}`}>
-      {row.detail}{row.since_unix_secs !== null && ` · ${formatAge(now - row.since_unix_secs)}`}
-    </span>
-    {/* run() catches every error and returns it, and the notice shows it. */}
-    {row.action && <ActionButton row={row} step={row.action.step} label={row.action.label} busy={busy}
-      run={(step) => void run({ step }).then((failure) => { if (failure) setNotice({ text: failure, failed: true }); })} open={setDialog} />}
-  </li>)}</ul>;
-
-  const body = <>
-    {readFailed && <SectionNote>Could not read the setup steps.</SectionNote>}
-    {!rows && !readFailed && <SectionNote>Reading the setup steps…</SectionNote>}
-    {notice && <Notice {...notice} />}
-    {list}
-  </>;
-
-  const allPass = rows !== null && open === 0 && !notSetUp;
+  const openCount = rows?.filter((row) => row.state !== "ok").length ?? 0;
+  const allPass = rows !== null && openCount === 0 && !notSetUp;
+  const body = <SetupBody rows={rows} readFailed={readFailed} notice={notice} busy={busy} onOpen={setDialogStep} />;
 
   return <>
     {allPass ? <details className={panel}>
-      <summary className={`cursor-pointer px-3 py-2 text-muted-foreground hover:text-foreground ${focusRing}`}>Setup · all checks pass</summary>
+      <summary className={`cursor-pointer px-3 py-2 text-muted-foreground hover:text-foreground ${focusRing}`}>
+        Setup · all 8 checks pass
+      </summary>
       {body}
     </details> : <section className={panel} aria-labelledby="flow-setup-title">
       <div className={sectionHead}>
         <h2 className="text-md font-semibold" id="flow-setup-title">Setup</h2>
-        {rows && <Count value={open} />}
+        {rows && <Count value={openCount} />}
         <Button type="button" size="sm" variant="ghost" className="ml-auto" disabled={busy}
           onClick={() => void read(new AbortController().signal)}>Check again</Button>
       </div>
       {body}
     </section>}
-    {dialog?.action && <SetupDialog step={dialog.action.step} label={dialog.action.label} detail={dialog.detail}
-      busy={busy} submit={run} onClose={() => setDialog(null)}
-      onCheck={() => { setDialog(null); void read(new AbortController().signal); }} />}
+    {dialogStep && prefill && <SetupDialog step={dialogStep} prefill={prefill} busy={busy} submit={submit}
+      onClose={() => setDialogStep(null)}
+      onCheck={() => { setDialogStep(null); void read(new AbortController().signal); }} />}
   </>;
-}
-
-/** A step's notice; a failed step reads as an alert. */
-function Notice({ text, failed }: { text: string; failed: boolean }) {
-  return <p role={failed ? "alert" : "status"}
-    className={`border-t border-border px-3 py-2 [overflow-wrap:anywhere] ${failed ? "text-failed" : "text-muted-foreground"}`}>{text}</p>;
-}
-
-function ActionButton({ row, step, label, busy, run, open }: {
-  row: SetupRow; step: string; label: string; busy: boolean; run: (step: string) => void; open: (row: SetupRow) => void;
-}) {
-  return <Button type="button" size="sm" variant="outline" disabled={busy} className="ml-auto"
-    onClick={() => { if (DIRECT.has(step)) run(step); else open(row); }}>{label}</Button>;
 }

@@ -249,7 +249,7 @@ record and keeps `/opt/homebrew/opt/swarm` as the path for the kit and HUD.
 A plain `brew upgrade` keeps this build until the next release.
 Use `scripts/release.sh resume v<version>` to finish a pushed release after a failure.
 Only the `ci` workflow gates a release. The `background` workflow runs the serve tests, the
-paperclip-flow tests, and the empty-HOME launch.
+flow-bridge tests, and the empty-HOME launch.
 The release script warns when its last run on main failed; fix that before the next release.
 The release script replaces a local build of that tag with the published build.
 See the Homebrew [formula guide](https://docs.brew.sh/Formula-Cookbook) and

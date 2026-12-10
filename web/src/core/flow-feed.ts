@@ -1,28 +1,19 @@
 import type { Api } from "./api";
-import { isOpenNeed, type FlowControl, type FlowSnapshot, type HandledRequest, type SetupStep } from "./flow";
+import { waitingCount, type FlowSnapshot, type SetupStep } from "./flow";
 
 const OPEN_POLL_MS = 5_000;
 const CLOSED_POLL_MS = 30_000;
 const MAX_BACKOFF_MS = 60_000;
 const READ_TIMEOUT_MS = 5_000;
-// The server can wait ten seconds for the needs-you lock.
 const WRITE_TIMEOUT_MS = 15_000;
-// Stop-run can wait on two locks and then on process settlement.
-const CONTROL_TIMEOUT_MS = 40_000;
-export const STOP_TIMEOUT_MS = 60_000;
-// The server reads Paperclip for the setup rows within 5 s.
-const SETUP_READ_TIMEOUT_MS = 10_000;
-// Make keys signs in to Paperclip twice and may wait out its sign-in rate limit.
-const KEYS_TIMEOUT_MS = 90_000;
-// Three 10 s edge probes, the tunnel start, or the box probe.
-const PROBE_TIMEOUT_MS = 40_000;
+const SETUP_READ_TIMEOUT_MS = 12_000;
+const SETUP_STEP_TIMEOUT_MS = 35_000;
 
 type Update = "read" | "write" | "failure";
 
-/** `signal`, also aborted after `ms`. */
 const within = (signal: AbortSignal, ms: number) => AbortSignal.any([signal, AbortSignal.timeout(ms)]);
 
-/** One feed for the App's sidebar badge and the Flow page. */
+/** One feed for the sidebar waiting-count badge and the Flow page. */
 export class FlowFeed {
   snapshot: FlowSnapshot | null = null;
   readError = false;
@@ -33,12 +24,11 @@ export class FlowFeed {
   private reading = false;
   private refreshing = false;
   private writing = false;
-  private writeSeq = 0;
   private listeners = new Set<(update: Update) => void>();
 
   constructor(private readonly api: Api) {}
 
-  count = () => this.snapshot?.needs?.filter(isOpenNeed).length ?? null;
+  count = () => waitingCount(this.snapshot);
 
   subscribe = (listener: (update: Update) => void) => {
     this.listeners.add(listener);
@@ -59,17 +49,16 @@ export class FlowFeed {
     if (!lifetime || lifetime.aborted || this.reading) return;
     if (open && !this.writing) {
       clearTimeout(this.timer);
-      // read reports request failures to subscribers and schedules the next poll.
       void this.read(lifetime);
     } else this.schedule(lifetime);
   }
 
-  setHandled(body: HandledRequest, signal: AbortSignal) {
-    return this.write((deadline) => this.api.setFlowHandled(body, deadline), signal, WRITE_TIMEOUT_MS);
+  pause(signal: AbortSignal) {
+    return this.write((deadline) => this.api.flowPause(deadline), signal);
   }
 
-  control(action: FlowControl, signal: AbortSignal) {
-    return this.write((deadline) => this.api.flowControl(action, deadline), signal, action.kind === "stop" ? STOP_TIMEOUT_MS : CONTROL_TIMEOUT_MS);
+  resume(signal: AbortSignal) {
+    return this.write((deadline) => this.api.flowResume(deadline), signal);
   }
 
   refresh() {
@@ -80,7 +69,6 @@ export class FlowFeed {
       return;
     }
     clearTimeout(this.timer);
-    // read reports request failures to subscribers and schedules the next poll.
     void this.read(lifetime);
   }
 
@@ -88,28 +76,18 @@ export class FlowFeed {
     return this.api.flowSetup(within(signal, SETUP_READ_TIMEOUT_MS));
   }
 
-  /** A setup step, outside the write slot: a step can take 90 s, and Stop everything and the
-   * Needs-you answers must not wait for it. The server runs one setup step at a time. */
   async setupStep(body: SetupStep, signal: AbortSignal) {
-    const timeout = body.step === "keys" ? KEYS_TIMEOUT_MS
-      : ["edge", "tunnel", "box"].includes(body.step) ? PROBE_TIMEOUT_MS : WRITE_TIMEOUT_MS;
-    const next = await this.api.flowSetupStep(body, within(signal, timeout));
-    this.refresh();
+    const next = await this.api.flowSetupStep(body, within(signal, SETUP_STEP_TIMEOUT_MS));
+    this.publish(next, "write");
     return next;
   }
 
-  resolveOffer(id: string, signal: AbortSignal) {
-    return this.api.resolveOffer(id, within(signal, READ_TIMEOUT_MS));
-  }
-
-  private async write<T extends FlowSnapshot>(call: (signal: AbortSignal) => Promise<T>, signal: AbortSignal, timeout: number) {
+  private async write(call: (signal: AbortSignal) => Promise<FlowSnapshot>, signal: AbortSignal) {
     const lifetime = this.lifetime;
     if (this.writing || !lifetime || lifetime.aborted || signal.aborted) return;
     this.writing = true;
-    this.writeSeq++;
-
     try {
-      const deadline = AbortSignal.any([lifetime, signal, AbortSignal.timeout(timeout)]);
+      const deadline = AbortSignal.any([lifetime, signal, AbortSignal.timeout(WRITE_TIMEOUT_MS)]);
       const next = await call(deadline);
       if (deadline.aborted) throw deadline.reason;
       this.publish(next, "write");
@@ -119,49 +97,45 @@ export class FlowFeed {
     }
   }
 
-  private publish(next: FlowSnapshot, update: "read" | "write") {
+  private async read(lifetime: AbortSignal) {
+    if (this.reading || lifetime.aborted) return;
+    this.reading = true;
+    const active = () => !lifetime.aborted;
+    try {
+      const next = await this.api.flow(within(lifetime, READ_TIMEOUT_MS));
+      if (!active()) return;
+      this.failures = 0;
+      this.publish(next, "read");
+    } catch {
+      if (!active()) return;
+      this.failures++;
+      this.readError = true;
+      this.emit("failure");
+    } finally {
+      this.reading = false;
+      if (active()) {
+        if (this.refreshing) {
+          this.refreshing = false;
+          void this.read(lifetime);
+        } else this.schedule(lifetime);
+      }
+    }
+  }
+
+  private publish(next: FlowSnapshot, update: Update) {
     this.snapshot = next;
     this.readError = false;
+    this.emit(update);
+  }
+
+  private emit(update: Update) {
     for (const listener of this.listeners) listener(update);
   }
 
   private schedule(lifetime: AbortSignal) {
     clearTimeout(this.timer);
-    if (lifetime.aborted) return;
-    const interval = this.open ? OPEN_POLL_MS : CLOSED_POLL_MS;
-    const delay = this.failures ? Math.min(MAX_BACKOFF_MS, interval * 2 ** (this.failures - 1) * (1 + Math.random() / 4)) : interval;
-    this.timer = setTimeout(() => void this.read(lifetime), delay);
-  }
-
-  private async read(lifetime: AbortSignal) {
-    if (this.writing) return this.schedule(lifetime);
-    const seq = this.writeSeq;
-    this.reading = true;
-    const current = () => !lifetime.aborted && seq === this.writeSeq;
-
-    try {
-      const signal = within(lifetime, READ_TIMEOUT_MS);
-      const next = await this.api.flow(signal);
-      if (!current()) return;
-
-      this.failures = 0;
-      this.publish(next, "read");
-    } catch {
-      if (current()) {
-        this.failures = Math.min(5, this.failures + 1);
-        this.readError = true;
-        for (const listener of this.listeners) listener("failure");
-      }
-
-    } finally {
-      this.reading = false;
-      if (this.lifetime === lifetime) {
-        if (this.refreshing && !lifetime.aborted) {
-          this.refreshing = false;
-          // The next read reports request failures to subscribers and schedules its poll.
-          void this.read(lifetime);
-        } else this.schedule(lifetime);
-      }
-    }
+    const base = this.open ? OPEN_POLL_MS : CLOSED_POLL_MS;
+    const wait = this.failures === 0 ? base : Math.min(MAX_BACKOFF_MS, base * 2 ** Math.min(this.failures, 4));
+    this.timer = setTimeout(() => void this.read(lifetime), wait);
   }
 }
