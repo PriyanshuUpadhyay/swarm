@@ -1,8 +1,7 @@
 use super::*;
 use std::{fs, os::unix::fs::symlink};
 
-const CSP: &str =
-    "sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads";
+const CSP: &str = "sandbox allow-same-origin allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads";
 
 struct Fixture(PathBuf);
 

@@ -5,8 +5,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{fs, time::SystemTime};
 
-pub(super) const CSP: &str =
-    "sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads";
+pub(super) const CSP: &str = "sandbox allow-same-origin allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads";
 
 #[derive(Debug)]
 pub(super) struct Published {

@@ -5,6 +5,7 @@ reversals supersede, never edit. Add one row, newest first, with each new record
 
 | #    | Title                                                                | Tier | Status     | Date       | Refs                    |
 |------|----------------------------------------------------------------------|------|------------|------------|-------------------------|
+| 0188 | `swarm pages` CSP includes `allow-same-origin` | 2 | accepted | 2026-12-10 | ↑0101 →0141 |
 | 0187 | Branch naming cleans prompts, frames AFM input, cuts at word boundaries, and logs failures | 2 | accepted | 2026-12-10 | ↑0158 →0146 →0149 |
 | 0186 | Retire the kit compiler, presets, and Web Skills page for 1-hop skills | 2 | accepted | 2026-12-09 | ↑0111 ↑0113 ↑0132 ↑0133 ↑0136 ↑0137 ↑0175 →0172 →0178 →0185 |
 | 0185 | `swarm task land` requires a completed `review_check` `APPROVE` | 2 | accepted | 2026-12-09 | ↑0150 ↑0151 →0135 →0145 →0146 →0173 →0183 |
