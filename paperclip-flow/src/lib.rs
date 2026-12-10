@@ -141,27 +141,7 @@ pub mod pi {
     include!("pi_provider.rs");
 }
 
-/// Mapping from a Swarm profile runner (`provider`, `model`) to the flow-wrap agent name
-/// (`"claude"`, `"codex"`, or `"pi"`), shared by `flow-wrap --profile` and the `accounts` row.
-pub mod profile {
-    pub const CLAUDE_BRIDGE: &str = "claude-bridge/";
-
-    pub fn runner_agent(provider: &str, model: &str) -> Option<&'static str> {
-        match provider {
-            "claude" => Some("claude"),
-            "codex" => Some("codex"),
-            "pi" => match model.strip_prefix(CLAUDE_BRIDGE) {
-                Some(claude_model) if !claude_model.is_empty() => Some("claude"),
-                Some(_) => None,
-                None if !model.is_empty() && model != "default" && model.contains('/') => {
-                    Some("pi")
-                }
-                None => None,
-            },
-            _ => None,
-        }
-    }
-}
+pub mod profile;
 
 /// The git login and network names that only flow-wrap's push gets (owner decision m12). The
 /// agent and the bundle step get no `GIT_AUTHOR_*` or `GIT_COMMITTER_*` value of flow-wrap's own

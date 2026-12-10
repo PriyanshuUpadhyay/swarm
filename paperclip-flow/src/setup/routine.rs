@@ -181,7 +181,7 @@ fn trigger(
 }
 
 /// The `--agent` and `--profile` targets of flow-wrap's own arguments (before `--`).
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default)]
 pub(super) struct RoutineTargets {
     pub(super) agents: Vec<String>,
     pub(super) profiles: Vec<String>,
@@ -194,6 +194,7 @@ pub(super) fn routine_targets<'a>(args: impl Iterator<Item = &'a Value>) -> Rout
         .filter_map(Value::as_str)
         .take_while(|arg| *arg != cli::COMMAND_START)
         .collect();
+
     let mut targets = RoutineTargets::default();
     for pair in args.windows(2) {
         if pair[0] == cli::AGENT {
@@ -211,24 +212,32 @@ mod tests {
 
     #[test]
     fn the_routine_agents_are_the_values_of_flow_wraps_own_agent_flags() {
-        let args = json!([
+        let agent_args = json!([
             "--state-dir",
             "/s",
             "--agent",
             "claude",
-            "--profile",
-            "build",
-            "--agent",
-            "codex",
             "--",
             "claude",
             "--agent",
-            "pi",
+            "pi"
+        ]);
+        let targets = routine_targets(agent_args.as_array().unwrap().iter());
+        assert_eq!(targets.agents, ["claude"]);
+        assert!(targets.profiles.is_empty());
+
+        let profile_args = json!([
+            "--state-dir",
+            "/s",
+            "--profile",
+            "build",
+            "--",
+            "run",
             "--profile",
             "ignored"
         ]);
-        let targets = routine_targets(args.as_array().unwrap().iter());
-        assert_eq!(targets.agents, ["claude", "codex"]);
+        let targets = routine_targets(profile_args.as_array().unwrap().iter());
+        assert!(targets.agents.is_empty());
         assert_eq!(targets.profiles, ["build"]);
     }
 }

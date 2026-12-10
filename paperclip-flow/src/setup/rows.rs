@@ -71,6 +71,7 @@ pub fn read(state: &Path, env: &Env, checks: &Checks, deadline: Instant) -> Vec<
     rows.push(paperclip_row(&facts));
     let (company, workspace_cwd) = company_row(state, &facts, paperclip, deadline);
     rows.push(company);
+
     let (routine, targets) = match &receiver {
         Ok(_) => routine_row(
             state,
@@ -83,6 +84,7 @@ pub fn read(state: &Path, env: &Env, checks: &Checks, deadline: Instant) -> Vec<
         Err(_) => (unreadable("routine", "receiver.json"), None),
     };
     rows.push(routine);
+
     rows.push(proxy_row(&facts, deadline));
     rows.push(limits_row(&facts));
     rows.push(jobs_row(env, deadline));
@@ -101,6 +103,7 @@ pub fn read(state: &Path, env: &Env, checks: &Checks, deadline: Instant) -> Vec<
         env,
         deadline,
     ));
+
     rows.push(source_row(
         LINEAR,
         &facts.receiver,
@@ -358,6 +361,7 @@ fn routine_agent(
     if agent["adapterType"] != "process" || config["command"] != wrap.to_string_lossy().as_ref() {
         return Err(wrong("agent command (flow-wrap)"));
     }
+
     let state_arg = state.to_string_lossy();
     let args = config["args"].as_array();
     if !args.is_some_and(|args| {
@@ -365,6 +369,7 @@ fn routine_agent(
     }) {
         return Err(wrong("agent --state-dir"));
     }
+
     if let Some(expected_cwd) = workspace_cwd
         && config["cwd"].as_str() != Some(expected_cwd)
     {

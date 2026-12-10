@@ -1,17 +1,16 @@
 //! The setup row `accounts` (Phase 1b): for each claude or codex agent of the routine (direct
-//! `--agent` or resolved `--profile`), the account that serve's own `swarm accounts` picks first,
-//! names only.
+//! `--agent` or `--profile` resolved from `swarm roles --json`), the account that serve's own
+//! `swarm accounts` picks first, names only.
 
 use super::{Env, Row, State, routine::RoutineTargets};
-use crate::{cli::ACCOUNT_AGENTS, profile::runner_agent};
+use crate::{
+    cli::ACCOUNT_AGENTS,
+    profile::{MAX_ROLES, ProfileLookup, lookup_in_roles, swarm_json},
+};
 use serde_json::Value;
-use std::{process::Command, thread, time::Instant};
+use std::{thread, time::Instant};
 
-enum ProfileResolution {
-    Agent(&'static str),
-    Unsupported,
-    Unread,
-}
+const MAX_ACCOUNTS: u64 = 1024 * 1024;
 
 /// For each agent of `targets`, the routine agent's `--agent` and `--profile` values, that
 /// switches accounts: how many accounts are signed in, and the one that swarm's pick (`auto`)
@@ -30,19 +29,16 @@ pub(super) fn accounts_row(env: &Env, targets: Option<&RoutineTargets>, deadline
     let mut missing = Vec::new();
     let mut unread = false;
 
-    for profile in &targets.profiles {
-        match resolve_profile(env, profile, deadline) {
-            ProfileResolution::Agent(agent) => kinds.push(agent.to_owned()),
-            ProfileResolution::Unsupported => {
-                missing.push(format!(
-                    "profile {profile}: no runner supported by flow-wrap"
-                ));
-            }
-            ProfileResolution::Unread => {
-                unread = true;
-                lines.push(format!("profile {profile}: could not be read"));
-            }
-        }
+    if !targets.profiles.is_empty() {
+        resolve_profiles(
+            env,
+            &targets.profiles,
+            deadline,
+            &mut kinds,
+            &mut lines,
+            &mut missing,
+            &mut unread,
+        );
     }
 
     let agents: Vec<_> = ACCOUNT_AGENTS
@@ -56,20 +52,7 @@ pub(super) fn accounts_row(env: &Env, targets: Option<&RoutineTargets>, deadline
         );
     }
 
-    let lists: Vec<Option<Value>> = thread::scope(|scope| {
-        let reads: Vec<_> = agents
-            .iter()
-            .map(|agent| {
-                thread::Builder::new()
-                    .spawn_scoped(scope, move || account_list(env, agent, deadline))
-            })
-            .collect();
-        reads
-            .into_iter()
-            .map(|read| read.ok()?.join().ok()?)
-            .collect()
-    });
-
+    let lists = read_account_lists(env, &agents, deadline);
     for (agent, list) in agents.into_iter().zip(lists) {
         let Some(list) = list else {
             unread = true;
@@ -110,52 +93,68 @@ pub(super) fn accounts_row(env: &Env, targets: Option<&RoutineTargets>, deadline
     row(state, [lines, missing].concat().join("; "))
 }
 
-/// Resolve `profile` through `swarm roles get`, falling back to `swarm roles --json` when the
-/// first runner is not supported by flow-wrap (such as `agy`).
-fn resolve_profile(env: &Env, profile: &str, deadline: Instant) -> ProfileResolution {
-    let Some(picked) = swarm_json(env, &["roles", "get", "--", profile], deadline) else {
-        return ProfileResolution::Unread;
-    };
-    if let Some(agent) = runner_from_value(&picked) {
-        return ProfileResolution::Agent(agent);
-    }
+/// Read static profile config once (`swarm roles --json`, no network usage refresh) so signed-out
+/// accounts still map to their provider and show the sign-in command.
+fn resolve_profiles(
+    env: &Env,
+    profiles: &[String],
+    deadline: Instant,
+    kinds: &mut Vec<String>,
+    lines: &mut Vec<String>,
+    missing: &mut Vec<String>,
+    unread: &mut bool,
+) {
+    let all = swarm_json(
+        &env.swarm,
+        &["roles", "--json"],
+        deadline,
+        MAX_ROLES,
+        &|| false,
+    );
 
-    let Some(all) = swarm_json(env, &["roles", "--json"], deadline) else {
-        return ProfileResolution::Unread;
+    let Some(all) = all else {
+        *unread = true;
+        lines.push("swarm roles could not be read".into());
+        return;
     };
-    let runners = all["profiles"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|entry| entry["name"].as_str() == Some(profile))
-        .and_then(|entry| entry["runners"].as_array());
 
-    for runner in runners.into_iter().flatten() {
-        if let Some(agent) = runner_from_value(runner) {
-            return ProfileResolution::Agent(agent);
+    for profile in profiles {
+        match lookup_in_roles(&all, profile) {
+            ProfileLookup::Found(runner) => kinds.push(runner.kind.name().to_owned()),
+            ProfileLookup::Unsupported => missing.push(format!(
+                "profile {profile}: no runner supported by flow-wrap"
+            )),
+            ProfileLookup::Missing => {
+                missing.push(format!("profile {profile}: not defined in swarm roles"))
+            }
         }
     }
-    ProfileResolution::Unsupported
 }
 
-fn runner_from_value(runner: &Value) -> Option<&'static str> {
-    let provider = runner["provider"].as_str()?;
-    let model = runner["model"].as_str().unwrap_or_default();
-    runner_agent(provider, model)
-}
+fn read_account_lists(env: &Env, agents: &[&str], deadline: Instant) -> Vec<Option<Value>> {
+    let swarm = &env.swarm;
 
-/// `swarm accounts --provider <agent> --json`, or None when it fails.
-fn account_list(env: &Env, agent: &str, deadline: Instant) -> Option<Value> {
-    swarm_json(env, &["accounts", "--provider", agent, "--json"], deadline)
-}
+    thread::scope(|scope| {
+        let reads: Vec<_> = agents
+            .iter()
+            .map(|agent| {
+                thread::Builder::new().spawn_scoped(scope, move || {
+                    swarm_json(
+                        swarm,
+                        &["accounts", "--provider", agent, "--json"],
+                        deadline,
+                        MAX_ACCOUNTS,
+                        &|| false,
+                    )
+                })
+            })
+            .collect();
 
-fn swarm_json(env: &Env, args: &[&str], deadline: Instant) -> Option<Value> {
-    let mut cmd = Command::new(&env.swarm);
-    cmd.args(args);
-    match crate::group::output_until(&mut cmd, deadline, 1024 * 1024) {
-        Ok((status, text)) if status.success() => serde_json::from_slice(&text).ok(),
-        _ => None,
-    }
+        reads
+            .into_iter()
+            .map(|read| read.ok()?.join().ok()?)
+            .collect()
+    })
 }
 
 #[cfg(test)]

@@ -263,10 +263,15 @@ pub(super) fn head(repo: &Path, deadline: Instant) -> io::Result<Option<String>>
     )
 }
 
+/// Hardening flags shared by every `git fetch` outside the box.
+const FETCH_FLAGS: [&str; 3] = ["-q", "--no-write-fetch-head", "--no-recurse-submodules"];
+/// Cap on recent `refs/flow/*` refs copied into a run clone so copy time and disk stay bounded.
+const MAX_COPIED_FLOW_REFS: usize = 20;
+
 /// Copy the trusted clone to `copy` through git's own transport, so the copy shares no object
-/// file with it. Also copies `refs/flow/*` into `refs/remotes/flow/*` so later runs can inspect
-/// or build on earlier Flow branches offline inside the box. The trusted clone's objects are not
-/// checked again.
+/// file with it. Also copies up to `MAX_COPIED_FLOW_REFS` newest `refs/flow/*` into
+/// `refs/remotes/flow/*` (best-effort) so later runs can inspect or build on earlier Flow
+/// branches offline inside the box. The trusted clone's objects are not checked again.
 pub(super) fn clone(trusted: &Path, copy: &Path, deadline: Instant) -> io::Result<()> {
     let args = [
         OsStr::new("clone"),
@@ -277,22 +282,52 @@ pub(super) fn clone(trusted: &Path, copy: &Path, deadline: Instant) -> io::Resul
         trusted.as_os_str(),
         copy.as_os_str(),
     ];
+
     let parent = copy.parent().unwrap_or(copy);
     let run = git(parent, args, Use::Trusted, deadline, MAX_OUTPUT);
     succeeded(run, "git clone")?;
 
-    let flow_refspec = format!("+{RUN_REF_PREFIX}*:refs/remotes/flow/*");
-    let fetch = [
-        OsStr::new("fetch"),
-        OsStr::new("-q"),
+    if let Err(error) = copy_recent_flow_refs(trusted, copy, deadline) {
+        eprintln!("flow-wrap: could not copy prior flow refs ({error})");
+    }
+    Ok(())
+}
+
+fn copy_recent_flow_refs(trusted: &Path, copy: &Path, deadline: Instant) -> io::Result<()> {
+    let count = format!("--count={MAX_COPIED_FLOW_REFS}");
+    let list_args = [
+        "for-each-ref",
+        "--sort=-committerdate",
+        count.as_str(),
+        "--format=%(refname)",
+        RUN_REF_PREFIX,
+    ];
+    let listed = succeeded(
+        git(trusted, list_args, Use::Trusted, deadline, MAX_OUTPUT),
+        "git for-each-ref of flow refs",
+    )?;
+
+    let listed = String::from_utf8_lossy(&listed);
+    let refspecs: Vec<String> = listed
+        .lines()
+        .filter_map(|line| line.strip_prefix(RUN_REF_PREFIX))
+        .filter(|name| !name.is_empty())
+        .map(|name| format!("+{RUN_REF_PREFIX}{name}:refs/remotes/flow/{name}"))
+        .collect();
+    if refspecs.is_empty() {
+        return Ok(());
+    }
+
+    let mut fetch_args: Vec<&OsStr> = vec![OsStr::new("fetch")];
+    fetch_args.extend(FETCH_FLAGS.iter().map(OsStr::new));
+    fetch_args.extend([
         OsStr::new("--no-tags"),
-        OsStr::new("--no-write-fetch-head"),
-        OsStr::new("--no-recurse-submodules"),
         OsStr::new("--"),
         trusted.as_os_str(),
-        OsStr::new(&flow_refspec),
-    ];
-    let run = git(copy, fetch, Use::Trusted, deadline, MAX_OUTPUT);
+    ]);
+    fetch_args.extend(refspecs.iter().map(OsStr::new));
+
+    let run = git(copy, fetch_args, Use::Trusted, deadline, MAX_OUTPUT);
     succeeded(run, "git fetch of flow refs").map(drop)
 }
 
@@ -325,14 +360,10 @@ pub(super) fn fetch(
     deadline: Instant,
 ) -> io::Result<()> {
     let refspec = format!("HEAD:{RUN_REF_PREFIX}{run_id}");
-    let args = [
-        OsStr::new("fetch"),
-        OsStr::new("-q"),
-        OsStr::new("--no-write-fetch-head"),
-        OsStr::new("--no-recurse-submodules"),
-        bundle.as_os_str(),
-        OsStr::new(&refspec),
-    ];
+    let mut args: Vec<&OsStr> = vec![OsStr::new("fetch")];
+    args.extend(FETCH_FLAGS.iter().map(OsStr::new));
+    args.extend([bundle.as_os_str(), OsStr::new(&refspec)]);
+
     let run = git(trusted, args, Use::Untrusted, deadline, MAX_OUTPUT);
     succeeded(run, "git fetch of the bundle").map(drop)
 }
