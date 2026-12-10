@@ -6,7 +6,9 @@
     clippy::expect_used
 )]
 
-use super::native_json::{Fields, object, parse_elicitation_answers, parse_question_item};
+use super::native_json::{
+    Fields, object, parse_elicitation_answers, parse_question_item, question_values,
+};
 use super::{Answer, Question};
 use serde_json::Value;
 
@@ -37,13 +39,7 @@ pub(super) fn questions(raw: &Value) -> (Vec<Question>, Vec<String>) {
         return (Vec::new(), vec![String::new()]);
     };
 
-    let items: Vec<&Value> = if let Some(list) = obj.array("questions") {
-        list.iter().collect()
-    } else if obj.optional_text("question").is_some() || obj.optional_text("title").is_some() {
-        vec![obj]
-    } else {
-        Vec::new()
-    };
+    let items = question_values(obj);
 
     let mut questions = Vec::new();
     let mut ids = Vec::new();

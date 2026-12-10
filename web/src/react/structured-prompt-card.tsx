@@ -47,6 +47,8 @@ function StepTabs({
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   const handleTabKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+
     let target = -1;
     if (e.key === "ArrowLeft") target = step === 0 ? questions.length - 1 : step - 1;
     else if (e.key === "ArrowRight") target = (step + 1) % questions.length;
@@ -121,6 +123,7 @@ function QuestionOptions({
   const optRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   const handleGroupKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
     if (multiSelect || options.length < 2) return;
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
 
@@ -350,14 +353,6 @@ function activeBatchFor(batch: QuestionBatchState, promptId: string, count: numb
     : initBatchState(promptId, count);
 }
 
-function submitSingleText(
-  draft: QuestionAnswerDraft,
-  busy: boolean,
-  onSubmit: (drafts: readonly QuestionAnswerDraft[]) => void,
-) {
-  if (!busy && isAnswered(draft)) onSubmit([draft]);
-}
-
 function QuestionPanel({
   idPrefix,
   step,
@@ -368,7 +363,6 @@ function QuestionPanel({
   multiQuestion,
   multiSelect,
   busy,
-  isBusy,
   inputRef,
   onPick,
   onChange,
@@ -383,12 +377,13 @@ function QuestionPanel({
   multiQuestion: boolean;
   multiSelect: boolean;
   busy: number | null;
-  isBusy: boolean;
   inputRef: React.RefObject<HTMLInputElement | null>;
   onPick: (index: number) => void;
   onChange: (value: string) => void;
   onSubmit: (e: SyntheticEvent<HTMLFormElement>) => void;
 }) {
+  const isBusy = busy !== null;
+
   return (
     <div
       id={`${idPrefix}-panel`}
@@ -480,7 +475,7 @@ export function StructuredPromptCard({ app, sessionId, who, prompt, questions, s
   const onFormSubmit = (e: SyntheticEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (multiQuestion) advanceOrSubmit(active, step, questions.length, move, () => submitBatch(active.drafts));
-    else submitSingleText(draft, isBusy, submitBatch);
+    else submitBatch([draft]);
   };
 
   const progress = multiQuestion ? (
@@ -506,13 +501,13 @@ export function StructuredPromptCard({ app, sessionId, who, prompt, questions, s
       data-testid="prompt-card"
       aria-label={`${who ?? "The chair"} is waiting: ${current.question}`}
       className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2.5 rounded-xl border border-border bg-surface p-4 outline-none focus-visible:ring-1 focus-visible:ring-ring"
-      onKeyDown={(e) => handleCardKey(e, keyOpts)}
+      onKeyDown={(e) => { if (!isBusy) handleCardKey(e, keyOpts); }}
     >
       <PromptCardHeader who={who} trailing={progress} showColumn={showColumn} />
       {multiQuestion && <StepTabs idPrefix={idPrefix} questions={questions} drafts={active.drafts} step={step} disabled={isBusy} onSelect={move} />}
       <QuestionPanel
         idPrefix={idPrefix} step={step} questionId={`${idPrefix}-q-${step}`} current={current} draft={draft}
-        options={options} multiQuestion={multiQuestion} multiSelect={multiSelect} busy={busy} isBusy={isBusy}
+        options={options} multiQuestion={multiQuestion} multiSelect={multiSelect} busy={busy}
         inputRef={inputRef} onPick={pickOption} onSubmit={onFormSubmit}
         onChange={(value) => setBatch((prev) => setDraftText(activeBatchFor(prev, prompt.id, questions.length), value))}
       />

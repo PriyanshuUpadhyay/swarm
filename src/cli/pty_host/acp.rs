@@ -196,9 +196,14 @@ pub(super) fn spawn_with_retry_delay(
         .env_remove("SWARM_PTY_HOST")
         .envs(&config.env)
         .env("SWARM_PTY_PANE", pane);
+
     if config.swarm_bin.is_some() {
-        command.env("SWARM_QUESTION_MCP", "1");
+        command.env(
+            swarm::question::QUESTION_MCP_ENV,
+            swarm::question::QUESTION_MCP_ENABLED,
+        );
     }
+
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

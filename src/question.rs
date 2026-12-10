@@ -31,6 +31,12 @@ pub const TOOL_NAME: &str = "ask_user_question";
 pub const CLAUDE_MCP_TOOL_NAME: &str = "mcp__swarm__ask_user_question";
 /// Environment variables forwarded from each CLI to the `swarm mcp` child process.
 pub const MCP_ENV_VARS: [&str; 3] = ["SWARM_HOME", "SWARM_SESSION_ID", "SWARM_AGENT_ID"];
+/// Environment variable set on ACP AGY children when Swarm's question MCP server is attached.
+pub const QUESTION_MCP_ENV: &str = "SWARM_QUESTION_MCP";
+/// Value set for `QUESTION_MCP_ENV` when Swarm's question MCP server is attached.
+pub const QUESTION_MCP_ENABLED: &str = "1";
+/// Shared tool description shown to MCP hosts and rendered into Pi's live extension.
+pub const TOOL_DESCRIPTION: &str = "Ask the owner one or more questions in Swarm's UI and wait for their answers. Supports single-choice, multi-select (MCQ), and free-text questions. Every question always includes a free-text typing option in Swarm's UI, so do not add an 'Other' option.";
 
 /// One selectable option in a question.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,7 +79,7 @@ pub struct QuestionBatchAnswer {
 pub fn mcp_tool_definition() -> Value {
     json!({
         "name": TOOL_NAME,
-        "description": "Ask the owner one or more questions in Swarm's UI and wait for their answers. Supports single-choice, multi-select (MCQ), and free-text questions. Every question always includes a free-text typing option in Swarm's UI, so do not add an 'Other' option.",
+        "description": TOOL_DESCRIPTION,
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -154,8 +160,29 @@ fn clean_multiline(text: &str) -> String {
 }
 
 fn clean_inline(text: &str) -> String {
-    let cleaned = crate::view::claude_text::cleaned(text);
+    let spaced: String = text
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect();
+    let cleaned = crate::view::claude_text::cleaned(&spaced);
     crate::view::tree::one_line(&cleaned)
+}
+
+/// Read the multi-select flag from a raw question JSON object across supported key spellings.
+pub fn raw_multi_select(item: &Value) -> bool {
+    item.get("multi_select")
+        .or_else(|| item.get("multiSelect"))
+        .or_else(|| item.get("is_multi_select"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+/// Read the options array from a raw question JSON object across supported key spellings.
+pub fn raw_options(item: &Value) -> Option<&[Value]> {
+    item.get("options")
+        .or_else(|| item.get("choices"))
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
 }
 
 /// Parse tool arguments for `ask_user_question`.
@@ -202,12 +229,7 @@ fn parse_one_question(item: &Value, idx: usize) -> Result<QuestionItem, String> 
         .map(clean_inline)
         .unwrap_or_default();
 
-    let multi_select = item
-        .get("multi_select")
-        .or_else(|| item.get("multiSelect"))
-        .or_else(|| item.get("is_multi_select"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let multi_select = raw_multi_select(item);
 
     let options = parse_question_options(item, idx)?;
     let multi_select = multi_select && !options.is_empty();
@@ -221,11 +243,7 @@ fn parse_one_question(item: &Value, idx: usize) -> Result<QuestionItem, String> 
 }
 
 fn parse_question_options(item: &Value, idx: usize) -> Result<Vec<QuestionOption>, String> {
-    let Some(raw_opts) = item
-        .get("options")
-        .or_else(|| item.get("choices"))
-        .and_then(Value::as_array)
-    else {
+    let Some(raw_opts) = raw_options(item) else {
         return Ok(Vec::new());
     };
 
@@ -237,28 +255,9 @@ fn parse_question_options(item: &Value, idx: usize) -> Result<Vec<QuestionOption
     }
 
     let mut options = Vec::with_capacity(raw_opts.len());
+
     for (opt_idx, opt) in raw_opts.iter().enumerate() {
-        let (label, description) = if let Some(text) = opt.as_str() {
-            (clean_inline(text), String::new())
-        } else if let Some(obj) = opt.as_object() {
-            let label = obj
-                .get("label")
-                .and_then(Value::as_str)
-                .map(clean_inline)
-                .unwrap_or_default();
-            let description = obj
-                .get("description")
-                .and_then(Value::as_str)
-                .map(clean_multiline)
-                .unwrap_or_default();
-            (label, description)
-        } else {
-            return Err(format!(
-                "question {} option {} must be a string or object with label",
-                idx + 1,
-                opt_idx + 1
-            ));
-        };
+        let (label, description) = parse_one_option(opt, idx, opt_idx)?;
 
         if label.is_empty() {
             return Err(format!(
@@ -267,6 +266,7 @@ fn parse_question_options(item: &Value, idx: usize) -> Result<Vec<QuestionOption
                 opt_idx + 1
             ));
         }
+
         if options
             .iter()
             .any(|existing: &QuestionOption| existing.label == label)
@@ -281,6 +281,33 @@ fn parse_question_options(item: &Value, idx: usize) -> Result<Vec<QuestionOption
     }
 
     Ok(options)
+}
+
+fn parse_one_option(opt: &Value, idx: usize, opt_idx: usize) -> Result<(String, String), String> {
+    if let Some(text) = opt.as_str() {
+        return Ok((clean_inline(text), String::new()));
+    }
+
+    let Some(obj) = opt.as_object() else {
+        return Err(format!(
+            "question {} option {} must be a string or object with label",
+            idx + 1,
+            opt_idx + 1
+        ));
+    };
+
+    let label = obj
+        .get("label")
+        .and_then(Value::as_str)
+        .map(clean_inline)
+        .unwrap_or_default();
+    let description = obj
+        .get("description")
+        .and_then(Value::as_str)
+        .map(clean_multiline)
+        .unwrap_or_default();
+
+    Ok((label, description))
 }
 
 /// Validate a batch of owner answers against the asked questions.
@@ -348,9 +375,11 @@ pub fn format_answers_json(questions: &[QuestionItem], answers: &[QuestionAnswer
             let mut obj = serde_json::Map::new();
             obj.insert("question".into(), Value::String(q.question.clone()));
             obj.insert("answer".into(), Value::String(format_single_answer(a)));
+
             if !a.selected.is_empty() {
                 obj.insert("selected".into(), json!(a.selected));
             }
+
             let text = a.text.trim();
             if !text.is_empty() {
                 obj.insert("text".into(), Value::String(text.to_owned()));
@@ -424,114 +453,4 @@ pub fn to_prompt(request: &QuestionRequest) -> crate::screen::Prompt {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_multi_question_mcq_free_text_and_shorthand() {
-        let args = json!({
-            "questions": [
-                {
-                    "question": "Which scope?",
-                    "header": "Scope",
-                    "options": [
-                        {"label": "All CLIs", "description": "AGY, Claude, Codex, Pi"},
-                        "AGY only"
-                    ]
-                },
-                {
-                    "question": "Pick features",
-                    "multi_select": true,
-                    "options": [{"label": "Tabs"}, {"label": "Typing"}]
-                },
-                {
-                    "question": "Any extra notes?"
-                }
-            ]
-        });
-
-        let items = parse_questions_args(&args).unwrap();
-        assert_eq!(items.len(), 3);
-        assert_eq!(items[0].header, "Scope");
-        assert_eq!(items[0].options.len(), 2);
-        assert_eq!(items[0].options[0].description, "AGY, Claude, Codex, Pi");
-        assert_eq!(items[0].options[1].label, "AGY only");
-        assert!(items[1].multi_select);
-        assert!(items[2].options.is_empty());
-        assert!(!items[2].multi_select);
-
-        let short =
-            parse_questions_args(&json!({"question": "Ready?", "choices": ["Yes", "No"]})).unwrap();
-        assert_eq!(short.len(), 1);
-        assert_eq!(short[0].options.len(), 2);
-    }
-
-    #[test]
-    fn rejects_empty_duplicate_or_too_many_questions() {
-        assert!(parse_questions_args(&json!({"questions": []})).is_err());
-        assert!(
-            parse_questions_args(&json!({
-                "questions": [{"question": "Q", "options": ["A", "A"]}]
-            }))
-            .is_err()
-        );
-        let too_many: Vec<Value> = (0..=MAX_QUESTIONS)
-            .map(|i| json!({"question": format!("Q{i}")}))
-            .collect();
-        assert!(parse_questions_args(&json!({"questions": too_many})).is_err());
-    }
-
-    #[test]
-    fn validates_and_formats_batch_answers_and_roundtrips_json() {
-        let items = parse_questions_args(&json!({
-            "questions": [
-                {"question": "Pick one", "options": ["A", "B"]},
-                {"question": "Pick many", "multi_select": true, "options": ["X", "Y"]},
-                {"question": "Free text"}
-            ]
-        }))
-        .unwrap();
-
-        let good = QuestionBatchAnswer {
-            answers: vec![
-                QuestionAnswer {
-                    selected: vec!["A".into()],
-                    text: String::new(),
-                },
-                QuestionAnswer {
-                    selected: vec!["X".into(), "Y".into()],
-                    text: "plus Z".into(),
-                },
-                QuestionAnswer {
-                    selected: Vec::new(),
-                    text: "custom".into(),
-                },
-            ],
-        };
-
-        assert!(validate_batch_answer(&items, &good).is_ok());
-
-        let formatted = format_answers_json(&items, &good.answers);
-        let parsed = parse_answers_json(&formatted.to_string()).unwrap();
-        assert_eq!(
-            parsed,
-            vec![
-                ("Pick one".into(), "A".into()),
-                ("Pick many".into(), "X, Y — plus Z".into()),
-                ("Free text".into(), "custom".into()),
-            ]
-        );
-
-        let bad_single = QuestionBatchAnswer {
-            answers: vec![
-                QuestionAnswer {
-                    selected: vec!["A".into(), "B".into()],
-                    text: String::new(),
-                },
-                good.answers[1].clone(),
-                good.answers[2].clone(),
-            ],
-        };
-        assert!(validate_batch_answer(&items, &bad_single).is_err());
-    }
-}
+mod tests;

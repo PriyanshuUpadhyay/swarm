@@ -2,11 +2,13 @@
 
 use super::*;
 use crate::handoff::{
-    self, Error, claim_and_publish, create_and_publish, optional_file, request_dir,
+    self, ANSWER_FILE, ClaimOutcome, Error, REQUEST_FILE, claim_and_publish, create_and_publish,
+    optional_file, request_dir,
 };
 use std::{fs, path::Path};
 
 const KIND: &str = "permission";
+const DELIVERED_FILE: &str = "delivered.json";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct PermissionRequest {
@@ -42,7 +44,7 @@ pub fn add_permission_request(
 }
 
 fn requests(root: &Path, session: &str) -> Result<Vec<PermissionRequest>, Error> {
-    handoff::list_requests(root, session, KIND, |request: &PermissionRequest| {
+    handoff::list_requests(root, session, KIND, false, |request: &PermissionRequest| {
         &request.id
     })
 }
@@ -69,7 +71,7 @@ pub fn permission_for_prompt(
         }
 
         let folder = request_dir(root, session, KIND, &request.id)?;
-        if optional_file(&folder.join("delivered.json"))?.is_some() {
+        if optional_file(&folder.join(DELIVERED_FILE))?.is_some() {
             if delivered.is_none() {
                 delivered = Some(request);
             }
@@ -100,14 +102,17 @@ pub fn answer_permission_request(
     now_ms: i64,
 ) -> Result<(), Error> {
     let folder = request_dir(root, session, KIND, id)?;
-    let bytes = optional_file(&folder.join("request.json"))?.ok_or_else(expired)?;
+    let bytes = optional_file(&folder.join(REQUEST_FILE))?.ok_or_else(expired)?;
     let request: PermissionRequest = serde_json::from_slice(&bytes)?;
 
     if request.id != id || request.agent != agent || request.expires_at_ms <= now_ms {
         return Err(expired());
     }
 
-    claim_and_publish(&folder, &decision, expired)
+    match claim_and_publish(&folder, &decision)? {
+        ClaimOutcome::Claimed => Ok(()),
+        ClaimOutcome::AlreadyClaimed => Err(expired()),
+    }
 }
 
 pub fn poll_permission_request(
@@ -117,7 +122,7 @@ pub fn poll_permission_request(
     now_ms: i64,
 ) -> Result<PermissionPoll, Error> {
     let folder = request_dir(root, session, KIND, id)?;
-    let Some(bytes) = optional_file(&folder.join("request.json"))? else {
+    let Some(bytes) = optional_file(&folder.join(REQUEST_FILE))? else {
         return Ok(PermissionPoll::Closed);
     };
 
@@ -130,15 +135,15 @@ pub fn poll_permission_request(
         return Ok(PermissionPoll::Closed);
     }
 
-    if optional_file(&folder.join("delivered.json"))?.is_some() {
+    if optional_file(&folder.join(DELIVERED_FILE))?.is_some() {
         return Ok(PermissionPoll::Closed);
     }
-    let Some(bytes) = optional_file(&folder.join("answer.json"))? else {
+    let Some(bytes) = optional_file(&folder.join(ANSWER_FILE))? else {
         return Ok(PermissionPoll::Waiting);
     };
 
     let decision: Option<Value> = serde_json::from_slice(&bytes)?;
-    match fs::rename(folder.join("answer.json"), folder.join("delivered.json")) {
+    match fs::rename(folder.join(ANSWER_FILE), folder.join(DELIVERED_FILE)) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(PermissionPoll::Closed);

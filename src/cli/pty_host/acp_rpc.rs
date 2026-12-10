@@ -42,6 +42,7 @@ pub(super) fn run_handshake(
         "params": {
             "protocolVersion": 1,
             // Do not advertise ACP `elicitation`: AGY uses Swarm's `ask_user_question` MCP tool.
+            // `PendingElicitation` remains as a fallback if an older `agy` still sends it.
             "clientCapabilities": {},
             "clientInfo": { "name": "swarm", "version": env!("CARGO_PKG_VERSION") },
         },
@@ -438,6 +439,9 @@ fn acp_mcp_servers(config: &AcpSpawnConfig) -> Vec<Value> {
     let Some(swarm_bin) = config.swarm_bin.as_deref() else {
         return Vec::new();
     };
+    if config.agent.trim().is_empty() {
+        return Vec::new();
+    }
 
     let mut env_vars = Vec::with_capacity(swarm::question::MCP_ENV_VARS.len());
     for name in swarm::question::MCP_ENV_VARS {

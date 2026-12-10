@@ -5,7 +5,7 @@ reversals supersede, never edit. Add one row, newest first, with each new record
 
 | #    | Title                                                                | Tier | Status     | Date       | Refs                    |
 |------|----------------------------------------------------------------------|------|------------|------------|-------------------------|
-| 0188 | Agents ask the owner through Swarm's unified `ask_user_question` tool | 2 | accepted | 2026-12-10 | ↑0177 ↑0184 →0029 →0154 →0170 |
+| 0189 | Agents ask the owner through Swarm's unified `ask_user_question` tool | 2 | accepted | 2026-12-10 | ↑0177 ↑0184 →0029 →0154 →0170 |
 | 0188 | `swarm pages` CSP includes `allow-same-origin` | 2 | accepted | 2026-12-10 | ↑0101 →0141 |
 | 0187 | Branch naming cleans prompts, frames AFM input, cuts at word boundaries, and logs failures | 2 | accepted | 2026-12-10 | ↑0158 →0146 →0149 |
 | 0186 | Retire the kit compiler, presets, and Web Skills page for 1-hop skills | 2 | accepted | 2026-12-09 | ↑0111 ↑0113 ↑0132 ↑0133 ↑0136 ↑0137 ↑0175 →0172 →0178 →0185 |

@@ -240,33 +240,38 @@ enum PiLoad {
     PaneOnly,
 }
 
+enum PiSource {
+    Static(&'static str),
+    Render(fn() -> String),
+}
+
 /// Every Pi extension file that a launch writes, with when a Pi loads it.
-const PI_EXTENSIONS: [(&str, &str, PiLoad); 4] = [
+const PI_EXTENSIONS: [(&str, PiSource, PiLoad); 4] = [
     (
         "swarm-subagents.ts",
-        include_str!("bus/pi_subagents.ts"),
+        PiSource::Static(include_str!("bus/pi_subagents.ts")),
         PiLoad::Never,
     ),
-    ("swarm-live.ts", PI_LIVE_EXTENSION, PiLoad::Always),
+    (
+        "swarm-live.ts",
+        PiSource::Render(render_pi_live_extension),
+        PiLoad::Always,
+    ),
     (
         "swarm-voice-gate.ts",
-        include_str!("bus/pi_voice_gate.ts"),
+        PiSource::Static(include_str!("bus/pi_voice_gate.ts")),
         PiLoad::PaneOnly,
     ),
     (
         "swarm-parallel-reminder.ts",
-        include_str!("bus/pi_parallel_reminder.ts"),
+        PiSource::Static(include_str!("bus/pi_parallel_reminder.ts")),
         PiLoad::PaneOnly,
     ),
 ];
 
 fn render_pi_live_extension() -> String {
-    let description = crate::question::mcp_tool_definition()["description"]
-        .as_str()
-        .unwrap_or_default()
-        .to_owned();
-    let quoted_description =
-        serde_json::to_string(&description).unwrap_or_else(|_| "\"\"".to_owned());
+    let quoted_description = serde_json::to_string(crate::question::TOOL_DESCRIPTION)
+        .expect("string serialization cannot fail");
 
     PI_LIVE_EXTENSION
         .replace("__SWARM_TOOL_NAME__", crate::question::TOOL_NAME)
@@ -286,13 +291,15 @@ pub fn write_pi_extension(
     let folder = root.join("pi");
     std::fs::create_dir_all(&folder)?;
 
-    let live_rendered = render_pi_live_extension();
     let mut load = Vec::new();
-    for (name, raw_content, loaded) in PI_EXTENSIONS {
-        let content = if name == "swarm-live.ts" {
-            live_rendered.as_str()
-        } else {
-            raw_content
+    for (name, source, loaded) in PI_EXTENSIONS {
+        let rendered;
+        let content = match source {
+            PiSource::Static(raw) => raw,
+            PiSource::Render(build) => {
+                rendered = build();
+                rendered.as_str()
+            }
         };
         let path = folder.join(name);
         if std::fs::read_to_string(&path).ok().as_deref() != Some(content) {

@@ -25,13 +25,15 @@ pub fn wall(provider: Provider, event: &str, payload: &str) -> Option<Verdict> {
         .or_else(|| super::main_wall(provider, event, payload))
 }
 
-/// Inside a Swarm session, block each CLI's built-in question tool when Swarm's unified
-/// `ask_user_question` MCP server is attached. Standalone sessions and non-ACP AGY panes keep
-/// their native tools.
+/// Inside a Swarm session, block each CLI's built-in question tool so agents use Swarm's unified
+/// `ask_user_question` MCP server. Claude and Codex sessions launched by Swarm always have it
+/// wired; AGY additionally requires `QUESTION_MCP_ENV=1` so non-ACP AGY TUI panes keep native
+/// `ask_question`.
 fn native_question_tool(provider: Provider, event: &str, payload: &str) -> Option<Verdict> {
     let in_swarm = std::env::var_os("SWARM_SESSION_ID").is_some_and(|id| !id.is_empty());
-    let has_question_mcp = std::env::var_os("SWARM_QUESTION_MCP").is_some_and(|v| v == "1");
-    native_question_tool_in_session(provider, event, payload, in_swarm, has_question_mcp)
+    let agy_has_mcp = std::env::var_os(crate::question::QUESTION_MCP_ENV)
+        .is_some_and(|v| v == crate::question::QUESTION_MCP_ENABLED);
+    native_question_tool_in_session(provider, event, payload, in_swarm, agy_has_mcp)
 }
 
 fn native_question_tool_in_session(

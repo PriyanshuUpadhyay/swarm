@@ -44,18 +44,21 @@ enum AskOutcome {
 
 /// Read `(session, agent)` from the pane environment without touching the database.
 fn env_identity() -> Option<(String, String)> {
-    let session = env_var("SWARM_SESSION_ID").ok()?;
-    valid_session_id(&session).ok()?;
-    let agent = env_var("SWARM_AGENT_ID").ok()?;
+    let raw_session = env_var("SWARM_SESSION_ID").ok()?;
+    let session = valid_session_id(&raw_session).ok()?;
+    let agent = env_var("SWARM_AGENT_ID")
+        .ok()
+        .filter(|id| !id.trim().is_empty())?;
     Some((session, agent))
 }
 
-fn parent_exited(initial_ppid: Option<libc::pid_t>) -> bool {
-    let Some(expected) = initial_ppid else {
-        return false;
-    };
+fn parent_pid() -> libc::pid_t {
     // SAFETY: `getppid()` is always safe and returns the current parent PID (1 once reparented).
-    unsafe { libc::getppid() != expected }
+    unsafe { libc::getppid() }
+}
+
+fn parent_exited(initial_ppid: Option<libc::pid_t>) -> bool {
+    initial_ppid.is_some_and(|expected| parent_pid() != expected)
 }
 
 /// File a question request, mark the agent waiting on a question, and poll until the owner
@@ -110,8 +113,7 @@ pub(crate) fn ask_cli() -> CliResult {
     let questions = parse_questions_args(&args)?;
 
     let cancelled = AtomicBool::new(false);
-    // SAFETY: `getppid()` is always safe; monitoring it ends the poll if the caller (e.g. Pi) dies.
-    let ppid = unsafe { libc::getppid() };
+    let ppid = parent_pid();
     let outcome = ask_owner_blocking(
         &root,
         &session,
@@ -197,6 +199,17 @@ fn handle_tools_list<W: Write>(
     );
 }
 
+fn tool_result(id: &Value, text: &str, is_error: bool) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": {
+            "content": [{ "type": "text", "text": text }],
+            "isError": is_error,
+        },
+    })
+}
+
 fn handle_tools_call<W: Write + Send + 'static>(
     stdout: &Arc<Mutex<W>>,
     id: Value,
@@ -221,36 +234,21 @@ fn handle_tools_call<W: Write + Send + 'static>(
     let Some((session, agent)) = identity.cloned() else {
         write_json_line(
             stdout,
-            &json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "result": {
-                    "content": [{
-                        "type": "text",
-                        "text": "swarm mcp: ask_user_question is only available inside a Swarm session",
-                    }],
-                    "isError": true,
-                },
-            }),
+            &tool_result(
+                &id,
+                "swarm mcp: ask_user_question is only available inside a Swarm session",
+                true,
+            ),
         );
         return None;
     };
 
     let args = params.get("arguments").cloned().unwrap_or(Value::Null);
+
     let questions = match parse_questions_args(&args) {
         Ok(items) => items,
         Err(message) => {
-            write_json_line(
-                stdout,
-                &json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "result": {
-                        "content": [{ "type": "text", "text": message }],
-                        "isError": true,
-                    },
-                }),
-            );
+            write_json_line(stdout, &tool_result(&id, &message, true));
             return None;
         }
     };
@@ -276,31 +274,12 @@ fn handle_tools_call<W: Write + Send + 'static>(
         ) {
             Ok(AskOutcome::Answered(answers)) => {
                 let text = format_answers_json(&questions, &answers).to_string();
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "result": {
-                        "content": [{ "type": "text", "text": text }],
-                        "isError": false,
-                    },
-                })
+                tool_result(&id, &text, false)
             }
-            Ok(AskOutcome::Cancelled) => json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "result": {
-                    "content": [{ "type": "text", "text": "The owner cancelled the question." }],
-                    "isError": true,
-                },
-            }),
-            Err(error) => json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "result": {
-                    "content": [{ "type": "text", "text": format!("swarm mcp: {error}") }],
-                    "isError": true,
-                },
-            }),
+            Ok(AskOutcome::Cancelled) => {
+                tool_result(&id, "The owner cancelled the question.", true)
+            }
+            Err(error) => tool_result(&id, &format!("swarm mcp: {error}"), true),
         };
 
         if let Ok(mut map) = pending_done.lock() {
@@ -322,9 +301,9 @@ fn run_mcp_io<R: BufRead, W: Write + Send + 'static>(
 
     loop {
         line.clear();
-        let read = reader.read_line(&mut line)?;
-        if read == 0 {
-            break;
+        match reader.read_line(&mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
         }
         let trimmed = line.trim();
         if trimmed.is_empty() {
@@ -447,7 +426,7 @@ mod tests {
 
     #[test]
     fn mcp_tools_call_roundtrips_multi_question_batch_in_process() {
-        let root = std::env::temp_dir().join(format!("swarm-mcp-rt-{}", uuid::Uuid::now_v7()));
+        let root = swarm::paths::scratch("mcp-rt").unwrap();
         let session = uuid::Uuid::now_v7().to_string();
         let agent = "orchestrator".to_owned();
 
@@ -487,6 +466,7 @@ mod tests {
         )
         .unwrap();
 
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
         let req_id = loop {
             if let Ok(map) = swarm::question::active_by_agent(&root, &session)
                 && let Some(req) = map.get(&agent)
@@ -494,6 +474,11 @@ mod tests {
                 assert_eq!(req.questions.len(), 3);
                 break req.id.clone();
             }
+            assert!(
+                !handle.is_finished() && std::time::Instant::now() < deadline,
+                "question request never appeared; worker output: {}",
+                String::from_utf8_lossy(&out.lock().unwrap())
+            );
             std::thread::yield_now();
         };
 

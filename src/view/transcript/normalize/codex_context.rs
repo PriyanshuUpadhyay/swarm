@@ -16,6 +16,7 @@ use std::collections::{HashMap, HashSet};
 pub(crate) struct ReaderContext {
     session_id: String,
     questions: HashMap<String, Vec<String>>,
+    non_question_calls: HashSet<String>,
     output_was_mirror: HashMap<String, bool>,
     spawn_calls: HashSet<String>,
 }
@@ -36,10 +37,13 @@ impl ReaderContext {
                         self.output_was_mirror.clear();
                         self.spawn_calls.clear();
                     }
-                    if let Event::ToolCall(call) = &event.event
-                        && call.name == "spawn_agent"
-                    {
-                        self.spawn_calls.insert(call.tool_call_id.clone());
+                    if let Event::ToolCall(call) = &event.event {
+                        if !call.tool_call_id.is_empty() {
+                            self.non_question_calls.insert(call.tool_call_id.clone());
+                        }
+                        if call.name == "spawn_agent" {
+                            self.spawn_calls.insert(call.tool_call_id.clone());
+                        }
                     }
                     events.push(event);
                 }
@@ -67,12 +71,13 @@ impl ReaderContext {
                         continue;
                     }
                     let ids = self.questions.remove(&call_id);
+                    let known_non_question = self.non_question_calls.remove(&call_id);
                     self.output_was_mirror.insert(call_id.clone(), mirrored);
                     match question {
                         QuestionOutput::Accepted if ids.is_some() => {
                             events.push(fact.ignored("question_accepted"));
                         }
-                        QuestionOutput::SwarmAnswers(answers) if ids.is_some() => {
+                        QuestionOutput::SwarmAnswers(answers) if !known_non_question => {
                             events.push(
                                 Event::ElicitationResult {
                                     tool_call_id: call_id,

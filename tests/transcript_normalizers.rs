@@ -161,10 +161,10 @@ fn swarm_mcp_ask_user_question_normalizes_across_agy_claude_codex_and_pi() {
             .collect()
     };
 
-    // AGY via `call_mcp_tool`
+    // AGY via `call_mcp_tool`, including single-question shorthand + `choices`/`multiSelect`
     let agy_log = format!(
         "{}\n{}\n",
-        r#"{"type":"PLANNER_RESPONSE","status":"DONE","source":"MODEL","step_index":2,"created_at":"2026-12-10T10:00:01Z","tool_calls":[{"name":"call_mcp_tool","args":{"ServerName":"swarm","ToolName":"ask_user_question","Arguments":{"questions":[{"question":"Scope?","header":"Scope","options":[{"label":"All CLIs","description":"All four"}]},{"question":"Notes?"}]}}}]}"#,
+        r#"{"type":"PLANNER_RESPONSE","status":"DONE","source":"MODEL","step_index":2,"created_at":"2026-12-10T10:00:01Z","tool_calls":[{"name":"call_mcp_tool","args":{"ServerName":"swarm","ToolName":"ask_user_question","Arguments":{"question":"Scope?","header":"Scope","multiSelect":true,"choices":[{"label":"All CLIs","description":"All four"}]}}}]}"#,
         format_args!(
             r#"{{"type":"MCP_TOOL","status":"DONE","source":"MODEL","step_index":3,"created_at":"2026-12-10T10:00:02Z","content":{answers_escaped}}}"#
         )
@@ -173,20 +173,22 @@ fn swarm_mcp_ask_user_question_normalizes_across_agy_claude_codex_and_pi() {
 
     assert!(agy_events.iter().any(|e| e["type"] == "elicitation"
         && e["questions"][0]["header"] == "Scope"
-        && e["questions"][0]["options"][0]["description"] == "All four"
-        && e["questions"][1]["question"] == "Notes?"));
+        && e["questions"][0]["multi_select"] == true
+        && e["questions"][0]["options"][0]["description"] == "All four"));
     assert!(agy_events.iter().any(|e| e["type"] == "elicitation_result"
         && e["answers"][0]["answer"] == "All CLIs"
         && e["answers"][1]["answer"] == "Fast tabs"));
 
     // Claude via `mcp__swarm__ask_user_question`, plus a Bash result containing answers JSON
-    // that must stay a `tool_call_update` rather than becoming an `elicitation_result`.
+    // that must stay a `tool_call_update` rather than becoming an `elicitation_result`,
+    // and a split-reader follower that starts at the tool_result line.
+    let claude_result_line = format!(
+        r#"{{"type":"user","uuid":"u1","sessionId":"s1","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"q1","content":[{{"type":"text","text":{answers_escaped}}}]}}]}}}}"#
+    );
     let claude_log = format!(
         "{}\n{}\n{}\n{}\n",
         r#"{"type":"assistant","uuid":"a1","sessionId":"s1","message":{"role":"assistant","content":[{"type":"tool_use","id":"q1","name":"mcp__swarm__ask_user_question","input":{"questions":[{"question":"Scope?","header":"Scope","options":[{"label":"All CLIs","description":"All four"}],"multi_select":true}]}}]}}"#,
-        format_args!(
-            r#"{{"type":"user","uuid":"u1","sessionId":"s1","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"q1","content":[{{"type":"text","text":{answers_escaped}}}]}}]}}}}"#
-        ),
+        claude_result_line,
         r#"{"type":"assistant","uuid":"a2","sessionId":"s1","message":{"role":"assistant","content":[{"type":"tool_use","id":"b1","name":"Bash","input":{"command":"cat answers.json"}}]}}"#,
         format_args!(
             r#"{{"type":"user","uuid":"u2","sessionId":"s1","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"b1","content":{answers_escaped}}}]}}}}"#
@@ -213,12 +215,32 @@ fn swarm_mcp_ask_user_question_normalizes_across_agy_claude_codex_and_pi() {
         && e["tool_call_id"] == "b1"
         && e["status"] == "completed"));
 
-    // Codex via `mcp__swarm__ask_user_question`
+    let claude_tail_events = read_events(
+        NativeFormat::Claude,
+        "claude-mcp-q-tail",
+        "claude.jsonl",
+        &format!("{claude_result_line}\n"),
+    );
+    assert!(
+        claude_tail_events
+            .iter()
+            .any(|e| e["type"] == "elicitation_result"
+                && e["tool_call_id"] == "q1"
+                && e["answers"][0]["answer"] == "All CLIs")
+    );
+
+    // Codex via `mcp__swarm__ask_user_question` (shorthand + `choices`), plus a non-question
+    // `exec_command` returning answers JSON that must stay a `tool_call_update`, plus split tail.
+    let codex_result_line = format!(
+        r#"{{"type":"response_item","payload":{{"type":"function_call_output","call_id":"c1","output":{answers_escaped}}}}}"#
+    );
     let codex_log = format!(
-        "{}\n{}\n",
-        r#"{"type":"response_item","payload":{"type":"function_call","name":"mcp__swarm__ask_user_question","arguments":"{\"questions\":[{\"question\":\"Scope?\",\"options\":[{\"label\":\"All CLIs\"}],\"multi_select\":true}]}","call_id":"c1"}}"#,
+        "{}\n{}\n{}\n{}\n",
+        r#"{"type":"response_item","payload":{"type":"function_call","name":"mcp__swarm__ask_user_question","arguments":"{\"question\":\"Scope?\",\"choices\":[{\"label\":\"All CLIs\"}],\"multiSelect\":true}","call_id":"c1"}}"#,
+        codex_result_line,
+        r#"{"type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{\"cmd\":\"cat answers.json\"}","call_id":"s1"}}"#,
         format_args!(
-            r#"{{"type":"response_item","payload":{{"type":"function_call_output","call_id":"c1","output":{answers_escaped}}}}}"#
+            r#"{{"type":"response_item","payload":{{"type":"function_call_output","call_id":"s1","output":{answers_escaped}}}}}"#
         )
     );
     let codex_events = read_events(
@@ -228,21 +250,41 @@ fn swarm_mcp_ask_user_question_normalizes_across_agy_claude_codex_and_pi() {
         &codex_log,
     );
 
+    assert!(codex_events.iter().any(|e| e["type"] == "elicitation"
+        && e["questions"][0]["question"] == "Scope?"
+        && e["questions"][0]["multi_select"] == true
+        && e["questions"][0]["options"][0]["label"] == "All CLIs"));
     assert!(
         codex_events
             .iter()
-            .any(|e| e["type"] == "elicitation" && e["questions"][0]["multi_select"] == true)
+            .any(|e| e["type"] == "elicitation_result"
+                && e["tool_call_id"] == "c1"
+                && e["answers"][0]["answer"] == "All CLIs")
     );
     assert!(
         codex_events
             .iter()
-            .any(|e| e["type"] == "elicitation_result" && e["answers"][0]["answer"] == "All CLIs")
+            .any(|e| e["type"] == "tool_call_update" && e["tool_call_id"] == "s1")
     );
 
-    // Pi via `ask_user_question` multi-question call and JSON result
+    let codex_tail_events = read_events(
+        NativeFormat::Codex,
+        "codex-mcp-q-tail",
+        "rollout.jsonl",
+        &format!("{codex_result_line}\n"),
+    );
+    assert!(
+        codex_tail_events
+            .iter()
+            .any(|e| e["type"] == "elicitation_result"
+                && e["tool_call_id"] == "c1"
+                && e["answers"][0]["answer"] == "All CLIs")
+    );
+
+    // Pi via `ask_user_question` single-question shorthand + `choices` + `multi_select`
     let pi_log = format!(
         "{}\n{}\n",
-        r#"{"type":"message","id":"m1","timestamp":"2026-12-10T10:00:01Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"p1","name":"ask_user_question","arguments":{"questions":[{"question":"Scope?","header":"Scope","options":[{"label":"All CLIs","description":"All four"}],"multi_select":true}]}}]}}"#,
+        r#"{"type":"message","id":"m1","timestamp":"2026-12-10T10:00:01Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"p1","name":"ask_user_question","arguments":{"question":"Scope?","header":"Scope","choices":[{"label":"All CLIs","description":"All four"}],"multi_select":true}}]}}"#,
         format_args!(
             r#"{{"type":"message","id":"m2","timestamp":"2026-12-10T10:00:02Z","message":{{"role":"toolResult","toolCallId":"p1","toolName":"ask_user_question","content":[{{"type":"text","text":{answers_escaped}}}]}}}}"#
         ),
@@ -251,7 +293,9 @@ fn swarm_mcp_ask_user_question_normalizes_across_agy_claude_codex_and_pi() {
 
     assert!(pi_events.iter().any(|e| e["type"] == "elicitation"
         && e["tool_call_id"] == "p1"
-        && e["questions"][0]["multi_select"] == true));
+        && e["questions"][0]["header"] == "Scope"
+        && e["questions"][0]["multi_select"] == true
+        && e["questions"][0]["options"][0]["description"] == "All four"));
     assert!(pi_events.iter().any(|e| e["type"] == "elicitation_result"
         && e["tool_call_id"] == "p1"
         && e["answers"][1]["answer"] == "Fast tabs"));

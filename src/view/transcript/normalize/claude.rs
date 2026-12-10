@@ -14,95 +14,91 @@ use std::collections::HashSet;
 
 #[derive(Debug, Default)]
 pub(crate) struct ReaderContext {
-    open_questions: HashSet<String>,
+    non_question_tools: HashSet<String>,
 }
 
 impl ReaderContext {
     pub(crate) fn line(&mut self, line: &[u8]) -> Vec<NormalizedEvent> {
-        line_with_context(line, &mut self.open_questions)
-    }
-}
-
-fn line_with_context(line: &[u8], open_questions: &mut HashSet<String>) -> Vec<NormalizedEvent> {
-    let Ok(rec) = serde_json::from_slice::<Value>(line) else {
-        return vec![unknown(line, &None)];
-    };
-    let Some(rec) = object(&rec) else {
-        return vec![unknown(line, &None)];
-    };
-    let meta = meta(rec);
-    let kind = rec.text("type");
-    let mut events = Vec::new();
-    match kind.as_str() {
-        "attachment" => events.push(attachment(rec, &meta, line)),
-        "ai-title" | "custom-title" => events.push(event(
-            &meta,
-            Event::SessionInfo {
-                kind: "title".into(),
-                value: rec.text(if kind == "ai-title" {
-                    "aiTitle"
-                } else {
-                    "customTitle"
-                }),
-            },
-        )),
-        "agent-name" => events.push(event(
-            &meta,
-            Event::SessionInfo {
-                kind: "agent_name".into(),
-                value: rec.text("agentName"),
-            },
-        )),
-        "system" => events.push(system(rec, &meta, line)),
-        "cost-state" => events.push(cost(rec, &meta)),
-        "queue-operation" => events.push(event(
-            &meta,
-            Event::QueueOperation {
-                operation: rec.text("operation"),
-                content: rec.optional_text("content"),
-                reason: rec.optional_text("reason"),
-            },
-        )),
-        "last-prompt"
-        | "atis-latch"
-        | "mode"
-        | "permission-mode"
-        | "file-history-snapshot"
-        | "file-history-delta"
-        | "pr-link"
-        | "bridge-session"
-        | "frame-link"
-        | "history-suppression"
-        | "artifact-autoreact-ledger"
-        | "artifact-comment-monitor"
-        | "continued-in"
-        | "worktree-state"
-        | "relocated"
-        | "api-request"
-        | "api-request-blob"
-        | "api-request-shape"
-        | "tools-used"
-        | "session-owner" => events.push(ignored(&kind, line, &meta)),
-        "" if ["sid", "from", "to", "ts"]
-            .iter()
-            .all(|key| rec.get(key).is_some()) =>
-        {
-            events.push(ignored("session-link", line, &meta))
+        let Ok(rec) = serde_json::from_slice::<Value>(line) else {
+            return vec![unknown(line, &None)];
+        };
+        let Some(rec) = object(&rec) else {
+            return vec![unknown(line, &None)];
+        };
+        let meta = meta(rec);
+        let kind = rec.text("type");
+        let mut events = Vec::new();
+        match kind.as_str() {
+            "attachment" => events.push(attachment(rec, &meta, line)),
+            "ai-title" | "custom-title" => events.push(event(
+                &meta,
+                Event::SessionInfo {
+                    kind: "title".into(),
+                    value: rec.text(if kind == "ai-title" {
+                        "aiTitle"
+                    } else {
+                        "customTitle"
+                    }),
+                },
+            )),
+            "agent-name" => events.push(event(
+                &meta,
+                Event::SessionInfo {
+                    kind: "agent_name".into(),
+                    value: rec.text("agentName"),
+                },
+            )),
+            "system" => events.push(system(rec, &meta, line)),
+            "cost-state" => events.push(cost(rec, &meta)),
+            "queue-operation" => events.push(event(
+                &meta,
+                Event::QueueOperation {
+                    operation: rec.text("operation"),
+                    content: rec.optional_text("content"),
+                    reason: rec.optional_text("reason"),
+                },
+            )),
+            "last-prompt"
+            | "atis-latch"
+            | "mode"
+            | "permission-mode"
+            | "file-history-snapshot"
+            | "file-history-delta"
+            | "pr-link"
+            | "bridge-session"
+            | "frame-link"
+            | "history-suppression"
+            | "artifact-autoreact-ledger"
+            | "artifact-comment-monitor"
+            | "continued-in"
+            | "worktree-state"
+            | "relocated"
+            | "api-request"
+            | "api-request-blob"
+            | "api-request-shape"
+            | "tools-used"
+            | "session-owner" => events.push(ignored(&kind, line, &meta)),
+            "" if ["sid", "from", "to", "ts"]
+                .iter()
+                .all(|key| rec.get(key).is_some()) =>
+            {
+                events.push(ignored("session-link", line, &meta))
+            }
+            "user" | "assistant" => messages(
+                rec,
+                &meta,
+                kind == "user",
+                line,
+                &mut self.non_question_tools,
+                &mut events,
+            ),
+            _ => events.push(unknown(line, &meta)),
         }
-        "user" | "assistant" => messages(
-            rec,
-            &meta,
-            kind == "user",
-            line,
-            open_questions,
-            &mut events,
-        ),
-        _ => events.push(unknown(line, &meta)),
+        if events.is_empty() {
+            events.push(unknown(line, &meta));
+        }
+        events
     }
-    if events.is_empty() {
-        events.push(unknown(line, &meta));
-    }
-    events
 }
 
 fn cost(rec: &Value, meta: &Option<Meta>) -> NormalizedEvent {
@@ -290,7 +286,7 @@ fn messages(
     meta: &Option<Meta>,
     is_user: bool,
     line: &[u8],
-    open_questions: &mut HashSet<String>,
+    non_question_tools: &mut HashSet<String>,
     events: &mut Vec<NormalizedEvent>,
 ) {
     let Some(message) = rec.object("message") else {
@@ -385,7 +381,7 @@ fn messages(
                 events.push(event(meta, Event::AgentThoughtChunk { text: thought }));
             }
             "tool_use" if !is_user => {
-                super::claude_tools::call(block, meta, open_questions, events)
+                super::claude_tools::call(block, meta, non_question_tools, events)
             }
             "tool_result" if is_user => super::claude_tools::result(
                 block,
@@ -395,7 +391,7 @@ fn messages(
                     line,
                     result_count: count,
                 },
-                open_questions,
+                non_question_tools,
                 events,
                 &mut has_unknown,
             ),

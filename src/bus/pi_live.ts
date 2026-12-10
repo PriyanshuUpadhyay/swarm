@@ -151,9 +151,7 @@ function registerQuestions(pi: ExtensionAPI) {
       for (const item of list) {
         const title = dialogText(item.question);
         const rawOpts = item.options ?? item.choices;
-        const options = rawOpts?.map((o) =>
-          dialogText(typeof o === "string" ? o : o.label).replace(/\s+/g, " ")
-        );
+        const options = rawOpts?.map((o) => dialogText(o.label).replace(/\s+/g, " "));
         if (!title || options?.some((o) => !o) || (options && new Set(options).size !== options.length)) {
           throw new Error("Give a nonempty question and distinct, nonempty choices.");
         }
@@ -208,19 +206,24 @@ function registerQuestions(pi: ExtensionAPI) {
   });
 }
 
-function cancelledResult(): { content: [{ type: "text"; text: string }]; details: Record<string, unknown> } {
+type SwarmToolResult = {
+  content: [{ type: "text"; text: string }];
+  details: Record<string, unknown>;
+};
+
+function cancelledResult(): SwarmToolResult {
   return {
     content: [{ type: "text", text: "The owner cancelled the question." }],
     details: { cancelled: true },
   };
 }
 
-function parseSwarmAskReply(trimmed: string): { content: [{ type: "text"; text: string }]; details: Record<string, unknown> } {
+function parseSwarmAskReply(trimmed: string): SwarmToolResult {
   let parsed: unknown;
   try {
     parsed = JSON.parse(trimmed);
   } catch {
-    return { content: [{ type: "text", text: trimmed || "The owner did not answer." }], details: {} };
+    parsed = null;
   }
 
   if (!parsed || typeof parsed !== "object") {
@@ -232,7 +235,7 @@ function parseSwarmAskReply(trimmed: string): { content: [{ type: "text"; text: 
 
   const rawAnswers = Array.isArray(record.answers) ? record.answers : [];
   const answers = rawAnswers.filter(
-    (a): a is { question: string; answer: string } =>
+    (a): a is { question?: string; answer: string } =>
       Boolean(a) && typeof a === "object" && typeof (a as Record<string, unknown>).answer === "string",
   );
   const single = answers.length === 1 ? answers[0].answer : null;
@@ -247,7 +250,7 @@ function runSwarmAsk(
   bin: string,
   params: unknown,
   signal: AbortSignal | undefined,
-): Promise<{ content: [{ type: "text"; text: string }]; details: Record<string, unknown> }> {
+): Promise<SwarmToolResult> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       resolve(cancelledResult());

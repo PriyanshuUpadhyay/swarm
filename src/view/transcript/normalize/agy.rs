@@ -8,7 +8,7 @@
 
 use super::claude_meta::{event, ring};
 use super::native_json::{Fields, object};
-use super::{Answer, Event, Meta, NormalizedEvent, Question, ToolCall, ToolCallUpdate, Usage};
+use super::{Answer, Event, Meta, NormalizedEvent, ToolCall, ToolCallUpdate, Usage};
 use crate::view::DiffHunk;
 use crate::view::transcript::source::SnapshotError;
 use serde_json::Value;
@@ -349,7 +349,9 @@ fn planner(
                     fact.push(
                         Event::Elicitation {
                             tool_call_id: call_id.to_string(),
-                            questions: agy_questions(question_input),
+                            questions: super::native_json::parse_question_items(Some(
+                                question_input,
+                            )),
                         },
                         meta,
                     );
@@ -427,10 +429,6 @@ fn planner_usage(fact: &mut Fact, meta: &Option<Meta>, record: &Value) {
         }),
         meta,
     );
-}
-
-fn agy_questions(input: &Value) -> Vec<Question> {
-    super::native_json::parse_question_items(Some(input))
 }
 
 fn pending_edit(input: &Value) -> Option<PendingEdit> {

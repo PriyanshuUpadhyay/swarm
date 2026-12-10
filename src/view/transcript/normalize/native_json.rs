@@ -80,17 +80,8 @@ pub(super) fn question_option(raw: &Value) -> Option<super::QuestionOption> {
     })
 }
 
-pub(super) fn multi_select(item: &Value) -> bool {
-    item.boolean("multi_select")
-        .or_else(|| item.boolean("multiSelect"))
-        .or_else(|| item.boolean("is_multi_select"))
-        .unwrap_or(false)
-}
-
 pub(super) fn parse_question_item(item: &Value) -> super::Question {
-    let options = item
-        .array("options")
-        .or_else(|| item.array("choices"))
+    let options = crate::question::raw_options(item)
         .unwrap_or_default()
         .iter()
         .filter_map(question_option)
@@ -104,9 +95,22 @@ pub(super) fn parse_question_item(item: &Value) -> super::Question {
             text
         },
         header: item.text("header"),
-        multi_select: multi_select(item),
+        multi_select: crate::question::raw_multi_select(item),
         options,
     }
+}
+
+/// Extract raw question entries from `{ questions: [...] }` or single-question shorthand.
+pub(super) fn question_values(obj: &Value) -> Vec<&Value> {
+    if let Some(items) = obj.array("questions") {
+        return items.iter().collect();
+    }
+
+    if obj.optional_text("question").is_some() || obj.optional_text("title").is_some() {
+        return vec![obj];
+    }
+
+    Vec::new()
 }
 
 /// Parse `{ questions: [...] }` or single-question shorthand `{ question: "...", ... }`.
@@ -115,19 +119,11 @@ pub(super) fn parse_question_items(input: Option<&Value>) -> Vec<super::Question
         return Vec::new();
     };
 
-    if let Some(items) = obj.array("questions") {
-        return items
-            .iter()
-            .filter_map(object)
-            .map(parse_question_item)
-            .collect();
-    }
-
-    if obj.optional_text("question").is_some() || obj.optional_text("title").is_some() {
-        return vec![parse_question_item(obj)];
-    }
-
-    Vec::new()
+    question_values(obj)
+        .into_iter()
+        .filter_map(object)
+        .map(parse_question_item)
+        .collect()
 }
 
 pub(super) fn parse_elicitation_answers(text: &str) -> Option<Vec<super::Answer>> {

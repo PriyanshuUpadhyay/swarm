@@ -27,16 +27,13 @@ fn add_unknown(
 pub(super) fn call(
     block: &Value,
     meta: &Option<Meta>,
-    open_questions: &mut HashSet<String>,
+    non_question_tools: &mut HashSet<String>,
     events: &mut Vec<NormalizedEvent>,
 ) {
     let name = block.text("name");
     let id = block.text("id");
 
     if name == "AskUserQuestion" || crate::question::is_swarm_question_tool(&name) {
-        if !id.is_empty() {
-            open_questions.insert(id.clone());
-        }
         events.push(event(
             meta,
             Event::Elicitation {
@@ -45,6 +42,9 @@ pub(super) fn call(
             },
         ));
     } else {
+        if !id.is_empty() {
+            non_question_tools.insert(id.clone());
+        }
         let input = block.get("input").cloned().unwrap_or_default();
         let group_part = super::groups::claude_part(&name, object(&input));
         events.push(event(
@@ -71,7 +71,7 @@ pub(super) struct ResultLine<'a> {
 pub(super) fn result(
     block: &Value,
     ctx: ResultLine<'_>,
-    open_questions: &mut HashSet<String>,
+    non_question_tools: &mut HashSet<String>,
     events: &mut Vec<NormalizedEvent>,
     has_unknown: &mut bool,
 ) {
@@ -83,7 +83,7 @@ pub(super) fn result(
     } = ctx;
     let result = rec.object("toolUseResult");
     let id = block.text("tool_use_id");
-    let was_question = open_questions.remove(&id);
+    let known_non_question = non_question_tools.remove(&id);
 
     if let Some(answers) = result.as_ref().and_then(|result| result.object("answers")) {
         let mut values = Vec::new();
@@ -117,7 +117,7 @@ pub(super) fn result(
     }
 
     let failed = block.boolean("is_error") == Some(true);
-    if was_question
+    if !known_non_question
         && !failed
         && let Some(answers) = parse_elicitation_answers(&text)
     {
@@ -130,6 +130,7 @@ pub(super) fn result(
         ));
         return;
     }
+
     let task_id = result
         .as_ref()
         .and_then(|result| result.object("task"))

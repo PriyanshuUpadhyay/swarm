@@ -87,15 +87,9 @@ impl PendingPermission {
         Prompt {
             question: self.question.clone(),
             choices,
-            details: Vec::new(),
             numbered: true,
-            cursor: 0,
             id,
-            cut: false,
-            reply: None,
             input: false,
-            screen: false,
-            multi_select: false,
             ..Default::default()
         }
     }
