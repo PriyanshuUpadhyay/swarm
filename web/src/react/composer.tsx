@@ -208,7 +208,7 @@ export function ComposerBox({ app, composer, lockDraft, background }: { app: App
   const chips = chair.provider === "pi" ? picks : [];
 
   return (
-    <div>
+    <div className="min-w-0">
       <div
         data-testid="composer-box"
         className={`relative rounded-2xl border border-border bg-surface focus-within:border-ring has-[textarea:disabled]:opacity-70 ${DROP_RING}`}

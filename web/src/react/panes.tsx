@@ -5,7 +5,7 @@
 
 import { message, readStore, writeStore } from "../core/app-types";
 import { CopyIcon, Maximize2Icon, Minimize2Icon, PowerIcon, SquareIcon, TerminalIcon } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
 import type { App } from "../core/app";
 import type { Pane, Strip } from "../core/app-types";
@@ -216,9 +216,9 @@ export function PaneStrip({ app }: { app: App }) {
           )}
           <ContextMenu>
             <ContextMenuTrigger asChild disabled={!menuCell}>
-              <aside ref={aside} key={openId} data-testid="pane-strip" aria-label="Agent panes" className="flex empty:hidden">
+              <aside ref={aside} key={openId} data-testid="pane-strip" aria-label="Agent panes" className="flex shrink-0 empty:hidden">
                 {cols.map((col, index) => (
-                  <div key={col[0].id} className="contents">
+                  <Fragment key={col[0].id}>
                     <div className="strip-col" style={{ "--split": splitShare(widths.current.splits?.[openId!]?.[col[0].id]) } as React.CSSProperties}>
                       {pane(col[0])}
                       {col[1] && (
@@ -249,7 +249,7 @@ export function PaneStrip({ app }: { app: App }) {
                         save();
                       }}
                     />
-                  </div>
+                  </Fragment>
                 ))}
               </aside>
             </ContextMenuTrigger>
@@ -415,7 +415,7 @@ function PaneView({ app, cell, pane, focused, zoomed, actions }: { app: App; cel
     >
       <header className="pane-head" data-pane-head={cell.id} aria-label={`Controls for ${cell.id}`}>
         <StatusGlyph status={cell.status} />
-        <span className="shrink-0 font-semibold">{cell.id}</span>
+        <span className="max-w-[50%] shrink-0 truncate font-semibold">{cell.id}</span>
         <span className="min-w-0 flex-1 truncate text-muted-foreground">
           {cell.role} · {cell.model}
         </span>
