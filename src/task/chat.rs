@@ -50,6 +50,11 @@ fn ascii_words(text: &str) -> impl Iterator<Item = &str> {
         .filter(|word| !word.is_empty())
 }
 
+fn is_filler(word: &str) -> bool {
+    FILLER.contains(&word.to_ascii_lowercase().as_str())
+}
+
+/// Collects byte ranges of fenced `Node::Code` blocks in document order.
 fn collect_fenced_ranges(
     node: &markdown::mdast::Node,
     source: &str,
@@ -59,6 +64,7 @@ fn collect_fenced_ranges(
         && let Some(pos) = &code.position
         && let Some(slice) = source.get(pos.start.offset..pos.end.offset)
     {
+        // `Node::Code` also covers indented blocks; require 0-3 leading spaces and a fence marker.
         let spaces = slice.bytes().take_while(|&b| b == b' ').count();
         if spaces <= 3 && matches!(slice.as_bytes().get(spaces), Some(b'`' | b'~')) {
             out.push((pos.start.offset, pos.end.offset));
@@ -74,25 +80,27 @@ fn collect_fenced_ranges(
 }
 
 /// Removes CommonMark fenced code blocks from `prompt` via the vendored `markdown` crate.
-/// Returns `None` when `prompt` contains no fenced code blocks.
+/// Returns `None` when `prompt` contains no fenced code blocks or parsing fails.
 fn strip_fenced_code(prompt: &str) -> Option<String> {
     let normalized = crate::view::transcript::markdown::prelude(prompt);
 
-    let tree = markdown::to_mdast(&normalized, &markdown::ParseOptions::default()).ok()?;
+    // The vendored parser can panic on mixed list/fence nesting; fall back to unstripped text.
+    let tree = std::panic::catch_unwind(|| {
+        markdown::to_mdast(&normalized, &markdown::ParseOptions::default())
+    })
+    .ok()?
+    .ok()?;
     let mut ranges = Vec::new();
     collect_fenced_ranges(&tree, &normalized, &mut ranges);
     if ranges.is_empty() {
         return None;
     }
 
-    ranges.sort_unstable_by_key(|&(start, _)| start);
     let mut kept = String::with_capacity(normalized.len());
     let mut cursor = 0;
     for (start, end) in ranges {
-        if start > cursor {
-            kept.push_str(&normalized[cursor..start]);
-        }
-        cursor = cursor.max(end);
+        kept.push_str(&normalized[cursor..start]);
+        cursor = end;
     }
     kept.push_str(&normalized[cursor..]);
     Some(kept)
@@ -116,29 +124,31 @@ fn clean_lines(text: &str) -> String {
 }
 
 /// Strips prompt noise (fenced code blocks, Swarm upload paths, bare URLs, and a leading slash
-/// command) before naming (ADR 0187). Keeps fenced content when stripping fences leaves at most
-/// `MODEL_MIN_WORDS` words, and falls back to the raw prompt if cleaning leaves no ASCII word.
+/// command) from the first `MODEL_PROMPT_CHARS` characters (ADR 0187). Keeps fenced content when
+/// stripping fences leaves at most `MODEL_MIN_WORDS` non-filler words.
 fn clean_prompt(prompt: &str) -> String {
-    if let Some(without_fences) = strip_fenced_code(prompt) {
+    // Cap before Markdown parsing so quadratic container nesting cannot stall a blocking thread.
+    let prefix = match prompt.char_indices().nth(MODEL_PROMPT_CHARS) {
+        Some((idx, _)) => &prompt[..idx],
+        None => prompt,
+    };
+
+    if let Some(without_fences) = strip_fenced_code(prefix) {
         let candidate = clean_lines(&without_fences);
-        if ascii_words(&candidate).count() > MODEL_MIN_WORDS {
+        let meaningful = ascii_words(&candidate).filter(|w| !is_filler(w)).count();
+        if meaningful > MODEL_MIN_WORDS {
             return candidate;
         }
     }
 
-    let candidate = clean_lines(prompt);
-    if ascii_words(&candidate).next().is_some() {
-        candidate
-    } else {
-        prompt.trim().to_owned()
-    }
+    clean_lines(prefix)
 }
 
 /// True for a pasted upload path or bare HTTP(S) URL that adds noise to branch naming.
 fn is_noise_token(token: &str) -> bool {
     let bare =
         token.trim_matches(|c: char| matches!(c, '<' | '>' | '(' | ')' | '"' | '\'' | ',' | '.'));
-    crate::view::discovery::is_upload_path(bare) || crate::view::discovery::is_http_url(bare)
+    crate::paths::is_upload_path(bare) || crate::paths::is_http_url(bare)
 }
 
 /// Removes a leading single-segment `/word` command (`/plan`, `/swarm:review`) when text follows.
@@ -220,7 +230,7 @@ fn chat_branch(cleaned: &str) -> Option<String> {
     let task: Vec<_> = all
         .iter()
         .copied()
-        .filter(|word| !FILLER.contains(&word.to_ascii_lowercase().as_str()))
+        .filter(|word| !is_filler(word))
         .collect();
     let words: Vec<_> = if task.is_empty() { all } else { task };
     let words = &words[..words.len().min(SLUG_WORDS)];

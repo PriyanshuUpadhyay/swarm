@@ -19,6 +19,7 @@ pub(super) fn row_display(row: &super::Row) -> Option<display::Display> {
     tree.and_then(Result::ok)
 }
 
+/// Normalizes CR, CRLF, and NUL so `markdown::to_mdast` byte offsets match the returned text.
 pub(crate) fn prelude(source: &str) -> std::borrow::Cow<'_, str> {
     // Each CRLF makes later byte offsets 1 smaller; each NUL adds 2.
     // Later columns on a NUL's line can move too (tabs snap to 4-column stops).

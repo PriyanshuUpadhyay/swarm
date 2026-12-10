@@ -243,9 +243,10 @@ fn a_model_name_becomes_a_safe_branch_and_none_falls_back_to_the_words() {
         chat::named_branch(None, prompt).as_deref(),
         Some("swarm/fix-flaky-smoke-test")
     );
+}
 
-    // Noisy prompt parts (leading slash command, upload paths, URLs, fenced code) are stripped
-    // once; inline triple-backtick spans stay, and short prompts keep fenced error context.
+#[test]
+fn prompt_cleaning_strips_noise_and_keeps_short_fenced_context() {
     let noisy = "/plan /Users/me/.swarm/uploads/shot.png https://example.com/pr/9 Fix sidebar scroll\n```rust\nfn main() {}\n```";
     assert_eq!(
         chat::named_branch(None, noisy).as_deref(),
@@ -261,14 +262,25 @@ fn a_model_name_becomes_a_safe_branch_and_none_falls_back_to_the_words() {
         Some("swarm/look-npm-test-fails-fix")
     );
 
+    // A short or mostly-filler lead keeps fenced trace context; image-only prompts return None.
     assert_eq!(
-        chat::named_branch(None, "Fix this:\n```\nthread panicked in parser\n```").as_deref(),
+        chat::named_branch(
+            None,
+            "Can you fix this?\n```\nthread panicked in parser\n```"
+        )
+        .as_deref(),
         Some("swarm/fix-thread-panicked-parser")
     );
 
     assert_eq!(
-        chat::named_branch(None, "```\npanic in worker\n```").as_deref(),
-        Some("swarm/panic-worker")
+        chat::named_branch(None, "/Users/me/.swarm/uploads/shot.png"),
+        None
+    );
+
+    // Mixed list/fence syntax that panics vendored `to_mdast` still falls back without panicking.
+    assert_eq!(
+        chat::named_branch(None, "Fix the build\n1. ```\n- x").as_deref(),
+        Some("swarm/fix-build-1-x")
     );
 }
 

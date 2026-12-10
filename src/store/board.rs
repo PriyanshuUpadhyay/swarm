@@ -85,7 +85,7 @@ fn valid_source(source: &str) -> bool {
     if source.chars().any(char::is_whitespace) {
         return false;
     }
-    if crate::view::discovery::is_http_url(source) {
+    if crate::paths::is_http_url(source) {
         return source.len() > "https://".len();
     }
     match source.rsplit_once('@') {

@@ -40,7 +40,7 @@ let session = LanguageModelSession(
     - When <request> says "make X do Y", use the verb Y, not make.
     - When <request> proposes an idea ("can we use X for Y"), name the change it proposes.
     - Follow the verb with the specific thing the work changes, in 1 to 3 words.
-    - Leave out version numbers, issue numbers (like THI-1613 or #42), and file extensions.
+    - Leave out version numbers, issue numbers (like ABC-123 or #42), and file extensions.
     - Copy exact spelling of products, acronyms, shortcuts, and features from <request>.
     - Leave out politeness and filler, such as please, can, we, maybe.
     - When <request> is a question, use investigate or explain plus its concrete topic.

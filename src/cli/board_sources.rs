@@ -12,7 +12,7 @@ pub(crate) fn checked_sources(cwd: &str, sources: &[String]) -> Result<Vec<Strin
     sources
         .iter()
         .map(|source| {
-            if swarm::view::discovery::is_http_url(source) {
+            if swarm::paths::is_http_url(source) {
                 return Ok(source.clone());
             }
             let (path, named) = split_source(source);

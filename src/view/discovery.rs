@@ -1,7 +1,6 @@
 //! Slow filesystem and subprocess reads, kept outside the pure view models.
 mod titles;
-pub(crate) use titles::is_upload_path;
-pub use titles::{is_http_url, last_reply, read_title};
+pub use titles::{last_reply, read_title};
 
 use super::{
     choices::OwnerChoices,

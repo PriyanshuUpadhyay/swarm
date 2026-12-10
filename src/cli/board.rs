@@ -302,7 +302,7 @@ fn read(
             let Some((path, blob)) = source.rsplit_once('@') else {
                 return false;
             };
-            if source.starts_with("http") {
+            if swarm::paths::is_http_url(source) {
                 return false;
             }
             let now = blobs.entry(path.to_string()).or_insert_with(|| {

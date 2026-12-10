@@ -33,6 +33,16 @@ pub(crate) fn replace_text<E>(
 /// The most a preview, or a reader that must stay fast in the app, takes of one file.
 pub const PREVIEW_BYTES: u64 = 256 * 1024;
 
+/// True when `token` is a Swarm uploaded-image path (`.../uploads/...`).
+pub fn is_upload_path(token: &str) -> bool {
+    token.starts_with('/') && token.contains("/uploads/")
+}
+
+/// True when `token` is an HTTP or HTTPS URL.
+pub fn is_http_url(token: &str) -> bool {
+    token.starts_with("http://") || token.starts_with("https://")
+}
+
 /// A new empty folder for one test, named for the test and the process. It is public, not
 /// `cfg(test)`, because the binary's tests use it too.
 #[doc(hidden)]
