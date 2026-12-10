@@ -20,8 +20,15 @@ A squash merge or a rebase merge puts the work in the default branch under new c
 
 `swarm task drop [<name>] --force` skips the commit check, removes the worktree and its record, and
 deletes the branch.
-It still refuses a worktree with uncommitted changes.
-In an agent's shell the command refuses `--force` and tells the agent to ask the owner to run it.
+It still refuses a worktree with uncommitted changes when the worktree's git metadata is intact.
+When an earlier interrupted removal deleted `<common>/worktrees/<name>` and left a recorded folder
+with a broken `.git` pointer, git has no index or `HEAD` to diff against: plain and server drops
+refuse with a `--force` hint, while owner `--force` checks open owner asks (ADR 0183) and removes
+the leftover folder, branch, and record without an uncommitted-files check.
+In an agent's shell the command refuses `--force` and tells the agent to ask the owner to run it,
+and routes a plain `swarm task drop` through `<swarm home>/drops/` for the unsandboxed swarm server
+to execute, restricted to the agent's own task (`SWARM_SESSION_ID` or working directory inside the
+worktree) with `force` always off.
 An agent's shell is one with a variable of `AGENT_MARKERS`, or `PI_CODING_AGENT`.
 The refusal of a plain `drop` names the forced command, so the agent can suggest it.
 

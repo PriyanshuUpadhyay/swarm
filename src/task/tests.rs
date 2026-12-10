@@ -370,15 +370,31 @@ fn common_dir_falls_back_to_ancestor_bare_for_hub_root_missing_and_broken_worktr
         Some(std::fs::canonicalize(nested.join(".git")).unwrap())
     );
 
-    // A hub root sitting inside an outer non-bare git repo still resolves to its own `.bare`.
+    // A nested `.bare` folder inside `wt/main` does not shadow the hub's own `.bare` (keeps
+    // main_wall guarding files beside an inner bare repo).
+    let inner_bare_parent = dir.join("wt/main/inner");
+    std::fs::create_dir_all(&inner_bare_parent).unwrap();
+    assert!(git(&inner_bare_parent, &["init", "-q", "--bare", ".bare"]).is_some());
+    assert_eq!(common_dir(&inner_bare_parent), Some(bare.clone()));
+
+    // Inside an outer non-bare git repo: a dangling `.git` with no hub returns None (does not
+    // leak to the outer repo), while a broken worktree inside a hub still finds its `.bare`.
     let outer = std::env::temp_dir().join(format!("swarm-outer-git-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&outer);
-    std::fs::create_dir_all(outer.join("hub")).unwrap();
+    std::fs::create_dir_all(outer.join("dangling")).unwrap();
+    std::fs::create_dir_all(outer.join("hub/wt/broken")).unwrap();
     assert!(git(&outer, &["init", "-q"]).is_some());
-    assert!(git(&outer.join("hub"), &["init", "-q", "--bare", ".bare"]).is_some());
+    std::fs::write(outer.join("dangling/.git"), "gitdir: /nonexistent/x\n").unwrap();
+    assert_eq!(common_dir(&outer.join("dangling")), None);
 
+    assert!(git(&outer.join("hub"), &["init", "-q", "--bare", ".bare"]).is_some());
+    std::fs::write(
+        outer.join("hub/wt/broken/.git"),
+        format!("gitdir: {}/hub/.bare/worktrees/broken\n", outer.display()),
+    )
+    .unwrap();
     assert_eq!(
-        common_dir(&outer.join("hub")),
+        common_dir(&outer.join("hub/wt/broken")),
         Some(std::fs::canonicalize(outer.join("hub/.bare")).unwrap())
     );
 
@@ -432,7 +448,8 @@ fn request_drop_queues_and_server_enforces_ownership_and_non_forced_rules() {
     assert!(Path::new(&kept.path).is_dir());
     assert!(read_record(&root, &kept.repo, &kept.branch).is_some());
 
-    // 2. Ownership check: an agent in another session and worktree cannot drop a sibling task.
+    // 2. Ownership check: both agent-side `request_drop` and server-side `drop_request` refuse
+    //    another session/folder trying to drop a sibling task.
     let clean = chat(&root, &dir.join("wt/main"), "clean", Some("sess-clean"));
     let denied = request_drop(
         &root,
@@ -443,7 +460,49 @@ fn request_drop_queues_and_server_enforces_ownership_and_non_forced_rules() {
     .unwrap_err();
     assert!(denied.contains("own task"), "{denied}");
 
-    // 3. Clean own task: queued in `drops/`, removed by `serve_landings`, and retry from main
+    let other_req = root
+        .join("drops")
+        .join(format!("{}.json", key(&clean.repo, &clean.branch)));
+    let mut other_value = serde_json::to_value(&clean).unwrap();
+    other_value["requester_session"] = serde_json::json!("sess-other");
+    other_value["requester_cwd"] = serde_json::json!(dir.join("wt/main"));
+    write_json(&other_req, &other_value).unwrap();
+
+    serve_landings(&root, &wt);
+
+    let other_answer = take_result(&other_req).expect("server rejects non-owner request");
+    assert_eq!(other_answer["ok"], false, "{other_answer}");
+    assert!(
+        other_answer["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("own task"),
+        "{other_answer}"
+    );
+    assert!(Path::new(&clean.path).is_dir());
+
+    // 3. Stale request protection: a queued drop whose `created_unix_s` no longer matches the
+    //    recorded task is refused rather than dropping a newer task that reused the branch name.
+    let mut stale_value = serde_json::to_value(&clean).unwrap();
+    stale_value["created_unix_s"] = serde_json::json!(clean.created_unix_s.saturating_sub(10));
+    stale_value["requester_session"] = serde_json::json!("sess-clean");
+    stale_value["requester_cwd"] = serde_json::json!(&clean.path);
+    write_json(&other_req, &stale_value).unwrap();
+
+    serve_landings(&root, &wt);
+
+    let stale_answer = take_result(&other_req).expect("server rejects stale request");
+    assert_eq!(stale_answer["ok"], false, "{stale_answer}");
+    assert!(
+        stale_answer["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("no longer matches"),
+        "{stale_answer}"
+    );
+    assert!(Path::new(&clean.path).is_dir());
+
+    // 4. Clean own task: queued in `drops/`, removed by `serve_landings`, and retry from main
     //    after record removal still collects the completed result.
     let (req, branch) =
         request_drop(&root, Path::new(&clean.path), None, Some("sess-clean")).unwrap();
@@ -475,20 +534,36 @@ fn request_drop_queues_and_server_enforces_ownership_and_non_forced_rules() {
 
 #[test]
 fn owner_force_drop_removes_broken_worktree_pointer_and_non_force_refuses() {
-    let Some(wt) = real_wt() else {
-        eprintln!("skipped: Worktrunk is not installed");
-        return;
-    };
+    let wt = Path::new("wt");
     let dir = hub_fixture("drop-broken");
     let root = dir.join("home");
     let task = chat(&root, &dir.join("wt/main"), "broken", Some("sess-broken"));
     let path = Path::new(&task.path);
 
+    // Forged record pointing at another folder must fail the hub/branch check before reading its
+    // `tmp/todo.md`.
+    let foreign = dir.join("foreign");
+    std::fs::create_dir_all(&foreign).unwrap();
+    crate::todo::add(
+        &foreign,
+        crate::todo::Side::You,
+        "Secret item",
+        "chair",
+        "2026-12-10",
+    )
+    .unwrap();
+    let mut forged_task = task.clone();
+    forged_task.path = foreign.to_string_lossy().into_owned();
+    let found_hub = hub(&dir.join("wt/main")).unwrap();
+    let err = validate_drop(&found_hub, &forged_task, DropCaller::Server).unwrap_err();
+    assert!(err.contains("does not match its folder"), "{err}");
+    assert!(!err.contains("Secret item"), "{err}");
+
     // Simulate a partial removal that deleted `.bare/worktrees/broken` while leaving the folder.
     std::fs::remove_dir_all(dir.join(".bare/worktrees/broken")).unwrap();
 
     // Non-forced drop (owner or agent) refuses and points at `--force`.
-    let refused = drop(&root, &wt, &dir.join("wt/main"), Some("broken"), false).unwrap_err();
+    let refused = drop(&root, wt, &dir.join("wt/main"), Some("broken"), false).unwrap_err();
     assert!(refused.contains("--force"), "{refused}");
     assert!(path.is_dir());
 
@@ -501,14 +576,14 @@ fn owner_force_drop_removes_broken_worktree_pointer_and_non_force_refuses() {
         "2026-12-10",
     )
     .unwrap();
-    let blocked = drop(&root, &wt, &dir.join("wt/main"), Some("broken"), true).unwrap_err();
+    let blocked = drop(&root, wt, &dir.join("wt/main"), Some("broken"), true).unwrap_err();
     assert!(blocked.contains("1 open item(s) for you"), "{blocked}");
     assert!(path.is_dir());
 
     crate::todo::done(path, 1, "done", "owner", "2026-12-10").unwrap();
 
     // Owner `--force` removes the leftover folder, branch, and task record.
-    drop(&root, &wt, &dir.join("wt/main"), Some("broken"), true).unwrap();
+    drop(&root, wt, &dir.join("wt/main"), Some("broken"), true).unwrap();
     assert!(!path.exists());
     assert!(read_record(&root, &task.repo, &task.branch).is_none());
     assert!(!ref_exists(&dir.join(".bare"), "refs/heads/swarm/broken"));

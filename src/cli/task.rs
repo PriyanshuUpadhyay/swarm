@@ -23,14 +23,26 @@ impl TaskOp {
         }
     }
 
-    fn waiting_message(self, request_exists: bool) -> &'static str {
-        match (self, request_exists) {
-            (Self::Land, true) => "no swarm server took the request; open the Swarm app, then run",
-            (Self::Drop, true) => {
+    fn waiting_message(self, request_exists: bool, server_busy: bool) -> &'static str {
+        match (self, request_exists, server_busy) {
+            (_, true, true) => {
+                "the swarm server is busy with another task; wait a moment, then run"
+            }
+            (Self::Land, true, false) => {
+                "no swarm server took the request; open the Swarm app, then run"
+            }
+            (Self::Drop, true, false) => {
                 "no swarm server took the request; open or restart the Swarm app, then run"
             }
-            (Self::Land, false) => "swarm is still landing it; to keep waiting, run",
-            (Self::Drop, false) => "swarm is still dropping it; to keep waiting, run",
+            (Self::Land, false, _) => "swarm is still landing it; to keep waiting, run",
+            (Self::Drop, false, _) => "swarm is still dropping it; to keep waiting, run",
+        }
+    }
+
+    fn retry_suffix(self) -> &'static str {
+        match self {
+            Self::Land => "again",
+            Self::Drop => "from another folder of the hub",
         }
     }
 }
@@ -93,7 +105,7 @@ pub(crate) fn task(command: TaskCommand) -> CliResult {
                 "swarm task land {branch}{}{skip_flag}",
                 if !merge { "" } else { " --merge" }
             );
-            let answer = wait_for_result(&request, TaskOp::Land, &retry, TASK_WAIT)?;
+            let answer = wait_for_result(&root, &request, TaskOp::Land, &retry, TASK_WAIT)?;
             let text = format!(
                 "{}\n\nNext: {}\n",
                 answer["output"].as_str().unwrap_or_default(),
@@ -118,6 +130,7 @@ pub(crate) fn task(command: TaskCommand) -> CliResult {
                 let (request, branch) =
                     swarm::task::request_drop(&root, &cwd, name, session.as_deref())?;
                 let answer = wait_for_result(
+                    &root,
                     &request,
                     TaskOp::Drop,
                     &format!("swarm task drop {branch}"),
@@ -170,6 +183,7 @@ pub(crate) fn task(command: TaskCommand) -> CliResult {
 
 /// Waits for `swarm serve` to answer one queued request file, up to `wait`.
 fn wait_for_result(
+    root: &std::path::Path,
     request: &std::path::Path,
     op: TaskOp,
     retry: &str,
@@ -190,8 +204,11 @@ fn wait_for_result(
         }
 
         if Instant::now() >= deadline {
-            let why = op.waiting_message(request.exists());
-            return Err(format!("swarm: {why} `{retry}` again").into());
+            let queued = request.exists();
+            let busy = queued && swarm::task::server_busy(root);
+            let why = op.waiting_message(queued, busy);
+            let suffix = op.retry_suffix();
+            return Err(format!("swarm: {why} `{retry}` {suffix}").into());
         }
 
         std::thread::sleep(Duration::from_millis(500));

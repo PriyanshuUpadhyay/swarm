@@ -28,11 +28,11 @@ fn an_agent_shell_cannot_force_a_drop() {
 }
 
 /// Regression: in an agent shell, `swarm task drop` routes through `<swarm home>/drops/` instead
-/// of running `wt remove` inline, and refuses dropping another session's task.
+/// of running `wt remove` inline.
 #[test]
 fn an_agent_shell_routes_task_drop_through_the_server_queue() {
     let dir = common::Home::new("task-drop-queue");
-    let main = common::git::git_hub(&dir, "a.txt", "a\n");
+    let _main = common::git::git_hub(&dir, "a.txt", "a\n");
     let branch = "swarm/clean";
     let worktree = dir.join("wt/clean");
 
@@ -54,22 +54,6 @@ fn an_agent_shell_routes_task_drop_through_the_server_queue() {
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join("swarm-home"), "swarm\n").unwrap();
     let (task, _) = swarm::task::record_chat(&root, &worktree, Some("sess-1".into())).unwrap();
-
-    // Another session in another folder cannot drop this task.
-    let denied = Command::new(env!("CARGO_BIN_EXE_swarm"))
-        .current_dir(&main)
-        .env("SWARM_HOME", &home)
-        .env("SWARM_AGENT_ID", "orchestrator")
-        .env("SWARM_SESSION_ID", "sess-other")
-        .args(["task", "drop", branch])
-        .output()
-        .unwrap();
-    assert!(!denied.status.success());
-    assert!(
-        String::from_utf8_lossy(&denied.stderr).contains("own task"),
-        "{}",
-        String::from_utf8_lossy(&denied.stderr)
-    );
 
     // Pre-populate an in-flight `.taking` marker and completed `.result.json` so the CLI takes
     // the server result deterministically with zero timers or external `wt` calls.

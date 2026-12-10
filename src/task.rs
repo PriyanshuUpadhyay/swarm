@@ -76,32 +76,34 @@ pub fn resolve(cwd: &Path, path: &Path) -> PathBuf {
 
 const GIT_COMMON_DIR: [&str; 3] = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
 
+fn canonical_common(dir: &Path) -> Option<PathBuf> {
+    let common = git(dir, &GIT_COMMON_DIR)?;
+    std::fs::canonicalize(common).ok()
+}
+
 /// The git common folder of the checkout that `path`, or its nearest existing parent, is in, or
-/// None outside git. Checks each ancestor for a valid `.bare` hub or `.git` checkout so a hub
-/// root inside an outer git repo or a dangling `.git` pointer resolves to the hub's `.bare`.
+/// None outside git. Falls back to an ancestor `.bare` repo when git discovery fails, so a hub
+/// root or a worktree with a broken `.git` pointer still resolves to the hub's `.bare`.
 pub fn common_dir(path: &Path) -> Option<PathBuf> {
     let mut dir = resolve(Path::new("/"), path);
     while !dir.is_dir() {
         dir = dir.parent()?.to_path_buf();
     }
 
+    if let Some(common) = canonical_common(&dir) {
+        return Some(common);
+    }
+
     for ancestor in dir.ancestors() {
         let bare = ancestor.join(".bare");
         if bare.is_dir()
-            && let Some(common) = git(&bare, &GIT_COMMON_DIR)
+            && let Some(common) = canonical_common(&bare)
         {
-            return std::fs::canonicalize(common).ok();
-        }
-
-        if ancestor.join(".git").exists()
-            && let Some(common) = git(ancestor, &GIT_COMMON_DIR)
-        {
-            return std::fs::canonicalize(common).ok();
+            return Some(common);
         }
     }
 
-    let common = git(&dir, &GIT_COMMON_DIR)?;
-    std::fs::canonicalize(common).ok()
+    None
 }
 
 /// The hub that holds `path`, or None for a plain clone or a path outside git.
@@ -344,7 +346,7 @@ pub use hook::install_hook;
 #[path = "task/landing.rs"]
 mod landing;
 pub use landing::{
-    request_drop, request_landing, request_pull_request, serve_landings, take_result,
+    request_drop, request_landing, request_pull_request, serve_landings, server_busy, take_result,
 };
 #[path = "task/origin.rs"]
 mod origin;

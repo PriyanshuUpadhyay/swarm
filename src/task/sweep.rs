@@ -152,12 +152,7 @@ impl Inspection<'_> {
         let Some(default) = self.default else {
             return Err("no origin; merge proof is unknown".into());
         };
-        let common = git(
-            &path,
-            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-        )
-        .map(PathBuf::from)
-        .and_then(|p| std::fs::canonicalize(p).ok());
+        let common = super::canonical_common(&path);
         if common.as_ref() != Some(&self.hub.common) {
             return Err("the folder no longer belongs to this hub".into());
         }

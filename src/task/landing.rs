@@ -18,6 +18,10 @@ struct LandingRequest {
 
 const LANDINGS_DIR: &str = "landings";
 const DROPS_DIR: &str = "drops";
+const REQUEST_EXT: &str = "json";
+const TAKING_EXT: &str = "taking";
+const RESULT_EXT: &str = "result.json";
+const LOCK_FILE: &str = ".lock";
 
 /// Kept in `<swarm home>/drops/` so an older server never mistakes a drop for a landing, carries
 /// requester identity for ownership checks, and has no `force` field (ADR 0173).
@@ -30,13 +34,20 @@ struct DropRequest {
     requester_cwd: String,
 }
 
-fn drop_paths(root: &Path, repo: &str, branch: &str) -> (PathBuf, PathBuf) {
-    let dir = root.join(DROPS_DIR);
-    let req_key = key(repo, branch);
+fn queue_paths(root: &Path, queue_dir: &str, name: &str) -> (PathBuf, PathBuf) {
+    let dir = root.join(queue_dir);
     (
-        dir.join(format!("{req_key}.json")),
-        dir.join(format!("{req_key}.taking")),
+        dir.join(format!("{name}.{REQUEST_EXT}")),
+        dir.join(format!("{name}.{TAKING_EXT}")),
     )
+}
+
+fn result_path(request: &Path) -> PathBuf {
+    request.with_extension(RESULT_EXT)
+}
+
+fn not_own_task(branch: &str) -> String {
+    format!("an agent shell can only drop its own task; ask the owner to drop {branch}")
 }
 
 /// True when the caller owns `task`: either its `SWARM_SESSION_ID` matches `task.session` or its
@@ -115,14 +126,16 @@ fn request(
     skip_review: Option<&str>,
 ) -> Result<(PathBuf, String), String> {
     let skip_review = normalize_skip_review(skip_review)?;
-    let dir = root.join("landings");
     let (_, task) = find_task(root, cwd, name)?;
-    let name = request_key(&task.repo, &task.branch, pr);
-    let request = dir.join(format!("{name}.json"));
+    let (request, taking) = queue_paths(
+        root,
+        LANDINGS_DIR,
+        &request_key(&task.repo, &task.branch, pr),
+    );
 
     // A land run again after its wait ran out keeps waiting on the first request, before the
     // checks below, which a landing in progress can change.
-    if dir.join(format!("{name}.taking")).exists() {
+    if taking.exists() {
         return Ok((request, task.branch));
     }
 
@@ -140,7 +153,7 @@ fn request(
     if ahead == "0" {
         // The record stays after a landing, so a land run again after its wait ran out finds the
         // landed branch and the answer; the answer is returned, not deleted.
-        if request.with_extension("result.json").exists() {
+        if result_path(&request).exists() {
             return Ok((request, task.branch));
         }
         return Err(format!(
@@ -156,7 +169,7 @@ fn request(
 
     // The record is still here, so an answer left here is from an earlier task of this name, or a
     // failed landing that this run tries again.
-    let _ = std::fs::remove_file(request.with_extension("result.json"));
+    let _ = std::fs::remove_file(result_path(&request));
     write_json(
         &request,
         &LandingRequest {
@@ -187,9 +200,13 @@ pub fn request_drop(
                 && let Some(hub) = hub(cwd)
             {
                 let branch = branch_name(name);
-                let (request, taking) = drop_paths(root, &hub.common.to_string_lossy(), &branch);
+                let (request, taking) = queue_paths(
+                    root,
+                    DROPS_DIR,
+                    &key(&hub.common.to_string_lossy(), &branch),
+                );
 
-                if taking.exists() || request.with_extension("result.json").exists() {
+                if taking.exists() || result_path(&request).exists() {
                     return Ok((request, branch));
                 }
             }
@@ -198,20 +215,17 @@ pub fn request_drop(
     };
 
     if !owns_task(&task, session, cwd) {
-        return Err(format!(
-            "an agent shell can only drop its own task; ask the owner to drop {}",
-            task.branch
-        ));
+        return Err(not_own_task(&task.branch));
     }
 
-    let (request, taking) = drop_paths(root, &task.repo, &task.branch);
+    let (request, taking) = queue_paths(root, DROPS_DIR, &key(&task.repo, &task.branch));
     if taking.exists() {
         return Ok((request, task.branch));
     }
 
     validate_drop(&hub, &task, DropCaller::Server)?;
 
-    let _ = std::fs::remove_file(request.with_extension("result.json"));
+    let _ = std::fs::remove_file(result_path(&request));
     let payload = DropRequest {
         task: task.clone(),
         requester_session: session.map(str::to_owned),
@@ -228,23 +242,39 @@ fn request_key(repo: &str, branch: &str, pr: bool) -> String {
 
 /// The server's answer to one request, once it is there. Reading it removes it.
 pub fn take_result(request: &Path) -> Option<serde_json::Value> {
-    let file = request.with_extension("result.json");
+    let file = result_path(request);
     let value = serde_json::from_str(&std::fs::read_to_string(&file).ok()?).ok()?;
     let _ = std::fs::remove_file(file);
     Some(value)
 }
 
-fn pending_requests(dir: &Path) -> Vec<PathBuf> {
+/// True while a swarm server holds the shared task queue lock (`landings/.lock`).
+pub fn server_busy(root: &Path) -> bool {
+    let Ok(lock) = std::fs::OpenOptions::new()
+        .write(true)
+        .open(root.join(LANDINGS_DIR).join(LOCK_FILE))
+    else {
+        return false;
+    };
+    matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+}
+
+fn files_in(dir: &Path, keep: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
-    let mut requests: Vec<PathBuf> = entries
+    entries
         .filter_map(|entry| Some(entry.ok()?.path()))
-        .filter(|path| {
-            path.extension().is_some_and(|ext| ext == "json")
-                && !path.to_string_lossy().ends_with(".result.json")
-        })
-        .collect();
+        .filter(|path| keep(path))
+        .collect()
+}
+
+fn pending_requests(dir: &Path) -> Vec<PathBuf> {
+    let result_suffix = format!(".{RESULT_EXT}");
+    let mut requests = files_in(dir, |path| {
+        path.extension().is_some_and(|ext| ext == REQUEST_EXT)
+            && !path.to_string_lossy().ends_with(&result_suffix)
+    });
     requests.sort();
     requests
 }
@@ -255,8 +285,9 @@ fn serve_queue(dir: &Path, mut handle: impl FnMut(&Path) -> serde_json::Value) {
     // This server holds the lock, so a `.taking` file is from a server that stopped mid-request;
     // it goes back in the queue.
     for taking in takings(dir) {
-        if std::fs::rename(&taking, taking.with_extension("json")).is_ok() {
-            requests.push(taking.with_extension("json"));
+        let queued = taking.with_extension(REQUEST_EXT);
+        if std::fs::rename(&taking, &queued).is_ok() {
+            requests.push(queued);
         }
     }
 
@@ -264,18 +295,19 @@ fn serve_queue(dir: &Path, mut handle: impl FnMut(&Path) -> serde_json::Value) {
     requests.dedup();
 
     for request in requests {
-        let taking = request.with_extension("taking");
+        let taking = request.with_extension(TAKING_EXT);
         if std::fs::rename(&request, &taking).is_err() {
             continue;
         }
         let answer = handle(&taking);
-        let _ = write_json(&request.with_extension("result.json"), &answer);
+        let _ = write_json(&result_path(&request), &answer);
         let _ = std::fs::remove_file(&taking);
     }
 }
 
 /// One pass of the server's task worker: process drops then landings in turn, under one lock
-/// across servers, so two operations never race on the same hub and fast drops drain first.
+/// across servers, so queued server operations never race on the same hub and fast drops drain
+/// first.
 pub fn serve_landings(root: &Path, wt: &Path) {
     let landings = root.join(LANDINGS_DIR);
     let drops = root.join(DROPS_DIR);
@@ -294,7 +326,7 @@ pub fn serve_landings(root: &Path, wt: &Path) {
         .create(true)
         .truncate(false)
         .write(true)
-        .open(landings.join(".lock"))
+        .open(landings.join(LOCK_FILE))
     else {
         return;
     };
@@ -321,8 +353,8 @@ fn drop_request(root: &Path, wt: &Path, request: &Path) -> Result<Task, String> 
 
     let task = read_record(root, &asked.task.repo, &asked.task.branch)
         .ok_or("no task record matches this request")?;
-    if task.path != asked.task.path {
-        return Err("the task record path does not match this request".into());
+    if task != asked.task {
+        return Err("the task record no longer matches this request".into());
     }
 
     // Honest-agent ownership check (`drops/` is agent-writable like `landings/`); data-loss guards
@@ -332,10 +364,7 @@ fn drop_request(root: &Path, wt: &Path, request: &Path) -> Result<Task, String> 
         asked.requester_session.as_deref(),
         Path::new(&asked.requester_cwd),
     ) {
-        return Err(format!(
-            "an agent shell can only drop its own task; ask the owner to drop {}",
-            task.branch
-        ));
+        return Err(not_own_task(&task.branch));
     }
 
     let hub = hub(Path::new(&task.repo))
@@ -346,14 +375,9 @@ fn drop_request(root: &Path, wt: &Path, request: &Path) -> Result<Task, String> 
 }
 
 fn takings(dir: &Path) -> Vec<PathBuf> {
-    std::fs::read_dir(dir)
-        .map(|entries| {
-            entries
-                .filter_map(|entry| Some(entry.ok()?.path()))
-                .filter(|path| path.extension().is_some_and(|ext| ext == "taking"))
-                .collect()
-        })
-        .unwrap_or_default()
+    files_in(dir, |path| {
+        path.extension().is_some_and(|ext| ext == TAKING_EXT)
+    })
 }
 
 /// The landing's output, and what the agent does next. Code owns this rule (ADR 0151): no landing
