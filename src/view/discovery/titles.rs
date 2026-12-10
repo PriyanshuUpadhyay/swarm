@@ -82,6 +82,16 @@ fn is_uuid(word: &str) -> bool {
         })
 }
 
+/// True when `token` is a Swarm uploaded-image path (`.../uploads/...`).
+pub(crate) fn is_upload_path(token: &str) -> bool {
+    token.starts_with('/') && token.contains("/uploads/")
+}
+
+/// True when `token` is an HTTP or HTTPS URL.
+pub(crate) fn is_http_url(token: &str) -> bool {
+    token.starts_with("http://") || token.starts_with("https://")
+}
+
 /// The text of an AGY `USER_INPUT` record, with `<USER_REQUEST>...</USER_REQUEST>` unwrapped.
 fn agy_user_text(value: &Value) -> Option<String> {
     if value["type"] != "USER_INPUT" {
@@ -138,7 +148,7 @@ fn first_message(path: &str) -> Option<String> {
             .lines()
             .map(|line| {
                 line.split_whitespace()
-                    .filter(|w| !(w.starts_with('/') && w.contains("/uploads/")))
+                    .filter(|w| !is_upload_path(w))
                     .collect::<Vec<_>>()
             })
             .filter(|words| !words.is_empty());
@@ -146,9 +156,7 @@ fn first_message(path: &str) -> Option<String> {
         // has words.
         let mut bare = None;
         let title = lines.find(|words| {
-            let is_bare = matches!(words[..], [w] if is_uuid(w)
-                || w.starts_with("http://")
-                || w.starts_with("https://"));
+            let is_bare = matches!(words[..], [w] if is_uuid(w) || is_http_url(w));
             if is_bare && bare.is_none() {
                 bare = Some(words.clone());
             }
