@@ -93,10 +93,37 @@ pub(super) fn reply(text: &str) -> Option<(String, Vec<Answer>)> {
     Some((call_id, answers))
 }
 
+fn unwrap_mcp_text_content(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    if !trimmed.starts_with('[') {
+        return None;
+    }
+
+    let items: Value = serde_json::from_str(trimmed).ok()?;
+    let list = items.as_array()?;
+    let mut joined = String::new();
+    for item in list {
+        if let Some(obj) = object(item)
+            && obj.text("type") == "text"
+        {
+            joined.push_str(&obj.text("text"));
+        }
+    }
+
+    (!joined.is_empty()).then_some(joined)
+}
+
 pub(super) fn output(text: &str) -> QuestionOutput {
     if text == "{\"accepted\":true}" {
         return QuestionOutput::Accepted;
     }
+
+    if let Some(unwrapped) = unwrap_mcp_text_content(text)
+        && let Some(answers) = parse_elicitation_answers(&unwrapped)
+    {
+        return QuestionOutput::SwarmAnswers(answers);
+    }
+
     if !text.starts_with("{\"answers\":") {
         return QuestionOutput::None;
     }

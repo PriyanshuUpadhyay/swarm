@@ -185,6 +185,7 @@ fn swarm_mcp_ask_user_question_normalizes_across_agy_claude_codex_and_pi() {
     let claude_result_line = format!(
         r#"{{"type":"user","uuid":"u1","sessionId":"s1","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"q1","content":[{{"type":"text","text":{answers_escaped}}}]}}]}}}}"#
     );
+
     let claude_log = format!(
         "{}\n{}\n{}\n{}\n",
         r#"{"type":"assistant","uuid":"a1","sessionId":"s1","message":{"role":"assistant","content":[{"type":"tool_use","id":"q1","name":"mcp__swarm__ask_user_question","input":{"questions":[{"question":"Scope?","header":"Scope","options":[{"label":"All CLIs","description":"All four"}],"multi_select":true}]}}]}}"#,
@@ -194,6 +195,7 @@ fn swarm_mcp_ask_user_question_normalizes_across_agy_claude_codex_and_pi() {
             r#"{{"type":"user","uuid":"u2","sessionId":"s1","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"b1","content":{answers_escaped}}}]}}}}"#
         ),
     );
+
     let claude_events = read_events(
         NativeFormat::Claude,
         "claude-mcp-q",

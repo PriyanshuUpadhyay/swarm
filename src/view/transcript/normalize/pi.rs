@@ -7,9 +7,9 @@
 )]
 
 use super::claude_meta::event;
-use super::native_json::{Fields, object, parse_elicitation_answers, parse_question_items};
+use super::native_json::{Fields, object, parse_elicitation_answers_or_text, parse_question_items};
 use super::pi_text;
-use super::{Answer, Event, Meta, NormalizedEvent, ToolCall, ToolCallUpdate, Usage};
+use super::{Event, Meta, NormalizedEvent, ToolCall, ToolCallUpdate, Usage};
 use crate::view::transcript::source::SnapshotError;
 use crate::view::transcript::{ChildState, PI_CHILD_SLOTS, SUBAGENT_TOOL};
 use serde_json::Value;
@@ -220,17 +220,10 @@ fn parse_message(fact: &mut Fact, message: &Value, line: &[u8]) {
             // Swarm's Pi question tool returns structured JSON (`answers: [...]`) or legacy
             // `details.answer` for older single-question sessions.
             let joined = pi_text::join_text(content);
-
-            let answers = parse_elicitation_answers(&joined).unwrap_or_else(|| {
-                let answer = message
-                    .object("details")
-                    .and_then(|d| d.optional_text("answer"))
-                    .unwrap_or(joined);
-                vec![Answer {
-                    question: String::new(),
-                    answer,
-                }]
-            });
+            let detail = message
+                .object("details")
+                .and_then(|d| d.optional_text("answer"));
+            let answers = parse_elicitation_answers_or_text(joined, detail);
 
             fact.push(Event::ElicitationResult {
                 tool_call_id: message.text("toolCallId"),

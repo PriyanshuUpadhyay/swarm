@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  activeBatchFor,
+  advanceOrSubmit,
   allAnswered,
   answeredCount,
   buildBatchPayload,
@@ -73,10 +75,40 @@ describe("question-card state", () => {
 
   it("allows typing a custom answer on a choice question without picking an option", () => {
     let state = initBatchState("q:2", 1);
+    expect(isAnswered({ selected: [], text: "   " })).toBe(false);
+    expect(allAnswered([])).toBe(false);
+
     state = setDraftText(state, "Custom path");
     expect(allAnswered(state.drafts)).toBe(true);
+    expect(goToStep(state, 99, 1).step).toBe(0);
+    expect(goToStep(state, -5, 1).step).toBe(0);
     expect(buildBatchPayload(state.drafts)).toEqual([
       { selected: [], text: "Custom path" },
     ]);
+  });
+
+  it("resets stale batch state and routes Enter through advanceOrSubmit", () => {
+    const fresh = activeBatchFor(initBatchState("q:old", 2), "q:new", 3);
+    expect(fresh.promptId).toBe("q:new");
+    expect(fresh.drafts).toHaveLength(3);
+
+    const moved: number[] = [];
+    let submitted = 0;
+
+    // Step 0 answered -> moves to step 1.
+    let batch = setDraftText(initBatchState("q:3", 2), "one");
+    advanceOrSubmit(batch, 0, 2, (n) => moved.push(n), () => { submitted += 1; });
+    expect(moved).toEqual([1]);
+    expect(submitted).toBe(0);
+
+    // Step 1 unanswered while step 0 answered -> jumps to first unanswered (1).
+    batch = goToStep(batch, 1, 2);
+    advanceOrSubmit(batch, 1, 2, (n) => moved.push(n), () => { submitted += 1; });
+    expect(moved).toEqual([1, 1]);
+
+    // Both answered -> submits.
+    batch = setDraftText(batch, "two");
+    advanceOrSubmit(batch, 1, 2, (n) => moved.push(n), () => { submitted += 1; });
+    expect(submitted).toBe(1);
   });
 });

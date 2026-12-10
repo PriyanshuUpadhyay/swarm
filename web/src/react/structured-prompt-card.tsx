@@ -11,10 +11,11 @@ import type { App } from "../core/app";
 import type { Input } from "../core/app-types";
 import type { Prompt } from "../core/composer";
 import {
+  activeBatchFor,
+  advanceOrSubmit,
   allAnswered,
   answeredCount,
   buildBatchPayload,
-  firstUnanswered,
   goToStep,
   initBatchState,
   isAnswered,
@@ -27,7 +28,7 @@ import {
   type QuestionBatchState,
 } from "../core/question-card";
 import { cn } from "../lib/utils";
-import { ChoiceBadge, digitKeyIndex, PromptCardHeader } from "./prompt-card-parts";
+import { AnswerForm, ChoiceBadge, digitKeyIndex, PromptCardHeader } from "./prompt-card-parts";
 
 function StepTabs({
   idPrefix,
@@ -110,14 +111,14 @@ function QuestionOptions({
   options,
   selected,
   multiSelect,
-  busy,
+  disabled,
   onPick,
 }: {
   questionId: string;
   options: readonly PromptQuestionOption[];
   selected: readonly string[];
   multiSelect: boolean;
-  busy: number | null;
+  disabled: boolean;
   onPick: (index: number) => void;
 }) {
   const optRefs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -155,7 +156,7 @@ function QuestionOptions({
             aria-checked={checked}
             data-testid="prompt-choice"
             title={opt.description ? `${opt.label}\n${opt.description}` : opt.label}
-            disabled={busy !== null}
+            disabled={disabled}
             onClick={() => onPick(i)}
             className={cn(
               "flex min-h-[34px] min-w-0 items-start gap-2 rounded-lg border px-2.5 py-1.5 text-left text-sm transition-colors disabled:opacity-60",
@@ -171,7 +172,6 @@ function QuestionOptions({
               {opt.description && <span className="line-clamp-2 text-xs whitespace-pre-wrap text-muted-foreground">{opt.description}</span>}
             </span>
             {!multiSelect && checked && <CheckIcon className="mt-0.5 size-4 shrink-0 text-done" aria-hidden />}
-            {busy === i && <LoaderCircleIcon className="mt-0.5 size-3.5 animate-spin motion-reduce:animate-none" />}
           </button>
         );
       })}
@@ -274,85 +274,6 @@ function handleCardKey(
   }
 }
 
-function AnswerInputRow({
-  inputRef,
-  hasOptions,
-  value,
-  disabled,
-  showButton,
-  buttonLabel,
-  buttonTestId,
-  buttonDisabled,
-  busy,
-  onChange,
-  onSubmit,
-}: {
-  inputRef: React.RefObject<HTMLInputElement | null>;
-  hasOptions: boolean;
-  value: string;
-  disabled: boolean;
-  showButton: boolean;
-  buttonLabel: string;
-  buttonTestId: string;
-  buttonDisabled: boolean;
-  busy: boolean;
-  onChange: (value: string) => void;
-  onSubmit: (e: SyntheticEvent<HTMLFormElement>) => void;
-}) {
-  return (
-    <form className="flex min-w-0 items-center gap-2" onSubmit={onSubmit}>
-      <input
-        ref={inputRef}
-        type="text"
-        name="answer"
-        autoComplete="off"
-        spellCheck={false}
-        data-testid="prompt-text"
-        aria-label="Your answer"
-        placeholder={hasOptions ? "Or type your own answer…" : "Type your answer…"}
-        value={value}
-        disabled={disabled}
-        onChange={(e) => onChange(e.target.value)}
-        className="min-w-0 flex-1 rounded-lg border border-border bg-background px-2.5 py-1.5 text-sm pointer-coarse:text-[16px] outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-60"
-      />
-      {showButton && (
-        <button
-          type="submit"
-          data-testid={buttonTestId}
-          disabled={disabled || buttonDisabled}
-          className="flex h-8 items-center gap-1.5 rounded-lg border border-border bg-background px-3 text-sm font-medium hover:bg-hover disabled:opacity-50"
-        >
-          {buttonLabel}
-          {busy && <LoaderCircleIcon className="size-3.5 animate-spin motion-reduce:animate-none" />}
-        </button>
-      )}
-    </form>
-  );
-}
-
-function advanceOrSubmit(
-  batch: QuestionBatchState,
-  step: number,
-  total: number,
-  onMove: (next: number) => void,
-  onSubmit: () => void,
-) {
-  if (step < total - 1 && isAnswered(batch.drafts[step])) {
-    onMove(step + 1);
-  } else if (allAnswered(batch.drafts)) {
-    onSubmit();
-  } else {
-    const missing = firstUnanswered(batch.drafts);
-    if (missing >= 0) onMove(missing);
-  }
-}
-
-function activeBatchFor(batch: QuestionBatchState, promptId: string, count: number): QuestionBatchState {
-  return batch.promptId === promptId && batch.drafts.length === count
-    ? batch
-    : initBatchState(promptId, count);
-}
-
 function QuestionPanel({
   idPrefix,
   step,
@@ -362,7 +283,7 @@ function QuestionPanel({
   options,
   multiQuestion,
   multiSelect,
-  busy,
+  disabled,
   inputRef,
   onPick,
   onChange,
@@ -376,14 +297,12 @@ function QuestionPanel({
   options: readonly PromptQuestionOption[];
   multiQuestion: boolean;
   multiSelect: boolean;
-  busy: number | null;
+  disabled: boolean;
   inputRef: React.RefObject<HTMLInputElement | null>;
   onPick: (index: number) => void;
   onChange: (value: string) => void;
   onSubmit: (e: SyntheticEvent<HTMLFormElement>) => void;
 }) {
-  const isBusy = busy !== null;
-
   return (
     <div
       id={`${idPrefix}-panel`}
@@ -400,18 +319,18 @@ function QuestionPanel({
       </div>
       {multiSelect && <p className="-mt-1 text-xs text-muted-foreground">Select all that apply</p>}
       {options.length > 0 && (
-        <QuestionOptions questionId={questionId} options={options} selected={draft.selected} multiSelect={multiSelect} busy={busy} onPick={onPick} />
+        <QuestionOptions questionId={questionId} options={options} selected={draft.selected} multiSelect={multiSelect} disabled={disabled} onPick={onPick} />
       )}
-      <AnswerInputRow
+      <AnswerForm
         inputRef={inputRef}
-        hasOptions={options.length > 0}
+        placeholder={options.length > 0 ? "Or type your own answer…" : "Type your answer…"}
         value={draft.text}
-        disabled={isBusy}
+        disabled={disabled}
         showButton={!multiQuestion}
         buttonLabel={multiSelect ? "Submit" : "Send"}
         buttonTestId={multiSelect ? "prompt-submit" : "prompt-send"}
         buttonDisabled={multiSelect ? !isAnswered(draft) : !draft.text.trim()}
-        busy={isBusy}
+        spinning={disabled}
         onChange={onChange}
         onSubmit={onSubmit}
       />
@@ -435,6 +354,7 @@ export function StructuredPromptCard({ app, sessionId, who, prompt, questions, s
   const idPrefix = useId();
   const cardRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const stepMovedRef = useRef(false);
   const [batch, setBatch] = useState<QuestionBatchState>(() => initBatchState(prompt.id, questions.length));
   const active = activeBatchFor(batch, prompt.id, questions.length);
   const step = active.step;
@@ -443,18 +363,25 @@ export function StructuredPromptCard({ app, sessionId, who, prompt, questions, s
   const options = current.options ?? [];
   const multiQuestion = questions.length > 1;
   const multiSelect = Boolean(current.multi_select) && options.length > 0;
-  const busy = state.answering?.prompt === prompt.id ? state.answering.choice : null;
-  const isBusy = busy !== null;
+  const isBusy = state.answering?.prompt === prompt.id;
   const ready = allAnswered(active.drafts);
 
-  // Move focus into the free-text box only when stepping inside the card, never on initial mount.
+  // Restore focus inside the card when stepping (including auto-advance after an option unmounts),
+  // without stealing focus on initial mount.
   useEffect(() => {
-    if (options.length === 0 && cardRef.current?.contains(document.activeElement)) {
+    if (!stepMovedRef.current) return;
+    stepMovedRef.current = false;
+    if (options.length === 0) {
       inputRef.current?.focus({ preventScroll: true });
+    } else if (!cardRef.current?.contains(document.activeElement)) {
+      cardRef.current?.focus({ preventScroll: true });
     }
   }, [step, options.length]);
 
-  const move = (next: number) => setBatch((prev) => goToStep(activeBatchFor(prev, prompt.id, questions.length), next, questions.length));
+  const move = (next: number) => {
+    stepMovedRef.current = true;
+    setBatch((prev) => goToStep(activeBatchFor(prev, prompt.id, questions.length), next, questions.length));
+  };
 
   const submitBatch = (drafts: readonly QuestionAnswerDraft[]) => {
     if (isBusy || !allAnswered(drafts)) return;
@@ -465,10 +392,11 @@ export function StructuredPromptCard({ app, sessionId, who, prompt, questions, s
   const pickOption = (index: number) => {
     if (isBusy) return;
     const label = options[index].label;
-    if (!multiQuestion && !multiSelect && options.length > 0) {
+    if (!multiQuestion && !multiSelect) {
       submitBatch([{ selected: [label], text: draft.text }]);
       return;
     }
+    stepMovedRef.current = !multiSelect && multiQuestion && step < questions.length - 1;
     setBatch((prev) => selectOption(activeBatchFor(prev, prompt.id, questions.length), questions, label));
   };
 
@@ -507,7 +435,7 @@ export function StructuredPromptCard({ app, sessionId, who, prompt, questions, s
       {multiQuestion && <StepTabs idPrefix={idPrefix} questions={questions} drafts={active.drafts} step={step} disabled={isBusy} onSelect={move} />}
       <QuestionPanel
         idPrefix={idPrefix} step={step} questionId={`${idPrefix}-q-${step}`} current={current} draft={draft}
-        options={options} multiQuestion={multiQuestion} multiSelect={multiSelect} busy={busy}
+        options={options} multiQuestion={multiQuestion} multiSelect={multiSelect} disabled={isBusy}
         inputRef={inputRef} onPick={pickOption} onSubmit={onFormSubmit}
         onChange={(value) => setBatch((prev) => setDraftText(activeBatchFor(prev, prompt.id, questions.length), value))}
       />

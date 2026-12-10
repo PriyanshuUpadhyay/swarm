@@ -99,7 +99,14 @@ pub(crate) fn list_requests<T: DeserializeOwned>(
 ) -> Result<Vec<T>, Error> {
     let entries = match fs::read_dir(requests_dir(root, session, kind)?) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(Vec::new());
+        }
         Err(error) => return Err(error.into()),
     };
 

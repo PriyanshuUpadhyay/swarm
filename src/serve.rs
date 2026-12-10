@@ -163,6 +163,22 @@ impl Server {
             cvar.notify_all();
         }
     }
+
+    pub(crate) fn wait_for_wake(&self, timeout: Duration) {
+        if timeout.is_zero() {
+            return;
+        }
+        let (lock, cvar) = &self.coordinator_wake;
+        if let Ok(mut woken) = lock.lock() {
+            if !*woken {
+                let (guard, _) = cvar
+                    .wait_timeout(woken, timeout)
+                    .unwrap_or_else(|e| e.into_inner());
+                woken = guard;
+            }
+            *woken = false;
+        }
+    }
 }
 
 /// One agent's `/` menu list: the last answer and when it goes stale, and the lock its one

@@ -106,7 +106,9 @@ async fn answer(app: &App, body: AnswerAction) -> Result<Value, ApiError> {
     if body.prompt_id.trim().is_empty() || body.prompt_id.contains('\0') {
         return Err(error(StatusCode::BAD_REQUEST, "prompt_id required"));
     }
+
     let (call, agent) = action_target(app, &body.session, &body.agent)?;
+
     let (arg, stdin) = match (body.choice, body.text, body.answers) {
         (Some(choice), None, None) => (choice.to_string(), None),
         (None, Some(text), None) => ("--text".into(), Some(text)),
@@ -122,6 +124,7 @@ async fn answer(app: &App, body: AnswerAction) -> Result<Value, ApiError> {
             ));
         }
     };
+
     run_ok(
         app,
         call.args(&["answer", &agent, &body.prompt_id, &arg]),

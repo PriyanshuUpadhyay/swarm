@@ -45,6 +45,7 @@ impl ReaderContext {
                             self.spawn_calls.insert(call.tool_call_id.clone());
                         }
                     }
+
                     events.push(event);
                 }
                 Action::Open {
@@ -70,9 +71,11 @@ impl ReaderContext {
                         events.push(fact.ignored(&fact.source_kind));
                         continue;
                     }
+
                     let ids = self.questions.remove(&call_id);
                     let known_non_question = self.non_question_calls.remove(&call_id);
                     self.output_was_mirror.insert(call_id.clone(), mirrored);
+
                     match question {
                         QuestionOutput::Accepted if ids.is_some() => {
                             events.push(fact.ignored("question_accepted"));

@@ -272,14 +272,14 @@ const PI_EXTENSIONS: [(&str, PiSource, PiLoad); 4] = [
 fn render_pi_live_extension() -> String {
     let quoted_description = serde_json::to_string(crate::question::TOOL_DESCRIPTION)
         .expect("string serialization cannot fail");
+    let input_schema =
+        serde_json::to_string(&crate::question::mcp_tool_definition()["inputSchema"])
+            .expect("schema serialization cannot fail");
 
     PI_LIVE_EXTENSION
         .replace("__SWARM_TOOL_NAME__", crate::question::TOOL_NAME)
-        .replace(
-            "__SWARM_MAX_QUESTIONS__",
-            &crate::question::MAX_QUESTIONS.to_string(),
-        )
         .replace("__SWARM_TOOL_DESCRIPTION__", &quoted_description)
+        .replace("__SWARM_INPUT_SCHEMA__", &input_schema)
 }
 
 /// Atomic replacement keeps a Pi from reading half an extension during its startup.
@@ -301,6 +301,7 @@ pub fn write_pi_extension(
                 rendered.as_str()
             }
         };
+
         let path = folder.join(name);
         if std::fs::read_to_string(&path).ok().as_deref() != Some(content) {
             let temp = path.with_extension(format!("{}.tmp", std::process::id()));

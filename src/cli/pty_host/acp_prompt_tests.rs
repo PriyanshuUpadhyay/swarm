@@ -21,8 +21,10 @@ fn single_and_write_in_elicitation_builds_prompt_and_reply() {
             }
         }
     });
+
     let mut dialog = parse_elicitation(json!("1"), &params).unwrap();
     let prompt = dialog.to_prompt();
+
     assert_eq!(prompt.question, "Have you authorized the link?");
     assert_eq!(prompt.choices, ["(Recommended) Done", "Skip"]);
     assert!(prompt.input);
@@ -71,8 +73,10 @@ fn multi_select_and_multi_question_step_through_in_order() {
             }
         }
     });
+
     let mut dialog = parse_elicitation(json!("7"), &params).unwrap();
     let p1 = dialog.to_prompt();
+
     assert_eq!(p1.question, "Question 1/2: Pick fruits");
     assert_eq!(
         p1.choices,
@@ -87,6 +91,7 @@ fn multi_select_and_multi_question_step_through_in_order() {
             .unwrap()
             .is_none()
     );
+
     let p1b = dialog.to_prompt();
     assert_eq!(p1b.choices[0], "[x] Apple");
     assert!(
@@ -95,6 +100,7 @@ fn multi_select_and_multi_question_step_through_in_order() {
             .unwrap()
             .is_none()
     );
+
     let p1c = dialog.to_prompt();
     assert!(
         dialog

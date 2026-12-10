@@ -135,3 +135,16 @@ pub(super) fn parse_elicitation_answers(text: &str) -> Option<Vec<super::Answer>
             .collect(),
     )
 }
+
+/// Parse Swarm's structured answers JSON, or wrap `fallback` (or `text`) as one unlabelled `Answer`.
+pub(super) fn parse_elicitation_answers_or_text(
+    text: String,
+    fallback: Option<String>,
+) -> Vec<super::Answer> {
+    parse_elicitation_answers(&text).unwrap_or_else(|| {
+        vec![super::Answer {
+            question: String::new(),
+            answer: fallback.unwrap_or(text),
+        }]
+    })
+}

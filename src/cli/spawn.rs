@@ -306,7 +306,9 @@ pub(crate) fn spawn_agent(
         let hook = swarm::adapter::shell_line(&[exe.clone(), "exited".into()]);
         // The launch command has the hook flags already.
         let command = options.command;
-        let child = if account.is_some() || provider.has_accounts() {
+        let has_question_mcp = matches!(provider, Provider::Claude | Provider::Codex);
+
+        let child = if account.is_some() || provider.has_accounts() || has_question_mcp {
             // `env` finds the CLI on PATH, so a pane function with the CLI's name never runs. It
             // is one command with no shell syntax, so a fish pane runs it too, and the pane's own
             // variables stay as they were.
@@ -315,6 +317,15 @@ pub(crate) fn spawn_agent(
                 args.extend(["-u".into(), key.to_string()]);
             }
             args.push("--".into());
+
+            if has_question_mcp {
+                args.push(format!(
+                    "{}={}",
+                    swarm::question::QUESTION_MCP_ENV,
+                    swarm::question::QUESTION_MCP_ENABLED
+                ));
+            }
+
             args.extend(
                 account
                     .iter()

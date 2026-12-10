@@ -35,15 +35,22 @@ pub(super) fn run_handshake(
     config: &AcpSpawnConfig,
 ) -> Result<String, String> {
     let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
+    let mcp_servers = acp_mcp_servers(config);
+    // Omit ACP `elicitation` whenever Swarm's `ask_user_question` MCP server is attached; keep it
+    // as a fallback when no MCP server is wired (e.g. an older `acp.json` without `swarm_bin`).
+    let client_capabilities = if mcp_servers.is_empty() {
+        json!({ "elicitation": { "form": {} } })
+    } else {
+        json!({})
+    };
+
     let init = json!({
         "jsonrpc": "2.0",
         "id": 1,
         "method": "initialize",
         "params": {
             "protocolVersion": 1,
-            // Do not advertise ACP `elicitation`: AGY uses Swarm's `ask_user_question` MCP tool.
-            // `PendingElicitation` remains as a fallback if an older `agy` still sends it.
-            "clientCapabilities": {},
+            "clientCapabilities": client_capabilities,
             "clientInfo": { "name": "swarm", "version": env!("CARGO_PKG_VERSION") },
         },
     });
@@ -53,7 +60,6 @@ pub(super) fn run_handshake(
         return Err(format!("agy acp initialize failed: {}", error_text(err)));
     }
 
-    let mcp_servers = acp_mcp_servers(config);
     let (method, params) = match config.resume_id.as_deref() {
         Some(id) if !id.is_empty() => (
             "session/resume",

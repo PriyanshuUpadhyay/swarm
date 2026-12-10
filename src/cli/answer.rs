@@ -68,6 +68,10 @@ pub(crate) fn answer(
         return swarm::question::answer_single_choice(root, &session, agent_id, req_id, choice);
     }
 
+    if answers_json.is_some() {
+        return Err("swarm: this prompt does not accept --answers batch payloads".into());
+    }
+
     let choice = choice.unwrap_or_default();
     let pane = swarm::store::require_pane(connection, &session, agent_id)?;
     let agent = swarm::store::agents(connection, &session)?
@@ -81,9 +85,6 @@ pub(crate) fn answer(
     let lock = std::fs::File::create(root.join(format!("answer-{}.lock", pane.replace('/', "_"))))?;
     lock.try_lock()
         .map_err(|_| format!("swarm: an answer to {agent_id} is still being sent"))?;
-    if answers_json.is_some() {
-        return Err("swarm: this prompt does not accept --answers batch payloads".into());
-    }
 
     if super::pty_host::acp_answer(
         &pane,

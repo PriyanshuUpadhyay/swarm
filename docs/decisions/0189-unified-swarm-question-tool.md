@@ -26,36 +26,45 @@ Chosen: expose one unified question tool, `ask_user_question`, through a stdio M
 (`swarm mcp`) and a blocking CLI helper (`swarm ask`), backed by the shared request-folder handoff
 in `src/handoff.rs` and `src/question/files.rs`:
 
-- **AGY (ACP):** `acp_rpc.rs` stops advertising ACP `elicitation` capability and registers the
-  `swarm` MCP server in `session/new` and `session/resume`, while `acp.rs` sets
-  `SWARM_QUESTION_MCP=1` on the ACP child. `PendingElicitation` stays in `acp_prompt.rs` as a
-  fallback if an older `agy` binary still sends `elicitation/create`. Non-ACP AGY panes keep their
-  native `ask_question` path.
+- **AGY (ACP):** `acp_rpc.rs` omits ACP `elicitation` capability whenever the `swarm` MCP server
+  is attached in `session/new` and `session/resume`, while `acp.rs` sets `SWARM_QUESTION_MCP=1`
+  on the ACP child. `PendingElicitation` stays in `acp_prompt.rs` as a fallback when no MCP server
+  is attached (for example older `acp.json` configs without `swarm_bin`) or if an older `agy`
+  still sends `elicitation/create`. Non-ACP AGY panes keep their native `ask_question` path.
 - **Claude:** `bus/launch.rs` passes `--disallowedTools AskUserQuestion`, pre-allows
-  `mcp__swarm__ask_user_question`, and attaches `--mcp-config` before single-value `--settings`.
+  `mcp__swarm__ask_user_question`, and attaches `--mcp-config` before single-value `--settings`;
+  `cli/spawn.rs` exports `SWARM_QUESTION_MCP=1`.
 - **Codex:** `bus/launch.rs` registers `mcp_servers.swarm` with `env_vars` forwarding
-  (`SWARM_HOME`, `SWARM_SESSION_ID`, `SWARM_AGENT_ID`) and a 24 h `tool_timeout_sec`.
-- **Pi:** `src/bus/pi_live.ts` delegates `ask_user_question` to `swarm ask` inside Swarm sessions
-  and falls back to Pi's native dialogs outside Swarm.
+  (`SWARM_HOME`, `SWARM_SESSION_ID`, `SWARM_AGENT_ID`) and a 24 h `tool_timeout_sec`;
+  `cli/spawn.rs` exports `SWARM_QUESTION_MCP=1`.
+- **Pi:** `src/bus/pi_live.ts` renders the tool name, description, and `inputSchema` from
+  `src/question.rs`, delegates `ask_user_question` to `swarm ask` inside Swarm sessions, and falls
+  back to Pi's native single-choice/input dialogs outside Swarm.
 - **Guard and contract:** `src/guard/walls.rs` denies native question tools inside Swarm sessions
-  (gating AGY on `SWARM_QUESTION_MCP=1`); `src/host/contracts.rs` instructs chairs to call
-  `ask_user_question`.
-- **UI:** `StructuredPromptCard` renders all questions in one stepped tab card with 0 ms local tab
-  switching, multi-select checkboxes, an always-available `"Or type your own answer…"` box on every
-  choice question, and one `POST /api/chat/answer` (`--answers`) submit that wakes the coordinator
-  immediately.
+  only when `SWARM_QUESTION_MCP=1` is set (so pre-upgrade running panes and non-ACP AGY panes keep
+  their native tools); `src/host/contracts.rs` instructs chairs to prefer `ask_user_question` and
+  fall back to the CLI's native tool when unavailable.
+- **UI and rollout:** `StructuredPromptCard` renders all questions in one stepped tab card with
+  local tab switching (no per-step server round-trip), multi-select checkboxes, an always-available
+  `"Or type your own answer…"` box on every choice question, and one `POST /api/chat/answer`
+  (`--answers`) submit that wakes the coordinator immediately. Swarm ships CLI, web UI, and HUD
+  together (ADR 0048), so paired builds understand `Prompt.questions` and `--answers`;
+  single-question single-choice prompts also keep flat `Prompt.choices` populated for one-click
+  SwarmHUD answers.
 
 ### Consequences
 
 - Good: every CLI inside Swarm gets identical single-choice, multi-select MCQ, free-text, and
-  multi-question UX with sub-100 ms submit and clear latency.
+  multi-question UX with local tab switching and one final submit round-trip.
 - Good: single-question single-choice prompts still populate flat `Prompt.choices` so SwarmHUD can
   answer with one click; multi-question, MCQ, and free-text prompts open the full stepped card in
   the chat.
-- Good: standalone sessions outside Swarm (`SWARM_SESSION_ID` unset) and non-ACP AGY panes keep
-  their native question tools untouched.
+- Good: standalone sessions outside Swarm (`SWARM_SESSION_ID` unset), pre-upgrade panes without
+  `SWARM_QUESTION_MCP=1`, and non-ACP AGY panes keep their native question tools untouched.
 - Bad: `PendingElicitation` remains in `acp_prompt.rs` as fallback code until older `agy` binaries
-  are retired.
+  and `acp.json` configs are retired.
+- Bad: an older app build reading a multi-question `q:` prompt from a newer CLI sees empty
+  `choices` until the paired app build restarts.
 
 ## Links
 

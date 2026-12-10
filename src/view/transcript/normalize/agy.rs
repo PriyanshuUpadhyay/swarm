@@ -8,7 +8,7 @@
 
 use super::claude_meta::{event, ring};
 use super::native_json::{Fields, object};
-use super::{Answer, Event, Meta, NormalizedEvent, ToolCall, ToolCallUpdate, Usage};
+use super::{Event, Meta, NormalizedEvent, ToolCall, ToolCallUpdate, Usage};
 use crate::view::DiffHunk;
 use crate::view::transcript::source::SnapshotError;
 use serde_json::Value;
@@ -50,13 +50,8 @@ impl ReaderContext {
         }
         if let Some((step, meta, content, status)) = fact.tool_result {
             if self.open_questions.remove(&step) && status == "completed" {
-                let answers = super::native_json::parse_elicitation_answers(&content)
-                    .unwrap_or_else(|| {
-                        vec![Answer {
-                            question: String::new(),
-                            answer: content,
-                        }]
-                    });
+                let answers = super::native_json::parse_elicitation_answers_or_text(content, None);
+
                 fact.events.push(event(
                     &meta,
                     Event::ElicitationResult {
@@ -340,6 +335,7 @@ fn planner(
                             && obj.text("ToolName") == crate::question::TOOL_NAME
                     })
                     .and_then(|obj| obj.get("Arguments"));
+
                 if name == "ask_question"
                     || crate::question::is_swarm_question_tool(&name)
                     || swarm_mcp_args.is_some()

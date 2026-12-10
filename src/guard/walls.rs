@@ -25,15 +25,14 @@ pub fn wall(provider: Provider, event: &str, payload: &str) -> Option<Verdict> {
         .or_else(|| super::main_wall(provider, event, payload))
 }
 
-/// Inside a Swarm session, block each CLI's built-in question tool so agents use Swarm's unified
-/// `ask_user_question` MCP server. Claude and Codex sessions launched by Swarm always have it
-/// wired; AGY additionally requires `QUESTION_MCP_ENV=1` so non-ACP AGY TUI panes keep native
-/// `ask_question`.
+/// Inside a Swarm session, block each CLI's built-in question tool when Swarm's unified
+/// `ask_user_question` MCP server is attached (`QUESTION_MCP_ENV=1`). Standalone sessions,
+/// pre-upgrade panes without the MCP server, and non-ACP AGY TUI panes keep their native tools.
 fn native_question_tool(provider: Provider, event: &str, payload: &str) -> Option<Verdict> {
     let in_swarm = std::env::var_os("SWARM_SESSION_ID").is_some_and(|id| !id.is_empty());
-    let agy_has_mcp = std::env::var_os(crate::question::QUESTION_MCP_ENV)
+    let has_question_mcp = std::env::var_os(crate::question::QUESTION_MCP_ENV)
         .is_some_and(|v| v == crate::question::QUESTION_MCP_ENABLED);
-    native_question_tool_in_session(provider, event, payload, in_swarm, agy_has_mcp)
+    native_question_tool_in_session(provider, event, payload, in_swarm, has_question_mcp)
 }
 
 fn native_question_tool_in_session(
@@ -41,9 +40,9 @@ fn native_question_tool_in_session(
     event: &str,
     payload: &str,
     in_swarm: bool,
-    agy_has_mcp: bool,
+    has_question_mcp: bool,
 ) -> Option<Verdict> {
-    if !in_swarm || event != "PreToolUse" {
+    if !in_swarm || !has_question_mcp || event != "PreToolUse" {
         return None;
     }
 
@@ -52,7 +51,7 @@ fn native_question_tool_in_session(
     let tool = call["tool"].as_str()?;
 
     let blocked = match provider {
-        Provider::Agy => agy_has_mcp && tool.eq_ignore_ascii_case("ask_question"),
+        Provider::Agy => tool.eq_ignore_ascii_case("ask_question"),
         Provider::Claude => tool.eq_ignore_ascii_case("AskUserQuestion"),
         Provider::Codex => {
             tool.eq_ignore_ascii_case("request_user_input")
@@ -281,11 +280,18 @@ mod tests {
             );
         }
 
-        // Non-ACP AGY panes do not receive the swarm MCP server, so keep native ask_question.
-        assert_eq!(
-            native_question_tool_in_session(Provider::Agy, "PreToolUse", agy, true, false),
-            None
-        );
+        // Panes launched without the swarm MCP marker (e.g. non-ACP AGY or pre-upgrade panes)
+        // keep their native question tools.
+        for (provider, payload) in [
+            (Provider::Agy, agy),
+            (Provider::Claude, claude),
+            (Provider::Codex, codex),
+        ] {
+            assert_eq!(
+                native_question_tool_in_session(provider, "PreToolUse", payload, true, false),
+                None
+            );
+        }
 
         assert_eq!(
             native_question_tool_in_session(Provider::Agy, "PreToolUse", swarm_mcp, true, true),

@@ -5,7 +5,7 @@ import type { Input } from "../core/app-types";
 import type { Prompt } from "../core/composer";
 import { cn } from "../lib/utils";
 import { CutLine } from "./cut-line";
-import { ChoiceBadge, digitKeyIndex, PromptCardHeader } from "./prompt-card-parts";
+import { AnswerForm, ChoiceBadge, digitKeyIndex, PromptCardHeader } from "./prompt-card-parts";
 import { StructuredPromptCard } from "./structured-prompt-card";
 
 const COMMAND_PREVIEW_LINES = 4;
@@ -166,54 +166,10 @@ export function PromptCard({
   );
 }
 
-function LegacyAnswerForm({
-  prompt,
-  text,
-  busy,
-  onChange,
-  onSubmit,
-}: {
-  prompt: Prompt;
-  text: string;
-  busy: number | null;
-  onChange: (value: string) => void;
-  onSubmit: (e: SyntheticEvent<HTMLFormElement>) => void;
-}) {
-  if (!prompt.input) return null;
-
-  const line = text.replace(/\s+/g, " ").trim();
-
-  return (
-    <form className="flex min-w-0 items-center gap-2" onSubmit={onSubmit}>
-      <input
-        type="text"
-        name="answer"
-        autoComplete="off"
-        spellCheck={false}
-        data-testid="prompt-text"
-        aria-label="Your answer"
-        placeholder={prompt.screen ? "Type text; Send types it and presses Enter" : "Or type your own answer…"}
-        value={text}
-        disabled={busy !== null}
-        onChange={(e) => onChange(e.target.value)}
-        className="min-w-0 flex-1 rounded-md border border-border bg-background px-2.5 py-1.5 text-sm pointer-coarse:text-[16px] outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-60"
-      />
-      <button
-        type="submit"
-        data-testid="prompt-send"
-        disabled={busy !== null || !line}
-        className="flex items-center gap-1.5 rounded-md border border-border bg-background px-2.5 py-1.5 text-sm hover:bg-hover disabled:opacity-60"
-      >
-        Send
-        {busy === -1 && <LoaderCircleIcon className="size-3.5 animate-spin motion-reduce:animate-none" />}
-      </button>
-    </form>
-  );
-}
-
 function handleLegacyKey(e: KeyboardEvent, prompt: Prompt, hasCommand: boolean, pick: (i: number) => void) {
   if (prompt.screen) return;
   const i = digitKeyIndex(e, prompt.choices.length);
+  // Holding a digit must not both reveal a cut command and answer it on the next repeat event.
   if (i >= 0 && (!hasCommand || !e.repeat)) {
     e.preventDefault();
     pick(i);
@@ -245,6 +201,7 @@ function LegacyPromptCard({
   const text = typed.prompt === prompt.id ? typed.text : "";
   const busy = state.answering?.prompt === prompt.id ? state.answering.choice : null;
 
+  // A screen card's question sits at the bottom of the pane capture, so scroll to the end.
   useEffect(() => {
     if (rows.current) rows.current.scrollTop = rows.current.scrollHeight;
   }, [prompt.id]);
@@ -263,21 +220,25 @@ function LegacyPromptCard({
 
   const submit = (e: SyntheticEvent<HTMLFormElement>) => {
     e.preventDefault();
+    // The CLI's input row is one line, so collapse whitespace before sending.
     const line = text.replace(/\s+/g, " ").trim();
     // App state shows the answer result, so the picker does not wait here.
     if (line && busy === null) void app.composing.answer(sessionId, prompt, { text: line });
   };
 
   const answerAfterChoices = !prompt.screen && prompt.choices.length > 0;
-  const answer = (
-    <LegacyAnswerForm
-      prompt={prompt}
-      text={text}
-      busy={busy}
+  const answer = prompt.input ? (
+    <AnswerForm
+      placeholder={prompt.screen ? "Type text; Send types it and presses Enter" : "Or type your own answer…"}
+      value={text}
+      disabled={busy !== null}
+      buttonDisabled={!text.replace(/\s+/g, " ").trim()}
+      spinning={busy === -1}
+      rounded="md"
       onChange={(value) => setTyped({ prompt: prompt.id, text: value })}
       onSubmit={submit}
     />
-  );
+  ) : null;
 
   return (
     <div

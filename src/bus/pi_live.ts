@@ -100,34 +100,25 @@ async function selectPlan(ui: ExtensionUIContext, body: string, tuiMode: boolean
 // multi-question / MCQ / free-text card with always-available typing. Outside Swarm, it falls back
 // to Pi's native dialogs.
 const QUESTION_TOOL_NAME = "__SWARM_TOOL_NAME__";
-const QUESTION_MAX_ITEMS = __SWARM_MAX_QUESTIONS__;
 const QUESTION_DESCRIPTION = __SWARM_TOOL_DESCRIPTION__;
+const QUESTION_INPUT_SCHEMA = __SWARM_INPUT_SCHEMA__;
+const NO_ANSWER_TEXT = "The owner did not answer.";
+
+type QuestionOptionParam = { label: string; description?: string };
+type QuestionItemParam = {
+  question: string;
+  header?: string;
+  options?: QuestionOptionParam[];
+  multi_select?: boolean;
+};
+type QuestionToolParams = { questions: QuestionItemParam[] };
 
 function registerQuestions(pi: ExtensionAPI) {
-  const OptionSchema = Type.Object({
-    label: Type.String({ minLength: 1 }),
-    description: Type.Optional(Type.String()),
-  });
-
-  const QuestionItemSchema = Type.Object({
-    question: Type.String({ minLength: 1 }),
-    header: Type.Optional(Type.String()),
-    options: Type.Optional(Type.Array(OptionSchema)),
-    choices: Type.Optional(Type.Array(OptionSchema)),
-    multi_select: Type.Optional(Type.Boolean()),
-  });
-
   pi.registerTool({
     name: QUESTION_TOOL_NAME,
     label: "Ask the owner",
     description: QUESTION_DESCRIPTION,
-    parameters: Type.Object({
-      questions: Type.Optional(Type.Array(QuestionItemSchema, { minItems: 1, maxItems: QUESTION_MAX_ITEMS })),
-      question: Type.Optional(Type.String({ minLength: 1 })),
-      choices: Type.Optional(Type.Array(OptionSchema)),
-      options: Type.Optional(Type.Array(OptionSchema)),
-      multi_select: Type.Optional(Type.Boolean()),
-    }),
+    parameters: Type.Unsafe<QuestionToolParams>(QUESTION_INPUT_SCHEMA),
     executionMode: "sequential",
     async execute(_id, params, signal, _onUpdate, ctx) {
       const bin = pi.getFlag("swarm-bin");
@@ -140,18 +131,16 @@ function registerQuestions(pi: ExtensionAPI) {
 
       if (!ctx.hasUI) throw new Error("Cannot ask the owner without an interactive UI.");
 
-      const list = Array.isArray(params.questions) && params.questions.length > 0
-        ? params.questions
-        : params.question
-          ? [{ question: params.question, options: params.options ?? params.choices }]
-          : [];
+      const list = Array.isArray(params.questions) ? params.questions : [];
       if (list.length === 0) throw new Error("Give at least one nonempty question.");
 
       const answers: { question: string; answer: string }[] = [];
       for (const item of list) {
+        if (item.multi_select) {
+          throw new Error("multi_select questions require a Swarm session.");
+        }
         const title = dialogText(item.question);
-        const rawOpts = item.options ?? item.choices;
-        const options = rawOpts?.map((o) => dialogText(o.label).replace(/\s+/g, " "));
+        const options = item.options?.map((o) => dialogText(o.label).replace(/\s+/g, " "));
         if (!title || options?.some((o) => !o) || (options && new Set(options).size !== options.length)) {
           throw new Error("Give a nonempty question and distinct, nonempty choices.");
         }
@@ -161,7 +150,7 @@ function registerQuestions(pi: ExtensionAPI) {
           : await ctx.ui.input(title, "", { signal });
         if (answer === undefined) {
           return {
-            content: [{ type: "text", text: "The owner did not answer." }],
+            content: [{ type: "text", text: NO_ANSWER_TEXT }],
             details: { answer: null },
           };
         }
@@ -227,7 +216,7 @@ function parseSwarmAskReply(trimmed: string): SwarmToolResult {
   }
 
   if (!parsed || typeof parsed !== "object") {
-    return { content: [{ type: "text", text: trimmed || "The owner did not answer." }], details: {} };
+    return { content: [{ type: "text", text: trimmed || NO_ANSWER_TEXT }], details: {} };
   }
 
   const record = parsed as Record<string, unknown>;

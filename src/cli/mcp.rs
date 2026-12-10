@@ -28,12 +28,19 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 struct RemoveOnDrop {
     root: PathBuf,
     session: String,
+    agent: String,
     id: String,
 }
 
 impl Drop for RemoveOnDrop {
     fn drop(&mut self) {
         let _ = remove_request(&self.root, &self.session, &self.id);
+        super::hooks::store_host_state(
+            &self.root,
+            &self.session,
+            &self.agent,
+            &AgentState::Working,
+        );
     }
 }
 
@@ -52,13 +59,8 @@ fn env_identity() -> Option<(String, String)> {
     Some((session, agent))
 }
 
-fn parent_pid() -> libc::pid_t {
-    // SAFETY: `getppid()` is always safe and returns the current parent PID (1 once reparented).
-    unsafe { libc::getppid() }
-}
-
-fn parent_exited(initial_ppid: Option<libc::pid_t>) -> bool {
-    initial_ppid.is_some_and(|expected| parent_pid() != expected)
+fn parent_exited(initial_ppid: Option<u32>) -> bool {
+    initial_ppid.is_some_and(|expected| std::os::unix::process::parent_id() != expected)
 }
 
 /// File a question request, mark the agent waiting on a question, and poll until the owner
@@ -69,12 +71,13 @@ fn ask_owner_blocking(
     agent: &str,
     questions: Vec<QuestionItem>,
     cancelled: &AtomicBool,
-    watch_ppid: Option<libc::pid_t>,
+    watch_ppid: Option<u32>,
 ) -> Result<AskOutcome, Box<dyn std::error::Error>> {
     let id = add_request(root, session, agent, std::process::id(), questions)?;
     let _cleanup = RemoveOnDrop {
         root: root.to_path_buf(),
         session: session.to_owned(),
+        agent: agent.to_owned(),
         id: id.clone(),
     };
 
@@ -96,7 +99,6 @@ fn ask_owner_blocking(
         }
     };
 
-    super::hooks::store_host_state(root, session, agent, &AgentState::Working);
     Ok(outcome)
 }
 
@@ -113,7 +115,7 @@ pub(crate) fn ask_cli() -> CliResult {
     let questions = parse_questions_args(&args)?;
 
     let cancelled = AtomicBool::new(false);
-    let ppid = parent_pid();
+    let ppid = std::os::unix::process::parent_id();
     let outcome = ask_owner_blocking(
         &root,
         &session,

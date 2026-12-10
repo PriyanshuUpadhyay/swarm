@@ -31,8 +31,7 @@ export function initBatchState(promptId: string, count: number): QuestionBatchSt
   };
 }
 
-export function isAnswered(draft: QuestionAnswerDraft | undefined): boolean {
-  if (!draft) return false;
+export function isAnswered(draft: QuestionAnswerDraft): boolean {
   return draft.selected.length > 0 || draft.text.trim().length > 0;
 }
 
@@ -102,6 +101,35 @@ export function goToStep(
 ): QuestionBatchState {
   const clamped = Math.max(0, Math.min(total - 1, step));
   return clamped === state.step ? state : { ...state, step: clamped };
+}
+
+export function activeBatchFor(
+  batch: QuestionBatchState,
+  promptId: string,
+  count: number,
+): QuestionBatchState {
+  return batch.promptId === promptId && batch.drafts.length === count
+    ? batch
+    : initBatchState(promptId, count);
+}
+
+/** Decide the next action on form Enter in a multi-question batch: move to the next step,
+ *  submit when all steps are answered, or jump to the first unanswered step. */
+export function advanceOrSubmit(
+  batch: QuestionBatchState,
+  step: number,
+  total: number,
+  onMove: (next: number) => void,
+  onSubmit: () => void,
+): void {
+  if (step < total - 1 && isAnswered(batch.drafts[step])) {
+    onMove(step + 1);
+  } else if (allAnswered(batch.drafts)) {
+    onSubmit();
+  } else {
+    const missing = firstUnanswered(batch.drafts);
+    if (missing >= 0) onMove(missing);
+  }
 }
 
 export function buildBatchPayload(

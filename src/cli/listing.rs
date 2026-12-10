@@ -217,8 +217,7 @@ pub(crate) fn list_agents_from(
     }
     // All reads must finish in time; a due ring below can run past their deadline.
     adapter.check_deadline()?;
-    let mut swarm_questions =
-        swarm::question::active_by_agent(root, session_id).unwrap_or_default();
+    let mut swarm_questions = swarm::question::active_by_agent(root, session_id)?;
 
     let mut chair_row_idle = false;
     let mut agents = Vec::new();
