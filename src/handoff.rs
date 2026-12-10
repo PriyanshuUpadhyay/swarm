@@ -128,8 +128,11 @@ pub(crate) fn list_requests<T: DeserializeOwned>(
             return Err(error);
         }
 
-        let Some(bytes) = optional_file(&entry.path().join(REQUEST_FILE))? else {
-            continue;
+        let bytes = match optional_file(&entry.path().join(REQUEST_FILE)) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => continue,
+            Err(_) if skip_invalid => continue,
+            Err(error) => return Err(error),
         };
 
         let request: T = match serde_json::from_slice(&bytes) {

@@ -103,26 +103,35 @@ pub(crate) fn inbox(
         let log = row.as_ref().and_then(|row| row.log.clone());
         let adapter = swarm::store::adapter_of(connection, session)?;
 
+        let swarm_prompt = swarm::question::active_by_agent(root, session)
+            .ok()
+            .and_then(|mut map| map.remove(agent))
+            .map(|request| swarm::question::to_prompt(&request));
+
         // A failed screen read keeps the card with Open only.
-        let prompt = match (&adapter, row.as_ref().and_then(|row| row.pane.as_deref())) {
-            (Some(adapter), Some(pane)) => swarm::adapter::load(root, adapter)
-                .ok()
-                .and_then(|loaded| {
-                    read_screen(
-                        &loaded,
-                        pane,
-                        waiting.provider.known(),
-                        log.as_deref(),
-                        Some(&AgentState::waiting(None)),
-                    )
-                })
-                .and_then(|(_, prompt, _)| prompt),
-            _ => None,
-        };
+        let prompt = swarm_prompt.or_else(|| {
+            match (&adapter, row.as_ref().and_then(|row| row.pane.as_deref())) {
+                (Some(adapter), Some(pane)) => swarm::adapter::load(root, adapter)
+                    .ok()
+                    .and_then(|loaded| {
+                        read_screen(
+                            &loaded,
+                            pane,
+                            waiting.provider.known(),
+                            log.as_deref(),
+                            Some(&AgentState::waiting(None)),
+                        )
+                    })
+                    .and_then(|(_, prompt, _)| prompt),
+                _ => None,
+            }
+        });
 
         let prompt = match prompt {
             Some(mut prompt) => {
-                if waiting.provider.known() == Some(Provider::Claude) {
+                if waiting.provider.known() == Some(Provider::Claude)
+                    && !prompt.id.starts_with(swarm::question::PROMPT_ID_PREFIX)
+                {
                     tag_permission_prompt(root, session, agent, &mut prompt)?;
                 }
                 let mut card = serde_json::json!({

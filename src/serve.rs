@@ -152,33 +152,35 @@ struct Server {
         Mutex<HashMap<swarm::providers::Provider, (tokio::time::Instant, Option<ApiError>)>>,
     commands: Mutex<HashMap<(String, String), Arc<CommandsSlot>>>,
     /// Wakes the 1 s agent-listing coordinator immediately after an owner action (e.g. Answer).
-    coordinator_wake: (Mutex<bool>, Condvar),
+    coordinator_wake: Arc<(Mutex<bool>, Condvar)>,
 }
 
 impl Server {
     pub(crate) fn wake_coordinator(&self) {
-        let (lock, cvar) = &self.coordinator_wake;
-        if let Ok(mut pending) = lock.lock() {
-            *pending = true;
-            cvar.notify_all();
-        }
+        let (lock, cvar) = &*self.coordinator_wake;
+        let mut pending = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *pending = true;
+        cvar.notify_all();
     }
 
-    pub(crate) fn wait_for_wake(&self, timeout: Duration) {
-        if timeout.is_zero() {
-            return;
-        }
-        let (lock, cvar) = &self.coordinator_wake;
-        if let Ok(mut woken) = lock.lock() {
-            if !*woken {
-                let (guard, _) = cvar
-                    .wait_timeout(woken, timeout)
-                    .unwrap_or_else(|e| e.into_inner());
-                woken = guard;
-            }
-            *woken = false;
-        }
+    pub(crate) fn wake_signal(&self) -> Arc<(Mutex<bool>, Condvar)> {
+        Arc::clone(&self.coordinator_wake)
     }
+}
+
+pub(crate) fn wait_for_wake(signal: &(Mutex<bool>, Condvar), timeout: Duration) {
+    if timeout.is_zero() {
+        return;
+    }
+    let (lock, cvar) = signal;
+    let mut woken = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if !*woken {
+        let (guard, _) = cvar
+            .wait_timeout(woken, timeout)
+            .unwrap_or_else(|e| e.into_inner());
+        woken = guard;
+    }
+    *woken = false;
 }
 
 /// One agent's `/` menu list: the last answer and when it goes stale, and the lock its one

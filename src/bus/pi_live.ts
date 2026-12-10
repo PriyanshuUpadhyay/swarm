@@ -131,11 +131,7 @@ function registerQuestions(pi: ExtensionAPI) {
 
       if (!ctx.hasUI) throw new Error("Cannot ask the owner without an interactive UI.");
 
-      const list = Array.isArray(params.questions) ? params.questions : [];
-      if (list.length === 0) throw new Error("Give at least one nonempty question.");
-
-      const answers: { question: string; answer: string }[] = [];
-      for (const item of list) {
+      const validated = params.questions.map((item) => {
         if (item.multi_select) {
           throw new Error("multi_select questions require a Swarm session.");
         }
@@ -144,7 +140,11 @@ function registerQuestions(pi: ExtensionAPI) {
         if (!title || options?.some((o) => !o) || (options && new Set(options).size !== options.length)) {
           throw new Error("Give a nonempty question and distinct, nonempty choices.");
         }
+        return { title, options };
+      });
 
+      const answers: { question: string; answer: string }[] = [];
+      for (const { title, options } of validated) {
         const answer = options && options.length > 0
           ? await ctx.ui.select(`${title}\n`, options, { signal })
           : await ctx.ui.input(title, "", { signal });
@@ -208,25 +208,13 @@ function cancelledResult(): SwarmToolResult {
 }
 
 function parseSwarmAskReply(trimmed: string): SwarmToolResult {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(trimmed);
-  } catch {
-    parsed = null;
-  }
+  const payload = JSON.parse(trimmed) as {
+    cancelled?: boolean;
+    answers?: { question: string; answer: string }[];
+  };
+  if (payload.cancelled === true) return cancelledResult();
 
-  if (!parsed || typeof parsed !== "object") {
-    return { content: [{ type: "text", text: trimmed || NO_ANSWER_TEXT }], details: {} };
-  }
-
-  const record = parsed as Record<string, unknown>;
-  if (record.cancelled === true) return cancelledResult();
-
-  const rawAnswers = Array.isArray(record.answers) ? record.answers : [];
-  const answers = rawAnswers.filter(
-    (a): a is { question?: string; answer: string } =>
-      Boolean(a) && typeof a === "object" && typeof (a as Record<string, unknown>).answer === "string",
-  );
+  const answers = payload.answers ?? [];
   const single = answers.length === 1 ? answers[0].answer : null;
 
   return {

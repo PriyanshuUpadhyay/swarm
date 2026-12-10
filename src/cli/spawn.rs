@@ -308,7 +308,7 @@ pub(crate) fn spawn_agent(
         let command = options.command;
         let has_question_mcp = matches!(provider, Provider::Claude | Provider::Codex);
 
-        let child = if account.is_some() || provider.has_accounts() || has_question_mcp {
+        let child = if account.is_some() || provider.has_accounts() {
             // `env` finds the CLI on PATH, so a pane function with the CLI's name never runs. It
             // is one command with no shell syntax, so a fish pane runs it too, and the pane's own
             // variables stay as they were.

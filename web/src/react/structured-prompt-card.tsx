@@ -141,7 +141,7 @@ function QuestionOptions({
   return (
     <div
       className="grid gap-1"
-      role={multiSelect ? "group" : "radiogroup"}
+      role="group"
       aria-labelledby={questionId}
       onKeyDown={handleGroupKey}
     >
@@ -152,8 +152,9 @@ function QuestionOptions({
             key={opt.label}
             ref={(el) => { optRefs.current[i] = el; }}
             type="button"
-            role={multiSelect ? "checkbox" : "radio"}
-            aria-checked={checked}
+            role={multiSelect ? "checkbox" : undefined}
+            aria-checked={multiSelect ? checked : undefined}
+            aria-pressed={multiSelect ? undefined : checked}
             data-testid="prompt-choice"
             title={opt.description ? `${opt.label}\n${opt.description}` : opt.label}
             disabled={disabled}
@@ -396,8 +397,9 @@ export function StructuredPromptCard({ app, sessionId, who, prompt, questions, s
       submitBatch([{ selected: [label], text: draft.text }]);
       return;
     }
-    stepMovedRef.current = !multiSelect && multiQuestion && step < questions.length - 1;
-    setBatch((prev) => selectOption(activeBatchFor(prev, prompt.id, questions.length), questions, label));
+    const next = selectOption(active, questions, label);
+    stepMovedRef.current = next.step !== active.step;
+    setBatch(next);
   };
 
   const onFormSubmit = (e: SyntheticEvent<HTMLFormElement>) => {

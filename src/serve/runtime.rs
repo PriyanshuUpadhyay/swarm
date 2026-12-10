@@ -66,7 +66,7 @@ pub(super) fn start(
         worktree_locks: Mutex::new(HashMap::new()),
         usage_refresh: Mutex::new(HashMap::new()),
         commands: Mutex::new(HashMap::new()),
-        coordinator_wake: (Mutex::new(false), Condvar::new()),
+        coordinator_wake: Arc::new((Mutex::new(false), Condvar::new())),
     });
 
     let url = format!("http://127.0.0.1:{port}/#token={}", app.token);

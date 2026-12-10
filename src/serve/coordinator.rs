@@ -78,9 +78,10 @@ pub(super) fn start_coordinator(app: &App, action_queue: mpsc::Receiver<ActionJo
             }
             // Notices stay unposted: `take_notices` marks rows posted, and only the native shell
             // that shows them may take them.
-            let wait = Duration::from_secs(1).saturating_sub(started.elapsed());
-            app.wait_for_wake(wait);
+            let wake = app.wake_signal();
             drop(app);
+            let wait = Duration::from_secs(1).saturating_sub(started.elapsed());
+            super::wait_for_wake(&wake, wait);
         }
     });
     let weak = Arc::downgrade(app);

@@ -197,7 +197,7 @@ pub(super) fn spawn_with_retry_delay(
         .envs(&config.env)
         .env("SWARM_PTY_PANE", pane);
 
-    if config.swarm_bin.is_some() {
+    if config.swarm_bin.is_some() && !config.agent.trim().is_empty() {
         command.env(
             swarm::question::QUESTION_MCP_ENV,
             swarm::question::QUESTION_MCP_ENABLED,
@@ -359,6 +359,7 @@ impl AcpChild {
                 &self.store_ctx.agent,
             );
         }
+
         let (cancel_reply, cancelled_pending_retry) = {
             let mut guard = lock(&self.state);
             guard.retry_generation = guard.retry_generation.wrapping_add(1);

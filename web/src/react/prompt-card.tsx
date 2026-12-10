@@ -218,10 +218,11 @@ function LegacyPromptCard({
     else void app.composing.answer(sessionId, prompt, i);
   };
 
+  // The CLI's input row is one line, so collapse whitespace before sending or enabling Send.
+  const line = text.replace(/\s+/g, " ").trim();
+
   const submit = (e: SyntheticEvent<HTMLFormElement>) => {
     e.preventDefault();
-    // The CLI's input row is one line, so collapse whitespace before sending.
-    const line = text.replace(/\s+/g, " ").trim();
     // App state shows the answer result, so the picker does not wait here.
     if (line && busy === null) void app.composing.answer(sessionId, prompt, { text: line });
   };
@@ -232,7 +233,7 @@ function LegacyPromptCard({
       placeholder={prompt.screen ? "Type text; Send types it and presses Enter" : "Or type your own answer…"}
       value={text}
       disabled={busy !== null}
-      buttonDisabled={!text.replace(/\s+/g, " ").trim()}
+      buttonDisabled={!line}
       spinning={busy === -1}
       rounded="md"
       onChange={(value) => setTyped({ prompt: prompt.id, text: value })}
