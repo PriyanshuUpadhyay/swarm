@@ -212,10 +212,39 @@ fn a_model_name_becomes_a_safe_branch_and_none_falls_back_to_the_words() {
         chat::named_branch(Some(" Fix Login Timeout!\n".into()), prompt).as_deref(),
         Some("swarm/fix-login-timeout")
     );
+    // Overlong names cut at a word boundary instead of mid-word, while a single overlong token
+    // still caps cleanly at 38 characters.
+    assert_eq!(
+        chat::named_branch(
+            Some("add-space-between-annotation-and-content".into()),
+            prompt
+        )
+        .as_deref(),
+        Some("swarm/add-space-between-annotation-and")
+    );
+    assert_eq!(
+        chat::named_branch(Some("a".repeat(45)), prompt).as_deref(),
+        Some(format!("swarm/{}", "a".repeat(38)).as_str())
+    );
     // No helper, a model that is off, or a passed deadline give the word rules (ADR 0158).
     assert_eq!(
         chat::named_branch(None, prompt).as_deref(),
         Some("swarm/fix-flaky-smoke-test")
+    );
+    // Noisy prompt parts (leading slash commands, upload paths, URLs, fenced code) are stripped
+    // before naming, while a prompt made only of those still yields a name.
+    let noisy = "/plan /Users/me/.swarm/uploads/shot.png https://example.com/pr/9 Fix sidebar scroll\n```rust\nfn main() {}\n```";
+    assert_eq!(
+        chat::named_branch(None, noisy).as_deref(),
+        Some("swarm/fix-sidebar-scroll")
+    );
+    assert_eq!(
+        chat::named_branch(None, "/review").as_deref(),
+        Some("swarm/review")
+    );
+    assert_eq!(
+        chat::named_branch(None, "```\npanic in worker\n```").as_deref(),
+        Some("swarm/panic-worker")
     );
 }
 

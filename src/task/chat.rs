@@ -2,7 +2,7 @@
 //! prompt gives, and its removal when the chat never used it.
 
 use super::*;
-use crate::process::Limit;
+use crate::process::{Limit, Outcome};
 
 /// A chat worktree's placeholder name is this and `CHAT_ID_LEN` hex digits.
 const CHAT_NAME: &str = "chat-";
@@ -35,14 +35,69 @@ pub fn unnamed_chat(branch: &str) -> bool {
 /// The branch name a first prompt gives: the on-device model's name for it (ADR 0158), else
 /// the word rules of `chat_branch`. The model can take up to `MODEL_DEADLINE`.
 fn prompt_branch(prompt: &str) -> Option<String> {
+    let cleaned = clean_prompt(prompt);
     // The model invents a task for a prompt as short as "fix it"; its own words name it better.
-    let words = prompt
+    let words = cleaned
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|w| !w.is_empty());
     let name = (words.count() > MODEL_MIN_WORDS)
-        .then(|| model_name(prompt))
+        .then(|| model_name(&cleaned))
         .flatten();
-    named_branch(name, prompt)
+    named_branch(name, &cleaned)
+}
+
+/// Strips prompt noise (fenced code blocks, Swarm upload paths, bare URLs, and a leading slash
+/// command) before naming. Falls back to the raw prompt if cleaning leaves no ASCII word.
+fn clean_prompt(prompt: &str) -> String {
+    let mut in_fence = false;
+    let mut lines = Vec::new();
+    for line in prompt.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        let words: Vec<_> = line
+            .split_whitespace()
+            .filter(|token| !is_noise_token(token))
+            .collect();
+        if !words.is_empty() {
+            lines.push(words.join(" "));
+        }
+    }
+    let joined = lines.join("\n");
+    let stripped = strip_leading_command(&joined);
+    if stripped.chars().any(|c| c.is_ascii_alphanumeric()) {
+        stripped.to_owned()
+    } else {
+        prompt.trim().to_owned()
+    }
+}
+
+/// True for a pasted upload path or bare HTTP(S) URL that adds noise to branch naming.
+fn is_noise_token(token: &str) -> bool {
+    let bare =
+        token.trim_matches(|c: char| matches!(c, '<' | '>' | '(' | ')' | '"' | '\'' | ',' | '.'));
+    (bare.starts_with('/') && bare.contains("/uploads/"))
+        || bare.starts_with("http://")
+        || bare.starts_with("https://")
+}
+
+/// Removes a leading single-segment slash command (`/plan`, `/swarm:review`) when task text follows.
+fn strip_leading_command(text: &str) -> &str {
+    let Some(first) = text.split_whitespace().next() else {
+        return text;
+    };
+    if first.starts_with('/') && first.len() > 1 && !first[1..].contains('/') {
+        let rest = text[first.len()..].trim_start();
+        if !rest.is_empty() {
+            return rest;
+        }
+    }
+    text
 }
 
 /// A prompt of this many ASCII words or fewer is named by the word rules alone.
@@ -69,16 +124,44 @@ fn model_name(prompt: &str) -> Option<String> {
     // The model reads about 4,096 tokens, instructions and reply included, so a long prompt
     // sends only its start; this also keeps the argument far under the system's limit.
     command.arg(prompt.chars().take(MODEL_PROMPT_CHARS).collect::<String>());
-    crate::process::run(&mut command, Limit::quiet(MODEL_DEADLINE))
-        .ok()?
-        .success_text()
+    let limit = Limit::until(std::time::Instant::now() + MODEL_DEADLINE);
+    match crate::process::run(&mut command, limit) {
+        Ok(Outcome::Exited(output, _)) if output.status.success() => {
+            Some(String::from_utf8_lossy(&output.stdout).into_owned())
+        }
+        Ok(Outcome::Exited(output, _)) => {
+            let reason = String::from_utf8_lossy(&output.stderr);
+            let reason = reason.trim();
+            if reason.is_empty() {
+                eprintln!(
+                    "swarm: SwarmName exited with {}; fell back to word rules",
+                    output.status
+                );
+            } else {
+                eprintln!("swarm: SwarmName failed ({reason}); fell back to word rules");
+            }
+            None
+        }
+        Ok(Outcome::TimedOut) => {
+            eprintln!(
+                "swarm: SwarmName timed out after {}s; fell back to word rules",
+                MODEL_DEADLINE.as_secs()
+            );
+            None
+        }
+        Err(err) => {
+            eprintln!("swarm: SwarmName failed to start ({err}); fell back to word rules");
+            None
+        }
+    }
 }
 
 /// The branch name a first prompt gives: its first five ASCII words that are not filler,
 /// lowercase and joined by `-`, at most 38 characters, under `swarm/`. A prompt of filler only
 /// keeps its words. None when the prompt has no ASCII word.
 fn chat_branch(prompt: &str) -> Option<String> {
-    let all: Vec<_> = prompt
+    let cleaned = clean_prompt(prompt);
+    let all: Vec<_> = cleaned
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|word| !word.is_empty())
         .collect();
@@ -96,15 +179,21 @@ fn chat_branch(prompt: &str) -> Option<String> {
     Some(capped_branch(&words.join(" ")))
 }
 
-/// The `swarm/` branch of `text`'s workspace slug, two characters shorter than the slug keeps.
+/// The `swarm/` branch of `text`'s workspace slug, two characters shorter than the slug keeps,
+/// cut at a hyphen word boundary when one fits.
 fn capped_branch(text: &str) -> String {
     // The workspace slug lowercases and joins with `-`; two characters fewer than it keeps leave
     // room for the `-2` to `-9` of a taken name, which the new worktree's name passes through it.
-    let slug: String = crate::view::lifecycle::slug(text)
-        .chars()
-        .take(crate::view::lifecycle::SLUG_MAX_CHARS - 2)
-        .collect();
-    branch_name(slug.trim_end_matches('-'))
+    let cap = crate::view::lifecycle::SLUG_MAX_CHARS - 2;
+    let slug = crate::view::lifecycle::slug(text);
+    let kept = if slug.len() <= cap || slug.as_bytes().get(cap) == Some(&b'-') {
+        &slug[..slug.len().min(cap)]
+    } else if let Some(cut) = slug[..cap].rfind('-').filter(|&i| i > 0) {
+        &slug[..cut]
+    } else {
+        &slug[..cap]
+    };
+    branch_name(kept.trim_end_matches('-'))
 }
 
 /// The record of a chat's own worktree at `path`, which the app made when the chat opened, so
