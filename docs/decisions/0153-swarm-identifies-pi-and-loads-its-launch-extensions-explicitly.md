@@ -58,7 +58,6 @@ background notice carry versioned details. Each child saves a native Pi session 
 slot under the parent's log; Swarm reads it as a child chat. Active children keep a live idle
 pane working without changing the underlying OSC state or hiding a blocked pane.
 
-Swarm supports Pi 1.5.x. Swarm uses explicit extension and system-prompt flags, OSC 7501
-pane state, and the extension API for live messages and pre-tool checks. These were checked
-together on Pi 1.5.2. Doctor and launch share the Pi version probe. An unknown or unsupported
-version is a warning, not a refusal; no version is currently listed as known to break.
+Swarm uses Pi's explicit extension and system-prompt flags, OSC 7501 pane state, and the extension
+API for live messages and pre-tool checks. These were first checked together on Pi 1.5.2. Swarm
+does not probe or warn on the Pi CLI version in doctor or launch, matching Claude, Codex, and AGY.

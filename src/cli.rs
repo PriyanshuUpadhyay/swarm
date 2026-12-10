@@ -82,7 +82,6 @@ mod read_screen;
 pub(crate) use read_screen::*;
 
 mod pi_packages;
-mod pi_version;
 
 mod pty;
 pub(crate) use pty::*;

@@ -318,8 +318,8 @@ fn doctor_and_launch_report_stale_copies_without_running_a_cli() {
     }
     assert_eq!(
         f.calls(),
-        "pi --version\n",
-        "doctor may probe the Pi version, but stale-copy detection must not run a CLI"
+        "",
+        "doctor and stale-copy detection must not run a CLI"
     );
     let marketplace = claude.join("known_marketplaces.json");
     std::fs::write(
