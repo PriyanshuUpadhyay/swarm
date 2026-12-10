@@ -6,10 +6,7 @@ use std::process::Command;
 /// not run it (ADR 0173).
 #[test]
 fn an_agent_shell_cannot_force_a_drop() {
-    let home = common::Home::new("task-drop");
-    let root = home.join(".swarm");
-    std::fs::create_dir_all(&root).unwrap();
-    std::fs::write(root.join("swarm-home"), "swarm\n").unwrap();
+    let home = common::Home::marked("task-drop");
 
     let output = Command::new(env!("CARGO_BIN_EXE_swarm"))
         .current_dir(&*home)
@@ -49,10 +46,8 @@ fn an_agent_shell_routes_task_drop_through_the_server_queue() {
         ],
     );
 
-    let home = dir.join("home");
+    let home = common::Home::marked("task-drop-queue-home");
     let root = home.join(".swarm");
-    std::fs::create_dir_all(&root).unwrap();
-    std::fs::write(root.join("swarm-home"), "swarm\n").unwrap();
     let (task, _) = swarm::task::record_chat(&root, &worktree, Some("sess-1".into())).unwrap();
 
     // Pre-populate an in-flight `.taking` marker and completed `.result.json` so the CLI takes
@@ -79,7 +74,7 @@ fn an_agent_shell_routes_task_drop_through_the_server_queue() {
 
     let output = Command::new(env!("CARGO_BIN_EXE_swarm"))
         .current_dir(&worktree)
-        .env("SWARM_HOME", &home)
+        .env("SWARM_HOME", &*home)
         .env("SWARM_AGENT_ID", "orchestrator")
         .env("SWARM_SESSION_ID", "sess-1")
         .args(["task", "drop", branch])

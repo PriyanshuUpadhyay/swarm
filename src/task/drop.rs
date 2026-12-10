@@ -100,7 +100,11 @@ fn broken_hub_worktree(hub: &Hub, path: &Path) -> Option<PathBuf> {
     }
 
     let real = std::fs::canonicalize(path).ok()?;
-    if real == hub.main {
+    if real.starts_with(&hub.main)
+        || hub.main.starts_with(&real)
+        || real.starts_with(&hub.common)
+        || hub.common.starts_with(&real)
+    {
         return None;
     }
 
@@ -228,7 +232,7 @@ pub(super) fn execute_drop(
         run(wt, &hub.main, &args, caller.scrub())?;
     }
 
-    if broken.is_some() || (!path.is_dir() && caller.force()) {
+    if broken.is_some() {
         let branch_ref = format!("refs/heads/{}", task.branch);
         if ref_exists(&hub.common, &branch_ref) {
             run(

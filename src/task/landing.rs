@@ -46,6 +46,25 @@ fn result_path(request: &Path) -> PathBuf {
     request.with_extension(RESULT_EXT)
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct RequesterMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    requester_session: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+struct DropAnswer {
+    ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dropped: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+    #[serde(flatten)]
+    requester: RequesterMeta,
+}
+
 /// Queue file paths `(request, taking, result)` for one task in `<swarm home>/drops/`.
 pub fn drop_paths(root: &Path, repo: &str, branch: &str) -> (PathBuf, PathBuf, PathBuf) {
     let (request, taking) = queue_paths(root, DROPS_DIR, &key(repo, branch));
@@ -53,13 +72,11 @@ pub fn drop_paths(root: &Path, repo: &str, branch: &str) -> (PathBuf, PathBuf, P
     (request, taking, result)
 }
 
+/// Reads `requester_session` from a `.taking` or `.result.json` file.
+/// Outer `None` means the file could not be read or parsed; `Some(None)` means no session was set.
 fn read_requester_session(path: &Path) -> Option<Option<String>> {
-    let value: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
-    let session = value["requester_session"]
-        .as_str()
-        .filter(|id| !id.is_empty())
-        .map(str::to_owned);
+    let meta: RequesterMeta = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    let session = meta.requester_session.filter(|id| !id.is_empty());
     Some(session)
 }
 
@@ -380,26 +397,37 @@ pub fn serve_landings(root: &Path, wt: &Path) {
 }
 
 fn serve_drop(root: &Path, wt: &Path, request: &Path) -> serde_json::Value {
-    let text = match std::fs::read_to_string(request) {
-        Ok(text) => text,
-        Err(error) => return serde_json::json!({"ok": false, "error": error.to_string()}),
-    };
-    let asked: DropRequest = match serde_json::from_str(&text) {
-        Ok(asked) => asked,
-        Err(error) => return serde_json::json!({"ok": false, "error": error.to_string()}),
+    let parsed: Result<DropRequest, String> = std::fs::read_to_string(request)
+        .map_err(|error| error.to_string())
+        .and_then(|text| serde_json::from_str(&text).map_err(|error| error.to_string()));
+
+    let (requester_session, outcome) = match parsed {
+        Ok(asked) => {
+            let session = asked.requester_session.clone();
+            (session, execute_drop_request(root, wt, asked))
+        }
+        Err(error) => (None, Err(error)),
     };
 
-    let requester_session = asked.requester_session.clone();
-    let outcome = execute_drop_request(root, wt, asked);
-    let mut answer = match outcome {
-        Ok(task) => serde_json::json!({"ok": true, "dropped": task.branch, "path": task.path}),
-        Err(error) => serde_json::json!({"ok": false, "error": error}),
+    let answer = match outcome {
+        Ok(task) => DropAnswer {
+            ok: true,
+            dropped: Some(task.branch),
+            path: Some(task.path),
+            error: None,
+            requester: RequesterMeta { requester_session },
+        },
+        Err(error) => DropAnswer {
+            ok: false,
+            dropped: None,
+            path: None,
+            error: Some(error),
+            requester: RequesterMeta { requester_session },
+        },
     };
-    if let Some(session) = requester_session {
-        answer["requester_session"] = serde_json::json!(session);
-    }
 
-    answer
+    serde_json::to_value(answer)
+        .unwrap_or_else(|error| serde_json::json!({"ok": false, "error": error.to_string()}))
 }
 
 fn execute_drop_request(root: &Path, wt: &Path, asked: DropRequest) -> Result<Task, String> {

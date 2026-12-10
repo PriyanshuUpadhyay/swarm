@@ -199,6 +199,46 @@ fn owner_force_drop_removes_broken_worktree_pointer_and_non_force_refuses() {
     assert!(link_err.contains("does not match its folder"), "{link_err}");
     let _ = std::fs::remove_file(&link);
 
+    // Folders that hold `main`/`.bare` or sit inside `main` are rejected even with a crafted `.git`
+    // pointer, so `--force` can never delete `wt/`, `main/`, or `.bare/`.
+    let wt_parent = dir.join("wt");
+    let wt_git = wt_parent.join(".git");
+    std::fs::write(
+        &wt_git,
+        format!("gitdir: {}/.bare/worktrees/crafted\n", dir.display()),
+    )
+    .unwrap();
+    let mut ancestor_task = task.clone();
+    ancestor_task.path = wt_parent.to_string_lossy().into_owned();
+    let ancestor_err = validate_drop(
+        &found_hub,
+        &ancestor_task,
+        DropCaller::Owner { force: true },
+    )
+    .unwrap_err();
+    assert!(
+        ancestor_err.contains("does not match its folder"),
+        "{ancestor_err}"
+    );
+    let _ = std::fs::remove_file(&wt_git);
+
+    let inside_main = dir.join("wt/main/sub");
+    std::fs::create_dir_all(&inside_main).unwrap();
+    std::fs::write(
+        inside_main.join(".git"),
+        format!("gitdir: {}/.bare/worktrees/crafted\n", dir.display()),
+    )
+    .unwrap();
+    let mut inside_task = task.clone();
+    inside_task.path = inside_main.to_string_lossy().into_owned();
+    let inside_err =
+        validate_drop(&found_hub, &inside_task, DropCaller::Owner { force: true }).unwrap_err();
+    assert!(
+        inside_err.contains("does not match its folder"),
+        "{inside_err}"
+    );
+    let _ = std::fs::remove_dir_all(&inside_main);
+
     // Non-forced drop (owner or agent) refuses and points at `--force`.
     let refused = drop(&root, wt, &dir.join("wt/main"), Some("broken"), false).unwrap_err();
     assert!(refused.contains("--force"), "{refused}");

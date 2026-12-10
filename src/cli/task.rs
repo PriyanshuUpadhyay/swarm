@@ -35,12 +35,14 @@ impl TaskOp {
             (_, WaitState::Busy) => {
                 "the swarm server is busy with another task; wait a moment, then run"
             }
+
             (Self::Land, WaitState::Unclaimed) => {
                 "no swarm server took the request; open the Swarm app, then run"
             }
             (Self::Drop, WaitState::Unclaimed) => {
                 "no swarm server took the request; open or restart the Swarm app, then run"
             }
+
             (Self::Land, WaitState::InProgress) => {
                 "swarm is still landing it; to keep waiting, run"
             }
@@ -53,7 +55,10 @@ impl TaskOp {
     fn retry_suffix(self, state: WaitState) -> &'static str {
         match (self, state) {
             (Self::Drop, WaitState::InProgress) => "from another folder of the hub",
-            _ => "again",
+            (Self::Drop, WaitState::Busy | WaitState::Unclaimed)
+            | (Self::Land, WaitState::Busy | WaitState::Unclaimed | WaitState::InProgress) => {
+                "again"
+            }
         }
     }
 }

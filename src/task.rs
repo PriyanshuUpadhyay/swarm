@@ -83,16 +83,9 @@ fn canonical_common(dir: &Path) -> Option<PathBuf> {
 
 fn bare_common(bare: &Path) -> Option<PathBuf> {
     let git_dir = bare.to_str()?;
-    let common = git(
-        bare,
-        &[
-            "--git-dir",
-            git_dir,
-            "rev-parse",
-            "--path-format=absolute",
-            "--git-common-dir",
-        ],
-    )?;
+    let mut args = vec!["--git-dir", git_dir];
+    args.extend_from_slice(&GIT_COMMON_DIR);
+    let common = git(bare, &args)?;
     std::fs::canonicalize(common).ok()
 }
 
