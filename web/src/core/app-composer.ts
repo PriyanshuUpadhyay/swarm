@@ -323,11 +323,16 @@ export class AppComposer {
     if (text) this.prependDraft(sessionId, text);
   }
 
-  /** Picks choice `choice` (zero-based); swarm refuses it when the question changed. */
+  /** Picks choice `choice` (zero-based), sends typed text, or submits a structured answer batch. */
   async answer(sessionId: string, prompt: Prompt, answer: Answer) {
     if (this.input(sessionId).answering?.prompt === prompt.id) return;
-    const choice = typeof answer === "number" ? answer : -1;
-    const body = typeof answer === "number" ? { choice } : { text: answer.text };
+    const choice = typeof answer === "number" ? answer : "answers" in answer ? -2 : -1;
+    const body =
+      typeof answer === "number"
+        ? { choice }
+        : "answers" in answer
+          ? { answers: answer.answers }
+          : { text: answer.text };
     const ok = await this.act(
       sessionId,
       { answering: { prompt: prompt.id, choice } },

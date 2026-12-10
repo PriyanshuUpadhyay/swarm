@@ -9,9 +9,11 @@
     clippy::cognitive_complexity
 )]
 
+pub(super) use super::acp_permission::{PendingPermission, parse_permission};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 use swarm::agent_state::WaitKind;
+use swarm::question::{QuestionBatchAnswer, QuestionItem, QuestionOption};
 use swarm::screen::Prompt;
 
 #[derive(Debug, Clone)]
@@ -36,13 +38,6 @@ struct ElicitationQuestion {
     question: String,
     options: Vec<(String, String)>,
     multi_select: bool,
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct PendingPermission {
-    rpc_id: Value,
-    question: String,
-    options: Vec<(String, String)>,
 }
 
 impl PendingDialog {
@@ -78,6 +73,22 @@ impl PendingDialog {
         }
     }
 
+    pub(super) fn apply_batch_answer(
+        &mut self,
+        prompt_id: &str,
+        batch: &QuestionBatchAnswer,
+    ) -> Result<Option<Value>, String> {
+        if self.to_prompt().id != prompt_id {
+            return Err("swarm: the question changed; read it again".into());
+        }
+        match self {
+            Self::Permission(_) => {
+                Err("swarm: permission prompt does not take batch answers".into())
+            }
+            Self::Elicitation(elicit) => elicit.apply_batch_answer(batch).map(Some),
+        }
+    }
+
     pub(super) fn cancel_response(&self) -> Value {
         match self {
             Self::Elicitation(elicit) => json!({
@@ -85,11 +96,7 @@ impl PendingDialog {
                 "id": elicit.rpc_id,
                 "result": { "action": "cancel" },
             }),
-            Self::Permission(perm) => json!({
-                "jsonrpc": "2.0",
-                "id": perm.rpc_id,
-                "result": { "outcome": { "outcome": "cancelled" } },
-            }),
+            Self::Permission(perm) => perm.cancel_response(),
         }
     }
 }
@@ -187,67 +194,6 @@ fn schema_options(schema: &Value) -> Vec<(String, String)> {
     Vec::new()
 }
 
-pub(super) fn parse_permission(rpc_id: Value, params: &Value) -> Option<PendingDialog> {
-    let options: Vec<(String, String)> = params["options"]
-        .as_array()?
-        .iter()
-        .filter_map(|opt| {
-            let id = opt.get("optionId")?.as_str()?.to_owned();
-            let name = opt
-                .get("name")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&id)
-                .to_owned();
-            Some((id, name))
-        })
-        .collect();
-    if options.is_empty() {
-        return None;
-    }
-    let question = format_permission_question(&params["toolCall"]);
-    Some(PendingDialog::Permission(PendingPermission {
-        rpc_id,
-        question,
-        options,
-    }))
-}
-
-fn format_permission_question(tool_call: &Value) -> String {
-    let name = tool_call["name"].as_str().unwrap_or("");
-    let args = tool_call
-        .get("rawInput")
-        .filter(|v| v.is_object())
-        .unwrap_or(&tool_call["args"]);
-    if name == "run_command"
-        && let Some(cmd) = args["CommandLine"]
-            .as_str()
-            .filter(|s| !s.trim().is_empty())
-    {
-        // Matches `permissionCommand` in `web/src/react/prompt-card.tsx` for a framed command box.
-        let mut out = String::from("Bash command");
-        for line in cmd.lines() {
-            out.push_str("\n│ ");
-            out.push_str(line);
-        }
-        return out;
-    }
-    let title = tool_call["title"]
-        .as_str()
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| (!name.is_empty()).then_some(name))
-        .unwrap_or("Approve tool call");
-    if let Some(path) = args
-        .get("Path")
-        .or_else(|| args.get("TargetFile"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-    {
-        return format!("Approve {title}?\n{path}");
-    }
-    format!("Approve {title}?")
-}
-
 impl PendingElicitation {
     fn to_prompt(&self) -> Prompt {
         let current = &self.questions[self.index];
@@ -277,6 +223,23 @@ impl PendingElicitation {
         if current.multi_select {
             choices.push("Submit".into());
         }
+        let questions = self
+            .questions
+            .iter()
+            .map(|q| QuestionItem {
+                question: q.question.clone(),
+                header: String::new(),
+                options: q
+                    .options
+                    .iter()
+                    .map(|(_, label)| QuestionOption {
+                        label: label.clone(),
+                        description: String::new(),
+                    })
+                    .collect(),
+                multi_select: q.multi_select,
+            })
+            .collect();
         let id = dialog_id(&self.rpc_id, self.index, &question, &choices);
         Prompt {
             question,
@@ -290,6 +253,7 @@ impl PendingElicitation {
             input: current.other_key.is_some() || current.options.is_empty(),
             screen: false,
             multi_select: current.multi_select,
+            questions,
         }
     }
 
@@ -353,50 +317,74 @@ impl PendingElicitation {
         }
         Ok(None)
     }
-}
 
-impl PendingPermission {
-    fn to_prompt(&self) -> Prompt {
-        let choices: Vec<String> = self.options.iter().map(|(_, name)| name.clone()).collect();
-        let id = dialog_id(&self.rpc_id, 0, &self.question, &choices);
-        Prompt {
-            question: self.question.clone(),
-            choices,
-            details: Vec::new(),
-            numbered: true,
-            cursor: 0,
-            id,
-            cut: false,
-            reply: None,
-            input: false,
-            screen: false,
-            multi_select: false,
+    fn apply_batch_answer(&mut self, batch: &QuestionBatchAnswer) -> Result<Value, String> {
+        if batch.answers.len() != self.questions.len() {
+            return Err(format!(
+                "swarm: expected {} answers, got {}",
+                self.questions.len(),
+                batch.answers.len()
+            ));
         }
-    }
-
-    fn apply_answer(&self, choice: Option<usize>, text: Option<&str>) -> Result<Value, String> {
-        if text.is_some() {
-            return Err("swarm: this permission prompt takes a choice, not text".into());
+        let mut content = Map::new();
+        for (idx, (q, ans)) in self.questions.iter().zip(&batch.answers).enumerate() {
+            let text = ans.text.trim();
+            if ans.selected.is_empty() && text.is_empty() {
+                return Err(format!("swarm: question {} has no answer", idx + 1));
+            }
+            if !ans.selected.is_empty() {
+                if q.multi_select {
+                    let mut values = Vec::new();
+                    for picked in &ans.selected {
+                        let (val, _) = q
+                            .options
+                            .iter()
+                            .find(|(_, label)| label == picked)
+                            .ok_or_else(|| {
+                                format!("swarm: question {} has no option {picked:?}", idx + 1)
+                            })?;
+                        values.push(Value::String(val.clone()));
+                    }
+                    content.insert(q.key.clone(), Value::Array(values));
+                } else {
+                    let picked = &ans.selected[0];
+                    let (val, _) = q
+                        .options
+                        .iter()
+                        .find(|(_, label)| label == picked)
+                        .ok_or_else(|| {
+                            format!("swarm: question {} has no option {picked:?}", idx + 1)
+                        })?;
+                    content.insert(q.key.clone(), Value::String(val.clone()));
+                }
+            }
+            if !text.is_empty() {
+                let target = q
+                    .other_key
+                    .as_deref()
+                    .or_else(|| q.options.is_empty().then_some(q.key.as_str()))
+                    .or_else(|| ans.selected.is_empty().then_some(q.key.as_str()))
+                    .ok_or_else(|| format!("swarm: question {} does not accept text", idx + 1))?;
+                content.insert(target.to_owned(), Value::String(text.to_owned()));
+            }
         }
-        let choice = choice.ok_or_else(|| "swarm: permission prompt needs a choice".to_owned())?;
-        let (option_id, _) = self
-            .options
-            .get(choice)
-            .ok_or_else(|| format!("swarm: the question has no choice {choice}"))?;
         Ok(json!({
             "jsonrpc": "2.0",
             "id": self.rpc_id,
             "result": {
-                "outcome": {
-                    "outcome": "selected",
-                    "optionId": option_id,
-                },
+                "action": "accept",
+                "content": Value::Object(content),
             },
         }))
     }
 }
 
-fn dialog_id(rpc_id: &Value, index: usize, question: &str, choices: &[String]) -> String {
+pub(super) fn dialog_id(
+    rpc_id: &Value,
+    index: usize,
+    question: &str,
+    choices: &[String],
+) -> String {
     let rpc = rpc_id.to_string();
     let idx = index.to_string();
     let hash = [rpc.as_str(), idx.as_str(), question]
@@ -410,148 +398,5 @@ fn dialog_id(rpc_id: &Value, index: usize, question: &str, choices: &[String]) -
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn single_and_write_in_elicitation_builds_prompt_and_reply() {
-        let params = json!({
-            "requestedSchema": {
-                "type": "object",
-                "properties": {
-                    "q1": {
-                        "type": "string",
-                        "title": "Have you authorized the link?",
-                        "oneOf": [
-                            {"const": "1", "title": "(Recommended) Done"},
-                            {"const": "2", "title": "Skip"}
-                        ]
-                    },
-                    "q1_other": {
-                        "type": "string",
-                        "title": "Other"
-                    }
-                }
-            }
-        });
-        let mut dialog = parse_elicitation(json!("1"), &params).unwrap();
-        let prompt = dialog.to_prompt();
-        assert_eq!(prompt.question, "Have you authorized the link?");
-        assert_eq!(prompt.choices, ["(Recommended) Done", "Skip"]);
-        assert!(prompt.input);
-        assert!(!prompt.screen);
-
-        // Stale id is refused without mutating state.
-        assert!(dialog.apply_answer("deadbeef", Some(0), None).is_err());
-
-        // Write-in answer maps to q1_other cleanly.
-        let reply = dialog
-            .apply_answer(&prompt.id, None, Some("Authorized in browser"))
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            reply["result"]["content"],
-            json!({"q1_other": "Authorized in browser"})
-        );
-    }
-
-    #[test]
-    fn multi_select_and_multi_question_step_through_in_order() {
-        let params = json!({
-            "requestedSchema": {
-                "type": "object",
-                "properties": {
-                    "q2": {
-                        "type": "string",
-                        "title": "Size?",
-                        "oneOf": [
-                            {"const": "1", "title": "Small"},
-                            {"const": "2", "title": "Large"}
-                        ]
-                    },
-                    "q1": {
-                        "type": "array",
-                        "title": "Pick fruits",
-                        "items": {
-                            "anyOf": [
-                                {"const": "1", "title": "Apple"},
-                                {"const": "2", "title": "Banana"},
-                                {"const": "3", "title": "Cherry"}
-                            ]
-                        }
-                    },
-                    "q1_other": {"type": "string", "title": "Other"}
-                }
-            }
-        });
-        let mut dialog = parse_elicitation(json!("7"), &params).unwrap();
-        let p1 = dialog.to_prompt();
-        assert_eq!(p1.question, "Question 1/2: Pick fruits");
-        assert_eq!(
-            p1.choices,
-            ["[ ] Apple", "[ ] Banana", "[ ] Cherry", "Submit"]
-        );
-        assert!(p1.multi_select);
-
-        // Toggle Apple and Cherry, then Submit.
-        assert!(
-            dialog
-                .apply_answer(&p1.id, Some(0), None)
-                .unwrap()
-                .is_none()
-        );
-        let p1b = dialog.to_prompt();
-        assert_eq!(p1b.choices[0], "[x] Apple");
-        assert!(
-            dialog
-                .apply_answer(&p1b.id, Some(2), None)
-                .unwrap()
-                .is_none()
-        );
-        let p1c = dialog.to_prompt();
-        assert!(
-            dialog
-                .apply_answer(&p1c.id, Some(3), None)
-                .unwrap()
-                .is_none()
-        );
-
-        // Moves to question 2.
-        let p2 = dialog.to_prompt();
-        assert_eq!(p2.question, "Question 2/2: Size?");
-        assert!(!p2.input);
-        let reply = dialog.apply_answer(&p2.id, Some(1), None).unwrap().unwrap();
-        assert_eq!(
-            reply["result"]["content"],
-            json!({"q1": ["1", "3"], "q2": "2"})
-        );
-    }
-
-    #[test]
-    fn permission_request_formats_bash_command_and_selects_option() {
-        let params = json!({
-            "toolCall": {
-                "name": "run_command",
-                "title": "echo ok",
-                "rawInput": {"CommandLine": "echo ok\nls -la"}
-            },
-            "options": [
-                {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
-                {"optionId": "deny", "name": "Deny", "kind": "reject_once"}
-            ]
-        });
-        let mut dialog = parse_permission(json!("9"), &params).unwrap();
-        let prompt = dialog.to_prompt();
-        assert_eq!(prompt.question, "Bash command\n│ echo ok\n│ ls -la");
-        assert_eq!(prompt.choices, ["Allow", "Deny"]);
-        assert!(!prompt.input);
-        let reply = dialog
-            .apply_answer(&prompt.id, Some(0), None)
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            reply["result"]["outcome"],
-            json!({"outcome": "selected", "optionId": "allow"})
-        );
-    }
-}
+#[path = "acp_prompt_tests.rs"]
+mod tests;

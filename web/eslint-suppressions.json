@@ -1040,17 +1040,6 @@
       "count": 2
     }
   },
-  "src/react/prompt-card.tsx": {
-    "@typescript-eslint/no-deprecated": {
-      "count": 1
-    },
-    "complexity": {
-      "count": 1
-    },
-    "max-lines-per-function": {
-      "count": 1
-    }
-  },
   "src/react/row-actions.tsx": {
     "@typescript-eslint/consistent-type-assertions": {
       "count": 2

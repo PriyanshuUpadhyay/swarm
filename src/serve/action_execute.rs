@@ -107,19 +107,24 @@ async fn answer(app: &App, body: AnswerAction) -> Result<Value, ApiError> {
         return Err(error(StatusCode::BAD_REQUEST, "prompt_id required"));
     }
     let (call, agent) = action_target(app, &body.session, &body.agent)?;
-    let (choice, stdin) = match (body.choice, body.text) {
-        (Some(choice), None) => (choice.to_string(), None),
-        (None, Some(text)) => ("--text".into(), Some(text)),
+    let (arg, stdin) = match (body.choice, body.text, body.answers) {
+        (Some(choice), None, None) => (choice.to_string(), None),
+        (None, Some(text), None) => ("--text".into(), Some(text)),
+        (None, None, Some(answers)) => {
+            let payload = serde_json::to_string(&swarm::question::QuestionBatchAnswer { answers })
+                .map_err(|err| error(StatusCode::BAD_REQUEST, &err.to_string()))?;
+            ("--answers".into(), Some(payload))
+        }
         _ => {
             return Err(error(
                 StatusCode::BAD_REQUEST,
-                "give choice or text, not both",
+                "give exactly one of choice, text, or answers",
             ));
         }
     };
     run_ok(
         app,
-        call.args(&["answer", &agent, &body.prompt_id, &choice]),
+        call.args(&["answer", &agent, &body.prompt_id, &arg]),
         stdin,
     )
     .await

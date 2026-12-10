@@ -52,14 +52,24 @@ impl ReaderContext {
         }
         if let Some((step, meta, content, status)) = fact.tool_result {
             if self.open_questions.remove(&step) && status == "completed" {
+                let answers = crate::question::parse_answers_json(&content)
+                    .map(|pairs| {
+                        pairs
+                            .into_iter()
+                            .map(|(question, answer)| Answer { question, answer })
+                            .collect()
+                    })
+                    .unwrap_or_else(|| {
+                        vec![Answer {
+                            question: String::new(),
+                            answer: content,
+                        }]
+                    });
                 fact.events.push(event(
                     &meta,
                     Event::ElicitationResult {
                         tool_call_id: step.to_string(),
-                        answers: vec![Answer {
-                            question: String::new(),
-                            answer: content,
-                        }],
+                        answers,
                     },
                 ));
             } else {
@@ -330,12 +340,24 @@ fn planner(
                     has_unknown = true;
                     continue;
                 };
-                if name == "ask_question" {
+                let swarm_mcp_args = (name == "call_mcp_tool")
+                    .then(|| object(input))
+                    .flatten()
+                    .filter(|obj| {
+                        obj.text("ServerName") == "swarm"
+                            && obj.text("ToolName") == crate::question::TOOL_NAME
+                    })
+                    .and_then(|obj| obj.get("Arguments"));
+                if name == "ask_question"
+                    || crate::question::is_swarm_question_tool(&name)
+                    || swarm_mcp_args.is_some()
+                {
+                    let question_input = swarm_mcp_args.unwrap_or(input);
                     fact.question_ids.push(call_id);
                     fact.push(
                         Event::Elicitation {
                             tool_call_id: call_id.to_string(),
-                            questions: agy_questions(input),
+                            questions: agy_questions(question_input),
                         },
                         meta,
                     );
@@ -427,16 +449,28 @@ fn agy_questions(input: &Value) -> Vec<Question> {
                 .array("options")
                 .unwrap_or_default()
                 .iter()
-                .filter_map(|raw| raw.as_str())
-                .map(|label| QuestionOption {
-                    label: label.into(),
-                    description: String::new(),
+                .filter_map(|raw| {
+                    if let Some(label) = raw.as_str() {
+                        Some(QuestionOption {
+                            label: label.into(),
+                            description: String::new(),
+                        })
+                    } else {
+                        let opt = object(raw)?;
+                        Some(QuestionOption {
+                            label: opt.text("label"),
+                            description: opt.text("description"),
+                        })
+                    }
                 })
                 .collect();
+            let multi_select = item.boolean("is_multi_select") == Some(true)
+                || item.boolean("multi_select") == Some(true)
+                || item.boolean("multiSelect") == Some(true);
             Question {
                 question: item.text("question"),
-                header: String::new(),
-                multi_select: item.boolean("is_multi_select") == Some(true),
+                header: item.text("header"),
+                multi_select,
                 options,
             }
         })

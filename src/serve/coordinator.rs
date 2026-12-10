@@ -78,8 +78,20 @@ pub(super) fn start_coordinator(app: &App, action_queue: mpsc::Receiver<ActionJo
             }
             // Notices stay unposted: `take_notices` marks rows posted, and only the native shell
             // that shows them may take them.
+            let wait = Duration::from_secs(1).saturating_sub(started.elapsed());
+            if !wait.is_zero() {
+                let (lock, cvar) = &app.coordinator_wake;
+                if let Ok(mut woken) = lock.lock() {
+                    if !*woken {
+                        let (guard, _) = cvar
+                            .wait_timeout(woken, wait)
+                            .unwrap_or_else(|e| e.into_inner());
+                        woken = guard;
+                    }
+                    *woken = false;
+                }
+            }
             drop(app);
-            std::thread::sleep(Duration::from_secs(1).saturating_sub(started.elapsed()));
         }
     });
     let weak = Arc::downgrade(app);

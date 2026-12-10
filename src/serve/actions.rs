@@ -28,6 +28,9 @@ pub(super) struct AnswerAction {
     /// Typed text for a question that takes text (`Prompt::input`), sent in place of a choice.
     #[serde(default)]
     pub(super) text: Option<String>,
+    /// Full batch of answers for multi-question / MCQ / always-typeable prompts.
+    #[serde(default)]
+    pub(super) answers: Option<Vec<swarm::question::QuestionAnswer>>,
 }
 
 #[derive(Deserialize)]
@@ -218,6 +221,7 @@ pub(super) fn start_action_queue(app: &App, mut queue: mpsc::Receiver<ActionJob>
                     let result = execute_action(&app, job.action).await;
                     if bump {
                         app.hub.lock().unwrap().bump();
+                        app.wake_coordinator();
                     }
                     let _ = job.reply.send(result);
                     lane

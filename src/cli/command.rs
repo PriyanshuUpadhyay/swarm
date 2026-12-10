@@ -139,10 +139,12 @@ pub(crate) enum Command {
     Answer {
         agent_id: String,
         prompt_id: String,
-        #[arg(required_unless_present = "text")]
+        #[arg(required_unless_present_any = ["text", "answers"])]
         choice: Option<usize>,
-        #[arg(long, conflicts_with = "choice")]
+        #[arg(long, conflicts_with_all = ["choice", "answers"])]
         text: bool,
+        #[arg(long, conflicts_with_all = ["choice", "text"])]
+        answers: bool,
     },
     Interrupt {
         agent_id: String,
@@ -194,6 +196,10 @@ pub(crate) enum Command {
     },
     #[command(subcommand)]
     Board(BoardCommand),
+    #[command(hide = true)]
+    Mcp,
+    #[command(hide = true)]
+    Ask,
     #[command(name = "_pi-child-argv", hide = true)]
     PiChildArgv {
         provider: String,

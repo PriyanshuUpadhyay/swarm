@@ -40,9 +40,8 @@ pub(super) fn run_handshake(
         "method": "initialize",
         "params": {
             "protocolVersion": 1,
-            "clientCapabilities": {
-                "elicitation": { "form": {}, "url": {} },
-            },
+            // Do not advertise ACP `elicitation`: AGY uses Swarm's `ask_user_question` MCP tool.
+            "clientCapabilities": {},
             "clientInfo": { "name": "swarm", "version": env!("CARGO_PKG_VERSION") },
         },
     });
@@ -52,14 +51,15 @@ pub(super) fn run_handshake(
         return Err(format!("agy acp initialize failed: {}", error_text(err)));
     }
 
+    let mcp_servers = acp_mcp_servers(config);
     let (method, params) = match config.resume_id.as_deref() {
         Some(id) if !id.is_empty() => (
             "session/resume",
-            json!({ "sessionId": id, "cwd": config.cwd, "mcpServers": [] }),
+            json!({ "sessionId": id, "cwd": config.cwd, "mcpServers": mcp_servers }),
         ),
         _ => (
             "session/new",
-            json!({ "cwd": config.cwd, "mcpServers": [] }),
+            json!({ "cwd": config.cwd, "mcpServers": mcp_servers }),
         ),
     };
     send_rpc(
@@ -431,6 +431,28 @@ fn is_not_found_404_chunk(chunk: &str) -> bool {
 
 fn is_not_found_404_error(text: &str) -> bool {
     text.contains(AGY_NOT_FOUND_404)
+}
+
+fn acp_mcp_servers(config: &AcpSpawnConfig) -> Vec<Value> {
+    let Some(swarm_bin) = config.swarm_bin.as_deref().filter(|s| !s.is_empty()) else {
+        return Vec::new();
+    };
+    if config.session.is_empty() || config.agent.is_empty() {
+        return Vec::new();
+    }
+    let mut env_vars = vec![
+        json!({ "name": "SWARM_SESSION_ID", "value": config.session }),
+        json!({ "name": "SWARM_AGENT_ID", "value": config.agent }),
+    ];
+    if let Some(home) = config.env.get("SWARM_HOME") {
+        env_vars.push(json!({ "name": "SWARM_HOME", "value": home }));
+    }
+    vec![json!({
+        "name": "swarm",
+        "command": swarm_bin,
+        "args": ["mcp"],
+        "env": env_vars,
+    })]
 }
 
 fn live_payload(guard: &AcpState) -> String {

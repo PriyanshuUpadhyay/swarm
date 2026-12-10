@@ -72,6 +72,9 @@ pub(crate) use resume::*;
 mod managed_hooks;
 pub(crate) use managed_hooks::*;
 
+mod mcp;
+pub(crate) use mcp::*;
+
 mod notices;
 pub(crate) use notices::*;
 

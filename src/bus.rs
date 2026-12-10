@@ -316,11 +316,14 @@ fn toml_table<'a>(
 }
 
 /// This executable's path, single-quoted for a shell command line.
+fn current_exe_str() -> Result<String, String> {
+    std::env::current_exe()
+        .map_err(|error| format!("swarm: cannot find executable: {error}"))
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
 fn quoted_exe() -> Result<String, String> {
-    let exe = std::env::current_exe()
-        .map_err(|error| format!("swarm: cannot find executable: {error}"))?
-        .to_string_lossy()
-        .replace('\'', "'\\''");
+    let exe = current_exe_str()?.replace('\'', "'\\''");
     Ok(format!("'{exe}'"))
 }
 
@@ -410,6 +413,7 @@ mod tests {
 
     mod hooks;
     mod launch;
+    mod launch_codex;
     mod owner_choice;
     mod policy;
     mod trust;

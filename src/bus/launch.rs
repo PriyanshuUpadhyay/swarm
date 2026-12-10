@@ -94,6 +94,7 @@ fn launch_argv(
                 args.extend(["--permission-mode".into(), permission.clone()]);
             }
             args.extend(hook_args(provider, agent_id, cwd)?);
+            args.extend(claude_question_mcp_args()?);
             Ok(args)
         }
         Provider::Codex => {
@@ -252,6 +253,7 @@ fn launch_argv(
                 args.extend(["--ask-for-approval".into(), approval.clone()]);
             }
             args.extend(hook_args(provider, agent_id, cwd)?);
+            args.extend(codex_question_mcp_args()?);
 
             args.extend(owner_choice::codex_args());
             Ok(args)
@@ -274,6 +276,40 @@ fn launch_argv(
             Ok(args)
         }
     }
+}
+
+/// Disable Claude's built-in `AskUserQuestion` and attach Swarm's unified `ask_user_question`
+/// MCP server (`swarm mcp`), pre-allowing its tool so Claude never prompts for MCP approval.
+fn claude_question_mcp_args() -> Result<Vec<String>, String> {
+    let exe = current_exe_str()?;
+    let mcp = serde_json::json!({
+        "mcpServers": {
+            "swarm": {
+                "command": exe,
+                "args": ["mcp"],
+            }
+        }
+    });
+    Ok(vec![
+        "--disallowedTools".into(),
+        "AskUserQuestion".into(),
+        "--allowedTools".into(),
+        "mcp__swarm__ask_user_question".into(),
+        "--mcp-config".into(),
+        mcp.to_string(),
+    ])
+}
+
+/// Attach Swarm's unified `ask_user_question` MCP server to Codex with a 24 h tool timeout so
+/// questions do not time out while the owner is away, forwarding Swarm's session env vars.
+fn codex_question_mcp_args() -> Result<Vec<String>, String> {
+    let cmd = serde_json::to_string(&current_exe_str()?).expect("string serialization cannot fail");
+    Ok(vec![
+        "-c".into(),
+        format!(
+            r#"mcp_servers.swarm={{command={cmd},args=["mcp"],env_vars=["SWARM_HOME","SWARM_SESSION_ID","SWARM_AGENT_ID"],tool_timeout_sec=86400}}"#
+        ),
+    ])
 }
 
 /// Whether AGY takes `--effort` for `model`. An id such as `gemini-3.8-flash-high` fixes its own

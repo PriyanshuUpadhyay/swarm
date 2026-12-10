@@ -222,10 +222,21 @@ pub(crate) fn list_agents_from(
     for (((mut row, alive), (screen, _)), provider) in
         rows.into_iter().zip(alive).zip(screens).zip(providers)
     {
-        let (screen, mut prompt, queue, usage_limit) = match screen {
+        let (mut screen, mut prompt, queue, usage_limit) = match screen {
             Some(((screen, prompt, queue), limit)) => (Some(screen), prompt, queue, limit),
             None => (None, None, None, None),
         };
+        let swarm_question = (alive != Some(false))
+            .then(|| {
+                swarm::question::active_for_agent(root, session_id, &row.id)
+                    .ok()
+                    .flatten()
+            })
+            .flatten();
+        if let Some(request) = &swarm_question {
+            screen = Some(AgentState::waiting(Some(WaitKind::Question)));
+            prompt = Some(swarm::question::to_prompt(request));
+        }
         let screen = screen.as_ref();
         // The old warning may still be visible while a newer send or hook starts a turn.
         let usage_limit = usage_limit.filter(|_| {
@@ -320,7 +331,12 @@ pub(crate) fn list_agents_from(
         }
 
         let state_kind = matches!(state, Some(AgentState::Waiting { .. }))
-            .then(|| row.state.as_ref().and_then(AgentState::kind))
+            .then(|| {
+                swarm_question
+                    .as_ref()
+                    .map(|_| WaitKind::Question)
+                    .or_else(|| row.state.as_ref().and_then(AgentState::kind))
+            })
             .flatten();
         if provider == Some(Provider::Claude)
             && let Some(prompt) = &mut prompt

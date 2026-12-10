@@ -55,11 +55,11 @@ mod tests {
         assert_eq!(render("claude", context("claude", env(&[])).as_deref()), "");
     }
 
-    /// ADR 0177: a chair asks the owner through the CLI's question tool, so swarm sees the wait
-    /// (ADR 0170); a worker asks its chair instead.
+    /// ADR 0177: a chair asks the owner through Swarm's `ask_user_question` tool, so swarm sees
+    /// the wait (ADR 0170); a worker asks its chair instead.
     #[test]
     fn only_the_chair_contracts_ask_through_the_question_tool() {
-        let line = "ask with the CLI's question tool";
+        let line = "ask with Swarm's `ask_user_question` tool";
         let chair = context("codex", env(&APP_CHAIR)).unwrap();
         assert!(chair.contains(line));
         let mut seat = APP_CHAIR;

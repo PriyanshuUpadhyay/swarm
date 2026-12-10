@@ -87,6 +87,7 @@ pub(super) fn open_question(path: &Path) -> Option<Prompt> {
         input: false,
         screen: false,
         multi_select: false,
+        questions: Vec::new(),
     })
 }
 

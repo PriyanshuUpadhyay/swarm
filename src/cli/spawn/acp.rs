@@ -184,5 +184,6 @@ fn build_acp_config(
         root: root.to_string_lossy().into_owned(),
         session: session_id.to_owned(),
         agent: agent_id.to_owned(),
+        swarm_bin: Some(bin.join("swarm").to_string_lossy().into_owned()),
     }
 }

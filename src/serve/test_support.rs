@@ -176,6 +176,7 @@ impl Fixture {
             worktree_locks: Mutex::new(HashMap::new()),
             usage_refresh: Mutex::new(HashMap::new()),
             commands: Mutex::new(HashMap::new()),
+            coordinator_wake: (Mutex::new(false), Condvar::new()),
         });
 
         // Most row tests need no action worker and may not run inside a Tokio runtime.
@@ -192,6 +193,7 @@ impl Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         self.app.stopped.store(true, Ordering::Relaxed);
+        self.app.wake_coordinator();
         std::fs::remove_dir_all(&self.dir).unwrap();
     }
 }

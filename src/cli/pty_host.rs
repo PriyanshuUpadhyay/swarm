@@ -3,6 +3,7 @@
 //! host over a Unix socket. The children end with the host.
 
 mod acp;
+mod acp_permission;
 mod acp_prompt;
 mod acp_rpc;
 mod attach;
@@ -90,6 +91,8 @@ enum Request {
         prompt_id: String,
         choice: Option<usize>,
         text: Option<String>,
+        #[serde(default)]
+        answers: Option<String>,
     },
     Write {
         n: u64,

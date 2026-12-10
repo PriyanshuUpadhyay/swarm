@@ -18,10 +18,50 @@ pub fn board_wall(provider: Provider, event: &str, payload: &str) -> Option<Verd
 
 /// The walls every caller meets, before the worker-only board wall and the owner's rules.
 pub fn wall(provider: Provider, event: &str, payload: &str) -> Option<Verdict> {
-    native_subagent_model(provider, event, payload)
+    native_question_tool(provider, event, payload)
+        .or_else(|| native_subagent_model(provider, event, payload))
         .or_else(|| inbox_wait(provider, event, payload))
         .or_else(|| pair_diff(provider, event, payload))
         .or_else(|| super::main_wall(provider, event, payload))
+}
+
+/// Inside a Swarm session, block each CLI's built-in question tool so every agent uses Swarm's
+/// unified `ask_user_question` tool (single-choice, multi-select, free-text, always typeable).
+/// Standalone sessions outside Swarm (`SWARM_SESSION_ID` unset) keep their native tools.
+pub fn native_question_tool(provider: Provider, event: &str, payload: &str) -> Option<Verdict> {
+    let in_swarm = std::env::var_os("SWARM_SESSION_ID").is_some_and(|id| !id.is_empty());
+    native_question_tool_in_session(provider, event, payload, in_swarm)
+}
+
+fn native_question_tool_in_session(
+    provider: Provider,
+    event: &str,
+    payload: &str,
+    in_swarm: bool,
+) -> Option<Verdict> {
+    if !in_swarm || event != "PreToolUse" {
+        return None;
+    }
+    let payload: serde_json::Value = serde_json::from_str(payload).ok()?;
+    let call = normalize(provider, event, &payload);
+    let tool = call["tool"].as_str()?;
+    let blocked = match provider {
+        Provider::Agy => tool.eq_ignore_ascii_case("ask_question"),
+        Provider::Claude => tool.eq_ignore_ascii_case("AskUserQuestion"),
+        Provider::Codex => {
+            tool.eq_ignore_ascii_case("request_user_input")
+                || tool.eq_ignore_ascii_case("request_user_input_async")
+        }
+        Provider::Pi => false,
+    };
+    blocked.then(|| {
+        Verdict::Deny(format!(
+            "swarm: built-in `{tool}` is disabled inside Swarm sessions. Use Swarm's \
+             `ask_user_question` tool (from the `swarm` MCP server) instead — it supports \
+             single-choice, multi-select (MCQ), free-text, and multi-question batches with a \
+             typing option on every question."
+        ))
+    })
 }
 
 /// The spawn hook can check the model argument, not a runtime's later model selection.
@@ -201,5 +241,38 @@ mod tests {
             ));
         }
         assert_eq!(board_wall(Provider::Claude, "PreToolUse", LS), None);
+    }
+
+    #[test]
+    fn native_question_tools_are_blocked_only_inside_swarm_sessions() {
+        let agy = r#"{"toolCall":{"name":"ask_question","args":{"questions":[]}}}"#;
+        let claude = r#"{"tool_name":"AskUserQuestion","tool_input":{"questions":[]}}"#;
+        let codex = r#"{"tool_name":"request_user_input","tool_input":{"questions":[]}}"#;
+        let codex_async =
+            r#"{"tool_name":"request_user_input_async","tool_input":{"questions":[]}}"#;
+        let swarm_mcp = r#"{"toolCall":{"name":"ask_user_question","args":{"questions":[]}}}"#;
+
+        for (provider, payload) in [
+            (Provider::Agy, agy),
+            (Provider::Claude, claude),
+            (Provider::Codex, codex),
+            (Provider::Codex, codex_async),
+        ] {
+            assert!(
+                matches!(
+                    native_question_tool_in_session(provider, "PreToolUse", payload, true),
+                    Some(Verdict::Deny(_))
+                ),
+                "{provider:?}"
+            );
+            assert_eq!(
+                native_question_tool_in_session(provider, "PreToolUse", payload, false),
+                None
+            );
+        }
+        assert_eq!(
+            native_question_tool_in_session(Provider::Agy, "PreToolUse", swarm_mcp, true),
+            None
+        );
     }
 }

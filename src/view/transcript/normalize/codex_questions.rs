@@ -65,7 +65,10 @@ pub(super) fn questions(raw: &Value) -> (Vec<Question>, Vec<String>) {
                 text
             },
             header: item.text("header"),
-            multi_select: false,
+            multi_select: item
+                .boolean("multi_select")
+                .or_else(|| item.boolean("multiSelect"))
+                .unwrap_or(false),
             options,
         });
     }
@@ -116,6 +119,14 @@ pub(super) fn output(text: &str) -> QuestionOutput {
     }
     if !text.starts_with("{\"answers\":") {
         return QuestionOutput::None;
+    }
+    if let Some(pairs) = crate::question::parse_answers_json(text) {
+        return QuestionOutput::Answers(
+            pairs
+                .into_iter()
+                .map(|(question, answer)| Answer { question, answer })
+                .collect(),
+        );
     }
     let Ok(raw) = serde_json::from_str::<Value>(text) else {
         return QuestionOutput::None;

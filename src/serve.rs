@@ -19,7 +19,7 @@ use std::{
     path::{Component, Path, PathBuf},
     pin::Pin,
     sync::{
-        Arc, Mutex, Weak,
+        Arc, Condvar, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
     },
     task::{Context, Poll, Waker},
@@ -151,6 +151,18 @@ struct Server {
     usage_refresh:
         Mutex<HashMap<swarm::providers::Provider, (tokio::time::Instant, Option<ApiError>)>>,
     commands: Mutex<HashMap<(String, String), Arc<CommandsSlot>>>,
+    /// Wakes the 1 s agent-listing coordinator immediately after an owner action (e.g. Answer).
+    coordinator_wake: (Mutex<bool>, Condvar),
+}
+
+impl Server {
+    pub(crate) fn wake_coordinator(&self) {
+        let (lock, cvar) = &self.coordinator_wake;
+        if let Ok(mut pending) = lock.lock() {
+            *pending = true;
+            cvar.notify_all();
+        }
+    }
 }
 
 /// One agent's `/` menu list: the last answer and when it goes stale, and the lock its one

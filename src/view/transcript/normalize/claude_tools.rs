@@ -28,7 +28,7 @@ fn add_unknown(
 pub(super) fn call(block: &Value, meta: &Option<Meta>, events: &mut Vec<NormalizedEvent>) {
     let name = block.text("name");
     let id = block.text("id");
-    if name == "AskUserQuestion" {
+    if name == "AskUserQuestion" || crate::question::is_swarm_question_tool(&name) {
         events.push(event(
             meta,
             Event::Elicitation {
@@ -68,7 +68,12 @@ fn questions(input: Option<&Value>) -> Vec<Question> {
         let mut options = Vec::new();
         if let Some(items) = item.array("options") {
             for option in items {
-                if let Some(option) = object(option) {
+                if let Some(label) = option.as_str() {
+                    options.push(QuestionOption {
+                        label: label.into(),
+                        description: String::new(),
+                    });
+                } else if let Some(option) = object(option) {
                     options.push(QuestionOption {
                         label: option.text("label"),
                         description: option.text("description"),
@@ -79,7 +84,10 @@ fn questions(input: Option<&Value>) -> Vec<Question> {
         questions.push(Question {
             question: item.text("question"),
             header: item.text("header"),
-            multi_select: item.boolean("multiSelect").unwrap_or(false),
+            multi_select: item
+                .boolean("multiSelect")
+                .or_else(|| item.boolean("multi_select"))
+                .unwrap_or(false),
             options,
         });
     }
@@ -127,6 +135,19 @@ pub(super) fn result(
     }
     let failed = block.boolean("is_error") == Some(true);
     let id = block.text("tool_use_id");
+    if !failed && let Some(pairs) = crate::question::parse_answers_json(&text) {
+        events.push(event(
+            meta,
+            Event::ElicitationResult {
+                tool_call_id: id,
+                answers: pairs
+                    .into_iter()
+                    .map(|(question, answer)| Answer { question, answer })
+                    .collect(),
+            },
+        ));
+        return;
+    }
     let task_id = result
         .as_ref()
         .and_then(|result| result.object("task"))

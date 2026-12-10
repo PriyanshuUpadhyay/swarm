@@ -36,6 +36,10 @@ pub struct Prompt {
     /// Space, and the final synthetic `"Submit"` choice presses Enter.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub multi_select: bool,
+    /// Structured multi-question batch (Swarm `ask_user_question` and ACP elicitations),
+    /// answered in one submit with instant local tab stepping and always-available typing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<crate::question::QuestionItem>,
 }
 
 /// Rows that end a choice list on every prompt seen: Claude permission and AskUserQuestion,
@@ -280,6 +284,7 @@ fn prompt_above(lines: &[&str], footer: usize) -> Option<Prompt> {
         input: false,
         screen: false,
         multi_select,
+        questions: Vec::new(),
     })
 }
 

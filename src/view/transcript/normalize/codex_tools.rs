@@ -84,7 +84,8 @@ pub(super) fn append(fact: &mut Fact<'_>, payload: &Value, kind: &str) -> bool {
             if matches!(
                 name.as_str(),
                 "request_user_input" | "request_user_input_async"
-            ) {
+            ) || crate::question::is_swarm_question_tool(&name)
+            {
                 let (questions, ids) = match &raw {
                     Some(raw) => codex_questions::questions(raw),
                     None => (Vec::new(), vec![String::new()]),

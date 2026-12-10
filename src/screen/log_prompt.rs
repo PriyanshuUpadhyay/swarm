@@ -95,6 +95,7 @@ pub fn agent_prompt(
             input: false,
             screen: false,
             multi_select: false,
+            questions: Vec::new(),
         })
     });
     let found = matches.next()?;
@@ -342,6 +343,7 @@ fn agy_match(question: AgyQuestion, visible: &VisibleTail<'_>) -> Option<Prompt>
         input: false,
         screen: false,
         multi_select: multi,
+        questions: Vec::new(),
     })
 }
 

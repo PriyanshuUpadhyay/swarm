@@ -68,6 +68,9 @@ pub(crate) struct AcpSpawnConfig {
     pub(crate) root: String,
     pub(crate) session: String,
     pub(crate) agent: String,
+    /// Path to this build's `swarm` binary for the session-scoped `swarm mcp` server.
+    #[serde(default)]
+    pub(crate) swarm_bin: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -340,6 +343,13 @@ impl AcpChild {
     }
 
     pub(super) fn interrupt(&self) -> Result<(), String> {
+        if !self.store_ctx.session.is_empty() && !self.store_ctx.agent.is_empty() {
+            let _ = swarm::question::cancel_for_agent(
+                &self.store_ctx.root,
+                &self.store_ctx.session,
+                &self.store_ctx.agent,
+            );
+        }
         let (cancel_reply, cancelled_pending_retry) = {
             let mut guard = lock(&self.state);
             guard.retry_generation = guard.retry_generation.wrapping_add(1);
@@ -404,6 +414,7 @@ impl AcpChild {
         prompt_id: &str,
         choice: Option<usize>,
         text: Option<&str>,
+        answers: Option<&str>,
     ) -> Result<(), String> {
         let reply = {
             let mut guard = lock(&self.state);
@@ -411,18 +422,26 @@ impl AcpChild {
                 .pending
                 .as_mut()
                 .ok_or_else(|| "swarm: agent shows no question now".to_owned())?;
-            let reply = dialog.apply_answer(prompt_id, choice, text)?;
+            let reply = if let Some(raw) = answers {
+                let batch: swarm::question::QuestionBatchAnswer = serde_json::from_str(raw)
+                    .map_err(|error| format!("swarm: invalid answers JSON: {error}"))?;
+                dialog.apply_batch_answer(prompt_id, &batch)?
+            } else {
+                dialog.apply_answer(prompt_id, choice, text)?
+            };
             if reply.is_some() {
                 guard.pending = None;
                 guard.agent_state = AgentState::Working;
             }
             reply
         };
+        // Always bump activity even on intermediate multi-question/multi-select steps so
+        // `ListingCache` does not serve the stale previous step for up to `SCREEN_REUSE_S`.
+        if let Ok(now) = crate::cli::unix_now() {
+            self.activity.store(now as u64, Ordering::Relaxed);
+        }
         if let Some(reply) = reply {
             send_rpc(&self.stdin, &reply)?;
-            if let Ok(now) = crate::cli::unix_now() {
-                self.activity.store(now as u64, Ordering::Relaxed);
-            }
             store_host_state(&self.store_ctx, &AgentState::Working);
         }
         Ok(())

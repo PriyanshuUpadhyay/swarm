@@ -88,6 +88,7 @@ for line in sys.stdin:
         root: dir.to_string_lossy().into_owned(),
         session: String::new(),
         agent: String::new(),
+        swarm_bin: None,
     };
 
     let sid = spawn("pty:test:1", config, children.clone(), 1).unwrap();
@@ -182,7 +183,8 @@ for line in sys.stdin:
         let Some(Child::Acp(acp)) = guard.get(&1) else {
             panic!("expected AcpChild");
         };
-        acp.answer(&prompt.id, None, Some("Custom answer")).unwrap();
+        acp.answer(&prompt.id, None, Some("Custom answer"), None)
+            .unwrap();
     }
 
     let deadline = Instant::now() + Duration::from_secs(1);
@@ -227,6 +229,7 @@ fn python_acp_config(dir: &Path, script: &Path, seen_prompts: &Path) -> AcpSpawn
         root: dir.to_string_lossy().into_owned(),
         session: String::new(),
         agent: String::new(),
+        swarm_bin: None,
     }
 }
 

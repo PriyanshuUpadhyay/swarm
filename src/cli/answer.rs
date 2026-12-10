@@ -14,6 +14,8 @@ pub(crate) fn answer(
     agent_id: &str,
     prompt_id: &str,
     choice: Option<usize>,
+    use_text: bool,
+    use_answers: bool,
 ) -> CliResult {
     // Only the owner answers, from the app, so a model cannot answer a question by mistake.
     if in_agent_pane() {
@@ -21,20 +23,49 @@ pub(crate) fn answer(
             "swarm: only the owner answers an agent's question; the Swarm app sends it".into(),
         );
     }
+    let session = session_id()?;
+    // `--answers` carries a JSON `QuestionBatchAnswer` on stdin for multi-question / MCQ cards.
+    let answers_json = if use_answers {
+        let raw = std::io::read_to_string(std::io::stdin())?;
+        if raw.trim().is_empty() {
+            return Err("swarm: give a JSON answers payload on stdin".into());
+        }
+        Some(raw)
+    } else {
+        None
+    };
     // `--text` answers a question that takes typed text; the text comes on stdin.
-    let text = if choice.is_none() {
+    let text = if use_text {
         let text = std::io::read_to_string(std::io::stdin())?;
         let text = text.trim();
         // Pi's input row is one line, and a newline in it would submit the text early.
-        if text.is_empty() || text.chars().any(char::is_control) {
+        if text.is_empty()
+            || (!prompt_id.starts_with(swarm::question::PROMPT_ID_PREFIX)
+                && text.chars().any(char::is_control))
+        {
             return Err("swarm: give one nonempty line of text on stdin".into());
         }
         Some(text.to_string())
     } else {
         None
     };
+
+    // Swarm's unified question tool (`ask_user_question`) answers directly through its file handoff
+    // without touching the agent's pane or terminal screen.
+    if let Some(req_id) = prompt_id.strip_prefix(swarm::question::PROMPT_ID_PREFIX) {
+        if let Some(raw) = &answers_json {
+            let batch: swarm::question::QuestionBatchAnswer = serde_json::from_str(raw)
+                .map_err(|error| format!("swarm: invalid answers JSON: {error}"))?;
+            return swarm::question::answer_request(root, &session, agent_id, req_id, &batch);
+        }
+        if let Some(text) = &text {
+            return swarm::question::answer_single_text(root, &session, agent_id, req_id, text);
+        }
+        let choice = choice.ok_or("swarm: give a choice, --text, or --answers")?;
+        return swarm::question::answer_single_choice(root, &session, agent_id, req_id, choice);
+    }
+
     let choice = choice.unwrap_or_default();
-    let session = session_id()?;
     let pane = swarm::store::require_pane(connection, &session, agent_id)?;
     let agent = swarm::store::agents(connection, &session)?
         .into_iter()
@@ -50,10 +81,14 @@ pub(crate) fn answer(
     if super::pty_host::acp_answer(
         &pane,
         prompt_id,
-        text.is_none().then_some(choice),
+        (text.is_none() && answers_json.is_none()).then_some(choice),
         text.as_deref(),
+        answers_json.as_deref(),
     )? {
         return Ok(());
+    }
+    if answers_json.is_some() {
+        return Err("swarm: this prompt does not accept --answers batch payloads".into());
     }
     let read = || {
         let pane = [("pane", pane.as_str())];

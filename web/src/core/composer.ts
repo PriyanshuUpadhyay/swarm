@@ -3,16 +3,27 @@
 
 import type { Agent, Display, Session, UsageLimit } from "./api";
 import { paneStatus } from "./panes";
+import type { PromptQuestion, QuestionAnswerDraft } from "./question-card";
 import type { Meter } from "./settings-types";
 import type { Profile } from "./settings-types";
 
 /** `swarm agents --json` `prompt`: a question on the agent's screen (ADR 0029). */
 /** `input` marks a question that takes typed text, not a choice (Pi's text dialog). `screen` marks
- *  a screen card: `question` holds the pane's rows, and each choice presses one key (ADR 0159). */
-export type Prompt = { id: string; question: string; choices: string[]; details?: string[]; input?: boolean; screen?: boolean };
+ *  a screen card: `question` holds the pane's rows, and each choice presses one key (ADR 0159).
+ *  `questions` carries a structured multi-question / MCQ / free-text batch answered in one submit. */
+export type Prompt = {
+  id: string;
+  question: string;
+  choices: string[];
+  details?: string[];
+  input?: boolean;
+  screen?: boolean;
+  multi_select?: boolean;
+  questions?: PromptQuestion[];
+};
 
-/** A choice's index, or the typed text for a question that takes text. */
-export type Answer = number | { text: string };
+/** A choice's index, typed text, or a full structured batch of question answers. */
+export type Answer = number | { text: string } | { answers: QuestionAnswerDraft[] };
 
 export type SendKey = "return" | "commandReturn";
 

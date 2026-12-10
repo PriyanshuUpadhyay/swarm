@@ -61,6 +61,8 @@ impl Command {
                 let status = attach(&agent_id)?;
                 std::process::exit(status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0)));
             }
+            Mcp => mcp_server(),
+            Ask => ask_cli(),
             PiChildArgv { provider, model, parent, call, slot } => commands_launch::pi::child_argv(&provider, &model, &parent, &call, &slot),
             PruneStaleTrust { reason } => { trust_maintenance(reason); Ok(()) }
             Init => init(),
@@ -143,9 +145,9 @@ impl Command {
                 let (root, mut connection) = open_bus()?;
                 type_into(&root, &mut connection, &agent_id)
             }
-            Answer { agent_id, prompt_id, choice, .. } => {
+            Answer { agent_id, prompt_id, choice, text, answers } => {
                 let (root, mut connection) = open_bus()?;
-                answer(&root, &mut connection, &agent_id, &prompt_id, choice)
+                answer(&root, &mut connection, &agent_id, &prompt_id, choice, text, answers)
             }
             Board(command) => {
                 let (root, mut connection) = open_bus()?;
@@ -153,7 +155,9 @@ impl Command {
             }
             Interrupt { agent_id } => {
                 let (root, connection) = open_bus()?;
-                let pane = swarm::store::require_pane(&connection, &session_id()?, &agent_id)?;
+                let session = session_id()?;
+                let _ = swarm::question::cancel_for_agent(&root, &session, &agent_id);
+                let pane = swarm::store::require_pane(&connection, &session, &agent_id)?;
                 swarm::adapter::load(&root, &adapter_name())?.run("interrupt", &[("pane", &pane)])?;
                 Ok(())
             }

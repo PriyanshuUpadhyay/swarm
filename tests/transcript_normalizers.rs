@@ -142,3 +142,64 @@ fn pi_token_sum_overflow_returns_no_snapshot() {
         .and_then(|()| reader.finish_native(None));
     assert!(matches!(result, Err(SnapshotError::NativeTokenOverflow)));
 }
+
+#[test]
+fn swarm_mcp_ask_user_question_normalizes_across_agy_claude_codex_and_pi() {
+    let answers_json = r#"{"answers":[{"question":"Scope?","answer":"All CLIs"},{"question":"Notes?","answer":"Fast tabs"}]}"#;
+    let answers_escaped = serde_json::to_string(answers_json).unwrap();
+
+    // AGY via `call_mcp_tool`
+    let agy_log = format!(
+        "{}\n{}\n",
+        r#"{"type":"PLANNER_RESPONSE","status":"DONE","source":"MODEL","step_index":2,"created_at":"2026-12-10T10:00:01Z","tool_calls":[{"name":"call_mcp_tool","args":{"ServerName":"swarm","ToolName":"ask_user_question","Arguments":{"questions":[{"question":"Scope?","header":"Scope","options":[{"label":"All CLIs","description":"All four"}]},{"question":"Notes?"}]}}}]}"#,
+        format_args!(
+            r#"{{"type":"MCP_TOOL","status":"DONE","source":"MODEL","step_index":3,"created_at":"2026-12-10T10:00:02Z","content":{answers_escaped}}}"#
+        )
+    );
+    let mut reader = common::reader(NativeFormat::Agy, "agy-mcp-q", "chat.jsonl");
+    reader.push(agy_log.as_bytes(), None).unwrap();
+    let agy_events: Vec<Value> = reader
+        .finish_native(None)
+        .unwrap()
+        .lines
+        .iter()
+        .flat_map(|l| &l.events)
+        .map(|e| serde_json::to_value(e).unwrap())
+        .collect();
+    assert!(agy_events.iter().any(|e| e["type"] == "elicitation"
+        && e["questions"][0]["header"] == "Scope"
+        && e["questions"][0]["options"][0]["description"] == "All four"
+        && e["questions"][1]["question"] == "Notes?"));
+    assert!(agy_events.iter().any(|e| e["type"] == "elicitation_result"
+        && e["answers"][0]["answer"] == "All CLIs"
+        && e["answers"][1]["answer"] == "Fast tabs"));
+
+    // Codex via `mcp__swarm__ask_user_question`
+    let codex_log = format!(
+        "{}\n{}\n",
+        r#"{"type":"response_item","payload":{"type":"function_call","name":"mcp__swarm__ask_user_question","arguments":"{\"questions\":[{\"question\":\"Scope?\",\"options\":[{\"label\":\"All CLIs\"}],\"multi_select\":true}]}","call_id":"c1"}}"#,
+        format_args!(
+            r#"{{"type":"response_item","payload":{{"type":"function_call_output","call_id":"c1","output":{answers_escaped}}}}}"#
+        )
+    );
+    let mut reader = common::reader(NativeFormat::Codex, "codex-mcp-q", "rollout.jsonl");
+    reader.push(codex_log.as_bytes(), None).unwrap();
+    let codex_events: Vec<Value> = reader
+        .finish_native(None)
+        .unwrap()
+        .lines
+        .iter()
+        .flat_map(|l| &l.events)
+        .map(|e| serde_json::to_value(e).unwrap())
+        .collect();
+    assert!(
+        codex_events
+            .iter()
+            .any(|e| e["type"] == "elicitation" && e["questions"][0]["multi_select"] == true)
+    );
+    assert!(
+        codex_events
+            .iter()
+            .any(|e| e["type"] == "elicitation_result" && e["answers"][0]["answer"] == "All CLIs")
+    );
+}

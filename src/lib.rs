@@ -17,6 +17,7 @@ pub mod plugin;
 pub mod process;
 pub mod profiles;
 pub mod providers;
+pub mod question;
 pub mod screen;
 pub mod store;
 mod str_enum;

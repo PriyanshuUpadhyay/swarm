@@ -4,7 +4,7 @@
 // chat. It is empty between messages, because pi logs a message when it ends.
 // pi has no `swarm guard` hook (ADR 0086), so each bash call goes to the `swarm` binary that
 // `--swarm-bin` names, for swarm's own walls. Like `swarm guard`, a call it cannot check is blocked.
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { renameSync, rmSync, writeFileSync } from "node:fs";
 import { stripVTControlCharacters } from "node:util";
 import type { ExtensionAPI, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
@@ -96,31 +96,87 @@ async function selectPlan(ui: ExtensionUIContext, body: string, tuiMode: boolean
   });
 }
 
-// Pi's native dialogs report OSC 7501 blocked/question without an extension listener.
+// Inside a Swarm session, `ask_user_question` delegates to `swarm ask` so Pi uses Swarm's unified
+// multi-question / MCQ / free-text card with always-available typing. Outside Swarm, it falls back
+// to Pi's native dialogs.
 function registerQuestions(pi: ExtensionAPI) {
+  const OptionSchema = Type.Union([
+    Type.String({ minLength: 1 }),
+    Type.Object({
+      label: Type.String({ minLength: 1 }),
+      description: Type.Optional(Type.String()),
+    }),
+  ]);
+  const QuestionItemSchema = Type.Object({
+    question: Type.String({ minLength: 1 }),
+    header: Type.Optional(Type.String()),
+    options: Type.Optional(Type.Array(OptionSchema)),
+    choices: Type.Optional(Type.Array(OptionSchema)),
+    multi_select: Type.Optional(Type.Boolean()),
+  });
+
   pi.registerTool({
     name: "ask_user_question",
     label: "Ask the owner",
-    description: "Ask the owner one question and wait for their answer. Offer choices or omit them for free text.",
+    description:
+      "Ask the owner one or more questions in the Swarm app and wait for their answers. Supports single-choice, multi-select (MCQ), and open free-text questions, and every question always includes a free-text typing option in the UI (so do not add an 'Other' option).",
     parameters: Type.Object({
-      question: Type.String({ minLength: 1 }),
-      choices: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 2, maxItems: 9 })),
+      questions: Type.Optional(Type.Array(QuestionItemSchema, { minItems: 1, maxItems: 12 })),
+      question: Type.Optional(Type.String({ minLength: 1 })),
+      choices: Type.Optional(Type.Array(OptionSchema)),
+      options: Type.Optional(Type.Array(OptionSchema)),
+      multi_select: Type.Optional(Type.Boolean()),
     }),
     executionMode: "sequential",
-    async execute(_id, { question, choices }, signal, _onUpdate, ctx) {
-      if (!ctx.hasUI) throw new Error("Cannot ask the owner without an interactive UI.");
-      const title = dialogText(question);
-      const options = choices?.map((choice) => dialogText(choice).replace(/\s+/g, " "));
-      if (!title || options?.some((option) => !option) || (options && new Set(options).size !== options.length)) {
-        throw new Error("Give a nonempty question and distinct, nonempty choices.");
+    async execute(_id, params, signal, _onUpdate, ctx) {
+      const bin = pi.getFlag("swarm-bin");
+      const inSwarm =
+        typeof bin === "string" &&
+        bin !== "" &&
+        Boolean(process.env.SWARM_SESSION_ID) &&
+        Boolean(process.env.SWARM_AGENT_ID);
+      if (inSwarm) {
+        const result = await runSwarmAsk(bin, params, signal);
+        return result;
       }
-      // Pi keeps the trailing newline as a blank separator before the choices.
-      const answer = options
-        ? await ctx.ui.select(`${title}\n`, options, { signal })
-        : await ctx.ui.input(title, "", { signal });
+      if (!ctx.hasUI) throw new Error("Cannot ask the owner without an interactive UI.");
+      const list = Array.isArray(params.questions) && params.questions.length > 0
+        ? params.questions
+        : params.question
+          ? [{ question: params.question, options: params.options ?? params.choices }]
+          : [];
+      if (list.length === 0) throw new Error("Give at least one nonempty question.");
+      const answers: { question: string; answer: string }[] = [];
+      for (const item of list) {
+        const title = dialogText(item.question);
+        const rawOpts = item.options ?? item.choices;
+        const options = rawOpts?.map((o) =>
+          dialogText(typeof o === "string" ? o : o.label).replace(/\s+/g, " ")
+        );
+        if (!title || options?.some((o) => !o) || (options && new Set(options).size !== options.length)) {
+          throw new Error("Give a nonempty question and distinct, nonempty choices.");
+        }
+        const answer = options && options.length > 0
+          ? await ctx.ui.select(`${title}\n`, options, { signal })
+          : await ctx.ui.input(title, "", { signal });
+        if (answer === undefined) {
+          return {
+            content: [{ type: "text", text: "The owner did not answer." }],
+            details: { answer: null },
+          };
+        }
+        answers.push({ question: title, answer });
+      }
+      if (answers.length === 1) {
+        return {
+          content: [{ type: "text", text: `Owner answered:\n${answers[0].answer}` }],
+          details: { answer: answers[0].answer, answers },
+        };
+      }
+      const payload = JSON.stringify({ answers });
       return {
-        content: [{ type: "text", text: answer === undefined ? "The owner did not answer." : `Owner answered:\n${answer}` }],
-        details: { answer: answer ?? null },
+        content: [{ type: "text", text: payload }],
+        details: { answers },
       };
     },
   });
@@ -145,6 +201,71 @@ function registerQuestions(pi: ExtensionAPI) {
       if (changes) text += `\n\nOwner feedback:\n${changes}`;
       return { content: [{ type: "text", text }], details: { approved } };
     },
+  });
+}
+
+function runSwarmAsk(
+  bin: string,
+  params: unknown,
+  signal: AbortSignal | undefined,
+): Promise<{ content: [{ type: "text"; text: string }]; details: Record<string, unknown> }> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      resolve({
+        content: [{ type: "text", text: "The owner cancelled the question." }],
+        details: { cancelled: true },
+      });
+      return;
+    }
+    const child = spawn(bin, ["ask"], { stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => { stdout += chunk; });
+    child.stderr.on("data", (chunk: string) => { stderr += chunk; });
+    const onAbort = () => { child.kill("SIGTERM"); };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    child.on("error", (err) => {
+      signal?.removeEventListener("abort", onAbort);
+      reject(err);
+    });
+    child.on("close", (code) => {
+      signal?.removeEventListener("abort", onAbort);
+      if (signal?.aborted) {
+        resolve({
+          content: [{ type: "text", text: "The owner cancelled the question." }],
+          details: { cancelled: true },
+        });
+        return;
+      }
+      if (code !== 0) {
+        reject(new Error(stderr.trim() || `swarm ask failed (exit ${code})`));
+        return;
+      }
+      const trimmed = stdout.trim();
+      try {
+        const parsed = JSON.parse(trimmed) as { cancelled?: boolean; answers?: { question: string; answer: string }[] };
+        if (parsed.cancelled) {
+          resolve({
+            content: [{ type: "text", text: "The owner cancelled the question." }],
+            details: { cancelled: true },
+          });
+          return;
+        }
+        const single = parsed.answers?.length === 1 ? parsed.answers[0].answer : null;
+        resolve({
+          content: [{ type: "text", text: trimmed }],
+          details: { answer: single, answers: parsed.answers ?? [] },
+        });
+      } catch {
+        resolve({
+          content: [{ type: "text", text: trimmed || "The owner did not answer." }],
+          details: {},
+        });
+      }
+    });
+    child.stdin.end(JSON.stringify(params));
   });
 }
 
