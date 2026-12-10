@@ -38,7 +38,7 @@ pub fn is_upload_path(token: &str) -> bool {
     token.starts_with('/') && token.contains("/uploads/")
 }
 
-/// True when `token` is an HTTP or HTTPS URL.
+/// True when `token` starts with an `http://` or `https://` prefix.
 pub fn is_http_url(token: &str) -> bool {
     token.starts_with("http://") || token.starts_with("https://")
 }

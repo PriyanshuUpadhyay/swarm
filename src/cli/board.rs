@@ -294,8 +294,10 @@ fn read(
             Some((session, lead))
         })
         .unwrap_or_default();
+
     let top = git(cwd, &["rev-parse", "--show-toplevel"]);
     let mut blobs: BTreeMap<String, Option<String>> = BTreeMap::new();
+
     let mut stale = |post: &Post| {
         let Some(top) = &top else { return false };
         post.sources.iter().any(|source| {

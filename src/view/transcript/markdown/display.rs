@@ -468,14 +468,7 @@ fn local_image(text: &str) -> Option<(&str, &str, &str, &str)> {
 }
 
 fn code_label(code: &markdown::mdast::Code, offset_text: &str) -> Option<String> {
-    code.position
-        .as_ref()
-        .filter(|position| {
-            matches!(
-                offset_text.as_bytes().get(position.start.offset),
-                Some(b'`' | b'~')
-            )
-        })
+    super::fenced_code_range(code, offset_text)
         .map(|_| code.lang.clone().unwrap_or_else(|| "code".to_owned()))
 }
 

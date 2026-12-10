@@ -52,6 +52,8 @@ like "kill".
 - Good: coding prompts with words like "kill" no longer hit false safety refusals, and fallback
   causes appear in the server log.
 - Good: overlong names break cleanly between words without collapsing on long single identifiers.
+- Good: sharing `paths::is_http_url` in `cli::board::read` also stale-checks file sources whose
+  path starts with `http` (such as `httpd.conf@<blob>`) instead of skipping them as URLs.
 - Bad: a prompt starting with a one-segment path such as `/login` or `/tmp` drops that leading
   token before naming.
 - Bad: `GenerationOptions(samplingMode:)` requires Xcode 27 SDK (back-deployed to macOS 26).

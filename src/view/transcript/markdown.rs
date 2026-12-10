@@ -35,6 +35,19 @@ pub(crate) fn prelude(source: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// Byte range of `code` in `source` when it is a CommonMark fenced code block (0-3 leading spaces
+/// followed by `` ` `` or `~`), or `None` for an indented code block.
+pub(crate) fn fenced_code_range(
+    code: &markdown::mdast::Code,
+    source: &str,
+) -> Option<std::ops::Range<usize>> {
+    let pos = code.position.as_ref()?;
+    let slice = source.get(pos.start.offset..pos.end.offset)?;
+    let spaces = slice.bytes().take_while(|&b| b == b' ').count();
+    (spaces <= 3 && matches!(slice.as_bytes().get(spaces), Some(b'`' | b'~')))
+        .then_some(pos.start.offset..pos.end.offset)
+}
+
 /// Parse CommonMark with tables, strikethrough and autolinks, raw HTML and images off, HTTP(S) links, and NUL as U+FFFD.
 ///
 /// # Errors

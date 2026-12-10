@@ -1,6 +1,7 @@
 // SwarmName: names a chat's branch from its first prompt with Apple's on-device model (ADR 0158,
-// ADR 0187). `swarm` runs it with the cleaned prompt start as its one argument and a 3 s deadline.
-// It prints one name, or writes a short reason to stderr and exits 1; swarm then uses word rules.
+// ADR 0187). `swarm` runs it with the cleaned prompt start as its one argument under the deadline
+// that `MODEL_DEADLINE` sets. It prints one name, or writes a short reason to stderr and exits 1;
+// swarm then uses word rules.
 import Foundation
 import FoundationModels
 

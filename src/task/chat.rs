@@ -58,16 +58,11 @@ fn is_filler(word: &str) -> bool {
 fn collect_fenced_ranges(
     node: &markdown::mdast::Node,
     source: &str,
-    out: &mut Vec<(usize, usize)>,
+    out: &mut Vec<std::ops::Range<usize>>,
 ) {
-    if let markdown::mdast::Node::Code(code) = node
-        && let Some(pos) = &code.position
-        && let Some(slice) = source.get(pos.start.offset..pos.end.offset)
-    {
-        // `Node::Code` also covers indented blocks; require 0-3 leading spaces and a fence marker.
-        let spaces = slice.bytes().take_while(|&b| b == b' ').count();
-        if spaces <= 3 && matches!(slice.as_bytes().get(spaces), Some(b'`' | b'~')) {
-            out.push((pos.start.offset, pos.end.offset));
+    if let markdown::mdast::Node::Code(code) = node {
+        if let Some(range) = crate::view::transcript::markdown::fenced_code_range(code, source) {
+            out.push(range);
         }
         return;
     }
@@ -85,11 +80,17 @@ fn strip_fenced_code(prompt: &str) -> Option<String> {
     let normalized = crate::view::transcript::markdown::prelude(prompt);
 
     // The vendored parser can panic on mixed list/fence nesting; fall back to unstripped text.
-    let tree = std::panic::catch_unwind(|| {
+    let tree = match std::panic::catch_unwind(|| {
         markdown::to_mdast(&normalized, &markdown::ParseOptions::default())
-    })
-    .ok()?
-    .ok()?;
+    }) {
+        Ok(Ok(tree)) => tree,
+        Ok(Err(_)) => return None,
+        Err(_) => {
+            eprintln!("swarm: markdown fence strip panicked; fell back to unstripped prompt");
+            return None;
+        }
+    };
+
     let mut ranges = Vec::new();
     collect_fenced_ranges(&tree, &normalized, &mut ranges);
     if ranges.is_empty() {
@@ -98,9 +99,9 @@ fn strip_fenced_code(prompt: &str) -> Option<String> {
 
     let mut kept = String::with_capacity(normalized.len());
     let mut cursor = 0;
-    for (start, end) in ranges {
-        kept.push_str(&normalized[cursor..start]);
-        cursor = end;
+    for range in ranges {
+        kept.push_str(&normalized[cursor..range.start]);
+        cursor = range.end;
     }
     kept.push_str(&normalized[cursor..]);
     Some(kept)
@@ -157,8 +158,7 @@ fn strip_leading_command(text: &str) -> &str {
         return text;
     };
 
-    let rest = rest.trim_start();
-    if first.starts_with('/') && first.len() > 1 && !first[1..].contains('/') && !rest.is_empty() {
+    if first.starts_with('/') && first.len() > 1 && !first[1..].contains('/') {
         rest
     } else {
         text
@@ -187,13 +187,12 @@ const MODEL_DEADLINE: std::time::Duration = std::time::Duration::from_secs(3);
 
 const MODEL_PROMPT_CHARS: usize = 2_000;
 
-/// The name that `SwarmName`, shipped beside this swarm, prints for `prompt`, or None when the
-/// helper is missing, the model is off or refuses, or the deadline passes.
+/// The name that `SwarmName`, shipped beside this swarm, prints for `prompt` (already capped to
+/// `MODEL_PROMPT_CHARS` by `clean_prompt`), or None when the helper is missing, the model is off
+/// or refuses, or the deadline passes.
 fn model_name(prompt: &str) -> Option<String> {
     let mut command = std::process::Command::new(crate::paths::bundled("SwarmName")?);
-    // The model reads about 4,096 tokens, instructions and reply included, so a long prompt
-    // sends only its start; this also keeps the argument far under the system's limit.
-    command.arg(prompt.chars().take(MODEL_PROMPT_CHARS).collect::<String>());
+    command.arg(prompt);
 
     let limit = Limit::until(std::time::Instant::now() + MODEL_DEADLINE);
     let outcome = match crate::process::run(&mut command, limit) {
@@ -301,9 +300,10 @@ pub fn record_chat(
 
 /// Renames an unnamed chat worktree's branch after the chat's first prompt, and moves its
 /// record. A name that a local or an origin branch has gets `-2` to `-9`. A prompt with no ASCII
-/// word, or one whose nine names are all taken, gives `untitled-<id>`, so a chat that had a prompt
-/// never reads as unnamed. The folder keeps its name, so the agent's folder stays. None for a
-/// folder that is not an unnamed chat worktree, or whose record names another branch.
+/// word (or only upload paths or bare URLs), or one whose nine names are all taken, gives
+/// `untitled-<id>`, so a chat that had a prompt never reads as unnamed. The folder keeps its name,
+/// so the agent's folder stays. None for a folder that is not an unnamed chat worktree, or whose
+/// record names another branch.
 pub fn name_chat(root: &Path, cwd: &Path, prompt: &str) -> Result<Option<String>, String> {
     // One git call settles every send after the first, and every folder that is no chat worktree.
     let head = git(cwd, &["symbolic-ref", "-q", "--short", "HEAD"]);
@@ -361,8 +361,8 @@ fn free_branch(common: &Path, name: &str) -> bool {
 /// The branch a new chat worktree of the git checkout `project` gets from `prompt`: the first
 /// name of `name_chat`'s list that no branch has and whose folder `free_folder` accepts. It
 /// writes nothing, and it waits for the model as `prompt_branch` does. None when the prompt has
-/// no ASCII word, when its nine names are taken, or when `project` is in no git checkout; the
-/// chat then starts on a placeholder name.
+/// no ASCII word (or only upload paths or bare URLs), when its nine names are taken, or when
+/// `project` is in no git checkout; the chat then starts on a placeholder name.
 pub fn chat_preview(
     project: &Path,
     prompt: &str,
