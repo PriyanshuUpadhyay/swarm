@@ -1,7 +1,11 @@
 //! `--profile <name>`: resolve a Swarm role runner outside the box into `(Agent, Vec<OsString>)`.
 
 use super::{boundary::Agent, commands::Refusal, login::PICK_TIMEOUT};
-use paperclip_flow::{group, needs::NO_ACCOUNT};
+use paperclip_flow::{
+    group,
+    needs::NO_ACCOUNT,
+    profile::{CLAUDE_BRIDGE, runner_agent},
+};
 use serde_json::Value;
 use std::{
     ffi::{OsStr, OsString},
@@ -10,7 +14,6 @@ use std::{
 };
 
 const MAX_ROLES: u64 = 256 * 1024;
-const CLAUDE_BRIDGE: &str = "claude-bridge/";
 const CLAUDE_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 /// Resolve `profile` through `swarm roles get`, falling back to `swarm roles --json` when `swarm`
@@ -97,16 +100,13 @@ fn translate_runner(
     effort: &str,
     prompt: &OsStr,
 ) -> Option<(Agent, Vec<OsString>)> {
-    match provider {
-        "claude" => Some((Agent::Claude, claude_command(model, effort, prompt))),
+    match runner_agent(provider, model)? {
+        "claude" => {
+            let claude_model = model.strip_prefix(CLAUDE_BRIDGE).unwrap_or(model);
+            Some((Agent::Claude, claude_command(claude_model, effort, prompt)))
+        }
         "codex" => Some((Agent::Codex, codex_command(model, effort, prompt))),
-        "pi" => match model.strip_prefix(CLAUDE_BRIDGE) {
-            Some(claude_model) if !claude_model.is_empty() => {
-                Some((Agent::Claude, claude_command(claude_model, effort, prompt)))
-            }
-            Some(_) => None,
-            None => pi_command(model, effort, prompt).map(|cmd| (Agent::Pi, cmd)),
-        },
+        "pi" => pi_command(model, effort, prompt).map(|cmd| (Agent::Pi, cmd)),
         _ => None,
     }
 }

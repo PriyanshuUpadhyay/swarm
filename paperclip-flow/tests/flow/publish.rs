@@ -288,3 +288,51 @@ echo '*.txt filter=slow' > .gitattributes && echo work > work.txt"#;
     let taken = git(&state.work(), &["for-each-ref", "refs/flow/"]);
     assert_eq!(taken, "", "{settled}");
 }
+
+#[test]
+fn run_copy_includes_prior_flow_refs_for_review_and_followup() {
+    let state = State::configured();
+
+    let (status, _) = publish_run(
+        &state,
+        "prior-run",
+        &format!("echo from-prior > prior.txt && /usr/bin/git add prior.txt && {COMMIT_WORK}"),
+        &[],
+    );
+    assert!(status.success());
+    let prior_commit = git(&state.work(), &["rev-parse", "refs/flow/prior-run"]);
+
+    // A later run can diff, inspect, and build on the prior Flow branch offline inside the box,
+    // and none of its copied object files share a hardlink with the trusted clone.
+    let script = format!(
+        "set -e
+printf 'ref=%s\\n' \"$(/usr/bin/git rev-parse --verify refs/remotes/flow/prior-run)\" > check.txt
+printf 'diff=%s\\n' \"$(/usr/bin/git diff --name-only HEAD...flow/prior-run)\" >> check.txt
+hardlinks=$(/usr/bin/find .git/objects -type f -links +1 | /usr/bin/wc -l | /usr/bin/tr -d ' ')
+printf 'hardlinks=%s\\n' \"$hardlinks\" >> check.txt
+/usr/bin/git merge -q --ff-only flow/prior-run
+echo from-followup > followup.txt
+/usr/bin/git add followup.txt
+{COMMIT_WORK}"
+    );
+    let (status, _) = publish_run(&state, "followup-run", &script, &[]);
+    assert!(status.success());
+
+    let check = agent_pairs(&state, "followup-run", "check.txt");
+    assert_eq!(check["ref"], prior_commit);
+    assert_eq!(check["diff"], "prior.txt");
+    assert_eq!(check["hardlinks"], "0");
+
+    let published_files = git(
+        &state.remote(),
+        &[
+            "ls-tree",
+            "-r",
+            "--name-only",
+            "refs/heads/flow/followup-run",
+        ],
+    );
+    let names: Vec<_> = published_files.lines().collect();
+    assert!(names.contains(&"prior.txt"), "{published_files}");
+    assert!(names.contains(&"followup.txt"), "{published_files}");
+}

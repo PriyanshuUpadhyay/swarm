@@ -264,7 +264,9 @@ pub(super) fn head(repo: &Path, deadline: Instant) -> io::Result<Option<String>>
 }
 
 /// Copy the trusted clone to `copy` through git's own transport, so the copy shares no object
-/// file with it. The trusted clone's objects are not checked again.
+/// file with it. Also copies `refs/flow/*` into `refs/remotes/flow/*` so later runs can inspect
+/// or build on earlier Flow branches offline inside the box. The trusted clone's objects are not
+/// checked again.
 pub(super) fn clone(trusted: &Path, copy: &Path, deadline: Instant) -> io::Result<()> {
     let args = [
         OsStr::new("clone"),
@@ -277,7 +279,21 @@ pub(super) fn clone(trusted: &Path, copy: &Path, deadline: Instant) -> io::Resul
     ];
     let parent = copy.parent().unwrap_or(copy);
     let run = git(parent, args, Use::Trusted, deadline, MAX_OUTPUT);
-    succeeded(run, "git clone").map(drop)
+    succeeded(run, "git clone")?;
+
+    let flow_refspec = format!("+{RUN_REF_PREFIX}*:refs/remotes/flow/*");
+    let fetch = [
+        OsStr::new("fetch"),
+        OsStr::new("-q"),
+        OsStr::new("--no-tags"),
+        OsStr::new("--no-write-fetch-head"),
+        OsStr::new("--no-recurse-submodules"),
+        OsStr::new("--"),
+        trusted.as_os_str(),
+        OsStr::new(&flow_refspec),
+    ];
+    let run = git(copy, fetch, Use::Trusted, deadline, MAX_OUTPUT);
+    succeeded(run, "git fetch of flow refs").map(drop)
 }
 
 /// Whether `bundle` is a regular file, not a link, that starts with a git bundle header. git

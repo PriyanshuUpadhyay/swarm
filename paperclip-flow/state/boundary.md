@@ -21,8 +21,10 @@ the terminals that the agent makes itself; no other terminal of the owner can be
 The agent never gets Paperclip's work folder, the trusted clone (owner decision m13). Before it
 takes a lock, flow-wrap makes `homes/<run_id>` (a folder that exists already refuses the start),
 holds it with a lock on the folder until it has removed it, and copies the trusted clone into
-`homes/<run_id>/work` with `git clone --no-local --no-hardlinks`; the copy's HEAD is the run's
-base. It starts the agent there, in a new session with no controlling terminal, so the agent
+`homes/<run_id>/work` with `git clone --no-local --no-hardlinks`, then copies any `refs/flow/*`
+from the trusted clone into `refs/remotes/flow/*` of the copy (via `git fetch` with no tags and no
+submodules) so later runs can inspect or build on earlier Flow branches offline; the copy's HEAD is
+the run's base. It starts the agent there, in a new session with no controlling terminal, so the agent
 cannot open the owner's terminal through `/dev/tty`; the agent profile's work folder is that copy.
 A `PAPERCLIP_WORKSPACE_*` path in the trusted clone names the same place in the copy.
 

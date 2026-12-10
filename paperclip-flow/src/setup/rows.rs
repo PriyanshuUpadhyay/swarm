@@ -5,7 +5,7 @@ use super::{
     accounts::accounts_row,
     agent::{agent_user_row, box_row},
     client_for, clone_origin, job_target, object,
-    routine::agent_kinds,
+    routine::{RoutineTargets, routine_targets},
     sources::{LINEAR, SLACK, edge_row, source_row},
     text,
 };
@@ -71,7 +71,7 @@ pub fn read(state: &Path, env: &Env, checks: &Checks, deadline: Instant) -> Vec<
     rows.push(paperclip_row(&facts));
     let (company, workspace_cwd) = company_row(state, &facts, paperclip, deadline);
     rows.push(company);
-    let (routine, kinds) = match &receiver {
+    let (routine, targets) = match &receiver {
         Ok(_) => routine_row(
             state,
             &facts,
@@ -92,7 +92,7 @@ pub fn read(state: &Path, env: &Env, checks: &Checks, deadline: Instant) -> Vec<
     let user_ok = user_row.state == State::Ok;
     rows.push(user_row);
     rows.push(box_row(&facts.config, checks, user_ok));
-    rows.push(accounts_row(env, kinds.as_deref(), deadline));
+    rows.push(accounts_row(env, targets.as_ref(), deadline));
 
     rows.push(source_row(
         SLACK,
@@ -253,8 +253,8 @@ fn company_row(
     )
 }
 
-/// The routine's row, and the `--agent` values of the routine's agent once its flow-wrap
-/// command is read.
+/// The routine's row, and the `--agent`/`--profile` values of the routine's agent once its
+/// flow-wrap command is read.
 fn routine_row(
     state: &Path,
     facts: &Facts,
@@ -262,9 +262,9 @@ fn routine_row(
     workspace_cwd: Option<&str>,
     paperclip: Instant,
     deadline: Instant,
-) -> (Row, Option<Vec<String>>) {
-    let kinds = match routine_agent(state, facts, env, workspace_cwd, paperclip) {
-        Ok(kinds) => kinds,
+) -> (Row, Option<RoutineTargets>) {
+    let targets = match routine_agent(state, facts, env, workspace_cwd, paperclip) {
+        Ok(targets) => targets,
         Err(row) => return (row, None),
     };
 
@@ -277,22 +277,22 @@ fn routine_row(
         Ok(false) => redo_routine("The trigger bearer is not in Keychain".into()),
         Err(_) => Row::new("routine", State::Unavailable, "Keychain could not be read"),
     };
-    (row, Some(kinds))
+    (row, Some(targets))
 }
 
 fn redo_routine(detail: String) -> Row {
     Row::new("routine", State::NeedsAction, detail).act("routine", "Create agent and routine")
 }
 
-/// The `--agent` values of the routine's agent, once Paperclip shows that the routine and its
-/// agent are Flow's; else the routine's row.
+/// The `--agent`/`--profile` values of the routine's agent, once Paperclip shows that the routine
+/// and its agent are Flow's; else the routine's row.
 fn routine_agent(
     state: &Path,
     facts: &Facts,
     env: &Env,
     workspace_cwd: Option<&str>,
     paperclip: Instant,
-) -> Result<Vec<String>, Row> {
+) -> Result<RoutineTargets, Row> {
     let row = |state, detail: &str| Row::new("routine", state, detail);
     let Some(project) = text(&facts.config, "project_id") else {
         return Err(row(State::Waiting, "Create the company first"));
@@ -371,7 +371,7 @@ fn routine_agent(
         return Err(wrong("agent working folder"));
     }
 
-    Ok(agent_kinds(args.into_iter().flatten()))
+    Ok(routine_targets(args.into_iter().flatten()))
 }
 
 fn proxy_row(facts: &Facts, deadline: Instant) -> Row {

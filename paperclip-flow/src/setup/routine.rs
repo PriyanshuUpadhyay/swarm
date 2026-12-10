@@ -180,17 +180,29 @@ fn trigger(
     Ok((public.to_owned(), Some(secret.to_owned())))
 }
 
-/// The value after each `--agent` of flow-wrap's own arguments, which end at `--`, in the
+/// The `--agent` and `--profile` targets of flow-wrap's own arguments (before `--`).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct RoutineTargets {
+    pub(super) agents: Vec<String>,
+    pub(super) profiles: Vec<String>,
+}
+
+/// The `--agent` and `--profile` values of flow-wrap's own arguments, which end at `--`, in the
 /// args of the agent that `agent` makes.
-pub(super) fn agent_kinds<'a>(args: impl Iterator<Item = &'a Value>) -> Vec<String> {
+pub(super) fn routine_targets<'a>(args: impl Iterator<Item = &'a Value>) -> RoutineTargets {
     let args: Vec<_> = args
         .filter_map(Value::as_str)
         .take_while(|arg| *arg != cli::COMMAND_START)
         .collect();
-    args.windows(2)
-        .filter(|pair| pair[0] == cli::AGENT)
-        .map(|pair| pair[1].to_owned())
-        .collect()
+    let mut targets = RoutineTargets::default();
+    for pair in args.windows(2) {
+        if pair[0] == cli::AGENT {
+            targets.agents.push(pair[1].to_owned());
+        } else if pair[0] == cli::PROFILE {
+            targets.profiles.push(pair[1].to_owned());
+        }
+    }
+    targets
 }
 
 #[cfg(test)]
@@ -204,14 +216,19 @@ mod tests {
             "/s",
             "--agent",
             "claude",
+            "--profile",
+            "build",
             "--agent",
             "codex",
             "--",
             "claude",
             "--agent",
-            "pi"
+            "pi",
+            "--profile",
+            "ignored"
         ]);
-        let kinds = agent_kinds(args.as_array().unwrap().iter());
-        assert_eq!(kinds, ["claude", "codex"]);
+        let targets = routine_targets(args.as_array().unwrap().iter());
+        assert_eq!(targets.agents, ["claude", "codex"]);
+        assert_eq!(targets.profiles, ["build"]);
     }
 }

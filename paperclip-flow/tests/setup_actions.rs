@@ -283,3 +283,152 @@ fn the_company_step_checks_the_file_it_will_save_before_paperclip() {
     assert!(matches!(error, SetupError::Invalid(_)), "{error:?}");
     assert_eq!(*calls.lock().unwrap(), Vec::new());
 }
+
+#[test]
+fn the_accounts_row_resolves_profile_flags_on_the_routine_agent() {
+    let dir = TempDir::new();
+    let state = dir.path().join("flow");
+    fs::create_dir(&state).unwrap();
+    let clone = dir.path().join("clone");
+    fs::create_dir(&clone).unwrap();
+    git(&clone, &["init", "-q"]).unwrap();
+    git(
+        &clone,
+        &["remote", "add", "origin", "git@github.com:o/r.git"],
+    )
+    .unwrap();
+
+    let keychain = ScratchKeychain::new(dir.path());
+    let mut env = fake_env(dir.path(), Some(keychain.0.clone()));
+    let swarm = dir.path().join("fake-swarm");
+    let claude = json!({"revision": "r1", "auto": "b", "accounts": [
+        {"name": "a", "auth_state": "signed_in"},
+        {"name": "b", "auth_state": "signed_in"},
+    ]});
+    let codex = json!({"revision": "r2", "auto": null, "accounts": []});
+    let all_roles = json!({"profiles": [
+        {"name": "fallback-codex", "runners": [
+            {"provider": "agy", "model": "gemini-4-neon-high", "effort": "high"},
+            {"provider": "codex", "model": "gpt-6.2-sol", "effort": "high"},
+        ]},
+        {"name": "agy-only", "runners": [
+            {"provider": "agy", "model": "gemini-4-neon-high", "effort": "high"},
+        ]},
+    ]});
+    common::executable(
+        &swarm,
+        &format!(
+            r#"case "$*" in
+"roles get -- build") echo '{{"provider":"pi","model":"claude-bridge/claude-opus-5-5","effort":"high"}}' ;;
+"roles get -- fallback-codex") echo '{{"provider":"agy","model":"gemini-4-neon-high","effort":"high"}}' ;;
+"roles get -- agy-only") echo '{{"provider":"agy","model":"gemini-4-neon-high","effort":"high"}}' ;;
+"roles --json") echo '{all_roles}' ;;
+"accounts --provider claude --json") echo '{claude}' ;;
+"accounts --provider codex --json") echo '{codex}' ;;
+*) exit 1 ;;
+esac
+"#
+        ),
+    );
+    env.swarm = swarm;
+
+    let wrap = env.flow_bin.join("flow-wrap");
+    let clone_str = clone.to_string_lossy().into_owned();
+    let profile = Arc::new(Mutex::new("build".to_owned()));
+    let read_profile = profile.clone();
+    let state_for_server = state.clone();
+
+    let (url, _) = fake_paperclip(move |method, path, _| match (method, path) {
+        ("GET", "/api/companies/company-A") => (
+            200,
+            json!({"id": COMPANY, "name": "Flow", "status": "active"}),
+        ),
+        ("GET", "/api/projects/project-A") => (
+            200,
+            json!({"id": PROJECT, "name": "Flow", "primaryWorkspace": {"cwd": clone_str}}),
+        ),
+        ("GET", "/api/routines/routine-A") => (
+            200,
+            json!({
+                "id": "routine-A",
+                "projectId": PROJECT,
+                "assigneeAgentId": "agent-A",
+                "concurrencyPolicy": "always_enqueue",
+                "activityGatePolicy": "always",
+                "triggers": [{"publicId": "public-A", "kind": "webhook", "signingMode": "bearer", "enabled": true}],
+            }),
+        ),
+        ("GET", "/api/agents/agent-A") => {
+            let current = read_profile.lock().unwrap().clone();
+            let adapter = json!({
+                "command": wrap,
+                "cwd": clone_str,
+                "args": ["--state-dir", state_for_server, "--time-limit-secs", "1800", "--profile", current, "--", "run"],
+            });
+            (
+                200,
+                json!({"id": "agent-A", "adapterType": "process", "adapterConfig": adapter}),
+            )
+        }
+        _ => (404, json!({"error": "not found"})),
+    });
+    configured(&state, &url);
+    fs::write(
+        state.join("receiver.json"),
+        json!({"routine_id": "routine-A", "routine_trigger_id": "public-A", "paperclip_api_url": url}).to_string(),
+    )
+    .unwrap();
+    paperclip_flow::keychain::store(
+        setup::TRIGGER_BEARER,
+        "flow",
+        "bearer-test",
+        Some(&keychain.0),
+        deadline(),
+    )
+    .unwrap();
+
+    // `build` translates pi/claude-bridge/* to claude and reads claude accounts.
+    let rows = setup::read(&state, &env, &Checks::default(), deadline());
+    let accounts = rows.iter().find(|row| row.id == "accounts").unwrap();
+    assert_eq!(accounts.state, setup::State::Ok, "{}", accounts.detail);
+    assert_eq!(accounts.detail, "claude: 2 signed in, swarm picks b first");
+
+    // `fallback-codex` skips agy via `roles --json`, resolves to codex, and flags missing login.
+    *profile.lock().unwrap() = "fallback-codex".into();
+    let rows = setup::read(&state, &env, &Checks::default(), deadline());
+    let accounts = rows.iter().find(|row| row.id == "accounts").unwrap();
+    assert_eq!(
+        accounts.state,
+        setup::State::NeedsAction,
+        "{}",
+        accounts.detail
+    );
+    assert!(
+        accounts.detail.contains("codex: 0 signed in"),
+        "{}",
+        accounts.detail
+    );
+
+    // `agy-only` has no flow-wrap-supported runner.
+    *profile.lock().unwrap() = "agy-only".into();
+    let rows = setup::read(&state, &env, &Checks::default(), deadline());
+    let accounts = rows.iter().find(|row| row.id == "accounts").unwrap();
+    assert_eq!(
+        accounts.state,
+        setup::State::NeedsAction,
+        "{}",
+        accounts.detail
+    );
+    assert!(accounts.detail.contains("agy-only"), "{}", accounts.detail);
+
+    // Missing/failing profile fails closed (`Unavailable`), never `Ok`.
+    *profile.lock().unwrap() = "broken".into();
+    let rows = setup::read(&state, &env, &Checks::default(), deadline());
+    let accounts = rows.iter().find(|row| row.id == "accounts").unwrap();
+    assert_eq!(
+        accounts.state,
+        setup::State::Unavailable,
+        "{}",
+        accounts.detail
+    );
+}
