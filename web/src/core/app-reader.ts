@@ -254,10 +254,11 @@ export class AppReader {
     try {
       const page = await this.app.api.rows(chat.sessionId, chat.agent, TAIL, chat.older);
       if (chat.linkedTail !== linked) return;
+      const beforeFirst = chat.rows.at(0)?.id;
       chat.rows = mergeRows(chat.rows, page.rows, page.remove);
       chat.older = nextOlder(page);
       chat.version++;
-      chat.shift = true;
+      chat.shift = beforeFirst !== undefined && chat.rows.at(0)?.id !== beforeFirst;
     } catch (err) {
       if (chat.linkedTail === linked) chat.error = String(err);
     } finally {

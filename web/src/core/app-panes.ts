@@ -45,7 +45,11 @@ export class AppPanes {
     const find = finds ? this.app.find : NO_FIND;
     const detail = chatExpandKey(this.app.reading.chatExpand);
     const draftEmpty = this.app.composing.draft(chat.id) === "";
-    if (chat.built?.version !== chat.version || chat.built.detail !== detail) chat.built = { version: chat.version, detail, lines: this.app.reading.build(chat) };
+    if (chat.built?.version !== chat.version || chat.built.detail !== detail) {
+      // Changing expand defaults rebuilds lines in place rather than prepending older rows.
+      if (chat.built && chat.built.detail !== detail) chat.shift = false;
+      chat.built = { version: chat.version, detail, lines: this.app.reading.build(chat) };
+    }
     const composer = this.app.composing.composerView(chat);
     if (composer.agent.running) composer.workLabel = workLabel(chat.built.lines);
     const main = this.app.chats.get(chat.sessionId);

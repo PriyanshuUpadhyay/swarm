@@ -68,6 +68,7 @@ export class AppStream {
       if (queue.length === previous.length && queue.every((row, i) => row === previous[i])) continue;
       chat.queue = queue;
       chat.version++;
+      chat.shift = false;
     }
     // A chair's and a child's log can show up after the chat opens.
     if (this.app.reading.open) this.app.panes.loadChair(this.app.reading.open);
