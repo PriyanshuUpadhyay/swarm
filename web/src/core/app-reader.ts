@@ -2,12 +2,23 @@
 
 import { canBranch, type Usage } from "./composer";
 import { chatExpandKey, resolveChatExpand, type ChatExpand } from "./nav";
-import { FoldChoices, LIVE_THOUGHT, cut, lines, mergeRows, sourceLocator, type Line } from "./transcript";
+import { FoldChoices, LIVE_THOUGHT, cut, isCliJoin, lines, mergeRows, sourceLocator, type Line } from "./transcript";
 import { ApiError, hasLinkedHistory, type Row, type RowPage } from "./api";
-import { TAIL, LRU_SIZE, type FullText, type Chat, type Find, type Reader, paneId } from "./app-types";
+import { TAIL, LRU_SIZE, bumpChat, type FullText, type Chat, type Find, type Reader, paneId } from "./app-types";
 import type { App } from "./app";
 
 const nextOlder = ({ page }: RowPage) => page.older_cursor ?? page.start_offset;
+
+/** True when lines were inserted ahead of an existing visible line (skipping pinned CLI joins). */
+function prepended(before: readonly Line[], after: readonly Line[]): boolean {
+  const afterIndex = new Map(after.map((line, i) => [line.id, i]));
+  for (let i = 0; i < before.length; i++) {
+    if (isCliJoin(before[i].row)) continue;
+    const next = afterIndex.get(before[i].id);
+    if (next !== undefined) return next > i;
+  }
+  return false;
+}
 
 /** Builds only the live rows that the server says to show. */
 export function liveRows(text: string | null, thinking: string | null, hides: { hideText: boolean; hideThinking: boolean }): Row[] {
@@ -119,8 +130,7 @@ export class AppReader {
       chat.state = "error";
       chat.error = String(err);
     }
-    chat.version++;
-    chat.shift = false;
+    bumpChat(chat);
   }
 
   /** Marks the chat as recently rendered and drops chats past the LRU. */
@@ -175,8 +185,7 @@ export class AppReader {
 
   /** A reader change: lines rebuild, and the list does not treat it as a prepend. */
   changed(chat: Chat) {
-    chat.version++;
-    chat.shift = false;
+    bumpChat(chat);
     if (chat.sessionId === this.app.draft.openId) this.app.notify();
   }
 
@@ -247,18 +256,26 @@ export class AppReader {
   async loadOlder(id?: string) {
     const chat = this.chat(id);
     if (!chat || chat.state !== "ready" || chat.loadingOlder || !chat.older) return;
+
     const linked = chat.linkedTail;
     chat.loadingOlder = true;
     chat.error = null;
     this.app.notify();
+
     try {
       const page = await this.app.api.rows(chat.sessionId, chat.agent, TAIL, chat.older);
       if (chat.linkedTail !== linked) return;
-      const beforeFirst = chat.rows.at(0)?.id;
+
+      const detail = chatExpandKey(this.chatExpand);
+      const before = chat.built?.version === chat.version && chat.built.detail === detail
+        ? chat.built.lines
+        : this.build(chat);
       chat.rows = mergeRows(chat.rows, page.rows, page.remove);
       chat.older = nextOlder(page);
-      chat.version++;
-      chat.shift = beforeFirst !== undefined && chat.rows.at(0)?.id !== beforeFirst;
+      const after = this.build(chat);
+      const shift = prepended(before, after);
+      bumpChat(chat, shift);
+      chat.built = { version: chat.version, detail, lines: after, shift };
     } catch (err) {
       if (chat.linkedTail === linked) chat.error = String(err);
     } finally {
@@ -328,9 +345,8 @@ export class AppReader {
     const expand = this.chatExpand;
     if (m.fold && !chat.folds.isOpen(m.fold, expand.toolGroups)) chat.folds.set(m.fold, true);
     chat.opened.set(m.id, true);
-    chat.version++;
-    chat.shift = false;
-    chat.built = { version: chat.version, detail: chatExpandKey(expand), lines: this.build(chat) };
+    bumpChat(chat);
+    chat.built = { version: chat.version, detail: chatExpandKey(expand), lines: this.build(chat), shift: false };
     if (this.findRequest?.chat === chat) this.findRequest.version = chat.version;
     this.app.findVersion = `${chat.id}:${chat.version}:${f.open}:${f.query}`;
     this.app.find = { ...f, seq: f.seq + 1 };

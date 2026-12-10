@@ -1,123 +1,128 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Api, type Row, type Snapshot } from "./api";
 import { App } from "./app";
-import type { TreeView } from "./nav";
+import { stubBrowser } from "./browser-stubs";
+import { chair, session } from "./chat-fixtures";
+import { tree } from "./nav-fixtures";
 
-function makeApp(nextRows: () => Row[]) {
-  const api = new Api("token", () =>
-    Promise.resolve(
+type OlderReply = { rows: Row[]; remove?: string[] };
+
+function readyChat(initial: Row[], nextPage: () => OlderReply) {
+  const api = new Api("token", () => {
+    const page = nextPage();
+    return Promise.resolve(
       Response.json({
         page: { start_offset: 0, end_offset: 20 },
-        rows: nextRows().map(({ kind, ...rest }) => ({ ...rest, body: { kind } })),
+        rows: page.rows.map(({ kind, ...rest }) => ({ ...rest, body: { kind } })),
+        remove: page.remove,
         usage: null,
       }),
-    ),
-  );
-  return new App(api);
-}
-
-function makeSnapshot(queue: { id: string; text: string; detail: string; mode: string }[]): Snapshot {
-  return {
-    version: 1,
-    sessions: [
-      {
-        id: "chat",
-        cwd: "/tmp",
-        created_at: 1,
-        chair_provider: "agy",
-        adapter: "tmux",
-        project: null,
-        workspace: null,
-        chair_log: "/tmp/log",
-      },
-    ],
-    agents: {
-      chat: [
-        {
-          id: "orchestrator",
-          role: "chair",
-          state: "working",
-          alive: true,
-          provider: "agy",
-          queue,
-        },
-      ],
-    },
-  };
-}
-
-function makeTree(thinking: boolean): TreeView {
-  return {
-    version: 1,
-    revision: "1",
-    view: "workspaces",
-    sections: [],
-    chats: [],
-    projects: [],
-    workspaces: {},
-    selectedRow: null,
-    archivedStatus: null,
-    choicesError: null,
-    prefs: {
-      chatExpand: {
-        thinking,
-        toolGroups: true,
-        commands: "collapsed",
-        edits: "collapsed",
-        otherTools: "collapsed",
-      },
-    },
-  };
-}
-
-beforeEach(() => {
-  const store = new Map<string, string>();
-  vi.stubGlobal("localStorage", {
-    getItem: (k: string) => store.get(k) ?? null,
-    setItem: (k: string, v: string) => store.set(k, v),
-    removeItem: (k: string) => store.delete(k),
+    );
   });
-  vi.stubGlobal("requestAnimationFrame", () => 0);
-  vi.stubGlobal("document", { activeElement: null });
-});
+  const app = new App(api);
+  app.draft.openId = "chat";
+  const chat = app.reading.newChat("chat");
+  Object.assign(chat, { state: "ready", rows: initial, older: 10 });
+  app.notify();
+  return { app, chat };
+}
 
+function queueSnapshot(queue: { id: string; text: string; detail: string; mode: string }[]): Snapshot {
+  return {
+    version: 1,
+    sessions: [session({ chair_log: "/tmp/log" })],
+    agents: { chat: [chair({ state: "working", provider: "agy", queue })] },
+  };
+}
+
+beforeEach(stubBrowser);
 afterEach(() => vi.unstubAllGlobals());
 
 describe("transcript shift flag", () => {
-  it("sets shift only on a real prepend and clears it on queue and expand updates", async () => {
-    let reply: Row[] = [{ id: "older", kind: "assistant", text: "first", order: [0, 0] }];
-    const app = makeApp(() => reply);
-    app.draft.openId = "chat";
-    const chat = app.reading.newChat("chat");
-    Object.assign(chat, {
-      state: "ready",
-      rows: [{ id: "later", kind: "assistant", text: "second", order: [2, 0] }],
-      older: 10,
-    });
+  it("sets shift when loadOlder prepends visible lines", async () => {
+    const { app } = readyChat(
+      [{ id: "later", kind: "assistant", text: "second", order: [2, 0] }],
+      () => ({ rows: [{ id: "older", kind: "assistant", text: "first", order: [0, 0] }] }),
+    );
+
+    await app.reading.loadOlder();
+    expect(app.state.chair.shift).toBe(true);
+  });
+
+  it("sets shift when loadOlder prepends under a pinned CLI join row", async () => {
+    const { app } = readyChat(
+      [
+        { id: "cli-join:1", kind: "model_change", text: "codex from here", order: [0, 0] },
+        { id: "later", kind: "assistant", text: "second", order: [2, 0] },
+      ],
+      () => ({ rows: [{ id: "older", kind: "assistant", text: "first", order: [1, 0] }] }),
+    );
+
+    await app.reading.loadOlder();
+    expect(app.state.chair.shift).toBe(true);
+  });
+
+  it("sets shift when loadOlder prepends above queued rows on an empty log", async () => {
+    const { app } = readyChat([], () => ({
+      rows: [{ id: "older", kind: "assistant", text: "first", order: [0, 0] }],
+    }));
+    app.streaming.applySnapshot(queueSnapshot([{ id: "q1", mode: "queue", text: "next", detail: "Queued" }]));
     app.notify();
+
+    await app.reading.loadOlder();
+    expect(app.state.chair.lines.map((line) => line.id)).toEqual(["older", "q1"]);
+    expect(app.state.chair.shift).toBe(true);
+  });
+
+  it("keeps shift false when loadOlder adds no visible line ahead of existing ones", async () => {
+    let reply: OlderReply = { rows: [] };
+    const { app, chat } = readyChat(
+      [
+        { id: "first", kind: "assistant", text: "one", order: [2, 0] },
+        { id: "second", kind: "assistant", text: "two", order: [3, 0] },
+      ],
+      () => reply,
+    );
+
+    await app.reading.loadOlder();
+    expect(app.state.chair.shift).toBe(false);
+
+    chat.older = 5;
+    reply = { rows: [{ id: "hidden", kind: "system", text: "", system_kind: "unmapped", collapsed: true, order: [0, 0] }] };
+    await app.reading.loadOlder();
+    expect(app.state.chair.shift).toBe(false);
+
+    chat.older = 5;
+    reply = { rows: [], remove: ["first"] };
+    await app.reading.loadOlder();
+    expect(app.state.chair.shift).toBe(false);
+  });
+
+  it("clears shift when applySnapshot changes the queue", async () => {
+    const { app } = readyChat(
+      [{ id: "later", kind: "assistant", text: "second", order: [2, 0] }],
+      () => ({ rows: [{ id: "older", kind: "assistant", text: "first", order: [0, 0] }] }),
+    );
 
     await app.reading.loadOlder();
     expect(app.state.chair.shift).toBe(true);
 
-    // A queued message arriving via snapshot appends at the end, not a prepend.
-    app.streaming.applySnapshot(makeSnapshot([{ id: "q1", mode: "queue", text: "next", detail: "Queued" }]));
+    app.streaming.applySnapshot(queueSnapshot([{ id: "q1", mode: "queue", text: "next", detail: "Queued" }]));
     app.notify();
     expect(app.state.chair.shift).toBe(false);
+  });
 
-    // Changing chat expand preferences rebuilds lines in place, not a prepend.
-    chat.older = 5;
-    reply = [{ id: "earliest", kind: "assistant", text: "zero", order: [0, -1] }];
+  it("clears shift when chatExpand preferences change", async () => {
+    const { app } = readyChat(
+      [{ id: "later", kind: "assistant", text: "second", order: [2, 0] }],
+      () => ({ rows: [{ id: "older", kind: "assistant", text: "first", order: [0, 0] }] }),
+    );
+
     await app.reading.loadOlder();
     expect(app.state.chair.shift).toBe(true);
 
-    app.draft.tree = makeTree(true);
+    app.draft.tree = { ...tree([]), prefs: { chatExpand: { thinking: true } } };
     app.notify();
-    expect(app.state.chair.shift).toBe(false);
-
-    // A loadOlder reply that prepends no rows before the current first row does not set shift.
-    chat.older = 5;
-    reply = [];
-    await app.reading.loadOlder();
     expect(app.state.chair.shift).toBe(false);
   });
 });

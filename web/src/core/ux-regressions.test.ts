@@ -3,6 +3,7 @@ import { App } from "./app";
 import { Api, type Row, type RowPage } from "./api";
 import { Changes } from "./changes";
 import { terminalMatches } from "./background";
+import { stubBrowser } from "./browser-stubs";
 
 const row = (text: string): Row => ({ id: "answer", kind: "assistant", text, order: [1, 0] });
 const page = (start = 0): RowPage => ({ page: { start_offset: start, end_offset: 20 }, rows: [row("hello")], usage: null });
@@ -12,12 +13,7 @@ const list = { files: [file], refs: ["refs/heads/main"], comparison: [], identit
 const deferred = <T,>() => { let resolve!: (value: T) => void; const promise = new Promise<T>((r) => { resolve = r; }); return { promise, resolve }; };
 const tick = async () => { await new Promise((resolve) => setTimeout(resolve, 5)); };
 
-beforeEach(() => {
-  const store = new Map<string, string>();
-  vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v), removeItem: (k: string) => store.delete(k) });
-  vi.stubGlobal("requestAnimationFrame", () => 0);
-  vi.stubGlobal("document", { activeElement: null });
-});
+beforeEach(stubBrowser);
 afterEach(() => vi.unstubAllGlobals());
 
 function changeHarness(reply?: (url: string) => Promise<Response>) {

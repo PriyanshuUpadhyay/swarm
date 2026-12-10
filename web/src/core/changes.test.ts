@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Api } from "./api";
 import type { App } from "./app";
 import { Changes, checkState, defaultBase, safeUrl, type DiffComment } from "./changes";
+import { stubBrowser } from "./browser-stubs";
 import hand from "../../../tests/fixtures/s6b/hand.json" with { type: "json" };
 
 const file = { path: "src/app.ts", status: "M", layer: "unstaged" as const, added: 1, removed: 2 };
@@ -16,12 +17,7 @@ const deferred = <T,>() => {
 };
 const drain = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
 
-beforeEach(() => {
-  const store = new Map<string, string>();
-  vi.stubGlobal("localStorage", { getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => store.set(key, value), removeItem: (key: string) => store.delete(key) });
-  vi.stubGlobal("requestAnimationFrame", () => 0);
-  vi.stubGlobal("document", { activeElement: null });
-});
+beforeEach(stubBrowser);
 afterEach(() => vi.unstubAllGlobals());
 
 type Op = { op: string; [key: string]: unknown };
