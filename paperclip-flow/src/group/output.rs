@@ -56,6 +56,19 @@ pub fn json_output_until_stopped(
     }
 }
 
+/// Run `program` with `args`, bounded by `deadline`, `max`, and `stopped`, and parse JSON stdout.
+pub fn swarm_json(
+    program: &std::path::Path,
+    args: &[&str],
+    deadline: Instant,
+    max: u64,
+    stopped: &dyn Fn() -> bool,
+) -> Option<serde_json::Value> {
+    let mut command = Command::new(program);
+    command.args(args);
+    json_output_until_stopped(&mut command, deadline, max, stopped)
+}
+
 fn run_until(
     command: &mut Command,
     deadline: Instant,

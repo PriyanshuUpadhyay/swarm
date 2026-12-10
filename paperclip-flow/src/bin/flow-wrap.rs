@@ -366,14 +366,15 @@ fn run(args: Args, publish_env: &start_env::PublishEnv) -> io::Result<bool> {
             return Err(StartError::Failed(FLOW_STOPPED));
         }
 
-        let (agent, command) = match args.profile.as_deref() {
-            Some(name) => {
+        let (agent, command) = match &args.target {
+            Some(cli::WrapTarget::Profile(name)) => {
                 let stopped = || stop_signalled() || runfile::is_stopped(state);
                 let (agent, command) = profile::resolve(name, &args.command[0], &stopped)
                     .map_err(StartError::Refused)?;
                 (Some(agent), command)
             }
-            None => (args.agent, args.command.clone()),
+            Some(cli::WrapTarget::Agent(agent)) => (Some(*agent), args.command.clone()),
+            None => (None, args.command.clone()),
         };
 
         let start = boundary::Start {

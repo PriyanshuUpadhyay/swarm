@@ -8,7 +8,7 @@ use paperclip_flow::{
 };
 use std::{
     ffi::{OsStr, OsString},
-    process::Command,
+    path::Path,
     time::Instant,
 };
 
@@ -23,57 +23,36 @@ pub(super) fn resolve(
     stopped: &dyn Fn() -> bool,
 ) -> Result<(Agent, Vec<OsString>), Refusal> {
     let deadline = Instant::now() + PICK_TIMEOUT;
-    let picked =
-        swarm_json(&["roles", "get", "--", profile], deadline, stopped).ok_or_else(|| {
-            (
-                NO_ACCOUNT,
-                format!("profile {profile} could not be resolved").into(),
-            )
-        })?;
+    let swarm = Path::new(SWARM);
+    let refuse = |msg: String| (NO_ACCOUNT, msg.into());
+    let unresolved = || refuse(format!("profile {profile} could not be resolved"));
+
+    let picked = group::swarm_json(
+        swarm,
+        &["roles", "get", "--", profile],
+        deadline,
+        MAX_ROLES,
+        stopped,
+    )
+    .ok_or_else(unresolved)?;
 
     if let Some(resolved) = parse_runner(&picked) {
         return Ok(build_command(profile, resolved, prompt));
     }
 
-    let all = swarm_json(&["roles", "--json"], deadline, stopped).ok_or_else(|| {
-        (
-            NO_ACCOUNT,
-            format!("profile {profile} could not be resolved").into(),
-        )
-    })?;
+    let all = group::swarm_json(swarm, &["roles", "--json"], deadline, MAX_ROLES, stopped)
+        .ok_or_else(unresolved)?;
 
     match runners_in_roles(&all, profile) {
-        ProfileRunners::Found(runners) => match runners.into_iter().next() {
-            Some(first) => Ok(build_command(profile, first, prompt)),
-            None => Err((
-                NO_ACCOUNT,
-                format!("profile {profile} has no runner supported by flow-wrap").into(),
-            )),
-        },
-
-        ProfileRunners::Unsupported => Err((
-            NO_ACCOUNT,
-            format!("profile {profile} has no runner supported by flow-wrap").into(),
-        )),
-        ProfileRunners::Missing => Err((
-            NO_ACCOUNT,
-            format!("profile {profile} is not defined in swarm roles").into(),
-        )),
-        ProfileRunners::Invalid => Err((
-            NO_ACCOUNT,
-            format!("profile {profile} could not be resolved").into(),
-        )),
+        ProfileRunners::Found(first, _) => Ok(build_command(profile, first, prompt)),
+        ProfileRunners::Unsupported => Err(refuse(format!(
+            "profile {profile} has no runner supported by flow-wrap"
+        ))),
+        ProfileRunners::Missing => Err(refuse(format!(
+            "profile {profile} is not defined in swarm roles"
+        ))),
+        ProfileRunners::Invalid => Err(unresolved()),
     }
-}
-
-fn swarm_json(
-    args: &[&str],
-    deadline: Instant,
-    stopped: &dyn Fn() -> bool,
-) -> Option<serde_json::Value> {
-    let mut cmd = Command::new(SWARM);
-    cmd.args(args);
-    group::json_output_until_stopped(&mut cmd, deadline, MAX_ROLES, stopped)
 }
 
 fn build_command(
@@ -190,6 +169,7 @@ mod tests {
     fn translates_claude_bridge_to_native_claude_and_drops_unsupported_effort() {
         let (agent, cmd) =
             run_case("pi", "claude-bridge/claude-opus-5-5", "minimal", "hi").unwrap();
+
         assert!(agent == Agent::Claude);
         assert_eq!(
             strings(cmd),
@@ -210,6 +190,7 @@ mod tests {
     #[test]
     fn codex_keeps_prompt_last_and_skips_unsafe_effort() {
         let (agent, cmd) = run_case("codex", "default", "high\"injected", "go").unwrap();
+
         assert!(agent == Agent::Codex);
         assert_eq!(
             strings(cmd),

@@ -155,6 +155,18 @@ fn the_trigger_bearer_and_the_slack_token_reach_only_keychain() {
     assert_eq!(restarts.matches("kickstart -k").count(), 2, "{restarts}");
 }
 
+fn init_origin_clone(parent: &Path) -> PathBuf {
+    let clone = parent.join("clone");
+    fs::create_dir(&clone).unwrap();
+    git(&clone, &["init", "-q"]).unwrap();
+    git(
+        &clone,
+        &["remote", "add", "origin", "git@github.com:o/r.git"],
+    )
+    .unwrap();
+    clone
+}
+
 struct RoutineFixture {
     // Field order is drop order: delete the scratch keychain before removing its temp dir.
     _keychain: ScratchKeychain,
@@ -170,14 +182,7 @@ impl RoutineFixture {
         let state = dir.path().join("flow");
         fs::create_dir(&state).unwrap();
 
-        let clone = dir.path().join("clone");
-        fs::create_dir(&clone).unwrap();
-        git(&clone, &["init", "-q"]).unwrap();
-        git(
-            &clone,
-            &["remote", "add", "origin", "git@github.com:o/r.git"],
-        )
-        .unwrap();
+        let clone = init_origin_clone(dir.path());
 
         let keychain = ScratchKeychain::new(dir.path());
         let env = fake_env(dir.path(), Some(keychain.0.clone()));
@@ -185,36 +190,48 @@ impl RoutineFixture {
         let clone_str = clone.to_string_lossy().into_owned();
         let state_for_server = state.clone();
 
-        let (url, _) = fake_paperclip(move |method, path, _| match (method, path) {
-            ("GET", "/api/companies/company-A") => (
-                200,
-                json!({"id": COMPANY, "name": "Flow", "status": "active"}),
-            ),
-            ("GET", "/api/projects/project-A") => (
-                200,
-                json!({"id": PROJECT, "name": "Flow", "primaryWorkspace": {"cwd": clone_str}}),
-            ),
+        let company_path = format!("/api/companies/{COMPANY}");
+        let project_path = format!("/api/projects/{PROJECT}");
+        let (url, _) = fake_paperclip(move |method, path, _| {
+            if method != "GET" {
+                return (404, json!({"error": "not found"}));
+            }
 
-            ("GET", "/api/routines/routine-A") => (
-                200,
-                json!({
-                    "id": "routine-A",
-                    "projectId": PROJECT,
-                    "assigneeAgentId": "agent-A",
-                    "concurrencyPolicy": "always_enqueue",
-                    "activityGatePolicy": "always",
-                    "triggers": [{"publicId": "public-A", "kind": "webhook", "signingMode": "bearer", "enabled": true}],
-                }),
-            ),
+            if path == company_path {
+                return (
+                    200,
+                    json!({"id": COMPANY, "name": "Flow", "status": "active"}),
+                );
+            }
+            if path == project_path {
+                return (
+                    200,
+                    json!({"id": PROJECT, "name": "Flow", "primaryWorkspace": {"cwd": clone_str}}),
+                );
+            }
 
-            ("GET", "/api/agents/agent-A") => {
+            if path == "/api/routines/routine-A" {
+                return (
+                    200,
+                    json!({
+                        "id": "routine-A",
+                        "projectId": PROJECT,
+                        "assigneeAgentId": "agent-A",
+                        "concurrencyPolicy": "always_enqueue",
+                        "activityGatePolicy": "always",
+                        "triggers": [{"publicId": "public-A", "kind": "webhook", "signingMode": "bearer", "enabled": true}],
+                    }),
+                );
+            }
+
+            if path == "/api/agents/agent-A" {
                 let cfg = adapter(&wrap, &state_for_server, &clone_str);
-                (
+                return (
                     200,
                     json!({"id": "agent-A", "adapterType": "process", "adapterConfig": cfg}),
-                )
+                );
             }
-            _ => (404, json!({"error": "not found"})),
+            (404, json!({"error": "not found"}))
         });
 
         configured(&state, &url);
@@ -288,14 +305,7 @@ fn the_routine_row_requires_the_project_workspace_as_agent_cwd() {
 #[test]
 fn the_company_step_checks_the_file_it_will_save_before_paperclip() {
     let dir = TempDir::new();
-    let clone = dir.path().join("clone");
-    fs::create_dir(&clone).unwrap();
-    git(&clone, &["init", "-q"]).unwrap();
-    git(
-        &clone,
-        &["remote", "add", "origin", "git@github.com:o/r.git"],
-    )
-    .unwrap();
+    let clone = init_origin_clone(dir.path());
 
     let (url, calls) = fake_paperclip(|_, _, _| (201, json!({"id": "made"})));
     // A hand-edited limit out of range, with the company of an earlier try and no project.
@@ -381,80 +391,56 @@ esac
         fixture.row("accounts")
     };
 
-    // `build` translates pi/claude-bridge/* to claude and reads claude accounts.
-    let accounts = accounts_for(&fixture, "build");
-    assert_eq!(accounts.state, setup::State::Ok, "{}", accounts.detail);
-    assert_eq!(accounts.detail, "claude: 2 signed in, swarm picks b first");
+    let cases = [
+        (
+            "build",
+            setup::State::Ok,
+            "claude: 2 signed in, swarm picks b first",
+        ),
+        (
+            "codex-then-claude",
+            setup::State::NeedsAction,
+            "sign one in: swarm accounts login --provider codex",
+        ),
+        (
+            "fallback-codex",
+            setup::State::NeedsAction,
+            "sign one in: swarm accounts login --provider codex",
+        ),
+        ("agy-only", setup::State::NeedsAction, "agy-only"),
+        ("missing-profile", setup::State::NeedsAction, "not defined"),
+    ];
 
-    // `codex-then-claude` has codex signed out but claude signed in, so runs can still start.
-    let accounts = accounts_for(&fixture, "codex-then-claude");
-    assert_eq!(accounts.state, setup::State::Ok, "{}", accounts.detail);
+    for (name, state, needle) in cases {
+        let accounts = accounts_for(&fixture, name);
+        assert_eq!(accounts.state, state, "{name}: {}", accounts.detail);
+        assert!(
+            accounts.detail.contains(needle),
+            "{name}: {}",
+            accounts.detail
+        );
+    }
+
+    // `codex-then-claude` reports both referenced providers so the owner sees claude is ready
+    // while codex still needs sign-in.
+    let both = accounts_for(&fixture, "codex-then-claude");
     assert!(
-        accounts.detail.contains("claude: 2 signed in")
-            && accounts.detail.contains("codex: 0 signed in"),
+        both.detail.contains("claude: 2 signed in"),
         "{}",
-        accounts.detail
-    );
-
-    // `fallback-codex` skips agy, maps to codex, and shows the login command when signed out.
-    let accounts = accounts_for(&fixture, "fallback-codex");
-    assert_eq!(
-        accounts.state,
-        setup::State::NeedsAction,
-        "{}",
-        accounts.detail
-    );
-    assert!(
-        accounts
-            .detail
-            .contains("sign one in: swarm accounts login --provider codex"),
-        "{}",
-        accounts.detail
-    );
-
-    // `agy-only` has no flow-wrap-supported runner.
-    let accounts = accounts_for(&fixture, "agy-only");
-    assert_eq!(
-        accounts.state,
-        setup::State::NeedsAction,
-        "{}",
-        accounts.detail
-    );
-    assert!(accounts.detail.contains("agy-only"), "{}", accounts.detail);
-
-    // An undefined profile is a permanent setup error (`NeedsAction`), distinct from `Unavailable`.
-    let accounts = accounts_for(&fixture, "missing-profile");
-    assert_eq!(
-        accounts.state,
-        setup::State::NeedsAction,
-        "{}",
-        accounts.detail
-    );
-    assert!(
-        accounts.detail.contains("not defined"),
-        "{}",
-        accounts.detail
+        both.detail
     );
 
     // Malformed `swarm roles --json` without a `profiles` array fails closed (`Unavailable`).
     let bad_roles = fixture.dir.path().join("bad-roles-swarm");
     executable(&bad_roles, "echo '{}'\n");
-    fixture.env.swarm = bad_roles;
-    let accounts = accounts_for(&fixture, "build");
-    assert_eq!(
-        accounts.state,
-        setup::State::Unavailable,
-        "{}",
-        accounts.detail
-    );
-
-    // Failing `swarm roles --json` fails closed (`Unavailable`), never `Ok`.
-    fixture.env.swarm = PathBuf::from("/usr/bin/false");
-    let accounts = accounts_for(&fixture, "build");
-    assert_eq!(
-        accounts.state,
-        setup::State::Unavailable,
-        "{}",
-        accounts.detail
-    );
+    for broken_swarm in [bad_roles, PathBuf::from("/usr/bin/false")] {
+        fixture.env.swarm = broken_swarm;
+        let accounts = accounts_for(&fixture, "build");
+        assert_eq!(
+            accounts.state,
+            setup::State::Unavailable,
+            "{}",
+            accounts.detail
+        );
+    }
 }

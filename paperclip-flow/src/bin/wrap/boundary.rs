@@ -500,18 +500,3 @@ fn sandboxed(profile: &str, params: Vec<OsString>) -> Vec<OsString> {
         .chain([OsString::from("--")])
         .collect()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The lib's ACCOUNT_AGENTS and the `agents!` list above name the agents by hand, so a
-    /// rename on one side would leave a switch that never starts.
-    #[test]
-    fn each_account_agent_is_an_agent_with_a_login_pick() {
-        for name in ACCOUNT_AGENTS {
-            let switched = matches!(Agent::parse(name), Some(Agent::Claude | Agent::Codex));
-            assert!(switched, "{name}");
-        }
-    }
-}

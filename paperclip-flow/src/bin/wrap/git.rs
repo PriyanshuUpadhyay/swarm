@@ -82,6 +82,9 @@ pub(super) fn fixed_config(purpose: Use) -> Vec<(String, String)> {
     let mut settings = vec![
         ("core.hooksPath".to_owned(), "/dev/null".to_owned()),
         ("core.fsmonitor".into(), "false".into()),
+        // Keep `refs/flow/*` as loose ref files so `flow_refs` reads trusted mtimes.
+        ("gc.auto".into(), "0".into()),
+        ("maintenance.auto".into(), "false".into()),
     ];
     if purpose != Use::Trusted {
         for key in [
@@ -308,6 +311,13 @@ pub(super) fn is_bundle(bundle: &Path) -> bool {
     file.read_exact(&mut first).is_ok() && BUNDLE_HEADERS.contains(&&first[..])
 }
 
+/// Base argv for every `git fetch` outside the box (`fetch` plus shared hardening flags).
+pub(super) fn fetch_args_prefix() -> Vec<&'static OsStr> {
+    let mut args = vec![OsStr::new("fetch")];
+    args.extend(FETCH_FLAGS.iter().map(OsStr::new));
+    args
+}
+
 /// Fetch the bundle's HEAD into `refs/flow/<run_id>` of the trusted clone, never into its
 /// checked-out branch. `fetch.fsckObjects` checks every object first, so an object that git
 /// would refuse stops the fetch. No submodule of the trusted clone is fetched: that fetch would
@@ -319,8 +329,7 @@ pub(super) fn fetch(
     deadline: Instant,
 ) -> io::Result<()> {
     let refspec = format!("HEAD:{RUN_REF_PREFIX}{run_id}");
-    let mut args: Vec<&OsStr> = vec![OsStr::new("fetch")];
-    args.extend(FETCH_FLAGS.iter().map(OsStr::new));
+    let mut args = fetch_args_prefix();
     args.extend([bundle.as_os_str(), OsStr::new(&refspec)]);
 
     let run = git(trusted, args, Use::Untrusted, deadline, MAX_OUTPUT);

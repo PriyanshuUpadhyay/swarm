@@ -146,17 +146,18 @@ names it). A setup body holds secrets, so serve's error log keeps no request bod
   `jobs`, `keys`, `agent_user`, `box`, `accounts`, `slack`, `linear`, `edge`. `accounts` reads,
   for the routine's `--agent` or `--profile` target (parsed with `flow-wrap`'s own grammar;
   a `--profile` is resolved once via static `swarm roles --json` to all flow-wrap-supported
-  runners with no network usage refresh), serve's own `swarm accounts --provider <agent> --json`
+  runners with no network usage refresh; `pi` runners outside `claude-bridge/*` keep their own
+  login and are not checked here), serve's own `swarm accounts --provider <agent> --json`
   for each referenced `claude` or `codex` provider, the account reads together
   and all swarm reads within half of the time left, and shows names only: how many accounts are
   signed in, and the account that swarm's pick (`auto`) names first (`swarm picks <auto> first`; a
   run passes over it when its login cannot be used); swarm owns that rule. It is
-  `ok` when at least one supported runner can start (or when the routine runs neither),
-  `needs_action` with the command
-  `swarm accounts login --provider <agent> --name NAME --revision <revision> --json` when no
-  supported runner has an account (or when a `--profile` is missing or has no runner supported by
-  flow-wrap), `unavailable` when `swarm roles --json` is unreadable/malformed or account lists
-  cannot be read with no other usable runner, and `waiting` until the routine row reads the agent.
+  `ok` when every referenced `claude` or `codex` provider has an account (or when the routine runs
+  neither), `needs_action` with the command
+  `swarm accounts login --provider <agent> --name NAME --revision <revision> --json` when any
+  referenced provider has none (or when a `--profile` is missing or has no runner supported by
+  flow-wrap), `unavailable` when `swarm roles --json` is unreadable/malformed or any account list
+  cannot be read, and `waiting` until the routine row reads the agent.
   The steps `jobs` and `agent_user` have no POST: the page shows
   `paperclip-flow/scripts/launchd.sh install` and `sudo paperclip-flow/scripts/agent-user.sh
   install`, to run once in Terminal.app from the checkout, because sudo needs a password that the

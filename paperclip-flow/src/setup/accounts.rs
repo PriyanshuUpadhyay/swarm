@@ -2,122 +2,88 @@
 //! (resolved from static `swarm roles --json`), the account that serve's own `swarm accounts`
 //! picks first, names only.
 
-use super::{Env, Row, State};
+use super::{Env, Row, State, routine::RoutineTarget};
 use crate::{
     cli::{ACCOUNT_AGENTS, Agent, WrapTarget},
     group,
     profile::{MAX_ROLES, ProfileRunners, runners_in_roles},
 };
 use serde_json::Value;
-use std::{process::Command, thread, time::Instant};
+use std::{thread, time::Instant};
 
+const ROW: &str = "accounts";
 const MAX_ACCOUNTS: u64 = 1024 * 1024;
 
-/// For the routine agent's `--agent` or `--profile` target: how many accounts are signed in, and
-/// the one that swarm's pick (`auto`) names first; a run passes over it when its login cannot be
-/// used. `ok` when the target has a usable runner, `needs_action` when none can start, and
-/// `waiting` until the routine row reads the agent.
-pub(super) fn accounts_row(
-    env: &Env,
-    target: Option<Option<&WrapTarget>>,
-    deadline: Instant,
-) -> Row {
-    let row = |state, detail: String| Row::new("accounts", state, detail);
-    let Some(target) = target else {
+/// For each referenced `claude` or `codex` provider of the routine agent's `--agent` or
+/// `--profile`: how many accounts are signed in, and the one that swarm's pick (`auto`) names
+/// first; a run passes over it when its login cannot be used. `ok` when each referenced provider
+/// has one (or when the routine runs neither), `needs_action` when any has none, and `waiting`
+/// until the routine row reads the agent.
+pub(super) fn accounts_row(env: &Env, target: &RoutineTarget, deadline: Instant) -> Row {
+    let row = |state, detail: String| Row::new(ROW, state, detail);
+    if matches!(target, RoutineTarget::Unread) {
         return row(State::Waiting, "Set up the routine first".into());
-    };
+    }
 
     // All swarm reads share half of the time left, so later rows keep theirs.
     let deadline = Instant::now() + deadline.saturating_duration_since(Instant::now()) / 2;
-    let plan = match target {
-        None => CheckPlan::empty(),
-        Some(WrapTarget::Agent(agent)) => CheckPlan::for_agents(&[*agent]),
-        Some(WrapTarget::Profile(profile)) => match resolve_profile(env, profile, deadline) {
-            Ok(plan) => plan,
-            Err(early) => return early,
-        },
+    let providers = match target {
+        RoutineTarget::Raw | RoutineTarget::Unread => Vec::new(),
+        RoutineTarget::Target(WrapTarget::Agent(agent)) => vec![*agent],
+        RoutineTarget::Target(WrapTarget::Profile(profile)) => {
+            match resolve_profile(env, profile, deadline) {
+                Ok(agents) => agents,
+                Err(early) => return early,
+            }
+        }
     };
 
-    if plan.account_agents.is_empty() {
+    let agents: Vec<_> = ACCOUNT_AGENTS
+        .into_iter()
+        .filter(|name| providers.iter().any(|agent| agent.name() == *name))
+        .collect();
+    if agents.is_empty() {
         return row(
             State::Ok,
             "The routine runs no claude or codex agent".into(),
         );
     }
 
-    let lists = read_account_lists(env, &plan.account_agents, deadline);
-    let outcome = evaluate_accounts(plan.account_agents, lists, plan.has_unaccounted_runner);
-    row(outcome.state, outcome.detail)
-}
-
-struct CheckPlan {
-    account_agents: Vec<&'static str>,
-    has_unaccounted_runner: bool,
-}
-
-impl CheckPlan {
-    fn empty() -> Self {
-        Self {
-            account_agents: Vec::new(),
-            has_unaccounted_runner: false,
-        }
-    }
-
-    fn for_agents(agents: &[Agent]) -> Self {
-        let account_agents = ACCOUNT_AGENTS
-            .into_iter()
-            .filter(|name| agents.iter().any(|agent| agent.name() == *name))
-            .collect();
-        let has_unaccounted_runner = agents
-            .iter()
-            .any(|agent| !ACCOUNT_AGENTS.contains(&agent.name()));
-        Self {
-            account_agents,
-            has_unaccounted_runner,
-        }
-    }
-}
-
-struct AccountOutcome {
-    state: State,
-    detail: String,
+    let lists = read_account_lists(env, &agents, deadline);
+    evaluate_accounts(agents, lists)
 }
 
 /// Read static profile config once (`swarm roles --json`, no network usage refresh) so signed-out
 /// accounts still map to their provider and show the sign-in command.
-fn resolve_profile(env: &Env, profile: &str, deadline: Instant) -> Result<CheckPlan, Row> {
-    let mut cmd = Command::new(&env.swarm);
-    cmd.args(["roles", "--json"]);
-    let Some(all) = group::json_output_until_stopped(&mut cmd, deadline, MAX_ROLES, &|| false)
-    else {
-        return Err(Row::new(
-            "accounts",
-            State::Unavailable,
-            "swarm roles could not be read",
-        ));
+fn resolve_profile(env: &Env, profile: &str, deadline: Instant) -> Result<Vec<Agent>, Row> {
+    let unreadable = || Row::new(ROW, State::Unavailable, "swarm roles could not be read");
+    let Some(all) = group::swarm_json(
+        &env.swarm,
+        &["roles", "--json"],
+        deadline,
+        MAX_ROLES,
+        &|| false,
+    ) else {
+        return Err(unreadable());
     };
 
     match runners_in_roles(&all, profile) {
-        ProfileRunners::Found(runners) => {
-            let agents: Vec<_> = runners.into_iter().map(|runner| runner.agent).collect();
-            Ok(CheckPlan::for_agents(&agents))
-        }
+        ProfileRunners::Found(first, rest) => Ok(std::iter::once(first)
+            .chain(rest)
+            .map(|runner| runner.agent)
+            .collect()),
         ProfileRunners::Unsupported => Err(Row::new(
-            "accounts",
+            ROW,
             State::NeedsAction,
             format!("profile {profile}: no runner supported by flow-wrap"),
         )),
 
         ProfileRunners::Missing => Err(Row::new(
-            "accounts",
+            ROW,
             State::NeedsAction,
             format!("profile {profile}: not defined in swarm roles"),
         )),
-        ProfileRunners::Invalid => Err(Row::new(
-            "accounts",
-            State::Unavailable,
-            "swarm roles could not be read",
-        )),
+        ProfileRunners::Invalid => Err(unreadable()),
     }
 }
 
@@ -129,9 +95,13 @@ fn read_account_lists(env: &Env, agents: &[&str], deadline: Instant) -> Vec<Opti
             .iter()
             .map(|agent| {
                 thread::Builder::new().spawn_scoped(scope, move || {
-                    let mut cmd = Command::new(swarm);
-                    cmd.args(["accounts", "--provider", agent, "--json"]);
-                    group::json_output_until_stopped(&mut cmd, deadline, MAX_ACCOUNTS, &|| false)
+                    group::swarm_json(
+                        swarm,
+                        &["accounts", "--provider", agent, "--json"],
+                        deadline,
+                        MAX_ACCOUNTS,
+                        &|| false,
+                    )
                 })
             })
             .collect();
@@ -143,13 +113,9 @@ fn read_account_lists(env: &Env, agents: &[&str], deadline: Instant) -> Vec<Opti
     })
 }
 
-fn evaluate_accounts(
-    agents: Vec<&'static str>,
-    lists: Vec<Option<Value>>,
-    has_unaccounted_runner: bool,
-) -> AccountOutcome {
-    let (mut lines, mut logins) = (Vec::new(), Vec::new());
-    let (mut usable, mut unread) = (has_unaccounted_runner, false);
+fn evaluate_accounts(agents: Vec<&'static str>, lists: Vec<Option<Value>>) -> Row {
+    let (mut lines, mut missing) = (Vec::new(), Vec::new());
+    let mut unread = false;
 
     for (agent, list) in agents.into_iter().zip(lists) {
         let Some(list) = list else {
@@ -170,26 +136,25 @@ fn evaluate_accounts(
                 "{agent}: {signed_in} signed in, no account to start on"
             ));
             let revision = list["revision"].as_str().unwrap_or("REVISION");
-            logins.push(format!(
+            missing.push(format!(
                 "sign one in: swarm accounts login --provider {agent} --name NAME --revision {revision} --json"
             ));
             continue;
         };
 
-        usable = true;
         lines.push(format!(
             "{agent}: {signed_in} signed in, swarm picks {auto} first"
         ));
     }
 
-    let (state, detail) = if usable {
-        (State::Ok, lines.join("; "))
-    } else if unread {
-        (State::Unavailable, [lines, logins].concat().join("; "))
+    let state = if unread {
+        State::Unavailable
+    } else if missing.is_empty() {
+        State::Ok
     } else {
-        (State::NeedsAction, [lines, logins].concat().join("; "))
+        State::NeedsAction
     };
-    AccountOutcome { state, detail }
+    Row::new(ROW, state, [lines, missing].concat().join("; "))
 }
 
 #[cfg(test)]
@@ -200,13 +165,7 @@ mod tests {
     use std::{fs, path::Path, time::Duration};
 
     /// A setup of the accounts row test; see its table.
-    type Case = (
-        Env,
-        Option<Option<WrapTarget>>,
-        State,
-        String,
-        Option<&'static str>,
-    );
+    type Case = (Env, RoutineTarget, State, String, &'static str);
 
     #[test]
     fn the_accounts_row_needs_an_account_to_start_on_for_each_agent_in_use() {
@@ -233,7 +192,7 @@ mod tests {
             swarm: swarm.into(),
             ..Env::for_state(Path::new("/nonexistent/flow"))
         };
-        let agent_target = |agent: Agent| Some(Some(WrapTarget::Agent(agent)));
+        let agent_target = |agent: Agent| RoutineTarget::Target(WrapTarget::Agent(agent));
         let claude_line = "claude: 2 signed in, swarm picks b first";
         let codex_line = "codex: 0 signed in, no account to start on; sign one in: swarm accounts login --provider codex --name NAME --revision r2 --json";
 
@@ -241,58 +200,56 @@ mod tests {
         let cases: [Case; 6] = [
             (
                 env(&swarm),
-                None,
+                RoutineTarget::Unread,
                 State::Waiting,
                 "Set up the routine first".into(),
-                Some(""),
+                "",
             ),
             (
                 env(&swarm),
-                Some(None),
+                RoutineTarget::Raw,
                 State::Ok,
                 "The routine runs no claude or codex agent".into(),
-                Some(""),
+                "",
             ),
             (
                 env(&swarm),
                 agent_target(Agent::Pi),
                 State::Ok,
                 "The routine runs no claude or codex agent".into(),
-                Some(""),
+                "",
             ),
             (
                 env(&swarm),
                 agent_target(Agent::Claude),
                 State::Ok,
                 claude_line.into(),
-                Some("claude\n"),
+                "claude\n",
             ),
             (
                 env(&swarm),
                 agent_target(Agent::Codex),
                 State::NeedsAction,
                 codex_line.into(),
-                Some("codex\n"),
+                "codex\n",
             ),
             (
                 env(Path::new("/usr/bin/false")),
                 agent_target(Agent::Claude),
                 State::Unavailable,
                 "claude: the account list could not be read".into(),
-                Some(""),
+                "",
             ),
         ];
 
         for (env, target, state, detail, read) in cases {
             let _ = fs::remove_file(&calls);
             let deadline = Instant::now() + Duration::from_secs(10);
-            let row = accounts_row(&env, target.as_ref().map(Option::as_ref), deadline);
+            let row = accounts_row(&env, &target, deadline);
             assert_eq!((row.state, row.detail), (state, detail), "{target:?}");
 
-            if let Some(read) = read {
-                let calls = fs::read_to_string(&calls).unwrap_or_default();
-                assert_eq!(calls, read, "{target:?}");
-            }
+            let calls = fs::read_to_string(&calls).unwrap_or_default();
+            assert_eq!(calls, read, "{target:?}");
         }
     }
 }

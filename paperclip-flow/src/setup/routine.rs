@@ -180,15 +180,36 @@ fn trigger(
     Ok((public.to_owned(), Some(secret.to_owned())))
 }
 
+/// What the routine row learned about the routine agent's `flow-wrap` target.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum RoutineTarget {
+    /// Routine row did not read a valid agent yet; `accounts` waits.
+    Unread,
+    /// Valid `flow-wrap` command with neither `--agent` nor `--profile`.
+    Raw,
+    /// Valid `flow-wrap` command with a parsed `--agent` or `--profile`.
+    Target(cli::WrapTarget),
+}
+
 /// Parse the routine agent's `flow-wrap` arguments using the same grammar as `flow-wrap` itself
-/// (`cli::parse_wrap_args`), returning the parsed `--agent`/`--profile` target if `state` matches.
-pub(super) fn routine_target(args: &[Value], state: &Path) -> Option<Option<cli::WrapTarget>> {
+/// (`cli::parse_wrap_args`), returning the target or which field failed validation.
+pub(super) fn routine_target(args: &[Value], state: &Path) -> Result<RoutineTarget, &'static str> {
     let raw: Option<Vec<std::ffi::OsString>> = args
         .iter()
         .map(|arg| arg.as_str().map(std::ffi::OsString::from))
         .collect();
-    let parsed = cli::parse_wrap_args(raw?.into_iter())?;
-    (parsed.state == state).then(|| parsed.target())
+    let parsed = raw
+        .and_then(|list| cli::parse_wrap_args(list.into_iter()))
+        .ok_or("agent flow-wrap arguments")?;
+
+    if parsed.state != state {
+        return Err("agent --state-dir");
+    }
+
+    Ok(match parsed.target {
+        Some(target) => RoutineTarget::Target(target),
+        None => RoutineTarget::Raw,
+    })
 }
 
 #[cfg(test)]
@@ -213,7 +234,9 @@ mod tests {
 
         assert_eq!(
             routine_target(agent_args.as_array().unwrap(), state),
-            Some(Some(cli::WrapTarget::Agent(cli::Agent::Claude)))
+            Ok(RoutineTarget::Target(cli::WrapTarget::Agent(
+                cli::Agent::Claude
+            )))
         );
 
         let profile_args = json!([
@@ -226,9 +249,12 @@ mod tests {
             "--",
             "run"
         ]);
+
         assert_eq!(
             routine_target(profile_args.as_array().unwrap(), state),
-            Some(Some(cli::WrapTarget::Profile("build".into())))
+            Ok(RoutineTarget::Target(cli::WrapTarget::Profile(
+                "build".into()
+            )))
         );
 
         let mixed_args = json!([
@@ -243,6 +269,23 @@ mod tests {
             "--",
             "run"
         ]);
-        assert_eq!(routine_target(mixed_args.as_array().unwrap(), state), None);
+
+        assert_eq!(
+            routine_target(mixed_args.as_array().unwrap(), state),
+            Err("agent flow-wrap arguments")
+        );
+
+        let other_state = json!([
+            "--state-dir",
+            "/other",
+            "--time-limit-secs",
+            "60",
+            "--",
+            "/usr/bin/true"
+        ]);
+        assert_eq!(
+            routine_target(other_state.as_array().unwrap(), state),
+            Err("agent --state-dir")
+        );
     }
 }

@@ -16,7 +16,8 @@ pub struct ResolvedRunner {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProfileRunners {
-    Found(Vec<ResolvedRunner>),
+    /// At least one supported runner in profile order (`first`, followed by any `rest`).
+    Found(ResolvedRunner, Vec<ResolvedRunner>),
     Unsupported,
     Missing,
     Invalid,
@@ -31,8 +32,7 @@ pub fn parse_runner(runner: &Value) -> Option<ResolvedRunner> {
     let effort = runner["effort"].as_str().unwrap_or_default().to_owned();
 
     let (agent, model) = match Agent::parse(provider)? {
-        Agent::Claude => (Agent::Claude, model.to_owned()),
-        Agent::Codex => (Agent::Codex, model.to_owned()),
+        agent @ (Agent::Claude | Agent::Codex) => (agent, model.to_owned()),
         Agent::Pi => match model.strip_prefix(CLAUDE_BRIDGE) {
             Some(claude_model) if !claude_model.is_empty() => {
                 (Agent::Claude, claude_model.to_owned())
@@ -69,11 +69,10 @@ pub fn runners_in_roles(all: &Value, profile: &str) -> ProfileRunners {
         return ProfileRunners::Invalid;
     };
 
-    let supported: Vec<_> = runners.iter().filter_map(parse_runner).collect();
-    if supported.is_empty() {
-        ProfileRunners::Unsupported
-    } else {
-        ProfileRunners::Found(supported)
+    let mut supported = runners.iter().filter_map(parse_runner);
+    match supported.next() {
+        Some(first) => ProfileRunners::Found(first, supported.collect()),
+        None => ProfileRunners::Unsupported,
     }
 }
 
@@ -84,8 +83,9 @@ mod tests {
 
     #[test]
     fn parse_runner_rejects_unsupported_providers_and_bare_pi_models() {
+        // Model contains `/` so only the provider gate (`Agent::parse`) can reject `agy`.
         assert_eq!(
-            parse_runner(&json!({"provider": "agy", "model": "gemini-4-neon-high"})),
+            parse_runner(&json!({"provider": "agy", "model": "google/gemini-4"})),
             None
         );
         assert_eq!(
@@ -135,18 +135,18 @@ mod tests {
 
         assert_eq!(
             runners_in_roles(&all, "both"),
-            ProfileRunners::Found(vec![
+            ProfileRunners::Found(
                 ResolvedRunner {
                     agent: Agent::Claude,
                     model: "claude-opus-5-5".into(),
                     effort: String::new(),
                 },
-                ResolvedRunner {
+                vec![ResolvedRunner {
                     agent: Agent::Codex,
                     model: "gpt-6.2-sol".into(),
                     effort: String::new(),
-                },
-            ])
+                }],
+            )
         );
     }
 }

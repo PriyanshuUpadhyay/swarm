@@ -22,11 +22,13 @@ The agent never gets Paperclip's work folder, the trusted clone (owner decision 
 takes a lock, flow-wrap makes `homes/<run_id>` (a folder that exists already refuses the start),
 holds it with a lock on the folder until it has removed it, and copies the trusted clone into
 `homes/<run_id>/work` with `git clone --no-local --no-hardlinks`, then copies up to 20 most
-recently updated `refs/flow/*` (ordered by trusted-clone ref file mtime, bounded by a 15 s
-wall-clock cap; per-bundle size is not separately capped) into `refs/remotes/flow/*` of the copy
-(best-effort, via `git fetch` with no tags and no submodules, retrying surviving refs individually
-if a batch fetch hits a deleted ref; a failure logs a warning and still starts the run) so later
-runs can inspect or build on earlier Flow branches offline; the copy's HEAD is the run's
+recently updated `refs/flow/*` (ordered by trusted-clone loose ref file mtime; `fixed_config` sets
+`gc.auto=0` and `maintenance.auto=false` so Flow refs stay loose, and any packed/unreadable ref
+logs a warning and falls back to name order; bounded by a 15 s wall-clock cap without a separate
+bundle-size cap) into `refs/remotes/flow/*` of the copy (best-effort, via `git fetch` with no tags
+and no submodules, retrying surviving refs individually if a batch fetch hits a deleted ref; a
+failure logs a warning and still starts the run) so later runs can inspect or build on earlier Flow
+branches offline; the copy's HEAD is the run's
 base. It starts the agent there, in a new session with no controlling terminal, so the agent
 cannot open the owner's terminal through `/dev/tty`; the agent profile's work folder is that copy.
 A `PAPERCLIP_WORKSPACE_*` path in the trusted clone names the same place in the copy.

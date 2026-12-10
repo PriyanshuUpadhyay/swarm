@@ -99,25 +99,14 @@ pub mod cli {
     pub struct WrapArgs {
         pub state: std::path::PathBuf,
         pub limit: u64,
-        pub agent: Option<Agent>,
-        pub profile: Option<String>,
+        pub target: Option<WrapTarget>,
         pub command: Vec<std::ffi::OsString>,
-    }
-
-    impl WrapArgs {
-        pub fn target(&self) -> Option<WrapTarget> {
-            if let Some(agent) = self.agent {
-                Some(WrapTarget::Agent(agent))
-            } else {
-                self.profile.clone().map(WrapTarget::Profile)
-            }
-        }
     }
 
     /// Parse `flow-wrap`'s run command line. Shared by `flow-wrap` and the setup page so both
     /// accept the exact same `--agent` and `--profile` grammar.
     pub fn parse_wrap_args(mut args: impl Iterator<Item = std::ffi::OsString>) -> Option<WrapArgs> {
-        let (mut state, mut limit, mut agent, mut profile) = (None, None, None, None);
+        let (mut state, mut limit, mut target) = (None, None, None);
 
         while let Some(arg) = args.next() {
             match arg.to_str()? {
@@ -128,20 +117,20 @@ pub mod cli {
                     limit = Some(args.next()?.to_str()?.parse().ok()?)
                 }
 
-                AGENT if agent.is_none() && profile.is_none() => {
-                    agent = Some(Agent::parse(args.next()?.to_str()?)?)
+                AGENT if target.is_none() => {
+                    target = Some(WrapTarget::Agent(Agent::parse(args.next()?.to_str()?)?))
                 }
-                PROFILE if profile.is_none() && agent.is_none() => {
+                PROFILE if target.is_none() => {
                     let name = args.next()?.into_string().ok()?;
                     if name.is_empty() {
                         return None;
                     }
-                    profile = Some(name);
+                    target = Some(WrapTarget::Profile(name));
                 }
 
                 COMMAND_START => {
                     let command: Vec<_> = args.collect();
-                    if profile.is_some() {
+                    if matches!(target, Some(WrapTarget::Profile(_))) {
                         if command.len() != 1 || command[0].is_empty() {
                             return None;
                         }
@@ -152,8 +141,7 @@ pub mod cli {
                     return Some(WrapArgs {
                         state: state?,
                         limit: limit?,
-                        agent,
-                        profile,
+                        target,
                         command,
                     });
                 }
@@ -244,8 +232,6 @@ pub mod base64 {
 pub mod pi {
     include!("pi_provider.rs");
 }
-
-pub mod profile;
 
 /// The git login and network names that only flow-wrap's push gets (owner decision m12). The
 /// agent and the bundle step get no `GIT_AUTHOR_*` or `GIT_COMMITTER_*` value of flow-wrap's own
@@ -418,6 +404,7 @@ pub mod needs;
 pub mod page;
 pub mod paperclip;
 pub mod paperclip_auth;
+pub mod profile;
 #[cfg(feature = "receiver")]
 pub mod proxy;
 pub mod push_answer;
