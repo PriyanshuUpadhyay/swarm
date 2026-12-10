@@ -1,5 +1,5 @@
-//! Landing a task (ADR 0135): an agent leaves a request in `<swarm home>/landings/`, and the
-//! swarm server, outside the agent's sandbox, merges it into main with Worktrunk.
+//! Landing and dropping a task (ADR 0135): an agent leaves a request in `<swarm home>/landings/`
+//! or `<swarm home>/drops/`, and the swarm server, outside the agent's sandbox, runs Worktrunk.
 
 use super::*;
 use review_gate::{normalize_skip_review, verify_review_approved, with_skip_note};
@@ -14,6 +14,14 @@ struct LandingRequest {
     skip_review: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     head: Option<String>,
+}
+
+/// Separate from `LandingRequest` and kept in `<swarm home>/drops/` so an older server never
+/// mistakes a drop for a landing and no `force` flag exists on the agent-writable queue (ADR 0173).
+#[derive(serde::Serialize, serde::Deserialize)]
+struct DropRequest {
+    #[serde(flatten)]
+    task: Task,
 }
 
 /// True when `git status --porcelain` holds anything other than untracked `tmp/` scratch, so
@@ -136,6 +144,48 @@ fn request(
     Ok((request, task.branch))
 }
 
+/// `swarm task drop`, agent side: validate the task and leave a request in `<swarm home>/drops/`
+/// for the unsandboxed server to remove the worktree and its record.
+pub fn request_drop(
+    root: &Path,
+    cwd: &Path,
+    name: Option<&str>,
+) -> Result<(PathBuf, String), String> {
+    let dir = root.join("drops");
+    let (hub, task) = match find_task(root, cwd, name) {
+        Ok(found) => found,
+        Err(error) => {
+            // A drop retried after a CLI wait timeout may arrive after the server already removed
+            // the task record while the `.taking` or `.result.json` file still carries the answer.
+            if let Some(name) = name
+                && let Some(hub) = hub(cwd)
+            {
+                let branch = branch_name(name);
+                let req_key = key(&hub.common.to_string_lossy(), &branch);
+                let request = dir.join(format!("{req_key}.json"));
+                if dir.join(format!("{req_key}.taking")).exists()
+                    || request.with_extension("result.json").exists()
+                {
+                    return Ok((request, branch));
+                }
+            }
+            return Err(error);
+        }
+    };
+    let req_key = key(&task.repo, &task.branch);
+    let request = dir.join(format!("{req_key}.json"));
+
+    if dir.join(format!("{req_key}.taking")).exists() {
+        return Ok((request, task.branch));
+    }
+
+    validate_drop(&hub, &task, false)?;
+
+    let _ = std::fs::remove_file(request.with_extension("result.json"));
+    write_json(&request, &DropRequest { task: task.clone() }).map_err(|error| error.to_string())?;
+    Ok((request, task.branch))
+}
+
 fn request_key(repo: &str, branch: &str, pr: bool) -> String {
     let key = key(repo, branch);
     if pr { format!("{key}-pr") } else { key }
@@ -149,12 +199,9 @@ pub fn take_result(request: &Path) -> Option<serde_json::Value> {
     Some(value)
 }
 
-/// One pass of the server's landing worker: land each request in turn, under one lock across
-/// servers, so two landings never write main at once.
-pub fn serve_landings(root: &Path, wt: &Path) {
-    let dir = root.join("landings");
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return;
+fn pending_requests(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
     };
     let mut requests: Vec<PathBuf> = entries
         .filter_map(|entry| Some(entry.ok()?.path()))
@@ -164,24 +211,14 @@ pub fn serve_landings(root: &Path, wt: &Path) {
         })
         .collect();
     requests.sort();
-    if requests.is_empty() && takings(&dir).is_empty() {
-        return;
-    }
-    // The OS drops the lock when its server stops, so a stopped server blocks no landing.
-    let Ok(lock) = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(dir.join(".lock"))
-    else {
-        return;
-    };
-    if lock.try_lock().is_err() {
-        return;
-    }
-    // This server holds the lock, so a `.taking` file is from a server that stopped mid-landing;
+    requests
+}
+
+fn serve_queue(dir: &Path, mut handle: impl FnMut(&Path) -> serde_json::Value) {
+    let mut requests = pending_requests(dir);
+    // This server holds the lock, so a `.taking` file is from a server that stopped mid-request;
     // it goes back in the queue.
-    for taking in takings(&dir) {
+    for taking in takings(dir) {
         if std::fs::rename(&taking, taking.with_extension("json")).is_ok() {
             requests.push(taking.with_extension("json"));
         }
@@ -193,18 +230,62 @@ pub fn serve_landings(root: &Path, wt: &Path) {
         if std::fs::rename(&request, &taking).is_err() {
             continue;
         }
-        let answer = match land(root, wt, &taking) {
-            Ok((output, next)) => {
-                Some(serde_json::json!({"ok": true, "output": output, "next": next}))
-            }
-            Err(error) => Some(serde_json::json!({"ok": false, "error": error})),
-        };
-        if let Some(answer) = answer {
-            let _ = write_json(&request.with_extension("result.json"), &answer);
-        }
+        let answer = handle(&taking);
+        let _ = write_json(&request.with_extension("result.json"), &answer);
         let _ = std::fs::remove_file(&taking);
     }
+}
+
+/// One pass of the server's task worker: process landings and drops in turn, under one lock
+/// across servers, so two operations never race on the same hub.
+pub fn serve_landings(root: &Path, wt: &Path) {
+    let landings = root.join("landings");
+    let drops = root.join("drops");
+    let has_landings = !pending_requests(&landings).is_empty() || !takings(&landings).is_empty();
+    let has_drops = !pending_requests(&drops).is_empty() || !takings(&drops).is_empty();
+    if !has_landings && !has_drops {
+        return;
+    }
+    if std::fs::create_dir_all(&landings).is_err() {
+        return;
+    }
+    // The OS drops the lock when its server stops, so a stopped server blocks no request.
+    let Ok(lock) = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(landings.join(".lock"))
+    else {
+        return;
+    };
+    if lock.try_lock().is_err() {
+        return;
+    }
+    serve_queue(&landings, |taking| match land(root, wt, taking) {
+        Ok((output, next)) => serde_json::json!({"ok": true, "output": output, "next": next}),
+        Err(error) => serde_json::json!({"ok": false, "error": error}),
+    });
+    serve_queue(&drops, |taking| match drop_request(root, wt, taking) {
+        Ok(task) => serde_json::json!({"ok": true, "dropped": task.branch, "path": task.path}),
+        Err(error) => serde_json::json!({"ok": false, "error": error}),
+    });
     std::mem::drop(lock);
+}
+
+fn drop_request(root: &Path, wt: &Path, request: &Path) -> Result<Task, String> {
+    let text = std::fs::read_to_string(request).map_err(|error| error.to_string())?;
+    let asked: DropRequest = serde_json::from_str(&text).map_err(|error| error.to_string())?;
+
+    // Only a chat worktree that swarm recorded drops, and never with `force` (ADR 0173).
+    let task = read_record(root, &asked.task.repo, &asked.task.branch)
+        .filter(|task| task.path == asked.task.path && task.branch.starts_with(PREFIX))
+        .ok_or("no task record matches this request")?;
+
+    let hub = hub(Path::new(&task.repo))
+        .filter(|hub| hub.common.to_string_lossy() == task.repo)
+        .ok_or("the task record does not point to a valid worktree hub")?;
+
+    execute_drop(root, wt, &hub, &task, false, true)
 }
 
 fn takings(dir: &Path) -> Vec<PathBuf> {

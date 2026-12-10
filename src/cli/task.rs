@@ -53,49 +53,26 @@ pub(crate) fn task(command: TaskCommand) -> CliResult {
                 swarm::task::request_landing(&root, &cwd, name, skip_review)?
             };
 
-            let deadline = Instant::now() + LAND_WAIT;
-            loop {
-                if let Some(answer) = swarm::task::take_result(&request) {
-                    if answer["ok"] != true {
-                        return Err(format!(
-                            "swarm: landing failed: {}",
-                            answer["error"].as_str().unwrap_or_default()
-                        )
-                        .into());
-                    }
-                    let text = format!(
-                        "{}\n\nNext: {}\n",
-                        answer["output"].as_str().unwrap_or_default(),
-                        answer["next"].as_str().unwrap_or_default()
-                    );
-                    break (json, answer, text);
-                }
-
-                if Instant::now() >= deadline {
-                    let why = if request.exists() {
-                        "no swarm server took the request; open the Swarm app, then run"
-                    } else {
-                        "swarm is still landing it; to keep waiting, run"
-                    };
-
-                    let skip_flag = skip_review
-                        .map(|reason| {
-                            format!(
-                                " --skip-review {}",
-                                swarm::adapter::shell_line(&[reason.trim().to_owned()])
-                            )
-                        })
-                        .unwrap_or_default();
-                    // With the name, the command works again after the worktree is gone.
-                    return Err(format!(
-                        "swarm: {why} `swarm task land {branch}{}{skip_flag}` again",
-                        if !merge { "" } else { " --merge" }
+            let skip_flag = skip_review
+                .map(|reason| {
+                    format!(
+                        " --skip-review {}",
+                        swarm::adapter::shell_line(&[reason.trim().to_owned()])
                     )
-                    .into());
-                }
-
-                std::thread::sleep(Duration::from_millis(500));
-            }
+                })
+                .unwrap_or_default();
+            // With the name, the command works again after the worktree is gone.
+            let retry = format!(
+                "swarm task land {branch}{}{skip_flag}",
+                if !merge { "" } else { " --merge" }
+            );
+            let answer = wait_for_result(&request, "landing", "landing", &retry, LAND_WAIT)?;
+            let text = format!(
+                "{}\n\nNext: {}\n",
+                answer["output"].as_str().unwrap_or_default(),
+                answer["next"].as_str().unwrap_or_default()
+            );
+            (json, answer, text)
         }
         TaskCommand::Drop { name, force, json } => {
             let name = name.as_deref();
@@ -106,15 +83,28 @@ pub(crate) fn task(command: TaskCommand) -> CliResult {
                 )
                 .into());
             }
-            let task = swarm::task::drop(&root, &swarm::task::wt_program(), &cwd, name, force)?;
-            let text = format!(
-                "Dropped {}; removed {}\n",
-                task.branch,
-                home_short(&task.path)
-            );
+            let (branch, path) = if swarm::task::agent_shell() {
+                // Agent sandboxes can deny deleting the worktree folder under `wt/`, so route
+                // agent drops through the unsandboxed server queue just like `swarm task land`.
+                let (request, branch) = swarm::task::request_drop(&root, &cwd, name)?;
+                let answer = wait_for_result(
+                    &request,
+                    "drop",
+                    "dropping",
+                    &format!("swarm task drop {branch}"),
+                    LAND_WAIT,
+                )?;
+                let dropped = answer["dropped"].as_str().unwrap_or(&branch).to_owned();
+                let path = answer["path"].as_str().unwrap_or_default().to_owned();
+                (dropped, path)
+            } else {
+                let task = swarm::task::drop(&root, &swarm::task::wt_program(), &cwd, name, force)?;
+                (task.branch, task.path)
+            };
+            let text = format!("Dropped {branch}; removed {}\n", home_short(&path));
             (
                 json,
-                serde_json::json!({"dropped": task.branch, "path": task.path}),
+                serde_json::json!({"dropped": branch, "path": path}),
                 text,
             )
         }
@@ -138,6 +128,40 @@ pub(crate) fn task(command: TaskCommand) -> CliResult {
     } else {
         print!("{text}");
         Ok(())
+    }
+}
+
+/// Waits for `swarm serve` to answer one queued request file, up to `wait`.
+fn wait_for_result(
+    request: &std::path::Path,
+    label: &str,
+    gerund: &str,
+    retry: &str,
+    wait: Duration,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let deadline = Instant::now() + wait;
+    loop {
+        if let Some(answer) = swarm::task::take_result(request) {
+            if answer["ok"] != true {
+                return Err(format!(
+                    "swarm: {label} failed: {}",
+                    answer["error"].as_str().unwrap_or_default()
+                )
+                .into());
+            }
+            return Ok(answer);
+        }
+
+        if Instant::now() >= deadline {
+            let why = if request.exists() {
+                "no swarm server took the request; open the Swarm app, then run"
+            } else {
+                &format!("swarm is still {gerund} it; to keep waiting, run")
+            };
+            return Err(format!("swarm: {why} `{retry}` again").into());
+        }
+
+        std::thread::sleep(Duration::from_millis(500));
     }
 }
 

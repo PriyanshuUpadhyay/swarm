@@ -75,17 +75,31 @@ pub fn resolve(cwd: &Path, path: &Path) -> PathBuf {
 }
 
 /// The git common folder of the checkout that `path`, or its nearest existing parent, is in, or
-/// None outside git.
+/// None outside git. Falls back to an ancestor `.bare` hub when `path` is at the hub root,
+/// deleted, or has a broken `.git` worktree pointer.
 pub fn common_dir(path: &Path) -> Option<PathBuf> {
     let mut dir = resolve(Path::new("/"), path);
     while !dir.is_dir() {
         dir = dir.parent()?.to_path_buf();
     }
-    let common = git(
+    if let Some(common) = git(
         &dir,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    )?;
-    std::fs::canonicalize(common).ok()
+    ) {
+        return std::fs::canonicalize(common).ok();
+    }
+    for ancestor in dir.ancestors() {
+        let bare = ancestor.join(".bare");
+        if bare.is_dir()
+            && let Some(common) = git(
+                &bare,
+                &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            )
+        {
+            return std::fs::canonicalize(common).ok();
+        }
+    }
+    None
 }
 
 /// The hub that holds `path`, or None for a plain clone or a path outside git.
@@ -379,6 +393,61 @@ pub(crate) fn open_asks(path: &Path) -> Option<String> {
     }
 }
 
+/// Checks that `task` belongs to `hub` and has no open asks or unlanded work that blocks a drop.
+fn validate_drop(hub: &Hub, task: &Task, force: bool) -> Result<(), String> {
+    // The record is a file an agent can write, so the folder must be this hub's worktree of a
+    // task branch before Worktrunk removes it.
+    let path = Path::new(&task.path);
+    if !task.branch.starts_with(PREFIX)
+        || path.is_dir()
+            && (self::hub(path).map(|found| found.common) != Some(hub.common.clone())
+                || git(path, &["symbolic-ref", "-q", "--short", "HEAD"]).as_deref()
+                    != Some(&task.branch))
+    {
+        return Err(format!(
+            "the record of {} does not match its folder",
+            task.branch
+        ));
+    }
+
+    // Open owner asks block every drop, also with `force`: the owner's consent to remove the
+    // worktree does not answer its asks (ADR 0183).
+    if path.is_dir()
+        && let Some(why) = open_asks(path)
+    {
+        return Err(format!("{} was not dropped, because {why}", task.branch));
+    }
+
+    if path.is_dir()
+        && let Some(why) = unlanded(path, &task.branch, &hub.default, force)?
+    {
+        return Err(format!("{} was not dropped, because {why}", task.branch));
+    }
+    Ok(())
+}
+
+/// Validates and removes `task` (its worktree if still on disk, and its record).
+fn execute_drop(
+    root: &Path,
+    wt: &Path,
+    hub: &Hub,
+    task: &Task,
+    force: bool,
+    scrub: bool,
+) -> Result<Task, String> {
+    validate_drop(hub, task, force)?;
+    if Path::new(&task.path).is_dir() {
+        let mut args = vec!["remove", &task.branch, "--foreground", "--format", "json"];
+        if force {
+            // Worktrunk keeps a branch that is not merged; the owner said its work landed.
+            args.push("--force-delete");
+        }
+        run(wt, &hub.main, &args, scrub)?;
+    }
+    let _ = std::fs::remove_file(record_path(root, &task.repo, &task.branch));
+    Ok(task.clone())
+}
+
 /// `swarm task drop [<name>] [--force]`: remove a task worktree that holds no work the default
 /// branch lacks, and its record. `force` also removes one whose commits the default branch
 /// lacks, with its branch.
@@ -390,48 +459,7 @@ pub fn drop(
     force: bool,
 ) -> Result<Task, String> {
     let (hub, task) = find_task(root, cwd, name)?;
-    // The record is a file an agent can write, so the folder must be this hub's worktree of a
-    // task branch before Worktrunk removes it.
-    if !task.branch.starts_with(PREFIX)
-        || Path::new(&task.path).is_dir()
-            && (self::hub(Path::new(&task.path)).map(|found| found.common)
-                != Some(hub.common.clone())
-                || git(
-                    Path::new(&task.path),
-                    &["symbolic-ref", "-q", "--short", "HEAD"],
-                )
-                .as_deref()
-                    != Some(&task.branch))
-    {
-        return Err(format!(
-            "the record of {} does not match its folder",
-            task.branch
-        ));
-    }
-
-    // Open owner asks block every drop, also with `force`: the owner's consent to remove the
-    // worktree does not answer its asks (ADR 0183).
-    if Path::new(&task.path).is_dir()
-        && let Some(why) = open_asks(Path::new(&task.path))
-    {
-        return Err(format!("{} was not dropped, because {why}", task.branch));
-    }
-
-    if Path::new(&task.path).is_dir()
-        && let Some(why) = unlanded(Path::new(&task.path), &task.branch, &hub.default, force)?
-    {
-        return Err(format!("{} was not dropped, because {why}", task.branch));
-    }
-    if Path::new(&task.path).is_dir() {
-        let mut args = vec!["remove", &task.branch, "--foreground", "--format", "json"];
-        if force {
-            // Worktrunk keeps a branch that is not merged; the owner said its work landed.
-            args.push("--force-delete");
-        }
-        run(wt, &hub.main, &args, false)?;
-    }
-    let _ = std::fs::remove_file(record_path(root, &task.repo, &task.branch));
-    Ok(task)
+    execute_drop(root, wt, &hub, &task, force, false)
 }
 
 #[path = "task/chat.rs"]
@@ -448,7 +476,9 @@ mod hook;
 pub use hook::install_hook;
 #[path = "task/landing.rs"]
 mod landing;
-pub use landing::{request_landing, request_pull_request, serve_landings, take_result};
+pub use landing::{
+    request_drop, request_landing, request_pull_request, serve_landings, take_result,
+};
 #[path = "task/origin.rs"]
 mod origin;
 #[path = "task/review_gate.rs"]

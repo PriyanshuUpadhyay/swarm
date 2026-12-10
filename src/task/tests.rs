@@ -340,3 +340,110 @@ fn the_exclude_line_is_written_once_at_a_hub_root() {
         "{exclude}"
     );
 }
+
+#[test]
+fn common_dir_falls_back_to_ancestor_bare_for_hub_root_missing_and_broken_worktree() {
+    let dir = hub_fixture("common-dir-bare");
+    let bare = std::fs::canonicalize(dir.join(".bare")).unwrap();
+
+    // Hub root and wt/ have no .git, and a missing worktree walks up into wt/.
+    assert_eq!(common_dir(&dir), Some(bare.clone()));
+    assert_eq!(common_dir(&dir.join("wt/gone")), Some(bare.clone()));
+
+    // A partially deleted worktree with a dangling .git pointer still resolves to the hub.
+    let broken = dir.join("wt/broken");
+    std::fs::create_dir_all(&broken).unwrap();
+    std::fs::write(
+        broken.join(".git"),
+        format!("gitdir: {}/worktrees/broken\n", bare.display()),
+    )
+    .unwrap();
+    assert_eq!(common_dir(&broken), Some(bare.clone()));
+
+    // A valid nested plain git repo keeps its own .git rather than the outer .bare.
+    let nested = dir.join("nested");
+    std::fs::create_dir_all(&nested).unwrap();
+    assert!(
+        Command::new("git")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .arg("-C")
+            .arg(&nested)
+            .args(["init", "-q"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(
+        common_dir(&nested),
+        Some(std::fs::canonicalize(nested.join(".git")).unwrap())
+    );
+
+    // A plain folder named .bare that is not a git repo does not match.
+    let fake = std::env::temp_dir().join(format!("swarm-fake-bare-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&fake);
+    std::fs::create_dir_all(fake.join(".bare")).unwrap();
+    assert_eq!(common_dir(&fake), None);
+    let _ = std::fs::remove_dir_all(&fake);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn request_drop_queues_and_server_enforces_non_forced_drop_rules() {
+    let Some(wt) = real_wt() else {
+        eprintln!("skipped: Worktrunk is not installed");
+        return;
+    };
+    let dir = hub_fixture("drop-queue");
+    let root = dir.join("home");
+
+    // 1. Trust boundary (ADR 0173): an unlanded branch is refused locally, and even a forged
+    //    `drops/<key>.json` with `"force": true` is refused by `serve_landings`.
+    let kept = chat(&root, &dir.join("wt/main"), "unlanded", None);
+    commit(Path::new(&kept.path), "work.txt");
+    let err = request_drop(&root, Path::new(&kept.path), None).unwrap_err();
+    assert!(err.contains("1 commit(s)"), "{err}");
+
+    let forged = root
+        .join("drops")
+        .join(format!("{}.json", key(&kept.repo, &kept.branch)));
+    let mut forged_value = serde_json::to_value(&kept).unwrap();
+    forged_value["force"] = serde_json::json!(true);
+    write_json(&forged, &forged_value).unwrap();
+    serve_landings(&root, &wt);
+    let forged_answer = take_result(&forged).expect("forged request gets an error result");
+    assert_eq!(forged_answer["ok"], false, "{forged_answer}");
+    assert!(
+        forged_answer["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("1 commit(s)"),
+        "{forged_answer}"
+    );
+    assert!(Path::new(&kept.path).is_dir());
+    assert!(read_record(&root, &kept.repo, &kept.branch).is_some());
+
+    // 2. Clean task: queued in `drops/`, removed by `serve_landings`, and retry after record
+    //    removal still finds the completed result.
+    let clean = chat(&root, &dir.join("wt/main"), "clean", None);
+    let (req, branch) = request_drop(&root, Path::new(&clean.path), None).unwrap();
+    assert_eq!(branch, "swarm/clean");
+    assert_eq!(req.parent(), Some(root.join("drops").as_path()));
+    assert!(req.exists());
+
+    serve_landings(&root, &wt);
+    assert!(!Path::new(&clean.path).exists());
+    assert!(read_record(&root, &clean.repo, &clean.branch).is_none());
+
+    // Retrying with the task name from the deleted path still resolves the hub via `.bare`
+    // and returns the completed result file.
+    let (retry_req, retry_branch) =
+        request_drop(&root, Path::new(&clean.path), Some("clean")).unwrap();
+    assert_eq!(retry_req, req);
+    assert_eq!(retry_branch, "swarm/clean");
+    let answer = take_result(&retry_req).expect("completed drop result");
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert_eq!(answer["dropped"], "swarm/clean");
+    assert_eq!(answer["path"], clean.path);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
