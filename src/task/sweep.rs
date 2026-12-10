@@ -224,7 +224,12 @@ pub fn sweep(
     apply: bool,
     min_age: Duration,
 ) -> Result<SweepReport, String> {
-    let hub = hub(cwd).ok_or("this folder is not in a worktree hub")?;
+    let hub = hub(cwd)
+        .or_else(|| {
+            cwd.ancestors()
+                .find_map(|parent| hub(&parent.join(".bare")))
+        })
+        .ok_or("this folder is not in a worktree hub")?;
     let cwd = resolve(Path::new("/"), cwd);
     let deadline = Instant::now() + Duration::from_secs(120);
     let default = fresh_default(&hub, deadline)?;

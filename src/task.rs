@@ -74,32 +74,34 @@ pub fn resolve(cwd: &Path, path: &Path) -> PathBuf {
     }
 }
 
+const GIT_COMMON_DIR: [&str; 3] = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+
 /// The git common folder of the checkout that `path`, or its nearest existing parent, is in, or
-/// None outside git. Falls back to an ancestor `.bare` hub when `path` is at the hub root,
-/// deleted, or has a broken `.git` worktree pointer.
+/// None outside git. Checks each ancestor for a valid `.bare` hub or `.git` checkout so a hub
+/// root inside an outer git repo or a dangling `.git` pointer resolves to the hub's `.bare`.
 pub fn common_dir(path: &Path) -> Option<PathBuf> {
     let mut dir = resolve(Path::new("/"), path);
     while !dir.is_dir() {
         dir = dir.parent()?.to_path_buf();
     }
-    if let Some(common) = git(
-        &dir,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    ) {
-        return std::fs::canonicalize(common).ok();
-    }
+
     for ancestor in dir.ancestors() {
         let bare = ancestor.join(".bare");
         if bare.is_dir()
-            && let Some(common) = git(
-                &bare,
-                &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-            )
+            && let Some(common) = git(&bare, &GIT_COMMON_DIR)
+        {
+            return std::fs::canonicalize(common).ok();
+        }
+
+        if ancestor.join(".git").exists()
+            && let Some(common) = git(ancestor, &GIT_COMMON_DIR)
         {
             return std::fs::canonicalize(common).ok();
         }
     }
-    None
+
+    let common = git(&dir, &GIT_COMMON_DIR)?;
+    std::fs::canonicalize(common).ok()
 }
 
 /// The hub that holds `path`, or None for a plain clone or a path outside git.
@@ -137,10 +139,7 @@ pub fn default_branch(dir: &Path) -> Option<String> {
     )
     .and_then(|name| name.split_once('/').map(|(_, branch)| branch.to_string()))
     .or_else(|| {
-        let common = git(
-            dir,
-            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-        )?;
+        let common = git(dir, &GIT_COMMON_DIR)?;
         (git(Path::new(&common), &["config", "--bool", "core.bare"]).as_deref() == Some("true"))
             .then(|| {
                 git(
@@ -324,143 +323,11 @@ pub fn agent_shell() -> bool {
         .any(|name| std::env::var_os(name).is_some())
 }
 
-/// Why a task worktree still holds work the default branch lacks, or None. With `force`, only
-/// uncommitted changes count: a squash or rebase merge leaves commits that the default branch
-/// holds under other ids.
-fn unlanded(
-    path: &Path,
-    branch: &str,
-    default: &str,
-    force: bool,
-) -> Result<Option<String>, String> {
-    let status = git(path, &["status", "--porcelain"]).ok_or("git status failed")?;
-    if !status.is_empty() {
-        return Ok(Some(
-            "it has uncommitted changes; land it with `swarm task land`, or ask the owner".into(),
-        ));
-    }
-    if force {
-        return Ok(None);
-    }
-    let ahead = git(
-        path,
-        &["rev-list", "--count", &format!("{default}..{branch}")],
-    )
-    .ok_or("git rev-list failed")?;
-    Ok((ahead != "0").then(|| {
-        format!(
-            "it has {ahead} commit(s) that {default} does not have; land it with `swarm task land`, or, when it merged as a squash or a rebase, ask the owner to run `swarm task drop {branch} --force`"
-        )
-    }))
-}
-
-/// Why the worktree's to-do list keeps it, or None. A list that cannot be read keeps it too. The
-/// reason names at most `SHOWN` items, each cut to `TEXT_CHARS`, because it goes into reports and the app.
-pub(crate) fn open_asks(path: &Path) -> Option<String> {
-    const SHOWN: usize = 5;
-    const TEXT_CHARS: usize = 80;
-
-    match crate::todo::open_for_you(path) {
-        Ok(open) if open.is_empty() => None,
-        Ok(open) => {
-            let mut named: Vec<String> = open
-                .iter()
-                .take(SHOWN)
-                .map(|item| {
-                    format!(
-                        "#{} {}",
-                        item.id,
-                        crate::view::tree::shorten(&item.text, TEXT_CHARS)
-                    )
-                })
-                .collect();
-
-            if open.len() > SHOWN {
-                named.push(format!(
-                    "and {} more (`swarm todo list`)",
-                    open.len() - SHOWN
-                ));
-            }
-
-            Some(format!(
-                "it has {} open item(s) for you: {}; close or withdraw each with `swarm todo --in '{}' done <id> \"<reason>\"`",
-                open.len(),
-                named.join(", "),
-                path.display()
-            ))
-        }
-        Err(error) => Some(format!("its to-do list cannot be read ({error})")),
-    }
-}
-
-/// Checks that `task` belongs to `hub` and has no open asks or unlanded work that blocks a drop.
-fn validate_drop(hub: &Hub, task: &Task, force: bool) -> Result<(), String> {
-    // The record is a file an agent can write, so the folder must be this hub's worktree of a
-    // task branch before Worktrunk removes it.
-    let path = Path::new(&task.path);
-    if !task.branch.starts_with(PREFIX)
-        || path.is_dir()
-            && (self::hub(path).map(|found| found.common) != Some(hub.common.clone())
-                || git(path, &["symbolic-ref", "-q", "--short", "HEAD"]).as_deref()
-                    != Some(&task.branch))
-    {
-        return Err(format!(
-            "the record of {} does not match its folder",
-            task.branch
-        ));
-    }
-
-    // Open owner asks block every drop, also with `force`: the owner's consent to remove the
-    // worktree does not answer its asks (ADR 0183).
-    if path.is_dir()
-        && let Some(why) = open_asks(path)
-    {
-        return Err(format!("{} was not dropped, because {why}", task.branch));
-    }
-
-    if path.is_dir()
-        && let Some(why) = unlanded(path, &task.branch, &hub.default, force)?
-    {
-        return Err(format!("{} was not dropped, because {why}", task.branch));
-    }
-    Ok(())
-}
-
-/// Validates and removes `task` (its worktree if still on disk, and its record).
-fn execute_drop(
-    root: &Path,
-    wt: &Path,
-    hub: &Hub,
-    task: &Task,
-    force: bool,
-    scrub: bool,
-) -> Result<Task, String> {
-    validate_drop(hub, task, force)?;
-    if Path::new(&task.path).is_dir() {
-        let mut args = vec!["remove", &task.branch, "--foreground", "--format", "json"];
-        if force {
-            // Worktrunk keeps a branch that is not merged; the owner said its work landed.
-            args.push("--force-delete");
-        }
-        run(wt, &hub.main, &args, scrub)?;
-    }
-    let _ = std::fs::remove_file(record_path(root, &task.repo, &task.branch));
-    Ok(task.clone())
-}
-
-/// `swarm task drop [<name>] [--force]`: remove a task worktree that holds no work the default
-/// branch lacks, and its record. `force` also removes one whose commits the default branch
-/// lacks, with its branch.
-pub fn drop(
-    root: &Path,
-    wt: &Path,
-    cwd: &Path,
-    name: Option<&str>,
-    force: bool,
-) -> Result<Task, String> {
-    let (hub, task) = find_task(root, cwd, name)?;
-    execute_drop(root, wt, &hub, &task, force, false)
-}
+#[path = "task/drop.rs"]
+mod drop;
+pub use drop::drop;
+pub(crate) use drop::open_asks;
+use drop::{DropCaller, execute_drop, validate_drop};
 
 #[path = "task/chat.rs"]
 mod chat;

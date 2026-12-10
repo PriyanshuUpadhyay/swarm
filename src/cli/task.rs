@@ -5,8 +5,35 @@
 use super::*;
 use std::time::{Duration, Instant};
 
-/// A Claude shell call stops at 2 minutes, so land waits less, and running it again keeps waiting.
-const LAND_WAIT: Duration = Duration::from_secs(100);
+/// A Claude shell call stops at 2 minutes, so queued task requests wait less, and running them
+/// again keeps waiting.
+const TASK_WAIT: Duration = Duration::from_secs(100);
+
+#[derive(Clone, Copy)]
+enum TaskOp {
+    Land,
+    Drop,
+}
+
+impl TaskOp {
+    fn failed_label(self) -> &'static str {
+        match self {
+            Self::Land => "landing",
+            Self::Drop => "drop",
+        }
+    }
+
+    fn waiting_message(self, request_exists: bool) -> &'static str {
+        match (self, request_exists) {
+            (Self::Land, true) => "no swarm server took the request; open the Swarm app, then run",
+            (Self::Drop, true) => {
+                "no swarm server took the request; open or restart the Swarm app, then run"
+            }
+            (Self::Land, false) => "swarm is still landing it; to keep waiting, run",
+            (Self::Drop, false) => "swarm is still dropping it; to keep waiting, run",
+        }
+    }
+}
 
 pub(crate) fn task(command: TaskCommand) -> CliResult {
     let root = swarm::paths::root_dir()?;
@@ -66,7 +93,7 @@ pub(crate) fn task(command: TaskCommand) -> CliResult {
                 "swarm task land {branch}{}{skip_flag}",
                 if !merge { "" } else { " --merge" }
             );
-            let answer = wait_for_result(&request, "landing", "landing", &retry, LAND_WAIT)?;
+            let answer = wait_for_result(&request, TaskOp::Land, &retry, TASK_WAIT)?;
             let text = format!(
                 "{}\n\nNext: {}\n",
                 answer["output"].as_str().unwrap_or_default(),
@@ -83,24 +110,34 @@ pub(crate) fn task(command: TaskCommand) -> CliResult {
                 )
                 .into());
             }
+
             let (branch, path) = if swarm::task::agent_shell() {
                 // Agent sandboxes can deny deleting the worktree folder under `wt/`, so route
                 // agent drops through the unsandboxed server queue just like `swarm task land`.
-                let (request, branch) = swarm::task::request_drop(&root, &cwd, name)?;
+                let session = env::var("SWARM_SESSION_ID").ok();
+                let (request, branch) =
+                    swarm::task::request_drop(&root, &cwd, name, session.as_deref())?;
                 let answer = wait_for_result(
                     &request,
-                    "drop",
-                    "dropping",
+                    TaskOp::Drop,
                     &format!("swarm task drop {branch}"),
-                    LAND_WAIT,
+                    TASK_WAIT,
                 )?;
-                let dropped = answer["dropped"].as_str().unwrap_or(&branch).to_owned();
-                let path = answer["path"].as_str().unwrap_or_default().to_owned();
+
+                let dropped = answer["dropped"]
+                    .as_str()
+                    .ok_or("swarm: drop answer is missing `dropped`")?
+                    .to_owned();
+                let path = answer["path"]
+                    .as_str()
+                    .ok_or("swarm: drop answer is missing `path`")?
+                    .to_owned();
                 (dropped, path)
             } else {
                 let task = swarm::task::drop(&root, &swarm::task::wt_program(), &cwd, name, force)?;
                 (task.branch, task.path)
             };
+
             let text = format!("Dropped {branch}; removed {}\n", home_short(&path));
             (
                 json,
@@ -134,8 +171,7 @@ pub(crate) fn task(command: TaskCommand) -> CliResult {
 /// Waits for `swarm serve` to answer one queued request file, up to `wait`.
 fn wait_for_result(
     request: &std::path::Path,
-    label: &str,
-    gerund: &str,
+    op: TaskOp,
     retry: &str,
     wait: Duration,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
@@ -144,7 +180,8 @@ fn wait_for_result(
         if let Some(answer) = swarm::task::take_result(request) {
             if answer["ok"] != true {
                 return Err(format!(
-                    "swarm: {label} failed: {}",
+                    "swarm: {} failed: {}",
+                    op.failed_label(),
                     answer["error"].as_str().unwrap_or_default()
                 )
                 .into());
@@ -153,11 +190,7 @@ fn wait_for_result(
         }
 
         if Instant::now() >= deadline {
-            let why = if request.exists() {
-                "no swarm server took the request; open the Swarm app, then run"
-            } else {
-                &format!("swarm is still {gerund} it; to keep waiting, run")
-            };
+            let why = op.waiting_message(request.exists());
             return Err(format!("swarm: {why} `{retry}` again").into());
         }
 

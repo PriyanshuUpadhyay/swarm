@@ -16,12 +16,38 @@ struct LandingRequest {
     head: Option<String>,
 }
 
-/// Separate from `LandingRequest` and kept in `<swarm home>/drops/` so an older server never
-/// mistakes a drop for a landing and no `force` flag exists on the agent-writable queue (ADR 0173).
+const LANDINGS_DIR: &str = "landings";
+const DROPS_DIR: &str = "drops";
+
+/// Kept in `<swarm home>/drops/` so an older server never mistakes a drop for a landing, carries
+/// requester identity for ownership checks, and has no `force` field (ADR 0173).
 #[derive(serde::Serialize, serde::Deserialize)]
 struct DropRequest {
     #[serde(flatten)]
     task: Task,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    requester_session: Option<String>,
+    requester_cwd: String,
+}
+
+fn drop_paths(root: &Path, repo: &str, branch: &str) -> (PathBuf, PathBuf) {
+    let dir = root.join(DROPS_DIR);
+    let req_key = key(repo, branch);
+    (
+        dir.join(format!("{req_key}.json")),
+        dir.join(format!("{req_key}.taking")),
+    )
+}
+
+/// True when the caller owns `task`: either its `SWARM_SESSION_ID` matches `task.session` or its
+/// working directory lies inside `task.path`.
+fn owns_task(task: &Task, session: Option<&str>, cwd: &Path) -> bool {
+    let same_session = session
+        .filter(|id| !id.is_empty())
+        .is_some_and(|id| task.session.as_deref() == Some(id));
+    let in_worktree =
+        resolve(Path::new("/"), cwd).starts_with(resolve(Path::new("/"), Path::new(&task.path)));
+    same_session || in_worktree
 }
 
 /// True when `git status --porcelain` holds anything other than untracked `tmp/` scratch, so
@@ -144,45 +170,54 @@ fn request(
     Ok((request, task.branch))
 }
 
-/// `swarm task drop`, agent side: validate the task and leave a request in `<swarm home>/drops/`
-/// for the unsandboxed server to remove the worktree and its record.
+/// `swarm task drop`, agent side: verify ownership, validate the task, and leave a request in
+/// `<swarm home>/drops/` for the unsandboxed server to remove the worktree and its record.
 pub fn request_drop(
     root: &Path,
     cwd: &Path,
     name: Option<&str>,
+    session: Option<&str>,
 ) -> Result<(PathBuf, String), String> {
-    let dir = root.join("drops");
     let (hub, task) = match find_task(root, cwd, name) {
         Ok(found) => found,
         Err(error) => {
-            // A drop retried after a CLI wait timeout may arrive after the server already removed
-            // the task record while the `.taking` or `.result.json` file still carries the answer.
+            // A retry after a CLI wait timeout may arrive after the server removed the record
+            // while `.taking` or `.result.json` still carries the answer.
             if let Some(name) = name
                 && let Some(hub) = hub(cwd)
             {
                 let branch = branch_name(name);
-                let req_key = key(&hub.common.to_string_lossy(), &branch);
-                let request = dir.join(format!("{req_key}.json"));
-                if dir.join(format!("{req_key}.taking")).exists()
-                    || request.with_extension("result.json").exists()
-                {
+                let (request, taking) = drop_paths(root, &hub.common.to_string_lossy(), &branch);
+
+                if taking.exists() || request.with_extension("result.json").exists() {
                     return Ok((request, branch));
                 }
             }
             return Err(error);
         }
     };
-    let req_key = key(&task.repo, &task.branch);
-    let request = dir.join(format!("{req_key}.json"));
 
-    if dir.join(format!("{req_key}.taking")).exists() {
+    if !owns_task(&task, session, cwd) {
+        return Err(format!(
+            "an agent shell can only drop its own task; ask the owner to drop {}",
+            task.branch
+        ));
+    }
+
+    let (request, taking) = drop_paths(root, &task.repo, &task.branch);
+    if taking.exists() {
         return Ok((request, task.branch));
     }
 
-    validate_drop(&hub, &task, false)?;
+    validate_drop(&hub, &task, DropCaller::Server)?;
 
     let _ = std::fs::remove_file(request.with_extension("result.json"));
-    write_json(&request, &DropRequest { task: task.clone() }).map_err(|error| error.to_string())?;
+    let payload = DropRequest {
+        task: task.clone(),
+        requester_session: session.map(str::to_owned),
+        requester_cwd: resolve(Path::new("/"), cwd).to_string_lossy().into_owned(),
+    };
+    write_json(&request, &payload).map_err(|error| error.to_string())?;
     Ok((request, task.branch))
 }
 
@@ -216,6 +251,7 @@ fn pending_requests(dir: &Path) -> Vec<PathBuf> {
 
 fn serve_queue(dir: &Path, mut handle: impl FnMut(&Path) -> serde_json::Value) {
     let mut requests = pending_requests(dir);
+
     // This server holds the lock, so a `.taking` file is from a server that stopped mid-request;
     // it goes back in the queue.
     for taking in takings(dir) {
@@ -223,8 +259,10 @@ fn serve_queue(dir: &Path, mut handle: impl FnMut(&Path) -> serde_json::Value) {
             requests.push(taking.with_extension("json"));
         }
     }
+
     requests.sort();
     requests.dedup();
+
     for request in requests {
         let taking = request.with_extension("taking");
         if std::fs::rename(&request, &taking).is_err() {
@@ -236,19 +274,21 @@ fn serve_queue(dir: &Path, mut handle: impl FnMut(&Path) -> serde_json::Value) {
     }
 }
 
-/// One pass of the server's task worker: process landings and drops in turn, under one lock
-/// across servers, so two operations never race on the same hub.
+/// One pass of the server's task worker: process drops then landings in turn, under one lock
+/// across servers, so two operations never race on the same hub and fast drops drain first.
 pub fn serve_landings(root: &Path, wt: &Path) {
-    let landings = root.join("landings");
-    let drops = root.join("drops");
-    let has_landings = !pending_requests(&landings).is_empty() || !takings(&landings).is_empty();
-    let has_drops = !pending_requests(&drops).is_empty() || !takings(&drops).is_empty();
-    if !has_landings && !has_drops {
+    let landings = root.join(LANDINGS_DIR);
+    let drops = root.join(DROPS_DIR);
+
+    let has_work = |dir: &Path| !pending_requests(dir).is_empty() || !takings(dir).is_empty();
+    if !has_work(&drops) && !has_work(&landings) {
         return;
     }
+
     if std::fs::create_dir_all(&landings).is_err() {
         return;
     }
+
     // The OS drops the lock when its server stops, so a stopped server blocks no request.
     let Ok(lock) = std::fs::OpenOptions::new()
         .create(true)
@@ -261,14 +301,17 @@ pub fn serve_landings(root: &Path, wt: &Path) {
     if lock.try_lock().is_err() {
         return;
     }
-    serve_queue(&landings, |taking| match land(root, wt, taking) {
-        Ok((output, next)) => serde_json::json!({"ok": true, "output": output, "next": next}),
-        Err(error) => serde_json::json!({"ok": false, "error": error}),
-    });
+
     serve_queue(&drops, |taking| match drop_request(root, wt, taking) {
         Ok(task) => serde_json::json!({"ok": true, "dropped": task.branch, "path": task.path}),
         Err(error) => serde_json::json!({"ok": false, "error": error}),
     });
+
+    serve_queue(&landings, |taking| match land(root, wt, taking) {
+        Ok((output, next)) => serde_json::json!({"ok": true, "output": output, "next": next}),
+        Err(error) => serde_json::json!({"ok": false, "error": error}),
+    });
+
     std::mem::drop(lock);
 }
 
@@ -276,16 +319,30 @@ fn drop_request(root: &Path, wt: &Path, request: &Path) -> Result<Task, String> 
     let text = std::fs::read_to_string(request).map_err(|error| error.to_string())?;
     let asked: DropRequest = serde_json::from_str(&text).map_err(|error| error.to_string())?;
 
-    // Only a chat worktree that swarm recorded drops, and never with `force` (ADR 0173).
     let task = read_record(root, &asked.task.repo, &asked.task.branch)
-        .filter(|task| task.path == asked.task.path && task.branch.starts_with(PREFIX))
         .ok_or("no task record matches this request")?;
+    if task.path != asked.task.path {
+        return Err("the task record path does not match this request".into());
+    }
+
+    // Honest-agent ownership check (`drops/` is agent-writable like `landings/`); data-loss guards
+    // (`force = false`, `open_asks`, `unlanded`) are enforced against git and disk below.
+    if !owns_task(
+        &task,
+        asked.requester_session.as_deref(),
+        Path::new(&asked.requester_cwd),
+    ) {
+        return Err(format!(
+            "an agent shell can only drop its own task; ask the owner to drop {}",
+            task.branch
+        ));
+    }
 
     let hub = hub(Path::new(&task.repo))
         .filter(|hub| hub.common.to_string_lossy() == task.repo)
         .ok_or("the task record does not point to a valid worktree hub")?;
 
-    execute_drop(root, wt, &hub, &task, false, true)
+    execute_drop(root, wt, &hub, &task, DropCaller::Server)
 }
 
 fn takings(dir: &Path) -> Vec<PathBuf> {
