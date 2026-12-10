@@ -198,11 +198,7 @@ fn pick(
     }
 
     let deadline = deadline.min(Instant::now() + PICK_TIMEOUT);
-    match group::output_until_stopped(&mut pick, deadline, MAX_PICK, stopped) {
-        Ok((status, output)) if status.success() => serde_json::from_slice::<Value>(&output).ok(),
-        _ => None,
-    }
-    .ok_or_else(|| {
+    group::json_output_until_stopped(&mut pick, deadline, MAX_PICK, stopped).ok_or_else(|| {
         (
             NO_ACCOUNT,
             format!("{} account pick failed", agent.name()).into(),

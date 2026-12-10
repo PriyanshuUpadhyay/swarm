@@ -28,9 +28,37 @@ pub mod cli {
     pub const TIME_LIMIT_SECS: &str = "--time-limit-secs";
     pub const AGENT: &str = "--agent";
     pub const PROFILE: &str = "--profile";
+    /// The agents and their `--agent` names, in one list.
+    macro_rules! agents {
+        ($($variant:ident => $name:literal),+ $(,)?) => {
+            #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+            pub enum Agent {
+                $($variant),+
+            }
+
+            pub const AGENTS: [Agent; [$($name),+].len()] = [$(Agent::$variant),+];
+
+            impl Agent {
+                pub const fn name(self) -> &'static str {
+                    match self {
+                        $(Agent::$variant => $name),+
+                    }
+                }
+            }
+        };
+    }
+
+    agents!(Claude => "claude", Codex => "codex", Pi => "pi");
+
+    impl Agent {
+        pub fn parse(name: &str) -> Option<Self> {
+            AGENTS.into_iter().find(|agent| agent.name() == name)
+        }
+    }
+
     /// The `--agent` values whose runs start on the account that `swarm accounts pick` names
     /// and move to the next one at a usage limit (Phase 1b); pi keeps its one login.
-    pub const ACCOUNT_AGENTS: [&str; 2] = ["claude", "codex"];
+    pub const ACCOUNT_AGENTS: [&str; 2] = [Agent::Claude.name(), Agent::Codex.name()];
     pub const COMMAND_START: &str = "--";
     pub const TICK_SECS: &str = "--tick-secs";
     pub const API_URL: &str = "--api-url";
@@ -58,6 +86,82 @@ pub mod cli {
     pub const PROBE: &str = "--probe";
     /// flow-wrap's facts about the agent user, which `agent-user.sh check` compares with its own.
     pub const PRINT_AGENT_USER_FACTS: &str = "--print-agent-user-facts";
+
+    /// The optional `--agent` or `--profile` target of a `flow-wrap` run command.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub enum WrapTarget {
+        Agent(Agent),
+        Profile(String),
+    }
+
+    /// Parsed arguments of a `flow-wrap` run command.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct WrapArgs {
+        pub state: std::path::PathBuf,
+        pub limit: u64,
+        pub agent: Option<Agent>,
+        pub profile: Option<String>,
+        pub command: Vec<std::ffi::OsString>,
+    }
+
+    impl WrapArgs {
+        pub fn target(&self) -> Option<WrapTarget> {
+            if let Some(agent) = self.agent {
+                Some(WrapTarget::Agent(agent))
+            } else {
+                self.profile.clone().map(WrapTarget::Profile)
+            }
+        }
+    }
+
+    /// Parse `flow-wrap`'s run command line. Shared by `flow-wrap` and the setup page so both
+    /// accept the exact same `--agent` and `--profile` grammar.
+    pub fn parse_wrap_args(mut args: impl Iterator<Item = std::ffi::OsString>) -> Option<WrapArgs> {
+        let (mut state, mut limit, mut agent, mut profile) = (None, None, None, None);
+
+        while let Some(arg) = args.next() {
+            match arg.to_str()? {
+                STATE_DIR if state.is_none() => {
+                    state = Some(std::path::PathBuf::from(args.next()?))
+                }
+                TIME_LIMIT_SECS if limit.is_none() => {
+                    limit = Some(args.next()?.to_str()?.parse().ok()?)
+                }
+
+                AGENT if agent.is_none() && profile.is_none() => {
+                    agent = Some(Agent::parse(args.next()?.to_str()?)?)
+                }
+                PROFILE if profile.is_none() && agent.is_none() => {
+                    let name = args.next()?.into_string().ok()?;
+                    if name.is_empty() {
+                        return None;
+                    }
+                    profile = Some(name);
+                }
+
+                COMMAND_START => {
+                    let command: Vec<_> = args.collect();
+                    if profile.is_some() {
+                        if command.len() != 1 || command[0].is_empty() {
+                            return None;
+                        }
+                    } else if command.is_empty() {
+                        return None;
+                    }
+
+                    return Some(WrapArgs {
+                        state: state?,
+                        limit: limit?,
+                        agent,
+                        profile,
+                        command,
+                    });
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
 
     /// The `DIR` of `PROGRAM --state-dir DIR`, the only form of a listener job, and whether the
     /// optional `flag` follows it. Help prints the usage and stops with success; any other form

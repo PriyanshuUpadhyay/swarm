@@ -1,43 +1,25 @@
 //! Shared Swarm profile runner lookup and translation for `flow-wrap --profile` and the
 //! `accounts` setup row.
 
-use crate::group;
+use crate::cli::Agent;
 use serde_json::Value;
-use std::{path::Path, process::Command, time::Instant};
 
-pub const CLAUDE_BRIDGE: &str = "claude-bridge/";
-pub const DEFAULT_MODEL: &str = "default";
+const CLAUDE_BRIDGE: &str = "claude-bridge/";
 pub const MAX_ROLES: u64 = 256 * 1024;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RunnerKind {
-    Claude,
-    Codex,
-    Pi,
-}
-
-impl RunnerKind {
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Claude => "claude",
-            Self::Codex => "codex",
-            Self::Pi => "pi",
-        }
-    }
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolvedRunner {
-    pub kind: RunnerKind,
+    pub agent: Agent,
     pub model: String,
     pub effort: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ProfileLookup {
-    Found(ResolvedRunner),
+pub enum ProfileRunners {
+    Found(Vec<ResolvedRunner>),
     Unsupported,
     Missing,
+    Invalid,
 }
 
 /// Map a Swarm runner JSON object (`provider`, `model`, `effort`) into a runner that flow-wrap
@@ -48,61 +30,123 @@ pub fn parse_runner(runner: &Value) -> Option<ResolvedRunner> {
     let model = runner["model"].as_str().unwrap_or_default();
     let effort = runner["effort"].as_str().unwrap_or_default().to_owned();
 
-    let (kind, model) = match provider {
-        "claude" => (RunnerKind::Claude, model.to_owned()),
-        "codex" => (RunnerKind::Codex, model.to_owned()),
-        "pi" => match model.strip_prefix(CLAUDE_BRIDGE) {
+    let (agent, model) = match Agent::parse(provider)? {
+        Agent::Claude => (Agent::Claude, model.to_owned()),
+        Agent::Codex => (Agent::Codex, model.to_owned()),
+        Agent::Pi => match model.strip_prefix(CLAUDE_BRIDGE) {
             Some(claude_model) if !claude_model.is_empty() => {
-                (RunnerKind::Claude, claude_model.to_owned())
+                (Agent::Claude, claude_model.to_owned())
             }
             Some(_) => return None,
-            None if !model.is_empty() && model != DEFAULT_MODEL && model.contains('/') => {
-                (RunnerKind::Pi, model.to_owned())
-            }
+            // `pi` needs a `provider/model` ID, which also rejects `""` and `"default"`.
+            None if model.contains('/') => (Agent::Pi, model.to_owned()),
             None => return None,
         },
-        _ => return None,
     };
 
     Some(ResolvedRunner {
-        kind,
+        agent,
         model,
         effort,
     })
 }
 
-/// Find `profile` in `swarm roles --json` output and pick its first runner supported by flow-wrap.
-pub fn lookup_in_roles(all: &Value, profile: &str) -> ProfileLookup {
-    let Some(entry) = all["profiles"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|entry| entry["name"].as_str() == Some(profile))
-    else {
-        return ProfileLookup::Missing;
+/// Find `profile` in `swarm roles --json` output and collect every runner supported by flow-wrap
+/// in profile order. Returns `Invalid` when the JSON shape lacks a `profiles` or `runners` array.
+pub fn runners_in_roles(all: &Value, profile: &str) -> ProfileRunners {
+    let Some(profiles) = all["profiles"].as_array() else {
+        return ProfileRunners::Invalid;
     };
 
-    let runners = entry["runners"].as_array();
-    for runner in runners.into_iter().flatten() {
-        if let Some(resolved) = parse_runner(runner) {
-            return ProfileLookup::Found(resolved);
-        }
+    let Some(entry) = profiles
+        .iter()
+        .find(|entry| entry["name"].as_str() == Some(profile))
+    else {
+        return ProfileRunners::Missing;
+    };
+
+    let Some(runners) = entry["runners"].as_array() else {
+        return ProfileRunners::Invalid;
+    };
+
+    let supported: Vec<_> = runners.iter().filter_map(parse_runner).collect();
+    if supported.is_empty() {
+        ProfileRunners::Unsupported
+    } else {
+        ProfileRunners::Found(supported)
     }
-    ProfileLookup::Unsupported
 }
 
-/// Run `program` with `args` bounded by `deadline`, `max_bytes`, and `stopped`, and parse JSON.
-pub fn swarm_json(
-    program: &Path,
-    args: &[&str],
-    deadline: Instant,
-    max_bytes: u64,
-    stopped: &dyn Fn() -> bool,
-) -> Option<Value> {
-    let mut cmd = Command::new(program);
-    cmd.args(args);
-    match group::output_until_stopped(&mut cmd, deadline, max_bytes, stopped) {
-        Ok((status, output)) if status.success() => serde_json::from_slice(&output).ok(),
-        _ => None,
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parse_runner_rejects_unsupported_providers_and_bare_pi_models() {
+        assert_eq!(
+            parse_runner(&json!({"provider": "agy", "model": "gemini-4-neon-high"})),
+            None
+        );
+        assert_eq!(
+            parse_runner(&json!({"provider": "pi", "model": "default"})),
+            None
+        );
+        assert_eq!(
+            parse_runner(&json!({"provider": "pi", "model": "claude-bridge/"})),
+            None
+        );
+
+        assert_eq!(
+            parse_runner(&json!({"provider": "pi", "model": "openrouter/model"})),
+            Some(ResolvedRunner {
+                agent: Agent::Pi,
+                model: "openrouter/model".into(),
+                effort: String::new(),
+            })
+        );
+    }
+
+    #[test]
+    fn runners_in_roles_distinguishes_found_unsupported_missing_and_invalid() {
+        assert_eq!(
+            runners_in_roles(&json!({}), "build"),
+            ProfileRunners::Invalid
+        );
+        assert_eq!(
+            runners_in_roles(&json!({"profiles": [{"name": "build"}]}), "build"),
+            ProfileRunners::Invalid
+        );
+
+        let all = json!({"profiles": [
+            {"name": "agy-only", "runners": [{"provider": "agy", "model": "x"}]},
+            {"name": "both", "runners": [
+                {"provider": "agy", "model": "x"},
+                {"provider": "pi", "model": "claude-bridge/claude-opus-5-5"},
+                {"provider": "codex", "model": "gpt-6.2-sol"},
+            ]},
+        ]});
+
+        assert_eq!(runners_in_roles(&all, "missing"), ProfileRunners::Missing);
+        assert_eq!(
+            runners_in_roles(&all, "agy-only"),
+            ProfileRunners::Unsupported
+        );
+
+        assert_eq!(
+            runners_in_roles(&all, "both"),
+            ProfileRunners::Found(vec![
+                ResolvedRunner {
+                    agent: Agent::Claude,
+                    model: "claude-opus-5-5".into(),
+                    effort: String::new(),
+                },
+                ResolvedRunner {
+                    agent: Agent::Codex,
+                    model: "gpt-6.2-sol".into(),
+                    effort: String::new(),
+                },
+            ])
+        );
     }
 }

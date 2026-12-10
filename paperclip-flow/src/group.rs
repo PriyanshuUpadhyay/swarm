@@ -11,7 +11,9 @@ use std::{
 mod boxed;
 mod output;
 pub use boxed::stop_boxed;
-pub use output::{output_and_errors_until, output_until, output_until_stopped};
+pub use output::{
+    json_output_until_stopped, output_and_errors_until, output_until, output_until_stopped,
+};
 
 const POLL: Duration = Duration::from_millis(20);
 const OUTPUT_POLL: Duration = Duration::from_millis(5);

@@ -43,6 +43,19 @@ pub fn output_until_stopped(
     run_until(command, deadline, max, stopped, false)
 }
 
+/// Run `command` bounded by `deadline`, `max`, and `stopped`, and parse stdout as JSON on exit 0.
+pub fn json_output_until_stopped(
+    command: &mut Command,
+    deadline: Instant,
+    max: u64,
+    stopped: &dyn Fn() -> bool,
+) -> Option<serde_json::Value> {
+    match output_until_stopped(command, deadline, max, stopped) {
+        Ok((status, output)) if status.success() => serde_json::from_slice(&output).ok(),
+        _ => None,
+    }
+}
+
 fn run_until(
     command: &mut Command,
     deadline: Instant,

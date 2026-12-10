@@ -5,15 +5,8 @@ use paperclip_flow::cli::{
     AGENT, CHECK_AGENT_USER, COMMAND_START, PRINT_AGENT_USER_FACTS, PROBE, PROFILE, PUSH_APPROVED,
     PUSH_REFUSED, STATE_DIR, TIME_LIMIT_SECS,
 };
+pub(super) use paperclip_flow::cli::{WrapArgs as Args, parse_wrap_args as parse};
 use std::{ffi::OsString, path::PathBuf};
-
-pub(super) struct Args {
-    pub(super) state: PathBuf,
-    pub(super) limit: u64,
-    pub(super) agent: Option<Agent>,
-    pub(super) profile: Option<String>,
-    pub(super) command: Vec<OsString>,
-}
 
 /// Every form: a run; the owner's answer to a push that a run held back, which flow-watchdog's
 /// approve-push and refuse-push run; the read-back and the facts of the agent user; and the box
@@ -48,47 +41,4 @@ pub(super) fn state_and_check(args: &[OsString]) -> Option<(PathBuf, Check)> {
         _ => return None,
     };
     (flag == STATE_DIR).then(|| (PathBuf::from(state), check))
-}
-
-pub(super) fn parse(mut args: impl Iterator<Item = OsString>) -> Option<Args> {
-    let (mut state, mut limit, mut agent, mut profile) = (None, None, None, None);
-
-    while let Some(arg) = args.next() {
-        match arg.to_str()? {
-            STATE_DIR if state.is_none() => state = Some(PathBuf::from(args.next()?)),
-            TIME_LIMIT_SECS if limit.is_none() => {
-                limit = Some(args.next()?.to_str()?.parse().ok()?)
-            }
-            AGENT if agent.is_none() && profile.is_none() => {
-                agent = Some(Agent::parse(args.next()?.to_str()?)?)
-            }
-            PROFILE if profile.is_none() && agent.is_none() => {
-                let name = args.next()?.into_string().ok()?;
-                if name.is_empty() {
-                    return None;
-                }
-                profile = Some(name);
-            }
-            COMMAND_START => {
-                let command: Vec<_> = args.collect();
-                if profile.is_some() {
-                    if command.len() != 1 || command[0].is_empty() {
-                        return None;
-                    }
-                } else if command.is_empty() {
-                    return None;
-                }
-
-                return Some(Args {
-                    state: state?,
-                    limit: limit?,
-                    agent,
-                    profile,
-                    command,
-                });
-            }
-            _ => return None,
-        }
-    }
-    None
 }

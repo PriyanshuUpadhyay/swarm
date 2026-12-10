@@ -2,15 +2,13 @@
 
 use super::{boundary::Agent, commands::Refusal, login::PICK_TIMEOUT};
 use paperclip_flow::{
+    group,
     needs::NO_ACCOUNT,
-    profile::{
-        DEFAULT_MODEL, MAX_ROLES, ProfileLookup, ResolvedRunner, RunnerKind, lookup_in_roles,
-        parse_runner, swarm_json,
-    },
+    profile::{MAX_ROLES, ProfileRunners, ResolvedRunner, parse_runner, runners_in_roles},
 };
 use std::{
     ffi::{OsStr, OsString},
-    path::Path,
+    process::Command,
     time::Instant,
 };
 
@@ -25,41 +23,57 @@ pub(super) fn resolve(
     stopped: &dyn Fn() -> bool,
 ) -> Result<(Agent, Vec<OsString>), Refusal> {
     let deadline = Instant::now() + PICK_TIMEOUT;
-    let swarm = Path::new(SWARM);
+    let picked =
+        swarm_json(&["roles", "get", "--", profile], deadline, stopped).ok_or_else(|| {
+            (
+                NO_ACCOUNT,
+                format!("profile {profile} could not be resolved").into(),
+            )
+        })?;
 
-    let picked = swarm_json(
-        swarm,
-        &["roles", "get", "--", profile],
-        deadline,
-        MAX_ROLES,
-        stopped,
-    )
-    .ok_or_else(|| {
+    if let Some(resolved) = parse_runner(&picked) {
+        return Ok(build_command(profile, resolved, prompt));
+    }
+
+    let all = swarm_json(&["roles", "--json"], deadline, stopped).ok_or_else(|| {
         (
             NO_ACCOUNT,
             format!("profile {profile} could not be resolved").into(),
         )
     })?;
 
-    if let Some(resolved) = parse_runner(&picked) {
-        return Ok(build_command(profile, resolved, prompt));
-    }
-
-    let all =
-        swarm_json(swarm, &["roles", "--json"], deadline, MAX_ROLES, stopped).ok_or_else(|| {
-            (
+    match runners_in_roles(&all, profile) {
+        ProfileRunners::Found(runners) => match runners.into_iter().next() {
+            Some(first) => Ok(build_command(profile, first, prompt)),
+            None => Err((
                 NO_ACCOUNT,
                 format!("profile {profile} has no runner supported by flow-wrap").into(),
-            )
-        })?;
+            )),
+        },
 
-    match lookup_in_roles(&all, profile) {
-        ProfileLookup::Found(resolved) => Ok(build_command(profile, resolved, prompt)),
-        ProfileLookup::Unsupported | ProfileLookup::Missing => Err((
+        ProfileRunners::Unsupported => Err((
             NO_ACCOUNT,
             format!("profile {profile} has no runner supported by flow-wrap").into(),
         )),
+        ProfileRunners::Missing => Err((
+            NO_ACCOUNT,
+            format!("profile {profile} is not defined in swarm roles").into(),
+        )),
+        ProfileRunners::Invalid => Err((
+            NO_ACCOUNT,
+            format!("profile {profile} could not be resolved").into(),
+        )),
     }
+}
+
+fn swarm_json(
+    args: &[&str],
+    deadline: Instant,
+    stopped: &dyn Fn() -> bool,
+) -> Option<serde_json::Value> {
+    let mut cmd = Command::new(SWARM);
+    cmd.args(args);
+    group::json_output_until_stopped(&mut cmd, deadline, MAX_ROLES, stopped)
 }
 
 fn build_command(
@@ -67,27 +81,27 @@ fn build_command(
     resolved: ResolvedRunner,
     prompt: &OsStr,
 ) -> (Agent, Vec<OsString>) {
-    let (agent, command) = translate_runner(&resolved, prompt);
+    let command = translate_runner(&resolved, prompt);
     let effort = if resolved.effort.is_empty() {
-        DEFAULT_MODEL
+        "default"
     } else {
         &resolved.effort
     };
 
     eprintln!(
         "flow-wrap: profile {profile} -> {} ({}, {effort})",
-        agent.name(),
+        resolved.agent.name(),
         resolved.model
     );
-    (agent, command)
+    (resolved.agent, command)
 }
 
-fn translate_runner(resolved: &ResolvedRunner, prompt: &OsStr) -> (Agent, Vec<OsString>) {
+fn translate_runner(resolved: &ResolvedRunner, prompt: &OsStr) -> Vec<OsString> {
     let (model, effort) = (&resolved.model, &resolved.effort);
-    match resolved.kind {
-        RunnerKind::Claude => (Agent::Claude, claude_command(model, effort, prompt)),
-        RunnerKind::Codex => (Agent::Codex, codex_command(model, effort, prompt)),
-        RunnerKind::Pi => (Agent::Pi, pi_command(model, effort, prompt)),
+    match resolved.agent {
+        Agent::Claude => claude_command(model, effort, prompt),
+        Agent::Codex => codex_command(model, effort, prompt),
+        Agent::Pi => pi_command(model, effort, prompt),
     }
 }
 
@@ -101,8 +115,7 @@ fn claude_command(model: &str, effort: &str, prompt: &OsStr) -> Vec<OsString> {
         "--verbose".into(),
         "--dangerously-skip-permissions".into(),
     ];
-
-    if !model.is_empty() && model != DEFAULT_MODEL {
+    if !model.is_empty() && model != "default" {
         cmd.extend(["--model".into(), model.into()]);
     }
     if CLAUDE_EFFORTS.contains(&effort) {
@@ -118,8 +131,7 @@ fn codex_command(model: &str, effort: &str, prompt: &OsStr) -> Vec<OsString> {
         "--json".into(),
         "--dangerously-bypass-approvals-and-sandbox".into(),
     ];
-
-    if !model.is_empty() && model != DEFAULT_MODEL {
+    if !model.is_empty() && model != "default" {
         cmd.extend(["-m".into(), model.into()]);
     }
     if !effort.is_empty()
@@ -132,7 +144,6 @@ fn codex_command(model: &str, effort: &str, prompt: &OsStr) -> Vec<OsString> {
             format!("model_reasoning_effort=\"{effort}\"").into(),
         ]);
     }
-
     // Prompt stays last so `switch::next_command` can splice `resume <thread>` before it.
     cmd.push(prompt.into());
     cmd
@@ -169,7 +180,10 @@ mod tests {
             "model": model,
             "effort": effort,
         }))?;
-        Some(translate_runner(&resolved, OsStr::new(prompt)))
+        Some((
+            resolved.agent,
+            translate_runner(&resolved, OsStr::new(prompt)),
+        ))
     }
 
     #[test]
@@ -191,13 +205,6 @@ mod tests {
                 "claude-opus-5-5",
             ]
         );
-    }
-
-    #[test]
-    fn rejects_agy_and_bare_pi_model_without_provider() {
-        assert!(run_case("agy", "gemini-4-neon-high", "high", "hi").is_none());
-        assert!(run_case("pi", "default", "high", "hi").is_none());
-        assert!(run_case("pi", "claude-bridge/", "high", "hi").is_none());
     }
 
     #[test]

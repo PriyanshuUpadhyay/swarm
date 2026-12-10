@@ -180,30 +180,15 @@ fn trigger(
     Ok((public.to_owned(), Some(secret.to_owned())))
 }
 
-/// The `--agent` and `--profile` targets of flow-wrap's own arguments (before `--`).
-#[derive(Debug, Default)]
-pub(super) struct RoutineTargets {
-    pub(super) agents: Vec<String>,
-    pub(super) profiles: Vec<String>,
-}
-
-/// The `--agent` and `--profile` values of flow-wrap's own arguments, which end at `--`, in the
-/// args of the agent that `agent` makes.
-pub(super) fn routine_targets<'a>(args: impl Iterator<Item = &'a Value>) -> RoutineTargets {
-    let args: Vec<_> = args
-        .filter_map(Value::as_str)
-        .take_while(|arg| *arg != cli::COMMAND_START)
+/// Parse the routine agent's `flow-wrap` arguments using the same grammar as `flow-wrap` itself
+/// (`cli::parse_wrap_args`), returning the parsed `--agent`/`--profile` target if `state` matches.
+pub(super) fn routine_target(args: &[Value], state: &Path) -> Option<Option<cli::WrapTarget>> {
+    let raw: Option<Vec<std::ffi::OsString>> = args
+        .iter()
+        .map(|arg| arg.as_str().map(std::ffi::OsString::from))
         .collect();
-
-    let mut targets = RoutineTargets::default();
-    for pair in args.windows(2) {
-        if pair[0] == cli::AGENT {
-            targets.agents.push(pair[1].to_owned());
-        } else if pair[0] == cli::PROFILE {
-            targets.profiles.push(pair[1].to_owned());
-        }
-    }
-    targets
+    let parsed = cli::parse_wrap_args(raw?.into_iter())?;
+    (parsed.state == state).then(|| parsed.target())
 }
 
 #[cfg(test)]
@@ -211,10 +196,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_routine_agents_are_the_values_of_flow_wraps_own_agent_flags() {
+    fn the_routine_target_uses_flow_wraps_exact_agent_and_profile_grammar() {
+        let state = Path::new("/s");
         let agent_args = json!([
             "--state-dir",
             "/s",
+            "--time-limit-secs",
+            "60",
             "--agent",
             "claude",
             "--",
@@ -222,22 +210,39 @@ mod tests {
             "--agent",
             "pi"
         ]);
-        let targets = routine_targets(agent_args.as_array().unwrap().iter());
-        assert_eq!(targets.agents, ["claude"]);
-        assert!(targets.profiles.is_empty());
+
+        assert_eq!(
+            routine_target(agent_args.as_array().unwrap(), state),
+            Some(Some(cli::WrapTarget::Agent(cli::Agent::Claude)))
+        );
 
         let profile_args = json!([
             "--state-dir",
             "/s",
+            "--time-limit-secs",
+            "60",
             "--profile",
             "build",
             "--",
-            "run",
-            "--profile",
-            "ignored"
+            "run"
         ]);
-        let targets = routine_targets(profile_args.as_array().unwrap().iter());
-        assert!(targets.agents.is_empty());
-        assert_eq!(targets.profiles, ["build"]);
+        assert_eq!(
+            routine_target(profile_args.as_array().unwrap(), state),
+            Some(Some(cli::WrapTarget::Profile("build".into())))
+        );
+
+        let mixed_args = json!([
+            "--state-dir",
+            "/s",
+            "--time-limit-secs",
+            "60",
+            "--agent",
+            "claude",
+            "--profile",
+            "build",
+            "--",
+            "run"
+        ]);
+        assert_eq!(routine_target(mixed_args.as_array().unwrap(), state), None);
     }
 }

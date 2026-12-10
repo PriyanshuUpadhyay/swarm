@@ -156,12 +156,12 @@ fn the_trigger_bearer_and_the_slack_token_reach_only_keychain() {
 }
 
 struct RoutineFixture {
-    _dir: TempDir,
+    // Field order is drop order: delete the scratch keychain before removing its temp dir.
     _keychain: ScratchKeychain,
+    dir: TempDir,
     state: PathBuf,
     clone: PathBuf,
     env: Env,
-    _server_url: String,
 }
 
 impl RoutineFixture {
@@ -234,12 +234,11 @@ impl RoutineFixture {
         .unwrap();
 
         Self {
-            _dir: dir,
             _keychain: keychain,
+            dir,
             state,
             clone,
             env,
-            _server_url: url,
         }
     }
 
@@ -352,13 +351,18 @@ fn the_accounts_row_resolves_profile_flags_on_the_routine_agent() {
             {"provider": "agy", "model": "gemini-4-neon-high", "effort": "high"},
             {"provider": "codex", "model": "gpt-6.2-sol", "effort": "high"},
         ]},
+
+        {"name": "codex-then-claude", "runners": [
+            {"provider": "codex", "model": "gpt-6.2-sol", "effort": "high"},
+            {"provider": "pi", "model": "claude-bridge/claude-opus-5-5", "effort": "high"},
+        ]},
         {"name": "agy-only", "runners": [
             {"provider": "agy", "model": "gemini-4-neon-high", "effort": "high"},
         ]},
     ]});
 
-    let swarm = fixture._dir.path().join("fake-swarm");
-    common::executable(
+    let swarm = fixture.dir.path().join("fake-swarm");
+    executable(
         &swarm,
         &format!(
             r#"case "$*" in
@@ -372,21 +376,34 @@ esac
     );
     fixture.env.swarm = swarm;
 
+    let accounts_for = |fixture: &RoutineFixture, name: &str| {
+        *profile.lock().unwrap() = name.into();
+        fixture.row("accounts")
+    };
+
     // `build` translates pi/claude-bridge/* to claude and reads claude accounts.
-    let accounts = fixture.row("accounts");
+    let accounts = accounts_for(&fixture, "build");
     assert_eq!(accounts.state, setup::State::Ok, "{}", accounts.detail);
     assert_eq!(accounts.detail, "claude: 2 signed in, swarm picks b first");
 
+    // `codex-then-claude` has codex signed out but claude signed in, so runs can still start.
+    let accounts = accounts_for(&fixture, "codex-then-claude");
+    assert_eq!(accounts.state, setup::State::Ok, "{}", accounts.detail);
+    assert!(
+        accounts.detail.contains("claude: 2 signed in")
+            && accounts.detail.contains("codex: 0 signed in"),
+        "{}",
+        accounts.detail
+    );
+
     // `fallback-codex` skips agy, maps to codex, and shows the login command when signed out.
-    *profile.lock().unwrap() = "fallback-codex".into();
-    let accounts = fixture.row("accounts");
+    let accounts = accounts_for(&fixture, "fallback-codex");
     assert_eq!(
         accounts.state,
         setup::State::NeedsAction,
         "{}",
         accounts.detail
     );
-
     assert!(
         accounts
             .detail
@@ -396,8 +413,7 @@ esac
     );
 
     // `agy-only` has no flow-wrap-supported runner.
-    *profile.lock().unwrap() = "agy-only".into();
-    let accounts = fixture.row("accounts");
+    let accounts = accounts_for(&fixture, "agy-only");
     assert_eq!(
         accounts.state,
         setup::State::NeedsAction,
@@ -407,8 +423,7 @@ esac
     assert!(accounts.detail.contains("agy-only"), "{}", accounts.detail);
 
     // An undefined profile is a permanent setup error (`NeedsAction`), distinct from `Unavailable`.
-    *profile.lock().unwrap() = "missing-profile".into();
-    let accounts = fixture.row("accounts");
+    let accounts = accounts_for(&fixture, "missing-profile");
     assert_eq!(
         accounts.state,
         setup::State::NeedsAction,
@@ -421,9 +436,21 @@ esac
         accounts.detail
     );
 
+    // Malformed `swarm roles --json` without a `profiles` array fails closed (`Unavailable`).
+    let bad_roles = fixture.dir.path().join("bad-roles-swarm");
+    executable(&bad_roles, "echo '{}'\n");
+    fixture.env.swarm = bad_roles;
+    let accounts = accounts_for(&fixture, "build");
+    assert_eq!(
+        accounts.state,
+        setup::State::Unavailable,
+        "{}",
+        accounts.detail
+    );
+
     // Failing `swarm roles --json` fails closed (`Unavailable`), never `Ok`.
     fixture.env.swarm = PathBuf::from("/usr/bin/false");
-    let accounts = fixture.row("accounts");
+    let accounts = accounts_for(&fixture, "build");
     assert_eq!(
         accounts.state,
         setup::State::Unavailable,

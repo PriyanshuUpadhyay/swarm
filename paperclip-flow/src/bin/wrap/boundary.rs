@@ -54,33 +54,7 @@ pub(super) const LOGIN_READ_TIMEOUT: Duration = Duration::from_secs(5);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const PROXY_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// The agents and their `--agent` names, in one list.
-macro_rules! agents {
-    ($($variant:ident => $name:literal),+ $(,)?) => {
-        #[derive(Clone, Copy, PartialEq)]
-        pub(super) enum Agent {
-            $($variant),+
-        }
-
-        pub(super) const AGENTS: [Agent; [$($name),+].len()] = [$(Agent::$variant),+];
-
-        impl Agent {
-            pub(super) fn name(self) -> &'static str {
-                match self {
-                    $(Agent::$variant => $name),+
-                }
-            }
-        }
-    };
-}
-
-agents!(Claude => "claude", Codex => "codex", Pi => "pi");
-
-impl Agent {
-    pub(super) fn parse(name: &str) -> Option<Self> {
-        AGENTS.into_iter().find(|agent| agent.name() == name)
-    }
-}
+pub(super) use paperclip_flow::cli::{AGENTS, Agent};
 
 /// The gated command under `sandbox-exec`, the child's whole environment, the publish steps,
 /// and the run folder.

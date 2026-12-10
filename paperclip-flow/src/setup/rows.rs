@@ -5,11 +5,12 @@ use super::{
     accounts::accounts_row,
     agent::{agent_user_row, box_row},
     client_for, clone_origin, job_target, object,
-    routine::{RoutineTargets, routine_targets},
+    routine::routine_target,
     sources::{LINEAR, SLACK, edge_row, source_row},
     text,
 };
 use crate::{
+    cli::WrapTarget,
     keychain,
     paperclip::{Client, DeploymentMode, READ_KEY, loopback_origin, path_id},
     paperclip_auth::{BOARD_KEY, BRIDGE_KEY},
@@ -72,7 +73,7 @@ pub fn read(state: &Path, env: &Env, checks: &Checks, deadline: Instant) -> Vec<
     let (company, workspace_cwd) = company_row(state, &facts, paperclip, deadline);
     rows.push(company);
 
-    let (routine, targets) = match &receiver {
+    let (routine, target) = match &receiver {
         Ok(_) => routine_row(
             state,
             &facts,
@@ -94,7 +95,11 @@ pub fn read(state: &Path, env: &Env, checks: &Checks, deadline: Instant) -> Vec<
     let user_ok = user_row.state == State::Ok;
     rows.push(user_row);
     rows.push(box_row(&facts.config, checks, user_ok));
-    rows.push(accounts_row(env, targets.as_ref(), deadline));
+    rows.push(accounts_row(
+        env,
+        target.as_ref().map(Option::as_ref),
+        deadline,
+    ));
 
     rows.push(source_row(
         SLACK,
@@ -265,9 +270,9 @@ fn routine_row(
     workspace_cwd: Option<&str>,
     paperclip: Instant,
     deadline: Instant,
-) -> (Row, Option<RoutineTargets>) {
-    let targets = match routine_agent(state, facts, env, workspace_cwd, paperclip) {
-        Ok(targets) => targets,
+) -> (Row, Option<Option<WrapTarget>>) {
+    let target = match routine_agent(state, facts, env, workspace_cwd, paperclip) {
+        Ok(target) => target,
         Err(row) => return (row, None),
     };
 
@@ -280,22 +285,22 @@ fn routine_row(
         Ok(false) => redo_routine("The trigger bearer is not in Keychain".into()),
         Err(_) => Row::new("routine", State::Unavailable, "Keychain could not be read"),
     };
-    (row, Some(targets))
+    (row, Some(target))
 }
 
 fn redo_routine(detail: String) -> Row {
     Row::new("routine", State::NeedsAction, detail).act("routine", "Create agent and routine")
 }
 
-/// The `--agent`/`--profile` values of the routine's agent, once Paperclip shows that the routine
-/// and its agent are Flow's; else the routine's row.
+/// The `--agent` or `--profile` target of the routine's agent, once Paperclip shows that the
+/// routine and its agent are Flow's; else the routine's row.
 fn routine_agent(
     state: &Path,
     facts: &Facts,
     env: &Env,
     workspace_cwd: Option<&str>,
     paperclip: Instant,
-) -> Result<RoutineTargets, Row> {
+) -> Result<Option<WrapTarget>, Row> {
     let row = |state, detail: &str| Row::new("routine", state, detail);
     let Some(project) = text(&facts.config, "project_id") else {
         return Err(row(State::Waiting, "Create the company first"));
@@ -362,13 +367,12 @@ fn routine_agent(
         return Err(wrong("agent command (flow-wrap)"));
     }
 
-    let state_arg = state.to_string_lossy();
-    let args = config["args"].as_array();
-    if !args.is_some_and(|args| {
-        args.len() > 2 && args[0] == crate::cli::STATE_DIR && args[1] == state_arg.as_ref()
-    }) {
-        return Err(wrong("agent --state-dir"));
-    }
+    let Some(target) = config["args"]
+        .as_array()
+        .and_then(|args| routine_target(args, state))
+    else {
+        return Err(wrong("agent flow-wrap arguments"));
+    };
 
     if let Some(expected_cwd) = workspace_cwd
         && config["cwd"].as_str() != Some(expected_cwd)
@@ -376,7 +380,7 @@ fn routine_agent(
         return Err(wrong("agent working folder"));
     }
 
-    Ok(routine_targets(args.into_iter().flatten()))
+    Ok(target)
 }
 
 fn proxy_row(facts: &Facts, deadline: Instant) -> Row {
