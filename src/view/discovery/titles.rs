@@ -88,7 +88,7 @@ pub(crate) fn is_upload_path(token: &str) -> bool {
 }
 
 /// True when `token` is an HTTP or HTTPS URL.
-pub(crate) fn is_http_url(token: &str) -> bool {
+pub fn is_http_url(token: &str) -> bool {
     token.starts_with("http://") || token.starts_with("https://")
 }
 
@@ -114,6 +114,7 @@ fn first_message(path: &str) -> Option<String> {
         let Ok(value) = serde_json::from_slice::<Value>(line) else {
             continue;
         };
+
         let text = if let Some(content) = user_content(&value) {
             content_text(content)
         } else if let Some(text) = agy_user_text(&value) {
@@ -123,10 +124,12 @@ fn first_message(path: &str) -> Option<String> {
         } else {
             None
         };
+
         // The lines stay, so the title is the first line with words.
         let Some(text) = text.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()) else {
             continue;
         };
+
         // Pi writes `/skill:<name> <words>` as the skill's text in a `<skill>` block, then the
         // owner's words.
         let skill_words = text
@@ -139,10 +142,12 @@ fn first_message(path: &str) -> Option<String> {
             None if text.starts_with('<') => continue,
             None => text.as_str(),
         };
+
         // `swarm: new message` is the wake prompt of a swarm pane, not the owner's words.
         if text.starts_with("# AGENTS.md") || text.starts_with("swarm: new message") {
             continue;
         }
+
         // A pasted image is a path to a file in uploads (images.ts), which says nothing as a title.
         let mut lines = text
             .lines()
@@ -152,6 +157,7 @@ fn first_message(path: &str) -> Option<String> {
                     .collect::<Vec<_>>()
             })
             .filter(|words| !words.is_empty());
+
         // A line that is only a chat id or only one URL is the title only when no other line
         // has words.
         let mut bare = None;

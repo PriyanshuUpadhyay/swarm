@@ -1,7 +1,6 @@
 // SwarmName: names a chat's branch from its first prompt with Apple's on-device model (ADR 0158,
 // ADR 0187). `swarm` runs it with the cleaned prompt start as its one argument and a 3 s deadline.
-// It prints one kebab-case name, or writes a short reason to stderr and exits 1; swarm then uses
-// word rules.
+// It prints one name, or writes a short reason to stderr and exits 1; swarm then uses word rules.
 import Foundation
 import FoundationModels
 
@@ -69,10 +68,7 @@ do {
     let trimSet = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "`\"'"))
     let branch = reply.content.trimmingCharacters(in: trimSet)
 
-    guard !branch.isEmpty,
-          !branch.contains(where: \.isWhitespace),
-          branch.unicodeScalars.contains(where: { $0.isASCII && CharacterSet.alphanumerics.contains($0) })
-    else {
+    guard !branch.isEmpty, !branch.contains(where: \.isWhitespace) else {
         fail("unexpected model output")
     }
 

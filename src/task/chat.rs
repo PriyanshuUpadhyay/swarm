@@ -38,67 +38,97 @@ fn prompt_branch(prompt: &str) -> Option<String> {
     let cleaned = clean_prompt(prompt);
 
     // The model invents a task for a prompt as short as "fix it"; its own words name it better.
-    let words = cleaned
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|w| !w.is_empty());
-    let name = (words.count() > MODEL_MIN_WORDS)
+    let name = (ascii_words(&cleaned).count() > MODEL_MIN_WORDS)
         .then(|| model_name(&cleaned))
         .flatten();
 
     named_branch_cleaned(name, &cleaned)
 }
 
-/// Opening or closing fence run (3+ `` ` `` or `~`) at the start of `line`, plus the trailing text.
-fn fence_marker(line: &str) -> Option<(u8, usize, &str)> {
-    let trimmed = line.trim_start();
-    let marker = *trimmed.as_bytes().first()?;
-    if marker != b'`' && marker != b'~' {
+fn ascii_words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+}
+
+fn collect_fenced_ranges(
+    node: &markdown::mdast::Node,
+    source: &str,
+    out: &mut Vec<(usize, usize)>,
+) {
+    if let markdown::mdast::Node::Code(code) = node
+        && let Some(pos) = &code.position
+        && let Some(slice) = source.get(pos.start.offset..pos.end.offset)
+    {
+        let spaces = slice.bytes().take_while(|&b| b == b' ').count();
+        if spaces <= 3 && matches!(slice.as_bytes().get(spaces), Some(b'`' | b'~')) {
+            out.push((pos.start.offset, pos.end.offset));
+        }
+        return;
+    }
+
+    if let Some(children) = node.children() {
+        for child in children {
+            collect_fenced_ranges(child, source, out);
+        }
+    }
+}
+
+/// Removes CommonMark fenced code blocks from `prompt` via the vendored `markdown` crate.
+/// Returns `None` when `prompt` contains no fenced code blocks.
+fn strip_fenced_code(prompt: &str) -> Option<String> {
+    let normalized = crate::view::transcript::markdown::prelude(prompt);
+
+    let tree = markdown::to_mdast(&normalized, &markdown::ParseOptions::default()).ok()?;
+    let mut ranges = Vec::new();
+    collect_fenced_ranges(&tree, &normalized, &mut ranges);
+    if ranges.is_empty() {
         return None;
     }
 
-    let len = trimmed.bytes().take_while(|&b| b == marker).count();
-    (len >= 3).then(|| (marker, len, &trimmed[len..]))
+    ranges.sort_unstable_by_key(|&(start, _)| start);
+    let mut kept = String::with_capacity(normalized.len());
+    let mut cursor = 0;
+    for (start, end) in ranges {
+        if start > cursor {
+            kept.push_str(&normalized[cursor..start]);
+        }
+        cursor = cursor.max(end);
+    }
+    kept.push_str(&normalized[cursor..]);
+    Some(kept)
+}
+
+/// Drops upload paths, bare URLs, empty lines, and a leading `/word` command from `text`.
+fn clean_lines(text: &str) -> String {
+    let lines: Vec<_> = text
+        .lines()
+        .filter_map(|line| {
+            let words: Vec<_> = line
+                .split_whitespace()
+                .filter(|token| !is_noise_token(token))
+                .collect();
+            (!words.is_empty()).then(|| words.join(" "))
+        })
+        .collect();
+
+    let joined = lines.join("\n");
+    strip_leading_command(&joined).to_owned()
 }
 
 /// Strips prompt noise (fenced code blocks, Swarm upload paths, bare URLs, and a leading slash
-/// command) before naming (ADR 0187). Falls back to the raw prompt if cleaning leaves no ASCII word.
+/// command) before naming (ADR 0187). Keeps fenced content when stripping fences leaves at most
+/// `MODEL_MIN_WORDS` words, and falls back to the raw prompt if cleaning leaves no ASCII word.
 fn clean_prompt(prompt: &str) -> String {
-    let mut fence: Option<(u8, usize)> = None;
-    let mut lines = Vec::new();
-
-    for line in prompt.lines() {
-        if let Some((open_marker, open_len)) = fence {
-            if let Some((marker, len, rest)) = fence_marker(line)
-                && marker == open_marker
-                && len >= open_len
-                && rest.trim().is_empty()
-            {
-                fence = None;
-            }
-            continue;
-        }
-
-        if let Some((marker, len, rest)) = fence_marker(line)
-            && !rest.contains(marker as char)
-        {
-            fence = Some((marker, len));
-            continue;
-        }
-
-        let words: Vec<_> = line
-            .split_whitespace()
-            .filter(|token| !is_noise_token(token))
-            .collect();
-        if !words.is_empty() {
-            lines.push(words.join(" "));
+    if let Some(without_fences) = strip_fenced_code(prompt) {
+        let candidate = clean_lines(&without_fences);
+        if ascii_words(&candidate).count() > MODEL_MIN_WORDS {
+            return candidate;
         }
     }
 
-    let joined = lines.join("\n");
-    let stripped = strip_leading_command(&joined);
-
-    if stripped.chars().any(|c| c.is_ascii_alphanumeric()) {
-        stripped.to_owned()
+    let candidate = clean_lines(prompt);
+    if ascii_words(&candidate).next().is_some() {
+        candidate
     } else {
         prompt.trim().to_owned()
     }
@@ -113,31 +143,28 @@ fn is_noise_token(token: &str) -> bool {
 
 /// Removes a leading single-segment `/word` command (`/plan`, `/swarm:review`) when text follows.
 fn strip_leading_command(text: &str) -> &str {
-    let text = text.trim_start();
-    let Some(first) = text.split_whitespace().next() else {
+    let Some((first, rest)) = text.split_once(char::is_whitespace) else {
         return text;
     };
 
-    if first.starts_with('/') && first.len() > 1 && !first[1..].contains('/') {
-        let rest = text[first.len()..].trim_start();
-        if !rest.is_empty() {
-            return rest;
-        }
+    let rest = rest.trim_start();
+    if first.starts_with('/') && first.len() > 1 && !first[1..].contains('/') && !rest.is_empty() {
+        rest
+    } else {
+        text
     }
-    text
 }
 
 /// A prompt of this many ASCII words or fewer is named by the word rules alone.
 const MODEL_MIN_WORDS: usize = 2;
 
-/// The branch of the model's `name` for `prompt`, made safe as each branch name is, else the
-/// word rules' branch on the cleaned prompt. The name is model text, so it passes `slug` and the
-/// length cap.
 #[cfg(test)]
 pub(super) fn named_branch(name: Option<String>, prompt: &str) -> Option<String> {
     named_branch_cleaned(name, &clean_prompt(prompt))
 }
 
+/// The branch of the model's `name` for `cleaned`, made safe as each branch name is, else the
+/// word rules' branch. The name is model text, so it passes `slug` and the length cap.
 fn named_branch_cleaned(name: Option<String>, cleaned: &str) -> Option<String> {
     name.map(|name| capped_branch(&name))
         // `slug` gives `task` for text with no ASCII word.
@@ -171,11 +198,11 @@ fn model_name(prompt: &str) -> Option<String> {
         Outcome::Exited(output, _) if output.status.success() => return outcome.success_text(),
         Outcome::Exited(output, _) => {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            let stderr = stderr.trim();
-            if stderr.is_empty() {
+            let first = stderr.lines().next().unwrap_or_default().trim();
+            if first.is_empty() {
                 format!("exited with {}", output.status)
             } else {
-                format!("failed ({stderr})")
+                format!("failed ({first})")
             }
         }
         Outcome::TimedOut => format!("timed out after {}s", MODEL_DEADLINE.as_secs()),
@@ -189,10 +216,7 @@ fn model_name(prompt: &str) -> Option<String> {
 /// lowercase and joined by `-`, at most 38 characters, under `swarm/`. A prompt of filler only
 /// keeps its words. None when the prompt has no ASCII word.
 fn chat_branch(cleaned: &str) -> Option<String> {
-    let all: Vec<_> = cleaned
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .collect();
+    let all: Vec<_> = ascii_words(cleaned).collect();
     let task: Vec<_> = all
         .iter()
         .copied()

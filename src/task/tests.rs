@@ -223,6 +223,7 @@ fn a_model_name_becomes_a_safe_branch_and_none_falls_back_to_the_words() {
         .as_deref(),
         Some("swarm/add-space-between-annotation-and")
     );
+
     assert_eq!(
         chat::named_branch(
             Some("fix-crash-internationalizationconfigurationrepository".into()),
@@ -231,6 +232,7 @@ fn a_model_name_becomes_a_safe_branch_and_none_falls_back_to_the_words() {
         .as_deref(),
         Some("swarm/fix-crash-internationalizationconfigur")
     );
+
     assert_eq!(
         chat::named_branch(Some("a".repeat(45)), prompt).as_deref(),
         Some(format!("swarm/{}", "a".repeat(38)).as_str())
@@ -243,16 +245,27 @@ fn a_model_name_becomes_a_safe_branch_and_none_falls_back_to_the_words() {
     );
 
     // Noisy prompt parts (leading slash command, upload paths, URLs, fenced code) are stripped
-    // once; inline triple-backtick spans keep later lines, and code-only prompts fall back.
+    // once; inline triple-backtick spans stay, and short prompts keep fenced error context.
     let noisy = "/plan /Users/me/.swarm/uploads/shot.png https://example.com/pr/9 Fix sidebar scroll\n```rust\nfn main() {}\n```";
     assert_eq!(
         chat::named_branch(None, noisy).as_deref(),
         Some("swarm/fix-sidebar-scroll")
     );
+
     assert_eq!(
-        chat::named_branch(None, "```npm test``` fails\nFix login spec timeout").as_deref(),
-        Some("swarm/npm-test-fails-fix-login")
+        chat::named_branch(
+            None,
+            "Please look at this:\n```npm test``` fails\nFix login spec timeout"
+        )
+        .as_deref(),
+        Some("swarm/look-npm-test-fails-fix")
     );
+
+    assert_eq!(
+        chat::named_branch(None, "Fix this:\n```\nthread panicked in parser\n```").as_deref(),
+        Some("swarm/fix-thread-panicked-parser")
+    );
+
     assert_eq!(
         chat::named_branch(None, "```\npanic in worker\n```").as_deref(),
         Some("swarm/panic-worker")
