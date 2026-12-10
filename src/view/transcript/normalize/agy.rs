@@ -8,9 +8,7 @@
 
 use super::claude_meta::{event, ring};
 use super::native_json::{Fields, object};
-use super::{
-    Answer, Event, Meta, NormalizedEvent, Question, QuestionOption, ToolCall, ToolCallUpdate, Usage,
-};
+use super::{Answer, Event, Meta, NormalizedEvent, Question, ToolCall, ToolCallUpdate, Usage};
 use crate::view::DiffHunk;
 use crate::view::transcript::source::SnapshotError;
 use serde_json::Value;
@@ -52,13 +50,7 @@ impl ReaderContext {
         }
         if let Some((step, meta, content, status)) = fact.tool_result {
             if self.open_questions.remove(&step) && status == "completed" {
-                let answers = crate::question::parse_answers_json(&content)
-                    .map(|pairs| {
-                        pairs
-                            .into_iter()
-                            .map(|(question, answer)| Answer { question, answer })
-                            .collect()
-                    })
+                let answers = super::native_json::parse_elicitation_answers(&content)
                     .unwrap_or_else(|| {
                         vec![Answer {
                             question: String::new(),
@@ -344,7 +336,7 @@ fn planner(
                     .then(|| object(input))
                     .flatten()
                     .filter(|obj| {
-                        obj.text("ServerName") == "swarm"
+                        obj.text("ServerName") == crate::question::MCP_SERVER_NAME
                             && obj.text("ToolName") == crate::question::TOOL_NAME
                     })
                     .and_then(|obj| obj.get("Arguments"));
@@ -438,43 +430,7 @@ fn planner_usage(fact: &mut Fact, meta: &Option<Meta>, record: &Value) {
 }
 
 fn agy_questions(input: &Value) -> Vec<Question> {
-    let Some(items) = input.array("questions") else {
-        return Vec::new();
-    };
-    items
-        .iter()
-        .filter_map(object)
-        .map(|item| {
-            let options = item
-                .array("options")
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|raw| {
-                    if let Some(label) = raw.as_str() {
-                        Some(QuestionOption {
-                            label: label.into(),
-                            description: String::new(),
-                        })
-                    } else {
-                        let opt = object(raw)?;
-                        Some(QuestionOption {
-                            label: opt.text("label"),
-                            description: opt.text("description"),
-                        })
-                    }
-                })
-                .collect();
-            let multi_select = item.boolean("is_multi_select") == Some(true)
-                || item.boolean("multi_select") == Some(true)
-                || item.boolean("multiSelect") == Some(true);
-            Question {
-                question: item.text("question"),
-                header: item.text("header"),
-                multi_select,
-                options,
-            }
-        })
-        .collect()
+    super::native_json::parse_question_items(Some(input))
 }
 
 fn pending_edit(input: &Value) -> Option<PendingEdit> {

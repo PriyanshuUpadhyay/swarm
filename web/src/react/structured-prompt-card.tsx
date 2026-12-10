@@ -2,12 +2,11 @@ import {
   CheckIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
-  CircleHelpIcon,
   LoaderCircleIcon,
   SquareCheckIcon,
   SquareIcon,
 } from "lucide-react";
-import { useEffect, useRef, useState, type KeyboardEvent, type SyntheticEvent } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type SyntheticEvent } from "react";
 import type { App } from "../core/app";
 import type { Input } from "../core/app-types";
 import type { Prompt } from "../core/composer";
@@ -27,33 +26,62 @@ import {
   type QuestionAnswerDraft,
   type QuestionBatchState,
 } from "../core/question-card";
-import { Kbd } from "../components/ui/kbd";
 import { cn } from "../lib/utils";
+import { ChoiceBadge, digitKeyIndex, PromptCardHeader } from "./prompt-card-parts";
 
 function StepTabs({
+  idPrefix,
   questions,
   drafts,
   step,
   disabled,
   onSelect,
 }: {
+  idPrefix: string;
   questions: readonly PromptQuestion[];
   drafts: readonly QuestionAnswerDraft[];
   step: number;
   disabled: boolean;
   onSelect: (index: number) => void;
 }) {
+  const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
+
+  const handleTabKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    let target = -1;
+    if (e.key === "ArrowLeft") target = step === 0 ? questions.length - 1 : step - 1;
+    else if (e.key === "ArrowRight") target = (step + 1) % questions.length;
+    else if (e.key === "Home") target = 0;
+    else if (e.key === "End") target = questions.length - 1;
+
+    if (target >= 0) {
+      e.preventDefault();
+      e.stopPropagation();
+      onSelect(target);
+      tabRefs.current[target]?.focus({ preventScroll: true });
+    }
+  };
+
   return (
-    <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="Questions" data-testid="prompt-steps">
+    <div
+      className="flex flex-wrap items-center gap-1"
+      role="tablist"
+      aria-label="Questions"
+      data-testid="prompt-steps"
+      onKeyDown={handleTabKey}
+    >
       {questions.map((q, i) => {
         const active = i === step;
         const done = isAnswered(drafts[i]);
         return (
           <button
             key={i}
+            ref={(el) => { tabRefs.current[i] = el; }}
+            id={`${idPrefix}-tab-${i}`}
             type="button"
             role="tab"
+            tabIndex={active ? 0 : -1}
             aria-selected={active}
+            aria-controls={`${idPrefix}-panel`}
             data-testid="prompt-step"
             disabled={disabled}
             onClick={() => onSelect(i)}
@@ -76,25 +104,49 @@ function StepTabs({
 }
 
 function QuestionOptions({
+  questionId,
   options,
   selected,
   multiSelect,
   busy,
   onPick,
 }: {
+  questionId: string;
   options: readonly PromptQuestionOption[];
   selected: readonly string[];
   multiSelect: boolean;
   busy: number | null;
   onPick: (index: number) => void;
 }) {
+  const optRefs = useRef<(HTMLButtonElement | null)[]>([]);
+
+  const handleGroupKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (multiSelect || options.length < 2) return;
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+
+    const currentIdx = optRefs.current.findIndex((el) => el === document.activeElement);
+    if (currentIdx < 0) return;
+
+    e.preventDefault();
+    const next = e.key === "ArrowDown"
+      ? (currentIdx + 1) % options.length
+      : (currentIdx - 1 + options.length) % options.length;
+    optRefs.current[next]?.focus({ preventScroll: true });
+  };
+
   return (
-    <div className="grid gap-1">
+    <div
+      className="grid gap-1"
+      role={multiSelect ? "group" : "radiogroup"}
+      aria-labelledby={questionId}
+      onKeyDown={handleGroupKey}
+    >
       {options.map((opt, i) => {
         const checked = selected.includes(opt.label);
         return (
           <button
             key={opt.label}
+            ref={(el) => { optRefs.current[i] = el; }}
             type="button"
             role={multiSelect ? "checkbox" : "radio"}
             aria-checked={checked}
@@ -107,7 +159,7 @@ function QuestionOptions({
               checked ? "border-foreground/30 bg-selected text-foreground" : "border-border bg-background hover:bg-hover",
             )}
           >
-            {i < 9 ? <Kbd>{i + 1}</Kbd> : <span className="min-w-5 text-center font-mono text-muted-foreground tabular-nums">{i + 1}</span>}
+            <ChoiceBadge index={i} />
             {multiSelect && (checked
               ? <SquareCheckIcon className="mt-0.5 size-4 shrink-0 text-foreground" aria-hidden />
               : <SquareIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />)}
@@ -197,23 +249,23 @@ function handleCardKey(
     onSubmit: () => void;
   },
 ) {
-  if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
-  if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-  if (/^[1-9]$/.test(e.key)) {
-    const i = Number(e.key) - 1;
-    if (i < opts.optionCount) {
-      e.preventDefault();
-      opts.onPick(i);
-    }
+  const digit = digitKeyIndex(e, opts.optionCount);
+  if (digit >= 0) {
+    e.preventDefault();
+    opts.onPick(digit);
     return;
   }
+
+  if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+  if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+
   if (opts.multiQuestion && e.key === "ArrowLeft") {
     e.preventDefault();
     opts.onMove(-1);
   } else if (opts.multiQuestion && e.key === "ArrowRight") {
     e.preventDefault();
     opts.onMove(1);
-  } else if (e.key === "Enter" && opts.canEnterSubmit) {
+  } else if (e.key === "Enter" && opts.canEnterSubmit && !(e.target instanceof HTMLButtonElement)) {
     e.preventDefault();
     opts.onSubmit();
   }
@@ -292,57 +344,87 @@ function advanceOrSubmit(
   }
 }
 
-function CardHeader({
-  who,
-  multiQuestion,
-  answered,
-  total,
-  showColumn,
-}: {
-  who: string | null;
-  multiQuestion: boolean;
-  answered: number;
-  total: number;
-  showColumn?: () => void;
-}) {
-  return (
-    <div className="flex items-center gap-1.5 text-xs font-semibold text-waiting">
-      <CircleHelpIcon className="size-3.5 shrink-0" />
-      <span className="flex-1">{who ?? "The chair"} is waiting for you</span>
-      {multiQuestion && (
-        <span className="font-mono text-xs font-normal text-muted-foreground tabular-nums" data-testid="prompt-progress">
-          {answered}/{total} answered
-        </span>
-      )}
-      {showColumn && (
-        <button type="button" className="t-link font-normal" onClick={showColumn}>
-          Show column
-        </button>
-      )}
-    </div>
-  );
-}
-
 function activeBatchFor(batch: QuestionBatchState, promptId: string, count: number): QuestionBatchState {
   return batch.promptId === promptId && batch.drafts.length === count
     ? batch
     : initBatchState(promptId, count);
 }
 
-function submitSingleText(app: App, sessionId: string, prompt: Prompt, text: string) {
-  const trimmed = text.trim();
-  if (trimmed) void app.composing.answer(sessionId, prompt, { answers: [{ selected: [], text: trimmed }] });
+function submitSingleText(
+  draft: QuestionAnswerDraft,
+  busy: boolean,
+  onSubmit: (drafts: readonly QuestionAnswerDraft[]) => void,
+) {
+  if (!busy && isAnswered(draft)) onSubmit([draft]);
 }
 
-export function StructuredPromptCard({
-  app,
-  sessionId,
-  who,
-  prompt,
-  questions,
-  state,
-  showColumn,
+function QuestionPanel({
+  idPrefix,
+  step,
+  questionId,
+  current,
+  draft,
+  options,
+  multiQuestion,
+  multiSelect,
+  busy,
+  isBusy,
+  inputRef,
+  onPick,
+  onChange,
+  onSubmit,
 }: {
+  idPrefix: string;
+  step: number;
+  questionId: string;
+  current: PromptQuestion;
+  draft: QuestionAnswerDraft;
+  options: readonly PromptQuestionOption[];
+  multiQuestion: boolean;
+  multiSelect: boolean;
+  busy: number | null;
+  isBusy: boolean;
+  inputRef: React.RefObject<HTMLInputElement | null>;
+  onPick: (index: number) => void;
+  onChange: (value: string) => void;
+  onSubmit: (e: SyntheticEvent<HTMLFormElement>) => void;
+}) {
+  return (
+    <div
+      id={`${idPrefix}-panel`}
+      role={multiQuestion ? "tabpanel" : undefined}
+      aria-labelledby={multiQuestion ? `${idPrefix}-tab-${step}` : undefined}
+      className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2.5"
+    >
+      <div
+        id={questionId}
+        data-testid="prompt-question"
+        className="max-h-[35vh] min-w-0 overflow-y-auto overscroll-contain text-md font-semibold break-words whitespace-pre-wrap select-text"
+      >
+        {current.question}
+      </div>
+      {multiSelect && <p className="-mt-1 text-xs text-muted-foreground">Select all that apply</p>}
+      {options.length > 0 && (
+        <QuestionOptions questionId={questionId} options={options} selected={draft.selected} multiSelect={multiSelect} busy={busy} onPick={onPick} />
+      )}
+      <AnswerInputRow
+        inputRef={inputRef}
+        hasOptions={options.length > 0}
+        value={draft.text}
+        disabled={isBusy}
+        showButton={!multiQuestion}
+        buttonLabel={multiSelect ? "Submit" : "Send"}
+        buttonTestId={multiSelect ? "prompt-submit" : "prompt-send"}
+        buttonDisabled={multiSelect ? !isAnswered(draft) : !draft.text.trim()}
+        busy={isBusy}
+        onChange={onChange}
+        onSubmit={onSubmit}
+      />
+    </div>
+  );
+}
+
+type StructuredCardProps = {
   app: App;
   sessionId: string;
   who: string | null;
@@ -350,79 +432,96 @@ export function StructuredPromptCard({
   questions: readonly PromptQuestion[];
   state: Input;
   showColumn?: () => void;
-}) {
+};
+
+/** Unified stepped question card supporting single-choice, multi-select MCQ, free-text-only,
+ *  and multi-question batches with instant local tab switching and always-available typing. */
+export function StructuredPromptCard({ app, sessionId, who, prompt, questions, state, showColumn }: StructuredCardProps) {
+  const idPrefix = useId();
+  const cardRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const [batch, setBatch] = useState<QuestionBatchState>(() => initBatchState(prompt.id, questions.length));
   const active = activeBatchFor(batch, prompt.id, questions.length);
-  const step = Math.min(active.step, questions.length - 1);
+  const step = active.step;
   const current = questions[step];
+  const draft = active.drafts[step];
   const options = current.options ?? [];
   const multiQuestion = questions.length > 1;
-  const multiSelect = Boolean(current.multi_select && options.length > 0);
-  const draft = active.drafts[step];
+  const multiSelect = Boolean(current.multi_select) && options.length > 0;
   const busy = state.answering?.prompt === prompt.id ? state.answering.choice : null;
+  const isBusy = busy !== null;
   const ready = allAnswered(active.drafts);
-  const isLast = step === questions.length - 1;
-  const instantSingle = !multiQuestion && !multiSelect && options.length > 0;
 
+  // Move focus into the free-text box only when stepping inside the card, never on initial mount.
   useEffect(() => {
-    if (options.length === 0) inputRef.current?.focus({ preventScroll: true });
-  }, [prompt.id, step, options.length]);
+    if (options.length === 0 && cardRef.current?.contains(document.activeElement)) {
+      inputRef.current?.focus({ preventScroll: true });
+    }
+  }, [step, options.length]);
 
-  const move = (target: number) => setBatch(goToStep(active, target, questions.length));
-  const submitBatch = () => {
-    if (busy === null && ready) void app.composing.answer(sessionId, prompt, { answers: buildBatchPayload(active.drafts) });
+  const move = (next: number) => setBatch((prev) => goToStep(activeBatchFor(prev, prompt.id, questions.length), next, questions.length));
+
+  const submitBatch = (drafts: readonly QuestionAnswerDraft[]) => {
+    if (isBusy || !allAnswered(drafts)) return;
+    // App state shows the answer result, so the picker does not wait here.
+    void app.composing.answer(sessionId, prompt, { answers: buildBatchPayload(drafts) });
   };
+
   const pickOption = (index: number) => {
-    if (busy !== null || index >= options.length) return;
+    if (isBusy) return;
     const label = options[index].label;
-    if (instantSingle) void app.composing.answer(sessionId, prompt, { answers: [{ selected: [label], text: "" }] });
-    else setBatch(selectOption(active, questions, label));
+    if (!multiQuestion && !multiSelect && options.length > 0) {
+      submitBatch([{ selected: [label], text: draft.text }]);
+      return;
+    }
+    setBatch((prev) => selectOption(activeBatchFor(prev, prompt.id, questions.length), questions, label));
   };
+
   const onFormSubmit = (e: SyntheticEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (busy !== null) return;
-    if (instantSingle) submitSingleText(app, sessionId, prompt, draft.text);
-    else if (!multiQuestion) submitBatch();
-    else advanceOrSubmit(active, step, questions.length, move, submitBatch);
+    if (multiQuestion) advanceOrSubmit(active, step, questions.length, move, () => submitBatch(active.drafts));
+    else submitSingleText(draft, isBusy, submitBatch);
+  };
+
+  const progress = multiQuestion ? (
+    <span className="font-mono font-normal text-muted-foreground tabular-nums">
+      {answeredCount(active.drafts)}/{questions.length} answered
+    </span>
+  ) : null;
+
+  const keyOpts = {
+    optionCount: options.length,
+    multiQuestion,
+    canEnterSubmit: ready && (!multiQuestion || step === questions.length - 1),
+    onPick: pickOption,
+    onMove: (delta: number) => move(step + delta),
+    onSubmit: () => submitBatch(active.drafts),
   };
 
   return (
     <div
+      ref={cardRef}
       tabIndex={0}
       role="group"
       data-testid="prompt-card"
       aria-label={`${who ?? "The chair"} is waiting: ${current.question}`}
       className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2.5 rounded-xl border border-border bg-surface p-4 outline-none focus-visible:ring-1 focus-visible:ring-ring"
-      onKeyDown={(e) => {
-        if (busy === null) {
-          handleCardKey(e, { optionCount: options.length, multiQuestion, canEnterSubmit: !instantSingle && ready && (isLast || !multiQuestion), onPick: pickOption, onMove: (d) => move(step + d), onSubmit: submitBatch });
-        }
-      }}
+      onKeyDown={(e) => handleCardKey(e, keyOpts)}
     >
-      <CardHeader who={who} multiQuestion={multiQuestion} answered={answeredCount(active.drafts)} total={questions.length} showColumn={showColumn} />
-      {multiQuestion && <StepTabs questions={questions} drafts={active.drafts} step={step} disabled={busy !== null} onSelect={move} />}
-      <div className="grid min-w-0 gap-0.5">
-        <div data-testid="prompt-question" className="max-h-[40vh] min-w-0 overflow-y-auto overscroll-contain text-md font-semibold break-words whitespace-pre-wrap select-text">
-          {current.question}
-        </div>
-        {multiSelect && <span className="text-xs text-muted-foreground">Select all that apply</span>}
-      </div>
-      {options.length > 0 && <QuestionOptions options={options} selected={draft.selected} multiSelect={multiSelect} busy={busy} onPick={pickOption} />}
-      <AnswerInputRow
-        inputRef={inputRef}
-        hasOptions={options.length > 0}
-        value={draft.text}
-        disabled={busy !== null}
-        showButton={!multiQuestion}
-        buttonLabel={multiSelect ? "Submit" : "Send"}
-        buttonTestId={multiSelect ? "prompt-submit" : "prompt-send"}
-        buttonDisabled={instantSingle ? !draft.text.trim() : !isAnswered(draft)}
-        busy={busy !== null}
-        onChange={(value) => setBatch(setDraftText(active, value))}
-        onSubmit={onFormSubmit}
+      <PromptCardHeader who={who} trailing={progress} showColumn={showColumn} />
+      {multiQuestion && <StepTabs idPrefix={idPrefix} questions={questions} drafts={active.drafts} step={step} disabled={isBusy} onSelect={move} />}
+      <QuestionPanel
+        idPrefix={idPrefix} step={step} questionId={`${idPrefix}-q-${step}`} current={current} draft={draft}
+        options={options} multiQuestion={multiQuestion} multiSelect={multiSelect} busy={busy} isBusy={isBusy}
+        inputRef={inputRef} onPick={pickOption} onSubmit={onFormSubmit}
+        onChange={(value) => setBatch((prev) => setDraftText(activeBatchFor(prev, prompt.id, questions.length), value))}
       />
-      {multiQuestion && <StepFooter step={step} isLast={isLast} ready={ready} busy={busy !== null} onBack={() => move(step - 1)} onNext={() => move(step + 1)} onSubmit={submitBatch} />}
+      {multiQuestion && (
+        <StepFooter
+          step={step} isLast={step === questions.length - 1} ready={ready} busy={isBusy}
+          onBack={() => move(step - 1)} onNext={() => move(step + 1)} onSubmit={() => submitBatch(active.drafts)}
+        />
+      )}
     </div>
   );
 }

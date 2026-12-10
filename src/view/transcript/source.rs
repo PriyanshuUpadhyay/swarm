@@ -109,7 +109,7 @@ impl NativeFormat {
 
 #[derive(Debug)]
 pub(crate) enum NativeContext {
-    Claude,
+    Claude(super::normalize::claude::ReaderContext),
     Codex(super::normalize::codex::ReaderContext),
     Agy(super::normalize::agy::ReaderContext),
     Pi(String),
@@ -118,7 +118,9 @@ pub(crate) enum NativeContext {
 impl NativeContext {
     pub(crate) fn new(format: NativeFormat, session_id: &str) -> Self {
         match format {
-            NativeFormat::Claude => Self::Claude,
+            NativeFormat::Claude => {
+                Self::Claude(super::normalize::claude::ReaderContext::default())
+            }
             NativeFormat::Codex => Self::Codex(super::normalize::codex::ReaderContext::default()),
             NativeFormat::Agy => Self::Agy(super::normalize::agy::ReaderContext::new(session_id)),
             NativeFormat::Pi => Self::Pi(session_id.to_owned()),
@@ -127,7 +129,7 @@ impl NativeContext {
 
     pub(crate) fn format(&self) -> NativeFormat {
         match self {
-            Self::Claude => NativeFormat::Claude,
+            Self::Claude(_) => NativeFormat::Claude,
             Self::Codex(_) => NativeFormat::Codex,
             Self::Agy(_) => NativeFormat::Agy,
             Self::Pi(_) => NativeFormat::Pi,
@@ -136,7 +138,7 @@ impl NativeContext {
 
     fn normalize(&mut self, line: &[u8]) -> Result<Vec<NormalizedEvent>, SnapshotError> {
         match self {
-            Self::Claude => Ok(super::normalize::claude_line(line)),
+            Self::Claude(context) => Ok(context.line(line)),
             Self::Codex(context) => Ok(context.project(super::normalize::codex::parse_fact(line))),
             Self::Agy(context) => context.project(super::normalize::agy::parse_fact(line)),
             Self::Pi(session_id) => super::normalize::pi::parse_fact(line).project(session_id),

@@ -326,13 +326,15 @@ export class AppComposer {
   /** Picks choice `choice` (zero-based), sends typed text, or submits a structured answer batch. */
   async answer(sessionId: string, prompt: Prompt, answer: Answer) {
     if (this.input(sessionId).answering?.prompt === prompt.id) return;
-    const choice = typeof answer === "number" ? answer : "answers" in answer ? -2 : -1;
+
+    const choice = typeof answer === "number" ? answer : -1;
     const body =
       typeof answer === "number"
         ? { choice }
         : "answers" in answer
           ? { answers: answer.answers }
           : { text: answer.text };
+
     const ok = await this.act(
       sessionId,
       { answering: { prompt: prompt.id, choice } },

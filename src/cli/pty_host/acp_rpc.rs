@@ -11,7 +11,8 @@ use super::acp::{
     AcpSpawnConfig, AcpState, PromptRetryCtx, append_debug, error_text, prompt_request, send_rpc,
     store_host_state, write_atomic,
 };
-use super::acp_prompt::{parse_elicitation, parse_permission};
+use super::acp_permission::parse_permission;
+use super::acp_prompt::parse_elicitation;
 use super::lock;
 use serde_json::{Value, json};
 use std::sync::atomic::Ordering;
@@ -434,21 +435,24 @@ fn is_not_found_404_error(text: &str) -> bool {
 }
 
 fn acp_mcp_servers(config: &AcpSpawnConfig) -> Vec<Value> {
-    let Some(swarm_bin) = config.swarm_bin.as_deref().filter(|s| !s.is_empty()) else {
+    let Some(swarm_bin) = config.swarm_bin.as_deref() else {
         return Vec::new();
     };
-    if config.session.is_empty() || config.agent.is_empty() {
-        return Vec::new();
+
+    let mut env_vars = Vec::with_capacity(swarm::question::MCP_ENV_VARS.len());
+    for name in swarm::question::MCP_ENV_VARS {
+        let value = match name {
+            "SWARM_SESSION_ID" => Some(config.session.as_str()),
+            "SWARM_AGENT_ID" => Some(config.agent.as_str()),
+            _ => config.env.get(name).map(String::as_str),
+        };
+        if let Some(value) = value {
+            env_vars.push(json!({ "name": name, "value": value }));
+        }
     }
-    let mut env_vars = vec![
-        json!({ "name": "SWARM_SESSION_ID", "value": config.session }),
-        json!({ "name": "SWARM_AGENT_ID", "value": config.agent }),
-    ];
-    if let Some(home) = config.env.get("SWARM_HOME") {
-        env_vars.push(json!({ "name": "SWARM_HOME", "value": home }));
-    }
+
     vec![json!({
-        "name": "swarm",
+        "name": swarm::question::MCP_SERVER_NAME,
         "command": swarm_bin,
         "args": ["mcp"],
         "env": env_vars,

@@ -99,14 +99,16 @@ async function selectPlan(ui: ExtensionUIContext, body: string, tuiMode: boolean
 // Inside a Swarm session, `ask_user_question` delegates to `swarm ask` so Pi uses Swarm's unified
 // multi-question / MCQ / free-text card with always-available typing. Outside Swarm, it falls back
 // to Pi's native dialogs.
+const QUESTION_TOOL_NAME = "__SWARM_TOOL_NAME__";
+const QUESTION_MAX_ITEMS = __SWARM_MAX_QUESTIONS__;
+const QUESTION_DESCRIPTION = __SWARM_TOOL_DESCRIPTION__;
+
 function registerQuestions(pi: ExtensionAPI) {
-  const OptionSchema = Type.Union([
-    Type.String({ minLength: 1 }),
-    Type.Object({
-      label: Type.String({ minLength: 1 }),
-      description: Type.Optional(Type.String()),
-    }),
-  ]);
+  const OptionSchema = Type.Object({
+    label: Type.String({ minLength: 1 }),
+    description: Type.Optional(Type.String()),
+  });
+
   const QuestionItemSchema = Type.Object({
     question: Type.String({ minLength: 1 }),
     header: Type.Optional(Type.String()),
@@ -116,12 +118,11 @@ function registerQuestions(pi: ExtensionAPI) {
   });
 
   pi.registerTool({
-    name: "ask_user_question",
+    name: QUESTION_TOOL_NAME,
     label: "Ask the owner",
-    description:
-      "Ask the owner one or more questions in the Swarm app and wait for their answers. Supports single-choice, multi-select (MCQ), and open free-text questions, and every question always includes a free-text typing option in the UI (so do not add an 'Other' option).",
+    description: QUESTION_DESCRIPTION,
     parameters: Type.Object({
-      questions: Type.Optional(Type.Array(QuestionItemSchema, { minItems: 1, maxItems: 12 })),
+      questions: Type.Optional(Type.Array(QuestionItemSchema, { minItems: 1, maxItems: QUESTION_MAX_ITEMS })),
       question: Type.Optional(Type.String({ minLength: 1 })),
       choices: Type.Optional(Type.Array(OptionSchema)),
       options: Type.Optional(Type.Array(OptionSchema)),
@@ -135,17 +136,17 @@ function registerQuestions(pi: ExtensionAPI) {
         bin !== "" &&
         Boolean(process.env.SWARM_SESSION_ID) &&
         Boolean(process.env.SWARM_AGENT_ID);
-      if (inSwarm) {
-        const result = await runSwarmAsk(bin, params, signal);
-        return result;
-      }
+      if (inSwarm) return runSwarmAsk(bin, params, signal);
+
       if (!ctx.hasUI) throw new Error("Cannot ask the owner without an interactive UI.");
+
       const list = Array.isArray(params.questions) && params.questions.length > 0
         ? params.questions
         : params.question
           ? [{ question: params.question, options: params.options ?? params.choices }]
           : [];
       if (list.length === 0) throw new Error("Give at least one nonempty question.");
+
       const answers: { question: string; answer: string }[] = [];
       for (const item of list) {
         const title = dialogText(item.question);
@@ -156,6 +157,7 @@ function registerQuestions(pi: ExtensionAPI) {
         if (!title || options?.some((o) => !o) || (options && new Set(options).size !== options.length)) {
           throw new Error("Give a nonempty question and distinct, nonempty choices.");
         }
+
         const answer = options && options.length > 0
           ? await ctx.ui.select(`${title}\n`, options, { signal })
           : await ctx.ui.input(title, "", { signal });
@@ -167,12 +169,14 @@ function registerQuestions(pi: ExtensionAPI) {
         }
         answers.push({ question: title, answer });
       }
+
       if (answers.length === 1) {
         return {
           content: [{ type: "text", text: `Owner answered:\n${answers[0].answer}` }],
           details: { answer: answers[0].answer, answers },
         };
       }
+
       const payload = JSON.stringify({ answers });
       return {
         content: [{ type: "text", text: payload }],
@@ -204,6 +208,41 @@ function registerQuestions(pi: ExtensionAPI) {
   });
 }
 
+function cancelledResult(): { content: [{ type: "text"; text: string }]; details: Record<string, unknown> } {
+  return {
+    content: [{ type: "text", text: "The owner cancelled the question." }],
+    details: { cancelled: true },
+  };
+}
+
+function parseSwarmAskReply(trimmed: string): { content: [{ type: "text"; text: string }]; details: Record<string, unknown> } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return { content: [{ type: "text", text: trimmed || "The owner did not answer." }], details: {} };
+  }
+
+  if (!parsed || typeof parsed !== "object") {
+    return { content: [{ type: "text", text: trimmed || "The owner did not answer." }], details: {} };
+  }
+
+  const record = parsed as Record<string, unknown>;
+  if (record.cancelled === true) return cancelledResult();
+
+  const rawAnswers = Array.isArray(record.answers) ? record.answers : [];
+  const answers = rawAnswers.filter(
+    (a): a is { question: string; answer: string } =>
+      Boolean(a) && typeof a === "object" && typeof (a as Record<string, unknown>).answer === "string",
+  );
+  const single = answers.length === 1 ? answers[0].answer : null;
+
+  return {
+    content: [{ type: "text", text: trimmed }],
+    details: { answer: single, answers },
+  };
+}
+
 function runSwarmAsk(
   bin: string,
   params: unknown,
@@ -211,12 +250,10 @@ function runSwarmAsk(
 ): Promise<{ content: [{ type: "text"; text: string }]; details: Record<string, unknown> }> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
-      resolve({
-        content: [{ type: "text", text: "The owner cancelled the question." }],
-        details: { cancelled: true },
-      });
+      resolve(cancelledResult());
       return;
     }
+
     const child = spawn(bin, ["ask"], { stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
@@ -224,47 +261,30 @@ function runSwarmAsk(
     child.stderr.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => { stdout += chunk; });
     child.stderr.on("data", (chunk: string) => { stderr += chunk; });
+    child.stdin.on("error", () => {});
+
     const onAbort = () => { child.kill("SIGTERM"); };
     signal?.addEventListener("abort", onAbort, { once: true });
+
     child.on("error", (err) => {
       signal?.removeEventListener("abort", onAbort);
       reject(err);
     });
-    child.on("close", (code) => {
+
+    child.on("close", (code, sig) => {
       signal?.removeEventListener("abort", onAbort);
       if (signal?.aborted) {
-        resolve({
-          content: [{ type: "text", text: "The owner cancelled the question." }],
-          details: { cancelled: true },
-        });
+        resolve(cancelledResult());
         return;
       }
       if (code !== 0) {
-        reject(new Error(stderr.trim() || `swarm ask failed (exit ${code})`));
+        const why = code !== null ? `exit ${code}` : `signal ${sig ?? "unknown"}`;
+        reject(new Error(stderr.trim() || `swarm ask failed (${why})`));
         return;
       }
-      const trimmed = stdout.trim();
-      try {
-        const parsed = JSON.parse(trimmed) as { cancelled?: boolean; answers?: { question: string; answer: string }[] };
-        if (parsed.cancelled) {
-          resolve({
-            content: [{ type: "text", text: "The owner cancelled the question." }],
-            details: { cancelled: true },
-          });
-          return;
-        }
-        const single = parsed.answers?.length === 1 ? parsed.answers[0].answer : null;
-        resolve({
-          content: [{ type: "text", text: trimmed }],
-          details: { answer: single, answers: parsed.answers ?? [] },
-        });
-      } catch {
-        resolve({
-          content: [{ type: "text", text: trimmed || "The owner did not answer." }],
-          details: {},
-        });
-      }
+      resolve(parseSwarmAskReply(stdout.trim()));
     });
+
     child.stdin.end(JSON.stringify(params));
   });
 }

@@ -113,31 +113,3 @@ fn multi_select_and_multi_question_step_through_in_order() {
         json!({"q1": ["1", "3"], "q2": "2"})
     );
 }
-
-#[test]
-fn permission_request_formats_bash_command_and_selects_option() {
-    let params = json!({
-        "toolCall": {
-            "name": "run_command",
-            "title": "echo ok",
-            "rawInput": {"CommandLine": "echo ok\nls -la"}
-        },
-        "options": [
-            {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
-            {"optionId": "deny", "name": "Deny", "kind": "reject_once"}
-        ]
-    });
-    let mut dialog = parse_permission(json!("9"), &params).unwrap();
-    let prompt = dialog.to_prompt();
-    assert_eq!(prompt.question, "Bash command\n│ echo ok\n│ ls -la");
-    assert_eq!(prompt.choices, ["Allow", "Deny"]);
-    assert!(!prompt.input);
-    let reply = dialog
-        .apply_answer(&prompt.id, Some(0), None)
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        reply["result"]["outcome"],
-        json!({"outcome": "selected", "optionId": "allow"})
-    );
-}

@@ -9,11 +9,10 @@
     clippy::cognitive_complexity
 )]
 
-pub(super) use super::acp_permission::{PendingPermission, parse_permission};
+use super::acp_permission::PendingPermission;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 use swarm::agent_state::WaitKind;
-use swarm::question::{QuestionBatchAnswer, QuestionItem, QuestionOption};
 use swarm::screen::Prompt;
 
 #[derive(Debug, Clone)]
@@ -70,22 +69,6 @@ impl PendingDialog {
         match self {
             Self::Permission(perm) => perm.apply_answer(choice, text).map(Some),
             Self::Elicitation(elicit) => elicit.apply_answer(choice, text),
-        }
-    }
-
-    pub(super) fn apply_batch_answer(
-        &mut self,
-        prompt_id: &str,
-        batch: &QuestionBatchAnswer,
-    ) -> Result<Option<Value>, String> {
-        if self.to_prompt().id != prompt_id {
-            return Err("swarm: the question changed; read it again".into());
-        }
-        match self {
-            Self::Permission(_) => {
-                Err("swarm: permission prompt does not take batch answers".into())
-            }
-            Self::Elicitation(elicit) => elicit.apply_batch_answer(batch).map(Some),
         }
     }
 
@@ -223,37 +206,16 @@ impl PendingElicitation {
         if current.multi_select {
             choices.push("Submit".into());
         }
-        let questions = self
-            .questions
-            .iter()
-            .map(|q| QuestionItem {
-                question: q.question.clone(),
-                header: String::new(),
-                options: q
-                    .options
-                    .iter()
-                    .map(|(_, label)| QuestionOption {
-                        label: label.clone(),
-                        description: String::new(),
-                    })
-                    .collect(),
-                multi_select: q.multi_select,
-            })
-            .collect();
         let id = dialog_id(&self.rpc_id, self.index, &question, &choices);
+
         Prompt {
             question,
             choices,
-            details: Vec::new(),
             numbered: !current.multi_select && !current.options.is_empty(),
-            cursor: 0,
             id,
-            cut: false,
-            reply: None,
             input: current.other_key.is_some() || current.options.is_empty(),
-            screen: false,
             multi_select: current.multi_select,
-            questions,
+            ..Default::default()
         }
     }
 
@@ -316,66 +278,6 @@ impl PendingElicitation {
             })));
         }
         Ok(None)
-    }
-
-    fn apply_batch_answer(&mut self, batch: &QuestionBatchAnswer) -> Result<Value, String> {
-        if batch.answers.len() != self.questions.len() {
-            return Err(format!(
-                "swarm: expected {} answers, got {}",
-                self.questions.len(),
-                batch.answers.len()
-            ));
-        }
-        let mut content = Map::new();
-        for (idx, (q, ans)) in self.questions.iter().zip(&batch.answers).enumerate() {
-            let text = ans.text.trim();
-            if ans.selected.is_empty() && text.is_empty() {
-                return Err(format!("swarm: question {} has no answer", idx + 1));
-            }
-            if !ans.selected.is_empty() {
-                if q.multi_select {
-                    let mut values = Vec::new();
-                    for picked in &ans.selected {
-                        let (val, _) = q
-                            .options
-                            .iter()
-                            .find(|(_, label)| label == picked)
-                            .ok_or_else(|| {
-                                format!("swarm: question {} has no option {picked:?}", idx + 1)
-                            })?;
-                        values.push(Value::String(val.clone()));
-                    }
-                    content.insert(q.key.clone(), Value::Array(values));
-                } else {
-                    let picked = &ans.selected[0];
-                    let (val, _) = q
-                        .options
-                        .iter()
-                        .find(|(_, label)| label == picked)
-                        .ok_or_else(|| {
-                            format!("swarm: question {} has no option {picked:?}", idx + 1)
-                        })?;
-                    content.insert(q.key.clone(), Value::String(val.clone()));
-                }
-            }
-            if !text.is_empty() {
-                let target = q
-                    .other_key
-                    .as_deref()
-                    .or_else(|| q.options.is_empty().then_some(q.key.as_str()))
-                    .or_else(|| ans.selected.is_empty().then_some(q.key.as_str()))
-                    .ok_or_else(|| format!("swarm: question {} does not accept text", idx + 1))?;
-                content.insert(target.to_owned(), Value::String(text.to_owned()));
-            }
-        }
-        Ok(json!({
-            "jsonrpc": "2.0",
-            "id": self.rpc_id,
-            "result": {
-                "action": "accept",
-                "content": Value::Object(content),
-            },
-        }))
     }
 }
 

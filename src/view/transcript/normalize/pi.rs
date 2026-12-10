@@ -7,17 +7,12 @@
 )]
 
 use super::claude_meta::event;
-use super::native_json::{Fields, object};
+use super::native_json::{Fields, object, parse_elicitation_answers, parse_question_items};
 use super::pi_text;
-use super::{
-    Answer, Event, Meta, NormalizedEvent, Question, QuestionOption, ToolCall, ToolCallUpdate, Usage,
-};
+use super::{Answer, Event, Meta, NormalizedEvent, ToolCall, ToolCallUpdate, Usage};
 use crate::view::transcript::source::SnapshotError;
 use crate::view::transcript::{ChildState, PI_CHILD_SLOTS, SUBAGENT_TOOL};
 use serde_json::Value;
-
-/// Swarm's Pi question tool (src/bus/pi_live.ts), shown like Claude's AskUserQuestion.
-const QUESTION_TOOL: &str = "ask_user_question";
 
 fn child_results(fact: &mut Fact, item: &Value, expected_call: Option<&str>) {
     let Some(details) = item.object("details") else {
@@ -221,30 +216,22 @@ fn parse_message(fact: &mut Fact, message: &Value, line: &[u8]) {
             pi_text::append_images(fact, content, "user");
         }
         "assistant" => parse_assistant(fact, message, line),
-        "toolResult" if message.text("toolName") == QUESTION_TOOL => {
+        "toolResult" if message.text("toolName") == crate::question::TOOL_NAME => {
             // Swarm's Pi question tool returns structured JSON (`answers: [...]`) or legacy
             // `details.answer` for older single-question sessions.
             let joined = pi_text::join_text(content);
-            let answers = crate::question::parse_answers_json(&joined)
-                .map(|pairs| {
-                    pairs
-                        .into_iter()
-                        .map(|(question, answer)| Answer { question, answer })
-                        .collect()
-                })
-                .unwrap_or_else(|| {
-                    let answer = match message
-                        .object("details")
-                        .and_then(|d| d.optional_text("answer"))
-                    {
-                        Some(answer) => answer,
-                        None => joined,
-                    };
-                    vec![Answer {
-                        question: "".into(),
-                        answer,
-                    }]
-                });
+
+            let answers = parse_elicitation_answers(&joined).unwrap_or_else(|| {
+                let answer = message
+                    .object("details")
+                    .and_then(|d| d.optional_text("answer"))
+                    .unwrap_or(joined);
+                vec![Answer {
+                    question: String::new(),
+                    answer,
+                }]
+            });
+
             fact.push(Event::ElicitationResult {
                 tool_call_id: message.text("toolCallId"),
                 answers,
@@ -358,77 +345,10 @@ fn parse_assistant(fact: &mut Fact, message: &Value, line: &[u8]) {
                     let text = block.text("thinking");
                     fact.push(Event::AgentThoughtChunk { text });
                 }
-                "toolCall" if block.text("name") == QUESTION_TOOL => {
-                    let args = block.object("arguments");
-                    let questions = if let Some(items) = args.and_then(|a| a.array("questions")) {
-                        items
-                            .iter()
-                            .filter_map(object)
-                            .map(|item| {
-                                let options = item
-                                    .array("options")
-                                    .or_else(|| item.array("choices"))
-                                    .unwrap_or_default()
-                                    .iter()
-                                    .filter_map(|raw| {
-                                        if let Some(label) = raw.as_str() {
-                                            Some(QuestionOption {
-                                                label: label.into(),
-                                                description: String::new(),
-                                            })
-                                        } else {
-                                            let opt = object(raw)?;
-                                            Some(QuestionOption {
-                                                label: opt.text("label"),
-                                                description: opt.text("description"),
-                                            })
-                                        }
-                                    })
-                                    .collect();
-                                Question {
-                                    question: item.text("question"),
-                                    header: item.text("header"),
-                                    multi_select: item
-                                        .boolean("multi_select")
-                                        .or_else(|| item.boolean("multiSelect"))
-                                        .unwrap_or(false),
-                                    options,
-                                }
-                            })
-                            .collect()
-                    } else {
-                        let question = args
-                            .as_ref()
-                            .map(|a| a.text("question"))
-                            .unwrap_or_default();
-                        let mut options = Vec::new();
-                        for raw in args
-                            .as_ref()
-                            .and_then(|a| a.array("options").or_else(|| a.array("choices")))
-                            .unwrap_or_default()
-                        {
-                            if let Some(label) = raw.as_str() {
-                                options.push(QuestionOption {
-                                    label: label.into(),
-                                    description: String::new(),
-                                });
-                            } else if let Some(opt) = object(raw) {
-                                options.push(QuestionOption {
-                                    label: opt.text("label"),
-                                    description: opt.text("description"),
-                                });
-                            }
-                        }
-                        vec![Question {
-                            question,
-                            header: "".into(),
-                            multi_select: false,
-                            options,
-                        }]
-                    };
+                "toolCall" if block.text("name") == crate::question::TOOL_NAME => {
                     fact.push(Event::Elicitation {
                         tool_call_id: block.text("id"),
-                        questions,
+                        questions: parse_question_items(block.object("arguments")),
                     });
                     called_tool = true;
                 }

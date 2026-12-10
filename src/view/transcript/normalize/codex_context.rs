@@ -72,6 +72,15 @@ impl ReaderContext {
                         QuestionOutput::Accepted if ids.is_some() => {
                             events.push(fact.ignored("question_accepted"));
                         }
+                        QuestionOutput::SwarmAnswers(answers) if ids.is_some() => {
+                            events.push(
+                                Event::ElicitationResult {
+                                    tool_call_id: call_id,
+                                    answers,
+                                }
+                                .into(),
+                            );
+                        }
                         QuestionOutput::Answers(mut answers) => {
                             if let Some(ids) = ids {
                                 answers.sort_by_key(|answer| {
@@ -88,7 +97,9 @@ impl ReaderContext {
                                 .into(),
                             );
                         }
-                        QuestionOutput::None | QuestionOutput::Accepted => {
+                        QuestionOutput::None
+                        | QuestionOutput::Accepted
+                        | QuestionOutput::SwarmAnswers(_) => {
                             if self.spawn_calls.remove(&call_id)
                                 && let Event::ToolCallUpdate(update) = &mut event.event
                                 && let Ok(output) = serde_json::from_str::<Value>(&update.content)

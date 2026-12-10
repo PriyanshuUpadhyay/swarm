@@ -18,7 +18,6 @@ export type Prompt = {
   details?: string[];
   input?: boolean;
   screen?: boolean;
-  multi_select?: boolean;
   questions?: PromptQuestion[];
 };
 

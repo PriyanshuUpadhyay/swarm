@@ -80,6 +80,6 @@ pub fn screen_prompt(capture: &str) -> Option<Prompt> {
         input: true,
         screen: true,
         multi_select: false,
-        questions: Vec::new(),
+        ..Default::default()
     })
 }

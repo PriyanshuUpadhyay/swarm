@@ -3,7 +3,7 @@
 use super::pi_prompt::PI_PLAN_TITLE;
 
 /// A question on an agent's screen and the choices it offers, in screen order.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Prompt {
     /// The rows above the choices, up to a rule, an earlier history row, or a header row.
     pub question: String,
@@ -284,7 +284,7 @@ fn prompt_above(lines: &[&str], footer: usize) -> Option<Prompt> {
         input: false,
         screen: false,
         multi_select,
-        questions: Vec::new(),
+        ..Default::default()
     })
 }
 

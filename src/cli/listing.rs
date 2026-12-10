@@ -217,6 +217,9 @@ pub(crate) fn list_agents_from(
     }
     // All reads must finish in time; a due ring below can run past their deadline.
     adapter.check_deadline()?;
+    let mut swarm_questions =
+        swarm::question::active_by_agent(root, session_id).unwrap_or_default();
+
     let mut chair_row_idle = false;
     let mut agents = Vec::new();
     for (((mut row, alive), (screen, _)), provider) in
@@ -226,17 +229,15 @@ pub(crate) fn list_agents_from(
             Some(((screen, prompt, queue), limit)) => (Some(screen), prompt, queue, limit),
             None => (None, None, None, None),
         };
+
         let swarm_question = (alive != Some(false))
-            .then(|| {
-                swarm::question::active_for_agent(root, session_id, &row.id)
-                    .ok()
-                    .flatten()
-            })
+            .then(|| swarm_questions.remove(&row.id))
             .flatten();
         if let Some(request) = &swarm_question {
             screen = Some(AgentState::waiting(Some(WaitKind::Question)));
             prompt = Some(swarm::question::to_prompt(request));
         }
+
         let screen = screen.as_ref();
         // The old warning may still be visible while a newer send or hook starts a turn.
         let usage_limit = usage_limit.filter(|_| {
@@ -340,6 +341,7 @@ pub(crate) fn list_agents_from(
             .flatten();
         if provider == Some(Provider::Claude)
             && let Some(prompt) = &mut prompt
+            && !prompt.id.starts_with(swarm::question::PROMPT_ID_PREFIX)
         {
             tag_permission_prompt(root, session_id, &row.id, prompt)?;
         }

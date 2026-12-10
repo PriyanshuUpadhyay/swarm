@@ -128,10 +128,9 @@ fn handle(
                 prompt_id,
                 choice,
                 text,
-                answers,
                 ..
             } => {
-                acp.answer(&prompt_id, choice, text.as_deref(), answers.as_deref())?;
+                acp.answer(&prompt_id, choice, text.as_deref())?;
                 Ok("acp".into())
             }
             Key { key, .. } => {

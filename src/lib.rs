@@ -6,6 +6,7 @@ pub mod commands;
 pub mod config;
 pub mod diff;
 pub mod guard;
+pub(crate) mod handoff;
 pub mod host;
 pub mod hud;
 pub mod keys;

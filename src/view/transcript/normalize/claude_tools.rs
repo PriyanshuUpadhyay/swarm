@@ -7,11 +7,10 @@
 )]
 
 use super::claude_meta::{event, unknown};
-use super::native_json::{Fields, object};
-use super::{
-    Answer, Event, Meta, NormalizedEvent, Question, QuestionOption, ToolCall, ToolCallUpdate,
-};
+use super::native_json::{Fields, object, parse_elicitation_answers, parse_question_items};
+use super::{Answer, Event, Meta, NormalizedEvent, ToolCall, ToolCallUpdate};
 use serde_json::Value;
+use std::collections::HashSet;
 
 fn add_unknown(
     line: &[u8],
@@ -25,15 +24,24 @@ fn add_unknown(
     }
 }
 
-pub(super) fn call(block: &Value, meta: &Option<Meta>, events: &mut Vec<NormalizedEvent>) {
+pub(super) fn call(
+    block: &Value,
+    meta: &Option<Meta>,
+    open_questions: &mut HashSet<String>,
+    events: &mut Vec<NormalizedEvent>,
+) {
     let name = block.text("name");
     let id = block.text("id");
+
     if name == "AskUserQuestion" || crate::question::is_swarm_question_tool(&name) {
+        if !id.is_empty() {
+            open_questions.insert(id.clone());
+        }
         events.push(event(
             meta,
             Event::Elicitation {
                 tool_call_id: id,
-                questions: questions(block.get("input")),
+                questions: parse_question_items(block.get("input")),
             },
         ));
     } else {
@@ -53,57 +61,30 @@ pub(super) fn call(block: &Value, meta: &Option<Meta>, events: &mut Vec<Normaliz
     }
 }
 
-fn questions(input: Option<&Value>) -> Vec<Question> {
-    let Some(items) = input
-        .and_then(object)
-        .and_then(|obj| obj.array("questions"))
-    else {
-        return Vec::new();
-    };
-    let mut questions = Vec::new();
-    for item in items {
-        let Some(item) = object(item) else {
-            continue;
-        };
-        let mut options = Vec::new();
-        if let Some(items) = item.array("options") {
-            for option in items {
-                if let Some(label) = option.as_str() {
-                    options.push(QuestionOption {
-                        label: label.into(),
-                        description: String::new(),
-                    });
-                } else if let Some(option) = object(option) {
-                    options.push(QuestionOption {
-                        label: option.text("label"),
-                        description: option.text("description"),
-                    });
-                }
-            }
-        }
-        questions.push(Question {
-            question: item.text("question"),
-            header: item.text("header"),
-            multi_select: item
-                .boolean("multiSelect")
-                .or_else(|| item.boolean("multi_select"))
-                .unwrap_or(false),
-            options,
-        });
-    }
-    questions
+pub(super) struct ResultLine<'a> {
+    pub(super) rec: &'a Value,
+    pub(super) meta: &'a Option<Meta>,
+    pub(super) line: &'a [u8],
+    pub(super) result_count: usize,
 }
 
 pub(super) fn result(
     block: &Value,
-    rec: &Value,
-    meta: &Option<Meta>,
-    line: &[u8],
-    result_count: usize,
+    ctx: ResultLine<'_>,
+    open_questions: &mut HashSet<String>,
     events: &mut Vec<NormalizedEvent>,
     has_unknown: &mut bool,
 ) {
+    let ResultLine {
+        rec,
+        meta,
+        line,
+        result_count,
+    } = ctx;
     let result = rec.object("toolUseResult");
+    let id = block.text("tool_use_id");
+    let was_question = open_questions.remove(&id);
+
     if let Some(answers) = result.as_ref().and_then(|result| result.object("answers")) {
         let mut values = Vec::new();
         for (question, raw) in answers.fields() {
@@ -117,12 +98,13 @@ pub(super) fn result(
         events.push(event(
             meta,
             Event::ElicitationResult {
-                tool_call_id: block.text("tool_use_id"),
+                tool_call_id: id,
                 answers: values,
             },
         ));
         return;
     }
+
     let mut text = block.optional_text("content").unwrap_or_default();
     if let Some(parts) = block.array("content") {
         for part in parts {
@@ -133,17 +115,17 @@ pub(super) fn result(
             }
         }
     }
+
     let failed = block.boolean("is_error") == Some(true);
-    let id = block.text("tool_use_id");
-    if !failed && let Some(pairs) = crate::question::parse_answers_json(&text) {
+    if was_question
+        && !failed
+        && let Some(answers) = parse_elicitation_answers(&text)
+    {
         events.push(event(
             meta,
             Event::ElicitationResult {
                 tool_call_id: id,
-                answers: pairs
-                    .into_iter()
-                    .map(|(question, answer)| Answer { question, answer })
-                    .collect(),
+                answers,
             },
         ));
         return;

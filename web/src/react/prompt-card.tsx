@@ -1,11 +1,11 @@
-import { CircleHelpIcon, LoaderCircleIcon } from "lucide-react";
+import { LoaderCircleIcon } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent, type SyntheticEvent } from "react";
 import type { App } from "../core/app";
 import type { Input } from "../core/app-types";
 import type { Prompt } from "../core/composer";
-import { Kbd } from "../components/ui/kbd";
 import { cn } from "../lib/utils";
 import { CutLine } from "./cut-line";
+import { ChoiceBadge, digitKeyIndex, PromptCardHeader } from "./prompt-card-parts";
 import { StructuredPromptCard } from "./structured-prompt-card";
 
 const COMMAND_PREVIEW_LINES = 4;
@@ -17,6 +17,7 @@ function permissionCommand(prompt: Prompt): CommandPreview | null {
   const [title, ...rows] = prompt.question.split("\n");
   // Claude marks each Bash command row with │. Do not cut unmarked prompt text.
   if (title !== "Bash command") return null;
+
   const lines = [];
   for (const row of rows) {
     if (row !== "│" && !row.startsWith("│ ")) break;
@@ -53,6 +54,7 @@ function PromptBody({
       </pre>
     );
   }
+
   if (command) {
     const shown = showAll ? command.lines : command.lines.slice(0, COMMAND_PREVIEW_LINES);
     return (
@@ -73,6 +75,7 @@ function PromptBody({
       </div>
     );
   }
+
   return (
     <div
       data-testid="prompt-question"
@@ -106,7 +109,7 @@ function PromptChoices({
             onClick={() => pick(i)}
             className="flex min-h-[34px] min-w-0 items-start gap-2 rounded-lg border border-border bg-background px-2.5 py-1.5 text-left text-sm hover:bg-hover disabled:opacity-60"
           >
-            {!prompt.screen && (i < 9 ? <Kbd>{i + 1}</Kbd> : <span className="min-w-5 text-center font-mono text-muted-foreground tabular-nums">{i + 1}</span>)}
+            {!prompt.screen && <ChoiceBadge index={i} />}
             <span className="min-w-0 flex-1 break-words">
               <span className="block whitespace-pre-wrap">{choice}</span>
               {detail && <span className="line-clamp-2 text-xs whitespace-pre-wrap text-muted-foreground">{detail}</span>}
@@ -150,6 +153,7 @@ export function PromptCard({
       />
     );
   }
+
   return (
     <LegacyPromptCard
       app={app}
@@ -176,7 +180,9 @@ function LegacyAnswerForm({
   onSubmit: (e: SyntheticEvent<HTMLFormElement>) => void;
 }) {
   if (!prompt.input) return null;
+
   const line = text.replace(/\s+/g, " ").trim();
+
   return (
     <form className="flex min-w-0 items-center gap-2" onSubmit={onSubmit}>
       <input
@@ -206,10 +212,9 @@ function LegacyAnswerForm({
 }
 
 function handleLegacyKey(e: KeyboardEvent, prompt: Prompt, hasCommand: boolean, pick: (i: number) => void) {
-  if (prompt.screen || e.target instanceof HTMLInputElement || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
-  if (!/^[1-9]$/.test(e.key)) return;
-  const i = Number(e.key) - 1;
-  if (i < prompt.choices.length && (!hasCommand || !e.repeat)) {
+  if (prompt.screen) return;
+  const i = digitKeyIndex(e, prompt.choices.length);
+  if (i >= 0 && (!hasCommand || !e.repeat)) {
     e.preventDefault();
     pick(i);
   }
@@ -249,13 +254,17 @@ function LegacyPromptCard({
     setExpanded(commandId);
     commandWindow.current?.focus({ preventScroll: true });
   };
+
   const pick = (i: number) => {
+    // App state shows the answer result, so the picker does not wait here.
     if (commandCut) showCommand();
     else void app.composing.answer(sessionId, prompt, i);
   };
+
   const submit = (e: SyntheticEvent<HTMLFormElement>) => {
     e.preventDefault();
     const line = text.replace(/\s+/g, " ").trim();
+    // App state shows the answer result, so the picker does not wait here.
     if (line && busy === null) void app.composing.answer(sessionId, prompt, { text: line });
   };
 
@@ -279,15 +288,7 @@ function LegacyPromptCard({
       className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2 rounded-xl border border-border bg-surface p-4 outline-none focus-visible:ring-1 focus-visible:ring-ring"
       onKeyDown={(e) => handleLegacyKey(e, prompt, Boolean(command), pick)}
     >
-      <div className={cn("flex items-center gap-1.5 text-xs font-semibold", command ? "text-muted-foreground" : "text-waiting")}>
-        {command ? <span className="mx-0.5 size-2 shrink-0 rounded-full bg-waiting" aria-hidden /> : <CircleHelpIcon className="size-3.5" />}
-        <span className="flex-1">{who ?? "The chair"} is waiting for you</span>
-        {showColumn && (
-          <button type="button" className="t-link font-normal" onClick={showColumn}>
-            Show column
-          </button>
-        )}
-      </div>
+      <PromptCardHeader who={who} muted={Boolean(command)} showColumn={showColumn} />
       <PromptBody prompt={prompt} command={command} showAll={showAll} commandCut={commandCut} rows={rows} commandWindow={commandWindow} showCommand={showCommand} />
       {!answerAfterChoices && answer}
       <PromptChoices prompt={prompt} busy={busy} pick={pick} />

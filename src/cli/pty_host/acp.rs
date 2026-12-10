@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use swarm::agent_state::{AgentState, Source, WaitKind};
+use swarm::agent_state::{AgentState, WaitKind};
 use swarm::screen::Prompt;
 
 /// Outbound JSON-RPC messages queued to `agy acp`'s stdin.
@@ -195,7 +195,11 @@ pub(super) fn spawn_with_retry_delay(
         .env_remove("TMUX_PANE")
         .env_remove("SWARM_PTY_HOST")
         .envs(&config.env)
-        .env("SWARM_PTY_PANE", pane)
+        .env("SWARM_PTY_PANE", pane);
+    if config.swarm_bin.is_some() {
+        command.env("SWARM_QUESTION_MCP", "1");
+    }
+    command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(stderr_file);
@@ -414,7 +418,6 @@ impl AcpChild {
         prompt_id: &str,
         choice: Option<usize>,
         text: Option<&str>,
-        answers: Option<&str>,
     ) -> Result<(), String> {
         let reply = {
             let mut guard = lock(&self.state);
@@ -422,28 +425,25 @@ impl AcpChild {
                 .pending
                 .as_mut()
                 .ok_or_else(|| "swarm: agent shows no question now".to_owned())?;
-            let reply = if let Some(raw) = answers {
-                let batch: swarm::question::QuestionBatchAnswer = serde_json::from_str(raw)
-                    .map_err(|error| format!("swarm: invalid answers JSON: {error}"))?;
-                dialog.apply_batch_answer(prompt_id, &batch)?
-            } else {
-                dialog.apply_answer(prompt_id, choice, text)?
-            };
+            let reply = dialog.apply_answer(prompt_id, choice, text)?;
             if reply.is_some() {
                 guard.pending = None;
                 guard.agent_state = AgentState::Working;
             }
             reply
         };
+
         // Always bump activity even on intermediate multi-question/multi-select steps so
         // `ListingCache` does not serve the stale previous step for up to `SCREEN_REUSE_S`.
         if let Ok(now) = crate::cli::unix_now() {
             self.activity.store(now as u64, Ordering::Relaxed);
         }
+
         if let Some(reply) = reply {
             send_rpc(&self.stdin, &reply)?;
             store_host_state(&self.store_ctx, &AgentState::Working);
         }
+
         Ok(())
     }
 
@@ -559,27 +559,7 @@ pub(super) fn write_atomic(path: &Path, content: &str) -> std::io::Result<()> {
 }
 
 pub(super) fn store_host_state(ctx: &StoreCtx, report: &AgentState) {
-    if ctx.session.is_empty() || ctx.agent.is_empty() {
-        return;
-    }
-    let db = ctx.root.join("swarm.db");
-    if !db.is_file() {
-        return;
-    }
-    let Ok(now) = crate::cli::unix_now() else {
-        return;
-    };
-    if let Ok(connection) = swarm::store::open(&db) {
-        let _ = connection.busy_timeout(Duration::from_secs(1));
-        let _ = crate::cli::hooks::store_state(
-            &connection,
-            &ctx.session,
-            &ctx.agent,
-            report,
-            Source::Host,
-            now,
-        );
-    }
+    crate::cli::hooks::store_host_state(&ctx.root, &ctx.session, &ctx.agent, report);
 }
 
 fn clear_exited_pane(ctx: &StoreCtx) {

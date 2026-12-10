@@ -148,6 +148,19 @@ fn swarm_mcp_ask_user_question_normalizes_across_agy_claude_codex_and_pi() {
     let answers_json = r#"{"answers":[{"question":"Scope?","answer":"All CLIs"},{"question":"Notes?","answer":"Fast tabs"}]}"#;
     let answers_escaped = serde_json::to_string(answers_json).unwrap();
 
+    let read_events = |format: NativeFormat, id: &str, path: &str, log: &str| -> Vec<Value> {
+        let mut reader = common::reader(format, id, path);
+        reader.push(log.as_bytes(), None).unwrap();
+        reader
+            .finish_native(None)
+            .unwrap()
+            .lines
+            .iter()
+            .flat_map(|l| &l.events)
+            .map(|e| serde_json::to_value(e).unwrap())
+            .collect()
+    };
+
     // AGY via `call_mcp_tool`
     let agy_log = format!(
         "{}\n{}\n",
@@ -156,16 +169,8 @@ fn swarm_mcp_ask_user_question_normalizes_across_agy_claude_codex_and_pi() {
             r#"{{"type":"MCP_TOOL","status":"DONE","source":"MODEL","step_index":3,"created_at":"2026-12-10T10:00:02Z","content":{answers_escaped}}}"#
         )
     );
-    let mut reader = common::reader(NativeFormat::Agy, "agy-mcp-q", "chat.jsonl");
-    reader.push(agy_log.as_bytes(), None).unwrap();
-    let agy_events: Vec<Value> = reader
-        .finish_native(None)
-        .unwrap()
-        .lines
-        .iter()
-        .flat_map(|l| &l.events)
-        .map(|e| serde_json::to_value(e).unwrap())
-        .collect();
+    let agy_events = read_events(NativeFormat::Agy, "agy-mcp-q", "chat.jsonl", &agy_log);
+
     assert!(agy_events.iter().any(|e| e["type"] == "elicitation"
         && e["questions"][0]["header"] == "Scope"
         && e["questions"][0]["options"][0]["description"] == "All four"
@@ -173,6 +178,40 @@ fn swarm_mcp_ask_user_question_normalizes_across_agy_claude_codex_and_pi() {
     assert!(agy_events.iter().any(|e| e["type"] == "elicitation_result"
         && e["answers"][0]["answer"] == "All CLIs"
         && e["answers"][1]["answer"] == "Fast tabs"));
+
+    // Claude via `mcp__swarm__ask_user_question`, plus a Bash result containing answers JSON
+    // that must stay a `tool_call_update` rather than becoming an `elicitation_result`.
+    let claude_log = format!(
+        "{}\n{}\n{}\n{}\n",
+        r#"{"type":"assistant","uuid":"a1","sessionId":"s1","message":{"role":"assistant","content":[{"type":"tool_use","id":"q1","name":"mcp__swarm__ask_user_question","input":{"questions":[{"question":"Scope?","header":"Scope","options":[{"label":"All CLIs","description":"All four"}],"multi_select":true}]}}]}}"#,
+        format_args!(
+            r#"{{"type":"user","uuid":"u1","sessionId":"s1","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"q1","content":[{{"type":"text","text":{answers_escaped}}}]}}]}}}}"#
+        ),
+        r#"{"type":"assistant","uuid":"a2","sessionId":"s1","message":{"role":"assistant","content":[{"type":"tool_use","id":"b1","name":"Bash","input":{"command":"cat answers.json"}}]}}"#,
+        format_args!(
+            r#"{{"type":"user","uuid":"u2","sessionId":"s1","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"b1","content":{answers_escaped}}}]}}}}"#
+        ),
+    );
+    let claude_events = read_events(
+        NativeFormat::Claude,
+        "claude-mcp-q",
+        "claude.jsonl",
+        &claude_log,
+    );
+
+    assert!(claude_events.iter().any(|e| e["type"] == "elicitation"
+        && e["tool_call_id"] == "q1"
+        && e["questions"][0]["multi_select"] == true));
+    assert!(
+        claude_events
+            .iter()
+            .any(|e| e["type"] == "elicitation_result"
+                && e["tool_call_id"] == "q1"
+                && e["answers"][0]["answer"] == "All CLIs")
+    );
+    assert!(claude_events.iter().any(|e| e["type"] == "tool_call_update"
+        && e["tool_call_id"] == "b1"
+        && e["status"] == "completed"));
 
     // Codex via `mcp__swarm__ask_user_question`
     let codex_log = format!(
@@ -182,16 +221,13 @@ fn swarm_mcp_ask_user_question_normalizes_across_agy_claude_codex_and_pi() {
             r#"{{"type":"response_item","payload":{{"type":"function_call_output","call_id":"c1","output":{answers_escaped}}}}}"#
         )
     );
-    let mut reader = common::reader(NativeFormat::Codex, "codex-mcp-q", "rollout.jsonl");
-    reader.push(codex_log.as_bytes(), None).unwrap();
-    let codex_events: Vec<Value> = reader
-        .finish_native(None)
-        .unwrap()
-        .lines
-        .iter()
-        .flat_map(|l| &l.events)
-        .map(|e| serde_json::to_value(e).unwrap())
-        .collect();
+    let codex_events = read_events(
+        NativeFormat::Codex,
+        "codex-mcp-q",
+        "rollout.jsonl",
+        &codex_log,
+    );
+
     assert!(
         codex_events
             .iter()
@@ -202,4 +238,21 @@ fn swarm_mcp_ask_user_question_normalizes_across_agy_claude_codex_and_pi() {
             .iter()
             .any(|e| e["type"] == "elicitation_result" && e["answers"][0]["answer"] == "All CLIs")
     );
+
+    // Pi via `ask_user_question` multi-question call and JSON result
+    let pi_log = format!(
+        "{}\n{}\n",
+        r#"{"type":"message","id":"m1","timestamp":"2026-12-10T10:00:01Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"p1","name":"ask_user_question","arguments":{"questions":[{"question":"Scope?","header":"Scope","options":[{"label":"All CLIs","description":"All four"}],"multi_select":true}]}}]}}"#,
+        format_args!(
+            r#"{{"type":"message","id":"m2","timestamp":"2026-12-10T10:00:02Z","message":{{"role":"toolResult","toolCallId":"p1","toolName":"ask_user_question","content":[{{"type":"text","text":{answers_escaped}}}]}}}}"#
+        ),
+    );
+    let pi_events = read_events(NativeFormat::Pi, "pi-mcp-q", "pi.jsonl", &pi_log);
+
+    assert!(pi_events.iter().any(|e| e["type"] == "elicitation"
+        && e["tool_call_id"] == "p1"
+        && e["questions"][0]["multi_select"] == true));
+    assert!(pi_events.iter().any(|e| e["type"] == "elicitation_result"
+        && e["tool_call_id"] == "p1"
+        && e["answers"][1]["answer"] == "Fast tabs"));
 }

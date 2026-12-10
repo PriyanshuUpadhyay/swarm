@@ -258,6 +258,32 @@ pub(crate) fn store_state(
     Ok(true)
 }
 
+/// Opens `swarm.db` (when present) and stores one `Source::Host` state report for `(session, agent)`.
+pub(crate) fn store_host_state(
+    root: &std::path::Path,
+    session: &str,
+    agent: &str,
+    report: &AgentState,
+) {
+    if session.is_empty() || agent.is_empty() {
+        return;
+    }
+
+    let db = root.join("swarm.db");
+    if !db.is_file() {
+        return;
+    }
+
+    let Ok(now) = super::unix_now() else {
+        return;
+    };
+
+    if let Ok(connection) = swarm::store::open(&db) {
+        let _ = connection.busy_timeout(std::time::Duration::from_secs(1));
+        let _ = store_state(&connection, session, agent, report, Source::Host, now);
+    }
+}
+
 /// Reads a pane's raw output until it closes and stores each OSC 7501 report in it, so an agent
 /// that speaks the Program Status Protocol needs no swarm hook. The adapter pipes the pane here.
 pub(crate) fn status_feed() -> Result<(), Box<dyn std::error::Error>> {

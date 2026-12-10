@@ -96,7 +96,7 @@ impl PendingPermission {
             input: false,
             screen: false,
             multi_select: false,
-            questions: Vec::new(),
+            ..Default::default()
         }
     }
 
@@ -131,5 +131,40 @@ impl PendingPermission {
             "id": self.rpc_id,
             "result": { "outcome": { "outcome": "cancelled" } },
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn permission_request_formats_bash_command_and_selects_option() {
+        let params = json!({
+            "toolCall": {
+                "name": "run_command",
+                "title": "echo ok",
+                "rawInput": {"CommandLine": "echo ok\nls -la"}
+            },
+            "options": [
+                {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+                {"optionId": "deny", "name": "Deny", "kind": "reject_once"}
+            ]
+        });
+
+        let mut dialog = parse_permission(json!("9"), &params).unwrap();
+        let prompt = dialog.to_prompt();
+        assert_eq!(prompt.question, "Bash command\n│ echo ok\n│ ls -la");
+        assert_eq!(prompt.choices, ["Allow", "Deny"]);
+        assert!(!prompt.input);
+
+        let reply = dialog
+            .apply_answer(&prompt.id, Some(0), None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            reply["result"]["outcome"],
+            json!({"outcome": "selected", "optionId": "allow"})
+        );
     }
 }

@@ -6,8 +6,8 @@
     clippy::expect_used
 )]
 
-use super::native_json::{Fields, object};
-use super::{Answer, Question, QuestionOption};
+use super::native_json::{Fields, object, parse_elicitation_answers, parse_question_item};
+use super::{Answer, Question};
 use serde_json::Value;
 
 #[derive(Debug)]
@@ -15,6 +15,7 @@ pub(super) enum QuestionOutput {
     None,
     Accepted,
     Answers(Vec<Answer>),
+    SwarmAnswers(Vec<Answer>),
 }
 
 pub(super) fn media_type(part: &Value) -> String {
@@ -32,9 +33,18 @@ pub(super) fn media_type(part: &Value) -> String {
 }
 
 pub(super) fn questions(raw: &Value) -> (Vec<Question>, Vec<String>) {
-    let items = object(raw)
-        .and_then(|obj| obj.array("questions"))
-        .unwrap_or_default();
+    let Some(obj) = object(raw) else {
+        return (Vec::new(), vec![String::new()]);
+    };
+
+    let items: Vec<&Value> = if let Some(list) = obj.array("questions") {
+        list.iter().collect()
+    } else if obj.optional_text("question").is_some() || obj.optional_text("title").is_some() {
+        vec![obj]
+    } else {
+        Vec::new()
+    };
+
     let mut questions = Vec::new();
     let mut ids = Vec::new();
     for raw in items {
@@ -43,35 +53,9 @@ pub(super) fn questions(raw: &Value) -> (Vec<Question>, Vec<String>) {
             continue;
         };
         ids.push(item.text("id"));
-        let mut options = Vec::new();
-        for raw in item.array("options").unwrap_or_default() {
-            if let Some(label) = raw.as_str() {
-                options.push(QuestionOption {
-                    label: label.into(),
-                    description: String::new(),
-                });
-            } else if let Some(option) = object(raw) {
-                options.push(QuestionOption {
-                    label: option.text("label"),
-                    description: option.text("description"),
-                });
-            }
-        }
-        let text = item.text("question");
-        questions.push(Question {
-            question: if text.is_empty() {
-                item.text("title")
-            } else {
-                text
-            },
-            header: item.text("header"),
-            multi_select: item
-                .boolean("multi_select")
-                .or_else(|| item.boolean("multiSelect"))
-                .unwrap_or(false),
-            options,
-        });
+        questions.push(parse_question_item(item));
     }
+
     // OLD stores newline-joined IDs, including an empty entry for an empty list.
     let ids = ids.join("\n").split('\n').map(str::to_owned).collect();
     (questions, ids)
@@ -120,13 +104,8 @@ pub(super) fn output(text: &str) -> QuestionOutput {
     if !text.starts_with("{\"answers\":") {
         return QuestionOutput::None;
     }
-    if let Some(pairs) = crate::question::parse_answers_json(text) {
-        return QuestionOutput::Answers(
-            pairs
-                .into_iter()
-                .map(|(question, answer)| Answer { question, answer })
-                .collect(),
-        );
+    if let Some(answers) = parse_elicitation_answers(text) {
+        return QuestionOutput::SwarmAnswers(answers);
     }
     let Ok(raw) = serde_json::from_str::<Value>(text) else {
         return QuestionOutput::None;

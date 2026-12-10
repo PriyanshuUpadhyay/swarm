@@ -260,6 +260,23 @@ const PI_EXTENSIONS: [(&str, &str, PiLoad); 4] = [
     ),
 ];
 
+fn render_pi_live_extension() -> String {
+    let description = crate::question::mcp_tool_definition()["description"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let quoted_description =
+        serde_json::to_string(&description).unwrap_or_else(|_| "\"\"".to_owned());
+
+    PI_LIVE_EXTENSION
+        .replace("__SWARM_TOOL_NAME__", crate::question::TOOL_NAME)
+        .replace(
+            "__SWARM_MAX_QUESTIONS__",
+            &crate::question::MAX_QUESTIONS.to_string(),
+        )
+        .replace("__SWARM_TOOL_DESCRIPTION__", &quoted_description)
+}
+
 /// Atomic replacement keeps a Pi from reading half an extension during its startup.
 /// Returns the files that a pane Pi, or else a native child, must load.
 pub fn write_pi_extension(
@@ -269,8 +286,14 @@ pub fn write_pi_extension(
     let folder = root.join("pi");
     std::fs::create_dir_all(&folder)?;
 
+    let live_rendered = render_pi_live_extension();
     let mut load = Vec::new();
-    for (name, content, loaded) in PI_EXTENSIONS {
+    for (name, raw_content, loaded) in PI_EXTENSIONS {
+        let content = if name == "swarm-live.ts" {
+            live_rendered.as_str()
+        } else {
+            raw_content
+        };
         let path = folder.join(name);
         if std::fs::read_to_string(&path).ok().as_deref() != Some(content) {
             let temp = path.with_extension(format!("{}.tmp", std::process::id()));
@@ -315,13 +338,14 @@ fn toml_table<'a>(
     parent.get_mut(key)?.as_table_like_mut()
 }
 
-/// This executable's path, single-quoted for a shell command line.
+/// This executable's path as a plain string.
 fn current_exe_str() -> Result<String, String> {
     std::env::current_exe()
         .map_err(|error| format!("swarm: cannot find executable: {error}"))
         .map(|path| path.to_string_lossy().into_owned())
 }
 
+/// This executable's path, single-quoted for a shell command line.
 fn quoted_exe() -> Result<String, String> {
     let exe = current_exe_str()?.replace('\'', "'\\''");
     Ok(format!("'{exe}'"))

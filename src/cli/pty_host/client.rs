@@ -93,7 +93,6 @@ pub(crate) fn acp_answer(
     prompt_id: &str,
     choice: Option<usize>,
     text: Option<&str>,
-    answers: Option<&str>,
 ) -> Result<bool, Box<dyn std::error::Error>> {
     let Ok((session, n)) = pane_of(pane) else {
         return Ok(false);
@@ -106,7 +105,6 @@ pub(crate) fn acp_answer(
             prompt_id: prompt_id.to_owned(),
             choice,
             text: text.map(str::to_owned),
-            answers: answers.map(str::to_owned),
         },
     ) {
         Ok(out) => Ok(out == "acp"),

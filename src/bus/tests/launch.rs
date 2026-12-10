@@ -54,28 +54,30 @@ mod tests {
                 "acceptEdits"
             ]
         );
-        assert_eq!(claude_args[7], "--settings");
-        let settings: serde_json::Value = serde_json::from_str(&claude_args[8]).unwrap();
+        assert_eq!(
+            claude_args[7..11],
+            [
+                "--disallowedTools",
+                "AskUserQuestion",
+                "--allowedTools",
+                crate::question::CLAUDE_MCP_TOOL_NAME,
+            ]
+        );
+
+        assert_eq!(claude_args[11], "--mcp-config");
+        let mcp: serde_json::Value = serde_json::from_str(&claude_args[12]).unwrap();
+        assert_eq!(
+            mcp["mcpServers"][crate::question::MCP_SERVER_NAME]["args"],
+            serde_json::json!(["mcp"])
+        );
+
+        assert_eq!(claude_args[13], "--settings");
+        let settings: serde_json::Value = serde_json::from_str(&claude_args[14]).unwrap();
         assert!(
             settings["hooks"]["SessionStart"][0]["hooks"][0]["command"]
                 .as_str()
                 .unwrap()
                 .contains("session chair claude:")
-        );
-        assert_eq!(
-            claude_args[9..13],
-            [
-                "--disallowedTools",
-                "AskUserQuestion",
-                "--allowedTools",
-                "mcp__swarm__ask_user_question",
-            ]
-        );
-        assert_eq!(claude_args[13], "--mcp-config");
-        let mcp: serde_json::Value = serde_json::from_str(&claude_args[14]).unwrap();
-        assert_eq!(
-            mcp["mcpServers"]["swarm"]["args"],
-            serde_json::json!(["mcp"])
         );
 
         let mut codex = role(Provider::Codex);
@@ -126,12 +128,14 @@ mod tests {
         // After hooks come the swarm MCP server pair (`-c mcp_servers.swarm=...`) and the optional
         // summary pair, missing only when the machine's own config sets it.
         let mcp_at = 15 + 2 * CODEX_STATE_EVENTS.len();
+        let env_vars = serde_json::to_string(&crate::question::MCP_ENV_VARS).unwrap();
+
         assert_eq!(codex_args[mcp_at], "-c");
         assert!(
             codex_args[mcp_at + 1].starts_with("mcp_servers.swarm={command=")
-                && codex_args[mcp_at + 1].contains(
-                    r#"args=["mcp"],env_vars=["SWARM_HOME","SWARM_SESSION_ID","SWARM_AGENT_ID"],tool_timeout_sec=86400}"#
-                ),
+                && codex_args[mcp_at + 1].contains(&format!(
+                    r#"args=["mcp"],env_vars={env_vars},tool_timeout_sec=86400}}"#
+                )),
             "{}",
             codex_args[mcp_at + 1]
         );

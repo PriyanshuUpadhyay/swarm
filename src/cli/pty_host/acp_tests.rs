@@ -183,8 +183,7 @@ for line in sys.stdin:
         let Some(Child::Acp(acp)) = guard.get(&1) else {
             panic!("expected AcpChild");
         };
-        acp.answer(&prompt.id, None, Some("Custom answer"), None)
-            .unwrap();
+        acp.answer(&prompt.id, None, Some("Custom answer")).unwrap();
     }
 
     let deadline = Instant::now() + Duration::from_secs(1);

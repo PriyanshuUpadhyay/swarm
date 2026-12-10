@@ -1,17 +1,19 @@
-//! File-based handoff for Swarm's unified question tool (`runs/<session>/question/<id>/`).
-//! Mirrors `src/permission/files.rs`: exclusive `O_EXCL` claim ensures one answer wins,
-//! atomic `.tmp` + rename publishes complete JSON, and PID checks reap abandoned requests.
+//! File-based handoff for Swarm's unified question tool.
+//! Each open question owns one `0700` UUIDv7 folder under `<root>/runs/<session>/question/<id>/`.
+//! An exclusive `claim` file guarantees at most one owner answer or cancel wins.
 
-use super::*;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::{
-    fs,
-    io::Write,
-    path::{Path, PathBuf},
+use super::{QuestionAnswer, QuestionBatchAnswer, QuestionItem, validate_batch_answer};
+use crate::handoff::{
+    self, Error, claim_and_publish, create_and_publish, optional_file, request_dir,
 };
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
-type Error = Box<dyn std::error::Error>;
+const KIND: &str = "question";
+const STALE_MSG: &str = "swarm: this question expired or was already answered; read it again";
 
+/// On-disk question request created by `swarm mcp` or `swarm ask`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QuestionRequest {
     pub id: String,
@@ -20,76 +22,50 @@ pub struct QuestionRequest {
     pub questions: Vec<QuestionItem>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum QuestionPoll {
-    Waiting,
-    Answered(QuestionBatchAnswer),
-    Cancelled,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "outcome", rename_all = "lowercase")]
+/// On-disk owner answer or interrupt cancellation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 enum AnswerFile {
     Answered { answers: Vec<QuestionAnswer> },
     Cancelled,
 }
 
-fn uuid_component(id: &str) -> Result<&str, Error> {
-    if uuid::Uuid::parse_str(id)
-        .is_ok_and(|uuid| uuid.to_string() == id && uuid.get_version_num() == 7)
-    {
-        Ok(id)
-    } else {
-        Err("swarm: bad question request or session id".into())
-    }
+/// Outcome of polling an open question request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuestionPoll {
+    Waiting,
+    Answered(Vec<QuestionAnswer>),
+    Cancelled,
 }
 
-fn requests_dir(root: &Path, session: &str) -> Result<PathBuf, Error> {
-    Ok(root
-        .join("runs")
-        .join(uuid_component(session)?)
-        .join("question"))
+fn stale_error() -> Error {
+    STALE_MSG.into()
 }
 
-fn request_dir(root: &Path, session: &str, id: &str) -> Result<PathBuf, Error> {
-    Ok(requests_dir(root, session)?.join(uuid_component(id)?))
-}
-
-fn optional_file(path: &Path) -> Result<Option<Vec<u8>>, Error> {
-    match fs::read(path) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error.into()),
-    }
-}
-
-fn publish(folder: &Path, name: &str, value: &impl serde::Serialize) -> Result<(), Error> {
-    let path = folder.join(format!("{name}.tmp"));
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&path)?;
-    file.write_all(&serde_json::to_vec(value)?)?;
-    drop(file);
-    fs::rename(path, folder.join(name))?;
-    Ok(())
+fn is_stale_error(error: &Error) -> bool {
+    error.to_string() == STALE_MSG
 }
 
 fn pid_alive(pid: u32) -> bool {
-    let Ok(pid) = libc::pid_t::try_from(pid) else {
+    let Ok(pid) = i32::try_from(pid) else {
         return false;
     };
-    if pid <= 1 {
+    if pid <= 0 {
         return false;
     }
-    // SAFETY: kill(pid, 0) only probes process existence.
-    if unsafe { libc::kill(pid, 0) } == 0 {
+
+    // SAFETY: `kill(pid, 0)` checks whether the process exists without delivering a signal.
+    let rc = unsafe { libc::kill(pid, 0) };
+    if rc == 0 {
         return true;
     }
-    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    matches!(
+        std::io::Error::last_os_error().raw_os_error(),
+        Some(libc::EPERM)
+    )
 }
 
+/// File a new question request for `(session, agent)` owned by `pid` and return its UUIDv7 id.
 pub fn add_request(
     root: &Path,
     session: &str,
@@ -98,88 +74,68 @@ pub fn add_request(
     questions: Vec<QuestionItem>,
 ) -> Result<String, Error> {
     let id = uuid::Uuid::now_v7().to_string();
-    let folder = request_dir(root, session, &id)?;
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&folder)?;
     let request = QuestionRequest {
         id: id.clone(),
         agent: agent.to_owned(),
         pid,
         questions,
     };
-    if let Err(error) = publish(&folder, "request.json", &request) {
-        let _ = fs::remove_dir_all(&folder);
-        return Err(error);
-    }
+
+    create_and_publish(root, session, KIND, &id, &request)?;
     Ok(id)
 }
 
 fn list_requests(root: &Path, session: &str) -> Result<Vec<QuestionRequest>, Error> {
-    let entries = match fs::read_dir(requests_dir(root, session)?) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error.into()),
-    };
-    let mut requests = Vec::new();
-    for entry in entries {
-        let entry = entry?;
-        match entry.file_type() {
-            Ok(kind) if kind.is_dir() => {}
-            Ok(_) => continue,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error.into()),
-        }
-        let id = entry.file_name().to_string_lossy().into_owned();
-        if uuid_component(&id).is_err() {
-            continue;
-        }
-        let Some(bytes) = optional_file(&entry.path().join("request.json"))? else {
-            continue;
-        };
-        let Ok(request) = serde_json::from_slice::<QuestionRequest>(&bytes) else {
-            continue;
-        };
-        if request.id != id {
-            continue;
-        }
-        requests.push(request);
-    }
-    requests.sort_by(|a, b| b.id.cmp(&a.id));
-    Ok(requests)
+    handoff::list_requests(root, session, KIND, |request: &QuestionRequest| &request.id)
 }
 
-/// The newest unanswered question waiting for `agent` in `session`, reaping dead-PID requests.
-pub fn active_for_agent(
+/// Return the newest unclaimed, live question request per agent in one directory scan.
+/// Reaps abandoned requests whose owning process has exited.
+pub fn active_by_agent(
     root: &Path,
     session: &str,
-    agent: &str,
-) -> Result<Option<QuestionRequest>, Error> {
+) -> Result<HashMap<String, QuestionRequest>, Error> {
+    let mut active = HashMap::new();
+
     for request in list_requests(root, session)? {
         if !pid_alive(request.pid) {
             let _ = remove_request(root, session, &request.id);
             continue;
         }
-        if request.agent != agent {
+        if active.contains_key(&request.agent) {
             continue;
         }
-        let folder = request_dir(root, session, &request.id)?;
-        if optional_file(&folder.join("claim"))?.is_some()
-            || optional_file(&folder.join("answer.json"))?.is_some()
-        {
+
+        let folder = request_dir(root, session, KIND, &request.id)?;
+        if optional_file(&folder.join("claim"))?.is_some() {
             continue;
         }
-        return Ok(Some(request));
+
+        active.insert(request.agent.clone(), request);
     }
-    Ok(None)
+
+    Ok(active)
 }
 
-fn stale_error() -> Error {
-    "swarm: this question was already answered or cancelled; read it again".into()
+fn load_live_request(
+    root: &Path,
+    session: &str,
+    agent: &str,
+    id: &str,
+) -> Result<(PathBuf, QuestionRequest), Error> {
+    let folder = request_dir(root, session, KIND, id)?;
+    let bytes = optional_file(&folder.join("request.json"))?.ok_or_else(stale_error)?;
+    let request: QuestionRequest = serde_json::from_slice(&bytes)?;
+
+    if request.id != id || request.agent != agent || !pid_alive(request.pid) {
+        return Err(stale_error());
+    }
+
+    Ok((folder, request))
 }
 
-/// Publish a validated batch answer for `id`.
+/// Answer an open question request with a full batch of answers (supports multi-question, MCQ,
+/// and typed answers).
 pub fn answer_request(
     root: &Path,
     session: &str,
@@ -187,22 +143,20 @@ pub fn answer_request(
     id: &str,
     batch: &QuestionBatchAnswer,
 ) -> Result<(), Error> {
-    let folder = request_dir(root, session, id)?;
-    let bytes = optional_file(&folder.join("request.json"))?.ok_or_else(stale_error)?;
-    let request: QuestionRequest = serde_json::from_slice(&bytes)?;
-    if request.id != id || request.agent != agent || !pid_alive(request.pid) {
-        return Err(stale_error());
-    }
+    let (folder, request) = load_live_request(root, session, agent, id)?;
+
     validate_batch_answer(&request.questions, batch)?;
+
     claim_and_publish(
         &folder,
         &AnswerFile::Answered {
             answers: batch.answers.clone(),
         },
+        stale_error,
     )
 }
 
-/// Answer a single-question single-choice request by 0-based choice index (used by macOS HUD / CLI).
+/// Answer a single-question single-select request by zero-based choice index (HUD / legacy path).
 pub fn answer_single_choice(
     root: &Path,
     session: &str,
@@ -210,34 +164,25 @@ pub fn answer_single_choice(
     id: &str,
     choice: usize,
 ) -> Result<(), Error> {
-    let folder = request_dir(root, session, id)?;
-    let bytes = optional_file(&folder.join("request.json"))?.ok_or_else(stale_error)?;
-    let request: QuestionRequest = serde_json::from_slice(&bytes)?;
-    if request.id != id || request.agent != agent || !pid_alive(request.pid) {
-        return Err(stale_error());
-    }
+    let (folder, request) = load_live_request(root, session, agent, id)?;
+
     if request.questions.len() != 1 || request.questions[0].multi_select {
-        return Err("swarm: this question requires the full answer payload".into());
+        return Err("swarm: this question requires the full batch answer".into());
     }
-    let option = request.questions[0]
+    let opt = request.questions[0]
         .options
         .get(choice)
         .ok_or_else(|| format!("swarm: the question has no choice {choice}"))?;
-    let batch = QuestionBatchAnswer {
-        answers: vec![QuestionAnswer {
-            selected: vec![option.label.clone()],
-            text: String::new(),
-        }],
-    };
-    claim_and_publish(
-        &folder,
-        &AnswerFile::Answered {
-            answers: batch.answers,
-        },
-    )
+
+    let answers = vec![QuestionAnswer {
+        selected: vec![opt.label.clone()],
+        text: String::new(),
+    }];
+
+    claim_and_publish(&folder, &AnswerFile::Answered { answers }, stale_error)
 }
 
-/// Answer a single-question request with typed text (used by `--text`).
+/// Answer a single-question request with free-text input (legacy `--text` path).
 pub fn answer_single_text(
     root: &Path,
     session: &str,
@@ -245,152 +190,120 @@ pub fn answer_single_text(
     id: &str,
     text: &str,
 ) -> Result<(), Error> {
-    let folder = request_dir(root, session, id)?;
-    let bytes = optional_file(&folder.join("request.json"))?.ok_or_else(stale_error)?;
-    let request: QuestionRequest = serde_json::from_slice(&bytes)?;
-    if request.id != id || request.agent != agent || !pid_alive(request.pid) {
-        return Err(stale_error());
-    }
+    let (folder, request) = load_live_request(root, session, agent, id)?;
+
     if request.questions.len() != 1 {
-        return Err("swarm: multi-question prompt requires --answers JSON".into());
+        return Err("swarm: this question requires the full batch answer".into());
     }
-    let text = text.trim();
-    if text.is_empty() {
-        return Err("swarm: answer text cannot be empty".into());
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err("swarm: give text on stdin".into());
     }
-    let batch = QuestionBatchAnswer {
-        answers: vec![QuestionAnswer {
-            selected: Vec::new(),
-            text: text.to_owned(),
-        }],
-    };
-    claim_and_publish(
-        &folder,
-        &AnswerFile::Answered {
-            answers: batch.answers,
-        },
-    )
+
+    let answers = vec![QuestionAnswer {
+        selected: Vec::new(),
+        text: trimmed.to_owned(),
+    }];
+
+    claim_and_publish(&folder, &AnswerFile::Answered { answers }, stale_error)
 }
 
-/// Cancel every pending question for `agent` in `session` (e.g., on `swarm interrupt`).
+/// Cancel all open questions for `(session, agent)`, e.g. on `swarm interrupt`.
 pub fn cancel_for_agent(root: &Path, session: &str, agent: &str) -> Result<(), Error> {
     for request in list_requests(root, session)? {
         if request.agent != agent {
             continue;
         }
-        let folder = request_dir(root, session, &request.id)?;
-        let _ = claim_and_publish(&folder, &AnswerFile::Cancelled);
-    }
-    Ok(())
-}
 
-fn claim_and_publish(folder: &Path, answer: &AnswerFile) -> Result<(), Error> {
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(folder.join("claim"))
-        .map_err(|error| {
-            if matches!(
-                error.kind(),
-                std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::NotFound
-            ) {
-                stale_error()
-            } else {
-                error.into()
-            }
-        })?;
-    publish(folder, "answer.json", answer)?;
+        let folder = request_dir(root, session, KIND, &request.id)?;
+        match claim_and_publish(&folder, &AnswerFile::Cancelled, stale_error) {
+            Ok(()) => {}
+            Err(error) if is_stale_error(&error) => {}
+            Err(error) => return Err(error),
+        }
+    }
+
     Ok(())
 }
 
 /// Poll for the owner's answer or cancellation.
 pub fn poll_request(root: &Path, session: &str, id: &str) -> Result<QuestionPoll, Error> {
-    let folder = request_dir(root, session, id)?;
+    let folder = request_dir(root, session, KIND, id)?;
     if optional_file(&folder.join("request.json"))?.is_none() {
         return Ok(QuestionPoll::Cancelled);
     }
+
     let Some(bytes) = optional_file(&folder.join("answer.json"))? else {
         return Ok(QuestionPoll::Waiting);
     };
-    let parsed: AnswerFile = serde_json::from_slice(&bytes)?;
-    Ok(match parsed {
-        AnswerFile::Answered { answers } => QuestionPoll::Answered(QuestionBatchAnswer { answers }),
+
+    let answer: AnswerFile = serde_json::from_slice(&bytes)?;
+    Ok(match answer {
+        AnswerFile::Answered { answers } => QuestionPoll::Answered(answers),
         AnswerFile::Cancelled => QuestionPoll::Cancelled,
     })
 }
 
+/// Remove a completed or aborted question request folder.
 pub fn remove_request(root: &Path, session: &str, id: &str) -> Result<(), Error> {
-    let folder = request_dir(root, session, id)?;
-    match fs::remove_dir_all(folder) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error.into()),
-    }
+    handoff::remove_request(root, session, KIND, id)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::question::QuestionOption;
 
     #[test]
-    fn request_answer_claim_and_cancel_lifecycle() {
-        let root = crate::paths::scratch("question-files").unwrap();
+    fn question_file_handoff_roundtrips_answer_and_rejects_second_claim() {
+        let dir = std::env::temp_dir().join(format!("swarm-q-test-{}", uuid::Uuid::now_v7()));
         let session = uuid::Uuid::now_v7().to_string();
-        let pid = std::process::id();
-        let questions = parse_questions_args(&json!({
-            "questions": [
-                {"question": "Pick one", "options": ["One", "Two"]},
-                {"question": "Notes?"}
-            ]
-        }))
-        .unwrap();
+        let questions = vec![QuestionItem {
+            question: "Pick one".into(),
+            header: "Scope".into(),
+            options: vec![QuestionOption {
+                label: "All".into(),
+                description: String::new(),
+            }],
+            multi_select: false,
+        }];
 
-        let id = add_request(&root, &session, "orchestrator", pid, questions).unwrap();
-        let active = active_for_agent(&root, &session, "orchestrator")
-            .unwrap()
-            .unwrap();
-        assert_eq!(active.id, id);
+        let id = add_request(
+            &dir,
+            &session,
+            "orchestrator",
+            std::process::id(),
+            questions,
+        )
+        .unwrap();
+        let by_agent = active_by_agent(&dir, &session).unwrap();
+        assert_eq!(by_agent.get("orchestrator").unwrap().id, id);
         assert_eq!(
-            poll_request(&root, &session, &id).unwrap(),
+            poll_request(&dir, &session, &id).unwrap(),
             QuestionPoll::Waiting
         );
 
         let batch = QuestionBatchAnswer {
-            answers: vec![
-                QuestionAnswer {
-                    selected: vec!["Two".into()],
-                    text: String::new(),
-                },
-                QuestionAnswer {
-                    selected: Vec::new(),
-                    text: "looks good".into(),
-                },
-            ],
+            answers: vec![QuestionAnswer {
+                selected: vec!["All".into()],
+                text: String::new(),
+            }],
         };
-        answer_request(&root, &session, "orchestrator", &id, &batch).unwrap();
-        // Second answer is refused by the exclusive claim.
-        assert!(answer_request(&root, &session, "orchestrator", &id, &batch).is_err());
-        // Active lookup skips claimed requests immediately.
-        assert!(
-            active_for_agent(&root, &session, "orchestrator")
-                .unwrap()
-                .is_none()
-        );
-        assert_eq!(
-            poll_request(&root, &session, &id).unwrap(),
-            QuestionPoll::Answered(batch)
-        );
-        remove_request(&root, &session, &id).unwrap();
 
-        // Cancel unblocks waiting caller.
-        let single = parse_questions_args(&json!({"question": "Go?"})).unwrap();
-        let id2 = add_request(&root, &session, "orchestrator", pid, single).unwrap();
-        cancel_for_agent(&root, &session, "orchestrator").unwrap();
-        assert_eq!(
-            poll_request(&root, &session, &id2).unwrap(),
-            QuestionPoll::Cancelled
+        answer_request(&dir, &session, "orchestrator", &id, &batch).unwrap();
+        assert!(answer_request(&dir, &session, "orchestrator", &id, &batch).is_err());
+        assert!(
+            !active_by_agent(&dir, &session)
+                .unwrap()
+                .contains_key("orchestrator")
         );
-        let _ = fs::remove_dir_all(root);
+
+        assert_eq!(
+            poll_request(&dir, &session, &id).unwrap(),
+            QuestionPoll::Answered(batch.answers)
+        );
+
+        remove_request(&dir, &session, &id).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

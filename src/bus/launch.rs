@@ -93,8 +93,10 @@ fn launch_argv(
             if let Some(permission) = &resolved.permission {
                 args.extend(["--permission-mode".into(), permission.clone()]);
             }
-            args.extend(hook_args(provider, agent_id, cwd)?);
+            // Place variadic `--mcp-config` / `--allowedTools` before single-value `--settings`
+            // so a trailing positional prompt in `extra` is never consumed as another MCP config.
             args.extend(claude_question_mcp_args()?);
+            args.extend(hook_args(provider, agent_id, cwd)?);
             Ok(args)
         }
         Provider::Codex => {
@@ -282,19 +284,21 @@ fn launch_argv(
 /// MCP server (`swarm mcp`), pre-allowing its tool so Claude never prompts for MCP approval.
 fn claude_question_mcp_args() -> Result<Vec<String>, String> {
     let exe = current_exe_str()?;
+
     let mcp = serde_json::json!({
         "mcpServers": {
-            "swarm": {
+            crate::question::MCP_SERVER_NAME: {
                 "command": exe,
                 "args": ["mcp"],
             }
         }
     });
+
     Ok(vec![
         "--disallowedTools".into(),
         "AskUserQuestion".into(),
         "--allowedTools".into(),
-        "mcp__swarm__ask_user_question".into(),
+        crate::question::CLAUDE_MCP_TOOL_NAME.into(),
         "--mcp-config".into(),
         mcp.to_string(),
     ])
@@ -304,10 +308,14 @@ fn claude_question_mcp_args() -> Result<Vec<String>, String> {
 /// questions do not time out while the owner is away, forwarding Swarm's session env vars.
 fn codex_question_mcp_args() -> Result<Vec<String>, String> {
     let cmd = serde_json::to_string(&current_exe_str()?).expect("string serialization cannot fail");
+    let env_vars = serde_json::to_string(&crate::question::MCP_ENV_VARS)
+        .expect("slice serialization cannot fail");
+    let server = crate::question::MCP_SERVER_NAME;
+
     Ok(vec![
         "-c".into(),
         format!(
-            r#"mcp_servers.swarm={{command={cmd},args=["mcp"],env_vars=["SWARM_HOME","SWARM_SESSION_ID","SWARM_AGENT_ID"],tool_timeout_sec=86400}}"#
+            r#"mcp_servers.{server}={{command={cmd},args=["mcp"],env_vars={env_vars},tool_timeout_sec=86400}}"#
         ),
     ])
 }

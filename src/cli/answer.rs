@@ -23,7 +23,9 @@ pub(crate) fn answer(
             "swarm: only the owner answers an agent's question; the Swarm app sends it".into(),
         );
     }
+
     let session = session_id()?;
+
     // `--answers` carries a JSON `QuestionBatchAnswer` on stdin for multi-question / MCQ cards.
     let answers_json = if use_answers {
         let raw = std::io::read_to_string(std::io::stdin())?;
@@ -34,6 +36,7 @@ pub(crate) fn answer(
     } else {
         None
     };
+
     // `--text` answers a question that takes typed text; the text comes on stdin.
     let text = if use_text {
         let text = std::io::read_to_string(std::io::stdin())?;
@@ -78,17 +81,17 @@ pub(crate) fn answer(
     let lock = std::fs::File::create(root.join(format!("answer-{}.lock", pane.replace('/', "_"))))?;
     lock.try_lock()
         .map_err(|_| format!("swarm: an answer to {agent_id} is still being sent"))?;
+    if answers_json.is_some() {
+        return Err("swarm: this prompt does not accept --answers batch payloads".into());
+    }
+
     if super::pty_host::acp_answer(
         &pane,
         prompt_id,
-        (text.is_none() && answers_json.is_none()).then_some(choice),
+        text.is_none().then_some(choice),
         text.as_deref(),
-        answers_json.as_deref(),
     )? {
         return Ok(());
-    }
-    if answers_json.is_some() {
-        return Err("swarm: this prompt does not accept --answers batch payloads".into());
     }
     let read = || {
         let pane = [("pane", pane.as_str())];

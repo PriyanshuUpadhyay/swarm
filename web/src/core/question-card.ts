@@ -62,6 +62,7 @@ export function selectOption(
 ): QuestionBatchState {
   const q = questions[state.step];
   const current = state.drafts[state.step];
+
   let nextSelected: string[];
   if (q.multi_select) {
     nextSelected = current.selected.includes(optionLabel)
@@ -70,10 +71,13 @@ export function selectOption(
   } else {
     nextSelected = [optionLabel];
   }
+
   const drafts = state.drafts.map((d, idx) =>
     idx === state.step ? { ...d, selected: nextSelected } : d,
   );
+
   const autoAdvance = !q.multi_select && questions.length > 1 && state.step < questions.length - 1;
+
   return {
     ...state,
     step: autoAdvance ? state.step + 1 : state.step,
@@ -96,7 +100,6 @@ export function goToStep(
   step: number,
   total: number,
 ): QuestionBatchState {
-  if (total <= 0) return state;
   const clamped = Math.max(0, Math.min(total - 1, step));
   return clamped === state.step ? state : { ...state, step: clamped };
 }

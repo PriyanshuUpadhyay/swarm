@@ -91,8 +91,6 @@ enum Request {
         prompt_id: String,
         choice: Option<usize>,
         text: Option<String>,
-        #[serde(default)]
-        answers: Option<String>,
     },
     Write {
         n: u64,

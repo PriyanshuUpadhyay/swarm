@@ -10,8 +10,20 @@ use super::claude_meta::{event, ignored, meta, ring, text_event, text_kind, unkn
 use super::native_json::{Fields, object};
 use super::{Event, Meta, NormalizedEvent, Usage};
 use serde_json::Value;
+use std::collections::HashSet;
 
-pub(super) fn line(line: &[u8]) -> Vec<NormalizedEvent> {
+#[derive(Debug, Default)]
+pub(crate) struct ReaderContext {
+    open_questions: HashSet<String>,
+}
+
+impl ReaderContext {
+    pub(crate) fn line(&mut self, line: &[u8]) -> Vec<NormalizedEvent> {
+        line_with_context(line, &mut self.open_questions)
+    }
+}
+
+fn line_with_context(line: &[u8], open_questions: &mut HashSet<String>) -> Vec<NormalizedEvent> {
     let Ok(rec) = serde_json::from_slice::<Value>(line) else {
         return vec![unknown(line, &None)];
     };
@@ -77,7 +89,14 @@ pub(super) fn line(line: &[u8]) -> Vec<NormalizedEvent> {
         {
             events.push(ignored("session-link", line, &meta))
         }
-        "user" | "assistant" => messages(rec, &meta, kind == "user", line, &mut events),
+        "user" | "assistant" => messages(
+            rec,
+            &meta,
+            kind == "user",
+            line,
+            open_questions,
+            &mut events,
+        ),
         _ => events.push(unknown(line, &meta)),
     }
     if events.is_empty() {
@@ -271,6 +290,7 @@ fn messages(
     meta: &Option<Meta>,
     is_user: bool,
     line: &[u8],
+    open_questions: &mut HashSet<String>,
     events: &mut Vec<NormalizedEvent>,
 ) {
     let Some(message) = rec.object("message") else {
@@ -364,10 +384,21 @@ fn messages(
                 let thought = block.text("thinking");
                 events.push(event(meta, Event::AgentThoughtChunk { text: thought }));
             }
-            "tool_use" if !is_user => super::claude_tools::call(block, meta, events),
-            "tool_result" if is_user => {
-                super::claude_tools::result(block, rec, meta, line, count, events, &mut has_unknown)
+            "tool_use" if !is_user => {
+                super::claude_tools::call(block, meta, open_questions, events)
             }
+            "tool_result" if is_user => super::claude_tools::result(
+                block,
+                super::claude_tools::ResultLine {
+                    rec,
+                    meta,
+                    line,
+                    result_count: count,
+                },
+                open_questions,
+                events,
+                &mut has_unknown,
+            ),
             _ if !has_unknown => {
                 events.push(unknown(line, meta));
                 has_unknown = true;
