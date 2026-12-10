@@ -1,21 +1,57 @@
 //! Setup row projection and prefill payload for `GET /api/flow/setup`.
 
 use super::FlowEnv;
-use super::config::{
-    FlowConfig, detect_composio_bin, detect_gh_bin, effective_composio_project, load_config,
-};
+use super::config::{FlowConfig, effective_composio_project, load_config};
 use super::install::{LISTENER_LABEL, PROMPT_FILES, bridge_assets_current};
 use super::probe::{
     ComposioCliState, probe_bridge_health, probe_composio_cli, probe_gh_user,
     probe_keychain_secret, probe_launchd_running,
 };
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
-fn row_json(id: &str, state: &str, detail: impl Into<String>, action: (&str, &str)) -> Value {
+#[derive(Serialize)]
+pub(in crate::serve::flow) struct SetupPrefill {
+    pub(in crate::serve::flow) composio_bin: String,
+    pub(in crate::serve::flow) composio_project: String,
+    pub(in crate::serve::flow) project_cwd: String,
+    pub(in crate::serve::flow) repo: String,
+    pub(in crate::serve::flow) base_branch: String,
+    pub(in crate::serve::flow) slack_role: String,
+    pub(in crate::serve::flow) linear_role: String,
+    pub(in crate::serve::flow) github_role: String,
+    pub(in crate::serve::flow) slack_enabled: bool,
+    pub(in crate::serve::flow) slack_team_id: String,
+    pub(in crate::serve::flow) slack_workspace_url: String,
+    pub(in crate::serve::flow) slack_user_id: String,
+    pub(in crate::serve::flow) slack_mention_names: String,
+    pub(in crate::serve::flow) slack_draft_dm_channel_id: String,
+    pub(in crate::serve::flow) slack_ignore_own_messages: bool,
+    pub(in crate::serve::flow) github_enabled: bool,
+    pub(in crate::serve::flow) github_username: String,
+    pub(in crate::serve::flow) github_trigger_on_review_requested: bool,
+    pub(in crate::serve::flow) github_trigger_on_assigned: bool,
+    pub(in crate::serve::flow) github_poll_interval_secs: u64,
+    pub(in crate::serve::flow) linear_enabled: bool,
+    pub(in crate::serve::flow) linear_team_id: String,
+    pub(in crate::serve::flow) linear_label_id: String,
+    pub(in crate::serve::flow) linear_label_name: String,
+    pub(in crate::serve::flow) linear_poll_interval_secs: u64,
+    pub(in crate::serve::flow) prompts_dir: String,
+}
+
+fn row_json(
+    id: &str,
+    title: &str,
+    state: &str,
+    detail: impl Into<String>,
+    action: (&str, &str),
+) -> Value {
     let (step, label) = action;
     json!({
         "id": id,
+        "title": title,
         "state": state,
         "detail": detail.into(),
         "action": { "step": step, "label": label },
@@ -66,18 +102,32 @@ fn run_probes(
 }
 
 fn composio_cli_row(state: &ComposioCliState) -> Value {
+    const TITLE: &str = "1. Composio CLI";
     match state {
-        ComposioCliState::Ready(detail) => {
-            row_json("composio_cli", "ok", detail, ("composio_cli", "Guide"))
-        }
+        ComposioCliState::Ready(detail) => row_json(
+            "composio_cli",
+            TITLE,
+            "ok",
+            detail,
+            ("composio_cli", "Guide"),
+        ),
         ComposioCliState::Unauthenticated(detail) => row_json(
             "composio_cli",
+            TITLE,
             "needs_action",
             detail,
             ("composio_cli", "Sign in"),
         ),
+        ComposioCliState::Error(detail) => row_json(
+            "composio_cli",
+            TITLE,
+            "needs_action",
+            detail,
+            ("composio_cli", "Guide"),
+        ),
         ComposioCliState::Missing => row_json(
             "composio_cli",
+            TITLE,
             "needs_action",
             "Install the Composio CLI and sign in (no Slack app or public server needed)",
             ("composio_cli", "Install guide"),
@@ -86,9 +136,11 @@ fn composio_cli_row(state: &ComposioCliState) -> Value {
 }
 
 fn composio_project_row(project: &str) -> Value {
+    const TITLE: &str = "2. Composio project & Slack trigger";
     if !project.is_empty() {
         return row_json(
             "composio_project",
+            TITLE,
             "ok",
             format!("Project {project} · trigger SLACK_CHANNEL_MESSAGE_RECEIVED"),
             ("composio_project", "Edit"),
@@ -97,6 +149,7 @@ fn composio_project_row(project: &str) -> Value {
 
     row_json(
         "composio_project",
+        TITLE,
         "needs_action",
         "Link a Composio developer project and create the Slack channel mention trigger",
         ("composio_project", "Set up"),
@@ -104,10 +157,17 @@ fn composio_project_row(project: &str) -> Value {
 }
 
 fn workspace_row(cfg: &FlowConfig, config_err: Option<&str>) -> (bool, Value) {
+    const TITLE: &str = "3. Workspace & Swarm roles";
     if let Some(err) = config_err {
         return (
             false,
-            row_json("workspace", "needs_action", err, ("workspace", "Inspect")),
+            row_json(
+                "workspace",
+                TITLE,
+                "needs_action",
+                err,
+                ("workspace", "Inspect"),
+            ),
         );
     }
 
@@ -127,7 +187,7 @@ fn workspace_row(cfg: &FlowConfig, config_err: Option<&str>) -> (bool, Value) {
         );
         return (
             true,
-            row_json("workspace", "ok", detail, ("workspace", "Edit")),
+            row_json("workspace", TITLE, "ok", detail, ("workspace", "Edit")),
         );
     }
 
@@ -135,6 +195,7 @@ fn workspace_row(cfg: &FlowConfig, config_err: Option<&str>) -> (bool, Value) {
         false,
         row_json(
             "workspace",
+            TITLE,
             "needs_action",
             "Choose the Swarm checkout, GitHub owner/repo, base branch, and Chair roles",
             ("workspace", "Configure"),
@@ -143,8 +204,12 @@ fn workspace_row(cfg: &FlowConfig, config_err: Option<&str>) -> (bool, Value) {
 }
 
 fn slack_row(cfg: &FlowConfig) -> (bool, Value) {
+    const TITLE: &str = "4. Slack mentions & self-DM";
     if !cfg.slack.enabled {
-        return (true, row_json("slack", "ok", "Disabled", ("slack", "Edit")));
+        return (
+            true,
+            row_json("slack", TITLE, "ok", "Disabled", ("slack", "Edit")),
+        );
     }
 
     let ok = !cfg.slack.team_id.is_empty()
@@ -156,13 +221,17 @@ fn slack_row(cfg: &FlowConfig) -> (bool, Value) {
             "Team {} · user {} · drafts to DM {}",
             cfg.slack.team_id, cfg.slack.user_id, cfg.slack.draft_dm_channel_id
         );
-        return (true, row_json("slack", "ok", detail, ("slack", "Edit")));
+        return (
+            true,
+            row_json("slack", TITLE, "ok", detail, ("slack", "Edit")),
+        );
     }
 
     (
         false,
         row_json(
             "slack",
+            TITLE,
             "needs_action",
             "Set your Slack team ID, user ID, mention keywords, and private self-DM channel",
             ("slack", "Configure"),
@@ -171,8 +240,9 @@ fn slack_row(cfg: &FlowConfig) -> (bool, Value) {
 }
 
 fn github_row(cfg: &FlowConfig, gh_login: Option<&str>) -> Value {
+    const TITLE: &str = "5. GitHub PR reviews";
     if !cfg.github.enabled {
-        return row_json("github", "ok", "Disabled", ("github", "Edit"));
+        return row_json("github", TITLE, "ok", "Disabled", ("github", "Edit"));
     }
 
     let user = if !cfg.github.username.is_empty() {
@@ -184,6 +254,7 @@ fn github_row(cfg: &FlowConfig, gh_login: Option<&str>) -> Value {
     let Some(user) = user else {
         return row_json(
             "github",
+            TITLE,
             "needs_action",
             "Sign in with gh auth login and save your GitHub review settings",
             ("github", "Configure"),
@@ -205,6 +276,7 @@ fn github_row(cfg: &FlowConfig, gh_login: Option<&str>) -> Value {
 
     row_json(
         "github",
+        TITLE,
         "ok",
         format!(
             "gh @{user} · {trigger_text} (every {} s)",
@@ -215,10 +287,12 @@ fn github_row(cfg: &FlowConfig, gh_login: Option<&str>) -> Value {
 }
 
 fn linear_row(cfg: &FlowConfig) -> Value {
+    const TITLE: &str = "6. Linear intake (optional)";
     let poll = cfg.linear_poll_interval_secs;
     if !cfg.linear.enabled {
         return row_json(
             "linear",
+            TITLE,
             "ok",
             format!("Optional · disabled (polls every {poll} s via Composio when enabled)"),
             ("linear", "Enable"),
@@ -233,6 +307,7 @@ fn linear_row(cfg: &FlowConfig) -> Value {
         };
         return row_json(
             "linear",
+            TITLE,
             "ok",
             format!(
                 "Team {} · label {lbl} (read-only {poll} s poll)",
@@ -244,6 +319,7 @@ fn linear_row(cfg: &FlowConfig) -> Value {
 
     row_json(
         "linear",
+        TITLE,
         "needs_action",
         "Enabled, but team ID or trigger label ID is missing",
         ("linear", "Configure"),
@@ -251,6 +327,7 @@ fn linear_row(cfg: &FlowConfig) -> Value {
 }
 
 fn prompts_row(prompts_dir: &Path) -> Value {
+    const TITLE: &str = "7. Multi-agent prompts";
     let missing: Vec<&str> = PROMPT_FILES
         .iter()
         .filter(|(name, _)| !prompts_dir.join(name).is_file())
@@ -260,9 +337,10 @@ fn prompts_row(prompts_dir: &Path) -> Value {
     if missing.is_empty() {
         return row_json(
             "prompts",
+            TITLE,
             "ok",
             format!(
-                "Editable Chair -> Coder -> Checker -> Reviewer prompts in {}",
+                "Editable Flow Lead and Chair -> Coder -> Checker -> Reviewer prompts in {}",
                 prompts_dir.display()
             ),
             ("prompts", "Manage"),
@@ -271,6 +349,7 @@ fn prompts_row(prompts_dir: &Path) -> Value {
 
     row_json(
         "prompts",
+        TITLE,
         "needs_action",
         format!("Missing prompt files: {}", missing.join(", ")),
         ("prompts", "Write defaults"),
@@ -283,15 +362,19 @@ fn bridge_row(
     probes: &LiveProbes,
     ready_to_install: bool,
 ) -> Value {
+    const TITLE: &str = "8. Bridge & listener";
     let current = bridge_assets_current(&env.bridge_dir);
+
     if probes.bridge_ok && (!cfg.slack.enabled || probes.listener_ok) && current {
         let listener_state = if probes.listener_ok {
             "running"
         } else {
             "idle"
         };
+
         return row_json(
             "bridge",
+            TITLE,
             "ok",
             format!(
                 "Bridge listening on http://{}:{} · listener {listener_state}",
@@ -304,6 +387,7 @@ fn bridge_row(
     if !ready_to_install {
         return row_json(
             "bridge",
+            TITLE,
             "waiting",
             "Finish workspace and Slack/Composio project steps first",
             ("bridge_install", "Install & start"),
@@ -326,10 +410,51 @@ fn bridge_row(
 
     row_json(
         "bridge",
+        TITLE,
         "needs_action",
         format!("Needs action ({})", issues.join(", ")),
         ("bridge_install", "Install & start"),
     )
+}
+
+fn build_prefill(
+    cfg: &FlowConfig,
+    composio_bin: String,
+    project: String,
+    github_username: String,
+    prompts_dir: &Path,
+) -> SetupPrefill {
+    SetupPrefill {
+        composio_bin,
+        composio_project: project,
+        project_cwd: cfg.swarm.project_cwd.clone(),
+        repo: cfg.github.repo.clone(),
+        base_branch: cfg.github.base_branch.clone(),
+        slack_role: cfg.swarm.roles.slack_mention.clone(),
+        linear_role: cfg.swarm.roles.linear.clone(),
+        github_role: cfg.swarm.roles.github_pr.clone(),
+
+        slack_enabled: cfg.slack.enabled,
+        slack_team_id: cfg.slack.team_id.clone(),
+        slack_workspace_url: cfg.slack.workspace_url.clone(),
+        slack_user_id: cfg.slack.user_id.clone(),
+        slack_mention_names: cfg.slack.mention_names.join(", "),
+        slack_draft_dm_channel_id: cfg.slack.draft_dm_channel_id.clone(),
+        slack_ignore_own_messages: cfg.slack.ignore_own_messages,
+
+        github_enabled: cfg.github.enabled,
+        github_username,
+        github_trigger_on_review_requested: cfg.github.trigger_on_review_requested,
+        github_trigger_on_assigned: cfg.github.trigger_on_assigned,
+        github_poll_interval_secs: cfg.github_poll_interval_secs,
+
+        linear_enabled: cfg.linear.enabled,
+        linear_team_id: cfg.linear.team_id.clone(),
+        linear_label_id: cfg.linear.label_id.clone(),
+        linear_label_name: cfg.linear.label_name.clone(),
+        linear_poll_interval_secs: cfg.linear_poll_interval_secs,
+        prompts_dir: prompts_dir.to_string_lossy().into_owned(),
+    }
 }
 
 pub(in crate::serve::flow) fn read_setup(env: &FlowEnv) -> Value {
@@ -342,16 +467,8 @@ pub(in crate::serve::flow) fn read_setup(env: &FlowEnv) -> Value {
         .unwrap_or_else(|| FlowConfig::default_for(env));
 
     let project = effective_composio_project(&env.bridge_dir, &cfg);
-    let composio_bin = if cfg.composio_bin.trim().is_empty() {
-        detect_composio_bin(&env.home)
-    } else {
-        cfg.composio_bin.clone()
-    };
-    let gh_bin = if cfg.gh_bin.trim().is_empty() {
-        detect_gh_bin()
-    } else {
-        cfg.gh_bin.clone()
-    };
+    let composio_bin = cfg.effective_composio_bin(&env.home);
+    let gh_bin = cfg.effective_gh_bin();
 
     let probes = run_probes(env, &cfg, existing.is_some(), &composio_bin, &gh_bin);
     let (ws_ok, row_workspace) = workspace_row(&cfg, config_err.as_deref());
@@ -370,6 +487,14 @@ pub(in crate::serve::flow) fn read_setup(env: &FlowEnv) -> Value {
         cfg.github.username.clone()
     };
 
+    let prefill = build_prefill(
+        &cfg,
+        composio_bin,
+        project.clone(),
+        github_username,
+        &prompts_dir,
+    );
+
     json!({
         "rows": [
             composio_cli_row(&probes.composio),
@@ -381,33 +506,6 @@ pub(in crate::serve::flow) fn read_setup(env: &FlowEnv) -> Value {
             prompts_row(&prompts_dir),
             bridge_row(env, &cfg, &probes, ready_to_install),
         ],
-        "prefill": {
-            "composio_bin": composio_bin,
-            "composio_project": project,
-            "project_cwd": cfg.swarm.project_cwd,
-            "repo": cfg.github.repo,
-            "base_branch": cfg.github.base_branch,
-            "slack_role": cfg.swarm.roles.slack_mention,
-            "linear_role": cfg.swarm.roles.linear,
-            "github_role": cfg.swarm.roles.github_pr,
-            "slack_enabled": cfg.slack.enabled,
-            "slack_team_id": cfg.slack.team_id,
-            "slack_workspace_url": cfg.slack.workspace_url,
-            "slack_user_id": cfg.slack.user_id,
-            "slack_mention_names": cfg.slack.mention_names.join(", "),
-            "slack_draft_dm_channel_id": cfg.slack.draft_dm_channel_id,
-            "slack_ignore_own_messages": cfg.slack.ignore_own_messages,
-            "github_enabled": cfg.github.enabled,
-            "github_username": github_username,
-            "github_trigger_on_review_requested": cfg.github.trigger_on_review_requested,
-            "github_trigger_on_assigned": cfg.github.trigger_on_assigned,
-            "github_poll_interval_secs": cfg.github_poll_interval_secs,
-            "linear_enabled": cfg.linear.enabled,
-            "linear_team_id": cfg.linear.team_id,
-            "linear_label_id": cfg.linear.label_id,
-            "linear_label_name": cfg.linear.label_name,
-            "linear_poll_interval_secs": cfg.linear_poll_interval_secs,
-            "prompts_dir": prompts_dir.to_string_lossy(),
-        }
+        "prefill": prefill,
     })
 }

@@ -5,19 +5,8 @@ import type { SetupPrefill, SetupRow } from "../core/flow";
 import type { FlowFeed } from "../core/flow-feed";
 import { Count, dataText, focusRing, panel, rowList, sectionHead, SectionNote } from "./flow-rows";
 import { SetupDialog } from "./flow-setup-dialog";
-import type { SubmitFn } from "./flow-setup-steps";
+import type { SubmitFn } from "./flow-setup-shared";
 import { StatusGlyph, type Status } from "./status";
-
-const ROW_LABELS: Record<string, string> = {
-  composio_cli: "1. Composio CLI",
-  composio_project: "2. Composio project & Slack trigger",
-  workspace: "3. Workspace & Swarm roles",
-  slack: "4. Slack mentions & self-DM",
-  github: "5. GitHub PR reviews",
-  linear: "6. Linear intake (optional)",
-  prompts: "7. Multi-agent prompts",
-  bridge: "8. Bridge & listener",
-};
 
 const GLYPH: Record<SetupRow["state"], { status: Status; label: string }> = {
   ok: { status: "done", label: "Ready" },
@@ -36,21 +25,21 @@ function SetupIntro() {
   </div>;
 }
 
-function SetupRows({ rows, busy, onOpen }: { rows: SetupRow[]; busy: boolean; onOpen: (step: string) => void }) {
+function SetupRows({ rows, disabled, onOpen }: { rows: SetupRow[]; disabled: boolean; onOpen: (step: string) => void }) {
   return <ul className={rowList} aria-label="Setup steps">{rows.map((row) => (
     <li key={row.id} className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 px-3 py-2.5">
       <StatusGlyph status={GLYPH[row.state].status} label={GLYPH[row.state].label} />
-      <span className="font-medium">{ROW_LABELS[row.id] ?? row.id}</span>
+      <span className="font-medium">{row.title}</span>
       <span className={`min-w-0 basis-full text-muted-foreground sm:basis-auto sm:grow ${dataText}`}>{row.detail}</span>
-      <Button type="button" size="sm" variant="outline" disabled={busy} className="ml-auto"
+      <Button type="button" size="sm" variant="outline" disabled={disabled} className="ml-auto"
         onClick={() => onOpen(row.action.step)}>{row.action.label}</Button>
     </li>
   ))}</ul>;
 }
 
-function SetupBody({ rows, readFailed, notice, busy, onOpen }: {
+function SetupBody({ rows, readFailed, notice, disabled, onOpen }: {
   rows: SetupRow[] | null; readFailed: boolean; notice: { text: string; failed: boolean } | null;
-  busy: boolean; onOpen: (step: string) => void;
+  disabled: boolean; onOpen: (step: string) => void;
 }) {
   return <>
     <SetupIntro />
@@ -60,7 +49,7 @@ function SetupBody({ rows, readFailed, notice, busy, onOpen }: {
       className={`border-t border-border px-3 py-2 text-xs [overflow-wrap:anywhere] ${notice.failed ? "text-failed" : "text-muted-foreground"}`}>
       {notice.text}
     </p>}
-    {rows && <SetupRows rows={rows} busy={busy} onOpen={onOpen} />}
+    {rows && <SetupRows rows={rows} disabled={disabled} onOpen={onOpen} />}
   </>;
 }
 
@@ -74,6 +63,7 @@ export function FlowSetup({ feed, notSetUp, listenUrl, busy, setBusy }: {
   const [rows, setRows] = useState<SetupRow[] | null>(null);
   const [prefill, setPrefill] = useState<SetupPrefill | null>(null);
   const [readFailed, setReadFailed] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [dialogStep, setDialogStep] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ text: string; failed: boolean } | null>(null);
   const lastRead = useRef(0);
@@ -81,19 +71,26 @@ export function FlowSetup({ feed, notSetUp, listenUrl, busy, setBusy }: {
   const read = useCallback((signal: AbortSignal) => {
     const seq = ++lastRead.current;
     const current = () => !signal.aborted && seq === lastRead.current;
+    setRefreshing(true);
     return feed.readSetup(signal).then(
       (data) => {
         if (!current()) return;
         setRows(data.rows);
         setPrefill(data.prefill);
         setReadFailed(false);
+        setRefreshing(false);
       },
-      () => { if (current()) setReadFailed(true); },
+      () => {
+        if (!current()) return;
+        setReadFailed(true);
+        setRefreshing(false);
+      },
     );
   }, [feed]);
 
   useEffect(() => {
     const controller = new AbortController();
+    // read catches rejections internally and updates readFailed.
     void read(controller.signal);
     return () => controller.abort();
   }, [read]);
@@ -111,13 +108,15 @@ export function FlowSetup({ feed, notSetUp, listenUrl, busy, setBusy }: {
       return { error: error instanceof ApiError ? error.message : UNCONFIRMED };
     } finally {
       setBusy(false);
+      // read catches rejections internally and disables row opens until prefill refreshes.
       void read(new AbortController().signal);
     }
   };
 
+  const disabled = busy || refreshing;
   const openCount = rows?.filter((row) => row.state !== "ok").length ?? 0;
   const allPass = rows !== null && openCount === 0 && !notSetUp;
-  const body = <SetupBody rows={rows} readFailed={readFailed} notice={notice} busy={busy} onOpen={setDialogStep} />;
+  const body = <SetupBody rows={rows} readFailed={readFailed} notice={notice} disabled={disabled} onOpen={setDialogStep} />;
 
   return <>
     {allPass ? <details className={panel}>
@@ -129,13 +128,20 @@ export function FlowSetup({ feed, notSetUp, listenUrl, busy, setBusy }: {
       <div className={sectionHead}>
         <h2 className="text-md font-semibold" id="flow-setup-title">Setup</h2>
         {rows && <Count value={openCount} />}
-        <Button type="button" size="sm" variant="ghost" className="ml-auto" disabled={busy}
-          onClick={() => void read(new AbortController().signal)}>Check again</Button>
+        <Button type="button" size="sm" variant="ghost" className="ml-auto" disabled={disabled}
+          onClick={() => {
+            // read catches rejections internally and sets readFailed.
+            void read(new AbortController().signal);
+          }}>Check again</Button>
       </div>
       {body}
     </section>}
     {dialogStep && prefill && <SetupDialog step={dialogStep} prefill={prefill} listenUrl={listenUrl}
       busy={busy} submit={submit} onClose={() => setDialogStep(null)}
-      onCheck={() => { setDialogStep(null); void read(new AbortController().signal); }} />}
+      onCheck={() => {
+        setDialogStep(null);
+        // read catches rejections internally and updates rows/prefill.
+        void read(new AbortController().signal);
+      }} />}
   </>;
 }

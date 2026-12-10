@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Button } from "../components/ui/button";
 import type { App } from "../core/app";
+import { waitingItems } from "../core/flow";
 import { Banner, Count, Events, ItemRow, SectionNote, dataText, focusRing, panel, rowList, sectionHead } from "./flow-rows";
 import { FlowSetup } from "./flow-setup";
 import { useFlow } from "./use-flow";
@@ -10,15 +11,12 @@ export function Flow({ app }: { app: App }) {
   const [setupBusy, setSetupBusy] = useState(false);
 
   const openChat = (sessionId: string) => app.navigation.openChat(sessionId);
-  const waiting = snapshot?.items.filter((item) => item.status === "waiting") ?? [];
+  const waiting = waitingItems(snapshot);
   const items = snapshot?.items ?? [];
   const events = snapshot?.events ?? [];
   const config = snapshot?.config ?? null;
   const bridge = snapshot?.bridge ?? null;
   const leadSessionId = snapshot?.lead_session_id ?? null;
-
-  const setupPanel = snapshot && <FlowSetup key="setup" feed={app.flow} notSetUp={!snapshot.configured}
-    listenUrl={snapshot.bridge.listen_url} busy={setupBusy || busy} setBusy={setSetupBusy} />;
 
   return <main className="min-h-0 min-w-0 flex-1 overflow-auto">
     <header className="shrink-0 border-b border-border px-4 py-3 sm:px-6">
@@ -37,7 +35,10 @@ export function Flow({ app }: { app: App }) {
           </Button>}
           <Button type="button" size="sm" variant="outline" disabled={busy || setupBusy}
             className={snapshot.paused ? undefined : "text-failed hover:text-failed"}
-            onClick={() => void togglePaused(!snapshot.paused)}>
+            onClick={() => {
+              // togglePaused catches failures and reports them through sonner toasts.
+              void togglePaused(!snapshot.paused);
+            }}>
             {snapshot.paused ? "Resume Flow" : "Pause Flow"}
           </Button>
         </div>}
@@ -50,19 +51,17 @@ export function Flow({ app }: { app: App }) {
         {snapshot ? "Could not refresh Flow. Showing the last read." : "Could not load Flow. Check that Swarm is running; this page retries automatically."}
       </Banner>}
       {snapshot?.paused && <Banner>
-        <strong>Flow is paused.</strong> Incoming Slack, GitHub, and Linear triggers are ignored until you click Resume Flow.
+        <strong>Flow is paused.</strong> Incoming Slack, GitHub, and Linear triggers and queued Lead events are held until you click Resume Flow.
       </Banner>}
       {snapshot?.configured && !snapshot.bridge.running && !snapshot.paused && <Banner>
         <strong>Local Flow bridge is stopped.</strong> Open Bridge &amp; listener in Setup below and click Install &amp; start.
       </Banner>}
 
-      {snapshot && <>
-        {!snapshot.configured && setupPanel}
-
+      {snapshot && <div className="grid gap-4">
         {waiting.length > 0 && <section className={panel} aria-labelledby="flow-waiting-title">
           <div className={sectionHead}>
             <h2 className="text-md font-semibold" id="flow-waiting-title">Needs your input</h2>
-            <Count value={waiting.length} />
+            <Count value={snapshot.waiting_total} />
           </div>
           <ul className={rowList} aria-label="Chats waiting for input">
             {waiting.map((item) => <ItemRow key={item.item_key} item={item} now={snapshot.now_unix_secs} openChat={openChat} />)}
@@ -81,7 +80,10 @@ export function Flow({ app }: { app: App }) {
             </ul>}
         </section>
 
-        {snapshot.configured && setupPanel}
+        <div className={snapshot.configured ? undefined : "order-first"}>
+          <FlowSetup feed={app.flow} notSetUp={!snapshot.configured}
+            listenUrl={snapshot.bridge.listen_url} busy={setupBusy || busy} setBusy={setSetupBusy} />
+        </div>
 
         <details className={panel}>
           <summary className={`cursor-pointer px-3 py-2 text-muted-foreground hover:text-foreground ${focusRing}`}>
@@ -91,7 +93,7 @@ export function Flow({ app }: { app: App }) {
             ? <SectionNote>No events recorded yet.</SectionNote>
             : <Events events={events} now={snapshot.now_unix_secs} />}
         </details>
-      </>}
+      </div>}
     </div>
   </main>;
 }

@@ -10,7 +10,8 @@ use swarm::process::{Limit, Outcome};
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(6);
 const AUTODETECT_TIMEOUT: Duration = Duration::from_secs(12);
-const HEALTH_MAX_BYTES: u64 = 4096;
+const HEALTH_TIMEOUT: Duration = Duration::from_secs(1);
+const HEALTH_MAX_BYTES: usize = 4096;
 
 pub(in crate::serve::flow) fn probe_enabled() -> bool {
     !cfg!(test)
@@ -40,20 +41,35 @@ pub(in crate::serve::flow) fn probe_bridge_health(host: &str, port: u16) -> bool
         return false;
     };
 
-    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_secs(1)) else {
+    let deadline = Instant::now() + HEALTH_TIMEOUT;
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, HEALTH_TIMEOUT) else {
         return false;
     };
 
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
+    let _ = stream.set_write_timeout(Some(HEALTH_TIMEOUT));
     let req = format!("GET /health HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n");
     if stream.write_all(req.as_bytes()).is_err() {
         return false;
     }
 
-    // Bridge replies with headers and JSON body in two writes; read until EOF within the timeout.
+    // Read headers and body across separate writes under one total wall-clock deadline.
     let mut buf = Vec::new();
-    let _ = stream.take(HEALTH_MAX_BYTES).read_to_end(&mut buf);
+    let mut chunk = [0u8; 512];
+
+    while buf.len() < HEALTH_MAX_BYTES {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            break;
+        };
+        if remaining.is_zero() || stream.set_read_timeout(Some(remaining)).is_err() {
+            break;
+        }
+        let cap = (HEALTH_MAX_BYTES - buf.len()).min(chunk.len());
+        match stream.read(&mut chunk[..cap]) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+        }
+    }
+
     let reply = String::from_utf8_lossy(&buf);
     reply.contains("200 OK") && reply.contains("\"mode\": \"swarm\"")
 }
@@ -71,19 +87,13 @@ pub(in crate::serve::flow) fn probe_launchd_running(label: &str) -> bool {
 }
 
 pub(super) fn probe_keychain_secret(service: &str) -> bool {
-    matches!(
-        run_cmd(
-            "/usr/bin/security",
-            &["find-generic-password", "-s", service],
-            Duration::from_secs(2),
-        ),
-        Ok((0, _, _))
-    )
+    swarm::keys::saved_service(service)
 }
 
 pub(super) enum ComposioCliState {
     Missing,
     Unauthenticated(String),
+    Error(String),
     Ready(String),
 }
 
@@ -102,7 +112,10 @@ pub(super) fn probe_composio_cli(bin: &str) -> ComposioCliState {
                 .unwrap_or("logged in");
             ComposioCliState::Ready(format!("composio {ver} · {line}"))
         }
-        _ => ComposioCliState::Unauthenticated(format!("composio {ver} installed, not logged in")),
+        Ok(_) => {
+            ComposioCliState::Unauthenticated(format!("composio {ver} installed, not logged in"))
+        }
+        Err(err) => ComposioCliState::Error(format!("composio {ver} status unknown ({err})")),
     }
 }
 
@@ -191,6 +204,7 @@ pub(super) fn autodetect_slack(composio_bin: &str) -> Result<Value, StepError> {
     } else {
         &user_id
     };
+
     let name_label = if user_name.is_empty() {
         "unnamed"
     } else {

@@ -19,6 +19,7 @@ from flow_clients import (
     GitHubClient,
     SwarmClient,
     extract_trigger_envelope,
+    project_cwd_of,
     read_keychain,
     verify_composio_signature,
 )
@@ -58,6 +59,7 @@ class Bridge:
         self.github = github
         self.webhook_secret = webhook_secret
         self.ingest_lock = threading.Lock()
+        self.lead_pump_lock = threading.Lock()
         self.config_path = config_path
         self._config_mtime_ns = self._read_mtime_ns(config_path)
         self._failures: dict[str, int] = {}
@@ -72,7 +74,10 @@ class Bridge:
             return None
 
     def reload_config_if_changed(self) -> None:
-        """Pick up saved Setup changes without requiring a manual LaunchAgent restart."""
+        """Reload workspace, Swarm URL/token, repo, role, filter, and tool path edits live.
+
+        Poll intervals and listen_host/listen_port are read at startup and require a LaunchAgent restart.
+        """
         if self.config_path is None:
             return
         mtime = self._read_mtime_ns(self.config_path)
@@ -87,6 +92,12 @@ class Bridge:
 
         self.config = updated
         self._config_mtime_ns = mtime
+        swarm_cfg = updated.get("swarm") or {}
+        if swarm_cfg.get("api_url"):
+            self.swarm.base_url = str(swarm_cfg["api_url"]).rstrip("/")
+        if swarm_cfg.get("token_path"):
+            self.swarm.token_path = pathlib.Path(str(swarm_cfg["token_path"]))
+
         gh_cfg = updated.get("github") or {}
         self.github.repo = str(gh_cfg.get("repo") or "").strip()
         self.github.base_branch = str(gh_cfg.get("base_branch") or "").strip()
@@ -99,9 +110,6 @@ class Bridge:
     def record_failure(self, key: str) -> int:
         self._failures[key] = self._failures.get(key, 0) + 1
         return self._failures[key]
-
-    def failure_count(self, key: str) -> int:
-        return self._failures.get(key, 0)
 
     def clear_failure(self, key: str) -> None:
         self._failures.pop(key, None)
@@ -123,10 +131,7 @@ class Bridge:
         return str(roles.get(source) or "chat")
 
     def project_cwd(self) -> str:
-        cwd = str((self.config.get("swarm") or {}).get("project_cwd") or "").strip()
-        if not cwd:
-            raise RuntimeError("swarm.project_cwd is not configured")
-        return cwd
+        return project_cwd_of(self.config)
 
     def repo(self) -> str:
         return str((self.config.get("github") or {}).get("repo") or "").strip()

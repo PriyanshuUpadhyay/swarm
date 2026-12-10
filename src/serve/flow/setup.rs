@@ -6,25 +6,23 @@ mod probe;
 mod rows;
 
 use super::super::*;
-use std::os::unix::fs::PermissionsExt;
 use std::sync::Mutex;
 
-pub(super) use config::{
-    DEFAULT_HOST, DEFAULT_PORT, FlowConfig, effective_composio_project, load_config,
-};
-pub(super) use install::LISTENER_LABEL;
-pub(super) use probe::{probe_bridge_health, probe_enabled, probe_launchd_running};
+pub(super) use config::{DEFAULT_HOST, DEFAULT_PORT, FlowConfig, default_pause_file, load_config};
+#[cfg(test)]
+pub(super) use install::BRIDGE_FILES;
+pub(super) use probe::{probe_bridge_health, probe_enabled};
 pub(super) use rows::read_setup;
 
 use config::{
     DEFAULT_LABEL_NAME, default_api_url, default_build_role, default_chat_role, default_true,
-    detect_composio_bin, detect_gh_bin, save_config, validate_branch, validate_project_name,
-    validate_repo, validate_role, validate_safe_path,
+    effective_composio_project, save_config, validate_branch, validate_project_name, validate_repo,
+    validate_role, validate_safe_path,
 };
 use install::{
-    BRIDGE_LABEL, PROMPT_FILES, ensure_keychain_secret, install_launch_agent,
-    render_listener_script, uninstall_launch_agent, uninstall_legacy_agents, write_bridge_files,
-    write_prompts,
+    BRIDGE_LABEL, LISTENER_LABEL, PROMPT_FILES, ensure_keychain_secret, install_launch_agent,
+    install_listener_agent, launch_agents_dir, logs_dir, uninstall_launch_agent,
+    uninstall_legacy_agents, write_bridge_files, write_listener_script, write_prompts,
 };
 use probe::{autodetect_slack, probe_gh_user};
 
@@ -132,28 +130,18 @@ fn sync_listener_if_installed(env: &FlowEnv, cfg: &FlowConfig) -> Result<(), Ste
     let project = effective_composio_project(&env.bridge_dir, cfg);
 
     if !project.is_empty() && listener_sh.is_file() {
-        let script = render_listener_script(cfg, &project);
-        std::fs::write(&listener_sh, script)
-            .map_err(|e| StepError::Failed(format!("Could not write run-listener.sh: {e}")))?;
-        let _ = std::fs::set_permissions(&listener_sh, std::fs::Permissions::from_mode(0o700));
+        write_listener_script(&env.bridge_dir, cfg, &project)?;
     }
 
     if !env.probe_system {
         return Ok(());
     }
 
-    let agents_dir = env.home.join("Library/LaunchAgents");
-    let logs_dir = env.home.join("Library/Logs/swarm-flow");
+    let agents_dir = launch_agents_dir(&env.home);
     let listener_plist = agents_dir.join(format!("{LISTENER_LABEL}.plist"));
 
     if cfg.slack.enabled && !project.is_empty() && listener_plist.is_file() {
-        install_launch_agent(
-            &agents_dir,
-            &logs_dir,
-            LISTENER_LABEL,
-            &["/bin/sh".into(), listener_sh.to_string_lossy().into_owned()],
-            "flow-composio-listener",
-        )?;
+        install_listener_agent(&env.home, &listener_sh)?;
     } else if !cfg.slack.enabled && listener_plist.is_file() {
         let _ = uninstall_launch_agent(&agents_dir, LISTENER_LABEL);
     }
@@ -179,13 +167,19 @@ fn apply_composio_project(
     }))
 }
 
+struct RolesInput {
+    slack_mention: String,
+    linear: String,
+    github_pr: String,
+}
+
 fn apply_workspace(
     env: &FlowEnv,
     cfg: &mut FlowConfig,
     project_cwd: String,
     repo: String,
     base_branch: String,
-    roles: (String, String, String),
+    roles: RolesInput,
 ) -> Result<Value, StepError> {
     let cwd = validate_safe_path(&project_cwd, "workspace folder")?;
     if !Path::new(&cwd).is_absolute() || !Path::new(&cwd).is_dir() {
@@ -197,9 +191,9 @@ fn apply_workspace(
     cfg.swarm.project_cwd = cwd;
     cfg.github.repo = validate_repo(&repo)?;
     cfg.github.base_branch = validate_branch(&base_branch)?;
-    cfg.swarm.roles.slack_mention = validate_role(&roles.0)?;
-    cfg.swarm.roles.linear = validate_role(&roles.1)?;
-    cfg.swarm.roles.github_pr = validate_role(&roles.2)?;
+    cfg.swarm.roles.slack_mention = validate_role(&roles.slack_mention)?;
+    cfg.swarm.roles.linear = validate_role(&roles.linear)?;
+    cfg.swarm.roles.github_pr = validate_role(&roles.github_pr)?;
 
     save_config(&env.bridge_dir, cfg)?;
     Ok(json!({ "notice": "Saved target workspace and Swarm roles." }))
@@ -225,7 +219,9 @@ fn apply_slack(env: &FlowEnv, cfg: &mut FlowConfig, input: SlackInput) -> Result
         draft_dm_channel_id,
         ignore_own_messages,
     } = input;
+
     cfg.slack.enabled = enabled;
+
     if enabled {
         if team_id.trim().is_empty()
             || user_id.trim().is_empty()
@@ -355,13 +351,15 @@ fn apply_bridge_install(env: &FlowEnv, cfg: &mut FlowConfig) -> Result<Value, St
     let _ = write_prompts(&env.bridge_dir.join("prompts"), false)?;
     save_config(&env.bridge_dir, cfg)?;
 
-    let listener_sh = env.bridge_dir.join("run-listener.sh");
-    if !cfg.composio_project.is_empty() {
-        let script = render_listener_script(cfg, &cfg.composio_project);
-        std::fs::write(&listener_sh, script)
-            .map_err(|e| StepError::Failed(format!("Could not write run-listener.sh: {e}")))?;
-        let _ = std::fs::set_permissions(&listener_sh, std::fs::Permissions::from_mode(0o700));
-    }
+    let listener_sh = if !cfg.composio_project.is_empty() {
+        Some(write_listener_script(
+            &env.bridge_dir,
+            cfg,
+            &cfg.composio_project,
+        )?)
+    } else {
+        None
+    };
 
     if !env.probe_system {
         return Ok(json!({
@@ -370,13 +368,13 @@ fn apply_bridge_install(env: &FlowEnv, cfg: &mut FlowConfig) -> Result<Value, St
     }
 
     ensure_keychain_secret(&cfg.webhook_secret_keychain_service)?;
-    let agents_dir = env.home.join("Library/LaunchAgents");
-    let logs_dir = env.home.join("Library/Logs/swarm-flow");
+    let agents_dir = launch_agents_dir(&env.home);
+    let logs = logs_dir(&env.home);
     uninstall_legacy_agents(&agents_dir);
 
     install_launch_agent(
         &agents_dir,
-        &logs_dir,
+        &logs,
         BRIDGE_LABEL,
         &[
             "/usr/bin/python3".into(),
@@ -392,15 +390,10 @@ fn apply_bridge_install(env: &FlowEnv, cfg: &mut FlowConfig) -> Result<Value, St
         "flow-composio-bridge",
     )?;
 
-    let notice = if cfg.slack.enabled && !cfg.composio_project.is_empty() {
-        install_launch_agent(
-            &agents_dir,
-            &logs_dir,
-            LISTENER_LABEL,
-            &["/bin/sh".into(), listener_sh.to_string_lossy().into_owned()],
-            "flow-composio-listener",
-        )?;
-
+    let notice = if cfg.slack.enabled
+        && let Some(sh) = listener_sh.as_deref()
+    {
+        install_listener_agent(&env.home, sh)?;
         "Installed and started flow-composio-bridge and flow-composio-listener."
     } else {
         let _ = uninstall_launch_agent(&agents_dir, LISTENER_LABEL);
@@ -414,7 +407,9 @@ fn load_or_init_config(env: &FlowEnv) -> Result<FlowConfig, StepError> {
     let loaded = load_config(&env.bridge_dir).map_err(StepError::Failed)?;
     let mut cfg = loaded.unwrap_or_else(|| FlowConfig::default_for(env));
 
-    cfg.pause_file = env.bridge_dir.join("paused").to_string_lossy().into_owned();
+    cfg.pause_file = default_pause_file(&env.bridge_dir)
+        .to_string_lossy()
+        .into_owned();
     cfg.prompts_dir = env
         .bridge_dir
         .join("prompts")
@@ -423,36 +418,40 @@ fn load_or_init_config(env: &FlowEnv) -> Result<FlowConfig, StepError> {
     cfg.swarm.api_url = env.swarm_api_url.clone();
     cfg.swarm.token_path = env.token_path.to_string_lossy().into_owned();
 
-    if cfg.gh_bin.trim().is_empty() {
-        cfg.gh_bin = detect_gh_bin();
-    }
-    if cfg.composio_bin.trim().is_empty() {
-        cfg.composio_bin = detect_composio_bin(&env.home);
-    }
+    cfg.gh_bin = cfg.effective_gh_bin();
+    cfg.composio_bin = cfg.effective_composio_bin(&env.home);
     Ok(cfg)
 }
 
-pub(super) fn apply_step(env: &FlowEnv, req: SetupRequest) -> Result<Value, StepError> {
-    if matches!(req, SetupRequest::SlackAutodetect) {
-        if !env.probe_system {
-            return Err(StepError::Failed(
-                "Auto-detect is unavailable in test mode.".into(),
-            ));
-        }
-        let bin = load_or_init_config(env)?.composio_bin;
-        return autodetect_slack(&bin);
-    }
-
+fn with_config_lock(
+    env: &FlowEnv,
+    f: impl FnOnce(&mut FlowConfig) -> Result<Value, StepError>,
+) -> Result<Value, StepError> {
     let _guard = SETUP_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut cfg = load_or_init_config(env)?;
+    f(&mut cfg)
+}
 
+pub(super) fn apply_step(env: &FlowEnv, req: SetupRequest) -> Result<Value, StepError> {
     match req {
+        SetupRequest::SlackAutodetect => {
+            if !env.probe_system {
+                return Err(StepError::Failed(
+                    "Auto-detect is unavailable in test mode.".into(),
+                ));
+            }
+            let bin = load_or_init_config(env)?.composio_bin;
+            autodetect_slack(&bin)
+        }
+
         SetupRequest::ComposioProject {
             project_name,
             composio_bin,
-        } => apply_composio_project(env, &mut cfg, project_name, composio_bin),
+        } => with_config_lock(env, |cfg| {
+            apply_composio_project(env, cfg, project_name, composio_bin)
+        }),
 
         SetupRequest::Workspace {
             project_cwd,
@@ -461,14 +460,20 @@ pub(super) fn apply_step(env: &FlowEnv, req: SetupRequest) -> Result<Value, Step
             slack_role,
             linear_role,
             github_role,
-        } => apply_workspace(
-            env,
-            &mut cfg,
-            project_cwd,
-            repo,
-            base_branch,
-            (slack_role, linear_role, github_role),
-        ),
+        } => with_config_lock(env, |cfg| {
+            apply_workspace(
+                env,
+                cfg,
+                project_cwd,
+                repo,
+                base_branch,
+                RolesInput {
+                    slack_mention: slack_role,
+                    linear: linear_role,
+                    github_pr: github_role,
+                },
+            )
+        }),
 
         SetupRequest::Slack {
             enabled,
@@ -478,47 +483,51 @@ pub(super) fn apply_step(env: &FlowEnv, req: SetupRequest) -> Result<Value, Step
             mention_names,
             draft_dm_channel_id,
             ignore_own_messages,
-        } => apply_slack(
-            env,
-            &mut cfg,
-            SlackInput {
-                enabled,
-                team_id,
-                workspace_url,
-                user_id,
-                mention_names,
-                draft_dm_channel_id,
-                ignore_own_messages,
-            },
-        ),
-
-        SetupRequest::SlackAutodetect => unreachable!(),
+        } => with_config_lock(env, |cfg| {
+            apply_slack(
+                env,
+                cfg,
+                SlackInput {
+                    enabled,
+                    team_id,
+                    workspace_url,
+                    user_id,
+                    mention_names,
+                    draft_dm_channel_id,
+                    ignore_own_messages,
+                },
+            )
+        }),
 
         SetupRequest::Github {
             enabled,
             username,
             trigger_on_review_requested,
             trigger_on_assigned,
-        } => apply_github(
-            env,
-            &mut cfg,
-            enabled,
-            username,
-            trigger_on_review_requested,
-            trigger_on_assigned,
-        ),
+        } => with_config_lock(env, |cfg| {
+            apply_github(
+                env,
+                cfg,
+                enabled,
+                username,
+                trigger_on_review_requested,
+                trigger_on_assigned,
+            )
+        }),
 
         SetupRequest::Linear {
             enabled,
             team_id,
             label_id,
             label_name,
-        } => apply_linear(env, &mut cfg, enabled, team_id, label_id, label_name),
+        } => with_config_lock(env, |cfg| {
+            apply_linear(env, cfg, enabled, team_id, label_id, label_name)
+        }),
 
-        SetupRequest::Prompts { overwrite } => {
+        SetupRequest::Prompts { overwrite } => with_config_lock(env, |cfg| {
             let prompts_dir = env.bridge_dir.join("prompts");
             let count = write_prompts(&prompts_dir, overwrite)?;
-            save_config(&env.bridge_dir, &cfg)?;
+            save_config(&env.bridge_dir, cfg)?;
             let total = PROMPT_FILES.len();
             let notice = if count == 0 {
                 format!("All {total} prompt files already exist; kept your edits.")
@@ -529,18 +538,18 @@ pub(super) fn apply_step(env: &FlowEnv, req: SetupRequest) -> Result<Value, Step
                 )
             };
             Ok(json!({ "notice": notice }))
-        }
+        }),
 
-        SetupRequest::BridgeInstall => apply_bridge_install(env, &mut cfg),
+        SetupRequest::BridgeInstall => with_config_lock(env, |cfg| apply_bridge_install(env, cfg)),
 
-        SetupRequest::BridgeUninstall => {
+        SetupRequest::BridgeUninstall => with_config_lock(env, |_cfg| {
             if !env.probe_system {
                 return Ok(json!({
                     "notice": "LaunchAgent uninstall skipped in test mode."
                 }));
             }
 
-            let agents_dir = env.home.join("Library/LaunchAgents");
+            let agents_dir = launch_agents_dir(&env.home);
             let b = uninstall_launch_agent(&agents_dir, BRIDGE_LABEL);
             let l = uninstall_launch_agent(&agents_dir, LISTENER_LABEL);
             uninstall_legacy_agents(&agents_dir);
@@ -551,6 +560,6 @@ pub(super) fn apply_step(env: &FlowEnv, req: SetupRequest) -> Result<Value, Step
                 "Removed LaunchAgent plists, though launchctl reported a job still unloading."
             };
             Ok(json!({ "notice": notice }))
-        }
+        }),
     }
 }

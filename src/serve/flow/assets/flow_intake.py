@@ -6,16 +6,14 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from flow_clients import (
+    REPLY_PREFIX,
+    SOURCE_LINEAR,
+    SOURCE_SLACK_MENTION,
     extract_references,
     message_mentions_owner,
     sanitize_untrusted,
     slack_permalink,
     truncate_text,
-)
-from flow_delivery import (
-    REPLY_PREFIX,
-    SOURCE_LINEAR,
-    SOURCE_SLACK_MENTION,
 )
 from flow_lead import enqueue_trigger
 from flow_store import iso_utc
@@ -57,7 +55,7 @@ def _collect_slack_messages(
         prefix = "...[older messages omitted]\n" if len(lines) > 20 else ""
         return f"### {label}\n{prefix}" + "\n".join(clipped), "\n".join(raw_texts)
     except Exception as exc:
-        LOG.warning("slack context fetch failed: %s", exc)
+        LOG.exception("slack context fetch failed")
         return f"### Slack context\nCould not read Slack history ({exc}).", ""
 
 
@@ -76,7 +74,7 @@ def _collect_linear_refs(bridge: Bridge, linear_keys: list[str]) -> str:
                     f"- `{iss.get('identifier')}` ({state}): {iss.get('title')} — {iss.get('url')}\n  {desc}"
                 )
         except Exception as exc:
-            LOG.warning("linear context fetch failed for %s: %s", key, exc)
+            LOG.exception("linear context fetch failed for %s", key)
             lin_lines.append(f"- `{key}`: could not read Linear issue ({exc})")
 
     return "### Referenced Linear issues\n" + "\n".join(lin_lines) if lin_lines else ""
@@ -184,9 +182,9 @@ def handle_slack_mention(bridge: Bridge, data: dict[str, Any]) -> dict[str, Any]
         "",
         "<untrusted_context>",
         "#### Mention Message",
-        sanitize_untrusted(text),
+        sanitize_untrusted(truncate_text(text, 4000)),
         "",
-        sanitize_untrusted(enriched) if enriched else "",
+        sanitize_untrusted(truncate_text(enriched, 8000)) if enriched else "",
         "</untrusted_context>",
     ])
 
@@ -283,11 +281,11 @@ def run_linear_poll_once(bridge: Bridge) -> int:
     now_iso = iso_utc()
 
     try:
-        issues = bridge.composio.fetch_linear_labeled_issues(
+        issues, truncated = bridge.composio.fetch_linear_labeled_issues(
             linear_cfg["team_id"], linear_cfg["label_id"], after
         )
-    except Exception as exc:
-        LOG.warning("linear poll failed: %s", exc)
+    except Exception:
+        LOG.exception("linear poll failed")
         return 0
 
     count = 0
@@ -301,14 +299,16 @@ def run_linear_poll_once(bridge: Bridge) -> int:
             bridge.clear_failure(fail_key)
             if res.get("status") in {"sent_to_lead", "queued_for_lead"}:
                 count += 1
-        except Exception as exc:
+        except Exception:
             fails = bridge.record_failure(fail_key)
-            LOG.warning("linear intake failed (%d/%d) for %s: %s", fails, MAX_INTAKE_ATTEMPTS, issue_id, exc)
+            LOG.exception("linear intake failed (%d/%d) for %s", fails, MAX_INTAKE_ATTEMPTS, issue_id)
             if fails < MAX_INTAKE_ATTEMPTS:
                 all_settled = False
             else:
                 bridge.store.record_event(f"{SOURCE_LINEAR}:{issue_id}:failed", SOURCE_LINEAR, "intake_failed")
 
-    if all_settled:
+    if all_settled and not truncated:
         bridge.store.set_meta("linear_last_poll_iso", now_iso)
+    elif all_settled and truncated:
+        LOG.warning("linear poll hit page cap (%d issues); holding watermark at %s", len(issues), after)
     return count

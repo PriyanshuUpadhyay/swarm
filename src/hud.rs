@@ -127,6 +127,49 @@ pub fn plist(app: &Path, swarm_bin: &Path, path: &str) -> String {
     )
 }
 
+/// Build a macOS LaunchAgent XML plist for a background job (restarts only on non-zero exit).
+pub fn launch_agent_plist(
+    label: &str,
+    program_args: &[String],
+    log_path: &Path,
+    throttle_secs: u64,
+) -> String {
+    let label = xml_escape(label);
+    let log = xml_escape(&log_path.to_string_lossy());
+    let args_xml: String = program_args
+        .iter()
+        .map(|arg| format!("\t\t<string>{}</string>\n", xml_escape(arg)))
+        .collect();
+
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>{label}</string>
+	<key>ProgramArguments</key>
+	<array>
+{args_xml}	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>{throttle_secs}</integer>
+	<key>StandardOutPath</key>
+	<string>{log}</string>
+	<key>StandardErrorPath</key>
+	<string>{log}</string>
+</dict>
+</plist>
+"#
+    )
+}
+
 pub fn plist_path(home: &Path) -> PathBuf {
     home.join("Library/LaunchAgents")
         .join(format!("{LABEL}.plist"))
@@ -186,16 +229,25 @@ const STATUS_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
 /// The step of each wait on launchctl below.
 const POLL: std::time::Duration = std::time::Duration::from_millis(100);
 
+/// Bound launchctl mutating commands so a stuck launchd cannot hold HTTP setup locks forever.
+const LAUNCHCTL_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
+
 pub fn domain() -> String {
     // SAFETY: getuid has no preconditions and cannot fail.
     format!("gui/{}", unsafe { getuid() })
 }
 
 fn launchctl(args: &[&str]) -> std::io::Result<std::process::Output> {
-    std::process::Command::new("/bin/launchctl")
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .output()
+    let mut command = std::process::Command::new("/bin/launchctl");
+    command.args(args).stdin(std::process::Stdio::null());
+    match run(&mut command, Limit::quiet(LAUNCHCTL_WITHIN)) {
+        Ok(Outcome::Exited(output, _)) => Ok(output),
+        Ok(Outcome::TimedOut) => Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "launchctl timed out",
+        )),
+        Err(err) => Err(err),
+    }
 }
 
 /// Boot out `label` from the current user's GUI launchd domain and wait until it is gone.
@@ -214,12 +266,7 @@ pub fn bootout_wait(label: &str) -> bool {
     false
 }
 
-/// Replace and bootstrap a LaunchAgent plist in the current user's GUI launchd domain.
-pub fn bootstrap_plist(label: &str, path: &Path) -> Result<(), String> {
-    // A loaded job keeps its old plist until it is booted out, and bootout returns before the job
-    // is gone; a bootstrap before then fails with error 5. Not loaded at all is fine.
-    let _ = bootout_wait(label);
-
+fn bootstrap(path: &Path) -> Result<(), String> {
     match launchctl(&["bootstrap", &domain(), &path.to_string_lossy()]) {
         Ok(output) if output.status.success() => Ok(()),
         Ok(output) => {
@@ -228,6 +275,14 @@ pub fn bootstrap_plist(label: &str, path: &Path) -> Result<(), String> {
         }
         Err(error) => Err(format!("swarm: launchctl bootstrap failed: {error}")),
     }
+}
+
+/// Replace and bootstrap a LaunchAgent plist in the current user's GUI launchd domain.
+pub fn bootstrap_plist(label: &str, path: &Path) -> Result<(), String> {
+    // A loaded job keeps its old plist until it is booted out, and bootout returns before the job
+    // is gone; a bootstrap before then fails with error 5. Not loaded at all is fine.
+    let _ = bootout_wait(label);
+    bootstrap(path)
 }
 
 /// The login item's launchctl service target, `gui/<uid>/<label>`.
@@ -328,14 +383,7 @@ fn reload(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
 
     // The job is gone now, so each HUD left is a stray; one HUD runs after the bootstrap.
     stop(&strays(None));
-    match launchctl(&["bootstrap", &domain(), &path.to_string_lossy()]) {
-        Ok(output) if output.status.success() => Ok(()),
-        Ok(output) => {
-            let reason = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            Err(format!("swarm: launchctl bootstrap failed: {reason}").into())
-        }
-        Err(error) => Err(format!("swarm: launchctl bootstrap failed: {error}").into()),
-    }
+    bootstrap(path).map_err(Into::into)
 }
 
 /// RunAtLoad starts the HUD a moment after bootstrap; wait up to 1 s so the reply shows it.

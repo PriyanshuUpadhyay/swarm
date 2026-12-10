@@ -7,8 +7,13 @@ import pathlib
 import time
 from typing import TYPE_CHECKING, Any
 
-from flow_clients import render_template
-from flow_delivery import WORKING_AGENT_STATES
+from flow_clients import (
+    BLOCKED_AGENT_STATES,
+    WORKING_AGENT_STATES,
+    chair_of,
+    render_template,
+    truncate_text,
+)
 
 if TYPE_CHECKING:
     from bridge import Bridge
@@ -17,22 +22,43 @@ LEAD_META_SESSION = "lead_session_id"
 LEAD_META_START = "lead_start_id"
 LEAD_META_START_AT = "lead_start_at"
 MAX_BATCH_EVENTS = 5
+MAX_BATCH_BYTES = 44 * 1024
+MAX_EVENT_PAYLOAD_CHARS = 18_000
 MAX_LEAD_FAILURES = 5
-BUSY_LEAD_STATES = WORKING_AGENT_STATES | frozenset({"blocked"})
+BUSY_LEAD_STATES = WORKING_AGENT_STATES | BLOCKED_AGENT_STATES
 
 LOG = logging.getLogger("flow-composio-bridge")
 
 
-def _format_event_batch(events: list[dict[str, Any]]) -> str:
-    parts = [
-        f"Incoming Flow trigger batch ({len(events)} event(s)). "
+def _select_batch(
+    pending: list[dict[str, Any]], max_bytes: int = MAX_BATCH_BYTES
+) -> tuple[list[dict[str, Any]], str]:
+    header = (
+        "Incoming Flow trigger batch. "
         "Inspect active and recent chats with `flow_ctl.py list-chats` and decide whether to skip, follow up, notify-dm, or spawn."
-    ]
-    for idx, ev in enumerate(events, 1):
-        parts.append(
-            f"---\n### Trigger {idx}: {ev['source']} (`{ev['item_key']}`)\n{ev['payload']}"
-        )
-    return "\n\n".join(parts)
+    )
+    selected: list[dict[str, Any]] = []
+    parts = [header]
+    total_bytes = len(header.encode("utf-8"))
+
+    for idx, ev in enumerate(pending, 1):
+        payload = truncate_text(str(ev["payload"]), MAX_EVENT_PAYLOAD_CHARS)
+        entry = f"---\n### Trigger {idx}: {ev['source']} (`{ev['item_key']}`)\n{payload}"
+        entry_bytes = len(entry.encode("utf-8")) + 2
+
+        if selected and (total_bytes + entry_bytes) > max_bytes:
+            break
+        if not selected and (total_bytes + entry_bytes) > max_bytes:
+            budget = max(512, max_bytes - total_bytes - 256)
+            entry = (
+                f"---\n### Trigger 1: {ev['source']} (`{ev['item_key']}`)\n"
+                f"{truncate_text(payload, budget)}"
+            )
+        selected.append(ev)
+        parts.append(entry)
+        total_bytes += entry_bytes
+
+    return selected, "\n\n".join(parts)
 
 
 def _render_lead_bootstrap(bridge: Bridge, batch_text: str) -> str:
@@ -57,63 +83,69 @@ def _render_lead_bootstrap(bridge: Bridge, batch_text: str) -> str:
     return render_template(bridge.load_prompt_template("lead.md"), values)
 
 
+def _clear_start_meta(bridge: Bridge) -> None:
+    bridge.store.delete_meta(LEAD_META_START)
+    bridge.store.delete_meta(LEAD_META_START_AT)
+
+
+def _fail_starting_lead(bridge: Bridge, now: float, reason: str) -> None:
+    _clear_start_meta(bridge)
+    fails = bridge.record_failure("lead:start")
+    LOG.warning("lead chat start failed (%d/%d): %s", fails, MAX_LEAD_FAILURES, reason)
+    if fails >= MAX_LEAD_FAILURES:
+        bridge.store.transition_starting_lead_events("failed", int(now))
+        bridge.clear_failure("lead:start")
+    else:
+        bridge.store.transition_starting_lead_events("pending", int(now))
+
+
 def _resolve_starting_lead(bridge: Bridge, now: float) -> str | None:
     start_id = bridge.store.get_meta(LEAD_META_START)
     if not start_id:
+        bridge.store.transition_starting_lead_events("pending", int(now))
         return None
 
     started_at = float(bridge.store.get_meta(LEAD_META_START_AT) or now)
     timeout_secs = max(30, int(bridge.config["swarm"]["start_timeout_secs"]))
     try:
         res = bridge.swarm.poll_start(start_id)
-    except Exception as exc:
-        fails = bridge.record_failure("lead:start")
-        LOG.warning("lead poll_start failed (%d/%d): %s", fails, MAX_LEAD_FAILURES, exc)
+    except Exception:
+        fails = bridge.record_failure("lead:poll")
+        LOG.exception("lead poll_start failed (%d/%d)", fails, MAX_LEAD_FAILURES)
         if fails >= MAX_LEAD_FAILURES or (now - started_at) > timeout_secs:
-            bridge.store.delete_meta(LEAD_META_START)
-            bridge.store.delete_meta(LEAD_META_START_AT)
-            bridge.clear_failure("lead:start")
+            bridge.clear_failure("lead:poll")
+            _fail_starting_lead(bridge, now, "poll_start errors")
         return None
 
-    bridge.clear_failure("lead:start")
+    bridge.clear_failure("lead:poll")
     done = res.get("done")
     if isinstance(done, dict):
-        bridge.store.delete_meta(LEAD_META_START)
-        bridge.store.delete_meta(LEAD_META_START_AT)
-        if done.get("state") == "completed" and done.get("session"):
+        if done.get("state") == "completed" and done.get("session") and not done.get("sendError"):
             sid = str(done["session"])
+            _clear_start_meta(bridge)
             bridge.store.set_meta(LEAD_META_SESSION, sid)
+            bridge.store.transition_starting_lead_events("delivered", int(now))
+            bridge.clear_failure("lead:start")
             return sid
-        LOG.warning("lead chat start failed: %s", done)
+        _fail_starting_lead(bridge, now, f"start frame {done}")
         return None
 
     if not res.get("running") and (now - started_at) > timeout_secs:
-        LOG.warning("lead chat start timed out after %.0fs", now - started_at)
-        bridge.store.delete_meta(LEAD_META_START)
-        bridge.store.delete_meta(LEAD_META_START_AT)
+        _fail_starting_lead(bridge, now, f"timed out after {now - started_at:.0f}s")
     return None
 
 
-def _lead_chair_status(
-    snapshot: dict[str, Any], session_id: str
-) -> tuple[bool, bool, str]:
+def _lead_chair_status(snapshot: dict[str, Any], session_id: str) -> tuple[bool, bool, str]:
     """Return (session_exists_unarchived, chair_alive, chair_state)."""
     sessions = snapshot.get("sessions") or []
-    exists = any(
-        isinstance(s, dict) and str(s.get("id") or "") == session_id
-        for s in sessions
-    )
+    exists = any(isinstance(s, dict) and str(s.get("id") or "") == session_id for s in sessions)
     agents = (snapshot.get("agents") or {}).get(session_id) or []
-    chair = next((a for a in agents if a.get("id") == "orchestrator"), None)
-    if not chair:
-        return exists, False, ""
-    return exists, bool(chair.get("alive")), str(chair.get("state") or "").lower()
+    _, alive, state = chair_of(agents)
+    return exists, alive, state
 
 
-def _start_new_lead(
-    bridge: Bridge, pending: list[dict[str, Any]], now: float
-) -> int:
-    batch_text = _format_event_batch(pending)
+def _start_new_lead(bridge: Bridge, pending: list[dict[str, Any]], now: float) -> int:
+    selected, batch_text = _select_batch(pending)
     prompt = _render_lead_bootstrap(bridge, batch_text)
     role = bridge.swarm_role("slack_mention")
 
@@ -124,22 +156,24 @@ def _start_new_lead(
             prompt=prompt,
             place={"kind": "here"},
         )
-    except Exception as exc:
-        LOG.warning("failed starting persistent Flow Lead chat: %s", exc)
+    except Exception:
+        fails = bridge.record_failure("lead:start")
+        LOG.exception("failed starting persistent Flow Lead chat (%d/%d)", fails, MAX_LEAD_FAILURES)
+        if fails >= MAX_LEAD_FAILURES:
+            bridge.store.mark_lead_events_status([int(e["id"]) for e in selected], "failed", int(now))
+            bridge.clear_failure("lead:start")
         return 0
 
     bridge.store.set_meta(LEAD_META_START, start_id)
     bridge.store.set_meta(LEAD_META_START_AT, str(int(now)))
-    bridge.store.mark_lead_events_status([int(e["id"]) for e in pending], "delivered", int(now))
-    LOG.info("started persistent Flow Lead chat (%s) with %d trigger(s)", start_id, len(pending))
-    return len(pending)
+    bridge.store.mark_lead_events_status([int(e["id"]) for e in selected], "starting", int(now))
+    LOG.info("started persistent Flow Lead chat (%s) with %d trigger(s)", start_id, len(selected))
+    return len(selected)
 
 
-def pump_lead_queue_once(bridge: Bridge, now_unix_secs: float | None = None) -> int:
-    """Deliver queued Flow triggers to the one persistent Flow Lead chat."""
-    now = time.time() if now_unix_secs is None else now_unix_secs
+def _pump_lead_queue_locked(bridge: Bridge, now: float) -> int:
     _resolve_starting_lead(bridge, now)
-    if bridge.store.get_meta(LEAD_META_START):
+    if bridge.store.get_meta(LEAD_META_START) or bridge.is_paused():
         return 0
 
     pending = bridge.store.list_pending_lead_events(limit=MAX_BATCH_EVENTS)
@@ -152,8 +186,8 @@ def pump_lead_queue_once(bridge: Bridge, now_unix_secs: float | None = None) -> 
 
     try:
         snapshot = bridge.swarm.get_snapshot()
-    except Exception as exc:
-        LOG.warning("swarm snapshot failed while pumping lead queue: %s", exc)
+    except Exception:
+        LOG.exception("swarm snapshot failed while pumping lead queue")
         return 0
 
     exists, alive, state = _lead_chair_status(snapshot, lead_sid)
@@ -165,8 +199,8 @@ def pump_lead_queue_once(bridge: Bridge, now_unix_secs: float | None = None) -> 
         try:
             bridge.swarm.resume_chat(lead_sid)
             LOG.info("resumed persistent Flow Lead chat %s", lead_sid)
-        except Exception as exc:
-            LOG.warning("could not resume Flow Lead chat %s (%s); starting fresh", lead_sid, exc)
+        except Exception:
+            LOG.exception("could not resume Flow Lead chat %s; starting fresh", lead_sid)
             bridge.store.delete_meta(LEAD_META_SESSION)
             return _start_new_lead(bridge, pending, now)
         return 0
@@ -174,21 +208,28 @@ def pump_lead_queue_once(bridge: Bridge, now_unix_secs: float | None = None) -> 
     if state in BUSY_LEAD_STATES:
         return 0
 
-    batch_text = _format_event_batch(pending)
+    selected, batch_text = _select_batch(pending)
     try:
         bridge.swarm.send_message(lead_sid, batch_text)
-    except Exception as exc:
+    except Exception:
         fails = bridge.record_failure("lead:send")
-        LOG.warning("send to Flow Lead chat %s failed (%d/%d): %s", lead_sid, fails, MAX_LEAD_FAILURES, exc)
+        LOG.exception("send to Flow Lead chat %s failed (%d/%d)", lead_sid, fails, MAX_LEAD_FAILURES)
         if fails >= MAX_LEAD_FAILURES:
-            bridge.store.mark_lead_events_status([int(e["id"]) for e in pending], "failed", int(now))
+            bridge.store.mark_lead_events_status([int(e["id"]) for e in selected], "failed", int(now))
             bridge.clear_failure("lead:send")
         return 0
 
     bridge.clear_failure("lead:send")
-    bridge.store.mark_lead_events_status([int(e["id"]) for e in pending], "delivered", int(now))
-    LOG.info("delivered %d trigger(s) to Flow Lead chat %s", len(pending), lead_sid)
-    return len(pending)
+    bridge.store.mark_lead_events_status([int(e["id"]) for e in selected], "delivered", int(now))
+    LOG.info("delivered %d trigger(s) to Flow Lead chat %s", len(selected), lead_sid)
+    return len(selected)
+
+
+def pump_lead_queue_once(bridge: Bridge, now_unix_secs: float | None = None) -> int:
+    """Deliver queued Flow triggers to the one persistent Flow Lead chat."""
+    now = time.time() if now_unix_secs is None else now_unix_secs
+    with bridge.lead_pump_lock:
+        return _pump_lead_queue_locked(bridge, now)
 
 
 def enqueue_trigger(

@@ -29,7 +29,7 @@ pub fn repository(remote: &str) -> Option<String> {
     }
     name(path.strip_suffix(".git").unwrap_or(path))
 }
-fn name(path: &str) -> Option<String> {
+pub fn name(path: &str) -> Option<String> {
     let parts: Vec<_> = path.split('/').collect();
     (parts.len() == 2
         && parts.iter().all(|p| {

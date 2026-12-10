@@ -33,12 +33,14 @@ export function useFlow(feed: FlowFeed) {
     setBusy(true);
 
     try {
-      if (pause) {
-        await feed.pause(signal);
-        if (active()) toast("Flow paused. New triggers will be skipped until resumed.");
+      const next = pause ? await feed.pause(signal) : await feed.resume(signal);
+      if (!active()) return;
+      if (!next) {
+        toast.error("Could not confirm Flow pause update. Please try again.");
+      } else if (pause) {
+        toast("Flow paused. New triggers will be skipped until resumed.");
       } else {
-        await feed.resume(signal);
-        if (active()) toast("Flow resumed.");
+        toast("Flow resumed.");
       }
     } catch (error) {
       if (active()) {

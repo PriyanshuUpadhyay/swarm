@@ -15,7 +15,16 @@ pub(super) fn bridge_dir(app: &App) -> PathBuf {
 
 fn pause_path(dir: &Path, cfg: Option<&setup::FlowConfig>) -> PathBuf {
     cfg.and_then(|c| (!c.pause_file.is_empty()).then(|| PathBuf::from(&c.pause_file)))
-        .unwrap_or_else(|| dir.join("paused"))
+        .unwrap_or_else(|| setup::default_pause_file(dir))
+}
+
+fn config_summary(cfg: Option<&setup::FlowConfig>) -> Option<Value> {
+    cfg.map(|c| {
+        json!({
+            "repo": c.github.repo,
+            "base_branch": c.github.base_branch,
+        })
+    })
 }
 
 fn read_snapshot(app: &App) -> Result<Value, String> {
@@ -31,32 +40,9 @@ fn read_snapshot(app: &App) -> Result<Value, String> {
         .map_or(setup::DEFAULT_HOST, |c| c.listen_host.as_str());
     let listen_url = format!("http://{listen_host}:{listen_port}");
 
-    let (bridge_running, listener_running) = if cfg.is_some() && setup::probe_enabled() {
-        std::thread::scope(|s| {
-            let b = s.spawn(|| setup::probe_bridge_health(listen_host, listen_port));
-            let l = s.spawn(|| setup::probe_launchd_running(setup::LISTENER_LABEL));
-            (b.join().unwrap_or(false), l.join().unwrap_or(false))
-        })
-    } else {
-        (false, false)
-    };
-
-    let config_summary = cfg.as_ref().map(|c| {
-        json!({
-            "project_cwd": c.swarm.project_cwd,
-            "repo": c.github.repo,
-            "base_branch": c.github.base_branch,
-            "composio_project": setup::effective_composio_project(&dir, c),
-            "slack_enabled": c.slack.enabled,
-            "github_enabled": c.github.enabled,
-            "linear_enabled": c.linear.enabled,
-            "roles": {
-                "slack_mention": c.swarm.roles.slack_mention,
-                "linear": c.swarm.roles.linear,
-                "github_pr": c.swarm.roles.github_pr,
-            }
-        })
-    });
+    let bridge_running = cfg.is_some()
+        && setup::probe_enabled()
+        && setup::probe_bridge_health(listen_host, listen_port);
 
     Ok(json!({
         "version": 2,
@@ -64,10 +50,10 @@ fn read_snapshot(app: &App) -> Result<Value, String> {
         "configured": cfg.is_some(),
         "paused": paused,
         "lead_session_id": db.lead_session_id,
-        "config": config_summary,
+        "waiting_total": db.waiting_total,
+        "config": config_summary(cfg.as_ref()),
         "bridge": {
             "running": bridge_running,
-            "listener_running": listener_running,
             "listen_url": listen_url,
         },
         "items": db.items,
@@ -80,6 +66,7 @@ struct FlowDbState {
     items: Vec<Value>,
     events: Vec<Value>,
     lead_session_id: Option<String>,
+    waiting_total: i64,
 }
 
 fn read_sqlite(db_path: &Path) -> Result<FlowDbState, String> {
@@ -94,10 +81,19 @@ fn read_sqlite(db_path: &Path) -> Result<FlowDbState, String> {
     let items = read_threads(&conn).map_err(|e| format!("Could not read Flow threads: {e}"))?;
     let events = read_events(&conn).map_err(|e| format!("Could not read Flow events: {e}"))?;
     let lead_session_id = read_meta(&conn, "lead_session_id");
+    let waiting_total = conn
+        .query_row(
+            "SELECT COUNT(*) FROM threads WHERE status = 'waiting'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap_or(0);
+
     Ok(FlowDbState {
         items,
         events,
         lead_session_id,
+        waiting_total,
     })
 }
 
@@ -180,15 +176,15 @@ pub(super) async fn pause(
         std::fs::create_dir_all(&dir)
             .map_err(|err| error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()))?;
 
-        let cfg = setup::load_config(&dir)
-            .map_err(|msg| error(StatusCode::INTERNAL_SERVER_ERROR, &msg))?;
+        // Keep the Pause kill switch working even if config.json was hand-edited and is invalid.
+        let cfg = setup::load_config(&dir).ok().flatten();
         let target = pause_path(&dir, cfg.as_ref());
         std::fs::write(&target, format!("paused_at={}\n", swarm::now()))
             .map_err(|err| error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()))?;
 
-        read_snapshot(&app)
-            .map(Json)
-            .map_err(|msg| error(StatusCode::INTERNAL_SERVER_ERROR, &msg))
+        Ok(Json(
+            read_snapshot(&app).unwrap_or_else(|_| json!({ "paused": true })),
+        ))
     })
     .await
     .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "Could not pause Flow"))?
@@ -202,8 +198,7 @@ pub(super) async fn resume(
 
     tokio::task::spawn_blocking(move || {
         let dir = bridge_dir(&app);
-        let cfg = setup::load_config(&dir)
-            .map_err(|msg| error(StatusCode::INTERNAL_SERVER_ERROR, &msg))?;
+        let cfg = setup::load_config(&dir).ok().flatten();
         let target = pause_path(&dir, cfg.as_ref());
 
         if let Err(err) = std::fs::remove_file(&target)
@@ -212,9 +207,9 @@ pub(super) async fn resume(
             return Err(error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()));
         }
 
-        read_snapshot(&app)
-            .map(Json)
-            .map_err(|msg| error(StatusCode::INTERNAL_SERVER_ERROR, &msg))
+        Ok(Json(
+            read_snapshot(&app).unwrap_or_else(|_| json!({ "paused": false })),
+        ))
     })
     .await
     .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "Could not resume Flow"))?

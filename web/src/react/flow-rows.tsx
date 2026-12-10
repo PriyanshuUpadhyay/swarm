@@ -34,6 +34,7 @@ function itemGlyph(status: string): { status: Status; label: string } {
     case "open": return { status: "working", label: status === "starting" ? "Starting" : "Running" };
     case "waiting": return { status: "blocked", label: "Needs input" };
     case "replied": return { status: "done", label: "Delivered" };
+    case "done": return { status: "done", label: "Done" };
     case "skipped": return { status: "done", label: "Skipped" };
     case "start_failed":
     case "delivery_failed":

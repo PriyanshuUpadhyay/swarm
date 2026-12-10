@@ -11,19 +11,6 @@ from typing import Any
 
 SCHEMA_PATH = pathlib.Path(__file__).resolve().with_name("schema.sql")
 
-THREAD_MIGRATIONS: tuple[tuple[str, str], ...] = (
-    ("source_url", "TEXT"),
-    ("github_pr_number", "INTEGER"),
-    ("github_head_oid", "TEXT"),
-    ("draft_pr_url", "TEXT"),
-    ("swarm_start_id", "TEXT"),
-    ("swarm_session_id", "TEXT"),
-    ("swarm_workspace", "TEXT"),
-    ("swarm_role", "TEXT"),
-    ("chat_title", "TEXT"),
-    ("waiting_notified", "INTEGER NOT NULL DEFAULT 0"),
-)
-
 
 def iso_utc(unix_secs: float | None = None) -> str:
     ts = time.time() if unix_secs is None else unix_secs
@@ -51,14 +38,6 @@ class Store:
             self._conn.execute("PRAGMA foreign_keys = ON")
             self._conn.execute("PRAGMA journal_mode = WAL")
             self._conn.executescript(schema_sql)
-
-            cols = {
-                row["name"]
-                for row in self._conn.execute("PRAGMA table_info(threads)").fetchall()
-            }
-            for col_name, col_def in THREAD_MIGRATIONS:
-                if col_name not in cols:
-                    self._conn.execute(f"ALTER TABLE threads ADD COLUMN {col_name} {col_def}")
             self._conn.commit()
 
     def close(self) -> None:
@@ -159,6 +138,21 @@ class Store:
             )
             self._conn.commit()
 
+    def transition_starting_lead_events(
+        self, new_status: str, now_unix_secs: int | None = None
+    ) -> int:
+        ts = None if new_status == "pending" else (
+            int(time.time()) if now_unix_secs is None else now_unix_secs
+        )
+
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE lead_queue SET status = ?, delivered_unix_secs = ? WHERE status = 'starting'",
+                (new_status, ts),
+            )
+            self._conn.commit()
+            return cur.rowcount
+
     def get_thread(self, item_key: str) -> dict[str, Any] | None:
         with self._lock:
             row = self._conn.execute(
@@ -193,9 +187,11 @@ class Store:
         source_url: str | None = None,
         github_pr_number: int | None = None,
         github_head_oid: str | None = None,
+        last_delivered_hash: str | None = None,
         now_unix_secs: int | None = None,
     ) -> None:
         ts = int(time.time()) if now_unix_secs is None else now_unix_secs
+
         params = {
             "item_key": item_key,
             "source": source,
@@ -205,6 +201,7 @@ class Store:
             "linear_identifier": linear_identifier,
             "status": status,
             "created_unix_secs": ts,
+
             "source_url": source_url,
             "github_pr_number": github_pr_number,
             "github_head_oid": github_head_oid,
@@ -213,6 +210,7 @@ class Store:
             "swarm_workspace": swarm_workspace,
             "swarm_role": swarm_role,
             "chat_title": chat_title,
+            "last_delivered_hash": last_delivered_hash,
         }
 
         sql = """
@@ -221,13 +219,13 @@ class Store:
                 linear_issue_id, linear_identifier, status, created_unix_secs,
                 replied_unix_secs, source_url, github_pr_number, github_head_oid,
                 draft_pr_url, swarm_start_id, swarm_session_id, swarm_workspace,
-                swarm_role, chat_title, waiting_notified
+                swarm_role, chat_title, waiting_notified, last_delivered_hash
             ) VALUES (
                 :item_key, :source, :slack_channel, :slack_thread_ts,
                 :linear_issue_id, :linear_identifier, :status, :created_unix_secs,
                 NULL, :source_url, :github_pr_number, :github_head_oid,
                 NULL, :swarm_start_id, :swarm_session_id, :swarm_workspace,
-                :swarm_role, :chat_title, 0
+                :swarm_role, :chat_title, 0, :last_delivered_hash
             )
             ON CONFLICT(item_key) DO UPDATE SET
                 status = excluded.status,
@@ -240,7 +238,8 @@ class Store:
                 swarm_role = excluded.swarm_role,
                 chat_title = COALESCE(excluded.chat_title, threads.chat_title),
                 waiting_notified = 0,
-                replied_unix_secs = NULL
+                replied_unix_secs = NULL,
+                last_delivered_hash = excluded.last_delivered_hash
         """
 
         with self._lock:
@@ -248,13 +247,21 @@ class Store:
             self._conn.commit()
 
     def reopen_for_followup(
-        self, item_key: str, *, github_head_oid: str | None = None
+        self,
+        item_key: str,
+        *,
+        github_head_oid: str | None = None,
+        last_delivered_hash: str | None = None,
+        now_unix_secs: int | None = None,
     ) -> None:
+        ts = int(time.time()) if now_unix_secs is None else now_unix_secs
+
         with self._lock:
             self._conn.execute(
                 "UPDATE threads SET status = 'open', waiting_notified = 0, replied_unix_secs = NULL, "
-                "github_head_oid = COALESCE(?, github_head_oid) WHERE item_key = ?",
-                (github_head_oid, item_key),
+                "created_unix_secs = ?, github_head_oid = COALESCE(?, github_head_oid), "
+                "last_delivered_hash = COALESCE(?, last_delivered_hash) WHERE item_key = ?",
+                (ts, github_head_oid, last_delivered_hash, item_key),
             )
             self._conn.commit()
 
@@ -299,6 +306,7 @@ class Store:
         item_key: str,
         status: str,
         draft_pr_url: str | None = None,
+        last_delivered_hash: str | None = None,
         now_unix_secs: int | None = None,
     ) -> None:
         ts = int(time.time()) if now_unix_secs is None else now_unix_secs
@@ -306,7 +314,8 @@ class Store:
         with self._lock:
             self._conn.execute(
                 "UPDATE threads SET status = ?, replied_unix_secs = ?, "
-                "draft_pr_url = COALESCE(?, draft_pr_url) WHERE item_key = ?",
-                (status, ts, draft_pr_url, item_key),
+                "draft_pr_url = COALESCE(?, draft_pr_url), "
+                "last_delivered_hash = COALESCE(?, last_delivered_hash) WHERE item_key = ?",
+                (status, ts, draft_pr_url, last_delivered_hash, item_key),
             )
             self._conn.commit()

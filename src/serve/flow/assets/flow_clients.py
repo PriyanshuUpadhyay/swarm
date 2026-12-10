@@ -19,6 +19,32 @@ from typing import Any
 SIGNATURE_TOLERANCE_SECS = 300
 HTTP_TIMEOUT_SECS = 20
 SUBPROCESS_TIMEOUT_SECS = 30
+MAX_LINEAR_PAGES = 10
+
+REPLY_PREFIX = "[Flow]"
+SKIP_MARKER = "ACTION: SKIP"
+SOURCE_GITHUB_PR = "github_pr"
+SOURCE_SLACK_MENTION = "slack_mention"
+SOURCE_LINEAR = "linear"
+
+# Wire state words emitted by Swarm's AgentState::as_sql (src/agent_state.rs).
+WORKING_AGENT_STATES = frozenset({"working"})
+BLOCKED_AGENT_STATES = frozenset({"blocked"})
+FINISHED_AGENT_STATES = frozenset({"done", "error"})
+
+# Thread status words projected to the Flow UI (verified by Rust/web contract tests).
+ITEM_STATUSES = (
+    "starting",
+    "open",
+    "waiting",
+    "replied",
+    "done",
+    "skipped",
+    "start_failed",
+    "delivery_failed",
+    "missing",
+    "ended_empty",
+)
 
 LINEAR_KEY_RE = re.compile(r"\b([A-Z][A-Z0-9]{1,9}-\d+)\b")
 GH_PR_HASH_RE = re.compile(r"(?:^|[\s(])#(\d{1,6})\b")
@@ -27,13 +53,39 @@ TEMPLATE_VAR_RE = re.compile(r"\{([a-zA-Z0-9_]+)\}")
 LOG = logging.getLogger("flow-composio-bridge")
 
 
+def chair_of(agents: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, bool, str]:
+    """Return (orchestrator_agent, alive, lowercased_state) from a session's agent list."""
+    chair = next((a for a in agents if a.get("id") == "orchestrator"), None)
+    if not chair:
+        return None, False, ""
+    return chair, bool(chair.get("alive")), str(chair.get("state") or "").lower()
+
+
+def project_cwd_of(config: dict[str, Any]) -> str:
+    cwd = str((config.get("swarm") or {}).get("project_cwd") or "").strip()
+    if not cwd:
+        raise RuntimeError("swarm.project_cwd is not configured")
+    return cwd
+
+
+def reply_hash(text: str) -> str:
+    cleaned = text.strip()
+    if not cleaned:
+        return ""
+    return hashlib.sha256(cleaned.encode("utf-8")).hexdigest()[:16]
+
+
 def read_keychain(service: str) -> str:
-    out = subprocess.check_output(
-        ["/usr/bin/security", "find-generic-password", "-s", service, "-w"],
-        text=True,
-        timeout=5,
-    )
-    return out.strip()
+    try:
+        out = subprocess.check_output(
+            ["/usr/bin/security", "find-generic-password", "-s", service, "-w"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        )
+        return out.strip()
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
+        return ""
 
 
 def verify_composio_signature(
@@ -174,7 +226,11 @@ def extract_trigger_envelope(body: dict[str, Any]) -> tuple[str, dict[str, Any],
 
 
 def _composio_data(res: Any) -> dict[str, Any]:
-    data = res.get("data") if isinstance(res, dict) else None
+    if not isinstance(res, dict):
+        raise RuntimeError(f"composio returned unexpected response type: {type(res).__name__}")
+    if res.get("successful") is False or res.get("error"):
+        raise RuntimeError(f"composio error: {res.get('error') or res}")
+    data = res.get("data")
     if isinstance(data, dict) and isinstance(data.get("data"), dict):
         return data["data"]
     return data if isinstance(data, dict) else {}
@@ -318,8 +374,8 @@ class ComposioClient:
             ch = (res.get("data") or {}).get("channel") or {}
             name = ch.get("name")
             return f"#{name}" if name else channel
-        except Exception as exc:
-            LOG.warning("slack channel name lookup failed for %s: %s", channel, exc)
+        except Exception:
+            LOG.exception("slack channel name lookup failed for %s", channel)
             return channel
 
     def fetch_slack_thread(self, channel: str, root_ts: str, limit: int = 25) -> list[dict[str, Any]]:
@@ -357,24 +413,46 @@ class ComposioClient:
 
     def fetch_linear_labeled_issues(
         self, team_id: str, label_id: str, updated_after_iso: str
-    ) -> list[dict[str, Any]]:
+    ) -> tuple[list[dict[str, Any]], bool]:
         query = (
-            "query($teamId: ID!, $labelId: ID!, $after: DateTimeOrDuration!) { "
-            "issues(first: 25, filter: { team: { id: { eq: $teamId } }, "
+            "query($teamId: ID!, $labelId: ID!, $after: DateTimeOrDuration!, $cursor: String) { "
+            "issues(first: 25, after: $cursor, filter: { team: { id: { eq: $teamId } }, "
             "labels: { id: { eq: $labelId } }, updatedAt: { gte: $after } }) { "
-            "nodes { id identifier title description url team { id } "
+            "pageInfo { hasNextPage endCursor } "
+            "nodes { id identifier title description url updatedAt team { id } "
             "state { id name type } labels { nodes { id name } } } } }"
         )
 
-        res = self.execute(
-            "LINEAR_RUN_QUERY_OR_MUTATION",
-            {
-                "query_or_mutation": query,
-                "variables": {"teamId": team_id, "labelId": label_id, "after": updated_after_iso},
-            },
-        )
-        nodes = ((_composio_data(res)).get("issues") or {}).get("nodes")
-        return nodes if isinstance(nodes, list) else []
+        collected: list[dict[str, Any]] = []
+        cursor: str | None = None
+        has_more = False
+
+        for _ in range(MAX_LINEAR_PAGES):
+            res = self.execute(
+                "LINEAR_RUN_QUERY_OR_MUTATION",
+                {
+                    "query_or_mutation": query,
+                    "variables": {
+                        "teamId": team_id,
+                        "labelId": label_id,
+                        "after": updated_after_iso,
+                        "cursor": cursor,
+                    },
+                },
+            )
+            issues_obj = (_composio_data(res)).get("issues") or {}
+            nodes = issues_obj.get("nodes")
+            if isinstance(nodes, list):
+                collected.extend(nodes)
+
+            page_info = issues_obj.get("pageInfo") or {}
+            has_more = bool(page_info.get("hasNextPage"))
+            cursor = str(page_info.get("endCursor") or "") or None
+            if not has_more or not cursor:
+                has_more = False
+                break
+
+        return collected, has_more
 
 
 class GitHubClient:

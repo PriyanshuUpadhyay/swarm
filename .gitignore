@@ -1,5 +1,4 @@
 /target
-/paperclip-flow/target/
 /.swarm-demo.*
 
 # Scratch output: plans, run folders, and the TMPDIR of scripts/kit-checks.sh.

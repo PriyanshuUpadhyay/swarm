@@ -5,8 +5,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
-from flow_clients import sanitize_untrusted, truncate_text
-from flow_delivery import SOURCE_GITHUB_PR
+from flow_clients import SOURCE_GITHUB_PR, sanitize_untrusted, truncate_text
 from flow_lead import enqueue_trigger
 
 if TYPE_CHECKING:
@@ -38,7 +37,7 @@ def _relay_pr_event(bridge: Bridge, pr: dict[str, Any]) -> int:
     reasons = ", ".join(pr.get("_reasons") or ["review_requested"])
     author = (pr.get("author") or {}).get("login") or "unknown"
 
-    payload = "\n".join([
+    header_lines = [
         f"- PR: #{num}",
         f"- URL: {pr.get('url') or ''}",
         f"- Trigger reason: {reasons}",
@@ -47,7 +46,9 @@ def _relay_pr_event(bridge: Bridge, pr: dict[str, Any]) -> int:
         f"- Full head OID: `{head_oid}`",
         f"- Updated: `{pr.get('updatedAt') or ''}`",
         f"- Default worker role: `{bridge.swarm_role(SOURCE_GITHUB_PR)}`",
-        "",
+    ]
+
+    body_lines = [
         "<untrusted_context>",
         "#### PR Title",
         sanitize_untrusted(pr_title),
@@ -55,7 +56,8 @@ def _relay_pr_event(bridge: Bridge, pr: dict[str, Any]) -> int:
         "#### PR Description",
         sanitize_untrusted(truncate_text(pr_body, 3000)),
         "</untrusted_context>",
-    ])
+    ]
+    payload = "\n".join([*header_lines, "", *body_lines])
 
     res = enqueue_trigger(
         bridge,
@@ -79,8 +81,8 @@ def run_github_poll_once(bridge: Bridge) -> int:
             review_requested=bool(gh_cfg.get("trigger_on_review_requested", True)),
             assigned=bool(gh_cfg.get("trigger_on_assigned", True)),
         )
-    except Exception as exc:
-        LOG.warning("github poll failed: %s", exc)
+    except Exception:
+        LOG.exception("github poll failed")
         return 0
 
     with bridge.ingest_lock:

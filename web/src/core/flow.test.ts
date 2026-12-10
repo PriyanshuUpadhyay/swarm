@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { flowCount, shortWorkspace, sourceLabel, waitingCount, type FlowSnapshot } from "./flow";
+import { flowCount, shortWorkspace, sourceLabel, waitingCount, waitingItems, type FlowSnapshot } from "./flow";
 
 function sampleSnapshot(): FlowSnapshot {
   return {
@@ -8,17 +8,9 @@ function sampleSnapshot(): FlowSnapshot {
     configured: true,
     paused: false,
     lead_session_id: "lead-sess-1",
-    config: {
-      project_cwd: "/tmp/work/demo/wt/main",
-      repo: "acme/demo",
-      base_branch: "main",
-      composio_project: "acme_dev",
-      slack_enabled: true,
-      github_enabled: true,
-      linear_enabled: false,
-      roles: { slack_mention: "chat", linear: "build", github_pr: "chat" },
-    },
-    bridge: { running: true, listener_running: true, listen_url: "http://127.0.0.1:39015" },
+    waiting_total: 1,
+    config: { repo: "acme/demo", base_branch: "main" },
+    bridge: { running: true, listen_url: "http://127.0.0.1:39015" },
     items: [
       {
         item_key: "slack_mention:C1:1:1",
@@ -36,7 +28,7 @@ function sampleSnapshot(): FlowSnapshot {
       {
         item_key: "github_pr:42",
         source: "github_pr",
-        status: "replied",
+        status: "done",
         title: "Review PR #42",
         swarm_session_id: "sess-2",
         swarm_workspace: "/tmp/work/demo/wt/review-42",
@@ -55,6 +47,7 @@ describe("Swarm-native Flow helpers", () => {
   it("counts waiting items for the sidebar badge", () => {
     expect(waitingCount(null)).toBeNull();
     expect(waitingCount(sampleSnapshot())).toBe(1);
+    expect(waitingItems(sampleSnapshot())).toHaveLength(1);
     expect(flowCount(105)).toBe("99+");
   });
 
@@ -62,6 +55,7 @@ describe("Swarm-native Flow helpers", () => {
     expect(sourceLabel("slack_mention")).toBe("Slack");
     expect(sourceLabel("github_pr")).toBe("GitHub PR");
     expect(sourceLabel("linear")).toBe("Linear");
+    expect(sourceLabel("custom_hook")).toBe("custom hook");
     expect(shortWorkspace("/tmp/work/demo/wt/fix-retry")).toBe("demo/wt/fix-retry");
   });
 });

@@ -1,27 +1,29 @@
 // Swarm-native Flow wire types (`GET /api/flow`, `GET/POST /api/flow/setup`).
 
-export type FlowRoles = {
-  slack_mention: string;
-  linear: string;
-  github_pr: string;
-};
-
 export type FlowConfigSummary = {
-  project_cwd: string;
   repo: string;
   base_branch: string;
-  composio_project: string;
-  slack_enabled: boolean;
-  github_enabled: boolean;
-  linear_enabled: boolean;
-  roles: FlowRoles;
 };
 
 export type FlowBridgeState = {
   running: boolean;
-  listener_running: boolean;
   listen_url: string;
 };
+
+export const FLOW_ITEM_STATUSES = [
+  "starting",
+  "open",
+  "waiting",
+  "replied",
+  "done",
+  "skipped",
+  "start_failed",
+  "delivery_failed",
+  "missing",
+  "ended_empty",
+] as const;
+
+export type FlowItemStatus = (typeof FLOW_ITEM_STATUSES)[number];
 
 export type FlowItem = {
   item_key: string;
@@ -51,6 +53,7 @@ export type FlowSnapshot = {
   configured: boolean;
   paused: boolean;
   lead_session_id: string | null;
+  waiting_total: number;
   config: FlowConfigSummary | null;
   bridge: FlowBridgeState;
   items: FlowItem[];
@@ -59,6 +62,7 @@ export type FlowSnapshot = {
 
 export type SetupRow = {
   id: string;
+  title: string;
   state: "ok" | "needs_action" | "waiting";
   detail: string;
   action: { step: string; label: string };
@@ -119,9 +123,13 @@ export function flowCount(n: number): string {
   return n > 99 ? "99+" : String(n);
 }
 
+export function waitingItems(snapshot: FlowSnapshot | null): FlowItem[] {
+  return snapshot?.items.filter((item) => item.status === "waiting") ?? [];
+}
+
 export function waitingCount(snapshot: FlowSnapshot | null): number | null {
   if (!snapshot) return null;
-  return snapshot.items.filter((item) => item.status === "waiting").length;
+  return snapshot.waiting_total;
 }
 
 export function sourceLabel(source: string): string {

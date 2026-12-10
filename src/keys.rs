@@ -3,6 +3,9 @@
 
 use std::io::Write;
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+const SECURITY_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub const KEYS_SCHEMA: &str = "swarm.keys.v1";
 
@@ -66,15 +69,18 @@ fn service(key: &Key) -> String {
     format!("swarm-{}", key.name)
 }
 
-/// Whether the Keychain holds the key. This reads the item's attributes only, never its value,
-/// so it needs no Keychain access prompt.
+/// Whether the Keychain holds `service_name`. Reads item attributes only, never its secret value.
+pub fn saved_service(service_name: &str) -> bool {
+    let mut cmd = Command::new(security());
+    cmd.args(["find-generic-password", "-s", service_name]);
+    matches!(
+        crate::process::run(&mut cmd, crate::process::Limit::quiet(SECURITY_TIMEOUT)),
+        Ok(crate::process::Outcome::Exited(out, _)) if out.status.success()
+    )
+}
+
 fn saved(key: &Key) -> bool {
-    Command::new(security())
-        .args(["find-generic-password", "-s", &service(key)])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+    saved_service(&service(key))
 }
 
 pub fn list() -> Vec<KeyStatus> {
@@ -106,17 +112,24 @@ fn check_value(value: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Adds or replaces the key. The value goes on stdin, not argv, so no process list shows it.
-pub fn save(name: &str, value: &str) -> Result<(), String> {
-    let key = find(name)?;
-    check_value(value)?;
-    let account = std::env::var("USER").unwrap_or_else(|_| "swarm".into());
-    if account
-        .bytes()
-        .any(|b| !b.is_ascii_alphanumeric() && !b"._-".contains(&b))
+fn check_ident(value: &str, what: &str) -> Result<(), String> {
+    if value.is_empty()
+        || value
+            .bytes()
+            .any(|b| !b.is_ascii_alphanumeric() && !b"._-".contains(&b))
     {
-        return Err("swarm: the USER name is not a plain account name".into());
+        return Err(format!("swarm: the {what} is not a plain identifier"));
     }
+    Ok(())
+}
+
+/// Adds or replaces a Keychain generic password item by service name.
+/// The secret travels over `security -i` stdin (never argv), with a bounded wait timeout.
+pub fn save_service(service_name: &str, account: &str, value: &str) -> Result<(), String> {
+    check_ident(service_name, "Keychain service name")?;
+    check_ident(account, "USER name")?;
+    check_value(value)?;
+
     let mut child = Command::new(security())
         .arg("-i")
         .stdin(Stdio::piped())
@@ -124,24 +137,50 @@ pub fn save(name: &str, value: &str) -> Result<(), String> {
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|err| format!("swarm: could not run security: {err}"))?;
-    let line = format!(
-        "add-generic-password -U -a \"{account}\" -s \"{}\" -w \"{value}\"\n",
-        service(key)
-    );
+    let line =
+        format!("add-generic-password -U -a \"{account}\" -s \"{service_name}\" -w \"{value}\"\n");
     let mut stdin = child.stdin.take().expect("piped stdin");
     stdin
         .write_all(line.as_bytes())
         .map_err(|err| format!("swarm: could not write to security: {err}"))?;
     drop(stdin);
+
+    let deadline = Instant::now() + SECURITY_TIMEOUT;
+
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "swarm: security timed out after {}s while saving {service_name}",
+                    SECURITY_TIMEOUT.as_secs()
+                ));
+            }
+            Err(err) => return Err(format!("swarm: security failed: {err}")),
+        }
+    }
+
     let output = child
         .wait_with_output()
         .map_err(|err| format!("swarm: security failed: {err}"))?;
     // `security -i` exits 0 when a command in it fails, so the item itself is the proof.
-    if !saved(key) {
+    if !saved_service(service_name) {
         let reason = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        return Err(format!("swarm: the Keychain did not save {name}: {reason}"));
+        return Err(format!(
+            "swarm: the Keychain did not save {service_name}: {reason}"
+        ));
     }
     Ok(())
+}
+
+/// Adds or replaces the key. The value goes on stdin, not argv, so no process list shows it.
+pub fn save(name: &str, value: &str) -> Result<(), String> {
+    let key = find(name)?;
+    let account = std::env::var("USER").unwrap_or_else(|_| "swarm".into());
+    save_service(&service(key), &account, value)
 }
 
 /// Removes the key. A key that is not saved is already removed.

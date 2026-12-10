@@ -220,12 +220,18 @@ pub(in crate::serve::flow) struct FlowConfig {
     pub(in crate::serve::flow) github: GithubSection,
 }
 
+pub(in crate::serve::flow) fn default_pause_file(dir: &Path) -> PathBuf {
+    dir.join("paused")
+}
+
 impl FlowConfig {
-    pub(super) fn default_for(env: &FlowEnv) -> Self {
+    pub(in crate::serve::flow) fn default_for(env: &FlowEnv) -> Self {
         Self {
             listen_host: default_host(),
             listen_port: default_port(),
-            pause_file: env.bridge_dir.join("paused").to_string_lossy().into_owned(),
+            pause_file: default_pause_file(&env.bridge_dir)
+                .to_string_lossy()
+                .into_owned(),
             prompts_dir: env
                 .bridge_dir
                 .join("prompts")
@@ -246,6 +252,22 @@ impl FlowConfig {
             slack: SlackSection::default(),
             linear: LinearSection::default(),
             github: GithubSection::default(),
+        }
+    }
+
+    pub(super) fn effective_composio_bin(&self, home: &Path) -> String {
+        if self.composio_bin.trim().is_empty() {
+            detect_composio_bin(home)
+        } else {
+            self.composio_bin.clone()
+        }
+    }
+
+    pub(super) fn effective_gh_bin(&self) -> String {
+        if self.gh_bin.trim().is_empty() {
+            detect_gh_bin()
+        } else {
+            self.gh_bin.clone()
         }
     }
 }
@@ -305,7 +327,10 @@ pub(super) fn detect_composio_bin(home: &Path) -> String {
         PathBuf::from("/usr/local/bin/composio"),
     ] {
         if candidate.is_file() {
-            return candidate.to_string_lossy().into_owned();
+            let text = candidate.to_string_lossy();
+            if validate_safe_path(&text, "composio path").is_ok() {
+                return text.into_owned();
+            }
         }
     }
     "composio".into()
@@ -339,15 +364,7 @@ pub(super) fn validate_project_name(name: &str) -> Result<String, StepError> {
 
 pub(super) fn validate_repo(repo: &str) -> Result<String, StepError> {
     let trimmed = repo.trim();
-    let Some((owner, name)) = trimmed.split_once('/') else {
-        return Err(StepError::BadRequest(
-            "GitHub repo must look like owner/repo.".into(),
-        ));
-    };
-
-    let part_ok = |s: &str| is_safe_ident(s, 100) && !s.contains("..");
-
-    if !part_ok(owner) || !part_ok(name) {
+    if swarm::view::github::name(trimmed).is_none() {
         return Err(StepError::BadRequest(
             "GitHub repo must look like owner/repo.".into(),
         ));

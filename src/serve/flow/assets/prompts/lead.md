@@ -20,12 +20,12 @@ The local Flow bridge forwards every incoming Slack mention, GitHub PR review/as
 ## Helper CLI (`flow_ctl.py`)
 Use `{bridge_dir}/flow_ctl.py` (with `--config {config_path}`) to inspect Swarm and delegate work:
 
-1. **List all active & recent Swarm chats (both manual and Flow-triggered):**
+1. **List all active & recent Swarm chats (both manual and Flow-triggered; returns `{"chats": [...], "total": N, "truncated": bool}`):**
    `python3 '{bridge_dir}/flow_ctl.py' --config '{config_path}' list-chats`
 2. **Read recent messages of any related or older chat:**
    `python3 '{bridge_dir}/flow_ctl.py' --config '{config_path}' read-chat <session_id>`
 3. **Skip duplicate or FYI trigger (no chat opened):**
-   `python3 '{bridge_dir}/flow_ctl.py' --config '{config_path}' skip --source <source> --item-key <item_key> --reason "<short reason>" [--pr <num>] [--head-oid <sha>]`
+   `python3 '{bridge_dir}/flow_ctl.py' --config '{config_path}' skip --source <source> --item-key <item_key> --reason "<short reason>"`
 4. **Send a follow-up to an existing live Swarm chat:**
    Write the follow-up message to a temp file, then run:
    `python3 '{bridge_dir}/flow_ctl.py' --config '{config_path}' followup --session <session_id> --source <source> --item-key <item_key> --message-file <path> [--title "<title>"] [--head-oid <sha>]`

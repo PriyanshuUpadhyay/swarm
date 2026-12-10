@@ -17,8 +17,11 @@ CREATE TABLE IF NOT EXISTS threads (
     swarm_workspace TEXT,
     swarm_role TEXT,
     chat_title TEXT,
-    waiting_notified INTEGER NOT NULL DEFAULT 0
+    waiting_notified INTEGER NOT NULL DEFAULT 0,
+    last_delivered_hash TEXT
 );
+
+CREATE INDEX IF NOT EXISTS idx_threads_created ON threads(created_unix_secs DESC);
 
 CREATE TABLE IF NOT EXISTS events (
     event_key TEXT PRIMARY KEY,
@@ -28,7 +31,7 @@ CREATE TABLE IF NOT EXISTS events (
     disposition TEXT NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS idx_events_item_key ON events(item_key);
+CREATE INDEX IF NOT EXISTS idx_events_received ON events(received_unix_secs DESC);
 
 CREATE TABLE IF NOT EXISTS lead_queue (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -41,6 +44,8 @@ CREATE TABLE IF NOT EXISTS lead_queue (
     created_unix_secs INTEGER NOT NULL,
     delivered_unix_secs INTEGER
 );
+
+CREATE INDEX IF NOT EXISTS idx_lead_queue_status_id ON lead_queue(status, id);
 
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,

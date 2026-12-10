@@ -8,31 +8,30 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from flow_clients import (
+    BLOCKED_AGENT_STATES,
+    FINISHED_AGENT_STATES,
+    REPLY_PREFIX,
+    SKIP_MARKER,
+    SOURCE_GITHUB_PR,
+    SOURCE_SLACK_MENTION,
+    WORKING_AGENT_STATES,
+    chair_of,
     extract_draft_pr_url,
     extract_section,
+    reply_hash,
     short_workspace_label,
     truncate_text,
 )
+from flow_lead import pump_lead_queue_once
 
 if TYPE_CHECKING:
     from bridge import Bridge
-
-REPLY_PREFIX = "[Flow]"
-SKIP_MARKER = "ACTION: SKIP"
-SOURCE_GITHUB_PR = "github_pr"
-SOURCE_SLACK_MENTION = "slack_mention"
-SOURCE_LINEAR = "linear"
 
 SECTION_VERDICT = "Verdict"
 SECTION_SUMMARY = "Summary"
 SECTION_DRAFT_COMMENTS = "Draft Review Comments"
 SECTION_DRAFT_REPLY = "Draft Reply"
 SECTION_VERIFICATION = "Verification"
-
-# Wire state words emitted by Swarm's AgentState::as_sql (src/agent_state.rs).
-WORKING_AGENT_STATES = frozenset({"working"})
-BLOCKED_AGENT_STATES = frozenset({"blocked"})
-FINISHED_AGENT_STATES = frozenset({"done", "error"})
 
 EMPTY_REPLY_GRACE_SECS = 120
 MISSING_SESSION_GRACE_SECS = 180
@@ -97,13 +96,15 @@ def build_delivery_message(
     return "\n".join(lines)
 
 
-def _send_dm(bridge: Bridge, text: str) -> None:
+def _send_dm(bridge: Bridge, text: str) -> bool:
     slack_cfg = bridge.config.get("slack") or {}
     if not slack_cfg.get("deliver_to_draft_dm", True):
-        return
+        return False
     draft_dm = str(slack_cfg.get("draft_dm_channel_id") or "")
-    if draft_dm:
-        bridge.composio.send_slack_message(draft_dm, text)
+    if not draft_dm:
+        return False
+    bridge.composio.send_slack_message(draft_dm, text)
+    return True
 
 
 def _child_agent_still_active(agents: list[dict[str, Any]]) -> bool:
@@ -137,9 +138,9 @@ def resolve_starting_chats_once(bridge: Bridge, now_unix_secs: float | None = No
 
         try:
             res = bridge.swarm.poll_start(start_id)
-        except Exception as exc:
+        except Exception:
             fails = bridge.record_failure(f"start:{item_key}")
-            LOG.warning("poll_start failed (%d/%d) for %s: %s", fails, MAX_START_POLL_FAILURES, start_id, exc)
+            LOG.exception("poll_start failed (%d/%d) for %s", fails, MAX_START_POLL_FAILURES, start_id)
             if fails >= MAX_START_POLL_FAILURES or age_secs > timeout_secs:
                 bridge.store.mark_thread_status(item_key, "start_failed")
                 bridge.clear_failure(f"start:{item_key}")
@@ -148,7 +149,7 @@ def resolve_starting_chats_once(bridge: Bridge, now_unix_secs: float | None = No
         bridge.clear_failure(f"start:{item_key}")
         done = res.get("done")
         if isinstance(done, dict):
-            if done.get("state") == "completed" and done.get("session"):
+            if done.get("state") == "completed" and done.get("session") and not done.get("sendError"):
                 bridge.store.attach_started_session(
                     item_key,
                     str(done["session"]),
@@ -178,9 +179,9 @@ def _handle_waiting_chair(bridge: Bridge, row: dict[str, Any], session_id: str) 
         bridge.store.mark_waiting_notified(item_key)
         bridge.clear_failure(f"wait:{item_key}")
         return 1
-    except Exception as exc:
+    except Exception:
         fails = bridge.record_failure(f"wait:{item_key}")
-        LOG.warning("waiting notice failed (%d/%d) for %s: %s", fails, MAX_DELIVERY_ATTEMPTS, session_id, exc)
+        LOG.exception("waiting notice failed (%d/%d) for %s", fails, MAX_DELIVERY_ATTEMPTS, session_id)
         if fails >= MAX_DELIVERY_ATTEMPTS:
             bridge.store.mark_waiting_notified(item_key)
             bridge.clear_failure(f"wait:{item_key}")
@@ -207,19 +208,30 @@ def _deliver_finished_chair(
             bridge.store.mark_thread_status(item_key, "ended_empty")
             return 0
 
+        digest = reply_hash(reply)
+        prior_hash = str(row.get("last_delivered_hash") or "")
+        if prior_hash and digest == prior_hash:
+            if chair_alive and age_secs < EMPTY_REPLY_GRACE_SECS:
+                return 0
+            bridge.store.mark_thread_status(item_key, "ended_empty")
+            return 0
+
         skip_re = rf"^\s*{re.escape(SKIP_MARKER)}\b"
         if row["source"] == SOURCE_SLACK_MENTION and re.search(skip_re, reply, re.IGNORECASE | re.MULTILINE):
-            bridge.store.mark_thread_status(item_key, "skipped")
+            bridge.store.mark_thread_status(item_key, "skipped", last_delivered_hash=digest)
             return 0
 
         draft_pr_url = extract_draft_pr_url(reply, bridge.repo())
-        _send_dm(bridge, build_delivery_message(row, reply, draft_pr_url))
-        bridge.store.mark_thread_status(item_key, "replied", draft_pr_url=draft_pr_url)
+        sent = _send_dm(bridge, build_delivery_message(row, reply, draft_pr_url))
+        final_status = "replied" if sent else "done"
+        bridge.store.mark_thread_status(
+            item_key, final_status, draft_pr_url=draft_pr_url, last_delivered_hash=digest
+        )
         bridge.clear_failure(f"deliver:{item_key}")
         return 1
-    except Exception as exc:
+    except Exception:
         fails = bridge.record_failure(f"deliver:{item_key}")
-        LOG.warning("completion delivery failed (%d/%d) for %s: %s", fails, MAX_DELIVERY_ATTEMPTS, session_id, exc)
+        LOG.exception("completion delivery failed (%d/%d) for %s", fails, MAX_DELIVERY_ATTEMPTS, session_id)
         if fails >= MAX_DELIVERY_ATTEMPTS:
             bridge.store.mark_thread_status(item_key, "delivery_failed")
             bridge.clear_failure(f"deliver:{item_key}")
@@ -227,8 +239,6 @@ def _deliver_finished_chair(
 
 
 def poll_completions_once(bridge: Bridge, now_unix_secs: float | None = None) -> int:
-    from flow_lead import pump_lead_queue_once
-
     bridge.reload_config_if_changed()
     pump_lead_queue_once(bridge, now_unix_secs=now_unix_secs)
     resolve_starting_chats_once(bridge, now_unix_secs=now_unix_secs)
@@ -239,8 +249,8 @@ def poll_completions_once(bridge: Bridge, now_unix_secs: float | None = None) ->
 
     try:
         snapshot = bridge.swarm.get_snapshot()
-    except Exception as exc:
-        LOG.warning("swarm snapshot failed: %s", exc)
+    except Exception:
+        LOG.exception("swarm snapshot failed")
         return 0
 
     agents_by_session = snapshot.get("agents") or {}
@@ -251,7 +261,7 @@ def poll_completions_once(bridge: Bridge, now_unix_secs: float | None = None) ->
         session_id = row["swarm_session_id"]
         age_secs = max(0.0, now - float(row.get("created_unix_secs") or 0))
         agents = agents_by_session.get(session_id) or []
-        chair = next((a for a in agents if a.get("id") == "orchestrator"), None)
+        chair, chair_alive, chair_state = chair_of(agents)
 
         if chair is None:
             if age_secs > MISSING_SESSION_GRACE_SECS:
@@ -261,8 +271,6 @@ def poll_completions_once(bridge: Bridge, now_unix_secs: float | None = None) ->
         if _child_agent_still_active(agents):
             continue
 
-        chair_state = str(chair.get("state") or "").lower()
-        chair_alive = bool(chair.get("alive"))
         if chair_state in BLOCKED_AGENT_STATES and chair_alive:
             delivered += _handle_waiting_chair(bridge, row, session_id)
             continue

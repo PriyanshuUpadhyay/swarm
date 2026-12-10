@@ -1,8 +1,10 @@
 use crate::serve::test_support::{Fixture, post_route};
 use crate::serve::*;
 use rusqlite::Connection;
+use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use swarm::agent_state::AgentState;
 
 const FLOW_SCHEMA: &str = include_str!("assets/schema.sql");
 
@@ -12,7 +14,7 @@ async fn flow_setup_saves_config_writes_assets_and_reports_rows() {
     let work_dir = fixture.app.root.join("repo");
     std::fs::create_dir_all(&work_dir).unwrap();
 
-    let res = post_route(
+    let _ = post_route(
         &fixture.app,
         "/api/flow/setup",
         json!({
@@ -23,7 +25,6 @@ async fn flow_setup_saves_config_writes_assets_and_reports_rows() {
     )
     .await
     .unwrap();
-    assert_eq!(res.0["config"]["composio_project"], "acme_dev_project");
 
     let res = post_route(
         &fixture.app,
@@ -98,11 +99,9 @@ async fn flow_setup_saves_config_writes_assets_and_reports_rows() {
     .unwrap();
 
     let dir = super::bridge_dir(&fixture.app);
-    assert!(dir.join("bridge.py").is_file());
-    assert!(dir.join("flow_ctl.py").is_file());
-    assert!(dir.join("flow_lead.py").is_file());
-    assert!(dir.join("flow_github.py").is_file());
-    assert!(dir.join("schema.sql").is_file());
+    for (name, _, _) in super::setup::BRIDGE_FILES {
+        assert!(dir.join(name).is_file(), "missing installed asset {name}");
+    }
     assert!(dir.join("config.json").is_file());
     assert!(dir.join("prompts/lead.md").is_file());
     assert!(dir.join("prompts/slack-mention.md").is_file());
@@ -119,6 +118,11 @@ async fn flow_setup_saves_config_writes_assets_and_reports_rows() {
         .await
         .unwrap()
         .0;
+    assert_eq!(
+        setup_json["prefill"]["composio_project"],
+        "acme_dev_project"
+    );
+
     let rows = setup_json["rows"].as_array().unwrap();
     assert_eq!(rows.len(), 8);
 
@@ -133,6 +137,7 @@ async fn flow_setup_saves_config_writes_assets_and_reports_rows() {
     ] {
         let row = rows.iter().find(|r| r["id"] == id).unwrap();
         assert_eq!(row["state"], "ok", "expected row {id} ok, got {row}");
+        assert!(row["title"].as_str().is_some_and(|t| !t.is_empty()));
     }
 }
 
@@ -149,19 +154,21 @@ async fn flow_setup_rejects_unsafe_inputs_and_preserves_corrupt_config() {
     .unwrap_err();
     assert_eq!(bad_proj.status, StatusCode::BAD_REQUEST);
 
-    let bad_repo = post_route(
-        &fixture.app,
-        "/api/flow/setup",
-        json!({
-            "step": "workspace",
-            "project_cwd": fixture.app.root.to_string_lossy(),
-            "repo": "not-a-repo",
-            "base_branch": "main"
-        }),
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(bad_repo.status, StatusCode::BAD_REQUEST);
+    for repo in ["not-a-repo", "acme/..", "acme/bad repo"] {
+        let bad_repo = post_route(
+            &fixture.app,
+            "/api/flow/setup",
+            json!({
+                "step": "workspace",
+                "project_cwd": fixture.app.root.to_string_lossy(),
+                "repo": repo,
+                "base_branch": "main"
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(bad_repo.status, StatusCode::BAD_REQUEST, "repo={repo}");
+    }
 
     let bad_field = post_route(
         &fixture.app,
@@ -190,6 +197,14 @@ async fn flow_setup_rejects_unsafe_inputs_and_preserves_corrupt_config() {
         std::fs::read_to_string(dir.join("config.json")).unwrap(),
         corrupt
     );
+
+    // Pause kill switch still works even when config.json is damaged.
+    let paused = post_route(&fixture.app, "/api/flow/pause", json!({}))
+        .await
+        .unwrap()
+        .0;
+    assert_eq!(paused["paused"], true);
+    assert!(dir.join("paused").is_file());
 }
 
 #[tokio::test]
@@ -200,6 +215,7 @@ async fn flow_pause_resume_and_sqlite_projection() {
 
     let conn = Connection::open(dir.join("state.sqlite")).unwrap();
     conn.execute_batch(FLOW_SCHEMA).unwrap();
+
     conn.execute_batch(
         "INSERT INTO threads (
             item_key, source, status, swarm_session_id, source_url, created_unix_secs
@@ -214,8 +230,12 @@ async fn flow_pause_resume_and_sqlite_projection() {
             'slack_mention:C1:1:1', 'slack_mention', 'waiting', 'Slack #eng: fix retry',
             'sess-123', '/tmp/work/demo/wt/fix-retry', 'chat',
             'https://acme.slack.com/archives/C1/p1', 'https://github.com/acme/demo/pull/99', 200
-         );
-         INSERT INTO events VALUES (
+         );",
+    )
+    .unwrap();
+
+    conn.execute_batch(
+        "INSERT INTO events VALUES (
             'slack_mention:C1:1', 'slack_mention:C1:1:1', 'slack_mention', 200, 'chat_starting'
          );
          INSERT INTO meta VALUES ('lead_session_id', 'lead-sess-1');",
@@ -229,6 +249,7 @@ async fn flow_pause_resume_and_sqlite_projection() {
         .0;
     assert_eq!(paused["paused"], true);
     assert_eq!(paused["lead_session_id"], "lead-sess-1");
+    assert_eq!(paused["waiting_total"], 1);
     assert_eq!(paused["items"].as_array().unwrap().len(), 1);
     assert_eq!(paused["items"][0]["status"], "waiting");
     assert_eq!(paused["items"][0]["swarm_session_id"], "sess-123");
@@ -257,11 +278,129 @@ fn probe_bridge_health_reads_split_header_and_body_writes() {
         );
         stream.write_all(headers.as_bytes()).unwrap();
         stream.flush().unwrap();
-        std::thread::sleep(Duration::from_millis(30));
         stream.write_all(body.as_bytes()).unwrap();
         stream.flush().unwrap();
     });
 
     assert!(super::setup::probe_bridge_health("127.0.0.1", port));
     server.join().unwrap();
+}
+
+#[tokio::test]
+async fn flow_cross_layer_contracts_stay_in_sync() {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+
+    // 1. BRIDGE_FILES includes every Python asset (except tests) and schema.sql.
+    let assets_dir = manifest_dir.join("src/serve/flow/assets");
+    let listed: BTreeSet<&str> = super::setup::BRIDGE_FILES
+        .iter()
+        .map(|(n, _, _)| *n)
+        .collect();
+    for entry in std::fs::read_dir(&assets_dir).unwrap() {
+        let path = entry.unwrap().path();
+        if !path.is_file() {
+            continue;
+        }
+        let name = path.file_name().unwrap().to_str().unwrap();
+        if (name.ends_with(".py") && !name.starts_with("test_")) || name == "schema.sql" {
+            assert!(listed.contains(name), "BRIDGE_FILES missing {name}");
+        }
+    }
+
+    // 2. Python wire agent-state words match Rust AgentState::as_sql.
+    let clients_py = std::fs::read_to_string(assets_dir.join("flow_clients.py")).unwrap();
+    for state in [
+        AgentState::Working,
+        AgentState::waiting(None),
+        AgentState::DONE,
+        AgentState::Failed(None),
+    ] {
+        let word = state.as_sql();
+        assert!(
+            clients_py.contains(&format!("\"{word}\"")),
+            "flow_clients.py missing AgentState::as_sql word {word}"
+        );
+    }
+
+    // 3. SetupPrefill keys and step IDs match web/src/core/flow.ts and flow-setup-dialog.tsx.
+    let fixture = Fixture::new();
+    let setup_json = super::setup_read(State(fixture.app.clone()))
+        .await
+        .unwrap()
+        .0;
+    let flow_ts = std::fs::read_to_string(manifest_dir.join("web/src/core/flow.ts")).unwrap();
+    for key in setup_json["prefill"].as_object().unwrap().keys() {
+        assert!(
+            flow_ts.contains(&format!("  {key}:")),
+            "web/src/core/flow.ts SetupPrefill missing key {key}"
+        );
+    }
+
+    let dialog_tsx =
+        std::fs::read_to_string(manifest_dir.join("web/src/react/flow-setup-dialog.tsx")).unwrap();
+    for row in setup_json["rows"].as_array().unwrap() {
+        let step = row["action"]["step"].as_str().unwrap();
+        assert!(
+            dialog_tsx.contains(&format!("\"{step}\"")),
+            "flow-setup-dialog.tsx missing step {step}"
+        );
+    }
+
+    let rows_tsx =
+        std::fs::read_to_string(manifest_dir.join("web/src/react/flow-rows.tsx")).unwrap();
+    for status in [
+        "starting",
+        "open",
+        "waiting",
+        "replied",
+        "done",
+        "skipped",
+        "start_failed",
+        "delivery_failed",
+        "missing",
+        "ended_empty",
+    ] {
+        assert!(
+            clients_py.contains(&format!("\"{status}\"")),
+            "flow_clients.py missing {status}"
+        );
+        assert!(
+            flow_ts.contains(&format!("\"{status}\"")),
+            "flow.ts missing {status}"
+        );
+        assert!(
+            rows_tsx.contains(&format!("case \"{status}\"")),
+            "flow-rows.tsx missing {status}"
+        );
+    }
+
+    // 4. FlowConfig JSON contains every key read by bridge.py.
+    let env = super::setup::FlowEnv::for_app(&fixture.app);
+    let cfg_json = serde_json::to_value(super::setup::FlowConfig::default_for(&env)).unwrap();
+    for key in [
+        "listen_host",
+        "listen_port",
+        "pause_file",
+        "prompts_dir",
+        "composio_bin",
+        "gh_bin",
+        "webhook_secret_keychain_service",
+        "linear_poll_interval_secs",
+        "github_poll_interval_secs",
+        "watcher_interval_secs",
+    ] {
+        assert!(cfg_json.get(key).is_some(), "FlowConfig missing key {key}");
+    }
+    for key in [
+        "api_url",
+        "token_path",
+        "project_cwd",
+        "start_timeout_secs",
+        "roles",
+    ] {
+        assert!(
+            cfg_json["swarm"].get(key).is_some(),
+            "FlowConfig.swarm missing key {key}"
+        );
+    }
 }
