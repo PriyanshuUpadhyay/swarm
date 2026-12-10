@@ -81,6 +81,34 @@ fn canonical_common(dir: &Path) -> Option<PathBuf> {
     std::fs::canonicalize(common).ok()
 }
 
+fn bare_common(bare: &Path) -> Option<PathBuf> {
+    let git_dir = bare.to_str()?;
+    let common = git(
+        bare,
+        &[
+            "--git-dir",
+            git_dir,
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-common-dir",
+        ],
+    )?;
+    std::fs::canonicalize(common).ok()
+}
+
+fn ancestor_bare_common(dir: &Path) -> Option<PathBuf> {
+    for ancestor in dir.ancestors() {
+        let bare = ancestor.join(".bare");
+        if bare.is_dir()
+            && let Some(common) = bare_common(&bare)
+        {
+            return Some(common);
+        }
+    }
+
+    None
+}
+
 /// The git common folder of the checkout that `path`, or its nearest existing parent, is in, or
 /// None outside git. Falls back to an ancestor `.bare` repo when git discovery fails, so a hub
 /// root or a worktree with a broken `.git` pointer still resolves to the hub's `.bare`.
@@ -90,20 +118,23 @@ pub fn common_dir(path: &Path) -> Option<PathBuf> {
         dir = dir.parent()?.to_path_buf();
     }
 
-    if let Some(common) = canonical_common(&dir) {
-        return Some(common);
+    canonical_common(&dir).or_else(|| ancestor_bare_common(&dir))
+}
+
+/// Checks that `path` is a live worktree belonging to `expected_common` with `branch` checked out.
+pub(super) fn worktree_on_branch(
+    path: &Path,
+    expected_common: &Path,
+    branch: &str,
+) -> Result<Hub, &'static str> {
+    let found = hub(path)
+        .filter(|found| found.common == expected_common)
+        .ok_or("the task folder is not in the hub its record names")?;
+    if git(path, &["symbolic-ref", "-q", "--short", "HEAD"]).as_deref() != Some(branch) {
+        return Err("the task folder is not on its recorded branch");
     }
 
-    for ancestor in dir.ancestors() {
-        let bare = ancestor.join(".bare");
-        if bare.is_dir()
-            && let Some(common) = canonical_common(&bare)
-        {
-            return Some(common);
-        }
-    }
-
-    None
+    Ok(found)
 }
 
 /// The hub that holds `path`, or None for a plain clone or a path outside git.
@@ -346,7 +377,8 @@ pub use hook::install_hook;
 #[path = "task/landing.rs"]
 mod landing;
 pub use landing::{
-    request_drop, request_landing, request_pull_request, serve_landings, server_busy, take_result,
+    drop_paths, request_drop, request_landing, request_pull_request, serve_landings, server_busy,
+    take_result,
 };
 #[path = "task/origin.rs"]
 mod origin;
@@ -357,6 +389,9 @@ mod review_gate;
 mod sweep;
 pub use sweep::{SweepEntry, SweepReport, sweep};
 
+#[cfg(test)]
+#[path = "task/drop_tests.rs"]
+mod drop_tests;
 #[cfg(test)]
 #[path = "task/review_gate_tests.rs"]
 mod review_gate_tests;

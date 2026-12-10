@@ -144,18 +144,22 @@ impl Inspection<'_> {
             Ok(activity) => activity.check(&path)?,
             Err(error) => return Err(format!("agent activity is unknown: {error}")),
         }
+
         match old_enough(&path, self.min_age) {
             Some(true) => {}
             Some(false) => return Err("the worktree is too new".into()),
             None => return Err("the worktree's age is unknown".into()),
         }
+
         let Some(default) = self.default else {
             return Err("no origin; merge proof is unknown".into());
         };
+
         let common = super::canonical_common(&path);
         if common.as_ref() != Some(&self.hub.common) {
             return Err("the folder no longer belongs to this hub".into());
         }
+
         let branch = git(&path, &["symbolic-ref", "--quiet", "--short", "HEAD"]);
         if branch != tree.branch
             || branch.as_ref().is_some_and(|branch| {
@@ -164,6 +168,7 @@ impl Inspection<'_> {
         {
             return Err("the checked-out branch changed or is unknown".into());
         }
+
         let status = git(
             &path,
             &["status", "--porcelain", "-z", "--untracked-files=all"],
@@ -172,6 +177,7 @@ impl Inspection<'_> {
         if !status.is_empty() {
             return Err("the worktree has uncommitted or untracked files".into());
         }
+
         let head =
             git(&path, &["rev-parse", "--verify", "HEAD^{commit}"]).ok_or("HEAD is unknown")?;
         if git(&path, &["merge-base", "--is-ancestor", &head, default]).is_some() {
@@ -180,8 +186,10 @@ impl Inspection<'_> {
                 self.hub.default
             ));
         }
+
         let branch = branch
             .ok_or("HEAD is not merged into the fetched default; no branch for a PR check")?;
+
         let mut command = Command::new("gh");
         command
             .current_dir(&path)
@@ -196,6 +204,7 @@ impl Inspection<'_> {
                 "headRefOid",
             ])
             .env("GH_PROMPT_DISABLED", "1");
+
         let json = network(command, self.deadline)
             .map_err(|e| format!("HEAD is not in the fetched default; PR proof is unknown: {e}"))?;
         let prs: Vec<serde_json::Value> =
@@ -220,10 +229,7 @@ pub fn sweep(
     min_age: Duration,
 ) -> Result<SweepReport, String> {
     let hub = hub(cwd)
-        .or_else(|| {
-            cwd.ancestors()
-                .find_map(|parent| hub(&parent.join(".bare")))
-        })
+        .or_else(|| super::ancestor_bare_common(cwd).and_then(|bare| hub(&bare)))
         .ok_or("this folder is not in a worktree hub")?;
     let cwd = resolve(Path::new("/"), cwd);
     let deadline = Instant::now() + Duration::from_secs(120);

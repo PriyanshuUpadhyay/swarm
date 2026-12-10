@@ -46,6 +46,35 @@ fn result_path(request: &Path) -> PathBuf {
     request.with_extension(RESULT_EXT)
 }
 
+/// Queue file paths `(request, taking, result)` for one task in `<swarm home>/drops/`.
+pub fn drop_paths(root: &Path, repo: &str, branch: &str) -> (PathBuf, PathBuf, PathBuf) {
+    let (request, taking) = queue_paths(root, DROPS_DIR, &key(repo, branch));
+    let result = result_path(&request);
+    (request, taking, result)
+}
+
+fn read_requester_session(path: &Path) -> Option<Option<String>> {
+    let value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    let session = value["requester_session"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned);
+    Some(session)
+}
+
+/// True when `caller_session` matches the `requester_session` stored on an in-flight `.taking`
+/// request or finished `.result.json` answer.
+fn matches_retry_owner(taking: &Path, result: &Path, caller_session: Option<&str>) -> bool {
+    let caller = caller_session.filter(|id| !id.is_empty());
+    let recorded = read_requester_session(taking).or_else(|| read_requester_session(result));
+    match recorded {
+        Some(Some(expected)) => caller == Some(expected.as_str()),
+        Some(None) => caller.is_none(),
+        None => false,
+    }
+}
+
 fn not_own_task(branch: &str) -> String {
     format!("an agent shell can only drop its own task; ask the owner to drop {branch}")
 }
@@ -150,6 +179,7 @@ fn request(
         &["rev-list", "--count", &format!("{}..HEAD", task.default)],
     )
     .ok_or("git rev-list failed")?;
+
     if ahead == "0" {
         // The record stays after a landing, so a land run again after its wait ran out finds the
         // landed branch and the answer; the answer is returned, not deleted.
@@ -200,32 +230,37 @@ pub fn request_drop(
                 && let Some(hub) = hub(cwd)
             {
                 let branch = branch_name(name);
-                let (request, taking) = queue_paths(
-                    root,
-                    DROPS_DIR,
-                    &key(&hub.common.to_string_lossy(), &branch),
-                );
+                let (request, taking, result) =
+                    drop_paths(root, &hub.common.to_string_lossy(), &branch);
 
-                if taking.exists() || result_path(&request).exists() {
+                if taking.exists() || result.exists() {
+                    if !matches_retry_owner(&taking, &result, session) {
+                        return Err(not_own_task(&branch));
+                    }
                     return Ok((request, branch));
                 }
             }
+
             return Err(error);
         }
     };
 
-    if !owns_task(&task, session, cwd) {
-        return Err(not_own_task(&task.branch));
+    let (request, taking, result) = drop_paths(root, &task.repo, &task.branch);
+    let owned = owns_task(&task, session, cwd);
+    if taking.exists() {
+        if !owned && !matches_retry_owner(&taking, &result, session) {
+            return Err(not_own_task(&task.branch));
+        }
+        return Ok((request, task.branch));
     }
 
-    let (request, taking) = queue_paths(root, DROPS_DIR, &key(&task.repo, &task.branch));
-    if taking.exists() {
-        return Ok((request, task.branch));
+    if !owned {
+        return Err(not_own_task(&task.branch));
     }
 
     validate_drop(&hub, &task, DropCaller::Server)?;
 
-    let _ = std::fs::remove_file(result_path(&request));
+    let _ = std::fs::remove_file(&result);
     let payload = DropRequest {
         task: task.clone(),
         requester_session: session.map(str::to_owned),
@@ -334,10 +369,7 @@ pub fn serve_landings(root: &Path, wt: &Path) {
         return;
     }
 
-    serve_queue(&drops, |taking| match drop_request(root, wt, taking) {
-        Ok(task) => serde_json::json!({"ok": true, "dropped": task.branch, "path": task.path}),
-        Err(error) => serde_json::json!({"ok": false, "error": error}),
-    });
+    serve_queue(&drops, |taking| serve_drop(root, wt, taking));
 
     serve_queue(&landings, |taking| match land(root, wt, taking) {
         Ok((output, next)) => serde_json::json!({"ok": true, "output": output, "next": next}),
@@ -347,10 +379,30 @@ pub fn serve_landings(root: &Path, wt: &Path) {
     std::mem::drop(lock);
 }
 
-fn drop_request(root: &Path, wt: &Path, request: &Path) -> Result<Task, String> {
-    let text = std::fs::read_to_string(request).map_err(|error| error.to_string())?;
-    let asked: DropRequest = serde_json::from_str(&text).map_err(|error| error.to_string())?;
+fn serve_drop(root: &Path, wt: &Path, request: &Path) -> serde_json::Value {
+    let text = match std::fs::read_to_string(request) {
+        Ok(text) => text,
+        Err(error) => return serde_json::json!({"ok": false, "error": error.to_string()}),
+    };
+    let asked: DropRequest = match serde_json::from_str(&text) {
+        Ok(asked) => asked,
+        Err(error) => return serde_json::json!({"ok": false, "error": error.to_string()}),
+    };
 
+    let requester_session = asked.requester_session.clone();
+    let outcome = execute_drop_request(root, wt, asked);
+    let mut answer = match outcome {
+        Ok(task) => serde_json::json!({"ok": true, "dropped": task.branch, "path": task.path}),
+        Err(error) => serde_json::json!({"ok": false, "error": error}),
+    };
+    if let Some(session) = requester_session {
+        answer["requester_session"] = serde_json::json!(session);
+    }
+
+    answer
+}
+
+fn execute_drop_request(root: &Path, wt: &Path, asked: DropRequest) -> Result<Task, String> {
     let task = read_record(root, &asked.task.repo, &asked.task.branch)
         .ok_or("no task record matches this request")?;
     if task != asked.task {
@@ -394,12 +446,7 @@ fn land(root: &Path, wt: &Path, request: &Path) -> Result<(String, String), Stri
     // The record is a file an agent can write, so the hub, the target branch, and the task's
     // branch come from git, not from it.
     let path = Path::new(&task.path);
-    let hub = hub(path)
-        .filter(|hub| hub.common.to_string_lossy() == task.repo)
-        .ok_or("the task folder is not in the hub its record names")?;
-    if git(path, &["symbolic-ref", "-q", "--short", "HEAD"]).as_deref() != Some(&task.branch) {
-        return Err(format!("the task folder is not on {}", task.branch));
-    }
+    let hub = worktree_on_branch(path, Path::new(&task.repo), &task.branch)?;
 
     let skip_review = check_server_review(
         path,

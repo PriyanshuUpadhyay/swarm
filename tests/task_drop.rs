@@ -57,14 +57,23 @@ fn an_agent_shell_routes_task_drop_through_the_server_queue() {
 
     // Pre-populate an in-flight `.taking` marker and completed `.result.json` so the CLI takes
     // the server result deterministically with zero timers or external `wt` calls.
-    let drops = root.join("drops");
-    std::fs::create_dir_all(&drops).unwrap();
-    let req_key = swarm::task::key(&task.repo, &task.branch);
-    let result_file = drops.join(format!("{req_key}.result.json"));
-    std::fs::write(drops.join(format!("{req_key}.taking")), "{}\n").unwrap();
+    let (_, taking_file, result_file) = swarm::task::drop_paths(&root, &task.repo, &task.branch);
+    std::fs::create_dir_all(taking_file.parent().unwrap()).unwrap();
+    std::fs::write(
+        &taking_file,
+        serde_json::json!({"requester_session": "sess-1"}).to_string(),
+    )
+    .unwrap();
+
     std::fs::write(
         &result_file,
-        serde_json::json!({"ok": true, "dropped": branch, "path": task.path}).to_string(),
+        serde_json::json!({
+            "ok": true,
+            "dropped": branch,
+            "path": task.path,
+            "requester_session": "sess-1"
+        })
+        .to_string(),
     )
     .unwrap();
 

@@ -22,9 +22,10 @@ A squash merge or a rebase merge puts the work in the default branch under new c
 deletes the branch.
 It still refuses a worktree with uncommitted changes when the worktree's git metadata is intact.
 When an earlier interrupted removal deleted `<common>/worktrees/<name>` and left a recorded folder
-with a broken `.git` pointer, git has no index or `HEAD` to diff against: plain and server drops
-refuse with a `--force` hint, while owner `--force` checks open owner asks (ADR 0183) and removes
-the leftover folder, branch, and record without an uncommitted-files check.
+with a broken `.git` pointer, git has no index or `HEAD` to diff against (and `name_chat` keeps the
+initial worktree folder name when renaming a branch): plain and server drops refuse with a `--force`
+hint, while owner `--force` checks open owner asks (ADR 0183) and removes the recorded non-symlink
+folder, branch, and record without an uncommitted-files check.
 In an agent's shell the command refuses `--force` and tells the agent to ask the owner to run it,
 and routes a plain `swarm task drop` through `<swarm home>/drops/` for the unsandboxed swarm server
 to execute, restricted to the agent's own task (`SWARM_SESSION_ID` or working directory inside the
@@ -40,5 +41,7 @@ The refusal of a plain `drop` names the forced command, so the agent can suggest
 
 ## Confirmation
 
-`a_forced_drop_removes_a_task_with_commits_main_lacks` in `src/task/tests.rs` and
-`tests/task_drop.rs` own the two behaviours.
+`drop_refuses_a_task_with_commits_main_lacks` in `src/task/tests.rs`,
+`request_drop_queues_and_server_enforces_ownership_and_non_forced_rules` and
+`owner_force_drop_removes_broken_worktree_pointer_and_non_force_refuses` in
+`src/task/drop_tests.rs`, plus `tests/task_drop.rs`, own these behaviours.

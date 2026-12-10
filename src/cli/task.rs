@@ -15,6 +15,13 @@ enum TaskOp {
     Drop,
 }
 
+#[derive(Clone, Copy)]
+enum WaitState {
+    Busy,
+    Unclaimed,
+    InProgress,
+}
+
 impl TaskOp {
     fn failed_label(self) -> &'static str {
         match self {
@@ -23,26 +30,30 @@ impl TaskOp {
         }
     }
 
-    fn waiting_message(self, request_exists: bool, server_busy: bool) -> &'static str {
-        match (self, request_exists, server_busy) {
-            (_, true, true) => {
+    fn waiting_message(self, state: WaitState) -> &'static str {
+        match (self, state) {
+            (_, WaitState::Busy) => {
                 "the swarm server is busy with another task; wait a moment, then run"
             }
-            (Self::Land, true, false) => {
+            (Self::Land, WaitState::Unclaimed) => {
                 "no swarm server took the request; open the Swarm app, then run"
             }
-            (Self::Drop, true, false) => {
+            (Self::Drop, WaitState::Unclaimed) => {
                 "no swarm server took the request; open or restart the Swarm app, then run"
             }
-            (Self::Land, false, _) => "swarm is still landing it; to keep waiting, run",
-            (Self::Drop, false, _) => "swarm is still dropping it; to keep waiting, run",
+            (Self::Land, WaitState::InProgress) => {
+                "swarm is still landing it; to keep waiting, run"
+            }
+            (Self::Drop, WaitState::InProgress) => {
+                "swarm is still dropping it; to keep waiting, run"
+            }
         }
     }
 
-    fn retry_suffix(self) -> &'static str {
-        match self {
-            Self::Land => "again",
-            Self::Drop => "from another folder of the hub",
+    fn retry_suffix(self, state: WaitState) -> &'static str {
+        match (self, state) {
+            (Self::Drop, WaitState::InProgress) => "from another folder of the hub",
+            _ => "again",
         }
     }
 }
@@ -100,12 +111,15 @@ pub(crate) fn task(command: TaskCommand) -> CliResult {
                     )
                 })
                 .unwrap_or_default();
+
             // With the name, the command works again after the worktree is gone.
             let retry = format!(
                 "swarm task land {branch}{}{skip_flag}",
                 if !merge { "" } else { " --merge" }
             );
+
             let answer = wait_for_result(&root, &request, TaskOp::Land, &retry, TASK_WAIT)?;
+
             let text = format!(
                 "{}\n\nNext: {}\n",
                 answer["output"].as_str().unwrap_or_default(),
@@ -113,6 +127,7 @@ pub(crate) fn task(command: TaskCommand) -> CliResult {
             );
             (json, answer, text)
         }
+
         TaskCommand::Drop { name, force, json } => {
             let name = name.as_deref();
             if force && swarm::task::agent_shell() {
@@ -129,6 +144,7 @@ pub(crate) fn task(command: TaskCommand) -> CliResult {
                 let session = env::var("SWARM_SESSION_ID").ok();
                 let (request, branch) =
                     swarm::task::request_drop(&root, &cwd, name, session.as_deref())?;
+
                 let answer = wait_for_result(
                     &root,
                     &request,
@@ -137,14 +153,8 @@ pub(crate) fn task(command: TaskCommand) -> CliResult {
                     TASK_WAIT,
                 )?;
 
-                let dropped = answer["dropped"]
-                    .as_str()
-                    .ok_or("swarm: drop answer is missing `dropped`")?
-                    .to_owned();
-                let path = answer["path"]
-                    .as_str()
-                    .ok_or("swarm: drop answer is missing `path`")?
-                    .to_owned();
+                let dropped = answer["dropped"].as_str().unwrap_or(&branch).to_owned();
+                let path = answer["path"].as_str().unwrap_or_default().to_owned();
                 (dropped, path)
             } else {
                 let task = swarm::task::drop(&root, &swarm::task::wt_program(), &cwd, name, force)?;
@@ -204,10 +214,15 @@ fn wait_for_result(
         }
 
         if Instant::now() >= deadline {
-            let queued = request.exists();
-            let busy = queued && swarm::task::server_busy(root);
-            let why = op.waiting_message(queued, busy);
-            let suffix = op.retry_suffix();
+            let state = if !request.exists() {
+                WaitState::InProgress
+            } else if swarm::task::server_busy(root) {
+                WaitState::Busy
+            } else {
+                WaitState::Unclaimed
+            };
+            let why = op.waiting_message(state);
+            let suffix = op.retry_suffix(state);
             return Err(format!("swarm: {why} `{retry}` {suffix}").into());
         }
 
