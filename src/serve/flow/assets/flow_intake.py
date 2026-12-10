@@ -1,4 +1,4 @@
-"""Slack, Linear, and GitHub intake handlers for the Swarm-native Flow bridge."""
+"""Slack and Linear thin intake relays for the persistent Swarm Flow Lead."""
 
 from __future__ import annotations
 
@@ -8,25 +8,22 @@ from typing import TYPE_CHECKING, Any
 from flow_clients import (
     extract_references,
     message_mentions_owner,
-    render_template,
     sanitize_untrusted,
     slack_permalink,
     truncate_text,
 )
 from flow_delivery import (
     REPLY_PREFIX,
-    SOURCE_GITHUB_PR,
     SOURCE_LINEAR,
     SOURCE_SLACK_MENTION,
-    prompt_section_vars,
 )
+from flow_lead import enqueue_trigger
 from flow_store import iso_utc
 
 if TYPE_CHECKING:
     from bridge import Bridge
 
 IGNORED_LINEAR_STATE_TYPES = frozenset({"completed", "canceled", "cancelled"})
-ACTIVE_THREAD_STATUSES = frozenset({"starting", "open", "waiting"})
 MAX_INTAKE_ATTEMPTS = 3
 
 LOG = logging.getLogger("flow-composio-bridge")
@@ -179,47 +176,28 @@ def handle_slack_mention(bridge: Bridge, data: dict[str, Any]) -> dict[str, Any]
     item_key = f"{SOURCE_SLACK_MENTION}:{channel}:{thread_ts}:{ts}"
     headline = f"Slack {ch_name}: {text.splitlines()[0].strip()[:90]}"
 
-    prompt_vars = {
-        **prompt_section_vars(),
-        "repo": bridge.repo() or bridge.repo_name(),
-        "repo_name": bridge.repo_name(),
-        "base_branch": bridge.base_branch(),
-        "owner_label": bridge.owner_label(),
-        "channel_name": ch_name,
-        "channel_id": channel,
-        "thread_ts": thread_ts,
-        "permalink": permalink,
-        "author_user_id": user,
-        "mention_text": sanitize_untrusted(text),
-        "collected_context": (
-            f"## Collected Context\n{sanitize_untrusted(enriched)}" if enriched else ""
-        ),
-    }
+    payload = "\n".join([
+        f"- Channel: {ch_name} (`{channel}`, thread `{thread_ts}`)",
+        f"- Author user ID: `{user}`",
+        f"- Link: {permalink}",
+        f"- Default worker role: `{bridge.swarm_role(SOURCE_SLACK_MENTION)}`",
+        "",
+        "<untrusted_context>",
+        "#### Mention Message",
+        sanitize_untrusted(text),
+        "",
+        sanitize_untrusted(enriched) if enriched else "",
+        "</untrusted_context>",
+    ])
 
-    prompt = render_template(bridge.load_prompt_template("slack-mention.md"), prompt_vars)
-
-    role = bridge.swarm_role(SOURCE_SLACK_MENTION)
-    try:
-        start_id = bridge.swarm.begin_chat(cwd=bridge.project_cwd(), role=role, prompt=prompt)
-    except Exception as exc:
-        LOG.warning("failed starting swarm chat for %s: %s", item_key, exc)
-        bridge.store.record_event(event_key, SOURCE_SLACK_MENTION, "start_error")
-        return {"status": "error", "reason": str(exc)}
-
-    bridge.store.save_thread(
-        item_key=item_key,
+    return enqueue_trigger(
+        bridge,
+        event_key=event_key,
         source=SOURCE_SLACK_MENTION,
-        swarm_start_id=start_id,
-        swarm_role=role,
-        chat_title=headline,
-        status="starting",
-        slack_channel=channel,
-        slack_thread_ts=thread_ts,
-        source_url=permalink,
+        item_key=item_key,
+        title=headline,
+        payload=payload,
     )
-    bridge.store.record_event(event_key, SOURCE_SLACK_MENTION, "chat_starting", item_key=item_key)
-    LOG.info("starting swarm chat %s for %s", start_id, item_key)
-    return {"status": "chat_starting", "start": start_id}
 
 
 def _extract_linear_label_ids(issue: dict[str, Any]) -> set[str]:
@@ -253,11 +231,11 @@ def handle_linear_issue(
     if cfg.get("label_id") not in _extract_linear_label_ids(issue):
         return {"status": "filtered", "reason": "trigger label absent"}
 
+    updated = str(issue.get("updatedAt") or delivery_id or "poll")
     item_key = f"{SOURCE_LINEAR}:{issue_id}"
-    event_key = f"{SOURCE_LINEAR}:{issue_id}:{delivery_id or 'poll'}"
-    if bridge.store.get_thread(item_key) is not None:
-        bridge.store.record_event(event_key, SOURCE_LINEAR, "duplicate_issue", item_key=item_key)
-        return {"status": "duplicate", "item_key": item_key}
+    event_key = f"{SOURCE_LINEAR}:{issue_id}:{updated}"
+    if bridge.store.has_event(event_key):
+        return {"status": "duplicate", "event_key": event_key}
     if bridge.is_paused():
         bridge.store.record_event(event_key, SOURCE_LINEAR, "ignored_paused")
         return {"status": "ignored_paused", "event_key": event_key}
@@ -268,36 +246,29 @@ def handle_linear_issue(
     lin_url = str(data.get("url") or issue.get("url") or "")
     headline = f"[{lin_key}] {lin_title[:90]}"
 
-    prompt_vars = {
-        **prompt_section_vars(),
-        "repo": bridge.repo() or bridge.repo_name(),
-        "repo_name": bridge.repo_name(),
-        "base_branch": bridge.base_branch(),
-        "owner_label": bridge.owner_label(),
-        "linear_key": lin_key,
-        "linear_title": sanitize_untrusted(lin_title),
-        "linear_url": lin_url or "n/a",
-        "linear_description": sanitize_untrusted(lin_desc),
-    }
-    prompt = render_template(bridge.load_prompt_template("linear-task.md"), prompt_vars)
+    payload = "\n".join([
+        f"- Linear Key: `{lin_key}`",
+        f"- Link: {lin_url or 'n/a'}",
+        f"- Updated: `{updated}`",
+        f"- Default worker role: `{bridge.swarm_role(SOURCE_LINEAR)}`",
+        "",
+        "<untrusted_context>",
+        "#### Title",
+        sanitize_untrusted(lin_title),
+        "",
+        "#### Description",
+        sanitize_untrusted(truncate_text(lin_desc, 3000)),
+        "</untrusted_context>",
+    ])
 
-    role = bridge.swarm_role(SOURCE_LINEAR)
-    start_id = bridge.swarm.begin_chat(cwd=bridge.project_cwd(), role=role, prompt=prompt)
-
-    bridge.store.save_thread(
-        item_key=item_key,
+    return enqueue_trigger(
+        bridge,
+        event_key=event_key,
         source=SOURCE_LINEAR,
-        swarm_start_id=start_id,
-        swarm_role=role,
-        chat_title=headline,
-        status="starting",
-        linear_issue_id=issue_id,
-        linear_identifier=lin_key,
-        source_url=lin_url or None,
+        item_key=item_key,
+        title=headline,
+        payload=payload,
     )
-    bridge.store.record_event(event_key, SOURCE_LINEAR, "chat_starting", item_key=item_key)
-    LOG.info("starting swarm chat %s for %s", start_id, lin_key)
-    return {"status": "chat_starting", "start": start_id}
 
 
 def run_linear_poll_once(bridge: Bridge) -> int:
@@ -328,7 +299,7 @@ def run_linear_poll_once(bridge: Bridge) -> int:
         try:
             res = bridge.process_trigger("LINEAR_ISSUE_UPDATED_TRIGGER", issue, delivery_id="poll")
             bridge.clear_failure(fail_key)
-            if res.get("status") in {"chat_starting", "chat_started"}:
+            if res.get("status") in {"sent_to_lead", "queued_for_lead"}:
                 count += 1
         except Exception as exc:
             fails = bridge.record_failure(fail_key)
@@ -341,111 +312,3 @@ def run_linear_poll_once(bridge: Bridge) -> int:
     if all_settled:
         bridge.store.set_meta("linear_last_poll_iso", now_iso)
     return count
-
-
-def _seed_existing_prs(bridge: Bridge, prs: list[dict[str, Any]]) -> None:
-    for pr in prs:
-        num = int(pr["number"])
-        bridge.store.save_thread(
-            item_key=f"{SOURCE_GITHUB_PR}:{num}",
-            source=SOURCE_GITHUB_PR,
-            swarm_session_id="seeded",
-            status="seeded",
-            source_url=str(pr.get("url") or ""),
-            github_pr_number=num,
-            github_head_oid=str(pr.get("headRefOid") or ""),
-        )
-    bridge.store.set_meta("github_seeded", "1")
-    LOG.info("github poller seeded %d existing open PRs", len(prs))
-
-
-def _start_pr_review(bridge: Bridge, pr: dict[str, Any], template: str, role: str) -> bool:
-    num = int(pr["number"])
-    head_oid = str(pr.get("headRefOid") or "")
-    item_key = f"{SOURCE_GITHUB_PR}:{num}"
-    existing = bridge.store.get_thread(item_key)
-    if existing and (
-        existing.get("github_head_oid") == head_oid
-        or existing.get("status") in ACTIVE_THREAD_STATUSES
-    ):
-        return False
-
-    fail_key = f"gh:{num}:{head_oid[:12]}"
-    if bridge.failure_count(fail_key) >= MAX_INTAKE_ATTEMPTS:
-        return False
-
-    pr_title = str(pr.get("title") or f"PR #{num}").strip()
-    headline = f"Review PR #{num}: {pr_title[:90]}"
-    prompt_vars = {
-        **prompt_section_vars(),
-        "repo": bridge.repo(),
-        "owner_label": bridge.owner_label(),
-        "pr_number": str(num),
-        "pr_title": sanitize_untrusted(pr_title),
-        "pr_url": str(pr.get("url") or ""),
-        "reasons": ", ".join(pr.get("_reasons") or ["review_requested"]),
-        "pr_author": (pr.get("author") or {}).get("login") or "unknown",
-        "base_ref": str(pr.get("baseRefName") or bridge.base_branch()),
-        "head_ref": str(pr.get("headRefName") or ""),
-        "head_oid_short": head_oid[:8],
-        "pr_body": sanitize_untrusted(truncate_text(str(pr.get("body") or "(empty PR body)").strip(), 3000)),
-    }
-
-    prompt = render_template(template, prompt_vars)
-
-    try:
-        start_id = bridge.swarm.begin_chat(cwd=bridge.project_cwd(), role=role, prompt=prompt)
-    except Exception as exc:
-        fails = bridge.record_failure(fail_key)
-        LOG.warning("failed starting swarm chat (%d/%d) for PR #%d: %s", fails, MAX_INTAKE_ATTEMPTS, num, exc)
-        if fails >= MAX_INTAKE_ATTEMPTS:
-            bridge.store.record_event(f"{SOURCE_GITHUB_PR}:{num}:{head_oid[:12]}", SOURCE_GITHUB_PR, "intake_failed")
-        return False
-
-    bridge.clear_failure(fail_key)
-    bridge.store.save_thread(
-        item_key=item_key,
-        source=SOURCE_GITHUB_PR,
-        swarm_start_id=start_id,
-        swarm_role=role,
-        chat_title=headline,
-        status="starting",
-        source_url=str(pr.get("url") or ""),
-        github_pr_number=num,
-        github_head_oid=head_oid,
-    )
-
-    bridge.store.record_event(
-        f"{SOURCE_GITHUB_PR}:{num}:{head_oid[:12]}",
-        SOURCE_GITHUB_PR,
-        "review_chat_starting",
-        item_key=item_key,
-    )
-    return True
-
-
-def run_github_poll_once(bridge: Bridge) -> int:
-    bridge.reload_config_if_changed()
-    gh_cfg = bridge.config.get("github") or {}
-    if not gh_cfg.get("enabled") or not bridge.repo():
-        return 0
-
-    try:
-        prs = bridge.github.list_my_prs(
-            review_requested=bool(gh_cfg.get("trigger_on_review_requested", True)),
-            assigned=bool(gh_cfg.get("trigger_on_assigned", True)),
-        )
-    except Exception as exc:
-        LOG.warning("github poll failed: %s", exc)
-        return 0
-
-    with bridge.ingest_lock:
-        if bridge.store.get_meta("github_seeded") != "1":
-            _seed_existing_prs(bridge, prs)
-            return 0
-        if bridge.is_paused():
-            return 0
-
-        template = bridge.load_prompt_template("pr-review.md")
-        role = bridge.swarm_role(SOURCE_GITHUB_PR)
-        return sum(1 for pr in prs if _start_pr_review(bridge, pr, template, role))

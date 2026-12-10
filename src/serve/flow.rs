@@ -24,7 +24,7 @@ fn read_snapshot(app: &App) -> Result<Value, String> {
     let cfg = setup::load_config(&dir)?;
     let paused = pause_path(&dir, cfg.as_ref()).exists();
 
-    let (items, events) = read_sqlite(&dir.join("state.sqlite"))?;
+    let db = read_sqlite(&dir.join("state.sqlite"))?;
     let listen_port = cfg.as_ref().map_or(setup::DEFAULT_PORT, |c| c.listen_port);
     let listen_host = cfg
         .as_ref()
@@ -63,29 +63,50 @@ fn read_snapshot(app: &App) -> Result<Value, String> {
         "now_unix_secs": now,
         "configured": cfg.is_some(),
         "paused": paused,
+        "lead_session_id": db.lead_session_id,
         "config": config_summary,
         "bridge": {
             "running": bridge_running,
             "listener_running": listener_running,
             "listen_url": listen_url,
         },
-        "items": items,
-        "events": events,
+        "items": db.items,
+        "events": db.events,
     }))
 }
 
-fn read_sqlite(db_path: &Path) -> Result<(Vec<Value>, Vec<Value>), String> {
+#[derive(Default)]
+struct FlowDbState {
+    items: Vec<Value>,
+    events: Vec<Value>,
+    lead_session_id: Option<String>,
+}
+
+fn read_sqlite(db_path: &Path) -> Result<FlowDbState, String> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = match Connection::open_with_flags(db_path, flags) {
         Ok(conn) => conn,
-        Err(_) if !db_path.exists() => return Ok((Vec::new(), Vec::new())),
+        Err(_) if !db_path.exists() => return Ok(FlowDbState::default()),
         Err(err) => return Err(format!("Could not open Flow database: {err}")),
     };
 
     let _ = conn.busy_timeout(Duration::from_millis(500));
     let items = read_threads(&conn).map_err(|e| format!("Could not read Flow threads: {e}"))?;
     let events = read_events(&conn).map_err(|e| format!("Could not read Flow events: {e}"))?;
-    Ok((items, events))
+    let lead_session_id = read_meta(&conn, "lead_session_id");
+    Ok(FlowDbState {
+        items,
+        events,
+        lead_session_id,
+    })
+}
+
+fn read_meta(conn: &Connection, key: &str) -> Option<String> {
+    conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
+        row.get::<_, String>(0)
+    })
+    .ok()
+    .filter(|val| !val.trim().is_empty())
 }
 
 fn read_threads(conn: &Connection) -> rusqlite::Result<Vec<Value>> {

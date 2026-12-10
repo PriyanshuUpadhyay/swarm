@@ -23,10 +23,10 @@ from flow_clients import (
     verify_composio_signature,
 )
 from flow_delivery import poll_completions_once as _poll_completions_once
+from flow_github import run_github_poll_once as _run_github_poll_once
 from flow_intake import (
     handle_linear_issue as _handle_linear_issue,
     handle_slack_mention as _handle_slack_mention,
-    run_github_poll_once as _run_github_poll_once,
     run_linear_poll_once as _run_linear_poll_once,
 )
 from flow_store import Store
@@ -58,7 +58,7 @@ class Bridge:
         self.github = github
         self.webhook_secret = webhook_secret
         self.ingest_lock = threading.Lock()
-        self._config_path = config_path
+        self.config_path = config_path
         self._config_mtime_ns = self._read_mtime_ns(config_path)
         self._failures: dict[str, int] = {}
 
@@ -73,14 +73,14 @@ class Bridge:
 
     def reload_config_if_changed(self) -> None:
         """Pick up saved Setup changes without requiring a manual LaunchAgent restart."""
-        if self._config_path is None:
+        if self.config_path is None:
             return
-        mtime = self._read_mtime_ns(self._config_path)
+        mtime = self._read_mtime_ns(self.config_path)
         if mtime is None or mtime == self._config_mtime_ns:
             return
 
         try:
-            updated = json.loads(self._config_path.read_text(encoding="utf-8"))
+            updated = json.loads(self.config_path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             LOG.warning("config reload failed, keeping previous config: %s", exc)
             return
@@ -94,7 +94,7 @@ class Bridge:
             self.github.gh_bin = str(updated["gh_bin"])
         if updated.get("composio_bin"):
             self.composio.composio_bin = str(updated["composio_bin"])
-        LOG.info("reloaded Flow config from %s", self._config_path)
+        LOG.info("reloaded Flow config from %s", self.config_path)
 
     def record_failure(self, key: str) -> int:
         self._failures[key] = self._failures.get(key, 0) + 1

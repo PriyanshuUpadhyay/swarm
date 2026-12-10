@@ -99,8 +99,12 @@ async fn flow_setup_saves_config_writes_assets_and_reports_rows() {
 
     let dir = super::bridge_dir(&fixture.app);
     assert!(dir.join("bridge.py").is_file());
+    assert!(dir.join("flow_ctl.py").is_file());
+    assert!(dir.join("flow_lead.py").is_file());
+    assert!(dir.join("flow_github.py").is_file());
     assert!(dir.join("schema.sql").is_file());
     assert!(dir.join("config.json").is_file());
+    assert!(dir.join("prompts/lead.md").is_file());
     assert!(dir.join("prompts/slack-mention.md").is_file());
     assert!(dir.join("prompts/linear-task.md").is_file());
     assert!(dir.join("prompts/pr-review.md").is_file());
@@ -213,7 +217,8 @@ async fn flow_pause_resume_and_sqlite_projection() {
          );
          INSERT INTO events VALUES (
             'slack_mention:C1:1', 'slack_mention:C1:1:1', 'slack_mention', 200, 'chat_starting'
-         );",
+         );
+         INSERT INTO meta VALUES ('lead_session_id', 'lead-sess-1');",
     )
     .unwrap();
     drop(conn);
@@ -223,6 +228,7 @@ async fn flow_pause_resume_and_sqlite_projection() {
         .unwrap()
         .0;
     assert_eq!(paused["paused"], true);
+    assert_eq!(paused["lead_session_id"], "lead-sess-1");
     assert_eq!(paused["items"].as_array().unwrap().len(), 1);
     assert_eq!(paused["items"][0]["status"], "waiting");
     assert_eq!(paused["items"][0]["swarm_session_id"], "sess-123");

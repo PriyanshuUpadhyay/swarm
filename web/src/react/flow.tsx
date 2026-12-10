@@ -15,6 +15,7 @@ export function Flow({ app }: { app: App }) {
   const events = snapshot?.events ?? [];
   const config = snapshot?.config ?? null;
   const bridge = snapshot?.bridge ?? null;
+  const leadSessionId = snapshot?.lead_session_id ?? null;
 
   const setupPanel = snapshot && <FlowSetup key="setup" feed={app.flow} notSetUp={!snapshot.configured}
     listenUrl={snapshot.bridge.listen_url} busy={setupBusy || busy} setBusy={setSetupBusy} />;
@@ -30,6 +31,10 @@ export function Flow({ app }: { app: App }) {
           </span>}
         </div>
         {snapshot && <div className="flex flex-wrap items-center gap-2">
+          {leadSessionId && <Button type="button" size="sm" variant="outline"
+            onClick={() => openChat(leadSessionId)}>
+            Open Lead chat
+          </Button>}
           <Button type="button" size="sm" variant="outline" disabled={busy || setupBusy}
             className={snapshot.paused ? undefined : "text-failed hover:text-failed"}
             onClick={() => void togglePaused(!snapshot.paused)}>

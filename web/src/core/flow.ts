@@ -50,6 +50,7 @@ export type FlowSnapshot = {
   now_unix_secs: number;
   configured: boolean;
   paused: boolean;
+  lead_session_id: string | null;
   config: FlowConfigSummary | null;
   bridge: FlowBridgeState;
   items: FlowItem[];

@@ -31,7 +31,7 @@ function SetupIntro() {
   return <div className="border-t border-border bg-selected/40 px-3 py-2.5 text-xs text-muted-foreground">
     <p className="font-medium text-foreground">How Swarm Flow works (and why it uses Composio)</p>
     <p className="mt-1">
-      Flow uses <strong>Composio</strong> so your Mac can receive Slack channel mentions in real time and poll Linear without creating a Slack app, running a public server, or setting up Cloudflare tunnels. GitHub PR reviews run directly through your local <code>gh</code> CLI. Every trigger opens a real Swarm chat on a fresh worktree with <strong>Chair → Coder → Checker → Reviewer</strong>, and sends drafts only to your private Slack self-DM.
+      Flow uses <strong>Composio</strong> so your Mac can receive Slack channel mentions in real time and poll Linear without creating a Slack app, running a public server, or setting up Cloudflare tunnels. GitHub PR reviews run directly through your local <code>gh</code> CLI. Every trigger goes to one persistent <strong>Flow Lead</strong> chat in Swarm that inspects your active and recent chats, avoids duplicate work, follows up on existing chats when things change, or spawns fresh worktree chats (<strong>Chair → Coder → Checker → Reviewer</strong>) and sends drafts only to your private Slack self-DM.
     </p>
   </div>;
 }

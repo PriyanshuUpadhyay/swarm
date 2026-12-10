@@ -7,6 +7,7 @@ function sampleSnapshot(): FlowSnapshot {
     now_unix_secs: 1_700_000_200,
     configured: true,
     paused: false,
+    lead_session_id: "lead-sess-1",
     config: {
       project_cwd: "/tmp/work/demo/wt/main",
       repo: "acme/demo",

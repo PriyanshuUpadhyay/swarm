@@ -79,6 +79,11 @@ class Store:
             )
             self._conn.commit()
 
+    def delete_meta(self, key: str) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM meta WHERE key = ?", (key,))
+            self._conn.commit()
+
     def ensure_initial_watermarks(self, now_unix_secs: float | None = None) -> None:
         if self.get_meta("linear_last_poll_iso") is None:
             self.set_meta("linear_last_poll_iso", iso_utc(now_unix_secs))
@@ -109,12 +114,66 @@ class Store:
             self._conn.commit()
             return cur.rowcount == 1
 
+    def enqueue_lead_event(
+        self,
+        *,
+        event_key: str,
+        source: str,
+        item_key: str,
+        title: str,
+        payload: str,
+        now_unix_secs: int | None = None,
+    ) -> bool:
+        ts = int(time.time()) if now_unix_secs is None else now_unix_secs
+
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT OR IGNORE INTO lead_queue("
+                "event_key, source, item_key, title, payload, status, created_unix_secs"
+                ") VALUES(?, ?, ?, ?, ?, 'pending', ?)",
+                (event_key, source, item_key, title, payload, ts),
+            )
+            self._conn.commit()
+            return cur.rowcount == 1
+
+    def list_pending_lead_events(self, limit: int = 5) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM lead_queue WHERE status = 'pending' ORDER BY id ASC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def mark_lead_events_status(
+        self, ids: list[int], status: str, now_unix_secs: int | None = None
+    ) -> None:
+        if not ids:
+            return
+        ts = int(time.time()) if now_unix_secs is None else now_unix_secs
+        marks = ",".join("?" for _ in ids)
+
+        with self._lock:
+            self._conn.execute(
+                f"UPDATE lead_queue SET status = ?, delivered_unix_secs = ? WHERE id IN ({marks})",
+                [status, ts, *ids],
+            )
+            self._conn.commit()
+
     def get_thread(self, item_key: str) -> dict[str, Any] | None:
         with self._lock:
             row = self._conn.execute(
                 "SELECT * FROM threads WHERE item_key = ?", (item_key,)
             ).fetchone()
             return dict(row) if row else None
+
+    def list_recent_threads(self, limit: int = 100) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM threads WHERE status != 'seeded' "
+                "ORDER BY created_unix_secs DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            return [dict(r) for r in rows]
 
     def save_thread(
         self,
@@ -186,6 +245,17 @@ class Store:
 
         with self._lock:
             self._conn.execute(sql, params)
+            self._conn.commit()
+
+    def reopen_for_followup(
+        self, item_key: str, *, github_head_oid: str | None = None
+    ) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE threads SET status = 'open', waiting_notified = 0, replied_unix_secs = NULL, "
+                "github_head_oid = COALESCE(?, github_head_oid) WHERE item_key = ?",
+                (github_head_oid, item_key),
+            )
             self._conn.commit()
 
     def list_starting_threads(self) -> list[dict[str, Any]]:

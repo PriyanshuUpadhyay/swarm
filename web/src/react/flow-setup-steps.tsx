@@ -155,7 +155,7 @@ export function PromptsDialog({ prefill, busy, submit, onClose }: StepProps) {
   }
 
   return <DialogShell title="7. Multi-agent prompts"
-    description="Each triggered Swarm chat follows an editable Markdown prompt: Chair triages and plans, spawns Coder (code.complex) and Checker (checker) panes, runs independent Reviewer seats (review.check + review.deep) up to 3 rounds, and opens a Draft PR only after checks and review pass."
+    description="Your persistent Flow Lead (lead.md) triages every trigger and delegates to worker chats following editable Markdown prompts: Chair plans, spawns Coder (code.complex) and Checker (checker) panes, runs independent Reviewer seats (review.check + review.deep) up to 3 rounds, and opens a Draft PR only after checks and review pass."
     busy={busy} onClose={onClose} failure={failure} footer={confirmReset ? <>
       <Button type="button" variant="outline" disabled={busy} onClick={() => setConfirmReset(false)}>Keep my edits</Button>
       <Button type="button" variant="outline" disabled={busy} className="text-failed hover:text-failed"
@@ -166,10 +166,10 @@ export function PromptsDialog({ prefill, busy, submit, onClose }: StepProps) {
       <Button type="button" disabled={busy} onClick={() => void write(false)}>{busy ? "Writing…" : "Write missing defaults"}</Button>
     </>}>
     <div className="grid gap-2">
-      <p className="text-xs text-muted-foreground">Prompt folder (slack-mention.md, linear-task.md, pr-review.md):</p>
+      <p className="text-xs text-muted-foreground">Prompt folder (lead.md, slack-mention.md, linear-task.md, pr-review.md):</p>
       <CopyLine text={prefill.prompts_dir} what="prompts folder path" />
       {confirmReset && <p role="alert" className="text-xs text-failed">
-        Overwriting replaces your local edits in slack-mention.md, linear-task.md, and pr-review.md with Swarm defaults.
+        Overwriting replaces your local edits in lead.md, slack-mention.md, linear-task.md, and pr-review.md with Swarm defaults.
       </p>}
     </div>
   </DialogShell>;

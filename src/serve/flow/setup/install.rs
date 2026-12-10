@@ -20,7 +20,8 @@ const LEGACY_LABELS: [&str; 3] = [
     "io.github.priyanshuupadhyay.swarm.flow-proxy",
 ];
 
-pub(super) const PROMPT_FILES: [(&str, &str); 3] = [
+pub(super) const PROMPT_FILES: [(&str, &str); 4] = [
+    ("lead.md", include_str!("../assets/prompts/lead.md")),
     (
         "slack-mention.md",
         include_str!("../assets/prompts/slack-mention.md"),
@@ -35,8 +36,9 @@ pub(super) const PROMPT_FILES: [(&str, &str); 3] = [
     ),
 ];
 
-const BRIDGE_FILES: [(&str, &str, u32); 6] = [
+const BRIDGE_FILES: [(&str, &str, u32); 9] = [
     ("bridge.py", include_str!("../assets/bridge.py"), 0o700),
+    ("flow_ctl.py", include_str!("../assets/flow_ctl.py"), 0o700),
     ("schema.sql", include_str!("../assets/schema.sql"), 0o600),
     (
         "flow_store.py",
@@ -46,6 +48,16 @@ const BRIDGE_FILES: [(&str, &str, u32); 6] = [
     (
         "flow_clients.py",
         include_str!("../assets/flow_clients.py"),
+        0o600,
+    ),
+    (
+        "flow_lead.py",
+        include_str!("../assets/flow_lead.py"),
+        0o600,
+    ),
+    (
+        "flow_github.py",
+        include_str!("../assets/flow_github.py"),
         0o600,
     ),
     (

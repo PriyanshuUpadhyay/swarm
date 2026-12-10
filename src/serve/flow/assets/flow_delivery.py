@@ -42,18 +42,6 @@ MAX_DELIVERY_ATTEMPTS = 5
 LOG = logging.getLogger("flow-composio-bridge")
 
 
-def prompt_section_vars() -> dict[str, str]:
-    """Template variables shared between prompt files and completion parsing."""
-    return {
-        "skip_marker": SKIP_MARKER,
-        "section_verdict": SECTION_VERDICT,
-        "section_summary": SECTION_SUMMARY,
-        "section_draft_comments": SECTION_DRAFT_COMMENTS,
-        "section_draft_reply": SECTION_DRAFT_REPLY,
-        "section_verification": SECTION_VERIFICATION,
-    }
-
-
 def _message_header(row: dict[str, Any], heading: str) -> list[str]:
     wt = short_workspace_label(row.get("swarm_workspace"))
     sid = str(row.get("swarm_session_id") or "")[:8]
@@ -239,7 +227,10 @@ def _deliver_finished_chair(
 
 
 def poll_completions_once(bridge: Bridge, now_unix_secs: float | None = None) -> int:
+    from flow_lead import pump_lead_queue_once
+
     bridge.reload_config_if_changed()
+    pump_lead_queue_once(bridge, now_unix_secs=now_unix_secs)
     resolve_starting_chats_once(bridge, now_unix_secs=now_unix_secs)
 
     active = bridge.store.list_active_threads()

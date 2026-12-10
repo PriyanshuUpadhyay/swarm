@@ -249,6 +249,17 @@ class SwarmClient:
         res = self._req("GET", "/api/snapshot")
         return res if isinstance(res, dict) else {}
 
+    def get_tree(self) -> dict[str, Any]:
+        res = self._req("GET", "/api/tree")
+        return res if isinstance(res, dict) else {}
+
+    def send_message(self, session_id: str, text: str, agent: str = "orchestrator") -> None:
+        self._req("POST", "/api/chat/send", {"session": session_id, "agent": agent, "text": text})
+
+    def resume_chat(self, session_id: str) -> dict[str, Any]:
+        res = self._req("POST", "/api/chat/resume", {"session": session_id})
+        return res if isinstance(res, dict) else {}
+
     def get_rows(self, session_id: str, agent: str = "orchestrator", tail: int = 50) -> list[dict[str, Any]]:
         qs = urllib.parse.urlencode({"session": session_id, "agent": agent, "tail": tail})
         res = self._req("GET", f"/api/rows?{qs}")

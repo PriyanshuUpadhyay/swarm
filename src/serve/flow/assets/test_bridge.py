@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for the embedded Composio + GitHub -> Swarm bridge."""
+"""Unit tests for the embedded Composio + GitHub -> persistent Flow Lead bridge."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import unittest
 from typing import Any
 
 import bridge
+import flow_ctl
 
 
 def sign_headers(secret: str, wid: str, ts: int, body: bytes) -> dict[str, str]:
@@ -30,8 +31,12 @@ def sign_headers(secret: str, wid: str, ts: int, body: bytes) -> dict[str, str]:
 class FakeSwarm:
     def __init__(self) -> None:
         self.started: list[dict[str, Any]] = []
+        self.sent_messages: list[dict[str, Any]] = []
+        self.resumed: list[str] = []
         self.starts_state: dict[str, dict[str, Any]] = {}
-        self.snapshot: dict[str, Any] = {"agents": {}}
+        self.snapshot: dict[str, Any] = {"agents": {}, "sessions": []}
+        self.tree: dict[str, Any] = {"chats": []}
+        self.rows: dict[str, list[dict[str, Any]]] = {}
         self.replies: dict[str, str] = {}
 
     def begin_chat(
@@ -43,14 +48,17 @@ class FakeSwarm:
         place: dict[str, Any] | None = None,
     ) -> str:
         start_id = f"start-{len(self.started) + 1}"
+        sid = f"sess-{len(self.started) + 1}"
         self.started.append({"start_id": start_id, "cwd": cwd, "role": role, "prompt": prompt, "place": place})
         self.starts_state[start_id] = {
             "done": {
                 "state": "completed",
-                "session": f"sess-{len(self.started)}",
+                "session": sid,
                 "workspace": f"/tmp/work/demo/wt/task-{len(self.started)}",
             }
         }
+        self.snapshot.setdefault("sessions", []).append({"id": sid, "workspace": cwd})
+        self.snapshot.setdefault("agents", {})[sid] = [{"id": "orchestrator", "alive": True, "state": "done"}]
         return start_id
 
     def poll_start(self, start_id: str) -> dict[str, Any]:
@@ -58,6 +66,20 @@ class FakeSwarm:
 
     def get_snapshot(self) -> dict[str, Any]:
         return self.snapshot
+
+    def get_tree(self) -> dict[str, Any]:
+        return self.tree
+
+    def get_rows(self, session_id: str, agent: str = "orchestrator", tail: int = 50) -> list[dict[str, Any]]:
+        return self.rows.get(session_id, [])
+
+    def send_message(self, session_id: str, text: str, agent: str = "orchestrator") -> None:
+        self.sent_messages.append({"session": session_id, "agent": agent, "text": text})
+
+    def resume_chat(self, session_id: str) -> dict[str, Any]:
+        self.resumed.append(session_id)
+        self.snapshot["agents"][session_id] = [{"id": "orchestrator", "alive": True, "state": "done"}]
+        return {"session": session_id}
 
     def last_assistant_text(self, session_id: str) -> str:
         return self.replies.get(session_id, "")
@@ -67,7 +89,6 @@ class FakeComposio:
     def __init__(self) -> None:
         self.sent_slack: list[dict[str, Any]] = []
         self.linear_issues: list[dict[str, Any]] = []
-        self.last_linear_after: str | None = None
 
     def send_slack_message(
         self, channel: str, markdown_text: str, thread_ts: str | None = None
@@ -98,7 +119,6 @@ class FakeComposio:
     def fetch_linear_labeled_issues(
         self, team_id: str, label_id: str, updated_after_iso: str
     ) -> list[dict[str, Any]]:
-        self.last_linear_after = updated_after_iso
         return [
             iss
             for iss in self.linear_issues
@@ -186,7 +206,7 @@ class BridgeSwarmTests(unittest.TestCase):
         self.store.close()
         self.tmp.cleanup()
 
-    def test_webhook_signature_and_slack_mention_flow(self) -> None:
+    def test_webhook_routes_to_single_persistent_lead_and_queues_while_busy(self) -> None:
         payload = {
             "type": "composio.trigger.message",
             "metadata": {"trigger_slug": "SLACK_CHANNEL_MESSAGE_RECEIVED"},
@@ -210,89 +230,41 @@ class BridgeSwarmTests(unittest.TestCase):
         headers = sign_headers(self.secret, "w1", 1700000100, raw)
         code, res = self.b.handle_webhook_request(headers, raw, now_unix_secs=1700000100)
         self.assertEqual(code, 200)
-        self.assertEqual(res["status"], "chat_starting")
+        self.assertEqual(res["status"], "sent_to_lead")
         self.assertEqual(len(self.swarm.started), 1)
-        prompt = self.swarm.started[0]["prompt"]
-        self.assertIn("acme/demo", prompt)
-        self.assertIn("ENG-99", prompt)
-        self.assertIn("PR #2443", prompt)
-        self.assertIn("&lt;/untrusted_context&gt;", prompt)
+        self.assertEqual(self.swarm.started[0]["place"], {"kind": "here"})
+        self.assertIn("Flow Lead", self.swarm.started[0]["prompt"])
+        self.assertIn("&lt;/untrusted_context&gt;", self.swarm.started[0]["prompt"])
 
         code2, res2 = self.b.handle_webhook_request(headers, raw, now_unix_secs=1700000100)
         self.assertEqual(code2, 200)
         self.assertEqual(res2["status"], "duplicate")
 
-        self.swarm.snapshot = {
-            "agents": {
-                "sess-1": [
-                    {"id": "orchestrator", "alive": True, "state": "done"},
-                    {"id": "coder", "alive": True, "state": "working"},
-                ]
-            }
-        }
-        self.assertEqual(self.b.poll_completions_once(now_unix_secs=1700000200), 0)
-        self.assertEqual(len(self.composio.sent_slack), 0)
+        self.b.poll_completions_once(now_unix_secs=1700000120)
+        self.assertEqual(self.store.get_meta("lead_session_id"), "sess-1")
 
-        self.swarm.snapshot = {
-            "agents": {"sess-1": [{"id": "orchestrator", "alive": True, "state": "blocked"}]}
-        }
-        self.swarm.replies["sess-1"] = "Should retries use exponential backoff?"
-        self.assertEqual(self.b.poll_completions_once(now_unix_secs=1700000250), 1)
-        self.assertEqual(len(self.composio.sent_slack), 1)
-        self.assertIn("Needs your input", self.composio.sent_slack[0]["text"])
-        self.assertEqual(self.b.poll_completions_once(now_unix_secs=1700000270), 0)
-
-        self.swarm.snapshot = {
-            "agents": {"sess-1": [{"id": "orchestrator", "alive": True, "state": "done"}]}
-        }
-        self.swarm.replies["sess-1"] = (
-            "ACTION: CODE_AND_DRAFT_PR\n\n"
-            "## Summary\nFixed retry bug.\n\n"
-            "## Draft PR\nhttps://github.com/acme/demo/pull/2555\n\n"
-            "## Draft Reply\nOpened a draft PR for the retry fix.\n\n"
-            "## Verification\npnpm test passed; review_check APPROVE."
-        )
-
-        self.assertEqual(self.b.poll_completions_once(now_unix_secs=1700000400), 1)
-        self.assertEqual(len(self.composio.sent_slack), 2)
-        final_msg = self.composio.sent_slack[1]["text"]
-        self.assertEqual(self.composio.sent_slack[1]["channel"], "D_SELF")
-        self.assertIn("https://github.com/acme/demo/pull/2555", final_msg)
-        self.assertIn("demo/wt/task-1", final_msg)
-
-    def test_slack_skip_stays_silent_and_error_state_delivers(self) -> None:
-        dm_res = self.b.process_trigger(
+        self.swarm.snapshot["agents"]["sess-1"] = [{"id": "orchestrator", "alive": True, "state": "working"}]
+        res3 = self.b.process_trigger(
             "SLACK_CHANNEL_MESSAGE_RECEIVED",
-            {"channel": "D_SELF", "user": "U_OWNER", "team": "T_ACME", "ts": "1.1", "text": "alex hi"},
+            {"channel": "C12345", "user": "UTEAM", "team": "T_ACME", "ts": "1700000200.1", "text": "alex check PR #2443"},
         )
-        self.assertEqual(dm_res["status"], "filtered")
+        self.assertEqual(res3["status"], "queued_for_lead")
+        self.assertEqual(len(self.swarm.sent_messages), 0)
 
-        res = self.b.process_trigger(
-            "SLACK_CHANNEL_MESSAGE_RECEIVED",
-            {"channel": "C999", "user": "UTEAM", "team": "T_ACME", "ts": "1.2", "text": "thanks alex!"},
-        )
-        self.assertEqual(res["status"], "chat_starting")
+        self.swarm.snapshot["agents"]["sess-1"] = [{"id": "orchestrator", "alive": True, "state": "done"}]
+        self.b.poll_completions_once(now_unix_secs=1700000250)
+        self.assertEqual(len(self.swarm.started), 1)
+        self.assertEqual(len(self.swarm.sent_messages), 1)
+        self.assertEqual(self.swarm.sent_messages[0]["session"], "sess-1")
+        self.assertIn("check PR #2443", self.swarm.sent_messages[0]["text"])
 
+    def test_lead_resume_when_ended_and_github_linear_relays(self) -> None:
+        self.store.set_meta("lead_session_id", "lead-1")
         self.swarm.snapshot = {
-            "agents": {"sess-1": [{"id": "orchestrator", "alive": True, "state": "done"}]}
+            "sessions": [{"id": "lead-1", "workspace": "/tmp/work/demo/wt/main"}],
+            "agents": {"lead-1": [{"id": "orchestrator", "alive": False, "state": "done"}]},
         }
-        self.swarm.replies["sess-1"] = "ACTION: SKIP\nJust a thank-you note."
-        self.assertEqual(self.b.poll_completions_once(now_unix_secs=1700000200), 0)
-        self.assertEqual(len(self.composio.sent_slack), 0)
 
-        res2 = self.b.process_trigger(
-            "SLACK_CHANNEL_MESSAGE_RECEIVED",
-            {"channel": "C999", "user": "UTEAM", "team": "T_ACME", "ts": "1.3", "text": "alex check this"},
-        )
-        self.assertEqual(res2["status"], "chat_starting")
-        self.swarm.snapshot = {
-            "agents": {"sess-2": [{"id": "orchestrator", "alive": True, "state": "error"}]}
-        }
-        self.assertEqual(self.b.poll_completions_once(now_unix_secs=1700000250), 1)
-        self.assertEqual(len(self.composio.sent_slack), 1)
-        self.assertIn("error state", self.composio.sent_slack[0]["text"])
-
-    def test_github_pr_seed_and_review_chat(self) -> None:
         self.github.prs = [
             {
                 "number": 2400,
@@ -307,7 +279,6 @@ class BridgeSwarmTests(unittest.TestCase):
             }
         ]
         self.assertEqual(self.b.run_github_poll_once(), 0)
-        self.assertEqual(len(self.swarm.started), 0)
 
         self.github.prs.append(
             {
@@ -322,25 +293,14 @@ class BridgeSwarmTests(unittest.TestCase):
                 "_reasons": ["review_requested"],
             }
         )
-
         self.assertEqual(self.b.run_github_poll_once(), 1)
-        self.assertEqual(len(self.swarm.started), 1)
-        self.assertIn("review_walk.py start 2505", self.swarm.started[0]["prompt"])
+        self.assertEqual(self.swarm.resumed, ["lead-1"])
+        self.assertEqual(len(self.swarm.sent_messages), 0)
 
-        self.swarm.snapshot = {
-            "agents": {"sess-1": [{"id": "orchestrator", "alive": True, "state": "done"}]}
-        }
-        self.swarm.replies["sess-1"] = (
-            "ACTION: PR_REVIEW\n\n"
-            "## Verdict\nREQUEST CHANGES (1 fix)\n\n"
-            "## Summary\nMissing key prefix.\n\n"
-            "## Draft Review Comments\n- `src/limit.ts:42`: scope key by tenant."
-        )
-        self.assertEqual(self.b.poll_completions_once(now_unix_secs=1700000200), 1)
-        self.assertEqual(len(self.composio.sent_slack), 1)
-        self.assertIn("REQUEST CHANGES", self.composio.sent_slack[0]["text"])
+        self.b.poll_completions_once(now_unix_secs=1700000300)
+        self.assertEqual(len(self.swarm.sent_messages), 1)
+        self.assertIn("PR: #2505", self.swarm.sent_messages[0]["text"])
 
-    def test_linear_poll_and_pause_preserves_watermark(self) -> None:
         self.store.set_meta("linear_last_poll_iso", "2026-01-01T00:00:00Z")
         self.composio.linear_issues = [
             {
@@ -355,16 +315,76 @@ class BridgeSwarmTests(unittest.TestCase):
                 "labels": {"nodes": [{"id": "lbl-ready", "name": "ready-for-agent"}]},
             }
         ]
-
         pathlib.Path(self.config["pause_file"]).write_text("paused\n", encoding="utf-8")
         self.assertEqual(self.b.run_linear_poll_once(), 0)
         self.assertEqual(self.store.get_meta("linear_last_poll_iso"), "2026-01-01T00:00:00Z")
 
         pathlib.Path(self.config["pause_file"]).unlink()
         self.assertEqual(self.b.run_linear_poll_once(), 1)
-        self.assertEqual(len(self.swarm.started), 1)
-        self.assertEqual(self.swarm.started[0]["role"], "build")
-        self.assertIn("ENG-200", self.swarm.started[0]["prompt"])
+        self.assertIn("ENG-200", self.swarm.sent_messages[1]["text"])
+
+    def test_flow_ctl_list_spawn_followup_skip_and_delivery(self) -> None:
+        self.swarm.tree = {
+            "chats": [
+                {
+                    "title": "/swarm:code-review this pr https://github.com/acme/demo/pull/2443",
+                    "status": "working",
+                    "archived": False,
+                    "age": "2m",
+                    "fields": [{"text": "#2443"}],
+                    "selection": {"workspace": "/tmp/work/demo/wt/rev", "chat": "manual-2443"},
+                }
+            ]
+        }
+        self.swarm.snapshot = {
+            "sessions": [{"id": "manual-2443", "workspace": "/tmp/work/demo/wt/rev"}],
+            "agents": {"manual-2443": [{"id": "orchestrator", "alive": True, "state": "working"}]},
+        }
+        self.swarm.rows["manual-2443"] = [
+            {"body": {"kind": "assistant"}, "text": "Reviewing PR 2443 now."}
+        ]
+
+        chats = flow_ctl.list_chats(self.store, self.swarm)
+        self.assertEqual(len(chats), 1)
+        self.assertEqual(chats[0]["session_id"], "manual-2443")
+        self.assertEqual(flow_ctl.read_chat(self.swarm, "manual-2443")[0]["text"], "Reviewing PR 2443 now.")
+
+        skip_res = flow_ctl.skip_trigger(
+            self.store, source="github_pr", item_key="github_pr:2443", reason="already reviewed manually",
+            pr_number=2443, head_oid="aaaa1111",
+        )
+        self.assertEqual(skip_res["action"], "skipped")
+
+        fu_res = flow_ctl.followup_chat(
+            self.store, self.swarm, session_id="manual-2443", source="github_pr",
+            item_key="github_pr:2443", message_text="New commit pushed.", head_oid="bbbb2222",
+        )
+        self.assertEqual(fu_res["action"], "followup")
+        self.assertEqual(self.swarm.sent_messages[-1]["session"], "manual-2443")
+
+        spawn_res = flow_ctl.spawn_chat(
+            self.config, self.store, self.swarm, source="slack_mention",
+            item_key="slack_mention:C1:1:1", title="Slack #eng: fix retry",
+            role="chat", prompt_text="Fix retry bug", source_url="https://acme.slack.com/archives/C1/p1",
+        )
+        self.assertEqual(spawn_res["action"], "spawned")
+
+        self.swarm.snapshot["agents"]["sess-1"] = [{"id": "orchestrator", "alive": True, "state": "blocked"}]
+        self.swarm.replies["sess-1"] = "Should retries use exponential backoff?"
+        self.assertEqual(self.b.poll_completions_once(now_unix_secs=1700000400), 1)
+        self.assertIn("Needs your input", self.composio.sent_slack[0]["text"])
+
+        self.swarm.snapshot["agents"]["sess-1"] = [{"id": "orchestrator", "alive": True, "state": "done"}]
+        self.swarm.replies["sess-1"] = (
+            "ACTION: CODE_AND_DRAFT_PR\n\n## Summary\nFixed retry.\n\n"
+            "## Draft PR\nhttps://github.com/acme/demo/pull/2555\n\n## Draft Reply\nOpened draft PR."
+        )
+        self.assertEqual(self.b.poll_completions_once(now_unix_secs=1700000500), 1)
+        self.assertIn("https://github.com/acme/demo/pull/2555", self.composio.sent_slack[1]["text"])
+
+        dm_res = flow_ctl.notify_dm(self.config, self.composio, "[Flow] Quick draft reply")
+        self.assertEqual(dm_res["action"], "notified_dm")
+        self.assertEqual(len(self.composio.sent_slack), 3)
 
 
 if __name__ == "__main__":

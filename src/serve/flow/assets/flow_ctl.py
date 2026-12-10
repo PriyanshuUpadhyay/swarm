@@ -1,0 +1,301 @@
+#!/usr/bin/env python3
+"""Helper CLI used by the persistent Flow Lead chat to inspect Swarm and delegate work."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import pathlib
+import sys
+from typing import Any
+
+from flow_clients import ComposioClient, SwarmClient
+from flow_store import Store
+
+
+def _load_runtime(config_path: pathlib.Path) -> tuple[dict[str, Any], Store, SwarmClient, ComposioClient]:
+    cfg = json.loads(config_path.read_text(encoding="utf-8"))
+    store = Store(config_path.parent / "state.sqlite")
+    swarm_cfg = cfg["swarm"]
+    swarm = SwarmClient(base_url=swarm_cfg["api_url"], token_path=swarm_cfg["token_path"])
+    composio = ComposioClient(cfg["composio_bin"])
+    return cfg, store, swarm, composio
+
+
+def list_chats(store: Store, swarm: SwarmClient, limit: int = 30) -> list[dict[str, Any]]:
+    """Return metadata of active and recent Swarm chats (both manual and Flow-triggered)."""
+    snapshot = swarm.get_snapshot()
+    tree = swarm.get_tree()
+    lead_sid = store.get_meta("lead_session_id") or ""
+
+    agents_by_sid = snapshot.get("agents") or {}
+    sessions_by_sid = {
+        str(s.get("id") or ""): s
+        for s in (snapshot.get("sessions") or [])
+        if isinstance(s, dict) and s.get("id")
+    }
+    flow_by_sid = {
+        str(r.get("swarm_session_id") or ""): r
+        for r in store.list_recent_threads(limit=100)
+        if r.get("swarm_session_id")
+    }
+
+    rows: list[dict[str, Any]] = []
+    for chat in tree.get("chats") or []:
+        if not isinstance(chat, dict) or chat.get("archived"):
+            continue
+        sel = chat.get("selection") if isinstance(chat.get("selection"), dict) else {}
+        sid = str(sel.get("chat") or "")
+        if not sid or sid == lead_sid:
+            continue
+
+        agents = agents_by_sid.get(sid) or []
+        chair = next((a for a in agents if a.get("id") == "orchestrator"), None)
+        sess = sessions_by_sid.get(sid) or {}
+        flow_row = flow_by_sid.get(sid) or {}
+        fields = [str(f.get("text") or "") for f in (chat.get("fields") or []) if isinstance(f, dict) and f.get("text")]
+
+        rows.append({
+            "session_id": sid,
+            "title": str(chat.get("title") or sid),
+            "workspace": str(sel.get("workspace") or sess.get("workspace") or ""),
+            "status": str(chat.get("status") or ""),
+            "chair_alive": bool(chair.get("alive")) if chair else False,
+            "chair_state": str(chair.get("state") or "") if chair else "",
+            "age": str(chat.get("age") or ""),
+            "fields": fields,
+            "flow_item_key": str(flow_row.get("item_key") or ""),
+            "flow_source": str(flow_row.get("source") or ""),
+            "flow_status": str(flow_row.get("status") or ""),
+            "source_url": str(flow_row.get("source_url") or ""),
+            "draft_pr_url": str(flow_row.get("draft_pr_url") or ""),
+        })
+
+    for row in store.list_starting_threads():
+        rows.insert(0, {
+            "session_id": "",
+            "title": str(row.get("chat_title") or row["item_key"]),
+            "workspace": str(row.get("swarm_workspace") or ""),
+            "status": "starting",
+            "chair_alive": False,
+            "chair_state": "starting",
+            "age": "0s",
+            "fields": [],
+            "flow_item_key": row["item_key"],
+            "flow_source": row["source"],
+            "flow_status": "starting",
+            "source_url": str(row.get("source_url") or ""),
+            "draft_pr_url": "",
+        })
+
+    return rows[:limit]
+
+
+def read_chat(swarm: SwarmClient, session_id: str, tail: int = 20) -> list[dict[str, str]]:
+    rows = swarm.get_rows(session_id, agent="orchestrator", tail=tail)
+    out: list[dict[str, str]] = []
+    for row in rows:
+        body = row.get("body")
+        kind = str(body.get("kind") or "") if isinstance(body, dict) else ""
+        if kind not in {"user", "assistant"}:
+            continue
+        text = str(row.get("text") or "").strip()
+        if text:
+            out.append({"role": kind, "text": text[:2000]})
+    return out
+
+
+def spawn_chat(
+    cfg: dict[str, Any],
+    store: Store,
+    swarm: SwarmClient,
+    *,
+    source: str,
+    item_key: str,
+    title: str,
+    role: str,
+    prompt_text: str,
+    source_url: str = "",
+    pr_number: int | None = None,
+    head_oid: str = "",
+) -> dict[str, Any]:
+    cwd = str((cfg.get("swarm") or {}).get("project_cwd") or "").strip()
+    if not cwd:
+        raise RuntimeError("swarm.project_cwd is not configured")
+
+    start_id = swarm.begin_chat(cwd=cwd, role=role, prompt=prompt_text, place={"kind": "new"})
+    store.save_thread(
+        item_key=item_key,
+        source=source,
+        swarm_start_id=start_id,
+        swarm_role=role,
+        chat_title=title,
+        status="starting",
+        source_url=source_url or None,
+        github_pr_number=pr_number,
+        github_head_oid=head_oid or None,
+    )
+
+    store.record_event(f"lead_spawn:{item_key}:{start_id}", source, "lead_spawned", item_key=item_key)
+    return {"ok": True, "action": "spawned", "start_id": start_id, "item_key": item_key}
+
+
+def followup_chat(
+    store: Store,
+    swarm: SwarmClient,
+    *,
+    session_id: str,
+    source: str,
+    item_key: str,
+    message_text: str,
+    title: str = "",
+    source_url: str = "",
+    pr_number: int | None = None,
+    head_oid: str = "",
+) -> dict[str, Any]:
+    swarm.send_message(session_id, message_text)
+
+    existing = store.get_thread(item_key)
+    if existing and existing.get("swarm_session_id") == session_id:
+        store.reopen_for_followup(item_key, github_head_oid=head_oid or None)
+    else:
+        store.save_thread(
+            item_key=item_key,
+            source=source,
+            swarm_session_id=session_id,
+            chat_title=title or item_key,
+            status="open",
+            source_url=source_url or None,
+            github_pr_number=pr_number,
+            github_head_oid=head_oid or None,
+        )
+
+    store.record_event(f"lead_followup:{item_key}:{session_id[:8]}", source, "lead_followup", item_key=item_key)
+    return {"ok": True, "action": "followup", "session_id": session_id, "item_key": item_key}
+
+
+def skip_trigger(
+    store: Store,
+    *,
+    source: str,
+    item_key: str,
+    reason: str,
+    pr_number: int | None = None,
+    head_oid: str = "",
+) -> dict[str, Any]:
+    if pr_number is not None and head_oid:
+        existing = store.get_thread(item_key)
+        if existing is None:
+            store.save_thread(
+                item_key=item_key,
+                source=source,
+                swarm_session_id="seeded",
+                status="seeded",
+                github_pr_number=pr_number,
+                github_head_oid=head_oid,
+            )
+
+    store.record_event(f"lead_skip:{item_key}", source, f"lead_skipped: {reason[:120]}")
+    return {"ok": True, "action": "skipped", "item_key": item_key, "reason": reason}
+
+
+def notify_dm(cfg: dict[str, Any], composio: ComposioClient, message_text: str) -> dict[str, Any]:
+    slack_cfg = cfg.get("slack") or {}
+    draft_dm = str(slack_cfg.get("draft_dm_channel_id") or "")
+    if not draft_dm:
+        raise RuntimeError("slack.draft_dm_channel_id is not configured")
+    ts = composio.send_slack_message(draft_dm, message_text)
+    return {"ok": True, "action": "notified_dm", "channel": draft_dm, "ts": ts}
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Swarm Flow Lead helper CLI")
+    parser.add_argument(
+        "--config",
+        default=str(pathlib.Path(__file__).resolve().parent / "config.json"),
+    )
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_list = sub.add_parser("list-chats")
+    p_list.add_argument("--limit", type=int, default=30)
+
+    p_read = sub.add_parser("read-chat")
+    p_read.add_argument("session_id")
+    p_read.add_argument("--tail", type=int, default=20)
+
+    p_spawn = sub.add_parser("spawn")
+    p_spawn.add_argument("--source", required=True)
+    p_spawn.add_argument("--item-key", required=True)
+    p_spawn.add_argument("--title", required=True)
+    p_spawn.add_argument("--role", default="chat")
+    p_spawn.add_argument("--prompt-file", required=True)
+    p_spawn.add_argument("--source-url", default="")
+    p_spawn.add_argument("--pr", type=int, default=None)
+    p_spawn.add_argument("--head-oid", default="")
+
+    p_fu = sub.add_parser("followup")
+    p_fu.add_argument("--session", required=True)
+    p_fu.add_argument("--source", required=True)
+    p_fu.add_argument("--item-key", required=True)
+    p_fu.add_argument("--message-file", required=True)
+    p_fu.add_argument("--title", default="")
+    p_fu.add_argument("--source-url", default="")
+    p_fu.add_argument("--pr", type=int, default=None)
+    p_fu.add_argument("--head-oid", default="")
+
+    p_skip = sub.add_parser("skip")
+    p_skip.add_argument("--source", required=True)
+    p_skip.add_argument("--item-key", required=True)
+    p_skip.add_argument("--reason", required=True)
+    p_skip.add_argument("--pr", type=int, default=None)
+    p_skip.add_argument("--head-oid", default="")
+
+    p_dm = sub.add_parser("notify-dm")
+    p_dm.add_argument("--message-file", required=True)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _build_parser().parse_args(argv)
+    cfg, store, swarm, composio = _load_runtime(pathlib.Path(args.config))
+
+    try:
+        if args.cmd == "list-chats":
+            result: Any = list_chats(store, swarm, limit=args.limit)
+        elif args.cmd == "read-chat":
+            result = read_chat(swarm, args.session_id, tail=args.tail)
+        elif args.cmd == "spawn":
+            prompt_text = pathlib.Path(args.prompt_file).read_text(encoding="utf-8")
+            result = spawn_chat(
+                cfg, store, swarm,
+                source=args.source, item_key=args.item_key, title=args.title,
+                role=args.role, prompt_text=prompt_text, source_url=args.source_url,
+                pr_number=args.pr, head_oid=args.head_oid,
+            )
+
+        elif args.cmd == "followup":
+            msg_text = pathlib.Path(args.message_file).read_text(encoding="utf-8")
+            result = followup_chat(
+                store, swarm,
+                session_id=args.session, source=args.source, item_key=args.item_key,
+                message_text=msg_text, title=args.title, source_url=args.source_url,
+                pr_number=args.pr, head_oid=args.head_oid,
+            )
+        elif args.cmd == "skip":
+            result = skip_trigger(
+                store,
+                source=args.source, item_key=args.item_key, reason=args.reason,
+                pr_number=args.pr, head_oid=args.head_oid,
+            )
+        else:
+            msg_text = pathlib.Path(args.message_file).read_text(encoding="utf-8")
+            result = notify_dm(cfg, composio, msg_text)
+
+        print(json.dumps(result, indent=2))
+        return 0
+    finally:
+        store.close()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
