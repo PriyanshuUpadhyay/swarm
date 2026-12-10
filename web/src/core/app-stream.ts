@@ -2,7 +2,7 @@ import { decodeRow, hasLinkedHistory, sleep, snapshotReceivedAt, type Display, t
 import type { Usage } from "./composer";
 import { readSse, type SseEvent } from "./sse";
 import { mergeRows, units } from "./transcript";
-import { MAX_KEYS, bumpChat, type Chat, paneId } from "./app-types";
+import { MAX_KEYS, type Chat, paneId } from "./app-types";
 import type { App } from "./app";
 
 /** How often live text types out, and in how many steps it catches up with the screen. */
@@ -67,7 +67,7 @@ export class AppStream {
 
       if (queue.length === previous.length && queue.every((row, i) => row === previous[i])) continue;
       chat.queue = queue;
-      bumpChat(chat);
+      chat.version++;
     }
     // A chair's and a child's log can show up after the chat opens.
     if (this.app.reading.open) this.app.panes.loadChair(this.app.reading.open);
@@ -113,7 +113,7 @@ export class AppStream {
           chat.liveBody = undefined;
           if (chat.live === null && chat.liveThinking === null) continue;
           [chat.live, chat.liveDisplay, chat.liveThinking] = [null, null, null];
-          bumpChat(chat);
+          chat.version++;
         }
         this.app.notify();
         if (this.app.serverBuild !== null && data.build !== this.app.serverBuild) return location.reload();
@@ -256,7 +256,7 @@ export class AppStream {
         }
       }
       if (chat.rows !== before) {
-        bumpChat(chat);
+        chat.version++;
         if (chat.sessionId === this.app.draft.openId) render = true;
       }
     }

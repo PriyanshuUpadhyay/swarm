@@ -33,7 +33,7 @@ const shownDisplay = (chat: Chat) => (chat as unknown as { liveDisplay?: Display
 /** An App stand-in with one ready chair chat and no live text. */
 function liveApp() {
   const chat = {
-    id: "s", key: "s:chair", sessionId: "s", state: "ready", rows: [], end: 0, version: 0, shift: false,
+    id: "s", key: "s:chair", sessionId: "s", state: "ready", rows: [], end: 0, version: 0,
     live: null, liveShown: 0, liveThinking: null, liveEnded: false, liveDisplay: null, hideText: false, hideThinking: false,
     queue: [], folds: new FoldChoices(), opened: new Map(),
   } as unknown as Chat;

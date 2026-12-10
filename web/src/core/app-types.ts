@@ -30,7 +30,6 @@ export type Chat = {
   state: "loading" | "ready" | "error";
   error: string | null;
   version: number;
-  shift: boolean;
   loadingOlder: boolean;
   // Reader state and render caches; the LRU drops them.
   folds: FoldChoices;
@@ -147,11 +146,6 @@ export const EMPTY: Line[] = [];
 export const NO_FULL: ReadonlyMap<string, FullText> = new Map();
 /** The chat id of a child agent's column. It is also the agent's stream key. */
 export const paneId = (sessionId: string, agent: string) => `${sessionId}:${agent}`;
-/** Marks a chat's lines dirty; only a real prepend passes `shift = true`. */
-export function bumpChat(chat: Chat, shift = false): void {
-  chat.version++;
-  chat.shift = shift;
-}
 export const DRAFT_PREFIX = "composer.draft.";
 export const MOVED_DRAFT = "composer.moved.";
 /** The window event that moves the chat's transcript to the owner's previous (-1) or next (1) prompt. */

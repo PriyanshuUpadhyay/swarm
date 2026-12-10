@@ -47,9 +47,8 @@ export class AppPanes {
     const draftEmpty = this.app.composing.draft(chat.id) === "";
 
     if (chat.built?.version !== chat.version || chat.built.detail !== detail) {
-      // Rebuilding only for expand defaults updates lines in place rather than prepending.
-      const shift = chat.built?.version !== chat.version && chat.shift;
-      chat.built = { version: chat.version, detail, lines: this.app.reading.build(chat), shift };
+      // Any rebuild outside loadOlder updates lines in place rather than shifting the start.
+      chat.built = { version: chat.version, detail, lines: this.app.reading.build(chat), shift: false };
     }
 
     const composer = this.app.composing.composerView(chat);

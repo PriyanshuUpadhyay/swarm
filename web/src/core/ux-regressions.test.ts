@@ -4,6 +4,7 @@ import { Api, type Row, type RowPage } from "./api";
 import { Changes } from "./changes";
 import { terminalMatches } from "./background";
 import { stubBrowser } from "./browser-stubs";
+import { openChat } from "./chat-fixtures";
 
 const row = (text: string): Row => ({ id: "answer", kind: "assistant", text, order: [1, 0] });
 const page = (start = 0): RowPage => ({ page: { start_offset: start, end_offset: 20 }, rows: [row("hello")], usage: null });
@@ -33,9 +34,7 @@ describe("chat UX regressions", () => {
     const slow = deferred<RowPage>();
     let reads = 0;
     const app = new App({ rows: () => ++reads === 1 ? slow.promise : Promise.resolve(page()) } as unknown as Api);
-    app.draft.openId = "chat";
-    const chat = app.reading.newChat("chat");
-    Object.assign(chat, { state: "ready", older: 10 });
+    const chat = openChat(app);
     let noticed = false;
     app.subscribe(() => { if (chat.loadingOlder) noticed = true; });
     const loading = app.reading.loadOlder();
@@ -53,9 +52,7 @@ describe("chat UX regressions", () => {
 
   it("retries the failed transcript read on its reader", async () => {
     const app = new App({ rows: async () => page() } as unknown as Api);
-    app.draft.openId = "chat";
-    const chat = app.reading.newChat("chat");
-    Object.assign(chat, { state: "error", error: "offline" });
+    openChat(app, { state: "error", error: "offline", older: 0 });
     await app.reading.retryRows("chat");
     expect(app.state.chair.chatState).toBe("ready");
     expect(app.state.chair.chatError).toBeNull();

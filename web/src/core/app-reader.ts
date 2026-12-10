@@ -4,18 +4,18 @@ import { canBranch, type Usage } from "./composer";
 import { chatExpandKey, resolveChatExpand, type ChatExpand } from "./nav";
 import { FoldChoices, LIVE_THOUGHT, cut, isCliJoin, lines, mergeRows, sourceLocator, type Line } from "./transcript";
 import { ApiError, hasLinkedHistory, type Row, type RowPage } from "./api";
-import { TAIL, LRU_SIZE, bumpChat, type FullText, type Chat, type Find, type Reader, paneId } from "./app-types";
+import { TAIL, LRU_SIZE, type FullText, type Chat, type Find, type Reader, paneId } from "./app-types";
 import type { App } from "./app";
 
 const nextOlder = ({ page }: RowPage) => page.older_cursor ?? page.start_offset;
 
-/** True when lines were inserted ahead of an existing visible line (skipping pinned CLI joins). */
-function prepended(before: readonly Line[], after: readonly Line[]): boolean {
+/** True when items were added to or removed from the start ahead of the first kept visible line (skipping pinned CLI joins). */
+function shiftedStart(before: readonly Line[], after: readonly Line[]): boolean {
   const afterIndex = new Map(after.map((line, i) => [line.id, i]));
   for (let i = 0; i < before.length; i++) {
     if (isCliJoin(before[i].row)) continue;
     const next = afterIndex.get(before[i].id);
-    if (next !== undefined) return next > i;
+    if (next !== undefined) return next !== i;
   }
   return false;
 }
@@ -71,7 +71,6 @@ export class AppReader {
       state: "loading",
       error: null,
       version: 0,
-      shift: false,
       loadingOlder: false,
       usage: null,
       queue: [],
@@ -116,6 +115,7 @@ export class AppReader {
   async loadTail(chat: Chat) {
     const linked = chat.agent === "chair" && hasLinkedHistory(this.app.draft.snapshot, chat.sessionId);
     chat.linkedTail = linked;
+
     try {
       const page = await this.app.api.rows(chat.sessionId, chat.agent, TAIL);
       if (chat.linkedTail !== linked) return;
@@ -130,7 +130,8 @@ export class AppReader {
       chat.state = "error";
       chat.error = String(err);
     }
-    bumpChat(chat);
+
+    chat.version++;
   }
 
   /** Marks the chat as recently rendered and drops chats past the LRU. */
@@ -185,7 +186,7 @@ export class AppReader {
 
   /** A reader change: lines rebuild, and the list does not treat it as a prepend. */
   changed(chat: Chat) {
-    bumpChat(chat);
+    chat.version++;
     if (chat.sessionId === this.app.draft.openId) this.app.notify();
   }
 
@@ -273,8 +274,8 @@ export class AppReader {
       chat.rows = mergeRows(chat.rows, page.rows, page.remove);
       chat.older = nextOlder(page);
       const after = this.build(chat);
-      const shift = prepended(before, after);
-      bumpChat(chat, shift);
+      const shift = shiftedStart(before, after);
+      chat.version++;
       chat.built = { version: chat.version, detail, lines: after, shift };
     } catch (err) {
       if (chat.linkedTail === linked) chat.error = String(err);
@@ -345,7 +346,7 @@ export class AppReader {
     const expand = this.chatExpand;
     if (m.fold && !chat.folds.isOpen(m.fold, expand.toolGroups)) chat.folds.set(m.fold, true);
     chat.opened.set(m.id, true);
-    bumpChat(chat);
+    chat.version++;
     chat.built = { version: chat.version, detail: chatExpandKey(expand), lines: this.build(chat), shift: false };
     if (this.findRequest?.chat === chat) this.findRequest.version = chat.version;
     this.app.findVersion = `${chat.id}:${chat.version}:${f.open}:${f.query}`;

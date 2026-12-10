@@ -14,7 +14,7 @@ afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 function setup() {
   const chat = {
-    id: "s", key: "s:chair", sessionId: "s", state: "ready", rows: [], end: 0, version: 0, shift: false,
+    id: "s", key: "s:chair", sessionId: "s", state: "ready", rows: [], end: 0, version: 0,
     live: "Previous answer text", liveDisplay: null, liveShown: 20, liveThinking: null, liveEnded: false,
     hideText: false, hideThinking: false, queue: [], folds: new FoldChoices(), opened: new Map(),
   } as unknown as Chat;

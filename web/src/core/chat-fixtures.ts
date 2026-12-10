@@ -1,6 +1,8 @@
 // A chat and its chair, for the composer and run chip tests.
 
 import type { Agent, Session } from "./api";
+import type { App } from "./app";
+import type { Chat } from "./app-types";
 
 export const session = (extra: Partial<Session> = {}): Session => ({
   id: "chat",
@@ -13,3 +15,11 @@ export const session = (extra: Partial<Session> = {}): Session => ({
   ...extra,
 });
 export const chair = (extra: Partial<Agent> = {}): Agent => ({ id: "orchestrator", role: "orchestrator", state: null, alive: true, pane: "%1", ...extra });
+
+/** Opens a ready chat on `app` for transcript tests. */
+export function openChat(app: App, extra: Partial<Chat> = {}): Chat {
+  app.draft.openId = "chat";
+  const chat = app.reading.newChat("chat");
+  Object.assign(chat, { state: "ready", older: 10 }, extra);
+  return chat;
+}

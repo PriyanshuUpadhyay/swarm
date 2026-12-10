@@ -27,7 +27,7 @@ describe("patch wire", () => {
         omitted_lines: 0, shortened_lines: 0, full_lines: 7, full_bytes: 80 },
     };
     const chat = { id: "s", key: "s:chair", sessionId: "s", state: "ready", rows: [],
-      end: 0, version: 0, shift: false, liveEnded: false } as unknown as Chat;
+      end: 0, version: 0, liveEnded: false } as unknown as Chat;
     const app = {
       chats: new Map([["s", chat]]), draft: { openId: "s", strip: { zoomed: null } }, frame: 0, notify: () => {},
       pending: new Map([["s:chair", [{ key: "s:chair", end_offset: 10, upsert: [upsert] }]]]),
