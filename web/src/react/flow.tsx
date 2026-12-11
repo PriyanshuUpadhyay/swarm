@@ -4,25 +4,26 @@ import type { App } from "../core/app";
 import {
   bridgeBoxProps,
   chatsBoxProps,
+  queueSummaryBox,
   setupBoxProps,
   setupSummary,
   type FlowSnapshot,
   type SetupSummary,
 } from "../core/flow";
+import { resolveInitialCanvasTarget, type CanvasTarget } from "../core/flow-canvas";
 import {
   buildFlowMachine,
   filterDecisionRows,
-  queueSummaryBox,
   type DecisionFilter,
   type FlowMachineModel,
 } from "../core/flow-machine";
-import { resolveInitialCanvasTarget, type CanvasTarget } from "../core/flow-canvas";
 import { cn } from "../lib/utils";
 import { CutLine } from "./cut-line";
 import { FlowCanvas } from "./flow-canvas";
 import {
   Banner,
   Count,
+  FlowViewSwitch,
   SectionNote,
   StatusBox,
   dataText,
@@ -44,7 +45,15 @@ import { useFlow } from "./use-flow";
 const COMPLETED_EVENTS_ID = "flow-completed-events";
 const INITIAL_VISIBLE_ROWS = 12;
 
-export type FlowCanvasTarget = CanvasTarget;
+function pillClass(active: boolean): string {
+  return cn(
+    "h-6 rounded-md border px-2 text-xs font-medium transition-colors",
+    focusRing,
+    active
+      ? "border-menu-border bg-selected text-foreground"
+      : "border-border text-muted-foreground hover:bg-hover hover:text-foreground",
+  );
+}
 
 function FlowStatusGrid({
   snapshot,
@@ -92,7 +101,7 @@ function FlowPendingSection({
   onToggleRow: (id: string) => void;
   onToggleCompleted: () => void;
   onOpenLead: (id: string) => void;
-  onOpenCanvas: (target: FlowCanvasTarget) => void;
+  onOpenCanvas: (target: CanvasTarget) => void;
 }) {
   const totalLabel = model.pendingCount > 0 && model.sentCount > 0
     ? `${model.pendingCount} pending · ${model.sentCount} sent`
@@ -133,11 +142,14 @@ function FlowPendingSection({
               <PendingMachineRowItem key={row.id} row={row} now={snapshot.now_unix_secs}
                 expanded={expandedId === row.id} leadSessionId={snapshot.lead_session_id}
                 onToggle={() => onToggleRow(row.id)} onOpenLead={onOpenLead}
-                onOpenCanvas={() => onOpenCanvas({ kind: "item", itemKey: row.itemKey })} />
+                onOpenCanvas={() => onOpenCanvas({ kind: "item", rowId: row.id, itemKey: row.itemKey })} />
             ))}
           </ul>
           {model.pendingCount > snapshot.pending_events.length && (
             <SectionNote>Showing oldest {snapshot.pending_events.length} of {model.pendingCount} pending events.</SectionNote>
+          )}
+          {model.sentCount > snapshot.sent_events.length && (
+            <SectionNote>Showing newest {snapshot.sent_events.length} of {model.sentCount} events awaiting Lead decision.</SectionNote>
           )}
         </>
       )}
@@ -178,29 +190,16 @@ function FilterBar({
     { id: "needs_input", label: `Needs input · ${model.counts.needsInput}` },
     { id: "failed", label: `Failed · ${model.counts.failed}` },
   ];
+
   return (
     <div className="ml-auto flex flex-wrap items-center gap-1" role="group" aria-label="Filter triggered chats and decisions">
       {pills.map((p) => (
         <button key={p.id} type="button" onClick={() => onFilter(p.id)}
-          aria-pressed={filter === p.id}
-          className={cn(
-            "h-6 rounded-md border px-2 text-xs font-medium transition-colors",
-            focusRing,
-            filter === p.id
-              ? "border-menu-border bg-selected text-foreground"
-              : "border-border text-muted-foreground hover:bg-hover hover:text-foreground",
-          )}>
+          aria-pressed={filter === p.id} className={pillClass(filter === p.id)}>
           {p.label}
         </button>
       ))}
-      <button type="button" onClick={onToggleHideSkipped} aria-pressed={hideSkipped}
-        className={cn(
-          "h-6 rounded-md border px-2 text-xs font-medium transition-colors",
-          focusRing,
-          hideSkipped
-            ? "border-menu-border bg-selected text-foreground"
-            : "border-border text-muted-foreground hover:bg-hover hover:text-foreground",
-        )}>
+      <button type="button" onClick={onToggleHideSkipped} aria-pressed={hideSkipped} className={pillClass(hideSkipped)}>
         Hide skipped
       </button>
     </div>
@@ -234,11 +233,12 @@ function FlowDecisionsSection({
   onShowAll: () => void;
   onOpenChat: (id: string) => void;
   onOpenLead: (id: string) => void;
-  onOpenCanvas: (target: FlowCanvasTarget) => void;
+  onOpenCanvas: (target: CanvasTarget) => void;
 }) {
   const filtered = filterDecisionRows(model.decisionRows, filter, hideSkipped);
   const visible = showAll ? filtered : filtered.slice(0, INITIAL_VISIBLE_ROWS);
   const hiddenCount = filtered.length - visible.length;
+  const hasAnyEvents = model.pendingRows.length > 0 || model.preLeadExits.length > 0 || model.eventsLoaded > 0;
 
   return (
     <section className={panel} aria-labelledby="flow-items-title">
@@ -250,9 +250,11 @@ function FlowDecisionsSection({
       </div>
 
       {model.decisionRows.length === 0 ? (
-        <EmptyStateMachine />
+        <EmptyStateMachine hasAnyEvents={hasAnyEvents} />
       ) : filtered.length === 0 ? (
-        <SectionNote>No items match the current filter.</SectionNote>
+        <p role="status" className="border-t border-border px-3 py-2.5 text-muted-foreground">
+          No items match the current filter.
+        </p>
       ) : (
         <>
           <StageTrackHeader />
@@ -261,7 +263,7 @@ function FlowDecisionsSection({
               <DecisionMachineRowItem key={row.id} row={row} now={snapshot.now_unix_secs}
                 expanded={expandedId === row.id} leadSessionId={snapshot.lead_session_id}
                 onToggle={() => onToggleRow(row.id)} onOpenChat={onOpenChat} onOpenLead={onOpenLead}
-                onOpenCanvas={() => onOpenCanvas({ kind: "item", itemKey: row.itemKey })} />
+                onOpenCanvas={() => onOpenCanvas({ kind: "item", rowId: row.id, itemKey: row.itemKey })} />
             ))}
           </ul>
           {hiddenCount > 0 && (
@@ -292,6 +294,7 @@ function FlowHeader({
 }) {
   const config = snapshot?.config ?? null;
   const leadSessionId = snapshot?.lead_session_id ?? null;
+
   return (
     <header className="shrink-0 border-b border-border px-4 py-3 sm:px-6">
       <div className="mx-auto flex max-w-[1360px] flex-wrap items-center justify-between gap-x-4 gap-y-2">
@@ -302,13 +305,7 @@ function FlowHeader({
         {snapshot && (
           <div className="flex flex-wrap items-center gap-2">
             {model && (
-              <div className="flex items-center gap-0.5 rounded-lg border border-border bg-surface p-0.5" role="group" aria-label="Flow view mode">
-                <span className="flex h-6 items-center rounded-md bg-selected px-2 text-xs font-medium text-foreground">List</span>
-                <button type="button" onClick={() => onOpenCanvas(resolveInitialCanvasTarget(model))}
-                  className={cn("h-6 rounded-md px-2 text-xs font-medium text-muted-foreground hover:text-foreground", focusRing)}>
-                  Canvas
-                </button>
-              </div>
+              <FlowViewSwitch mode="list" onSelectCanvas={() => onOpenCanvas(resolveInitialCanvasTarget(model))} />
             )}
             {leadSessionId && (
               <Button type="button" size="sm" variant="outline" onClick={() => onOpenLead(leadSessionId)}>
@@ -317,7 +314,10 @@ function FlowHeader({
             )}
             <Button type="button" size="sm" variant="outline" disabled={busy}
               className={snapshot.paused ? undefined : "text-failed hover:text-failed"}
-              onClick={() => { void onTogglePaused(!snapshot.paused); }}>
+              onClick={() => {
+                // togglePaused catches and reports errors via useFlow state.
+                void onTogglePaused(!snapshot.paused);
+              }}>
               {snapshot.paused ? "Resume Flow" : "Pause Flow"}
             </Button>
           </div>
@@ -352,9 +352,10 @@ export function Flow({ app }: { app: App }) {
   const toggleRow = (id: string) => setExpandedId((cur) => (cur === id ? null : id));
 
   if (canvasTarget && snapshot && model) {
+    const canvasKey = canvasTarget.kind === "map" ? "map" : `item:${canvasTarget.rowId}`;
     return (
-      <FlowCanvas app={app} snapshot={snapshot} model={model} target={canvasTarget}
-        busy={busy || setupBusy} onTarget={setCanvasTarget}
+      <FlowCanvas key={canvasKey} app={app} snapshot={snapshot} model={model} target={canvasTarget}
+        readError={readError} busy={busy || setupBusy} onTarget={setCanvasTarget}
         onBackToList={() => setCanvasTarget(null)} onTogglePaused={togglePaused} />
     );
   }
@@ -363,6 +364,7 @@ export function Flow({ app }: { app: App }) {
     <main className="min-h-0 min-w-0 flex-1 overflow-auto">
       <FlowHeader snapshot={snapshot} model={model} busy={busy || setupBusy}
         onOpenCanvas={setCanvasTarget} onOpenLead={openChat} onTogglePaused={togglePaused} />
+
       <div className="mx-auto grid max-w-[1360px] gap-4 px-4 py-4 sm:px-6">
         {!snapshot && !readError && <p role="status" className="text-muted-foreground">Loading Flow…</p>}
         {readError && (

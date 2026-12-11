@@ -1,5 +1,7 @@
 //! Swarm-native Flow API: read bridge state/SQLite items, pause/resume, and guided setup.
 
+#[cfg(test)]
+mod contract_tests;
 mod setup;
 #[cfg(test)]
 mod tests;
@@ -46,6 +48,7 @@ fn snapshot_json(
         "lead_session_id": db.lead_session_id,
         "waiting_total": db.waiting_total,
         "pending_total": db.pending_total,
+        "sent_total": db.sent_total,
         "config": config_summary(cfg),
         "bridge": bridge,
         "items": db.items,
@@ -95,6 +98,7 @@ struct FlowDbState {
     pending_events: Vec<Value>,
     pending_total: i64,
     sent_events: Vec<Value>,
+    sent_total: i64,
     events: Vec<Value>,
     lead_session_id: Option<String>,
     waiting_total: i64,
@@ -122,10 +126,10 @@ fn read_sqlite(db_path: &Path) -> Result<FlowDbState, String> {
     } else {
         (Vec::new(), 0)
     };
-    let sent_events = if has_queue {
+    let (sent_events, sent_total) = if has_queue {
         read_sent_events(&tx).map_err(|e| format!("Could not read Flow sent events: {e}"))?
     } else {
-        Vec::new()
+        (Vec::new(), 0)
     };
 
     let events =
@@ -144,6 +148,7 @@ fn read_sqlite(db_path: &Path) -> Result<FlowDbState, String> {
         pending_events,
         pending_total,
         sent_events,
+        sent_total,
         events,
         lead_session_id,
         waiting_total,
@@ -159,12 +164,12 @@ fn read_meta(conn: &Connection, key: &str) -> Option<String> {
 }
 
 fn read_threads(conn: &Connection) -> rusqlite::Result<Vec<Value>> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         "SELECT item_key, source, status, chat_title, swarm_session_id, swarm_workspace, \
          swarm_role, source_url, draft_pr_url, created_unix_secs, replied_unix_secs \
          FROM threads WHERE status != 'seeded' \
-         ORDER BY (status = 'waiting') DESC, created_unix_secs DESC LIMIT 50",
-    )?;
+         ORDER BY (status = 'waiting') DESC, created_unix_secs DESC LIMIT {PAGE_LIMIT}"
+    ))?;
 
     let rows = stmt.query_map([], |row| {
         Ok(json!({
@@ -186,6 +191,55 @@ fn read_threads(conn: &Connection) -> rusqlite::Result<Vec<Value>> {
 }
 
 const LIVE_QUEUE_STATUSES: &str = "'pending', 'starting'";
+const PAGE_LIMIT: usize = 50;
+const EVENTS_LIMIT: usize = 100;
+const LEAD_SKIP_PREFIX: &str = "lead_skip:";
+const LEAD_NOTIFY_PREFIX: &str = "lead_notify_dm:";
+const LEAD_FOLLOWUP_PREFIX: &str = "lead_followup:";
+
+fn strip_numeric_suffix(s: &str, sep: char) -> Option<&str> {
+    let (head, tail) = s.rsplit_once(sep)?;
+    (!head.is_empty() && !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()))
+        .then_some(head)
+}
+
+fn parse_decision_item_key(event_key: &str) -> Option<&str> {
+    if let Some(rest) = event_key.strip_prefix(LEAD_SKIP_PREFIX) {
+        let key = strip_numeric_suffix(rest, '@').unwrap_or(rest);
+        return (!key.is_empty()).then_some(key);
+    }
+
+    if let Some(rest) = event_key.strip_prefix(LEAD_NOTIFY_PREFIX) {
+        return strip_numeric_suffix(rest, ':');
+    }
+
+    if let Some(rest) = event_key.strip_prefix(LEAD_FOLLOWUP_PREFIX) {
+        let without_ns = strip_numeric_suffix(rest, ':').unwrap_or(rest);
+        let (key, _sess) = without_ns.rsplit_once(':')?;
+        return (!key.is_empty()).then_some(key);
+    }
+
+    None
+}
+
+fn queue_row_json(
+    row: &rusqlite::Row<'_>,
+    delivered: Option<Option<i64>>,
+) -> rusqlite::Result<Value> {
+    let mut obj = serde_json::Map::new();
+    obj.insert("event_key".into(), json!(row.get::<_, String>(0)?));
+    obj.insert("item_key".into(), json!(row.get::<_, String>(1)?));
+    obj.insert("source".into(), json!(row.get::<_, String>(2)?));
+    obj.insert("title".into(), json!(row.get::<_, String>(3)?));
+    obj.insert("status".into(), json!(row.get::<_, String>(4)?));
+    obj.insert("created_unix_secs".into(), json!(row.get::<_, i64>(5)?));
+
+    if let Some(ts) = delivered {
+        obj.insert("delivered_unix_secs".into(), json!(ts));
+    }
+
+    Ok(Value::Object(obj))
+}
 
 fn read_pending_events(conn: &Connection) -> rusqlite::Result<(Vec<Value>, i64)> {
     let total = conn.query_row(
@@ -197,73 +251,93 @@ fn read_pending_events(conn: &Connection) -> rusqlite::Result<(Vec<Value>, i64)>
     let mut stmt = conn.prepare(&format!(
         "SELECT event_key, item_key, source, title, status, created_unix_secs \
          FROM lead_queue WHERE status IN ({LIVE_QUEUE_STATUSES}) \
-         ORDER BY created_unix_secs ASC, id ASC LIMIT 50"
+         ORDER BY created_unix_secs ASC, id ASC LIMIT {PAGE_LIMIT}"
     ))?;
 
-    let rows = stmt.query_map([], |row| {
-        Ok(json!({
-            "event_key": row.get::<_, String>(0)?,
-            "item_key": row.get::<_, String>(1)?,
-            "source": row.get::<_, String>(2)?,
-            "title": row.get::<_, String>(3)?,
-            "status": row.get::<_, String>(4)?,
-            "created_unix_secs": row.get::<_, i64>(5)?,
-        }))
-    })?;
-
+    let rows = stmt.query_map([], |row| queue_row_json(row, None))?;
     Ok((rows.collect::<rusqlite::Result<Vec<_>>>()?, total))
 }
 
-fn read_sent_events(conn: &Connection) -> rusqlite::Result<Vec<Value>> {
-    // Delivered lead_queue rows that have not yet produced a newer thread or Lead decision event.
-    let mut stmt = conn.prepare(
-        "SELECT q.event_key, q.item_key, q.source, q.title, q.status, \
-                q.created_unix_secs, q.delivered_unix_secs \
-         FROM lead_queue q \
-         WHERE q.status = 'delivered' \
-           AND NOT EXISTS ( \
-             SELECT 1 FROM threads t \
-             WHERE t.item_key = q.item_key \
-               AND t.status != 'seeded' \
-               AND t.created_unix_secs >= COALESCE(q.delivered_unix_secs, q.created_unix_secs) \
-           ) \
-           AND NOT EXISTS ( \
-             SELECT 1 FROM events e \
-             WHERE (e.item_key = q.item_key \
-                    OR e.event_key = 'lead_skip:' || q.item_key \
-                    OR e.event_key LIKE 'lead_notify_dm:' || q.item_key || ':%') \
-               AND e.disposition != 'queued_for_lead' \
-               AND e.received_unix_secs >= COALESCE(q.delivered_unix_secs, q.created_unix_secs) \
-           ) \
-         ORDER BY COALESCE(q.delivered_unix_secs, q.created_unix_secs) DESC, q.id DESC \
-         LIMIT 50",
-    )?;
-
-    let rows = stmt.query_map([], |row| {
-        Ok(json!({
-            "event_key": row.get::<_, String>(0)?,
-            "item_key": row.get::<_, String>(1)?,
-            "source": row.get::<_, String>(2)?,
-            "title": row.get::<_, String>(3)?,
-            "status": row.get::<_, String>(4)?,
-            "created_unix_secs": row.get::<_, i64>(5)?,
-            "delivered_unix_secs": row.get::<_, Option<i64>>(6)?,
-        }))
-    })?;
-
-    rows.collect()
+fn bump_max(map: &mut HashMap<String, i64>, key: &str, ts: i64) {
+    map.entry(key.to_owned())
+        .and_modify(|cur| *cur = (*cur).max(ts))
+        .or_insert(ts);
 }
 
-const EVENTS_LEGACY_SQL: &str = "\
-    SELECT event_key, item_key, source, received_unix_secs, disposition, NULL \
-    FROM events ORDER BY received_unix_secs DESC, rowid DESC LIMIT 100";
+fn read_resolution_times(conn: &Connection) -> rusqlite::Result<HashMap<String, i64>> {
+    let mut resolved = HashMap::new();
+
+    let mut thread_stmt = conn.prepare(
+        "SELECT item_key, MAX(created_unix_secs) FROM threads WHERE status != 'seeded' GROUP BY item_key",
+    )?;
+    let thread_rows = thread_stmt.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+    })?;
+    for row in thread_rows {
+        let (key, ts) = row?;
+        bump_max(&mut resolved, &key, ts);
+    }
+
+    let mut ev_stmt = conn.prepare(
+        "SELECT event_key, item_key, received_unix_secs FROM events WHERE disposition != 'queued_for_lead'",
+    )?;
+    let ev_rows = ev_stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, Option<String>>(1)?,
+            row.get::<_, i64>(2)?,
+        ))
+    })?;
+    for row in ev_rows {
+        let (event_key, item_key, ts) = row?;
+        if let Some(ref key) = item_key {
+            bump_max(&mut resolved, key, ts);
+        }
+        if let Some(key) = parse_decision_item_key(&event_key) {
+            bump_max(&mut resolved, key, ts);
+        }
+    }
+
+    Ok(resolved)
+}
+
+fn read_sent_events(conn: &Connection) -> rusqlite::Result<(Vec<Value>, i64)> {
+    // Linear scan over latest resolutions avoids correlated per-row event scans on large tables.
+    let resolved = read_resolution_times(conn)?;
+    let mut stmt = conn.prepare(
+        "SELECT event_key, item_key, source, title, status, created_unix_secs, delivered_unix_secs \
+         FROM lead_queue WHERE status = 'delivered' \
+         ORDER BY COALESCE(delivered_unix_secs, created_unix_secs) DESC, id DESC",
+    )?;
+
+    let mut sent = Vec::new();
+    let mut total: i64 = 0;
+    let mut rows = stmt.query([])?;
+
+    while let Some(row) = rows.next()? {
+        let item_key: String = row.get(1)?;
+        let created: i64 = row.get(5)?;
+        let delivered: Option<i64> = row.get(6)?;
+        let handoff_ts = delivered.unwrap_or(created);
+
+        if resolved.get(&item_key).is_some_and(|&ts| ts >= handoff_ts) {
+            continue;
+        }
+
+        total += 1;
+        if sent.len() < PAGE_LIMIT {
+            sent.push(queue_row_json(row, Some(delivered))?);
+        }
+    }
+
+    Ok((sent, total))
+}
 
 fn read_events(conn: &Connection, has_queue: bool) -> rusqlite::Result<Vec<Value>> {
-    // Live pending/starting rows belong in pending_events, so exclude them before LIMIT 100 and
+    // Live pending/starting rows belong in pending_events, so exclude them before the limit and
     // project terminal lead_queue statuses onto stale intake dispositions in events.
-    let with_queue_sql;
     let sql = if has_queue {
-        with_queue_sql = format!(
+        format!(
             "SELECT e.event_key, COALESCE(e.item_key, q.item_key), e.source, e.received_unix_secs, \
                     CASE q.status \
                       WHEN 'delivered' THEN 'sent_to_lead' \
@@ -274,14 +348,16 @@ fn read_events(conn: &Connection, has_queue: bool) -> rusqlite::Result<Vec<Value
              FROM events e \
              LEFT JOIN lead_queue q ON q.event_key = e.event_key \
              WHERE q.status IS NULL OR q.status NOT IN ({LIVE_QUEUE_STATUSES}) \
-             ORDER BY e.received_unix_secs DESC, e.rowid DESC LIMIT 100"
-        );
-        with_queue_sql.as_str()
+             ORDER BY e.received_unix_secs DESC, e.rowid DESC LIMIT {EVENTS_LIMIT}"
+        )
     } else {
-        EVENTS_LEGACY_SQL
+        format!(
+            "SELECT event_key, item_key, source, received_unix_secs, disposition, NULL \
+             FROM events ORDER BY received_unix_secs DESC, rowid DESC LIMIT {EVENTS_LIMIT}"
+        )
     };
 
-    let mut stmt = conn.prepare(sql)?;
+    let mut stmt = conn.prepare(&sql)?;
 
     let rows = stmt.query_map([], |row| {
         Ok(json!({

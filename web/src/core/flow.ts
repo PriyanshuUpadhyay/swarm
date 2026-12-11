@@ -76,11 +76,12 @@ export type FlowSnapshot = {
   lead_session_id: string | null;
   waiting_total: number;
   pending_total: number;
+  sent_total: number;
   config: FlowConfigSummary | null;
   bridge: FlowBridgeState;
   items: FlowItem[];
   pending_events: FlowPendingEvent[];
-  sent_events?: FlowSentEvent[];
+  sent_events: FlowSentEvent[];
   events: FlowEvent[];
 };
 
@@ -147,10 +148,6 @@ export function flowCount(n: number): string {
   return n > 99 ? "99+" : String(n);
 }
 
-export function waitingItems(snapshot: FlowSnapshot | null): FlowItem[] {
-  return snapshot?.items.filter((item) => item.status === "waiting") ?? [];
-}
-
 export function waitingCount(snapshot: FlowSnapshot | null): number | null {
   if (!snapshot) return null;
   return snapshot.waiting_total;
@@ -194,10 +191,14 @@ export function itemGlyph(status: FlowItem["status"]): { status: Status | "idle"
   return ITEM_GLYPH_MAP.get(status) ?? { status: "idle", label: status };
 }
 
-const SKIP_PREFIX = "lead_skipped:";
+export const SKIP_PREFIX = "lead_skipped:";
 
 export function pendingCount(snapshot: FlowSnapshot): number {
   return Math.max(snapshot.pending_total, snapshot.pending_events.length);
+}
+
+export function sentCount(snapshot: FlowSnapshot): number {
+  return Math.max(snapshot.sent_total, snapshot.sent_events.length);
 }
 
 export function pendingStatusMeta(status: FlowPendingEvent["status"]): StatusMeta {
@@ -349,6 +350,31 @@ export function queueBoxProps(snapshot: FlowSnapshot): StatusBoxSummary {
     value: `${total} pending`,
     detail: snapshot.paused ? "Held while Flow is paused" : "Waiting for Flow Lead",
   };
+}
+
+export function queueSummaryBox(snapshot: FlowSnapshot): StatusBoxSummary {
+  const pend = pendingCount(snapshot);
+  const sent = sentCount(snapshot);
+
+  if (pend > 0 && sent > 0) {
+    return {
+      status: "blocked",
+      tone: "waiting",
+      value: `${pend} pending · ${sent} sent`,
+      detail: snapshot.paused ? "Queue held while Flow is paused" : `${pend} queued · ${sent} awaiting Lead`,
+    };
+  }
+
+  if (pend === 0 && sent > 0) {
+    return {
+      status: "working",
+      tone: "neutral",
+      value: `${sent} sent to Lead`,
+      detail: "Awaiting Lead decision",
+    };
+  }
+
+  return queueBoxProps(snapshot);
 }
 
 const RECENT_FAILURE_WINDOW_SECS = 24 * 60 * 60;

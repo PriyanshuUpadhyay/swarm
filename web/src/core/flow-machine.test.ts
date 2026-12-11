@@ -30,8 +30,9 @@ function sampleEvents(): FlowEvent[] {
     { event_key: "lead_followup:github_pr:2527:sess-252:2", item_key: "github_pr:2527", source: "github_pr", received_unix_secs: NOW - 100, disposition: "lead_followup", title: null },
     { event_key: "lead_spawn:github_pr:2527:start-1", item_key: "github_pr:2527", source: "github_pr", received_unix_secs: NOW - 400, disposition: "lead_spawned", title: null },
     { event_key: "lead_notify_dm:slack_mention:C4:81:1700000300", item_key: null, source: "slack_mention", received_unix_secs: NOW - 200, disposition: "lead_notified_dm", title: "Slack #ops: deploy ready?" },
-    { event_key: "lead_skip:slack_mention:C9:12", item_key: null, source: "slack_mention", received_unix_secs: NOW - 240, disposition: "lead_skipped: FYI chatter", title: "Slack #general: thanks!" },
+    { event_key: "lead_skip:slack_mention:C9:12@1700000260", item_key: null, source: "slack_mention", received_unix_secs: NOW - 240, disposition: "lead_skipped: FYI chatter", title: "Slack #general: thanks!" },
     { event_key: "linear:iss-421", item_key: null, source: "linear", received_unix_secs: NOW - 40, disposition: "intake_failed", title: "[THI-421] Linear intake failed" },
+    { event_key: "linear:iss-422", item_key: null, source: "linear", received_unix_secs: NOW - 45, disposition: "lead_failed", title: "[THI-422] Lead start failed" },
     { event_key: "gh-seed-2510", item_key: "github_pr:2510", source: "github_pr", received_unix_secs: NOW - 450, disposition: "seeded", title: "PR #2510 seeded" },
   ];
 }
@@ -45,6 +46,7 @@ function richFlowSnapshot(): FlowSnapshot {
     lead_session_id: "lead-sess-1",
     waiting_total: 1,
     pending_total: 1,
+    sent_total: 1,
     config: { repo: "acme/demo", base_branch: "develop" },
     bridge: { running: true, listen_url: "http://127.0.0.1:39015" },
     pending_events: [{ event_key: "slack_mention:C1:100", item_key: "slack_mention:C1:100", source: "slack_mention", title: "Slack #eng: bound undated notes?", status: "pending", created_unix_secs: NOW - 20 }],
@@ -67,11 +69,11 @@ function swarmSnapshot(): Snapshot {
     sessions: [{ id: "sess-2527", cwd: "/tmp/work/demo/wt/feat-artifact-pics", created_at: NOW - 400, chair_provider: "claude", adapter: "pty", project: "demo", workspace: "/tmp/work/demo/wt/feat-artifact-pics" }],
     agents: {
       "sess-2527": [
-        { id: "orchestrator", role: "chat", state: "done", alive: true },
-        { id: "checker-tests", role: "worker", state: "done", alive: false },
-        { id: "reviewer-diff", role: "worker", state: "working", alive: true },
-        { id: "worker-err", role: "worker", state: "error", alive: false },
-        { id: "worker-perm", role: "worker", state: "blocked", alive: true },
+        { id: "orchestrator", role: "chat", state: "done", alive: true, pane: "pty:0" },
+        { id: "checker-tests", role: "worker", state: "done", alive: false, pane: null },
+        { id: "reviewer-diff", role: "worker", state: "working", alive: true, pane: "pty:2" },
+        { id: "worker-err", role: "worker", state: "error", alive: false, pane: null },
+        { id: "worker-perm", role: "worker", state: "blocked", alive: true, pane: "pty:4" },
       ],
     },
   };
@@ -84,9 +86,11 @@ function rowByKey(rows: readonly DecisionMachineRow[], key: string): DecisionMac
 }
 
 describe("Flow state-machine model", () => {
-  it("parses item keys from FK-null Lead skip and Notify DM event keys", () => {
+  it("parses item keys from FK-null Lead skip, Notify DM, and follow-up event keys", () => {
     expect(itemKeyOfEvent({ event_key: "lead_skip:slack_mention:C9:12", item_key: null, source: "slack_mention", received_unix_secs: 1, disposition: "lead_skipped: FYI", title: null })).toBe("slack_mention:C9:12");
+    expect(itemKeyOfEvent({ event_key: "lead_skip:slack_mention:C9:12@1700000260", item_key: null, source: "slack_mention", received_unix_secs: 1, disposition: "lead_skipped: FYI", title: null })).toBe("slack_mention:C9:12");
     expect(itemKeyOfEvent({ event_key: "lead_notify_dm:slack_mention:C4:81:1700000300", item_key: null, source: "slack_mention", received_unix_secs: 1, disposition: "lead_notified_dm", title: null })).toBe("slack_mention:C4:81");
+    expect(itemKeyOfEvent({ event_key: "lead_followup:slack_mention:C1:1:2:sess1234:99", item_key: null, source: "slack_mention", received_unix_secs: 1, disposition: "lead_followup", title: null })).toBe("slack_mention:C1:1:2");
   });
 
   it("derives pending/sent rows, pre-Lead exits, 5-step tracks, worker ordering, and holding workers", () => {
@@ -95,7 +99,8 @@ describe("Flow state-machine model", () => {
     expect(model.pendingRows).toHaveLength(2);
     expect(model.pendingRows[0]).toMatchObject({ kind: "pending", badge: "Queued for Lead", track: ["done", "waiting", "todo", "todo", "todo"] });
     expect(model.pendingRows[1]).toMatchObject({ kind: "sent", badge: "Sent to Lead", track: ["done", "working", "todo", "todo", "todo"] });
-    expect(model.preLeadExits.map((e) => e.badge)).toEqual(["Intake failed", "Seeded"]);
+    expect(model.preLeadExits.map((e) => e.badge)).toEqual(["Intake failed", "Lead failed", "Seeded"]);
+    expect(model.preLeadExits[1].track).toEqual(["done", "failed", "todo", "todo", "todo"]);
     expect(model.counts).toMatchObject({ all: 8, active: 2, needsInput: 1, failed: 1, skipped: 2 });
 
     const pr2527 = rowByKey(model.decisionRows, "github_pr:2527");
@@ -118,10 +123,27 @@ describe("Flow state-machine model", () => {
     expect(filterDecisionRows(model.decisionRows, "active", false)).toHaveLength(2);
   });
 
+  it("keeps first-time spawns labeled Running and retains later Lead skips on the same key", () => {
+    const snap = richFlowSnapshot();
+    snap.items = [makeItem({ item_key: "github_pr:77", source: "github_pr", status: "open", swarm_session_id: "s-77", created_unix_secs: NOW - 200 })];
+    snap.events = [
+      { event_key: "lead_skip:github_pr:77@999", item_key: null, source: "github_pr", received_unix_secs: NOW - 50, disposition: "lead_skipped: dup push", title: "PR #77 head2" },
+      { event_key: "lead_spawn:github_pr:77:s1", item_key: "github_pr:77", source: "github_pr", received_unix_secs: NOW - 200, disposition: "lead_spawned", title: null },
+      { event_key: "ev-intake-77", item_key: "github_pr:77", source: "github_pr", received_unix_secs: NOW - 205, disposition: "sent_to_lead", title: "PR #77" },
+    ];
+
+    const model = buildFlowMachine(snap, null);
+    const chat = model.decisionRows.find((r) => r.kind === "chat");
+    const skip = model.decisionRows.find((r) => r.kind === "lead_skip");
+
+    expect(chat?.badge).toBe("Running");
+    expect(skip?.itemKey).toBe("github_pr:77");
+  });
+
   it("reports pending and sent handoffs separately in the Pending status box", () => {
     const snap = richFlowSnapshot();
     expect(queueSummaryBox(snap)).toMatchObject({ value: "1 pending · 1 sent", tone: "waiting" });
     expect(queueSummaryBox({ ...snap, pending_events: [], pending_total: 0 })).toMatchObject({ value: "1 sent to Lead", tone: "neutral", status: "working" });
-    expect(queueSummaryBox({ ...snap, pending_events: [], pending_total: 0, sent_events: [] })).toMatchObject({ value: "Queue clear", tone: "neutral", status: "done" });
+    expect(queueSummaryBox({ ...snap, pending_events: [], pending_total: 0, sent_events: [], sent_total: 0 })).toMatchObject({ value: "Queue clear", tone: "neutral", status: "done" });
   });
 });

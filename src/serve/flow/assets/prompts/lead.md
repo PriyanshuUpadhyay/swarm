@@ -30,7 +30,7 @@ Use `{bridge_dir}/flow_ctl.py` (with `--config {config_path}`) to inspect Swarm 
    Write the follow-up message to a temp file, then run:
    `python3 '{bridge_dir}/flow_ctl.py' --config '{config_path}' followup --session <session_id> --source <source> --item-key <item_key> --message-file <path> [--title "<title>"] [--head-oid <sha>]`
 5. **Send a private self-DM draft reply or options (no worktree chat needed):**
-   `python3 '{bridge_dir}/flow_ctl.py' --config '{config_path}' notify-dm --message-file <path>`
+   `python3 '{bridge_dir}/flow_ctl.py' --config '{config_path}' notify-dm --source <source> --item-key <item_key> --message-file <path>`
 6. **Spawn a new Swarm worktree chat (tracked in Flow UI + auto-delivered to self-DM on finish):**
    Read the matching prompt template in `{prompts_dir}` (`slack-mention.md`, `linear-task.md`, or `pr-review.md`), fill in the trigger details plus a `## Related Prior Swarm Chats` section when older related chats exist, write the prompt to a temp file, and run:
    `python3 '{bridge_dir}/flow_ctl.py' --config '{config_path}' spawn --source <source> --item-key <item_key> --title "<short title>" --role <role> --prompt-file <path> [--source-url "<url>"] [--pr <num>] [--head-oid <sha>]`

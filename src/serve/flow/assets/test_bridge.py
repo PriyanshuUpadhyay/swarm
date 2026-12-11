@@ -359,7 +359,10 @@ class BridgeSwarmTests(unittest.TestCase):
             self.store, source="github_pr", item_key="github_pr:2443", reason="already reviewed manually"
         )
         self.assertEqual(skip_res["action"], "skipped")
-        self.assertTrue(self.store.has_event("lead_skip:github_pr:2443"))
+        skip_events = self.store._conn.execute(
+            "SELECT event_key FROM events WHERE event_key LIKE 'lead_skip:github_pr:2443@%'"
+        ).fetchall()
+        self.assertEqual(len(skip_events), 1)
 
         spawn_res = flow_ctl.spawn_chat(
             self.config, self.store, self.swarm, source="slack_mention",
@@ -415,8 +418,8 @@ class BridgeSwarmTests(unittest.TestCase):
         self.assertEqual(len(followup_rows), 2)
 
         dm_res = flow_ctl.notify_dm(
-            self.config, self.composio, "[Flow] Quick draft reply",
-            store=self.store, source="slack_mention", item_key="slack_mention:C9:99",
+            self.config, self.composio, self.store, "[Flow] Quick draft reply",
+            source="slack_mention", item_key="slack_mention:C9:99",
         )
         self.assertEqual(dm_res["action"], "notified_dm")
         self.assertEqual(len(self.composio.sent_slack), 4)
@@ -425,6 +428,14 @@ class BridgeSwarmTests(unittest.TestCase):
         ).fetchall()
         self.assertEqual(len(dm_events), 1)
         self.assertTrue(dm_events[0]["event_key"].startswith("lead_notify_dm:slack_mention:C9:99:"))
+
+        # Repeat skips of the same item record distinct rows instead of colliding on INSERT OR IGNORE.
+        flow_ctl.skip_trigger(self.store, source="github_pr", item_key="github_pr:55", reason="first")
+        flow_ctl.skip_trigger(self.store, source="github_pr", item_key="github_pr:55", reason="second")
+        skip_rows = self.store._conn.execute(
+            "SELECT event_key FROM events WHERE event_key LIKE 'lead_skip:github_pr:55@%'"
+        ).fetchall()
+        self.assertEqual(len(skip_rows), 2)
 
 
 if __name__ == "__main__":

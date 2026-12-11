@@ -12,7 +12,6 @@ import {
   shortWorkspace,
   sourceLabel,
   waitingCount,
-  waitingItems,
   type FlowSnapshot,
   type SetupRow,
 } from "./flow";
@@ -26,6 +25,7 @@ function sampleSnapshot(): FlowSnapshot {
     lead_session_id: "lead-sess-1",
     waiting_total: 1,
     pending_total: 1,
+    sent_total: 0,
     config: { repo: "acme/demo", base_branch: "main" },
     bridge: { running: true, listen_url: "http://127.0.0.1:39015" },
     items: [
@@ -66,6 +66,7 @@ function sampleSnapshot(): FlowSnapshot {
         created_unix_secs: 1_700_000_180,
       },
     ],
+    sent_events: [],
     events: [
       {
         event_key: "ev-sent",
@@ -91,7 +92,6 @@ describe("Swarm-native Flow helpers", () => {
   it("counts waiting items for the sidebar badge", () => {
     expect(waitingCount(null)).toBeNull();
     expect(waitingCount(sampleSnapshot())).toBe(1);
-    expect(waitingItems(sampleSnapshot())).toHaveLength(1);
     expect(flowCount(105)).toBe("99+");
   });
 

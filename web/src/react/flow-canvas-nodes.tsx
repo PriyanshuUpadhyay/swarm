@@ -4,6 +4,7 @@ import { Button } from "../components/ui/button";
 import { formatAge } from "../core/age";
 import type { App } from "../core/app";
 import { safeUrl } from "../core/changes";
+import { plural } from "../core/count";
 import { eventStatusMeta } from "../core/flow";
 import type { CanvasNode, CanvasTarget, CanvasTone } from "../core/flow-canvas";
 import type { FlowWorkerSummary } from "../core/flow-machine";
@@ -26,67 +27,61 @@ function WorkersGroupBody({
   const [showAll, setShowAll] = useState(false);
   const shown = showAll ? workers : workers.slice(0, WORKERS_CUT);
   const hidden = workers.length - shown.length;
-  const waitingWorker = workers.find((w) => w.rank === 1);
+  const waitingWorker = workers.find((w) => w.status === "blocked");
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-1.5" onPointerDown={(e) => e.stopPropagation()}>
       <div className="flex flex-wrap items-center gap-1 text-[11px]">
-        <span className="rounded-full bg-selected px-1.5 py-0.5 text-failed">{workers.filter((w) => w.rank === 0).length} failed</span>
-        <span className="rounded-full bg-selected px-1.5 py-0.5 text-waiting">{workers.filter((w) => w.rank === 1).length} waiting</span>
-        <span className="rounded-full bg-selected px-1.5 py-0.5 text-muted-foreground">{workers.filter((w) => w.rank === 2).length} working</span>
+        <span className="rounded-full bg-selected px-1.5 py-0.5 text-failed">{workers.filter((w) => w.status === "error").length} failed</span>
+        <span className="rounded-full bg-selected px-1.5 py-0.5 text-waiting">{workers.filter((w) => w.status === "blocked").length} waiting</span>
+        <span className="rounded-full bg-selected px-1.5 py-0.5 text-muted-foreground">{workers.filter((w) => w.status === "working").length} working</span>
         {waitingWorker && onJumpToWaiting && (
           <button type="button" onClick={() => onJumpToWaiting(waitingWorker.id)}
-            className="ml-auto rounded border border-waiting/50 px-1.5 py-0.5 text-waiting hover:bg-hover">
+            className={cn("ml-auto rounded border border-waiting/50 px-1.5 py-0.5 text-waiting hover:bg-hover", focusRing)}>
             Jump to wait
           </button>
         )}
       </div>
+
       <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto overscroll-contain" onWheel={(e) => e.stopPropagation()}>
         {shown.map((w) => (
           <div key={w.id} className={cn(
-            "flex items-center gap-1.5 rounded border px-2 py-1 text-[11px]",
-            w.rank === 0 ? "border-failed/50 bg-failed/10" : w.rank === 1 ? "border-waiting/50 bg-waiting/10" : "border-border bg-background",
+            "flex items-center gap-2 rounded-md border px-2 py-1 text-[11px]",
+            w.status === "error" ? "border-failed/40 bg-failed/10" : w.status === "blocked" ? "border-waiting/40 bg-waiting/10" : "border-border bg-background",
           )}>
-            <StatusGlyph status={w.rank === 0 ? "error" : w.rank === 1 ? "blocked" : w.rank === 2 ? "working" : "done"} label={w.state} />
+            <StatusGlyph status={w.status} label={w.status} />
             <span className="min-w-0 flex-1 truncate font-mono text-foreground">{w.id}</span>
-            <span className="shrink-0 font-mono text-muted-foreground">{w.state}</span>
+            <span className={cn("shrink-0 font-mono", w.status === "error" ? "text-failed" : w.status === "blocked" ? "text-waiting" : "text-muted-foreground")}>
+              {w.status}
+            </span>
           </div>
         ))}
+        {hidden > 0 && <CutLine count={`${hidden} more`} show={() => setShowAll(true)} />}
       </div>
-      {hidden > 0 && <CutLine count={`${hidden} more`} show={() => setShowAll(true)} />}
     </div>
   );
 }
 
-const TONE_BORDER: Record<CanvasTone, string> = {
-  neutral: "border-border bg-surface shadow-1",
-  focus: "border-2 border-foreground bg-surface shadow-2",
-  waiting: "border-2 border-waiting bg-surface shadow-2",
-  failed: "border-failed bg-surface shadow-1",
-  done: "border-border bg-surface shadow-1",
-  ghost: "border-dashed border-menu-border bg-background",
-  dim: "border-border bg-background",
-};
-
 function EventNodeBody({ node, now }: { node: CanvasNode; now: number }) {
-  const href = safeUrl(node.sourceUrl ?? undefined);
-  const events = node.events ?? [];
+  const sourceHref = safeUrl(node.sourceUrl ?? undefined);
+  const events = (node.events ?? []).slice(-3);
+
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-1.5 text-xs">
       <p className="line-clamp-2 font-medium text-foreground">{node.detail}</p>
-      {events.slice(-2).map((ev) => {
-        const meta = eventStatusMeta(ev.disposition);
-        return (
-          <div key={ev.event_key} className="rounded border border-border bg-background px-2 py-1 text-[11px]">
-            <div className="font-mono text-muted-foreground">{formatAge(now - ev.received_unix_secs)} ago</div>
-            <div className="truncate text-foreground">{meta.label}</div>
-          </div>
-        );
-      })}
-      <div className="flex-1" />
-      {href && (
-        <a href={href} target="_blank" rel="noreferrer" onPointerDown={(e) => e.stopPropagation()}
-          className={cn("inline-flex h-6 w-fit items-center gap-1 rounded border border-border px-2 text-[11px] text-muted-foreground hover:text-foreground", focusRing)}>
+      {events.length > 0 && (
+        <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto overscroll-contain" onWheel={(e) => e.stopPropagation()}>
+          {events.map((ev) => (
+            <div key={ev.event_key} className="rounded border border-border bg-background px-2 py-1 text-[11px]">
+              <div className="font-mono text-muted-foreground">{formatAge(now - ev.received_unix_secs)}</div>
+              <div className="truncate text-foreground">{eventStatusMeta(ev.disposition).label}</div>
+            </div>
+          ))}
+        </div>
+      )}
+      {sourceHref && (
+        <a href={sourceHref} target="_blank" rel="noreferrer" onPointerDown={(e) => e.stopPropagation()}
+          className={cn("mt-auto inline-flex h-6 w-fit items-center gap-1 rounded border border-border px-2 text-[11px] text-muted-foreground hover:text-foreground", focusRing)}>
           Source <ExternalLinkIcon aria-hidden className="size-3" />
         </a>
       )}
@@ -97,10 +92,11 @@ function EventNodeBody({ node, now }: { node: CanvasNode; now: number }) {
 function HubNodeBody({ node, onOpenChat }: { node: CanvasNode; onOpenChat: (id: string) => void }) {
   const c = node.hubCounts;
   if (!c) return null;
+
   return (
     <div className="flex flex-1 flex-col gap-1.5 text-[11px]">
       <div className="flex justify-between"><span className="text-muted-foreground">Pending</span><span className={c.pending > 0 ? "text-waiting" : "text-foreground"}>{c.pending} queued · {c.sent} sent</span></div>
-      <div className="flex justify-between"><span className="text-muted-foreground">Active</span><span className="text-foreground">{c.active} chat{c.active === 1 ? "" : "s"}</span></div>
+      <div className="flex justify-between"><span className="text-muted-foreground">Active</span><span className="text-foreground">{plural(c.active, "chat")}</span></div>
       <div className="flex justify-between"><span className="text-muted-foreground">Needs you</span><span className={c.waiting > 0 ? "text-waiting" : "text-foreground"}>{c.waiting}</span></div>
       <div className="flex justify-between"><span className="text-muted-foreground">Events</span><span className="text-muted-foreground">{c.eventsLoaded} loaded</span></div>
       <div className="flex-1" />
@@ -117,6 +113,7 @@ function HubNodeBody({ node, onOpenChat }: { node: CanvasNode; onOpenChat: (id: 
 function DeliverNodeBody({ node }: { node: CanvasNode }) {
   const prHref = safeUrl(node.draftPrUrl ?? undefined);
   const holders = node.holdingWorkers ?? [];
+
   return (
     <div className="flex flex-col gap-1.5 text-[11px]">
       <div className="flex justify-between gap-2"><span className="text-muted-foreground">Status</span><span className="truncate text-foreground">{node.detail}</span></div>
@@ -141,12 +138,12 @@ function MapClusterBody({ node, onSelectTarget }: { node: CanvasNode; onSelectTa
           {node.detail}
         </p>
       )}
-      {node.kind === "map_cluster" && node.itemKey && (
+      {node.kind === "map_cluster" && node.rowId && node.itemKey && (
         <div className="flex items-center justify-between gap-2">
           <span className="font-mono text-[11px] text-muted-foreground">{node.selected ? "Selected path" : node.badge}</span>
           <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-[11px]"
             onPointerDown={(e) => e.stopPropagation()}
-            onClick={() => onSelectTarget({ kind: "item", itemKey: node.itemKey ?? "" })}>
+            onClick={() => onSelectTarget({ kind: "item", rowId: node.rowId ?? "", itemKey: node.itemKey ?? "" })}>
             {node.tone === "waiting" ? "Open full question card ↗" : "Open item ↗"}
           </Button>
         </div>
@@ -170,6 +167,7 @@ function StaticNodeBody({
   if (node.kind === "hub") return <HubNodeBody node={node} onOpenChat={onOpenChat} />;
   if (node.kind === "deliver") return <DeliverNodeBody node={node} />;
   if (node.kind === "map_cluster" || node.kind === "map_event") return <MapClusterBody node={node} onSelectTarget={onSelectTarget} />;
+
   if (node.kind === "decision") {
     return (
       <div className="flex flex-col gap-1.5 text-xs">
@@ -179,6 +177,7 @@ function StaticNodeBody({
       </div>
     );
   }
+
   return <p className="text-xs text-muted-foreground">{node.detail}</p>;
 }
 
@@ -210,14 +209,24 @@ function NodeHeader({
       {node.subtitle && <span className="shrink-0 font-mono text-[11px] text-muted-foreground">{node.subtitle}</span>}
       {showTab && (
         <button type="button" onPointerDown={(e) => e.stopPropagation()}
-          onClick={(e) => { e.stopPropagation(); onOpenChat(node.sessionId ?? ""); }}
-          className={cn("h-5 shrink-0 rounded border border-border px-1.5 text-[11px] text-foreground hover:bg-hover", focusRing)}>
+          onClick={() => onOpenChat(node.sessionId ?? "")}
+          className={cn("shrink-0 rounded border border-border px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-selected hover:text-foreground", focusRing)}>
           Tab ↗
         </button>
       )}
     </header>
   );
 }
+
+const TONE_BORDER: Record<CanvasTone, string> = {
+  neutral: "border-border bg-surface",
+  focus: "border-[1.5px] border-foreground bg-surface shadow-2",
+  waiting: "border-[1.5px] border-waiting bg-surface shadow-2",
+  failed: "border-[1.5px] border-failed bg-surface",
+  done: "border-border bg-surface",
+  ghost: "border-dashed border-menu-border bg-background",
+  dim: "border-border bg-background opacity-75 hover:opacity-100",
+};
 
 export function CanvasNodeCard({
   app,
@@ -240,29 +249,32 @@ export function CanvasNodeCard({
   onStartDrag: (e: React.PointerEvent) => void;
   onOpenChat: (id: string) => void;
   onSelectTarget: (target: CanvasTarget) => void;
-  onJumpToWaiting: (workerId: string) => void;
+  onJumpToWaiting?: (workerId: string) => void;
 }) {
-  const isLiveSession = (node.kind === "chat" && node.stageState !== "bypass")
-    || (node.kind === "lead" && Boolean(node.pendingRow))
-    || node.kind === "worker";
+  const isLive = (node.kind === "chat" && node.stageState !== "bypass")
+    || node.kind === "worker"
+    || (node.kind === "lead" && Boolean(node.pendingRow));
 
   return (
     <article
-      data-testid={`canvas-node-${node.kind}`}
       style={{ left: node.x, top: node.y, width: node.w, height: node.h }}
+      tabIndex={0}
       onClick={onFocus}
+      onFocusCapture={onFocus}
+      onPointerDown={(e) => e.stopPropagation()}
       className={cn(
-        "absolute flex flex-col overflow-hidden rounded-[10px] border select-none",
+        "absolute flex flex-col overflow-hidden rounded-[10px] border transition-opacity",
+        focusRing,
         TONE_BORDER[node.tone],
-        isFocused && node.tone !== "waiting" && "ring-2 ring-ring/50",
+        isFocused && "ring-1 ring-ring",
       )}
     >
       <NodeHeader node={node} onStartDrag={onStartDrag} onOpenChat={onOpenChat} />
-      <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-hidden p-2.5 select-text">
-        {node.kind === "workers_group" && node.workers ? (
-          <WorkersGroupBody workers={node.workers} onJumpToWaiting={onJumpToWaiting} />
-        ) : isLiveSession ? (
+      <div className="flex min-h-0 flex-1 flex-col p-2.5">
+        {isLive ? (
           <LiveSessionBody app={app} node={node} offline={offline} isFocused={isFocused} onFocusNode={onFocus} />
+        ) : node.kind === "workers_group" ? (
+          <WorkersGroupBody workers={node.workers ?? []} onJumpToWaiting={onJumpToWaiting} />
         ) : (
           <StaticNodeBody node={node} now={now} onOpenChat={onOpenChat} onSelectTarget={onSelectTarget} />
         )}

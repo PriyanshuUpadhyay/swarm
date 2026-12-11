@@ -38,6 +38,37 @@ type StatusBoxProps = StatusBoxSummary & {
   controls?: string;
 };
 
+export function FlowViewSwitch({
+  mode,
+  onSelectList,
+  onSelectCanvas,
+}: {
+  mode: "list" | "canvas";
+  onSelectList?: () => void;
+  onSelectCanvas?: () => void;
+}) {
+  return (
+    <div className="flex items-center gap-0.5 rounded-lg border border-border bg-surface p-0.5" role="group" aria-label="Flow view mode">
+      {mode === "list" ? (
+        <span className="flex h-6 items-center rounded-md bg-selected px-2 text-xs font-medium text-foreground">List</span>
+      ) : (
+        <button type="button" onClick={onSelectList}
+          className={`h-6 rounded-md px-2 text-xs font-medium text-muted-foreground hover:text-foreground ${focusRing}`}>
+          List
+        </button>
+      )}
+      {mode === "canvas" ? (
+        <span className="flex h-6 items-center rounded-md bg-selected px-2 text-xs font-medium text-foreground">Canvas</span>
+      ) : (
+        <button type="button" onClick={onSelectCanvas}
+          className={`h-6 rounded-md px-2 text-xs font-medium text-muted-foreground hover:text-foreground ${focusRing}`}>
+          Canvas
+        </button>
+      )}
+    </div>
+  );
+}
+
 export function StatusBox({
   label,
   value,

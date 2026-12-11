@@ -1,7 +1,9 @@
 import { ArrowRightIcon, ChevronDownIcon, ChevronRightIcon, ExternalLinkIcon } from "lucide-react";
+import type { ReactNode } from "react";
 import { Button } from "../components/ui/button";
 import { formatAge } from "../core/age";
 import { safeUrl } from "../core/changes";
+import { plural } from "../core/count";
 import { eventStatusMeta, sourceLabel, type FlowEvent } from "../core/flow";
 import {
   FLOW_STAGES,
@@ -33,9 +35,9 @@ export function StageMark({ state, label }: { state: StageState; label: string }
   const glyph = stageToGlyph(state);
   if (glyph) return <StatusGlyph status={glyph} label={label} />;
   if (state === "bypass") {
-    return <span aria-label={`${label}: bypassed`} className="inline-block size-1.5 rounded-full bg-glyph-unlit" />;
+    return <span role="img" aria-label={`${label}: bypassed`} className="inline-block size-1.5 rounded-full bg-glyph-unlit" />;
   }
-  return <span aria-label={`${label}: not started`} className="inline-block size-2.5 rounded-full border border-glyph-unlit" />;
+  return <span role="img" aria-label={`${label}: not started`} className="inline-block size-2.5 rounded-full border border-glyph-unlit" />;
 }
 
 function segmentClass(prev: StageState, next: StageState): string {
@@ -53,7 +55,7 @@ export function StageTrackHeader() {
       <div className="grid w-[260px] shrink-0 grid-cols-5 text-center lg:w-[290px]">
         {FLOW_STAGES.map((stage) => <span key={stage}>{stage}</span>)}
       </div>
-      <span className="w-[120px] shrink-0 text-right">Action</span>
+      <span className="min-w-[120px] shrink-0 text-right">Action</span>
       <span className="w-[44px] shrink-0 text-right">Age</span>
     </div>
   );
@@ -61,7 +63,7 @@ export function StageTrackHeader() {
 
 export function StageTrackBar({ track }: { track: StageTrack }) {
   return (
-    <div className="hidden w-[260px] shrink-0 grid-cols-5 items-center md:grid lg:w-[290px]" aria-label="5-stage progress">
+    <div className="hidden w-[260px] shrink-0 grid-cols-5 items-center md:grid lg:w-[290px]" role="group" aria-label="5-stage progress">
       {track.map((state, idx) => (
         <div key={FLOW_STAGES[idx]} className="flex items-center">
           <span className={cn("flex-1", idx === 0 ? "opacity-0" : segmentClass(track[idx - 1], state))} />
@@ -85,52 +87,55 @@ const NODE_SURFACE: Record<StageState, string> = {
   todo: "border-border bg-background text-muted-foreground",
 };
 
+function StageNodesRow({ stages, surfaceClass }: { stages: readonly StageNodeInfo[]; surfaceClass?: string }) {
+  return (
+    <div className="grid gap-2 text-left lg:flex lg:items-stretch lg:gap-0">
+      {stages.map((node, i) => (
+        <div key={node.step} className="flex min-w-0 flex-1 items-center">
+          <div className={cn("flex min-w-0 flex-1 flex-col gap-1 rounded-lg border px-2.5 py-2", surfaceClass ?? NODE_SURFACE[node.state])}>
+            <div className="flex items-center gap-1.5">
+              <StageMark state={node.state} label={node.name} />
+              <span className={cn("truncate text-xs font-semibold", node.state === "bypass" && "font-medium text-muted-foreground")}>
+                {node.step}. {node.name}
+              </span>
+            </div>
+            <span className="truncate text-xs text-foreground">{node.headline}</span>
+            <span className="truncate font-mono text-xs text-muted-foreground">{node.detail}</span>
+            {node.branches && (
+              <div className="mt-0.5 flex flex-wrap gap-1">
+                {node.branches.map((branch) => (
+                  <span key={branch} className="rounded border border-border px-1.5 py-0.5 font-mono text-xs text-muted-foreground">{branch}</span>
+                ))}
+              </div>
+            )}
+          </div>
+          {i < stages.length - 1 && (
+            <div className="hidden w-11 shrink-0 flex-col items-center justify-center gap-0.5 lg:flex">
+              <ArrowRightIcon aria-hidden className="size-3.5 text-muted-foreground" />
+              {node.connectorLabel && <span className="font-mono text-xs text-muted-foreground">{node.connectorLabel}</span>}
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function StageStrip({
   stages,
   events,
   now,
   onOpenCanvas,
-  canvasLabel = "Open canvas ↗",
 }: {
   stages: readonly StageNodeInfo[];
   events: readonly FlowEvent[];
   now: number;
-  onOpenCanvas?: () => void;
-  canvasLabel?: string;
+  onOpenCanvas: () => void;
 }) {
   return (
     <div className="grid gap-2.5 border-t border-border bg-surface px-3 py-3 pl-9">
-      <div className="grid gap-2 lg:flex lg:items-stretch lg:gap-0">
-        {stages.map((node, i) => (
-          <div key={node.step} className="flex min-w-0 flex-1 items-center">
-            <div className={cn("flex min-w-0 flex-1 flex-col gap-1 rounded-lg border px-2.5 py-2", NODE_SURFACE[node.state])}>
-              <div className="flex items-center gap-1.5">
-                <StageMark state={node.state} label={node.name} />
-                <span className={cn("truncate text-xs font-semibold", node.state === "bypass" && "font-medium text-muted-foreground")}>
-                  {node.step}. {node.name}
-                </span>
-              </div>
-              <span className="truncate text-xs text-foreground">{node.headline}</span>
-              <span className="truncate font-mono text-xs text-muted-foreground">{node.detail}</span>
-              {node.branches && (
-                <div className="mt-0.5 flex flex-wrap gap-1">
-                  {node.branches.map((branch) => (
-                    <span key={branch} className="rounded border border-border px-1.5 py-0.5 font-mono text-xs text-muted-foreground">{branch}</span>
-                  ))}
-                </div>
-              )}
-            </div>
-            {i < stages.length - 1 && (
-              <div className="hidden w-11 shrink-0 flex-col items-center justify-center gap-0.5 lg:flex">
-                <ArrowRightIcon aria-hidden className="size-3.5 text-muted-foreground" />
-                {node.connectorLabel && <span className="font-mono text-xs text-muted-foreground">{node.connectorLabel}</span>}
-              </div>
-            )}
-          </div>
-        ))}
-      </div>
-
-      <EventHistoryLog events={events} now={now} onOpenCanvas={onOpenCanvas} canvasLabel={canvasLabel} />
+      <StageNodesRow stages={stages} />
+      <EventHistoryLog events={events} now={now} onOpenCanvas={onOpenCanvas} />
     </div>
   );
 }
@@ -139,23 +144,19 @@ function EventHistoryLog({
   events,
   now,
   onOpenCanvas,
-  canvasLabel,
 }: {
   events: readonly FlowEvent[];
   now: number;
-  onOpenCanvas?: () => void;
-  canvasLabel: string;
+  onOpenCanvas: () => void;
 }) {
   return (
     <div className="overflow-hidden rounded-md border border-border bg-background">
       <div className="flex items-center gap-2 border-b border-border bg-surface px-2.5 py-1.5 text-xs text-muted-foreground">
         <span className="font-medium">Linked events ({events.length} loaded)</span>
         <div className="flex-1" />
-        {onOpenCanvas && (
-          <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-xs" onClick={onOpenCanvas}>
-            {canvasLabel}
-          </Button>
-        )}
+        <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-xs" onClick={onOpenCanvas}>
+          Open canvas ↗
+        </Button>
       </div>
       {events.length === 0 ? (
         <p className="px-2.5 py-2 text-xs text-muted-foreground">No linked event records in the loaded window.</p>
@@ -187,6 +188,76 @@ const BADGE_CLASS: Record<DecisionMachineRow["badgeTone"], string> = {
   skip: "bg-selected text-ended",
 };
 
+function StageRowShell({
+  expanded,
+  glyphStatus,
+  source,
+  title,
+  titleExtra,
+  badge,
+  badgeClass,
+  detail,
+  track,
+  actions,
+  age,
+  stages,
+  events,
+  now,
+  testid,
+  onToggle,
+  onOpenCanvas,
+}: {
+  expanded: boolean;
+  glyphStatus: Status | "idle";
+  source: string;
+  title: string;
+  titleExtra?: ReactNode;
+  badge: string;
+  badgeClass: string;
+  detail: string;
+  track: StageTrack;
+  actions: ReactNode;
+  age: string;
+  stages: readonly StageNodeInfo[];
+  events: readonly FlowEvent[];
+  now: number;
+  testid?: string;
+  onToggle: () => void;
+  onOpenCanvas: () => void;
+}) {
+  return (
+    <li className={cn("bg-background", expanded && "bg-hover/60")} data-testid={testid}>
+      <div className="flex min-w-0 items-center gap-3 px-3 py-2">
+        <button type="button" onClick={onToggle} aria-expanded={expanded}
+          className={cn("flex min-w-0 flex-1 items-start gap-2 text-left", focusRing)}>
+          <span className="mt-0.5 text-muted-foreground">
+            {expanded ? <ChevronDownIcon aria-hidden className="size-3.5" /> : <ChevronRightIcon aria-hidden className="size-3.5" />}
+          </span>
+          <span className="mt-0.5"><StatusGlyph status={glyphStatus} label={badge} /></span>
+          <span className="grid min-w-0 flex-1 gap-0.5">
+            <span className="flex min-w-0 items-center gap-1.5">
+              <span className="shrink-0 rounded-full border border-border px-1.5 py-0.5 text-xs text-muted-foreground">{sourceLabel(source)}</span>
+              <span className="min-w-0 truncate font-medium text-foreground">{title}</span>
+              {titleExtra}
+            </span>
+            <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+              <span className={cn("shrink-0 rounded px-1.5 py-0.5 font-mono", badgeClass)}>{badge}</span>
+              <span className={cn("min-w-0 truncate", dataText)}>{detail}</span>
+            </span>
+          </span>
+        </button>
+
+        <StageTrackBar track={track} />
+
+        <div className="flex min-w-[120px] shrink-0 items-center justify-end gap-1.5">{actions}</div>
+        <span className="w-[44px] shrink-0 text-right font-mono text-xs text-muted-foreground tabular-nums">{age}</span>
+      </div>
+
+      {expanded && <StageStrip stages={stages} events={events} now={now} onOpenCanvas={onOpenCanvas} />}
+    </li>
+  );
+}
+
 export function PendingMachineRowItem({
   row,
   now,
@@ -205,41 +276,26 @@ export function PendingMachineRowItem({
   onOpenCanvas: () => void;
 }) {
   return (
-    <li className={cn("bg-background", expanded && "bg-hover/60")}>
-      <div className="flex min-w-0 items-center gap-3 px-3 py-2">
-        <button type="button" onClick={onToggle} aria-expanded={expanded}
-          className={cn("flex min-w-0 flex-1 items-start gap-2 text-left", focusRing)}>
-          <span className="mt-0.5 text-muted-foreground">
-            {expanded ? <ChevronDownIcon aria-hidden className="size-3.5" /> : <ChevronRightIcon aria-hidden className="size-3.5" />}
-          </span>
-          <span className="mt-0.5"><StatusGlyph status={row.glyphStatus} label={row.badge} /></span>
-          <span className="grid min-w-0 flex-1 gap-0.5">
-            <span className="flex min-w-0 items-center gap-1.5">
-              <span className="shrink-0 rounded-full border border-border px-1.5 py-0.5 text-xs text-muted-foreground">{sourceLabel(row.source)}</span>
-              <span className="min-w-0 truncate font-medium text-foreground">{row.title}</span>
-            </span>
-            <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-              <span className={cn("shrink-0 rounded px-1.5 py-0.5 font-mono", row.kind === "pending" ? "bg-selected text-waiting" : "bg-selected text-foreground")}>{row.badge}</span>
-              <span className={cn("min-w-0 truncate", dataText)}>{row.detail}</span>
-            </span>
-          </span>
-        </button>
-
-        <StageTrackBar track={row.track} />
-
-        <div className="flex w-[120px] shrink-0 items-center justify-end gap-1.5">
-          {leadSessionId && (
-            <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-xs"
-              onClick={() => onOpenLead(leadSessionId)}>Open Lead</Button>
-          )}
-        </div>
-        <span className="w-[44px] shrink-0 text-right font-mono text-xs text-muted-foreground tabular-nums">
-          {formatAge(now - row.timestampUnixSecs)}
-        </span>
-      </div>
-
-      {expanded && <StageStrip stages={row.stages} events={row.linkedEvents} now={now} onOpenCanvas={onOpenCanvas} />}
-    </li>
+    <StageRowShell
+      expanded={expanded}
+      glyphStatus={row.glyphStatus}
+      source={row.source}
+      title={row.title}
+      badge={row.badge}
+      badgeClass={row.kind === "pending" ? "bg-selected text-waiting" : "bg-selected text-foreground"}
+      detail={row.detail}
+      track={row.track}
+      age={formatAge(now - row.timestampUnixSecs)}
+      stages={row.stages}
+      events={row.linkedEvents}
+      now={now}
+      onToggle={onToggle}
+      onOpenCanvas={onOpenCanvas}
+      actions={leadSessionId ? (
+        <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-xs"
+          onClick={() => onOpenLead(leadSessionId)}>Open Lead</Button>
+      ) : null}
+    />
   );
 }
 
@@ -259,7 +315,7 @@ export function PreLeadExitRowItem({ row, now }: { row: PreLeadExitRow; now: num
         </div>
       </div>
       <StageTrackBar track={row.track} />
-      <span className="w-[120px] shrink-0" />
+      <span className="min-w-[120px] shrink-0" />
       <span className="w-[44px] shrink-0 text-right font-mono text-muted-foreground tabular-nums">{formatAge(now - row.timestampUnixSecs)}</span>
     </li>
   );
@@ -278,6 +334,7 @@ function DecisionRowActions({
 }) {
   const srcHref = safeUrl(row.sourceUrl ?? undefined);
   const prHref = safeUrl(row.draftPrUrl ?? undefined);
+
   if (row.sessionId) {
     return (
       <>
@@ -292,6 +349,7 @@ function DecisionRowActions({
       </>
     );
   }
+
   if (srcHref) {
     return (
       <a href={srcHref} target="_blank" rel="noreferrer"
@@ -300,12 +358,14 @@ function DecisionRowActions({
       </a>
     );
   }
+
   if (leadSessionId) {
     return (
       <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-xs"
         onClick={() => onOpenLead(leadSessionId)}>Open Lead</Button>
     );
   }
+
   return null;
 }
 
@@ -329,43 +389,29 @@ export function DecisionMachineRowItem({
   onOpenCanvas: () => void;
 }) {
   return (
-    <li className={cn("bg-background", expanded && "bg-hover/60")} data-testid="flow-decision-row">
-      <div className="flex min-w-0 items-center gap-3 px-3 py-2">
-        <button type="button" onClick={onToggle} aria-expanded={expanded}
-          className={cn("flex min-w-0 flex-1 items-start gap-2 text-left", focusRing)}>
-          <span className="mt-0.5 text-muted-foreground">
-            {expanded ? <ChevronDownIcon aria-hidden className="size-3.5" /> : <ChevronRightIcon aria-hidden className="size-3.5" />}
-          </span>
-          <span className="mt-0.5"><StatusGlyph status={row.glyphStatus} label={row.badge} /></span>
-          <span className="grid min-w-0 flex-1 gap-0.5">
-            <span className="flex min-w-0 items-center gap-1.5">
-              <span className="shrink-0 rounded-full border border-border px-1.5 py-0.5 text-xs text-muted-foreground">{sourceLabel(row.source)}</span>
-              <span className="min-w-0 truncate font-medium text-foreground">{row.title}</span>
-              {row.eventCount > 1 && (
-                <span className="shrink-0 rounded border border-border px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
-                  {row.eventCount} events
-                </span>
-              )}
-            </span>
-            <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-              <span className={cn("shrink-0 rounded px-1.5 py-0.5 font-mono", BADGE_CLASS[row.badgeTone])}>{row.badge}</span>
-              <span className={cn("min-w-0 truncate", dataText)}>{row.detail}</span>
-            </span>
-          </span>
-        </button>
-
-        <StageTrackBar track={row.track} />
-
-        <div className="flex w-[120px] shrink-0 items-center justify-end gap-1.5">
-          <DecisionRowActions row={row} leadSessionId={leadSessionId} onOpenChat={onOpenChat} onOpenLead={onOpenLead} />
-        </div>
-        <span className="w-[44px] shrink-0 text-right font-mono text-xs text-muted-foreground tabular-nums">
-          {formatAge(now - row.timestampUnixSecs)}
+    <StageRowShell
+      expanded={expanded}
+      testid="flow-decision-row"
+      glyphStatus={row.glyphStatus}
+      source={row.source}
+      title={row.title}
+      titleExtra={row.eventCount > 1 ? (
+        <span className="shrink-0 rounded border border-border px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
+          {plural(row.eventCount, "event")}
         </span>
-      </div>
-
-      {expanded && <StageStrip stages={row.stages} events={row.linkedEvents} now={now} onOpenCanvas={onOpenCanvas} />}
-    </li>
+      ) : undefined}
+      badge={row.badge}
+      badgeClass={BADGE_CLASS[row.badgeTone]}
+      detail={row.detail}
+      track={row.track}
+      age={formatAge(now - row.timestampUnixSecs)}
+      stages={row.stages}
+      events={row.linkedEvents}
+      now={now}
+      onToggle={onToggle}
+      onOpenCanvas={onOpenCanvas}
+      actions={<DecisionRowActions row={row} leadSessionId={leadSessionId} onOpenChat={onOpenChat} onOpenLead={onOpenLead} />}
+    />
   );
 }
 
@@ -377,35 +423,18 @@ const EMPTY_STAGES: readonly StageNodeInfo[] = [
   { step: 5, name: "Deliver", state: "todo", headline: "Private self-DM", detail: "Summary & Draft PR link" },
 ];
 
-export function EmptyStateMachine() {
+export function EmptyStateMachine({ hasAnyEvents }: { hasAnyEvents: boolean }) {
   return (
     <div className="grid gap-4 border-t border-border px-4 py-7 text-center">
       <div className="grid gap-1">
-        <p className="text-sm font-semibold text-foreground">No events recorded yet.</p>
+        <p className="text-sm font-semibold text-foreground">
+          {hasAnyEvents ? "No decisions recorded yet." : "No events recorded yet."}
+        </p>
         <p className="mx-auto max-w-xl text-xs text-muted-foreground">
           Mention yourself in a Slack channel, request a PR review, or label a Linear issue. Pending events queue above; decided chats and skipped items appear here on this 5-stage track.
         </p>
       </div>
-      <div className="grid gap-2 text-left lg:flex lg:items-stretch lg:gap-0">
-        {EMPTY_STAGES.map((node, i) => (
-          <div key={node.step} className="flex min-w-0 flex-1 items-center">
-            <div className="flex min-w-0 flex-1 flex-col gap-1 rounded-lg border border-border bg-surface px-2.5 py-2">
-              <div className="flex items-center gap-1.5">
-                <StageMark state="todo" label={node.name} />
-                <span className="truncate text-xs font-semibold text-foreground">{node.step}. {node.name}</span>
-              </div>
-              <span className="truncate text-xs text-foreground">{node.headline}</span>
-              <span className="truncate font-mono text-xs text-muted-foreground">{node.detail}</span>
-            </div>
-            {i < EMPTY_STAGES.length - 1 && (
-              <div className="hidden w-11 shrink-0 flex-col items-center justify-center gap-0.5 lg:flex">
-                <ArrowRightIcon aria-hidden className="size-3.5 text-muted-foreground" />
-                {node.connectorLabel && <span className="font-mono text-xs text-muted-foreground">{node.connectorLabel}</span>}
-              </div>
-            )}
-          </div>
-        ))}
-      </div>
+      <StageNodesRow stages={EMPTY_STAGES} surfaceClass="border-border bg-surface" />
     </div>
   );
 }

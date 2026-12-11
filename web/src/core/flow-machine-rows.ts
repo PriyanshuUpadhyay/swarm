@@ -1,7 +1,8 @@
 // 5-stage row builders for Triggered chats and inline Lead decisions (Notify DM / Lead skip).
 
 import type { Snapshot } from "./api";
-import { shortWorkspace, sourceLabel, type FlowEvent, type FlowItem } from "./flow";
+import { plural } from "./count";
+import { SKIP_PREFIX, shortWorkspace, sourceLabel, type FlowEvent, type FlowItem } from "./flow";
 import {
   workersForSession,
   type DecisionMachineRow,
@@ -11,7 +12,7 @@ import {
 } from "./flow-machine-types";
 import type { Status } from "./nav";
 
-const SKIP_DISPOSITION_PREFIX = "lead_skipped:";
+const SEEDED_SESSION_SENTINEL = "seeded";
 
 type ChatStatusView = {
   track: StageTrack;
@@ -33,19 +34,20 @@ type ChatStatusView = {
 function describeOpenChat(
   wt: string | null,
   hasFollowup: boolean,
-  eventCount: number,
   workers: FlowWorkerSummary[],
   holdingWorkers: FlowWorkerSummary[],
 ): ChatStatusView {
   const held = holdingWorkers.length > 0;
+  const paneLabel = workers.length > 0 ? `Running · ${plural(workers.length, "child pane")}` : "Running";
+
   return {
     track: ["done", "done", "done", "working", "todo"],
-    badge: hasFollowup || eventCount > 1 ? "Follow-up" : "Running",
+    badge: hasFollowup ? "Follow-up" : "Running",
     badgeTone: "neutral",
     glyphStatus: "working",
     detail: ["Running", wt, held ? `held by ${holdingWorkers[0].id}` : null].filter(Boolean).join(" · "),
     chatHeadline: wt ?? "Worktree chat",
-    chatDetail: workers.length > 0 ? `Running · ${workers.length} child pane${workers.length === 1 ? "" : "s"}` : "Running",
+    chatDetail: paneLabel,
     deliverHeadline: held ? "Held by worker" : "Pending finish",
     deliverDetail: held ? holdingWorkers.map((w) => w.id).join(", ") : "Pending chat finish",
     deliverConn: held ? "held" : "next",
@@ -63,11 +65,11 @@ function describeFailedChat(item: FlowItem): ChatStatusView {
       badge: "Delivery failed",
       badgeTone: "failed",
       glyphStatus: "error",
-      detail: "Self-DM failed after 5 attempts · chat output intact",
+      detail: "Reply delivery failed · chat output intact",
       chatHeadline: shortWorkspace(item.swarm_workspace) ?? "Worktree chat",
-      chatDetail: "Finished · review intact",
+      chatDetail: "Finished · output intact",
       deliverHeadline: "Delivery failed",
-      deliverDetail: "5 self-DM attempts failed",
+      deliverDetail: "Could not read or send self-DM",
       deliverConn: "fail",
       isActive: false,
       isWaiting: false,
@@ -75,12 +77,14 @@ function describeFailedChat(item: FlowItem): ChatStatusView {
       isSkipped: false,
     };
   }
+
   const badge = item.status === "start_failed" ? "Start failed" : item.status === "ended_empty" ? "Ended empty" : "Missing";
   const detail = item.status === "start_failed"
     ? "Failed at Chat · session did not start"
     : item.status === "ended_empty"
       ? "Failed at Chat · chair ended with no new reply"
-      : "Failed at Chat · no chair found after 180s";
+      : "Failed at Chat · chair session not found";
+
   return {
     track: ["done", "done", "done", "failed", "todo"],
     badge,
@@ -100,24 +104,62 @@ function describeFailedChat(item: FlowItem): ChatStatusView {
 }
 
 function describeFinishedChat(
-  item: FlowItem,
+  status: "replied" | "done" | "skipped",
+  draftPrUrl: string | null,
   wt: string | null,
   base: Omit<ChatStatusView, "track" | "badge" | "glyphStatus" | "detail">,
 ): ChatStatusView {
-  if (item.status === "replied") {
-    return { ...base, track: ["done", "done", "done", "done", "done"], badge: "Delivered", badgeTone: "done", glyphStatus: "done", detail: [wt, item.draft_pr_url ? "Draft PR attached" : "Self-DM replied"].filter(Boolean).join(" · "), chatDetail: "Finished · reply recorded", deliverHeadline: "Delivered (replied)", deliverDetail: item.draft_pr_url ? "Self-DM + Draft PR" : "Self-DM delivered", deliverConn: "DM" };
+  switch (status) {
+    case "replied":
+      return {
+        ...base,
+        track: ["done", "done", "done", "done", "done"],
+        badge: "Delivered",
+        badgeTone: "done",
+        glyphStatus: "done",
+        detail: [wt, draftPrUrl ? "Draft PR attached" : "Self-DM replied"].filter(Boolean).join(" · "),
+        chatDetail: "Finished · reply recorded",
+        deliverHeadline: "Delivered (replied)",
+        deliverDetail: draftPrUrl ? "Self-DM + Draft PR" : "Self-DM delivered",
+        deliverConn: "DM",
+      };
+
+    case "done":
+      return {
+        ...base,
+        track: ["done", "done", "done", "done", "ended"],
+        badge: "Done (DM off)",
+        badgeTone: "skip",
+        glyphStatus: "done",
+        detail: [wt, "Finished without self-DM"].filter(Boolean).join(" · "),
+        chatDetail: "Finished",
+        deliverHeadline: "Done (DM off)",
+        deliverDetail: "Self-DM disabled",
+        deliverConn: "done",
+      };
+
+    case "skipped":
+      return {
+        ...base,
+        track: ["done", "done", "done", "ended", "bypass"],
+        badge: "Skipped (Chair)",
+        badgeTone: "skip",
+        glyphStatus: "ended",
+        detail: "Chair returned skip marker · Deliver bypassed · chat openable",
+        chatHeadline: "Chair returned skip",
+        chatDetail: "ACTION: SKIP · openable",
+        deliverHeadline: "Bypassed",
+        deliverDetail: "No self-DM sent",
+        deliverConn: "skip",
+        isSkipped: true,
+      };
   }
-  if (item.status === "done") {
-    return { ...base, track: ["done", "done", "done", "done", "ended"], badge: "Done (DM off)", badgeTone: "skip", glyphStatus: "done", detail: [wt, "Finished without self-DM"].filter(Boolean).join(" · "), chatDetail: "Finished", deliverHeadline: "Done (DM off)", deliverDetail: "Self-DM disabled", deliverConn: "done" };
-  }
-  return { ...base, track: ["done", "done", "done", "ended", "bypass"], badge: "Skipped (Chair)", badgeTone: "skip", glyphStatus: "ended", detail: "Chair returned skip marker · Deliver bypassed · chat openable", chatHeadline: "Chair returned skip", chatDetail: "ACTION: SKIP · openable", deliverHeadline: "Bypassed", deliverDetail: "No self-DM sent", deliverConn: "skip", isSkipped: true };
 }
 
 function describeChatStatus(
   item: FlowItem,
   wt: string | null,
   hasFollowup: boolean,
-  eventCount: number,
   workers: FlowWorkerSummary[],
   holdingWorkers: FlowWorkerSummary[],
 ): ChatStatusView {
@@ -133,17 +175,20 @@ function describeChatStatus(
     isFailed: false,
     isSkipped: false,
   };
+
   switch (item.status) {
     case "starting":
       return { ...base, track: ["done", "done", "done", "working", "todo"], badge: "Starting", glyphStatus: "working", detail: "Starting worktree chat… (no live chat controls yet)", chatHeadline: "Starting session…", chatDetail: "Waiting for session ID", isActive: true };
     case "open":
-      return describeOpenChat(wt, hasFollowup, eventCount, workers, holdingWorkers);
+      return describeOpenChat(wt, hasFollowup, workers, holdingWorkers);
     case "waiting":
       return { ...base, track: ["done", "done", "done", "waiting", "todo"], badge: "Needs input", badgeTone: "waiting", glyphStatus: "blocked", detail: ["Waiting for your answer", wt].filter(Boolean).join(" · "), chatHeadline: "Needs your input", chatDetail: "Waiting for your answer", deliverHeadline: "Alert unconfirmed", deliverDetail: "Resumes after answer", deliverConn: "wait", isWaiting: true };
     case "replied":
+      return describeFinishedChat("replied", item.draft_pr_url, wt, base);
     case "done":
+      return describeFinishedChat("done", item.draft_pr_url, wt, base);
     case "skipped":
-      return describeFinishedChat(item, wt, base);
+      return describeFinishedChat("skipped", item.draft_pr_url, wt, base);
     case "delivery_failed":
     case "start_failed":
     case "ended_empty":
@@ -163,9 +208,9 @@ export function buildChatDecisionRow(
   const holdingWorkers = workers.filter((w) => w.holdsDelivery);
   const wt = shortWorkspace(item.swarm_workspace);
   const hasFollowup = linked.some((e) => e.disposition === "lead_followup");
-  const decisionEvents = linked.filter((e) => e.disposition === "lead_spawned" || e.disposition === "lead_followup" || e.disposition === "sent_to_lead");
-  const eventCount = Math.max(1, decisionEvents.length || linked.length);
-  const view = describeChatStatus(item, wt, hasFollowup, eventCount, workers, holdingWorkers);
+  const triggerEvents = linked.filter((e) => e.disposition === "lead_spawned" || e.disposition === "lead_followup");
+  const eventCount = Math.max(1, triggerEvents.length);
+  const view = describeChatStatus(item, wt, hasFollowup, workers, holdingWorkers);
 
   const decisionLabel = hasFollowup ? "Follow up existing chat" : "Spawn worktree chat";
   const stages: StageNodeInfo[] = [
@@ -175,6 +220,10 @@ export function buildChatDecisionRow(
     { step: 4, name: "Chat", state: view.track[3], headline: view.chatHeadline, detail: view.chatDetail, connectorLabel: view.deliverConn },
     { step: 5, name: "Deliver", state: view.track[4], headline: view.deliverHeadline, detail: view.deliverDetail },
   ];
+
+  const sessionId = item.swarm_session_id && item.swarm_session_id !== SEEDED_SESSION_SENTINEL
+    ? item.swarm_session_id
+    : null;
 
   return {
     id: `chat:${item.item_key}`,
@@ -189,11 +238,10 @@ export function buildChatDecisionRow(
     timestampUnixSecs: item.replied_unix_secs ?? item.created_unix_secs,
     track: view.track,
     stages,
-    sessionId: item.swarm_session_id && item.swarm_session_id !== "seeded" ? item.swarm_session_id : null,
+    sessionId,
     workspace: wt,
     sourceUrl: item.source_url,
     draftPrUrl: item.draft_pr_url,
-    item,
     linkedEvents: linked,
     eventCount,
     workers,
@@ -205,9 +253,34 @@ export function buildChatDecisionRow(
   };
 }
 
+function makeStandaloneDecision(
+  ev: FlowEvent,
+  itemKey: string,
+  linked: FlowEvent[],
+  fields: Pick<DecisionMachineRow, "id" | "kind" | "badge" | "badgeTone" | "glyphStatus" | "detail" | "track" | "stages" | "isSkipped">,
+): DecisionMachineRow {
+  return {
+    ...fields,
+    itemKey,
+    source: ev.source,
+    title: ev.title ?? itemKey,
+    timestampUnixSecs: ev.received_unix_secs,
+    sessionId: null,
+    workspace: null,
+    sourceUrl: null,
+    draftPrUrl: null,
+    linkedEvents: linked,
+    eventCount: Math.max(1, linked.length),
+    workers: [],
+    holdingWorkers: [],
+    isActive: false,
+    isWaiting: false,
+    isFailed: false,
+  };
+}
+
 export function buildLeadDecisionRow(ev: FlowEvent, itemKey: string, linked: FlowEvent[]): DecisionMachineRow | null {
   if (ev.disposition === "lead_notified_dm") {
-    const track: StageTrack = ["done", "done", "done", "bypass", "done"];
     const stages: StageNodeInfo[] = [
       { step: 1, name: "Event", state: "done", headline: sourceLabel(ev.source), detail: itemKey, connectorLabel: "sent" },
       { step: 2, name: "Lead", state: "done", headline: "Flow Lead", detail: "Answered directly", connectorLabel: "DM" },
@@ -215,38 +288,22 @@ export function buildLeadDecisionRow(ev: FlowEvent, itemKey: string, linked: Flo
       { step: 4, name: "Chat", state: "bypass", headline: "Bypassed", detail: "No chat opened", connectorLabel: "DM" },
       { step: 5, name: "Deliver", state: "done", headline: "Self-DM delivered", detail: "Logged in events" },
     ];
-    return {
+
+    return makeStandaloneDecision(ev, itemKey, linked, {
       id: `notify:${ev.event_key}`,
       kind: "notify_dm",
-      itemKey,
-      source: ev.source,
-      title: ev.title ?? itemKey,
       badge: "Notify DM",
       badgeTone: "done",
       glyphStatus: "done",
       detail: "Lead replied directly in self-DM · Chat bypassed",
-      timestampUnixSecs: ev.received_unix_secs,
-      track,
+      track: ["done", "done", "done", "bypass", "done"],
       stages,
-      sessionId: null,
-      workspace: null,
-      sourceUrl: null,
-      draftPrUrl: null,
-      item: null,
-      linkedEvents: linked,
-      eventCount: Math.max(1, linked.length),
-      workers: [],
-      holdingWorkers: [],
-      isActive: false,
-      isWaiting: false,
-      isFailed: false,
       isSkipped: false,
-    };
+    });
   }
 
-  if (ev.disposition.startsWith(SKIP_DISPOSITION_PREFIX)) {
-    const reason = ev.disposition.slice(SKIP_DISPOSITION_PREFIX.length).trim() || "No action needed";
-    const track: StageTrack = ["done", "done", "ended", "bypass", "bypass"];
+  if (ev.disposition.startsWith(SKIP_PREFIX)) {
+    const reason = ev.disposition.slice(SKIP_PREFIX.length).trim() || "No action needed";
     const stages: StageNodeInfo[] = [
       { step: 1, name: "Event", state: "done", headline: sourceLabel(ev.source), detail: itemKey, connectorLabel: "sent" },
       { step: 2, name: "Lead", state: "done", headline: "Flow Lead", detail: "Triaged trigger", connectorLabel: "skip" },
@@ -254,33 +311,18 @@ export function buildLeadDecisionRow(ev: FlowEvent, itemKey: string, linked: Flo
       { step: 4, name: "Chat", state: "bypass", headline: "Bypassed", detail: "No chat opened", connectorLabel: "skip" },
       { step: 5, name: "Deliver", state: "bypass", headline: "Bypassed", detail: "No self-DM sent" },
     ];
-    return {
+
+    return makeStandaloneDecision(ev, itemKey, linked, {
       id: `skip:${ev.event_key}`,
       kind: "lead_skip",
-      itemKey,
-      source: ev.source,
-      title: ev.title ?? itemKey,
       badge: "Skipped (Lead)",
       badgeTone: "skip",
       glyphStatus: "ended",
       detail: `Skipped: ${reason}`,
-      timestampUnixSecs: ev.received_unix_secs,
-      track,
+      track: ["done", "done", "ended", "bypass", "bypass"],
       stages,
-      sessionId: null,
-      workspace: null,
-      sourceUrl: null,
-      draftPrUrl: null,
-      item: null,
-      linkedEvents: linked,
-      eventCount: Math.max(1, linked.length),
-      workers: [],
-      holdingWorkers: [],
-      isActive: false,
-      isWaiting: false,
-      isFailed: false,
       isSkipped: true,
-    };
+    });
   }
 
   return null;
