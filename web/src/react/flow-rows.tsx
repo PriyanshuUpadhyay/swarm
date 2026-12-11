@@ -1,21 +1,6 @@
-import { ChevronDownIcon, ChevronUpIcon, ExternalLinkIcon, TriangleAlertIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronUpIcon, TriangleAlertIcon } from "lucide-react";
 import type { ReactNode } from "react";
-import { Button } from "../components/ui/button";
-import { formatAge } from "../core/age";
-import { safeUrl } from "../core/changes";
-import {
-  eventStatusMeta,
-  flowCount,
-  itemGlyph,
-  pendingStatusMeta,
-  shortWorkspace,
-  sourceLabel,
-  type FlowEvent,
-  type FlowItem,
-  type FlowPendingEvent,
-  type StatusBoxSummary,
-  type StatusBoxTone,
-} from "../core/flow";
+import { flowCount, type StatusBoxSummary, type StatusBoxTone } from "../core/flow";
 import { StatusGlyph } from "./status";
 
 export const focusRing = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
@@ -93,67 +78,4 @@ export function StatusBox({
     </button>;
   }
   return <div className={baseClass}>{content}</div>;
-}
-
-export function ItemRow({ item, now, openChat }: {
-  item: FlowItem; now: number; openChat: (sessionId: string) => void;
-}) {
-  const glyph = itemGlyph(item.status);
-  const srcHref = safeUrl(item.source_url ?? undefined);
-  const prHref = safeUrl(item.draft_pr_url ?? undefined);
-  const wt = shortWorkspace(item.swarm_workspace);
-  const age = formatAge(now - item.created_unix_secs);
-  const sessionId = item.swarm_session_id;
-
-  return <li className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 px-3 py-2.5">
-    <StatusGlyph status={glyph.status} label={glyph.label} />
-    <span className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">{sourceLabel(item.source)}</span>
-    <span className="min-w-0 grow font-medium [overflow-wrap:anywhere]">{item.title ?? item.item_key}</span>
-    <span className={`text-muted-foreground ${dataText}`}>
-      {glyph.label}{wt ? ` · ${wt}` : ""}{` · ${age} ago`}
-    </span>
-    <div className="ml-auto flex flex-wrap items-center gap-1.5">
-      {srcHref && <a href={srcHref} target="_blank" rel="noreferrer"
-        className={`inline-flex items-center gap-1 rounded-sm border border-border px-2 py-1 text-xs text-muted-foreground hover:text-foreground ${focusRing}`}>
-        Source <ExternalLinkIcon aria-hidden className="size-3" />
-      </a>}
-      {prHref && <a href={prHref} target="_blank" rel="noreferrer"
-        className={`inline-flex items-center gap-1 rounded-sm border border-border px-2 py-1 text-xs text-foreground hover:bg-selected ${focusRing}`}>
-        Draft PR <ExternalLinkIcon aria-hidden className="size-3" />
-      </a>}
-      {sessionId && <Button type="button" size="sm" variant="outline"
-        onClick={() => openChat(sessionId)}>Open chat</Button>}
-    </div>
-  </li>;
-}
-
-export function PendingEvents({ events, now }: { events: FlowPendingEvent[]; now: number }) {
-  return <ul className={rowList} aria-label="Pending events">{events.map((event) => {
-    const meta = pendingStatusMeta(event.status);
-    return <li key={event.event_key}
-      className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 px-3 py-2.5">
-      <StatusGlyph status={meta.status} label={meta.label} />
-      <span className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">{sourceLabel(event.source)}</span>
-      <span className="min-w-0 grow font-medium [overflow-wrap:anywhere]">{event.title || event.item_key}</span>
-      <span className={`text-muted-foreground ${dataText}`}>
-        {meta.label} · {formatAge(now - event.created_unix_secs)} ago
-      </span>
-    </li>;
-  })}</ul>;
-}
-
-export function CompletedEvents({ events, now }: { events: FlowEvent[]; now: number }) {
-  return <ul className={rowList} aria-label="Completed events">{events.map((event) => {
-    const meta = eventStatusMeta(event.disposition);
-    const title = event.title ?? event.item_key ?? event.event_key;
-    const statusText = meta.detail ? `${meta.label}: ${meta.detail}` : meta.label;
-    return <li key={event.event_key}
-      className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 px-3 py-2 text-xs">
-      <StatusGlyph status={meta.status} label={meta.label} />
-      <span className="rounded-full border border-border px-2 py-0.5 text-muted-foreground">{sourceLabel(event.source)}</span>
-      <span className="min-w-0 grow text-foreground [overflow-wrap:anywhere]">{title}</span>
-      <span className={`text-muted-foreground ${dataText}`}>{statusText}</span>
-      <span className="text-muted-foreground tabular-nums">{formatAge(now - event.received_unix_secs)} ago</span>
-    </li>;
-  })}</ul>;
 }
