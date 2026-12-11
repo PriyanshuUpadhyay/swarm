@@ -20,3 +20,4 @@ Final `.fig` boards of the design run for direction B. OpenPencil opens them. `D
 | `swarm-b-small-values.fig` | 21 | Small values |
 | `swarm-b-flow.fig` | 23 | Flow page of the Paperclip flow; a proposal, with 6 decisions drawn as A and B |
 | `swarm-b-flow-edge-cases.fig` | 24 | Flow page edge cases: 14 frames and 6 decisions; a proposal |
+| `swarm-b-flow-canvas-v2.fig` | 25v3 | Audited Swarm-native Flow state machine (`1B/2A/3A/4A`, 12 list views) + Infinite Canvas (`C1`–`C6`, dark & light, including edge cases) and Canvas decisions (`D5`–`D6`) |
