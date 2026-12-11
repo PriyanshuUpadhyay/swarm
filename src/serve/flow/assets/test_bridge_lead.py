@@ -93,6 +93,143 @@ class BridgeLeadHardeningTests(BridgeSwarmTests):
         self.assertEqual(len(selected), 1)
         self.assertLess(len(json.dumps({"text": batch}, ensure_ascii=False).encode("utf-8")), 60000)
 
+    def test_lead_queue_transitions_update_events_disposition(self) -> None:
+        res1 = self.b.process_trigger(
+            "SLACK_CHANNEL_MESSAGE_RECEIVED",
+            {"channel": "C1", "user": "U2", "team": "T_ACME", "ts": "200.1", "text": "alex first"},
+        )
+        ev1 = res1["event_key"]
+        row1 = self.store._conn.execute(
+            "SELECT disposition FROM events WHERE event_key = ?", (ev1,)
+        ).fetchone()
+        self.assertEqual(row1["disposition"], "starting_lead")
+
+        # Complete lead start -> disposition moves to sent_to_lead.
+        self.b.poll_completions_once(now_unix_secs=1700000100)
+        row1 = self.store._conn.execute(
+            "SELECT disposition FROM events WHERE event_key = ?", (ev1,)
+        ).fetchone()
+        self.assertEqual(row1["disposition"], "sent_to_lead")
+
+        # Busy lead -> stays queued_for_lead until delivered.
+        self.swarm.snapshot["agents"]["sess-1"] = [{"id": "orchestrator", "alive": True, "state": "working"}]
+        res2 = self.b.process_trigger(
+            "SLACK_CHANNEL_MESSAGE_RECEIVED",
+            {"channel": "C1", "user": "U2", "team": "T_ACME", "ts": "200.2", "text": "alex second"},
+        )
+        ev2 = res2["event_key"]
+        row2 = self.store._conn.execute(
+            "SELECT disposition FROM events WHERE event_key = ?", (ev2,)
+        ).fetchone()
+        self.assertEqual(row2["disposition"], "queued_for_lead")
+
+        self.swarm.snapshot["agents"]["sess-1"] = [{"id": "orchestrator", "alive": True, "state": "done"}]
+        self.b.poll_completions_once(now_unix_secs=1700000150)
+        row2 = self.store._conn.execute(
+            "SELECT disposition FROM events WHERE event_key = ?", (ev2,)
+        ).fetchone()
+        self.assertEqual(row2["disposition"], "sent_to_lead")
+
+    def test_legacy_paperclip_threads_table_migrates_without_breaking_events_fk(self) -> None:
+        legacy_db = self.root / "paperclip_legacy.sqlite"
+        conn = sqlite3.connect(str(legacy_db))
+        conn.executescript(
+            """
+            CREATE TABLE threads (
+                item_key TEXT PRIMARY KEY,
+                source TEXT NOT NULL,
+                paperclip_issue_id TEXT NOT NULL,
+                paperclip_identifier TEXT,
+                slack_channel TEXT,
+                slack_thread_ts TEXT,
+                linear_issue_id TEXT,
+                linear_identifier TEXT,
+                status TEXT NOT NULL,
+                created_unix_secs INTEGER NOT NULL,
+                replied_unix_secs INTEGER,
+                source_url TEXT,
+                github_pr_number INTEGER,
+                github_head_oid TEXT,
+                draft_pr_url TEXT,
+                swarm_start_id TEXT,
+                swarm_session_id TEXT,
+                swarm_workspace TEXT,
+                swarm_role TEXT,
+                chat_title TEXT,
+                waiting_notified INTEGER NOT NULL DEFAULT 0,
+                last_delivered_hash TEXT
+            );
+            CREATE TABLE events (
+                event_key TEXT PRIMARY KEY,
+                item_key TEXT REFERENCES threads(item_key),
+                source TEXT NOT NULL,
+                received_unix_secs INTEGER NOT NULL,
+                disposition TEXT NOT NULL
+            );
+            INSERT INTO threads (
+                item_key, source, paperclip_issue_id, status, created_unix_secs,
+                swarm_session_id, chat_title
+            ) VALUES (
+                'github_pr:2401', 'github_pr', 'pc-1', 'replied', 1700000000,
+                'sess-2401', 'Review PR #2401'
+            );
+            INSERT INTO events VALUES (
+                'github_pr:2401:abc', 'github_pr:2401', 'github_pr', 1700000000, 'review_chat_starting'
+            );
+            """
+        )
+        conn.close()
+
+        upgraded = bridge.Store(legacy_db)
+        try:
+            # Previously crashed with: NOT NULL constraint failed: threads.paperclip_issue_id
+            upgraded.save_thread(
+                item_key="github_pr:2437",
+                source="github_pr",
+                swarm_start_id="start-2437",
+                swarm_role="chat",
+                chat_title="Review PR #2437",
+                status="starting",
+                source_url="https://github.com/acme/demo/pull/2437",
+                github_pr_number=2437,
+                github_head_oid="d3046f06dae5",
+            )
+            upgraded.record_event(
+                "lead_spawn:github_pr:2437:start-2437",
+                "github_pr",
+                "lead_spawned",
+                item_key="github_pr:2437",
+            )
+
+            existing = upgraded.get_thread("github_pr:2401")
+            self.assertIsNotNone(existing)
+            self.assertEqual(existing["swarm_session_id"], "sess-2401")
+            self.assertEqual(existing["chat_title"], "Review PR #2401")
+
+            created = upgraded.get_thread("github_pr:2437")
+            self.assertIsNotNone(created)
+            self.assertEqual(created["status"], "starting")
+
+            cols = {
+                r["name"]
+                for r in upgraded._conn.execute("PRAGMA table_info(threads)").fetchall()
+            }
+            self.assertNotIn("paperclip_issue_id", cols)
+
+            fk_rows = upgraded._conn.execute("PRAGMA foreign_key_list(events)").fetchall()
+            self.assertEqual([r["table"] for r in fk_rows], ["threads"])
+            self.assertEqual(upgraded._conn.execute("PRAGMA foreign_key_check").fetchall(), [])
+        finally:
+            upgraded.close()
+
+        # Re-opening is idempotent and preserves all rows.
+        reopened = bridge.Store(legacy_db)
+        try:
+            self.assertIsNotNone(reopened.get_thread("github_pr:2401"))
+            self.assertIsNotNone(reopened.get_thread("github_pr:2437"))
+        finally:
+            reopened.close()
+
 
 if __name__ == "__main__":
     unittest.main()

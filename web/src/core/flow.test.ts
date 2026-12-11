@@ -1,5 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { flowCount, shortWorkspace, sourceLabel, waitingCount, waitingItems, type FlowSnapshot } from "./flow";
+import {
+  completedEvents,
+  eventStatusMeta,
+  flowCount,
+  pendingEvents,
+  pendingStatusMeta,
+  setupSummary,
+  shortWorkspace,
+  sourceLabel,
+  waitingCount,
+  waitingItems,
+  type FlowSnapshot,
+  type SetupRow,
+} from "./flow";
 
 function sampleSnapshot(): FlowSnapshot {
   return {
@@ -39,7 +52,37 @@ function sampleSnapshot(): FlowSnapshot {
         replied_unix_secs: 1_700_000_150,
       },
     ],
-    events: [],
+    pending_events: [
+      {
+        event_key: "ev-queued",
+        item_key: "github_pr:50",
+        source: "github_pr",
+        title: "PR #50: fix token",
+        status: "pending",
+        created_unix_secs: 1_700_000_180,
+        delivered_unix_secs: null,
+      },
+    ],
+    events: [
+      {
+        event_key: "ev-queued",
+        item_key: "github_pr:50",
+        source: "github_pr",
+        received_unix_secs: 1_700_000_180,
+        disposition: "queued_for_lead",
+        title: "PR #50: fix token",
+        delivered_unix_secs: null,
+      },
+      {
+        event_key: "ev-sent",
+        item_key: "github_pr:42",
+        source: "github_pr",
+        received_unix_secs: 1_700_000_050,
+        disposition: "sent_to_lead",
+        title: "PR #42: add search",
+        delivered_unix_secs: 1_700_000_055,
+      },
+    ],
   };
 }
 
@@ -57,5 +100,53 @@ describe("Swarm-native Flow helpers", () => {
     expect(sourceLabel("linear")).toBe("Linear");
     expect(sourceLabel("custom_hook")).toBe("custom hook");
     expect(shortWorkspace("/tmp/work/demo/wt/fix-retry")).toBe("demo/wt/fix-retry");
+  });
+
+  it("splits pending queue events from completed history without duplicating keys", () => {
+    const snap = sampleSnapshot();
+    expect(pendingEvents(snap).map((ev) => ev.event_key)).toEqual(["ev-queued"]);
+    expect(completedEvents(snap).map((ev) => ev.event_key)).toEqual(["ev-sent"]);
+    expect(pendingStatusMeta("pending")).toEqual({ status: "blocked", label: "Queued for Lead" });
+    expect(pendingStatusMeta("failed")).toEqual({ status: "error", label: "Delivery failed" });
+    expect(eventStatusMeta("sent_to_lead")).toEqual({ status: "done", label: "Sent to Lead", detail: null });
+    expect(eventStatusMeta("lead_skipped: duplicate PR")).toEqual({
+      status: "done",
+      label: "Skipped",
+      detail: "duplicate PR",
+    });
+  });
+
+  it("summarizes setup check health for the top status box", () => {
+    const okRow: SetupRow = {
+      id: "workspace",
+      title: "3. Workspace & Swarm roles",
+      state: "ok",
+      detail: "acme/demo",
+      action: { step: "workspace", label: "Edit" },
+    };
+    const badRow: SetupRow = {
+      id: "bridge",
+      title: "8. Bridge & listener",
+      state: "needs_action",
+      detail: "bridge stopped",
+      action: { step: "bridge_install", label: "Install & start" },
+    };
+
+    expect(setupSummary(null, false, false).state).toBe("checking");
+    expect(setupSummary(null, false, true).state).toBe("error");
+    expect(setupSummary([okRow], false, false)).toEqual({
+      state: "ready",
+      passCount: 1,
+      openCount: 0,
+      total: 1,
+      failingTitles: [],
+    });
+    expect(setupSummary([okRow, badRow], false, false)).toEqual({
+      state: "needs_action",
+      passCount: 1,
+      openCount: 1,
+      total: 2,
+      failingTitles: ["Bridge & listener"],
+    });
   });
 });

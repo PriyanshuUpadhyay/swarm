@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "../components/ui/button";
 import { ApiError } from "../core/api";
-import type { SetupPrefill, SetupRow } from "../core/flow";
+import type { SetupPrefill, SetupRow, SetupSummary } from "../core/flow";
 import type { FlowFeed } from "../core/flow-feed";
-import { Count, dataText, focusRing, panel, rowList, sectionHead, SectionNote } from "./flow-rows";
+import { Count, dataText, panel, rowList, sectionHead, SectionNote } from "./flow-rows";
 import { SetupDialog } from "./flow-setup-dialog";
 import type { SubmitFn } from "./flow-setup-shared";
 import { StatusGlyph, type Status } from "./status";
@@ -37,29 +37,19 @@ function SetupRows({ rows, disabled, onOpen }: { rows: SetupRow[]; disabled: boo
   ))}</ul>;
 }
 
-function SetupBody({ rows, readFailed, notice, disabled, onOpen }: {
-  rows: SetupRow[] | null; readFailed: boolean; notice: { text: string; failed: boolean } | null;
-  disabled: boolean; onOpen: (step: string) => void;
-}) {
-  return <>
-    <SetupIntro />
-    {readFailed && <SectionNote>Could not read the setup steps.</SectionNote>}
-    {!rows && !readFailed && <SectionNote>Checking local tools and Flow config…</SectionNote>}
-    {notice && <p role={notice.failed ? "alert" : "status"}
-      className={`border-t border-border px-3 py-2 text-xs [overflow-wrap:anywhere] ${notice.failed ? "text-failed" : "text-muted-foreground"}`}>
-      {notice.text}
-    </p>}
-    {rows && <SetupRows rows={rows} disabled={disabled} onOpen={onOpen} />}
-  </>;
-}
+export type FlowSetupState = {
+  rows: SetupRow[] | null;
+  prefill: SetupPrefill | null;
+  readFailed: boolean;
+  dialogStep: string | null;
+  setDialogStep: (step: string | null) => void;
+  notice: { text: string; failed: boolean } | null;
+  disabled: boolean;
+  refresh: () => void;
+  submit: SubmitFn;
+};
 
-export function FlowSetup({ feed, notSetUp, listenUrl, busy, setBusy }: {
-  feed: FlowFeed;
-  notSetUp: boolean;
-  listenUrl: string;
-  busy: boolean;
-  setBusy: (busy: boolean) => void;
-}) {
+export function useFlowSetup(feed: FlowFeed, busy: boolean, setBusy: (busy: boolean) => void): FlowSetupState {
   const [rows, setRows] = useState<SetupRow[] | null>(null);
   const [prefill, setPrefill] = useState<SetupPrefill | null>(null);
   const [readFailed, setReadFailed] = useState(false);
@@ -96,6 +86,11 @@ export function FlowSetup({ feed, notSetUp, listenUrl, busy, setBusy }: {
     return () => controller.abort();
   }, [read]);
 
+  const refresh = useCallback(() => {
+    // read catches rejections internally and sets readFailed.
+    void read(new AbortController().signal);
+  }, [read]);
+
   const submit: SubmitFn = async (body) => {
     setBusy(true);
     setNotice(null);
@@ -114,35 +109,53 @@ export function FlowSetup({ feed, notSetUp, listenUrl, busy, setBusy }: {
     }
   };
 
-  const disabled = busy || refreshing;
-  const openCount = rows?.filter((row) => row.state !== "ok").length ?? 0;
-  const allPass = rows !== null && openCount === 0 && !notSetUp;
-  const body = <SetupBody rows={rows} readFailed={readFailed} notice={notice} disabled={disabled} onOpen={setDialogStep} />;
+  return {
+    rows,
+    prefill,
+    readFailed,
+    dialogStep,
+    setDialogStep,
+    notice,
+    disabled: busy || refreshing,
+    refresh,
+    submit,
+  };
+}
 
+export function FlowSetupPanel({ setup, summary, visible, listenUrl, busy, onHide }: {
+  setup: FlowSetupState;
+  summary: SetupSummary;
+  visible: boolean;
+  listenUrl: string;
+  busy: boolean;
+  onHide?: () => void;
+}) {
   return <>
-    {allPass ? <details className={panel}>
-      <summary className={`cursor-pointer px-3 py-2 text-muted-foreground hover:text-foreground ${focusRing}`}>
-        Setup · all {rows.length} checks pass
-      </summary>
-      {body}
-    </details> : <section className={panel} aria-labelledby="flow-setup-title">
+    {visible && <section id="flow-setup-panel" className={panel} aria-labelledby="flow-setup-title">
       <div className={sectionHead}>
         <h2 className="text-md font-semibold" id="flow-setup-title">Setup</h2>
-        {rows && <Count value={openCount} />}
-        <Button type="button" size="sm" variant="ghost" className="ml-auto" disabled={disabled}
-          onClick={() => {
-            // read catches rejections internally and sets readFailed.
-            void read(new AbortController().signal);
-          }}>Check again</Button>
+        {summary.openCount > 0 && <Count value={summary.openCount} />}
+        {summary.state === "ready" && <span className="text-xs text-muted-foreground">All {summary.total} checks pass</span>}
+        <div className="ml-auto flex items-center gap-1.5">
+          <Button type="button" size="sm" variant="ghost" disabled={setup.disabled}
+            onClick={setup.refresh}>Check again</Button>
+          {onHide && <Button type="button" size="sm" variant="ghost" onClick={onHide}>Hide</Button>}
+        </div>
       </div>
-      {body}
+      <SetupIntro />
+      {setup.readFailed && <SectionNote>Could not read the setup steps.</SectionNote>}
+      {!setup.rows && !setup.readFailed && <SectionNote>Checking local tools and Flow config…</SectionNote>}
+      {setup.notice && <p role={setup.notice.failed ? "alert" : "status"}
+        className={`border-t border-border px-3 py-2 text-xs [overflow-wrap:anywhere] ${setup.notice.failed ? "text-failed" : "text-muted-foreground"}`}>
+        {setup.notice.text}
+      </p>}
+      {setup.rows && <SetupRows rows={setup.rows} disabled={setup.disabled} onOpen={setup.setDialogStep} />}
     </section>}
-    {dialogStep && prefill && <SetupDialog step={dialogStep} prefill={prefill} listenUrl={listenUrl}
-      busy={busy} submit={submit} onClose={() => setDialogStep(null)}
+    {setup.dialogStep && setup.prefill && <SetupDialog step={setup.dialogStep} prefill={setup.prefill} listenUrl={listenUrl}
+      busy={busy} submit={setup.submit} onClose={() => setup.setDialogStep(null)}
       onCheck={() => {
-        setDialogStep(null);
-        // read catches rejections internally and updates rows/prefill.
-        void read(new AbortController().signal);
+        setup.setDialogStep(null);
+        setup.refresh();
       }} />}
   </>;
 }

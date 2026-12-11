@@ -11,6 +11,12 @@ import time
 from typing import Any
 
 SCHEMA_PATH = pathlib.Path(__file__).resolve().with_name("schema.sql")
+LEAD_STATUS_DISPOSITION: dict[str, str] = {
+    "pending": "queued_for_lead",
+    "starting": "starting_lead",
+    "delivered": "sent_to_lead",
+    "failed": "lead_failed",
+}
 THREADS_TABLE_RE = re.compile(
     r"CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+threads\s*\((.*?)\);",
     re.DOTALL | re.IGNORECASE,
@@ -43,7 +49,7 @@ class Store:
         self.db_path = db_path
         db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
-        self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
+        self._conn = sqlite3.connect(str(db_path), timeout=15.0, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
 
         try:
@@ -52,24 +58,67 @@ class Store:
             pass
         self._init_schema()
 
+    def _rebuild_threads_table(self, schema_sql: str, schema_col_names: list[str]) -> None:
+        """Rebuild a legacy threads table (e.g. with Paperclip NOT NULL columns) to match schema.sql."""
+        match = THREADS_TABLE_RE.search(schema_sql)
+        if not match:
+            return
+        threads_body = match.group(1)
+
+        if self._conn.in_transaction:
+            self._conn.commit()
+        prev_iso = self._conn.isolation_level
+        self._conn.isolation_level = None
+        try:
+            self._conn.execute("PRAGMA foreign_keys = OFF")
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                live_existing = {
+                    row["name"]
+                    for row in self._conn.execute("PRAGMA table_info(threads)").fetchall()
+                }
+                if live_existing - set(schema_col_names):
+                    shared = [col for col in schema_col_names if col in live_existing]
+                    cols_sql = ", ".join(shared)
+                    self._conn.execute("DROP TABLE IF EXISTS threads_new")
+                    self._conn.execute(f"CREATE TABLE threads_new ({threads_body})")
+                    self._conn.execute(
+                        f"INSERT INTO threads_new ({cols_sql}) SELECT {cols_sql} FROM threads"
+                    )
+                    self._conn.execute("DROP TABLE threads")
+                    self._conn.execute("ALTER TABLE threads_new RENAME TO threads")
+                self._conn.execute("COMMIT")
+            except Exception:
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK")
+                raise
+        finally:
+            self._conn.execute("PRAGMA foreign_keys = ON")
+            self._conn.isolation_level = prev_iso
+
     def _init_schema(self) -> None:
         schema_sql = SCHEMA_PATH.read_text(encoding="utf-8")
+        schema_cols = _schema_thread_columns(schema_sql)
+        schema_col_names = [name for name, _ in schema_cols]
 
         with self._lock:
-            self._conn.execute("PRAGMA foreign_keys = ON")
+            self._conn.execute("PRAGMA busy_timeout = 5000")
             self._conn.execute("PRAGMA journal_mode = WAL")
 
-            # Add any newly introduced columns to an existing threads table before creating indexes.
             existing = {
                 row["name"]
                 for row in self._conn.execute("PRAGMA table_info(threads)").fetchall()
             }
             if existing:
-                for col_name, col_def in _schema_thread_columns(schema_sql):
-                    if col_name not in existing:
-                        self._conn.execute(f"ALTER TABLE threads ADD COLUMN {col_name} {col_def}")
+                if existing - set(schema_col_names):
+                    self._rebuild_threads_table(schema_sql, schema_col_names)
+                else:
+                    for col_name, col_def in schema_cols:
+                        if col_name not in existing:
+                            self._conn.execute(f"ALTER TABLE threads ADD COLUMN {col_name} {col_def}")
 
             self._conn.executescript(schema_sql)
+            self._conn.execute("PRAGMA foreign_keys = ON")
             self._conn.commit()
 
     def close(self) -> None:
@@ -162,12 +211,19 @@ class Store:
             return
         ts = int(time.time()) if now_unix_secs is None else now_unix_secs
         marks = ",".join("?" for _ in ids)
+        disposition = LEAD_STATUS_DISPOSITION.get(status)
 
         with self._lock:
             self._conn.execute(
                 f"UPDATE lead_queue SET status = ?, delivered_unix_secs = ? WHERE id IN ({marks})",
                 [status, ts, *ids],
             )
+            if disposition:
+                self._conn.execute(
+                    f"UPDATE events SET disposition = ? "
+                    f"WHERE event_key IN (SELECT event_key FROM lead_queue WHERE id IN ({marks}))",
+                    [disposition, *ids],
+                )
             self._conn.commit()
 
     def transition_starting_lead_events(
@@ -176,8 +232,15 @@ class Store:
         ts = None if new_status == "pending" else (
             int(time.time()) if now_unix_secs is None else now_unix_secs
         )
+        disposition = LEAD_STATUS_DISPOSITION.get(new_status)
 
         with self._lock:
+            if disposition:
+                self._conn.execute(
+                    "UPDATE events SET disposition = ? "
+                    "WHERE event_key IN (SELECT event_key FROM lead_queue WHERE status = 'starting')",
+                    (disposition,),
+                )
             cur = self._conn.execute(
                 "UPDATE lead_queue SET status = ?, delivered_unix_secs = ? WHERE status = 'starting'",
                 (new_status, ts),

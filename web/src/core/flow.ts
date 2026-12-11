@@ -42,6 +42,20 @@ export type FlowEvent = {
   source: string;
   received_unix_secs: number;
   disposition: string;
+  title: string | null;
+  delivered_unix_secs: number | null;
+};
+
+export type FlowPendingEventStatus = "pending" | "starting" | "failed";
+
+export type FlowPendingEvent = {
+  event_key: string;
+  item_key: string;
+  source: string;
+  title: string;
+  status: FlowPendingEventStatus | (string & {});
+  created_unix_secs: number;
+  delivered_unix_secs: number | null;
 };
 
 export type FlowSnapshot = {
@@ -54,6 +68,7 @@ export type FlowSnapshot = {
   config: FlowConfigSummary | null;
   bridge: FlowBridgeState;
   items: FlowItem[];
+  pending_events: FlowPendingEvent[];
   events: FlowEvent[];
 };
 
@@ -144,4 +159,74 @@ export function shortWorkspace(path: string | null): string | null {
   const wt = parts.lastIndexOf("wt");
   if (wt > 0 && wt < parts.length - 1) return `${parts[wt - 1]}/wt/${parts[wt + 1]}`;
   return parts[parts.length - 1] ?? path;
+}
+
+export type FlowGlyphKind = "working" | "blocked" | "done" | "error" | "ended";
+
+export function pendingEvents(snapshot: FlowSnapshot | null): FlowPendingEvent[] {
+  return snapshot?.pending_events ?? [];
+}
+
+function isPendingDisposition(disposition: string): boolean {
+  return disposition === "queued_for_lead" || disposition === "starting_lead" || disposition === "lead_failed";
+}
+
+export function completedEvents(snapshot: FlowSnapshot | null): FlowEvent[] {
+  if (!snapshot) return [];
+  const pendingKeys = new Set(snapshot.pending_events.map((ev) => ev.event_key));
+  return snapshot.events.filter((ev) => !pendingKeys.has(ev.event_key) && !isPendingDisposition(ev.disposition));
+}
+
+export function pendingStatusMeta(status: FlowPendingEvent["status"]): { status: FlowGlyphKind; label: string } {
+  switch (status) {
+    case "pending": return { status: "blocked", label: "Queued for Lead" };
+    case "starting": return { status: "working", label: "Starting Lead" };
+    case "failed": return { status: "error", label: "Delivery failed" };
+    default: return { status: "ended", label: status.replaceAll("_", " ") };
+  }
+}
+
+export function eventStatusMeta(disposition: string): { status: FlowGlyphKind; label: string; detail: string | null } {
+  if (disposition.startsWith("lead_skipped:")) {
+    const reason = disposition.slice("lead_skipped:".length).trim();
+    return { status: "done", label: "Skipped", detail: reason || null };
+  }
+  switch (disposition) {
+    case "queued_for_lead": return { status: "blocked", label: "Queued for Lead", detail: null };
+    case "starting_lead": return { status: "working", label: "Starting Lead", detail: null };
+    case "sent_to_lead": return { status: "done", label: "Sent to Lead", detail: null };
+    case "lead_failed": return { status: "error", label: "Delivery failed", detail: null };
+    case "lead_spawned": return { status: "done", label: "Chat spawned", detail: null };
+    case "lead_followup": return { status: "done", label: "Follow-up sent", detail: null };
+    case "ignored_paused": return { status: "ended", label: "Ignored (paused)", detail: null };
+    case "seeded": return { status: "ended", label: "Seeded", detail: null };
+    case "intake_failed": return { status: "error", label: "Intake failed", detail: null };
+    case "review_chat_starting": return { status: "done", label: "Review started", detail: null };
+    default: return { status: "ended", label: disposition.replaceAll("_", " "), detail: null };
+  }
+}
+
+export type SetupSummary = {
+  state: "checking" | "error" | "ready" | "needs_action";
+  passCount: number;
+  openCount: number;
+  total: number;
+  failingTitles: string[];
+};
+
+export function setupSummary(rows: SetupRow[] | null, notSetUp: boolean, readFailed: boolean): SetupSummary {
+  if (!rows) {
+    return { state: readFailed ? "error" : "checking", passCount: 0, openCount: 0, total: 0, failingTitles: [] };
+  }
+  const failing = rows.filter((row) => row.state !== "ok");
+  const openCount = failing.length;
+  const passCount = rows.length - openCount;
+  const ready = openCount === 0 && !notSetUp;
+  return {
+    state: ready ? "ready" : "needs_action",
+    passCount,
+    openCount,
+    total: rows.length,
+    failingTitles: failing.map((row) => row.title.replace(/^\d+\.\s*/, "")),
+  };
 }

@@ -264,6 +264,61 @@ async fn flow_pause_resume_and_sqlite_projection() {
     assert_eq!(resumed["paused"], false);
 }
 
+#[tokio::test]
+async fn flow_projects_live_lead_queue_status_onto_events_and_pending_list() {
+    let fixture = Fixture::new();
+    let dir = super::bridge_dir(&fixture.app);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let conn = Connection::open(dir.join("state.sqlite")).unwrap();
+    conn.execute_batch(FLOW_SCHEMA).unwrap();
+
+    // Simulate the bug: events rows still carry stale 'queued_for_lead' from intake,
+    // while lead_queue reflects actual delivered, pending, starting, and failed states.
+    conn.execute_batch(
+        "INSERT INTO events VALUES
+            ('ev-delivered', NULL, 'github_pr', 100, 'queued_for_lead'),
+            ('ev-pending', NULL, 'slack_mention', 200, 'queued_for_lead'),
+            ('ev-starting', NULL, 'linear', 250, 'queued_for_lead'),
+            ('ev-failed', NULL, 'github_pr', 300, 'queued_for_lead');
+         INSERT INTO lead_queue (event_key, source, item_key, title, payload, status, created_unix_secs, delivered_unix_secs) VALUES
+            ('ev-delivered', 'github_pr', 'github_pr:10', 'PR #10: fix cache', '{}', 'delivered', 100, 105),
+            ('ev-pending', 'slack_mention', 'slack_mention:C1:1', 'Slack #eng: check auth', '{}', 'pending', 200, NULL),
+            ('ev-starting', 'linear', 'linear:ENG-4', 'ENG-4: add retry', '{}', 'starting', 250, 251),
+            ('ev-failed', 'github_pr', 'github_pr:11', 'PR #11: flaky test', '{}', 'failed', 300, 310);",
+    )
+    .unwrap();
+    drop(conn);
+
+    let snap = super::read(State(fixture.app.clone())).await.unwrap().0;
+    let events = snap["events"].as_array().unwrap();
+    let by_key = |key: &str| {
+        events
+            .iter()
+            .find(|e| e["event_key"] == key)
+            .unwrap_or_else(|| panic!("missing event {key}"))
+    };
+
+    assert_eq!(by_key("ev-delivered")["disposition"], "sent_to_lead");
+    assert_eq!(by_key("ev-delivered")["item_key"], "github_pr:10");
+    assert_eq!(by_key("ev-delivered")["title"], "PR #10: fix cache");
+    assert_eq!(by_key("ev-delivered")["delivered_unix_secs"], 105);
+
+    assert_eq!(by_key("ev-pending")["disposition"], "queued_for_lead");
+    assert_eq!(by_key("ev-starting")["disposition"], "starting_lead");
+    assert_eq!(by_key("ev-failed")["disposition"], "lead_failed");
+
+    let pending = snap["pending_events"].as_array().unwrap();
+    assert_eq!(pending.len(), 3);
+    // Failed comes first, then newest pending/starting.
+    assert_eq!(pending[0]["event_key"], "ev-failed");
+    assert_eq!(pending[0]["status"], "failed");
+    assert_eq!(pending[1]["event_key"], "ev-starting");
+    assert_eq!(pending[1]["status"], "starting");
+    assert_eq!(pending[2]["event_key"], "ev-pending");
+    assert_eq!(pending[2]["status"], "pending");
+}
+
 #[test]
 fn probe_bridge_health_reads_split_header_and_body_writes() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

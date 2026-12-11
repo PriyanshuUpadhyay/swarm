@@ -49,6 +49,7 @@ fn snapshot_json(
             "listen_url": listen_url,
         },
         "items": db.items,
+        "pending_events": db.pending_events,
         "events": db.events,
     })
 }
@@ -90,9 +91,19 @@ fn fallback_pause_snapshot(dir: &Path, paused: bool) -> Value {
 #[derive(Default)]
 struct FlowDbState {
     items: Vec<Value>,
+    pending_events: Vec<Value>,
     events: Vec<Value>,
     lead_session_id: Option<String>,
     waiting_total: i64,
+}
+
+fn has_table(conn: &Connection, name: &str) -> bool {
+    conn.query_row(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        [name],
+        |_| Ok(()),
+    )
+    .is_ok()
 }
 
 fn read_sqlite(db_path: &Path) -> Result<FlowDbState, String> {
@@ -104,8 +115,15 @@ fn read_sqlite(db_path: &Path) -> Result<FlowDbState, String> {
     };
 
     let _ = conn.busy_timeout(Duration::from_millis(500));
+    let has_queue = has_table(&conn, "lead_queue");
     let items = read_threads(&conn).map_err(|e| format!("Could not read Flow threads: {e}"))?;
-    let events = read_events(&conn).map_err(|e| format!("Could not read Flow events: {e}"))?;
+    let pending_events = if has_queue {
+        read_pending_events(&conn).map_err(|e| format!("Could not read Flow lead queue: {e}"))?
+    } else {
+        Vec::new()
+    };
+    let events =
+        read_events(&conn, has_queue).map_err(|e| format!("Could not read Flow events: {e}"))?;
     let lead_session_id = read_meta(&conn, "lead_session_id");
     let waiting_total = conn
         .query_row(
@@ -117,6 +135,7 @@ fn read_sqlite(db_path: &Path) -> Result<FlowDbState, String> {
 
     Ok(FlowDbState {
         items,
+        pending_events,
         events,
         lead_session_id,
         waiting_total,
@@ -158,11 +177,50 @@ fn read_threads(conn: &Connection) -> rusqlite::Result<Vec<Value>> {
     rows.collect()
 }
 
-fn read_events(conn: &Connection) -> rusqlite::Result<Vec<Value>> {
+fn read_pending_events(conn: &Connection) -> rusqlite::Result<Vec<Value>> {
     let mut stmt = conn.prepare(
-        "SELECT event_key, item_key, source, received_unix_secs, disposition \
-         FROM events ORDER BY received_unix_secs DESC LIMIT 20",
+        "SELECT event_key, item_key, source, title, status, created_unix_secs, delivered_unix_secs \
+         FROM lead_queue WHERE status IN ('pending', 'starting', 'failed') \
+         ORDER BY (status = 'failed') DESC, created_unix_secs DESC, id DESC LIMIT 50",
     )?;
+
+    let rows = stmt.query_map([], |row| {
+        Ok(json!({
+            "event_key": row.get::<_, String>(0)?,
+            "item_key": row.get::<_, String>(1)?,
+            "source": row.get::<_, String>(2)?,
+            "title": row.get::<_, String>(3)?,
+            "status": row.get::<_, String>(4)?,
+            "created_unix_secs": row.get::<_, i64>(5)?,
+            "delivered_unix_secs": row.get::<_, Option<i64>>(6)?,
+        }))
+    })?;
+
+    rows.collect()
+}
+
+// Stored-to-wire mapping: when a lead_queue row exists for an event, its live status overrides
+// the initial intake disposition ('pending' -> 'queued_for_lead', 'starting' -> 'starting_lead',
+// 'delivered' -> 'sent_to_lead', 'failed' -> 'lead_failed').
+fn read_events(conn: &Connection, has_queue: bool) -> rusqlite::Result<Vec<Value>> {
+    let sql = if has_queue {
+        "SELECT e.event_key, COALESCE(e.item_key, q.item_key), e.source, e.received_unix_secs, \
+                CASE q.status \
+                  WHEN 'pending' THEN 'queued_for_lead' \
+                  WHEN 'starting' THEN 'starting_lead' \
+                  WHEN 'delivered' THEN 'sent_to_lead' \
+                  WHEN 'failed' THEN 'lead_failed' \
+                  ELSE e.disposition \
+                END, \
+                q.title, q.delivered_unix_secs \
+         FROM events e \
+         LEFT JOIN lead_queue q ON q.event_key = e.event_key \
+         ORDER BY e.received_unix_secs DESC, e.rowid DESC LIMIT 20"
+    } else {
+        "SELECT event_key, item_key, source, received_unix_secs, disposition, NULL, NULL \
+         FROM events ORDER BY received_unix_secs DESC, rowid DESC LIMIT 20"
+    };
+    let mut stmt = conn.prepare(sql)?;
 
     let rows = stmt.query_map([], |row| {
         Ok(json!({
@@ -171,6 +229,8 @@ fn read_events(conn: &Connection) -> rusqlite::Result<Vec<Value>> {
             "source": row.get::<_, String>(2)?,
             "received_unix_secs": row.get::<_, i64>(3)?,
             "disposition": row.get::<_, String>(4)?,
+            "title": row.get::<_, Option<String>>(5)?,
+            "delivered_unix_secs": row.get::<_, Option<i64>>(6)?,
         }))
     })?;
 
