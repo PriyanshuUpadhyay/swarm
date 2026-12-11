@@ -2,10 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   bridgeBoxProps,
   chatsBoxProps,
-  completedEvents,
   eventStatusMeta,
   flowCount,
-  pendingEvents,
+  pendingCount,
   pendingStatusMeta,
   queueBoxProps,
   setupBoxProps,
@@ -69,14 +68,6 @@ function sampleSnapshot(): FlowSnapshot {
     ],
     events: [
       {
-        event_key: "ev-queued",
-        item_key: "github_pr:50",
-        source: "github_pr",
-        received_unix_secs: 1_700_000_180,
-        disposition: "queued_for_lead",
-        title: "PR #50: fix token",
-      },
-      {
         event_key: "ev-sent",
         item_key: "github_pr:42",
         source: "github_pr",
@@ -112,11 +103,11 @@ describe("Swarm-native Flow helpers", () => {
     expect(shortWorkspace("/tmp/work/demo/wt/fix-retry")).toBe("demo/wt/fix-retry");
   });
 
-  it("splits pending queue events from completed history without duplicating keys", () => {
+  it("maps pending queue statuses and completed event dispositions", () => {
     const snap = sampleSnapshot();
 
-    expect(pendingEvents(snap).map((ev) => ev.event_key)).toEqual(["ev-queued"]);
-    expect(completedEvents(snap).map((ev) => ev.event_key)).toEqual(["ev-sent", "ev-failed"]);
+    expect(pendingCount(null)).toBe(0);
+    expect(pendingCount({ ...snap, pending_total: 60 })).toBe(60);
 
     expect(pendingStatusMeta("pending")).toEqual({ status: "blocked", label: "Queued for Lead" });
     expect(pendingStatusMeta("starting")).toEqual({ status: "working", label: "Starting Lead" });
@@ -165,8 +156,8 @@ describe("Swarm-native Flow helpers", () => {
     const snap = sampleSnapshot();
     expect(bridgeBoxProps(snap).value).toBe("Running");
     expect(bridgeBoxProps({ ...snap, paused: true }).value).toBe("Paused");
-    expect(queueBoxProps(snap.pending_events, 60, 2, false).value).toBe("60 pending");
-    expect(queueBoxProps([], 0, 2, false).value).toBe("Queue clear");
+    expect(queueBoxProps({ ...snap, pending_total: 60 }).value).toBe("60 pending");
+    expect(queueBoxProps({ ...snap, pending_events: [], pending_total: 0 }).value).toBe("Queue clear");
     expect(chatsBoxProps(snap.items, 1).value).toBe("1 need input");
     expect(chatsBoxProps([{ ...snap.items[0], status: "start_failed" }], 0).value).toBe("1 failed");
   });

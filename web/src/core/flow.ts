@@ -181,34 +181,22 @@ export function itemGlyph(status: FlowItem["status"]): { status: Status | "idle"
   return ITEM_GLYPH_MAP.get(status) ?? { status: "idle", label: status };
 }
 
-const PENDING_DISPOSITION: Record<FlowPendingEventStatus, string> = {
-  pending: "queued_for_lead",
-  starting: "starting_lead",
-};
-
-const PENDING_DISPOSITION_MAP: ReadonlyMap<string, string> = new Map(Object.entries(PENDING_DISPOSITION));
-const PENDING_DISPOSITIONS = new Set(Object.values(PENDING_DISPOSITION));
 const SKIP_PREFIX = "lead_skipped:";
 
-export function pendingEvents(snapshot: FlowSnapshot | null): FlowPendingEvent[] {
-  return snapshot?.pending_events ?? [];
-}
-
-export function completedEvents(snapshot: FlowSnapshot | null): FlowEvent[] {
-  if (!snapshot) return [];
-  const pendingKeys = new Set(snapshot.pending_events.map((ev) => ev.event_key));
-  return snapshot.events.filter((ev) => !pendingKeys.has(ev.event_key) && !PENDING_DISPOSITIONS.has(ev.disposition));
+export function pendingCount(snapshot: FlowSnapshot | null): number {
+  if (!snapshot) return 0;
+  return Math.max(snapshot.pending_total, snapshot.pending_events.length);
 }
 
 export function pendingStatusMeta(status: FlowPendingEvent["status"]): { status: Status; label: string } {
-  const disposition = PENDING_DISPOSITION_MAP.get(status);
-  if (disposition) {
-    const meta = eventStatusMeta(disposition);
-    return { status: meta.status, label: meta.label };
+  switch (status) {
+    case "pending": return { status: "blocked", label: "Queued for Lead" };
+    case "starting": return { status: "working", label: "Starting Lead" };
+    default: return { status: "ended", label: status.replaceAll("_", " ") };
   }
-  return { status: "ended", label: status.replaceAll("_", " ") };
 }
 
+// Handles dispositions from flow_ctl.py, flow_intake.py, flow_github.py, and src/serve/flow.rs.
 export function eventStatusMeta(disposition: string): { status: Status; label: string; detail: string | null } {
   if (disposition.startsWith(SKIP_PREFIX)) {
     const reason = disposition.slice(SKIP_PREFIX.length).trim();
@@ -216,8 +204,6 @@ export function eventStatusMeta(disposition: string): { status: Status; label: s
   }
 
   switch (disposition) {
-    case "queued_for_lead": return { status: "blocked", label: "Queued for Lead", detail: null };
-    case "starting_lead": return { status: "working", label: "Starting Lead", detail: null };
     case "sent_to_lead": return { status: "done", label: "Sent to Lead", detail: null };
     case "lead_failed": return { status: "error", label: "Delivery failed", detail: null };
     case "lead_spawned": return { status: "done", label: "Chat spawned", detail: null };
@@ -313,7 +299,7 @@ export function setupBoxProps(summary: SetupSummary, expanded: boolean): StatusB
 
 export function bridgeBoxProps(snapshot: FlowSnapshot): StatusBoxSummary {
   if (snapshot.paused) {
-    return { status: "blocked", tone: "waiting", value: "Paused", detail: "Triggers held until resumed" };
+    return { status: "blocked", tone: "waiting", value: "Paused", detail: "Polling & queue held; mentions skipped" };
   }
   if (snapshot.bridge.running) {
     return { status: "done", tone: "neutral", value: "Running", detail: snapshot.bridge.listen_url, monoDetail: true };
@@ -324,23 +310,18 @@ export function bridgeBoxProps(snapshot: FlowSnapshot): StatusBoxSummary {
   return { status: "ended", tone: "neutral", value: "Not installed", detail: "Finish Setup to start bridge" };
 }
 
-export function queueBoxProps(
-  pending: FlowPendingEvent[],
-  pendingTotal: number,
-  doneCount: number,
-  paused: boolean,
-): StatusBoxSummary {
-  const total = Math.max(pendingTotal, pending.length);
+export function queueBoxProps(snapshot: FlowSnapshot): StatusBoxSummary {
+  const total = pendingCount(snapshot);
   if (total === 0) {
     return {
       status: "done",
       tone: "neutral",
       value: "Queue clear",
-      detail: doneCount > 0 ? `${doneCount} recent events` : "No events yet",
+      detail: snapshot.events.length > 0 ? `${snapshot.events.length} recent events` : "No events yet",
     };
   }
 
-  const starting = pending.filter((ev) => ev.status === "starting").length;
+  const starting = snapshot.pending_events.filter((ev) => ev.status === "starting").length;
   if (starting > 0 && starting === total) {
     return { status: "working", tone: "neutral", value: `${starting} starting`, detail: "Starting Flow Lead chat" };
   }
@@ -349,7 +330,7 @@ export function queueBoxProps(
     status: "blocked",
     tone: "waiting",
     value: `${total} pending`,
-    detail: paused ? "Held while Flow is paused" : "Waiting for Flow Lead",
+    detail: snapshot.paused ? "Held while Flow is paused" : "Waiting for Flow Lead",
   };
 }
 

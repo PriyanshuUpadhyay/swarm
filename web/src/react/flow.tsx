@@ -4,13 +4,11 @@ import type { App } from "../core/app";
 import {
   bridgeBoxProps,
   chatsBoxProps,
-  completedEvents,
-  pendingEvents,
+  pendingCount,
   queueBoxProps,
   setupBoxProps,
   setupSummary,
   waitingItems,
-  type FlowPendingEvent,
   type FlowSnapshot,
   type SetupSummary,
 } from "../core/flow";
@@ -36,20 +34,16 @@ function FlowStatusGrid({
   setupLockedOpen,
   setupVisible,
   onToggleSetup,
-  pending,
-  doneCount,
 }: {
   snapshot: FlowSnapshot;
   summary: SetupSummary;
   setupLockedOpen: boolean;
   setupVisible: boolean;
   onToggleSetup: () => void;
-  pending: FlowPendingEvent[];
-  doneCount: number;
 }) {
   const setupBox = setupBoxProps(summary, setupVisible);
   const bridgeBox = bridgeBoxProps(snapshot);
-  const queueBox = queueBoxProps(pending, snapshot.pending_total, doneCount, snapshot.paused);
+  const queueBox = queueBoxProps(snapshot);
   const chatsBox = chatsBoxProps(snapshot.items, snapshot.waiting_total);
 
   return <section aria-label="Flow status summary" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -61,15 +55,14 @@ function FlowStatusGrid({
   </section>;
 }
 
-function FlowEventsSection({ pending, pendingTotal, doneEvents, now, showCompleted, onToggleCompleted }: {
-  pending: FlowPendingEvent[];
-  pendingTotal: number;
-  doneEvents: FlowSnapshot["events"];
-  now: number;
+function FlowEventsSection({ snapshot, showCompleted, onToggleCompleted }: {
+  snapshot: FlowSnapshot;
   showCompleted: boolean;
   onToggleCompleted: () => void;
 }) {
-  const count = Math.max(pendingTotal, pending.length);
+  const pending = snapshot.pending_events;
+  const doneEvents = snapshot.events;
+  const count = pendingCount(snapshot);
 
   return <section className={panel} aria-labelledby="flow-events-title">
     <div className={sectionHead}>
@@ -85,7 +78,7 @@ function FlowEventsSection({ pending, pendingTotal, doneEvents, now, showComplet
     {pending.length === 0
       ? <SectionNote>{doneEvents.length > 0 ? "No pending events." : "No events recorded yet."}</SectionNote>
       : <>
-        <PendingEvents events={pending} now={now} />
+        <PendingEvents events={pending} now={snapshot.now_unix_secs} />
         {count > pending.length && <SectionNote>Showing first {pending.length} of {count} pending events.</SectionNote>}
       </>}
 
@@ -94,7 +87,7 @@ function FlowEventsSection({ pending, pendingTotal, doneEvents, now, showComplet
         <span className="font-medium">Completed events</span>
         <Count value={doneEvents.length} />
       </div>
-      <CompletedEvents events={doneEvents} now={now} />
+      <CompletedEvents events={doneEvents} now={snapshot.now_unix_secs} />
     </div>}
   </section>;
 }
@@ -109,8 +102,6 @@ export function Flow({ app }: { app: App }) {
   const openChat = (sessionId: string) => app.navigation.openChat(sessionId);
   const waiting = waitingItems(snapshot);
   const items = snapshot?.items ?? [];
-  const pending = pendingEvents(snapshot);
-  const doneEvents = completedEvents(snapshot);
   const config = snapshot?.config ?? null;
   const leadSessionId = snapshot?.lead_session_id ?? null;
 
@@ -154,8 +145,7 @@ export function Flow({ app }: { app: App }) {
 
       {snapshot && <div className="grid gap-4">
         <FlowStatusGrid snapshot={snapshot} summary={summary} setupLockedOpen={setupLockedOpen}
-          setupVisible={setupVisible} onToggleSetup={() => setSetupOpen((open) => !open)}
-          pending={pending} doneCount={doneEvents.length} />
+          setupVisible={setupVisible} onToggleSetup={() => setSetupOpen((open) => !open)} />
 
         <FlowSetupPanel setup={setup} summary={summary} visible={setupVisible}
           listenUrl={snapshot.bridge.listen_url}
@@ -171,8 +161,7 @@ export function Flow({ app }: { app: App }) {
           </ul>
         </section>}
 
-        <FlowEventsSection pending={pending} pendingTotal={snapshot.pending_total} doneEvents={doneEvents}
-          now={snapshot.now_unix_secs} showCompleted={showCompleted}
+        <FlowEventsSection snapshot={snapshot} showCompleted={showCompleted}
           onToggleCompleted={() => setShowCompleted((open) => !open)} />
 
         <section className={panel} aria-labelledby="flow-items-title">

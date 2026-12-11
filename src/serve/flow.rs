@@ -5,7 +5,7 @@ mod setup;
 mod tests;
 
 use super::*;
-use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use rusqlite::{Connection, OpenFlags};
 
 pub(super) const BRIDGE_DIR_REL: &str = "flow/composio-bridge";
 
@@ -98,16 +98,6 @@ struct FlowDbState {
     waiting_total: i64,
 }
 
-fn has_table(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
-    conn.query_row(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
-        [name],
-        |_| Ok(()),
-    )
-    .optional()
-    .map(|row| row.is_some())
-}
-
 fn read_sqlite(db_path: &Path) -> Result<FlowDbState, String> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = match Connection::open_with_flags(db_path, flags) {
@@ -121,8 +111,9 @@ fn read_sqlite(db_path: &Path) -> Result<FlowDbState, String> {
         .unchecked_transaction()
         .map_err(|e| format!("Could not start Flow read transaction: {e}"))?;
 
-    let has_queue =
-        has_table(&tx, "lead_queue").map_err(|e| format!("Could not inspect Flow schema: {e}"))?;
+    let has_queue = tx
+        .table_exists(None, "lead_queue")
+        .map_err(|e| format!("Could not inspect Flow schema: {e}"))?;
     let items = read_threads(&tx).map_err(|e| format!("Could not read Flow threads: {e}"))?;
     let (pending_events, pending_total) = if has_queue {
         read_pending_events(&tx).map_err(|e| format!("Could not read Flow lead queue: {e}"))?
@@ -186,18 +177,20 @@ fn read_threads(conn: &Connection) -> rusqlite::Result<Vec<Value>> {
     rows.collect()
 }
 
+const LIVE_QUEUE_WHERE: &str = "status IN ('pending', 'starting')";
+
 fn read_pending_events(conn: &Connection) -> rusqlite::Result<(Vec<Value>, i64)> {
     let total = conn.query_row(
-        "SELECT COUNT(*) FROM lead_queue WHERE status IN ('pending', 'starting')",
+        &format!("SELECT COUNT(*) FROM lead_queue WHERE {LIVE_QUEUE_WHERE}"),
         [],
         |row| row.get::<_, i64>(0),
     )?;
 
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         "SELECT event_key, item_key, source, title, status, created_unix_secs \
-         FROM lead_queue WHERE status IN ('pending', 'starting') \
-         ORDER BY created_unix_secs ASC, id ASC LIMIT 50",
-    )?;
+         FROM lead_queue WHERE {LIVE_QUEUE_WHERE} \
+         ORDER BY created_unix_secs ASC, id ASC LIMIT 50"
+    ))?;
 
     let rows = stmt.query_map([], |row| {
         Ok(json!({
@@ -213,11 +206,11 @@ fn read_pending_events(conn: &Connection) -> rusqlite::Result<(Vec<Value>, i64)>
     Ok((rows.collect::<rusqlite::Result<Vec<_>>>()?, total))
 }
 
+// Live pending/starting rows belong in pending_events, so exclude them before LIMIT 20 and
+// project terminal lead_queue statuses onto stale intake dispositions in events.
 const EVENTS_WITH_QUEUE_SQL: &str = "\
     SELECT e.event_key, COALESCE(e.item_key, q.item_key), e.source, e.received_unix_secs, \
            CASE q.status \
-             WHEN 'pending' THEN 'queued_for_lead' \
-             WHEN 'starting' THEN 'starting_lead' \
              WHEN 'delivered' THEN 'sent_to_lead' \
              WHEN 'failed' THEN 'lead_failed' \
              ELSE e.disposition \
@@ -225,15 +218,13 @@ const EVENTS_WITH_QUEUE_SQL: &str = "\
            q.title \
     FROM events e \
     LEFT JOIN lead_queue q ON q.event_key = e.event_key \
+    WHERE q.status IS NULL OR q.status NOT IN ('pending', 'starting') \
     ORDER BY e.received_unix_secs DESC, e.rowid DESC LIMIT 20";
 
 const EVENTS_LEGACY_SQL: &str = "\
     SELECT event_key, item_key, source, received_unix_secs, disposition, NULL \
     FROM events ORDER BY received_unix_secs DESC, rowid DESC LIMIT 20";
 
-// Stored-to-wire mapping: when a lead_queue row exists for an event, its live status overrides
-// the initial intake disposition ('pending' -> 'queued_for_lead', 'starting' -> 'starting_lead',
-// 'delivered' -> 'sent_to_lead', 'failed' -> 'lead_failed').
 fn read_events(conn: &Connection, has_queue: bool) -> rusqlite::Result<Vec<Value>> {
     let sql = if has_queue {
         EVENTS_WITH_QUEUE_SQL

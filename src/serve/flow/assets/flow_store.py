@@ -23,20 +23,27 @@ def iso_utc(unix_secs: float | None = None) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))
 
 
-def _schema_thread_columns(schema_sql: str) -> list[tuple[str, str]]:
-    """Derive threads column definitions directly from schema.sql for in-place DB upgrades."""
+def _has_blocking_columns(info: list[sqlite3.Row], schema_set: set[str]) -> bool:
+    return any(
+        r["name"] not in schema_set and r["notnull"] and r["dflt_value"] is None for r in info
+    )
+
+
+def _schema_thread_columns(schema_sql: str) -> tuple[str | None, list[tuple[str, str]]]:
+    """Derive threads table body and columns directly from schema.sql for in-place DB upgrades."""
     match = THREADS_TABLE_RE.search(schema_sql)
     if not match:
-        return []
+        return None, []
+    body = match.group(1)
     cols: list[tuple[str, str]] = []
-    for raw_line in match.group(1).splitlines():
+    for raw_line in body.splitlines():
         line = raw_line.strip().rstrip(",")
         if not line or line.upper().startswith(("PRIMARY ", "FOREIGN ", "UNIQUE ", "CHECK ")):
             continue
         parts = line.split(None, 1)
         if len(parts) == 2:
             cols.append((parts[0], parts[1]))
-    return cols
+    return body, cols
 
 
 class Store:
@@ -55,15 +62,8 @@ class Store:
             pass
         self._init_schema()
 
-    def _rebuild_threads_table(self, schema_sql: str, schema_col_names: list[str]) -> None:
+    def _rebuild_threads_table(self, threads_body: str, schema_col_names: list[str]) -> None:
         """Rebuild a legacy threads table with blocking NOT NULL columns to match schema.sql."""
-        match = THREADS_TABLE_RE.search(schema_sql)
-        if not match:
-            return
-        threads_body = match.group(1)
-
-        if self._conn.in_transaction:
-            self._conn.commit()
         prev_iso = self._conn.isolation_level
         self._conn.isolation_level = None
 
@@ -73,13 +73,8 @@ class Store:
 
             try:
                 info = self._conn.execute("PRAGMA table_info(threads)").fetchall()
-                schema_set = set(schema_col_names)
-                has_blocking = any(
-                    r["name"] not in schema_set and r["notnull"] and r["dflt_value"] is None
-                    for r in info
-                )
 
-                if has_blocking:
+                if _has_blocking_columns(info, set(schema_col_names)):
                     live_existing = {r["name"] for r in info}
                     shared = [col for col in schema_col_names if col in live_existing]
                     cols_sql = ", ".join(shared)
@@ -102,7 +97,7 @@ class Store:
 
     def _init_schema(self) -> None:
         schema_sql = SCHEMA_PATH.read_text(encoding="utf-8")
-        schema_cols = _schema_thread_columns(schema_sql)
+        threads_body, schema_cols = _schema_thread_columns(schema_sql)
         schema_col_names = [name for name, _ in schema_cols]
         schema_set = set(schema_col_names)
 
@@ -115,13 +110,8 @@ class Store:
             info = self._conn.execute("PRAGMA table_info(threads)").fetchall()
 
             if info:
-                has_blocking = any(
-                    r["name"] not in schema_set and r["notnull"] and r["dflt_value"] is None
-                    for r in info
-                )
-
-                if has_blocking:
-                    self._rebuild_threads_table(schema_sql, schema_col_names)
+                if threads_body and _has_blocking_columns(info, schema_set):
+                    self._rebuild_threads_table(threads_body, schema_col_names)
                 else:
                     existing = {r["name"] for r in info}
                     for col_name, col_def in schema_cols:

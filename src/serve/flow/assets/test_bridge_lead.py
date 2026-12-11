@@ -112,6 +112,7 @@ class BridgeLeadHardeningTests(BridgeSwarmTests):
                     status TEXT NOT NULL,
                     created_unix_secs INTEGER NOT NULL,
                     replied_unix_secs INTEGER,
+
                     source_url TEXT,
                     github_pr_number INTEGER,
                     github_head_oid TEXT,
@@ -124,6 +125,7 @@ class BridgeLeadHardeningTests(BridgeSwarmTests):
                     waiting_notified INTEGER NOT NULL DEFAULT 0,
                     last_delivered_hash TEXT
                 );
+
                 CREATE TABLE events (
                     event_key TEXT PRIMARY KEY,
                     item_key TEXT REFERENCES threads(item_key),
@@ -131,6 +133,7 @@ class BridgeLeadHardeningTests(BridgeSwarmTests):
                     received_unix_secs INTEGER NOT NULL,
                     disposition TEXT NOT NULL
                 );
+
                 INSERT INTO threads (
                     item_key, source, paperclip_issue_id, status, created_unix_secs,
                     swarm_session_id, chat_title
@@ -138,6 +141,7 @@ class BridgeLeadHardeningTests(BridgeSwarmTests):
                     'github_pr:2401', 'github_pr', 'pc-1', 'replied', 1700000000,
                     'sess-2401', 'Review PR #2401'
                 );
+
                 INSERT INTO events VALUES (
                     'github_pr:2401:abc', 'github_pr:2401', 'github_pr', 1700000000, 'review_chat_starting'
                 );

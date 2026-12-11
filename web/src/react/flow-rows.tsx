@@ -46,7 +46,7 @@ const BOX_BORDER: Record<StatusBoxTone, string> = {
   failed: "border-failed/40",
 };
 
-export type StatusBoxProps = StatusBoxSummary & {
+type StatusBoxProps = StatusBoxSummary & {
   label: string;
   onClick?: () => void;
   expanded?: boolean;

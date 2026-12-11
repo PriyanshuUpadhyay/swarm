@@ -291,6 +291,8 @@ async fn flow_projects_live_lead_queue_status_onto_events_and_pending_list() {
 
     let snap = super::read(State(fixture.app.clone())).await.unwrap().0;
     let events = snap["events"].as_array().unwrap();
+    assert_eq!(events.len(), 2);
+
     let by_key = |key: &str| {
         events
             .iter()
@@ -301,11 +303,9 @@ async fn flow_projects_live_lead_queue_status_onto_events_and_pending_list() {
     assert_eq!(by_key("ev-delivered")["disposition"], "sent_to_lead");
     assert_eq!(by_key("ev-delivered")["item_key"], "github_pr:10");
     assert_eq!(by_key("ev-delivered")["title"], "PR #10: fix cache");
-    assert_eq!(by_key("ev-pending")["disposition"], "queued_for_lead");
-    assert_eq!(by_key("ev-starting")["disposition"], "starting_lead");
     assert_eq!(by_key("ev-failed")["disposition"], "lead_failed");
 
-    // Pending queue holds only live pending/starting rows oldest-first; terminal failed rows stay in history.
+    // Pending queue holds only live pending/starting rows oldest-first; terminal rows stay in events.
     assert_eq!(snap["pending_total"], 2);
     let pending = snap["pending_events"].as_array().unwrap();
     assert_eq!(pending.len(), 2);
@@ -431,6 +431,13 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
         assert!(
             flow_ts.contains(&format!("\"{status}\"")),
             "flow.ts FlowItemStatus missing {status}"
+        );
+    }
+
+    for disposition in ["sent_to_lead", "lead_failed"] {
+        assert!(
+            flow_ts.contains(&format!("\"{disposition}\"")),
+            "flow.ts eventStatusMeta missing projected disposition {disposition}"
         );
     }
 
