@@ -1,4 +1,4 @@
-// All-Flow map graph builder (C4) and initial canvas target resolution (5A).
+// All-Flow map graph builder (C4): maps every pending handoff and Lead decision around the Lead Hub.
 
 import { plural } from "./count";
 import { sourceLabel } from "./flow";
@@ -7,7 +7,6 @@ import {
   applyPos,
   type CanvasGraph,
   type CanvasNode,
-  type CanvasTarget,
   type CanvasTone,
   type CanvasWire,
   type LayoutOverrides,
@@ -16,6 +15,8 @@ import {
 const MAP_LEFT_X = 18;
 const MAP_HUB_X = 300;
 const MAP_HUB_Y = 196;
+const MAP_HUB_W = 224;
+const MAP_HUB_H = 236;
 const MAP_CLUSTER_X = 604;
 const MAP_TOP_Y = 48;
 const MAP_EVENT_W = 204;
@@ -24,20 +25,12 @@ const MAP_EVENT_STEP_Y = 110;
 const MAP_CLUSTER_W = 470;
 const MAP_CLUSTER_H = 116;
 const MAP_CLUSTER_STEP_Y = 134;
-
-export function resolveInitialCanvasTarget(model: FlowMachineModel): CanvasTarget {
-  // decisionRows is already sorted waiting -> active -> failed -> rest by buildFlowMachine.
-  const topDecision = model.decisionRows.at(0);
-  if (topDecision && (topDecision.isWaiting || topDecision.isActive)) {
-    return { kind: "item", rowId: topDecision.id, itemKey: topDecision.itemKey };
-  }
-
-  const topPending = model.pendingRows.at(0);
-  if (topPending) return { kind: "item", rowId: topPending.id, itemKey: topPending.itemKey };
-
-  if (topDecision) return { kind: "item", rowId: topDecision.id, itemKey: topDecision.itemKey };
-  return { kind: "map" };
-}
+const MAP_GATE_STOP_GAP = 16;
+const MAP_HUB_SENT_Y = 64;
+const MAP_HUB_IN_BASE_Y = 56;
+const MAP_HUB_OUT_BASE_Y = 48;
+const MAP_HUB_PORT_STEP_Y = 32;
+const MAP_HUB_PORT_PAD = 24;
 
 function mapClusterAppearance(
   row: DecisionMachineRow,
@@ -51,9 +44,11 @@ function mapClusterAppearance(
 }
 
 function mapClusterTitle(row: DecisionMachineRow): string {
-  if (row.kind === "lead_skip") return `3. ${row.badge} · ${row.title}`;
-  if (row.kind === "notify_dm") return `5. ${row.badge} · ${row.title}`;
-  return `4. ${row.title}`;
+  switch (row.kind) {
+    case "lead_skip": return `3. ${row.badge} · ${row.title}`;
+    case "notify_dm": return `5. ${row.badge} · ${row.title}`;
+    case "chat": return `4. ${row.title}`;
+  }
 }
 
 type MapBuildCtx = {
@@ -64,27 +59,77 @@ type MapBuildCtx = {
   wires: CanvasWire[];
 };
 
-function appendMapPending(
-  model: FlowMachineModel,
-  ctx: MapBuildCtx,
-): number {
+type MapEventSpec = {
+  rowId: string;
+  itemKey: string;
+  y: number;
+  title: string;
+  subtitle: string;
+  detail: string;
+  stageState: StageState;
+  tone: CanvasTone;
+  selected: boolean;
+  wireX2: number;
+  wireY2: number;
+  wireKind: CanvasWire["kind"];
+  wireTone: CanvasWire["tone"];
+  dashed: boolean;
+  label?: string;
+};
+
+function pushMapEvent(ctx: MapBuildCtx, spec: MapEventSpec): void {
+  const ev = applyPos({
+    id: `map-ev:${spec.rowId}`,
+    kind: "map_event",
+    x: MAP_LEFT_X,
+    y: spec.y,
+    w: MAP_EVENT_W,
+    h: MAP_EVENT_H,
+    title: spec.title,
+    subtitle: spec.subtitle,
+    detail: spec.detail,
+    stageState: spec.stageState,
+    tone: spec.tone,
+    selected: spec.selected,
+    rowId: spec.rowId,
+    itemKey: spec.itemKey,
+  }, ctx.overrides);
+
+  ctx.nodes.push(ev);
+  ctx.wires.push({
+    id: `mw-in-${spec.rowId}`,
+    x1: ev.x + ev.w,
+    y1: ev.y + MAP_EVENT_H / 2,
+    x2: spec.wireX2,
+    y2: spec.wireY2,
+    kind: spec.wireKind,
+    tone: spec.wireTone,
+    dashed: spec.dashed,
+    label: spec.label,
+  });
+}
+
+function appendMapPending(model: FlowMachineModel, ctx: MapBuildCtx): number {
   let leftY = MAP_TOP_Y;
 
   for (const p of model.pendingRows) {
     const isQueued = p.kind === "pending";
-    const ev = applyPos({
-      id: `map-ev:${p.id}`, kind: "map_event", x: MAP_LEFT_X, y: leftY, w: MAP_EVENT_W, h: MAP_EVENT_H,
-      title: sourceLabel(p.source), subtitle: p.badge, detail: p.title,
-      stageState: p.track[1], tone: isQueued ? "waiting" : "focus",
-      selected: p.id === ctx.selected, rowId: p.id, itemKey: p.itemKey,
-    }, ctx.overrides);
-
-    ctx.nodes.push(ev);
-    ctx.wires.push({
-      id: `mw-in-${p.id}`, x1: ev.x + ev.w, y1: ev.y + MAP_EVENT_H / 2,
-      x2: isQueued ? ctx.hub.x - 16 : ctx.hub.x, y2: isQueued ? ev.y + MAP_EVENT_H / 2 : ctx.hub.y + 64,
-      kind: isQueued ? "gate" : "h", tone: isQueued ? "waiting" : "done",
-      dashed: isQueued, label: isQueued ? "queued" : "sent",
+    pushMapEvent(ctx, {
+      rowId: p.id,
+      itemKey: p.itemKey,
+      y: leftY,
+      title: sourceLabel(p.source),
+      subtitle: p.badge,
+      detail: p.title,
+      stageState: p.track[1],
+      tone: isQueued ? "waiting" : "focus",
+      selected: p.id === ctx.selected,
+      wireX2: isQueued ? ctx.hub.x - MAP_GATE_STOP_GAP : ctx.hub.x,
+      wireY2: isQueued ? leftY + MAP_EVENT_H / 2 : ctx.hub.y + MAP_HUB_SENT_Y,
+      wireKind: isQueued ? "gate" : "h",
+      wireTone: isQueued ? "waiting" : "done",
+      dashed: isQueued,
+      label: isQueued ? "queued" : "sent",
     });
     leftY += MAP_EVENT_STEP_Y;
   }
@@ -92,45 +137,58 @@ function appendMapPending(
   return leftY;
 }
 
-function appendMapDecision(
-  row: DecisionMachineRow,
-  idx: number,
-  leftY: number,
-  ctx: MapBuildCtx,
-): void {
+function appendMapDecision(row: DecisionMachineRow, idx: number, leftY: number, ctx: MapBuildCtx): void {
   const sel = row.id === ctx.selected;
-  const ev = applyPos({
-    id: `map-ev:${row.id}`, kind: "map_event", x: MAP_LEFT_X, y: leftY, w: MAP_EVENT_W, h: MAP_EVENT_H,
+  const inPortY = ctx.hub.y + Math.min(ctx.hub.h - MAP_HUB_PORT_PAD, MAP_HUB_IN_BASE_Y + idx * MAP_HUB_PORT_STEP_Y);
+  const outPortY = ctx.hub.y + Math.min(ctx.hub.h - MAP_HUB_PORT_PAD, MAP_HUB_OUT_BASE_Y + idx * MAP_HUB_PORT_STEP_Y);
+
+  pushMapEvent(ctx, {
+    rowId: row.id,
+    itemKey: row.itemKey,
+    y: leftY,
     title: sourceLabel(row.source),
     subtitle: row.linkedEvents.length === 0 ? "no linked ev" : `${row.eventCount} ev`,
     detail: row.title,
     stageState: row.linkedEvents.length === 0 ? "ended" : "done",
-    tone: sel ? "focus" : "dim", selected: sel, rowId: row.id, itemKey: row.itemKey,
-  }, ctx.overrides);
-
-  ctx.nodes.push(ev);
-  ctx.wires.push({
-    id: `mw-in-${row.id}`, x1: ev.x + ev.w, y1: ev.y + MAP_EVENT_H / 2,
-    x2: ctx.hub.x, y2: ctx.hub.y + Math.min(ctx.hub.h - 24, 56 + idx * 32),
-    kind: "h", tone: sel ? "done" : "muted", dashed: row.linkedEvents.length === 0,
+    tone: sel ? "focus" : "dim",
+    selected: sel,
+    wireX2: ctx.hub.x,
+    wireY2: inPortY,
+    wireKind: "h",
+    wireTone: sel ? "done" : "muted",
+    dashed: row.linkedEvents.length === 0,
   });
 
   const look = mapClusterAppearance(row, sel);
   const cluster = applyPos({
-    id: `map-cl:${row.id}`, kind: "map_cluster", x: MAP_CLUSTER_X, y: MAP_TOP_Y + idx * MAP_CLUSTER_STEP_Y,
-    w: MAP_CLUSTER_W, h: MAP_CLUSTER_H,
+    id: `map-cl:${row.id}`,
+    kind: "map_cluster",
+    x: MAP_CLUSTER_X,
+    y: MAP_TOP_Y + idx * MAP_CLUSTER_STEP_Y,
+    w: MAP_CLUSTER_W,
+    h: MAP_CLUSTER_H,
     title: mapClusterTitle(row),
     badge: row.badge,
     subtitle: row.workers.length > 0 ? plural(row.workers.length, "pane") : undefined,
-    stageState: look.stageState, tone: look.tone, selected: sel,
-    rowId: row.id, itemKey: row.itemKey, detail: row.detail, decisionRow: row,
+    stageState: look.stageState,
+    tone: look.tone,
+    selected: sel,
+    rowId: row.id,
+    itemKey: row.itemKey,
+    detail: row.detail,
   }, ctx.overrides);
 
   ctx.nodes.push(cluster);
   ctx.wires.push({
-    id: `mw-out-${row.id}`, x1: ctx.hub.x + ctx.hub.w, y1: ctx.hub.y + Math.min(ctx.hub.h - 24, 48 + idx * 32),
-    x2: cluster.x, y2: cluster.y + cluster.h / 2, kind: "h",
-    tone: look.wireTone, dashed: row.isSkipped, label: row.stages[1].connectorLabel,
+    id: `mw-out-${row.id}`,
+    x1: ctx.hub.x + ctx.hub.w,
+    y1: outPortY,
+    x2: cluster.x,
+    y2: cluster.y + cluster.h / 2,
+    kind: "h",
+    tone: look.wireTone,
+    dashed: row.isSkipped,
+    label: row.stages[1].connectorLabel,
   });
 }
 
@@ -141,12 +199,22 @@ export function buildMapCanvasGraph(
   overrides: LayoutOverrides = {},
 ): CanvasGraph {
   const hub = applyPos({
-    id: "map:hub", kind: "hub", x: MAP_HUB_X, y: MAP_HUB_Y, w: 224, h: 236, title: "2. Flow Lead Hub",
+    id: "map:hub",
+    kind: "hub",
+    x: MAP_HUB_X,
+    y: MAP_HUB_Y,
+    w: MAP_HUB_W,
+    h: MAP_HUB_H,
+    title: "2. Flow Lead Hub",
     stageState: model.counts.active > 0 || model.sentCount > 0 ? "working" : "done",
-    tone: "focus", sessionId: leadSessionId,
+    tone: "focus",
+    sessionId: leadSessionId,
     hubCounts: {
-      pending: model.pendingCount, sent: model.sentCount, active: model.counts.active,
-      waiting: model.counts.needsInput, eventsLoaded: model.eventsLoaded,
+      pending: model.pendingCount,
+      sent: model.sentCount,
+      active: model.counts.active,
+      waiting: model.counts.needsInput,
+      eventsLoaded: model.eventsLoaded,
     },
   }, overrides);
 

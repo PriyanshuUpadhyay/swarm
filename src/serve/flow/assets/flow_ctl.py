@@ -7,6 +7,7 @@ import argparse
 import json
 import os
 import pathlib
+import sqlite3
 import sys
 import time
 from typing import Any
@@ -20,6 +21,20 @@ CMD_SPAWN = "spawn"
 CMD_FOLLOWUP = "followup"
 CMD_SKIP = "skip"
 CMD_NOTIFY = "notify-dm"
+
+
+def _record_unique_event(
+    store: Store,
+    key_prefix: str,
+    source: str,
+    disposition: str,
+    *,
+    item_key: str | None = None,
+) -> None:
+    ns = time.time_ns()
+    for offset in range(16):
+        if store.record_event(f"{key_prefix}@{ns + offset}", source, disposition, item_key=item_key):
+            return
 
 
 def _load_runtime(config_path: pathlib.Path) -> tuple[dict[str, Any], Store, SwarmClient, ComposioClient]:
@@ -222,8 +237,9 @@ def followup_chat(
             last_delivered_hash=prior_hash,
         )
 
-    store.record_event(
-        f"lead_followup:{item_key}:{session_id[:8]}:{time.time_ns()}",
+    _record_unique_event(
+        store,
+        f"lead_followup:{item_key}:{session_id[:8]}",
         source,
         "lead_followup",
         item_key=tracked_key,
@@ -232,8 +248,9 @@ def followup_chat(
 
 
 def skip_trigger(store: Store, *, source: str, item_key: str, reason: str) -> dict[str, Any]:
-    store.record_event(
-        f"lead_skip:{item_key}@{time.time_ns()}",
+    _record_unique_event(
+        store,
+        f"lead_skip:{item_key}",
         source,
         f"lead_skipped: {reason[:120]}",
     )
@@ -246,8 +263,8 @@ def notify_dm(
     store: Store,
     message_text: str,
     *,
-    source: str,
-    item_key: str,
+    source: str = "slack_dm",
+    item_key: str = "",
 ) -> dict[str, Any]:
     slack_cfg = cfg.get("slack") or {}
     draft_dm = str(slack_cfg.get("draft_dm_channel_id") or "")
@@ -256,13 +273,21 @@ def notify_dm(
 
     ts = composio.send_slack_message(draft_dm, message_text)
     key_part = item_key.strip() or str(ts or int(time.time()))
+    source_val = source.strip() or "slack_dm"
+
     # Non-thread decisions leave events.item_key NULL to satisfy the threads FK.
-    store.record_event(
-        f"lead_notify_dm:{key_part}:{time.time_ns()}",
-        source,
-        "lead_notified_dm",
-    )
-    return {"ok": True, "action": "notified_dm", "channel": draft_dm, "ts": ts}
+    # A DB write failure after the DM already sent must not crash and trigger a duplicate send.
+    recorded = True
+    try:
+        _record_unique_event(store, f"lead_notify_dm:{key_part}", source_val, "lead_notified_dm")
+    except sqlite3.Error as exc:
+        recorded = False
+        print(f"flow_ctl: warning: DM sent (ts={ts}) but event record failed: {exc}", file=sys.stderr)
+
+    result: dict[str, Any] = {"ok": True, "action": "notified_dm", "channel": draft_dm, "ts": ts}
+    if not recorded:
+        result["recorded"] = False
+    return result
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -306,8 +331,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_skip.add_argument("--reason", required=True)
 
     p_dm = sub.add_parser(CMD_NOTIFY)
-    p_dm.add_argument("--source", required=True)
-    p_dm.add_argument("--item-key", required=True)
+    p_dm.add_argument("--source", default="slack_dm")
+    p_dm.add_argument("--item-key", default="")
     p_dm.add_argument("--message-file", required=True)
     return parser
 

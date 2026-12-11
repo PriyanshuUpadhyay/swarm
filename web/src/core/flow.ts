@@ -41,6 +41,7 @@ export type FlowItem = {
 export type FlowEvent = {
   event_key: string;
   item_key: string | null;
+  trigger_key?: string | null;
   source: string;
   received_unix_secs: number;
   disposition: string;
@@ -75,8 +76,10 @@ export type FlowSnapshot = {
   paused: boolean;
   lead_session_id: string | null;
   waiting_total: number;
+  items_total?: number;
   pending_total: number;
   sent_total: number;
+  events_total?: number;
   config: FlowConfigSummary | null;
   bridge: FlowBridgeState;
   items: FlowItem[];
@@ -199,6 +202,20 @@ export function pendingCount(snapshot: FlowSnapshot): number {
 
 export function sentCount(snapshot: FlowSnapshot): number {
   return Math.max(snapshot.sent_total, snapshot.sent_events.length);
+}
+
+export function itemsTotal(snapshot: FlowSnapshot): number {
+  return Math.max(snapshot.items_total ?? 0, snapshot.items.length);
+}
+
+export function eventsTotal(snapshot: FlowSnapshot): number {
+  return Math.max(snapshot.events_total ?? 0, snapshot.events.length);
+}
+
+export function queueChipText(pending: number, sent: number): string {
+  if (pending > 0 && sent > 0) return `${pending} pending · ${sent} sent`;
+  if (pending > 0) return `${pending} pending`;
+  return `${sent} sent`;
 }
 
 export function pendingStatusMeta(status: FlowPendingEvent["status"]): StatusMeta {
@@ -360,7 +377,7 @@ export function queueSummaryBox(snapshot: FlowSnapshot): StatusBoxSummary {
     return {
       status: "blocked",
       tone: "waiting",
-      value: `${pend} pending · ${sent} sent`,
+      value: queueChipText(pend, sent),
       detail: snapshot.paused ? "Queue held while Flow is paused" : `${pend} queued · ${sent} awaiting Lead`,
     };
   }

@@ -70,8 +70,10 @@ export class AppComposer {
   }
 
   update(id: string, change: Partial<Input>) {
-    Object.assign(this.input(id), change);
-    if (this.target(id).session === this.app.draft.openId) this.app.notify();
+    this.app.inputs.set(id, { ...this.input(id), ...change });
+    if (this.target(id).session === this.app.draft.openId || this.app.draft.surface === "flow") {
+      this.app.notify();
+    }
   }
 
   /** Each chat keeps its draft, also across a reload (ComposerDraftStore). */

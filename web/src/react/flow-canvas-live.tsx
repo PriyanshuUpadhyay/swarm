@@ -1,63 +1,56 @@
 import { useEffect, useState, useSyncExternalStore, type SyntheticEvent } from "react";
 import type { Row } from "../core/api";
 import type { App } from "../core/app";
-import { firstLine, paneId, type Input } from "../core/app-types";
-import { sendKeyOf, sends } from "../core/composer";
+import { paneId, type Input } from "../core/app-types";
+import { agentInput, sendKeyOf, sends } from "../core/composer";
 import type { CanvasNode } from "../core/flow-canvas";
+import {
+  agentSignature,
+  readOnlyMessage,
+  rowTextPreview,
+  sessionTargetMeta,
+} from "../core/flow-canvas-session";
 import { cn } from "../lib/utils";
 import { focusRing } from "./flow-rows";
 import { PromptCard } from "./prompt-card";
 
 const TAIL_ROWS = 4;
 
-type CachedRows = { key: string; rows: Row[] };
+type CachedRows = { key: string; rows: Row[]; failed: boolean };
 
-function agentSignature(app: App, sessionId: string | null | undefined, agent: string): string {
-  const snap = app.state.snapshot;
-  if (!sessionId || !snap) return "";
-
-  const list = snap.agents[sessionId] ?? [];
-  const entry = agent === "chair"
-    ? list.find((a) => a.id === "orchestrator") ?? list[0]
-    : list.find((a) => a.id === agent);
-  if (!entry) return "";
-
-  const workingTick = entry.state === "working" ? Math.floor((app.state.lastStreamUpdate ?? 0) / 3000) : 0;
-  const logName = typeof entry.log === "string" ? entry.log : "";
-  return `${entry.state ?? ""}:${String(entry.alive)}:${logName}:${entry.background ?? 0}:${workingTick}`;
-}
-
-function useLiveRows(app: App, sessionId: string | null | undefined, agent: string): Row[] {
+function useLiveRows(
+  app: App,
+  sessionId: string | null | undefined,
+  agent: string,
+  offline: boolean,
+): { rows: Row[]; failed: boolean; retry: () => void } {
   const targetKey = sessionId ? `${sessionId}:${agent}` : "";
-  const [cached, setCached] = useState<CachedRows>({ key: "", rows: [] });
-  const sig = useSyncExternalStore(app.subscribe, () => agentSignature(app, sessionId, agent));
+  const [cached, setCached] = useState<CachedRows>({ key: "", rows: [], failed: false });
+  const [retryTick, setRetryTick] = useState(0);
+  const sig = useSyncExternalStore(
+    app.subscribe,
+    () => agentSignature(app.state.snapshot, app.state.lastStreamUpdate, sessionId, agent),
+  );
 
   useEffect(() => {
-    if (!sessionId) return;
+    if (!sessionId || offline) return;
     let alive = true;
 
-    // Fetch errors are ignored here; stale tails never cross session boundaries because cached.key must match.
+    // Fetch results are keyed by targetKey so stale tails never cross session boundaries.
     void app.api.rows(sessionId, agent, TAIL_ROWS).then(
-      (page) => { if (alive) setCached({ key: targetKey, rows: page.rows }); },
-      () => { /* Keep empty or current target's tail when the log is not created yet. */ },
+      (page) => { if (alive) setCached({ key: targetKey, rows: page.rows, failed: false }); },
+      () => { if (alive) setCached((prev) => ({ key: targetKey, rows: prev.key === targetKey ? prev.rows : [], failed: true })); },
     );
     return () => { alive = false; };
-  }, [app, sessionId, agent, targetKey, sig]);
+  }, [app, sessionId, agent, targetKey, sig, offline, retryTick]);
 
-  return cached.key === targetKey ? cached.rows : [];
-}
-
-function rowTextPreview(row: Row): string {
-  if (row.text.trim()) return firstLine(row.text.trim(), 180);
-  if (row.tool?.header_title) return row.tool.header_title;
-  if (row.shell?.command) return `$ ${row.shell.command}`;
-  return row.kind;
+  const current = cached.key === targetKey ? cached : { rows: [], failed: false };
+  return { rows: current.rows, failed: current.failed, retry: () => setRetryTick((n) => n + 1) };
 }
 
 function LiveComposer({
   app,
   chatId,
-  inputState,
   placeholder,
   targetLabel,
   offline,
@@ -66,7 +59,6 @@ function LiveComposer({
 }: {
   app: App;
   chatId: string;
-  inputState: Input;
   placeholder: string;
   targetLabel: string;
   offline: boolean;
@@ -77,11 +69,6 @@ function LiveComposer({
   const [draft, setDraft] = useState(() => app.composing.draft(chatId));
   const [sending, setSending] = useState(false);
 
-  // Reload from AppComposer when chatId changes or send/pull-back bumps draftRev.
-  useEffect(() => {
-    setDraft(app.composing.draft(chatId));
-  }, [app, chatId, inputState.draftRev]);
-
   const trimmed = draft.trim();
   const locked = offline || blocked || sending || Boolean(disabledReason);
   const canSend = !locked && trimmed.length > 0;
@@ -91,7 +78,7 @@ function LiveComposer({
     if (!canSend) return;
     setSending(true);
     try {
-      // AppComposer clears only the sent draft via draftRev and preserves newer text typed in flight.
+      // AppComposer.send catches server errors via act() and surfaces them in inputState.banner.
       await app.composing.send(chatId, trimmed, draft);
     } finally {
       setSending(false);
@@ -101,7 +88,7 @@ function LiveComposer({
   return (
     <form
       onSubmit={(e) => {
-        // Rejection is handled inside submit() and AppComposer surfaces server errors via inputState.banner.
+        // AppComposer.send handles request errors inside act() and updates inputState.banner.
         void submit(e);
       }}
       onPointerDown={(e) => e.stopPropagation()}
@@ -122,7 +109,7 @@ function LiveComposer({
           if (e.nativeEvent.isComposing || e.key === "Process") return;
           if (e.key === "Enter" && sends(e, sendKey) && canSend) {
             e.preventDefault();
-            // Rejection is handled inside submit() and AppComposer surfaces server errors via inputState.banner.
+            // AppComposer.send handles request errors inside act() and updates inputState.banner.
             void submit(e);
           }
         }}
@@ -130,7 +117,7 @@ function LiveComposer({
       />
 
       <div className="flex items-center gap-2">
-        <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
+        <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
           {offline ? "Draft preserved · offline" : blocked ? "Draft kept · resolve wait first" : disabledReason ?? targetLabel}
         </span>
         <button
@@ -138,7 +125,7 @@ function LiveComposer({
           disabled={!canSend}
           data-testid="canvas-send"
           className={cn(
-            "flex h-[28px] w-[64px] shrink-0 items-center justify-center rounded-md text-xs font-semibold transition-colors",
+            "flex h-7 min-w-14 shrink-0 items-center justify-center rounded-md px-3 text-xs font-semibold transition-colors",
             focusRing,
             canSend
               ? "bg-brand text-brand-foreground hover:bg-brand-hover"
@@ -151,14 +138,36 @@ function LiveComposer({
   );
 }
 
-function SessionTailList({ rows, fallback }: { rows: readonly Row[]; fallback: string }) {
+function SessionTailList({
+  rows,
+  failed,
+  offline,
+  fallback,
+  onRetry,
+}: {
+  rows: readonly Row[];
+  failed: boolean;
+  offline: boolean;
+  fallback: string;
+  onRetry: () => void;
+}) {
   return (
     <div onWheel={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}
       className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto overscroll-contain pr-0.5">
       {rows.length === 0 ? (
-        <p className="rounded-md border border-border bg-background px-2.5 py-2 font-mono text-[11px] text-muted-foreground">
-          {fallback}
-        </p>
+        failed ? (
+          <div role="alert" className="flex items-center gap-2 rounded-md border border-failed/40 bg-failed/10 px-2.5 py-2 text-xs text-failed">
+            <span className="min-w-0 flex-1">Could not load session transcript.</span>
+            <button type="button" disabled={offline} onClick={onRetry}
+              className={cn("shrink-0 rounded border border-failed/50 px-1.5 py-0.5 font-medium hover:bg-failed/15 disabled:opacity-50", focusRing)}>
+              Retry
+            </button>
+          </div>
+        ) : (
+          <p className="rounded-md border border-border bg-background px-2.5 py-2 font-mono text-xs text-muted-foreground">
+            {fallback}
+          </p>
+        )
       ) : (
         rows.map((row) => (
           <div key={row.id} className={cn(
@@ -166,7 +175,7 @@ function SessionTailList({ rows, fallback }: { rows: readonly Row[]; fallback: s
             row.kind === "user"
               ? "border-menu-border bg-selected text-foreground"
               : row.kind === "toolUse" || row.kind === "shell"
-                ? "border-border bg-background font-mono text-[11px] text-muted-foreground"
+                ? "border-border bg-background font-mono text-muted-foreground"
                 : "border-border bg-background text-foreground",
           )}>
             {rowTextPreview(row)}
@@ -177,33 +186,18 @@ function SessionTailList({ rows, fallback }: { rows: readonly Row[]; fallback: s
   );
 }
 
-function sessionTargetMeta(node: CanvasNode, sessionId: string, agentName: string): { targetLabel: string; placeholder: string } {
-  if (node.kind === "lead") {
-    return { targetLabel: "To: Shared Lead (next turn)", placeholder: "Message shared Flow Lead (next turn)…" };
-  }
-  if (agentName === "chair") {
-    return { targetLabel: `To: Chair · ${node.itemKey ?? sessionId.slice(0, 8)}`, placeholder: "Message Chair…" };
-  }
-  return { targetLabel: `To: ${agentName}`, placeholder: `Message ${agentName}…` };
-}
-
-function InputErrorBanner({ banner }: { banner: Input["banner"] }) {
+function InputErrorBanner({ banner, offline }: { banner: Input["banner"]; offline: boolean }) {
   if (!banner) return null;
   return (
     <div role="alert" onPointerDown={(e) => e.stopPropagation()}
-      className="flex items-center gap-2 rounded-md border border-failed/40 bg-failed/10 px-2 py-1 text-[11px] text-failed">
+      className="flex items-center gap-2 rounded-md border border-failed/40 bg-failed/10 px-2 py-1 text-xs text-failed">
       <span className="min-w-0 flex-1 truncate">{banner.text}</span>
-      <button type="button" onClick={banner.retry}
-        className={cn("shrink-0 rounded border border-failed/50 px-1.5 py-0.5 font-medium hover:bg-failed/15", focusRing)}>
+      <button type="button" disabled={offline} onClick={() => !offline && banner.retry()}
+        className={cn("shrink-0 rounded border border-failed/50 px-1.5 py-0.5 font-medium hover:bg-failed/15 disabled:opacity-50", focusRing)}>
         Retry
       </button>
     </div>
   );
-}
-
-function readOnlyMessage(node: CanvasNode, unreachable: boolean, disabled: string | null): string | null {
-  if (node.kind === "worker" && node.workers?.[0] && !node.workers[0].alive) return "worker pane ended";
-  return unreachable ? (disabled ?? "session ended") : null;
 }
 
 export function LiveSessionBody({
@@ -221,11 +215,11 @@ export function LiveSessionBody({
 }) {
   const sessionId = node.sessionId ?? null;
   const agentName = node.agentId ?? "chair";
-  const rows = useLiveRows(app, sessionId, agentName);
+  const tail = useLiveRows(app, sessionId, agentName, offline);
 
-  // Re-render when composer input banners, prompts, or draft revisions update.
   const chatId = sessionId ? (agentName === "chair" ? sessionId : paneId(sessionId, agentName)) : "";
   const inputState = useSyncExternalStore(app.subscribe, () => app.composing.input(chatId));
+  const snapshot = useSyncExternalStore(app.subscribe, () => app.state.snapshot);
 
   useEffect(() => {
     if (sessionId && agentName !== "chair") app.reading.childChat(sessionId, agentName);
@@ -241,20 +235,25 @@ export function LiveSessionBody({
     );
   }
 
-  const agent = app.composing.chair(chatId);
+  const agent = agentInput(
+    snapshot?.sessions.find((s) => s.id === sessionId),
+    snapshot?.agents[sessionId],
+    agentName === "chair" ? null : agentName,
+  );
   const { targetLabel, placeholder } = sessionTargetMeta(node, sessionId, agentName);
   const readOnlyReason = readOnlyMessage(node, agent.unreachable, agent.disabled);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2" onFocusCapture={onFocusNode}>
       {node.workspace && (
-        <div className="flex items-center gap-2 text-[11px]">
+        <div className="flex items-center gap-2 text-xs">
           <span className="text-muted-foreground">Worktree</span>
           <span className="min-w-0 flex-1 truncate font-mono text-foreground">{node.workspace}</span>
         </div>
       )}
 
-      <SessionTailList rows={rows} fallback={node.detail ?? "Waiting for session transcript…"} />
+      <SessionTailList rows={tail.rows} failed={tail.failed} offline={offline}
+        fallback={node.detail ?? "Waiting for session transcript…"} onRetry={tail.retry} />
 
       {agent.prompt && (
         <div onPointerDown={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}
@@ -264,14 +263,15 @@ export function LiveSessionBody({
         </div>
       )}
 
-      <InputErrorBanner banner={inputState.banner} />
+      <InputErrorBanner banner={inputState.banner} offline={offline} />
 
       {readOnlyReason ? (
-        <p className="rounded-md border border-dashed border-border bg-background px-2 py-1.5 font-mono text-[11px] text-muted-foreground">
+        <p role="status" className="rounded-md border border-dashed border-border bg-background px-2 py-1.5 font-mono text-xs text-muted-foreground">
           Read-only · {readOnlyReason}
         </p>
       ) : (
-        <LiveComposer app={app} chatId={chatId} inputState={inputState} targetLabel={targetLabel} placeholder={placeholder}
+        <LiveComposer key={`${chatId}:${inputState.draftRev}`} app={app} chatId={chatId}
+          targetLabel={targetLabel} placeholder={placeholder}
           offline={offline} blocked={agent.waiting} disabledReason={agent.disabled} />
       )}
     </div>

@@ -4,6 +4,7 @@ import type { App } from "../core/app";
 import {
   bridgeBoxProps,
   chatsBoxProps,
+  queueChipText,
   queueSummaryBox,
   setupBoxProps,
   setupSummary,
@@ -103,11 +104,7 @@ function FlowPendingSection({
   onOpenLead: (id: string) => void;
   onOpenCanvas: (target: CanvasTarget) => void;
 }) {
-  const totalLabel = model.pendingCount > 0 && model.sentCount > 0
-    ? `${model.pendingCount} pending · ${model.sentCount} sent`
-    : model.sentCount > 0
-      ? `${model.sentCount} sent`
-      : null;
+  const totalLabel = model.sentCount > 0 ? queueChipText(model.pendingCount, model.sentCount) : null;
 
   return (
     <section className={panel} aria-labelledby="flow-events-title">
@@ -142,7 +139,13 @@ function FlowPendingSection({
               <PendingMachineRowItem key={row.id} row={row} now={snapshot.now_unix_secs}
                 expanded={expandedId === row.id} leadSessionId={snapshot.lead_session_id}
                 onToggle={() => onToggleRow(row.id)} onOpenLead={onOpenLead}
-                onOpenCanvas={() => onOpenCanvas({ kind: "item", rowId: row.id, itemKey: row.itemKey })} />
+                onOpenCanvas={() => onOpenCanvas({
+                  kind: "item",
+                  rowId: row.id,
+                  itemKey: row.itemKey,
+                  eventKey: row.eventKey,
+                  handoffUnixSecs: row.timestampUnixSecs,
+                })} />
             ))}
           </ul>
           {model.pendingCount > snapshot.pending_events.length && (
@@ -271,6 +274,12 @@ function FlowDecisionsSection({
               <CutLine count={`${hiddenCount} more`} show={onShowAll} testid="flow-show-all" />
             </div>
           )}
+          {model.itemsTotal > snapshot.items.length && (
+            <SectionNote>Showing newest {snapshot.items.length} of {model.itemsTotal} triggered chats.</SectionNote>
+          )}
+          {model.eventsTotal > model.eventsLoaded && (
+            <SectionNote>Showing newest {model.eventsLoaded} of {model.eventsTotal} Flow events.</SectionNote>
+          )}
         </>
       )}
     </section>
@@ -315,7 +324,7 @@ function FlowHeader({
             <Button type="button" size="sm" variant="outline" disabled={busy}
               className={snapshot.paused ? undefined : "text-failed hover:text-failed"}
               onClick={() => {
-                // togglePaused catches and reports errors via useFlow state.
+                // togglePaused catches errors and reports them with toast.error in useFlow.
                 void onTogglePaused(!snapshot.paused);
               }}>
               {snapshot.paused ? "Resume Flow" : "Pause Flow"}

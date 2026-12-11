@@ -48,22 +48,26 @@ function segmentClass(prev: StageState, next: StageState): string {
   return "h-px bg-border";
 }
 
+const TRACK_COL_W = "w-[260px] lg:w-[290px]";
+const ACTION_COL_W = "min-w-[120px]";
+const AGE_COL_W = "w-[44px]";
+
 export function StageTrackHeader() {
   return (
     <div className="hidden items-center gap-3 border-t border-border bg-surface px-3 py-1.5 text-xs font-medium text-muted-foreground md:flex">
       <span className="min-w-0 flex-1 pl-6">Event &amp; triggered chat</span>
-      <div className="grid w-[260px] shrink-0 grid-cols-5 text-center lg:w-[290px]">
+      <div className={cn("grid shrink-0 grid-cols-5 text-center", TRACK_COL_W)}>
         {FLOW_STAGES.map((stage) => <span key={stage}>{stage}</span>)}
       </div>
-      <span className="min-w-[120px] shrink-0 text-right">Action</span>
-      <span className="w-[44px] shrink-0 text-right">Age</span>
+      <span className={cn("shrink-0 text-right", ACTION_COL_W)}>Action</span>
+      <span className={cn("shrink-0 text-right", AGE_COL_W)}>Age</span>
     </div>
   );
 }
 
-export function StageTrackBar({ track }: { track: StageTrack }) {
+function StageTrackBar({ track }: { track: StageTrack }) {
   return (
-    <div className="hidden w-[260px] shrink-0 grid-cols-5 items-center md:grid lg:w-[290px]" role="group" aria-label="5-stage progress">
+    <div className={cn("hidden shrink-0 grid-cols-5 items-center md:grid", TRACK_COL_W)} role="group" aria-label="5-stage progress">
       {track.map((state, idx) => (
         <div key={FLOW_STAGES[idx]} className="flex items-center">
           <span className={cn("flex-1", idx === 0 ? "opacity-0" : segmentClass(track[idx - 1], state))} />
@@ -121,7 +125,7 @@ function StageNodesRow({ stages, surfaceClass }: { stages: readonly StageNodeInf
   );
 }
 
-export function StageStrip({
+function StageStrip({
   stages,
   events,
   now,
@@ -249,8 +253,8 @@ function StageRowShell({
 
         <StageTrackBar track={track} />
 
-        <div className="flex min-w-[120px] shrink-0 items-center justify-end gap-1.5">{actions}</div>
-        <span className="w-[44px] shrink-0 text-right font-mono text-xs text-muted-foreground tabular-nums">{age}</span>
+        <div className={cn("flex shrink-0 items-center justify-end gap-1.5", ACTION_COL_W)}>{actions}</div>
+        <span className={cn("shrink-0 text-right font-mono text-xs text-muted-foreground tabular-nums", AGE_COL_W)}>{age}</span>
       </div>
 
       {expanded && <StageStrip stages={stages} events={events} now={now} onOpenCanvas={onOpenCanvas} />}
@@ -315,8 +319,8 @@ export function PreLeadExitRowItem({ row, now }: { row: PreLeadExitRow; now: num
         </div>
       </div>
       <StageTrackBar track={row.track} />
-      <span className="min-w-[120px] shrink-0" />
-      <span className="w-[44px] shrink-0 text-right font-mono text-muted-foreground tabular-nums">{formatAge(now - row.timestampUnixSecs)}</span>
+      <span className={cn("shrink-0", ACTION_COL_W)} />
+      <span className={cn("shrink-0 text-right font-mono text-muted-foreground tabular-nums", AGE_COL_W)}>{formatAge(now - row.timestampUnixSecs)}</span>
     </li>
   );
 }
@@ -335,7 +339,8 @@ function DecisionRowActions({
   const srcHref = safeUrl(row.sourceUrl ?? undefined);
   const prHref = safeUrl(row.draftPrUrl ?? undefined);
 
-  if (row.sessionId) {
+  const sessionId = row.sessionId;
+  if (sessionId) {
     return (
       <>
         {prHref && (
@@ -345,7 +350,7 @@ function DecisionRowActions({
           </a>
         )}
         <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-xs"
-          onClick={() => onOpenChat(row.sessionId ?? "")}>Open chat</Button>
+          onClick={() => onOpenChat(sessionId)}>Open chat</Button>
       </>
     );
   }

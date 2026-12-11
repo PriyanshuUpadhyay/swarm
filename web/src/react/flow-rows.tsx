@@ -1,6 +1,7 @@
 import { ChevronDownIcon, ChevronUpIcon, TriangleAlertIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { flowCount, type StatusBoxSummary, type StatusBoxTone } from "../core/flow";
+import { Segmented } from "./settings-shared";
 import { StatusGlyph } from "./status";
 
 export const focusRing = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
@@ -38,6 +39,11 @@ type StatusBoxProps = StatusBoxSummary & {
   controls?: string;
 };
 
+const VIEW_OPTIONS: ["list" | "canvas", string][] = [
+  ["list", "List"],
+  ["canvas", "Canvas"],
+];
+
 export function FlowViewSwitch({
   mode,
   onSelectList,
@@ -48,24 +54,17 @@ export function FlowViewSwitch({
   onSelectCanvas?: () => void;
 }) {
   return (
-    <div className="flex items-center gap-0.5 rounded-lg border border-border bg-surface p-0.5" role="group" aria-label="Flow view mode">
-      {mode === "list" ? (
-        <span className="flex h-6 items-center rounded-md bg-selected px-2 text-xs font-medium text-foreground">List</span>
-      ) : (
-        <button type="button" onClick={onSelectList}
-          className={`h-6 rounded-md px-2 text-xs font-medium text-muted-foreground hover:text-foreground ${focusRing}`}>
-          List
-        </button>
-      )}
-      {mode === "canvas" ? (
-        <span className="flex h-6 items-center rounded-md bg-selected px-2 text-xs font-medium text-foreground">Canvas</span>
-      ) : (
-        <button type="button" onClick={onSelectCanvas}
-          className={`h-6 rounded-md px-2 text-xs font-medium text-muted-foreground hover:text-foreground ${focusRing}`}>
-          Canvas
-        </button>
-      )}
-    </div>
+    <Segmented
+      label="Flow view mode"
+      value={mode}
+      options={VIEW_OPTIONS}
+      testid="flow-view-switch"
+      fitContent
+      onChange={(next) => {
+        if (next === "list") onSelectList?.();
+        else onSelectCanvas?.();
+      }}
+    />
   );
 }
 

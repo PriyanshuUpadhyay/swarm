@@ -3,13 +3,14 @@
 import { readStore, writeStore } from "./app-types";
 import type { FlowEvent } from "./flow";
 import type {
-  DecisionMachineRow,
   FlowWorkerSummary,
   PendingMachineRow,
   StageState,
 } from "./flow-machine";
 
-export type CanvasTarget = { kind: "item"; rowId: string; itemKey: string } | { kind: "map" };
+export type CanvasTarget =
+  | { kind: "item"; rowId: string; itemKey: string; eventKey?: string; handoffUnixSecs?: number }
+  | { kind: "map"; selectedRowId?: string | null; selectedItemKey?: string | null };
 
 export type CanvasNodeKind =
   | "event"
@@ -46,7 +47,6 @@ export type CanvasNode = {
   itemKey?: string;
   sessionId?: string | null;
   agentId?: string;
-  source?: string;
   sourceUrl?: string | null;
   draftPrUrl?: string | null;
   workspace?: string | null;
@@ -54,7 +54,6 @@ export type CanvasNode = {
   events?: FlowEvent[];
   workers?: FlowWorkerSummary[];
   holdingWorkers?: FlowWorkerSummary[];
-  decisionRow?: DecisionMachineRow;
   pendingRow?: PendingMachineRow;
   hubCounts?: { pending: number; sent: number; active: number; waiting: number; eventsLoaded: number };
 };
@@ -84,8 +83,12 @@ export type CanvasViewport = { x: number; y: number; zoom: number };
 export type LayoutOverrides = Record<string, CanvasPoint | undefined>;
 export type MinimapRect = { id: string; x: number; y: number; w: number; h: number; tone: CanvasTone; cue?: "!" | "×" };
 
-const MIN_ZOOM = 0.4;
-const MAX_ZOOM = 1.6;
+export const FIT_MIN_ZOOM = 0.08;
+export const MIN_ZOOM = 0.4;
+export const MAX_ZOOM = 1.6;
+export const ZOOM_STEP = 0.15;
+export const MAP_START_ZOOM = 0.8;
+
 const FIT_PADDING = 40;
 const MINIMAP_PAD = 4;
 const MINIMAP_MIN_W = 8;
@@ -94,8 +97,8 @@ const MINIMAP_FLOOR_W = 1160;
 const MINIMAP_FLOOR_H = 760;
 const LAYOUT_PREFIX = "swarm.flow.canvas.layout.v1:";
 
-export function clampZoom(zoom: number): number {
-  return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(zoom * 100) / 100));
+export function clampZoom(zoom: number, minZoom = MIN_ZOOM): number {
+  return Math.min(MAX_ZOOM, Math.max(minZoom, Math.round(zoom * 100) / 100));
 }
 
 function isPoint(val: unknown): val is CanvasPoint {
@@ -146,13 +149,27 @@ export function fitViewport(nodes: readonly CanvasNode[], stageW: number, stageH
   const maxX = Math.max(...nodes.map((n) => n.x + n.w));
   const maxY = Math.max(...nodes.map((n) => n.y + n.h));
 
-  const contentW = Math.max(1, maxX - minX + FIT_PADDING * 2);
-  const contentH = Math.max(1, maxY - minY + FIT_PADDING * 2);
-  const zoom = clampZoom(Math.min(1, stageW / contentW, stageH / contentH));
+  // FIT_PADDING * 2 (80) keeps both denominators strictly positive for all valid node geometries.
+  const contentW = maxX - minX + FIT_PADDING * 2;
+  const contentH = maxY - minY + FIT_PADDING * 2;
+  const zoom = clampZoom(Math.min(1, stageW / contentW, stageH / contentH), FIT_MIN_ZOOM);
   const x = Math.round((stageW - (maxX - minX) * zoom) / 2 - minX * zoom);
   const y = Math.round((stageH - (maxY - minY) * zoom) / 2 - minY * zoom);
 
   return { x, y, zoom };
+}
+
+export function centerViewportOnNode(
+  node: Pick<CanvasNode, "x" | "y" | "w" | "h">,
+  stageW: number,
+  stageH: number,
+  viewport: CanvasViewport,
+): CanvasViewport {
+  return {
+    ...viewport,
+    x: Math.round(stageW / 2 - (node.x + node.w / 2) * viewport.zoom),
+    y: Math.round(stageH / 2 - (node.y + node.h / 2) * viewport.zoom),
+  };
 }
 
 export function projectMinimap(
@@ -167,9 +184,10 @@ export function projectMinimap(
   const maxX = Math.max(MINIMAP_FLOOR_W, ...nodes.map((n) => n.x + n.w));
   const maxY = Math.max(MINIMAP_FLOOR_H, ...nodes.map((n) => n.y + n.h));
 
+  // Floor constants guarantee maxX - minX >= 1160 and maxY - minY >= 760.
   const scale = Math.min(
-    (mapW - MINIMAP_PAD * 2) / Math.max(1, maxX - minX),
-    (mapH - MINIMAP_PAD * 2) / Math.max(1, maxY - minY),
+    (mapW - MINIMAP_PAD * 2) / (maxX - minX),
+    (mapH - MINIMAP_PAD * 2) / (maxY - minY),
   );
 
   return nodes.map((n) => ({

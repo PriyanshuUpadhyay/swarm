@@ -4,14 +4,17 @@ import { Button } from "../components/ui/button";
 import type { App } from "../core/app";
 import type { FlowSnapshot } from "../core/flow";
 import {
-  buildItemCanvasGraph,
-  buildMapCanvasGraph,
+  buildGraphForTarget,
+  centerViewportOnNode,
   clampZoom,
+  FIT_MIN_ZOOM,
   fitViewport,
   loadCanvasLayout,
+  MAP_START_ZOOM,
   projectMinimap,
   resolveInitialCanvasTarget,
   saveCanvasLayout,
+  ZOOM_STEP,
   type CanvasNode,
   type CanvasTarget,
   type CanvasViewport,
@@ -25,6 +28,9 @@ import { Banner, FlowViewSwitch, focusRing } from "./flow-rows";
 import { Offline } from "./status";
 
 type CanvasTool = "select" | "pan";
+
+const MINIMAP_W = 160;
+const MINIMAP_H = 78;
 
 const WIRE_STROKE: Record<CanvasWire["tone"], string> = {
   done: "var(--status-done)",
@@ -63,7 +69,7 @@ function CanvasWiresSvg({ wires }: { wires: readonly CanvasWire[] }) {
               <>
                 <rect x={mx - pw / 2} y={my - 9} width={pw} height={18} rx={4}
                   fill="var(--background)" stroke="var(--border)" strokeWidth={1} />
-                <text x={mx} y={my + 4} textAnchor="middle" fontFamily="JetBrains Mono, monospace"
+                <text x={mx} y={my + 4} textAnchor="middle" className="font-mono"
                   fontSize={11} fill="var(--foreground)">
                   {w.label}
                 </text>
@@ -87,18 +93,18 @@ const MINI_CLASS: Record<CanvasNode["tone"], string> = {
 };
 
 function CanvasMinimap({ nodes, zoom }: { nodes: readonly CanvasNode[]; zoom: number }) {
-  const rects = useMemo(() => projectMinimap(nodes, 160, 78), [nodes]);
+  const rects = useMemo(() => projectMinimap(nodes, MINIMAP_W, MINIMAP_H), [nodes]);
   return (
-    <div className="hidden h-[112px] w-[176px] flex-col gap-1 rounded-[10px] border border-menu-border bg-popover p-1.5 shadow-2 md:flex"
-      aria-label="Canvas minimap">
-      <div className="flex items-center justify-between font-mono text-[11px] text-muted-foreground">
+    <div aria-hidden="true"
+      className="hidden h-[112px] w-[176px] flex-col gap-1 rounded-xl border border-menu-border bg-popover p-1.5 shadow-2 md:flex">
+      <div className="flex items-center justify-between font-mono text-xs text-muted-foreground">
         <span>Minimap</span>
         <span>{Math.round(zoom * 100)}%</span>
       </div>
       <div className="relative flex-1 overflow-hidden rounded-md border border-border bg-background">
         {rects.map((r) => (
           <div key={r.id} style={{ left: r.x, top: r.y, width: r.w, height: r.h }}
-            className={cn("absolute flex items-center justify-center rounded-[2px] border text-[8px] leading-none font-bold", MINI_CLASS[r.tone])}>
+            className={cn("absolute flex items-center justify-center rounded-xs border text-[8px] leading-none font-bold", MINI_CLASS[r.tone])}>
             {r.cue}
           </div>
         ))}
@@ -123,7 +129,7 @@ function CanvasToolbar({
   onAutoLayout: () => void;
 }) {
   return (
-    <div className="flex max-w-[calc(100vw-2rem)] flex-wrap items-center gap-1 rounded-[10px] border border-menu-border bg-popover p-1 shadow-2"
+    <div className="flex max-w-[calc(100vw-2rem)] flex-wrap items-center gap-1 rounded-xl border border-menu-border bg-popover p-1 shadow-2"
       role="group" aria-label="Canvas controls">
       <button type="button" onClick={() => onTool("select")} aria-pressed={tool === "select"}
         className={cn("h-[26px] rounded-md px-2 text-xs font-medium", focusRing, tool === "select" ? "bg-selected text-foreground" : "text-muted-foreground hover:text-foreground")}>
@@ -133,10 +139,10 @@ function CanvasToolbar({
         className={cn("h-[26px] rounded-md px-2 text-xs font-medium", focusRing, tool === "pan" ? "bg-selected text-foreground" : "text-muted-foreground hover:text-foreground")}>
         Pan
       </button>
-      <button type="button" aria-label="Zoom out" onClick={() => onZoomStep(-0.15)}
+      <button type="button" aria-label="Zoom out" onClick={() => onZoomStep(-ZOOM_STEP)}
         className={cn("h-[26px] rounded-md px-2 text-xs text-muted-foreground hover:text-foreground", focusRing)}>−</button>
-      <span className="px-1 font-mono text-[11px] text-muted-foreground tabular-nums">{Math.round(zoom * 100)}%</span>
-      <button type="button" aria-label="Zoom in" onClick={() => onZoomStep(0.15)}
+      <span className="px-1 font-mono text-xs text-muted-foreground tabular-nums">{Math.round(zoom * 100)}%</span>
+      <button type="button" aria-label="Zoom in" onClick={() => onZoomStep(ZOOM_STEP)}
         className={cn("h-[26px] rounded-md px-2 text-xs text-muted-foreground hover:text-foreground", focusRing)}>+</button>
       <button type="button" onClick={onFit}
         className={cn("h-[26px] rounded-md px-2 text-xs font-medium text-muted-foreground hover:text-foreground", focusRing)}>
@@ -261,7 +267,9 @@ function useCanvasDrag(
       x: Math.round(drag.origX + (e.clientX - drag.startX) / viewport.zoom),
       y: Math.round(drag.origY + (e.clientY - drag.startY) / viewport.zoom),
     };
-    setOverrides((prev) => ({ ...prev, [drag.nodeId]: nextPos }));
+    const nextOverrides = { ...overridesRef.current, [drag.nodeId]: nextPos };
+    overridesRef.current = nextOverrides;
+    setOverrides(nextOverrides);
   };
 
   const finishDrag = (e: React.PointerEvent) => {
@@ -282,30 +290,6 @@ function useCanvasDrag(
   return { onStagePointerDown, onStagePointerMove, finishDrag, startNodeDrag };
 }
 
-function buildGraphForTarget(
-  target: CanvasTarget,
-  model: FlowMachineModel,
-  selectedRowId: string | null,
-  leadSessionId: string | null,
-  overrides: LayoutOverrides,
-) {
-  return target.kind === "map"
-    ? buildMapCanvasGraph(model, selectedRowId, leadSessionId, overrides)
-    : buildItemCanvasGraph(target, model, leadSessionId, overrides);
-}
-
-function centerViewportOnNode(
-  node: CanvasNode,
-  stage: HTMLDivElement,
-  viewport: CanvasViewport,
-): CanvasViewport {
-  return {
-    ...viewport,
-    x: Math.round(stage.clientWidth / 2 - (node.x + node.w / 2) * viewport.zoom),
-    y: Math.round(stage.clientHeight / 2 - (node.y + node.h / 2) * viewport.zoom),
-  };
-}
-
 function MissingItemOverlay({ onMap, onList }: { onMap: () => void; onList: () => void }) {
   return (
     <div className="absolute inset-0 z-10 flex items-center justify-center p-6" onPointerDown={(e) => e.stopPropagation()}>
@@ -319,6 +303,22 @@ function MissingItemOverlay({ onMap, onList }: { onMap: () => void; onList: () =
       </div>
     </div>
   );
+}
+
+function initialSelectedMapRow(target: CanvasTarget): { rowId: string; itemKey: string } | null {
+  return target.kind === "map" && target.selectedRowId && target.selectedItemKey
+    ? { rowId: target.selectedRowId, itemKey: target.selectedItemKey }
+    : null;
+}
+
+function nextScopeTarget(
+  target: CanvasTarget,
+  selectedMapRow: { rowId: string; itemKey: string } | null,
+  model: FlowMachineModel,
+): CanvasTarget {
+  if (target.kind !== "map") return { kind: "map", selectedRowId: target.rowId, selectedItemKey: target.itemKey };
+  if (selectedMapRow) return { kind: "item", rowId: selectedMapRow.rowId, itemKey: selectedMapRow.itemKey };
+  return resolveInitialCanvasTarget(model);
 }
 
 export function FlowCanvas({
@@ -340,13 +340,12 @@ export function FlowCanvas({
   const layoutKey = target.kind === "map" ? "map" : `item:${target.rowId}`;
 
   const [tool, setTool] = useState<CanvasTool>(target.kind === "map" ? "pan" : "select");
-  const [overrides, setOverrides] = useState<LayoutOverrides>(() => loadCanvasLayout(layoutKey));
-  const overridesRef = useRef<LayoutOverrides>(overrides);
-  overridesRef.current = overrides;
-
-  const [viewport, setViewport] = useState<CanvasViewport>({ x: 0, y: 0, zoom: target.kind === "map" ? 0.8 : 1 });
+  const initialOverrides = useMemo(() => loadCanvasLayout(layoutKey), [layoutKey]);
+  const [overrides, setOverrides] = useState<LayoutOverrides>(initialOverrides);
+  const overridesRef = useRef<LayoutOverrides>(initialOverrides);
+  const [viewport, setViewport] = useState<CanvasViewport>({ x: 0, y: 0, zoom: target.kind === "map" ? MAP_START_ZOOM : 1 });
   const [focusedId, setFocusedId] = useState<string | null>(null);
-  const [selectedMapRow, setSelectedMapRow] = useState<{ rowId: string; itemKey: string } | null>(null);
+  const [selectedMapRow, setSelectedMapRow] = useState(() => initialSelectedMapRow(target));
 
   const graph = useMemo(
     () => buildGraphForTarget(target, model, selectedMapRow?.rowId ?? null, snapshot.lead_session_id, overrides),
@@ -354,28 +353,24 @@ export function FlowCanvas({
   );
 
   const initialNodesRef = useRef(graph.nodes);
+  useEffect(() => {
+    const el = stageRef.current;
+    if (el) setViewport(fitViewport(initialNodesRef.current, el.clientWidth, el.clientHeight));
+  }, []);
+
   const fitNodes = (nodes: readonly CanvasNode[]) => {
     const el = stageRef.current;
     if (el) setViewport(fitViewport(nodes, el.clientWidth, el.clientHeight));
   };
 
-  useEffect(() => {
-    fitNodes(initialNodesRef.current);
-  }, []);
-
   const drag = useCanvasDrag(stageRef, layoutKey, tool, viewport, setViewport, overridesRef, setOverrides);
-  const zoomStep = (delta: number) => setViewport((v) => ({ ...v, zoom: clampZoom(v.zoom + delta) }));
+  const zoomStep = (delta: number) => setViewport((v) => ({ ...v, zoom: clampZoom(v.zoom + delta, FIT_MIN_ZOOM) }));
 
   const resetLayout = () => {
+    overridesRef.current = {};
     setOverrides({});
     saveCanvasLayout(layoutKey, {});
     fitNodes(buildGraphForTarget(target, model, selectedMapRow?.rowId ?? null, snapshot.lead_session_id, {}).nodes);
-  };
-
-  const switchScope = () => {
-    if (target.kind !== "map") onTarget({ kind: "map" });
-    else if (selectedMapRow) onTarget({ kind: "item", rowId: selectedMapRow.rowId, itemKey: selectedMapRow.itemKey });
-    else onTarget(resolveInitialCanvasTarget(model));
   };
 
   const jumpToWaiting = (workerId: string) => {
@@ -383,15 +378,15 @@ export function FlowCanvas({
     if (!hit) return;
     setFocusedId(hit.id);
     const el = stageRef.current;
-    if (el) setViewport((v) => centerViewportOnNode(hit, el, v));
+    if (el) setViewport((v) => centerViewportOnNode(hit, el.clientWidth, el.clientHeight, v));
   };
 
   return (
     <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" data-testid="flow-canvas">
       <CanvasHeader title={graph.title} isMap={target.kind === "map"} paused={snapshot.paused} busy={busy}
-        onBackToList={onBackToList} onSwitchScope={switchScope}
+        onBackToList={onBackToList} onSwitchScope={() => onTarget(nextScopeTarget(target, selectedMapRow, model))}
         onTogglePaused={() => {
-          // togglePaused catches and reports errors via useFlow state.
+          // togglePaused catches errors and reports them with toast.error in useFlow.
           void onTogglePaused(!snapshot.paused);
         }} />
 
@@ -409,7 +404,7 @@ export function FlowCanvas({
               <CanvasWiresSvg wires={graph.wires} />
               {graph.nodes.map((node) => (
                 <CanvasNodeCard key={node.id} app={app} node={node} now={snapshot.now_unix_secs} offline={reconnecting}
-                  isFocused={focusedId === node.id}
+                  panMode={tool === "pan"} isFocused={focusedId === node.id}
                   onFocus={() => {
                     setFocusedId(node.id);
                     if (target.kind === "map" && node.rowId && node.itemKey) setSelectedMapRow({ rowId: node.rowId, itemKey: node.itemKey });

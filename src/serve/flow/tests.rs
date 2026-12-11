@@ -318,26 +318,56 @@ async fn flow_projects_live_lead_queue_status_onto_events_and_pending_list() {
     assert_eq!(sent[0]["item_key"], "github_pr:10");
     assert_eq!(sent[0]["delivered_unix_secs"], 105);
 
-    // Resolving github_pr:10 via a Lead skip, repeat skip, cross-item follow-up, and exact DM keys.
+    // Resolving via Lead skip, repeat skip, cross-item follow-up (without clearing tracked A),
+    // fast new-Lead skip before delivered_unix_secs, old all-digit session prefix, and DM keys.
     let conn = Connection::open(dir.join("state.sqlite")).unwrap();
     conn.execute_batch(
         "INSERT INTO events VALUES ('lead_skip:github_pr:10@1100', NULL, 'github_pr', 110, 'lead_skipped: duplicate');
-         INSERT INTO lead_queue VALUES (NULL, 'ev-del-repeat', 'github_pr', 'github_pr:10', 'PR #10 head2', '{}', 'delivered', 120, 125);
-         INSERT INTO events VALUES ('lead_skip:github_pr:10@1300', NULL, 'github_pr', 130, 'lead_skipped: second');
+         INSERT INTO lead_queue VALUES (NULL, 'ev-del-repeat', 'github_pr', 'github_pr:10', 'PR #10 head2', '{}', 'delivered', 120, 135);
+         INSERT INTO events VALUES ('lead_skip:github_pr:10@1300', NULL, 'github_pr', 120, 'lead_skipped: fast-same-sec');
+         INSERT INTO threads VALUES ('slack_mention:C1:1:1', 'slack_mention', 'open', 150, NULL, NULL, NULL, NULL, NULL, NULL, 'sess1234', NULL, 'chat', 'Tracked A', 0, NULL);
+         INSERT INTO threads VALUES ('github_pr:10', 'github_pr', 'open', 90, NULL, NULL, NULL, NULL, NULL, NULL, '01912345', NULL, 'chat', 'PR #10', 0, NULL);
+         INSERT INTO lead_queue VALUES (NULL, 'ev-tracked-a', 'slack_mention', 'slack_mention:C1:1:1', 'Tracked A new msg', '{}', 'delivered', 138, 139);
          INSERT INTO lead_queue VALUES (NULL, 'ev-del-fu', 'slack_mention', 'slack_mention:C1:1:2', 'Follow-up msg', '{}', 'delivered', 140, 145);
-         INSERT INTO events VALUES ('lead_followup:slack_mention:C1:1:2:sess1234:1500', NULL, 'slack_mention', 150, 'lead_followup');
+         INSERT INTO events VALUES ('lead_followup:slack_mention:C1:1:2:sess1234@1500', 'slack_mention:C1:1:1', 'slack_mention', 150, 'lead_followup');
+         INSERT INTO lead_queue VALUES (NULL, 'ev-old-digit-sess', 'github_pr', 'github_pr:20', 'PR #20', '{}', 'delivered', 155, 156);
+         INSERT INTO events VALUES ('lead_followup:github_pr:20:01912345', 'github_pr:10', 'github_pr', 158, 'lead_followup');
          INSERT INTO lead_queue VALUES (NULL, 'ev-dm-short', 'slack_mention', 'slack_mention:C2:1', 'Short key', '{}', 'delivered', 160, 165);
          INSERT INTO lead_queue VALUES (NULL, 'ev-dm-long', 'slack_mention', 'slack_mention:C2:1:2', 'Long key', '{}', 'delivered', 160, 165);
-         INSERT INTO events VALUES ('lead_notify_dm:slack_mention:C2:1:2:1700', NULL, 'slack_mention', 170, 'lead_notified_dm');",
+         INSERT INTO events VALUES ('lead_notify_dm:slack_mention:C2:1:2@1700', NULL, 'slack_mention', 170, 'lead_notified_dm');",
     )
     .unwrap();
     drop(conn);
 
     let resolved_snap = super::read(State(fixture.app.clone())).await.unwrap().0;
-    assert_eq!(resolved_snap["sent_total"], 1);
-    let remaining = resolved_snap["sent_events"].as_array().unwrap();
-    assert_eq!(remaining.len(), 1);
-    assert_eq!(remaining[0]["item_key"], "slack_mention:C2:1");
+    assert_eq!(resolved_snap["sent_total"], 2);
+    let remaining_keys: Vec<&str> = resolved_snap["sent_events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["item_key"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        remaining_keys,
+        vec!["slack_mention:C2:1", "slack_mention:C1:1:1"]
+    );
+
+    // Rust emits parsed item_key, trigger_key, and fallback lead_queue title for standalone decisions.
+    let res_events = resolved_snap["events"].as_array().unwrap();
+    let dm_ev = res_events
+        .iter()
+        .find(|e| e["event_key"] == "lead_notify_dm:slack_mention:C2:1:2@1700")
+        .unwrap();
+    assert_eq!(dm_ev["item_key"], "slack_mention:C2:1:2");
+    assert_eq!(dm_ev["trigger_key"], "slack_mention:C2:1:2");
+    assert_eq!(dm_ev["title"], "Long key");
+
+    let fu_ev = res_events
+        .iter()
+        .find(|e| e["event_key"] == "lead_followup:slack_mention:C1:1:2:sess1234@1500")
+        .unwrap();
+    assert_eq!(fu_ev["item_key"], "slack_mention:C1:1:1");
+    assert_eq!(fu_ev["trigger_key"], "slack_mention:C1:1:2");
 
     // Legacy DBs without lead_queue still read cleanly with empty queue lists.
     let conn = Connection::open(dir.join("state.sqlite")).unwrap();
@@ -349,7 +379,31 @@ async fn flow_projects_live_lead_queue_status_onto_events_and_pending_list() {
     assert_eq!(legacy["sent_total"], 0);
     assert_eq!(legacy["pending_events"].as_array().unwrap().len(), 0);
     assert_eq!(legacy["sent_events"].as_array().unwrap().len(), 0);
-    assert_eq!(legacy["events"].as_array().unwrap().len(), 8);
+    assert_eq!(legacy["events"].as_array().unwrap().len(), 9);
+}
+
+#[tokio::test]
+async fn flow_events_page_returns_more_than_twenty_and_reports_totals() {
+    let fixture = Fixture::new();
+    let dir = super::bridge_dir(&fixture.app);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let conn = Connection::open(dir.join("state.sqlite")).unwrap();
+    conn.execute_batch(FLOW_SCHEMA).unwrap();
+
+    for i in 0..25 {
+        conn.execute(
+            "INSERT INTO events VALUES (?1, NULL, 'github_pr', ?2, 'ignored_paused')",
+            rusqlite::params![format!("ev-bulk-{i}"), 1000 + i],
+        )
+        .unwrap();
+    }
+    drop(conn);
+
+    let snap = super::read(State(fixture.app.clone())).await.unwrap().0;
+    assert_eq!(snap["events"].as_array().unwrap().len(), 25);
+    assert_eq!(snap["events_total"], 25);
+    assert_eq!(snap["items_total"], 0);
 }
 
 #[test]

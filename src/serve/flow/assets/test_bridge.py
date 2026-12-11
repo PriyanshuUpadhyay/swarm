@@ -8,9 +8,11 @@ import hashlib
 import hmac
 import json
 import pathlib
+import sqlite3
 import tempfile
 import unittest
 from typing import Any
+from unittest import mock
 
 import bridge
 import flow_ctl
@@ -427,14 +429,21 @@ class BridgeSwarmTests(unittest.TestCase):
             "SELECT event_key, disposition FROM events WHERE disposition = 'lead_notified_dm'"
         ).fetchall()
         self.assertEqual(len(dm_events), 1)
-        self.assertTrue(dm_events[0]["event_key"].startswith("lead_notify_dm:slack_mention:C9:99:"))
+        self.assertTrue(dm_events[0]["event_key"].startswith("lead_notify_dm:slack_mention:C9:99@"))
 
-        # Repeat skips of the same item record distinct rows instead of colliding on INSERT OR IGNORE.
-        flow_ctl.skip_trigger(self.store, source="github_pr", item_key="github_pr:55", reason="first")
-        flow_ctl.skip_trigger(self.store, source="github_pr", item_key="github_pr:55", reason="second")
-        skip_rows = self.store._conn.execute(
-            "SELECT event_key FROM events WHERE event_key LIKE 'lead_skip:github_pr:55@%'"
-        ).fetchall()
+        # Legacy callers omitting --source/--item-key parse cleanly; DB errors after DM send still return ok.
+        legacy = flow_ctl._build_parser().parse_args(["notify-dm", "--message-file", "msg.txt"])
+        self.assertEqual((legacy.source, legacy.item_key), ("slack_dm", ""))
+        self.assertTrue(flow_ctl.notify_dm(self.config, self.composio, self.store, "[Flow] Legacy")["ok"])
+        with mock.patch.object(self.store, "record_event", side_effect=sqlite3.OperationalError("locked")):
+            err = flow_ctl.notify_dm(self.config, self.composio, self.store, "[Flow] Locked", source="slack_mention", item_key="slack_mention:C9:100")
+        self.assertEqual((err["ok"], err["recorded"]), (True, False))
+
+        # Repeat skips stay distinct even inside one clock tick.
+        with mock.patch.object(flow_ctl.time, "time_ns", return_value=123456789):
+            flow_ctl.skip_trigger(self.store, source="github_pr", item_key="github_pr:55", reason="first")
+            flow_ctl.skip_trigger(self.store, source="github_pr", item_key="github_pr:55", reason="second")
+        skip_rows = self.store._conn.execute("SELECT event_key FROM events WHERE event_key LIKE 'lead_skip:github_pr:55@%'").fetchall()
         self.assertEqual(len(skip_rows), 2)
 
 

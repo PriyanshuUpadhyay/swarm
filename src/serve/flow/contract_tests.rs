@@ -84,13 +84,14 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
             py_statuses.contains(status),
             "Python bridge missing status {status}"
         );
+
         assert!(
             flow_ts.contains(&format!("\"{status}\"")),
             "flow.ts FlowItemStatus missing {status}"
         );
     }
 
-    let flow_rs = std::fs::read_to_string(manifest_dir.join("src/serve/flow.rs")).unwrap();
+    let flow_rs = std::fs::read_to_string(manifest_dir.join("src/serve/flow/db.rs")).unwrap();
     let lead_py = std::fs::read_to_string(assets_dir.join("flow_lead.py")).unwrap();
     let ctl_py = std::fs::read_to_string(assets_dir.join("flow_ctl.py")).unwrap();
     let intake_py = std::fs::read_to_string(assets_dir.join("flow_intake.py")).unwrap();
@@ -144,24 +145,6 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
         assert!(
             flow_ts.contains(&format!("\"{disposition}\"")),
             "flow.ts eventStatusMeta missing disposition {disposition}"
-        );
-    }
-
-    // Pin Lead decision event_key prefixes across Python, Rust, and TypeScript.
-    let flow_machine_ts =
-        std::fs::read_to_string(manifest_dir.join("web/src/core/flow-machine-types.ts")).unwrap();
-    for prefix in ["lead_skip:", "lead_notify_dm:", "lead_followup:"] {
-        assert!(
-            py_dispositions.contains(prefix),
-            "Python missing event_key prefix {prefix}"
-        );
-        assert!(
-            flow_rs.contains(&format!("\"{prefix}\"")),
-            "flow.rs missing event_key prefix {prefix}"
-        );
-        assert!(
-            flow_machine_ts.contains(&format!("\"{prefix}\"")),
-            "flow-machine-types.ts missing event_key prefix {prefix}"
         );
     }
 

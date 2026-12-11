@@ -3,12 +3,33 @@
 import type { Agent, Snapshot } from "./api";
 import type { FlowEvent } from "./flow";
 import type { Status } from "./nav";
-import { isChair, midTurn, paneStatus, type PaneStatus } from "./panes";
+import { isChair, paneStatus, type PaneStatus } from "./panes";
 
 export const FLOW_STAGES = ["Event", "Lead", "Decision", "Chat", "Deliver"] as const;
 export type StageName = (typeof FLOW_STAGES)[number];
 export type StageState = "done" | "working" | "waiting" | "failed" | "ended" | "bypass" | "todo";
 export type StageTrack = [StageState, StageState, StageState, StageState, StageState];
+
+export type LeadOutcomeSpec = {
+  branch: string;
+  wireLabel: string;
+  title: string;
+  detail: string;
+  command: string;
+};
+
+export const LEAD_OUTCOMES: readonly LeadOutcomeSpec[] = [
+  { branch: "spawn", wireLabel: "spawn", title: "3. Candidate: Spawn chat", detail: "Opens new worktree + Chair chat", command: "flow_ctl spawn" },
+  { branch: "followup", wireLabel: "follow", title: "3. Candidate: Follow up", detail: "Reopens existing session if related", command: "flow_ctl followup" },
+  { branch: "notify-dm", wireLabel: "DM", title: "3. Candidate: Notify DM", detail: "Direct reply, no worktree chat", command: "flow_ctl notify-dm" },
+  { branch: "skip", wireLabel: "skip", title: "3. Candidate: Skip", detail: "Terminal · logs short reason", command: "flow_ctl skip" },
+];
+
+export const LEAD_BRANCHES = LEAD_OUTCOMES.map((o) => o.branch);
+
+export function trackFromStages(stages: readonly StageNodeInfo[]): StageTrack {
+  return [stages[0].state, stages[1].state, stages[2].state, stages[3].state, stages[4].state];
+}
 
 export type StageNodeInfo = {
   step: 1 | 2 | 3 | 4 | 5;
@@ -30,6 +51,7 @@ export type FlowWorkerSummary = {
 
 export type PendingMachineRow = {
   id: string;
+  eventKey: string;
   kind: "pending" | "sent";
   itemKey: string;
   source: string;
@@ -75,6 +97,7 @@ export type DecisionMachineRow = {
   sourceUrl: string | null;
   draftPrUrl: string | null;
   linkedEvents: FlowEvent[];
+  linkedTriggerKeys: string[];
   eventCount: number;
   workers: FlowWorkerSummary[];
   holdingWorkers: FlowWorkerSummary[];
@@ -89,7 +112,6 @@ export type DecisionCounts = {
   active: number;
   needsInput: number;
   failed: number;
-  skipped: number;
 };
 
 export type FlowMachineModel = {
@@ -99,13 +121,13 @@ export type FlowMachineModel = {
   counts: DecisionCounts;
   pendingCount: number;
   sentCount: number;
+  itemsTotal: number;
   eventsLoaded: number;
+  eventsTotal: number;
 };
 
-const LEAD_SKIP_KEY_PREFIX = "lead_skip:";
-const LEAD_NOTIFY_KEY_PREFIX = "lead_notify_dm:";
-const LEAD_FOLLOWUP_KEY_PREFIX = "lead_followup:";
-
+// Flow intentionally ranks blocked workers ahead of working workers (unlike background.ts GROUP_ORDER)
+// so human-input blockers surface immediately after failed panes.
 const WORKER_SORT_ORDER: Record<PaneStatus, number> = {
   error: 0,
   blocked: 1,
@@ -114,37 +136,17 @@ const WORKER_SORT_ORDER: Record<PaneStatus, number> = {
   ended: 4,
 };
 
-function stripNumericSuffix(text: string, sep: string): string | null {
-  const idx = text.lastIndexOf(sep);
-  if (idx <= 0) return null;
-  const tail = text.slice(idx + 1);
-  return /^\d+$/.test(tail) ? text.slice(0, idx) : null;
+export function itemKeyOfEvent(event: FlowEvent): string | null {
+  return event.item_key?.trim() || null;
 }
 
-export function itemKeyOfEvent(event: FlowEvent): string | null {
-  if (event.item_key && event.item_key.trim()) return event.item_key;
+export function triggerKeyOfEvent(event: FlowEvent): string | null {
+  return event.trigger_key?.trim() || event.item_key?.trim() || null;
+}
 
-  if (event.event_key.startsWith(LEAD_SKIP_KEY_PREFIX)) {
-    const rest = event.event_key.slice(LEAD_SKIP_KEY_PREFIX.length);
-    const parsed = (stripNumericSuffix(rest, "@") ?? rest).trim();
-    return parsed || null;
-  }
-
-  if (event.event_key.startsWith(LEAD_NOTIFY_KEY_PREFIX)) {
-    const rest = event.event_key.slice(LEAD_NOTIFY_KEY_PREFIX.length);
-    const parsed = (stripNumericSuffix(rest, ":") ?? rest).trim();
-    return parsed || null;
-  }
-
-  if (event.event_key.startsWith(LEAD_FOLLOWUP_KEY_PREFIX)) {
-    const rest = event.event_key.slice(LEAD_FOLLOWUP_KEY_PREFIX.length);
-    const withoutNs = stripNumericSuffix(rest, ":") ?? rest;
-    const sessSep = withoutNs.lastIndexOf(":");
-    const parsed = (sessSep > 0 ? withoutNs.slice(0, sessSep) : withoutNs).trim();
-    return parsed || null;
-  }
-
-  return null;
+// Mirrors flow_delivery.py: live child panes with null, working, or blocked state hold delivery.
+function agentHoldsDelivery(agent: Agent): boolean {
+  return agent.alive === true && (agent.state == null || agent.state === "working" || agent.state === "blocked");
 }
 
 export function workersForSession(
@@ -160,7 +162,7 @@ export function workersForSession(
   for (const agent of agents) {
     if (session ? isChair(agent, session) : agent.id === "orchestrator") continue;
 
-    // Derive live state from paneStatus, while preserving terminal error markers after exit.
+    // Derive display status from paneStatus while keeping terminal error markers and exact bridge hold rules.
     const liveStatus = paneStatus(agent);
     const status: PaneStatus = agent.state === "error" ? "error" : liveStatus;
     const alive = liveStatus !== "ended";
@@ -170,7 +172,7 @@ export function workersForSession(
       role: agent.role || "worker",
       status,
       alive,
-      holdsDelivery: alive && midTurn(liveStatus),
+      holdsDelivery: agentHoldsDelivery(agent),
     });
   }
 

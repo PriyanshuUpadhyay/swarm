@@ -3,9 +3,10 @@
 import type { Snapshot } from "./api";
 import {
   eventStatusMeta,
+  eventsTotal,
+  itemsTotal,
   pendingCount,
   pendingStatusMeta,
-  queueSummaryBox,
   sentCount,
   sourceLabel,
   type FlowEvent,
@@ -16,74 +17,112 @@ import {
 import { buildChatDecisionRow, buildLeadDecisionRow } from "./flow-machine-rows";
 import {
   itemKeyOfEvent,
+  LEAD_BRANCHES,
+  trackFromStages,
+  triggerKeyOfEvent,
   type DecisionCounts,
   type DecisionMachineRow,
   type FlowMachineModel,
   type PendingMachineRow,
   type PreLeadExitRow,
   type StageNodeInfo,
+  type StageState,
   type StageTrack,
 } from "./flow-machine-types";
 
 export * from "./flow-machine-types";
-export { queueSummaryBox };
 
-const LEAD_BRANCHES = ["spawn", "followup", "notify-dm", "skip"] as const;
 const BRANCH_COUNT_LABEL = `${LEAD_BRANCHES.length} possible outcomes`;
+const PRE_LEAD_EXIT_TRACK: StageTrack = ["ended", "bypass", "bypass", "bypass", "bypass"];
 
-function buildPendingRow(ev: FlowPendingEvent, linked: FlowEvent[]): PendingMachineRow {
-  const meta = pendingStatusMeta(ev.status);
-  const isStarting = ev.status === "starting";
-  const track: StageTrack = ["done", isStarting ? "working" : "waiting", "todo", "todo", "todo"];
+type QueueRowSpec = {
+  kind: "pending" | "sent";
+  eventKey: string;
+  itemKey: string;
+  source: string;
+  title: string;
+  badge: string;
+  glyphStatus: PendingMachineRow["glyphStatus"];
+  detail: string;
+  timestampUnixSecs: number;
+  eventConnector: string;
+  leadState: StageState;
+  leadHeadline: string;
+  leadDetail: string;
+  leadConnector: string;
+  decisionHeadline: string;
+  chatDetail: string;
+};
 
+function buildQueueRow(spec: QueueRowSpec, linked: FlowEvent[]): PendingMachineRow {
   const stages: StageNodeInfo[] = [
-    { step: 1, name: "Event", state: "done", headline: sourceLabel(ev.source), detail: ev.item_key, connectorLabel: "queue" },
-    { step: 2, name: "Lead", state: track[1], headline: meta.label, detail: isStarting ? "Starting Flow Lead chat" : "Pending in lead_queue", connectorLabel: "" },
-    { step: 3, name: "Decision", state: "todo", headline: "Waiting for Lead", detail: BRANCH_COUNT_LABEL, branches: LEAD_BRANCHES },
-    { step: 4, name: "Chat", state: "todo", headline: "Not started", detail: "Starts after decision" },
+    { step: 1, name: "Event", state: "done", headline: sourceLabel(spec.source), detail: spec.itemKey, connectorLabel: spec.eventConnector },
+    { step: 2, name: "Lead", state: spec.leadState, headline: spec.leadHeadline, detail: spec.leadDetail, connectorLabel: spec.leadConnector },
+    { step: 3, name: "Decision", state: "todo", headline: spec.decisionHeadline, detail: BRANCH_COUNT_LABEL, branches: LEAD_BRANCHES },
+    { step: 4, name: "Chat", state: "todo", headline: "Not started", detail: spec.chatDetail },
     { step: 5, name: "Deliver", state: "todo", headline: "Not started", detail: "Self-DM / Draft PR" },
   ];
 
   return {
-    id: `pending:${ev.event_key}`,
-    kind: "pending",
-    itemKey: ev.item_key,
-    source: ev.source,
-    title: ev.title || ev.item_key,
-    badge: meta.label,
-    glyphStatus: meta.status,
-    detail: isStarting ? "Starting Flow Lead session" : "pending in lead_queue · waiting for Lead turn",
-    timestampUnixSecs: ev.created_unix_secs,
-    track,
+    id: `${spec.kind}:${spec.eventKey}`,
+    eventKey: spec.eventKey,
+    kind: spec.kind,
+    itemKey: spec.itemKey,
+    source: spec.source,
+    title: spec.title || spec.itemKey,
+    badge: spec.badge,
+    glyphStatus: spec.glyphStatus,
+    detail: spec.detail,
+    timestampUnixSecs: spec.timestampUnixSecs,
+    track: trackFromStages(stages),
     stages,
     linkedEvents: linked,
   };
 }
 
-function buildSentRow(ev: FlowSentEvent, linked: FlowEvent[]): PendingMachineRow {
-  const track: StageTrack = ["done", "working", "todo", "todo", "todo"];
-  const stages: StageNodeInfo[] = [
-    { step: 1, name: "Event", state: "done", headline: sourceLabel(ev.source), detail: ev.item_key, connectorLabel: "sent" },
-    { step: 2, name: "Lead", state: "working", headline: "Sent to Lead", detail: "Awaiting Lead decision", connectorLabel: "decide" },
-    { step: 3, name: "Decision", state: "todo", headline: "Awaiting Lead…", detail: BRANCH_COUNT_LABEL, branches: LEAD_BRANCHES },
-    { step: 4, name: "Chat", state: "todo", headline: "Not started", detail: "Spawns or follows up" },
-    { step: 5, name: "Deliver", state: "todo", headline: "Not started", detail: "Self-DM / Draft PR" },
-  ];
+function buildPendingRow(ev: FlowPendingEvent, linked: FlowEvent[]): PendingMachineRow {
+  const meta = pendingStatusMeta(ev.status);
+  const isStarting = ev.status === "starting";
 
-  return {
-    id: `sent:${ev.event_key}`,
-    kind: "sent",
+  return buildQueueRow({
+    kind: "pending",
+    eventKey: ev.event_key,
     itemKey: ev.item_key,
     source: ev.source,
-    title: ev.title || ev.item_key,
+    title: ev.title,
+    badge: meta.label,
+    glyphStatus: meta.status,
+    detail: isStarting ? "Starting Flow Lead session" : "pending in lead_queue · waiting for Lead turn",
+    timestampUnixSecs: ev.created_unix_secs,
+    eventConnector: "queue",
+    leadState: isStarting ? "working" : "waiting",
+    leadHeadline: meta.label,
+    leadDetail: isStarting ? "Starting Flow Lead chat" : "Pending in lead_queue",
+    leadConnector: "",
+    decisionHeadline: "Waiting for Lead",
+    chatDetail: "Starts after decision",
+  }, linked);
+}
+
+function buildSentRow(ev: FlowSentEvent, linked: FlowEvent[]): PendingMachineRow {
+  return buildQueueRow({
+    kind: "sent",
+    eventKey: ev.event_key,
+    itemKey: ev.item_key,
+    source: ev.source,
+    title: ev.title,
     badge: "Sent to Lead",
     glyphStatus: "working",
     detail: "sent_to_lead · awaiting Lead decision",
     timestampUnixSecs: ev.delivered_unix_secs ?? ev.created_unix_secs,
-    track,
-    stages,
-    linkedEvents: linked,
-  };
+    eventConnector: "sent",
+    leadState: "working",
+    leadHeadline: "Sent to Lead",
+    leadDetail: "Awaiting Lead decision",
+    leadConnector: "decide",
+    decisionHeadline: "Awaiting Lead…",
+    chatDetail: "Spawns or follows up",
+  }, linked);
 }
 
 function makeExit(
@@ -109,31 +148,58 @@ function buildPreLeadExit(ev: FlowEvent): PreLeadExitRow | null {
   switch (ev.disposition) {
     case "intake_failed":
       return makeExit(ev, "Intake failed", "error", "Failed at Event intake", ["failed", "todo", "todo", "todo", "todo"]);
+
     case "lead_failed":
       return makeExit(ev, "Lead failed", "error", "Failed at Lead · start or send attempts exhausted", ["done", "failed", "todo", "todo", "todo"]);
+
     case "ignored_paused":
-      return makeExit(ev, eventStatusMeta(ev.disposition).label, "ended", "Pre-Lead exit · arrived while Flow was paused", ["ended", "bypass", "bypass", "bypass", "bypass"]);
+      return makeExit(ev, eventStatusMeta(ev.disposition).label, "ended", "Pre-Lead exit · arrived while Flow was paused", PRE_LEAD_EXIT_TRACK);
+
     case "seeded":
-      return makeExit(ev, eventStatusMeta(ev.disposition).label, "ended", "Pre-Lead exit · existing head seeded without Lead", ["ended", "bypass", "bypass", "bypass", "bypass"]);
+      return makeExit(ev, eventStatusMeta(ev.disposition).label, "ended", "Pre-Lead exit · existing head seeded without Lead", PRE_LEAD_EXIT_TRACK);
+
     default:
       return null;
   }
+}
+
+function groupLinkedEvents(events: readonly FlowEvent[]): Map<string, FlowEvent[]> {
+  const byKey = new Map<string, FlowEvent[]>();
+  const chronological = [...events].reverse();
+
+  for (const ev of chronological) {
+    const key = itemKeyOfEvent(ev);
+    if (!key) continue;
+    const list = byKey.get(key) ?? [];
+    list.push(ev);
+    byKey.set(key, list);
+  }
+
+  // Pull incoming trigger intake rows into the tracked thread when a cross-item follow-up links B -> A.
+  for (const ev of chronological) {
+    if (ev.disposition !== "lead_followup") continue;
+    const trackedKey = itemKeyOfEvent(ev);
+    const triggerKey = triggerKeyOfEvent(ev);
+    if (!trackedKey || !triggerKey || trackedKey === triggerKey) continue;
+
+    const incoming = byKey.get(triggerKey) ?? [];
+    if (incoming.length === 0) continue;
+
+    const target = byKey.get(trackedKey) ?? [];
+    const seen = new Set(target.map((e) => e.event_key));
+    const merged = [...target, ...incoming.filter((e) => !seen.has(e.event_key))];
+    merged.sort((a, b) => a.received_unix_secs - b.received_unix_secs);
+    byKey.set(trackedKey, merged);
+  }
+
+  return byKey;
 }
 
 export function buildFlowMachine(
   snapshot: FlowSnapshot,
   swarmSnapshot: Snapshot | null,
 ): FlowMachineModel {
-  const eventsByItem = new Map<string, FlowEvent[]>();
-  const chronological = [...snapshot.events].reverse();
-
-  for (const ev of chronological) {
-    const key = itemKeyOfEvent(ev);
-    if (!key) continue;
-    const list = eventsByItem.get(key) ?? [];
-    list.push(ev);
-    eventsByItem.set(key, list);
-  }
+  const eventsByItem = groupLinkedEvents(snapshot.events);
 
   const pendingRows: PendingMachineRow[] = [
     ...snapshot.pending_events.map((ev) => buildPendingRow(ev, eventsByItem.get(ev.item_key) ?? [])),
@@ -142,10 +208,8 @@ export function buildFlowMachine(
 
   const preLeadExits: PreLeadExitRow[] = [];
   const decisionRows: DecisionMachineRow[] = [];
-  const chatCreatedByKey = new Map<string, number>();
 
   for (const item of snapshot.items) {
-    chatCreatedByKey.set(item.item_key, item.created_unix_secs);
     decisionRows.push(buildChatDecisionRow(item, eventsByItem.get(item.item_key) ?? [], swarmSnapshot));
   }
 
@@ -157,10 +221,6 @@ export function buildFlowMachine(
     }
 
     const key = itemKeyOfEvent(ev) ?? ev.event_key;
-    const priorChatAt = chatCreatedByKey.get(key);
-    // Keep standalone Lead decisions made after an earlier chat for the same key (for example a later PR skip).
-    if (priorChatAt !== undefined && ev.received_unix_secs <= priorChatAt) continue;
-
     const row = buildLeadDecisionRow(ev, key, eventsByItem.get(key) ?? [ev]);
     if (row) decisionRows.push(row);
   }
@@ -175,7 +235,6 @@ export function buildFlowMachine(
     active: decisionRows.filter((r) => r.isActive).length,
     needsInput: decisionRows.filter((r) => r.isWaiting).length,
     failed: decisionRows.filter((r) => r.isFailed).length,
-    skipped: decisionRows.filter((r) => r.isSkipped).length,
   };
 
   return {
@@ -185,6 +244,8 @@ export function buildFlowMachine(
     counts,
     pendingCount: pendingCount(snapshot),
     sentCount: sentCount(snapshot),
+    itemsTotal: itemsTotal(snapshot),
     eventsLoaded: snapshot.events.length,
+    eventsTotal: eventsTotal(snapshot),
   };
 }

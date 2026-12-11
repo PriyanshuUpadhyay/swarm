@@ -7,6 +7,9 @@ import {
   pendingCount,
   pendingStatusMeta,
   queueBoxProps,
+  queueChipText,
+  queueSummaryBox,
+  sentCount,
   setupBoxProps,
   setupSummary,
   shortWorkspace,
@@ -15,46 +18,37 @@ import {
   type FlowSnapshot,
   type SetupRow,
 } from "./flow";
+import { makeFlowItem, makeFlowSnapshot } from "./flow-fixtures";
 
 function sampleSnapshot(): FlowSnapshot {
-  return {
-    version: 2,
+  return makeFlowSnapshot({
     now_unix_secs: 1_700_000_200,
-    configured: true,
-    paused: false,
-    lead_session_id: "lead-sess-1",
     waiting_total: 1,
     pending_total: 1,
     sent_total: 0,
     config: { repo: "acme/demo", base_branch: "main" },
-    bridge: { running: true, listen_url: "http://127.0.0.1:39015" },
     items: [
-      {
+      makeFlowItem({
         item_key: "slack_mention:C1:1:1",
         source: "slack_mention",
         status: "waiting",
         title: "Slack #eng: fix retry",
         swarm_session_id: "sess-1",
         swarm_workspace: "/tmp/work/demo/wt/fix-retry",
-        swarm_role: "chat",
         source_url: "https://acme.slack.com/archives/C1/p1",
-        draft_pr_url: null,
         created_unix_secs: 1_700_000_100,
-        replied_unix_secs: null,
-      },
-      {
+      }),
+      makeFlowItem({
         item_key: "github_pr:42",
         source: "github_pr",
         status: "done",
         title: "Review PR #42",
         swarm_session_id: "sess-2",
         swarm_workspace: "/tmp/work/demo/wt/review-42",
-        swarm_role: "chat",
         source_url: "https://github.com/acme/demo/pull/42",
-        draft_pr_url: null,
         created_unix_secs: 1_700_000_050,
         replied_unix_secs: 1_700_000_150,
-      },
+      }),
     ],
     pending_events: [
       {
@@ -66,7 +60,6 @@ function sampleSnapshot(): FlowSnapshot {
         created_unix_secs: 1_700_000_180,
       },
     ],
-    sent_events: [],
     events: [
       {
         event_key: "ev-sent",
@@ -85,7 +78,7 @@ function sampleSnapshot(): FlowSnapshot {
         title: "PR #43: flaky test",
       },
     ],
-  };
+  });
 }
 
 describe("Swarm-native Flow helpers", () => {
@@ -108,6 +101,12 @@ describe("Swarm-native Flow helpers", () => {
 
     expect(pendingCount(snap)).toBe(1);
     expect(pendingCount({ ...snap, pending_total: 60 })).toBe(60);
+    expect(sentCount({ ...snap, sent_total: 12 })).toBe(12);
+    expect(queueChipText(2, 3)).toBe("2 pending · 3 sent");
+    expect(queueChipText(0, 3)).toBe("3 sent");
+    expect(queueSummaryBox({ ...snap, sent_total: 2 })).toMatchObject({ value: "1 pending · 2 sent", tone: "waiting" });
+    expect(queueSummaryBox({ ...snap, pending_events: [], pending_total: 0, sent_total: 2 })).toMatchObject({ value: "2 sent to Lead", tone: "neutral", status: "working" });
+    expect(queueSummaryBox({ ...snap, pending_events: [], pending_total: 0, sent_events: [], sent_total: 0 })).toMatchObject({ value: "Queue clear", tone: "neutral", status: "done" });
 
     expect(pendingStatusMeta("pending")).toEqual({ status: "blocked", label: "Queued for Lead" });
     expect(pendingStatusMeta("starting")).toEqual({ status: "working", label: "Starting Lead" });

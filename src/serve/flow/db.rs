@@ -1,0 +1,473 @@
+//! SQLite read projection for `/api/flow`: threads, live/sent Lead queue, and recent events.
+
+use rusqlite::{Connection, OpenFlags};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::path::Path;
+use std::time::Duration;
+
+const LIVE_QUEUE_STATUSES: &str = "'pending', 'starting'";
+const NON_SEEDED_THREADS: &str = "status != 'seeded'";
+const PAGE_LIMIT: usize = 50;
+const SENT_SCAN_LIMIT: usize = 200;
+const EVENTS_LIMIT: usize = 100;
+const LEAD_SKIP_PREFIX: &str = "lead_skip:";
+const LEAD_NOTIFY_PREFIX: &str = "lead_notify_dm:";
+const LEAD_FOLLOWUP_PREFIX: &str = "lead_followup:";
+
+#[derive(Default)]
+pub(super) struct FlowDbState {
+    pub(super) items: Vec<Value>,
+    pub(super) items_total: i64,
+    pub(super) pending_events: Vec<Value>,
+    pub(super) pending_total: i64,
+    pub(super) sent_events: Vec<Value>,
+    pub(super) sent_total: i64,
+    pub(super) events: Vec<Value>,
+    pub(super) events_total: i64,
+    pub(super) lead_session_id: Option<String>,
+    pub(super) waiting_total: i64,
+}
+
+enum DeliveredField {
+    Omit,
+    Value(Option<i64>),
+}
+
+struct SentCandidate {
+    id: i64,
+    event_key: String,
+    item_key: String,
+    source: String,
+    title: String,
+    status: String,
+    created_unix_secs: i64,
+    delivered_unix_secs: Option<i64>,
+}
+
+pub(super) fn read_sqlite(db_path: &Path) -> Result<FlowDbState, String> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = match Connection::open_with_flags(db_path, flags) {
+        Ok(conn) => conn,
+        Err(_) if !db_path.exists() => return Ok(FlowDbState::default()),
+        Err(err) => return Err(format!("Could not open Flow database: {err}")),
+    };
+
+    let _ = conn.busy_timeout(Duration::from_millis(500));
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("Could not start Flow read transaction: {e}"))?;
+
+    let has_queue = tx
+        .table_exists(None, "lead_queue")
+        .map_err(|e| format!("Could not inspect Flow schema: {e}"))?;
+    let (items, items_total) =
+        read_threads(&tx).map_err(|e| format!("Could not read Flow threads: {e}"))?;
+
+    let (pending_events, pending_total) = if has_queue {
+        read_pending_events(&tx).map_err(|e| format!("Could not read Flow lead queue: {e}"))?
+    } else {
+        (Vec::new(), 0)
+    };
+
+    let (sent_events, sent_total) = if has_queue {
+        read_sent_events(&tx).map_err(|e| format!("Could not read Flow sent events: {e}"))?
+    } else {
+        (Vec::new(), 0)
+    };
+
+    let (events, events_total) =
+        read_events(&tx, has_queue).map_err(|e| format!("Could not read Flow events: {e}"))?;
+    let lead_session_id = read_meta(&tx, "lead_session_id");
+    let waiting_total = tx
+        .query_row(
+            "SELECT COUNT(*) FROM threads WHERE status = 'waiting'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap_or(0);
+
+    Ok(FlowDbState {
+        items,
+        items_total,
+        pending_events,
+        pending_total,
+        sent_events,
+        sent_total,
+        events,
+        events_total,
+        lead_session_id,
+        waiting_total,
+    })
+}
+
+fn read_meta(conn: &Connection, key: &str) -> Option<String> {
+    conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
+        row.get::<_, String>(0)
+    })
+    .ok()
+    .filter(|val| !val.trim().is_empty())
+}
+
+fn read_threads(conn: &Connection) -> rusqlite::Result<(Vec<Value>, i64)> {
+    let total = conn.query_row(
+        &format!("SELECT COUNT(*) FROM threads WHERE {NON_SEEDED_THREADS}"),
+        [],
+        |row| row.get::<_, i64>(0),
+    )?;
+
+    let mut stmt = conn.prepare(&format!(
+        "SELECT item_key, source, status, chat_title, swarm_session_id, swarm_workspace, \
+         swarm_role, source_url, draft_pr_url, created_unix_secs, replied_unix_secs \
+         FROM threads WHERE {NON_SEEDED_THREADS} \
+         ORDER BY (status = 'waiting') DESC, created_unix_secs DESC LIMIT {PAGE_LIMIT}"
+    ))?;
+
+    let rows = stmt.query_map([], |row| {
+        Ok(json!({
+            "item_key": row.get::<_, String>(0)?,
+            "source": row.get::<_, String>(1)?,
+            "status": row.get::<_, String>(2)?,
+            "title": row.get::<_, Option<String>>(3)?,
+            "swarm_session_id": row.get::<_, Option<String>>(4)?,
+            "swarm_workspace": row.get::<_, Option<String>>(5)?,
+            "swarm_role": row.get::<_, Option<String>>(6)?,
+            "source_url": row.get::<_, Option<String>>(7)?,
+            "draft_pr_url": row.get::<_, Option<String>>(8)?,
+            "created_unix_secs": row.get::<_, i64>(9)?,
+            "replied_unix_secs": row.get::<_, Option<i64>>(10)?,
+        }))
+    })?;
+
+    Ok((rows.collect::<rusqlite::Result<Vec<_>>>()?, total))
+}
+
+fn strip_numeric_suffix(s: &str, sep: char) -> Option<&str> {
+    let (head, tail) = s.rsplit_once(sep)?;
+    (!head.is_empty() && !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()))
+        .then_some(head)
+}
+
+fn parse_decision_item_key(event_key: &str) -> Option<&str> {
+    if let Some(rest) = event_key.strip_prefix(LEAD_SKIP_PREFIX) {
+        let key = strip_numeric_suffix(rest, '@').unwrap_or(rest);
+        return (!key.is_empty()).then_some(key);
+    }
+
+    if let Some(rest) = event_key.strip_prefix(LEAD_NOTIFY_PREFIX) {
+        return strip_numeric_suffix(rest, '@').or_else(|| strip_numeric_suffix(rest, ':'));
+    }
+
+    if let Some(rest) = event_key.strip_prefix(LEAD_FOLLOWUP_PREFIX) {
+        // Only `@<ns>` marks the uniqueness suffix; legacy rows have `<key>:<sess8>` where `sess8` can be all digits.
+        let without_ns = strip_numeric_suffix(rest, '@').unwrap_or(rest);
+        let (key, _sess) = without_ns.rsplit_once(':')?;
+        return (!key.is_empty()).then_some(key);
+    }
+
+    None
+}
+
+fn queue_row_json(
+    event_key: &str,
+    item_key: &str,
+    source: &str,
+    title: &str,
+    status: &str,
+    created_unix_secs: i64,
+    delivered: DeliveredField,
+) -> Value {
+    let mut obj = serde_json::Map::new();
+    obj.insert("event_key".into(), json!(event_key));
+    obj.insert("item_key".into(), json!(item_key));
+    obj.insert("source".into(), json!(source));
+    obj.insert("title".into(), json!(title));
+    obj.insert("status".into(), json!(status));
+    obj.insert("created_unix_secs".into(), json!(created_unix_secs));
+
+    if let DeliveredField::Value(ts) = delivered {
+        obj.insert("delivered_unix_secs".into(), json!(ts));
+    }
+
+    Value::Object(obj)
+}
+
+fn read_pending_events(conn: &Connection) -> rusqlite::Result<(Vec<Value>, i64)> {
+    let total = conn.query_row(
+        &format!("SELECT COUNT(*) FROM lead_queue WHERE status IN ({LIVE_QUEUE_STATUSES})"),
+        [],
+        |row| row.get::<_, i64>(0),
+    )?;
+
+    let mut stmt = conn.prepare(&format!(
+        "SELECT event_key, item_key, source, title, status, created_unix_secs \
+         FROM lead_queue WHERE status IN ({LIVE_QUEUE_STATUSES}) \
+         ORDER BY created_unix_secs ASC, id ASC LIMIT {PAGE_LIMIT}"
+    ))?;
+
+    let rows = stmt.query_map([], |row| {
+        Ok(queue_row_json(
+            &row.get::<_, String>(0)?,
+            &row.get::<_, String>(1)?,
+            &row.get::<_, String>(2)?,
+            &row.get::<_, String>(3)?,
+            &row.get::<_, String>(4)?,
+            row.get::<_, i64>(5)?,
+            DeliveredField::Omit,
+        ))
+    })?;
+
+    Ok((rows.collect::<rusqlite::Result<Vec<_>>>()?, total))
+}
+
+fn bump_max(map: &mut HashMap<String, i64>, key: &str, ts: i64) {
+    map.entry(key.to_owned())
+        .and_modify(|cur| *cur = (*cur).max(ts))
+        .or_insert(ts);
+}
+
+fn read_resolution_times(
+    conn: &Connection,
+    since_unix_secs: i64,
+) -> rusqlite::Result<HashMap<String, i64>> {
+    let mut resolved = HashMap::new();
+    let mut cross_followups: HashMap<String, i64> = HashMap::new();
+
+    // Bounded by idx_events_received(received_unix_secs) to events at or after the oldest candidate.
+    let mut ev_stmt = conn.prepare(
+        "SELECT event_key, item_key, received_unix_secs FROM events \
+         WHERE received_unix_secs >= ?1 AND disposition != 'queued_for_lead'",
+    )?;
+
+    let ev_rows = ev_stmt.query_map([since_unix_secs], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, Option<String>>(1)?,
+            row.get::<_, i64>(2)?,
+        ))
+    })?;
+
+    for row in ev_rows {
+        let (event_key, item_key, ts) = row?;
+        if let Some(trigger_key) = parse_decision_item_key(&event_key) {
+            bump_max(&mut resolved, trigger_key, ts);
+            if let Some(tracked) = item_key.as_deref().filter(|ik| *ik != trigger_key) {
+                bump_max(&mut cross_followups, tracked, ts);
+            }
+        } else if let Some(ref key) = item_key {
+            bump_max(&mut resolved, key, ts);
+        }
+    }
+
+    let mut thread_stmt = conn.prepare(&format!(
+        "SELECT item_key, MAX(created_unix_secs) FROM threads \
+         WHERE {NON_SEEDED_THREADS} AND created_unix_secs >= ?1 GROUP BY item_key"
+    ))?;
+
+    let thread_rows = thread_stmt.query_map([since_unix_secs], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+    })?;
+
+    for row in thread_rows {
+        let (key, ts) = row?;
+        // A cross-item follow-up reopens the tracked thread; do not let that timestamp clear the thread's own delivery.
+        let bumped_by_cross = cross_followups
+            .get(&key)
+            .is_some_and(|&fu_ts| (fu_ts - ts).abs() <= 2);
+        if !bumped_by_cross {
+            bump_max(&mut resolved, &key, ts);
+        }
+    }
+
+    Ok(resolved)
+}
+
+fn read_sent_events(conn: &Connection) -> rusqlite::Result<(Vec<Value>, i64)> {
+    // Bounded index scan on idx_lead_queue_status_id(status, id) avoids full-table scans and temp sorts.
+    let mut stmt = conn.prepare(&format!(
+        "SELECT id, event_key, item_key, source, title, status, created_unix_secs, delivered_unix_secs \
+         FROM lead_queue WHERE status = 'delivered' ORDER BY id DESC LIMIT {SENT_SCAN_LIMIT}"
+    ))?;
+
+    let candidates = stmt
+        .query_map([], |row| {
+            Ok(SentCandidate {
+                id: row.get(0)?,
+                event_key: row.get(1)?,
+                item_key: row.get(2)?,
+                source: row.get(3)?,
+                title: row.get(4)?,
+                status: row.get(5)?,
+                created_unix_secs: row.get(6)?,
+                delivered_unix_secs: row.get(7)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+
+    if candidates.is_empty() {
+        return Ok((Vec::new(), 0));
+    }
+
+    let min_created = candidates
+        .iter()
+        .map(|c| c.created_unix_secs)
+        .min()
+        .unwrap_or(0);
+    let resolved = read_resolution_times(conn, min_created)?;
+
+    // Compare against created_unix_secs so a new Lead decision made before poll stamps delivered_unix_secs still resolves.
+    let mut unresolved: Vec<SentCandidate> = candidates
+        .into_iter()
+        .filter(|c| {
+            resolved
+                .get(&c.item_key)
+                .is_none_or(|&ts| ts < c.created_unix_secs)
+        })
+        .collect();
+
+    unresolved.sort_by(|a, b| {
+        let a_ts = a.delivered_unix_secs.unwrap_or(a.created_unix_secs);
+        let b_ts = b.delivered_unix_secs.unwrap_or(b.created_unix_secs);
+        b_ts.cmp(&a_ts).then_with(|| b.id.cmp(&a.id))
+    });
+
+    let total = unresolved.len() as i64;
+    let sent = unresolved
+        .into_iter()
+        .take(PAGE_LIMIT)
+        .map(|c| {
+            queue_row_json(
+                &c.event_key,
+                &c.item_key,
+                &c.source,
+                &c.title,
+                &c.status,
+                c.created_unix_secs,
+                DeliveredField::Value(c.delivered_unix_secs),
+            )
+        })
+        .collect();
+
+    Ok((sent, total))
+}
+
+fn read_queue_titles(conn: &Connection, keys: &[String]) -> HashMap<String, String> {
+    let mut titles = HashMap::new();
+    let Ok(mut stmt) =
+        conn.prepare("SELECT title FROM lead_queue WHERE item_key = ?1 ORDER BY id DESC LIMIT 1")
+    else {
+        return titles;
+    };
+
+    for key in keys {
+        if titles.contains_key(key) {
+            continue;
+        }
+        if let Ok(title) = stmt.query_row([key], |row| row.get::<_, String>(0))
+            && !title.trim().is_empty()
+        {
+            titles.insert(key.clone(), title);
+        }
+    }
+
+    titles
+}
+
+fn events_query_sql(has_queue: bool) -> String {
+    if !has_queue {
+        return format!(
+            "SELECT event_key, item_key, source, received_unix_secs, disposition, NULL \
+             FROM events ORDER BY received_unix_secs DESC, rowid DESC LIMIT {EVENTS_LIMIT}"
+        );
+    }
+
+    // Live pending/starting rows belong in pending_events, so exclude them before the limit and
+    // project terminal lead_queue statuses onto stale intake dispositions in events.
+    format!(
+        "SELECT e.event_key, COALESCE(e.item_key, q.item_key), e.source, e.received_unix_secs, \
+                CASE q.status \
+                  WHEN 'delivered' THEN 'sent_to_lead' \
+                  WHEN 'failed' THEN 'lead_failed' \
+                  ELSE e.disposition \
+                END, \
+                q.title \
+         FROM events e \
+         LEFT JOIN lead_queue q ON q.event_key = e.event_key \
+         WHERE q.status IS NULL OR q.status NOT IN ({LIVE_QUEUE_STATUSES}) \
+         ORDER BY e.received_unix_secs DESC, e.rowid DESC LIMIT {EVENTS_LIMIT}"
+    )
+}
+
+fn read_events(conn: &Connection, has_queue: bool) -> rusqlite::Result<(Vec<Value>, i64)> {
+    let total_sql = if has_queue {
+        format!(
+            "SELECT COUNT(*) FROM events e \
+             LEFT JOIN lead_queue q ON q.event_key = e.event_key \
+             WHERE q.status IS NULL OR q.status NOT IN ({LIVE_QUEUE_STATUSES})"
+        )
+    } else {
+        "SELECT COUNT(*) FROM events".to_owned()
+    };
+
+    let total = conn.query_row(&total_sql, [], |row| row.get::<_, i64>(0))?;
+    let sql = events_query_sql(has_queue);
+
+    let mut stmt = conn.prepare(&sql)?;
+    let raw = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, Option<String>>(5)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+
+    let mut missing_keys = Vec::new();
+    for (event_key, db_item_key, _, _, _, title) in &raw {
+        if title.is_none() {
+            let parsed = parse_decision_item_key(event_key).map(str::to_owned);
+            if let Some(key) = parsed.or_else(|| db_item_key.clone()) {
+                missing_keys.push(key);
+            }
+        }
+    }
+
+    let fallback_titles = if has_queue && !missing_keys.is_empty() {
+        read_queue_titles(conn, &missing_keys)
+    } else {
+        HashMap::new()
+    };
+
+    let events = raw
+        .into_iter()
+        .map(
+            |(event_key, db_item_key, source, received, disposition, title)| {
+                let parsed = parse_decision_item_key(&event_key).map(str::to_owned);
+                let item_key = db_item_key.or_else(|| parsed.clone());
+                let trigger_key = parsed.or_else(|| item_key.clone());
+                let resolved_title = title.or_else(|| {
+                    trigger_key
+                        .as_ref()
+                        .and_then(|k| fallback_titles.get(k))
+                        .cloned()
+                });
+
+                json!({
+                    "event_key": event_key,
+                    "item_key": item_key,
+                    "trigger_key": trigger_key,
+                    "source": source,
+                    "received_unix_secs": received,
+                    "disposition": disposition,
+                    "title": resolved_title,
+                })
+            },
+        )
+        .collect();
+
+    Ok((events, total))
+}

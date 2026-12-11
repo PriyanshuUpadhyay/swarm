@@ -1,30 +1,33 @@
 import { describe, expect, it } from "vitest";
-import type { Snapshot } from "./api";
+import type { Agent } from "./api";
 import type { FlowSnapshot } from "./flow";
+import { FLOW_TEST_NOW, makeFlowItem, makeFlowSnapshot, makeSwarmSnapshot } from "./flow-fixtures";
 import { buildFlowMachine } from "./flow-machine";
 import {
   buildItemCanvasGraph,
   buildMapCanvasGraph,
+  centerViewportOnNode,
   clampZoom,
   fitViewport,
   projectMinimap,
   resolveInitialCanvasTarget,
+  type CanvasNode,
 } from "./flow-canvas";
+import {
+  agentSignature,
+  readOnlyMessage,
+  rowTextPreview,
+  sessionTargetMeta,
+} from "./flow-canvas-session";
 
-const NOW = 1_700_000_500;
+const NOW = FLOW_TEST_NOW;
 
 function sampleFlow(): FlowSnapshot {
-  return {
-    version: 2,
-    now_unix_secs: NOW,
-    configured: true,
-    paused: false,
+  return makeFlowSnapshot({
     lead_session_id: "lead-1",
     waiting_total: 1,
     pending_total: 1,
     sent_total: 1,
-    config: { repo: "acme/demo", base_branch: "develop" },
-    bridge: { running: true, listen_url: "http://127.0.0.1:39015" },
     pending_events: [
       { event_key: "ev-q1", item_key: "linear:THI-418", source: "linear", title: "[THI-418] Add retry budget", status: "pending", created_unix_secs: NOW - 20 },
     ],
@@ -32,68 +35,65 @@ function sampleFlow(): FlowSnapshot {
       { event_key: "ev-s1", item_key: "slack_mention:C1:88", source: "slack_mention", title: "Slack #eng: check latency", status: "delivered", created_unix_secs: NOW - 50, delivered_unix_secs: NOW - 45 },
     ],
     items: [
-      {
+      makeFlowItem({
         item_key: "github_pr:2527",
         source: "github_pr",
         status: "open",
         title: "Review PR #2527",
         swarm_session_id: "sess-2527",
         swarm_workspace: "/tmp/work/demo/wt/feat-artifact-pics",
-        swarm_role: "chat",
         source_url: "https://github.com/acme/demo/pull/2527",
-        draft_pr_url: null,
         created_unix_secs: NOW - 200,
-        replied_unix_secs: null,
-      },
-      {
+      }),
+      makeFlowItem({
         item_key: "slack_mention:C1:90",
         source: "slack_mention",
         status: "waiting",
         title: "Slack #eng: undated items",
         swarm_session_id: "sess-wait",
         swarm_workspace: "/tmp/work/demo/wt/mcp-undated",
-        swarm_role: "chat",
-        source_url: null,
-        draft_pr_url: null,
         created_unix_secs: NOW - 150,
-        replied_unix_secs: null,
-      },
+      }),
     ],
     events: [
-      { event_key: "lead_spawn:github_pr:2527:s1", item_key: "github_pr:2527", source: "github_pr", received_unix_secs: NOW - 200, disposition: "lead_spawned", title: null },
-      { event_key: "lead_followup:github_pr:2527:s2", item_key: "github_pr:2527", source: "github_pr", received_unix_secs: NOW - 80, disposition: "lead_followup", title: null },
+      { event_key: "lead_spawn:github_pr:2527:s1", item_key: "github_pr:2527", trigger_key: "github_pr:2527", source: "github_pr", received_unix_secs: NOW - 200, disposition: "lead_spawned", title: null },
+      { event_key: "lead_followup:github_pr:2527:s2@1", item_key: "github_pr:2527", trigger_key: "github_pr:2527", source: "github_pr", received_unix_secs: NOW - 80, disposition: "lead_followup", title: null },
     ],
-  };
+  });
 }
 
-function sampleSwarm(workerCount: number): Snapshot {
-  const workers = Array.from({ length: workerCount }, (_, i) => ({
+function swarmWithWorkers(workerCount: number) {
+  const workers: Agent[] = Array.from({ length: workerCount }, (_, i) => ({
     id: `worker-${i + 1}`,
     role: "worker",
     state: i === 0 ? "error" : i === 1 ? "blocked" : "working",
     alive: i > 0,
     pane: i > 0 ? `pty:${i + 1}` : null,
   }));
-
-  return {
-    version: 1,
-    sessions: [{ id: "sess-2527", cwd: "/tmp/work/demo/wt/feat-artifact-pics", created_at: NOW - 200, chair_provider: "claude", adapter: "pty", project: "demo", workspace: "/tmp/work/demo/wt/feat-artifact-pics" }],
-    agents: {
-      "sess-2527": [{ id: "orchestrator", role: "chat", state: "working", alive: true, pane: "pty:0" }, ...workers],
-    },
-  };
+  return makeSwarmSnapshot("sess-2527", workers);
 }
 
 describe("Flow Infinite Canvas layout & viewport", () => {
-  it("builds a 5-stage focused item canvas with individual or grouped workers and reports missing items explicitly", () => {
+  it("builds a 5-stage focused item canvas, bounds dragged delivery wires, and reports missing items explicitly", () => {
     const flow = sampleFlow();
-    const smallModel = buildFlowMachine(flow, sampleSwarm(2));
+    const smallModel = buildFlowMachine(flow, swarmWithWorkers(2));
     const g2 = buildItemCanvasGraph({ kind: "item", rowId: "chat:github_pr:2527", itemKey: "github_pr:2527" }, smallModel, flow.lead_session_id, {});
 
     expect(g2.nodes.map((n) => n.kind)).toEqual(["event", "lead", "decision", "chat", "worker", "worker", "deliver"]);
     expect(g2.wires.some((w) => w.label === "held")).toBe(true);
 
-    const manyModel = buildFlowMachine(flow, sampleSwarm(10));
+    // Dragging Chat below Deliver keeps the delivery wire anchor clamped inside Chat's vertical bounds.
+    const noWorkerModel = buildFlowMachine(flow, null);
+    const dragged = buildItemCanvasGraph(
+      { kind: "item", rowId: "chat:github_pr:2527", itemKey: "github_pr:2527" },
+      noWorkerModel,
+      flow.lead_session_id,
+      { "chat:chat:github_pr:2527": { x: 562, y: 400 } },
+    );
+    const deliverWire = dragged.wires.find((w) => w.id === "w-chat-deliver");
+    expect(deliverWire?.y1).toBeGreaterThanOrEqual(424);
+
+    const manyModel = buildFlowMachine(flow, swarmWithWorkers(10));
     const g10 = buildItemCanvasGraph({ kind: "item", rowId: "chat:github_pr:2527", itemKey: "github_pr:2527" }, manyModel, flow.lead_session_id, {});
     expect(g10.nodes.some((n) => n.kind === "workers_group")).toBe(true);
     expect(g10.nodes.some((n) => n.kind === "worker" && n.tone === "waiting")).toBe(true);
@@ -103,32 +103,65 @@ describe("Flow Infinite Canvas layout & viewport", () => {
     expect(missing.nodes).toHaveLength(0);
   });
 
-  it("builds a Lead deciding canvas with 4 candidate branches and only queues pending successors", () => {
+  it("tracks pending-to-sent transitions and resolves handoffs to the new decision rather than an older chat", () => {
     const flow = sampleFlow();
     const model = buildFlowMachine(flow, null);
-    const gSent = buildItemCanvasGraph({ kind: "item", rowId: "sent:ev-s1", itemKey: "slack_mention:C1:88" }, model, flow.lead_session_id, {});
 
-    expect(gSent.nodes.filter((n) => n.kind === "candidate")).toHaveLength(4);
-    expect(gSent.wires.filter((w) => w.dashed && w.label?.endsWith("?"))).toHaveLength(4);
-    expect(gSent.wires.some((w) => w.kind === "gate")).toBe(true);
+    // Focusing pending:ev-s1 still resolves when the queue row transitions to sent:ev-s1.
+    const tracked = buildItemCanvasGraph(
+      { kind: "item", rowId: "pending:ev-s1", itemKey: "slack_mention:C1:88", eventKey: "ev-s1", handoffUnixSecs: NOW - 50 },
+      model,
+      flow.lead_session_id,
+      {},
+    );
+    expect(tracked.missing).toBeUndefined();
+    expect(tracked.nodes.filter((n) => n.kind === "candidate")).toHaveLength(4);
+    expect(tracked.wires.some((w) => w.kind === "gate")).toBe(true);
+
+    // When a later handoff on PR 2527 is skipped while an older active chat exists, open the new skip (not the old chat).
+    const afterSkip = buildFlowMachine({
+      ...flow,
+      sent_events: [],
+      sent_total: 0,
+      events: [
+        ...flow.events,
+        { event_key: "lead_skip:github_pr:2527@999", item_key: "github_pr:2527", trigger_key: "github_pr:2527", source: "github_pr", received_unix_secs: NOW - 10, disposition: "lead_skipped: dup push", title: "PR #2527 head2" },
+      ],
+    }, null);
+    const resolvedSkip = buildItemCanvasGraph(
+      { kind: "item", rowId: "sent:ev-pr2527-2", itemKey: "github_pr:2527", eventKey: "ev-pr2527-2", handoffUnixSecs: NOW - 20 },
+      afterSkip,
+      flow.lead_session_id,
+      {},
+    );
+    expect(resolvedSkip.nodes.find((n) => n.kind === "decision")?.badge).toBe("Skipped (Lead)");
 
     // Opening the only pending item must not label the already-sent row as "Queued next".
     const gPend = buildItemCanvasGraph({ kind: "item", rowId: "pending:ev-q1", itemKey: "linear:THI-418" }, model, flow.lead_session_id, {});
     expect(gPend.nodes.some((n) => n.kind === "queued_next")).toBe(false);
   });
 
-  it("builds an All-Flow map with overrides, stopped queue gate, selected path, and minimap cues", () => {
+  it("fits small graphs at <=100%, fits tall maps without clipping, centers nodes, and projects minimap cues", () => {
     const flow = sampleFlow();
-    const model = buildFlowMachine(flow, sampleSwarm(2));
+    const model = buildFlowMachine(flow, swarmWithWorkers(2));
     const map = buildMapCanvasGraph(model, "chat:github_pr:2527", flow.lead_session_id, { "map:hub": { x: 420, y: 210 } });
 
     expect(map.nodes.find((n) => n.kind === "hub")).toMatchObject({ x: 420, y: 210 });
     expect(map.wires.some((w) => w.kind === "gate" && w.label === "queued")).toBe(true);
     expect(map.nodes.some((n) => n.selected && n.itemKey === "github_pr:2527")).toBe(true);
 
-    const fit = fitViewport(map.nodes, 1100, 760);
-    expect(fit.zoom).toBeGreaterThanOrEqual(0.4);
-    expect(fit.zoom).toBeLessThanOrEqual(1);
+    // Small single node on a large stage pins the Math.min(1, ...) zoom cap.
+    const smallNode: CanvasNode = { id: "n1", kind: "decision", x: 0, y: 0, w: 200, h: 100, title: "Small", stageState: "done", tone: "done" };
+    expect(fitViewport([smallNode], 1200, 800).zoom).toBe(1);
+
+    // Tall 30-row map scales below 0.4 so all nodes stay inside a 760px stage.
+    const tallItems = Array.from({ length: 30 }, (_, i) => makeFlowItem({ item_key: `github_pr:${i + 1}`, source: "github_pr", status: "open" }));
+    const tallMap = buildMapCanvasGraph(buildFlowMachine(makeFlowSnapshot({ items: tallItems }), null), null, "lead-1");
+    const tallFit = fitViewport(tallMap.nodes, 1100, 760);
+    expect(tallFit.zoom).toBeLessThan(0.4);
+    expect(tallFit.zoom).toBeGreaterThanOrEqual(0.08);
+
+    expect(centerViewportOnNode({ x: 100, y: 50, w: 200, h: 100 }, 800, 600, { x: 0, y: 0, zoom: 1 })).toEqual({ x: 200, y: 200, zoom: 1 });
     expect(clampZoom(5)).toBe(1.6);
     expect(clampZoom(0.1)).toBe(0.4);
 
@@ -137,12 +170,18 @@ describe("Flow Infinite Canvas layout & viewport", () => {
     expect(mini.some((r) => r.cue === "!")).toBe(true);
   });
 
-  it("resolves 5A default entry to the top priority item (waiting first) or map when empty", () => {
+  it("resolves 5A default entry and live canvas session helpers cleanly", () => {
     const flow = sampleFlow();
     const model = buildFlowMachine(flow, null);
     expect(resolveInitialCanvasTarget(model)).toEqual({ kind: "item", rowId: "chat:slack_mention:C1:90", itemKey: "slack_mention:C1:90" });
 
-    const empty = buildFlowMachine({ ...flow, items: [], pending_events: [], sent_events: [], sent_total: 0, events: [] }, null);
+    const empty = buildFlowMachine(makeFlowSnapshot(), null);
     expect(resolveInitialCanvasTarget(empty)).toEqual({ kind: "map" });
+
+    const swarm = swarmWithWorkers(2);
+    expect(agentSignature(swarm, 9000, "sess-2527", "chair")).toContain("working:true");
+    expect(sessionTargetMeta({ kind: "lead" }, "lead-1", "chair").targetLabel).toContain("Shared Lead");
+    expect(readOnlyMessage({ kind: "worker", workers: [{ id: "w1", role: "worker", status: "ended", alive: false, holdsDelivery: false }] }, false, null)).toBe("worker pane ended");
+    expect(rowTextPreview({ kind: "shell", text: "", shell: { command: "git status" } })).toBe("$ git status");
   });
 });
