@@ -434,10 +434,59 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
         );
     }
 
-    for disposition in ["sent_to_lead", "lead_failed"] {
+    let flow_rs = std::fs::read_to_string(manifest_dir.join("src/serve/flow.rs")).unwrap();
+    let lead_py = std::fs::read_to_string(assets_dir.join("flow_lead.py")).unwrap();
+    let ctl_py = std::fs::read_to_string(assets_dir.join("flow_ctl.py")).unwrap();
+    let intake_py = std::fs::read_to_string(assets_dir.join("flow_intake.py")).unwrap();
+    let github_py = std::fs::read_to_string(assets_dir.join("flow_github.py")).unwrap();
+    let py_queue = format!("{store_py}\n{lead_py}");
+    let py_dispositions = format!("{ctl_py}\n{intake_py}\n{github_py}\n{lead_py}");
+
+    for status in ["pending", "starting"] {
+        assert!(
+            py_queue.contains(&format!("'{status}'"))
+                || py_queue.contains(&format!("\"{status}\"")),
+            "Python lead queue missing live status {status}"
+        );
+        assert!(
+            flow_rs.contains(&format!("'{status}'")),
+            "flow.rs missing live queue status {status}"
+        );
+        assert!(
+            flow_ts.contains(&format!("\"{status}\"")),
+            "flow.ts pendingStatusMeta missing live queue status {status}"
+        );
+    }
+
+    for (queue_status, disposition) in [("delivered", "sent_to_lead"), ("failed", "lead_failed")] {
+        assert!(
+            lead_py.contains(&format!("\"{queue_status}\"")),
+            "flow_lead.py missing terminal queue status {queue_status}"
+        );
+        assert!(
+            flow_rs.contains(&format!("WHEN '{queue_status}' THEN '{disposition}'")),
+            "flow.rs missing projection {queue_status} -> {disposition}"
+        );
         assert!(
             flow_ts.contains(&format!("\"{disposition}\"")),
             "flow.ts eventStatusMeta missing projected disposition {disposition}"
+        );
+    }
+
+    for disposition in [
+        "lead_spawned",
+        "lead_followup",
+        "ignored_paused",
+        "seeded",
+        "intake_failed",
+    ] {
+        assert!(
+            py_dispositions.contains(&format!("\"{disposition}\"")),
+            "Python emitters missing disposition {disposition}"
+        );
+        assert!(
+            flow_ts.contains(&format!("\"{disposition}\"")),
+            "flow.ts eventStatusMeta missing disposition {disposition}"
         );
     }
 

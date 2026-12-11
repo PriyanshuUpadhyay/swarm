@@ -106,7 +106,7 @@ describe("Swarm-native Flow helpers", () => {
   it("maps pending queue statuses and completed event dispositions", () => {
     const snap = sampleSnapshot();
 
-    expect(pendingCount(null)).toBe(0);
+    expect(pendingCount(snap)).toBe(1);
     expect(pendingCount({ ...snap, pending_total: 60 })).toBe(60);
 
     expect(pendingStatusMeta("pending")).toEqual({ status: "blocked", label: "Queued for Lead" });
@@ -138,6 +138,7 @@ describe("Swarm-native Flow helpers", () => {
 
     expect(setupSummary(null, false, false).state).toBe("checking");
     expect(setupSummary(null, false, true).state).toBe("error");
+    expect(setupSummary([okRow], false, true).state).toBe("error");
     expect(setupSummary([okRow], true, false).state).toBe("needs_action");
 
     const ready = setupSummary([okRow], false, false);
@@ -158,7 +159,26 @@ describe("Swarm-native Flow helpers", () => {
     expect(bridgeBoxProps({ ...snap, paused: true }).value).toBe("Paused");
     expect(queueBoxProps({ ...snap, pending_total: 60 }).value).toBe("60 pending");
     expect(queueBoxProps({ ...snap, pending_events: [], pending_total: 0 }).value).toBe("Queue clear");
-    expect(chatsBoxProps(snap.items, 1).value).toBe("1 need input");
-    expect(chatsBoxProps([{ ...snap.items[0], status: "start_failed" }], 0).value).toBe("1 failed");
+    const now = snap.now_unix_secs;
+    const recentFailed = { ...snap.items[0], status: "start_failed", created_unix_secs: now - 3600 };
+    const oldFailed = { ...snap.items[0], status: "start_failed", created_unix_secs: now - 7 * 86_400 };
+    const running = { ...snap.items[0], status: "open", created_unix_secs: now - 120 };
+
+    expect(chatsBoxProps(snap.items, 1, now).value).toBe("1 need input");
+    expect(chatsBoxProps([running, recentFailed], 0, now)).toMatchObject({
+      value: "1 running",
+      tone: "neutral",
+      detail: "1 failed (24h) · 2 recent chats",
+    });
+    expect(chatsBoxProps([recentFailed], 0, now)).toMatchObject({
+      value: "1 failed (24h)",
+      tone: "failed",
+      detail: "1 recent chat",
+    });
+    expect(chatsBoxProps([oldFailed], 0, now)).toMatchObject({
+      value: "No active chats",
+      tone: "neutral",
+      detail: "1 recent chat (1 older failed)",
+    });
   });
 });

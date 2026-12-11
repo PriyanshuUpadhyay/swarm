@@ -25,8 +25,10 @@ import {
   rowList,
   sectionHead,
 } from "./flow-rows";
-import { FlowSetupPanel, useFlowSetup } from "./flow-setup";
+import { FLOW_SETUP_PANEL_ID, FlowSetupPanel, useFlowSetup } from "./flow-setup";
 import { useFlow } from "./use-flow";
+
+const COMPLETED_EVENTS_ID = "flow-completed-events";
 
 function FlowStatusGrid({
   snapshot,
@@ -44,10 +46,10 @@ function FlowStatusGrid({
   const setupBox = setupBoxProps(summary, setupVisible);
   const bridgeBox = bridgeBoxProps(snapshot);
   const queueBox = queueBoxProps(snapshot);
-  const chatsBox = chatsBoxProps(snapshot.items, snapshot.waiting_total);
+  const chatsBox = chatsBoxProps(snapshot.items, snapshot.waiting_total, snapshot.now_unix_secs);
 
   return <section aria-label="Flow status summary" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-    <StatusBox label="Setup" {...setupBox} expanded={setupVisible} controls="flow-setup-panel"
+    <StatusBox label="Setup" {...setupBox} expanded={setupVisible} controls={FLOW_SETUP_PANEL_ID}
       onClick={setupLockedOpen ? undefined : onToggleSetup} />
     <StatusBox label="Bridge" {...bridgeBox} />
     <StatusBox label="Pending events" {...queueBox} />
@@ -69,7 +71,7 @@ function FlowEventsSection({ snapshot, showCompleted, onToggleCompleted }: {
       <h2 className="text-md font-semibold" id="flow-events-title">Pending events</h2>
       <Count value={count} />
       {doneEvents.length > 0 && <Button type="button" size="sm" variant="ghost" className="ml-auto"
-        aria-expanded={showCompleted} aria-controls={showCompleted ? "flow-completed-events" : undefined}
+        aria-expanded={showCompleted} aria-controls={showCompleted ? COMPLETED_EVENTS_ID : undefined}
         onClick={onToggleCompleted}>
         {showCompleted ? `Hide completed (${doneEvents.length})` : `Show completed (${doneEvents.length})`}
       </Button>}
@@ -82,7 +84,7 @@ function FlowEventsSection({ snapshot, showCompleted, onToggleCompleted }: {
         {count > pending.length && <SectionNote>Showing first {pending.length} of {count} pending events.</SectionNote>}
       </>}
 
-    {showCompleted && doneEvents.length > 0 && <div id="flow-completed-events" className="border-t border-border">
+    {showCompleted && doneEvents.length > 0 && <div id={COMPLETED_EVENTS_ID} className="border-t border-border">
       <div className="flex items-center gap-2 bg-selected/30 px-3 py-1.5 text-xs text-muted-foreground">
         <span className="font-medium">Completed events</span>
         <Count value={doneEvents.length} />
@@ -105,8 +107,9 @@ export function Flow({ app }: { app: App }) {
   const config = snapshot?.config ?? null;
   const leadSessionId = snapshot?.lead_session_id ?? null;
 
-  const summary = setupSummary(setup.rows, !(snapshot?.configured ?? false), setup.readFailed);
-  const setupLockedOpen = summary.state === "needs_action" || summary.state === "error" || !(snapshot?.configured ?? true);
+  const summary = snapshot ? setupSummary(setup.rows, !snapshot.configured, setup.readFailed) : null;
+  const setupLockedOpen = snapshot !== null && summary !== null
+    && (!snapshot.configured || summary.state === "needs_action" || summary.state === "error");
   const setupVisible = setupLockedOpen || setupOpen;
 
   return <main className="min-h-0 min-w-0 flex-1 overflow-auto">
@@ -143,7 +146,7 @@ export function Flow({ app }: { app: App }) {
         <strong>Local Flow bridge is stopped.</strong> Open Bridge &amp; listener in Setup below and click Install &amp; start.
       </Banner>}
 
-      {snapshot && <div className="grid gap-4">
+      {snapshot && summary && <div className="grid gap-4">
         <FlowStatusGrid snapshot={snapshot} summary={summary} setupLockedOpen={setupLockedOpen}
           setupVisible={setupVisible} onToggleSetup={() => setSetupOpen((open) => !open)} />
 

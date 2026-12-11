@@ -177,18 +177,18 @@ fn read_threads(conn: &Connection) -> rusqlite::Result<Vec<Value>> {
     rows.collect()
 }
 
-const LIVE_QUEUE_WHERE: &str = "status IN ('pending', 'starting')";
+const LIVE_QUEUE_STATUSES: &str = "'pending', 'starting'";
 
 fn read_pending_events(conn: &Connection) -> rusqlite::Result<(Vec<Value>, i64)> {
     let total = conn.query_row(
-        &format!("SELECT COUNT(*) FROM lead_queue WHERE {LIVE_QUEUE_WHERE}"),
+        &format!("SELECT COUNT(*) FROM lead_queue WHERE status IN ({LIVE_QUEUE_STATUSES})"),
         [],
         |row| row.get::<_, i64>(0),
     )?;
 
     let mut stmt = conn.prepare(&format!(
         "SELECT event_key, item_key, source, title, status, created_unix_secs \
-         FROM lead_queue WHERE {LIVE_QUEUE_WHERE} \
+         FROM lead_queue WHERE status IN ({LIVE_QUEUE_STATUSES}) \
          ORDER BY created_unix_secs ASC, id ASC LIMIT 50"
     ))?;
 
@@ -206,28 +206,29 @@ fn read_pending_events(conn: &Connection) -> rusqlite::Result<(Vec<Value>, i64)>
     Ok((rows.collect::<rusqlite::Result<Vec<_>>>()?, total))
 }
 
-// Live pending/starting rows belong in pending_events, so exclude them before LIMIT 20 and
-// project terminal lead_queue statuses onto stale intake dispositions in events.
-const EVENTS_WITH_QUEUE_SQL: &str = "\
-    SELECT e.event_key, COALESCE(e.item_key, q.item_key), e.source, e.received_unix_secs, \
-           CASE q.status \
-             WHEN 'delivered' THEN 'sent_to_lead' \
-             WHEN 'failed' THEN 'lead_failed' \
-             ELSE e.disposition \
-           END, \
-           q.title \
-    FROM events e \
-    LEFT JOIN lead_queue q ON q.event_key = e.event_key \
-    WHERE q.status IS NULL OR q.status NOT IN ('pending', 'starting') \
-    ORDER BY e.received_unix_secs DESC, e.rowid DESC LIMIT 20";
-
 const EVENTS_LEGACY_SQL: &str = "\
     SELECT event_key, item_key, source, received_unix_secs, disposition, NULL \
     FROM events ORDER BY received_unix_secs DESC, rowid DESC LIMIT 20";
 
 fn read_events(conn: &Connection, has_queue: bool) -> rusqlite::Result<Vec<Value>> {
+    // Live pending/starting rows belong in pending_events, so exclude them before LIMIT 20 and
+    // project terminal lead_queue statuses onto stale intake dispositions in events.
+    let with_queue_sql;
     let sql = if has_queue {
-        EVENTS_WITH_QUEUE_SQL
+        with_queue_sql = format!(
+            "SELECT e.event_key, COALESCE(e.item_key, q.item_key), e.source, e.received_unix_secs, \
+                    CASE q.status \
+                      WHEN 'delivered' THEN 'sent_to_lead' \
+                      WHEN 'failed' THEN 'lead_failed' \
+                      ELSE e.disposition \
+                    END, \
+                    q.title \
+             FROM events e \
+             LEFT JOIN lead_queue q ON q.event_key = e.event_key \
+             WHERE q.status IS NULL OR q.status NOT IN ({LIVE_QUEUE_STATUSES}) \
+             ORDER BY e.received_unix_secs DESC, e.rowid DESC LIMIT 20"
+        );
+        with_queue_sql.as_str()
     } else {
         EVENTS_LEGACY_SQL
     };

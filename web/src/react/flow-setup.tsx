@@ -123,6 +123,8 @@ export function useFlowSetup(feed: FlowFeed, busy: boolean, setBusy: (busy: bool
   };
 }
 
+export const FLOW_SETUP_PANEL_ID = "flow-setup-panel";
+
 export function FlowSetupPanel({ setup, summary, visible, listenUrl, onHide }: {
   setup: FlowSetupState;
   summary: SetupSummary;
@@ -131,7 +133,7 @@ export function FlowSetupPanel({ setup, summary, visible, listenUrl, onHide }: {
   onHide?: () => void;
 }) {
   return <>
-    {visible && <section id="flow-setup-panel" className={panel} aria-labelledby="flow-setup-title">
+    {visible && <section id={FLOW_SETUP_PANEL_ID} className={panel} aria-labelledby="flow-setup-title">
       <div className={sectionHead}>
         <h2 className="text-md font-semibold" id="flow-setup-title">Setup</h2>
         {summary.openCount > 0 && <Count value={summary.openCount} />}

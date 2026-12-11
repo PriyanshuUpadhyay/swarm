@@ -162,7 +162,9 @@ export function shortWorkspace(path: string | null): string | null {
   return parts[parts.length - 1] ?? path;
 }
 
-const ITEM_GLYPHS: Record<FlowItemStatus, { status: Status; label: string }> = {
+type StatusMeta = { status: Status; label: string };
+
+const ITEM_GLYPHS: Record<FlowItemStatus, StatusMeta> = {
   starting: { status: "working", label: "Starting" },
   open: { status: "working", label: "Running" },
   waiting: { status: "blocked", label: "Needs input" },
@@ -175,7 +177,7 @@ const ITEM_GLYPHS: Record<FlowItemStatus, { status: Status; label: string }> = {
   ended_empty: { status: "error", label: "ended empty" },
 };
 
-const ITEM_GLYPH_MAP: ReadonlyMap<string, { status: Status; label: string }> = new Map(Object.entries(ITEM_GLYPHS));
+const ITEM_GLYPH_MAP: ReadonlyMap<string, StatusMeta> = new Map(Object.entries(ITEM_GLYPHS));
 
 export function itemGlyph(status: FlowItem["status"]): { status: Status | "idle"; label: string } {
   return ITEM_GLYPH_MAP.get(status) ?? { status: "idle", label: status };
@@ -183,12 +185,11 @@ export function itemGlyph(status: FlowItem["status"]): { status: Status | "idle"
 
 const SKIP_PREFIX = "lead_skipped:";
 
-export function pendingCount(snapshot: FlowSnapshot | null): number {
-  if (!snapshot) return 0;
+export function pendingCount(snapshot: FlowSnapshot): number {
   return Math.max(snapshot.pending_total, snapshot.pending_events.length);
 }
 
-export function pendingStatusMeta(status: FlowPendingEvent["status"]): { status: Status; label: string } {
+export function pendingStatusMeta(status: FlowPendingEvent["status"]): StatusMeta {
   switch (status) {
     case "pending": return { status: "blocked", label: "Queued for Lead" };
     case "starting": return { status: "working", label: "Starting Lead" };
@@ -196,8 +197,9 @@ export function pendingStatusMeta(status: FlowPendingEvent["status"]): { status:
   }
 }
 
-// Handles dispositions from flow_ctl.py, flow_intake.py, flow_github.py, and src/serve/flow.rs.
-export function eventStatusMeta(disposition: string): { status: Status; label: string; detail: string | null } {
+// Handles dispositions from flow_ctl.py, flow_intake.py, flow_github.py, flow_lead.py, and src/serve/flow.rs
+// (plus legacy review_chat_starting rows).
+export function eventStatusMeta(disposition: string): StatusMeta & { detail: string | null } {
   if (disposition.startsWith(SKIP_PREFIX)) {
     const reason = disposition.slice(SKIP_PREFIX.length).trim();
     return { status: "done", label: "Skipped", detail: reason || null };
@@ -228,8 +230,11 @@ export function allChecksPassText(total: number): string {
 }
 
 export function setupSummary(rows: SetupRow[] | null, notSetUp: boolean, readFailed: boolean): SetupSummary {
+  if (readFailed) {
+    return { state: "error", openCount: 0, total: rows?.length ?? 0, failingTitles: [] };
+  }
   if (!rows) {
-    return { state: readFailed ? "error" : "checking", openCount: 0, total: 0, failingTitles: [] };
+    return { state: "checking", openCount: 0, total: 0, failingTitles: [] };
   }
 
   const failing = rows.filter((row) => row.state !== "ok");
@@ -334,26 +339,39 @@ export function queueBoxProps(snapshot: FlowSnapshot): StatusBoxSummary {
   };
 }
 
-export function chatsBoxProps(items: FlowItem[], waitingTotal: number): StatusBoxSummary {
+const RECENT_FAILURE_WINDOW_SECS = 24 * 60 * 60;
+
+export function chatsBoxProps(items: FlowItem[], waitingTotal: number, nowUnixSecs: number): StatusBoxSummary {
   let running = 0;
-  let failed = 0;
+  let recentFailed = 0;
+  let totalFailed = 0;
   for (const item of items) {
     const kind = itemGlyph(item.status).status;
     if (kind === "working") running++;
-    if (kind === "error") failed++;
+    if (kind === "error") {
+      totalFailed++;
+      if (nowUnixSecs - item.created_unix_secs <= RECENT_FAILURE_WINDOW_SECS) recentFailed++;
+    }
   }
 
+  const recent = items.length === 1 ? "1 recent chat" : `${items.length} recent chats`;
   if (waitingTotal > 0) {
-    return { status: "blocked", tone: "waiting", value: `${waitingTotal} need input`, detail: `${items.length} recent chats` };
-  }
-  if (failed > 0) {
-    return { status: "error", tone: "failed", value: `${failed} failed`, detail: `${items.length} recent chats` };
+    return { status: "blocked", tone: "waiting", value: `${waitingTotal} need input`, detail: recent };
   }
   if (running > 0) {
-    return { status: "working", tone: "neutral", value: `${running} running`, detail: `${items.length} recent chats` };
+    const detail = recentFailed > 0 ? `${recentFailed} failed (24h) · ${recent}` : recent;
+    return { status: "working", tone: "neutral", value: `${running} running`, detail };
+  }
+  if (recentFailed > 0) {
+    return { status: "error", tone: "failed", value: `${recentFailed} failed (24h)`, detail: recent };
   }
   if (items.length > 0) {
-    return { status: "done", tone: "neutral", value: `${items.length} finished`, detail: "All recent chats finished" };
+    return {
+      status: "done",
+      tone: "neutral",
+      value: totalFailed > 0 ? "No active chats" : `${items.length} finished`,
+      detail: totalFailed > 0 ? `${recent} (${totalFailed} older failed)` : "All recent chats finished",
+    };
   }
   return { status: "ended", tone: "neutral", value: "No chats yet", detail: "Waiting for Slack, PR, or Linear" };
 }
