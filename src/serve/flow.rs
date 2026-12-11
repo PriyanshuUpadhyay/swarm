@@ -5,7 +5,7 @@ mod setup;
 mod tests;
 
 use super::*;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
 pub(super) const BRIDGE_DIR_REL: &str = "flow/composio-bridge";
 
@@ -36,6 +36,8 @@ fn snapshot_json(
     cfg: Option<&setup::FlowConfig>,
     db: FlowDbState,
 ) -> Value {
+    let bridge = json!({ "running": bridge_running, "listen_url": listen_url });
+
     json!({
         "version": 2,
         "now_unix_secs": now,
@@ -43,11 +45,9 @@ fn snapshot_json(
         "paused": paused,
         "lead_session_id": db.lead_session_id,
         "waiting_total": db.waiting_total,
+        "pending_total": db.pending_total,
         "config": config_summary(cfg),
-        "bridge": {
-            "running": bridge_running,
-            "listen_url": listen_url,
-        },
+        "bridge": bridge,
         "items": db.items,
         "pending_events": db.pending_events,
         "events": db.events,
@@ -92,18 +92,20 @@ fn fallback_pause_snapshot(dir: &Path, paused: bool) -> Value {
 struct FlowDbState {
     items: Vec<Value>,
     pending_events: Vec<Value>,
+    pending_total: i64,
     events: Vec<Value>,
     lead_session_id: Option<String>,
     waiting_total: i64,
 }
 
-fn has_table(conn: &Connection, name: &str) -> bool {
+fn has_table(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
     conn.query_row(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
         [name],
         |_| Ok(()),
     )
-    .is_ok()
+    .optional()
+    .map(|row| row.is_some())
 }
 
 fn read_sqlite(db_path: &Path) -> Result<FlowDbState, String> {
@@ -115,17 +117,23 @@ fn read_sqlite(db_path: &Path) -> Result<FlowDbState, String> {
     };
 
     let _ = conn.busy_timeout(Duration::from_millis(500));
-    let has_queue = has_table(&conn, "lead_queue");
-    let items = read_threads(&conn).map_err(|e| format!("Could not read Flow threads: {e}"))?;
-    let pending_events = if has_queue {
-        read_pending_events(&conn).map_err(|e| format!("Could not read Flow lead queue: {e}"))?
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("Could not start Flow read transaction: {e}"))?;
+
+    let has_queue =
+        has_table(&tx, "lead_queue").map_err(|e| format!("Could not inspect Flow schema: {e}"))?;
+    let items = read_threads(&tx).map_err(|e| format!("Could not read Flow threads: {e}"))?;
+    let (pending_events, pending_total) = if has_queue {
+        read_pending_events(&tx).map_err(|e| format!("Could not read Flow lead queue: {e}"))?
     } else {
-        Vec::new()
+        (Vec::new(), 0)
     };
+
     let events =
-        read_events(&conn, has_queue).map_err(|e| format!("Could not read Flow events: {e}"))?;
-    let lead_session_id = read_meta(&conn, "lead_session_id");
-    let waiting_total = conn
+        read_events(&tx, has_queue).map_err(|e| format!("Could not read Flow events: {e}"))?;
+    let lead_session_id = read_meta(&tx, "lead_session_id");
+    let waiting_total = tx
         .query_row(
             "SELECT COUNT(*) FROM threads WHERE status = 'waiting'",
             [],
@@ -136,6 +144,7 @@ fn read_sqlite(db_path: &Path) -> Result<FlowDbState, String> {
     Ok(FlowDbState {
         items,
         pending_events,
+        pending_total,
         events,
         lead_session_id,
         waiting_total,
@@ -177,11 +186,17 @@ fn read_threads(conn: &Connection) -> rusqlite::Result<Vec<Value>> {
     rows.collect()
 }
 
-fn read_pending_events(conn: &Connection) -> rusqlite::Result<Vec<Value>> {
+fn read_pending_events(conn: &Connection) -> rusqlite::Result<(Vec<Value>, i64)> {
+    let total = conn.query_row(
+        "SELECT COUNT(*) FROM lead_queue WHERE status IN ('pending', 'starting')",
+        [],
+        |row| row.get::<_, i64>(0),
+    )?;
+
     let mut stmt = conn.prepare(
-        "SELECT event_key, item_key, source, title, status, created_unix_secs, delivered_unix_secs \
-         FROM lead_queue WHERE status IN ('pending', 'starting', 'failed') \
-         ORDER BY (status = 'failed') DESC, created_unix_secs DESC, id DESC LIMIT 50",
+        "SELECT event_key, item_key, source, title, status, created_unix_secs \
+         FROM lead_queue WHERE status IN ('pending', 'starting') \
+         ORDER BY created_unix_secs ASC, id ASC LIMIT 50",
     )?;
 
     let rows = stmt.query_map([], |row| {
@@ -192,34 +207,40 @@ fn read_pending_events(conn: &Connection) -> rusqlite::Result<Vec<Value>> {
             "title": row.get::<_, String>(3)?,
             "status": row.get::<_, String>(4)?,
             "created_unix_secs": row.get::<_, i64>(5)?,
-            "delivered_unix_secs": row.get::<_, Option<i64>>(6)?,
         }))
     })?;
 
-    rows.collect()
+    Ok((rows.collect::<rusqlite::Result<Vec<_>>>()?, total))
 }
+
+const EVENTS_WITH_QUEUE_SQL: &str = "\
+    SELECT e.event_key, COALESCE(e.item_key, q.item_key), e.source, e.received_unix_secs, \
+           CASE q.status \
+             WHEN 'pending' THEN 'queued_for_lead' \
+             WHEN 'starting' THEN 'starting_lead' \
+             WHEN 'delivered' THEN 'sent_to_lead' \
+             WHEN 'failed' THEN 'lead_failed' \
+             ELSE e.disposition \
+           END, \
+           q.title \
+    FROM events e \
+    LEFT JOIN lead_queue q ON q.event_key = e.event_key \
+    ORDER BY e.received_unix_secs DESC, e.rowid DESC LIMIT 20";
+
+const EVENTS_LEGACY_SQL: &str = "\
+    SELECT event_key, item_key, source, received_unix_secs, disposition, NULL \
+    FROM events ORDER BY received_unix_secs DESC, rowid DESC LIMIT 20";
 
 // Stored-to-wire mapping: when a lead_queue row exists for an event, its live status overrides
 // the initial intake disposition ('pending' -> 'queued_for_lead', 'starting' -> 'starting_lead',
 // 'delivered' -> 'sent_to_lead', 'failed' -> 'lead_failed').
 fn read_events(conn: &Connection, has_queue: bool) -> rusqlite::Result<Vec<Value>> {
     let sql = if has_queue {
-        "SELECT e.event_key, COALESCE(e.item_key, q.item_key), e.source, e.received_unix_secs, \
-                CASE q.status \
-                  WHEN 'pending' THEN 'queued_for_lead' \
-                  WHEN 'starting' THEN 'starting_lead' \
-                  WHEN 'delivered' THEN 'sent_to_lead' \
-                  WHEN 'failed' THEN 'lead_failed' \
-                  ELSE e.disposition \
-                END, \
-                q.title, q.delivered_unix_secs \
-         FROM events e \
-         LEFT JOIN lead_queue q ON q.event_key = e.event_key \
-         ORDER BY e.received_unix_secs DESC, e.rowid DESC LIMIT 20"
+        EVENTS_WITH_QUEUE_SQL
     } else {
-        "SELECT event_key, item_key, source, received_unix_secs, disposition, NULL, NULL \
-         FROM events ORDER BY received_unix_secs DESC, rowid DESC LIMIT 20"
+        EVENTS_LEGACY_SQL
     };
+
     let mut stmt = conn.prepare(sql)?;
 
     let rows = stmt.query_map([], |row| {
@@ -230,7 +251,6 @@ fn read_events(conn: &Connection, has_queue: bool) -> rusqlite::Result<Vec<Value
             "received_unix_secs": row.get::<_, i64>(3)?,
             "disposition": row.get::<_, String>(4)?,
             "title": row.get::<_, Option<String>>(5)?,
-            "delivered_unix_secs": row.get::<_, Option<i64>>(6)?,
         }))
     })?;
 

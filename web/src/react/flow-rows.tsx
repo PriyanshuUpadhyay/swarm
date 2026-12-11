@@ -6,15 +6,17 @@ import { safeUrl } from "../core/changes";
 import {
   eventStatusMeta,
   flowCount,
+  itemGlyph,
   pendingStatusMeta,
   shortWorkspace,
   sourceLabel,
   type FlowEvent,
   type FlowItem,
-  type FlowItemStatus,
   type FlowPendingEvent,
+  type StatusBoxSummary,
+  type StatusBoxTone,
 } from "../core/flow";
-import { StatusGlyph, type Status } from "./status";
+import { StatusGlyph } from "./status";
 
 export const focusRing = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
 export const dataText = "font-mono text-xs [overflow-wrap:anywhere]";
@@ -38,12 +40,17 @@ export function Banner({ children, failed = false }: { children: ReactNode; fail
   </div>;
 }
 
-export type StatusBoxTone = "neutral" | "waiting" | "failed";
-
 const BOX_BORDER: Record<StatusBoxTone, string> = {
   neutral: "border-border",
   waiting: "border-waiting/40",
   failed: "border-failed/40",
+};
+
+export type StatusBoxProps = StatusBoxSummary & {
+  label: string;
+  onClick?: () => void;
+  expanded?: boolean;
+  controls?: string;
 };
 
 export function StatusBox({
@@ -51,29 +58,17 @@ export function StatusBox({
   value,
   detail,
   status,
-  statusLabel,
-  tone = "neutral",
+  tone,
   monoDetail = false,
   onClick,
   expanded,
   controls,
   actionHint,
-}: {
-  label: string;
-  value: string;
-  detail: string;
-  status: Status;
-  statusLabel?: string;
-  tone?: StatusBoxTone;
-  monoDetail?: boolean;
-  onClick?: () => void;
-  expanded?: boolean;
-  controls?: string;
-  actionHint?: string;
-}) {
+}: StatusBoxProps) {
   const baseClass = `flex min-w-0 flex-col gap-1.5 rounded-lg border bg-surface p-3 text-left ${BOX_BORDER[tone]}`;
+
   const content = <>
-    <div className="flex min-w-0 items-center justify-between gap-2 text-xs text-muted-foreground">
+    <span className="flex min-w-0 items-center justify-between gap-2 text-xs text-muted-foreground">
       <span className="font-medium">{label}</span>
       {actionHint && <span className="inline-flex shrink-0 items-center gap-0.5">
         {actionHint}
@@ -81,40 +76,23 @@ export function StatusBox({
           ? <ChevronUpIcon aria-hidden className="size-3.5" />
           : <ChevronDownIcon aria-hidden className="size-3.5" />)}
       </span>}
-    </div>
-    <div className="flex min-w-0 items-center gap-2">
-      <StatusGlyph status={status} label={statusLabel ?? value} />
+    </span>
+
+    <span className="flex min-w-0 items-center gap-2">
+      <StatusGlyph status={status} label={value} />
       <span className="min-w-0 truncate text-sm font-semibold text-foreground">{value}</span>
-    </div>
-    <p className={`min-w-0 truncate text-xs text-muted-foreground ${monoDetail ? "font-mono" : ""}`}>{detail}</p>
+    </span>
+    <span className={`block min-w-0 truncate text-xs text-muted-foreground ${monoDetail ? "font-mono" : ""}`}>{detail}</span>
   </>;
 
   if (onClick) {
-    return <button type="button" onClick={onClick} aria-expanded={expanded} aria-controls={controls}
+    return <button type="button" onClick={onClick} aria-expanded={expanded}
+      aria-controls={expanded ? controls : undefined}
       className={`${baseClass} cursor-pointer transition-colors hover:bg-hover ${focusRing}`}>
       {content}
     </button>;
   }
   return <div className={baseClass}>{content}</div>;
-}
-
-const ITEM_GLYPHS: Record<FlowItemStatus, { status: Status; label: string }> = {
-  starting: { status: "working", label: "Starting" },
-  open: { status: "working", label: "Running" },
-  waiting: { status: "blocked", label: "Needs input" },
-  replied: { status: "done", label: "Delivered" },
-  done: { status: "done", label: "Done" },
-  skipped: { status: "done", label: "Skipped" },
-  start_failed: { status: "error", label: "start failed" },
-  delivery_failed: { status: "error", label: "delivery failed" },
-  missing: { status: "error", label: "missing" },
-  ended_empty: { status: "error", label: "ended empty" },
-};
-
-const ITEM_GLYPH_MAP: ReadonlyMap<string, { status: Status; label: string }> = new Map(Object.entries(ITEM_GLYPHS));
-
-function itemGlyph(status: FlowItem["status"]): { status: Status; label: string } {
-  return ITEM_GLYPH_MAP.get(status) ?? { status: "idle", label: status };
 }
 
 export function ItemRow({ item, now, openChat }: {

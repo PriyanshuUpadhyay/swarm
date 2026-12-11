@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
+  bridgeBoxProps,
+  chatsBoxProps,
   completedEvents,
   eventStatusMeta,
   flowCount,
   pendingEvents,
   pendingStatusMeta,
+  queueBoxProps,
+  setupBoxProps,
   setupSummary,
   shortWorkspace,
   sourceLabel,
@@ -22,6 +26,7 @@ function sampleSnapshot(): FlowSnapshot {
     paused: false,
     lead_session_id: "lead-sess-1",
     waiting_total: 1,
+    pending_total: 1,
     config: { repo: "acme/demo", base_branch: "main" },
     bridge: { running: true, listen_url: "http://127.0.0.1:39015" },
     items: [
@@ -60,7 +65,6 @@ function sampleSnapshot(): FlowSnapshot {
         title: "PR #50: fix token",
         status: "pending",
         created_unix_secs: 1_700_000_180,
-        delivered_unix_secs: null,
       },
     ],
     events: [
@@ -71,7 +75,6 @@ function sampleSnapshot(): FlowSnapshot {
         received_unix_secs: 1_700_000_180,
         disposition: "queued_for_lead",
         title: "PR #50: fix token",
-        delivered_unix_secs: null,
       },
       {
         event_key: "ev-sent",
@@ -80,7 +83,14 @@ function sampleSnapshot(): FlowSnapshot {
         received_unix_secs: 1_700_000_050,
         disposition: "sent_to_lead",
         title: "PR #42: add search",
-        delivered_unix_secs: 1_700_000_055,
+      },
+      {
+        event_key: "ev-failed",
+        item_key: "github_pr:43",
+        source: "github_pr",
+        received_unix_secs: 1_700_000_060,
+        disposition: "lead_failed",
+        title: "PR #43: flaky test",
       },
     ],
   };
@@ -104,11 +114,14 @@ describe("Swarm-native Flow helpers", () => {
 
   it("splits pending queue events from completed history without duplicating keys", () => {
     const snap = sampleSnapshot();
+
     expect(pendingEvents(snap).map((ev) => ev.event_key)).toEqual(["ev-queued"]);
-    expect(completedEvents(snap).map((ev) => ev.event_key)).toEqual(["ev-sent"]);
+    expect(completedEvents(snap).map((ev) => ev.event_key)).toEqual(["ev-sent", "ev-failed"]);
+
     expect(pendingStatusMeta("pending")).toEqual({ status: "blocked", label: "Queued for Lead" });
-    expect(pendingStatusMeta("failed")).toEqual({ status: "error", label: "Delivery failed" });
+    expect(pendingStatusMeta("starting")).toEqual({ status: "working", label: "Starting Lead" });
     expect(eventStatusMeta("sent_to_lead")).toEqual({ status: "done", label: "Sent to Lead", detail: null });
+    expect(eventStatusMeta("lead_failed")).toEqual({ status: "error", label: "Delivery failed", detail: null });
     expect(eventStatusMeta("lead_skipped: duplicate PR")).toEqual({
       status: "done",
       label: "Skipped",
@@ -116,7 +129,7 @@ describe("Swarm-native Flow helpers", () => {
     });
   });
 
-  it("summarizes setup check health for the top status box", () => {
+  it("summarizes setup check health and dashboard status boxes", () => {
     const okRow: SetupRow = {
       id: "workspace",
       title: "3. Workspace & Swarm roles",
@@ -134,19 +147,27 @@ describe("Swarm-native Flow helpers", () => {
 
     expect(setupSummary(null, false, false).state).toBe("checking");
     expect(setupSummary(null, false, true).state).toBe("error");
-    expect(setupSummary([okRow], false, false)).toEqual({
-      state: "ready",
-      passCount: 1,
-      openCount: 0,
-      total: 1,
-      failingTitles: [],
-    });
-    expect(setupSummary([okRow, badRow], false, false)).toEqual({
+    expect(setupSummary([okRow], true, false).state).toBe("needs_action");
+
+    const ready = setupSummary([okRow], false, false);
+    expect(ready).toEqual({ state: "ready", openCount: 0, total: 1, failingTitles: [] });
+    expect(setupBoxProps(ready, false).value).toBe("All 1 checks pass");
+
+    const needsAction = setupSummary([okRow, badRow], false, false);
+    expect(needsAction).toEqual({
       state: "needs_action",
-      passCount: 1,
       openCount: 1,
       total: 2,
-      failingTitles: ["Bridge & listener"],
+      failingTitles: ["8. Bridge & listener"],
     });
+    expect(setupBoxProps(needsAction, true).tone).toBe("waiting");
+
+    const snap = sampleSnapshot();
+    expect(bridgeBoxProps(snap).value).toBe("Running");
+    expect(bridgeBoxProps({ ...snap, paused: true }).value).toBe("Paused");
+    expect(queueBoxProps(snap.pending_events, 60, 2, false).value).toBe("60 pending");
+    expect(queueBoxProps([], 0, 2, false).value).toBe("Queue clear");
+    expect(chatsBoxProps(snap.items, 1).value).toBe("1 need input");
+    expect(chatsBoxProps([{ ...snap.items[0], status: "start_failed" }], 0).value).toBe("1 failed");
   });
 });

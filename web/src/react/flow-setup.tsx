@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "../components/ui/button";
 import { ApiError } from "../core/api";
-import type { SetupPrefill, SetupRow, SetupSummary } from "../core/flow";
+import { allChecksPassText, type SetupPrefill, type SetupRow, type SetupSummary } from "../core/flow";
 import type { FlowFeed } from "../core/flow-feed";
 import { Count, dataText, panel, rowList, sectionHead, SectionNote } from "./flow-rows";
 import { SetupDialog } from "./flow-setup-dialog";
@@ -44,6 +44,7 @@ export type FlowSetupState = {
   dialogStep: string | null;
   setDialogStep: (step: string | null) => void;
   notice: { text: string; failed: boolean } | null;
+  busy: boolean;
   disabled: boolean;
   refresh: () => void;
   submit: SubmitFn;
@@ -104,8 +105,7 @@ export function useFlowSetup(feed: FlowFeed, busy: boolean, setBusy: (busy: bool
       return { error: error instanceof ApiError ? error.message : UNCONFIRMED };
     } finally {
       setBusy(false);
-      // read catches rejections internally and disables row opens until prefill refreshes.
-      void read(new AbortController().signal);
+      refresh();
     }
   };
 
@@ -116,18 +116,18 @@ export function useFlowSetup(feed: FlowFeed, busy: boolean, setBusy: (busy: bool
     dialogStep,
     setDialogStep,
     notice,
+    busy,
     disabled: busy || refreshing,
     refresh,
     submit,
   };
 }
 
-export function FlowSetupPanel({ setup, summary, visible, listenUrl, busy, onHide }: {
+export function FlowSetupPanel({ setup, summary, visible, listenUrl, onHide }: {
   setup: FlowSetupState;
   summary: SetupSummary;
   visible: boolean;
   listenUrl: string;
-  busy: boolean;
   onHide?: () => void;
 }) {
   return <>
@@ -135,13 +135,14 @@ export function FlowSetupPanel({ setup, summary, visible, listenUrl, busy, onHid
       <div className={sectionHead}>
         <h2 className="text-md font-semibold" id="flow-setup-title">Setup</h2>
         {summary.openCount > 0 && <Count value={summary.openCount} />}
-        {summary.state === "ready" && <span className="text-xs text-muted-foreground">All {summary.total} checks pass</span>}
+        {summary.state === "ready" && <span className="text-xs text-muted-foreground">{allChecksPassText(summary.total)}</span>}
         <div className="ml-auto flex items-center gap-1.5">
           <Button type="button" size="sm" variant="ghost" disabled={setup.disabled}
             onClick={setup.refresh}>Check again</Button>
           {onHide && <Button type="button" size="sm" variant="ghost" onClick={onHide}>Hide</Button>}
         </div>
       </div>
+
       <SetupIntro />
       {setup.readFailed && <SectionNote>Could not read the setup steps.</SectionNote>}
       {!setup.rows && !setup.readFailed && <SectionNote>Checking local tools and Flow config…</SectionNote>}
@@ -151,8 +152,9 @@ export function FlowSetupPanel({ setup, summary, visible, listenUrl, busy, onHid
       </p>}
       {setup.rows && <SetupRows rows={setup.rows} disabled={setup.disabled} onOpen={setup.setDialogStep} />}
     </section>}
+
     {setup.dialogStep && setup.prefill && <SetupDialog step={setup.dialogStep} prefill={setup.prefill} listenUrl={listenUrl}
-      busy={busy} submit={setup.submit} onClose={() => setup.setDialogStep(null)}
+      busy={setup.busy} submit={setup.submit} onClose={() => setup.setDialogStep(null)}
       onCheck={() => {
         setup.setDialogStep(null);
         setup.refresh();
