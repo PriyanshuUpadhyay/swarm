@@ -312,6 +312,25 @@ async fn flow_projects_live_lead_queue_status_onto_events_and_pending_list() {
     assert_eq!(pending[0]["event_key"], "ev-pending");
     assert_eq!(pending[1]["event_key"], "ev-starting");
 
+    // Unresolved delivered handoff appears in sent_events until resolved by a thread or decision event.
+    let sent = snap["sent_events"].as_array().unwrap();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["event_key"], "ev-delivered");
+    assert_eq!(sent[0]["item_key"], "github_pr:10");
+    assert_eq!(sent[0]["delivered_unix_secs"], 105);
+
+    // Resolving github_pr:10 via a Lead skip removes it from unresolved sent_events.
+    let conn = Connection::open(dir.join("state.sqlite")).unwrap();
+    conn.execute(
+        "INSERT INTO events VALUES ('lead_skip:github_pr:10', NULL, 'github_pr', 110, 'lead_skipped: duplicate')",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+
+    let resolved_snap = super::read(State(fixture.app.clone())).await.unwrap().0;
+    assert_eq!(resolved_snap["sent_events"].as_array().unwrap().len(), 0);
+
     // Legacy DBs without lead_queue still read cleanly with an empty pending list.
     let conn = Connection::open(dir.join("state.sqlite")).unwrap();
     conn.execute("DROP TABLE lead_queue", []).unwrap();
@@ -320,7 +339,8 @@ async fn flow_projects_live_lead_queue_status_onto_events_and_pending_list() {
     let legacy = super::read(State(fixture.app.clone())).await.unwrap().0;
     assert_eq!(legacy["pending_total"], 0);
     assert_eq!(legacy["pending_events"].as_array().unwrap().len(), 0);
-    assert_eq!(legacy["events"].as_array().unwrap().len(), 4);
+    assert_eq!(legacy["sent_events"].as_array().unwrap().len(), 0);
+    assert_eq!(legacy["events"].as_array().unwrap().len(), 5);
 }
 
 #[test]
@@ -476,6 +496,7 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
     for disposition in [
         "lead_spawned",
         "lead_followup",
+        "lead_notified_dm",
         "ignored_paused",
         "seeded",
         "intake_failed",

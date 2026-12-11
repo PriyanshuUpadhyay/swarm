@@ -402,9 +402,29 @@ class BridgeSwarmTests(unittest.TestCase):
         self.assertEqual(len(self.composio.sent_slack), 3)
         self.assertIn("Updated backoff cap.", self.composio.sent_slack[2]["text"])
 
-        dm_res = flow_ctl.notify_dm(self.config, self.composio, "[Flow] Quick draft reply")
+        # Repeated follow-ups to the same item_key and session keep distinct event rows.
+        fu_res_2 = flow_ctl.followup_chat(
+            self.store, self.swarm, session_id="sess-1", source="slack_mention",
+            item_key="slack_mention:C1:1:2", message_text="Also add a jitter test.",
+        )
+        self.assertEqual(fu_res_2["item_key"], "slack_mention:C1:1:1")
+        followup_rows = self.store._conn.execute(
+            "SELECT event_key FROM events WHERE item_key = ? AND disposition = 'lead_followup'",
+            ("slack_mention:C1:1:1",),
+        ).fetchall()
+        self.assertEqual(len(followup_rows), 2)
+
+        dm_res = flow_ctl.notify_dm(
+            self.config, self.composio, "[Flow] Quick draft reply",
+            store=self.store, source="slack_mention", item_key="slack_mention:C9:99",
+        )
         self.assertEqual(dm_res["action"], "notified_dm")
         self.assertEqual(len(self.composio.sent_slack), 4)
+        dm_events = self.store._conn.execute(
+            "SELECT event_key, disposition FROM events WHERE disposition = 'lead_notified_dm'"
+        ).fetchall()
+        self.assertEqual(len(dm_events), 1)
+        self.assertTrue(dm_events[0]["event_key"].startswith("lead_notify_dm:slack_mention:C9:99:"))
 
 
 if __name__ == "__main__":

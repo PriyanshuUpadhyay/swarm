@@ -8,6 +8,7 @@ import json
 import os
 import pathlib
 import sys
+import time
 from typing import Any
 
 from flow_clients import ComposioClient, SwarmClient, chair_of, project_cwd_of, reply_hash
@@ -222,7 +223,7 @@ def followup_chat(
         )
 
     store.record_event(
-        f"lead_followup:{item_key}:{session_id[:8]}",
+        f"lead_followup:{item_key}:{session_id[:8]}:{time.time_ns()}",
         source,
         "lead_followup",
         item_key=tracked_key,
@@ -235,12 +236,28 @@ def skip_trigger(store: Store, *, source: str, item_key: str, reason: str) -> di
     return {"ok": True, "action": "skipped", "item_key": item_key, "reason": reason}
 
 
-def notify_dm(cfg: dict[str, Any], composio: ComposioClient, message_text: str) -> dict[str, Any]:
+def notify_dm(
+    cfg: dict[str, Any],
+    composio: ComposioClient,
+    message_text: str,
+    *,
+    store: Store | None = None,
+    source: str = "slack_mention",
+    item_key: str = "",
+) -> dict[str, Any]:
     slack_cfg = cfg.get("slack") or {}
     draft_dm = str(slack_cfg.get("draft_dm_channel_id") or "")
     if not draft_dm:
         raise RuntimeError("slack.draft_dm_channel_id is not configured")
     ts = composio.send_slack_message(draft_dm, message_text)
+    if store is not None:
+        key_part = item_key.strip() or str(ts or int(time.time()))
+        # Non-thread decisions leave events.item_key NULL to satisfy the threads FK.
+        store.record_event(
+            f"lead_notify_dm:{key_part}:{time.time_ns()}",
+            source or "slack_mention",
+            "lead_notified_dm",
+        )
     return {"ok": True, "action": "notified_dm", "channel": draft_dm, "ts": ts}
 
 
@@ -286,6 +303,8 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_dm = sub.add_parser(CMD_NOTIFY)
     p_dm.add_argument("--message-file", required=True)
+    p_dm.add_argument("--source", default="slack_mention")
+    p_dm.add_argument("--item-key", default="")
     return parser
 
 
@@ -323,7 +342,7 @@ def _dispatch(
         return skip_trigger(store, source=args.source, item_key=args.item_key, reason=args.reason)
 
     msg_text = pathlib.Path(args.message_file).read_text(encoding="utf-8")
-    return notify_dm(cfg, composio, msg_text)
+    return notify_dm(cfg, composio, msg_text, store=store, source=args.source, item_key=args.item_key)
 
 
 def main(argv: list[str] | None = None) -> int:

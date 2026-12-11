@@ -58,6 +58,16 @@ export type FlowPendingEvent = {
   created_unix_secs: number;
 };
 
+export type FlowSentEvent = {
+  event_key: string;
+  item_key: string;
+  source: string;
+  title: string;
+  status: string;
+  created_unix_secs: number;
+  delivered_unix_secs: number | null;
+};
+
 export type FlowSnapshot = {
   version: 2;
   now_unix_secs: number;
@@ -70,6 +80,7 @@ export type FlowSnapshot = {
   bridge: FlowBridgeState;
   items: FlowItem[];
   pending_events: FlowPendingEvent[];
+  sent_events?: FlowSentEvent[];
   events: FlowEvent[];
 };
 
@@ -210,6 +221,7 @@ export function eventStatusMeta(disposition: string): StatusMeta & { detail: str
     case "lead_failed": return { status: "error", label: "Delivery failed", detail: null };
     case "lead_spawned": return { status: "done", label: "Chat spawned", detail: null };
     case "lead_followup": return { status: "done", label: "Follow-up sent", detail: null };
+    case "lead_notified_dm": return { status: "done", label: "Notify DM", detail: null };
     case "ignored_paused": return { status: "ended", label: "Ignored (paused)", detail: null };
     case "seeded": return { status: "ended", label: "Seeded", detail: null };
     case "intake_failed": return { status: "error", label: "Intake failed", detail: null };

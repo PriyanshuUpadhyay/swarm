@@ -50,6 +50,7 @@ fn snapshot_json(
         "bridge": bridge,
         "items": db.items,
         "pending_events": db.pending_events,
+        "sent_events": db.sent_events,
         "events": db.events,
     })
 }
@@ -93,6 +94,7 @@ struct FlowDbState {
     items: Vec<Value>,
     pending_events: Vec<Value>,
     pending_total: i64,
+    sent_events: Vec<Value>,
     events: Vec<Value>,
     lead_session_id: Option<String>,
     waiting_total: i64,
@@ -120,6 +122,11 @@ fn read_sqlite(db_path: &Path) -> Result<FlowDbState, String> {
     } else {
         (Vec::new(), 0)
     };
+    let sent_events = if has_queue {
+        read_sent_events(&tx).map_err(|e| format!("Could not read Flow sent events: {e}"))?
+    } else {
+        Vec::new()
+    };
 
     let events =
         read_events(&tx, has_queue).map_err(|e| format!("Could not read Flow events: {e}"))?;
@@ -136,6 +143,7 @@ fn read_sqlite(db_path: &Path) -> Result<FlowDbState, String> {
         items,
         pending_events,
         pending_total,
+        sent_events,
         events,
         lead_session_id,
         waiting_total,
@@ -206,12 +214,52 @@ fn read_pending_events(conn: &Connection) -> rusqlite::Result<(Vec<Value>, i64)>
     Ok((rows.collect::<rusqlite::Result<Vec<_>>>()?, total))
 }
 
+fn read_sent_events(conn: &Connection) -> rusqlite::Result<Vec<Value>> {
+    // Delivered lead_queue rows that have not yet produced a newer thread or Lead decision event.
+    let mut stmt = conn.prepare(
+        "SELECT q.event_key, q.item_key, q.source, q.title, q.status, \
+                q.created_unix_secs, q.delivered_unix_secs \
+         FROM lead_queue q \
+         WHERE q.status = 'delivered' \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM threads t \
+             WHERE t.item_key = q.item_key \
+               AND t.status != 'seeded' \
+               AND t.created_unix_secs >= COALESCE(q.delivered_unix_secs, q.created_unix_secs) \
+           ) \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM events e \
+             WHERE (e.item_key = q.item_key \
+                    OR e.event_key = 'lead_skip:' || q.item_key \
+                    OR e.event_key LIKE 'lead_notify_dm:' || q.item_key || ':%') \
+               AND e.disposition != 'queued_for_lead' \
+               AND e.received_unix_secs >= COALESCE(q.delivered_unix_secs, q.created_unix_secs) \
+           ) \
+         ORDER BY COALESCE(q.delivered_unix_secs, q.created_unix_secs) DESC, q.id DESC \
+         LIMIT 50",
+    )?;
+
+    let rows = stmt.query_map([], |row| {
+        Ok(json!({
+            "event_key": row.get::<_, String>(0)?,
+            "item_key": row.get::<_, String>(1)?,
+            "source": row.get::<_, String>(2)?,
+            "title": row.get::<_, String>(3)?,
+            "status": row.get::<_, String>(4)?,
+            "created_unix_secs": row.get::<_, i64>(5)?,
+            "delivered_unix_secs": row.get::<_, Option<i64>>(6)?,
+        }))
+    })?;
+
+    rows.collect()
+}
+
 const EVENTS_LEGACY_SQL: &str = "\
     SELECT event_key, item_key, source, received_unix_secs, disposition, NULL \
-    FROM events ORDER BY received_unix_secs DESC, rowid DESC LIMIT 20";
+    FROM events ORDER BY received_unix_secs DESC, rowid DESC LIMIT 100";
 
 fn read_events(conn: &Connection, has_queue: bool) -> rusqlite::Result<Vec<Value>> {
-    // Live pending/starting rows belong in pending_events, so exclude them before LIMIT 20 and
+    // Live pending/starting rows belong in pending_events, so exclude them before LIMIT 100 and
     // project terminal lead_queue statuses onto stale intake dispositions in events.
     let with_queue_sql;
     let sql = if has_queue {
@@ -226,7 +274,7 @@ fn read_events(conn: &Connection, has_queue: bool) -> rusqlite::Result<Vec<Value
              FROM events e \
              LEFT JOIN lead_queue q ON q.event_key = e.event_key \
              WHERE q.status IS NULL OR q.status NOT IN ({LIVE_QUEUE_STATUSES}) \
-             ORDER BY e.received_unix_secs DESC, e.rowid DESC LIMIT 20"
+             ORDER BY e.received_unix_secs DESC, e.rowid DESC LIMIT 100"
         );
         with_queue_sql.as_str()
     } else {
