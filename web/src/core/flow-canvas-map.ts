@@ -2,9 +2,15 @@
 
 import { plural } from "./count";
 import { sourceLabel } from "./flow";
-import type { DecisionMachineRow, FlowMachineModel, StageState } from "./flow-machine";
+import {
+  stageHeading,
+  type DecisionMachineRow,
+  type FlowMachineModel,
+  type StageState,
+} from "./flow-machine";
 import {
   applyPos,
+  resolveInitialCanvasTarget,
   type CanvasGraph,
   type CanvasNode,
   type CanvasTone,
@@ -45,9 +51,9 @@ function mapClusterAppearance(
 
 function mapClusterTitle(row: DecisionMachineRow): string {
   switch (row.kind) {
-    case "lead_skip": return `3. ${row.badge} · ${row.title}`;
-    case "notify_dm": return `5. ${row.badge} · ${row.title}`;
-    case "chat": return `4. ${row.title}`;
+    case "lead_skip": return stageHeading(3, `${row.badge} · ${row.title}`);
+    case "notify_dm": return stageHeading(5, `${row.badge} · ${row.title}`);
+    case "chat": return stageHeading(4, row.title);
   }
 }
 
@@ -59,16 +65,12 @@ type MapBuildCtx = {
   wires: CanvasWire[];
 };
 
-type MapEventSpec = {
+type MapEventSpec = Pick<
+  CanvasNode,
+  "y" | "title" | "subtitle" | "detail" | "stageState" | "tone" | "selected" | "eventKey" | "handoffUnixSecs"
+> & {
   rowId: string;
   itemKey: string;
-  y: number;
-  title: string;
-  subtitle: string;
-  detail: string;
-  stageState: StageState;
-  tone: CanvasTone;
-  selected: boolean;
   wireX2: number;
   wireY2: number;
   wireKind: CanvasWire["kind"];
@@ -78,7 +80,7 @@ type MapEventSpec = {
 };
 
 function pushMapEvent(ctx: MapBuildCtx, spec: MapEventSpec): void {
-  const ev = applyPos({
+  const baseNode: CanvasNode = {
     id: `map-ev:${spec.rowId}`,
     kind: "map_event",
     x: MAP_LEFT_X,
@@ -93,9 +95,13 @@ function pushMapEvent(ctx: MapBuildCtx, spec: MapEventSpec): void {
     selected: spec.selected,
     rowId: spec.rowId,
     itemKey: spec.itemKey,
-  }, ctx.overrides);
+    eventKey: spec.eventKey,
+    handoffUnixSecs: spec.handoffUnixSecs,
+  };
 
+  const ev = applyPos(baseNode, ctx.overrides);
   ctx.nodes.push(ev);
+
   ctx.wires.push({
     id: `mw-in-${spec.rowId}`,
     x1: ev.x + ev.w,
@@ -114,9 +120,12 @@ function appendMapPending(model: FlowMachineModel, ctx: MapBuildCtx): number {
 
   for (const p of model.pendingRows) {
     const isQueued = p.kind === "pending";
+
     pushMapEvent(ctx, {
       rowId: p.id,
       itemKey: p.itemKey,
+      eventKey: p.eventKey,
+      handoffUnixSecs: p.timestampUnixSecs,
       y: leftY,
       title: sourceLabel(p.source),
       subtitle: p.badge,
@@ -131,6 +140,7 @@ function appendMapPending(model: FlowMachineModel, ctx: MapBuildCtx): number {
       dashed: isQueued,
       label: isQueued ? "queued" : "sent",
     });
+
     leftY += MAP_EVENT_STEP_Y;
   }
 
@@ -139,6 +149,7 @@ function appendMapPending(model: FlowMachineModel, ctx: MapBuildCtx): number {
 
 function appendMapDecision(row: DecisionMachineRow, idx: number, leftY: number, ctx: MapBuildCtx): void {
   const sel = row.id === ctx.selected;
+  const hasLinked = row.linkedEvents.length > 0;
   const inPortY = ctx.hub.y + Math.min(ctx.hub.h - MAP_HUB_PORT_PAD, MAP_HUB_IN_BASE_Y + idx * MAP_HUB_PORT_STEP_Y);
   const outPortY = ctx.hub.y + Math.min(ctx.hub.h - MAP_HUB_PORT_PAD, MAP_HUB_OUT_BASE_Y + idx * MAP_HUB_PORT_STEP_Y);
 
@@ -147,19 +158,20 @@ function appendMapDecision(row: DecisionMachineRow, idx: number, leftY: number, 
     itemKey: row.itemKey,
     y: leftY,
     title: sourceLabel(row.source),
-    subtitle: row.linkedEvents.length === 0 ? "no linked ev" : `${row.eventCount} ev`,
+    subtitle: hasLinked ? `${row.eventCount} ev` : "no linked ev",
     detail: row.title,
-    stageState: row.linkedEvents.length === 0 ? "ended" : "done",
+    stageState: hasLinked ? "done" : "ended",
     tone: sel ? "focus" : "dim",
     selected: sel,
     wireX2: ctx.hub.x,
     wireY2: inPortY,
     wireKind: "h",
     wireTone: sel ? "done" : "muted",
-    dashed: row.linkedEvents.length === 0,
+    dashed: !hasLinked,
   });
 
   const look = mapClusterAppearance(row, sel);
+
   const cluster = applyPos({
     id: `map-cl:${row.id}`,
     kind: "map_cluster",
@@ -179,6 +191,7 @@ function appendMapDecision(row: DecisionMachineRow, idx: number, leftY: number, 
   }, ctx.overrides);
 
   ctx.nodes.push(cluster);
+
   ctx.wires.push({
     id: `mw-out-${row.id}`,
     x1: ctx.hub.x + ctx.hub.w,
@@ -205,7 +218,7 @@ export function buildMapCanvasGraph(
     y: MAP_HUB_Y,
     w: MAP_HUB_W,
     h: MAP_HUB_H,
-    title: "2. Flow Lead Hub",
+    title: stageHeading(2, "Flow Lead Hub"),
     stageState: model.counts.active > 0 || model.sentCount > 0 ? "working" : "done",
     tone: "focus",
     sessionId: leadSessionId,
@@ -218,10 +231,13 @@ export function buildMapCanvasGraph(
     },
   }, overrides);
 
-  const selected = selectedRowId ?? model.decisionRows.at(0)?.id ?? model.pendingRows.at(0)?.id ?? null;
+  const defaultTarget = resolveInitialCanvasTarget(model);
+  const defaultRowId = defaultTarget.kind === "item" ? defaultTarget.rowId : null;
+  const selected = selectedRowId ?? defaultRowId;
   const ctx: MapBuildCtx = { selected, hub, overrides, nodes: [hub], wires: [] };
 
   let leftY = appendMapPending(model, ctx);
+
   model.decisionRows.forEach((row, idx) => {
     appendMapDecision(row, idx, leftY, ctx);
     leftY += MAP_EVENT_STEP_Y;

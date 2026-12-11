@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { FlowEvent, FlowSnapshot } from "./flow";
-import { FLOW_TEST_NOW, makeFlowItem, makeFlowSnapshot, makeSwarmSnapshot } from "./flow-fixtures";
+import { FLOW_TEST_NOW, makeFlowEvent, makeFlowItem, makeFlowSnapshot, makeSwarmSnapshot } from "./flow-fixtures";
 import {
   buildFlowMachine,
   filterDecisionRows,
@@ -13,14 +13,14 @@ const NOW = FLOW_TEST_NOW;
 
 function sampleEvents(): FlowEvent[] {
   return [
-    { event_key: "lead_followup:github_pr:2527:sess-252@2", item_key: "github_pr:2527", trigger_key: "github_pr:2527", source: "github_pr", received_unix_secs: NOW - 100, disposition: "lead_followup", title: null },
-    { event_key: "lead_spawn:github_pr:2527:start-1", item_key: "github_pr:2527", trigger_key: "github_pr:2527", source: "github_pr", received_unix_secs: NOW - 400, disposition: "lead_spawned", title: null },
-    { event_key: "lead_notify_dm:slack_mention:C4:81@1700000300", item_key: "slack_mention:C4:81", trigger_key: "slack_mention:C4:81", source: "slack_mention", received_unix_secs: NOW - 200, disposition: "lead_notified_dm", title: "Slack #ops: deploy ready?" },
-    { event_key: "lead_skip:slack_mention:C9:12@1700000260", item_key: "slack_mention:C9:12", trigger_key: "slack_mention:C9:12", source: "slack_mention", received_unix_secs: NOW - 240, disposition: "lead_skipped: FYI chatter", title: null },
-    { event_key: "ev-intake-c9", item_key: "slack_mention:C9:12", trigger_key: "slack_mention:C9:12", source: "slack_mention", received_unix_secs: NOW - 245, disposition: "sent_to_lead", title: "Slack #general: thanks!" },
-    { event_key: "linear:iss-421", item_key: null, source: "linear", received_unix_secs: NOW - 40, disposition: "intake_failed", title: "[THI-421] Linear intake failed" },
-    { event_key: "linear:iss-422", item_key: null, source: "linear", received_unix_secs: NOW - 45, disposition: "lead_failed", title: "[THI-422] Lead start failed" },
-    { event_key: "gh-seed-2510", item_key: "github_pr:2510", source: "github_pr", received_unix_secs: NOW - 450, disposition: "seeded", title: "PR #2510 seeded" },
+    makeFlowEvent({ event_key: "lead_followup:github_pr:2527:sess-252@2", item_key: "github_pr:2527", source: "github_pr", received_unix_secs: NOW - 100, disposition: "lead_followup" }),
+    makeFlowEvent({ event_key: "lead_spawn:github_pr:2527:start-1", item_key: "github_pr:2527", source: "github_pr", received_unix_secs: NOW - 400, disposition: "lead_spawned" }),
+    makeFlowEvent({ event_key: "lead_notify_dm:slack_mention:C4:81@1700000300", item_key: "slack_mention:C4:81", source: "slack_mention", received_unix_secs: NOW - 200, disposition: "lead_notified_dm", title: "Slack #ops: deploy ready?" }),
+    makeFlowEvent({ event_key: "lead_skip:slack_mention:C9:12@1700000260", item_key: "slack_mention:C9:12", source: "slack_mention", received_unix_secs: NOW - 240, disposition: "lead_skipped: FYI chatter" }),
+    makeFlowEvent({ event_key: "ev-intake-c9", item_key: "slack_mention:C9:12", source: "slack_mention", received_unix_secs: NOW - 245, disposition: "sent_to_lead", title: "Slack #general: thanks!" }),
+    makeFlowEvent({ event_key: "linear:iss-421", item_key: null, source: "linear", received_unix_secs: NOW - 40, disposition: "intake_failed", title: "[THI-421] Linear intake failed" }),
+    makeFlowEvent({ event_key: "linear:iss-422", item_key: null, source: "linear", received_unix_secs: NOW - 45, disposition: "lead_failed", title: "[THI-422] Lead start failed" }),
+    makeFlowEvent({ event_key: "gh-seed-2510", item_key: "github_pr:2510", source: "github_pr", received_unix_secs: NOW - 450, disposition: "seeded", title: "PR #2510 seeded" }),
   ];
 }
 
@@ -54,8 +54,8 @@ function rowByKey(rows: readonly DecisionMachineRow[], key: string): DecisionMac
 
 describe("Flow state-machine model", () => {
   it("reads server-parsed item_key and trigger_key without client-side event_key parsing", () => {
-    expect(itemKeyOfEvent({ event_key: "lead_skip:x@1", item_key: "slack_mention:C9:12", source: "slack_mention", received_unix_secs: 1, disposition: "lead_skipped: FYI", title: null })).toBe("slack_mention:C9:12");
-    expect(triggerKeyOfEvent({ event_key: "lead_followup:B:s@1", item_key: "A", trigger_key: "B", source: "slack_mention", received_unix_secs: 1, disposition: "lead_followup", title: null })).toBe("B");
+    expect(itemKeyOfEvent(makeFlowEvent({ event_key: "lead_skip:x@1", item_key: "slack_mention:C9:12", source: "slack_mention", received_unix_secs: 1, disposition: "lead_skipped: FYI" }))).toBe("slack_mention:C9:12");
+    expect(triggerKeyOfEvent(makeFlowEvent({ event_key: "lead_followup:B:s@1", item_key: "A", trigger_key: "B", source: "slack_mention", received_unix_secs: 1, disposition: "lead_followup" }))).toBe("B");
   });
 
   it("derives pending/sent rows, pre-Lead exits, 5-step tracks, worker ordering, and bridge hold rules", () => {
@@ -99,21 +99,23 @@ describe("Flow state-machine model", () => {
     expect(filterDecisionRows(model.decisionRows, "active", false)).toHaveLength(2);
   });
 
-  it("retains earlier skips, labels fresh spawns after old follow-ups as Running, links cross-item follow-ups, and omits holds on replied threads", () => {
+  it("retains earlier skips, labels fresh spawns after old follow-ups as Running, isolates cross-item history, and handles missing decision events", () => {
     const snap = makeFlowSnapshot({
       items: [
         makeFlowItem({ item_key: "github_pr:77", source: "github_pr", status: "open", swarm_session_id: "s-77", created_unix_secs: NOW - 100 }),
         makeFlowItem({ item_key: "slack_mention:C1:1:1", source: "slack_mention", status: "replied", swarm_session_id: "s-replied", created_unix_secs: NOW - 150, replied_unix_secs: NOW - 80 }),
+        makeFlowItem({ item_key: "github_pr:99", source: "github_pr", status: "done", swarm_session_id: "s-old", created_unix_secs: NOW - 900 }),
       ],
       events: [
         // Fresh spawn after an older follow-up must label the active chat Running, not Follow-up.
-        { event_key: "lead_spawn:github_pr:77:s2", item_key: "github_pr:77", trigger_key: "github_pr:77", source: "github_pr", received_unix_secs: NOW - 100, disposition: "lead_spawned", title: null },
-        { event_key: "lead_followup:github_pr:77:s1@1", item_key: "github_pr:77", trigger_key: "github_pr:77", source: "github_pr", received_unix_secs: NOW - 200, disposition: "lead_followup", title: null },
+        makeFlowEvent({ event_key: "lead_spawn:github_pr:77:s2", item_key: "github_pr:77", source: "github_pr", received_unix_secs: NOW - 100, disposition: "lead_spawned" }),
+        makeFlowEvent({ event_key: "lead_followup:github_pr:77:s1@1", item_key: "github_pr:77", source: "github_pr", received_unix_secs: NOW - 200, disposition: "lead_followup" }),
         // Earlier skip before the chat must stay visible as its own decision row.
-        { event_key: "lead_skip:github_pr:77@999", item_key: "github_pr:77", trigger_key: "github_pr:77", source: "github_pr", received_unix_secs: NOW - 300, disposition: "lead_skipped: old head", title: "PR #77 head1" },
-        // Cross-item follow-up from :2 into :1 brings :2's intake record onto :1.
-        { event_key: "lead_followup:slack_mention:C1:1:2:s-rep@1", item_key: "slack_mention:C1:1:1", trigger_key: "slack_mention:C1:1:2", source: "slack_mention", received_unix_secs: NOW - 120, disposition: "lead_followup", title: null },
-        { event_key: "ev-in-2", item_key: "slack_mention:C1:1:2", trigger_key: "slack_mention:C1:1:2", source: "slack_mention", received_unix_secs: NOW - 125, disposition: "sent_to_lead", title: "Follow-up msg" },
+        makeFlowEvent({ event_key: "lead_skip:github_pr:77@999", item_key: "github_pr:77", source: "github_pr", received_unix_secs: NOW - 300, disposition: "lead_skipped: old head", title: "PR #77 head1" }),
+        // Cross-item follow-up from :2 into :1 brings only :2's matching intake record, not later spawns on :2.
+        makeFlowEvent({ event_key: "lead_followup:slack_mention:C1:1:2:s-rep@1", item_key: "slack_mention:C1:1:1", trigger_key: "slack_mention:C1:1:2", source: "slack_mention", received_unix_secs: NOW - 120, disposition: "lead_followup" }),
+        makeFlowEvent({ event_key: "ev-in-2", item_key: "slack_mention:C1:1:2", source: "slack_mention", received_unix_secs: NOW - 125, disposition: "sent_to_lead", title: "Follow-up msg" }),
+        makeFlowEvent({ event_key: "lead_spawn:slack_mention:C1:1:2:later", item_key: "slack_mention:C1:1:2", source: "slack_mention", received_unix_secs: NOW - 60, disposition: "lead_spawned" }),
       ],
     });
 
@@ -125,11 +127,16 @@ describe("Flow state-machine model", () => {
     const pr77 = rowByKey(model.decisionRows, "github_pr:77");
     const skip = model.decisionRows.find((r) => r.kind === "lead_skip");
     const replied = rowByKey(model.decisionRows, "slack_mention:C1:1:1");
+    const oldChat = rowByKey(model.decisionRows, "github_pr:99");
 
     expect(pr77.badge).toBe("Running");
     expect(skip?.itemKey).toBe("github_pr:77");
     expect(replied.linkedEvents.some((e) => e.event_key === "ev-in-2")).toBe(true);
+    expect(replied.linkedEvents.some((e) => e.event_key === "lead_spawn:slack_mention:C1:1:2:later")).toBe(false);
     expect(replied.linkedTriggerKeys).toContain("slack_mention:C1:1:2");
     expect(replied.holdingWorkers).toHaveLength(0);
+    // A chat whose decision aged out of the 100-event window reports that honestly instead of claiming Spawned.
+    expect(oldChat.stages[1].detail).toBe("Decision outside event window");
+    expect(oldChat.stages[2].headline).toBe("Tracked Swarm chat");
   });
 });

@@ -41,20 +41,12 @@ import {
   PreLeadExitRowItem,
   StageTrackHeader,
 } from "./flow-state-machine";
+import { PRESSED_PILL } from "./run-picker";
 import { useFlow } from "./use-flow";
 
 const COMPLETED_EVENTS_ID = "flow-completed-events";
 const INITIAL_VISIBLE_ROWS = 12;
-
-function pillClass(active: boolean): string {
-  return cn(
-    "h-6 rounded-md border px-2 text-xs font-medium transition-colors",
-    focusRing,
-    active
-      ? "border-menu-border bg-selected text-foreground"
-      : "border-border text-muted-foreground hover:bg-hover hover:text-foreground",
-  );
-}
+const FILTER_PILL = cn(PRESSED_PILL, "h-6 py-0 font-medium text-muted-foreground", focusRing);
 
 function FlowStatusGrid({
   snapshot,
@@ -198,11 +190,11 @@ function FilterBar({
     <div className="ml-auto flex flex-wrap items-center gap-1" role="group" aria-label="Filter triggered chats and decisions">
       {pills.map((p) => (
         <button key={p.id} type="button" onClick={() => onFilter(p.id)}
-          aria-pressed={filter === p.id} className={pillClass(filter === p.id)}>
+          aria-pressed={filter === p.id} className={FILTER_PILL}>
           {p.label}
         </button>
       ))}
-      <button type="button" onClick={onToggleHideSkipped} aria-pressed={hideSkipped} className={pillClass(hideSkipped)}>
+      <button type="button" onClick={onToggleHideSkipped} aria-pressed={hideSkipped} className={FILTER_PILL}>
         Hide skipped
       </button>
     </div>
@@ -274,13 +266,14 @@ function FlowDecisionsSection({
               <CutLine count={`${hiddenCount} more`} show={onShowAll} testid="flow-show-all" />
             </div>
           )}
-          {model.itemsTotal > snapshot.items.length && (
-            <SectionNote>Showing newest {snapshot.items.length} of {model.itemsTotal} triggered chats.</SectionNote>
-          )}
-          {model.eventsTotal > model.eventsLoaded && (
-            <SectionNote>Showing newest {model.eventsLoaded} of {model.eventsTotal} Flow events.</SectionNote>
-          )}
         </>
+      )}
+
+      {model.itemsTotal > snapshot.items.length && (
+        <SectionNote>Showing {snapshot.items.length} of {model.itemsTotal} triggered chats (waiting chats first, then newest).</SectionNote>
+      )}
+      {model.eventsTotal > model.eventsLoaded && (
+        <SectionNote>Showing newest {model.eventsLoaded} of {model.eventsTotal} Flow events.</SectionNote>
       )}
     </section>
   );

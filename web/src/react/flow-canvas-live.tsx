@@ -2,15 +2,18 @@ import { useEffect, useState, useSyncExternalStore, type SyntheticEvent } from "
 import type { Row } from "../core/api";
 import type { App } from "../core/app";
 import { paneId, type Input } from "../core/app-types";
-import { agentInput, sendKeyOf, sends } from "../core/composer";
+import { agentInput, sendKeyOf, sends, type AgentInput } from "../core/composer";
 import type { CanvasNode } from "../core/flow-canvas";
 import {
   agentSignature,
+  isAgentWorking,
   readOnlyMessage,
   rowTextPreview,
   sessionTargetMeta,
+  WORKING_REFETCH_MS,
 } from "../core/flow-canvas-session";
 import { cn } from "../lib/utils";
+import { ChatBanner } from "./chat-input";
 import { focusRing } from "./flow-rows";
 import { PromptCard } from "./prompt-card";
 
@@ -29,8 +32,20 @@ function useLiveRows(
   const [retryTick, setRetryTick] = useState(0);
   const sig = useSyncExternalStore(
     app.subscribe,
-    () => agentSignature(app.state.snapshot, app.state.lastStreamUpdate, sessionId, agent),
+    () => agentSignature(app.state.snapshot, sessionId, agent),
   );
+  const working = useSyncExternalStore(
+    app.subscribe,
+    () => isAgentWorking(app.state.snapshot, sessionId, agent),
+  );
+
+  useEffect(() => {
+    if (!sessionId || !working || offline) return;
+
+    // Poll only actively working agents so idle sessions do not refetch on unrelated stream traffic.
+    const timer = window.setInterval(() => setRetryTick((n) => n + 1), WORKING_REFETCH_MS);
+    return () => window.clearInterval(timer);
+  }, [sessionId, working, offline]);
 
   useEffect(() => {
     if (!sessionId || offline) return;
@@ -120,6 +135,7 @@ function LiveComposer({
         <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
           {offline ? "Draft preserved · offline" : blocked ? "Draft kept · resolve wait first" : disabledReason ?? targetLabel}
         </span>
+
         <button
           type="submit"
           disabled={!canSend}
@@ -154,16 +170,20 @@ function SessionTailList({
   return (
     <div onWheel={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}
       className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto overscroll-contain pr-0.5">
+      {failed && (
+        <div role="alert" className="flex items-center gap-2 rounded-md border border-failed/40 bg-failed/10 px-2.5 py-2 text-xs text-failed">
+          <span className="min-w-0 flex-1">
+            {rows.length > 0 ? "Could not refresh transcript. Showing last rows." : "Could not load session transcript."}
+          </span>
+          <button type="button" disabled={offline} onClick={onRetry}
+            className={cn("shrink-0 rounded border border-failed/50 px-1.5 py-0.5 font-medium hover:bg-failed/15 disabled:opacity-50", focusRing)}>
+            Retry
+          </button>
+        </div>
+      )}
+
       {rows.length === 0 ? (
-        failed ? (
-          <div role="alert" className="flex items-center gap-2 rounded-md border border-failed/40 bg-failed/10 px-2.5 py-2 text-xs text-failed">
-            <span className="min-w-0 flex-1">Could not load session transcript.</span>
-            <button type="button" disabled={offline} onClick={onRetry}
-              className={cn("shrink-0 rounded border border-failed/50 px-1.5 py-0.5 font-medium hover:bg-failed/15 disabled:opacity-50", focusRing)}>
-              Retry
-            </button>
-          </div>
-        ) : (
+        !failed && (
           <p className="rounded-md border border-border bg-background px-2.5 py-2 font-mono text-xs text-muted-foreground">
             {fallback}
           </p>
@@ -186,16 +206,35 @@ function SessionTailList({
   );
 }
 
-function InputErrorBanner({ banner, offline }: { banner: Input["banner"]; offline: boolean }) {
-  if (!banner) return null;
+function LivePromptBlock({
+  app,
+  chatId,
+  agent,
+  inputState,
+  offline,
+  isFocused,
+}: {
+  app: App;
+  chatId: string;
+  agent: AgentInput;
+  inputState: Input;
+  offline: boolean;
+  isFocused: boolean;
+}) {
+  if (!agent.prompt) return null;
+
   return (
-    <div role="alert" onPointerDown={(e) => e.stopPropagation()}
-      className="flex items-center gap-2 rounded-md border border-failed/40 bg-failed/10 px-2 py-1 text-xs text-failed">
-      <span className="min-w-0 flex-1 truncate">{banner.text}</span>
-      <button type="button" disabled={offline} onClick={() => !offline && banner.retry()}
-        className={cn("shrink-0 rounded border border-failed/50 px-1.5 py-0.5 font-medium hover:bg-failed/15 disabled:opacity-50", focusRing)}>
-        Retry
-      </button>
+    <div onPointerDown={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}
+      onWheel={(e) => e.stopPropagation()}
+      className={cn("max-h-[220px] overflow-y-auto overscroll-contain rounded-lg", isFocused && "ring-2 ring-waiting")}>
+      {offline && (
+        <p role="status" className="mb-1 font-mono text-xs text-muted-foreground">
+          Offline · prompt actions paused until reconnected.
+        </p>
+      )}
+      <fieldset disabled={offline} className={cn("min-w-0", offline && "opacity-75")}>
+        <PromptCard app={app} sessionId={chatId} who={agent.who} prompt={agent.prompt} state={inputState} />
+      </fieldset>
     </div>
   );
 }
@@ -255,15 +294,13 @@ export function LiveSessionBody({
       <SessionTailList rows={tail.rows} failed={tail.failed} offline={offline}
         fallback={node.detail ?? "Waiting for session transcript…"} onRetry={tail.retry} />
 
-      {agent.prompt && (
-        <div onPointerDown={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}
-          onWheel={(e) => e.stopPropagation()}
-          className={cn("max-h-[220px] overflow-y-auto overscroll-contain rounded-lg", isFocused && "ring-2 ring-waiting")}>
-          <PromptCard app={app} sessionId={chatId} who={agent.who} prompt={agent.prompt} state={inputState} />
+      <LivePromptBlock app={app} chatId={chatId} agent={agent} inputState={inputState} offline={offline} isFocused={isFocused} />
+
+      {inputState.banner && (
+        <div onPointerDown={(e) => e.stopPropagation()}>
+          <ChatBanner app={app} sessionId={chatId} banner={inputState.banner} offline={offline} />
         </div>
       )}
-
-      <InputErrorBanner banner={inputState.banner} offline={offline} />
 
       {readOnlyReason ? (
         <p role="status" className="rounded-md border border-dashed border-border bg-background px-2 py-1.5 font-mono text-xs text-muted-foreground">

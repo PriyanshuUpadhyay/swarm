@@ -44,7 +44,8 @@ def _select_batch(
     header = (
         "Incoming Flow trigger batch. "
         f"Inspect active and recent chats with `python3 '{ctl}' --config '{cfg}' list-chats` "
-        "and decide whether to skip, follow up, notify-dm, or spawn."
+        "and decide whether to skip, follow up, notify-dm, or spawn. "
+        "When calling `notify-dm`, pass `--source <source> --item-key <item_key> --message-file <path>`."
     )
     selected: list[dict[str, Any]] = []
     parts = [header]

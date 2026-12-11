@@ -1,7 +1,8 @@
 // Shared test fixtures for Swarm-native Flow core unit tests.
 
 import type { Agent, Snapshot } from "./api";
-import type { FlowItem, FlowSnapshot } from "./flow";
+import { chair, session } from "./chat-fixtures";
+import type { FlowEvent, FlowItem, FlowSnapshot } from "./flow";
 
 export const FLOW_TEST_NOW = 1_700_000_500;
 
@@ -17,6 +18,18 @@ export function makeFlowItem(
     draft_pr_url: null,
     created_unix_secs: FLOW_TEST_NOW - 100,
     replied_unix_secs: null,
+    ...overrides,
+  };
+}
+
+export function makeFlowEvent(
+  overrides: Partial<FlowEvent> & Pick<FlowEvent, "event_key" | "source" | "received_unix_secs" | "disposition">,
+): FlowEvent {
+  const itemKey = overrides.item_key ?? null;
+  return {
+    item_key: itemKey,
+    trigger_key: overrides.trigger_key ?? itemKey,
+    title: null,
     ...overrides,
   };
 }
@@ -49,24 +62,14 @@ export function makeSwarmSnapshot(
   chairState: Agent["state"] = "working",
 ): Snapshot {
   const cwd = "/tmp/work/demo/wt/feat-artifact-pics";
+
   return {
     version: 1,
     sessions: [
-      {
-        id: sessionId,
-        cwd,
-        created_at: FLOW_TEST_NOW - 400,
-        chair_provider: "claude",
-        adapter: "pty",
-        project: "demo",
-        workspace: cwd,
-      },
+      session({ id: sessionId, cwd, workspace: cwd, created_at: FLOW_TEST_NOW - 400, adapter: "pty", project: "demo" }),
     ],
     agents: {
-      [sessionId]: [
-        { id: "orchestrator", role: "chat", state: chairState, alive: true, pane: "pty:0" },
-        ...workers,
-      ],
+      [sessionId]: [chair({ role: "chat", state: chairState, pane: "pty:0" }), ...workers],
     },
   };
 }

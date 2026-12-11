@@ -18,7 +18,7 @@ import {
   type FlowSnapshot,
   type SetupRow,
 } from "./flow";
-import { makeFlowItem, makeFlowSnapshot } from "./flow-fixtures";
+import { makeFlowEvent, makeFlowItem, makeFlowSnapshot } from "./flow-fixtures";
 
 function sampleSnapshot(): FlowSnapshot {
   return makeFlowSnapshot({
@@ -61,22 +61,22 @@ function sampleSnapshot(): FlowSnapshot {
       },
     ],
     events: [
-      {
+      makeFlowEvent({
         event_key: "ev-sent",
         item_key: "github_pr:42",
         source: "github_pr",
         received_unix_secs: 1_700_000_050,
         disposition: "sent_to_lead",
         title: "PR #42: add search",
-      },
-      {
+      }),
+      makeFlowEvent({
         event_key: "ev-failed",
         item_key: "github_pr:43",
         source: "github_pr",
         received_unix_secs: 1_700_000_060,
         disposition: "lead_failed",
         title: "PR #43: flaky test",
-      },
+      }),
     ],
   });
 }

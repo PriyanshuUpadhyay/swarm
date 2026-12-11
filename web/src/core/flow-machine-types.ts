@@ -1,38 +1,21 @@
 // Shared types and selectors for the Flow 5-stage state machine (1B/2A/3A/4A and 5A/6A).
 
 import type { Agent, Snapshot } from "./api";
-import type { FlowEvent } from "./flow";
+import { SKIP_PREFIX, type FlowEvent } from "./flow";
 import type { Status } from "./nav";
 import { isChair, paneStatus, type PaneStatus } from "./panes";
 
 export const FLOW_STAGES = ["Event", "Lead", "Decision", "Chat", "Deliver"] as const;
 export type StageName = (typeof FLOW_STAGES)[number];
+export type StageStep = 1 | 2 | 3 | 4 | 5;
 export type StageState = "done" | "working" | "waiting" | "failed" | "ended" | "bypass" | "todo";
 export type StageTrack = [StageState, StageState, StageState, StageState, StageState];
 
-export type LeadOutcomeSpec = {
-  branch: string;
-  wireLabel: string;
-  title: string;
-  detail: string;
-  command: string;
-};
-
-export const LEAD_OUTCOMES: readonly LeadOutcomeSpec[] = [
-  { branch: "spawn", wireLabel: "spawn", title: "3. Candidate: Spawn chat", detail: "Opens new worktree + Chair chat", command: "flow_ctl spawn" },
-  { branch: "followup", wireLabel: "follow", title: "3. Candidate: Follow up", detail: "Reopens existing session if related", command: "flow_ctl followup" },
-  { branch: "notify-dm", wireLabel: "DM", title: "3. Candidate: Notify DM", detail: "Direct reply, no worktree chat", command: "flow_ctl notify-dm" },
-  { branch: "skip", wireLabel: "skip", title: "3. Candidate: Skip", detail: "Terminal · logs short reason", command: "flow_ctl skip" },
-];
-
-export const LEAD_BRANCHES = LEAD_OUTCOMES.map((o) => o.branch);
-
-export function trackFromStages(stages: readonly StageNodeInfo[]): StageTrack {
-  return [stages[0].state, stages[1].state, stages[2].state, stages[3].state, stages[4].state];
-}
+export const LEAD_BRANCHES = ["spawn", "followup", "notify-dm", "skip"] as const;
+export type LeadBranch = (typeof LEAD_BRANCHES)[number];
 
 export type StageNodeInfo = {
-  step: 1 | 2 | 3 | 4 | 5;
+  step: StageStep;
   name: StageName;
   state: StageState;
   headline: string;
@@ -40,6 +23,31 @@ export type StageNodeInfo = {
   connectorLabel?: string;
   branches?: readonly string[];
 };
+
+export function stageNode(
+  step: StageStep,
+  state: StageState,
+  headline: string,
+  detail: string,
+  extra?: Pick<StageNodeInfo, "connectorLabel" | "branches">,
+): StageNodeInfo {
+  return { step, name: FLOW_STAGES[step - 1], state, headline, detail, ...extra };
+}
+
+export function stageHeading(step: StageStep, label: string = FLOW_STAGES[step - 1]): string {
+  return `${step}. ${label}`;
+}
+
+export function trackFromStages(stages: readonly StageNodeInfo[]): StageTrack {
+  return [stages[0].state, stages[1].state, stages[2].state, stages[3].state, stages[4].state];
+}
+
+export function isLeadDecisionDisposition(disposition: string): boolean {
+  return disposition === "lead_spawned"
+    || disposition === "lead_followup"
+    || disposition === "lead_notified_dm"
+    || disposition.startsWith(SKIP_PREFIX);
+}
 
 export type FlowWorkerSummary = {
   id: string;
@@ -90,6 +98,7 @@ export type DecisionMachineRow = {
   glyphStatus: Status | "idle";
   detail: string;
   timestampUnixSecs: number;
+  leadDecisionUnixSecs: number;
   track: StageTrack;
   stages: StageNodeInfo[];
   sessionId: string | null;
@@ -141,7 +150,7 @@ export function itemKeyOfEvent(event: FlowEvent): string | null {
 }
 
 export function triggerKeyOfEvent(event: FlowEvent): string | null {
-  return event.trigger_key?.trim() || event.item_key?.trim() || null;
+  return event.trigger_key;
 }
 
 // Mirrors flow_delivery.py: live child panes with null, working, or blocked state hold delivery.

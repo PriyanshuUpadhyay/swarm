@@ -1,37 +1,47 @@
 // Pure helpers for live Flow Canvas session nodes (tail refresh key, preview text, target copy).
 
-import type { Snapshot } from "./api";
+import type { Agent, Row, Snapshot } from "./api";
 import { firstLine } from "./app-types";
 import type { CanvasNode } from "./flow-canvas-types";
 
 export const WORKING_REFETCH_MS = 3000;
 const ROW_PREVIEW_CHARS = 180;
 
+function targetAgentEntry(
+  snapshot: Snapshot | null,
+  sessionId: string | null | undefined,
+  agent: string,
+): Agent | undefined {
+  if (!sessionId || !snapshot) return undefined;
+
+  const list = snapshot.agents[sessionId] ?? [];
+  return agent === "chair"
+    ? list.find((a) => a.id === "orchestrator") ?? list[0]
+    : list.find((a) => a.id === agent);
+}
+
+export function isAgentWorking(
+  snapshot: Snapshot | null,
+  sessionId: string | null | undefined,
+  agent: string,
+): boolean {
+  const entry = targetAgentEntry(snapshot, sessionId, agent);
+  return entry?.state === "working" && entry.alive === true;
+}
+
 export function agentSignature(
   snapshot: Snapshot | null,
-  lastStreamUpdate: number | null,
   sessionId: string | null | undefined,
   agent: string,
 ): string {
-  if (!sessionId || !snapshot) return "";
-
-  const list = snapshot.agents[sessionId] ?? [];
-  const entry = agent === "chair"
-    ? list.find((a) => a.id === "orchestrator") ?? list[0]
-    : list.find((a) => a.id === agent);
+  const entry = targetAgentEntry(snapshot, sessionId, agent);
   if (!entry) return "";
 
-  const workingTick = entry.state === "working" ? Math.floor((lastStreamUpdate ?? 0) / WORKING_REFETCH_MS) : 0;
   const logName = typeof entry.log === "string" ? entry.log : "";
-  return `${entry.state ?? ""}:${String(entry.alive)}:${logName}:${entry.background ?? 0}:${workingTick}`;
+  return `${entry.state ?? ""}:${String(entry.alive)}:${logName}:${entry.background ?? 0}`;
 }
 
-export function rowTextPreview(row: {
-  kind: string;
-  text: string;
-  tool?: { header_title?: string } | null;
-  shell?: { command?: string } | null;
-}): string {
+export function rowTextPreview(row: Pick<Row, "kind" | "text" | "tool" | "shell">): string {
   if (row.text.trim()) return firstLine(row.text.trim(), ROW_PREVIEW_CHARS);
   if (row.tool?.header_title) return row.tool.header_title;
   if (row.shell?.command) return `$ ${row.shell.command}`;

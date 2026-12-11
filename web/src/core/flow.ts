@@ -41,7 +41,7 @@ export type FlowItem = {
 export type FlowEvent = {
   event_key: string;
   item_key: string | null;
-  trigger_key?: string | null;
+  trigger_key: string | null;
   source: string;
   received_unix_secs: number;
   disposition: string;
@@ -59,13 +59,8 @@ export type FlowPendingEvent = {
   created_unix_secs: number;
 };
 
-export type FlowSentEvent = {
-  event_key: string;
-  item_key: string;
-  source: string;
-  title: string;
+export type FlowSentEvent = Omit<FlowPendingEvent, "status"> & {
   status: string;
-  created_unix_secs: number;
   delivered_unix_secs: number | null;
 };
 
@@ -76,10 +71,10 @@ export type FlowSnapshot = {
   paused: boolean;
   lead_session_id: string | null;
   waiting_total: number;
-  items_total?: number;
+  items_total: number;
   pending_total: number;
   sent_total: number;
-  events_total?: number;
+  events_total: number;
   config: FlowConfigSummary | null;
   bridge: FlowBridgeState;
   items: FlowItem[];
@@ -205,11 +200,11 @@ export function sentCount(snapshot: FlowSnapshot): number {
 }
 
 export function itemsTotal(snapshot: FlowSnapshot): number {
-  return Math.max(snapshot.items_total ?? 0, snapshot.items.length);
+  return Math.max(snapshot.items_total, snapshot.items.length);
 }
 
 export function eventsTotal(snapshot: FlowSnapshot): number {
-  return Math.max(snapshot.events_total ?? 0, snapshot.events.length);
+  return Math.max(snapshot.events_total, snapshot.events.length);
 }
 
 export function queueChipText(pending: number, sent: number): string {

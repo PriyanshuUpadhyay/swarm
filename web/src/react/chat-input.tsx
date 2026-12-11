@@ -85,14 +85,14 @@ function EndedControls({ app, sessionId, chair }: { app: App; sessionId: string;
 
 type BannerView = (Banner & { tone?: "failed" }) | { text: string; tone: "neutral" };
 
-function ChatBanner({ app, sessionId, banner }: { app: App; sessionId: string; banner: BannerView }) {
+export function ChatBanner({ app, sessionId, banner, offline = false }: { app: App; sessionId: string; banner: BannerView; offline?: boolean }) {
   const failed = banner.tone !== "neutral";
   return (
     <div role={failed ? "alert" : "status"} data-testid="chat-banner" className={`flex min-w-0 items-start gap-2 rounded-lg border p-1.5 ${failed ? "border-failed" : "border-menu-border"}`}>
       {failed && <TriangleAlertIcon className="mt-1 size-3.5 shrink-0 text-failed" aria-hidden />}
       <span className="min-w-0 flex-1 self-center font-mono text-sm leading-[18px] break-words whitespace-pre-wrap">{banner.text}</span>
       {failed && <>
-        <Button variant="outline" size="sm" onClick={banner.retry}>Retry</Button>
+        <Button variant="outline" size="sm" disabled={offline} onClick={banner.retry}>Retry</Button>
         <Button variant="ghost" size="sm" onClick={() => app.composing.dismissBanner(sessionId)}>Dismiss</Button>
       </>}
     </div>

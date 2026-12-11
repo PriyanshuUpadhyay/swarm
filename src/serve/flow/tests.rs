@@ -319,14 +319,19 @@ async fn flow_projects_live_lead_queue_status_onto_events_and_pending_list() {
     assert_eq!(sent[0]["delivered_unix_secs"], 105);
 
     // Resolving via Lead skip, repeat skip, cross-item follow-up (without clearing tracked A),
-    // fast new-Lead skip before delivered_unix_secs, old all-digit session prefix, and DM keys.
+    // fast new-Lead skip before delivered_unix_secs, old all-digit session prefix, thread-only
+    // resolution, two queued heads on one PR, and per-handoff fallback titles.
     let conn = Connection::open(dir.join("state.sqlite")).unwrap();
+
     conn.execute_batch(
         "INSERT INTO events VALUES ('lead_skip:github_pr:10@1100', NULL, 'github_pr', 110, 'lead_skipped: duplicate');
          INSERT INTO lead_queue VALUES (NULL, 'ev-del-repeat', 'github_pr', 'github_pr:10', 'PR #10 head2', '{}', 'delivered', 120, 135);
          INSERT INTO events VALUES ('lead_skip:github_pr:10@1300', NULL, 'github_pr', 120, 'lead_skipped: fast-same-sec');
+         INSERT INTO lead_queue VALUES (NULL, 'ev-pr10-head3', 'github_pr', 'github_pr:10', 'PR #10 head3', '{}', 'delivered', 120, 136);
          INSERT INTO threads VALUES ('slack_mention:C1:1:1', 'slack_mention', 'open', 150, NULL, NULL, NULL, NULL, NULL, NULL, 'sess1234', NULL, 'chat', 'Tracked A', 0, NULL);
          INSERT INTO threads VALUES ('github_pr:10', 'github_pr', 'open', 90, NULL, NULL, NULL, NULL, NULL, NULL, '01912345', NULL, 'chat', 'PR #10', 0, NULL);
+         INSERT INTO lead_queue VALUES (NULL, 'ev-thread-only', 'github_pr', 'github_pr:30', 'PR #30 thread only', '{}', 'delivered', 130, 131);
+         INSERT INTO threads VALUES ('github_pr:30', 'github_pr', 'open', 132, NULL, NULL, NULL, NULL, NULL, NULL, 'sess-30', NULL, 'chat', 'PR #30', 0, NULL);
          INSERT INTO lead_queue VALUES (NULL, 'ev-tracked-a', 'slack_mention', 'slack_mention:C1:1:1', 'Tracked A new msg', '{}', 'delivered', 138, 139);
          INSERT INTO lead_queue VALUES (NULL, 'ev-del-fu', 'slack_mention', 'slack_mention:C1:1:2', 'Follow-up msg', '{}', 'delivered', 140, 145);
          INSERT INTO events VALUES ('lead_followup:slack_mention:C1:1:2:sess1234@1500', 'slack_mention:C1:1:1', 'slack_mention', 150, 'lead_followup');
@@ -337,10 +342,11 @@ async fn flow_projects_live_lead_queue_status_onto_events_and_pending_list() {
          INSERT INTO events VALUES ('lead_notify_dm:slack_mention:C2:1:2@1700', NULL, 'slack_mention', 170, 'lead_notified_dm');",
     )
     .unwrap();
+
     drop(conn);
 
     let resolved_snap = super::read(State(fixture.app.clone())).await.unwrap().0;
-    assert_eq!(resolved_snap["sent_total"], 2);
+    assert_eq!(resolved_snap["sent_total"], 3);
     let remaining_keys: Vec<&str> = resolved_snap["sent_events"]
         .as_array()
         .unwrap()
@@ -349,11 +355,17 @@ async fn flow_projects_live_lead_queue_status_onto_events_and_pending_list() {
         .collect();
     assert_eq!(
         remaining_keys,
-        vec!["slack_mention:C2:1", "slack_mention:C1:1:1"]
+        vec!["slack_mention:C2:1", "slack_mention:C1:1:1", "github_pr:10"]
     );
 
-    // Rust emits parsed item_key, trigger_key, and fallback lead_queue title for standalone decisions.
+    // Rust emits parsed item_key, trigger_key, and per-handoff fallback title (head1 skip keeps head1 title).
     let res_events = resolved_snap["events"].as_array().unwrap();
+    let skip_first = res_events
+        .iter()
+        .find(|e| e["event_key"] == "lead_skip:github_pr:10@1100")
+        .unwrap();
+    assert_eq!(skip_first["title"], "PR #10: fix cache");
+
     let dm_ev = res_events
         .iter()
         .find(|e| e["event_key"] == "lead_notify_dm:slack_mention:C2:1:2@1700")

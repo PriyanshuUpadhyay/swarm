@@ -260,6 +260,7 @@ class BridgeSwarmTests(unittest.TestCase):
         self.assertEqual(len(self.swarm.sent_messages), 1)
         self.assertEqual(self.swarm.sent_messages[0]["session"], "sess-1")
         self.assertIn("check PR #2443", self.swarm.sent_messages[0]["text"])
+        self.assertIn("--item-key", self.swarm.sent_messages[0]["text"])
 
     def test_lead_resume_when_ended_and_github_linear_relays(self) -> None:
         self.store.set_meta("lead_session_id", "lead-1")

@@ -12,34 +12,43 @@ import {
   type FlowItemStatus,
 } from "./flow";
 import {
+  stageNode,
   trackFromStages,
   triggerKeyOfEvent,
   workersForSession,
   type DecisionMachineRow,
   type FlowWorkerSummary,
   type StageNodeInfo,
-  type StageTrack,
 } from "./flow-machine-types";
-import type { Status } from "./nav";
 
 const SEEDED_SESSION_SENTINEL = "seeded";
 
-type ChatStatusView = {
-  track: StageTrack;
-  badge: string;
-  badgeTone: DecisionMachineRow["badgeTone"];
-  glyphStatus: Status | "idle";
-  detail: string;
+const FINISHED_STATUSES = ["replied", "done", "skipped"] as const satisfies readonly FlowItemStatus[];
+const FAILED_STATUSES = ["delivery_failed", "start_failed", "ended_empty", "missing"] as const satisfies readonly FlowItemStatus[];
+
+type FinishedChatStatus = (typeof FINISHED_STATUSES)[number];
+type FailedChatStatus = (typeof FAILED_STATUSES)[number];
+
+function isFinishedStatus(status: string): status is FinishedChatStatus {
+  return FINISHED_STATUSES.some((s) => s === status);
+}
+
+function isFailedStatus(status: string): status is FailedChatStatus {
+  return FAILED_STATUSES.some((s) => s === status);
+}
+
+type ChatStatusView = Pick<
+  DecisionMachineRow,
+  "track" | "badge" | "badgeTone" | "glyphStatus" | "detail" | "isActive" | "isWaiting" | "isFailed" | "isSkipped"
+> & {
   chatHeadline: string;
   chatDetail: string;
   deliverHeadline: string;
   deliverDetail: string;
   deliverConn: string;
-  isActive: boolean;
-  isWaiting: boolean;
-  isFailed: boolean;
-  isSkipped: boolean;
 };
+
+type ChatStatusBase = Omit<ChatStatusView, "track" | "badge" | "glyphStatus" | "detail">;
 
 function describeOpenChat(
   wt: string | null,
@@ -69,8 +78,8 @@ function describeOpenChat(
   };
 }
 
-function describeFailedChat(item: FlowItem, wt: string | null): ChatStatusView {
-  if (item.status === "delivery_failed") {
+function describeFailedChat(status: FailedChatStatus, wt: string | null): ChatStatusView {
+  if (status === "delivery_failed") {
     return {
       track: ["done", "done", "done", "done", "failed"],
       badge: "Delivery failed",
@@ -89,10 +98,10 @@ function describeFailedChat(item: FlowItem, wt: string | null): ChatStatusView {
     };
   }
 
-  const badge = item.status === "start_failed" ? "Start failed" : item.status === "ended_empty" ? "Ended empty" : "Missing";
-  const detail = item.status === "start_failed"
+  const badge = status === "start_failed" ? "Start failed" : status === "ended_empty" ? "Ended empty" : "Missing";
+  const detail = status === "start_failed"
     ? "Failed at Chat · session did not start"
-    : item.status === "ended_empty"
+    : status === "ended_empty"
       ? "Failed at Chat · chair ended with no new reply"
       : "Failed at Chat · chair session not found";
 
@@ -114,13 +123,11 @@ function describeFailedChat(item: FlowItem, wt: string | null): ChatStatusView {
   };
 }
 
-type FinishedChatStatus = Extract<FlowItemStatus, "replied" | "done" | "skipped">;
-
 function describeFinishedChat(
   status: FinishedChatStatus,
   draftPrUrl: string | null,
   wt: string | null,
-  base: Omit<ChatStatusView, "track" | "badge" | "glyphStatus" | "detail">,
+  base: ChatStatusBase,
 ): ChatStatusView {
   const glyph = itemGlyph(status);
 
@@ -171,14 +178,6 @@ function describeFinishedChat(
   }
 }
 
-const FINISHED_STATUS = new Map<string, FinishedChatStatus>([
-  ["replied", "replied"],
-  ["done", "done"],
-  ["skipped", "skipped"],
-]);
-
-const FAILED_STATUSES = new Set<string>(["delivery_failed", "start_failed", "ended_empty", "missing"]);
-
 function describeChatStatus(
   item: FlowItem,
   wt: string | null,
@@ -187,7 +186,7 @@ function describeChatStatus(
   holdingWorkers: FlowWorkerSummary[],
 ): ChatStatusView {
   const glyph = itemGlyph(item.status);
-  const base: Omit<ChatStatusView, "track" | "badge" | "glyphStatus" | "detail"> = {
+  const base: ChatStatusBase = {
     badgeTone: "neutral",
     chatHeadline: wt ?? "Worktree chat",
     chatDetail: item.swarm_role ? `role: ${item.swarm_role}` : "Swarm session",
@@ -200,9 +199,8 @@ function describeChatStatus(
     isSkipped: false,
   };
 
-  const finished = FINISHED_STATUS.get(item.status);
-  if (finished) return describeFinishedChat(finished, item.draft_pr_url, wt, base);
-  if (FAILED_STATUSES.has(item.status)) return describeFailedChat(item, wt);
+  if (isFinishedStatus(item.status)) return describeFinishedChat(item.status, item.draft_pr_url, wt, base);
+  if (isFailedStatus(item.status)) return describeFailedChat(item.status, wt);
   if (item.status === "open") return describeOpenChat(wt, hasFollowup, workers, holdingWorkers);
 
   if (item.status === "starting") {
@@ -244,6 +242,21 @@ function describeChatStatus(
   };
 }
 
+function chatDecisionMeta(latestDecision: FlowEvent | undefined): {
+  leadDetail: string;
+  leadConn: string;
+  decisionLabel: string;
+  decisionConn: string;
+} {
+  if (latestDecision?.disposition === "lead_followup") {
+    return { leadDetail: "Matched open session", leadConn: "follow", decisionLabel: "Follow up existing chat", decisionConn: "reopen" };
+  }
+  if (latestDecision?.disposition === "lead_spawned") {
+    return { leadDetail: "Triaged trigger", leadConn: "spawn", decisionLabel: "Spawn worktree chat", decisionConn: "open" };
+  }
+  return { leadDetail: "Decision outside event window", leadConn: "chat", decisionLabel: "Tracked Swarm chat", decisionConn: "open" };
+}
+
 export function buildChatDecisionRow(
   item: FlowItem,
   linked: FlowEvent[],
@@ -260,18 +273,18 @@ export function buildChatDecisionRow(
   const hasFollowup = latestDecision?.disposition === "lead_followup";
   const eventCount = Math.max(1, chatDecisions.length);
   const view = describeChatStatus(item, wt, hasFollowup, workers, holdingWorkers);
+  const meta = chatDecisionMeta(latestDecision);
 
   const linkedTriggerKeys = Array.from(
     new Set(linked.map((e) => triggerKeyOfEvent(e)).filter((k): k is string => Boolean(k))),
   );
 
-  const decisionLabel = hasFollowup ? "Follow up existing chat" : "Spawn worktree chat";
   const stages: StageNodeInfo[] = [
-    { step: 1, name: "Event", state: view.track[0], headline: sourceLabel(item.source), detail: eventCount > 1 ? `${eventCount} linked events` : item.item_key, connectorLabel: eventCount > 1 ? `${eventCount} ev` : "sent" },
-    { step: 2, name: "Lead", state: view.track[1], headline: "Flow Lead", detail: hasFollowup ? "Matched open session" : "Triaged trigger", connectorLabel: hasFollowup ? "follow" : "spawn" },
-    { step: 3, name: "Decision", state: view.track[2], headline: decisionLabel, detail: wt ?? item.item_key, connectorLabel: hasFollowup ? "reopen" : "open" },
-    { step: 4, name: "Chat", state: view.track[3], headline: view.chatHeadline, detail: view.chatDetail, connectorLabel: view.deliverConn },
-    { step: 5, name: "Deliver", state: view.track[4], headline: view.deliverHeadline, detail: view.deliverDetail },
+    stageNode(1, view.track[0], sourceLabel(item.source), eventCount > 1 ? `${eventCount} linked events` : item.item_key, { connectorLabel: eventCount > 1 ? `${eventCount} ev` : "sent" }),
+    stageNode(2, view.track[1], "Flow Lead", meta.leadDetail, { connectorLabel: meta.leadConn }),
+    stageNode(3, view.track[2], meta.decisionLabel, wt ?? item.item_key, { connectorLabel: meta.decisionConn }),
+    stageNode(4, view.track[3], view.chatHeadline, view.chatDetail, { connectorLabel: view.deliverConn }),
+    stageNode(5, view.track[4], view.deliverHeadline, view.deliverDetail),
   ];
 
   const sessionId = item.swarm_session_id && item.swarm_session_id !== SEEDED_SESSION_SENTINEL
@@ -289,6 +302,7 @@ export function buildChatDecisionRow(
     glyphStatus: view.glyphStatus,
     detail: view.detail,
     timestampUnixSecs: item.replied_unix_secs ?? item.created_unix_secs,
+    leadDecisionUnixSecs: latestDecision?.received_unix_secs ?? item.created_unix_secs,
     track: view.track,
     stages,
     sessionId,
@@ -322,6 +336,7 @@ function makeStandaloneDecision(
     source: ev.source,
     title: ev.title ?? linkedTitle ?? itemKey,
     timestampUnixSecs: ev.received_unix_secs,
+    leadDecisionUnixSecs: ev.received_unix_secs,
     sessionId: null,
     workspace: null,
     sourceUrl: null,
@@ -340,11 +355,11 @@ function makeStandaloneDecision(
 export function buildLeadDecisionRow(ev: FlowEvent, itemKey: string, linked: FlowEvent[]): DecisionMachineRow | null {
   if (ev.disposition === "lead_notified_dm") {
     const stages: StageNodeInfo[] = [
-      { step: 1, name: "Event", state: "done", headline: sourceLabel(ev.source), detail: itemKey, connectorLabel: "sent" },
-      { step: 2, name: "Lead", state: "done", headline: "Flow Lead", detail: "Answered directly", connectorLabel: "DM" },
-      { step: 3, name: "Decision", state: "done", headline: "Notify DM (no chat)", detail: "Direct self-DM reply", connectorLabel: "skip" },
-      { step: 4, name: "Chat", state: "bypass", headline: "Bypassed", detail: "No chat opened", connectorLabel: "DM" },
-      { step: 5, name: "Deliver", state: "done", headline: "Self-DM delivered", detail: "Logged in events" },
+      stageNode(1, "done", sourceLabel(ev.source), itemKey, { connectorLabel: "sent" }),
+      stageNode(2, "done", "Flow Lead", "Answered directly", { connectorLabel: "DM" }),
+      stageNode(3, "done", "Notify DM (no chat)", "Direct self-DM reply", { connectorLabel: "skip" }),
+      stageNode(4, "bypass", "Bypassed", "No chat opened", { connectorLabel: "DM" }),
+      stageNode(5, "done", "Self-DM delivered", "Logged in events"),
     ];
 
     return makeStandaloneDecision(ev, itemKey, linked, {
@@ -362,11 +377,11 @@ export function buildLeadDecisionRow(ev: FlowEvent, itemKey: string, linked: Flo
   if (ev.disposition.startsWith(SKIP_PREFIX)) {
     const reason = ev.disposition.slice(SKIP_PREFIX.length).trim() || "No action needed";
     const stages: StageNodeInfo[] = [
-      { step: 1, name: "Event", state: "done", headline: sourceLabel(ev.source), detail: itemKey, connectorLabel: "sent" },
-      { step: 2, name: "Lead", state: "done", headline: "Flow Lead", detail: "Triaged trigger", connectorLabel: "skip" },
-      { step: 3, name: "Decision", state: "ended", headline: "Skipped by Lead", detail: reason, connectorLabel: "skip" },
-      { step: 4, name: "Chat", state: "bypass", headline: "Bypassed", detail: "No chat opened", connectorLabel: "skip" },
-      { step: 5, name: "Deliver", state: "bypass", headline: "Bypassed", detail: "No self-DM sent" },
+      stageNode(1, "done", sourceLabel(ev.source), itemKey, { connectorLabel: "sent" }),
+      stageNode(2, "done", "Flow Lead", "Triaged trigger", { connectorLabel: "skip" }),
+      stageNode(3, "ended", "Skipped by Lead", reason, { connectorLabel: "skip" }),
+      stageNode(4, "bypass", "Bypassed", "No chat opened", { connectorLabel: "skip" }),
+      stageNode(5, "bypass", "Bypassed", "No self-DM sent"),
     ];
 
     return makeStandaloneDecision(ev, itemKey, linked, {

@@ -19,6 +19,7 @@ import {
   type CanvasTarget,
   type CanvasViewport,
   type CanvasWire,
+  type ItemTargetRef,
   type LayoutOverrides,
 } from "../core/flow-canvas";
 import type { FlowMachineModel } from "../core/flow-machine";
@@ -56,6 +57,7 @@ function CanvasWiresSvg({ wires }: { wires: readonly CanvasWire[] }) {
         return (
           <g key={w.id}>
             <path d={d} fill="none" stroke={stroke} strokeWidth={1.5} strokeDasharray={dash} />
+
             {w.kind === "v" && (
               <polygon points={`${w.x2},${w.y2} ${w.x2 - 4},${w.y2 - 8} ${w.x2 + 4},${w.y2 - 8}`} fill={stroke} />
             )}
@@ -65,6 +67,7 @@ function CanvasWiresSvg({ wires }: { wires: readonly CanvasWire[] }) {
             {w.kind === "gate" && (
               <line x1={w.x2} y1={w.y2 - 8} x2={w.x2} y2={w.y2 + 8} stroke={stroke} strokeWidth={2} />
             )}
+
             {w.label && (
               <>
                 <rect x={mx - pw / 2} y={my - 9} width={pw} height={18} rx={4}
@@ -139,11 +142,13 @@ function CanvasToolbar({
         className={cn("h-[26px] rounded-md px-2 text-xs font-medium", focusRing, tool === "pan" ? "bg-selected text-foreground" : "text-muted-foreground hover:text-foreground")}>
         Pan
       </button>
+
       <button type="button" aria-label="Zoom out" onClick={() => onZoomStep(-ZOOM_STEP)}
         className={cn("h-[26px] rounded-md px-2 text-xs text-muted-foreground hover:text-foreground", focusRing)}>−</button>
       <span className="px-1 font-mono text-xs text-muted-foreground tabular-nums">{Math.round(zoom * 100)}%</span>
       <button type="button" aria-label="Zoom in" onClick={() => onZoomStep(ZOOM_STEP)}
         className={cn("h-[26px] rounded-md px-2 text-xs text-muted-foreground hover:text-foreground", focusRing)}>+</button>
+
       <button type="button" onClick={onFit}
         className={cn("h-[26px] rounded-md px-2 text-xs font-medium text-muted-foreground hover:text-foreground", focusRing)}>
         Fit all
@@ -292,7 +297,7 @@ function useCanvasDrag(
 
 function MissingItemOverlay({ onMap, onList }: { onMap: () => void; onList: () => void }) {
   return (
-    <div className="absolute inset-0 z-10 flex items-center justify-center p-6" onPointerDown={(e) => e.stopPropagation()}>
+    <div role="status" aria-live="polite" className="absolute inset-0 z-10 flex items-center justify-center p-6" onPointerDown={(e) => e.stopPropagation()}>
       <div className="flex max-w-md flex-col gap-3 rounded-xl border border-border bg-surface p-5 text-sm shadow-2">
         <p className="font-semibold text-foreground">This Flow item is no longer active.</p>
         <p className="text-xs text-muted-foreground">It may have moved to pre-Lead exits or aged out of the recent list.</p>
@@ -305,19 +310,32 @@ function MissingItemOverlay({ onMap, onList }: { onMap: () => void; onList: () =
   );
 }
 
-function initialSelectedMapRow(target: CanvasTarget): { rowId: string; itemKey: string } | null {
-  return target.kind === "map" && target.selectedRowId && target.selectedItemKey
-    ? { rowId: target.selectedRowId, itemKey: target.selectedItemKey }
-    : null;
+function initialSelectedMapRow(target: CanvasTarget): ItemTargetRef | null {
+  return target.kind === "map" ? (target.selected ?? null) : null;
+}
+
+function mapNodeTargetRef(node: CanvasNode): ItemTargetRef | null {
+  if (!node.rowId || !node.itemKey) return null;
+  return { rowId: node.rowId, itemKey: node.itemKey, eventKey: node.eventKey, handoffUnixSecs: node.handoffUnixSecs };
 }
 
 function nextScopeTarget(
   target: CanvasTarget,
-  selectedMapRow: { rowId: string; itemKey: string } | null,
+  selectedMapRow: ItemTargetRef | null,
   model: FlowMachineModel,
 ): CanvasTarget {
-  if (target.kind !== "map") return { kind: "map", selectedRowId: target.rowId, selectedItemKey: target.itemKey };
-  if (selectedMapRow) return { kind: "item", rowId: selectedMapRow.rowId, itemKey: selectedMapRow.itemKey };
+  if (target.kind !== "map") {
+    return {
+      kind: "map",
+      selected: {
+        rowId: target.rowId,
+        itemKey: target.itemKey,
+        eventKey: target.eventKey,
+        handoffUnixSecs: target.handoffUnixSecs,
+      },
+    };
+  }
+  if (selectedMapRow) return { kind: "item", ...selectedMapRow };
   return resolveInitialCanvasTarget(model);
 }
 
@@ -407,7 +425,8 @@ export function FlowCanvas({
                   panMode={tool === "pan"} isFocused={focusedId === node.id}
                   onFocus={() => {
                     setFocusedId(node.id);
-                    if (target.kind === "map" && node.rowId && node.itemKey) setSelectedMapRow({ rowId: node.rowId, itemKey: node.itemKey });
+                    const ref = target.kind === "map" ? mapNodeTargetRef(node) : null;
+                    if (ref) setSelectedMapRow(ref);
                   }}
                   onStartDrag={(e) => drag.startNodeDrag(node, e)} onOpenChat={(id) => app.navigation.openChat(id)}
                   onSelectTarget={onTarget} onJumpToWaiting={jumpToWaiting} />

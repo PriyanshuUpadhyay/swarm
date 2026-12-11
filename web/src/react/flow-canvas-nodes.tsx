@@ -45,6 +45,7 @@ function WorkersGroupBody({
         <span className="rounded-full bg-selected px-1.5 py-0.5 text-failed">{workers.filter((w) => w.status === "error").length} failed</span>
         <span className="rounded-full bg-selected px-1.5 py-0.5 text-waiting">{workers.filter((w) => w.status === "blocked").length} waiting</span>
         <span className="rounded-full bg-selected px-1.5 py-0.5 text-muted-foreground">{workers.filter((w) => w.status === "working").length} working</span>
+
         {waitingWorker && onJumpToWaiting && (
           <button type="button" onClick={(e) => {
             e.stopPropagation();
@@ -240,10 +241,12 @@ function NodeHeader({
       <span className={cn("min-w-0 flex-1 truncate text-xs font-semibold", node.tone === "ghost" ? "text-muted-foreground" : "text-foreground")}>
         {node.title}
       </span>
+
       {node.badge && node.kind !== "decision" && (
         <span className="shrink-0 rounded-full border border-border px-1.5 py-0.5 text-xs text-muted-foreground">{node.badge}</span>
       )}
       {node.subtitle && <span className="shrink-0 font-mono text-xs text-muted-foreground">{node.subtitle}</span>}
+
       {showTab && sessionId && (
         <button type="button" onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => {

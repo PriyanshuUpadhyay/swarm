@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Agent } from "./api";
 import type { FlowSnapshot } from "./flow";
-import { FLOW_TEST_NOW, makeFlowItem, makeFlowSnapshot, makeSwarmSnapshot } from "./flow-fixtures";
+import { FLOW_TEST_NOW, makeFlowEvent, makeFlowItem, makeFlowSnapshot, makeSwarmSnapshot } from "./flow-fixtures";
 import { buildFlowMachine } from "./flow-machine";
 import {
   buildItemCanvasGraph,
@@ -15,6 +15,7 @@ import {
 } from "./flow-canvas";
 import {
   agentSignature,
+  isAgentWorking,
   readOnlyMessage,
   rowTextPreview,
   sessionTargetMeta,
@@ -56,8 +57,8 @@ function sampleFlow(): FlowSnapshot {
       }),
     ],
     events: [
-      { event_key: "lead_spawn:github_pr:2527:s1", item_key: "github_pr:2527", trigger_key: "github_pr:2527", source: "github_pr", received_unix_secs: NOW - 200, disposition: "lead_spawned", title: null },
-      { event_key: "lead_followup:github_pr:2527:s2@1", item_key: "github_pr:2527", trigger_key: "github_pr:2527", source: "github_pr", received_unix_secs: NOW - 80, disposition: "lead_followup", title: null },
+      makeFlowEvent({ event_key: "lead_spawn:github_pr:2527:s1", item_key: "github_pr:2527", source: "github_pr", received_unix_secs: NOW - 200, disposition: "lead_spawned" }),
+      makeFlowEvent({ event_key: "lead_followup:github_pr:2527:s2@1", item_key: "github_pr:2527", source: "github_pr", received_unix_secs: NOW - 80, disposition: "lead_followup" }),
     ],
   });
 }
@@ -82,16 +83,25 @@ describe("Flow Infinite Canvas layout & viewport", () => {
     expect(g2.nodes.map((n) => n.kind)).toEqual(["event", "lead", "decision", "chat", "worker", "worker", "deliver"]);
     expect(g2.wires.some((w) => w.label === "held")).toBe(true);
 
-    // Dragging Chat below Deliver keeps the delivery wire anchor clamped inside Chat's vertical bounds.
+    // Dragging Chat below or above Deliver keeps the delivery wire anchor clamped inside Chat's vertical bounds.
     const noWorkerModel = buildFlowMachine(flow, null);
-    const dragged = buildItemCanvasGraph(
+    const draggedLow = buildItemCanvasGraph(
       { kind: "item", rowId: "chat:github_pr:2527", itemKey: "github_pr:2527" },
       noWorkerModel,
       flow.lead_session_id,
       { "chat:chat:github_pr:2527": { x: 562, y: 400 } },
     );
-    const deliverWire = dragged.wires.find((w) => w.id === "w-chat-deliver");
-    expect(deliverWire?.y1).toBeGreaterThanOrEqual(424);
+    expect(draggedLow.wires.find((w) => w.id === "w-chat-deliver")?.y1).toBeGreaterThanOrEqual(424);
+
+    const draggedHigh = buildItemCanvasGraph(
+      { kind: "item", rowId: "chat:github_pr:2527", itemKey: "github_pr:2527" },
+      noWorkerModel,
+      flow.lead_session_id,
+      { "chat:chat:github_pr:2527": { x: 562, y: -600 } },
+    );
+    const highChat = draggedHigh.nodes.find((n) => n.kind === "chat");
+    expect(highChat).toBeDefined();
+    expect(draggedHigh.wires.find((w) => w.id === "w-chat-deliver")?.y1).toBeLessThanOrEqual((highChat?.y ?? 0) + (highChat?.h ?? 0) - 24);
 
     const manyModel = buildFlowMachine(flow, swarmWithWorkers(10));
     const g10 = buildItemCanvasGraph({ kind: "item", rowId: "chat:github_pr:2527", itemKey: "github_pr:2527" }, manyModel, flow.lead_session_id, {});
@@ -118,14 +128,15 @@ describe("Flow Infinite Canvas layout & viewport", () => {
     expect(tracked.nodes.filter((n) => n.kind === "candidate")).toHaveLength(4);
     expect(tracked.wires.some((w) => w.kind === "gate")).toBe(true);
 
-    // When a later handoff on PR 2527 is skipped while an older active chat exists, open the new skip (not the old chat).
+    // When an older chat replied at NOW-15 and a new handoff at NOW-20 was skipped at NOW-10, open the skip (not the older reply).
     const afterSkip = buildFlowMachine({
       ...flow,
       sent_events: [],
       sent_total: 0,
+      items: flow.items.map((it) => (it.item_key === "github_pr:2527" ? { ...it, status: "replied", replied_unix_secs: NOW - 15 } : it)),
       events: [
         ...flow.events,
-        { event_key: "lead_skip:github_pr:2527@999", item_key: "github_pr:2527", trigger_key: "github_pr:2527", source: "github_pr", received_unix_secs: NOW - 10, disposition: "lead_skipped: dup push", title: "PR #2527 head2" },
+        makeFlowEvent({ event_key: "lead_skip:github_pr:2527@999", item_key: "github_pr:2527", source: "github_pr", received_unix_secs: NOW - 10, disposition: "lead_skipped: dup push", title: "PR #2527 head2" }),
       ],
     }, null);
     const resolvedSkip = buildItemCanvasGraph(
@@ -136,11 +147,31 @@ describe("Flow Infinite Canvas layout & viewport", () => {
     );
     expect(resolvedSkip.nodes.find((n) => n.kind === "decision")?.badge).toBe("Skipped (Lead)");
 
+    // When a later handoff at NOW-20 becomes a follow-up into an existing open chat (created NOW-200), resolve to that open chat.
+    const afterFollowup = buildFlowMachine({
+      ...flow,
+      sent_events: [],
+      sent_total: 0,
+      events: [
+        ...flow.events,
+        makeFlowEvent({ event_key: "lead_followup:github_pr:2527:s2@2", item_key: "github_pr:2527", source: "github_pr", received_unix_secs: NOW - 12, disposition: "lead_followup" }),
+      ],
+    }, null);
+    const resolvedFollowup = buildItemCanvasGraph(
+      { kind: "item", rowId: "sent:ev-pr2527-3", itemKey: "github_pr:2527", eventKey: "ev-pr2527-3", handoffUnixSecs: NOW - 20 },
+      afterFollowup,
+      flow.lead_session_id,
+      {},
+    );
+    expect(resolvedFollowup.nodes.find((n) => n.kind === "chat")?.sessionId).toBe("sess-2527");
+
     // Opening the only pending item must not label the already-sent row as "Queued next".
     const gPend = buildItemCanvasGraph({ kind: "item", rowId: "pending:ev-q1", itemKey: "linear:THI-418" }, model, flow.lead_session_id, {});
     expect(gPend.nodes.some((n) => n.kind === "queued_next")).toBe(false);
   });
+});
 
+describe("Flow Infinite Canvas viewport, map & live session helpers", () => {
   it("fits small graphs at <=100%, fits tall maps without clipping, centers nodes, and projects minimap cues", () => {
     const flow = sampleFlow();
     const model = buildFlowMachine(flow, swarmWithWorkers(2));
@@ -154,12 +185,22 @@ describe("Flow Infinite Canvas layout & viewport", () => {
     const smallNode: CanvasNode = { id: "n1", kind: "decision", x: 0, y: 0, w: 200, h: 100, title: "Small", stageState: "done", tone: "done" };
     expect(fitViewport([smallNode], 1200, 800).zoom).toBe(1);
 
-    // Tall 30-row map scales below 0.4 so all nodes stay inside a 760px stage.
-    const tallItems = Array.from({ length: 30 }, (_, i) => makeFlowItem({ item_key: `github_pr:${i + 1}`, source: "github_pr", status: "open" }));
+    // Tall 100-row map scales down past 0.08 so all nodes still fit inside a 760px stage without clipping.
+    const tallItems = Array.from({ length: 100 }, (_, i) => makeFlowItem({ item_key: `github_pr:${i + 1}`, source: "github_pr", status: "open" }));
     const tallMap = buildMapCanvasGraph(buildFlowMachine(makeFlowSnapshot({ items: tallItems }), null), null, "lead-1");
     const tallFit = fitViewport(tallMap.nodes, 1100, 760);
-    expect(tallFit.zoom).toBeLessThan(0.4);
-    expect(tallFit.zoom).toBeGreaterThanOrEqual(0.08);
+    const maxY = Math.max(...tallMap.nodes.map((n) => n.y + n.h));
+    expect(tallFit.zoom).toBeLessThan(0.08);
+    expect(tallFit.y + maxY * tallFit.zoom).toBeLessThanOrEqual(760);
+
+    // Default map selection aligns with resolveInitialCanvasTarget when only a pending item and a finished chat exist.
+    const pendingPlusDone = buildFlowMachine(makeFlowSnapshot({
+      pending_total: 1,
+      pending_events: [{ event_key: "ev-p", item_key: "github_pr:50", source: "github_pr", title: "PR #50", status: "pending", created_unix_secs: NOW - 10 }],
+      items: [makeFlowItem({ item_key: "github_pr:10", source: "github_pr", status: "done", swarm_session_id: "s-10" })],
+    }), null);
+    const defaultMap = buildMapCanvasGraph(pendingPlusDone, null, "lead-1");
+    expect(defaultMap.nodes.find((n) => n.selected)?.itemKey).toBe("github_pr:50");
 
     expect(centerViewportOnNode({ x: 100, y: 50, w: 200, h: 100 }, 800, 600, { x: 0, y: 0, zoom: 1 })).toEqual({ x: 200, y: 200, zoom: 1 });
     expect(clampZoom(5)).toBe(1.6);
@@ -179,9 +220,11 @@ describe("Flow Infinite Canvas layout & viewport", () => {
     expect(resolveInitialCanvasTarget(empty)).toEqual({ kind: "map" });
 
     const swarm = swarmWithWorkers(2);
-    expect(agentSignature(swarm, 9000, "sess-2527", "chair")).toContain("working:true");
+    expect(agentSignature(swarm, "sess-2527", "chair")).toContain("working:true");
+    expect(isAgentWorking(swarm, "sess-2527", "chair")).toBe(true);
     expect(sessionTargetMeta({ kind: "lead" }, "lead-1", "chair").targetLabel).toContain("Shared Lead");
     expect(readOnlyMessage({ kind: "worker", workers: [{ id: "w1", role: "worker", status: "ended", alive: false, holdsDelivery: false }] }, false, null)).toBe("worker pane ended");
-    expect(rowTextPreview({ kind: "shell", text: "", shell: { command: "git status" } })).toBe("$ git status");
+    const emptyPreview = { id: "o1", text: "", full_lines: 0, full_bytes: 0, hidden_lines: 0 };
+    expect(rowTextPreview({ kind: "shell", text: "", shell: { command: "git status", output: emptyPreview } })).toBe("$ git status");
   });
 });

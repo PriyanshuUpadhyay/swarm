@@ -1,6 +1,6 @@
 //! SQLite read projection for `/api/flow`: threads, live/sent Lead queue, and recent events.
 
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, params_from_iter};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::Path;
@@ -8,9 +8,11 @@ use std::time::Duration;
 
 const LIVE_QUEUE_STATUSES: &str = "'pending', 'starting'";
 const NON_SEEDED_THREADS: &str = "status != 'seeded'";
+const EVENTS_VISIBLE_FILTER: &str = "LEFT JOIN lead_queue q ON q.event_key = e.event_key \
+     WHERE q.status IS NULL OR q.status NOT IN ('pending', 'starting')";
 const PAGE_LIMIT: usize = 50;
-const SENT_SCAN_LIMIT: usize = 200;
 const EVENTS_LIMIT: usize = 100;
+const THREAD_SYNC_WINDOW_SECS: i64 = 2;
 const LEAD_SKIP_PREFIX: &str = "lead_skip:";
 const LEAD_NOTIFY_PREFIX: &str = "lead_notify_dm:";
 const LEAD_FOLLOWUP_PREFIX: &str = "lead_followup:";
@@ -142,30 +144,36 @@ fn read_threads(conn: &Connection) -> rusqlite::Result<(Vec<Value>, i64)> {
     Ok((rows.collect::<rusqlite::Result<Vec<_>>>()?, total))
 }
 
-fn strip_numeric_suffix(s: &str, sep: char) -> Option<&str> {
-    let (head, tail) = s.rsplit_once(sep)?;
+fn strip_at_suffix(s: &str) -> Option<&str> {
+    let (head, tail) = s.rsplit_once('@')?;
     (!head.is_empty() && !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()))
         .then_some(head)
 }
 
 fn parse_decision_item_key(event_key: &str) -> Option<&str> {
     if let Some(rest) = event_key.strip_prefix(LEAD_SKIP_PREFIX) {
-        let key = strip_numeric_suffix(rest, '@').unwrap_or(rest);
+        let key = strip_at_suffix(rest).unwrap_or(rest);
         return (!key.is_empty()).then_some(key);
     }
 
     if let Some(rest) = event_key.strip_prefix(LEAD_NOTIFY_PREFIX) {
-        return strip_numeric_suffix(rest, '@').or_else(|| strip_numeric_suffix(rest, ':'));
+        return strip_at_suffix(rest);
     }
 
     if let Some(rest) = event_key.strip_prefix(LEAD_FOLLOWUP_PREFIX) {
-        // Only `@<ns>` marks the uniqueness suffix; legacy rows have `<key>:<sess8>` where `sess8` can be all digits.
-        let without_ns = strip_numeric_suffix(rest, '@').unwrap_or(rest);
-        let (key, _sess) = without_ns.rsplit_once(':')?;
+        // Both legacy `<key>:<sess8>` and current `<key>:<sess8>@<ns>` keep `<key>` before the last `:`.
+        let (key, _sess) = rest.rsplit_once(':')?;
         return (!key.is_empty()).then_some(key);
     }
 
     None
+}
+
+fn is_lead_decision(disposition: &str) -> bool {
+    matches!(
+        disposition,
+        "lead_spawned" | "lead_followup" | "lead_notified_dm" | "review_chat_starting"
+    ) || disposition.starts_with("lead_skipped:")
 }
 
 fn queue_row_json(
@@ -220,22 +228,23 @@ fn read_pending_events(conn: &Connection) -> rusqlite::Result<(Vec<Value>, i64)>
     Ok((rows.collect::<rusqlite::Result<Vec<_>>>()?, total))
 }
 
-fn bump_max(map: &mut HashMap<String, i64>, key: &str, ts: i64) {
-    map.entry(key.to_owned())
-        .and_modify(|cur| *cur = (*cur).max(ts))
-        .or_insert(ts);
+fn has_nearby_ts(list: Option<&Vec<i64>>, ts: i64) -> bool {
+    list.is_some_and(|vals| {
+        vals.iter()
+            .any(|&v| (v - ts).abs() <= THREAD_SYNC_WINDOW_SECS)
+    })
 }
 
-fn read_resolution_times(
+fn read_resolution_events(
     conn: &Connection,
     since_unix_secs: i64,
-) -> rusqlite::Result<HashMap<String, i64>> {
-    let mut resolved = HashMap::new();
-    let mut cross_followups: HashMap<String, i64> = HashMap::new();
+) -> rusqlite::Result<HashMap<String, Vec<i64>>> {
+    let mut resolved: HashMap<String, Vec<i64>> = HashMap::new();
+    let mut cross_followups: HashMap<String, Vec<i64>> = HashMap::new();
 
-    // Bounded by idx_events_received(received_unix_secs) to events at or after the oldest candidate.
+    // Bounded by idx_events_received(received_unix_secs) to events at or after the oldest delivered row.
     let mut ev_stmt = conn.prepare(
-        "SELECT event_key, item_key, received_unix_secs FROM events \
+        "SELECT event_key, item_key, received_unix_secs, disposition FROM events \
          WHERE received_unix_secs >= ?1 AND disposition != 'queued_for_lead'",
     )?;
 
@@ -244,24 +253,32 @@ fn read_resolution_times(
             row.get::<_, String>(0)?,
             row.get::<_, Option<String>>(1)?,
             row.get::<_, i64>(2)?,
+            row.get::<_, String>(3)?,
         ))
     })?;
 
     for row in ev_rows {
-        let (event_key, item_key, ts) = row?;
+        let (event_key, item_key, ts, disposition) = row?;
+        if !is_lead_decision(&disposition) {
+            continue;
+        }
+
         if let Some(trigger_key) = parse_decision_item_key(&event_key) {
-            bump_max(&mut resolved, trigger_key, ts);
+            resolved.entry(trigger_key.to_owned()).or_default().push(ts);
             if let Some(tracked) = item_key.as_deref().filter(|ik| *ik != trigger_key) {
-                bump_max(&mut cross_followups, tracked, ts);
+                cross_followups
+                    .entry(tracked.to_owned())
+                    .or_default()
+                    .push(ts);
             }
-        } else if let Some(ref key) = item_key {
-            bump_max(&mut resolved, key, ts);
+        } else if let Some(key) = item_key {
+            resolved.entry(key).or_default().push(ts);
         }
     }
 
     let mut thread_stmt = conn.prepare(&format!(
-        "SELECT item_key, MAX(created_unix_secs) FROM threads \
-         WHERE {NON_SEEDED_THREADS} AND created_unix_secs >= ?1 GROUP BY item_key"
+        "SELECT item_key, created_unix_secs FROM threads \
+         WHERE {NON_SEEDED_THREADS} AND created_unix_secs >= ?1"
     ))?;
 
     let thread_rows = thread_stmt.query_map([since_unix_secs], |row| {
@@ -270,26 +287,27 @@ fn read_resolution_times(
 
     for row in thread_rows {
         let (key, ts) = row?;
-        // A cross-item follow-up reopens the tracked thread; do not let that timestamp clear the thread's own delivery.
-        let bumped_by_cross = cross_followups
-            .get(&key)
-            .is_some_and(|&fu_ts| (fu_ts - ts).abs() <= 2);
-        if !bumped_by_cross {
-            bump_max(&mut resolved, &key, ts);
+        // Include threads with no matching decision event, while ignoring threads reopened by cross-item follow-ups.
+        if !has_nearby_ts(resolved.get(&key), ts) && !has_nearby_ts(cross_followups.get(&key), ts) {
+            resolved.entry(key).or_default().push(ts);
         }
+    }
+
+    for vals in resolved.values_mut() {
+        vals.sort_unstable();
     }
 
     Ok(resolved)
 }
 
 fn read_sent_events(conn: &Connection) -> rusqlite::Result<(Vec<Value>, i64)> {
-    // Bounded index scan on idx_lead_queue_status_id(status, id) avoids full-table scans and temp sorts.
-    let mut stmt = conn.prepare(&format!(
+    // Ordered via idx_lead_queue_status_id(status, id) with no artificial row cutoff before resolution.
+    let mut stmt = conn.prepare(
         "SELECT id, event_key, item_key, source, title, status, created_unix_secs, delivered_unix_secs \
-         FROM lead_queue WHERE status = 'delivered' ORDER BY id DESC LIMIT {SENT_SCAN_LIMIT}"
-    ))?;
+         FROM lead_queue WHERE status = 'delivered' ORDER BY id ASC",
+    )?;
 
-    let candidates = stmt
+    let mut candidates = stmt
         .query_map([], |row| {
             Ok(SentCandidate {
                 id: row.get(0)?,
@@ -308,22 +326,28 @@ fn read_sent_events(conn: &Connection) -> rusqlite::Result<(Vec<Value>, i64)> {
         return Ok((Vec::new(), 0));
     }
 
-    let min_created = candidates
-        .iter()
-        .map(|c| c.created_unix_secs)
-        .min()
-        .unwrap_or(0);
-    let resolved = read_resolution_times(conn, min_created)?;
+    candidates.sort_by_key(|c| (c.created_unix_secs, c.id));
+    let min_created = candidates[0].created_unix_secs;
+    let resolved = read_resolution_events(conn, min_created)?;
 
-    // Compare against created_unix_secs so a new Lead decision made before poll stamps delivered_unix_secs still resolves.
-    let mut unresolved: Vec<SentCandidate> = candidates
-        .into_iter()
-        .filter(|c| {
-            resolved
-                .get(&c.item_key)
-                .is_none_or(|&ts| ts < c.created_unix_secs)
-        })
-        .collect();
+    // Match each Lead decision 1-to-1 to the earliest unresolved handoff on that key so one skip cannot clear a newer head.
+    let mut cursors: HashMap<&str, usize> = HashMap::new();
+    let mut unresolved = Vec::new();
+
+    for c in candidates {
+        if let Some((key, times)) = resolved.get_key_value(&c.item_key) {
+            let idx = cursors.entry(key.as_str()).or_insert(0);
+            while *idx < times.len() && times[*idx] < c.created_unix_secs {
+                *idx += 1;
+            }
+
+            if *idx < times.len() {
+                *idx += 1;
+                continue;
+            }
+        }
+        unresolved.push(c);
+    }
 
     unresolved.sort_by(|a, b| {
         let a_ts = a.delivered_unix_secs.unwrap_or(a.created_unix_secs);
@@ -332,6 +356,7 @@ fn read_sent_events(conn: &Connection) -> rusqlite::Result<(Vec<Value>, i64)> {
     });
 
     let total = unresolved.len() as i64;
+
     let sent = unresolved
         .into_iter()
         .take(PAGE_LIMIT)
@@ -351,26 +376,64 @@ fn read_sent_events(conn: &Connection) -> rusqlite::Result<(Vec<Value>, i64)> {
     Ok((sent, total))
 }
 
-fn read_queue_titles(conn: &Connection, keys: &[String]) -> HashMap<String, String> {
-    let mut titles = HashMap::new();
-    let Ok(mut stmt) =
-        conn.prepare("SELECT title FROM lead_queue WHERE item_key = ?1 ORDER BY id DESC LIMIT 1")
-    else {
+fn read_queue_titles(
+    conn: &Connection,
+    keys: &[String],
+) -> HashMap<String, Vec<(i64, i64, String)>> {
+    let mut unique: Vec<&str> = Vec::new();
+    for k in keys {
+        if !unique.contains(&k.as_str()) {
+            unique.push(k.as_str());
+        }
+    }
+
+    let mut titles: HashMap<String, Vec<(i64, i64, String)>> = HashMap::new();
+    if unique.is_empty() {
+        return titles;
+    }
+
+    let placeholders = vec!["?"; unique.len()].join(", ");
+    let sql = format!(
+        "SELECT item_key, created_unix_secs, id, title FROM lead_queue \
+         WHERE item_key IN ({placeholders}) ORDER BY created_unix_secs ASC, id ASC"
+    );
+
+    let Ok(mut stmt) = conn.prepare(&sql) else {
         return titles;
     };
 
-    for key in keys {
-        if titles.contains_key(key) {
-            continue;
-        }
-        if let Ok(title) = stmt.query_row([key], |row| row.get::<_, String>(0))
-            && !title.trim().is_empty()
-        {
-            titles.insert(key.clone(), title);
+    let Ok(rows) = stmt.query_map(params_from_iter(unique.iter()), |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, i64>(2)?,
+            row.get::<_, String>(3)?,
+        ))
+    }) else {
+        return titles;
+    };
+
+    for row in rows.flatten() {
+        let (key, created, id, title) = row;
+        if !title.trim().is_empty() {
+            titles.entry(key).or_default().push((created, id, title));
         }
     }
 
     titles
+}
+
+fn title_for_decision(
+    titles: &HashMap<String, Vec<(i64, i64, String)>>,
+    key: &str,
+    received_unix_secs: i64,
+) -> Option<String> {
+    let list = titles.get(key)?;
+    list.iter()
+        .rev()
+        .find(|(created, _, _)| *created <= received_unix_secs)
+        .or_else(|| list.first())
+        .map(|(_, _, title)| title.clone())
 }
 
 fn events_query_sql(has_queue: bool) -> String {
@@ -391,20 +454,14 @@ fn events_query_sql(has_queue: bool) -> String {
                   ELSE e.disposition \
                 END, \
                 q.title \
-         FROM events e \
-         LEFT JOIN lead_queue q ON q.event_key = e.event_key \
-         WHERE q.status IS NULL OR q.status NOT IN ({LIVE_QUEUE_STATUSES}) \
+         FROM events e {EVENTS_VISIBLE_FILTER} \
          ORDER BY e.received_unix_secs DESC, e.rowid DESC LIMIT {EVENTS_LIMIT}"
     )
 }
 
 fn read_events(conn: &Connection, has_queue: bool) -> rusqlite::Result<(Vec<Value>, i64)> {
     let total_sql = if has_queue {
-        format!(
-            "SELECT COUNT(*) FROM events e \
-             LEFT JOIN lead_queue q ON q.event_key = e.event_key \
-             WHERE q.status IS NULL OR q.status NOT IN ({LIVE_QUEUE_STATUSES})"
-        )
+        format!("SELECT COUNT(*) FROM events e {EVENTS_VISIBLE_FILTER}")
     } else {
         "SELECT COUNT(*) FROM events".to_owned()
     };
@@ -451,9 +508,8 @@ fn read_events(conn: &Connection, has_queue: bool) -> rusqlite::Result<(Vec<Valu
                 let trigger_key = parsed.or_else(|| item_key.clone());
                 let resolved_title = title.or_else(|| {
                     trigger_key
-                        .as_ref()
-                        .and_then(|k| fallback_titles.get(k))
-                        .cloned()
+                        .as_deref()
+                        .and_then(|k| title_for_decision(&fallback_titles, k, received))
                 });
 
                 json!({

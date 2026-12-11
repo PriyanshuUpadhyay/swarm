@@ -39,7 +39,9 @@ type StatusBoxProps = StatusBoxSummary & {
   controls?: string;
 };
 
-const VIEW_OPTIONS: ["list" | "canvas", string][] = [
+export type FlowViewMode = "list" | "canvas";
+
+const VIEW_OPTIONS: [FlowViewMode, string][] = [
   ["list", "List"],
   ["canvas", "Canvas"],
 ];
@@ -49,7 +51,7 @@ export function FlowViewSwitch({
   onSelectList,
   onSelectCanvas,
 }: {
-  mode: "list" | "canvas";
+  mode: FlowViewMode;
   onSelectList?: () => void;
   onSelectCanvas?: () => void;
 }) {

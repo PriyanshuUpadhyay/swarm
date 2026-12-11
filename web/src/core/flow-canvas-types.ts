@@ -1,16 +1,24 @@
-// Shared types, viewport math, minimap projection, and local layout persistence for Flow Canvas.
+// Shared types, target resolution, viewport math, minimap projection, and local layout persistence for Flow Canvas.
 
 import { readStore, writeStore } from "./app-types";
 import type { FlowEvent } from "./flow";
 import type {
+  FlowMachineModel,
   FlowWorkerSummary,
   PendingMachineRow,
   StageState,
 } from "./flow-machine";
 
+export type ItemTargetRef = {
+  rowId: string;
+  itemKey: string;
+  eventKey?: string;
+  handoffUnixSecs?: number;
+};
+
 export type CanvasTarget =
-  | { kind: "item"; rowId: string; itemKey: string; eventKey?: string; handoffUnixSecs?: number }
-  | { kind: "map"; selectedRowId?: string | null; selectedItemKey?: string | null };
+  | ({ kind: "item" } & ItemTargetRef)
+  | { kind: "map"; selected?: ItemTargetRef | null };
 
 export type CanvasNodeKind =
   | "event"
@@ -45,6 +53,8 @@ export type CanvasNode = {
   selected?: boolean;
   rowId?: string;
   itemKey?: string;
+  eventKey?: string;
+  handoffUnixSecs?: number;
   sessionId?: string | null;
   agentId?: string;
   sourceUrl?: string | null;
@@ -83,7 +93,7 @@ export type CanvasViewport = { x: number; y: number; zoom: number };
 export type LayoutOverrides = Record<string, CanvasPoint | undefined>;
 export type MinimapRect = { id: string; x: number; y: number; w: number; h: number; tone: CanvasTone; cue?: "!" | "×" };
 
-export const FIT_MIN_ZOOM = 0.08;
+export const FIT_MIN_ZOOM = 0.01;
 export const MIN_ZOOM = 0.4;
 export const MAX_ZOOM = 1.6;
 export const ZOOM_STEP = 0.15;
@@ -96,6 +106,28 @@ const MINIMAP_MIN_H = 6;
 const MINIMAP_FLOOR_W = 1160;
 const MINIMAP_FLOOR_H = 760;
 const LAYOUT_PREFIX = "swarm.flow.canvas.layout.v1:";
+
+export function resolveInitialCanvasTarget(model: FlowMachineModel): CanvasTarget {
+  // decisionRows is already sorted waiting -> active -> failed -> rest by buildFlowMachine.
+  const topDecision = model.decisionRows.at(0);
+  if (topDecision && (topDecision.isWaiting || topDecision.isActive)) {
+    return { kind: "item", rowId: topDecision.id, itemKey: topDecision.itemKey };
+  }
+
+  const topPending = model.pendingRows.at(0);
+  if (topPending) {
+    return {
+      kind: "item",
+      rowId: topPending.id,
+      itemKey: topPending.itemKey,
+      eventKey: topPending.eventKey,
+      handoffUnixSecs: topPending.timestampUnixSecs,
+    };
+  }
+
+  if (topDecision) return { kind: "item", rowId: topDecision.id, itemKey: topDecision.itemKey };
+  return { kind: "map" };
+}
 
 export function clampZoom(zoom: number, minZoom = MIN_ZOOM): number {
   return Math.min(MAX_ZOOM, Math.max(minZoom, Math.round(zoom * 100) / 100));
@@ -149,10 +181,11 @@ export function fitViewport(nodes: readonly CanvasNode[], stageW: number, stageH
   const maxX = Math.max(...nodes.map((n) => n.x + n.w));
   const maxY = Math.max(...nodes.map((n) => n.y + n.h));
 
-  // FIT_PADDING * 2 (80) keeps both denominators strictly positive for all valid node geometries.
+  // FIT_PADDING * 2 (80) keeps both denominators strictly positive; floor only at 1% so tall maps never clip.
   const contentW = maxX - minX + FIT_PADDING * 2;
   const contentH = maxY - minY + FIT_PADDING * 2;
-  const zoom = clampZoom(Math.min(1, stageW / contentW, stageH / contentH), FIT_MIN_ZOOM);
+  const rawZoom = Math.min(1, stageW / contentW, stageH / contentH);
+  const zoom = Math.max(FIT_MIN_ZOOM, Math.floor(rawZoom * 1000) / 1000);
   const x = Math.round((stageW - (maxX - minX) * zoom) / 2 - minX * zoom);
   const y = Math.round((stageH - (maxY - minY) * zoom) / 2 - minY * zoom);
 
@@ -177,14 +210,12 @@ export function projectMinimap(
   mapW: number,
   mapH: number,
 ): MinimapRect[] {
-  if (nodes.length === 0) return [];
-
   const minX = Math.min(0, ...nodes.map((n) => n.x));
   const minY = Math.min(0, ...nodes.map((n) => n.y));
   const maxX = Math.max(MINIMAP_FLOOR_W, ...nodes.map((n) => n.x + n.w));
   const maxY = Math.max(MINIMAP_FLOOR_H, ...nodes.map((n) => n.y + n.h));
 
-  // Floor constants guarantee maxX - minX >= 1160 and maxY - minY >= 760.
+  // Floor constants guarantee maxX - minX >= 1160 and maxY - minY >= 760 even when nodes is empty.
   const scale = Math.min(
     (mapW - MINIMAP_PAD * 2) / (maxX - minX),
     (mapH - MINIMAP_PAD * 2) / (maxY - minY),

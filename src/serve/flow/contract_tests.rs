@@ -91,7 +91,8 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
         );
     }
 
-    let flow_rs = std::fs::read_to_string(manifest_dir.join("src/serve/flow/db.rs")).unwrap();
+    let db_rs = std::fs::read_to_string(manifest_dir.join("src/serve/flow/db.rs")).unwrap();
+    let flow_rs = std::fs::read_to_string(manifest_dir.join("src/serve/flow.rs")).unwrap();
     let lead_py = std::fs::read_to_string(assets_dir.join("flow_lead.py")).unwrap();
     let ctl_py = std::fs::read_to_string(assets_dir.join("flow_ctl.py")).unwrap();
     let intake_py = std::fs::read_to_string(assets_dir.join("flow_intake.py")).unwrap();
@@ -105,9 +106,10 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
                 || py_queue.contains(&format!("\"{status}\"")),
             "Python lead queue missing live status {status}"
         );
+
         assert!(
-            flow_rs.contains(&format!("'{status}'")),
-            "flow.rs missing live queue status {status}"
+            db_rs.contains(&format!("'{status}'")),
+            "db.rs missing live queue status {status}"
         );
         assert!(
             flow_ts.contains(&format!("\"{status}\"")),
@@ -120,9 +122,10 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
             lead_py.contains(&format!("\"{queue_status}\"")),
             "flow_lead.py missing terminal queue status {queue_status}"
         );
+
         assert!(
-            flow_rs.contains(&format!("WHEN '{queue_status}' THEN '{disposition}'")),
-            "flow.rs missing projection {queue_status} -> {disposition}"
+            db_rs.contains(&format!("WHEN '{queue_status}' THEN '{disposition}'")),
+            "db.rs missing projection {queue_status} -> {disposition}"
         );
         assert!(
             flow_ts.contains(&format!("\"{disposition}\"")),
@@ -142,9 +145,82 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
             py_dispositions.contains(&format!("\"{disposition}\"")),
             "Python emitters missing disposition {disposition}"
         );
+
         assert!(
             flow_ts.contains(&format!("\"{disposition}\"")),
             "flow.ts eventStatusMeta missing disposition {disposition}"
+        );
+    }
+
+    // Pin event_key prefixes & `@` separator between Python writer and Rust parser.
+    assert!(
+        ctl_py.contains("@{ns + offset}"),
+        "flow_ctl.py missing @ns suffix"
+    );
+    assert!(
+        db_rs.contains("rsplit_once('@')"),
+        "db.rs missing @ suffix parser"
+    );
+    for prefix in ["lead_skip:", "lead_notify_dm:", "lead_followup:"] {
+        assert!(ctl_py.contains(prefix), "flow_ctl.py missing {prefix}");
+        assert!(
+            db_rs.contains(&format!("\"{prefix}\"")),
+            "db.rs missing {prefix}"
+        );
+    }
+
+    // Pin snapshot keys, Lead subcommands, and delivery-hold states across Python, Rust, and TS.
+    for key in [
+        "items_total",
+        "pending_total",
+        "sent_total",
+        "events_total",
+        "sent_events",
+    ] {
+        assert!(
+            flow_rs.contains(&format!("\"{key}\"")),
+            "flow.rs missing {key}"
+        );
+        assert!(
+            flow_ts.contains(&format!("{key}:")),
+            "flow.ts FlowSnapshot missing {key}"
+        );
+    }
+
+    let machine_types_ts =
+        std::fs::read_to_string(manifest_dir.join("web/src/core/flow-machine-types.ts")).unwrap();
+    let machine_rows_ts =
+        std::fs::read_to_string(manifest_dir.join("web/src/core/flow-machine-rows.ts")).unwrap();
+
+    for cmd in ["spawn", "followup", "notify-dm", "skip"] {
+        assert!(
+            ctl_py.contains(&format!("\"{cmd}\"")),
+            "flow_ctl.py missing {cmd}"
+        );
+        assert!(
+            machine_types_ts.contains(&format!("\"{cmd}\"")),
+            "flow-machine-types.ts missing {cmd}"
+        );
+    }
+
+    for state in ["working", "blocked"] {
+        assert!(
+            clients_py.contains(&format!("\"{state}\"")),
+            "flow_clients.py missing {state}"
+        );
+        assert!(
+            machine_types_ts.contains(&format!("\"{state}\"")),
+            "flow-machine-types.ts missing hold {state}"
+        );
+    }
+    for status in ["open", "waiting"] {
+        assert!(
+            store_py.contains(&format!("'{status}'")),
+            "flow_store.py missing active {status}"
+        );
+        assert!(
+            machine_rows_ts.contains(&format!("\"{status}\"")),
+            "flow-machine-rows.ts missing active {status}"
         );
     }
 

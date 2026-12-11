@@ -7,6 +7,7 @@ import { plural } from "../core/count";
 import { eventStatusMeta, sourceLabel, type FlowEvent } from "../core/flow";
 import {
   FLOW_STAGES,
+  stageNode,
   type DecisionMachineRow,
   type PendingMachineRow,
   type PreLeadExitRow,
@@ -33,7 +34,7 @@ function stageToGlyph(state: StageState): Status | null {
 
 export function StageMark({ state, label }: { state: StageState; label: string }) {
   const glyph = stageToGlyph(state);
-  if (glyph) return <StatusGlyph status={glyph} label={label} />;
+  if (glyph) return <StatusGlyph status={glyph} label={`${label}: ${state}`} />;
   if (state === "bypass") {
     return <span role="img" aria-label={`${label}: bypassed`} className="inline-block size-1.5 rounded-full bg-glyph-unlit" />;
   }
@@ -103,8 +104,10 @@ function StageNodesRow({ stages, surfaceClass }: { stages: readonly StageNodeInf
                 {node.step}. {node.name}
               </span>
             </div>
+
             <span className="truncate text-xs text-foreground">{node.headline}</span>
             <span className="truncate font-mono text-xs text-muted-foreground">{node.detail}</span>
+
             {node.branches && (
               <div className="mt-0.5 flex flex-wrap gap-1">
                 {node.branches.map((branch) => (
@@ -238,12 +241,14 @@ function StageRowShell({
             {expanded ? <ChevronDownIcon aria-hidden className="size-3.5" /> : <ChevronRightIcon aria-hidden className="size-3.5" />}
           </span>
           <span className="mt-0.5"><StatusGlyph status={glyphStatus} label={badge} /></span>
+
           <span className="grid min-w-0 flex-1 gap-0.5">
             <span className="flex min-w-0 items-center gap-1.5">
               <span className="shrink-0 rounded-full border border-border px-1.5 py-0.5 text-xs text-muted-foreground">{sourceLabel(source)}</span>
               <span className="min-w-0 truncate font-medium text-foreground">{title}</span>
               {titleExtra}
             </span>
+
             <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
               <span className={cn("shrink-0 rounded px-1.5 py-0.5 font-mono", badgeClass)}>{badge}</span>
               <span className={cn("min-w-0 truncate", dataText)}>{detail}</span>
@@ -421,11 +426,11 @@ export function DecisionMachineRowItem({
 }
 
 const EMPTY_STAGES: readonly StageNodeInfo[] = [
-  { step: 1, name: "Event", state: "todo", headline: "Slack · PR · Linear", detail: "Mention, review, or label", connectorLabel: "queue" },
-  { step: 2, name: "Lead", state: "todo", headline: "Persistent Flow Lead", detail: "Inspects open chats", connectorLabel: "decide" },
-  { step: 3, name: "Decision", state: "todo", headline: "Spawn · Follow up", detail: "or Notify DM · Skip", connectorLabel: "run" },
-  { step: 4, name: "Chat", state: "todo", headline: "Worktree chat", detail: "Runs & asks if blocked", connectorLabel: "send" },
-  { step: 5, name: "Deliver", state: "todo", headline: "Private self-DM", detail: "Summary & Draft PR link" },
+  stageNode(1, "todo", "Slack · PR · Linear", "Mention, review, or label", { connectorLabel: "queue" }),
+  stageNode(2, "todo", "Persistent Flow Lead", "Inspects open chats", { connectorLabel: "decide" }),
+  stageNode(3, "todo", "Spawn · Follow up", "or Notify DM · Skip", { connectorLabel: "run" }),
+  stageNode(4, "todo", "Worktree chat", "Runs & asks if blocked", { connectorLabel: "send" }),
+  stageNode(5, "todo", "Private self-DM", "Summary & Draft PR link"),
 ];
 
 export function EmptyStateMachine({ hasAnyEvents }: { hasAnyEvents: boolean }) {

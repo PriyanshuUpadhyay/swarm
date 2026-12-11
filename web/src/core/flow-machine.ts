@@ -18,6 +18,7 @@ import { buildChatDecisionRow, buildLeadDecisionRow } from "./flow-machine-rows"
 import {
   itemKeyOfEvent,
   LEAD_BRANCHES,
+  stageNode,
   trackFromStages,
   triggerKeyOfEvent,
   type DecisionCounts,
@@ -56,11 +57,11 @@ type QueueRowSpec = {
 
 function buildQueueRow(spec: QueueRowSpec, linked: FlowEvent[]): PendingMachineRow {
   const stages: StageNodeInfo[] = [
-    { step: 1, name: "Event", state: "done", headline: sourceLabel(spec.source), detail: spec.itemKey, connectorLabel: spec.eventConnector },
-    { step: 2, name: "Lead", state: spec.leadState, headline: spec.leadHeadline, detail: spec.leadDetail, connectorLabel: spec.leadConnector },
-    { step: 3, name: "Decision", state: "todo", headline: spec.decisionHeadline, detail: BRANCH_COUNT_LABEL, branches: LEAD_BRANCHES },
-    { step: 4, name: "Chat", state: "todo", headline: "Not started", detail: spec.chatDetail },
-    { step: 5, name: "Deliver", state: "todo", headline: "Not started", detail: "Self-DM / Draft PR" },
+    stageNode(1, "done", sourceLabel(spec.source), spec.itemKey, { connectorLabel: spec.eventConnector }),
+    stageNode(2, spec.leadState, spec.leadHeadline, spec.leadDetail, { connectorLabel: spec.leadConnector }),
+    stageNode(3, "todo", spec.decisionHeadline, BRANCH_COUNT_LABEL, { branches: LEAD_BRANCHES }),
+    stageNode(4, "todo", "Not started", spec.chatDetail),
+    stageNode(5, "todo", "Not started", "Self-DM / Draft PR"),
   ];
 
   return {
@@ -175,19 +176,24 @@ function groupLinkedEvents(events: readonly FlowEvent[]): Map<string, FlowEvent[
     byKey.set(key, list);
   }
 
-  // Pull incoming trigger intake rows into the tracked thread when a cross-item follow-up links B -> A.
+  // Pull only the matching intake event from triggerKey into the tracked thread when a cross-item follow-up links B -> A.
   for (const ev of chronological) {
     if (ev.disposition !== "lead_followup") continue;
     const trackedKey = itemKeyOfEvent(ev);
     const triggerKey = triggerKeyOfEvent(ev);
     if (!trackedKey || !triggerKey || trackedKey === triggerKey) continue;
 
-    const incoming = byKey.get(triggerKey) ?? [];
-    if (incoming.length === 0) continue;
+    const intake = (byKey.get(triggerKey) ?? []).filter(
+      (e) => e.received_unix_secs <= ev.received_unix_secs
+        && (e.disposition === "sent_to_lead" || e.disposition === "queued_for_lead"),
+    );
+    const matchedIntake = intake.at(-1);
+    if (!matchedIntake) continue;
 
     const target = byKey.get(trackedKey) ?? [];
-    const seen = new Set(target.map((e) => e.event_key));
-    const merged = [...target, ...incoming.filter((e) => !seen.has(e.event_key))];
+    if (target.some((e) => e.event_key === matchedIntake.event_key)) continue;
+
+    const merged = [...target, matchedIntake];
     merged.sort((a, b) => a.received_unix_secs - b.received_unix_secs);
     byKey.set(trackedKey, merged);
   }
