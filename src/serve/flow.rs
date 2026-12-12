@@ -3,6 +3,8 @@
 #[cfg(test)]
 mod contract_tests;
 mod db;
+#[cfg(test)]
+mod db_tests;
 mod setup;
 #[cfg(test)]
 mod tests;
@@ -11,6 +13,50 @@ use super::*;
 use db::{FlowDbState, read_sqlite};
 
 pub(super) const BRIDGE_DIR_REL: &str = "flow/composio-bridge";
+const HOLD_AGENT_STATES: &[&str] = &["working", "blocked"];
+
+fn agent_holds_delivery(agent: &Value) -> bool {
+    if agent["alive"].as_bool() != Some(true) {
+        return false;
+    }
+
+    let id = agent["id"].as_str().unwrap_or("");
+    let role = agent["role"].as_str().unwrap_or("");
+    if id == "orchestrator" || role == "chair" {
+        return false;
+    }
+
+    let state = agent["state"].as_str().unwrap_or("").to_ascii_lowercase();
+    state.is_empty() || HOLD_AGENT_STATES.contains(&state.as_str())
+}
+
+fn attach_holding_workers(app: &App, items: &mut [Value]) {
+    let agents_map = {
+        let hub = app.hub.lock().unwrap();
+        hub.agents.clone()
+    };
+
+    for item in items {
+        if item["delivery_pending"].as_bool() != Some(true) {
+            continue;
+        }
+
+        let Some(sid) = item["swarm_session_id"].as_str() else {
+            continue;
+        };
+
+        let ids: Vec<&str> = agents_map
+            .get(sid)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|agent| agent_holds_delivery(agent))
+            .filter_map(|agent| agent["id"].as_str())
+            .collect();
+
+        item["holding_worker_ids"] = json!(ids);
+    }
+}
 
 pub(super) fn bridge_dir(app: &App) -> PathBuf {
     app.root.join(BRIDGE_DIR_REL)
@@ -51,6 +97,7 @@ fn snapshot_json(
         "items_total": db.items_total,
         "pending_total": db.pending_total,
         "sent_total": db.sent_total,
+        "sent_capped": db.sent_capped,
         "events_total": db.events_total,
 
         "config": config_summary(cfg),
@@ -68,7 +115,8 @@ fn read_snapshot(app: &App) -> Result<Value, String> {
     let cfg = setup::load_config(&dir)?;
     let paused = pause_path(&dir, cfg.as_ref()).exists();
 
-    let db = read_sqlite(&dir.join("state.sqlite"))?;
+    let mut db = read_sqlite(&dir.join("state.sqlite"))?;
+    attach_holding_workers(app, &mut db.items);
     let listen_port = cfg.as_ref().map_or(setup::DEFAULT_PORT, |c| c.listen_port);
     let listen_host = cfg
         .as_ref()

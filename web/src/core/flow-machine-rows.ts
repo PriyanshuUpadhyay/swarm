@@ -20,8 +20,6 @@ import {
   type StageNodeInfo,
 } from "./flow-machine-types";
 
-const SEEDED_SESSION_SENTINEL = "seeded";
-
 type ChatStatusView = Pick<
   DecisionMachineRow,
   "track" | "badge" | "badgeTone" | "glyphStatus" | "detail" | "isActive" | "isWaiting" | "isFailed" | "isSkipped"
@@ -265,10 +263,11 @@ export function buildChatDecisionRow(
   swarmSnapshot: Snapshot | null,
   matchedIntakeByDecision: ReadonlyMap<string, FlowEvent>,
 ): DecisionMachineRow {
-  const workers = workersForSession(item.swarm_session_id, swarmSnapshot);
-  // Matches flow_delivery.py: only open and waiting threads are eligible for delivery holds.
-  const deliveryEligible = item.status === "open" || item.status === "waiting";
-  const holdingWorkers = deliveryEligible ? workers.filter((w) => w.holdsDelivery) : [];
+  const holdingIds = item.delivery_pending && item.holding_worker_ids?.length
+    ? new Set(item.holding_worker_ids)
+    : undefined;
+  const workers = workersForSession(item.swarm_session_id, swarmSnapshot, holdingIds);
+  const holdingWorkers = workers.filter((w) => w.holdsDelivery);
   const wt = shortWorkspace(item.swarm_workspace);
 
   const chatDecisions = linked.filter((e) => isChatDecisionDisposition(e.disposition));
@@ -278,11 +277,8 @@ export function buildChatDecisionRow(
   const view = describeChatStatus(item, wt, hasFollowup, workers, holdingWorkers);
   const meta = chatDecisionMeta(latestDecision);
 
-  const linkedTriggerKeys = Array.from(
-    new Set(linked.map((e) => e.trigger_key).filter((k): k is string => Boolean(k))),
-  );
   const matchedIntakeKeys = chatDecisions
-    .map((d) => matchedIntakeByDecision.get(d.event_key)?.event_key)
+    .map((d) => d.matched_intake_key ?? matchedIntakeByDecision.get(d.event_key)?.event_key)
     .filter((k): k is string => Boolean(k));
 
   const stages: StageNodeInfo[] = [
@@ -292,10 +288,6 @@ export function buildChatDecisionRow(
     stageNode(4, view.track[3], view.chatHeadline, view.chatDetail, { connectorLabel: view.deliverConn }),
     stageNode(5, view.track[4], view.deliverHeadline, view.deliverDetail),
   ];
-
-  const sessionId = item.swarm_session_id && item.swarm_session_id !== SEEDED_SESSION_SENTINEL
-    ? item.swarm_session_id
-    : null;
 
   return {
     id: `chat:${item.item_key}`,
@@ -311,12 +303,11 @@ export function buildChatDecisionRow(
     leadDecisionUnixSecs: latestDecision?.received_unix_secs ?? item.created_unix_secs,
     track: trackFromStages(stages),
     stages,
-    sessionId,
+    sessionId: item.swarm_session_id,
     workspace: wt,
     sourceUrl: item.source_url,
     draftPrUrl: item.draft_pr_url,
     linkedEvents: linked,
-    linkedTriggerKeys,
     matchedIntakeKeys,
     eventCount,
     workers,
@@ -335,15 +326,15 @@ function makeStandaloneDecision(
   matchedIntakeByDecision: ReadonlyMap<string, FlowEvent>,
   fields: Pick<DecisionMachineRow, "id" | "kind" | "badge" | "badgeTone" | "glyphStatus" | "detail" | "stages" | "isSkipped">,
 ): DecisionMachineRow {
-  const linkedTitle = linked.find((e) => e.title)?.title;
-  const matchedIntakeKey = matchedIntakeByDecision.get(ev.event_key)?.event_key;
+  const matchedIntake = matchedIntakeByDecision.get(ev.event_key);
+  const matchedIntakeKey = ev.matched_intake_key ?? matchedIntake?.event_key;
 
   return {
     ...fields,
     track: trackFromStages(fields.stages),
     itemKey,
     source: ev.source,
-    title: ev.title ?? linkedTitle ?? itemKey,
+    title: ev.title ?? matchedIntake?.title ?? itemKey,
     timestampUnixSecs: ev.received_unix_secs,
     leadDecisionUnixSecs: ev.received_unix_secs,
     sessionId: null,
@@ -351,9 +342,8 @@ function makeStandaloneDecision(
     sourceUrl: null,
     draftPrUrl: null,
     linkedEvents: linked,
-    linkedTriggerKeys: [itemKey],
     matchedIntakeKeys: matchedIntakeKey ? [matchedIntakeKey] : [],
-    eventCount: Math.max(1, linked.length),
+    eventCount: 1,
     workers: [],
     holdingWorkers: [],
     isActive: false,

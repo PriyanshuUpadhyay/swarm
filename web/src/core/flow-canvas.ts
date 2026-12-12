@@ -4,9 +4,9 @@ import { plural } from "./count";
 import { sourceLabel } from "./flow";
 import {
   isChatDecisionDisposition,
-  itemKeyOfEvent,
   LEAD_BRANCHES,
   stageHeading,
+  triggerKeyOf,
   type DecisionMachineRow,
   type FlowMachineModel,
   type FlowWorkerSummary,
@@ -37,13 +37,13 @@ const WORKER_DEFAULT_H = 210;
 const WORKER_WAITING_H = 340;
 const WIRE_ANCHOR_PAD = 24;
 
-type CandidateSpec = { wireLabel: string; title: string; detail: string; command: string };
+type CandidateSpec = { wireLabel: string; title: string; detail: string };
 
 const LEAD_CANDIDATES: Record<LeadBranch, CandidateSpec> = {
-  spawn: { wireLabel: "spawn", title: stageHeading(3, "Candidate: Spawn chat"), detail: "Opens new worktree + Chair chat", command: "flow_ctl spawn" },
-  followup: { wireLabel: "follow", title: stageHeading(3, "Candidate: Follow up"), detail: "Reopens existing session if related", command: "flow_ctl followup" },
-  "notify-dm": { wireLabel: "DM", title: stageHeading(3, "Candidate: Notify DM"), detail: "Direct reply, no worktree chat", command: "flow_ctl notify-dm" },
-  skip: { wireLabel: "skip", title: stageHeading(3, "Candidate: Skip"), detail: "Terminal · logs short reason", command: "flow_ctl skip" },
+  spawn: { wireLabel: "spawn", title: stageHeading(3, "Candidate: Spawn chat"), detail: "Opens new worktree + Chair chat" },
+  followup: { wireLabel: "follow", title: stageHeading(3, "Candidate: Follow up"), detail: "Reopens existing session if related" },
+  "notify-dm": { wireLabel: "DM", title: stageHeading(3, "Candidate: Notify DM"), detail: "Direct reply, no worktree chat" },
+  skip: { wireLabel: "skip", title: stageHeading(3, "Candidate: Skip"), detail: "Terminal · logs short reason" },
 };
 
 const WORKER_TONE: Record<PaneStatus, CanvasTone> = {
@@ -113,7 +113,7 @@ function buildPendingCanvas(
     const outcome = LEAD_CANDIDATES[branch];
     const cn = applyPos({
       id: `cand:${outcome.wireLabel}`, kind: "candidate", x: 786, y: 52 + i * 136, w: 344, h: 112,
-      title: outcome.title, subtitle: outcome.command, stageState: "todo", tone: "ghost", detail: outcome.detail,
+      title: outcome.title, subtitle: `flow_ctl ${branch}`, stageState: "todo", tone: "ghost", detail: outcome.detail,
     }, overrides);
 
     nodes.push(cn);
@@ -261,8 +261,7 @@ function matchedDecisionTime(row: DecisionMachineRow, itemKey: string, minTs: nu
   // follow-up from B into A never claims a separate handoff for A.
   const chatDecisions = row.linkedEvents.filter((e) => isChatDecisionDisposition(e.disposition));
   const ownDecision = chatDecisions.find(
-    (e) => e.received_unix_secs >= minTs
-      && (e.trigger_key !== null ? e.trigger_key === itemKey : itemKeyOfEvent(e) === itemKey),
+    (e) => e.received_unix_secs >= minTs && triggerKeyOf(e) === itemKey,
   );
   if (ownDecision) return ownDecision.received_unix_secs;
 
@@ -283,6 +282,9 @@ function resolveDecisionForTarget(
   // Prefer the decision explicitly paired 1-to-1 with this intake event_key before falling back to timestamps.
   const paired = model.decisionRows.find((r) => r.matchedIntakeKeys.includes(eventKey));
   if (paired) return paired;
+
+  // Never fall back to timestamp matching a later revision's decision when this event already hit a terminal pre-Lead exit.
+  if (model.preLeadExits.some((e) => e.id === `exit:${eventKey}`)) return undefined;
 
   const minTs = target.handoffUnixSecs ?? 0;
   const matches: { row: DecisionMachineRow; ts: number }[] = [];

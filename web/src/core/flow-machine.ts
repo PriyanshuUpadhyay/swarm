@@ -16,11 +16,13 @@ import {
 } from "./flow";
 import { buildChatDecisionRow, buildLeadDecisionRow } from "./flow-machine-rows";
 import {
+  isIntakeDisposition,
   isLeadDecisionDisposition,
   itemKeyOfEvent,
   LEAD_BRANCHES,
   stageNode,
   trackFromStages,
+  triggerKeyOf,
   type DecisionCounts,
   type DecisionMachineRow,
   type FlowMachineModel,
@@ -164,10 +166,6 @@ function buildPreLeadExit(ev: FlowEvent): PreLeadExitRow | null {
   }
 }
 
-function isIntakeDisposition(disposition: string): boolean {
-  return disposition === "sent_to_lead" || disposition === "queued_for_lead";
-}
-
 function appendEvent(map: Map<string, FlowEvent[]>, key: string, ev: FlowEvent): void {
   const list = map.get(key) ?? [];
   list.push(ev);
@@ -189,26 +187,56 @@ function pairTriggerIntakes(
   }
 }
 
+function applyServerMatches(
+  chronological: readonly FlowEvent[],
+  intakeByEventKey: ReadonlyMap<string, FlowEvent>,
+  matched: Map<string, FlowEvent>,
+): { claimed: Set<string>; matchedDecisions: Set<string> } {
+  const claimed = new Set<string>();
+  const matchedDecisions = new Set<string>();
+
+  for (const ev of chronological) {
+    if (!isLeadDecisionDisposition(ev.disposition) || !ev.matched_intake_key) continue;
+    matchedDecisions.add(ev.event_key);
+    claimed.add(ev.matched_intake_key);
+    const intake = intakeByEventKey.get(ev.matched_intake_key);
+    if (intake) matched.set(ev.event_key, intake);
+  }
+
+  return { claimed, matchedDecisions };
+}
+
 function matchIntakeToDecisions(
   chronological: readonly FlowEvent[],
   unresolvedEventKeys: ReadonlySet<string>,
 ): Map<string, FlowEvent> {
+  const intakeByEventKey = new Map<string, FlowEvent>();
+  const matched = new Map<string, FlowEvent>();
+
+  for (const ev of chronological) {
+    if (isIntakeDisposition(ev.disposition) && !unresolvedEventKeys.has(ev.event_key)) {
+      intakeByEventKey.set(ev.event_key, ev);
+    }
+  }
+
+  // Honor server-paired handoff keys first so decisions never steal newer intakes across the 100-event page boundary.
+  const { claimed, matchedDecisions } = applyServerMatches(chronological, intakeByEventKey, matched);
   const intakeByKey = new Map<string, FlowEvent[]>();
   const decisionsByTrigger = new Map<string, FlowEvent[]>();
 
   for (const ev of chronological) {
     const key = itemKeyOfEvent(ev);
-    // Exclude still-unresolved pending/sent handoffs so an earlier decision never claims a newer undecided trigger.
-    if (key && isIntakeDisposition(ev.disposition) && !unresolvedEventKeys.has(ev.event_key)) {
+    if (key && intakeByEventKey.has(ev.event_key) && !claimed.has(ev.event_key)) {
       appendEvent(intakeByKey, key, ev);
     }
 
-    const triggerKey = ev.trigger_key ?? key;
-    if (triggerKey && isLeadDecisionDisposition(ev.disposition)) appendEvent(decisionsByTrigger, triggerKey, ev);
+    const triggerKey = triggerKeyOf(ev);
+    if (triggerKey && isLeadDecisionDisposition(ev.disposition) && !matchedDecisions.has(ev.event_key) && ev.matched_intake_key === undefined) {
+      appendEvent(decisionsByTrigger, triggerKey, ev);
+    }
   }
 
-  // Consume resolved intake records 1-to-1 chronologically per trigger key; if an older intake aged out of the window, leave it unlinked.
-  const matched = new Map<string, FlowEvent>();
+  // Fallback 1-to-1 chronological pairing only when server-side matched_intake_key is absent (e.g. legacy DB without lead_queue).
   for (const [triggerKey, decisions] of decisionsByTrigger) {
     pairTriggerIntakes(intakeByKey.get(triggerKey) ?? [], decisions, matched);
   }
@@ -260,6 +288,7 @@ export function buildFlowMachine(
   const unresolvedEventKeys = new Set([
     ...snapshot.pending_events.map((ev) => ev.event_key),
     ...snapshot.sent_events.map((ev) => ev.event_key),
+    ...snapshot.events.filter((ev) => ev.unresolved === true).map((ev) => ev.event_key),
   ]);
   const { byKey: eventsByItem, matchedIntake } = groupLinkedEvents(snapshot.events, unresolvedEventKeys);
 
@@ -306,6 +335,7 @@ export function buildFlowMachine(
     counts,
     pendingCount: pendingCount(snapshot),
     sentCount: sentCount(snapshot),
+    sentCapped: snapshot.sent_capped,
     itemsTotal: itemsTotal(snapshot),
     eventsLoaded: snapshot.events.length,
     eventsTotal: eventsTotal(snapshot),

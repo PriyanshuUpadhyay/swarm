@@ -28,6 +28,8 @@ export type FlowItem = {
   item_key: string;
   source: string;
   status: FlowItemStatus | (string & {});
+  delivery_pending?: boolean;
+  holding_worker_ids?: string[];
   title: string | null;
   swarm_session_id: string | null;
   swarm_workspace: string | null;
@@ -42,6 +44,8 @@ export type FlowEvent = {
   event_key: string;
   item_key: string | null;
   trigger_key: string | null;
+  matched_intake_key?: string | null;
+  unresolved?: boolean;
   source: string;
   received_unix_secs: number;
   disposition: string;
@@ -74,6 +78,7 @@ export type FlowSnapshot = {
   items_total: number;
   pending_total: number;
   sent_total: number;
+  sent_capped: boolean;
   events_total: number;
   config: FlowConfigSummary | null;
   bridge: FlowBridgeState;

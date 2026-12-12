@@ -138,14 +138,11 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
     // Pin Lead decisions across Python, Rust, flow.ts, and flow-machine-types.ts from one shared list.
     const LEAD_DECISIONS: [&str; 3] = ["lead_spawned", "lead_followup", "lead_notified_dm"];
 
-    for disposition in [
-        LEAD_DECISIONS[0],
-        LEAD_DECISIONS[1],
-        LEAD_DECISIONS[2],
-        "ignored_paused",
-        "seeded",
-        "intake_failed",
-    ] {
+    for disposition in
+        LEAD_DECISIONS
+            .into_iter()
+            .chain(["ignored_paused", "seeded", "intake_failed"])
+    {
         assert!(
             py_dispositions.contains(&format!("\"{disposition}\"")),
             "Python emitters missing disposition {disposition}"
@@ -180,6 +177,7 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
         "items_total",
         "pending_total",
         "sent_total",
+        "sent_capped",
         "events_total",
         "sent_events",
     ] {
@@ -194,29 +192,26 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
         );
     }
 
-    for field in ["trigger_key", "delivered_unix_secs"] {
+    for field in [
+        "trigger_key",
+        "matched_intake_key",
+        "unresolved",
+        "delivered_unix_secs",
+        "delivery_pending",
+        "holding_worker_ids",
+    ] {
         assert!(
             db_rs.contains(&format!("\"{field}\"")),
             "db.rs missing {field}"
         );
 
-        assert!(
-            flow_ts.contains(&format!("{field}:")),
-            "flow.ts missing {field}"
-        );
+        assert!(flow_ts.contains(field), "flow.ts missing {field}");
     }
 
     let machine_types_ts =
         std::fs::read_to_string(manifest_dir.join("web/src/core/flow-machine-types.ts")).unwrap();
-    let machine_rows_ts =
-        std::fs::read_to_string(manifest_dir.join("web/src/core/flow-machine-rows.ts")).unwrap();
 
-    for disp in [
-        LEAD_DECISIONS[0],
-        LEAD_DECISIONS[1],
-        LEAD_DECISIONS[2],
-        "review_chat_starting",
-    ] {
+    for disp in LEAD_DECISIONS.into_iter().chain(["review_chat_starting"]) {
         assert!(
             db_rs.contains(&format!("\"{disp}\"")),
             "db.rs missing Lead decision {disp}"
@@ -229,6 +224,12 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
     }
 
     assert!(
+        py_dispositions.contains("\"queued_for_lead\"")
+            && machine_types_ts.contains("\"queued_for_lead\""),
+        "queued_for_lead intake disposition must stay synced between Python and flow-machine-types.ts"
+    );
+
+    assert!(
         db_rs.contains("\"lead_skipped:\"")
             && flow_ts.contains("\"lead_skipped:\"")
             && machine_types_ts.contains("SKIP_PREFIX"),
@@ -236,8 +237,8 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
     );
 
     assert!(
-        store_py.contains("'seeded'") && machine_rows_ts.contains("\"seeded\""),
-        "seeded session sentinel must stay synced between flow_store.py and flow-machine-rows.ts"
+        store_py.contains("'seeded'") && db_rs.contains("\"seeded\""),
+        "seeded session sentinel must stay synced between flow_store.py and db.rs"
     );
 
     for cmd in ["spawn", "followup", "notify-dm", "skip"] {
@@ -259,8 +260,8 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
         );
 
         assert!(
-            machine_types_ts.contains(&format!("\"{state}\"")),
-            "flow-machine-types.ts missing hold {state}"
+            flow_rs.contains(&format!("\"{state}\"")),
+            "flow.rs missing hold {state}"
         );
     }
 
@@ -271,8 +272,8 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
         );
 
         assert!(
-            machine_rows_ts.contains(&format!("\"{status}\"")),
-            "flow-machine-rows.ts missing active {status}"
+            db_rs.contains(&format!("\"{status}\"")),
+            "db.rs missing delivery_pending status {status}"
         );
     }
 

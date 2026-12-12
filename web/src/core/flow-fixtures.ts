@@ -10,6 +10,8 @@ export function makeFlowItem(
   overrides: Partial<FlowItem> & Pick<FlowItem, "item_key" | "source" | "status">,
 ): FlowItem {
   return {
+    delivery_pending: overrides.status === "open" || overrides.status === "waiting",
+    holding_worker_ids: [],
     title: overrides.item_key,
     swarm_session_id: null,
     swarm_workspace: null,
@@ -45,6 +47,7 @@ export function makeFlowSnapshot(overrides: Partial<FlowSnapshot> = {}): FlowSna
     items_total: overrides.items?.length ?? 0,
     pending_total: overrides.pending_events?.length ?? 0,
     sent_total: overrides.sent_events?.length ?? 0,
+    sent_capped: false,
     events_total: overrides.events?.length ?? 0,
     config: { repo: "acme/demo", base_branch: "develop" },
     bridge: { running: true, listen_url: "http://127.0.0.1:39015" },

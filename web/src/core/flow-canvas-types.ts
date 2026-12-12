@@ -16,11 +16,20 @@ export type ItemTargetRef = {
   handoffUnixSecs?: number;
 };
 
+export function itemTargetRef(src: ItemTargetRef): ItemTargetRef {
+  return {
+    rowId: src.rowId,
+    itemKey: src.itemKey,
+    eventKey: src.eventKey,
+    handoffUnixSecs: src.handoffUnixSecs,
+  };
+}
+
 export type CanvasTarget =
   | ({ kind: "item" } & ItemTargetRef)
   | { kind: "map"; selected?: ItemTargetRef | null };
 
-export type CanvasNodeKind =
+type CanvasNodeKind =
   | "event"
   | "queued_next"
   | "lead"
@@ -68,7 +77,7 @@ export type CanvasNode = {
   hubCounts?: { pending: number; sent: number; active: number; waiting: number; eventsLoaded: number };
 };
 
-export type CanvasWireKind = "h" | "v" | "gate";
+type CanvasWireKind = "h" | "v" | "gate";
 
 export type CanvasWire = {
   id: string;
@@ -96,8 +105,6 @@ export type MinimapRect = { id: string; x: number; y: number; w: number; h: numb
 export const FIT_MIN_ZOOM = 0.01;
 const MIN_ZOOM = 0.4;
 const MAX_ZOOM = 1.6;
-export const ZOOM_STEP = 0.15;
-export const MAP_START_ZOOM = 0.8;
 
 export function canvasTargetKey(target: CanvasTarget): string {
   return target.kind === "map" ? "map" : `item:${target.rowId}`;
@@ -185,7 +192,7 @@ export function fitViewport(nodes: readonly CanvasNode[], stageW: number, stageH
   const maxX = Math.max(...nodes.map((n) => n.x + n.w));
   const maxY = Math.max(...nodes.map((n) => n.y + n.h));
 
-  // FIT_PADDING * 2 (80) keeps both denominators strictly positive; floor only at 1% so tall maps never clip.
+  // FIT_PADDING keeps both denominators strictly positive; floor at FIT_MIN_ZOOM so tall maps never clip.
   const contentW = maxX - minX + FIT_PADDING * 2;
   const contentH = maxY - minY + FIT_PADDING * 2;
   const rawZoom = Math.min(1, stageW / contentW, stageH / contentH);
@@ -219,7 +226,7 @@ export function projectMinimap(
   const maxX = Math.max(MINIMAP_FLOOR_W, ...nodes.map((n) => n.x + n.w));
   const maxY = Math.max(MINIMAP_FLOOR_H, ...nodes.map((n) => n.y + n.h));
 
-  // Floor constants guarantee maxX - minX >= 1160 and maxY - minY >= 760 even when nodes is empty.
+  // MINIMAP_FLOOR_W / MINIMAP_FLOOR_H keep both spans positive even when nodes is empty.
   const scale = Math.min(
     (mapW - MINIMAP_PAD * 2) / (maxX - minX),
     (mapH - MINIMAP_PAD * 2) / (maxY - minY),

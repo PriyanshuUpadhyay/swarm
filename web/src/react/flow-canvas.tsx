@@ -10,13 +10,12 @@ import {
   clampZoom,
   FIT_MIN_ZOOM,
   fitViewport,
+  itemTargetRef,
   loadCanvasLayout,
-  MAP_START_ZOOM,
   projectMinimap,
   resolveCanvasTarget,
   resolveInitialCanvasTarget,
   saveCanvasLayout,
-  ZOOM_STEP,
   type CanvasNode,
   type CanvasTarget,
   type CanvasViewport,
@@ -28,6 +27,9 @@ import type { FlowMachineModel } from "../core/flow-machine";
 import { cn } from "../lib/utils";
 import { CanvasNodeCard } from "./flow-canvas-nodes";
 import { Banner, FlowPauseButton, FlowViewSwitch, focusRing } from "./flow-rows";
+
+const ZOOM_STEP = 0.15;
+const MAP_START_ZOOM = 0.8;
 
 type CanvasTool = "select" | "pan";
 
@@ -296,15 +298,13 @@ function initialSelectedMapRow(target: CanvasTarget): ItemTargetRef | null {
 
 function mapNodeTargetRef(node: CanvasNode): ItemTargetRef | null {
   if (!node.rowId || !node.itemKey) return null;
-  return { rowId: node.rowId, itemKey: node.itemKey, eventKey: node.eventKey, handoffUnixSecs: node.handoffUnixSecs };
+  return itemTargetRef({ rowId: node.rowId, itemKey: node.itemKey, eventKey: node.eventKey, handoffUnixSecs: node.handoffUnixSecs });
 }
 
 function resolveMapSelection(selected: ItemTargetRef | null, model: FlowMachineModel): ItemTargetRef | null {
   if (!selected) return null;
   const resolved = resolveCanvasTarget({ kind: "item", ...selected }, model);
-  return resolved.kind === "item"
-    ? { rowId: resolved.rowId, itemKey: resolved.itemKey, eventKey: resolved.eventKey, handoffUnixSecs: resolved.handoffUnixSecs }
-    : selected;
+  return resolved.kind === "item" ? itemTargetRef(resolved) : selected;
 }
 
 function isNodeOutsideStage(node: CanvasNode, viewport: CanvasViewport, stageW: number, stageH: number): boolean {
@@ -320,19 +320,21 @@ function nextScopeTarget(
   selectedMapRow: ItemTargetRef | null,
   model: FlowMachineModel,
 ): CanvasTarget {
-  if (target.kind !== "map") {
-    return {
-      kind: "map",
-      selected: {
-        rowId: target.rowId,
-        itemKey: target.itemKey,
-        eventKey: target.eventKey,
-        handoffUnixSecs: target.handoffUnixSecs,
-      },
-    };
-  }
+  if (target.kind !== "map") return { kind: "map", selected: itemTargetRef(target) };
   if (selectedMapRow) return { kind: "item", ...selectedMapRow };
   return resolveInitialCanvasTarget(model);
+}
+
+function useSyncedMapSelection(target: CanvasTarget, model: FlowMachineModel) {
+  const [selectedMapRow, setSelectedMapRow] = useState(() => initialSelectedMapRow(target));
+  // Keep map selection aligned and persisted when a pending row transitions to sent or a decision row while the map stays open.
+  const activeMapRow = useMemo(() => resolveMapSelection(selectedMapRow, model), [selectedMapRow, model]);
+  useEffect(() => {
+    if (selectedMapRow && activeMapRow && selectedMapRow.rowId !== activeMapRow.rowId) {
+      setSelectedMapRow(activeMapRow);
+    }
+  }, [selectedMapRow, activeMapRow]);
+  return { activeMapRow, setSelectedMapRow };
 }
 
 export function FlowCanvas({
@@ -357,9 +359,7 @@ export function FlowCanvas({
   const overridesRef = useRef<LayoutOverrides>(overrides);
   const [viewport, setViewport] = useState<CanvasViewport>({ x: 0, y: 0, zoom: target.kind === "map" ? MAP_START_ZOOM : 1 });
   const [focusedId, setFocusedId] = useState<string | null>(null);
-  const [selectedMapRow, setSelectedMapRow] = useState(() => initialSelectedMapRow(target));
-  // Keep map selection aligned when a pending row transitions to sent or a decision row while the map stays open.
-  const activeMapRow = useMemo(() => resolveMapSelection(selectedMapRow, model), [selectedMapRow, model]);
+  const { activeMapRow, setSelectedMapRow } = useSyncedMapSelection(target, model);
 
   const graph = useMemo(
     () => buildGraphForTarget(target, model, activeMapRow?.rowId ?? null, snapshot.lead_session_id, overrides),

@@ -2,6 +2,7 @@
 
 import { agentInput, outgoing, submission, type AgentInput, type Answer, type Prompt } from "./composer";
 import { recallOrder, recordSent, type HistoryEntry } from "./history";
+import { hasPendingImage } from "./images";
 import { editPicks, fileRows, validPicks, type CommandList, type SkillPick } from "./slash";
 import {
   type Chat,
@@ -125,11 +126,14 @@ export class AppComposer {
     } catch { return []; }
   }
 
-  /** An edit can change which composer actions are enabled. */
+  /** An edit can change which composer actions are enabled, or resolve an image upload marker. */
   editDraft(sessionId: string, text: string, picks?: readonly SkillPick[]) {
-    const empty = this.draft(sessionId) === "";
+    const prev = this.draft(sessionId);
+    const empty = prev === "";
+    const pendingChanged = hasPendingImage(prev) !== hasPendingImage(text);
     this.setDraft(sessionId, text, picks);
-    if (empty !== (text === "")) this.app.notify();
+    if (pendingChanged) this.update(sessionId, { draftRev: this.input(sessionId).draftRev + 1 });
+    else if (empty !== (text === "")) this.app.notify();
   }
 
   /** Saves a draft without notifying listeners. */

@@ -325,7 +325,7 @@ export function PreLeadExitRowItem({ row, now }: { row: PreLeadExitRow; now: num
         </div>
       </div>
       <StageTrackBar track={row.track} />
-      <span className={cn("shrink-0", ACTION_COL_W)} />
+      <span className={cn("hidden shrink-0 @[760px]:block", ACTION_COL_W)} />
       <span className={cn("shrink-0 text-right font-mono text-muted-foreground tabular-nums", AGE_COL_W)}>{formatAge(now - row.timestampUnixSecs)}</span>
     </li>
   );

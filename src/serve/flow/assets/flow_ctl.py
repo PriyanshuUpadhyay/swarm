@@ -277,7 +277,7 @@ def notify_dm(
         raise RuntimeError("slack.draft_dm_channel_id is not configured")
 
     ts = composio.send_slack_message(draft_dm, message_text)
-    key_part = item_key.strip() or str(ts or int(time.time()))
+    key_part = item_key.strip()
     source_val = source.strip() or DEFAULT_NOTIFY_SOURCE
 
     # Non-thread decisions leave events.item_key NULL to satisfy the threads FK.

@@ -1,4 +1,4 @@
-import { useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { Button } from "../components/ui/button";
 import type { App } from "../core/app";
 import {
@@ -11,7 +11,7 @@ import {
   type FlowSnapshot,
   type SetupSummary,
 } from "../core/flow";
-import { canvasTargetKey, resolveCanvasTarget, resolveInitialCanvasTarget, type CanvasTarget } from "../core/flow-canvas";
+import { canvasTargetKey, itemTargetRef, resolveCanvasTarget, resolveInitialCanvasTarget, type CanvasTarget } from "../core/flow-canvas";
 import {
   buildFlowMachine,
   filterDecisionRows,
@@ -134,10 +134,12 @@ function FlowPendingSection({
                 onToggle={() => onToggleRow(row.id)} onOpenLead={onOpenLead}
                 onOpenCanvas={() => onOpenCanvas({
                   kind: "item",
-                  rowId: row.id,
-                  itemKey: row.itemKey,
-                  eventKey: row.eventKey,
-                  handoffUnixSecs: row.timestampUnixSecs,
+                  ...itemTargetRef({
+                    rowId: row.id,
+                    itemKey: row.itemKey,
+                    eventKey: row.eventKey,
+                    handoffUnixSecs: row.timestampUnixSecs,
+                  }),
                 })} />
             ))}
           </ul>
@@ -146,6 +148,9 @@ function FlowPendingSection({
           )}
           {model.sentCount > snapshot.sent_events.length && (
             <SectionNote>Showing newest {snapshot.sent_events.length} of {model.sentCount} events awaiting Lead decision.</SectionNote>
+          )}
+          {model.sentCapped && (
+            <SectionNote>Older delivered handoffs were omitted at the resolution scan cap.</SectionNote>
           )}
         </>
       )}
@@ -347,10 +352,21 @@ export function Flow({ app }: { app: App }) {
   const setupVisible = setupLockedOpen || setupOpen;
   const toggleRow = (id: string) => setExpandedId((cur) => (cur === id ? null : id));
 
-  if (canvasTarget && snapshot && model) {
-    const resolved = resolveCanvasTarget(canvasTarget, model);
+  const resolvedTarget = useMemo(
+    () => (canvasTarget && model ? resolveCanvasTarget(canvasTarget, model) : null),
+    [canvasTarget, model],
+  );
+
+  // Persist the resolved canvas identity once a pending/sent handoff settles into a concrete decision row.
+  useEffect(() => {
+    if (canvasTarget && resolvedTarget && canvasTargetKey(canvasTarget) !== canvasTargetKey(resolvedTarget)) {
+      setCanvasTarget(resolvedTarget);
+    }
+  }, [canvasTarget, resolvedTarget]);
+
+  if (resolvedTarget && snapshot && model) {
     return (
-      <FlowCanvas key={canvasTargetKey(resolved)} app={app} snapshot={snapshot} model={model} target={resolved}
+      <FlowCanvas key={canvasTargetKey(resolvedTarget)} app={app} snapshot={snapshot} model={model} target={resolvedTarget}
         readError={readError} busy={busy || setupBusy} onTarget={setCanvasTarget}
         onBackToList={() => setCanvasTarget(null)} onTogglePaused={togglePaused} />
     );

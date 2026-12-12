@@ -1,26 +1,29 @@
-import { useEffect, useState, useSyncExternalStore, type SyntheticEvent } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type SyntheticEvent } from "react";
 import type { Row } from "../core/api";
 import type { App } from "../core/app";
 import { paneId, type Input } from "../core/app-types";
 import { poll } from "../core/background";
-import { agentInput, sendKeyOf, sends, type AgentInput } from "../core/composer";
+import { agentInput, outgoing, sendKeyOf, sends, type AgentInput } from "../core/composer";
 import { isComposing } from "../core/focus";
 import type { CanvasNode } from "../core/flow-canvas";
 import {
   agentSignature,
   isAgentWorking,
-  MAX_POLL_FAILURES,
   readOnlyMessage,
   rowTextPreview,
   sessionTargetMeta,
-  WORKING_REFETCH_MS,
 } from "../core/flow-canvas-session";
+import { sessionAgents } from "../core/flow-machine";
+import { hasPendingImage } from "../core/images";
+import { toSend, type CommandList } from "../core/slash";
 import { cn } from "../lib/utils";
 import { ChatBanner } from "./chat-input";
 import { focusRing } from "./flow-rows";
 import { PromptCard } from "./prompt-card";
 
 const TAIL_ROWS = 4;
+const WORKING_REFETCH_MS = 3000;
+const MAX_POLL_FAILURES = 3;
 
 type CachedRows = { key: string; rows: Row[]; failed: boolean };
 
@@ -75,10 +78,39 @@ function useLiveRows(
   return { rows: current.rows, failed: current.failed, retry: () => setRetryTick((n) => n + 1) };
 }
 
-// Compact canvas composer without slash menus, attachments, or run chips; shares app.composing, sendKeyOf, and sends with ComposerBox.
+async function sendPreparedDraft(
+  app: App,
+  chatId: string,
+  draft: string,
+  provider: string | null,
+  commands: CommandList | null,
+  setCommands: (next: CommandList | null) => void,
+  setDraft: (next: string) => void,
+): Promise<void> {
+  const picks = app.composing.draftPicks(chatId);
+  const out = await toSend(draft, provider, commands, () => app.composing.menuCommands(chatId), picks);
+  if (out.list !== commands) {
+    setCommands(out.list);
+    if (app.composing.draft(chatId) !== draft) {
+      app.notice("Not sent, because the draft changed while pi listed its skills. Send again.");
+      return;
+    }
+  }
+
+  if (out.text !== draft && !picks.length) {
+    setDraft(out.text);
+    app.composing.editDraft(chatId, out.text);
+  }
+
+  // AppComposer.send catches server errors via act() and surfaces them in inputState.banner.
+  await app.composing.send(chatId, out.text, picks.length ? draft : out.text);
+}
+
+// Compact canvas composer without slash menus, attachments, or run chips; shares app.composing, pending-image guard, and Pi skill prep with ComposerBox.
 function LiveComposer({
   app,
   chatId,
+  provider,
   draftRev,
   placeholder,
   targetLabel,
@@ -88,6 +120,7 @@ function LiveComposer({
 }: {
   app: App;
   chatId: string;
+  provider: string | null;
   draftRev: number;
   placeholder: string;
   targetLabel: string;
@@ -98,24 +131,27 @@ function LiveComposer({
   const sendKey = useSyncExternalStore(app.subscribe, () => sendKeyOf(app.state.tree?.prefs));
   const [draft, setDraft] = useState(() => app.composing.draft(chatId));
   const [sending, setSending] = useState(false);
+  const [commands, setCommands] = useState<CommandList | null>(null);
+  const loadingSkills = useRef(false);
 
-  // Resync draft on external clears/sends without remounting the textarea so keyboard focus stays in place.
+  // Resync draft on external clears/sends/image-upload finishes without remounting the textarea so keyboard focus stays in place.
   useEffect(() => {
     setDraft(app.composing.draft(chatId));
   }, [app, chatId, draftRev]);
 
-  const trimmed = draft.trim();
   const locked = offline || blocked || sending || Boolean(disabledReason);
-  const canSend = !locked && trimmed.length > 0;
+  const canSend = !locked && !hasPendingImage(draft) && outgoing(draft) !== null;
 
   const submit = async (e: SyntheticEvent) => {
     e.preventDefault();
-    if (!canSend) return;
+    if (!canSend || loadingSkills.current) return;
+
+    loadingSkills.current = true;
     setSending(true);
     try {
-      // AppComposer.send catches server errors via act() and surfaces them in inputState.banner.
-      await app.composing.send(chatId, trimmed, draft);
+      await sendPreparedDraft(app, chatId, draft, provider, commands, setCommands, setDraft);
     } finally {
+      loadingSkills.current = false;
       setSending(false);
     }
   };
@@ -300,11 +336,8 @@ export function LiveSessionBody({
     );
   }
 
-  const agent = agentInput(
-    snapshot?.sessions.find((s) => s.id === sessionId),
-    snapshot?.agents[sessionId],
-    agentName === "chair" ? null : agentName,
-  );
+  const { session, agents } = sessionAgents(snapshot, sessionId);
+  const agent = agentInput(session, agents, agentName === "chair" ? null : agentName);
   const { targetLabel, placeholder } = sessionTargetMeta(node, sessionId, agentName);
   const readOnlyReason = readOnlyMessage(node, agent.unreachable, agent.disabled);
 
@@ -333,8 +366,8 @@ export function LiveSessionBody({
           Read-only · {readOnlyReason}
         </p>
       ) : (
-        <LiveComposer key={chatId} app={app} chatId={chatId} draftRev={inputState.draftRev}
-          targetLabel={targetLabel} placeholder={placeholder}
+        <LiveComposer key={chatId} app={app} chatId={chatId} provider={agent.provider}
+          draftRev={inputState.draftRev} targetLabel={targetLabel} placeholder={placeholder}
           offline={offline} blocked={agent.waiting} disabledReason={agent.disabled} />
       )}
     </div>

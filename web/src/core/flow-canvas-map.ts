@@ -135,7 +135,7 @@ function appendMapPending(model: FlowMachineModel, ctx: MapBuildCtx): number {
       tone: isQueued ? "waiting" : "focus",
       selected: p.id === ctx.selected,
       wireX2: isQueued ? ctx.hub.x - MAP_GATE_STOP_GAP : ctx.hub.x,
-      wireY2: isQueued ? leftY + MAP_EVENT_H / 2 : ctx.hub.y + MAP_HUB_SENT_Y,
+      wireY2: ctx.hub.y + MAP_HUB_SENT_Y,
       wireKind: isQueued ? "gate" : "h",
       wireTone: isQueued ? "waiting" : "done",
       dashed: isQueued,

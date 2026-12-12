@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Agent } from "./api";
+import { chair, session } from "./chat-fixtures";
 import type { FlowSnapshot } from "./flow";
 import { FLOW_TEST_NOW, makeFlowEvent, makeFlowItem, makeFlowSnapshot, makeSwarmSnapshot } from "./flow-fixtures";
 import { buildFlowMachine } from "./flow-machine";
@@ -41,6 +42,7 @@ function sampleFlow(): FlowSnapshot {
         item_key: "github_pr:2527",
         source: "github_pr",
         status: "open",
+        holding_worker_ids: ["worker-2"],
         title: "Review PR #2527",
         swarm_session_id: "sess-2527",
         swarm_workspace: "/tmp/work/demo/wt/feat-artifact-pics",
@@ -265,15 +267,26 @@ describe("Flow Infinite Canvas viewport, map & live session helpers", () => {
     // Custom session.chair_id and done-with-background-task both match isChair / paneStatus === "working".
     const customChairSnap = {
       version: 1,
-      sessions: [{ id: "sess-custom", cwd: "/tmp", created_at: NOW, chair_provider: "claude", adapter: "pty", project: null, workspace: null, chair_id: "c1" }],
+      sessions: [session({ id: "sess-custom", cwd: "/tmp", created_at: NOW, adapter: "pty", chair_id: "c1" })],
       agents: {
         "sess-custom": [
-          { id: "w1", role: "worker", state: "done", alive: true, pane: "pty:1" },
-          { id: "c1", role: "chair", state: "done", alive: true, pane: "pty:0", background: 1 },
+          { id: "w1", role: "worker", state: "done" as const, alive: true, pane: "pty:1" },
+          chair({ id: "c1", role: "chair", state: "done", pane: "pty:0", background: 1 }),
         ],
       },
     };
     expect(isAgentWorking(customChairSnap, "sess-custom", "chair")).toBe(true);
+
+    // A pending handoff that hits a terminal pre-Lead exit (lead_failed) must not redirect to a later revision's skip.
+    const failedExitModel = buildFlowMachine(makeFlowSnapshot({
+      events: [
+        makeFlowEvent({ event_key: "lead_skip:github_pr:2527@h3", item_key: "github_pr:2527", matched_intake_key: "ev-h3", source: "github_pr", received_unix_secs: NOW - 5, disposition: "lead_skipped: dup" }),
+        makeFlowEvent({ event_key: "ev-h3", item_key: "github_pr:2527", source: "github_pr", received_unix_secs: NOW - 6, disposition: "sent_to_lead" }),
+        makeFlowEvent({ event_key: "ev-h2", item_key: "github_pr:2527", source: "github_pr", received_unix_secs: NOW - 8, disposition: "lead_failed" }),
+      ],
+    }), null);
+    const failedTarget = { kind: "item" as const, rowId: "pending:ev-h2", itemKey: "github_pr:2527", eventKey: "ev-h2", handoffUnixSecs: NOW - 8 };
+    expect(resolveCanvasTarget(failedTarget, failedExitModel)).toEqual(failedTarget);
 
     expect(sessionTargetMeta({ kind: "lead" }, "lead-1", "chair").targetLabel).toContain("Shared Lead");
     expect(readOnlyMessage({ kind: "worker", workers: [{ id: "w1", role: "worker", status: "ended", alive: false, holdsDelivery: false }] }, false, null)).toBe("worker pane ended");

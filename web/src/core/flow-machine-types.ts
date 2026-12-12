@@ -1,6 +1,6 @@
 // Shared types and selectors for the Flow 5-stage state machine (1B/2A/3A/4A and 5A/6A).
 
-import type { Agent, Snapshot } from "./api";
+import type { Agent, Session, Snapshot } from "./api";
 import { SKIP_PREFIX, type FlowEvent } from "./flow";
 import type { Status } from "./nav";
 import { isChair, paneStatus, type PaneStatus } from "./panes";
@@ -42,6 +42,10 @@ export function trackFromStages(stages: readonly StageNodeInfo[]): StageTrack {
   return [stages[0].state, stages[1].state, stages[2].state, stages[3].state, stages[4].state];
 }
 
+export function isIntakeDisposition(disposition: string): boolean {
+  return disposition === "sent_to_lead" || disposition === "queued_for_lead";
+}
+
 export function isChatDecisionDisposition(disposition: string): boolean {
   return disposition === "lead_spawned"
     || disposition === "lead_followup"
@@ -62,56 +66,41 @@ export type FlowWorkerSummary = {
   holdsDelivery: boolean;
 };
 
-export type PendingMachineRow = {
+type MachineRowBase<G extends string = Status> = {
   id: string;
-  eventKey: string;
-  kind: "pending" | "sent";
-  itemKey: string;
   source: string;
   title: string;
   badge: string;
-  glyphStatus: Status;
+  glyphStatus: G;
   detail: string;
   timestampUnixSecs: number;
   track: StageTrack;
+};
+
+export type PendingMachineRow = MachineRowBase & {
+  eventKey: string;
+  kind: "pending" | "sent";
+  itemKey: string;
   stages: StageNodeInfo[];
   linkedEvents: FlowEvent[];
 };
 
-export type PreLeadExitRow = {
-  id: string;
-  source: string;
-  title: string;
-  badge: string;
-  glyphStatus: Status;
-  detail: string;
-  timestampUnixSecs: number;
-  track: StageTrack;
-};
+export type PreLeadExitRow = MachineRowBase;
 
 export type DecisionRowKind = "chat" | "notify_dm" | "lead_skip";
 export type DecisionFilter = "all" | "active" | "needs_input" | "failed";
 
-export type DecisionMachineRow = {
-  id: string;
+export type DecisionMachineRow = MachineRowBase<Status | "idle"> & {
   kind: DecisionRowKind;
   itemKey: string;
-  source: string;
-  title: string;
-  badge: string;
   badgeTone: "neutral" | "waiting" | "done" | "failed" | "skip";
-  glyphStatus: Status | "idle";
-  detail: string;
-  timestampUnixSecs: number;
   leadDecisionUnixSecs: number;
-  track: StageTrack;
   stages: StageNodeInfo[];
   sessionId: string | null;
   workspace: string | null;
   sourceUrl: string | null;
   draftPrUrl: string | null;
   linkedEvents: FlowEvent[];
-  linkedTriggerKeys: string[];
   matchedIntakeKeys: string[];
   eventCount: number;
   workers: FlowWorkerSummary[];
@@ -136,6 +125,7 @@ export type FlowMachineModel = {
   counts: DecisionCounts;
   pendingCount: number;
   sentCount: number;
+  sentCapped: boolean;
   itemsTotal: number;
   eventsLoaded: number;
   eventsTotal: number;
@@ -155,25 +145,34 @@ export function itemKeyOfEvent(event: FlowEvent): string | null {
   return event.item_key || null;
 }
 
-// Mirrors flow_delivery.py: live child panes with null, working, or blocked state hold delivery.
-function agentHoldsDelivery(agent: Agent): boolean {
-  return agent.alive === true && (agent.state == null || agent.state === "working" || agent.state === "blocked");
+export function triggerKeyOf(event: FlowEvent): string | null {
+  return event.trigger_key ?? itemKeyOfEvent(event);
+}
+
+export function sessionAgents(
+  snapshot: Snapshot | null,
+  sessionId: string | null | undefined,
+): { session: Session | undefined; agents: Agent[] } {
+  if (!sessionId || !snapshot) return { session: undefined, agents: [] };
+  return {
+    session: snapshot.sessions.find((s) => s.id === sessionId),
+    agents: snapshot.agents[sessionId] ?? [],
+  };
 }
 
 export function workersForSession(
   sessionId: string | null,
   swarmSnapshot: Snapshot | null,
+  holdingIds?: ReadonlySet<string>,
 ): FlowWorkerSummary[] {
-  if (!sessionId || !swarmSnapshot) return [];
+  const { session, agents } = sessionAgents(swarmSnapshot, sessionId);
+  if (agents.length === 0) return [];
 
-  const session = swarmSnapshot.sessions.find((s) => s.id === sessionId);
-  const agents: Agent[] = swarmSnapshot.agents[sessionId] ?? [];
   const workers: FlowWorkerSummary[] = [];
-
   for (const agent of agents) {
     if (isChair(agent, session)) continue;
 
-    // Derive display status from paneStatus while keeping terminal error markers and exact bridge hold rules.
+    // Derive display status from paneStatus while preserving terminal error markers and server-owned delivery holds.
     const liveStatus = paneStatus(agent);
     const status: PaneStatus = agent.state === "error" ? "error" : liveStatus;
     const alive = liveStatus !== "ended";
@@ -183,7 +182,7 @@ export function workersForSession(
       role: agent.role || "worker",
       status,
       alive,
-      holdsDelivery: agentHoldsDelivery(agent),
+      holdsDelivery: alive && Boolean(holdingIds?.has(agent.id)),
     });
   }
 

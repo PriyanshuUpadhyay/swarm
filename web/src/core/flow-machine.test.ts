@@ -35,7 +35,7 @@ function richFlowSnapshot(): FlowSnapshot {
     sent_events: [{ event_key: "linear:iss-418:1", item_key: "linear:iss-418", source: "linear", title: "[THI-418] Add retry budget", status: "delivered", created_unix_secs: NOW - 60, delivered_unix_secs: NOW - 50 }],
     items: [
       makeFlowItem({ item_key: "github_pr:2532", source: "github_pr", status: "starting", title: "Review PR #2532", source_url: "https://github.com/acme/demo/pull/2532", created_unix_secs: NOW - 70 }),
-      makeFlowItem({ item_key: "github_pr:2527", source: "github_pr", status: "open", title: "Review PR #2527", swarm_session_id: "sess-2527", swarm_workspace: "/tmp/work/demo/wt/feat-artifact-pics", source_url: "https://github.com/acme/demo/pull/2527", created_unix_secs: NOW - 100 }),
+      makeFlowItem({ item_key: "github_pr:2527", source: "github_pr", status: "open", holding_worker_ids: ["worker-perm", "reviewer-diff", "worker-null"], title: "Review PR #2527", swarm_session_id: "sess-2527", swarm_workspace: "/tmp/work/demo/wt/feat-artifact-pics", source_url: "https://github.com/acme/demo/pull/2527", created_unix_secs: NOW - 100 }),
       makeFlowItem({ item_key: "slack_mention:C1:90", source: "slack_mention", status: "waiting", title: "Slack #eng: undated fallback", swarm_session_id: "sess-wait", swarm_workspace: "/tmp/work/demo/wt/mcp-undated", created_unix_secs: NOW - 150 }),
       makeFlowItem({ item_key: "slack_mention:C2:50", source: "slack_mention", status: "skipped", title: "Slack #design: check typo", swarm_session_id: "sess-chair-skip", swarm_workspace: "/tmp/work/demo/wt/check-copy", created_unix_secs: NOW - 250, replied_unix_secs: NOW - 220 }),
       makeFlowItem({ item_key: "github_pr:2522", source: "github_pr", status: "done", title: "Review PR #2522", swarm_session_id: "sess-done", swarm_workspace: "/tmp/work/demo/wt/refactor-cal", created_unix_secs: NOW - 300, replied_unix_secs: NOW - 280 }),
@@ -133,7 +133,6 @@ describe("Flow state-machine history and pairing", () => {
     expect(skip?.itemKey).toBe("github_pr:77");
     expect(replied.linkedEvents.some((e) => e.event_key === "ev-in-2")).toBe(true);
     expect(replied.linkedEvents.some((e) => e.event_key === "lead_spawn:slack_mention:C1:1:2:later")).toBe(false);
-    expect(replied.linkedTriggerKeys).toContain("slack_mention:C1:1:2");
     expect(replied.holdingWorkers).toHaveLength(0);
     // A chat whose decision aged out of the 100-event window reports that honestly instead of claiming Spawned.
     expect(oldChat.stages[1].detail).toBe("Decision outside event window");
@@ -167,22 +166,23 @@ describe("Flow state-machine history and pairing", () => {
     expect(rowTwo.linkedEvents.map((e) => e.event_key)).toContain("ev-b1");
     expect(rowTwo.linkedEvents.map((e) => e.event_key)).toContain("ev-b2");
 
-    // When B1 aged out of the 100-event window and B2 is still unresolved in sent_events, never attach B2 to chat:A.
+    // When B1 aged out of the 100-event window and B2 is marked unresolved (even past sent_events page), never attach B2 to chat:A.
     const pagedModel = buildFlowMachine(makeFlowSnapshot({
-      sent_total: 1,
-      sent_events: [{ event_key: "ev-b2", item_key: "github_pr:50", source: "github_pr", title: "PR #50 head2", status: "delivered", created_unix_secs: NOW - 11, delivered_unix_secs: NOW - 11 }],
+      sent_total: 51,
+      sent_events: [],
       items: [
         makeFlowItem({ item_key: "chat:A", source: "github_pr", status: "open", swarm_session_id: "s-a", created_unix_secs: NOW - 200 }),
         makeFlowItem({ item_key: "github_pr:88", source: "github_pr", status: "open", swarm_session_id: "s-88", created_unix_secs: NOW - 50 }),
       ],
       events: [
-        makeFlowEvent({ event_key: "lead_followup:github_pr:50:s-a@1", item_key: "chat:A", trigger_key: "github_pr:50", source: "github_pr", received_unix_secs: NOW - 10, disposition: "lead_followup" }),
-        makeFlowEvent({ event_key: "ev-b2", item_key: "github_pr:50", source: "github_pr", received_unix_secs: NOW - 11, disposition: "sent_to_lead", title: "PR #50 head2" }),
+        makeFlowEvent({ event_key: "lead_followup:github_pr:50:s-a@1", item_key: "chat:A", trigger_key: "github_pr:50", matched_intake_key: "ev-b1", source: "github_pr", received_unix_secs: NOW - 10, disposition: "lead_followup" }),
+        makeFlowEvent({ event_key: "ev-b2", item_key: "github_pr:50", unresolved: true, source: "github_pr", received_unix_secs: NOW - 11, disposition: "sent_to_lead", title: "PR #50 head2" }),
         makeFlowEvent({ event_key: "ev-legacy-rev", item_key: "github_pr:88", source: "github_pr", received_unix_secs: NOW - 50, disposition: "review_chat_starting" }),
       ],
     }), null);
 
     expect(rowByKey(pagedModel.decisionRows, "chat:A").linkedEvents.some((e) => e.event_key === "ev-b2")).toBe(false);
+    expect(rowByKey(pagedModel.decisionRows, "chat:A").matchedIntakeKeys).toEqual(["ev-b1"]);
     expect(rowByKey(pagedModel.decisionRows, "github_pr:88").stages[2].headline).toBe("Review started");
   });
 });

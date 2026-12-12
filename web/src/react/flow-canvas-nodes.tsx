@@ -75,14 +75,18 @@ function WorkersGroupBody({
 }
 
 function EventNodeBody({ node, now }: { node: CanvasNode; now: number }) {
+  const [showAll, setShowAll] = useState(false);
   const sourceHref = safeUrl(node.sourceUrl ?? undefined);
-  const events = (node.events ?? []).slice(-EVENT_PREVIEW_LIMIT);
+  const allEvents = node.events ?? [];
+  const events = showAll ? allEvents : allEvents.slice(-EVENT_PREVIEW_LIMIT);
+  const hidden = allEvents.length - events.length;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-1.5 text-xs">
       <p className="line-clamp-2 font-medium text-foreground">{node.detail}</p>
       {events.length > 0 && (
         <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto overscroll-contain" onWheel={(e) => e.stopPropagation()}>
+          {hidden > 0 && <CutLine count={`${hidden} earlier`} show={() => setShowAll(true)} />}
           {events.map((ev) => (
             <div key={ev.event_key} className="rounded border border-border bg-background px-2 py-1 text-xs">
               <div className="font-mono text-muted-foreground">{formatAge(now - ev.received_unix_secs)}</div>
