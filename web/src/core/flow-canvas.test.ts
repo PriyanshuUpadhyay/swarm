@@ -10,6 +10,7 @@ import {
   clampZoom,
   fitViewport,
   projectMinimap,
+  resolveCanvasTarget,
   resolveInitialCanvasTarget,
   type CanvasNode,
 } from "./flow-canvas";
@@ -128,24 +129,28 @@ describe("Flow Infinite Canvas layout & viewport", () => {
     expect(tracked.nodes.filter((n) => n.kind === "candidate")).toHaveLength(4);
     expect(tracked.wires.some((w) => w.kind === "gate")).toBe(true);
 
-    // When an older chat replied at NOW-15 and a new handoff at NOW-20 was skipped at NOW-10, open the skip (not the older reply).
-    const afterSkip = buildFlowMachine({
+    // Even when the older PR 2527 chat stays open or replies after the skip (NOW-5), a new skip at NOW-10 resolves to the skip.
+    const skipEvents = [
+      ...flow.events,
+      makeFlowEvent({ event_key: "lead_skip:github_pr:2527@999", item_key: "github_pr:2527", source: "github_pr", received_unix_secs: NOW - 10, disposition: "lead_skipped: dup push", title: "PR #2527 head2" }),
+    ];
+
+    const openSkipModel = buildFlowMachine({ ...flow, sent_events: [], sent_total: 0, events: skipEvents }, null);
+    const openTarget = { kind: "item" as const, rowId: "sent:ev-pr2527-2", itemKey: "github_pr:2527", eventKey: "ev-pr2527-2", handoffUnixSecs: NOW - 20 };
+    const resolvedOpenSkip = buildItemCanvasGraph(openTarget, openSkipModel, flow.lead_session_id, {});
+    expect(resolvedOpenSkip.nodes.find((n) => n.kind === "decision")?.badge).toBe("Skipped (Lead)");
+    expect(resolveCanvasTarget(openTarget, openSkipModel)).toMatchObject({ kind: "item", rowId: "skip:lead_skip:github_pr:2527@999" });
+
+    const laterReplyModel = buildFlowMachine({
       ...flow,
       sent_events: [],
       sent_total: 0,
-      items: flow.items.map((it) => (it.item_key === "github_pr:2527" ? { ...it, status: "replied", replied_unix_secs: NOW - 15 } : it)),
-      events: [
-        ...flow.events,
-        makeFlowEvent({ event_key: "lead_skip:github_pr:2527@999", item_key: "github_pr:2527", source: "github_pr", received_unix_secs: NOW - 10, disposition: "lead_skipped: dup push", title: "PR #2527 head2" }),
-      ],
+      items: flow.items.map((it) => (it.item_key === "github_pr:2527" ? { ...it, status: "replied", replied_unix_secs: NOW - 5 } : it)),
+      events: skipEvents,
     }, null);
-    const resolvedSkip = buildItemCanvasGraph(
-      { kind: "item", rowId: "sent:ev-pr2527-2", itemKey: "github_pr:2527", eventKey: "ev-pr2527-2", handoffUnixSecs: NOW - 20 },
-      afterSkip,
-      flow.lead_session_id,
-      {},
-    );
-    expect(resolvedSkip.nodes.find((n) => n.kind === "decision")?.badge).toBe("Skipped (Lead)");
+
+    const resolvedLaterReply = buildItemCanvasGraph(openTarget, laterReplyModel, flow.lead_session_id, {});
+    expect(resolvedLaterReply.nodes.find((n) => n.kind === "decision")?.badge).toBe("Skipped (Lead)");
 
     // When a later handoff at NOW-20 becomes a follow-up into an existing open chat (created NOW-200), resolve to that open chat.
     const afterFollowup = buildFlowMachine({
@@ -157,13 +162,11 @@ describe("Flow Infinite Canvas layout & viewport", () => {
         makeFlowEvent({ event_key: "lead_followup:github_pr:2527:s2@2", item_key: "github_pr:2527", source: "github_pr", received_unix_secs: NOW - 12, disposition: "lead_followup" }),
       ],
     }, null);
-    const resolvedFollowup = buildItemCanvasGraph(
-      { kind: "item", rowId: "sent:ev-pr2527-3", itemKey: "github_pr:2527", eventKey: "ev-pr2527-3", handoffUnixSecs: NOW - 20 },
-      afterFollowup,
-      flow.lead_session_id,
-      {},
-    );
+
+    const followupTarget = { kind: "item" as const, rowId: "sent:ev-pr2527-3", itemKey: "github_pr:2527", eventKey: "ev-pr2527-3", handoffUnixSecs: NOW - 20 };
+    const resolvedFollowup = buildItemCanvasGraph(followupTarget, afterFollowup, flow.lead_session_id, {});
     expect(resolvedFollowup.nodes.find((n) => n.kind === "chat")?.sessionId).toBe("sess-2527");
+    expect(resolveCanvasTarget(followupTarget, afterFollowup)).toEqual({ kind: "item", rowId: "chat:github_pr:2527", itemKey: "github_pr:2527" });
 
     // Opening the only pending item must not label the already-sent row as "Queued next".
     const gPend = buildItemCanvasGraph({ kind: "item", rowId: "pending:ev-q1", itemKey: "linear:THI-418" }, model, flow.lead_session_id, {});
@@ -222,6 +225,20 @@ describe("Flow Infinite Canvas viewport, map & live session helpers", () => {
     const swarm = swarmWithWorkers(2);
     expect(agentSignature(swarm, "sess-2527", "chair")).toContain("working:true");
     expect(isAgentWorking(swarm, "sess-2527", "chair")).toBe(true);
+
+    // Custom session.chair_id is matched via isChair even when a worker comes first in agents.
+    const customChairSnap = {
+      version: 1,
+      sessions: [{ id: "sess-custom", cwd: "/tmp", created_at: NOW, chair_provider: "claude", adapter: "pty", project: null, workspace: null, chair_id: "c1" }],
+      agents: {
+        "sess-custom": [
+          { id: "w1", role: "worker", state: "done", alive: true },
+          { id: "c1", role: "chair", state: "working", alive: true },
+        ],
+      },
+    };
+    expect(isAgentWorking(customChairSnap, "sess-custom", "chair")).toBe(true);
+
     expect(sessionTargetMeta({ kind: "lead" }, "lead-1", "chair").targetLabel).toContain("Shared Lead");
     expect(readOnlyMessage({ kind: "worker", workers: [{ id: "w1", role: "worker", status: "ended", alive: false, holdsDelivery: false }] }, false, null)).toBe("worker pane ended");
     const emptyPreview = { id: "o1", text: "", full_lines: 0, full_bytes: 0, hidden_lines: 0 };

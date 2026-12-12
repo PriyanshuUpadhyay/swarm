@@ -1,5 +1,6 @@
 import { ChevronDownIcon, ChevronUpIcon, TriangleAlertIcon } from "lucide-react";
 import type { ReactNode } from "react";
+import { Button } from "../components/ui/button";
 import { flowCount, type StatusBoxSummary, type StatusBoxTone } from "../core/flow";
 import { Segmented } from "./settings-shared";
 import { StatusGlyph } from "./status";
@@ -67,6 +68,27 @@ export function FlowViewSwitch({
         else onSelectCanvas?.();
       }}
     />
+  );
+}
+
+export function FlowPauseButton({
+  paused,
+  busy,
+  onTogglePaused,
+}: {
+  paused: boolean;
+  busy: boolean;
+  onTogglePaused: (next: boolean) => Promise<void>;
+}) {
+  return (
+    <Button type="button" size="sm" variant="outline" disabled={busy}
+      className={paused ? undefined : "text-failed hover:text-failed"}
+      onClick={() => {
+        // togglePaused catches errors and reports them with toast.error in useFlow.
+        void onTogglePaused(!paused);
+      }}>
+      {paused ? "Resume Flow" : "Pause Flow"}
+    </Button>
   );
 }
 

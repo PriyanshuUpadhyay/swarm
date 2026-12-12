@@ -94,10 +94,14 @@ export type LayoutOverrides = Record<string, CanvasPoint | undefined>;
 export type MinimapRect = { id: string; x: number; y: number; w: number; h: number; tone: CanvasTone; cue?: "!" | "×" };
 
 export const FIT_MIN_ZOOM = 0.01;
-export const MIN_ZOOM = 0.4;
-export const MAX_ZOOM = 1.6;
+const MIN_ZOOM = 0.4;
+const MAX_ZOOM = 1.6;
 export const ZOOM_STEP = 0.15;
 export const MAP_START_ZOOM = 0.8;
+
+export function canvasTargetKey(target: CanvasTarget): string {
+  return target.kind === "map" ? "map" : `item:${target.rowId}`;
+}
 
 const FIT_PADDING = 40;
 const MINIMAP_PAD = 4;

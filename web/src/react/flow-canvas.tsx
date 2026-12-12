@@ -5,6 +5,7 @@ import type { App } from "../core/app";
 import type { FlowSnapshot } from "../core/flow";
 import {
   buildGraphForTarget,
+  canvasTargetKey,
   centerViewportOnNode,
   clampZoom,
   FIT_MIN_ZOOM,
@@ -25,8 +26,7 @@ import {
 import type { FlowMachineModel } from "../core/flow-machine";
 import { cn } from "../lib/utils";
 import { CanvasNodeCard } from "./flow-canvas-nodes";
-import { Banner, FlowViewSwitch, focusRing } from "./flow-rows";
-import { Offline } from "./status";
+import { Banner, FlowPauseButton, FlowViewSwitch, focusRing } from "./flow-rows";
 
 type CanvasTool = "select" | "pan";
 
@@ -180,7 +180,7 @@ function CanvasHeader({
   busy: boolean;
   onBackToList: () => void;
   onSwitchScope: () => void;
-  onTogglePaused: () => void;
+  onTogglePaused: (next: boolean) => Promise<void>;
 }) {
   return (
     <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-4 py-2.5 sm:px-6">
@@ -197,29 +197,13 @@ function CanvasHeader({
       <Button type="button" size="sm" variant="outline" onClick={onSwitchScope}>
         {isMap ? "Item view" : "All-Flow map"}
       </Button>
-      <Button type="button" size="sm" variant="outline" disabled={busy}
-        className={paused ? undefined : "text-failed hover:text-failed"} onClick={onTogglePaused}>
-        {paused ? "Resume Flow" : "Pause Flow"}
-      </Button>
+      <FlowPauseButton paused={paused} busy={busy} onTogglePaused={onTogglePaused} />
     </header>
   );
 }
 
-function CanvasBanners({
-  paused,
-  readError,
-  reconnecting,
-  lastStreamUpdate,
-}: {
-  paused: boolean;
-  readError: boolean;
-  reconnecting: boolean;
-  lastStreamUpdate: number | null;
-}) {
-  if (!paused && !readError && !reconnecting) return null;
-  const lastSync = lastStreamUpdate
-    ? new Date(lastStreamUpdate).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
-    : null;
+function CanvasBanners({ paused, readError }: { paused: boolean; readError: boolean }) {
+  if (!paused && !readError) return null;
 
   return (
     <div className="pointer-events-auto absolute top-3 right-4 left-4 z-20 grid gap-2" onPointerDown={(e) => e.stopPropagation()}>
@@ -231,11 +215,6 @@ function CanvasBanners({
       {paused && (
         <Banner>
           <strong>Flow is paused.</strong> New queue work is held; active starts and completions can still finish.
-        </Banner>
-      )}
-      {reconnecting && (
-        <Banner failed>
-          <strong>Reconnecting… Live updates have stopped.</strong>{lastSync ? ` Last synced ${lastSync}.` : ""} Local drafts are kept.
         </Banner>
       )}
     </div>
@@ -353,14 +332,12 @@ export function FlowCanvas({
   onTogglePaused: (paused: boolean) => Promise<void>;
 }) {
   const reconnecting = useSyncExternalStore(app.subscribe, () => app.state.reconnecting);
-  const lastStreamUpdate = useSyncExternalStore(app.subscribe, () => app.state.lastStreamUpdate);
   const stageRef = useRef<HTMLDivElement>(null);
-  const layoutKey = target.kind === "map" ? "map" : `item:${target.rowId}`;
+  const layoutKey = canvasTargetKey(target);
 
   const [tool, setTool] = useState<CanvasTool>(target.kind === "map" ? "pan" : "select");
-  const initialOverrides = useMemo(() => loadCanvasLayout(layoutKey), [layoutKey]);
-  const [overrides, setOverrides] = useState<LayoutOverrides>(initialOverrides);
-  const overridesRef = useRef<LayoutOverrides>(initialOverrides);
+  const [overrides, setOverrides] = useState<LayoutOverrides>(() => loadCanvasLayout(layoutKey));
+  const overridesRef = useRef<LayoutOverrides>(overrides);
   const [viewport, setViewport] = useState<CanvasViewport>({ x: 0, y: 0, zoom: target.kind === "map" ? MAP_START_ZOOM : 1 });
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const [selectedMapRow, setSelectedMapRow] = useState(() => initialSelectedMapRow(target));
@@ -403,21 +380,16 @@ export function FlowCanvas({
     <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" data-testid="flow-canvas">
       <CanvasHeader title={graph.title} isMap={target.kind === "map"} paused={snapshot.paused} busy={busy}
         onBackToList={onBackToList} onSwitchScope={() => onTarget(nextScopeTarget(target, selectedMapRow, model))}
-        onTogglePaused={() => {
-          // togglePaused catches errors and reports them with toast.error in useFlow.
-          void onTogglePaused(!snapshot.paused);
-        }} />
+        onTogglePaused={onTogglePaused} />
 
-      <div ref={stageRef} onPointerDown={drag.onStagePointerDown} onPointerMove={drag.onStagePointerMove}
-        onPointerUp={drag.finishDrag} onPointerCancel={drag.finishDrag}
-        style={{ backgroundImage: "radial-gradient(var(--border) 1px, transparent 1px)", backgroundSize: "28px 28px" }}
-        className={cn("relative min-h-0 flex-1 touch-none overflow-hidden bg-background", tool === "pan" ? "cursor-grab active:cursor-grabbing" : "cursor-default")}>
-        <CanvasBanners paused={snapshot.paused} readError={readError} reconnecting={reconnecting} lastStreamUpdate={lastStreamUpdate} />
-
-        {graph.missing ? (
-          <MissingItemOverlay onMap={() => onTarget({ kind: "map" })} onList={onBackToList} />
-        ) : (
-          <Offline.Provider value={reconnecting}>
+      <div className="relative min-h-0 flex-1 overflow-hidden">
+        <div ref={stageRef} onPointerDown={drag.onStagePointerDown} onPointerMove={drag.onStagePointerMove}
+          onPointerUp={drag.finishDrag} onPointerCancel={drag.finishDrag}
+          style={{ backgroundImage: "radial-gradient(var(--border) 1px, transparent 1px)", backgroundSize: "28px 28px" }}
+          className={cn("relative h-full w-full touch-none overflow-hidden bg-background", tool === "pan" ? "cursor-grab active:cursor-grabbing" : "cursor-default")}>
+          {graph.missing ? (
+            <MissingItemOverlay onMap={() => onTarget({ kind: "map" })} onList={onBackToList} />
+          ) : (
             <div style={{ transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.zoom})`, transformOrigin: "0 0" }} className="absolute top-0 left-0">
               <CanvasWiresSvg wires={graph.wires} />
               {graph.nodes.map((node) => (
@@ -432,8 +404,10 @@ export function FlowCanvas({
                   onSelectTarget={onTarget} onJumpToWaiting={jumpToWaiting} />
               ))}
             </div>
-          </Offline.Provider>
-        )}
+          )}
+        </div>
+
+        <CanvasBanners paused={snapshot.paused} readError={readError} />
 
         <div className="pointer-events-auto absolute bottom-4 left-4 z-20" onPointerDown={(e) => e.stopPropagation()}>
           <CanvasToolbar tool={tool} zoom={viewport.zoom} onTool={setTool} onZoomStep={zoomStep}

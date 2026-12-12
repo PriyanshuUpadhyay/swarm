@@ -5,7 +5,6 @@ import {
   buildFlowMachine,
   filterDecisionRows,
   itemKeyOfEvent,
-  triggerKeyOfEvent,
   type DecisionMachineRow,
 } from "./flow-machine";
 
@@ -53,9 +52,8 @@ function rowByKey(rows: readonly DecisionMachineRow[], key: string): DecisionMac
 }
 
 describe("Flow state-machine model", () => {
-  it("reads server-parsed item_key and trigger_key without client-side event_key parsing", () => {
+  it("reads server-parsed item_key without client-side event_key parsing", () => {
     expect(itemKeyOfEvent(makeFlowEvent({ event_key: "lead_skip:x@1", item_key: "slack_mention:C9:12", source: "slack_mention", received_unix_secs: 1, disposition: "lead_skipped: FYI" }))).toBe("slack_mention:C9:12");
-    expect(triggerKeyOfEvent(makeFlowEvent({ event_key: "lead_followup:B:s@1", item_key: "A", trigger_key: "B", source: "slack_mention", received_unix_secs: 1, disposition: "lead_followup" }))).toBe("B");
   });
 
   it("derives pending/sent rows, pre-Lead exits, 5-step tracks, worker ordering, and bridge hold rules", () => {
@@ -138,5 +136,33 @@ describe("Flow state-machine model", () => {
     // A chat whose decision aged out of the 100-event window reports that honestly instead of claiming Spawned.
     expect(oldChat.stages[1].detail).toBe("Decision outside event window");
     expect(oldChat.stages[2].headline).toBe("Tracked Swarm chat");
+  });
+
+  it("matches repeated cross-item follow-ups 1-to-1 chronologically without pulling unresolved newer heads", () => {
+    const oneFollowup = buildFlowMachine(makeFlowSnapshot({
+      items: [makeFlowItem({ item_key: "chat:A", source: "github_pr", status: "open", swarm_session_id: "s-a", created_unix_secs: NOW - 200 })],
+      events: [
+        makeFlowEvent({ event_key: "lead_followup:github_pr:50:s-a@1", item_key: "chat:A", trigger_key: "github_pr:50", source: "github_pr", received_unix_secs: NOW - 10, disposition: "lead_followup" }),
+        makeFlowEvent({ event_key: "ev-b2", item_key: "github_pr:50", source: "github_pr", received_unix_secs: NOW - 11, disposition: "sent_to_lead", title: "PR #50 head2" }),
+        makeFlowEvent({ event_key: "ev-b1", item_key: "github_pr:50", source: "github_pr", received_unix_secs: NOW - 12, disposition: "sent_to_lead", title: "PR #50 head1" }),
+      ],
+    }), null);
+
+    const rowOne = rowByKey(oneFollowup.decisionRows, "chat:A");
+    expect(rowOne.linkedEvents.map((e) => e.event_key)).toEqual(["ev-b1", "lead_followup:github_pr:50:s-a@1"]);
+
+    const twoFollowups = buildFlowMachine(makeFlowSnapshot({
+      items: [makeFlowItem({ item_key: "chat:A", source: "github_pr", status: "open", swarm_session_id: "s-a", created_unix_secs: NOW - 200 })],
+      events: [
+        makeFlowEvent({ event_key: "lead_followup:github_pr:50:s-a@2", item_key: "chat:A", trigger_key: "github_pr:50", source: "github_pr", received_unix_secs: NOW - 9, disposition: "lead_followup" }),
+        makeFlowEvent({ event_key: "lead_followup:github_pr:50:s-a@1", item_key: "chat:A", trigger_key: "github_pr:50", source: "github_pr", received_unix_secs: NOW - 10, disposition: "lead_followup" }),
+        makeFlowEvent({ event_key: "ev-b2", item_key: "github_pr:50", source: "github_pr", received_unix_secs: NOW - 11, disposition: "sent_to_lead", title: "PR #50 head2" }),
+        makeFlowEvent({ event_key: "ev-b1", item_key: "github_pr:50", source: "github_pr", received_unix_secs: NOW - 12, disposition: "sent_to_lead", title: "PR #50 head1" }),
+      ],
+    }), null);
+
+    const rowTwo = rowByKey(twoFollowups.decisionRows, "chat:A");
+    expect(rowTwo.linkedEvents.map((e) => e.event_key)).toContain("ev-b1");
+    expect(rowTwo.linkedEvents.map((e) => e.event_key)).toContain("ev-b2");
   });
 });

@@ -9,12 +9,11 @@ import {
   sourceLabel,
   type FlowEvent,
   type FlowItem,
-  type FlowItemStatus,
 } from "./flow";
 import {
+  isChatDecisionDisposition,
   stageNode,
   trackFromStages,
-  triggerKeyOfEvent,
   workersForSession,
   type DecisionMachineRow,
   type FlowWorkerSummary,
@@ -22,20 +21,6 @@ import {
 } from "./flow-machine-types";
 
 const SEEDED_SESSION_SENTINEL = "seeded";
-
-const FINISHED_STATUSES = ["replied", "done", "skipped"] as const satisfies readonly FlowItemStatus[];
-const FAILED_STATUSES = ["delivery_failed", "start_failed", "ended_empty", "missing"] as const satisfies readonly FlowItemStatus[];
-
-type FinishedChatStatus = (typeof FINISHED_STATUSES)[number];
-type FailedChatStatus = (typeof FAILED_STATUSES)[number];
-
-function isFinishedStatus(status: string): status is FinishedChatStatus {
-  return FINISHED_STATUSES.some((s) => s === status);
-}
-
-function isFailedStatus(status: string): status is FailedChatStatus {
-  return FAILED_STATUSES.some((s) => s === status);
-}
 
 type ChatStatusView = Pick<
   DecisionMachineRow,
@@ -78,11 +63,11 @@ function describeOpenChat(
   };
 }
 
-function describeFailedChat(status: FailedChatStatus, wt: string | null): ChatStatusView {
+function describeFailedChat(status: string, glyphLabel: string, wt: string | null): ChatStatusView {
   if (status === "delivery_failed") {
     return {
       track: ["done", "done", "done", "done", "failed"],
-      badge: "Delivery failed",
+      badge: glyphLabel,
       badgeTone: "failed",
       glyphStatus: "error",
       detail: "Reply delivery failed · chat output intact",
@@ -98,20 +83,21 @@ function describeFailedChat(status: FailedChatStatus, wt: string | null): ChatSt
     };
   }
 
-  const badge = status === "start_failed" ? "Start failed" : status === "ended_empty" ? "Ended empty" : "Missing";
   const detail = status === "start_failed"
     ? "Failed at Chat · session did not start"
     : status === "ended_empty"
       ? "Failed at Chat · chair ended with no new reply"
-      : "Failed at Chat · chair session not found";
+      : status === "missing"
+        ? "Failed at Chat · chair session not found"
+        : `Failed at Chat · ${glyphLabel}`;
 
   return {
     track: ["done", "done", "done", "failed", "todo"],
-    badge,
+    badge: glyphLabel,
     badgeTone: "failed",
     glyphStatus: "error",
     detail,
-    chatHeadline: badge,
+    chatHeadline: glyphLabel,
     chatDetail: detail,
     deliverHeadline: "Not delivered",
     deliverDetail: "Chat did not finish",
@@ -124,13 +110,12 @@ function describeFailedChat(status: FailedChatStatus, wt: string | null): ChatSt
 }
 
 function describeFinishedChat(
-  status: FinishedChatStatus,
+  status: string,
+  glyph: ReturnType<typeof itemGlyph>,
   draftPrUrl: string | null,
   wt: string | null,
   base: ChatStatusBase,
 ): ChatStatusView {
-  const glyph = itemGlyph(status);
-
   switch (status) {
     case "replied":
       return {
@@ -175,6 +160,20 @@ function describeFinishedChat(
         deliverConn: "skip",
         isSkipped: true,
       };
+
+    default:
+      return {
+        ...base,
+        track: ["done", "done", "done", "done", "done"],
+        badge: glyph.label,
+        badgeTone: "done",
+        glyphStatus: glyph.status,
+        detail: [wt, glyph.label].filter(Boolean).join(" · "),
+        chatDetail: "Finished",
+        deliverHeadline: glyph.label,
+        deliverDetail: "Completed",
+        deliverConn: "done",
+      };
   }
 }
 
@@ -199,8 +198,8 @@ function describeChatStatus(
     isSkipped: false,
   };
 
-  if (isFinishedStatus(item.status)) return describeFinishedChat(item.status, item.draft_pr_url, wt, base);
-  if (isFailedStatus(item.status)) return describeFailedChat(item.status, wt);
+  if (glyph.status === "done") return describeFinishedChat(item.status, glyph, item.draft_pr_url, wt, base);
+  if (glyph.status === "error") return describeFailedChat(item.status, glyph.label, wt);
   if (item.status === "open") return describeOpenChat(wt, hasFollowup, workers, holdingWorkers);
 
   if (item.status === "starting") {
@@ -268,7 +267,7 @@ export function buildChatDecisionRow(
   const holdingWorkers = deliveryEligible ? workers.filter((w) => w.holdsDelivery) : [];
   const wt = shortWorkspace(item.swarm_workspace);
 
-  const chatDecisions = linked.filter((e) => e.disposition === "lead_spawned" || e.disposition === "lead_followup");
+  const chatDecisions = linked.filter((e) => isChatDecisionDisposition(e.disposition));
   const latestDecision = chatDecisions.at(-1);
   const hasFollowup = latestDecision?.disposition === "lead_followup";
   const eventCount = Math.max(1, chatDecisions.length);
@@ -276,7 +275,7 @@ export function buildChatDecisionRow(
   const meta = chatDecisionMeta(latestDecision);
 
   const linkedTriggerKeys = Array.from(
-    new Set(linked.map((e) => triggerKeyOfEvent(e)).filter((k): k is string => Boolean(k))),
+    new Set(linked.map((e) => e.trigger_key).filter((k): k is string => Boolean(k))),
   );
 
   const stages: StageNodeInfo[] = [
@@ -303,7 +302,7 @@ export function buildChatDecisionRow(
     detail: view.detail,
     timestampUnixSecs: item.replied_unix_secs ?? item.created_unix_secs,
     leadDecisionUnixSecs: latestDecision?.received_unix_secs ?? item.created_unix_secs,
-    track: view.track,
+    track: trackFromStages(stages),
     stages,
     sessionId,
     workspace: wt,

@@ -3,11 +3,10 @@
 import { plural } from "./count";
 import { sourceLabel } from "./flow";
 import {
-  isLeadDecisionDisposition,
+  isChatDecisionDisposition,
   itemKeyOfEvent,
   LEAD_BRANCHES,
   stageHeading,
-  triggerKeyOfEvent,
   type DecisionMachineRow,
   type FlowMachineModel,
   type FlowWorkerSummary,
@@ -252,20 +251,19 @@ function appendWorkerAndDeliverNodes(
   });
 }
 
-function pendingEventKeyOf(target: Extract<CanvasTarget, { kind: "item" }>): string | null {
-  if (target.eventKey) return target.eventKey;
-  if (target.rowId.startsWith("pending:")) return target.rowId.slice("pending:".length);
-  if (target.rowId.startsWith("sent:")) return target.rowId.slice("sent:".length);
-  return null;
-}
-
 function matchedDecisionTime(row: DecisionMachineRow, itemKey: string, minTs: number): number | null {
-  const decisionMatch = row.linkedEvents.find(
-    (e) => isLeadDecisionDisposition(e.disposition)
+  if (row.kind !== "chat") {
+    // Standalone skip/notify rows own only their own decision timestamp, never sibling events on the same item.
+    return row.itemKey === itemKey && row.leadDecisionUnixSecs >= minTs ? row.leadDecisionUnixSecs : null;
+  }
+
+  // Chat rows match only chat-owned decisions (spawn/follow-up), never Lead skips or Notify DMs on the same key.
+  const chatDecision = row.linkedEvents.find(
+    (e) => isChatDecisionDisposition(e.disposition)
       && e.received_unix_secs >= minTs
-      && (triggerKeyOfEvent(e) === itemKey || itemKeyOfEvent(e) === itemKey),
+      && (e.trigger_key === itemKey || itemKeyOfEvent(e) === itemKey),
   );
-  if (decisionMatch) return decisionMatch.received_unix_secs;
+  if (chatDecision) return chatDecision.received_unix_secs;
 
   const keyMatches = row.itemKey === itemKey || row.linkedTriggerKeys.includes(itemKey);
   return keyMatches && row.leadDecisionUnixSecs >= minTs ? row.leadDecisionUnixSecs : null;
@@ -292,6 +290,26 @@ function resolveDecisionForTarget(
   return matches[0]?.row;
 }
 
+/** Resolves a transitioning pending/sent item target to its current row so layout and map selection stay in sync. */
+export function resolveCanvasTarget(target: CanvasTarget, model: FlowMachineModel): CanvasTarget {
+  if (target.kind === "map") return target;
+
+  const pending = model.pendingRows.find((r) => r.id === target.rowId)
+    ?? (target.eventKey ? model.pendingRows.find((r) => r.eventKey === target.eventKey) : undefined);
+  if (pending) {
+    return {
+      kind: "item",
+      rowId: pending.id,
+      itemKey: pending.itemKey,
+      eventKey: pending.eventKey,
+      handoffUnixSecs: pending.timestampUnixSecs,
+    };
+  }
+
+  const row = resolveDecisionForTarget(target, model, Boolean(target.eventKey));
+  return row ? { kind: "item", rowId: row.id, itemKey: row.itemKey } : target;
+}
+
 function chatNodeTone(row: DecisionMachineRow, chatBypassed: boolean): CanvasTone {
   if (row.isWaiting) return "waiting";
   if (row.track[3] === "failed") return "failed";
@@ -309,12 +327,11 @@ export function buildItemCanvasGraph(
   leadSessionId: string | null,
   overrides: LayoutOverrides,
 ): CanvasGraph {
-  const pendingEventKey = pendingEventKeyOf(target);
   const pending = model.pendingRows.find((r) => r.id === target.rowId)
-    ?? (pendingEventKey ? model.pendingRows.find((r) => r.eventKey === pendingEventKey) : undefined);
+    ?? (target.eventKey ? model.pendingRows.find((r) => r.eventKey === target.eventKey) : undefined);
   if (pending) return buildPendingCanvas(pending, model, leadSessionId, overrides);
 
-  const row = resolveDecisionForTarget(target, model, pendingEventKey !== null);
+  const row = resolveDecisionForTarget(target, model, Boolean(target.eventKey));
   if (!row) return { title: target.itemKey, nodes: [], wires: [], missing: true };
 
   const evNode = applyPos({

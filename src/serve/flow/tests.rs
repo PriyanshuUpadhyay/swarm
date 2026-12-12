@@ -331,7 +331,9 @@ async fn flow_projects_live_lead_queue_status_onto_events_and_pending_list() {
          INSERT INTO threads VALUES ('slack_mention:C1:1:1', 'slack_mention', 'open', 150, NULL, NULL, NULL, NULL, NULL, NULL, 'sess1234', NULL, 'chat', 'Tracked A', 0, NULL);
          INSERT INTO threads VALUES ('github_pr:10', 'github_pr', 'open', 90, NULL, NULL, NULL, NULL, NULL, NULL, '01912345', NULL, 'chat', 'PR #10', 0, NULL);
          INSERT INTO lead_queue VALUES (NULL, 'ev-thread-only', 'github_pr', 'github_pr:30', 'PR #30 thread only', '{}', 'delivered', 130, 131);
+         INSERT INTO lead_queue VALUES (NULL, 'ev-thread-plus-skip', 'github_pr', 'github_pr:30', 'PR #30 nearby skip', '{}', 'delivered', 131, 131);
          INSERT INTO threads VALUES ('github_pr:30', 'github_pr', 'open', 132, NULL, NULL, NULL, NULL, NULL, NULL, 'sess-30', NULL, 'chat', 'PR #30', 0, NULL);
+         INSERT INTO events VALUES ('lead_skip:github_pr:30@1330', NULL, 'github_pr', 133, 'lead_skipped: nearby-skip');
          INSERT INTO lead_queue VALUES (NULL, 'ev-tracked-a', 'slack_mention', 'slack_mention:C1:1:1', 'Tracked A new msg', '{}', 'delivered', 138, 139);
          INSERT INTO lead_queue VALUES (NULL, 'ev-del-fu', 'slack_mention', 'slack_mention:C1:1:2', 'Follow-up msg', '{}', 'delivered', 140, 145);
          INSERT INTO events VALUES ('lead_followup:slack_mention:C1:1:2:sess1234@1500', 'slack_mention:C1:1:1', 'slack_mention', 150, 'lead_followup');
@@ -358,13 +360,19 @@ async fn flow_projects_live_lead_queue_status_onto_events_and_pending_list() {
         vec!["slack_mention:C2:1", "slack_mention:C1:1:1", "github_pr:10"]
     );
 
-    // Rust emits parsed item_key, trigger_key, and per-handoff fallback title (head1 skip keeps head1 title).
+    // Rust emits parsed item_key, trigger_key, and per-handoff fallback titles (head2 skip gets head2, not head1 or unresolved head3).
     let res_events = resolved_snap["events"].as_array().unwrap();
     let skip_first = res_events
         .iter()
         .find(|e| e["event_key"] == "lead_skip:github_pr:10@1100")
         .unwrap();
     assert_eq!(skip_first["title"], "PR #10: fix cache");
+
+    let skip_second = res_events
+        .iter()
+        .find(|e| e["event_key"] == "lead_skip:github_pr:10@1300")
+        .unwrap();
+    assert_eq!(skip_second["title"], "PR #10 head2");
 
     let dm_ev = res_events
         .iter()
@@ -391,7 +399,7 @@ async fn flow_projects_live_lead_queue_status_onto_events_and_pending_list() {
     assert_eq!(legacy["sent_total"], 0);
     assert_eq!(legacy["pending_events"].as_array().unwrap().len(), 0);
     assert_eq!(legacy["sent_events"].as_array().unwrap().len(), 0);
-    assert_eq!(legacy["events"].as_array().unwrap().len(), 9);
+    assert_eq!(legacy["events"].as_array().unwrap().len(), 10);
 }
 
 #[tokio::test]

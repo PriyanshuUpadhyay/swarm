@@ -7,6 +7,7 @@ import { plural } from "../core/count";
 import { eventStatusMeta, sourceLabel, type FlowEvent } from "../core/flow";
 import {
   FLOW_STAGES,
+  stageHeading,
   stageNode,
   type DecisionMachineRow,
   type PendingMachineRow,
@@ -101,7 +102,7 @@ function StageNodesRow({ stages, surfaceClass }: { stages: readonly StageNodeInf
             <div className="flex items-center gap-1.5">
               <StageMark state={node.state} label={node.name} />
               <span className={cn("truncate text-xs font-semibold", node.state === "bypass" && "font-medium text-muted-foreground")}>
-                {node.step}. {node.name}
+                {stageHeading(node.step)}
               </span>
             </div>
 
@@ -234,9 +235,9 @@ function StageRowShell({
 }) {
   return (
     <li className={cn("bg-background", expanded && "bg-hover/60")} data-testid={testid}>
-      <div className="flex min-w-0 items-center gap-3 px-3 py-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2 sm:flex-nowrap">
         <button type="button" onClick={onToggle} aria-expanded={expanded}
-          className={cn("flex min-w-0 flex-1 items-start gap-2 text-left", focusRing)}>
+          className={cn("flex min-w-[200px] flex-1 items-start gap-2 text-left", focusRing)}>
           <span className="mt-0.5 text-muted-foreground">
             {expanded ? <ChevronDownIcon aria-hidden className="size-3.5" /> : <ChevronRightIcon aria-hidden className="size-3.5" />}
           </span>
@@ -258,7 +259,7 @@ function StageRowShell({
 
         <StageTrackBar track={track} />
 
-        <div className={cn("flex shrink-0 items-center justify-end gap-1.5", ACTION_COL_W)}>{actions}</div>
+        <div className={cn("ml-auto flex shrink-0 items-center justify-end gap-1.5 sm:ml-0", ACTION_COL_W)}>{actions}</div>
         <span className={cn("shrink-0 text-right font-mono text-xs text-muted-foreground tabular-nums", AGE_COL_W)}>{age}</span>
       </div>
 

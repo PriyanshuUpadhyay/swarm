@@ -16,11 +16,11 @@ import {
 } from "./flow";
 import { buildChatDecisionRow, buildLeadDecisionRow } from "./flow-machine-rows";
 import {
+  isLeadDecisionDisposition,
   itemKeyOfEvent,
   LEAD_BRANCHES,
   stageNode,
   trackFromStages,
-  triggerKeyOfEvent,
   type DecisionCounts,
   type DecisionMachineRow,
   type FlowMachineModel,
@@ -37,7 +37,7 @@ const BRANCH_COUNT_LABEL = `${LEAD_BRANCHES.length} possible outcomes`;
 const PRE_LEAD_EXIT_TRACK: StageTrack = ["ended", "bypass", "bypass", "bypass", "bypass"];
 
 type QueueRowSpec = {
-  kind: "pending" | "sent";
+  kind: PendingMachineRow["kind"];
   eventKey: string;
   itemKey: string;
   source: string;
@@ -164,36 +164,91 @@ function buildPreLeadExit(ev: FlowEvent): PreLeadExitRow | null {
   }
 }
 
+function isIntakeDisposition(disposition: string): boolean {
+  return disposition === "sent_to_lead" || disposition === "queued_for_lead";
+}
+
+function appendEvent(map: Map<string, FlowEvent[]>, key: string, ev: FlowEvent): void {
+  const list = map.get(key) ?? [];
+  list.push(ev);
+  map.set(key, list);
+}
+
+function pairTriggerIntakes(
+  intakes: readonly FlowEvent[],
+  decisions: readonly FlowEvent[],
+  matched: Map<string, FlowEvent>,
+): void {
+  let cursor = 0;
+
+  for (const dec of decisions) {
+    if (cursor < intakes.length && intakes[cursor].received_unix_secs <= dec.received_unix_secs) {
+      matched.set(dec.event_key, intakes[cursor]);
+      cursor += 1;
+    }
+  }
+}
+
+function matchIntakeToDecisions(
+  chronological: readonly FlowEvent[],
+  byKey: Map<string, FlowEvent[]>,
+): Map<string, FlowEvent> {
+  const intakeByKey = new Map<string, FlowEvent[]>();
+  const decisionsByTrigger = new Map<string, FlowEvent[]>();
+
+  for (const ev of chronological) {
+    const key = itemKeyOfEvent(ev);
+    if (key && isIntakeDisposition(ev.disposition)) appendEvent(intakeByKey, key, ev);
+
+    const triggerKey = ev.trigger_key ?? key;
+    if (triggerKey && isLeadDecisionDisposition(ev.disposition)) appendEvent(decisionsByTrigger, triggerKey, ev);
+  }
+
+  // Consume intake records 1-to-1 chronologically per trigger key so unresolved newer heads are not attached to older follow-ups.
+  const matched = new Map<string, FlowEvent>();
+  for (const [triggerKey, decisions] of decisionsByTrigger) {
+    pairTriggerIntakes(intakeByKey.get(triggerKey) ?? [], decisions, matched);
+  }
+
+  // Fallback for follow-ups whose earlier sibling decision aged out of the loaded event window.
+  for (const ev of chronological) {
+    if (ev.disposition !== "lead_followup" || matched.has(ev.event_key) || !ev.trigger_key) continue;
+
+    const prior = (byKey.get(ev.trigger_key) ?? []).filter(
+      (e) => e.received_unix_secs <= ev.received_unix_secs && isIntakeDisposition(e.disposition),
+    );
+    const last = prior.at(-1);
+    if (last) matched.set(ev.event_key, last);
+  }
+
+  return matched;
+}
+
 function groupLinkedEvents(events: readonly FlowEvent[]): Map<string, FlowEvent[]> {
   const byKey = new Map<string, FlowEvent[]>();
   const chronological = [...events].reverse();
 
   for (const ev of chronological) {
     const key = itemKeyOfEvent(ev);
-    if (!key) continue;
-    const list = byKey.get(key) ?? [];
-    list.push(ev);
-    byKey.set(key, list);
+    if (key) appendEvent(byKey, key, ev);
   }
 
-  // Pull only the matching intake event from triggerKey into the tracked thread when a cross-item follow-up links B -> A.
+  const matchedIntake = matchIntakeToDecisions(chronological, byKey);
+
+  // Pull only the matched intake record from triggerKey into the tracked thread when a cross-item follow-up links B -> A.
   for (const ev of chronological) {
     if (ev.disposition !== "lead_followup") continue;
     const trackedKey = itemKeyOfEvent(ev);
-    const triggerKey = triggerKeyOfEvent(ev);
+    const triggerKey = ev.trigger_key;
     if (!trackedKey || !triggerKey || trackedKey === triggerKey) continue;
 
-    const intake = (byKey.get(triggerKey) ?? []).filter(
-      (e) => e.received_unix_secs <= ev.received_unix_secs
-        && (e.disposition === "sent_to_lead" || e.disposition === "queued_for_lead"),
-    );
-    const matchedIntake = intake.at(-1);
-    if (!matchedIntake) continue;
+    const intake = matchedIntake.get(ev.event_key);
+    if (!intake) continue;
 
     const target = byKey.get(trackedKey) ?? [];
-    if (target.some((e) => e.event_key === matchedIntake.event_key)) continue;
+    if (target.some((e) => e.event_key === intake.event_key)) continue;
 
-    const merged = [...target, matchedIntake];
+    const merged = [...target, intake];
     merged.sort((a, b) => a.received_unix_secs - b.received_unix_secs);
     byKey.set(trackedKey, merged);
   }

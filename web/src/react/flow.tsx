@@ -11,7 +11,7 @@ import {
   type FlowSnapshot,
   type SetupSummary,
 } from "../core/flow";
-import { resolveInitialCanvasTarget, type CanvasTarget } from "../core/flow-canvas";
+import { canvasTargetKey, resolveCanvasTarget, resolveInitialCanvasTarget, type CanvasTarget } from "../core/flow-canvas";
 import {
   buildFlowMachine,
   filterDecisionRows,
@@ -24,6 +24,7 @@ import { FlowCanvas } from "./flow-canvas";
 import {
   Banner,
   Count,
+  FlowPauseButton,
   FlowViewSwitch,
   SectionNote,
   StatusBox,
@@ -314,14 +315,7 @@ function FlowHeader({
                 Open Lead chat
               </Button>
             )}
-            <Button type="button" size="sm" variant="outline" disabled={busy}
-              className={snapshot.paused ? undefined : "text-failed hover:text-failed"}
-              onClick={() => {
-                // togglePaused catches errors and reports them with toast.error in useFlow.
-                void onTogglePaused(!snapshot.paused);
-              }}>
-              {snapshot.paused ? "Resume Flow" : "Pause Flow"}
-            </Button>
+            <FlowPauseButton paused={snapshot.paused} busy={busy} onTogglePaused={onTogglePaused} />
           </div>
         )}
       </div>
@@ -354,9 +348,9 @@ export function Flow({ app }: { app: App }) {
   const toggleRow = (id: string) => setExpandedId((cur) => (cur === id ? null : id));
 
   if (canvasTarget && snapshot && model) {
-    const canvasKey = canvasTarget.kind === "map" ? "map" : `item:${canvasTarget.rowId}`;
+    const resolved = resolveCanvasTarget(canvasTarget, model);
     return (
-      <FlowCanvas key={canvasKey} app={app} snapshot={snapshot} model={model} target={canvasTarget}
+      <FlowCanvas key={canvasTargetKey(resolved)} app={app} snapshot={snapshot} model={model} target={resolved}
         readError={readError} busy={busy || setupBusy} onTarget={setCanvasTarget}
         onBackToList={() => setCanvasTarget(null)} onTogglePaused={togglePaused} />
     );

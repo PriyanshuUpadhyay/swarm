@@ -68,7 +68,7 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
     let store_py = std::fs::read_to_string(assets_dir.join("flow_store.py")).unwrap();
     let py_statuses = format!("{delivery_py}\n{store_py}");
 
-    for status in [
+    let item_statuses = [
         "starting",
         "open",
         "waiting",
@@ -79,7 +79,9 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
         "delivery_failed",
         "missing",
         "ended_empty",
-    ] {
+    ];
+
+    for status in item_statuses {
         assert!(
             py_statuses.contains(status),
             "Python bridge missing status {status}"
@@ -161,6 +163,7 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
         db_rs.contains("rsplit_once('@')"),
         "db.rs missing @ suffix parser"
     );
+
     for prefix in ["lead_skip:", "lead_notify_dm:", "lead_followup:"] {
         assert!(ctl_py.contains(prefix), "flow_ctl.py missing {prefix}");
         assert!(
@@ -169,7 +172,7 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
         );
     }
 
-    // Pin snapshot keys, Lead subcommands, and delivery-hold states across Python, Rust, and TS.
+    // Pin snapshot & event keys across Rust and TS.
     for key in [
         "items_total",
         "pending_total",
@@ -181,9 +184,22 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
             flow_rs.contains(&format!("\"{key}\"")),
             "flow.rs missing {key}"
         );
+
         assert!(
             flow_ts.contains(&format!("{key}:")),
             "flow.ts FlowSnapshot missing {key}"
+        );
+    }
+
+    for field in ["trigger_key", "delivered_unix_secs"] {
+        assert!(
+            db_rs.contains(&format!("\"{field}\"")),
+            "db.rs missing {field}"
+        );
+
+        assert!(
+            flow_ts.contains(&format!("{field}:")),
+            "flow.ts missing {field}"
         );
     }
 
@@ -192,11 +208,36 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
     let machine_rows_ts =
         std::fs::read_to_string(manifest_dir.join("web/src/core/flow-machine-rows.ts")).unwrap();
 
+    for disp in [
+        "lead_spawned",
+        "lead_followup",
+        "lead_notified_dm",
+        "review_chat_starting",
+    ] {
+        assert!(
+            db_rs.contains(&format!("\"{disp}\"")),
+            "db.rs missing Lead decision {disp}"
+        );
+
+        assert!(
+            machine_types_ts.contains(&format!("\"{disp}\"")),
+            "flow-machine-types.ts missing Lead decision {disp}"
+        );
+    }
+
+    assert!(
+        db_rs.contains("\"lead_skipped:\"")
+            && flow_ts.contains("\"lead_skipped:\"")
+            && machine_types_ts.contains("SKIP_PREFIX"),
+        "lead_skipped: prefix must stay synced across db.rs, flow.ts, and flow-machine-types.ts"
+    );
+
     for cmd in ["spawn", "followup", "notify-dm", "skip"] {
         assert!(
             ctl_py.contains(&format!("\"{cmd}\"")),
             "flow_ctl.py missing {cmd}"
         );
+
         assert!(
             machine_types_ts.contains(&format!("\"{cmd}\"")),
             "flow-machine-types.ts missing {cmd}"
@@ -208,16 +249,19 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
             clients_py.contains(&format!("\"{state}\"")),
             "flow_clients.py missing {state}"
         );
+
         assert!(
             machine_types_ts.contains(&format!("\"{state}\"")),
             "flow-machine-types.ts missing hold {state}"
         );
     }
+
     for status in ["open", "waiting"] {
         assert!(
             store_py.contains(&format!("'{status}'")),
             "flow_store.py missing active {status}"
         );
+
         assert!(
             machine_rows_ts.contains(&format!("\"{status}\"")),
             "flow-machine-rows.ts missing active {status}"

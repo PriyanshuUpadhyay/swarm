@@ -40,32 +40,36 @@ function useLiveRows(
   );
 
   useEffect(() => {
-    if (!sessionId || !working || offline) return;
-
-    // Poll only actively working agents so idle sessions do not refetch on unrelated stream traffic.
-    const timer = window.setInterval(() => setRetryTick((n) => n + 1), WORKING_REFETCH_MS);
-    return () => window.clearInterval(timer);
-  }, [sessionId, working, offline]);
-
-  useEffect(() => {
     if (!sessionId || offline) return;
     let alive = true;
+    let timer: number | null = null;
 
-    // Fetch results are keyed by targetKey so stale tails never cross session boundaries.
-    void app.api.rows(sessionId, agent, TAIL_ROWS).then(
-      (page) => { if (alive) setCached({ key: targetKey, rows: page.rows, failed: false }); },
-      () => { if (alive) setCached((prev) => ({ key: targetKey, rows: prev.key === targetKey ? prev.rows : [], failed: true })); },
-    );
-    return () => { alive = false; };
-  }, [app, sessionId, agent, targetKey, sig, offline, retryTick]);
+    const load = () => {
+      // Errors set cached.failed for the inline Retry alert; chaining setTimeout prevents request pile-up or discarding slow reads.
+      void app.api.rows(sessionId, agent, TAIL_ROWS).then(
+        (page) => { if (alive) setCached({ key: targetKey, rows: page.rows, failed: false }); },
+        () => { if (alive) setCached((prev) => ({ key: targetKey, rows: prev.key === targetKey ? prev.rows : [], failed: true })); },
+      ).finally(() => {
+        if (alive && working) timer = window.setTimeout(load, WORKING_REFETCH_MS);
+      });
+    };
+
+    load();
+    return () => {
+      alive = false;
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [app, sessionId, agent, targetKey, sig, working, offline, retryTick]);
 
   const current = cached.key === targetKey ? cached : { rows: [], failed: false };
   return { rows: current.rows, failed: current.failed, retry: () => setRetryTick((n) => n + 1) };
 }
 
+// Compact canvas composer without slash menus, attachments, or run chips; shares app.composing, sendKeyOf, and sends with ComposerBox.
 function LiveComposer({
   app,
   chatId,
+  draftRev,
   placeholder,
   targetLabel,
   offline,
@@ -74,6 +78,7 @@ function LiveComposer({
 }: {
   app: App;
   chatId: string;
+  draftRev: number;
   placeholder: string;
   targetLabel: string;
   offline: boolean;
@@ -83,6 +88,11 @@ function LiveComposer({
   const sendKey = useSyncExternalStore(app.subscribe, () => sendKeyOf(app.state.tree?.prefs));
   const [draft, setDraft] = useState(() => app.composing.draft(chatId));
   const [sending, setSending] = useState(false);
+
+  // Resync draft on external clears/sends without remounting the textarea so keyboard focus stays in place.
+  useEffect(() => {
+    setDraft(app.composing.draft(chatId));
+  }, [app, chatId, draftRev]);
 
   const trimmed = draft.trim();
   const locked = offline || blocked || sending || Boolean(disabledReason);
@@ -224,8 +234,14 @@ function LivePromptBlock({
   if (!agent.prompt) return null;
 
   return (
-    <div onPointerDown={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}
-      onWheel={(e) => e.stopPropagation()}
+    <div onPointerDown={(e) => e.stopPropagation()}
+      onKeyDownCapture={(e) => {
+        if (offline) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }}
+      onKeyDown={(e) => e.stopPropagation()}
       className={cn("max-h-[220px] overflow-y-auto overscroll-contain rounded-lg", isFocused && "ring-2 ring-waiting")}>
       {offline && (
         <p role="status" className="mb-1 font-mono text-xs text-muted-foreground">
@@ -307,7 +323,7 @@ export function LiveSessionBody({
           Read-only · {readOnlyReason}
         </p>
       ) : (
-        <LiveComposer key={`${chatId}:${inputState.draftRev}`} app={app} chatId={chatId}
+        <LiveComposer key={chatId} app={app} chatId={chatId} draftRev={inputState.draftRev}
           targetLabel={targetLabel} placeholder={placeholder}
           offline={offline} blocked={agent.waiting} disabledReason={agent.disabled} />
       )}

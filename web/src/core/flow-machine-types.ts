@@ -42,9 +42,14 @@ export function trackFromStages(stages: readonly StageNodeInfo[]): StageTrack {
   return [stages[0].state, stages[1].state, stages[2].state, stages[3].state, stages[4].state];
 }
 
-export function isLeadDecisionDisposition(disposition: string): boolean {
+export function isChatDecisionDisposition(disposition: string): boolean {
   return disposition === "lead_spawned"
     || disposition === "lead_followup"
+    || disposition === "review_chat_starting";
+}
+
+export function isLeadDecisionDisposition(disposition: string): boolean {
+  return isChatDecisionDisposition(disposition)
     || disposition === "lead_notified_dm"
     || disposition.startsWith(SKIP_PREFIX);
 }
@@ -146,11 +151,7 @@ const WORKER_SORT_ORDER: Record<PaneStatus, number> = {
 };
 
 export function itemKeyOfEvent(event: FlowEvent): string | null {
-  return event.item_key?.trim() || null;
-}
-
-export function triggerKeyOfEvent(event: FlowEvent): string | null {
-  return event.trigger_key;
+  return event.item_key || null;
 }
 
 // Mirrors flow_delivery.py: live child panes with null, working, or blocked state hold delivery.
