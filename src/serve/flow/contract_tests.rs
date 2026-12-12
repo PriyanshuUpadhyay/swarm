@@ -135,10 +135,13 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
         );
     }
 
+    // Pin Lead decisions across Python, Rust, flow.ts, and flow-machine-types.ts from one shared list.
+    const LEAD_DECISIONS: [&str; 3] = ["lead_spawned", "lead_followup", "lead_notified_dm"];
+
     for disposition in [
-        "lead_spawned",
-        "lead_followup",
-        "lead_notified_dm",
+        LEAD_DECISIONS[0],
+        LEAD_DECISIONS[1],
+        LEAD_DECISIONS[2],
         "ignored_paused",
         "seeded",
         "intake_failed",
@@ -209,9 +212,9 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
         std::fs::read_to_string(manifest_dir.join("web/src/core/flow-machine-rows.ts")).unwrap();
 
     for disp in [
-        "lead_spawned",
-        "lead_followup",
-        "lead_notified_dm",
+        LEAD_DECISIONS[0],
+        LEAD_DECISIONS[1],
+        LEAD_DECISIONS[2],
         "review_chat_starting",
     ] {
         assert!(
@@ -230,6 +233,11 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
             && flow_ts.contains("\"lead_skipped:\"")
             && machine_types_ts.contains("SKIP_PREFIX"),
         "lead_skipped: prefix must stay synced across db.rs, flow.ts, and flow-machine-types.ts"
+    );
+
+    assert!(
+        store_py.contains("'seeded'") && machine_rows_ts.contains("\"seeded\""),
+        "seeded session sentinel must stay synced between flow_store.py and flow-machine-rows.ts"
     );
 
     for cmd in ["spawn", "followup", "notify-dm", "skip"] {

@@ -3,9 +3,10 @@
 import type { Agent, Row, Snapshot } from "./api";
 import { firstLine } from "./app-types";
 import type { CanvasNode } from "./flow-canvas-types";
-import { isChair } from "./panes";
+import { isChair, paneStatus } from "./panes";
 
 export const WORKING_REFETCH_MS = 3000;
+export const MAX_POLL_FAILURES = 3;
 const ROW_PREVIEW_CHARS = 180;
 
 function targetAgentEntry(
@@ -19,7 +20,7 @@ function targetAgentEntry(
   if (agent !== "chair") return list.find((a) => a.id === agent);
 
   const session = snapshot.sessions.find((s) => s.id === sessionId);
-  return list.find((a) => (session ? isChair(a, session) : a.id === "orchestrator"));
+  return list.find((a) => isChair(a, session));
 }
 
 export function isAgentWorking(
@@ -28,7 +29,7 @@ export function isAgentWorking(
   agent: string,
 ): boolean {
   const entry = targetAgentEntry(snapshot, sessionId, agent);
-  return entry?.state === "working" && entry.alive === true;
+  return entry !== undefined && paneStatus(entry) === "working";
 }
 
 export function agentSignature(

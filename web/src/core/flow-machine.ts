@@ -191,51 +191,48 @@ function pairTriggerIntakes(
 
 function matchIntakeToDecisions(
   chronological: readonly FlowEvent[],
-  byKey: Map<string, FlowEvent[]>,
+  unresolvedEventKeys: ReadonlySet<string>,
 ): Map<string, FlowEvent> {
   const intakeByKey = new Map<string, FlowEvent[]>();
   const decisionsByTrigger = new Map<string, FlowEvent[]>();
 
   for (const ev of chronological) {
     const key = itemKeyOfEvent(ev);
-    if (key && isIntakeDisposition(ev.disposition)) appendEvent(intakeByKey, key, ev);
+    // Exclude still-unresolved pending/sent handoffs so an earlier decision never claims a newer undecided trigger.
+    if (key && isIntakeDisposition(ev.disposition) && !unresolvedEventKeys.has(ev.event_key)) {
+      appendEvent(intakeByKey, key, ev);
+    }
 
     const triggerKey = ev.trigger_key ?? key;
     if (triggerKey && isLeadDecisionDisposition(ev.disposition)) appendEvent(decisionsByTrigger, triggerKey, ev);
   }
 
-  // Consume intake records 1-to-1 chronologically per trigger key so unresolved newer heads are not attached to older follow-ups.
+  // Consume resolved intake records 1-to-1 chronologically per trigger key; if an older intake aged out of the window, leave it unlinked.
   const matched = new Map<string, FlowEvent>();
   for (const [triggerKey, decisions] of decisionsByTrigger) {
     pairTriggerIntakes(intakeByKey.get(triggerKey) ?? [], decisions, matched);
   }
 
-  // Fallback for follow-ups whose earlier sibling decision aged out of the loaded event window.
-  for (const ev of chronological) {
-    if (ev.disposition !== "lead_followup" || matched.has(ev.event_key) || !ev.trigger_key) continue;
-
-    const prior = (byKey.get(ev.trigger_key) ?? []).filter(
-      (e) => e.received_unix_secs <= ev.received_unix_secs && isIntakeDisposition(e.disposition),
-    );
-    const last = prior.at(-1);
-    if (last) matched.set(ev.event_key, last);
-  }
-
   return matched;
 }
 
-function groupLinkedEvents(events: readonly FlowEvent[]): Map<string, FlowEvent[]> {
+function groupLinkedEvents(
+  events: readonly FlowEvent[],
+  unresolvedEventKeys: ReadonlySet<string>,
+): { byKey: Map<string, FlowEvent[]>; matchedIntake: Map<string, FlowEvent> } {
   const byKey = new Map<string, FlowEvent[]>();
-  const chronological = [...events].reverse();
+  const chronological = [...events]
+    .reverse()
+    .sort((a, b) => a.received_unix_secs - b.received_unix_secs);
 
   for (const ev of chronological) {
     const key = itemKeyOfEvent(ev);
     if (key) appendEvent(byKey, key, ev);
   }
 
-  const matchedIntake = matchIntakeToDecisions(chronological, byKey);
+  const matchedIntake = matchIntakeToDecisions(chronological, unresolvedEventKeys);
 
-  // Pull only the matched intake record from triggerKey into the tracked thread when a cross-item follow-up links B -> A.
+  // Pull only the matched resolved intake record from triggerKey into the tracked thread when a cross-item follow-up links B -> A.
   for (const ev of chronological) {
     if (ev.disposition !== "lead_followup") continue;
     const trackedKey = itemKeyOfEvent(ev);
@@ -253,14 +250,18 @@ function groupLinkedEvents(events: readonly FlowEvent[]): Map<string, FlowEvent[
     byKey.set(trackedKey, merged);
   }
 
-  return byKey;
+  return { byKey, matchedIntake };
 }
 
 export function buildFlowMachine(
   snapshot: FlowSnapshot,
   swarmSnapshot: Snapshot | null,
 ): FlowMachineModel {
-  const eventsByItem = groupLinkedEvents(snapshot.events);
+  const unresolvedEventKeys = new Set([
+    ...snapshot.pending_events.map((ev) => ev.event_key),
+    ...snapshot.sent_events.map((ev) => ev.event_key),
+  ]);
+  const { byKey: eventsByItem, matchedIntake } = groupLinkedEvents(snapshot.events, unresolvedEventKeys);
 
   const pendingRows: PendingMachineRow[] = [
     ...snapshot.pending_events.map((ev) => buildPendingRow(ev, eventsByItem.get(ev.item_key) ?? [])),
@@ -271,7 +272,7 @@ export function buildFlowMachine(
   const decisionRows: DecisionMachineRow[] = [];
 
   for (const item of snapshot.items) {
-    decisionRows.push(buildChatDecisionRow(item, eventsByItem.get(item.item_key) ?? [], swarmSnapshot));
+    decisionRows.push(buildChatDecisionRow(item, eventsByItem.get(item.item_key) ?? [], swarmSnapshot, matchedIntake));
   }
 
   for (const ev of snapshot.events) {
@@ -282,7 +283,7 @@ export function buildFlowMachine(
     }
 
     const key = itemKeyOfEvent(ev) ?? ev.event_key;
-    const row = buildLeadDecisionRow(ev, key, eventsByItem.get(key) ?? [ev]);
+    const row = buildLeadDecisionRow(ev, key, eventsByItem.get(key) ?? [ev], matchedIntake);
     if (row) decisionRows.push(row);
   }
 

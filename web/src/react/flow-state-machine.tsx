@@ -50,13 +50,13 @@ function segmentClass(prev: StageState, next: StageState): string {
   return "h-px bg-border";
 }
 
-const TRACK_COL_W = "w-[260px] lg:w-[290px]";
+const TRACK_COL_W = "w-[260px] @[960px]:w-[290px]";
 const ACTION_COL_W = "min-w-[120px]";
 const AGE_COL_W = "w-[44px]";
 
 export function StageTrackHeader() {
   return (
-    <div className="hidden items-center gap-3 border-t border-border bg-surface px-3 py-1.5 text-xs font-medium text-muted-foreground md:flex">
+    <div className="hidden items-center gap-3 border-t border-border bg-surface px-3 py-1.5 text-xs font-medium text-muted-foreground @[760px]:flex">
       <span className="min-w-0 flex-1 pl-6">Event &amp; triggered chat</span>
       <div className={cn("grid shrink-0 grid-cols-5 text-center", TRACK_COL_W)}>
         {FLOW_STAGES.map((stage) => <span key={stage}>{stage}</span>)}
@@ -69,7 +69,7 @@ export function StageTrackHeader() {
 
 function StageTrackBar({ track }: { track: StageTrack }) {
   return (
-    <div className={cn("hidden shrink-0 grid-cols-5 items-center md:grid", TRACK_COL_W)} role="group" aria-label="5-stage progress">
+    <div className={cn("hidden shrink-0 grid-cols-5 items-center @[760px]:grid", TRACK_COL_W)} role="group" aria-label="5-stage progress">
       {track.map((state, idx) => (
         <div key={FLOW_STAGES[idx]} className="flex items-center">
           <span className={cn("flex-1", idx === 0 ? "opacity-0" : segmentClass(track[idx - 1], state))} />
@@ -235,7 +235,7 @@ function StageRowShell({
 }) {
   return (
     <li className={cn("bg-background", expanded && "bg-hover/60")} data-testid={testid}>
-      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2 sm:flex-nowrap">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2 @[540px]:flex-nowrap">
         <button type="button" onClick={onToggle} aria-expanded={expanded}
           className={cn("flex min-w-[200px] flex-1 items-start gap-2 text-left", focusRing)}>
           <span className="mt-0.5 text-muted-foreground">
@@ -259,7 +259,7 @@ function StageRowShell({
 
         <StageTrackBar track={track} />
 
-        <div className={cn("ml-auto flex shrink-0 items-center justify-end gap-1.5 sm:ml-0", ACTION_COL_W)}>{actions}</div>
+        <div className={cn("ml-auto flex shrink-0 items-center justify-end gap-1.5 @[540px]:ml-0", ACTION_COL_W)}>{actions}</div>
         <span className={cn("shrink-0 text-right font-mono text-xs text-muted-foreground tabular-nums", AGE_COL_W)}>{age}</span>
       </div>
 

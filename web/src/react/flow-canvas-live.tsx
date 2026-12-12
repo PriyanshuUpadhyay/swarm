@@ -2,11 +2,14 @@ import { useEffect, useState, useSyncExternalStore, type SyntheticEvent } from "
 import type { Row } from "../core/api";
 import type { App } from "../core/app";
 import { paneId, type Input } from "../core/app-types";
+import { poll } from "../core/background";
 import { agentInput, sendKeyOf, sends, type AgentInput } from "../core/composer";
+import { isComposing } from "../core/focus";
 import type { CanvasNode } from "../core/flow-canvas";
 import {
   agentSignature,
   isAgentWorking,
+  MAX_POLL_FAILURES,
   readOnlyMessage,
   rowTextPreview,
   sessionTargetMeta,
@@ -42,22 +45,29 @@ function useLiveRows(
   useEffect(() => {
     if (!sessionId || offline) return;
     let alive = true;
-    let timer: number | null = null;
+    let failures = 0;
 
-    const load = () => {
-      // Errors set cached.failed for the inline Retry alert; chaining setTimeout prevents request pile-up or discarding slow reads.
-      void app.api.rows(sessionId, agent, TAIL_ROWS).then(
-        (page) => { if (alive) setCached({ key: targetKey, rows: page.rows, failed: false }); },
-        () => { if (alive) setCached((prev) => ({ key: targetKey, rows: prev.key === targetKey ? prev.rows : [], failed: true })); },
-      ).finally(() => {
-        if (alive && working) timer = window.setTimeout(load, WORKING_REFETCH_MS);
-      });
-    };
+    // Errors update cached.failed for the inline Retry alert; stop polling after MAX_POLL_FAILURES consecutive errors.
+    const load = () => app.api.rows(sessionId, agent, TAIL_ROWS).then(
+      (page) => {
+        failures = 0;
+        if (alive) setCached({ key: targetKey, rows: page.rows, failed: false });
+      },
+      () => {
+        failures += 1;
+        if (alive) setCached((prev) => ({ key: targetKey, rows: prev.key === targetKey ? prev.rows : [], failed: true }));
+      },
+    );
 
-    load();
+    if (!working) {
+      void load();
+      return () => { alive = false; };
+    }
+
+    const stop = poll(load, WORKING_REFETCH_MS, () => document.hidden || failures >= MAX_POLL_FAILURES);
     return () => {
       alive = false;
-      if (timer !== null) window.clearTimeout(timer);
+      stop();
     };
   }, [app, sessionId, agent, targetKey, sig, working, offline, retryTick]);
 
@@ -131,7 +141,7 @@ function LiveComposer({
         }}
         onKeyDown={(e) => {
           e.stopPropagation();
-          if (e.nativeEvent.isComposing || e.key === "Process") return;
+          if (isComposing(e.nativeEvent)) return;
           if (e.key === "Enter" && sends(e, sendKey) && canSend) {
             e.preventDefault();
             // AppComposer.send handles request errors inside act() and updates inputState.banner.

@@ -49,12 +49,10 @@ const VIEW_OPTIONS: [FlowViewMode, string][] = [
 
 export function FlowViewSwitch({
   mode,
-  onSelectList,
-  onSelectCanvas,
+  onSelect,
 }: {
   mode: FlowViewMode;
-  onSelectList?: () => void;
-  onSelectCanvas?: () => void;
+  onSelect: (next: FlowViewMode) => void;
 }) {
   return (
     <Segmented
@@ -63,10 +61,7 @@ export function FlowViewSwitch({
       options={VIEW_OPTIONS}
       testid="flow-view-switch"
       fitContent
-      onChange={(next) => {
-        if (next === "list") onSelectList?.();
-        else onSelectCanvas?.();
-      }}
+      onChange={onSelect}
     />
   );
 }

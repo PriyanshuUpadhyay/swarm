@@ -96,7 +96,9 @@ describe("Flow state-machine model", () => {
     expect(filterDecisionRows(model.decisionRows, "failed", false)).toHaveLength(1);
     expect(filterDecisionRows(model.decisionRows, "active", false)).toHaveLength(2);
   });
+});
 
+describe("Flow state-machine history and pairing", () => {
   it("retains earlier skips, labels fresh spawns after old follow-ups as Running, isolates cross-item history, and handles missing decision events", () => {
     const snap = makeFlowSnapshot({
       items: [
@@ -164,5 +166,23 @@ describe("Flow state-machine model", () => {
     const rowTwo = rowByKey(twoFollowups.decisionRows, "chat:A");
     expect(rowTwo.linkedEvents.map((e) => e.event_key)).toContain("ev-b1");
     expect(rowTwo.linkedEvents.map((e) => e.event_key)).toContain("ev-b2");
+
+    // When B1 aged out of the 100-event window and B2 is still unresolved in sent_events, never attach B2 to chat:A.
+    const pagedModel = buildFlowMachine(makeFlowSnapshot({
+      sent_total: 1,
+      sent_events: [{ event_key: "ev-b2", item_key: "github_pr:50", source: "github_pr", title: "PR #50 head2", status: "delivered", created_unix_secs: NOW - 11, delivered_unix_secs: NOW - 11 }],
+      items: [
+        makeFlowItem({ item_key: "chat:A", source: "github_pr", status: "open", swarm_session_id: "s-a", created_unix_secs: NOW - 200 }),
+        makeFlowItem({ item_key: "github_pr:88", source: "github_pr", status: "open", swarm_session_id: "s-88", created_unix_secs: NOW - 50 }),
+      ],
+      events: [
+        makeFlowEvent({ event_key: "lead_followup:github_pr:50:s-a@1", item_key: "chat:A", trigger_key: "github_pr:50", source: "github_pr", received_unix_secs: NOW - 10, disposition: "lead_followup" }),
+        makeFlowEvent({ event_key: "ev-b2", item_key: "github_pr:50", source: "github_pr", received_unix_secs: NOW - 11, disposition: "sent_to_lead", title: "PR #50 head2" }),
+        makeFlowEvent({ event_key: "ev-legacy-rev", item_key: "github_pr:88", source: "github_pr", received_unix_secs: NOW - 50, disposition: "review_chat_starting" }),
+      ],
+    }), null);
+
+    expect(rowByKey(pagedModel.decisionRows, "chat:A").linkedEvents.some((e) => e.event_key === "ev-b2")).toBe(false);
+    expect(rowByKey(pagedModel.decisionRows, "github_pr:88").stages[2].headline).toBe("Review started");
   });
 });

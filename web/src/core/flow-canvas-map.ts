@@ -107,7 +107,8 @@ function pushMapEvent(ctx: MapBuildCtx, spec: MapEventSpec): void {
     x1: ev.x + ev.w,
     y1: ev.y + MAP_EVENT_H / 2,
     x2: spec.wireX2,
-    y2: spec.wireY2,
+    // Keep queued gate wires horizontal at the node's dragged Y instead of anchoring to pre-drag leftY.
+    y2: spec.wireKind === "gate" ? ev.y + MAP_EVENT_H / 2 : spec.wireY2,
     kind: spec.wireKind,
     tone: spec.wireTone,
     dashed: spec.dashed,

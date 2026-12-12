@@ -100,7 +100,7 @@ function FlowPendingSection({
   const totalLabel = model.sentCount > 0 ? queueChipText(model.pendingCount, model.sentCount) : null;
 
   return (
-    <section className={panel} aria-labelledby="flow-events-title">
+    <section className={cn(panel, "@container")} aria-labelledby="flow-events-title">
       <div className={sectionHead}>
         <h2 className="text-md font-semibold" id="flow-events-title">Pending events</h2>
         {totalLabel
@@ -237,7 +237,7 @@ function FlowDecisionsSection({
   const hasAnyEvents = model.pendingRows.length > 0 || model.preLeadExits.length > 0 || model.eventsLoaded > 0;
 
   return (
-    <section className={panel} aria-labelledby="flow-items-title">
+    <section className={cn(panel, "@container")} aria-labelledby="flow-items-title">
       <div className={sectionHead}>
         <h2 className="text-md font-semibold" id="flow-items-title">Triggered chats &amp; decisions</h2>
         <Count value={filtered.length} />
@@ -308,7 +308,7 @@ function FlowHeader({
         {snapshot && (
           <div className="flex flex-wrap items-center gap-2">
             {model && (
-              <FlowViewSwitch mode="list" onSelectCanvas={() => onOpenCanvas(resolveInitialCanvasTarget(model))} />
+              <FlowViewSwitch mode="list" onSelect={() => onOpenCanvas(resolveInitialCanvasTarget(model))} />
             )}
             {leadSessionId && (
               <Button type="button" size="sm" variant="outline" onClick={() => onOpenLead(leadSessionId)}>

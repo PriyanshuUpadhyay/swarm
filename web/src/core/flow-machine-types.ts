@@ -112,6 +112,7 @@ export type DecisionMachineRow = {
   draftPrUrl: string | null;
   linkedEvents: FlowEvent[];
   linkedTriggerKeys: string[];
+  matchedIntakeKeys: string[];
   eventCount: number;
   workers: FlowWorkerSummary[];
   holdingWorkers: FlowWorkerSummary[];
@@ -170,7 +171,7 @@ export function workersForSession(
   const workers: FlowWorkerSummary[] = [];
 
   for (const agent of agents) {
-    if (session ? isChair(agent, session) : agent.id === "orchestrator") continue;
+    if (isChair(agent, session)) continue;
 
     // Derive display status from paneStatus while keeping terminal error markers and exact bridge hold rules.
     const liveStatus = paneStatus(agent);

@@ -26,7 +26,8 @@ export const midTurn = (status: PaneStatus) => status === "working" || status ==
 /** `inTurn` is the agent's own turn, so Stop stays off while only a background task runs. */
 export type PaneCell = { id: string; role: string; model: string; status: PaneStatus; inTurn: boolean; provider: string | null; hasLog: boolean };
 
-export const isChair = (agent: Agent, session: Session) => agent.id === "orchestrator" || agent.id === session.chair_id;
+export const isChair = (agent: Agent, session?: Session) =>
+  agent.id === "orchestrator" || (session !== undefined && agent.id === session.chair_id);
 
 /** The chat's child agents whose pane is alive, oldest first. An ended child shows nowhere (ADR 0083). */
 export function paneCells(session: Session | undefined, agents: readonly Agent[] | undefined): PaneCell[] {

@@ -291,17 +291,20 @@ async fn flow_projects_live_lead_queue_status_onto_events_and_pending_list() {
     let events = snap["events"].as_array().unwrap();
     assert_eq!(events.len(), 2);
 
-    let by_key = |key: &str| {
-        events
-            .iter()
+    let by_key = |rows: &[Value], key: &str| {
+        rows.iter()
             .find(|e| e["event_key"] == key)
             .unwrap_or_else(|| panic!("missing event {key}"))
+            .clone()
     };
 
-    assert_eq!(by_key("ev-delivered")["disposition"], "sent_to_lead");
-    assert_eq!(by_key("ev-delivered")["item_key"], "github_pr:10");
-    assert_eq!(by_key("ev-delivered")["title"], "PR #10: fix cache");
-    assert_eq!(by_key("ev-failed")["disposition"], "lead_failed");
+    assert_eq!(
+        by_key(events, "ev-delivered")["disposition"],
+        "sent_to_lead"
+    );
+    assert_eq!(by_key(events, "ev-delivered")["item_key"], "github_pr:10");
+    assert_eq!(by_key(events, "ev-delivered")["title"], "PR #10: fix cache");
+    assert_eq!(by_key(events, "ev-failed")["disposition"], "lead_failed");
 
     // Pending queue holds only live pending/starting rows oldest-first; terminal rows stay in events.
     assert_eq!(snap["pending_total"], 2);
@@ -341,14 +344,19 @@ async fn flow_projects_live_lead_queue_status_onto_events_and_pending_list() {
          INSERT INTO events VALUES ('lead_followup:github_pr:20:01912345', 'github_pr:10', 'github_pr', 158, 'lead_followup');
          INSERT INTO lead_queue VALUES (NULL, 'ev-dm-short', 'slack_mention', 'slack_mention:C2:1', 'Short key', '{}', 'delivered', 160, 165);
          INSERT INTO lead_queue VALUES (NULL, 'ev-dm-long', 'slack_mention', 'slack_mention:C2:1:2', 'Long key', '{}', 'delivered', 160, 165);
-         INSERT INTO events VALUES ('lead_notify_dm:slack_mention:C2:1:2@1700', NULL, 'slack_mention', 170, 'lead_notified_dm');",
+         INSERT INTO events VALUES ('lead_notify_dm:slack_mention:C2:1:2@1700', NULL, 'slack_mention', 170, 'lead_notified_dm');
+         INSERT INTO events VALUES ('lead_skip:github_pr:40@1050', NULL, 'github_pr', 105, 'lead_skipped: old-before-handoff');
+         INSERT INTO lead_queue VALUES (NULL, 'ev-pr40-newer', 'github_pr', 'github_pr:40', 'PR #40 newer', '{}', 'delivered', 140, 141);
+         INSERT INTO lead_queue VALUES (NULL, 'ev-pr50-h1', 'github_pr', 'github_pr:50', 'PR #50 head1', '{}', 'delivered', 108, 108);
+         INSERT INTO lead_queue VALUES (NULL, 'ev-pr50-h2', 'github_pr', 'github_pr:50', 'PR #50 head2', '{}', 'delivered', 109, 109);
+         INSERT INTO events VALUES ('lead_skip:github_pr:50@1150', NULL, 'github_pr', 115, 'lead_skipped: h1-only');",
     )
     .unwrap();
 
     drop(conn);
 
     let resolved_snap = super::read(State(fixture.app.clone())).await.unwrap().0;
-    assert_eq!(resolved_snap["sent_total"], 3);
+    assert_eq!(resolved_snap["sent_total"], 5);
     let remaining_keys: Vec<&str> = resolved_snap["sent_events"]
         .as_array()
         .unwrap()
@@ -357,35 +365,39 @@ async fn flow_projects_live_lead_queue_status_onto_events_and_pending_list() {
         .collect();
     assert_eq!(
         remaining_keys,
-        vec!["slack_mention:C2:1", "slack_mention:C1:1:1", "github_pr:10"]
+        vec![
+            "slack_mention:C2:1",
+            "github_pr:40",
+            "slack_mention:C1:1:1",
+            "github_pr:10",
+            "github_pr:50",
+        ]
     );
 
-    // Rust emits parsed item_key, trigger_key, and per-handoff fallback titles (head2 skip gets head2, not head1 or unresolved head3).
+    // Rust emits parsed item_key, trigger_key, and 1-to-1 fallback titles without borrowing unresolved heads.
     let res_events = resolved_snap["events"].as_array().unwrap();
-    let skip_first = res_events
-        .iter()
-        .find(|e| e["event_key"] == "lead_skip:github_pr:10@1100")
-        .unwrap();
-    assert_eq!(skip_first["title"], "PR #10: fix cache");
+    assert_eq!(
+        by_key(res_events, "lead_skip:github_pr:10@1100")["title"],
+        "PR #10: fix cache"
+    );
+    assert_eq!(
+        by_key(res_events, "lead_skip:github_pr:10@1300")["title"],
+        "PR #10 head2"
+    );
+    assert_eq!(
+        by_key(res_events, "lead_skip:github_pr:50@1150")["title"],
+        "PR #50 head1"
+    );
 
-    let skip_second = res_events
-        .iter()
-        .find(|e| e["event_key"] == "lead_skip:github_pr:10@1300")
-        .unwrap();
-    assert_eq!(skip_second["title"], "PR #10 head2");
-
-    let dm_ev = res_events
-        .iter()
-        .find(|e| e["event_key"] == "lead_notify_dm:slack_mention:C2:1:2@1700")
-        .unwrap();
+    let dm_ev = by_key(res_events, "lead_notify_dm:slack_mention:C2:1:2@1700");
     assert_eq!(dm_ev["item_key"], "slack_mention:C2:1:2");
     assert_eq!(dm_ev["trigger_key"], "slack_mention:C2:1:2");
     assert_eq!(dm_ev["title"], "Long key");
 
-    let fu_ev = res_events
-        .iter()
-        .find(|e| e["event_key"] == "lead_followup:slack_mention:C1:1:2:sess1234@1500")
-        .unwrap();
+    let fu_ev = by_key(
+        res_events,
+        "lead_followup:slack_mention:C1:1:2:sess1234@1500",
+    );
     assert_eq!(fu_ev["item_key"], "slack_mention:C1:1:1");
     assert_eq!(fu_ev["trigger_key"], "slack_mention:C1:1:2");
 
@@ -399,7 +411,7 @@ async fn flow_projects_live_lead_queue_status_onto_events_and_pending_list() {
     assert_eq!(legacy["sent_total"], 0);
     assert_eq!(legacy["pending_events"].as_array().unwrap().len(), 0);
     assert_eq!(legacy["sent_events"].as_array().unwrap().len(), 0);
-    assert_eq!(legacy["events"].as_array().unwrap().len(), 10);
+    assert_eq!(legacy["events"].as_array().unwrap().len(), 12);
 }
 
 #[tokio::test]

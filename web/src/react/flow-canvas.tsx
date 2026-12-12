@@ -13,6 +13,7 @@ import {
   loadCanvasLayout,
   MAP_START_ZOOM,
   projectMinimap,
+  resolveCanvasTarget,
   resolveInitialCanvasTarget,
   saveCanvasLayout,
   ZOOM_STEP,
@@ -192,7 +193,7 @@ function CanvasHeader({
         <span className="min-w-0 truncate text-foreground">{title}</span>
       </div>
 
-      <FlowViewSwitch mode="canvas" onSelectList={onBackToList} />
+      <FlowViewSwitch mode="canvas" onSelect={() => onBackToList()} />
 
       <Button type="button" size="sm" variant="outline" onClick={onSwitchScope}>
         {isMap ? "Item view" : "All-Flow map"}
@@ -298,6 +299,22 @@ function mapNodeTargetRef(node: CanvasNode): ItemTargetRef | null {
   return { rowId: node.rowId, itemKey: node.itemKey, eventKey: node.eventKey, handoffUnixSecs: node.handoffUnixSecs };
 }
 
+function resolveMapSelection(selected: ItemTargetRef | null, model: FlowMachineModel): ItemTargetRef | null {
+  if (!selected) return null;
+  const resolved = resolveCanvasTarget({ kind: "item", ...selected }, model);
+  return resolved.kind === "item"
+    ? { rowId: resolved.rowId, itemKey: resolved.itemKey, eventKey: resolved.eventKey, handoffUnixSecs: resolved.handoffUnixSecs }
+    : selected;
+}
+
+function isNodeOutsideStage(node: CanvasNode, viewport: CanvasViewport, stageW: number, stageH: number): boolean {
+  const left = viewport.x + node.x * viewport.zoom;
+  const top = viewport.y + node.y * viewport.zoom;
+  const right = left + node.w * viewport.zoom;
+  const bottom = top + node.h * viewport.zoom;
+  return right < 0 || left > stageW || bottom < 0 || top > stageH;
+}
+
 function nextScopeTarget(
   target: CanvasTarget,
   selectedMapRow: ItemTargetRef | null,
@@ -341,10 +358,12 @@ export function FlowCanvas({
   const [viewport, setViewport] = useState<CanvasViewport>({ x: 0, y: 0, zoom: target.kind === "map" ? MAP_START_ZOOM : 1 });
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const [selectedMapRow, setSelectedMapRow] = useState(() => initialSelectedMapRow(target));
+  // Keep map selection aligned when a pending row transitions to sent or a decision row while the map stays open.
+  const activeMapRow = useMemo(() => resolveMapSelection(selectedMapRow, model), [selectedMapRow, model]);
 
   const graph = useMemo(
-    () => buildGraphForTarget(target, model, selectedMapRow?.rowId ?? null, snapshot.lead_session_id, overrides),
-    [target, model, selectedMapRow, snapshot.lead_session_id, overrides],
+    () => buildGraphForTarget(target, model, activeMapRow?.rowId ?? null, snapshot.lead_session_id, overrides),
+    [target, model, activeMapRow, snapshot.lead_session_id, overrides],
   );
 
   const initialNodesRef = useRef(graph.nodes);
@@ -365,7 +384,7 @@ export function FlowCanvas({
     overridesRef.current = {};
     setOverrides({});
     saveCanvasLayout(layoutKey, {});
-    fitNodes(buildGraphForTarget(target, model, selectedMapRow?.rowId ?? null, snapshot.lead_session_id, {}).nodes);
+    fitNodes(buildGraphForTarget(target, model, activeMapRow?.rowId ?? null, snapshot.lead_session_id, {}).nodes);
   };
 
   const jumpToWaiting = (workerId: string) => {
@@ -379,12 +398,17 @@ export function FlowCanvas({
   return (
     <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" data-testid="flow-canvas">
       <CanvasHeader title={graph.title} isMap={target.kind === "map"} paused={snapshot.paused} busy={busy}
-        onBackToList={onBackToList} onSwitchScope={() => onTarget(nextScopeTarget(target, selectedMapRow, model))}
+        onBackToList={onBackToList} onSwitchScope={() => onTarget(nextScopeTarget(target, activeMapRow, model))}
         onTogglePaused={onTogglePaused} />
 
       <div className="relative min-h-0 flex-1 overflow-hidden">
         <div ref={stageRef} onPointerDown={drag.onStagePointerDown} onPointerMove={drag.onStagePointerMove}
           onPointerUp={drag.finishDrag} onPointerCancel={drag.finishDrag}
+          onScroll={(e) => {
+            // Prevent native focus-scrolling from shifting nodes out of sync with viewport coordinates.
+            e.currentTarget.scrollLeft = 0;
+            e.currentTarget.scrollTop = 0;
+          }}
           style={{ backgroundImage: "radial-gradient(var(--border) 1px, transparent 1px)", backgroundSize: "28px 28px" }}
           className={cn("relative h-full w-full touch-none overflow-hidden bg-background", tool === "pan" ? "cursor-grab active:cursor-grabbing" : "cursor-default")}>
           {graph.missing ? (
@@ -399,6 +423,10 @@ export function FlowCanvas({
                     setFocusedId(node.id);
                     const ref = target.kind === "map" ? mapNodeTargetRef(node) : null;
                     if (ref) setSelectedMapRow(ref);
+                    const el = stageRef.current;
+                    if (el && isNodeOutsideStage(node, viewport, el.clientWidth, el.clientHeight)) {
+                      setViewport((v) => centerViewportOnNode(node, el.clientWidth, el.clientHeight, v));
+                    }
                   }}
                   onStartDrag={(e) => drag.startNodeDrag(node, e)} onOpenChat={(id) => app.navigation.openChat(id)}
                   onSelectTarget={onTarget} onJumpToWaiting={jumpToWaiting} />

@@ -113,7 +113,9 @@ describe("Flow Infinite Canvas layout & viewport", () => {
     expect(missing.missing).toBe(true);
     expect(missing.nodes).toHaveLength(0);
   });
+});
 
+describe("Flow Infinite Canvas target resolution", () => {
   it("tracks pending-to-sent transitions and resolves handoffs to the new decision rather than an older chat", () => {
     const flow = sampleFlow();
     const model = buildFlowMachine(flow, null);
@@ -168,6 +170,36 @@ describe("Flow Infinite Canvas layout & viewport", () => {
     expect(resolvedFollowup.nodes.find((n) => n.kind === "chat")?.sessionId).toBe("sess-2527");
     expect(resolveCanvasTarget(followupTarget, afterFollowup)).toEqual({ kind: "item", rowId: "chat:github_pr:2527", itemKey: "github_pr:2527" });
 
+    // Two heads on one PR resolve independently via paired intake eventKey (H2 opens its skip, not H1's follow-up).
+    const twoHeadsModel = buildFlowMachine({
+      ...flow,
+      sent_events: [],
+      sent_total: 0,
+      events: [
+        makeFlowEvent({ event_key: "lead_skip:github_pr:2527@h2", item_key: "github_pr:2527", source: "github_pr", received_unix_secs: NOW - 10, disposition: "lead_skipped: dup" }),
+        makeFlowEvent({ event_key: "lead_followup:github_pr:2527:s2@h1", item_key: "github_pr:2527", source: "github_pr", received_unix_secs: NOW - 12, disposition: "lead_followup" }),
+        makeFlowEvent({ event_key: "ev-h2", item_key: "github_pr:2527", source: "github_pr", received_unix_secs: NOW - 14, disposition: "sent_to_lead" }),
+        makeFlowEvent({ event_key: "ev-h1", item_key: "github_pr:2527", source: "github_pr", received_unix_secs: NOW - 15, disposition: "sent_to_lead" }),
+      ],
+    }, null);
+
+    const h2Target = { kind: "item" as const, rowId: "sent:ev-h2", itemKey: "github_pr:2527", eventKey: "ev-h2", handoffUnixSecs: NOW - 14 };
+    expect(resolveCanvasTarget(h2Target, twoHeadsModel)).toMatchObject({ rowId: "skip:lead_skip:github_pr:2527@h2" });
+
+    // A cross-item follow-up from B into chat A at NOW-11 must not steal A's own skip at NOW-10.
+    const crossSkipModel = buildFlowMachine({
+      ...flow,
+      sent_events: [],
+      sent_total: 0,
+      events: [
+        makeFlowEvent({ event_key: "lead_skip:github_pr:2527@own", item_key: "github_pr:2527", source: "github_pr", received_unix_secs: NOW - 10, disposition: "lead_skipped: self" }),
+        makeFlowEvent({ event_key: "lead_followup:slack_mention:C9:9:s2@b", item_key: "github_pr:2527", trigger_key: "slack_mention:C9:9", source: "slack_mention", received_unix_secs: NOW - 11, disposition: "lead_followup" }),
+      ],
+    }, null);
+
+    const ownTarget = { kind: "item" as const, rowId: "sent:ev-own-a", itemKey: "github_pr:2527", eventKey: "ev-own-a", handoffUnixSecs: NOW - 15 };
+    expect(resolveCanvasTarget(ownTarget, crossSkipModel)).toMatchObject({ rowId: "skip:lead_skip:github_pr:2527@own" });
+
     // Opening the only pending item must not label the already-sent row as "Queued next".
     const gPend = buildItemCanvasGraph({ kind: "item", rowId: "pending:ev-q1", itemKey: "linear:THI-418" }, model, flow.lead_session_id, {});
     expect(gPend.nodes.some((n) => n.kind === "queued_next")).toBe(false);
@@ -178,10 +210,14 @@ describe("Flow Infinite Canvas viewport, map & live session helpers", () => {
   it("fits small graphs at <=100%, fits tall maps without clipping, centers nodes, and projects minimap cues", () => {
     const flow = sampleFlow();
     const model = buildFlowMachine(flow, swarmWithWorkers(2));
-    const map = buildMapCanvasGraph(model, "chat:github_pr:2527", flow.lead_session_id, { "map:hub": { x: 420, y: 210 } });
+    const map = buildMapCanvasGraph(model, "chat:github_pr:2527", flow.lead_session_id, {
+      "map:hub": { x: 420, y: 210 },
+      "map-ev:pending:ev-q1": { x: 20, y: 260 },
+    });
 
     expect(map.nodes.find((n) => n.kind === "hub")).toMatchObject({ x: 420, y: 210 });
-    expect(map.wires.some((w) => w.kind === "gate" && w.label === "queued")).toBe(true);
+    const gateWire = map.wires.find((w) => w.kind === "gate" && w.label === "queued");
+    expect(gateWire?.y1).toBe(gateWire?.y2);
     expect(map.nodes.some((n) => n.selected && n.itemKey === "github_pr:2527")).toBe(true);
 
     // Small single node on a large stage pins the Math.min(1, ...) zoom cap.
@@ -226,14 +262,14 @@ describe("Flow Infinite Canvas viewport, map & live session helpers", () => {
     expect(agentSignature(swarm, "sess-2527", "chair")).toContain("working:true");
     expect(isAgentWorking(swarm, "sess-2527", "chair")).toBe(true);
 
-    // Custom session.chair_id is matched via isChair even when a worker comes first in agents.
+    // Custom session.chair_id and done-with-background-task both match isChair / paneStatus === "working".
     const customChairSnap = {
       version: 1,
       sessions: [{ id: "sess-custom", cwd: "/tmp", created_at: NOW, chair_provider: "claude", adapter: "pty", project: null, workspace: null, chair_id: "c1" }],
       agents: {
         "sess-custom": [
-          { id: "w1", role: "worker", state: "done", alive: true },
-          { id: "c1", role: "chair", state: "working", alive: true },
+          { id: "w1", role: "worker", state: "done", alive: true, pane: "pty:1" },
+          { id: "c1", role: "chair", state: "done", alive: true, pane: "pty:0", background: 1 },
         ],
       },
     };

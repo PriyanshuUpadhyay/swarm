@@ -253,6 +253,9 @@ function chatDecisionMeta(latestDecision: FlowEvent | undefined): {
   if (latestDecision?.disposition === "lead_spawned") {
     return { leadDetail: "Triaged trigger", leadConn: "spawn", decisionLabel: "Spawn worktree chat", decisionConn: "open" };
   }
+  if (latestDecision?.disposition === "review_chat_starting") {
+    return { leadDetail: "Started PR review", leadConn: "spawn", decisionLabel: "Review started", decisionConn: "open" };
+  }
   return { leadDetail: "Decision outside event window", leadConn: "chat", decisionLabel: "Tracked Swarm chat", decisionConn: "open" };
 }
 
@@ -260,6 +263,7 @@ export function buildChatDecisionRow(
   item: FlowItem,
   linked: FlowEvent[],
   swarmSnapshot: Snapshot | null,
+  matchedIntakeByDecision: ReadonlyMap<string, FlowEvent>,
 ): DecisionMachineRow {
   const workers = workersForSession(item.swarm_session_id, swarmSnapshot);
   // Matches flow_delivery.py: only open and waiting threads are eligible for delivery holds.
@@ -277,6 +281,9 @@ export function buildChatDecisionRow(
   const linkedTriggerKeys = Array.from(
     new Set(linked.map((e) => e.trigger_key).filter((k): k is string => Boolean(k))),
   );
+  const matchedIntakeKeys = chatDecisions
+    .map((d) => matchedIntakeByDecision.get(d.event_key)?.event_key)
+    .filter((k): k is string => Boolean(k));
 
   const stages: StageNodeInfo[] = [
     stageNode(1, view.track[0], sourceLabel(item.source), eventCount > 1 ? `${eventCount} linked events` : item.item_key, { connectorLabel: eventCount > 1 ? `${eventCount} ev` : "sent" }),
@@ -310,6 +317,7 @@ export function buildChatDecisionRow(
     draftPrUrl: item.draft_pr_url,
     linkedEvents: linked,
     linkedTriggerKeys,
+    matchedIntakeKeys,
     eventCount,
     workers,
     holdingWorkers,
@@ -324,9 +332,11 @@ function makeStandaloneDecision(
   ev: FlowEvent,
   itemKey: string,
   linked: FlowEvent[],
+  matchedIntakeByDecision: ReadonlyMap<string, FlowEvent>,
   fields: Pick<DecisionMachineRow, "id" | "kind" | "badge" | "badgeTone" | "glyphStatus" | "detail" | "stages" | "isSkipped">,
 ): DecisionMachineRow {
   const linkedTitle = linked.find((e) => e.title)?.title;
+  const matchedIntakeKey = matchedIntakeByDecision.get(ev.event_key)?.event_key;
 
   return {
     ...fields,
@@ -342,6 +352,7 @@ function makeStandaloneDecision(
     draftPrUrl: null,
     linkedEvents: linked,
     linkedTriggerKeys: [itemKey],
+    matchedIntakeKeys: matchedIntakeKey ? [matchedIntakeKey] : [],
     eventCount: Math.max(1, linked.length),
     workers: [],
     holdingWorkers: [],
@@ -351,7 +362,12 @@ function makeStandaloneDecision(
   };
 }
 
-export function buildLeadDecisionRow(ev: FlowEvent, itemKey: string, linked: FlowEvent[]): DecisionMachineRow | null {
+export function buildLeadDecisionRow(
+  ev: FlowEvent,
+  itemKey: string,
+  linked: FlowEvent[],
+  matchedIntakeByDecision: ReadonlyMap<string, FlowEvent>,
+): DecisionMachineRow | null {
   if (ev.disposition === "lead_notified_dm") {
     const stages: StageNodeInfo[] = [
       stageNode(1, "done", sourceLabel(ev.source), itemKey, { connectorLabel: "sent" }),
@@ -361,7 +377,7 @@ export function buildLeadDecisionRow(ev: FlowEvent, itemKey: string, linked: Flo
       stageNode(5, "done", "Self-DM delivered", "Logged in events"),
     ];
 
-    return makeStandaloneDecision(ev, itemKey, linked, {
+    return makeStandaloneDecision(ev, itemKey, linked, matchedIntakeByDecision, {
       id: `notify:${ev.event_key}`,
       kind: "notify_dm",
       badge: "Notify DM",
@@ -383,7 +399,7 @@ export function buildLeadDecisionRow(ev: FlowEvent, itemKey: string, linked: Flo
       stageNode(5, "bypass", "Bypassed", "No self-DM sent"),
     ];
 
-    return makeStandaloneDecision(ev, itemKey, linked, {
+    return makeStandaloneDecision(ev, itemKey, linked, matchedIntakeByDecision, {
       id: `skip:${ev.event_key}`,
       kind: "lead_skip",
       badge: "Skipped (Lead)",
