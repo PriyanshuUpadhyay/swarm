@@ -4,7 +4,7 @@ use rusqlite::Connection;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 
-const FLOW_SCHEMA: &str = include_str!("assets/schema.sql");
+pub(super) const FLOW_SCHEMA: &str = include_str!("assets/schema.sql");
 
 #[tokio::test]
 async fn flow_setup_saves_config_writes_assets_and_reports_rows() {

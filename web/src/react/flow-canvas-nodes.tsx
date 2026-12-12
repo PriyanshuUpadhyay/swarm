@@ -1,5 +1,5 @@
 import { ExternalLinkIcon } from "lucide-react";
-import { useState } from "react";
+import { memo, useState } from "react";
 import { Button } from "../components/ui/button";
 import { formatAge } from "../core/age";
 import type { App } from "../core/app";
@@ -275,7 +275,7 @@ const TONE_BORDER: Record<CanvasTone, string> = {
   dim: "border-border bg-background opacity-75 hover:opacity-100",
 };
 
-export function CanvasNodeCard({
+export const CanvasNodeCard = memo(function CanvasNodeCard({
   app,
   node,
   now,
@@ -294,8 +294,8 @@ export function CanvasNodeCard({
   offline: boolean;
   panMode: boolean;
   isFocused: boolean;
-  onFocus: () => void;
-  onStartDrag: (e: React.PointerEvent) => void;
+  onFocus: (node: CanvasNode) => void;
+  onStartDrag: (node: CanvasNode, e: React.PointerEvent) => void;
   onOpenChat: (id: string) => void;
   onSelectTarget: (target: CanvasTarget) => void;
   onJumpToWaiting?: (workerId: string) => void;
@@ -303,13 +303,15 @@ export function CanvasNodeCard({
   const isLive = (node.kind === "chat" && node.stageState !== "bypass")
     || node.kind === "worker"
     || (node.kind === "lead" && Boolean(node.pendingRow));
+  const handleFocus = () => onFocus(node);
+  const handleStartDrag = (e: React.PointerEvent) => onStartDrag(node, e);
 
   return (
     <article
       style={{ left: node.x, top: node.y, width: node.w, height: node.h }}
       tabIndex={0}
-      onClick={onFocus}
-      onFocusCapture={onFocus}
+      onClick={handleFocus}
+      onFocusCapture={handleFocus}
       onPointerDown={panMode ? undefined : (e) => e.stopPropagation()}
       className={cn(
         "absolute flex flex-col overflow-hidden rounded-xl border transition-opacity",
@@ -318,10 +320,10 @@ export function CanvasNodeCard({
         isFocused && "ring-1 ring-ring",
       )}
     >
-      <NodeHeader node={node} panMode={panMode} onStartDrag={onStartDrag} onOpenChat={onOpenChat} />
+      <NodeHeader node={node} panMode={panMode} onStartDrag={handleStartDrag} onOpenChat={onOpenChat} />
       <div className="flex min-h-0 flex-1 flex-col p-2.5">
         {isLive ? (
-          <LiveSessionBody app={app} node={node} offline={offline} isFocused={isFocused} onFocusNode={onFocus} />
+          <LiveSessionBody app={app} node={node} offline={offline} isFocused={isFocused} onFocusNode={handleFocus} />
         ) : node.kind === "workers_group" ? (
           <WorkersGroupBody workers={node.workers ?? []} onJumpToWaiting={onJumpToWaiting} />
         ) : (
@@ -330,4 +332,4 @@ export function CanvasNodeCard({
       </div>
     </article>
   );
-}
+});

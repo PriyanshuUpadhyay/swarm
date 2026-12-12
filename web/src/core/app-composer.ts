@@ -3,7 +3,7 @@
 import { agentInput, outgoing, submission, type AgentInput, type Answer, type Prompt } from "./composer";
 import { recallOrder, recordSent, type HistoryEntry } from "./history";
 import { hasPendingImage } from "./images";
-import { editPicks, fileRows, validPicks, type CommandList, type SkillPick } from "./slash";
+import { editPicks, fileRows, toSend, validPicks, type CommandList, type SkillPick } from "./slash";
 import {
   type Chat,
   type Input,
@@ -256,6 +256,35 @@ export class AppComposer {
       this.update(sessionId, { ...idle, banner: { text: message(err), retry } });
       return false;
     }
+  }
+
+  /** Prepares a Pi skill draft if needed, checks for stale edits, rewrites unpicked text, and sends. */
+  async sendPrepared(
+    sessionId: string,
+    text: string,
+    provider: string | null,
+    list: CommandList | null,
+    picks: readonly SkillPick[],
+    hooks: {
+      onList: (next: CommandList | null) => void;
+      onRewrite: (next: string) => void;
+      beforeSend?: () => void;
+    },
+  ): Promise<boolean> {
+    const out = await toSend(text, provider, list, () => this.menuCommands(sessionId), picks);
+    if (out.list !== list) {
+      hooks.onList(out.list);
+      // The owner typed while pi listed its skills, so this send is stale.
+      if (this.draft(sessionId) !== text) {
+        this.app.notice("Not sent, because the draft changed while pi listed its skills. Send again.");
+        return false;
+      }
+    }
+
+    // Keep the picked draft through a failed send. App.send clears it only after success.
+    if (out.text !== text && !picks.length) hooks.onRewrite(out.text);
+    hooks.beforeSend?.();
+    return this.send(sessionId, out.text, picks.length ? text : out.text);
   }
 
   /** Types `text` into the chair. Clear only the source draft, which can differ after a skill moves.

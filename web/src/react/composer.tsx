@@ -5,7 +5,7 @@ import { type App } from "../core/app";
 import { hasPendingImage } from "../core/images";
 import { historyStep, type Browse } from "../core/history";
 import { canBranch, canPullQueued, inputTarget, outgoing, sendKeyOf, sends, usageLabel, usageTitle } from "../core/composer";
-import { editPicks, menuAt, pick, picksAndSends, toSend, type MenuRow, type SkillPick } from "../core/slash";
+import { editPicks, menuAt, pick, picksAndSends, type MenuRow, type SkillPick } from "../core/slash";
 import { Button } from "../components/ui/button";
 import { DROP_RING, dropFiles } from "./composer-image";
 import { PromptBox, PromptImages } from "./prompt-box";
@@ -108,19 +108,16 @@ export function ComposerBox({ app, composer, lockDraft, background }: { app: App
     endBrowse();
     loadingSkills.current = true;
     setListing(true);
-    const out = await toSend(text, chair.provider, list, () => app.composing.menuCommands(sessionId), picks).finally(() => {
+    try {
+      await app.composing.sendPrepared(sessionId, text, chair.provider, list, picks, {
+        onList: setList,
+        onRewrite: change,
+        beforeSend: () => window.dispatchEvent(new CustomEvent(SENT, { detail: sessionId })),
+      });
+    } finally {
       loadingSkills.current = false;
       setListing(false);
-    });
-    if (out.list !== list) {
-      setList(out.list);
-      // The owner typed while pi listed its skills, so this send is stale.
-      if (app.composing.draft(sessionId) !== text) return app.notice("Not sent, because the draft changed while pi listed its skills. Send again.");
     }
-    // Keep the picked draft through a failed send. App.send clears it only after success.
-    if (out.text !== text && !picks.length) change(out.text);
-    window.dispatchEvent(new CustomEvent(SENT, { detail: sessionId }));
-    void app.composing.send(sessionId, out.text, picks.length ? text : out.text);
   };
 
   /** Puts the row in the draft; `send` also sends that new draft at once. */

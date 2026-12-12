@@ -186,3 +186,50 @@ describe("Flow state-machine history and pairing", () => {
     expect(rowByKey(pagedModel.decisionRows, "github_pr:88").stages[2].headline).toBe("Review started");
   });
 });
+
+describe("Flow state-machine pairing isolation", () => {
+  it("separates server matched_intake_key, unresolved flag, sent_events exclusion, and legacy DB fallback", () => {
+    // 1. In-window server matched_intake_key binds directly to ev-b2 instead of chronologically earlier ev-b1.
+    const serverPaired = buildFlowMachine(makeFlowSnapshot({
+      items: [makeFlowItem({ item_key: "chat:A", source: "github_pr", status: "open", swarm_session_id: "s-a", created_unix_secs: NOW - 200 })],
+      events: [
+        makeFlowEvent({ event_key: "lead_followup:github_pr:50:s-a@1", item_key: "chat:A", trigger_key: "github_pr:50", matched_intake_key: "ev-b2", source: "github_pr", received_unix_secs: NOW - 10, disposition: "lead_followup" }),
+        makeFlowEvent({ event_key: "ev-b2", item_key: "github_pr:50", source: "github_pr", received_unix_secs: NOW - 11, disposition: "sent_to_lead" }),
+        makeFlowEvent({ event_key: "ev-b1", item_key: "github_pr:50", source: "github_pr", received_unix_secs: NOW - 12, disposition: "sent_to_lead" }),
+      ],
+    }), null);
+    expect(rowByKey(serverPaired.decisionRows, "chat:A").linkedEvents.map((e) => e.event_key)).toEqual(["ev-b2", "lead_followup:github_pr:50:s-a@1"]);
+
+    // 2. ev.unresolved without server matched_intake_key keeps an off-page unresolved intake out of the decision.
+    const unresolvedOnly = buildFlowMachine(makeFlowSnapshot({
+      items: [makeFlowItem({ item_key: "chat:A", source: "github_pr", status: "open", swarm_session_id: "s-a", created_unix_secs: NOW - 200 })],
+      events: [
+        makeFlowEvent({ event_key: "lead_followup:github_pr:50:s-a@1", item_key: "chat:A", trigger_key: "github_pr:50", source: "github_pr", received_unix_secs: NOW - 10, disposition: "lead_followup" }),
+        makeFlowEvent({ event_key: "ev-b2", item_key: "github_pr:50", unresolved: true, source: "github_pr", received_unix_secs: NOW - 11, disposition: "sent_to_lead" }),
+      ],
+    }), null);
+    expect(rowByKey(unresolvedOnly.decisionRows, "chat:A").linkedEvents.some((e) => e.event_key === "ev-b2")).toBe(false);
+
+    // 3. sent_events excludes an on-page unresolved intake even when ev.unresolved is not set.
+    const sentPageOnly = buildFlowMachine(makeFlowSnapshot({
+      sent_total: 1,
+      sent_events: [{ event_key: "ev-b2", item_key: "github_pr:50", source: "github_pr", title: "head2", status: "delivered", created_unix_secs: NOW - 11, delivered_unix_secs: NOW - 11 }],
+      items: [makeFlowItem({ item_key: "chat:A", source: "github_pr", status: "open", swarm_session_id: "s-a", created_unix_secs: NOW - 200 })],
+      events: [
+        makeFlowEvent({ event_key: "lead_followup:github_pr:50:s-a@1", item_key: "chat:A", trigger_key: "github_pr:50", source: "github_pr", received_unix_secs: NOW - 10, disposition: "lead_followup" }),
+        makeFlowEvent({ event_key: "ev-b2", item_key: "github_pr:50", source: "github_pr", received_unix_secs: NOW - 11, disposition: "sent_to_lead" }),
+      ],
+    }), null);
+    expect(rowByKey(sentPageOnly.decisionRows, "chat:A").linkedEvents.some((e) => e.event_key === "ev-b2")).toBe(false);
+
+    // 4. Queue DB null matched_intake_key does not guess chronologically, whereas legacy omitted field falls back.
+    const queueNull = buildFlowMachine(makeFlowSnapshot({
+      items: [makeFlowItem({ item_key: "chat:A", source: "github_pr", status: "open", swarm_session_id: "s-a", created_unix_secs: NOW - 200 })],
+      events: [
+        makeFlowEvent({ event_key: "lead_followup:github_pr:50:s-a@1", item_key: "chat:A", trigger_key: "github_pr:50", matched_intake_key: null, source: "github_pr", received_unix_secs: NOW - 10, disposition: "lead_followup" }),
+        makeFlowEvent({ event_key: "ev-b1", item_key: "github_pr:50", source: "github_pr", received_unix_secs: NOW - 12, disposition: "sent_to_lead" }),
+      ],
+    }), null);
+    expect(rowByKey(queueNull.decisionRows, "chat:A").linkedEvents.some((e) => e.event_key === "ev-b1")).toBe(false);
+  });
+});

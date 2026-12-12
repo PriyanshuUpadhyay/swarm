@@ -1,5 +1,5 @@
 import { ChevronRightIcon } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Button } from "../components/ui/button";
 import type { App } from "../core/app";
 import type { FlowSnapshot } from "../core/flow";
@@ -10,17 +10,19 @@ import {
   clampZoom,
   FIT_MIN_ZOOM,
   fitViewport,
-  itemTargetRef,
+  initialSelectedMapRow,
+  isNodeOutsideStage,
   loadCanvasLayout,
+  mapNodeTargetRef,
+  nextScopeTarget,
   projectMinimap,
-  resolveCanvasTarget,
-  resolveInitialCanvasTarget,
+  resolveMapSelection,
   saveCanvasLayout,
+  type CanvasGraph,
   type CanvasNode,
   type CanvasTarget,
   type CanvasViewport,
   type CanvasWire,
-  type ItemTargetRef,
   type LayoutOverrides,
 } from "../core/flow-canvas";
 import type { FlowMachineModel } from "../core/flow-machine";
@@ -44,7 +46,7 @@ const WIRE_STROKE: Record<CanvasWire["tone"], string> = {
   muted: "var(--muted-foreground)",
 };
 
-function CanvasWiresSvg({ wires }: { wires: readonly CanvasWire[] }) {
+const CanvasWiresSvg = memo(function CanvasWiresSvg({ wires }: { wires: readonly CanvasWire[] }) {
   return (
     <svg className="pointer-events-none absolute top-0 left-0 overflow-visible" width={1} height={1} aria-hidden>
       {wires.map((w) => {
@@ -86,7 +88,7 @@ function CanvasWiresSvg({ wires }: { wires: readonly CanvasWire[] }) {
       })}
     </svg>
   );
-}
+});
 
 const MINI_CLASS: Record<CanvasNode["tone"], string> = {
   neutral: "border-border bg-surface",
@@ -98,7 +100,7 @@ const MINI_CLASS: Record<CanvasNode["tone"], string> = {
   dim: "border-border bg-background",
 };
 
-function CanvasMinimap({ nodes, zoom }: { nodes: readonly CanvasNode[]; zoom: number }) {
+const CanvasMinimap = memo(function CanvasMinimap({ nodes, zoom }: { nodes: readonly CanvasNode[]; zoom: number }) {
   const rects = useMemo(() => projectMinimap(nodes, MINIMAP_W, MINIMAP_H), [nodes]);
   return (
     <div aria-hidden="true"
@@ -117,9 +119,9 @@ function CanvasMinimap({ nodes, zoom }: { nodes: readonly CanvasNode[]; zoom: nu
       </div>
     </div>
   );
-}
+});
 
-function CanvasToolbar({
+const CanvasToolbar = memo(function CanvasToolbar({
   tool,
   zoom,
   onTool,
@@ -162,7 +164,7 @@ function CanvasToolbar({
       </button>
     </div>
   );
-}
+});
 
 type DragState =
   | { kind: "pan"; startX: number; startY: number; origX: number; origY: number }
@@ -228,7 +230,7 @@ function useCanvasDrag(
   stageRef: React.RefObject<HTMLDivElement | null>,
   layoutKey: string,
   tool: CanvasTool,
-  viewport: CanvasViewport,
+  viewportRef: React.RefObject<CanvasViewport>,
   setViewport: React.Dispatch<React.SetStateAction<CanvasViewport>>,
   overridesRef: React.RefObject<LayoutOverrides>,
   setOverrides: React.Dispatch<React.SetStateAction<LayoutOverrides>>,
@@ -237,7 +239,8 @@ function useCanvasDrag(
 
   const onStagePointerDown = (e: React.PointerEvent) => {
     if (e.button !== 0) return;
-    dragRef.current = { kind: "pan", startX: e.clientX, startY: e.clientY, origX: viewport.x, origY: viewport.y };
+    const vp = viewportRef.current;
+    dragRef.current = { kind: "pan", startX: e.clientX, startY: e.clientY, origX: vp.x, origY: vp.y };
     stageRef.current?.setPointerCapture(e.pointerId);
   };
 
@@ -250,9 +253,10 @@ function useCanvasDrag(
       return;
     }
 
+    const zoom = viewportRef.current.zoom;
     const nextPos = {
-      x: Math.round(drag.origX + (e.clientX - drag.startX) / viewport.zoom),
-      y: Math.round(drag.origY + (e.clientY - drag.startY) / viewport.zoom),
+      x: Math.round(drag.origX + (e.clientX - drag.startX) / zoom),
+      y: Math.round(drag.origY + (e.clientY - drag.startY) / zoom),
     };
     const nextOverrides = { ...overridesRef.current, [drag.nodeId]: nextPos };
     overridesRef.current = nextOverrides;
@@ -267,12 +271,12 @@ function useCanvasDrag(
     if (stageRef.current?.hasPointerCapture(e.pointerId)) stageRef.current.releasePointerCapture(e.pointerId);
   };
 
-  const startNodeDrag = (node: CanvasNode, e: React.PointerEvent) => {
+  const startNodeDrag = useCallback((node: CanvasNode, e: React.PointerEvent) => {
     if (e.button !== 0 || tool === "pan") return;
     e.stopPropagation();
     dragRef.current = { kind: "node", nodeId: node.id, startX: e.clientX, startY: e.clientY, origX: node.x, origY: node.y };
     stageRef.current?.setPointerCapture(e.pointerId);
-  };
+  }, [stageRef, tool]);
 
   return { onStagePointerDown, onStagePointerMove, finishDrag, startNodeDrag };
 }
@@ -292,38 +296,44 @@ function MissingItemOverlay({ onMap, onList }: { onMap: () => void; onList: () =
   );
 }
 
-function initialSelectedMapRow(target: CanvasTarget): ItemTargetRef | null {
-  return target.kind === "map" ? (target.selected ?? null) : null;
-}
-
-function mapNodeTargetRef(node: CanvasNode): ItemTargetRef | null {
-  if (!node.rowId || !node.itemKey) return null;
-  return itemTargetRef({ rowId: node.rowId, itemKey: node.itemKey, eventKey: node.eventKey, handoffUnixSecs: node.handoffUnixSecs });
-}
-
-function resolveMapSelection(selected: ItemTargetRef | null, model: FlowMachineModel): ItemTargetRef | null {
-  if (!selected) return null;
-  const resolved = resolveCanvasTarget({ kind: "item", ...selected }, model);
-  return resolved.kind === "item" ? itemTargetRef(resolved) : selected;
-}
-
-function isNodeOutsideStage(node: CanvasNode, viewport: CanvasViewport, stageW: number, stageH: number): boolean {
-  const left = viewport.x + node.x * viewport.zoom;
-  const top = viewport.y + node.y * viewport.zoom;
-  const right = left + node.w * viewport.zoom;
-  const bottom = top + node.h * viewport.zoom;
-  return right < 0 || left > stageW || bottom < 0 || top > stageH;
-}
-
-function nextScopeTarget(
-  target: CanvasTarget,
-  selectedMapRow: ItemTargetRef | null,
-  model: FlowMachineModel,
-): CanvasTarget {
-  if (target.kind !== "map") return { kind: "map", selected: itemTargetRef(target) };
-  if (selectedMapRow) return { kind: "item", ...selectedMapRow };
-  return resolveInitialCanvasTarget(model);
-}
+// Isolated from viewport coordinates so pan and zoom update only the outer CSS transform without reconciling wires or node cards.
+const CanvasStageLayer = memo(function CanvasStageLayer({
+  app,
+  graph,
+  now,
+  offline,
+  panMode,
+  focusedId,
+  onFocusNode,
+  onStartNodeDrag,
+  onOpenChat,
+  onSelectTarget,
+  onJumpToWaiting,
+}: {
+  app: App;
+  graph: CanvasGraph;
+  now: number;
+  offline: boolean;
+  panMode: boolean;
+  focusedId: string | null;
+  onFocusNode: (node: CanvasNode) => void;
+  onStartNodeDrag: (node: CanvasNode, e: React.PointerEvent) => void;
+  onOpenChat: (id: string) => void;
+  onSelectTarget: (target: CanvasTarget) => void;
+  onJumpToWaiting: (workerId: string) => void;
+}) {
+  return (
+    <>
+      <CanvasWiresSvg wires={graph.wires} />
+      {graph.nodes.map((node) => (
+        <CanvasNodeCard key={node.id} app={app} node={node} now={now} offline={offline}
+          panMode={panMode} isFocused={focusedId === node.id}
+          onFocus={onFocusNode} onStartDrag={onStartNodeDrag}
+          onOpenChat={onOpenChat} onSelectTarget={onSelectTarget} onJumpToWaiting={onJumpToWaiting} />
+      ))}
+    </>
+  );
+});
 
 function useSyncedMapSelection(target: CanvasTarget, model: FlowMachineModel) {
   const [selectedMapRow, setSelectedMapRow] = useState(() => initialSelectedMapRow(target));
@@ -335,6 +345,54 @@ function useSyncedMapSelection(target: CanvasTarget, model: FlowMachineModel) {
     }
   }, [selectedMapRow, activeMapRow]);
   return { activeMapRow, setSelectedMapRow };
+}
+
+function useCanvasViewport(
+  stageRef: React.RefObject<HTMLDivElement | null>,
+  isMap: boolean,
+  graphNodes: readonly CanvasNode[],
+  setFocusedId: React.Dispatch<React.SetStateAction<string | null>>,
+  setSelectedMapRow: React.Dispatch<React.SetStateAction<ReturnType<typeof initialSelectedMapRow>>>,
+) {
+  const [viewport, setViewport] = useState<CanvasViewport>({ x: 0, y: 0, zoom: isMap ? MAP_START_ZOOM : 1 });
+  const viewportRef = useRef<CanvasViewport>(viewport);
+  viewportRef.current = viewport;
+  const graphNodesRef = useRef(graphNodes);
+  graphNodesRef.current = graphNodes;
+
+  const fitNodes = useCallback((nodes: readonly CanvasNode[]) => {
+    const el = stageRef.current;
+    if (el) setViewport(fitViewport(nodes, el.clientWidth, el.clientHeight));
+  }, [stageRef]);
+
+  useEffect(() => {
+    fitNodes(graphNodesRef.current);
+  }, [fitNodes]);
+
+  const zoomStep = useCallback((delta: number) => {
+    setViewport((v) => ({ ...v, zoom: clampZoom(v.zoom + delta, FIT_MIN_ZOOM) }));
+  }, []);
+  const fitCurrent = useCallback(() => fitNodes(graphNodesRef.current), [fitNodes]);
+
+  const jumpToWaiting = useCallback((workerId: string) => {
+    const hit = graphNodesRef.current.find((n) => n.agentId === workerId);
+    if (!hit) return;
+    setFocusedId(hit.id);
+    const el = stageRef.current;
+    if (el) setViewport((v) => centerViewportOnNode(hit, el.clientWidth, el.clientHeight, v));
+  }, [stageRef, setFocusedId]);
+
+  const focusNode = useCallback((node: CanvasNode) => {
+    setFocusedId(node.id);
+    const ref = isMap ? mapNodeTargetRef(node) : null;
+    if (ref) setSelectedMapRow(ref);
+    const el = stageRef.current;
+    if (el && isNodeOutsideStage(node, viewportRef.current, el.clientWidth, el.clientHeight)) {
+      setViewport((v) => centerViewportOnNode(node, el.clientWidth, el.clientHeight, v));
+    }
+  }, [isMap, stageRef, setFocusedId, setSelectedMapRow]);
+
+  return { viewport, viewportRef, setViewport, fitNodes, zoomStep, fitCurrent, jumpToWaiting, focusNode };
 }
 
 export function FlowCanvas({
@@ -353,11 +411,11 @@ export function FlowCanvas({
   const reconnecting = useSyncExternalStore(app.subscribe, () => app.state.reconnecting);
   const stageRef = useRef<HTMLDivElement>(null);
   const layoutKey = canvasTargetKey(target);
+  const isMap = target.kind === "map";
 
-  const [tool, setTool] = useState<CanvasTool>(target.kind === "map" ? "pan" : "select");
+  const [tool, setTool] = useState<CanvasTool>(isMap ? "pan" : "select");
   const [overrides, setOverrides] = useState<LayoutOverrides>(() => loadCanvasLayout(layoutKey));
   const overridesRef = useRef<LayoutOverrides>(overrides);
-  const [viewport, setViewport] = useState<CanvasViewport>({ x: 0, y: 0, zoom: target.kind === "map" ? MAP_START_ZOOM : 1 });
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const { activeMapRow, setSelectedMapRow } = useSyncedMapSelection(target, model);
 
@@ -365,39 +423,21 @@ export function FlowCanvas({
     () => buildGraphForTarget(target, model, activeMapRow?.rowId ?? null, snapshot.lead_session_id, overrides),
     [target, model, activeMapRow, snapshot.lead_session_id, overrides],
   );
+  const vp = useCanvasViewport(stageRef, isMap, graph.nodes, setFocusedId, setSelectedMapRow);
+  const drag = useCanvasDrag(stageRef, layoutKey, tool, vp.viewportRef, vp.setViewport, overridesRef, setOverrides);
 
-  const initialNodesRef = useRef(graph.nodes);
-  useEffect(() => {
-    const el = stageRef.current;
-    if (el) setViewport(fitViewport(initialNodesRef.current, el.clientWidth, el.clientHeight));
-  }, []);
-
-  const fitNodes = (nodes: readonly CanvasNode[]) => {
-    const el = stageRef.current;
-    if (el) setViewport(fitViewport(nodes, el.clientWidth, el.clientHeight));
-  };
-
-  const drag = useCanvasDrag(stageRef, layoutKey, tool, viewport, setViewport, overridesRef, setOverrides);
-  const zoomStep = (delta: number) => setViewport((v) => ({ ...v, zoom: clampZoom(v.zoom + delta, FIT_MIN_ZOOM) }));
-
-  const resetLayout = () => {
+  const resetLayout = useCallback(() => {
     overridesRef.current = {};
     setOverrides({});
     saveCanvasLayout(layoutKey, {});
-    fitNodes(buildGraphForTarget(target, model, activeMapRow?.rowId ?? null, snapshot.lead_session_id, {}).nodes);
-  };
+    vp.fitNodes(buildGraphForTarget(target, model, activeMapRow?.rowId ?? null, snapshot.lead_session_id, {}).nodes);
+  }, [layoutKey, target, model, activeMapRow, snapshot.lead_session_id, vp.fitNodes]);
 
-  const jumpToWaiting = (workerId: string) => {
-    const hit = graph.nodes.find((n) => n.agentId === workerId);
-    if (!hit) return;
-    setFocusedId(hit.id);
-    const el = stageRef.current;
-    if (el) setViewport((v) => centerViewportOnNode(hit, el.clientWidth, el.clientHeight, v));
-  };
+  const openChat = useCallback((id: string) => app.navigation.openChat(id), [app]);
 
   return (
     <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" data-testid="flow-canvas">
-      <CanvasHeader title={graph.title} isMap={target.kind === "map"} paused={snapshot.paused} busy={busy}
+      <CanvasHeader title={graph.title} isMap={isMap} paused={snapshot.paused} busy={busy}
         onBackToList={onBackToList} onSwitchScope={() => onTarget(nextScopeTarget(target, activeMapRow, model))}
         onTogglePaused={onTogglePaused} />
 
@@ -414,23 +454,14 @@ export function FlowCanvas({
           {graph.missing ? (
             <MissingItemOverlay onMap={() => onTarget({ kind: "map" })} onList={onBackToList} />
           ) : (
-            <div style={{ transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.zoom})`, transformOrigin: "0 0" }} className="absolute top-0 left-0">
-              <CanvasWiresSvg wires={graph.wires} />
-              {graph.nodes.map((node) => (
-                <CanvasNodeCard key={node.id} app={app} node={node} now={snapshot.now_unix_secs} offline={reconnecting}
-                  panMode={tool === "pan"} isFocused={focusedId === node.id}
-                  onFocus={() => {
-                    setFocusedId(node.id);
-                    const ref = target.kind === "map" ? mapNodeTargetRef(node) : null;
-                    if (ref) setSelectedMapRow(ref);
-                    const el = stageRef.current;
-                    if (el && isNodeOutsideStage(node, viewport, el.clientWidth, el.clientHeight)) {
-                      setViewport((v) => centerViewportOnNode(node, el.clientWidth, el.clientHeight, v));
-                    }
-                  }}
-                  onStartDrag={(e) => drag.startNodeDrag(node, e)} onOpenChat={(id) => app.navigation.openChat(id)}
-                  onSelectTarget={onTarget} onJumpToWaiting={jumpToWaiting} />
-              ))}
+            <div
+              style={{ transform: `translate3d(${vp.viewport.x}px, ${vp.viewport.y}px, 0) scale(${vp.viewport.zoom})`, transformOrigin: "0 0" }}
+              className="absolute top-0 left-0 will-change-transform"
+            >
+              <CanvasStageLayer app={app} graph={graph} now={snapshot.now_unix_secs} offline={reconnecting}
+                panMode={tool === "pan"} focusedId={focusedId}
+                onFocusNode={vp.focusNode} onStartNodeDrag={drag.startNodeDrag}
+                onOpenChat={openChat} onSelectTarget={onTarget} onJumpToWaiting={vp.jumpToWaiting} />
             </div>
           )}
         </div>
@@ -438,11 +469,11 @@ export function FlowCanvas({
         <CanvasBanners paused={snapshot.paused} readError={readError} />
 
         <div className="pointer-events-auto absolute bottom-4 left-4 z-20" onPointerDown={(e) => e.stopPropagation()}>
-          <CanvasToolbar tool={tool} zoom={viewport.zoom} onTool={setTool} onZoomStep={zoomStep}
-            onFit={() => fitNodes(graph.nodes)} onAutoLayout={resetLayout} />
+          <CanvasToolbar tool={tool} zoom={vp.viewport.zoom} onTool={setTool} onZoomStep={vp.zoomStep}
+            onFit={vp.fitCurrent} onAutoLayout={resetLayout} />
         </div>
         <div className="pointer-events-auto absolute right-4 bottom-4 z-20" onPointerDown={(e) => e.stopPropagation()}>
-          <CanvasMinimap nodes={graph.nodes} zoom={viewport.zoom} />
+          <CanvasMinimap nodes={graph.nodes} zoom={vp.viewport.zoom} />
         </div>
       </div>
     </main>

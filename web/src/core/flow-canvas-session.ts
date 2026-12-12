@@ -3,8 +3,7 @@
 import type { Agent, Row, Snapshot } from "./api";
 import { firstLine } from "./app-types";
 import type { CanvasNode } from "./flow-canvas-types";
-import { sessionAgents } from "./flow-machine-types";
-import { isChair, paneStatus } from "./panes";
+import { agentsOf, isChair, paneStatus } from "./panes";
 
 const ROW_PREVIEW_CHARS = 180;
 
@@ -13,8 +12,7 @@ function targetAgentEntry(
   sessionId: string | null | undefined,
   agent: string,
 ): Agent | undefined {
-  const { session, agents } = sessionAgents(snapshot, sessionId);
-  if (agents.length === 0) return undefined;
+  const { info: session, agents } = agentsOf(snapshot, sessionId);
   if (agent !== "chair") return agents.find((a) => a.id === agent);
   return agents.find((a) => isChair(a, session));
 }

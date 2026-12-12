@@ -93,7 +93,12 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
         );
     }
 
-    let db_rs = std::fs::read_to_string(manifest_dir.join("src/serve/flow/db.rs")).unwrap();
+    let db_rs = format!(
+        "{}\n{}",
+        std::fs::read_to_string(manifest_dir.join("src/serve/flow/db.rs")).unwrap(),
+        std::fs::read_to_string(manifest_dir.join("src/serve/flow/db_sent.rs")).unwrap()
+    );
+    let schema_sql = std::fs::read_to_string(assets_dir.join("schema.sql")).unwrap();
     let flow_rs = std::fs::read_to_string(manifest_dir.join("src/serve/flow.rs")).unwrap();
     let lead_py = std::fs::read_to_string(assets_dir.join("flow_lead.py")).unwrap();
     let ctl_py = std::fs::read_to_string(assets_dir.join("flow_ctl.py")).unwrap();
@@ -179,6 +184,7 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
         "sent_total",
         "sent_capped",
         "events_total",
+        "events_capped",
         "sent_events",
     ] {
         assert!(
@@ -218,10 +224,21 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
         );
 
         assert!(
-            machine_types_ts.contains(&format!("\"{disp}\"")),
+            schema_sql.contains(&format!("'{disp}'")),
+            "schema.sql idx_events_lead_decisions missing Lead decision {disp}"
+        );
+
+        assert!(
+            machine_types_ts.contains(&format!("\"{disp}\""))
+                || machine_types_ts.contains(&format!("{disp}:")),
             "flow-machine-types.ts missing Lead decision {disp}"
         );
     }
+
+    assert!(
+        schema_sql.contains("'lead_skipped:'") && schema_sql.contains("'lead_skipped;'"),
+        "schema.sql idx_events_lead_decisions must match db.rs lead_skipped range bounds"
+    );
 
     assert!(
         py_dispositions.contains("\"queued_for_lead\"")
@@ -253,17 +270,11 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
         );
     }
 
-    for state in ["working", "blocked"] {
-        assert!(
-            clients_py.contains(&format!("\"{state}\"")),
-            "flow_clients.py missing {state}"
-        );
-
-        assert!(
-            flow_rs.contains(&format!("\"{state}\"")),
-            "flow.rs missing hold {state}"
-        );
-    }
+    assert!(
+        flow_rs.contains("AgentState::Working.as_sql()")
+            && flow_rs.contains("AgentState::waiting(None).as_sql()"),
+        "flow.rs must derive delivery-hold states from AgentState::as_sql"
+    );
 
     for status in ["open", "waiting"] {
         assert!(

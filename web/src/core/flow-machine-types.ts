@@ -1,18 +1,32 @@
 // Shared types and selectors for the Flow 5-stage state machine (1B/2A/3A/4A and 5A/6A).
 
-import type { Agent, Session, Snapshot } from "./api";
+import type { Snapshot } from "./api";
 import { SKIP_PREFIX, type FlowEvent } from "./flow";
 import type { Status } from "./nav";
-import { isChair, paneStatus, type PaneStatus } from "./panes";
+import { agentsOf, isChair, paneStatus, type PaneStatus } from "./panes";
 
 export const FLOW_STAGES = ["Event", "Lead", "Decision", "Chat", "Deliver"] as const;
-export type StageName = (typeof FLOW_STAGES)[number];
-export type StageStep = 1 | 2 | 3 | 4 | 5;
+type StageName = (typeof FLOW_STAGES)[number];
+type StageStep = 1 | 2 | 3 | 4 | 5;
 export type StageState = "done" | "working" | "waiting" | "failed" | "ended" | "bypass" | "todo";
 export type StageTrack = [StageState, StageState, StageState, StageState, StageState];
 
 export const LEAD_BRANCHES = ["spawn", "followup", "notify-dm", "skip"] as const;
 export type LeadBranch = (typeof LEAD_BRANCHES)[number];
+
+export type ChatDecisionMeta = {
+  leadDetail: string;
+  leadConn: string;
+  decisionLabel: string;
+  decisionConn: string;
+};
+
+// Single source of truth for chat-creating Lead dispositions and their stage copy/connectors.
+export const CHAT_DECISION_META: Record<string, ChatDecisionMeta> = {
+  lead_spawned: { leadDetail: "Triaged trigger", leadConn: "spawn", decisionLabel: "Spawn worktree chat", decisionConn: "open" },
+  lead_followup: { leadDetail: "Matched open session", leadConn: "follow", decisionLabel: "Follow up existing chat", decisionConn: "reopen" },
+  review_chat_starting: { leadDetail: "Started PR review", leadConn: "spawn", decisionLabel: "Review started", decisionConn: "open" },
+};
 
 export type StageNodeInfo = {
   step: StageStep;
@@ -47,9 +61,7 @@ export function isIntakeDisposition(disposition: string): boolean {
 }
 
 export function isChatDecisionDisposition(disposition: string): boolean {
-  return disposition === "lead_spawned"
-    || disposition === "lead_followup"
-    || disposition === "review_chat_starting";
+  return Object.hasOwn(CHAT_DECISION_META, disposition);
 }
 
 export function isLeadDecisionDisposition(disposition: string): boolean {
@@ -87,7 +99,7 @@ export type PendingMachineRow = MachineRowBase & {
 
 export type PreLeadExitRow = MachineRowBase;
 
-export type DecisionRowKind = "chat" | "notify_dm" | "lead_skip";
+type DecisionRowKind = "chat" | "notify_dm" | "lead_skip";
 export type DecisionFilter = "all" | "active" | "needs_input" | "failed";
 
 export type DecisionMachineRow = MachineRowBase<Status | "idle"> & {
@@ -129,6 +141,7 @@ export type FlowMachineModel = {
   itemsTotal: number;
   eventsLoaded: number;
   eventsTotal: number;
+  eventsCapped: boolean;
 };
 
 // Flow intentionally ranks blocked workers ahead of working workers (unlike background.ts GROUP_ORDER)
@@ -149,26 +162,14 @@ export function triggerKeyOf(event: FlowEvent): string | null {
   return event.trigger_key ?? itemKeyOfEvent(event);
 }
 
-export function sessionAgents(
-  snapshot: Snapshot | null,
-  sessionId: string | null | undefined,
-): { session: Session | undefined; agents: Agent[] } {
-  if (!sessionId || !snapshot) return { session: undefined, agents: [] };
-  return {
-    session: snapshot.sessions.find((s) => s.id === sessionId),
-    agents: snapshot.agents[sessionId] ?? [],
-  };
-}
-
 export function workersForSession(
   sessionId: string | null,
   swarmSnapshot: Snapshot | null,
   holdingIds?: ReadonlySet<string>,
 ): FlowWorkerSummary[] {
-  const { session, agents } = sessionAgents(swarmSnapshot, sessionId);
-  if (agents.length === 0) return [];
-
+  const { info: session, agents } = agentsOf(swarmSnapshot, sessionId);
   const workers: FlowWorkerSummary[] = [];
+
   for (const agent of agents) {
     if (isChair(agent, session)) continue;
 

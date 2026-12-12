@@ -40,7 +40,7 @@ type StatusBoxProps = StatusBoxSummary & {
   controls?: string;
 };
 
-export type FlowViewMode = "list" | "canvas";
+type FlowViewMode = "list" | "canvas";
 
 const VIEW_OPTIONS: [FlowViewMode, string][] = [
   ["list", "List"],

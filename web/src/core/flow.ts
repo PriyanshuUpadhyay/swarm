@@ -80,6 +80,7 @@ export type FlowSnapshot = {
   sent_total: number;
   sent_capped: boolean;
   events_total: number;
+  events_capped: boolean;
   config: FlowConfigSummary | null;
   bridge: FlowBridgeState;
   items: FlowItem[];
@@ -388,6 +389,15 @@ export function queueSummaryBox(snapshot: FlowSnapshot): StatusBoxSummary {
       tone: "neutral",
       value: `${sent} sent to Lead`,
       detail: "Awaiting Lead decision",
+    };
+  }
+
+  if (pend === 0 && snapshot.sent_capped) {
+    return {
+      status: "blocked",
+      tone: "waiting",
+      value: "Queue capped",
+      detail: "Older handoffs omitted at scan cap",
     };
   }
 

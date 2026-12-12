@@ -10,9 +10,14 @@ import {
   centerViewportOnNode,
   clampZoom,
   fitViewport,
+  initialSelectedMapRow,
+  isNodeOutsideStage,
+  mapNodeTargetRef,
+  nextScopeTarget,
   projectMinimap,
   resolveCanvasTarget,
   resolveInitialCanvasTarget,
+  resolveMapSelection,
   type CanvasNode,
 } from "./flow-canvas";
 import {
@@ -292,5 +297,42 @@ describe("Flow Infinite Canvas viewport, map & live session helpers", () => {
     expect(readOnlyMessage({ kind: "worker", workers: [{ id: "w1", role: "worker", status: "ended", alive: false, holdsDelivery: false }] }, false, null)).toBe("worker pane ended");
     const emptyPreview = { id: "o1", text: "", full_lines: 0, full_bytes: 0, hidden_lines: 0 };
     expect(rowTextPreview({ kind: "shell", text: "", shell: { command: "git status", output: emptyPreview } })).toBe("$ git status");
+  });
+});
+
+describe("Flow Infinite Canvas stage helpers & pairing guards", () => {
+  it("labels delivery wire held even when chat is waiting and prevents off-page handoffs from stealing paired decisions", () => {
+    const waitingHeld = buildFlowMachine(makeFlowSnapshot({
+      items: [makeFlowItem({ item_key: "github_pr:55", source: "github_pr", status: "waiting", holding_worker_ids: ["worker-2"], swarm_session_id: "sess-2527", created_unix_secs: NOW - 100 })],
+      events: [makeFlowEvent({ event_key: "lead_spawn:github_pr:55:s1", item_key: "github_pr:55", source: "github_pr", received_unix_secs: NOW - 100, disposition: "lead_spawned" })],
+    }), swarmWithWorkers(2));
+    const heldGraph = buildItemCanvasGraph({ kind: "item", rowId: "chat:github_pr:55", itemKey: "github_pr:55" }, waitingHeld, "lead-1", {});
+    expect(heldGraph.wires.find((w) => w.id === "w-chat-deliver")).toMatchObject({ label: "held", dashed: true });
+
+    // H1's skip and chat follow-up are already paired to ev-h1; off-page unresolved ev-h2 must stay unresolved instead of stealing them.
+    const pairedModel = buildFlowMachine(makeFlowSnapshot({
+      items: [makeFlowItem({ item_key: "github_pr:70", source: "github_pr", status: "open", swarm_session_id: "s-70", created_unix_secs: NOW - 100 })],
+      events: [
+        makeFlowEvent({ event_key: "lead_skip:github_pr:70@h1", item_key: "github_pr:70", matched_intake_key: "ev-h1", source: "github_pr", received_unix_secs: NOW - 10, disposition: "lead_skipped: dup" }),
+        makeFlowEvent({ event_key: "lead_followup:github_pr:70:s-70@1", item_key: "github_pr:70", matched_intake_key: "ev-h1b", source: "github_pr", received_unix_secs: NOW - 12, disposition: "lead_followup" }),
+      ],
+    }), null);
+    const h2Target = { kind: "item" as const, rowId: "sent:ev-h2", itemKey: "github_pr:70", eventKey: "ev-h2", handoffUnixSecs: NOW - 20 };
+    expect(resolveCanvasTarget(h2Target, pairedModel)).toEqual(h2Target);
+  });
+
+  it("checks stage visibility, scope transitions, and map selection helpers", () => {
+    const flow = sampleFlow();
+    const model = buildFlowMachine(flow, null);
+    const node: CanvasNode = { id: "n1", kind: "map_cluster", x: 100, y: 100, w: 200, h: 100, title: "T", stageState: "done", tone: "done", rowId: "pending:ev-s1", itemKey: "slack_mention:C1:88", eventKey: "ev-s1", handoffUnixSecs: NOW - 50 };
+
+    expect(isNodeOutsideStage(node, { x: 0, y: 0, zoom: 1 }, 800, 600)).toBe(false);
+    expect(isNodeOutsideStage(node, { x: -400, y: 0, zoom: 1 }, 800, 600)).toBe(true);
+    expect(initialSelectedMapRow({ kind: "map", selected: { rowId: "chat:a", itemKey: "a" } })).toEqual({ rowId: "chat:a", itemKey: "a" });
+    expect(mapNodeTargetRef(node)).toEqual({ rowId: "pending:ev-s1", itemKey: "slack_mention:C1:88", eventKey: "ev-s1", handoffUnixSecs: NOW - 50 });
+    expect(resolveMapSelection(mapNodeTargetRef(node), model)).toMatchObject({ rowId: "sent:ev-s1", eventKey: "ev-s1" });
+    expect(nextScopeTarget({ kind: "item", rowId: "chat:github_pr:2527", itemKey: "github_pr:2527" }, null, model)).toEqual({ kind: "map", selected: { rowId: "chat:github_pr:2527", itemKey: "github_pr:2527" } });
+    expect(nextScopeTarget({ kind: "map" }, { rowId: "chat:github_pr:2527", itemKey: "github_pr:2527" }, model)).toEqual({ kind: "item", rowId: "chat:github_pr:2527", itemKey: "github_pr:2527" });
+    expect(nextScopeTarget({ kind: "map" }, null, model)).toEqual(resolveInitialCanvasTarget(model));
   });
 });

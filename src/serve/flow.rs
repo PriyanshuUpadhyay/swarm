@@ -3,23 +3,21 @@
 #[cfg(test)]
 mod contract_tests;
 mod db;
+mod db_sent;
 #[cfg(test)]
 mod db_tests;
 mod setup;
 #[cfg(test)]
 mod tests;
 
+use super::background::live_agents;
 use super::*;
 use db::{FlowDbState, read_sqlite};
+use swarm::agent_state::AgentState;
 
 pub(super) const BRIDGE_DIR_REL: &str = "flow/composio-bridge";
-const HOLD_AGENT_STATES: &[&str] = &["working", "blocked"];
 
-fn agent_holds_delivery(agent: &Value) -> bool {
-    if agent["alive"].as_bool() != Some(true) {
-        return false;
-    }
-
+fn child_worker_holds_delivery(agent: &Value) -> bool {
     let id = agent["id"].as_str().unwrap_or("");
     let role = agent["role"].as_str().unwrap_or("");
     if id == "orchestrator" || role == "chair" {
@@ -27,14 +25,14 @@ fn agent_holds_delivery(agent: &Value) -> bool {
     }
 
     let state = agent["state"].as_str().unwrap_or("").to_ascii_lowercase();
-    state.is_empty() || HOLD_AGENT_STATES.contains(&state.as_str())
+    state.is_empty()
+        || state == AgentState::Working.as_sql()
+        || state == AgentState::waiting(None).as_sql()
 }
 
 fn attach_holding_workers(app: &App, items: &mut [Value]) {
-    let agents_map = {
-        let hub = app.hub.lock().unwrap();
-        hub.agents.clone()
-    };
+    // Borrow hub.agents directly under the lock for only the <=50 page items instead of cloning the full map.
+    let hub = app.hub.lock().unwrap();
 
     for item in items {
         if item["delivery_pending"].as_bool() != Some(true) {
@@ -45,12 +43,12 @@ fn attach_holding_workers(app: &App, items: &mut [Value]) {
             continue;
         };
 
-        let ids: Vec<&str> = agents_map
-            .get(sid)
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter(|agent| agent_holds_delivery(agent))
+        let Some(arr) = hub.agents.get(sid) else {
+            continue;
+        };
+
+        let ids: Vec<&str> = live_agents(arr)
+            .filter(|agent| child_worker_holds_delivery(agent))
             .filter_map(|agent| agent["id"].as_str())
             .collect();
 
@@ -99,6 +97,7 @@ fn snapshot_json(
         "sent_total": db.sent_total,
         "sent_capped": db.sent_capped,
         "events_total": db.events_total,
+        "events_capped": db.events_capped,
 
         "config": config_summary(cfg),
         "bridge": bridge,

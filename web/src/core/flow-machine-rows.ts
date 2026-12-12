@@ -11,10 +11,12 @@ import {
   type FlowItem,
 } from "./flow";
 import {
+  CHAT_DECISION_META,
   isChatDecisionDisposition,
   stageNode,
   trackFromStages,
   workersForSession,
+  type ChatDecisionMeta,
   type DecisionMachineRow,
   type FlowWorkerSummary,
   type StageNodeInfo,
@@ -239,22 +241,18 @@ function describeChatStatus(
   };
 }
 
-function chatDecisionMeta(latestDecision: FlowEvent | undefined): {
-  leadDetail: string;
-  leadConn: string;
-  decisionLabel: string;
-  decisionConn: string;
-} {
-  if (latestDecision?.disposition === "lead_followup") {
-    return { leadDetail: "Matched open session", leadConn: "follow", decisionLabel: "Follow up existing chat", decisionConn: "reopen" };
+const FALLBACK_CHAT_META: ChatDecisionMeta = {
+  leadDetail: "Decision outside event window",
+  leadConn: "chat",
+  decisionLabel: "Tracked Swarm chat",
+  decisionConn: "open",
+};
+
+function chatDecisionMeta(latestDecision: FlowEvent | undefined): ChatDecisionMeta {
+  if (latestDecision && Object.hasOwn(CHAT_DECISION_META, latestDecision.disposition)) {
+    return CHAT_DECISION_META[latestDecision.disposition];
   }
-  if (latestDecision?.disposition === "lead_spawned") {
-    return { leadDetail: "Triaged trigger", leadConn: "spawn", decisionLabel: "Spawn worktree chat", decisionConn: "open" };
-  }
-  if (latestDecision?.disposition === "review_chat_starting") {
-    return { leadDetail: "Started PR review", leadConn: "spawn", decisionLabel: "Review started", decisionConn: "open" };
-  }
-  return { leadDetail: "Decision outside event window", leadConn: "chat", decisionLabel: "Tracked Swarm chat", decisionConn: "open" };
+  return FALLBACK_CHAT_META;
 }
 
 export function buildChatDecisionRow(

@@ -1,10 +1,11 @@
 import { ArrowRightIcon, ChevronDownIcon, ChevronRightIcon, ExternalLinkIcon } from "lucide-react";
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 import { Button } from "../components/ui/button";
 import { formatAge } from "../core/age";
 import { safeUrl } from "../core/changes";
 import { plural } from "../core/count";
 import { eventStatusMeta, sourceLabel, type FlowEvent } from "../core/flow";
+import { decisionTarget, pendingTarget, type CanvasTarget } from "../core/flow-canvas";
 import {
   FLOW_STAGES,
   stageHeading,
@@ -268,7 +269,7 @@ function StageRowShell({
   );
 }
 
-export function PendingMachineRowItem({
+export const PendingMachineRowItem = memo(function PendingMachineRowItem({
   row,
   now,
   expanded,
@@ -281,9 +282,9 @@ export function PendingMachineRowItem({
   now: number;
   expanded: boolean;
   leadSessionId: string | null;
-  onToggle: () => void;
+  onToggle: (id: string) => void;
   onOpenLead: (id: string) => void;
-  onOpenCanvas: () => void;
+  onOpenCanvas: (target: CanvasTarget) => void;
 }) {
   return (
     <StageRowShell
@@ -299,17 +300,17 @@ export function PendingMachineRowItem({
       stages={row.stages}
       events={row.linkedEvents}
       now={now}
-      onToggle={onToggle}
-      onOpenCanvas={onOpenCanvas}
+      onToggle={() => onToggle(row.id)}
+      onOpenCanvas={() => onOpenCanvas(pendingTarget(row))}
       actions={leadSessionId ? (
         <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-xs"
           onClick={() => onOpenLead(leadSessionId)}>Open Lead</Button>
       ) : null}
     />
   );
-}
+});
 
-export function PreLeadExitRowItem({ row, now }: { row: PreLeadExitRow; now: number }) {
+export const PreLeadExitRowItem = memo(function PreLeadExitRowItem({ row, now }: { row: PreLeadExitRow; now: number }) {
   return (
     <li className="flex min-w-0 items-center gap-3 px-3 py-2 text-xs">
       <span className="w-3.5 shrink-0" />
@@ -329,7 +330,7 @@ export function PreLeadExitRowItem({ row, now }: { row: PreLeadExitRow; now: num
       <span className={cn("shrink-0 text-right font-mono text-muted-foreground tabular-nums", AGE_COL_W)}>{formatAge(now - row.timestampUnixSecs)}</span>
     </li>
   );
-}
+});
 
 function DecisionRowActions({
   row,
@@ -380,7 +381,7 @@ function DecisionRowActions({
   return null;
 }
 
-export function DecisionMachineRowItem({
+export const DecisionMachineRowItem = memo(function DecisionMachineRowItem({
   row,
   now,
   expanded,
@@ -394,10 +395,10 @@ export function DecisionMachineRowItem({
   now: number;
   expanded: boolean;
   leadSessionId: string | null;
-  onToggle: () => void;
+  onToggle: (id: string) => void;
   onOpenChat: (id: string) => void;
   onOpenLead: (id: string) => void;
-  onOpenCanvas: () => void;
+  onOpenCanvas: (target: CanvasTarget) => void;
 }) {
   return (
     <StageRowShell
@@ -419,12 +420,12 @@ export function DecisionMachineRowItem({
       stages={row.stages}
       events={row.linkedEvents}
       now={now}
-      onToggle={onToggle}
-      onOpenCanvas={onOpenCanvas}
+      onToggle={() => onToggle(row.id)}
+      onOpenCanvas={() => onOpenCanvas(decisionTarget(row))}
       actions={<DecisionRowActions row={row} leadSessionId={leadSessionId} onOpenChat={onOpenChat} onOpenLead={onOpenLead} />}
     />
   );
-}
+});
 
 const EMPTY_STAGES: readonly StageNodeInfo[] = [
   stageNode(1, "todo", "Slack · PR · Linear", "Mention, review, or label", { connectorLabel: "queue" }),

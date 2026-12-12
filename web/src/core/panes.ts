@@ -1,7 +1,7 @@
 // Agent pane strip rules ported from the SwiftUI app (AgentStatus, SwarmPanePolicy, PaneStripLayout,
 // SwarmAgentID.attachCommand). Pure, so vitest covers them.
 
-import type { Agent, Session } from "./api";
+import type { Agent, Session, Snapshot } from "./api";
 
 /** The one status every surface shows for an agent. */
 export type PaneStatus = "working" | "blocked" | "done" | "error" | "ended";
@@ -28,6 +28,20 @@ export type PaneCell = { id: string; role: string; model: string; status: PaneSt
 
 export const isChair = (agent: Agent, session?: Session) =>
   agent.id === "orchestrator" || (session !== undefined && agent.id === session.chair_id);
+
+const EMPTY_AGENTS: Agent[] = [];
+
+/** A session's snapshot row and its agents (prototype-safe). */
+export function agentsOf(
+  snapshot: Snapshot | null | undefined,
+  sessionId: string | null | undefined,
+): { info: Session | undefined; agents: Agent[] } {
+  if (!snapshot || !sessionId) return { info: undefined, agents: EMPTY_AGENTS };
+  return {
+    info: snapshot.sessions.find((s) => s.id === sessionId),
+    agents: Object.hasOwn(snapshot.agents, sessionId) ? snapshot.agents[sessionId] : EMPTY_AGENTS,
+  };
+}
 
 /** The chat's child agents whose pane is alive, oldest first. An ended child shows nowhere (ADR 0083). */
 export function paneCells(session: Session | undefined, agents: readonly Agent[] | undefined): PaneCell[] {

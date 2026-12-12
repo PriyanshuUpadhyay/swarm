@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type SyntheticEvent } from "react";
+import { memo, useEffect, useRef, useState, useSyncExternalStore, type SyntheticEvent } from "react";
 import type { Row } from "../core/api";
 import type { App } from "../core/app";
 import { paneId, type Input } from "../core/app-types";
@@ -13,9 +13,9 @@ import {
   rowTextPreview,
   sessionTargetMeta,
 } from "../core/flow-canvas-session";
-import { sessionAgents } from "../core/flow-machine";
+import { agentsOf } from "../core/panes";
 import { hasPendingImage } from "../core/images";
-import { toSend, type CommandList } from "../core/slash";
+import type { CommandList } from "../core/slash";
 import { cn } from "../lib/utils";
 import { ChatBanner } from "./chat-input";
 import { focusRing } from "./flow-rows";
@@ -78,34 +78,6 @@ function useLiveRows(
   return { rows: current.rows, failed: current.failed, retry: () => setRetryTick((n) => n + 1) };
 }
 
-async function sendPreparedDraft(
-  app: App,
-  chatId: string,
-  draft: string,
-  provider: string | null,
-  commands: CommandList | null,
-  setCommands: (next: CommandList | null) => void,
-  setDraft: (next: string) => void,
-): Promise<void> {
-  const picks = app.composing.draftPicks(chatId);
-  const out = await toSend(draft, provider, commands, () => app.composing.menuCommands(chatId), picks);
-  if (out.list !== commands) {
-    setCommands(out.list);
-    if (app.composing.draft(chatId) !== draft) {
-      app.notice("Not sent, because the draft changed while pi listed its skills. Send again.");
-      return;
-    }
-  }
-
-  if (out.text !== draft && !picks.length) {
-    setDraft(out.text);
-    app.composing.editDraft(chatId, out.text);
-  }
-
-  // AppComposer.send catches server errors via act() and surfaces them in inputState.banner.
-  await app.composing.send(chatId, out.text, picks.length ? draft : out.text);
-}
-
 // Compact canvas composer without slash menus, attachments, or run chips; shares app.composing, pending-image guard, and Pi skill prep with ComposerBox.
 function LiveComposer({
   app,
@@ -149,7 +121,13 @@ function LiveComposer({
     loadingSkills.current = true;
     setSending(true);
     try {
-      await sendPreparedDraft(app, chatId, draft, provider, commands, setCommands, setDraft);
+      await app.composing.sendPrepared(chatId, draft, provider, commands, app.composing.draftPicks(chatId), {
+        onList: setCommands,
+        onRewrite: (next) => {
+          setDraft(next);
+          app.composing.editDraft(chatId, next);
+        },
+      });
     } finally {
       loadingSkills.current = false;
       setSending(false);
@@ -194,6 +172,7 @@ function LiveComposer({
 
         <button
           type="submit"
+          aria-label="Send"
           disabled={!canSend}
           data-testid="canvas-send"
           className={cn(
@@ -301,7 +280,7 @@ function LivePromptBlock({
   );
 }
 
-export function LiveSessionBody({
+export const LiveSessionBody = memo(function LiveSessionBody({
   app,
   node,
   offline,
@@ -320,7 +299,8 @@ export function LiveSessionBody({
 
   const chatId = sessionId ? (agentName === "chair" ? sessionId : paneId(sessionId, agentName)) : "";
   const inputState = useSyncExternalStore(app.subscribe, () => app.composing.input(chatId));
-  const snapshot = useSyncExternalStore(app.subscribe, () => app.state.snapshot);
+  const session = useSyncExternalStore(app.subscribe, () => agentsOf(app.state.snapshot, sessionId).info);
+  const agents = useSyncExternalStore(app.subscribe, () => agentsOf(app.state.snapshot, sessionId).agents);
 
   useEffect(() => {
     if (sessionId && agentName !== "chair") app.reading.childChat(sessionId, agentName);
@@ -336,7 +316,6 @@ export function LiveSessionBody({
     );
   }
 
-  const { session, agents } = sessionAgents(snapshot, sessionId);
   const agent = agentInput(session, agents, agentName === "chair" ? null : agentName);
   const { targetLabel, placeholder } = sessionTargetMeta(node, sessionId, agentName);
   const readOnlyReason = readOnlyMessage(node, agent.unreachable, agent.disabled);
@@ -372,4 +351,4 @@ export function LiveSessionBody({
       )}
     </div>
   );
-}
+});

@@ -18,11 +18,17 @@ import type { PaneStatus } from "./panes";
 import { buildMapCanvasGraph } from "./flow-canvas-map";
 import {
   applyPos,
+  decisionTarget,
+  itemTargetRef,
+  pendingTarget,
+  resolveInitialCanvasTarget,
   type CanvasGraph,
   type CanvasNode,
   type CanvasTarget,
   type CanvasTone,
+  type CanvasViewport,
   type CanvasWire,
+  type ItemTargetRef,
   type LayoutOverrides,
 } from "./flow-canvas-types";
 
@@ -253,15 +259,17 @@ function appendWorkerAndDeliverNodes(
 
 function matchedDecisionTime(row: DecisionMachineRow, itemKey: string, minTs: number): number | null {
   if (row.kind !== "chat") {
-    // Standalone skip/notify rows own only their own decision timestamp, never sibling events on the same item.
+    // Standalone skip/notify rows already paired to another intake must never absorb a different off-page handoff.
+    if (row.matchedIntakeKeys.length > 0) return null;
     return row.itemKey === itemKey && row.leadDecisionUnixSecs >= minTs ? row.leadDecisionUnixSecs : null;
   }
 
-  // Match strictly on the trigger key (falling back to item_key only when trigger_key is null) so a cross-item
-  // follow-up from B into A never claims a separate handoff for A.
+  // Match strictly on the trigger key and exclude chat decisions already paired to another intake event.
   const chatDecisions = row.linkedEvents.filter((e) => isChatDecisionDisposition(e.disposition));
   const ownDecision = chatDecisions.find(
-    (e) => e.received_unix_secs >= minTs && triggerKeyOf(e) === itemKey,
+    (e) => e.received_unix_secs >= minTs
+      && !e.matched_intake_key
+      && triggerKeyOf(e) === itemKey,
   );
   if (ownDecision) return ownDecision.received_unix_secs;
 
@@ -319,17 +327,50 @@ export function resolveCanvasTarget(target: CanvasTarget, model: FlowMachineMode
   if (target.kind === "map") return target;
   const resolved = resolveItemTarget(target, model);
   if (!resolved) return target;
+  return resolved.kind === "pending" ? pendingTarget(resolved.row) : decisionTarget(resolved.row);
+}
 
-  if (resolved.kind === "pending") {
-    return {
-      kind: "item",
-      rowId: resolved.row.id,
-      itemKey: resolved.row.itemKey,
-      eventKey: resolved.row.eventKey,
-      handoffUnixSecs: resolved.row.timestampUnixSecs,
-    };
-  }
-  return { kind: "item", rowId: resolved.row.id, itemKey: resolved.row.itemKey };
+export function initialSelectedMapRow(target: CanvasTarget): ItemTargetRef | null {
+  return target.kind === "map" ? (target.selected ?? null) : null;
+}
+
+export function mapNodeTargetRef(node: CanvasNode): ItemTargetRef | null {
+  if (!node.rowId || !node.itemKey) return null;
+  return itemTargetRef({
+    rowId: node.rowId,
+    itemKey: node.itemKey,
+    eventKey: node.eventKey,
+    handoffUnixSecs: node.handoffUnixSecs,
+  });
+}
+
+export function resolveMapSelection(selected: ItemTargetRef | null, model: FlowMachineModel): ItemTargetRef | null {
+  if (!selected) return null;
+  const resolved = resolveCanvasTarget({ kind: "item", ...selected }, model);
+  return resolved.kind === "item" ? itemTargetRef(resolved) : selected;
+}
+
+export function isNodeOutsideStage(
+  node: Pick<CanvasNode, "x" | "y" | "w" | "h">,
+  viewport: CanvasViewport,
+  stageW: number,
+  stageH: number,
+): boolean {
+  const left = viewport.x + node.x * viewport.zoom;
+  const top = viewport.y + node.y * viewport.zoom;
+  const right = left + node.w * viewport.zoom;
+  const bottom = top + node.h * viewport.zoom;
+  return right < 0 || left > stageW || bottom < 0 || top > stageH;
+}
+
+export function nextScopeTarget(
+  target: CanvasTarget,
+  selectedMapRow: ItemTargetRef | null,
+  model: FlowMachineModel,
+): CanvasTarget {
+  if (target.kind !== "map") return { kind: "map", selected: itemTargetRef(target) };
+  if (selectedMapRow) return { kind: "item", ...selectedMapRow };
+  return resolveInitialCanvasTarget(model);
 }
 
 // Differs from mapClusterAppearance: checks stage 4 (track[3]) so delivery_failed keeps Chat focused rather than red.

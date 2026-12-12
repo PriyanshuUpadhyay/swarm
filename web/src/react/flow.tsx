@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { Button } from "../components/ui/button";
 import type { App } from "../core/app";
 import {
@@ -11,7 +11,7 @@ import {
   type FlowSnapshot,
   type SetupSummary,
 } from "../core/flow";
-import { canvasTargetKey, itemTargetRef, resolveCanvasTarget, resolveInitialCanvasTarget, type CanvasTarget } from "../core/flow-canvas";
+import { canvasTargetKey, resolveCanvasTarget, resolveInitialCanvasTarget, type CanvasTarget } from "../core/flow-canvas";
 import {
   buildFlowMachine,
   filterDecisionRows,
@@ -78,6 +78,22 @@ function FlowStatusGrid({
   );
 }
 
+function PendingSectionNotes({ snapshot, model }: { snapshot: FlowSnapshot; model: FlowMachineModel }) {
+  return (
+    <>
+      {model.pendingCount > snapshot.pending_events.length && (
+        <SectionNote>Showing oldest {snapshot.pending_events.length} of {model.pendingCount} pending events.</SectionNote>
+      )}
+      {model.sentCount > snapshot.sent_events.length && (
+        <SectionNote>Showing newest {snapshot.sent_events.length} of {model.sentCount} events awaiting Lead decision.</SectionNote>
+      )}
+      {model.sentCapped && (
+        <SectionNote>Older delivered handoffs were omitted at the resolution scan cap.</SectionNote>
+      )}
+    </>
+  );
+}
+
 function FlowPendingSection({
   snapshot,
   model,
@@ -107,7 +123,9 @@ function FlowPendingSection({
           ? <span className={cn("inline-block rounded-full bg-selected px-2 py-0.5 text-xs tabular-nums", model.pendingCount > 0 ? "text-waiting" : "text-muted-foreground")}>{totalLabel}</span>
           : <Count value={model.pendingCount} />}
         {model.pendingRows.length === 0 && (
-          <span className="font-mono text-xs text-muted-foreground">Queue clear</span>
+          <span className={cn("font-mono text-xs", model.sentCapped ? "text-waiting" : "text-muted-foreground")}>
+            {model.sentCapped ? "Queue capped" : "Queue clear"}
+          </span>
         )}
         <div className="ml-auto flex flex-wrap items-center gap-1.5">
           {model.preLeadExits.length > 0 && (
@@ -131,29 +149,12 @@ function FlowPendingSection({
             {model.pendingRows.map((row) => (
               <PendingMachineRowItem key={row.id} row={row} now={snapshot.now_unix_secs}
                 expanded={expandedId === row.id} leadSessionId={snapshot.lead_session_id}
-                onToggle={() => onToggleRow(row.id)} onOpenLead={onOpenLead}
-                onOpenCanvas={() => onOpenCanvas({
-                  kind: "item",
-                  ...itemTargetRef({
-                    rowId: row.id,
-                    itemKey: row.itemKey,
-                    eventKey: row.eventKey,
-                    handoffUnixSecs: row.timestampUnixSecs,
-                  }),
-                })} />
+                onToggle={onToggleRow} onOpenLead={onOpenLead} onOpenCanvas={onOpenCanvas} />
             ))}
           </ul>
-          {model.pendingCount > snapshot.pending_events.length && (
-            <SectionNote>Showing oldest {snapshot.pending_events.length} of {model.pendingCount} pending events.</SectionNote>
-          )}
-          {model.sentCount > snapshot.sent_events.length && (
-            <SectionNote>Showing newest {snapshot.sent_events.length} of {model.sentCount} events awaiting Lead decision.</SectionNote>
-          )}
-          {model.sentCapped && (
-            <SectionNote>Older delivered handoffs were omitted at the resolution scan cap.</SectionNote>
-          )}
         </>
       )}
+      <PendingSectionNotes snapshot={snapshot} model={model} />
 
       {showCompleted && model.preLeadExits.length > 0 && (
         <div id={COMPLETED_EVENTS_ID} className="border-t border-border">
@@ -263,8 +264,8 @@ function FlowDecisionsSection({
             {visible.map((row) => (
               <DecisionMachineRowItem key={row.id} row={row} now={snapshot.now_unix_secs}
                 expanded={expandedId === row.id} leadSessionId={snapshot.lead_session_id}
-                onToggle={() => onToggleRow(row.id)} onOpenChat={onOpenChat} onOpenLead={onOpenLead}
-                onOpenCanvas={() => onOpenCanvas({ kind: "item", rowId: row.id, itemKey: row.itemKey })} />
+                onToggle={onToggleRow} onOpenChat={onOpenChat} onOpenLead={onOpenLead}
+                onOpenCanvas={onOpenCanvas} />
             ))}
           </ul>
           {hiddenCount > 0 && (
@@ -279,7 +280,9 @@ function FlowDecisionsSection({
         <SectionNote>Showing {snapshot.items.length} of {model.itemsTotal} triggered chats (waiting chats first, then newest).</SectionNote>
       )}
       {model.eventsTotal > model.eventsLoaded && (
-        <SectionNote>Showing newest {model.eventsLoaded} of {model.eventsTotal} Flow events.</SectionNote>
+        <SectionNote>
+          Showing newest {model.eventsLoaded} of {model.eventsTotal.toLocaleString()}{model.eventsCapped ? "+" : ""} Flow events.
+        </SectionNote>
       )}
     </section>
   );
@@ -328,6 +331,34 @@ function FlowHeader({
   );
 }
 
+function FlowAlerts({ snapshot, readError }: { snapshot: FlowSnapshot | null; readError: boolean }) {
+  return (
+    <>
+      {!snapshot && !readError && <p role="status" className="text-muted-foreground">Loading Flow…</p>}
+      {readError && (
+        <Banner failed>
+          {snapshot ? "Could not refresh Flow. Showing the last read." : "Could not load Flow. Check that Swarm is running; this page retries automatically."}
+        </Banner>
+      )}
+      {snapshot?.paused && (
+        <Banner>
+          <strong>Flow is paused.</strong> New queue work is held and mentions are ignored; existing starts and completions can still finish until you click Resume Flow.
+        </Banner>
+      )}
+      {snapshot?.configured && !snapshot.bridge.running && !snapshot.paused && (
+        <Banner>
+          <strong>Local Flow bridge is stopped.</strong> Open Bridge &amp; listener in Setup below and click Install &amp; start.
+        </Banner>
+      )}
+    </>
+  );
+}
+
+function isSetupLockedOpen(snapshot: FlowSnapshot | null, summary: SetupSummary | null): boolean {
+  return snapshot !== null && summary !== null
+    && (!snapshot.configured || summary.state === "needs_action" || summary.state === "error");
+}
+
 export function Flow({ app }: { app: App }) {
   const { snapshot, readError, busy, togglePaused } = useFlow(app.flow);
   const swarmSnapshot = useSyncExternalStore(app.subscribe, () => app.state.snapshot);
@@ -341,16 +372,15 @@ export function Flow({ app }: { app: App }) {
   const [canvasTarget, setCanvasTarget] = useState<CanvasTarget | null>(null);
   const setup = useFlowSetup(app.flow, busy || setupBusy, setSetupBusy);
 
-  const openChat = (sessionId: string) => app.navigation.openChat(sessionId);
+  const openChat = useCallback((sessionId: string) => app.navigation.openChat(sessionId), [app]);
   const model = useMemo(
     () => (snapshot ? buildFlowMachine(snapshot, swarmSnapshot) : null),
     [snapshot, swarmSnapshot],
   );
   const summary = snapshot ? setupSummary(setup.rows, !snapshot.configured, setup.readFailed) : null;
-  const setupLockedOpen = snapshot !== null && summary !== null
-    && (!snapshot.configured || summary.state === "needs_action" || summary.state === "error");
+  const setupLockedOpen = isSetupLockedOpen(snapshot, summary);
   const setupVisible = setupLockedOpen || setupOpen;
-  const toggleRow = (id: string) => setExpandedId((cur) => (cur === id ? null : id));
+  const toggleRow = useCallback((id: string) => setExpandedId((cur) => (cur === id ? null : id)), []);
 
   const resolvedTarget = useMemo(
     () => (canvasTarget && model ? resolveCanvasTarget(canvasTarget, model) : null),
@@ -378,22 +408,7 @@ export function Flow({ app }: { app: App }) {
         onOpenCanvas={setCanvasTarget} onOpenLead={openChat} onTogglePaused={togglePaused} />
 
       <div className="mx-auto grid max-w-[1360px] gap-4 px-4 py-4 sm:px-6">
-        {!snapshot && !readError && <p role="status" className="text-muted-foreground">Loading Flow…</p>}
-        {readError && (
-          <Banner failed>
-            {snapshot ? "Could not refresh Flow. Showing the last read." : "Could not load Flow. Check that Swarm is running; this page retries automatically."}
-          </Banner>
-        )}
-        {snapshot?.paused && (
-          <Banner>
-            <strong>Flow is paused.</strong> New queue work is held and mentions are ignored; existing starts and completions can still finish until you click Resume Flow.
-          </Banner>
-        )}
-        {snapshot?.configured && !snapshot.bridge.running && !snapshot.paused && (
-          <Banner>
-            <strong>Local Flow bridge is stopped.</strong> Open Bridge &amp; listener in Setup below and click Install &amp; start.
-          </Banner>
-        )}
+        <FlowAlerts snapshot={snapshot} readError={readError} />
 
         {snapshot && summary && model && (
           <div className="grid gap-4">

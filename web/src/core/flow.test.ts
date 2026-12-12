@@ -107,6 +107,7 @@ describe("Swarm-native Flow helpers", () => {
     expect(queueSummaryBox({ ...snap, sent_total: 2 })).toMatchObject({ value: "1 pending · 2 sent", tone: "waiting" });
     expect(queueSummaryBox({ ...snap, pending_events: [], pending_total: 0, sent_total: 2 })).toMatchObject({ value: "2 sent to Lead", tone: "neutral", status: "working" });
     expect(queueSummaryBox({ ...snap, pending_events: [], pending_total: 0, sent_events: [], sent_total: 0 })).toMatchObject({ value: "Queue clear", tone: "neutral", status: "done" });
+    expect(queueSummaryBox({ ...snap, pending_events: [], pending_total: 0, sent_events: [], sent_total: 0, sent_capped: true })).toMatchObject({ value: "Queue capped", tone: "waiting", status: "blocked" });
 
     expect(pendingStatusMeta("pending")).toEqual({ status: "blocked", label: "Queued for Lead" });
     expect(pendingStatusMeta("starting")).toEqual({ status: "working", label: "Starting Lead" });

@@ -38,16 +38,10 @@ export * from "./flow-machine-types";
 const BRANCH_COUNT_LABEL = `${LEAD_BRANCHES.length} possible outcomes`;
 const PRE_LEAD_EXIT_TRACK: StageTrack = ["ended", "bypass", "bypass", "bypass", "bypass"];
 
-type QueueRowSpec = {
-  kind: PendingMachineRow["kind"];
-  eventKey: string;
-  itemKey: string;
-  source: string;
-  title: string;
-  badge: string;
-  glyphStatus: PendingMachineRow["glyphStatus"];
-  detail: string;
-  timestampUnixSecs: number;
+type QueueRowSpec = Pick<
+  PendingMachineRow,
+  "kind" | "eventKey" | "itemKey" | "source" | "title" | "badge" | "glyphStatus" | "detail" | "timestampUnixSecs"
+> & {
   eventConnector: string;
   leadState: StageState;
   leadHeadline: string;
@@ -339,5 +333,6 @@ export function buildFlowMachine(
     itemsTotal: itemsTotal(snapshot),
     eventsLoaded: snapshot.events.length,
     eventsTotal: eventsTotal(snapshot),
+    eventsCapped: snapshot.events_capped,
   };
 }

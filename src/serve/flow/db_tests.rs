@@ -1,8 +1,7 @@
+use super::tests::FLOW_SCHEMA;
 use crate::serve::test_support::Fixture;
 use crate::serve::*;
 use rusqlite::Connection;
-
-const FLOW_SCHEMA: &str = include_str!("assets/schema.sql");
 
 #[tokio::test]
 async fn flow_projects_live_lead_queue_status_onto_events_and_pending_list() {
@@ -98,13 +97,17 @@ async fn flow_projects_live_lead_queue_status_onto_events_and_pending_list() {
          INSERT INTO lead_queue VALUES (NULL, 'ev-pr60-h2', 'github_pr', 'github_pr:60', 'PR #60 head2', '{}', 'delivered', 109, 109);
          INSERT INTO events VALUES ('lead_skip:github_pr:60@1', NULL, 'github_pr', 115, 'lead_skipped: first');
          INSERT INTO events VALUES ('lead_skip:github_pr:60@2', NULL, 'github_pr', 115, 'lead_skipped: second');
+         INSERT INTO lead_queue VALUES (NULL, 'ev-pr70-h1', 'github_pr', 'github_pr:70', 'PR #70 head1', '{}', 'delivered', 100, 100);
+         INSERT INTO lead_queue VALUES (NULL, 'ev-pr70-h2', 'github_pr', 'github_pr:70', 'PR #70 head2', '{}', 'delivered', 101, 101);
+         INSERT INTO threads VALUES ('github_pr:70', 'github_pr', 'open', 102, NULL, NULL, NULL, NULL, NULL, 'start-70', 'sess-70', NULL, 'chat', 'PR #70', 0, NULL);
+         INSERT INTO events VALUES ('lead_spawn:github_pr:70:start-70', 'github_pr:70', 'github_pr', 110, 'lead_spawned');
          INSERT INTO threads VALUES ('github_pr:seeded', 'github_pr', 'done', 80, NULL, NULL, NULL, NULL, NULL, NULL, 'seeded', NULL, 'chat', 'Seeded PR', 0, NULL);",
     )
     .unwrap();
 
     drop(conn);
 
-    // Seed live agents in hub to test server-owned holding_worker_ids parity with flow_delivery.py.
+    // Seed live agents in hub to test child-worker holding_worker_ids parity with flow_delivery.py (chair shown separately).
     fixture.app.hub.lock().unwrap().agents = json!({
         "sess-30": [
             { "id": "orchestrator", "role": "chair", "alive": true, "state": "working" },
@@ -117,7 +120,7 @@ async fn flow_projects_live_lead_queue_status_onto_events_and_pending_list() {
     });
 
     let resolved_snap = super::read(State(fixture.app.clone())).await.unwrap().0;
-    assert_eq!(resolved_snap["sent_total"], 5);
+    assert_eq!(resolved_snap["sent_total"], 6);
 
     let remaining_keys: Vec<&str> = resolved_snap["sent_events"]
         .as_array()
@@ -134,6 +137,7 @@ async fn flow_projects_live_lead_queue_status_onto_events_and_pending_list() {
             "slack_mention:C1:1:1",
             "github_pr:10",
             "github_pr:50",
+            "github_pr:70",
         ]
     );
 
@@ -209,7 +213,10 @@ async fn flow_projects_live_lead_queue_status_onto_events_and_pending_list() {
     assert_eq!(legacy["sent_total"], 0);
     assert_eq!(legacy["pending_events"].as_array().unwrap().len(), 0);
     assert_eq!(legacy["sent_events"].as_array().unwrap().len(), 0);
-    assert_eq!(legacy["events"].as_array().unwrap().len(), 14);
+
+    let legacy_events = legacy["events"].as_array().unwrap();
+    assert_eq!(legacy_events.len(), 15);
+    assert!(legacy_events[0].get("matched_intake_key").is_none());
 }
 
 #[tokio::test]

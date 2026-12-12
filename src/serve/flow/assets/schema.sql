@@ -19,6 +19,9 @@ CREATE TABLE IF NOT EXISTS threads (
 
 CREATE INDEX IF NOT EXISTS idx_threads_created ON threads(created_unix_secs DESC);
 CREATE INDEX IF NOT EXISTS idx_threads_session ON threads(swarm_session_id);
+CREATE INDEX IF NOT EXISTS idx_threads_active
+ON threads(status, created_unix_secs DESC, item_key, swarm_start_id)
+WHERE status != 'seeded';
 
 CREATE TABLE IF NOT EXISTS events (
     event_key TEXT PRIMARY KEY,
@@ -29,6 +32,10 @@ CREATE TABLE IF NOT EXISTS events (
 );
 
 CREATE INDEX IF NOT EXISTS idx_events_received ON events(received_unix_secs DESC);
+CREATE INDEX IF NOT EXISTS idx_events_lead_decisions
+ON events(received_unix_secs DESC, event_key, item_key, disposition)
+WHERE disposition IN ('lead_spawned', 'lead_followup', 'lead_notified_dm', 'review_chat_starting')
+   OR (disposition >= 'lead_skipped:' AND disposition < 'lead_skipped;');
 
 CREATE TABLE IF NOT EXISTS lead_queue (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

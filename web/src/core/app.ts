@@ -14,6 +14,7 @@ import { Notices } from "./notices";
 import { Notes } from "./notes";
 import { NewChat } from "./new-chat";
 import { chatRows, type NavRow, type Tabs, type TreeName, type TreeView } from "./nav";
+import { agentsOf } from "./panes";
 import { type Chat, type Input, type Find, type Pane, type Strip, type Reader, NO_FIND, NO_CELLS, NO_PANE } from "./app-types";
 import { AppNavigation } from "./app-navigation";
 import { AppSidebar } from "./app-sidebar";
@@ -195,6 +196,6 @@ export class App {
 
   /** A session's snapshot row and its agents. */
   agentsOf(session: string) {
-    return { info: this.draft.snapshot?.sessions.find((s) => s.id === session), agents: this.draft.snapshot?.agents[session] ?? [] };
+    return agentsOf(this.draft.snapshot, session);
   }
 }

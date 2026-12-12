@@ -49,6 +49,7 @@ export function makeFlowSnapshot(overrides: Partial<FlowSnapshot> = {}): FlowSna
     sent_total: overrides.sent_events?.length ?? 0,
     sent_capped: false,
     events_total: overrides.events?.length ?? 0,
+    events_capped: false,
     config: { repo: "acme/demo", base_branch: "develop" },
     bridge: { running: true, listen_url: "http://127.0.0.1:39015" },
     items: [],

@@ -3,6 +3,7 @@
 import { readStore, writeStore } from "./app-types";
 import type { FlowEvent } from "./flow";
 import type {
+  DecisionMachineRow,
   FlowMachineModel,
   FlowWorkerSummary,
   PendingMachineRow,
@@ -25,6 +26,22 @@ export function itemTargetRef(src: ItemTargetRef): ItemTargetRef {
   };
 }
 
+export function pendingTarget(row: PendingMachineRow): Extract<CanvasTarget, { kind: "item" }> {
+  return {
+    kind: "item",
+    ...itemTargetRef({
+      rowId: row.id,
+      itemKey: row.itemKey,
+      eventKey: row.eventKey,
+      handoffUnixSecs: row.timestampUnixSecs,
+    }),
+  };
+}
+
+export function decisionTarget(row: Pick<DecisionMachineRow, "id" | "itemKey">): Extract<CanvasTarget, { kind: "item" }> {
+  return { kind: "item", rowId: row.id, itemKey: row.itemKey };
+}
+
 export type CanvasTarget =
   | ({ kind: "item" } & ItemTargetRef)
   | { kind: "map"; selected?: ItemTargetRef | null };
@@ -45,7 +62,7 @@ type CanvasNodeKind =
 
 export type CanvasTone = "neutral" | "focus" | "waiting" | "failed" | "done" | "ghost" | "dim";
 
-export type CanvasPoint = { x: number; y: number };
+type CanvasPoint = { x: number; y: number };
 
 export type CanvasNode = {
   id: string;
@@ -100,7 +117,7 @@ export type CanvasGraph = {
 
 export type CanvasViewport = { x: number; y: number; zoom: number };
 export type LayoutOverrides = Record<string, CanvasPoint | undefined>;
-export type MinimapRect = { id: string; x: number; y: number; w: number; h: number; tone: CanvasTone; cue?: "!" | "×" };
+type MinimapRect = { id: string; x: number; y: number; w: number; h: number; tone: CanvasTone; cue?: "!" | "×" };
 
 export const FIT_MIN_ZOOM = 0.01;
 const MIN_ZOOM = 0.4;
@@ -121,22 +138,12 @@ const LAYOUT_PREFIX = "swarm.flow.canvas.layout.v1:";
 export function resolveInitialCanvasTarget(model: FlowMachineModel): CanvasTarget {
   // decisionRows is already sorted waiting -> active -> failed -> rest by buildFlowMachine.
   const topDecision = model.decisionRows.at(0);
-  if (topDecision && (topDecision.isWaiting || topDecision.isActive)) {
-    return { kind: "item", rowId: topDecision.id, itemKey: topDecision.itemKey };
-  }
+  if (topDecision && (topDecision.isWaiting || topDecision.isActive)) return decisionTarget(topDecision);
 
   const topPending = model.pendingRows.at(0);
-  if (topPending) {
-    return {
-      kind: "item",
-      rowId: topPending.id,
-      itemKey: topPending.itemKey,
-      eventKey: topPending.eventKey,
-      handoffUnixSecs: topPending.timestampUnixSecs,
-    };
-  }
+  if (topPending) return pendingTarget(topPending);
 
-  if (topDecision) return { kind: "item", rowId: topDecision.id, itemKey: topDecision.itemKey };
+  if (topDecision) return decisionTarget(topDecision);
   return { kind: "map" };
 }
 
