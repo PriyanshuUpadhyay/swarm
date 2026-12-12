@@ -197,20 +197,22 @@ export function itemGlyph(status: FlowItem["status"]): { status: Status | "idle"
 
 export const SKIP_PREFIX = "lead_skipped:";
 
+const shownTotal = (total: number, list: readonly unknown[]) => Math.max(total, list.length);
+
 export function pendingCount(snapshot: FlowSnapshot): number {
-  return Math.max(snapshot.pending_total, snapshot.pending_events.length);
+  return shownTotal(snapshot.pending_total, snapshot.pending_events);
 }
 
 export function sentCount(snapshot: FlowSnapshot): number {
-  return Math.max(snapshot.sent_total, snapshot.sent_events.length);
+  return shownTotal(snapshot.sent_total, snapshot.sent_events);
 }
 
 export function itemsTotal(snapshot: FlowSnapshot): number {
-  return Math.max(snapshot.items_total, snapshot.items.length);
+  return shownTotal(snapshot.items_total, snapshot.items);
 }
 
 export function eventsTotal(snapshot: FlowSnapshot): number {
-  return Math.max(snapshot.events_total, snapshot.events.length);
+  return shownTotal(snapshot.events_total, snapshot.events);
 }
 
 export function queueChipText(pending: number, sent: number): string {

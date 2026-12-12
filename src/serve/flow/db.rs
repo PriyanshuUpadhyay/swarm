@@ -248,28 +248,27 @@ fn read_events(
     unresolved_sent_keys: &HashSet<String>,
     matched_handoffs: &MatchedHandoffs,
 ) -> rusqlite::Result<(Vec<Value>, i64, bool)> {
-    // Bound events_total to EVENTS_COUNT_CAP so per-poll count stays O(1) on large append-only DBs.
-    let raw_count = conn.query_row(
-        "SELECT COUNT(*) FROM (SELECT 1 FROM events ORDER BY received_unix_secs DESC LIMIT ?1)",
-        [(EVENTS_COUNT_CAP + 1) as i64],
-        |row| row.get::<_, i64>(0),
-    )?;
-    let events_capped = raw_count > EVENTS_COUNT_CAP as i64;
-    let live_queued = if has_queue {
-        conn.query_row(
-            &format!(
-                "SELECT COUNT(*) FROM lead_queue q JOIN events e ON e.event_key = q.event_key \
-                 WHERE q.status IN ({LIVE_QUEUE_STATUSES})"
-            ),
-            [],
-            |row| row.get::<_, i64>(0),
-        )?
+    // Cap eligible event rows directly so pending/starting queue entries never distort events_total.
+    let count_sql = if has_queue {
+        format!(
+            "SELECT COUNT(*) FROM (\
+               SELECT 1 FROM events e \
+               LEFT JOIN lead_queue q ON q.event_key = e.event_key \
+               WHERE q.status IS NULL OR q.status NOT IN ({LIVE_QUEUE_STATUSES}) \
+               ORDER BY e.received_unix_secs DESC, e.rowid DESC LIMIT ?1\
+             )"
+        )
     } else {
-        0
+        "SELECT COUNT(*) FROM (SELECT 1 FROM events ORDER BY received_unix_secs DESC LIMIT ?1)"
+            .to_owned()
     };
-    let total = raw_count
-        .min(EVENTS_COUNT_CAP as i64)
-        .saturating_sub(live_queued);
+
+    let raw_count = conn.query_row(&count_sql, [(EVENTS_COUNT_CAP + 1) as i64], |row| {
+        row.get::<_, i64>(0)
+    })?;
+
+    let events_capped = raw_count > EVENTS_COUNT_CAP as i64;
+    let total = raw_count.min(EVENTS_COUNT_CAP as i64);
 
     let sql = events_query_sql(has_queue);
     let mut stmt = conn.prepare(&sql)?;

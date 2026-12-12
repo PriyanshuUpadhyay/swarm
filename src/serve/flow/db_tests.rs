@@ -250,3 +250,85 @@ async fn flow_events_page_returns_more_than_twenty_and_reports_totals() {
     assert_eq!(snap["pending_total"], 1);
     assert_eq!(snap["items_total"], 0);
 }
+
+#[tokio::test]
+async fn flow_sqlite_uses_covering_decision_index_and_handles_boundary_and_delayed_followup() {
+    let fixture = Fixture::new();
+    let dir = super::bridge_dir(&fixture.app);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let conn = Connection::open(dir.join("state.sqlite")).unwrap();
+    conn.execute_batch(FLOW_SCHEMA).unwrap();
+
+    // 1. Verify SQLite actually chooses COVERING INDEX idx_events_lead_decisions for the exact Rust filter.
+    let filter = super::db_sent::lead_decision_sql_filter();
+    let plan: String = conn
+        .query_row(
+            &format!(
+                "EXPLAIN QUERY PLAN \
+                 SELECT rowid, event_key, item_key, received_unix_secs, disposition FROM events \
+                 WHERE received_unix_secs >= 0 AND {filter} \
+                 ORDER BY received_unix_secs DESC, rowid DESC LIMIT 2001"
+            ),
+            [],
+            |r| r.get::<_, String>(3),
+        )
+        .unwrap();
+    assert!(
+        plan.contains("COVERING INDEX idx_events_lead_decisions"),
+        "expected covering partial index plan, got: {plan}"
+    );
+
+    // 2. Scan-cap boundary (501 delivered rows total): A@1 drops off, B@2 stays at row 500, skip@3 stays paired to A.
+    conn.execute_batch(
+        "INSERT INTO lead_queue VALUES (1, 'ev-a', 'github_pr', 'github_pr:1', 'Head A', '{}', 'delivered', 1, 1);
+         INSERT INTO lead_queue VALUES (2, 'ev-b', 'github_pr', 'github_pr:1', 'Head B', '{}', 'delivered', 2, 2);
+         INSERT INTO events VALUES ('lead_skip:github_pr:1@3', NULL, 'github_pr', 3, 'lead_skipped: dup');",
+    )
+    .unwrap();
+
+    for i in 0..497 {
+        let id = 3 + i;
+        let ts = 10 + i;
+        conn.execute(
+            "INSERT INTO lead_queue VALUES (?1, ?2, 'github_pr', ?3, 'Unrelated', '{}', 'delivered', ?4, ?4)",
+            rusqlite::params![id, format!("ev-u-{i}"), format!("github_pr:u{i}"), ts],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO events VALUES (?1, NULL, 'github_pr', ?2, 'lead_skipped: done')",
+            rusqlite::params![format!("lead_skip:github_pr:u{i}@{ts}"), ts],
+        )
+        .unwrap();
+    }
+
+    // 3. Delayed followup_chat on an untracked session (>2s between save_thread and lead_followup event) clears only 1 of 2 handoffs.
+    conn.execute_batch(
+        "INSERT INTO lead_queue VALUES (600, 'ev-fu-1', 'slack_mention', 'slack_mention:C9:1', 'FU 1', '{}', 'delivered', 900, 900);
+         INSERT INTO lead_queue VALUES (601, 'ev-fu-2', 'slack_mention', 'slack_mention:C9:1', 'FU 2', '{}', 'delivered', 901, 901);
+         INSERT INTO threads (item_key, source, status, created_unix_secs, swarm_session_id, chat_title)
+         VALUES ('slack_mention:C9:1', 'slack_mention', 'open', 902, 'sess1234-full', 'FU chat');
+         INSERT INTO events VALUES ('lead_followup:slack_mention:C9:1:sess1234@906', 'slack_mention:C9:1', 'slack_mention', 906, 'lead_followup');",
+    )
+    .unwrap();
+    drop(conn);
+
+    let snap = super::read(State(fixture.app.clone())).await.unwrap().0;
+    assert_eq!(snap["sent_capped"], true);
+
+    let sent_keys: Vec<&str> = snap["sent_events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["event_key"].as_str())
+        .collect();
+    assert!(
+        sent_keys.contains(&"ev-b"),
+        "B must stay unresolved across 500-row cap, got {sent_keys:?}"
+    );
+    assert!(
+        sent_keys.contains(&"ev-fu-2"),
+        "second follow-up handoff must stay unresolved after delayed thread save, got {sent_keys:?}"
+    );
+    assert!(!sent_keys.contains(&"ev-fu-1"));
+}

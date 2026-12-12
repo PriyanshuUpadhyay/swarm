@@ -223,6 +223,19 @@ export function centerViewportOnNode(
   };
 }
 
+export function isNodeOutsideStage(
+  node: Pick<CanvasNode, "x" | "y" | "w" | "h">,
+  viewport: CanvasViewport,
+  stageW: number,
+  stageH: number,
+): boolean {
+  const left = viewport.x + node.x * viewport.zoom;
+  const top = viewport.y + node.y * viewport.zoom;
+  const right = left + node.w * viewport.zoom;
+  const bottom = top + node.h * viewport.zoom;
+  return right < 0 || left > stageW || bottom < 0 || top > stageH;
+}
+
 export function projectMinimap(
   nodes: readonly CanvasNode[],
   mapW: number,

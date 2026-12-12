@@ -99,8 +99,15 @@ export type PendingMachineRow = MachineRowBase & {
 
 export type PreLeadExitRow = MachineRowBase;
 
+export const DECISION_FILTERS = [
+  { id: "all", label: "All", countKey: "all" },
+  { id: "active", label: "Active", countKey: "active" },
+  { id: "needs_input", label: "Needs input", countKey: "needsInput" },
+  { id: "failed", label: "Failed", countKey: "failed" },
+] as const;
+
 type DecisionRowKind = "chat" | "notify_dm" | "lead_skip";
-export type DecisionFilter = "all" | "active" | "needs_input" | "failed";
+export type DecisionFilter = (typeof DECISION_FILTERS)[number]["id"];
 
 export type DecisionMachineRow = MachineRowBase<Status | "idle"> & {
   kind: DecisionRowKind;
@@ -123,12 +130,7 @@ export type DecisionMachineRow = MachineRowBase<Status | "idle"> & {
   isSkipped: boolean;
 };
 
-export type DecisionCounts = {
-  all: number;
-  active: number;
-  needsInput: number;
-  failed: number;
-};
+export type DecisionCounts = Record<(typeof DECISION_FILTERS)[number]["countKey"], number>;
 
 export type FlowMachineModel = {
   pendingRows: PendingMachineRow[];

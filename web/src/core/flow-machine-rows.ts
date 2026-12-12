@@ -87,9 +87,7 @@ function describeFailedChat(status: string, glyphLabel: string, wt: string | nul
     ? "Failed at Chat · session did not start"
     : status === "ended_empty"
       ? "Failed at Chat · chair ended with no new reply"
-      : status === "missing"
-        ? "Failed at Chat · chair session not found"
-        : `Failed at Chat · ${glyphLabel}`;
+      : "Failed at Chat · chair session not found";
 
   return {
     track: ["done", "done", "done", "failed", "todo"],
@@ -109,8 +107,14 @@ function describeFailedChat(status: string, glyphLabel: string, wt: string | nul
   };
 }
 
+type FinishedChatStatus = "replied" | "done" | "skipped";
+
+function isFinishedChatStatus(status: string): status is FinishedChatStatus {
+  return status === "replied" || status === "done" || status === "skipped";
+}
+
 function describeFinishedChat(
-  status: string,
+  status: FinishedChatStatus,
   glyph: ReturnType<typeof itemGlyph>,
   draftPrUrl: string | null,
   wt: string | null,
@@ -160,20 +164,6 @@ function describeFinishedChat(
         deliverConn: "skip",
         isSkipped: true,
       };
-
-    default:
-      return {
-        ...base,
-        track: ["done", "done", "done", "done", "done"],
-        badge: glyph.label,
-        badgeTone: "done",
-        glyphStatus: glyph.status,
-        detail: [wt, glyph.label].filter(Boolean).join(" · "),
-        chatDetail: "Finished",
-        deliverHeadline: glyph.label,
-        deliverDetail: "Completed",
-        deliverConn: "done",
-      };
   }
 }
 
@@ -198,7 +188,9 @@ function describeChatStatus(
     isSkipped: false,
   };
 
-  if (glyph.status === "done") return describeFinishedChat(item.status, glyph, item.draft_pr_url, wt, base);
+  if (isFinishedChatStatus(item.status)) {
+    return describeFinishedChat(item.status, glyph, item.draft_pr_url, wt, base);
+  }
   if (glyph.status === "error") return describeFailedChat(item.status, glyph.label, wt);
   if (item.status === "open") return describeOpenChat(wt, hasFollowup, workers, holdingWorkers);
 
@@ -236,7 +228,7 @@ function describeChatStatus(
     ...base,
     track: ["done", "done", "done", "ended", "todo"],
     badge: glyph.label.replaceAll("_", " "),
-    glyphStatus: glyph.status === "idle" ? "ended" : glyph.status,
+    glyphStatus: "ended",
     detail: wt ?? item.item_key,
   };
 }
@@ -249,7 +241,7 @@ const FALLBACK_CHAT_META: ChatDecisionMeta = {
 };
 
 function chatDecisionMeta(latestDecision: FlowEvent | undefined): ChatDecisionMeta {
-  if (latestDecision && Object.hasOwn(CHAT_DECISION_META, latestDecision.disposition)) {
+  if (latestDecision && isChatDecisionDisposition(latestDecision.disposition)) {
     return CHAT_DECISION_META[latestDecision.disposition];
   }
   return FALLBACK_CHAT_META;

@@ -26,7 +26,6 @@ import {
   type CanvasNode,
   type CanvasTarget,
   type CanvasTone,
-  type CanvasViewport,
   type CanvasWire,
   type ItemTargetRef,
   type LayoutOverrides,
@@ -174,11 +173,12 @@ function appendGroupedWorkers(
 ): number {
   let nextY = 52;
   const failedCount = row.workers.filter((w) => w.status === "error").length;
+  const hasActiveWorker = row.workers.some((w) => w.status === "working" || w.status === "blocked");
 
   const wg = applyPos({
     id: `workers-group:${row.id}`, kind: "workers_group", x: colX, y: nextY, w: WORKER_GROUP_W, h: 248,
     title: stageHeading(4, `Chat · Workers (${row.workers.length})`), subtitle: "failed first",
-    stageState: failedCount > 0 ? "failed" : row.holdingWorkers.length > 0 ? "working" : "done",
+    stageState: failedCount > 0 ? "failed" : hasActiveWorker ? "working" : "done",
     tone: failedCount > 0 ? "failed" : "neutral", sessionId: row.sessionId, rowId: row.id, itemKey: row.itemKey, workers: row.workers,
   }, overrides);
 
@@ -348,19 +348,6 @@ export function resolveMapSelection(selected: ItemTargetRef | null, model: FlowM
   if (!selected) return null;
   const resolved = resolveCanvasTarget({ kind: "item", ...selected }, model);
   return resolved.kind === "item" ? itemTargetRef(resolved) : selected;
-}
-
-export function isNodeOutsideStage(
-  node: Pick<CanvasNode, "x" | "y" | "w" | "h">,
-  viewport: CanvasViewport,
-  stageW: number,
-  stageH: number,
-): boolean {
-  const left = viewport.x + node.x * viewport.zoom;
-  const top = viewport.y + node.y * viewport.zoom;
-  const right = left + node.w * viewport.zoom;
-  const bottom = top + node.h * viewport.zoom;
-  return right < 0 || left > stageW || bottom < 0 || top > stageH;
 }
 
 export function nextScopeTarget(

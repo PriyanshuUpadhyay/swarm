@@ -14,6 +14,7 @@ import {
   HISTORY_PREFIX,
   STASH_PREFIX,
   message,
+  parsePaneId,
   readStore,
   writeStore,
 } from "./app-types";
@@ -45,10 +46,11 @@ export class AppComposer {
 
   // ---- composer ----
 
-  /** The session and agent behind a chat id. An id with no chat is a chair's session id. */
+  /** The session and agent behind a chat id. Falls back to `parsePaneId` if a background switch evicted the pane chat. */
   target(id: string): { session: string; agent: string } {
     const chat = this.app.chats.get(id);
-    return chat ? { session: chat.sessionId, agent: chat.agent } : { session: id, agent: "chair" };
+    if (chat) return { session: chat.sessionId, agent: chat.agent };
+    return parsePaneId(id) ?? { session: id, agent: "chair" };
   }
 
   /** The chat's agent as the composer sees it, from the last snapshot: the chair, or a child. */

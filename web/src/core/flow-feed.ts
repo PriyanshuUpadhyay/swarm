@@ -28,6 +28,7 @@ export class FlowFeed {
   private writeSeq = 0;
   private reading = false;
   private writing = false;
+  private resumeAfterWrite = false;
   private lastKey = "";
   private listeners = new Set<() => void>();
 
@@ -49,8 +50,11 @@ export class FlowFeed {
       if (lifetime.aborted) return;
       if (isHidden()) {
         clearTimeout(this.timer);
-      } else if (!this.reading && !this.writing) {
+      } else if (this.writing) {
+        this.resumeAfterWrite = true;
+      } else if (!this.reading) {
         clearTimeout(this.timer);
+        // read catches rejections, updates readError, and schedules the next poll.
         void this.read(lifetime);
       }
     };
@@ -60,6 +64,7 @@ export class FlowFeed {
     }
     lifetime.addEventListener("abort", () => clearTimeout(this.timer), { once: true });
 
+    // read catches rejections, updates readError, and schedules the next poll.
     if (!isHidden()) void this.read(lifetime);
   }
 
@@ -71,6 +76,7 @@ export class FlowFeed {
 
     if (open && !this.writing && !isHidden()) {
       clearTimeout(this.timer);
+      // read catches rejections, updates readError, and schedules the next poll.
       void this.read(lifetime);
     } else {
       this.schedule(lifetime);
@@ -109,7 +115,20 @@ export class FlowFeed {
       this.publish(next, true);
       return next;
     } finally {
-      this.writing = false;
+      this.finishWrite(lifetime);
+    }
+  }
+
+  private finishWrite(lifetime: AbortSignal) {
+    const resume = this.resumeAfterWrite;
+    this.resumeAfterWrite = false;
+    this.writing = false;
+    if (lifetime.aborted || this.reading || isHidden()) return;
+    if (resume) {
+      // read catches rejections, updates readError, and schedules the next poll.
+      void this.read(lifetime);
+    } else {
+      this.schedule(lifetime);
     }
   }
 
@@ -158,6 +177,7 @@ export class FlowFeed {
     if (isHidden()) return;
     const base = this.open ? OPEN_POLL_MS : CLOSED_POLL_MS;
     const wait = this.failures === 0 ? base : Math.min(MAX_BACKOFF_MS, base * 2 ** Math.min(this.failures, 4));
+    // read catches rejections, updates readError, and schedules the next poll.
     this.timer = setTimeout(() => void this.read(lifetime), wait);
   }
 }

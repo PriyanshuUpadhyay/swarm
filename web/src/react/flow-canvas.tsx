@@ -1,5 +1,5 @@
 import { ChevronRightIcon } from "lucide-react";
-import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Button } from "../components/ui/button";
 import type { App } from "../core/app";
 import type { FlowSnapshot } from "../core/flow";
@@ -356,9 +356,15 @@ function useCanvasViewport(
 ) {
   const [viewport, setViewport] = useState<CanvasViewport>({ x: 0, y: 0, zoom: isMap ? MAP_START_ZOOM : 1 });
   const viewportRef = useRef<CanvasViewport>(viewport);
-  viewportRef.current = viewport;
   const graphNodesRef = useRef(graphNodes);
-  graphNodesRef.current = graphNodes;
+
+  useLayoutEffect(() => {
+    viewportRef.current = viewport;
+  }, [viewport]);
+
+  useLayoutEffect(() => {
+    graphNodesRef.current = graphNodes;
+  }, [graphNodes]);
 
   const fitNodes = useCallback((nodes: readonly CanvasNode[]) => {
     const el = stageRef.current;

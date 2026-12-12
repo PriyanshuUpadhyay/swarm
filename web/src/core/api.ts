@@ -262,11 +262,11 @@ export class Api {
     return snapshot;
   }
 
-  async rows(session: string, agent: string, tail: number, before?: number | string): Promise<RowPage> {
+  async rows(session: string, agent: string, tail: number, before?: number | string, signal?: AbortSignal): Promise<RowPage> {
     const q = new URLSearchParams({ session, agent, tail: String(tail) });
     if (typeof before === "string") q.set("older_cursor", before);
     else if (before !== undefined) q.set("before", String(before));
-    const page = await this.json<Omit<RowPage, "rows"> & { rows: WireRow[] }>(`/api/rows?${q}`);
+    const page = await this.json<Omit<RowPage, "rows"> & { rows: WireRow[] }>(`/api/rows?${q}`, signal ? { signal } : undefined);
     return { ...page, rows: page.rows.map(decodeRow) };
   }
 

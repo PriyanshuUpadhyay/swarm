@@ -138,74 +138,50 @@ describe("Flow Infinite Canvas target resolution", () => {
     expect(tracked.nodes.filter((n) => n.kind === "candidate")).toHaveLength(4);
     expect(tracked.wires.some((w) => w.kind === "gate")).toBe(true);
 
+    const settledFlow = (events: FlowSnapshot["events"], items = flow.items) =>
+      buildFlowMachine({ ...flow, sent_events: [], sent_total: 0, items, events }, null);
+
     // Even when the older PR 2527 chat stays open or replies after the skip (NOW-5), a new skip at NOW-10 resolves to the skip.
     const skipEvents = [
       ...flow.events,
       makeFlowEvent({ event_key: "lead_skip:github_pr:2527@999", item_key: "github_pr:2527", source: "github_pr", received_unix_secs: NOW - 10, disposition: "lead_skipped: dup push", title: "PR #2527 head2" }),
     ];
 
-    const openSkipModel = buildFlowMachine({ ...flow, sent_events: [], sent_total: 0, events: skipEvents }, null);
+    const openSkipModel = settledFlow(skipEvents);
     const openTarget = { kind: "item" as const, rowId: "sent:ev-pr2527-2", itemKey: "github_pr:2527", eventKey: "ev-pr2527-2", handoffUnixSecs: NOW - 20 };
-    const resolvedOpenSkip = buildItemCanvasGraph(openTarget, openSkipModel, flow.lead_session_id, {});
-    expect(resolvedOpenSkip.nodes.find((n) => n.kind === "decision")?.badge).toBe("Skipped (Lead)");
+    expect(buildItemCanvasGraph(openTarget, openSkipModel, flow.lead_session_id, {}).nodes.find((n) => n.kind === "decision")?.badge).toBe("Skipped (Lead)");
     expect(resolveCanvasTarget(openTarget, openSkipModel)).toMatchObject({ kind: "item", rowId: "skip:lead_skip:github_pr:2527@999" });
 
-    const laterReplyModel = buildFlowMachine({
-      ...flow,
-      sent_events: [],
-      sent_total: 0,
-      items: flow.items.map((it) => (it.item_key === "github_pr:2527" ? { ...it, status: "replied", replied_unix_secs: NOW - 5 } : it)),
-      events: skipEvents,
-    }, null);
-
-    const resolvedLaterReply = buildItemCanvasGraph(openTarget, laterReplyModel, flow.lead_session_id, {});
-    expect(resolvedLaterReply.nodes.find((n) => n.kind === "decision")?.badge).toBe("Skipped (Lead)");
+    const laterReplyModel = settledFlow(
+      skipEvents,
+      flow.items.map((it) => (it.item_key === "github_pr:2527" ? { ...it, status: "replied", replied_unix_secs: NOW - 5 } : it)),
+    );
+    expect(buildItemCanvasGraph(openTarget, laterReplyModel, flow.lead_session_id, {}).nodes.find((n) => n.kind === "decision")?.badge).toBe("Skipped (Lead)");
 
     // When a later handoff at NOW-20 becomes a follow-up into an existing open chat (created NOW-200), resolve to that open chat.
-    const afterFollowup = buildFlowMachine({
-      ...flow,
-      sent_events: [],
-      sent_total: 0,
-      events: [
-        ...flow.events,
-        makeFlowEvent({ event_key: "lead_followup:github_pr:2527:s2@2", item_key: "github_pr:2527", source: "github_pr", received_unix_secs: NOW - 12, disposition: "lead_followup" }),
-      ],
-    }, null);
-
+    const afterFollowup = settledFlow([
+      ...flow.events,
+      makeFlowEvent({ event_key: "lead_followup:github_pr:2527:s2@2", item_key: "github_pr:2527", source: "github_pr", received_unix_secs: NOW - 12, disposition: "lead_followup" }),
+    ]);
     const followupTarget = { kind: "item" as const, rowId: "sent:ev-pr2527-3", itemKey: "github_pr:2527", eventKey: "ev-pr2527-3", handoffUnixSecs: NOW - 20 };
-    const resolvedFollowup = buildItemCanvasGraph(followupTarget, afterFollowup, flow.lead_session_id, {});
-    expect(resolvedFollowup.nodes.find((n) => n.kind === "chat")?.sessionId).toBe("sess-2527");
+    expect(buildItemCanvasGraph(followupTarget, afterFollowup, flow.lead_session_id, {}).nodes.find((n) => n.kind === "chat")?.sessionId).toBe("sess-2527");
     expect(resolveCanvasTarget(followupTarget, afterFollowup)).toEqual({ kind: "item", rowId: "chat:github_pr:2527", itemKey: "github_pr:2527" });
 
     // Two heads on one PR resolve independently via paired intake eventKey (H2 opens its skip, not H1's follow-up).
-    const twoHeadsModel = buildFlowMachine({
-      ...flow,
-      sent_events: [],
-      sent_total: 0,
-      events: [
-        makeFlowEvent({ event_key: "lead_skip:github_pr:2527@h2", item_key: "github_pr:2527", source: "github_pr", received_unix_secs: NOW - 10, disposition: "lead_skipped: dup" }),
-        makeFlowEvent({ event_key: "lead_followup:github_pr:2527:s2@h1", item_key: "github_pr:2527", source: "github_pr", received_unix_secs: NOW - 12, disposition: "lead_followup" }),
-        makeFlowEvent({ event_key: "ev-h2", item_key: "github_pr:2527", source: "github_pr", received_unix_secs: NOW - 14, disposition: "sent_to_lead" }),
-        makeFlowEvent({ event_key: "ev-h1", item_key: "github_pr:2527", source: "github_pr", received_unix_secs: NOW - 15, disposition: "sent_to_lead" }),
-      ],
-    }, null);
-
-    const h2Target = { kind: "item" as const, rowId: "sent:ev-h2", itemKey: "github_pr:2527", eventKey: "ev-h2", handoffUnixSecs: NOW - 14 };
-    expect(resolveCanvasTarget(h2Target, twoHeadsModel)).toMatchObject({ rowId: "skip:lead_skip:github_pr:2527@h2" });
+    const twoHeadsModel = settledFlow([
+      makeFlowEvent({ event_key: "lead_skip:github_pr:2527@h2", item_key: "github_pr:2527", source: "github_pr", received_unix_secs: NOW - 10, disposition: "lead_skipped: dup" }),
+      makeFlowEvent({ event_key: "lead_followup:github_pr:2527:s2@h1", item_key: "github_pr:2527", source: "github_pr", received_unix_secs: NOW - 12, disposition: "lead_followup" }),
+      makeFlowEvent({ event_key: "ev-h2", item_key: "github_pr:2527", source: "github_pr", received_unix_secs: NOW - 14, disposition: "sent_to_lead" }),
+      makeFlowEvent({ event_key: "ev-h1", item_key: "github_pr:2527", source: "github_pr", received_unix_secs: NOW - 15, disposition: "sent_to_lead" }),
+    ]);
+    expect(resolveCanvasTarget({ kind: "item", rowId: "sent:ev-h2", itemKey: "github_pr:2527", eventKey: "ev-h2", handoffUnixSecs: NOW - 14 }, twoHeadsModel)).toMatchObject({ rowId: "skip:lead_skip:github_pr:2527@h2" });
 
     // A cross-item follow-up from B into chat A at NOW-11 must not steal A's own skip at NOW-10.
-    const crossSkipModel = buildFlowMachine({
-      ...flow,
-      sent_events: [],
-      sent_total: 0,
-      events: [
-        makeFlowEvent({ event_key: "lead_skip:github_pr:2527@own", item_key: "github_pr:2527", source: "github_pr", received_unix_secs: NOW - 10, disposition: "lead_skipped: self" }),
-        makeFlowEvent({ event_key: "lead_followup:slack_mention:C9:9:s2@b", item_key: "github_pr:2527", trigger_key: "slack_mention:C9:9", source: "slack_mention", received_unix_secs: NOW - 11, disposition: "lead_followup" }),
-      ],
-    }, null);
-
-    const ownTarget = { kind: "item" as const, rowId: "sent:ev-own-a", itemKey: "github_pr:2527", eventKey: "ev-own-a", handoffUnixSecs: NOW - 15 };
-    expect(resolveCanvasTarget(ownTarget, crossSkipModel)).toMatchObject({ rowId: "skip:lead_skip:github_pr:2527@own" });
+    const crossSkipModel = settledFlow([
+      makeFlowEvent({ event_key: "lead_skip:github_pr:2527@own", item_key: "github_pr:2527", source: "github_pr", received_unix_secs: NOW - 10, disposition: "lead_skipped: self" }),
+      makeFlowEvent({ event_key: "lead_followup:slack_mention:C9:9:s2@b", item_key: "github_pr:2527", trigger_key: "slack_mention:C9:9", source: "slack_mention", received_unix_secs: NOW - 11, disposition: "lead_followup" }),
+    ]);
+    expect(resolveCanvasTarget({ kind: "item", rowId: "sent:ev-own-a", itemKey: "github_pr:2527", eventKey: "ev-own-a", handoffUnixSecs: NOW - 15 }, crossSkipModel)).toMatchObject({ rowId: "skip:lead_skip:github_pr:2527@own" });
 
     // Opening the only pending item must not label the already-sent row as "Queued next".
     const gPend = buildItemCanvasGraph({ kind: "item", rowId: "pending:ev-q1", itemKey: "linear:THI-418" }, model, flow.lead_session_id, {});
@@ -282,11 +258,10 @@ describe("Flow Infinite Canvas viewport, map & live session helpers", () => {
     };
     expect(isAgentWorking(customChairSnap, "sess-custom", "chair")).toBe(true);
 
-    // A pending handoff that hits a terminal pre-Lead exit (lead_failed) must not redirect to a later revision's skip.
+    // A pending handoff that hits a terminal pre-Lead exit (lead_failed) must not redirect to a later revision's unpaired skip.
     const failedExitModel = buildFlowMachine(makeFlowSnapshot({
       events: [
-        makeFlowEvent({ event_key: "lead_skip:github_pr:2527@h3", item_key: "github_pr:2527", matched_intake_key: "ev-h3", source: "github_pr", received_unix_secs: NOW - 5, disposition: "lead_skipped: dup" }),
-        makeFlowEvent({ event_key: "ev-h3", item_key: "github_pr:2527", source: "github_pr", received_unix_secs: NOW - 6, disposition: "sent_to_lead" }),
+        makeFlowEvent({ event_key: "lead_skip:github_pr:2527@h3", item_key: "github_pr:2527", source: "github_pr", received_unix_secs: NOW - 5, disposition: "lead_skipped: dup" }),
         makeFlowEvent({ event_key: "ev-h2", item_key: "github_pr:2527", source: "github_pr", received_unix_secs: NOW - 8, disposition: "lead_failed" }),
       ],
     }), null);
@@ -319,20 +294,33 @@ describe("Flow Infinite Canvas stage helpers & pairing guards", () => {
     }), null);
     const h2Target = { kind: "item" as const, rowId: "sent:ev-h2", itemKey: "github_pr:70", eventKey: "ev-h2", handoffUnixSecs: NOW - 20 };
     expect(resolveCanvasTarget(h2Target, pairedModel)).toEqual(h2Target);
+
+    // Grouped workers with background work show working (not done) even when server holding_worker_ids is empty.
+    const bgWorkersSnap = makeSwarmSnapshot("sess-bg", [
+      { id: "w1", role: "worker", state: "done", alive: true, pane: "pty:1", background: 1 },
+      { id: "w2", role: "worker", state: "done", alive: true, pane: "pty:2" },
+      { id: "w3", role: "worker", state: "done", alive: true, pane: "pty:3" },
+    ]);
+    const bgModel = buildFlowMachine(makeFlowSnapshot({
+      items: [makeFlowItem({ item_key: "github_pr:71", source: "github_pr", status: "open", holding_worker_ids: [], swarm_session_id: "sess-bg", created_unix_secs: NOW - 50 })],
+    }), bgWorkersSnap);
+    const bgGraph = buildItemCanvasGraph({ kind: "item", rowId: "chat:github_pr:71", itemKey: "github_pr:71" }, bgModel, "lead-1", {});
+    expect(bgGraph.nodes.find((n) => n.kind === "workers_group")?.stageState).toBe("working");
+    expect(bgGraph.wires.find((w) => w.id === "w-chat-deliver")?.label).not.toBe("held");
   });
 
   it("checks stage visibility, scope transitions, and map selection helpers", () => {
-    const flow = sampleFlow();
-    const model = buildFlowMachine(flow, null);
+    const model = buildFlowMachine(sampleFlow(), null);
     const node: CanvasNode = { id: "n1", kind: "map_cluster", x: 100, y: 100, w: 200, h: 100, title: "T", stageState: "done", tone: "done", rowId: "pending:ev-s1", itemKey: "slack_mention:C1:88", eventKey: "ev-s1", handoffUnixSecs: NOW - 50 };
+    const chatRef = { rowId: "chat:github_pr:2527", itemKey: "github_pr:2527" };
 
     expect(isNodeOutsideStage(node, { x: 0, y: 0, zoom: 1 }, 800, 600)).toBe(false);
     expect(isNodeOutsideStage(node, { x: -400, y: 0, zoom: 1 }, 800, 600)).toBe(true);
-    expect(initialSelectedMapRow({ kind: "map", selected: { rowId: "chat:a", itemKey: "a" } })).toEqual({ rowId: "chat:a", itemKey: "a" });
+    expect(initialSelectedMapRow({ kind: "map", selected: chatRef })).toEqual(chatRef);
     expect(mapNodeTargetRef(node)).toEqual({ rowId: "pending:ev-s1", itemKey: "slack_mention:C1:88", eventKey: "ev-s1", handoffUnixSecs: NOW - 50 });
     expect(resolveMapSelection(mapNodeTargetRef(node), model)).toMatchObject({ rowId: "sent:ev-s1", eventKey: "ev-s1" });
-    expect(nextScopeTarget({ kind: "item", rowId: "chat:github_pr:2527", itemKey: "github_pr:2527" }, null, model)).toEqual({ kind: "map", selected: { rowId: "chat:github_pr:2527", itemKey: "github_pr:2527" } });
-    expect(nextScopeTarget({ kind: "map" }, { rowId: "chat:github_pr:2527", itemKey: "github_pr:2527" }, model)).toEqual({ kind: "item", rowId: "chat:github_pr:2527", itemKey: "github_pr:2527" });
+    expect(nextScopeTarget({ kind: "item", ...chatRef }, null, model)).toEqual({ kind: "map", selected: chatRef });
+    expect(nextScopeTarget({ kind: "map" }, chatRef, model)).toEqual({ kind: "item", ...chatRef });
     expect(nextScopeTarget({ kind: "map" }, null, model)).toEqual(resolveInitialCanvasTarget(model));
   });
 });

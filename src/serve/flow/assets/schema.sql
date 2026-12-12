@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS threads (
 CREATE INDEX IF NOT EXISTS idx_threads_created ON threads(created_unix_secs DESC);
 CREATE INDEX IF NOT EXISTS idx_threads_session ON threads(swarm_session_id);
 CREATE INDEX IF NOT EXISTS idx_threads_active
-ON threads(status, created_unix_secs DESC, item_key, swarm_start_id)
+ON threads(status, created_unix_secs DESC)
 WHERE status != 'seeded';
 
 CREATE TABLE IF NOT EXISTS events (
@@ -50,6 +50,9 @@ CREATE TABLE IF NOT EXISTS lead_queue (
 );
 
 CREATE INDEX IF NOT EXISTS idx_lead_queue_status_id ON lead_queue(status, id);
+CREATE INDEX IF NOT EXISTS idx_lead_queue_delivered_item
+ON lead_queue(item_key, id)
+WHERE status = 'delivered';
 
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,

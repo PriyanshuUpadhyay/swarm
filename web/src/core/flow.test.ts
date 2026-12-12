@@ -1,4 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { Api } from "./api";
+import { parsePaneId } from "./app-types";
+import { FlowFeed } from "./flow-feed";
 import {
   bridgeBoxProps,
   chatsBoxProps,
@@ -180,5 +183,50 @@ describe("Swarm-native Flow helpers", () => {
       tone: "neutral",
       detail: "1 recent chat (1 older failed)",
     });
+  });
+});
+
+describe("FlowFeed visibility & paneId helpers", () => {
+  it("parses pane ids and resumes FlowFeed polling after a tab switch during a write", async () => {
+    expect(parsePaneId("sess-1:worker-2")).toEqual({ session: "sess-1", agent: "worker-2" });
+    expect(parsePaneId("sess-1")).toBeNull();
+
+    vi.useFakeTimers();
+    const doc = new EventTarget();
+    let hidden = false;
+    Object.defineProperty(doc, "hidden", { get: () => hidden });
+    vi.stubGlobal("document", doc);
+
+    let reads = 0;
+    let resolvePause: ((res: Response) => void) | undefined;
+    const snap = sampleSnapshot();
+    const api = new Api("tok", (input) => {
+      const path = typeof input === "string" ? input : "";
+      if (path.includes("/pause")) return new Promise<Response>((res) => { resolvePause = res; });
+      reads += 1;
+      return Promise.resolve(new Response(JSON.stringify({ ...snap, now_unix_secs: snap.now_unix_secs + reads * 40 })));
+    });
+
+    const ac = new AbortController();
+    const feed = new FlowFeed(api);
+    feed.start(ac.signal, true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads).toBe(1);
+
+    const write = feed.pause(ac.signal);
+    hidden = true;
+    doc.dispatchEvent(new Event("visibilitychange"));
+    hidden = false;
+    doc.dispatchEvent(new Event("visibilitychange"));
+    resolvePause?.(new Response(JSON.stringify({ ...snap, paused: true })));
+    await write;
+
+    // Visibility return during write triggers an immediate follow-up read and keeps polling alive.
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(reads).toBeGreaterThanOrEqual(3);
+
+    ac.abort();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
   });
 });

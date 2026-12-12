@@ -146,6 +146,10 @@ export const EMPTY: Line[] = [];
 export const NO_FULL: ReadonlyMap<string, FullText> = new Map();
 /** The chat id of a child agent's column. It is also the agent's stream key. */
 export const paneId = (sessionId: string, agent: string) => `${sessionId}:${agent}`;
+export function parsePaneId(id: string): { session: string; agent: string } | null {
+  const sep = id.indexOf(":");
+  return sep > 0 && sep < id.length - 1 ? { session: id.slice(0, sep), agent: id.slice(sep + 1) } : null;
+}
 export const DRAFT_PREFIX = "composer.draft.";
 export const MOVED_DRAFT = "composer.moved.";
 /** The window event that moves the chat's transcript to the owner's previous (-1) or next (1) prompt. */

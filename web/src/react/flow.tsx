@@ -14,6 +14,7 @@ import {
 import { canvasTargetKey, resolveCanvasTarget, resolveInitialCanvasTarget, type CanvasTarget } from "../core/flow-canvas";
 import {
   buildFlowMachine,
+  DECISION_FILTERS,
   filterDecisionRows,
   type DecisionFilter,
   type FlowMachineModel,
@@ -186,19 +187,12 @@ function FilterBar({
   onFilter: (next: DecisionFilter) => void;
   onToggleHideSkipped: () => void;
 }) {
-  const pills: { id: DecisionFilter; label: string }[] = [
-    { id: "all", label: `All · ${model.counts.all}` },
-    { id: "active", label: `Active · ${model.counts.active}` },
-    { id: "needs_input", label: `Needs input · ${model.counts.needsInput}` },
-    { id: "failed", label: `Failed · ${model.counts.failed}` },
-  ];
-
   return (
     <div className="ml-auto flex flex-wrap items-center gap-1" role="group" aria-label="Filter triggered chats and decisions">
-      {pills.map((p) => (
-        <button key={p.id} type="button" onClick={() => onFilter(p.id)}
-          aria-pressed={filter === p.id} className={FILTER_PILL}>
-          {p.label}
+      {DECISION_FILTERS.map((f) => (
+        <button key={f.id} type="button" onClick={() => onFilter(f.id)}
+          aria-pressed={filter === f.id} className={FILTER_PILL}>
+          {`${f.label} · ${model.counts[f.countKey]}`}
         </button>
       ))}
       <button type="button" onClick={onToggleHideSkipped} aria-pressed={hideSkipped} className={FILTER_PILL}>

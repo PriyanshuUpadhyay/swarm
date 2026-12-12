@@ -169,7 +169,12 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
         "db.rs missing @ suffix parser"
     );
 
-    for prefix in ["lead_skip:", "lead_notify_dm:", "lead_followup:"] {
+    for prefix in [
+        "lead_spawn:",
+        "lead_skip:",
+        "lead_notify_dm:",
+        "lead_followup:",
+    ] {
         assert!(ctl_py.contains(prefix), "flow_ctl.py missing {prefix}");
         assert!(
             db_rs.contains(&format!("\"{prefix}\"")),
@@ -236,8 +241,12 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
     }
 
     assert!(
-        schema_sql.contains("'lead_skipped:'") && schema_sql.contains("'lead_skipped;'"),
-        "schema.sql idx_events_lead_decisions must match db.rs lead_skipped range bounds"
+        schema_sql.contains(&format!(
+            "IN ({})",
+            super::db_sent::lead_decision_in_clause()
+        )) && schema_sql.contains("'lead_skipped:'")
+            && schema_sql.contains("'lead_skipped;'"),
+        "schema.sql idx_events_lead_decisions must match db_sent.rs exact IN order and lead_skipped range bounds"
     );
 
     assert!(

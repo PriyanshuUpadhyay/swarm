@@ -23,6 +23,7 @@ import { PromptCard } from "./prompt-card";
 
 const TAIL_ROWS = 4;
 const WORKING_REFETCH_MS = 3000;
+const ROWS_TIMEOUT_MS = 5_000;
 const MAX_POLL_FAILURES = 3;
 
 type CachedRows = { key: string; rows: Row[]; failed: boolean };
@@ -47,29 +48,34 @@ function useLiveRows(
 
   useEffect(() => {
     if (!sessionId || offline) return;
-    let alive = true;
+    const controller = new AbortController();
     let failures = 0;
 
-    // Errors update cached.failed for the inline Retry alert; stop polling after MAX_POLL_FAILURES consecutive errors.
-    const load = () => app.api.rows(sessionId, agent, TAIL_ROWS).then(
-      (page) => {
-        failures = 0;
-        if (alive) setCached({ key: targetKey, rows: page.rows, failed: false });
-      },
-      () => {
-        failures += 1;
-        if (alive) setCached((prev) => ({ key: targetKey, rows: prev.key === targetKey ? prev.rows : [], failed: true }));
-      },
-    );
+    // Errors and per-request timeouts update cached.failed for the inline Retry alert; stop polling after MAX_POLL_FAILURES consecutive errors.
+    const load = () => {
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(ROWS_TIMEOUT_MS)]);
+      return app.api.rows(sessionId, agent, TAIL_ROWS, undefined, signal).then(
+        (page) => {
+          failures = 0;
+          if (!controller.signal.aborted) setCached({ key: targetKey, rows: page.rows, failed: false });
+        },
+        () => {
+          if (controller.signal.aborted) return;
+          failures += 1;
+          setCached((prev) => ({ key: targetKey, rows: prev.key === targetKey ? prev.rows : [], failed: true }));
+        },
+      );
+    };
 
     if (!working) {
+      // load catches rejections and records failed state on the card.
       void load();
-      return () => { alive = false; };
+      return () => { controller.abort(); };
     }
 
     const stop = poll(load, WORKING_REFETCH_MS, () => document.hidden || failures >= MAX_POLL_FAILURES);
     return () => {
-      alive = false;
+      controller.abort();
       stop();
     };
   }, [app, sessionId, agent, targetKey, sig, working, offline, retryTick]);
@@ -301,10 +307,6 @@ export const LiveSessionBody = memo(function LiveSessionBody({
   const inputState = useSyncExternalStore(app.subscribe, () => app.composing.input(chatId));
   const session = useSyncExternalStore(app.subscribe, () => agentsOf(app.state.snapshot, sessionId).info);
   const agents = useSyncExternalStore(app.subscribe, () => agentsOf(app.state.snapshot, sessionId).agents);
-
-  useEffect(() => {
-    if (sessionId && agentName !== "chair") app.reading.childChat(sessionId, agentName);
-  }, [app, sessionId, agentName]);
 
   if (!sessionId) {
     return (
