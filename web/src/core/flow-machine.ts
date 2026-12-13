@@ -20,12 +20,14 @@ import {
   isLeadDecisionDisposition,
   itemKeyOfEvent,
   LEAD_BRANCHES,
+  leadChairLiveStatus,
   stageNode,
   trackFromStages,
   triggerKeyOf,
   type DecisionCounts,
   type DecisionMachineRow,
   type FlowMachineModel,
+  type LeadChairLiveStatus,
   type PendingMachineRow,
   type PreLeadExitRow,
   type StageNodeInfo,
@@ -37,10 +39,11 @@ export * from "./flow-machine-types";
 
 const BRANCH_COUNT_LABEL = `${LEAD_BRANCHES.length} possible outcomes`;
 const PRE_LEAD_EXIT_TRACK: StageTrack = ["ended", "bypass", "bypass", "bypass", "bypass"];
+const LEAD_IDLE_GRACE_SECS = 30;
 
 type QueueRowSpec = Pick<
   PendingMachineRow,
-  "kind" | "eventKey" | "itemKey" | "source" | "title" | "badge" | "glyphStatus" | "detail" | "timestampUnixSecs"
+  "kind" | "stalled" | "eventKey" | "itemKey" | "source" | "title" | "badge" | "glyphStatus" | "detail" | "timestampUnixSecs"
 > & {
   eventConnector: string;
   leadState: StageState;
@@ -64,6 +67,7 @@ function buildQueueRow(spec: QueueRowSpec, linked: FlowEvent[]): PendingMachineR
     id: `${spec.kind}:${spec.eventKey}`,
     eventKey: spec.eventKey,
     kind: spec.kind,
+    stalled: spec.stalled,
     itemKey: spec.itemKey,
     source: spec.source,
     title: spec.title || spec.itemKey,
@@ -83,6 +87,7 @@ function buildPendingRow(ev: FlowPendingEvent, linked: FlowEvent[]): PendingMach
 
   return buildQueueRow({
     kind: "pending",
+    stalled: false,
     eventKey: ev.event_key,
     itemKey: ev.item_key,
     source: ev.source,
@@ -101,9 +106,65 @@ function buildPendingRow(ev: FlowPendingEvent, linked: FlowEvent[]): PendingMach
   }, linked);
 }
 
-function buildSentRow(ev: FlowSentEvent, linked: FlowEvent[]): PendingMachineRow {
+function buildSentRow(
+  ev: FlowSentEvent,
+  linked: FlowEvent[],
+  nowUnixSecs: number,
+  paused: boolean,
+  leadStatus: LeadChairLiveStatus,
+): PendingMachineRow {
+  const timestampUnixSecs = ev.delivered_unix_secs ?? ev.created_unix_secs;
+  const ageSecs = Math.max(0, nowUnixSecs - timestampUnixSecs);
+
+  if (leadStatus === "blocked") {
+    return buildQueueRow({
+      kind: "sent",
+      stalled: false,
+      eventKey: ev.event_key,
+      itemKey: ev.item_key,
+      source: ev.source,
+      title: ev.title,
+      badge: "Lead needs input",
+      glyphStatus: "blocked",
+      detail: "sent_to_lead · Lead waiting for input",
+      timestampUnixSecs,
+      eventConnector: "sent",
+      leadState: "waiting",
+      leadHeadline: "Lead needs input",
+      leadDetail: "Waiting for your answer in Lead chat",
+      leadConnector: "decide",
+      decisionHeadline: "Waiting for Lead",
+      chatDetail: "Spawns or follows up",
+    }, linked);
+  }
+
+  if (leadStatus === "idle" && ageSecs >= LEAD_IDLE_GRACE_SECS) {
+    return buildQueueRow({
+      kind: "sent",
+      stalled: true,
+      eventKey: ev.event_key,
+      itemKey: ev.item_key,
+      source: ev.source,
+      title: ev.title,
+      badge: "No decision",
+      glyphStatus: "blocked",
+      detail: paused
+        ? "Flow paused · Lead idle without a decision"
+        : "Lead idle without a decision · resend or dismiss",
+      timestampUnixSecs,
+      eventConnector: "sent",
+      leadState: "waiting",
+      leadHeadline: "No decision recorded",
+      leadDetail: paused ? "Lead idle while paused" : "Lead idle · resend or dismiss",
+      leadConnector: "retry?",
+      decisionHeadline: "Not recorded",
+      chatDetail: "Resend to Lead or dismiss",
+    }, linked);
+  }
+
   return buildQueueRow({
     kind: "sent",
+    stalled: false,
     eventKey: ev.event_key,
     itemKey: ev.item_key,
     source: ev.source,
@@ -111,7 +172,7 @@ function buildSentRow(ev: FlowSentEvent, linked: FlowEvent[]): PendingMachineRow
     badge: "Sent to Lead",
     glyphStatus: "working",
     detail: "sent_to_lead · awaiting Lead decision",
-    timestampUnixSecs: ev.delivered_unix_secs ?? ev.created_unix_secs,
+    timestampUnixSecs,
     eventConnector: "sent",
     leadState: "working",
     leadHeadline: "Sent to Lead",
@@ -128,9 +189,12 @@ function makeExit(
   glyphStatus: PreLeadExitRow["glyphStatus"],
   detail: string,
   track: StageTrack,
+  canResend = false,
 ): PreLeadExitRow {
   return {
     id: `exit:${ev.event_key}`,
+    eventKey: ev.event_key,
+    canResend,
     source: ev.source,
     title: ev.title ?? ev.item_key ?? ev.event_key,
     badge,
@@ -147,7 +211,10 @@ function buildPreLeadExit(ev: FlowEvent): PreLeadExitRow | null {
       return makeExit(ev, "Intake failed", "error", "Failed at Event intake", ["failed", "todo", "todo", "todo", "todo"]);
 
     case "lead_failed":
-      return makeExit(ev, "Lead failed", "error", "Failed at Lead · start or send attempts exhausted", ["done", "failed", "todo", "todo", "todo"]);
+      return makeExit(ev, "Lead failed", "error", "Failed at Lead · start or send attempts exhausted", ["done", "failed", "todo", "todo", "todo"], true);
+
+    case "dismissed":
+      return makeExit(ev, eventStatusMeta(ev.disposition).label, "ended", "Dismissed from Lead queue", PRE_LEAD_EXIT_TRACK, true);
 
     case "ignored_paused":
       return makeExit(ev, eventStatusMeta(ev.disposition).label, "ended", "Pre-Lead exit · arrived while Flow was paused", PRE_LEAD_EXIT_TRACK);
@@ -285,11 +352,15 @@ export function buildFlowMachine(
     ...snapshot.events.filter((ev) => ev.unresolved === true).map((ev) => ev.event_key),
   ]);
   const { byKey: eventsByItem, matchedIntake } = groupLinkedEvents(snapshot.events, unresolvedEventKeys);
+  const leadStatus = leadChairLiveStatus(snapshot.lead_session_id, swarmSnapshot);
 
   const pendingRows: PendingMachineRow[] = [
     ...snapshot.pending_events.map((ev) => buildPendingRow(ev, eventsByItem.get(ev.item_key) ?? [])),
-    ...snapshot.sent_events.map((ev) => buildSentRow(ev, eventsByItem.get(ev.item_key) ?? [])),
+    ...snapshot.sent_events.map((ev) =>
+      buildSentRow(ev, eventsByItem.get(ev.item_key) ?? [], snapshot.now_unix_secs, snapshot.paused, leadStatus),
+    ),
   ];
+  const stalledCount = pendingRows.filter((row) => row.stalled).length;
 
   const preLeadExits: PreLeadExitRow[] = [];
   const decisionRows: DecisionMachineRow[] = [];
@@ -329,6 +400,7 @@ export function buildFlowMachine(
     counts,
     pendingCount: pendingCount(snapshot),
     sentCount: sentCount(snapshot),
+    stalledCount,
     sentCapped: snapshot.sent_capped,
     itemsTotal: itemsTotal(snapshot),
     eventsLoaded: snapshot.events.length,

@@ -52,7 +52,7 @@ function segmentClass(prev: StageState, next: StageState): string {
 }
 
 const TRACK_COL_W = "w-[260px] @[960px]:w-[290px]";
-const ACTION_COL_W = "min-w-[120px]";
+const ACTION_COL_W = "min-w-[208px]";
 const AGE_COL_W = "w-[44px]";
 
 export function StageTrackHeader() {
@@ -273,19 +273,27 @@ export const PendingMachineRowItem = memo(function PendingMachineRowItem({
   row,
   now,
   expanded,
+  busy,
   leadSessionId,
   onToggle,
   onOpenLead,
   onOpenCanvas,
+  onResend,
+  onDismiss,
 }: {
   row: PendingMachineRow;
   now: number;
   expanded: boolean;
+  busy: boolean;
   leadSessionId: string | null;
   onToggle: (id: string) => void;
   onOpenLead: (id: string) => void;
   onOpenCanvas: (target: CanvasTarget) => void;
+  onResend: (eventKey: string) => Promise<void>;
+  onDismiss: (eventKey: string) => Promise<void>;
 }) {
+  const canDismiss = row.kind === "sent" || row.badge !== "Starting Lead";
+
   return (
     <StageRowShell
       expanded={expanded}
@@ -293,7 +301,7 @@ export const PendingMachineRowItem = memo(function PendingMachineRowItem({
       source={row.source}
       title={row.title}
       badge={row.badge}
-      badgeClass={row.kind === "pending" ? "bg-selected text-waiting" : "bg-selected text-foreground"}
+      badgeClass={row.kind === "pending" || row.stalled ? "bg-selected text-waiting" : "bg-selected text-foreground"}
       detail={row.detail}
       track={row.track}
       age={formatAge(now - row.timestampUnixSecs)}
@@ -302,15 +310,37 @@ export const PendingMachineRowItem = memo(function PendingMachineRowItem({
       now={now}
       onToggle={() => onToggle(row.id)}
       onOpenCanvas={() => onOpenCanvas(pendingTarget(row))}
-      actions={leadSessionId ? (
-        <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-xs"
-          onClick={() => onOpenLead(leadSessionId)}>Open Lead</Button>
-      ) : null}
+      actions={(
+        <>
+          {row.kind === "sent" && (
+            <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-xs"
+              disabled={busy} onClick={() => void onResend(row.eventKey)}>Resend</Button>
+          )}
+          {canDismiss && (
+            <Button type="button" size="sm" variant="ghost" className="h-6 px-2 text-xs text-muted-foreground hover:text-foreground"
+              disabled={busy} onClick={() => void onDismiss(row.eventKey)}>Dismiss</Button>
+          )}
+          {leadSessionId && (
+            <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-xs"
+              onClick={() => onOpenLead(leadSessionId)}>Open Lead</Button>
+          )}
+        </>
+      )}
     />
   );
 });
 
-export const PreLeadExitRowItem = memo(function PreLeadExitRowItem({ row, now }: { row: PreLeadExitRow; now: number }) {
+export const PreLeadExitRowItem = memo(function PreLeadExitRowItem({
+  row,
+  now,
+  busy,
+  onResend,
+}: {
+  row: PreLeadExitRow;
+  now: number;
+  busy: boolean;
+  onResend: (eventKey: string) => Promise<void>;
+}) {
   return (
     <li className="flex min-w-0 items-center gap-3 px-3 py-2 text-xs">
       <span className="w-3.5 shrink-0" />
@@ -326,7 +356,12 @@ export const PreLeadExitRowItem = memo(function PreLeadExitRowItem({ row, now }:
         </div>
       </div>
       <StageTrackBar track={row.track} />
-      <span className={cn("hidden shrink-0 @[760px]:block", ACTION_COL_W)} />
+      <div className={cn("flex shrink-0 items-center justify-end gap-1.5", ACTION_COL_W)}>
+        {row.canResend && (
+          <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-xs"
+            disabled={busy} onClick={() => void onResend(row.eventKey)}>Resend</Button>
+        )}
+      </div>
       <span className={cn("shrink-0 text-right font-mono text-muted-foreground tabular-nums", AGE_COL_W)}>{formatAge(now - row.timestampUnixSecs)}</span>
     </li>
   );

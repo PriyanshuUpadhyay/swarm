@@ -16,6 +16,7 @@ from flow_clients import ComposioClient, SwarmClient, chair_of, project_cwd_of, 
 from flow_store import Store
 
 CMD_LIST = "list-chats"
+CMD_PENDING_EVENTS = "pending-events"
 CMD_READ = "read-chat"
 CMD_SPAWN = "spawn"
 CMD_FOLLOWUP = "followup"
@@ -147,6 +148,46 @@ def list_chats(store: Store, swarm: SwarmClient, limit: int = 30) -> dict[str, A
         "chats": rows[:limit],
         "total": len(rows),
         "truncated": len(rows) > limit,
+    }
+
+
+def pending_events(
+    store: Store,
+    *,
+    limit: int = 30,
+    include_payload: bool = False,
+    event_key: str = "",
+) -> dict[str, Any]:
+    """Return queued or delivered triggers that do not yet have a recorded Lead decision."""
+    key = event_key.strip()
+    if key:
+        row = store.get_lead_event(key)
+        rows = [row] if row else []
+        total = len(rows)
+        with_payload = True
+    else:
+        rows, total = store.list_unanswered_lead_events(limit=limit)
+        with_payload = include_payload
+
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        item: dict[str, Any] = {
+            "event_key": str(row["event_key"]),
+            "item_key": str(row["item_key"]),
+            "source": str(row["source"]),
+            "title": str(row["title"]),
+            "status": str(row["status"]),
+            "created_unix_secs": int(row["created_unix_secs"]),
+            "delivered_unix_secs": row["delivered_unix_secs"],
+        }
+        if with_payload:
+            item["payload"] = str(row.get("payload") or "")
+        out.append(item)
+
+    return {
+        "events": out,
+        "total": total,
+        "truncated": total > len(out),
     }
 
 
@@ -305,6 +346,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_list = sub.add_parser(CMD_LIST)
     p_list.add_argument("--limit", type=int, default=30)
 
+    p_pending = sub.add_parser(CMD_PENDING_EVENTS)
+    p_pending.add_argument("--limit", type=int, default=30)
+    p_pending.add_argument("--include-payload", action="store_true")
+    p_pending.add_argument("--event-key", default="")
+
     p_read = sub.add_parser(CMD_READ)
     p_read.add_argument("session_id")
     p_read.add_argument("--tail", type=int, default=20)
@@ -350,6 +396,13 @@ def _dispatch(
 ) -> Any:
     if args.cmd == CMD_LIST:
         return list_chats(store, swarm, limit=args.limit)
+    if args.cmd == CMD_PENDING_EVENTS:
+        return pending_events(
+            store,
+            limit=args.limit,
+            include_payload=args.include_payload,
+            event_key=args.event_key,
+        )
     if args.cmd == CMD_READ:
         return read_chat(swarm, args.session_id, tail=args.tail)
 

@@ -1,13 +1,20 @@
 //! SQLite read projection for `/api/flow`: threads, live/sent Lead queue, and recent events.
 
 use super::db_sent::{MatchedHandoffs, SentReadResult, parse_decision_item_key, read_sent_events};
-use rusqlite::{Connection, OpenFlags, Row};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::path::Path;
 use std::time::Duration;
 
 const LIVE_QUEUE_STATUSES: &str = "'pending', 'starting'";
+const WRITE_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub(super) enum QueueActionError {
+    NotFound,
+    Conflict(String),
+    Db(String),
+}
 pub(super) const NON_SEEDED_THREADS: &str = "status != 'seeded'";
 const SEEDED_SESSION_SENTINEL: &str = "seeded";
 const DELIVERY_PENDING_STATUSES: &[&str] = &["open", "waiting"];
@@ -232,6 +239,7 @@ fn events_query_sql(has_queue: bool) -> String {
                 CASE q.status \
                   WHEN 'delivered' THEN 'sent_to_lead' \
                   WHEN 'failed' THEN 'lead_failed' \
+                  WHEN 'dismissed' THEN 'dismissed' \
                   ELSE e.disposition \
                 END, \
                 q.title \
@@ -321,4 +329,118 @@ fn read_events(
         .collect();
 
     Ok((events, total, events_capped))
+}
+
+fn open_rw(db_path: &Path) -> Result<Connection, QueueActionError> {
+    if !db_path.exists() {
+        return Err(QueueActionError::NotFound);
+    }
+
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(db_path, flags)
+        .map_err(|e| QueueActionError::Db(format!("Could not open Flow database: {e}")))?;
+    let _ = conn.busy_timeout(WRITE_BUSY_TIMEOUT);
+    conn.execute_batch("PRAGMA foreign_keys = ON;")
+        .map_err(|e| QueueActionError::Db(db_err("enable foreign keys", e)))?;
+    Ok(conn)
+}
+
+pub(super) fn resend_lead_event(
+    db_path: &Path,
+    event_key: &str,
+    now_unix_secs: i64,
+) -> Result<bool, QueueActionError> {
+    let mut conn = open_rw(db_path)?;
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| QueueActionError::Db(db_err("start Flow write transaction", e)))?;
+
+    let has_queue = tx
+        .table_exists(None, "lead_queue")
+        .map_err(|e| QueueActionError::Db(db_err("inspect Flow schema", e)))?;
+    if !has_queue {
+        return Err(QueueActionError::NotFound);
+    }
+
+    let status: Option<String> = tx
+        .query_row(
+            "SELECT status FROM lead_queue WHERE event_key = ?1",
+            [event_key],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| QueueActionError::Db(db_err("read Flow queue row", e)))?;
+
+    let Some(status) = status else {
+        return Err(QueueActionError::NotFound);
+    };
+
+    match status.as_str() {
+        "pending" | "starting" => Ok(false),
+        "delivered" | "failed" | "dismissed" => {
+            tx.execute(
+                "UPDATE lead_queue \
+                 SET status = 'pending', delivered_unix_secs = NULL, created_unix_secs = ?1 \
+                 WHERE event_key = ?2",
+                rusqlite::params![now_unix_secs, event_key],
+            )
+            .map_err(|e| QueueActionError::Db(db_err("re-queue Flow event", e)))?;
+            tx.commit()
+                .map_err(|e| QueueActionError::Db(db_err("commit Flow resend", e)))?;
+            Ok(true)
+        }
+        other => Err(QueueActionError::Conflict(format!(
+            "Cannot resend event in status '{other}'."
+        ))),
+    }
+}
+
+pub(super) fn dismiss_lead_event(
+    db_path: &Path,
+    event_key: &str,
+) -> Result<bool, QueueActionError> {
+    let mut conn = open_rw(db_path)?;
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| QueueActionError::Db(db_err("start Flow write transaction", e)))?;
+
+    let has_queue = tx
+        .table_exists(None, "lead_queue")
+        .map_err(|e| QueueActionError::Db(db_err("inspect Flow schema", e)))?;
+    if !has_queue {
+        return Err(QueueActionError::NotFound);
+    }
+
+    let status: Option<String> = tx
+        .query_row(
+            "SELECT status FROM lead_queue WHERE event_key = ?1",
+            [event_key],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| QueueActionError::Db(db_err("read Flow queue row", e)))?;
+
+    let Some(status) = status else {
+        return Err(QueueActionError::NotFound);
+    };
+
+    match status.as_str() {
+        "dismissed" => Ok(false),
+        "starting" => Err(QueueActionError::Conflict(
+            "Cannot dismiss an event while Flow Lead is starting.".into(),
+        )),
+        "pending" | "delivered" | "failed" => {
+            tx.execute(
+                "UPDATE lead_queue SET status = 'dismissed' WHERE event_key = ?1",
+                [event_key],
+            )
+            .map_err(|e| QueueActionError::Db(db_err("dismiss Flow event", e)))?;
+            tx.commit()
+                .map_err(|e| QueueActionError::Db(db_err("commit Flow dismiss", e)))?;
+            Ok(true)
+        }
+        other => Err(QueueActionError::Conflict(format!(
+            "Cannot dismiss event in status '{other}'."
+        ))),
+    }
 }

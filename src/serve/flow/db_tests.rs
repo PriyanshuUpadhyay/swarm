@@ -90,7 +90,7 @@ async fn flow_projects_live_lead_queue_status_onto_events_and_pending_list() {
          INSERT INTO events VALUES ('lead_skip:github_pr:40@1050', NULL, 'github_pr', 105, 'lead_skipped: old-before-handoff');
          INSERT INTO lead_queue VALUES (NULL, 'ev-pr40-newer', 'github_pr', 'github_pr:40', 'PR #40 newer', '{}', 'delivered', 140, 141);
          INSERT INTO lead_queue VALUES (NULL, 'ev-pr50-h1', 'github_pr', 'github_pr:50', 'PR #50 head1', '{}', 'delivered', 108, 108);
-         INSERT INTO lead_queue VALUES (NULL, 'ev-pr50-h2', 'github_pr', 'github_pr:50', 'PR #50 head2', '{}', 'delivered', 109, 109);
+         INSERT INTO lead_queue VALUES (NULL, 'ev-pr50-h2', 'github_pr', 'github_pr:50', 'PR #50 head2', '{}', 'delivered', 109, 116);
          INSERT INTO lead_queue VALUES (NULL, 'ev-pr50-pend', 'github_pr', 'github_pr:50', 'PR #50 pending', '{}', 'pending', 110, NULL);
          INSERT INTO events VALUES ('lead_skip:github_pr:50@1150', NULL, 'github_pr', 115, 'lead_skipped: h1-only');
          INSERT INTO lead_queue VALUES (NULL, 'ev-pr60-h1', 'github_pr', 'github_pr:60', 'PR #60 head1', '{}', 'delivered', 108, 108);
@@ -98,7 +98,7 @@ async fn flow_projects_live_lead_queue_status_onto_events_and_pending_list() {
          INSERT INTO events VALUES ('lead_skip:github_pr:60@1', NULL, 'github_pr', 115, 'lead_skipped: first');
          INSERT INTO events VALUES ('lead_skip:github_pr:60@2', NULL, 'github_pr', 115, 'lead_skipped: second');
          INSERT INTO lead_queue VALUES (NULL, 'ev-pr70-h1', 'github_pr', 'github_pr:70', 'PR #70 head1', '{}', 'delivered', 100, 100);
-         INSERT INTO lead_queue VALUES (NULL, 'ev-pr70-h2', 'github_pr', 'github_pr:70', 'PR #70 head2', '{}', 'delivered', 101, 101);
+         INSERT INTO lead_queue VALUES (NULL, 'ev-pr70-h2', 'github_pr', 'github_pr:70', 'PR #70 head2', '{}', 'delivered', 101, 111);
          INSERT INTO threads VALUES ('github_pr:70', 'github_pr', 'open', 102, NULL, NULL, NULL, NULL, NULL, 'start-70', 'sess-70', NULL, 'chat', 'PR #70', 0, NULL);
          INSERT INTO events VALUES ('lead_spawn:github_pr:70:start-70', 'github_pr:70', 'github_pr', 110, 'lead_spawned');
          INSERT INTO threads VALUES ('github_pr:seeded', 'github_pr', 'done', 80, NULL, NULL, NULL, NULL, NULL, NULL, 'seeded', NULL, 'chat', 'Seeded PR', 0, NULL);",
@@ -279,10 +279,10 @@ async fn flow_sqlite_uses_covering_decision_index_and_handles_boundary_and_delay
         "expected covering partial index plan, got: {plan}"
     );
 
-    // 2. Scan-cap boundary (501 delivered rows total): A@1 drops off, B@2 stays at row 500, skip@3 stays paired to A.
+    // 2. Scan-cap boundary (501 delivered rows total): A@1 drops off, B created@2 delivered@5 stays at row 500, skip@3 stays paired to A.
     conn.execute_batch(
         "INSERT INTO lead_queue VALUES (1, 'ev-a', 'github_pr', 'github_pr:1', 'Head A', '{}', 'delivered', 1, 1);
-         INSERT INTO lead_queue VALUES (2, 'ev-b', 'github_pr', 'github_pr:1', 'Head B', '{}', 'delivered', 2, 2);
+         INSERT INTO lead_queue VALUES (2, 'ev-b', 'github_pr', 'github_pr:1', 'Head B', '{}', 'delivered', 2, 5);
          INSERT INTO events VALUES ('lead_skip:github_pr:1@3', NULL, 'github_pr', 3, 'lead_skipped: dup');",
     )
     .unwrap();
@@ -302,10 +302,10 @@ async fn flow_sqlite_uses_covering_decision_index_and_handles_boundary_and_delay
         .unwrap();
     }
 
-    // 3. Delayed followup_chat on an untracked session (>2s between save_thread and lead_followup event) clears only 1 of 2 handoffs.
+    // 3. Delayed followup_chat on an untracked session (>2s between save_thread and lead_followup event) does not resolve a later delivery.
     conn.execute_batch(
         "INSERT INTO lead_queue VALUES (600, 'ev-fu-1', 'slack_mention', 'slack_mention:C9:1', 'FU 1', '{}', 'delivered', 900, 900);
-         INSERT INTO lead_queue VALUES (601, 'ev-fu-2', 'slack_mention', 'slack_mention:C9:1', 'FU 2', '{}', 'delivered', 901, 901);
+         INSERT INTO lead_queue VALUES (601, 'ev-fu-2', 'slack_mention', 'slack_mention:C9:1', 'FU 2', '{}', 'delivered', 901, 907);
          INSERT INTO threads (item_key, source, status, created_unix_secs, swarm_session_id, chat_title)
          VALUES ('slack_mention:C9:1', 'slack_mention', 'open', 902, 'sess1234-full', 'FU chat');
          INSERT INTO events VALUES ('lead_followup:slack_mention:C9:1:sess1234@906', 'slack_mention:C9:1', 'slack_mention', 906, 'lead_followup');",
@@ -331,4 +331,47 @@ async fn flow_sqlite_uses_covering_decision_index_and_handles_boundary_and_delay
         "second follow-up handoff must stay unresolved after delayed thread save, got {sent_keys:?}"
     );
     assert!(!sent_keys.contains(&"ev-fu-1"));
+}
+
+#[tokio::test]
+async fn flow_later_lead_decision_supersedes_earlier_unanswered_deliveries_for_same_item() {
+    let fixture = Fixture::new();
+    let dir = super::bridge_dir(&fixture.app);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let conn = Connection::open(dir.join("state.sqlite")).unwrap();
+    conn.execute_batch(FLOW_SCHEMA).unwrap();
+
+    // Exact PR #2519 timeline: head1 delivered with no decision, head2 spawned, head3 followed up.
+    // Plus PR #2520 busy-Lead race: head1 delivered at 200, head2 queued at 201 and delivered at 215
+    // AFTER Lead skipped head1 at 210 — head2 must stay unresolved.
+    conn.execute_batch(
+        "INSERT INTO lead_queue VALUES
+            (1, 'github_pr:2519:head1', 'github_pr', 'github_pr:2519', 'PR #2519 h1', '{}', 'delivered', 100, 100),
+            (2, 'github_pr:2519:head2', 'github_pr', 'github_pr:2519', 'PR #2519 h2', '{}', 'delivered', 200, 200),
+            (3, 'github_pr:2519:head3', 'github_pr', 'github_pr:2519', 'PR #2519 h3', '{}', 'delivered', 300, 300),
+            (4, 'github_pr:2520:head1', 'github_pr', 'github_pr:2520', 'PR #2520 h1', '{}', 'delivered', 200, 200),
+            (5, 'github_pr:2520:head2', 'github_pr', 'github_pr:2520', 'PR #2520 h2', '{}', 'delivered', 201, 215);
+         INSERT INTO threads (item_key, source, status, created_unix_secs, replied_unix_secs, swarm_start_id, swarm_session_id, chat_title) VALUES
+            ('github_pr:2519', 'github_pr', 'replied', 310, 350, 'start-2519', 'sess2519-full', 'PR #2519');
+         INSERT INTO events VALUES
+            ('github_pr:2519:head1', NULL, 'github_pr', 100, 'queued_for_lead'),
+            ('github_pr:2519:head2', NULL, 'github_pr', 200, 'queued_for_lead'),
+            ('lead_spawn:github_pr:2519:start-2519', 'github_pr:2519', 'github_pr', 210, 'lead_spawned'),
+            ('github_pr:2519:head3', NULL, 'github_pr', 300, 'queued_for_lead'),
+            ('lead_followup:github_pr:2519:sess2519@310', 'github_pr:2519', 'github_pr', 310, 'lead_followup'),
+            ('lead_skip:github_pr:2520@210', NULL, 'github_pr', 210, 'lead_skipped: dup');",
+    )
+    .unwrap();
+    drop(conn);
+
+    let snap = super::read(State(fixture.app.clone())).await.unwrap().0;
+    let sent_keys: Vec<&str> = snap["sent_events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["event_key"].as_str())
+        .collect();
+
+    assert_eq!(sent_keys, vec!["github_pr:2520:head2"]);
 }

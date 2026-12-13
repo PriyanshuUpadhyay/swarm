@@ -91,6 +91,14 @@ export class FlowFeed {
     return this.write((deadline) => this.api.flowResume(deadline), signal);
   }
 
+  resendEvent(eventKey: string, signal: AbortSignal) {
+    return this.write((deadline) => this.api.flowResendEvent(eventKey, deadline), signal);
+  }
+
+  dismissEvent(eventKey: string, signal: AbortSignal) {
+    return this.write((deadline) => this.api.flowDismissEvent(eventKey, deadline), signal);
+  }
+
   readSetup(signal: AbortSignal) {
     return this.api.flowSetup(within(signal, SETUP_READ_TIMEOUT_MS));
   }

@@ -285,3 +285,132 @@ fn probe_bridge_health_reads_split_header_and_body_writes() {
     assert!(super::setup::probe_bridge_health("127.0.0.1", port));
     server.join().unwrap();
 }
+
+#[tokio::test]
+async fn flow_resend_and_dismiss_routes_update_lead_queue_and_validate_inputs() {
+    let fixture = Fixture::new();
+    let dir = super::bridge_dir(&fixture.app);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let db_path = dir.join("state.sqlite");
+    let conn = Connection::open(&db_path).unwrap();
+    conn.execute_batch(FLOW_SCHEMA).unwrap();
+    conn.execute_batch(
+        "INSERT INTO events VALUES
+            ('ev-sent', NULL, 'github_pr', 100, 'queued_for_lead'),
+            ('ev-failed', NULL, 'github_pr', 110, 'queued_for_lead'),
+            ('ev-starting', NULL, 'linear', 120, 'queued_for_lead');
+         INSERT INTO lead_queue (event_key, source, item_key, title, payload, status, created_unix_secs, delivered_unix_secs) VALUES
+            ('ev-sent', 'github_pr', 'github_pr:10', 'PR #10', 'payload', 'delivered', 100, 105),
+            ('ev-failed', 'github_pr', 'github_pr:11', 'PR #11', 'payload', 'failed', 110, 115),
+            ('ev-starting', 'linear', 'linear:ENG-1', 'ENG-1', 'payload', 'starting', 120, 121);",
+    )
+    .unwrap();
+    drop(conn);
+
+    // 1. Resend moves a delivered row back to pending with a fresh timestamp and clears delivered_unix_secs.
+    let resent = post_route(
+        &fixture.app,
+        "/api/flow/events/resend",
+        json!({ "event_key": "ev-sent" }),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert_eq!(resent["sent_total"], 0);
+    assert_eq!(resent["pending_total"], 2);
+    let pending = resent["pending_events"].as_array().unwrap();
+    let resent_row = pending
+        .iter()
+        .find(|r| r["event_key"] == "ev-sent")
+        .expect("ev-sent should be pending");
+    assert_eq!(resent_row["status"], "pending");
+    assert!(resent_row["created_unix_secs"].as_i64().unwrap() > 105);
+
+    // Resending an already-pending row is idempotent.
+    let resent_again = post_route(
+        &fixture.app,
+        "/api/flow/events/resend",
+        json!({ "event_key": "ev-sent" }),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert_eq!(resent_again["pending_total"], 2);
+
+    // 2. Dismiss removes a pending/failed/delivered row from the queue and projects 'dismissed' in events.
+    let dismissed = post_route(
+        &fixture.app,
+        "/api/flow/events/dismiss",
+        json!({ "event_key": "ev-sent" }),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert_eq!(dismissed["pending_total"], 1);
+    assert_eq!(dismissed["sent_total"], 0);
+    let ev_sent = dismissed["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["event_key"] == "ev-sent")
+        .expect("ev-sent should appear in events");
+    assert_eq!(ev_sent["disposition"], "dismissed");
+
+    // Dismissing again is idempotent; resending a dismissed or failed row re-queues it.
+    let _ = post_route(
+        &fixture.app,
+        "/api/flow/events/dismiss",
+        json!({ "event_key": "ev-sent" }),
+    )
+    .await
+    .unwrap();
+    let resent_failed = post_route(
+        &fixture.app,
+        "/api/flow/events/resend",
+        json!({ "event_key": "ev-failed" }),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert_eq!(resent_failed["pending_total"], 2);
+
+    // 3. Guard errors: cannot dismiss 'starting' (409), unknown key (404), bad key (400).
+    let conflict = post_route(
+        &fixture.app,
+        "/api/flow/events/dismiss",
+        json!({ "event_key": "ev-starting" }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(conflict.status, StatusCode::CONFLICT);
+
+    let missing = post_route(
+        &fixture.app,
+        "/api/flow/events/resend",
+        json!({ "event_key": "no-such-key" }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+
+    let bad = post_route(
+        &fixture.app,
+        "/api/flow/events/resend",
+        json!({ "event_key": "   " }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST);
+
+    // 4. Verify SQLite foreign key integrity after all writes (standard D2).
+    let conn = Connection::open(&db_path).unwrap();
+    let fk_violations: Vec<String> = conn
+        .prepare("PRAGMA foreign_key_check")
+        .unwrap()
+        .query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert!(fk_violations.is_empty(), "FK violations: {fk_violations:?}");
+}

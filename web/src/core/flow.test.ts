@@ -109,6 +109,8 @@ describe("Swarm-native Flow helpers", () => {
     expect(queueChipText(0, 3)).toBe("3 sent");
     expect(queueSummaryBox({ ...snap, sent_total: 2 })).toMatchObject({ value: "1 pending · 2 sent", tone: "waiting" });
     expect(queueSummaryBox({ ...snap, pending_events: [], pending_total: 0, sent_total: 2 })).toMatchObject({ value: "2 sent to Lead", tone: "neutral", status: "working" });
+    expect(queueSummaryBox({ ...snap, pending_events: [], pending_total: 0, sent_total: 2 }, 2)).toMatchObject({ value: "2 unanswered", tone: "waiting", status: "blocked" });
+    expect(queueSummaryBox({ ...snap, pending_events: [], pending_total: 0, sent_total: 2 }, 1)).toMatchObject({ value: "2 sent to Lead", tone: "waiting", status: "blocked" });
     expect(queueSummaryBox({ ...snap, pending_events: [], pending_total: 0, sent_events: [], sent_total: 0 })).toMatchObject({ value: "Queue clear", tone: "neutral", status: "done" });
     expect(queueSummaryBox({ ...snap, pending_events: [], pending_total: 0, sent_events: [], sent_total: 0, sent_capped: true })).toMatchObject({ value: "Queue capped", tone: "waiting", status: "blocked" });
 
@@ -116,6 +118,7 @@ describe("Swarm-native Flow helpers", () => {
     expect(pendingStatusMeta("starting")).toEqual({ status: "working", label: "Starting Lead" });
     expect(eventStatusMeta("sent_to_lead")).toEqual({ status: "done", label: "Sent to Lead", detail: null });
     expect(eventStatusMeta("lead_failed")).toEqual({ status: "error", label: "Delivery failed", detail: null });
+    expect(eventStatusMeta("dismissed")).toEqual({ status: "ended", label: "Dismissed", detail: null });
     expect(eventStatusMeta("lead_skipped: duplicate PR")).toEqual({
       status: "done",
       label: "Skipped",

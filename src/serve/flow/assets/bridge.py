@@ -30,6 +30,7 @@ from flow_intake import (
     handle_slack_mention as _handle_slack_mention,
     run_linear_poll_once as _run_linear_poll_once,
 )
+from flow_lead import pump_lead_queue_once as _pump_lead_queue_once
 from flow_store import Store
 
 MAX_BODY_BYTES = 1024 * 1024
@@ -203,6 +204,16 @@ class Bridge:
     def poll_completions_once(self, now_unix_secs: float | None = None) -> int:
         return _poll_completions_once(self, now_unix_secs=now_unix_secs)
 
+    def pump_lead_queue_once(self, now_unix_secs: float | None = None) -> int:
+        return _pump_lead_queue_once(self, now_unix_secs=now_unix_secs)
+
+
+def _safe_pump(bridge: Bridge) -> None:
+    try:
+        bridge.pump_lead_queue_once()
+    except Exception:
+        LOG.exception("on-demand lead queue pump failed")
+
 
 def make_handler(bridge: Bridge) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
@@ -224,6 +235,14 @@ def make_handler(bridge: Bridge) -> type[BaseHTTPRequestHandler]:
             self._send_json(404, {"error": "not found"})
 
         def do_POST(self) -> None:
+            if self.path == "/pump":
+                if bridge.is_paused():
+                    self._send_json(200, {"ok": True, "paused": True})
+                    return
+                threading.Thread(target=_safe_pump, args=(bridge,), daemon=True).start()
+                self._send_json(200, {"ok": True, "pumping": True})
+                return
+
             if self.path != "/hook":
                 self._send_json(404, {"error": "not found"})
                 return

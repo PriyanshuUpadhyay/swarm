@@ -10,6 +10,8 @@ import threading
 import time
 from typing import Any
 
+from flow_pending import list_unanswered_lead_events as _list_unanswered_lead_events
+
 SCHEMA_PATH = pathlib.Path(__file__).resolve().with_name("schema.sql")
 SQLITE_BUSY_TIMEOUT_SECS = 15.0
 THREADS_TABLE_RE = re.compile(
@@ -229,12 +231,31 @@ class Store:
         )
 
         with self._lock:
-            cur = self._conn.execute(
-                "UPDATE lead_queue SET status = ?, delivered_unix_secs = ? WHERE status = 'starting'",
-                (new_status, ts),
-            )
+            if new_status == "delivered":
+                cur = self._conn.execute(
+                    "UPDATE lead_queue "
+                    "SET status = ?, delivered_unix_secs = COALESCE(delivered_unix_secs, ?) "
+                    "WHERE status = 'starting'",
+                    (new_status, ts),
+                )
+            else:
+                cur = self._conn.execute(
+                    "UPDATE lead_queue SET status = ?, delivered_unix_secs = ? WHERE status = 'starting'",
+                    (new_status, ts),
+                )
             self._conn.commit()
             return cur.rowcount
+
+    def get_lead_event(self, event_key: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM lead_queue WHERE event_key = ?", (event_key,)
+            ).fetchone()
+            return dict(row) if row else None
+
+    def list_unanswered_lead_events(self, limit: int = 50) -> tuple[list[dict[str, Any]], int]:
+        """Return pending/starting queue rows plus delivered rows with no later Lead decision."""
+        return _list_unanswered_lead_events(self._conn, self._lock, limit=limit)
 
     def get_thread(self, item_key: str) -> dict[str, Any] | None:
         with self._lock:

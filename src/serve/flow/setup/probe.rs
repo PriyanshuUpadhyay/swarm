@@ -36,21 +36,13 @@ pub(super) fn run_cmd(
     }
 }
 
-pub(in crate::serve::flow) fn probe_bridge_health(host: &str, port: u16) -> bool {
-    let Ok(addr) = format!("{host}:{port}").parse::<SocketAddr>() else {
-        return false;
-    };
-
+fn send_bridge_request(host: &str, port: u16, req: &str) -> Option<String> {
+    let addr = format!("{host}:{port}").parse::<SocketAddr>().ok()?;
     let deadline = Instant::now() + HEALTH_TIMEOUT;
-    let Ok(mut stream) = TcpStream::connect_timeout(&addr, HEALTH_TIMEOUT) else {
-        return false;
-    };
+    let mut stream = TcpStream::connect_timeout(&addr, HEALTH_TIMEOUT).ok()?;
 
     let _ = stream.set_write_timeout(Some(HEALTH_TIMEOUT));
-    let req = format!("GET /health HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n");
-    if stream.write_all(req.as_bytes()).is_err() {
-        return false;
-    }
+    stream.write_all(req.as_bytes()).ok()?;
 
     // Read headers and body across separate writes under one total wall-clock deadline.
     let mut buf = Vec::new();
@@ -70,8 +62,20 @@ pub(in crate::serve::flow) fn probe_bridge_health(host: &str, port: u16) -> bool
         }
     }
 
-    let reply = String::from_utf8_lossy(&buf);
-    reply.contains("200 OK") && reply.contains("\"mode\": \"swarm\"")
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+pub(in crate::serve::flow) fn probe_bridge_health(host: &str, port: u16) -> bool {
+    let req = format!("GET /health HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n");
+    send_bridge_request(host, port, &req)
+        .is_some_and(|reply| reply.contains("200 OK") && reply.contains("\"mode\": \"swarm\""))
+}
+
+pub(in crate::serve::flow) fn nudge_bridge_pump(host: &str, port: u16) -> bool {
+    let req = format!(
+        "POST /pump HTTP/1.1\r\nHost: {host}:{port}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    send_bridge_request(host, port, &req).is_some_and(|reply| reply.contains("200 OK"))
 }
 
 pub(in crate::serve::flow) fn probe_launchd_running(label: &str) -> bool {

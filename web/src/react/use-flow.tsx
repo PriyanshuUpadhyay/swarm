@@ -52,5 +52,57 @@ export function useFlow(feed: FlowFeed) {
     }
   }
 
-  return { snapshot, readError, busy, togglePaused };
+  async function resendEvent(eventKey: string) {
+    const signal = lifetime.current?.signal;
+    if (!signal || signal.aborted || busy) return;
+    const active = () => !signal.aborted;
+
+    setBusy(true);
+
+    try {
+      const next = await feed.resendEvent(eventKey, signal);
+      if (!active()) return;
+      if (!next) {
+        toast.error("Could not confirm event resend. Please try again.");
+      } else if (next.paused) {
+        toast("Event queued for Flow Lead. It will send when Flow resumes.");
+      } else {
+        toast("Event queued to resend to Flow Lead.");
+      }
+    } catch (error) {
+      if (active()) {
+        const msg = error instanceof ApiError ? error.message : "Could not resend Flow event.";
+        toast.error(msg);
+      }
+    } finally {
+      if (active()) setBusy(false);
+    }
+  }
+
+  async function dismissEvent(eventKey: string) {
+    const signal = lifetime.current?.signal;
+    if (!signal || signal.aborted || busy) return;
+    const active = () => !signal.aborted;
+
+    setBusy(true);
+
+    try {
+      const next = await feed.dismissEvent(eventKey, signal);
+      if (!active()) return;
+      if (!next) {
+        toast.error("Could not confirm event dismissal. Please try again.");
+      } else {
+        toast("Event dismissed from pending queue.");
+      }
+    } catch (error) {
+      if (active()) {
+        const msg = error instanceof ApiError ? error.message : "Could not dismiss Flow event.";
+        toast.error(msg);
+      }
+    } finally {
+      if (active()) setBusy(false);
+    }
+  }
+
+  return { snapshot, readError, busy, togglePaused, resendEvent, dismissEvent };
 }

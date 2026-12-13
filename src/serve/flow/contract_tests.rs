@@ -94,8 +94,9 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
     }
 
     let db_rs = format!(
-        "{}\n{}",
+        "{}\n{}\n{}",
         std::fs::read_to_string(manifest_dir.join("src/serve/flow/db.rs")).unwrap(),
+        std::fs::read_to_string(manifest_dir.join("src/serve/flow/db_decisions.rs")).unwrap(),
         std::fs::read_to_string(manifest_dir.join("src/serve/flow/db_sent.rs")).unwrap()
     );
     let schema_sql = std::fs::read_to_string(assets_dir.join("schema.sql")).unwrap();
@@ -139,6 +140,11 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
             "flow.ts eventStatusMeta missing projected disposition {disposition}"
         );
     }
+
+    assert!(
+        db_rs.contains("WHEN 'dismissed' THEN 'dismissed'") && flow_ts.contains("\"dismissed\""),
+        "dismissed queue status projection must stay synced between db.rs and flow.ts"
+    );
 
     // Pin Lead decisions across Python, Rust, flow.ts, and flow-machine-types.ts from one shared list.
     const LEAD_DECISIONS: [&str; 3] = ["lead_spawned", "lead_followup", "lead_notified_dm"];

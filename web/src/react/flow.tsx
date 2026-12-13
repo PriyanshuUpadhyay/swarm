@@ -53,19 +53,21 @@ const FILTER_PILL = cn(PRESSED_PILL, "h-6 py-0 font-medium text-muted-foreground
 function FlowStatusGrid({
   snapshot,
   summary,
+  stalledCount,
   setupLockedOpen,
   setupVisible,
   onToggleSetup,
 }: {
   snapshot: FlowSnapshot;
   summary: SetupSummary;
+  stalledCount: number;
   setupLockedOpen: boolean;
   setupVisible: boolean;
   onToggleSetup: () => void;
 }) {
   const setupBox = setupBoxProps(summary, setupVisible);
   const bridgeBox = bridgeBoxProps(snapshot);
-  const queueBox = queueSummaryBox(snapshot);
+  const queueBox = queueSummaryBox(snapshot, stalledCount);
   const chatsBox = chatsBoxProps(snapshot.items, snapshot.waiting_total, snapshot.now_unix_secs);
 
   return (
@@ -99,20 +101,26 @@ function FlowPendingSection({
   snapshot,
   model,
   expandedId,
+  busy,
   showCompleted,
   onToggleRow,
   onToggleCompleted,
   onOpenLead,
   onOpenCanvas,
+  onResend,
+  onDismiss,
 }: {
   snapshot: FlowSnapshot;
   model: FlowMachineModel;
   expandedId: string | null;
+  busy: boolean;
   showCompleted: boolean;
   onToggleRow: (id: string) => void;
   onToggleCompleted: () => void;
   onOpenLead: (id: string) => void;
   onOpenCanvas: (target: CanvasTarget) => void;
+  onResend: (eventKey: string) => Promise<void>;
+  onDismiss: (eventKey: string) => Promise<void>;
 }) {
   const totalLabel = model.sentCount > 0 ? queueChipText(model.pendingCount, model.sentCount) : null;
 
@@ -121,7 +129,7 @@ function FlowPendingSection({
       <div className={sectionHead}>
         <h2 className="text-md font-semibold" id="flow-events-title">Pending events</h2>
         {totalLabel
-          ? <span className={cn("inline-block rounded-full bg-selected px-2 py-0.5 text-xs tabular-nums", model.pendingCount > 0 ? "text-waiting" : "text-muted-foreground")}>{totalLabel}</span>
+          ? <span className={cn("inline-block rounded-full bg-selected px-2 py-0.5 text-xs tabular-nums", model.pendingCount > 0 || model.stalledCount > 0 ? "text-waiting" : "text-muted-foreground")}>{totalLabel}</span>
           : <Count value={model.pendingCount} />}
         {model.pendingRows.length === 0 && (
           <span className={cn("font-mono text-xs", model.sentCapped ? "text-waiting" : "text-muted-foreground")}>
@@ -149,8 +157,9 @@ function FlowPendingSection({
           <ul className={rowList} aria-label="Pending and sent Flow events">
             {model.pendingRows.map((row) => (
               <PendingMachineRowItem key={row.id} row={row} now={snapshot.now_unix_secs}
-                expanded={expandedId === row.id} leadSessionId={snapshot.lead_session_id}
-                onToggle={onToggleRow} onOpenLead={onOpenLead} onOpenCanvas={onOpenCanvas} />
+                expanded={expandedId === row.id} busy={busy} leadSessionId={snapshot.lead_session_id}
+                onToggle={onToggleRow} onOpenLead={onOpenLead} onOpenCanvas={onOpenCanvas}
+                onResend={onResend} onDismiss={onDismiss} />
             ))}
           </ul>
         </>
@@ -165,7 +174,8 @@ function FlowPendingSection({
           </div>
           <ul className={rowList} aria-label="Pre-Lead completed exits">
             {model.preLeadExits.map((row) => (
-              <PreLeadExitRowItem key={row.id} row={row} now={snapshot.now_unix_secs} />
+              <PreLeadExitRowItem key={row.id} row={row} now={snapshot.now_unix_secs}
+                busy={busy} onResend={onResend} />
             ))}
           </ul>
         </div>
@@ -354,7 +364,7 @@ function isSetupLockedOpen(snapshot: FlowSnapshot | null, summary: SetupSummary 
 }
 
 export function Flow({ app }: { app: App }) {
-  const { snapshot, readError, busy, togglePaused } = useFlow(app.flow);
+  const { snapshot, readError, busy, togglePaused, resendEvent, dismissEvent } = useFlow(app.flow);
   const swarmSnapshot = useSyncExternalStore(app.subscribe, () => app.state.snapshot);
   const [setupBusy, setSetupBusy] = useState(false);
   const [setupOpen, setSetupOpen] = useState(false);
@@ -406,15 +416,17 @@ export function Flow({ app }: { app: App }) {
 
         {snapshot && summary && model && (
           <div className="grid gap-4">
-            <FlowStatusGrid snapshot={snapshot} summary={summary} setupLockedOpen={setupLockedOpen}
-              setupVisible={setupVisible} onToggleSetup={() => setSetupOpen((open) => !open)} />
+            <FlowStatusGrid snapshot={snapshot} summary={summary} stalledCount={model.stalledCount}
+              setupLockedOpen={setupLockedOpen} setupVisible={setupVisible}
+              onToggleSetup={() => setSetupOpen((open) => !open)} />
             <FlowSetupPanel setup={setup} summary={summary} visible={setupVisible}
               listenUrl={snapshot.bridge.listen_url}
               onHide={setupLockedOpen ? undefined : () => setSetupOpen(false)} />
             <FlowPendingSection snapshot={snapshot} model={model} expandedId={expandedId}
-              showCompleted={showCompleted} onToggleRow={toggleRow}
+              busy={busy || setupBusy} showCompleted={showCompleted} onToggleRow={toggleRow}
               onToggleCompleted={() => setShowCompleted((open) => !open)}
-              onOpenLead={openChat} onOpenCanvas={setCanvasTarget} />
+              onOpenLead={openChat} onOpenCanvas={setCanvasTarget}
+              onResend={resendEvent} onDismiss={dismissEvent} />
             <FlowDecisionsSection snapshot={snapshot} model={model} expandedId={expandedId}
               filter={filter} hideSkipped={hideSkipped} showAll={showAll}
               onToggleRow={toggleRow} onFilter={setFilter}

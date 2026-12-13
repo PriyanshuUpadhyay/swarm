@@ -90,7 +90,7 @@ function buildPendingCanvas(
 
   const leadNode = applyPos({
     id: "lead:shared", kind: "lead", x: 312, y: 52, w: 396, h: 530,
-    title: stageHeading(2, "Shared Flow Lead"), subtitle: row.kind === "sent" ? "active" : "queued",
+    title: stageHeading(2, "Shared Flow Lead"), subtitle: row.stalled ? "idle" : row.kind === "sent" ? "active" : "queued",
     stageState: row.track[1], tone: "focus", sessionId: leadSessionId, agentId: "chair",
     detail: "Message shared Flow Lead (next turn; does not override in-flight decision)", pendingRow: row,
   }, overrides);

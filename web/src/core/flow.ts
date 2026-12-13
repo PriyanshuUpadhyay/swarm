@@ -240,6 +240,7 @@ export function eventStatusMeta(disposition: string): StatusMeta & { detail: str
   switch (disposition) {
     case "sent_to_lead": return { status: "done", label: "Sent to Lead", detail: null };
     case "lead_failed": return { status: "error", label: "Delivery failed", detail: null };
+    case "dismissed": return { status: "ended", label: "Dismissed", detail: null };
     case "lead_spawned": return { status: "done", label: "Chat spawned", detail: null };
     case "lead_followup": return { status: "done", label: "Follow-up sent", detail: null };
     case "lead_notified_dm": return { status: "done", label: "Notify DM", detail: null };
@@ -372,7 +373,7 @@ export function queueBoxProps(snapshot: FlowSnapshot): StatusBoxSummary {
   };
 }
 
-export function queueSummaryBox(snapshot: FlowSnapshot): StatusBoxSummary {
+export function queueSummaryBox(snapshot: FlowSnapshot, stalledCount = 0): StatusBoxSummary {
   const pend = pendingCount(snapshot);
   const sent = sentCount(snapshot);
 
@@ -381,11 +382,31 @@ export function queueSummaryBox(snapshot: FlowSnapshot): StatusBoxSummary {
       status: "blocked",
       tone: "waiting",
       value: queueChipText(pend, sent),
-      detail: snapshot.paused ? "Queue held while Flow is paused" : `${pend} queued · ${sent} awaiting Lead`,
+      detail: snapshot.paused
+        ? "Queue held while Flow is paused"
+        : stalledCount > 0
+          ? `${pend} queued · ${stalledCount} unanswered`
+          : `${pend} queued · ${sent} awaiting Lead`,
     };
   }
 
   if (pend === 0 && sent > 0) {
+    if (stalledCount >= sent) {
+      return {
+        status: "blocked",
+        tone: "waiting",
+        value: `${sent} unanswered`,
+        detail: snapshot.paused ? "Flow paused · resend or dismiss" : "Lead idle · resend or dismiss",
+      };
+    }
+    if (stalledCount > 0) {
+      return {
+        status: "blocked",
+        tone: "waiting",
+        value: `${sent} sent to Lead`,
+        detail: `${stalledCount} unanswered · Lead idle`,
+      };
+    }
     return {
       status: "working",
       tone: "neutral",

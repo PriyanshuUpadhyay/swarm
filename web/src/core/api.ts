@@ -301,6 +301,14 @@ export class Api {
     return this.post<FlowSnapshot>("/api/flow/resume", {}, signal);
   }
 
+  flowResendEvent(eventKey: string, signal: AbortSignal): Promise<FlowSnapshot> {
+    return this.post<FlowSnapshot>("/api/flow/events/resend", { event_key: eventKey }, signal);
+  }
+
+  flowDismissEvent(eventKey: string, signal: AbortSignal): Promise<FlowSnapshot> {
+    return this.post<FlowSnapshot>("/api/flow/events/dismiss", { event_key: eventKey }, signal);
+  }
+
   flowSetup(signal: AbortSignal): Promise<SetupReadResponse> {
     return this.json("/api/flow/setup", { signal });
   }

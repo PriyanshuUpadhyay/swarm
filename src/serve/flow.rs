@@ -3,6 +3,7 @@
 #[cfg(test)]
 mod contract_tests;
 mod db;
+mod db_decisions;
 mod db_sent;
 #[cfg(test)]
 mod db_tests;
@@ -12,7 +13,7 @@ mod tests;
 
 use super::background::live_agents;
 use super::*;
-use db::{FlowDbState, read_sqlite};
+use db::{FlowDbState, QueueActionError, dismiss_lead_event, read_sqlite, resend_lead_event};
 use swarm::agent_state::AgentState;
 
 pub(super) const BRIDGE_DIR_REL: &str = "flow/composio-bridge";
@@ -156,6 +157,104 @@ pub(super) async fn read(State(app): State<App>) -> Result<Json<Value>, ApiError
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Empty {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct EventKeyBody {
+    event_key: String,
+}
+
+fn validate_event_key(raw: &str) -> Result<String, ApiError> {
+    let key = raw.trim();
+    if key.is_empty() || key.len() > 512 || key.bytes().any(|b| b == 0 || b.is_ascii_control()) {
+        return Err(error(StatusCode::BAD_REQUEST, "Invalid Flow event_key."));
+    }
+    Ok(key.to_owned())
+}
+
+fn map_queue_action_error(err: QueueActionError) -> ApiError {
+    match err {
+        QueueActionError::NotFound => {
+            error(StatusCode::NOT_FOUND, "Flow event not found in queue.")
+        }
+        QueueActionError::Conflict(msg) => error(StatusCode::CONFLICT, &msg),
+        QueueActionError::Db(msg) => error(StatusCode::INTERNAL_SERVER_ERROR, &msg),
+    }
+}
+
+pub(super) async fn resend_event(
+    State(app): State<App>,
+    body: Result<Json<EventKeyBody>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let req = body
+        .map_err(|_| {
+            error(
+                StatusCode::BAD_REQUEST,
+                "Expected JSON body with event_key.",
+            )
+        })?
+        .0;
+    let event_key = validate_event_key(&req.event_key)?;
+
+    tokio::task::spawn_blocking(move || {
+        let dir = bridge_dir(&app);
+        let now = swarm::now() as i64;
+        let _ = resend_lead_event(&dir.join("state.sqlite"), &event_key, now)
+            .map_err(map_queue_action_error)?;
+
+        let cfg = setup::load_config(&dir).ok().flatten();
+        let paused = pause_path(&dir, cfg.as_ref()).exists();
+        if !paused
+            && setup::probe_enabled()
+            && let Some(cfg) = cfg.as_ref()
+        {
+            let _ = setup::nudge_bridge_pump(&cfg.listen_host, cfg.listen_port);
+        }
+
+        read_snapshot(&app)
+            .map(Json)
+            .map_err(|msg| error(StatusCode::INTERNAL_SERVER_ERROR, &msg))
+    })
+    .await
+    .map_err(|_| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not resend Flow event",
+        )
+    })?
+}
+
+pub(super) async fn dismiss_event(
+    State(app): State<App>,
+    body: Result<Json<EventKeyBody>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let req = body
+        .map_err(|_| {
+            error(
+                StatusCode::BAD_REQUEST,
+                "Expected JSON body with event_key.",
+            )
+        })?
+        .0;
+    let event_key = validate_event_key(&req.event_key)?;
+
+    tokio::task::spawn_blocking(move || {
+        let dir = bridge_dir(&app);
+        let _ = dismiss_lead_event(&dir.join("state.sqlite"), &event_key)
+            .map_err(map_queue_action_error)?;
+
+        read_snapshot(&app)
+            .map(Json)
+            .map_err(|msg| error(StatusCode::INTERNAL_SERVER_ERROR, &msg))
+    })
+    .await
+    .map_err(|_| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not dismiss Flow event",
+        )
+    })?
+}
 
 pub(super) async fn pause(
     State(app): State<App>,

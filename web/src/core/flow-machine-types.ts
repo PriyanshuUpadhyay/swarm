@@ -92,12 +92,16 @@ type MachineRowBase<G extends string = Status> = {
 export type PendingMachineRow = MachineRowBase & {
   eventKey: string;
   kind: "pending" | "sent";
+  stalled: boolean;
   itemKey: string;
   stages: StageNodeInfo[];
   linkedEvents: FlowEvent[];
 };
 
-export type PreLeadExitRow = MachineRowBase;
+export type PreLeadExitRow = MachineRowBase & {
+  eventKey: string;
+  canResend: boolean;
+};
 
 export const DECISION_FILTERS = [
   { id: "all", label: "All", countKey: "all" },
@@ -139,12 +143,32 @@ export type FlowMachineModel = {
   counts: DecisionCounts;
   pendingCount: number;
   sentCount: number;
+  stalledCount: number;
   sentCapped: boolean;
   itemsTotal: number;
   eventsLoaded: number;
   eventsTotal: number;
   eventsCapped: boolean;
 };
+
+export type LeadChairLiveStatus = "working" | "blocked" | "idle" | "unknown";
+
+export function leadChairLiveStatus(
+  leadSessionId: string | null,
+  swarmSnapshot: Snapshot | null,
+): LeadChairLiveStatus {
+  if (!swarmSnapshot) return "unknown";
+  if (!leadSessionId) return "idle";
+
+  const { info, agents } = agentsOf(swarmSnapshot, leadSessionId);
+  const chair = agents.find((a) => isChair(a, info));
+  if (!chair) return "idle";
+
+  const status = paneStatus(chair);
+  if (status === "working") return "working";
+  if (status === "blocked") return "blocked";
+  return "idle";
+}
 
 // Flow intentionally ranks blocked workers ahead of working workers (unlike background.ts GROUP_ORDER)
 // so human-input blockers surface immediately after failed panes.
