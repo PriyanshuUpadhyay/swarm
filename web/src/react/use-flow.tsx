@@ -90,15 +90,10 @@ export function useFlow(feed: FlowFeed) {
       if (!next) {
         toast.error("Could not confirm event dismissal. Please try again.");
       } else {
-        toast("Event dismissed from pending queue.", {
-          action: {
-            label: "Undo",
-            onClick: () => void resendEvent(eventKey),
-          },
-        });
+        toast("Event dismissed from pending queue.");
       }
     },
-  ), [feed, resendEvent, runWrite]);
+  ), [feed, runWrite]);
 
   return { snapshot, readError, busy, togglePaused, resendEvent, dismissEvent };
 }

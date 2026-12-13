@@ -279,16 +279,22 @@ async fn flow_sqlite_uses_covering_decision_index_and_handles_boundary_and_delay
         "expected covering partial index plan, got: {plan}"
     );
 
-    // 2. Scan-cap boundary (501 delivered rows total): A@1 drops off, B created@2 delivered@5 stays at row 500, skip@3 stays paired to A.
+    // 2. Scan-cap boundary (>500 delivered rows): dropped A1@1 & A2@2 supersede into skip@3 while B@5 stays unresolved;
+    //    same-second boundary item C has dropped C1@1 -> skip1@3 and in-window C2@3 -> skip2@3.
     conn.execute_batch(
-        "INSERT INTO lead_queue VALUES (1, 'ev-a', 'github_pr', 'github_pr:1', 'Head A', '{}', 'delivered', 1, 1);
-         INSERT INTO lead_queue VALUES (2, 'ev-b', 'github_pr', 'github_pr:1', 'Head B', '{}', 'delivered', 2, 5);
-         INSERT INTO events VALUES ('lead_skip:github_pr:1@3', NULL, 'github_pr', 3, 'lead_skipped: dup');",
+        "INSERT INTO lead_queue VALUES (1, 'ev-a1', 'github_pr', 'github_pr:1', 'Head A1', '{}', 'delivered', 1, 1);
+         INSERT INTO lead_queue VALUES (2, 'ev-a2', 'github_pr', 'github_pr:1', 'Head A2', '{}', 'delivered', 2, 2);
+         INSERT INTO lead_queue VALUES (3, 'ev-c1', 'github_pr', 'github_pr:2', 'Head C1', '{}', 'delivered', 1, 1);
+         INSERT INTO lead_queue VALUES (4, 'ev-b', 'github_pr', 'github_pr:1', 'Head B', '{}', 'delivered', 2, 5);
+         INSERT INTO lead_queue VALUES (5, 'ev-c2', 'github_pr', 'github_pr:2', 'Head C2', '{}', 'delivered', 3, 3);
+         INSERT INTO events VALUES ('lead_skip:github_pr:1@3', NULL, 'github_pr', 3, 'lead_skipped: dup');
+         INSERT INTO events VALUES ('lead_skip:github_pr:2@31', NULL, 'github_pr', 3, 'lead_skipped: c1');
+         INSERT INTO events VALUES ('lead_skip:github_pr:2@32', NULL, 'github_pr', 3, 'lead_skipped: c2');",
     )
     .unwrap();
 
-    for i in 0..497 {
-        let id = 3 + i;
+    for i in 0..496 {
+        let id = 6 + i;
         let ts = 10 + i;
         conn.execute(
             "INSERT INTO lead_queue VALUES (?1, ?2, 'github_pr', ?3, 'Unrelated', '{}', 'delivered', ?4, ?4)",
@@ -331,4 +337,20 @@ async fn flow_sqlite_uses_covering_decision_index_and_handles_boundary_and_delay
         "second follow-up handoff must stay unresolved after delayed thread save, got {sent_keys:?}"
     );
     assert!(!sent_keys.contains(&"ev-fu-1"));
+
+    // Verify boundary backfill superseded both dropped A1 & A2 and preserved distinct same-second C1/C2 pairings.
+    let conn = Connection::open(dir.join("state.sqlite")).unwrap();
+    let sent_res = super::db_sent::read_sent_events(&conn, 1000).unwrap();
+    assert_eq!(
+        sent_res.matched_handoffs["lead_skip:github_pr:1@3"].intake_keys,
+        vec!["ev-a1", "ev-a2"]
+    );
+    assert_eq!(
+        sent_res.matched_handoffs["lead_skip:github_pr:2@31"].intake_keys,
+        vec!["ev-c1"]
+    );
+    assert_eq!(
+        sent_res.matched_handoffs["lead_skip:github_pr:2@32"].intake_keys,
+        vec!["ev-c2"]
+    );
 }

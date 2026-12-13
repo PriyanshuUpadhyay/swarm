@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import pathlib
+import secrets
 import shutil
 import signal
 import sys
@@ -66,6 +67,8 @@ class Bridge:
         self._pump_active = False
         self._pump_again = False
         self.config_path = config_path
+        self._pump_token_path = (config_path.parent if config_path else store.db_path.parent) / "pump-token"
+        self._ensure_pump_token()
         self._config_mtime_ns = self._read_mtime_ns(config_path)
         self._failures: dict[str, int] = {}
 
@@ -211,13 +214,33 @@ class Bridge:
     def pump_lead_queue_once(self, now_unix_secs: float | None = None) -> int:
         return _pump_lead_queue_once(self, now_unix_secs=now_unix_secs)
 
-    def verify_pump_auth(self, auth_header: str) -> bool:
-        self.reload_config_if_changed()
+    def _ensure_pump_token(self) -> None:
         try:
-            expected = self.swarm.read_token()
-        except (OSError, RuntimeError):
+            if self._pump_token_path.is_file() and self._pump_token_path.read_text(encoding="utf-8").strip():
+                return
+        except OSError:
+            pass
+
+        self._pump_token_path.parent.mkdir(parents=True, exist_ok=True)
+        token = secrets.token_hex(32)
+        fd = os.open(str(self._pump_token_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.write(fd, f"{token}\n".encode("utf-8"))
+        finally:
+            os.close(fd)
+
+    def verify_pump_auth(self, auth_header: str) -> bool:
+        try:
+            expected = self._pump_token_path.read_text(encoding="utf-8").strip()
+        except OSError:
             return False
-        return bool(expected) and hmac.compare_digest(auth_header.strip(), f"Bearer {expected}")
+
+        if not expected:
+            return False
+        return hmac.compare_digest(
+            auth_header.strip().encode("utf-8"),
+            f"Bearer {expected}".encode("utf-8"),
+        )
 
     def _run_pump_loop(self) -> None:
         while True:
@@ -233,17 +256,16 @@ class Bridge:
                 self._pump_active = False
                 return
 
-    def trigger_pump_async(self) -> bool:
+    def trigger_pump_async(self) -> None:
         """Start at most one background pump worker; coalesce concurrent /pump nudges."""
         with self._pump_state_lock:
             if self._pump_active:
                 self._pump_again = True
-                return False
+                return
             self._pump_active = True
             self._pump_again = False
 
         threading.Thread(target=self._run_pump_loop, daemon=True).start()
-        return True
 
 
 def make_handler(bridge: Bridge) -> type[BaseHTTPRequestHandler]:

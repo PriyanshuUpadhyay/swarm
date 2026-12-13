@@ -13,6 +13,7 @@ import {
 import {
   CHAT_DECISION_META,
   isChatDecisionDisposition,
+  matchedKeysOfEvent,
   stageNode,
   trackFromStages,
   workersForSession,
@@ -249,18 +250,18 @@ function chatDecisionMeta(latestDecision: FlowEvent | undefined): ChatDecisionMe
 
 function collectMatchedIntakeKeys(
   events: readonly FlowEvent[],
-  matchedIntakeByDecision: ReadonlyMap<string, FlowEvent>,
+  matchedIntakeByDecision: ReadonlyMap<string, FlowEvent[]>,
 ): string[] {
   const keys = new Set<string>();
 
   for (const ev of events) {
-    if (ev.matched_intake_keys?.length) {
-      for (const k of ev.matched_intake_keys) keys.add(k);
-    } else if (ev.matched_intake_key) {
-      keys.add(ev.matched_intake_key);
+    const serverKeys = matchedKeysOfEvent(ev);
+    if (serverKeys.length > 0) {
+      for (const k of serverKeys) keys.add(k);
     } else {
-      const fallback = matchedIntakeByDecision.get(ev.event_key)?.event_key;
-      if (fallback) keys.add(fallback);
+      for (const fallback of matchedIntakeByDecision.get(ev.event_key) ?? []) {
+        keys.add(fallback.event_key);
+      }
     }
   }
 
@@ -271,7 +272,7 @@ export function buildChatDecisionRow(
   item: FlowItem,
   linked: FlowEvent[],
   swarmSnapshot: Snapshot | null,
-  matchedIntakeByDecision: ReadonlyMap<string, FlowEvent>,
+  matchedIntakeByDecision: ReadonlyMap<string, FlowEvent[]>,
 ): DecisionMachineRow {
   const holdingIds = item.delivery_pending && item.holding_worker_ids?.length
     ? new Set(item.holding_worker_ids)
@@ -331,10 +332,10 @@ function makeStandaloneDecision(
   ev: FlowEvent,
   itemKey: string,
   linked: FlowEvent[],
-  matchedIntakeByDecision: ReadonlyMap<string, FlowEvent>,
+  matchedIntakeByDecision: ReadonlyMap<string, FlowEvent[]>,
   fields: Pick<DecisionMachineRow, "id" | "kind" | "badge" | "badgeTone" | "glyphStatus" | "detail" | "stages" | "isSkipped">,
 ): DecisionMachineRow {
-  const matchedIntake = matchedIntakeByDecision.get(ev.event_key);
+  const matchedIntake = matchedIntakeByDecision.get(ev.event_key)?.at(-1);
   const matchedIntakeKeys = collectMatchedIntakeKeys([ev], matchedIntakeByDecision);
 
   return {
@@ -364,7 +365,7 @@ export function buildLeadDecisionRow(
   ev: FlowEvent,
   itemKey: string,
   linked: FlowEvent[],
-  matchedIntakeByDecision: ReadonlyMap<string, FlowEvent>,
+  matchedIntakeByDecision: ReadonlyMap<string, FlowEvent[]>,
 ): DecisionMachineRow | null {
   if (ev.disposition === "lead_notified_dm") {
     const stages: StageNodeInfo[] = [

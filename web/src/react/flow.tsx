@@ -19,6 +19,7 @@ import {
   type DecisionFilter,
   type FlowMachineModel,
   type LeadChairLiveStatus,
+  type PendingMachineRow,
 } from "../core/flow-machine";
 import { cn } from "../lib/utils";
 import { CutLine } from "./cut-line";
@@ -44,6 +45,7 @@ import {
   PreLeadExitRowItem,
   StageTrackHeader,
 } from "./flow-state-machine";
+import { Frame } from "./lifecycle-shared";
 import { PRESSED_PILL } from "./run-picker";
 import { useFlow } from "./use-flow";
 
@@ -123,7 +125,7 @@ function FlowPendingSection({
   onOpenLead: (id: string) => void;
   onOpenCanvas: (target: CanvasTarget) => void;
   onResend: (eventKey: string) => Promise<void>;
-  onDismiss: (eventKey: string) => Promise<void>;
+  onDismiss: (row: PendingMachineRow) => void;
 }) {
   const totalLabel = model.sentCount > 0 ? queueChipText(model.pendingCount, model.sentCount) : null;
 
@@ -377,6 +379,7 @@ export function Flow({ app }: { app: App }) {
   const [hideSkipped, setHideSkipped] = useState(false);
   const [showAll, setShowAll] = useState(false);
   const [canvasTarget, setCanvasTarget] = useState<CanvasTarget | null>(null);
+  const [dismissTarget, setDismissTarget] = useState<PendingMachineRow | null>(null);
   const setup = useFlowSetup(app.flow, busy || setupBusy, setSetupBusy);
 
   const openChat = useCallback((sessionId: string) => app.navigation.openChat(sessionId), [app]);
@@ -429,7 +432,7 @@ export function Flow({ app }: { app: App }) {
               busy={busy || setupBusy} showCompleted={showCompleted} onToggleRow={toggleRow}
               onToggleCompleted={() => setShowCompleted((open) => !open)}
               onOpenLead={openChat} onOpenCanvas={setCanvasTarget}
-              onResend={resendEvent} onDismiss={dismissEvent} />
+              onResend={resendEvent} onDismiss={setDismissTarget} />
             <FlowDecisionsSection snapshot={snapshot} model={model} expandedId={expandedId}
               filter={filter} hideSkipped={hideSkipped} showAll={showAll}
               onToggleRow={toggleRow} onFilter={setFilter}
@@ -439,6 +442,25 @@ export function Flow({ app }: { app: App }) {
           </div>
         )}
       </div>
+
+      {dismissTarget && (
+        <Frame
+          open
+          onClose={() => { if (!busy) setDismissTarget(null); }}
+          title="Dismiss pending event?"
+          description={`Remove "${dismissTarget.title}" from Pending events without recording a Lead decision. Recent dismissed events remain available under Completed exits to re-send later.`}
+          testid="flow-dismiss-dialog"
+        >
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button type="button" variant="outline" disabled={busy} onClick={() => setDismissTarget(null)}>Cancel</Button>
+            <Button type="button" disabled={busy} onClick={() => {
+              const key = dismissTarget.eventKey;
+              setDismissTarget(null);
+              void dismissEvent(key);
+            }}>Dismiss event</Button>
+          </div>
+        </Frame>
+      )}
     </main>
   );
 }

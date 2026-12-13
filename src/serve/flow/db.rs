@@ -32,6 +32,7 @@ pub(super) struct FlowDbState {
     pub(super) pending_total: i64,
     pub(super) sent_events: Vec<Value>,
     pub(super) sent_total: i64,
+    pub(super) sent_stale_total: i64,
     pub(super) sent_capped: bool,
     pub(super) events: Vec<Value>,
     pub(super) events_total: i64,
@@ -49,7 +50,7 @@ fn db_err(step: &str, err: rusqlite::Error) -> String {
     format!("Could not {step}: {err}")
 }
 
-pub(super) fn read_sqlite(db_path: &Path) -> Result<FlowDbState, String> {
+pub(super) fn read_sqlite(db_path: &Path, now_unix_secs: i64) -> Result<FlowDbState, String> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = match Connection::open_with_flags(db_path, flags) {
         Ok(conn) => conn,
@@ -74,7 +75,7 @@ pub(super) fn read_sqlite(db_path: &Path) -> Result<FlowDbState, String> {
     };
 
     let sent_res = if has_queue {
-        read_sent_events(&tx).map_err(|e| db_err("read Flow sent events", e))?
+        read_sent_events(&tx, now_unix_secs).map_err(|e| db_err("read Flow sent events", e))?
     } else {
         SentReadResult::default()
     };
@@ -94,6 +95,7 @@ pub(super) fn read_sqlite(db_path: &Path) -> Result<FlowDbState, String> {
         pending_total,
         sent_events: sent_res.sent_events,
         sent_total: sent_res.sent_total,
+        sent_stale_total: sent_res.sent_stale_total,
         sent_capped: sent_res.sent_capped,
         events,
         events_total,
@@ -235,6 +237,7 @@ fn events_query_sql(has_queue: bool) -> String {
 
     // Live pending/starting rows belong in pending_events, so exclude them before the limit and
     // project terminal lead_queue statuses onto stale intake dispositions in events.
+
     format!(
         "SELECT e.event_key, COALESCE(e.item_key, q.item_key), e.source, e.received_unix_secs, \
                 CASE q.status \
@@ -372,13 +375,75 @@ fn ensure_unresolved_delivered(
     tx: &Transaction<'_>,
     event_key: &str,
 ) -> Result<(), QueueActionError> {
-    let sent = read_sent_events(tx)
+    let sent = read_sent_events(tx, 0)
         .map_err(|e| QueueActionError::Db(db_err("check Flow event resolution", e)))?;
-    if !sent.unresolved_keys.contains(event_key) {
+    if sent.unresolved_keys.contains(event_key) {
+        return Ok(());
+    }
+    if sent.scanned_keys.contains(event_key) {
         return Err(QueueActionError::Conflict(
             "Lead already recorded a decision for this event.".into(),
         ));
     }
+    Err(QueueActionError::Conflict(
+        "Event is older than the active resolution window; refresh Flow before retrying.".into(),
+    ))
+}
+
+fn replace_queue_row(
+    tx: &Transaction<'_>,
+    event_key: &str,
+    new_status: &str,
+    new_created: Option<i64>,
+    clear_delivered: bool,
+) -> Result<(), QueueActionError> {
+    let (source, item_key, title, payload, created, delivered): (
+        String,
+        String,
+        String,
+        String,
+        i64,
+        Option<i64>,
+    ) = tx
+        .query_row(
+            "SELECT source, item_key, title, payload, created_unix_secs, delivered_unix_secs \
+             FROM lead_queue WHERE event_key = ?1",
+            [event_key],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
+        )
+        .map_err(|e| QueueActionError::Db(db_err("read Flow queue payload", e)))?;
+
+    let created_val = new_created.unwrap_or(created);
+    let delivered_val = if clear_delivered { None } else { delivered };
+
+    tx.execute("DELETE FROM lead_queue WHERE event_key = ?1", [event_key])
+        .map_err(|e| QueueActionError::Db(db_err("remove old Flow queue row", e)))?;
+
+    tx.execute(
+        "INSERT INTO lead_queue \
+         (event_key, source, item_key, title, payload, status, created_unix_secs, delivered_unix_secs) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        rusqlite::params![
+            event_key,
+            source,
+            item_key,
+            title,
+            payload,
+            new_status,
+            created_val,
+            delivered_val
+        ],
+    )
+    .map_err(|e| QueueActionError::Db(db_err("update Flow queue row", e)))?;
     Ok(())
 }
 
@@ -402,24 +467,7 @@ pub(super) fn resend_lead_event(
             }
 
             // Re-insert so AUTOINCREMENT assigns a fresh highest id inside the 500-row sent scan window.
-            let (source, item_key, title, payload): (String, String, String, String) = tx
-                .query_row(
-                    "SELECT source, item_key, title, payload FROM lead_queue WHERE event_key = ?1",
-                    [event_key],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-                )
-                .map_err(|e| QueueActionError::Db(db_err("read Flow queue payload", e)))?;
-
-            tx.execute("DELETE FROM lead_queue WHERE event_key = ?1", [event_key])
-                .map_err(|e| QueueActionError::Db(db_err("remove old Flow queue row", e)))?;
-
-            tx.execute(
-                "INSERT INTO lead_queue \
-                 (event_key, source, item_key, title, payload, status, created_unix_secs, delivered_unix_secs) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6, NULL)",
-                rusqlite::params![event_key, source, item_key, title, payload, now_unix_secs],
-            )
-            .map_err(|e| QueueActionError::Db(db_err("re-queue Flow event", e)))?;
+            replace_queue_row(&tx, event_key, "pending", Some(now_unix_secs), true)?;
 
             tx.commit()
                 .map_err(|e| QueueActionError::Db(db_err("commit Flow resend", e)))?;
@@ -444,7 +492,15 @@ pub(super) fn dismiss_lead_event(db_path: &Path, event_key: &str) -> Result<(), 
         "starting" => Err(QueueActionError::Conflict(
             "Cannot dismiss an event while Flow Lead is starting.".into(),
         )),
-        "pending" | "delivered" | "failed" => {
+        "pending" => {
+            // Re-insert with a new id so any pre-upgrade bridge holding the old id cannot overwrite 'dismissed'.
+            replace_queue_row(&tx, event_key, "dismissed", None, false)?;
+
+            tx.commit()
+                .map_err(|e| QueueActionError::Db(db_err("commit Flow dismiss", e)))?;
+            Ok(())
+        }
+        "delivered" | "failed" => {
             if status == "delivered" {
                 ensure_unresolved_delivered(&tx, event_key)?;
             }

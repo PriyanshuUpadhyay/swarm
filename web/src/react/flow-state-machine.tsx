@@ -8,6 +8,7 @@ import { eventStatusMeta, sourceLabel, type FlowEvent } from "../core/flow";
 import { decisionTarget, pendingTarget, type CanvasTarget } from "../core/flow-canvas";
 import {
   FLOW_STAGES,
+  pendingLeadPhase,
   stageHeading,
   stageNode,
   type DecisionMachineRow,
@@ -53,6 +54,7 @@ function segmentClass(prev: StageState, next: StageState): string {
 
 const TRACK_COL_W = "w-[260px] @[960px]:w-[290px]";
 const ACTION_COL_W = "min-w-[208px]";
+const ACTION_COL_W_WIDE = "@[760px]:min-w-[208px]";
 const AGE_COL_W = "w-[44px]";
 
 export function StageTrackHeader() {
@@ -290,7 +292,7 @@ export const PendingMachineRowItem = memo(function PendingMachineRowItem({
   onOpenLead: (id: string) => void;
   onOpenCanvas: (target: CanvasTarget) => void;
   onResend: (eventKey: string) => Promise<void>;
-  onDismiss: (eventKey: string) => Promise<void>;
+  onDismiss: (row: PendingMachineRow) => void;
 }) {
   return (
     <StageRowShell
@@ -299,7 +301,7 @@ export const PendingMachineRowItem = memo(function PendingMachineRowItem({
       source={row.source}
       title={row.title}
       badge={row.badge}
-      badgeClass={row.kind === "pending" || row.stalled || row.track[1] === "waiting" ? "bg-selected text-waiting" : "bg-selected text-foreground"}
+      badgeClass={pendingLeadPhase(row) !== "active" ? "bg-selected text-waiting" : "bg-selected text-foreground"}
       detail={row.detail}
       track={row.track}
       age={formatAge(now - row.timestampUnixSecs)}
@@ -316,7 +318,7 @@ export const PendingMachineRowItem = memo(function PendingMachineRowItem({
           )}
           {row.canDismiss && (
             <Button type="button" size="sm" variant="ghost" className="h-6 px-2 text-xs text-muted-foreground hover:text-foreground"
-              disabled={busy} onClick={() => void onDismiss(row.eventKey)}>Dismiss</Button>
+              disabled={busy} onClick={() => onDismiss(row)}>Dismiss</Button>
           )}
           {leadSessionId && (
             <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-xs"
@@ -357,7 +359,7 @@ export const PreLeadExitRowItem = memo(function PreLeadExitRowItem({
       </div>
       <StageTrackBar track={row.track} />
       {row.canResend ? (
-        <div className="ml-auto flex shrink-0 items-center justify-end gap-1.5 @[540px]:ml-0 @[760px]:min-w-[208px]">
+        <div className={cn("ml-auto flex shrink-0 items-center justify-end gap-1.5 @[540px]:ml-0", ACTION_COL_W_WIDE)}>
           <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-xs"
             disabled={busy} onClick={() => void onResend(row.eventKey)}>Resend</Button>
         </div>

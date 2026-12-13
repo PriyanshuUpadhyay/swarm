@@ -290,15 +290,18 @@ fn probe_bridge_health_reads_split_header_and_body_writes() {
 fn nudge_bridge_pump_sends_bearer_token() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel();
 
     let server = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
         let mut req = [0u8; 512];
         let n = stream.read(&mut req).unwrap();
         let text = String::from_utf8_lossy(&req[..n]).into_owned();
-        let reply = if text.contains("POST /pump HTTP/1.1")
-            && text.contains("Authorization: Bearer secret-tok")
-        {
+        let ok = text.contains("POST /pump HTTP/1.1")
+            && text.contains("Authorization: Bearer secret-tok");
+        tx.send(ok).unwrap();
+
+        let reply = if ok {
             "HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}"
         } else {
             "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -306,11 +309,8 @@ fn nudge_bridge_pump_sends_bearer_token() {
         stream.write_all(reply.as_bytes()).unwrap();
     });
 
-    assert!(super::setup::nudge_bridge_pump(
-        "127.0.0.1",
-        port,
-        "secret-tok"
-    ));
+    super::setup::nudge_bridge_pump("127.0.0.1", port, "secret-tok");
+    assert!(rx.recv().unwrap());
     server.join().unwrap();
 }
 
@@ -323,6 +323,7 @@ async fn flow_resend_and_dismiss_routes_update_lead_queue_and_validate_inputs() 
     let db_path = dir.join("state.sqlite");
     let conn = Connection::open(&db_path).unwrap();
     conn.execute_batch(FLOW_SCHEMA).unwrap();
+
     conn.execute_batch(
         "INSERT INTO events VALUES
             ('ev-sent', NULL, 'github_pr', 100, 'queued_for_lead'),
@@ -337,6 +338,7 @@ async fn flow_resend_and_dismiss_routes_update_lead_queue_and_validate_inputs() 
             ('ev-resolved', 'github_pr', 'github_pr:12', 'PR #12', 'payload', 'delivered', 130, 131);",
     )
     .unwrap();
+
     let old_sent_id: i64 = conn
         .query_row(
             "SELECT id FROM lead_queue WHERE event_key = 'ev-sent'",
@@ -355,6 +357,7 @@ async fn flow_resend_and_dismiss_routes_update_lead_queue_and_validate_inputs() 
     .await
     .unwrap()
     .0;
+
     assert_eq!(resent["sent_total"], 0);
     assert_eq!(resent["pending_total"], 2);
     let pending = resent["pending_events"].as_array().unwrap();
@@ -399,6 +402,7 @@ async fn flow_resend_and_dismiss_routes_update_lead_queue_and_validate_inputs() 
     .await
     .unwrap()
     .0;
+
     assert_eq!(dismissed["pending_total"], 1);
     assert_eq!(dismissed["sent_total"], 0);
     let ev_sent = dismissed["events"]
@@ -417,6 +421,7 @@ async fn flow_resend_and_dismiss_routes_update_lead_queue_and_validate_inputs() 
     )
     .await
     .unwrap();
+
     let resent_failed = post_route(
         &fixture.app,
         "/api/flow/events/resend",
@@ -497,6 +502,7 @@ async fn flow_later_lead_decision_supersedes_earlier_unanswered_deliveries_for_s
     // Exact PR #2519 timeline: head1 delivered with no decision, head2 spawned, head3 followed up.
     // Plus PR #2520 busy-Lead race (with two decisions at 210 & 211 and a dismissed predecessor):
     // head2 created@201 delivered@215 AFTER decisions must stay unresolved.
+
     conn.execute_batch(
         "INSERT INTO lead_queue VALUES
             (1, 'github_pr:2519:head1', 'github_pr', 'github_pr:2519', 'PR #2519 h1', '{}', 'delivered', 100, 100),
@@ -504,8 +510,12 @@ async fn flow_later_lead_decision_supersedes_earlier_unanswered_deliveries_for_s
             (3, 'github_pr:2519:head3', 'github_pr', 'github_pr:2519', 'PR #2519 h3', '{}', 'delivered', 300, 300),
             (4, 'github_pr:2520:head0', 'github_pr', 'github_pr:2520', 'PR #2520 h0', '{}', 'dismissed', 190, 190),
             (5, 'github_pr:2520:head1', 'github_pr', 'github_pr:2520', 'PR #2520 h1', '{}', 'delivered', 200, 200),
-            (6, 'github_pr:2520:head2', 'github_pr', 'github_pr:2520', 'PR #2520 h2', '{}', 'delivered', 201, 215);
-         INSERT INTO threads (item_key, source, status, created_unix_secs, replied_unix_secs, swarm_start_id, swarm_session_id, chat_title) VALUES
+            (6, 'github_pr:2520:head2', 'github_pr', 'github_pr:2520', 'PR #2520 h2', '{}', 'delivered', 201, 215);",
+    )
+    .unwrap();
+
+    conn.execute_batch(
+        "INSERT INTO threads (item_key, source, status, created_unix_secs, replied_unix_secs, swarm_start_id, swarm_session_id, chat_title) VALUES
             ('github_pr:2519', 'github_pr', 'replied', 310, 350, 'start-2519', 'sess2519-full', 'PR #2519');
          INSERT INTO events VALUES
             ('github_pr:2519:head1', NULL, 'github_pr', 100, 'queued_for_lead'),
@@ -517,6 +527,7 @@ async fn flow_later_lead_decision_supersedes_earlier_unanswered_deliveries_for_s
             ('lead_skip:github_pr:2520@211', NULL, 'github_pr', 211, 'lead_skipped: dup2');",
     )
     .unwrap();
+
     drop(conn);
 
     let snap = super::read(State(fixture.app.clone())).await.unwrap().0;

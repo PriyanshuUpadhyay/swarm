@@ -193,6 +193,7 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
         "items_total",
         "pending_total",
         "sent_total",
+        "sent_stale_total",
         "sent_capped",
         "events_total",
         "events_capped",

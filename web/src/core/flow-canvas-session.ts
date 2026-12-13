@@ -3,8 +3,7 @@
 import type { Agent, Row, Snapshot } from "./api";
 import { firstLine } from "./app-types";
 import type { CanvasNode } from "./flow-canvas-types";
-import { chairOfSession } from "./flow-machine-types";
-import { agentsOf, paneStatus } from "./panes";
+import { agentsOf, chairOfSession, paneStatus } from "./panes";
 
 const ROW_PREVIEW_CHARS = 180;
 

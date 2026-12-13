@@ -23,6 +23,8 @@ CMD_FOLLOWUP = "followup"
 CMD_SKIP = "skip"
 CMD_NOTIFY = "notify-dm"
 DEFAULT_NOTIFY_SOURCE = "slack_dm"
+DEFAULT_LIST_LIMIT = 30
+MAX_PENDING_EVENTS_LIMIT = 50
 
 
 def _record_unique_event(
@@ -151,24 +153,60 @@ def list_chats(store: Store, swarm: SwarmClient, limit: int = 30) -> dict[str, A
     }
 
 
+def _missing_event_reason(
+    store: Store,
+    event_key: str,
+    *,
+    has_more_sent: bool,
+    sent_capped: bool,
+) -> str:
+    row = store.get_lead_event(event_key)
+    if row is None:
+        return "not_found"
+
+    status = str(row["status"])
+    if status in ("pending", "starting"):
+        return f"queued_{status}"
+    if status != "delivered":
+        return status
+    if has_more_sent or sent_capped:
+        return "outside_sent_page"
+    return "already_decided"
+
+
 def pending_events(
     store: Store,
     swarm: SwarmClient,
     *,
-    limit: int = 30,
+    limit: int = DEFAULT_LIST_LIMIT,
     include_payload: bool = False,
     event_key: str = "",
 ) -> dict[str, Any]:
     """Return delivered triggers that do not yet have a recorded Lead decision via `/api/flow`."""
     flow = swarm.get_flow()
-    sent_raw = [ev for ev in (flow.get("sent_events") or []) if isinstance(ev, dict)]
-    sent_total = int(flow.get("sent_total") or len(sent_raw))
-    sent_capped = bool(flow.get("sent_capped"))
-    capped_limit = max(1, min(limit, 50))
+    sent_raw: list[dict[str, Any]] = flow.get("sent_events") or []
+    sent_total = int(flow.get("sent_total", len(sent_raw)))
+    sent_capped = bool(flow.get("sent_capped", False))
+    capped_limit = max(1, min(limit, MAX_PENDING_EVENTS_LIMIT))
 
-    key = event_key.strip()
-    if key:
-        selected = [ev for ev in sent_raw if str(ev.get("event_key") or "") == key]
+    wanted_key = event_key.strip()
+    if wanted_key:
+        selected = [ev for ev in sent_raw if ev["event_key"] == wanted_key]
+        if not selected:
+            reason = _missing_event_reason(
+                store,
+                wanted_key,
+                has_more_sent=sent_total > len(sent_raw),
+                sent_capped=sent_capped,
+            )
+            return {
+                "events": [],
+                "total": 0,
+                "truncated": reason == "outside_sent_page",
+                "capped": sent_capped,
+                "reason": reason,
+            }
+
         total = len(selected)
         with_payload = True
     else:
@@ -178,19 +216,19 @@ def pending_events(
 
     out: list[dict[str, Any]] = []
     for ev in selected:
-        ek = str(ev.get("event_key") or "")
         item: dict[str, Any] = {
-            "event_key": ek,
-            "item_key": str(ev.get("item_key") or ""),
-            "source": str(ev.get("source") or ""),
-            "title": str(ev.get("title") or ""),
-            "status": str(ev.get("status") or "delivered"),
-            "created_unix_secs": int(ev.get("created_unix_secs") or 0),
+            "event_key": ev["event_key"],
+            "item_key": ev["item_key"],
+            "source": ev["source"],
+            "title": ev["title"],
+            "status": ev["status"],
+            "created_unix_secs": ev["created_unix_secs"],
             "delivered_unix_secs": ev.get("delivered_unix_secs"),
         }
+
         if with_payload:
-            row = store.get_lead_event(ek)
-            item["payload"] = str((row or {}).get("payload") or "")
+            row = store.get_lead_event(ev["event_key"])
+            item["payload"] = row["payload"] if row else ""
         out.append(item)
 
     return {
@@ -354,10 +392,10 @@ def _build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_list = sub.add_parser(CMD_LIST)
-    p_list.add_argument("--limit", type=int, default=30)
+    p_list.add_argument("--limit", type=int, default=DEFAULT_LIST_LIMIT)
 
     p_pending = sub.add_parser(CMD_PENDING_EVENTS)
-    p_pending.add_argument("--limit", type=int, default=30)
+    p_pending.add_argument("--limit", type=int, default=DEFAULT_LIST_LIMIT)
     p_pending.add_argument("--include-payload", action="store_true")
     p_pending.add_argument("--event-key", default="")
 

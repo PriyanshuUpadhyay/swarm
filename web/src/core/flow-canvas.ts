@@ -5,6 +5,7 @@ import { sourceLabel } from "./flow";
 import {
   isChatDecisionDisposition,
   LEAD_BRANCHES,
+  pendingLeadPhase,
   stageHeading,
   triggerKeyOf,
   type DecisionMachineRow,
@@ -88,17 +89,9 @@ function buildPendingCanvas(
     rowId: row.id, itemKey: row.itemKey, detail: row.title, events: row.linkedEvents, pendingRow: row,
   }, overrides);
 
-  const leadSubtitle = row.kind === "pending"
-    ? "queued"
-    : row.stalled
-      ? "idle"
-      : row.track[1] === "waiting"
-        ? "waiting"
-        : "active";
-
   const leadNode = applyPos({
     id: "lead:shared", kind: "lead", x: 312, y: 52, w: 396, h: 530,
-    title: stageHeading(2, "Shared Flow Lead"), subtitle: leadSubtitle,
+    title: stageHeading(2, "Shared Flow Lead"), subtitle: pendingLeadPhase(row),
     stageState: row.track[1], tone: "focus", sessionId: leadSessionId, agentId: "chair",
     detail: "Message shared Flow Lead (next turn; does not override in-flight decision)", pendingRow: row,
   }, overrides);

@@ -43,6 +43,15 @@ export function agentsOf(
   };
 }
 
+/** A session's chair agent, if present in the snapshot. */
+export function chairOfSession(
+  snapshot: Snapshot | null | undefined,
+  sessionId: string | null | undefined,
+): Agent | undefined {
+  const { info, agents } = agentsOf(snapshot, sessionId);
+  return agents.find((a) => isChair(a, info));
+}
+
 /** The chat's child agents whose pane is alive, oldest first. An ended child shows nowhere (ADR 0083). */
 export function paneCells(session: Session | undefined, agents: readonly Agent[] | undefined): PaneCell[] {
   if (!session || !agents) return [];

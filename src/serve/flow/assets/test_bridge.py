@@ -37,6 +37,7 @@ class FakeSwarm:
         self.resumed: list[str] = []
         self.starts_state: dict[str, dict[str, Any]] = {}
         self.snapshot: dict[str, Any] = {"agents": {}, "sessions": []}
+        self.flow: dict[str, Any] = {"sent_events": [], "sent_total": 0, "sent_capped": False}
         self.tree: dict[str, Any] = {"chats": []}
         self.rows: dict[str, list[dict[str, Any]]] = {}
         self.replies: dict[str, str] = {}
@@ -68,6 +69,9 @@ class FakeSwarm:
 
     def get_snapshot(self) -> dict[str, Any]:
         return self.snapshot
+
+    def get_flow(self) -> dict[str, Any]:
+        return self.flow
 
     def get_tree(self) -> dict[str, Any]:
         return self.tree

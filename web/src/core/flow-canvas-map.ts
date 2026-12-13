@@ -3,6 +3,7 @@
 import { plural } from "./count";
 import { sourceLabel } from "./flow";
 import {
+  pendingLeadPhase,
   stageHeading,
   type DecisionMachineRow,
   type FlowMachineModel,
@@ -120,9 +121,9 @@ function appendMapPending(model: FlowMachineModel, ctx: MapBuildCtx): number {
   let leftY = MAP_TOP_Y;
 
   for (const p of model.pendingRows) {
-    const isQueued = p.kind === "pending";
-    const isWaitingSent = !isQueued && (p.stalled || p.track[1] === "waiting");
-    const isWaiting = isQueued || isWaitingSent;
+    const phase = pendingLeadPhase(p);
+    const isQueued = phase === "queued";
+    const isWaiting = phase !== "active";
 
     pushMapEvent(ctx, {
       rowId: p.id,
@@ -141,7 +142,7 @@ function appendMapPending(model: FlowMachineModel, ctx: MapBuildCtx): number {
       wireKind: isQueued ? "gate" : "h",
       wireTone: isWaiting ? "waiting" : "done",
       dashed: isWaiting,
-      label: isQueued ? "queued" : p.stalled ? "idle" : isWaitingSent ? "waiting" : "sent",
+      label: phase === "active" ? "sent" : phase,
     });
 
     leftY += MAP_EVENT_STEP_Y;

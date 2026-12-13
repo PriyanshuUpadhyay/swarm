@@ -47,6 +47,7 @@ export function makeFlowSnapshot(overrides: Partial<FlowSnapshot> = {}): FlowSna
     items_total: overrides.items?.length ?? 0,
     pending_total: overrides.pending_events?.length ?? 0,
     sent_total: overrides.sent_events?.length ?? 0,
+    sent_stale_total: 0,
     sent_capped: false,
     events_total: overrides.events?.length ?? 0,
     events_capped: false,

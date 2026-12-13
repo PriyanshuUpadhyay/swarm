@@ -79,6 +79,7 @@ export type FlowSnapshot = {
   items_total: number;
   pending_total: number;
   sent_total: number;
+  sent_stale_total: number;
   sent_capped: boolean;
   events_total: number;
   events_capped: boolean;

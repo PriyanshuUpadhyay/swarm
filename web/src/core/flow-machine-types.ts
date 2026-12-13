@@ -1,9 +1,9 @@
 // Shared types and selectors for the Flow 5-stage state machine (1B/2A/3A/4A and 5A/6A).
 
-import type { Agent, Snapshot } from "./api";
+import type { Snapshot } from "./api";
 import { SKIP_PREFIX, type FlowEvent } from "./flow";
 import type { Status } from "./nav";
-import { agentsOf, isChair, paneStatus, type PaneStatus } from "./panes";
+import { agentsOf, chairOfSession, isChair, paneStatus, type PaneStatus } from "./panes";
 
 export const FLOW_STAGES = ["Event", "Lead", "Decision", "Chat", "Deliver"] as const;
 type StageName = (typeof FLOW_STAGES)[number];
@@ -155,12 +155,20 @@ export type FlowMachineModel = {
 
 export type LeadChairLiveStatus = "working" | "blocked" | "idle" | "unknown";
 
-export function chairOfSession(
-  snapshot: Snapshot | null,
-  sessionId: string | null | undefined,
-): Agent | undefined {
-  const { info, agents } = agentsOf(snapshot, sessionId);
-  return agents.find((a) => isChair(a, info));
+export type PendingLeadPhase = "queued" | "idle" | "waiting" | "active";
+
+export function pendingLeadPhase(
+  row: Pick<PendingMachineRow, "kind" | "stalled" | "track">,
+): PendingLeadPhase {
+  if (row.kind === "pending") return "queued";
+  if (row.stalled) return "idle";
+  if (row.track[1] === "waiting") return "waiting";
+  return "active";
+}
+
+export function matchedKeysOfEvent(ev: FlowEvent): string[] {
+  if (ev.matched_intake_keys?.length) return ev.matched_intake_keys;
+  return ev.matched_intake_key ? [ev.matched_intake_key] : [];
 }
 
 export function leadChairLiveStatus(
@@ -168,7 +176,6 @@ export function leadChairLiveStatus(
   swarmSnapshot: Snapshot | null,
 ): LeadChairLiveStatus {
   if (!swarmSnapshot) return "unknown";
-  if (!leadSessionId) return "idle";
 
   const chair = chairOfSession(swarmSnapshot, leadSessionId);
   if (!chair) return "idle";

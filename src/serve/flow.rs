@@ -97,6 +97,7 @@ fn snapshot_json(
         "items_total": db.items_total,
         "pending_total": db.pending_total,
         "sent_total": db.sent_total,
+        "sent_stale_total": db.sent_stale_total,
         "sent_capped": db.sent_capped,
         "events_total": db.events_total,
         "events_capped": db.events_capped,
@@ -110,13 +111,17 @@ fn snapshot_json(
     })
 }
 
-fn read_snapshot(app: &App) -> Result<Value, String> {
+fn read_snapshot_inner(app: &App, tolerant_config: bool) -> Result<Value, String> {
     let dir = bridge_dir(app);
     let now = swarm::now();
-    let cfg = setup::load_config(&dir)?;
+    let cfg = if tolerant_config {
+        setup::load_config(&dir).ok().flatten()
+    } else {
+        setup::load_config(&dir)?
+    };
     let paused = pause_path(&dir, cfg.as_ref()).exists();
 
-    let mut db = read_sqlite(&dir.join("state.sqlite"))?;
+    let mut db = read_sqlite(&dir.join("state.sqlite"), now as i64)?;
     attach_holding_workers(app, &mut db.items);
     let listen_port = cfg.as_ref().map_or(setup::DEFAULT_PORT, |c| c.listen_port);
     let listen_host = cfg
@@ -139,14 +144,26 @@ fn read_snapshot(app: &App) -> Result<Value, String> {
     ))
 }
 
-fn fallback_pause_snapshot(dir: &Path, paused: bool) -> Value {
-    let db = read_sqlite(&dir.join("state.sqlite")).unwrap_or_default();
-    let listen_url = format!("http://{}:{}", setup::DEFAULT_HOST, setup::DEFAULT_PORT);
-    snapshot_json(swarm::now(), false, paused, &listen_url, false, None, db)
+fn read_snapshot(app: &App) -> Result<Value, String> {
+    read_snapshot_inner(app, false)
 }
 
-fn snapshot_after_write(app: &App, dir: &Path, paused: bool) -> Json<Value> {
+fn fallback_pause_snapshot(dir: &Path, paused: bool) -> Value {
+    let now = swarm::now();
+    let db = read_sqlite(&dir.join("state.sqlite"), now as i64).unwrap_or_default();
+    let listen_url = format!("http://{}:{}", setup::DEFAULT_HOST, setup::DEFAULT_PORT);
+    snapshot_json(now, false, paused, &listen_url, false, None, db)
+}
+
+fn snapshot_after_pause(app: &App, dir: &Path, paused: bool) -> Json<Value> {
     Json(read_snapshot(app).unwrap_or_else(|_| fallback_pause_snapshot(dir, paused)))
+}
+
+fn read_pump_token(dir: &Path) -> Option<String> {
+    std::fs::read_to_string(dir.join("pump-token"))
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
 }
 
 pub(super) async fn read(State(app): State<App>) -> Result<Json<Value>, ApiError> {
@@ -220,11 +237,14 @@ pub(super) async fn resend_event(
             && !paused
             && setup::probe_enabled()
             && let Some(cfg) = cfg.as_ref()
+            && let Some(pump_token) = read_pump_token(&dir)
         {
-            let _ = setup::nudge_bridge_pump(&cfg.listen_host, cfg.listen_port, &app.token);
+            setup::nudge_bridge_pump(&cfg.listen_host, cfg.listen_port, &pump_token);
         }
 
-        Ok(snapshot_after_write(&app, &dir, paused))
+        read_snapshot_inner(&app, true)
+            .map(Json)
+            .map_err(|msg| error(StatusCode::INTERNAL_SERVER_ERROR, &msg))
     })
     .await
     .map_err(|_| {
@@ -246,9 +266,9 @@ pub(super) async fn dismiss_event(
         dismiss_lead_event(&dir.join("state.sqlite"), &event_key)
             .map_err(map_queue_action_error)?;
 
-        let cfg = setup::load_config(&dir).ok().flatten();
-        let paused = pause_path(&dir, cfg.as_ref()).exists();
-        Ok(snapshot_after_write(&app, &dir, paused))
+        read_snapshot_inner(&app, true)
+            .map(Json)
+            .map_err(|msg| error(StatusCode::INTERNAL_SERVER_ERROR, &msg))
     })
     .await
     .map_err(|_| {
@@ -276,7 +296,7 @@ pub(super) async fn pause(
         std::fs::write(&target, format!("paused_at={}\n", swarm::now()))
             .map_err(|err| error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()))?;
 
-        Ok(snapshot_after_write(&app, &dir, true))
+        Ok(snapshot_after_pause(&app, &dir, true))
     })
     .await
     .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "Could not pause Flow"))?
@@ -299,7 +319,7 @@ pub(super) async fn resume(
             return Err(error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()));
         }
 
-        Ok(snapshot_after_write(&app, &dir, false))
+        Ok(snapshot_after_pause(&app, &dir, false))
     })
     .await
     .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "Could not resume Flow"))?

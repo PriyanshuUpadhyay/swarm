@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 import os
 import pathlib
 import re
@@ -62,16 +64,28 @@ class Store:
             pass
         self._init_schema()
 
-    def _rebuild_threads_table(self, threads_body: str, schema_col_names: list[str]) -> None:
-        """Rebuild a legacy threads table with blocking NOT NULL columns to match schema.sql."""
+    @contextmanager
+    def _immediate_tx(self) -> Iterator[None]:
         prev_iso = self._conn.isolation_level
         self._conn.isolation_level = None
 
         try:
-            self._conn.execute("PRAGMA foreign_keys = OFF")
             self._conn.execute("BEGIN IMMEDIATE")
+            yield
+            self._conn.execute("COMMIT")
+        except Exception:
+            if self._conn.in_transaction:
+                self._conn.execute("ROLLBACK")
+            raise
+        finally:
+            self._conn.isolation_level = prev_iso
 
-            try:
+    def _rebuild_threads_table(self, threads_body: str, schema_col_names: list[str]) -> None:
+        """Rebuild a legacy threads table with blocking NOT NULL columns to match schema.sql."""
+        self._conn.execute("PRAGMA foreign_keys = OFF")
+
+        try:
+            with self._immediate_tx():
                 info = self._conn.execute("PRAGMA table_info(threads)").fetchall()
 
                 if _has_blocking_columns(info, set(schema_col_names)):
@@ -85,15 +99,8 @@ class Store:
                     )
                     self._conn.execute("DROP TABLE threads")
                     self._conn.execute("ALTER TABLE threads_new RENAME TO threads")
-
-                self._conn.execute("COMMIT")
-            except Exception:
-                if self._conn.in_transaction:
-                    self._conn.execute("ROLLBACK")
-                raise
         finally:
             self._conn.execute("PRAGMA foreign_keys = ON")
-            self._conn.isolation_level = prev_iso
 
     def _init_schema(self) -> None:
         schema_sql = SCHEMA_PATH.read_text(encoding="utf-8")
@@ -216,15 +223,13 @@ class Store:
         marks = ",".join("?" for _ in ids)
 
         with self._lock:
-            prev_iso = self._conn.isolation_level
-            self._conn.isolation_level = None
-            try:
-                self._conn.execute("BEGIN IMMEDIATE")
+            with self._immediate_tx():
                 rows = self._conn.execute(
                     f"SELECT * FROM lead_queue WHERE status = 'pending' AND id IN ({marks}) ORDER BY id ASC",
                     ids,
                 ).fetchall()
                 claimed = [dict(r) for r in rows]
+
                 if claimed:
                     claimed_ids = [int(r["id"]) for r in claimed]
                     claimed_marks = ",".join("?" for _ in claimed_ids)
@@ -233,14 +238,8 @@ class Store:
                         f"WHERE status = 'pending' AND id IN ({claimed_marks})",
                         [ts, *claimed_ids],
                     )
-                self._conn.execute("COMMIT")
-                return claimed
-            except Exception:
-                if self._conn.in_transaction:
-                    self._conn.execute("ROLLBACK")
-                raise
-            finally:
-                self._conn.isolation_level = prev_iso
+
+            return claimed
 
     def mark_lead_events_status(
         self,

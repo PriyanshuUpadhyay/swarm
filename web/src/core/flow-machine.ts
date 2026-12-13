@@ -21,6 +21,7 @@ import {
   itemKeyOfEvent,
   LEAD_BRANCHES,
   leadChairLiveStatus,
+  matchedKeysOfEvent,
   stageNode,
   trackFromStages,
   triggerKeyOf,
@@ -241,13 +242,13 @@ function appendEvent(map: Map<string, FlowEvent[]>, key: string, ev: FlowEvent):
 function pairTriggerIntakes(
   intakes: readonly FlowEvent[],
   decisions: readonly FlowEvent[],
-  matched: Map<string, FlowEvent>,
+  matched: Map<string, FlowEvent[]>,
 ): void {
   let cursor = 0;
 
   for (const dec of decisions) {
     if (cursor < intakes.length && intakes[cursor].received_unix_secs <= dec.received_unix_secs) {
-      matched.set(dec.event_key, intakes[cursor]);
+      matched.set(dec.event_key, [intakes[cursor]]);
       cursor += 1;
     }
   }
@@ -256,25 +257,26 @@ function pairTriggerIntakes(
 function applyServerMatches(
   chronological: readonly FlowEvent[],
   intakeByEventKey: ReadonlyMap<string, FlowEvent>,
-  matched: Map<string, FlowEvent>,
+  matched: Map<string, FlowEvent[]>,
 ): { claimed: Set<string>; matchedDecisions: Set<string> } {
   const claimed = new Set<string>();
   const matchedDecisions = new Set<string>();
 
   for (const ev of chronological) {
     if (!isLeadDecisionDisposition(ev.disposition)) continue;
-    const keys = ev.matched_intake_keys?.length
-      ? ev.matched_intake_keys
-      : ev.matched_intake_key
-        ? [ev.matched_intake_key]
-        : [];
+    const keys = matchedKeysOfEvent(ev);
     if (keys.length === 0) continue;
 
     matchedDecisions.add(ev.event_key);
-    for (const k of keys) claimed.add(k);
-    const latestKey = ev.matched_intake_key ?? keys.at(-1);
-    const intake = latestKey ? intakeByEventKey.get(latestKey) : undefined;
-    if (intake) matched.set(ev.event_key, intake);
+    const loaded: FlowEvent[] = [];
+
+    for (const k of keys) {
+      claimed.add(k);
+      const intake = intakeByEventKey.get(k);
+      if (intake) loaded.push(intake);
+    }
+
+    if (loaded.length > 0) matched.set(ev.event_key, loaded);
   }
 
   return { claimed, matchedDecisions };
@@ -283,9 +285,9 @@ function applyServerMatches(
 function matchIntakeToDecisions(
   chronological: readonly FlowEvent[],
   unresolvedEventKeys: ReadonlySet<string>,
-): Map<string, FlowEvent> {
+): Map<string, FlowEvent[]> {
   const intakeByEventKey = new Map<string, FlowEvent>();
-  const matched = new Map<string, FlowEvent>();
+  const matched = new Map<string, FlowEvent[]>();
 
   for (const ev of chronological) {
     if (isIntakeDisposition(ev.disposition) && !unresolvedEventKeys.has(ev.event_key)) {
@@ -321,7 +323,7 @@ function matchIntakeToDecisions(
 function groupLinkedEvents(
   events: readonly FlowEvent[],
   unresolvedEventKeys: ReadonlySet<string>,
-): { byKey: Map<string, FlowEvent[]>; matchedIntake: Map<string, FlowEvent> } {
+): { byKey: Map<string, FlowEvent[]>; matchedIntake: Map<string, FlowEvent[]> } {
   const byKey = new Map<string, FlowEvent[]>();
   const chronological = [...events]
     .reverse()
@@ -334,20 +336,22 @@ function groupLinkedEvents(
 
   const matchedIntake = matchIntakeToDecisions(chronological, unresolvedEventKeys);
 
-  // Pull only the matched resolved intake record from triggerKey into the tracked thread when a cross-item follow-up links B -> A.
+  // Pull every loaded matched intake record from triggerKey into the tracked thread when a cross-item follow-up links B -> A.
   for (const ev of chronological) {
     if (ev.disposition !== "lead_followup") continue;
     const trackedKey = itemKeyOfEvent(ev);
     const triggerKey = ev.trigger_key;
     if (!trackedKey || !triggerKey || trackedKey === triggerKey) continue;
 
-    const intake = matchedIntake.get(ev.event_key);
-    if (!intake) continue;
+    const intakes = matchedIntake.get(ev.event_key);
+    if (!intakes?.length) continue;
 
     const target = byKey.get(trackedKey) ?? [];
-    if (target.some((e) => e.event_key === intake.event_key)) continue;
+    const seen = new Set(target.map((e) => e.event_key));
+    const additions = intakes.filter((intake) => !seen.has(intake.event_key));
+    if (additions.length === 0) continue;
 
-    const merged = [...target, intake];
+    const merged = [...target, ...additions];
     merged.sort((a, b) => a.received_unix_secs - b.received_unix_secs);
     byKey.set(trackedKey, merged);
   }
@@ -376,9 +380,11 @@ export function buildFlowMachine(
   ];
   const totalSent = sentCount(snapshot);
   const loadedStalled = sentRows.filter((row) => row.stalled).length;
-  // sent_events is newest-first; when the oldest loaded row is stalled, off-page older rows are stalled too.
+  // sent_events is newest-first; combine server-counted stale rows with page-tail extrapolation when Lead is idle.
   const offPageStalled = sentRows.at(-1)?.stalled ? Math.max(0, totalSent - sentRows.length) : 0;
-  const stalledCount = loadedStalled + offPageStalled;
+  const stalledCount = leadStatus === "idle"
+    ? Math.max(loadedStalled + offPageStalled, snapshot.sent_stale_total)
+    : 0;
 
   const preLeadExits: PreLeadExitRow[] = [];
   const decisionRows: DecisionMachineRow[] = [];

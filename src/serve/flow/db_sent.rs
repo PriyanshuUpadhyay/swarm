@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 
 const SENT_SCAN_LIMIT: usize = 500;
 const BOUNDARY_BACKFILL_LIMIT: i64 = 50;
+const LEAD_IDLE_GRACE_SECS: i64 = 30;
 
 pub(super) struct MatchedHandoff {
     pub(super) latest_key: String,
@@ -41,9 +42,32 @@ impl SentCandidate {
 pub(super) struct SentReadResult {
     pub(super) sent_events: Vec<Value>,
     pub(super) sent_total: i64,
+    pub(super) sent_stale_total: i64,
     pub(super) sent_capped: bool,
+    pub(super) scanned_keys: HashSet<String>,
     pub(super) unresolved_keys: HashSet<String>,
     pub(super) matched_handoffs: MatchedHandoffs,
+}
+
+fn upsert_matched_handoff(
+    matched_handoffs: &mut MatchedHandoffs,
+    dec_key: &str,
+    latest_key: String,
+    title: String,
+    keys: Vec<String>,
+) {
+    matched_handoffs
+        .entry(dec_key.to_owned())
+        .and_modify(|m| {
+            m.latest_key = latest_key.clone();
+            m.title = title.clone();
+            m.intake_keys.extend(keys.iter().cloned());
+        })
+        .or_insert_with(|| MatchedHandoff {
+            latest_key,
+            title,
+            intake_keys: keys,
+        });
 }
 
 fn consume_boundary_handoffs(
@@ -131,30 +155,61 @@ fn consume_boundary_handoffs(
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
 
-        let mut idx = 0usize;
-        for (event_key, title, created_ts, delivered_ts) in dropped {
-            let handoff_ts = delivered_ts.unwrap_or(created_ts);
-            while idx < list.len() && list[idx].0 < handoff_ts {
-                idx += 1;
+        let mut d_idx = 0usize;
+        let mut j = 0usize;
+
+        while j < list.len() && d_idx < dropped.len() {
+            let d_ts = list[j].0;
+            let mut same_ts_end = j + 1;
+            while same_ts_end < list.len() && list[same_ts_end].0 == d_ts {
+                same_ts_end += 1;
             }
-            if idx < list.len() {
-                dropped_matched.insert((key.to_owned(), idx));
-                if let Some(dec_key) = &list[idx].2 {
-                    matched_handoffs
-                        .entry(dec_key.clone())
-                        .and_modify(|m| {
-                            m.latest_key = event_key.clone();
-                            m.title = title.clone();
-                            m.intake_keys.push(event_key.clone());
-                        })
-                        .or_insert_with(|| MatchedHandoff {
-                            latest_key: event_key.clone(),
-                            title,
-                            intake_keys: vec![event_key],
-                        });
+
+            let mut avail_end = d_idx;
+            while avail_end < dropped.len() {
+                let handoff_ts = dropped[avail_end].3.unwrap_or(dropped[avail_end].2);
+                if handoff_ts > d_ts {
+                    break;
                 }
-                idx += 1;
+                avail_end += 1;
             }
+
+            if avail_end > d_idx {
+                let mut cur = d_idx;
+                let count = same_ts_end - j;
+
+                for offset in 0..count {
+                    let remaining_avail = avail_end - cur;
+                    if remaining_avail == 0 {
+                        break;
+                    }
+                    let take = if count - offset == 1 {
+                        remaining_avail
+                    } else {
+                        1
+                    };
+
+                    let dec_idx = j + offset;
+                    dropped_matched.insert((key.to_owned(), dec_idx));
+                    if let Some(dec_key) = &list[dec_idx].2 {
+                        let slice = &dropped[cur..cur + take];
+                        let latest = &slice[slice.len() - 1];
+                        let keys = slice.iter().map(|r| r.0.clone()).collect();
+                        upsert_matched_handoff(
+                            matched_handoffs,
+                            dec_key,
+                            latest.0.clone(),
+                            latest.1.clone(),
+                            keys,
+                        );
+                    }
+                    cur += take;
+                }
+
+                d_idx = cur;
+            }
+
+            j = same_ts_end;
         }
     }
 
@@ -173,19 +228,14 @@ fn record_matched_handoffs(
         return;
     };
 
-    let new_keys = slice.iter().map(|c| c.event_key.clone());
-    matched_handoffs
-        .entry(dec_key.clone())
-        .and_modify(|m| {
-            m.latest_key = latest.event_key.clone();
-            m.title = latest.title.clone();
-            m.intake_keys.extend(new_keys.clone());
-        })
-        .or_insert_with(|| MatchedHandoff {
-            latest_key: latest.event_key.clone(),
-            title: latest.title.clone(),
-            intake_keys: new_keys.collect(),
-        });
+    let keys = slice.iter().map(|c| c.event_key.clone()).collect();
+    upsert_matched_handoff(
+        matched_handoffs,
+        dec_key,
+        latest.event_key.clone(),
+        latest.title.clone(),
+        keys,
+    );
 }
 
 /// Resolve one item's delivered handoffs chronologically.
@@ -229,17 +279,18 @@ fn resolve_item_candidates(
             } else {
                 let mut cur = c_idx;
                 let count = unclaimed.len();
+
                 for (offset, &dec_idx) in unclaimed.iter().enumerate() {
-                    let remaining_decs = count - offset;
                     let remaining_avail = avail_end - cur;
                     if remaining_avail == 0 {
                         break;
                     }
-                    let take = if remaining_decs == 1 {
+                    let take = if count - offset == 1 {
                         remaining_avail
                     } else {
                         1
                     };
+
                     record_matched_handoffs(
                         &decisions[dec_idx],
                         &candidates[cur..cur + take],
@@ -247,6 +298,7 @@ fn resolve_item_candidates(
                     );
                     cur += take;
                 }
+
                 c_idx = cur;
             }
         }
@@ -257,7 +309,10 @@ fn resolve_item_candidates(
     c_idx
 }
 
-pub(super) fn read_sent_events(conn: &Connection) -> rusqlite::Result<SentReadResult> {
+pub(super) fn read_sent_events(
+    conn: &Connection,
+    now_unix_secs: i64,
+) -> rusqlite::Result<SentReadResult> {
     // Fetch SENT_SCAN_LIMIT + 1 delivered rows via idx_lead_queue_status_id(status, id) so >500 sets sent_capped.
     let mut stmt = conn.prepare(
         "SELECT id, event_key, item_key, source, title, status, created_unix_secs, delivered_unix_secs \
@@ -298,6 +353,8 @@ pub(super) fn read_sent_events(conn: &Connection) -> rusqlite::Result<SentReadRe
         sent_capped = sent_capped || candidates.len() < before;
     }
 
+    let scanned_keys: HashSet<String> = candidates.iter().map(|c| c.event_key.clone()).collect();
+
     let mut matched_handoffs: MatchedHandoffs = HashMap::new();
     let dropped_matched = if let Some(max_dropped_id) = dropped_id {
         consume_boundary_handoffs(
@@ -311,24 +368,25 @@ pub(super) fn read_sent_events(conn: &Connection) -> rusqlite::Result<SentReadRe
         HashSet::new()
     };
 
-    let mut by_item: HashMap<String, Vec<SentCandidate>> = HashMap::new();
+    let mut by_item: HashMap<&str, (&[ResolutionEntry], Vec<SentCandidate>)> = HashMap::new();
     let mut unresolved = Vec::new();
+
     for c in candidates {
-        if resolved.contains_key(&c.item_key) {
-            by_item.entry(c.item_key.clone()).or_default().push(c);
+        if let Some((key, decisions)) = resolved.get_key_value(&c.item_key) {
+            by_item
+                .entry(key.as_str())
+                .or_insert_with(|| (decisions.as_slice(), Vec::new()))
+                .1
+                .push(c);
         } else {
             unresolved.push(c);
         }
     }
 
-    for (key, mut item_candidates) in by_item {
+    for (key, (decisions, mut item_candidates)) in by_item {
         item_candidates.sort_by_key(|c| (c.handoff_ts(), c.created_unix_secs, c.id));
-        let Some(decisions) = resolved.get(&key) else {
-            unresolved.extend(item_candidates);
-            continue;
-        };
         let resolved_count = resolve_item_candidates(
-            &key,
+            key,
             &item_candidates,
             decisions,
             &dropped_matched,
@@ -344,6 +402,10 @@ pub(super) fn read_sent_events(conn: &Connection) -> rusqlite::Result<SentReadRe
     });
 
     let sent_total = unresolved.len() as i64;
+    let sent_stale_total = unresolved
+        .iter()
+        .filter(|c| now_unix_secs.saturating_sub(c.handoff_ts()) >= LEAD_IDLE_GRACE_SECS)
+        .count() as i64;
     let unresolved_keys: HashSet<String> = unresolved.iter().map(|c| c.event_key.clone()).collect();
 
     let sent_events = unresolved
@@ -365,7 +427,9 @@ pub(super) fn read_sent_events(conn: &Connection) -> rusqlite::Result<SentReadRe
     Ok(SentReadResult {
         sent_events,
         sent_total,
+        sent_stale_total,
         sent_capped,
+        scanned_keys,
         unresolved_keys,
         matched_handoffs,
     })

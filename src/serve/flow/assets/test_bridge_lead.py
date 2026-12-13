@@ -7,21 +7,16 @@ import json
 import pathlib
 import sqlite3
 import unittest
+from unittest import mock
 
 import bridge
+import flow_clients
 import flow_ctl
 import flow_lead
 from test_bridge import BridgeSwarmTests
 
 
 class BridgeLeadHardeningTests(BridgeSwarmTests):
-    def setUp(self) -> None:
-        super().setUp()
-        self.swarm.flow = {"sent_events": [], "sent_total": 0, "sent_capped": False}  # type: ignore[attr-defined]
-        self.swarm.token = "test-ui-token"  # type: ignore[attr-defined]
-        self.swarm.get_flow = lambda: self.swarm.flow  # type: ignore[attr-defined]
-        self.swarm.read_token = lambda: self.swarm.token  # type: ignore[attr-defined]
-
     def test_lead_start_failure_requeues_pause_holds_queue_and_no_dm_marks_done(self) -> None:
         # 1. Start frame with sendError rejects bad-lead, requeues trigger, and retries cleanly.
         res = self.b.process_trigger(
@@ -218,7 +213,17 @@ class BridgeLeadHardeningTests(BridgeSwarmTests):
             reopened.close()
 
     def test_pending_events_helper_atomic_claim_and_pump_auth(self) -> None:
-        # 1. pending-events delegates resolution to /api/flow (sent_events) and excludes pending/dismissed keys.
+        # 1. SwarmClient.get_flow hits /api/flow and pending-events classifies missing keys accurately.
+        tok_file = self.root / "ui-token"
+        tok_file.write_text("tok-1\n", encoding="utf-8")
+        client = flow_clients.SwarmClient("http://127.0.0.1:9999", str(tok_file))
+
+        fake_resp = mock.MagicMock()
+        fake_resp.__enter__.return_value.read.return_value = b'{"sent_events": [], "sent_total": 0}'
+        with mock.patch("urllib.request.urlopen", return_value=fake_resp) as m_open:
+            self.assertEqual(client.get_flow(), {"sent_events": [], "sent_total": 0})
+            self.assertTrue(m_open.call_args.args[0].full_url.endswith("/api/flow"))
+
         self.store.enqueue_lead_event(
             event_key="github_pr:2518:h1", source="github_pr", item_key="github_pr:2518",
             title="PR #2518 h1", payload="body-2518", now_unix_secs=150,
@@ -228,6 +233,7 @@ class BridgeLeadHardeningTests(BridgeSwarmTests):
             title="PR #2520 h1", payload="body-2520", now_unix_secs=300,
         )
         self.store.mark_lead_events_status([1], "delivered", now_unix_secs=200)
+
         self.swarm.flow = {
             "sent_events": [{
                 "event_key": "github_pr:2518:h1",
@@ -251,9 +257,20 @@ class BridgeLeadHardeningTests(BridgeSwarmTests):
         self.assertEqual(len(single["events"]), 1)
         self.assertEqual(single["events"][0]["payload"], "body-2518")
 
-        # Pending/dismissed/resolved keys outside sent_events are not returned by --event-key.
         excluded = flow_ctl.pending_events(self.store, self.swarm, event_key="github_pr:2520:h1")
         self.assertEqual(excluded["events"], [])
+        self.assertEqual(excluded["reason"], "queued_pending")
+
+        self.store.enqueue_lead_event(
+            event_key="github_pr:2521:h1", source="github_pr", item_key="github_pr:2521",
+            title="PR #2521 h1", payload="body-2521", now_unix_secs=140,
+        )
+        self.store.mark_lead_events_status([3], "delivered", now_unix_secs=140)
+        self.swarm.flow["sent_total"] = 2
+
+        paged_out = flow_ctl.pending_events(self.store, self.swarm, event_key="github_pr:2521:h1")
+        self.assertEqual(paged_out["reason"], "outside_sent_page")
+        self.assertTrue(paged_out["truncated"])
 
         # 2. Starting -> delivered preserves initial send timestamp.
         self.store.mark_lead_events_status([2], "starting", now_unix_secs=305)
@@ -261,25 +278,40 @@ class BridgeLeadHardeningTests(BridgeSwarmTests):
         row2 = self.store.get_lead_event("github_pr:2520:h1")
         self.assertEqual(row2["delivered_unix_secs"], 305)
 
-        # 3. Atomic claim skips dismissed rows and resets claimed rows to pending on retryable send error.
-        self.store.set_meta("lead_session_id", "lead-1")
-        self.swarm.snapshot = {
-            "sessions": [{"id": "lead-1", "workspace": "/tmp/work/demo/wt/main"}],
-            "agents": {"lead-1": [{"id": "orchestrator", "alive": True, "state": "done"}]},
-        }
+        # 3. Atomic claim skips dismissed rows, marks rows 'starting' before send, and reverts on retryable error.
+        self.store.enqueue_lead_event(
+            event_key="github_pr:2522:h1", source="github_pr", item_key="github_pr:2522",
+            title="PR #2522 h1", payload="body-2522", now_unix_secs=350,
+        )
+        self.store.mark_lead_events_status([4], "dismissed", now_unix_secs=351)
         self.store._conn.execute(
             "UPDATE lead_queue SET status = 'pending', delivered_unix_secs = NULL, created_unix_secs = 400 "
             "WHERE event_key = 'github_pr:2518:h1'"
         )
         self.store._conn.commit()
 
-        orig_send = self.swarm.send_message
+        claimed = self.store.claim_pending_lead_events([1, 4], now_unix_secs=400)
+        self.assertEqual([r["event_key"] for r in claimed], ["github_pr:2518:h1"])
+        self.assertEqual(self.store.get_lead_event("github_pr:2522:h1")["status"], "dismissed")
+        self.store.mark_lead_events_status([1], "pending", None, expected_status="starting")
 
-        def fail_once(sid: str, text: str, agent: str = "orchestrator") -> None:
+        self.store.set_meta("lead_session_id", "lead-1")
+        self.swarm.snapshot = {
+            "sessions": [{"id": "lead-1", "workspace": "/tmp/work/demo/wt/main"}],
+            "agents": {"lead-1": [{"id": "orchestrator", "alive": True, "state": "done"}]},
+        }
+
+        orig_send = self.swarm.send_message
+        seen_statuses: list[str] = []
+
+        def fail_and_observe(sid: str, text: str, agent: str = "orchestrator") -> None:
+            seen_statuses.append(str(self.store.get_lead_event("github_pr:2518:h1")["status"]))
             raise RuntimeError("transient swarm error")
 
-        self.swarm.send_message = fail_once  # type: ignore[method-assign]
+        self.swarm.send_message = fail_and_observe  # type: ignore[method-assign]
         self.assertEqual(self.b.pump_lead_queue_once(now_unix_secs=401), 0)
+        self.assertEqual(seen_statuses, ["starting"])
+
         after_fail = self.store.get_lead_event("github_pr:2518:h1")
         self.assertEqual(after_fail["status"], "pending")
         self.assertIsNone(after_fail["delivered_unix_secs"])
@@ -291,10 +323,12 @@ class BridgeLeadHardeningTests(BridgeSwarmTests):
         self.assertIn("body-2518", self.swarm.sent_messages[0]["text"])
         self.assertEqual(self.store.get_lead_event("github_pr:2518:h1")["status"], "delivered")
 
-        # 4. /pump bearer auth verifies against Swarm UI token.
+        # 4. /pump bearer auth verifies against dedicated pump-token and rejects non-ASCII headers cleanly.
+        pump_token = self.b._pump_token_path.read_text(encoding="utf-8").strip()
         self.assertFalse(self.b.verify_pump_auth(""))
         self.assertFalse(self.b.verify_pump_auth("Bearer wrong-token"))
-        self.assertTrue(self.b.verify_pump_auth("Bearer test-ui-token"))
+        self.assertFalse(self.b.verify_pump_auth("Bearer \u00e9"))
+        self.assertTrue(self.b.verify_pump_auth(f"Bearer {pump_token}"))
 
 
 if __name__ == "__main__":
