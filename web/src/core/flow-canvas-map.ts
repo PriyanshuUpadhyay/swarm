@@ -121,6 +121,8 @@ function appendMapPending(model: FlowMachineModel, ctx: MapBuildCtx): number {
 
   for (const p of model.pendingRows) {
     const isQueued = p.kind === "pending";
+    const isWaitingSent = !isQueued && (p.stalled || p.track[1] === "waiting");
+    const isWaiting = isQueued || isWaitingSent;
 
     pushMapEvent(ctx, {
       rowId: p.id,
@@ -132,14 +134,14 @@ function appendMapPending(model: FlowMachineModel, ctx: MapBuildCtx): number {
       subtitle: p.badge,
       detail: p.title,
       stageState: p.track[1],
-      tone: isQueued || p.stalled ? "waiting" : "focus",
+      tone: isWaiting ? "waiting" : "focus",
       selected: p.id === ctx.selected,
       wireX2: isQueued ? ctx.hub.x - MAP_GATE_STOP_GAP : ctx.hub.x,
       wireY2: ctx.hub.y + MAP_HUB_SENT_Y,
       wireKind: isQueued ? "gate" : "h",
-      wireTone: isQueued || p.stalled ? "waiting" : "done",
-      dashed: isQueued || p.stalled,
-      label: isQueued ? "queued" : p.stalled ? "idle" : "sent",
+      wireTone: isWaiting ? "waiting" : "done",
+      dashed: isWaiting,
+      label: isQueued ? "queued" : p.stalled ? "idle" : isWaitingSent ? "waiting" : "sent",
     });
 
     leftY += MAP_EVENT_STEP_Y;
@@ -212,6 +214,13 @@ export function buildMapCanvasGraph(
   leadSessionId: string | null,
   overrides: LayoutOverrides = {},
 ): CanvasGraph {
+  const leadBlocked = model.leadStatus === "blocked" && model.sentCount > 0;
+  const hubState: StageState = leadBlocked
+    ? "waiting"
+    : model.counts.active > 0 || (model.sentCount - model.stalledCount) > 0
+      ? "working"
+      : "done";
+
   const hub = applyPos({
     id: "map:hub",
     kind: "hub",
@@ -220,8 +229,8 @@ export function buildMapCanvasGraph(
     w: MAP_HUB_W,
     h: MAP_HUB_H,
     title: stageHeading(2, "Flow Lead Hub"),
-    stageState: model.counts.active > 0 || (model.sentCount - model.stalledCount) > 0 ? "working" : "done",
-    tone: "focus",
+    stageState: hubState,
+    tone: leadBlocked ? "waiting" : "focus",
     sessionId: leadSessionId,
     hubCounts: {
       pending: model.pendingCount,

@@ -45,6 +45,7 @@ export type FlowEvent = {
   item_key: string | null;
   trigger_key: string | null;
   matched_intake_key?: string | null;
+  matched_intake_keys?: string[];
   unresolved?: boolean;
   source: string;
   received_unix_secs: number;
@@ -373,46 +374,65 @@ export function queueBoxProps(snapshot: FlowSnapshot): StatusBoxSummary {
   };
 }
 
-export function queueSummaryBox(snapshot: FlowSnapshot, stalledCount = 0): StatusBoxSummary {
+function sentSummaryBox(sent: number, stalledCount: number, paused: boolean, leadBlocked: boolean): StatusBoxSummary {
+  if (leadBlocked) {
+    return {
+      status: "blocked",
+      tone: "waiting",
+      value: `${sent} waiting on Lead`,
+      detail: "Lead needs input in chat",
+    };
+  }
+
+  if (stalledCount >= sent) {
+    return {
+      status: "blocked",
+      tone: "waiting",
+      value: `${sent} unanswered`,
+      detail: paused ? "Flow paused · resend or dismiss" : "Lead idle · resend or dismiss",
+    };
+  }
+
+  if (stalledCount > 0) {
+    return {
+      status: "blocked",
+      tone: "waiting",
+      value: `${sent} sent to Lead`,
+      detail: `${stalledCount} unanswered · Lead idle`,
+    };
+  }
+
+  return {
+    status: "working",
+    tone: "neutral",
+    value: `${sent} sent to Lead`,
+    detail: "Awaiting Lead decision",
+  };
+}
+
+export function queueSummaryBox(snapshot: FlowSnapshot, stalledCount = 0, leadBlocked = false): StatusBoxSummary {
   const pend = pendingCount(snapshot);
   const sent = sentCount(snapshot);
 
   if (pend > 0 && sent > 0) {
+    const detail = snapshot.paused
+      ? "Queue held while Flow is paused"
+      : leadBlocked
+        ? `${pend} queued · Lead needs input`
+        : stalledCount > 0
+          ? `${pend} queued · ${stalledCount} unanswered`
+          : `${pend} queued · ${sent} awaiting Lead`;
+
     return {
       status: "blocked",
       tone: "waiting",
       value: queueChipText(pend, sent),
-      detail: snapshot.paused
-        ? "Queue held while Flow is paused"
-        : stalledCount > 0
-          ? `${pend} queued · ${stalledCount} unanswered`
-          : `${pend} queued · ${sent} awaiting Lead`,
+      detail,
     };
   }
 
   if (pend === 0 && sent > 0) {
-    if (stalledCount >= sent) {
-      return {
-        status: "blocked",
-        tone: "waiting",
-        value: `${sent} unanswered`,
-        detail: snapshot.paused ? "Flow paused · resend or dismiss" : "Lead idle · resend or dismiss",
-      };
-    }
-    if (stalledCount > 0) {
-      return {
-        status: "blocked",
-        tone: "waiting",
-        value: `${sent} sent to Lead`,
-        detail: `${stalledCount} unanswered · Lead idle`,
-      };
-    }
-    return {
-      status: "working",
-      tone: "neutral",
-      value: `${sent} sent to Lead`,
-      detail: "Awaiting Lead decision",
-    };
+    return sentSummaryBox(sent, stalledCount, snapshot.paused, leadBlocked);
   }
 
   if (pend === 0 && snapshot.sent_capped) {

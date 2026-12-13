@@ -286,6 +286,34 @@ fn probe_bridge_health_reads_split_header_and_body_writes() {
     server.join().unwrap();
 }
 
+#[test]
+fn nudge_bridge_pump_sends_bearer_token() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut req = [0u8; 512];
+        let n = stream.read(&mut req).unwrap();
+        let text = String::from_utf8_lossy(&req[..n]).into_owned();
+        let reply = if text.contains("POST /pump HTTP/1.1")
+            && text.contains("Authorization: Bearer secret-tok")
+        {
+            "HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}"
+        } else {
+            "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        };
+        stream.write_all(reply.as_bytes()).unwrap();
+    });
+
+    assert!(super::setup::nudge_bridge_pump(
+        "127.0.0.1",
+        port,
+        "secret-tok"
+    ));
+    server.join().unwrap();
+}
+
 #[tokio::test]
 async fn flow_resend_and_dismiss_routes_update_lead_queue_and_validate_inputs() {
     let fixture = Fixture::new();
@@ -299,16 +327,26 @@ async fn flow_resend_and_dismiss_routes_update_lead_queue_and_validate_inputs() 
         "INSERT INTO events VALUES
             ('ev-sent', NULL, 'github_pr', 100, 'queued_for_lead'),
             ('ev-failed', NULL, 'github_pr', 110, 'queued_for_lead'),
-            ('ev-starting', NULL, 'linear', 120, 'queued_for_lead');
+            ('ev-starting', NULL, 'linear', 120, 'queued_for_lead'),
+            ('ev-resolved', NULL, 'github_pr', 130, 'queued_for_lead'),
+            ('lead_skip:github_pr:12@140', NULL, 'github_pr', 140, 'lead_skipped: done');
          INSERT INTO lead_queue (event_key, source, item_key, title, payload, status, created_unix_secs, delivered_unix_secs) VALUES
             ('ev-sent', 'github_pr', 'github_pr:10', 'PR #10', 'payload', 'delivered', 100, 105),
             ('ev-failed', 'github_pr', 'github_pr:11', 'PR #11', 'payload', 'failed', 110, 115),
-            ('ev-starting', 'linear', 'linear:ENG-1', 'ENG-1', 'payload', 'starting', 120, 121);",
+            ('ev-starting', 'linear', 'linear:ENG-1', 'ENG-1', 'payload', 'starting', 120, 121),
+            ('ev-resolved', 'github_pr', 'github_pr:12', 'PR #12', 'payload', 'delivered', 130, 131);",
     )
     .unwrap();
+    let old_sent_id: i64 = conn
+        .query_row(
+            "SELECT id FROM lead_queue WHERE event_key = 'ev-sent'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
     drop(conn);
 
-    // 1. Resend moves a delivered row back to pending with a fresh timestamp and clears delivered_unix_secs.
+    // 1. Resend moves a delivered row back to pending with a fresh timestamp and higher autoincrement id.
     let resent = post_route(
         &fixture.app,
         "/api/flow/events/resend",
@@ -326,6 +364,20 @@ async fn flow_resend_and_dismiss_routes_update_lead_queue_and_validate_inputs() 
         .expect("ev-sent should be pending");
     assert_eq!(resent_row["status"], "pending");
     assert!(resent_row["created_unix_secs"].as_i64().unwrap() > 105);
+
+    let conn = Connection::open(&db_path).unwrap();
+    let new_sent_id: i64 = conn
+        .query_row(
+            "SELECT id FROM lead_queue WHERE event_key = 'ev-sent'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    drop(conn);
+    assert!(
+        new_sent_id > old_sent_id,
+        "resend must renew autoincrement id ({new_sent_id} > {old_sent_id})"
+    );
 
     // Resending an already-pending row is idempotent.
     let resent_again = post_route(
@@ -375,7 +427,7 @@ async fn flow_resend_and_dismiss_routes_update_lead_queue_and_validate_inputs() 
     .0;
     assert_eq!(resent_failed["pending_total"], 2);
 
-    // 3. Guard errors: cannot dismiss 'starting' (409), unknown key (404), bad key (400).
+    // 3. Guard errors: cannot dismiss 'starting' or resend/dismiss already-resolved (409), unknown key (404), bad key (400).
     let conflict = post_route(
         &fixture.app,
         "/api/flow/events/dismiss",
@@ -384,6 +436,24 @@ async fn flow_resend_and_dismiss_routes_update_lead_queue_and_validate_inputs() 
     .await
     .unwrap_err();
     assert_eq!(conflict.status, StatusCode::CONFLICT);
+
+    let stale_resend = post_route(
+        &fixture.app,
+        "/api/flow/events/resend",
+        json!({ "event_key": "ev-resolved" }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(stale_resend.status, StatusCode::CONFLICT);
+
+    let stale_dismiss = post_route(
+        &fixture.app,
+        "/api/flow/events/dismiss",
+        json!({ "event_key": "ev-resolved" }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(stale_dismiss.status, StatusCode::CONFLICT);
 
     let missing = post_route(
         &fixture.app,
@@ -413,4 +483,61 @@ async fn flow_resend_and_dismiss_routes_update_lead_queue_and_validate_inputs() 
         .map(Result::unwrap)
         .collect();
     assert!(fk_violations.is_empty(), "FK violations: {fk_violations:?}");
+}
+
+#[tokio::test]
+async fn flow_later_lead_decision_supersedes_earlier_unanswered_deliveries_for_same_item() {
+    let fixture = Fixture::new();
+    let dir = super::bridge_dir(&fixture.app);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let conn = Connection::open(dir.join("state.sqlite")).unwrap();
+    conn.execute_batch(FLOW_SCHEMA).unwrap();
+
+    // Exact PR #2519 timeline: head1 delivered with no decision, head2 spawned, head3 followed up.
+    // Plus PR #2520 busy-Lead race (with two decisions at 210 & 211 and a dismissed predecessor):
+    // head2 created@201 delivered@215 AFTER decisions must stay unresolved.
+    conn.execute_batch(
+        "INSERT INTO lead_queue VALUES
+            (1, 'github_pr:2519:head1', 'github_pr', 'github_pr:2519', 'PR #2519 h1', '{}', 'delivered', 100, 100),
+            (2, 'github_pr:2519:head2', 'github_pr', 'github_pr:2519', 'PR #2519 h2', '{}', 'delivered', 200, 200),
+            (3, 'github_pr:2519:head3', 'github_pr', 'github_pr:2519', 'PR #2519 h3', '{}', 'delivered', 300, 300),
+            (4, 'github_pr:2520:head0', 'github_pr', 'github_pr:2520', 'PR #2520 h0', '{}', 'dismissed', 190, 190),
+            (5, 'github_pr:2520:head1', 'github_pr', 'github_pr:2520', 'PR #2520 h1', '{}', 'delivered', 200, 200),
+            (6, 'github_pr:2520:head2', 'github_pr', 'github_pr:2520', 'PR #2520 h2', '{}', 'delivered', 201, 215);
+         INSERT INTO threads (item_key, source, status, created_unix_secs, replied_unix_secs, swarm_start_id, swarm_session_id, chat_title) VALUES
+            ('github_pr:2519', 'github_pr', 'replied', 310, 350, 'start-2519', 'sess2519-full', 'PR #2519');
+         INSERT INTO events VALUES
+            ('github_pr:2519:head1', NULL, 'github_pr', 100, 'queued_for_lead'),
+            ('github_pr:2519:head2', NULL, 'github_pr', 200, 'queued_for_lead'),
+            ('lead_spawn:github_pr:2519:start-2519', 'github_pr:2519', 'github_pr', 210, 'lead_spawned'),
+            ('github_pr:2519:head3', NULL, 'github_pr', 300, 'queued_for_lead'),
+            ('lead_followup:github_pr:2519:sess2519@310', 'github_pr:2519', 'github_pr', 310, 'lead_followup'),
+            ('lead_skip:github_pr:2520@210', NULL, 'github_pr', 210, 'lead_skipped: dup'),
+            ('lead_skip:github_pr:2520@211', NULL, 'github_pr', 211, 'lead_skipped: dup2');",
+    )
+    .unwrap();
+    drop(conn);
+
+    let snap = super::read(State(fixture.app.clone())).await.unwrap().0;
+    let sent_keys: Vec<&str> = snap["sent_events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["event_key"].as_str())
+        .collect();
+
+    assert_eq!(sent_keys, vec!["github_pr:2520:head2"]);
+
+    let spawn_ev = snap["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["event_key"] == "lead_spawn:github_pr:2519:start-2519")
+        .expect("spawn event present");
+    assert_eq!(spawn_ev["matched_intake_key"], "github_pr:2519:head2");
+    assert_eq!(
+        spawn_ev["matched_intake_keys"],
+        json!(["github_pr:2519:head1", "github_pr:2519:head2"])
+    );
 }

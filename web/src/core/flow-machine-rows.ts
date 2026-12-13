@@ -247,6 +247,26 @@ function chatDecisionMeta(latestDecision: FlowEvent | undefined): ChatDecisionMe
   return FALLBACK_CHAT_META;
 }
 
+function collectMatchedIntakeKeys(
+  events: readonly FlowEvent[],
+  matchedIntakeByDecision: ReadonlyMap<string, FlowEvent>,
+): string[] {
+  const keys = new Set<string>();
+
+  for (const ev of events) {
+    if (ev.matched_intake_keys?.length) {
+      for (const k of ev.matched_intake_keys) keys.add(k);
+    } else if (ev.matched_intake_key) {
+      keys.add(ev.matched_intake_key);
+    } else {
+      const fallback = matchedIntakeByDecision.get(ev.event_key)?.event_key;
+      if (fallback) keys.add(fallback);
+    }
+  }
+
+  return [...keys];
+}
+
 export function buildChatDecisionRow(
   item: FlowItem,
   linked: FlowEvent[],
@@ -267,9 +287,7 @@ export function buildChatDecisionRow(
   const view = describeChatStatus(item, wt, hasFollowup, workers, holdingWorkers);
   const meta = chatDecisionMeta(latestDecision);
 
-  const matchedIntakeKeys = chatDecisions
-    .map((d) => d.matched_intake_key ?? matchedIntakeByDecision.get(d.event_key)?.event_key)
-    .filter((k): k is string => Boolean(k));
+  const matchedIntakeKeys = collectMatchedIntakeKeys(chatDecisions, matchedIntakeByDecision);
 
   const stages: StageNodeInfo[] = [
     stageNode(1, view.track[0], sourceLabel(item.source), eventCount > 1 ? `${eventCount} linked events` : item.item_key, { connectorLabel: eventCount > 1 ? `${eventCount} ev` : "sent" }),
@@ -317,7 +335,7 @@ function makeStandaloneDecision(
   fields: Pick<DecisionMachineRow, "id" | "kind" | "badge" | "badgeTone" | "glyphStatus" | "detail" | "stages" | "isSkipped">,
 ): DecisionMachineRow {
   const matchedIntake = matchedIntakeByDecision.get(ev.event_key);
-  const matchedIntakeKey = ev.matched_intake_key ?? matchedIntake?.event_key;
+  const matchedIntakeKeys = collectMatchedIntakeKeys([ev], matchedIntakeByDecision);
 
   return {
     ...fields,
@@ -332,7 +350,7 @@ function makeStandaloneDecision(
     sourceUrl: null,
     draftPrUrl: null,
     linkedEvents: linked,
-    matchedIntakeKeys: matchedIntakeKey ? [matchedIntakeKey] : [],
+    matchedIntakeKeys,
     eventCount: 1,
     workers: [],
     holdingWorkers: [],

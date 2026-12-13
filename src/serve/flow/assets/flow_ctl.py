@@ -153,41 +153,51 @@ def list_chats(store: Store, swarm: SwarmClient, limit: int = 30) -> dict[str, A
 
 def pending_events(
     store: Store,
+    swarm: SwarmClient,
     *,
     limit: int = 30,
     include_payload: bool = False,
     event_key: str = "",
 ) -> dict[str, Any]:
-    """Return queued or delivered triggers that do not yet have a recorded Lead decision."""
+    """Return delivered triggers that do not yet have a recorded Lead decision via `/api/flow`."""
+    flow = swarm.get_flow()
+    sent_raw = [ev for ev in (flow.get("sent_events") or []) if isinstance(ev, dict)]
+    sent_total = int(flow.get("sent_total") or len(sent_raw))
+    sent_capped = bool(flow.get("sent_capped"))
+    capped_limit = max(1, min(limit, 50))
+
     key = event_key.strip()
     if key:
-        row = store.get_lead_event(key)
-        rows = [row] if row else []
-        total = len(rows)
+        selected = [ev for ev in sent_raw if str(ev.get("event_key") or "") == key]
+        total = len(selected)
         with_payload = True
     else:
-        rows, total = store.list_unanswered_lead_events(limit=limit)
+        selected = sent_raw[:capped_limit]
+        total = sent_total
         with_payload = include_payload
 
     out: list[dict[str, Any]] = []
-    for row in rows:
+    for ev in selected:
+        ek = str(ev.get("event_key") or "")
         item: dict[str, Any] = {
-            "event_key": str(row["event_key"]),
-            "item_key": str(row["item_key"]),
-            "source": str(row["source"]),
-            "title": str(row["title"]),
-            "status": str(row["status"]),
-            "created_unix_secs": int(row["created_unix_secs"]),
-            "delivered_unix_secs": row["delivered_unix_secs"],
+            "event_key": ek,
+            "item_key": str(ev.get("item_key") or ""),
+            "source": str(ev.get("source") or ""),
+            "title": str(ev.get("title") or ""),
+            "status": str(ev.get("status") or "delivered"),
+            "created_unix_secs": int(ev.get("created_unix_secs") or 0),
+            "delivered_unix_secs": ev.get("delivered_unix_secs"),
         }
         if with_payload:
-            item["payload"] = str(row.get("payload") or "")
+            row = store.get_lead_event(ek)
+            item["payload"] = str((row or {}).get("payload") or "")
         out.append(item)
 
     return {
         "events": out,
         "total": total,
         "truncated": total > len(out),
+        "capped": sent_capped,
     }
 
 
@@ -399,6 +409,7 @@ def _dispatch(
     if args.cmd == CMD_PENDING_EVENTS:
         return pending_events(
             store,
+            swarm,
             limit=args.limit,
             include_payload=args.include_payload,
             event_key=args.event_key,

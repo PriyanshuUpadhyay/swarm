@@ -292,8 +292,6 @@ export const PendingMachineRowItem = memo(function PendingMachineRowItem({
   onResend: (eventKey: string) => Promise<void>;
   onDismiss: (eventKey: string) => Promise<void>;
 }) {
-  const canDismiss = row.kind === "sent" || row.badge !== "Starting Lead";
-
   return (
     <StageRowShell
       expanded={expanded}
@@ -301,7 +299,7 @@ export const PendingMachineRowItem = memo(function PendingMachineRowItem({
       source={row.source}
       title={row.title}
       badge={row.badge}
-      badgeClass={row.kind === "pending" || row.stalled ? "bg-selected text-waiting" : "bg-selected text-foreground"}
+      badgeClass={row.kind === "pending" || row.stalled || row.track[1] === "waiting" ? "bg-selected text-waiting" : "bg-selected text-foreground"}
       detail={row.detail}
       track={row.track}
       age={formatAge(now - row.timestampUnixSecs)}
@@ -316,7 +314,7 @@ export const PendingMachineRowItem = memo(function PendingMachineRowItem({
             <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-xs"
               disabled={busy} onClick={() => void onResend(row.eventKey)}>Resend</Button>
           )}
-          {canDismiss && (
+          {row.canDismiss && (
             <Button type="button" size="sm" variant="ghost" className="h-6 px-2 text-xs text-muted-foreground hover:text-foreground"
               disabled={busy} onClick={() => void onDismiss(row.eventKey)}>Dismiss</Button>
           )}
@@ -342,27 +340,31 @@ export const PreLeadExitRowItem = memo(function PreLeadExitRowItem({
   onResend: (eventKey: string) => Promise<void>;
 }) {
   return (
-    <li className="flex min-w-0 items-center gap-3 px-3 py-2 text-xs">
-      <span className="w-3.5 shrink-0" />
-      <StatusGlyph status={row.glyphStatus} label={row.badge} />
-      <div className="grid min-w-0 flex-1 gap-0.5">
-        <div className="flex min-w-0 items-center gap-1.5">
-          <span className="shrink-0 rounded-full border border-border px-1.5 py-0.5 text-muted-foreground">{sourceLabel(row.source)}</span>
-          <span className="min-w-0 truncate text-foreground">{row.title}</span>
-        </div>
-        <div className="flex min-w-0 items-center gap-1.5 text-muted-foreground">
-          <span className={cn("shrink-0 rounded bg-selected px-1.5 py-0.5 font-mono", row.glyphStatus === "error" ? "text-failed" : "text-ended")}>{row.badge}</span>
-          <span className="min-w-0 truncate font-mono">{row.detail}</span>
+    <li className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2 text-xs @[540px]:flex-nowrap">
+      <div className="flex min-w-[200px] flex-1 items-center gap-3">
+        <span className="w-3.5 shrink-0" />
+        <StatusGlyph status={row.glyphStatus} label={row.badge} />
+        <div className="grid min-w-0 flex-1 gap-0.5">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className="shrink-0 rounded-full border border-border px-1.5 py-0.5 text-muted-foreground">{sourceLabel(row.source)}</span>
+            <span className="min-w-0 truncate text-foreground">{row.title}</span>
+          </div>
+          <div className="flex min-w-0 items-center gap-1.5 text-muted-foreground">
+            <span className={cn("shrink-0 rounded bg-selected px-1.5 py-0.5 font-mono", row.glyphStatus === "error" ? "text-failed" : "text-ended")}>{row.badge}</span>
+            <span className="min-w-0 truncate font-mono">{row.detail}</span>
+          </div>
         </div>
       </div>
       <StageTrackBar track={row.track} />
-      <div className={cn("flex shrink-0 items-center justify-end gap-1.5", ACTION_COL_W)}>
-        {row.canResend && (
+      {row.canResend ? (
+        <div className="ml-auto flex shrink-0 items-center justify-end gap-1.5 @[540px]:ml-0 @[760px]:min-w-[208px]">
           <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-xs"
             disabled={busy} onClick={() => void onResend(row.eventKey)}>Resend</Button>
-        )}
-      </div>
-      <span className={cn("shrink-0 text-right font-mono text-muted-foreground tabular-nums", AGE_COL_W)}>{formatAge(now - row.timestampUnixSecs)}</span>
+        </div>
+      ) : (
+        <span aria-hidden className={cn("hidden shrink-0 @[760px]:block", ACTION_COL_W)} />
+      )}
+      <span className={cn("ml-auto shrink-0 text-right font-mono text-muted-foreground tabular-nums @[540px]:ml-0", AGE_COL_W)}>{formatAge(now - row.timestampUnixSecs)}</span>
     </li>
   );
 });

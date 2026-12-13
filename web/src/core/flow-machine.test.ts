@@ -1,12 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { chair, session } from "./chat-fixtures";
 import type { FlowEvent, FlowSnapshot } from "./flow";
-import { FLOW_TEST_NOW, makeFlowEvent, makeFlowItem, makeFlowSnapshot, makeSwarmSnapshot } from "./flow-fixtures";
+import { FLOW_TEST_NOW, makeFlowEvent, makeFlowItem, makeFlowSnapshot, makeSwarmSnapshot, rowByKey } from "./flow-fixtures";
 import {
   buildFlowMachine,
   filterDecisionRows,
   itemKeyOfEvent,
-  type DecisionMachineRow,
 } from "./flow-machine";
 
 const NOW = FLOW_TEST_NOW;
@@ -46,12 +45,6 @@ function richFlowSnapshot(): FlowSnapshot {
   });
 }
 
-function rowByKey(rows: readonly DecisionMachineRow[], key: string): DecisionMachineRow {
-  const row = rows.find((r) => r.itemKey === key);
-  if (!row) throw new Error(`missing row ${key}`);
-  return row;
-}
-
 describe("Flow state-machine model", () => {
   it("reads server-parsed item_key without client-side event_key parsing", () => {
     expect(itemKeyOfEvent(makeFlowEvent({ event_key: "lead_skip:x@1", item_key: "slack_mention:C9:12", source: "slack_mention", received_unix_secs: 1, disposition: "lead_skipped: FYI" }))).toBe("slack_mention:C9:12");
@@ -72,9 +65,9 @@ describe("Flow state-machine model", () => {
     const model = buildFlowMachine(richFlowSnapshot(), swarm);
 
     expect(model.pendingRows).toHaveLength(3);
-    expect(model.pendingRows[0]).toMatchObject({ kind: "pending", badge: "Queued for Lead", track: ["done", "waiting", "todo", "todo", "todo"] });
-    expect(model.pendingRows[1]).toMatchObject({ kind: "pending", badge: "Starting Lead", track: ["done", "working", "todo", "todo", "todo"] });
-    expect(model.pendingRows[2]).toMatchObject({ kind: "sent", stalled: false, badge: "Sent to Lead", track: ["done", "working", "todo", "todo", "todo"] });
+    expect(model.pendingRows[0]).toMatchObject({ kind: "pending", canDismiss: true, badge: "Queued for Lead", track: ["done", "waiting", "todo", "todo", "todo"] });
+    expect(model.pendingRows[1]).toMatchObject({ kind: "pending", canDismiss: false, badge: "Starting Lead", track: ["done", "working", "todo", "todo", "todo"] });
+    expect(model.pendingRows[2]).toMatchObject({ kind: "sent", canDismiss: true, stalled: false, badge: "Sent to Lead", track: ["done", "working", "todo", "todo", "todo"] });
     expect(model.stalledCount).toBe(0);
     expect(model.preLeadExits.map((e) => e.badge)).toEqual(["Intake failed", "Lead failed", "Seeded"]);
     expect(model.preLeadExits.map((e) => e.canResend)).toEqual([false, true, false]);
@@ -104,11 +97,12 @@ describe("Flow state-machine model", () => {
 
   it("marks old sent events as No decision when the Lead chair is idle and keeps recent deliveries working", () => {
     const idleSwarm = makeSwarmSnapshot("lead-sess-1", [], "done");
+    // sent_events is newest-first; when the oldest loaded row is stalled, off-page older rows count as stalled too.
     const snap = makeFlowSnapshot({
-      sent_total: 2,
+      sent_total: 5,
       sent_events: [
-        { event_key: "ev-old", item_key: "github_pr:2518", source: "github_pr", title: "PR #2518", status: "delivered", created_unix_secs: NOW - 600, delivered_unix_secs: NOW - 600 },
         { event_key: "ev-fresh", item_key: "github_pr:2521", source: "github_pr", title: "PR #2521", status: "delivered", created_unix_secs: NOW - 10, delivered_unix_secs: NOW - 10 },
+        { event_key: "ev-old", item_key: "github_pr:2518", source: "github_pr", title: "PR #2518", status: "delivered", created_unix_secs: NOW - 600, delivered_unix_secs: NOW - 600 },
       ],
       events: [
         makeFlowEvent({ event_key: "ev-dismissed", item_key: "github_pr:2437", source: "github_pr", received_unix_secs: NOW - 900, disposition: "dismissed", title: "PR #2437" }),
@@ -116,13 +110,15 @@ describe("Flow state-machine model", () => {
     });
 
     const model = buildFlowMachine(snap, idleSwarm);
-    expect(model.stalledCount).toBe(1);
-    expect(model.pendingRows[0]).toMatchObject({ eventKey: "ev-old", stalled: true, badge: "No decision", glyphStatus: "blocked", track: ["done", "waiting", "todo", "todo", "todo"] });
-    expect(model.pendingRows[1]).toMatchObject({ eventKey: "ev-fresh", stalled: false, badge: "Sent to Lead", glyphStatus: "working" });
+    expect(model.leadStatus).toBe("idle");
+    expect(model.stalledCount).toBe(4);
+    expect(model.pendingRows[0]).toMatchObject({ eventKey: "ev-fresh", stalled: false, badge: "Sent to Lead", glyphStatus: "working" });
+    expect(model.pendingRows[1]).toMatchObject({ eventKey: "ev-old", stalled: true, badge: "No decision", glyphStatus: "blocked", track: ["done", "waiting", "todo", "todo", "todo"] });
     expect(model.preLeadExits[0]).toMatchObject({ eventKey: "ev-dismissed", badge: "Dismissed", canResend: true });
 
     const blockedSwarm = makeSwarmSnapshot("lead-sess-1", [], "blocked");
     const blockedModel = buildFlowMachine(snap, blockedSwarm);
+    expect(blockedModel.leadStatus).toBe("blocked");
     expect(blockedModel.stalledCount).toBe(0);
     expect(blockedModel.pendingRows[0]).toMatchObject({ badge: "Lead needs input", glyphStatus: "blocked" });
   });

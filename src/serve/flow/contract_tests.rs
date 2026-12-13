@@ -212,6 +212,7 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
     for field in [
         "trigger_key",
         "matched_intake_key",
+        "matched_intake_keys",
         "unresolved",
         "delivered_unix_secs",
         "delivery_pending",
@@ -249,10 +250,10 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
     assert!(
         schema_sql.contains(&format!(
             "IN ({})",
-            super::db_sent::lead_decision_in_clause()
+            super::db_decisions::lead_decision_in_clause()
         )) && schema_sql.contains("'lead_skipped:'")
             && schema_sql.contains("'lead_skipped;'"),
-        "schema.sql idx_events_lead_decisions must match db_sent.rs exact IN order and lead_skipped range bounds"
+        "schema.sql idx_events_lead_decisions must match db_decisions.rs exact IN order and lead_skipped range bounds"
     );
 
     assert!(

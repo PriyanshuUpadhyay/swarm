@@ -1,14 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { FLOW_TEST_NOW, makeFlowEvent, makeFlowItem, makeFlowSnapshot, makeSwarmSnapshot } from "./flow-fixtures";
-import { buildFlowMachine, type DecisionMachineRow } from "./flow-machine";
+import { buildItemCanvasGraph, buildMapCanvasGraph, resolveCanvasTarget } from "./flow-canvas";
+import { FLOW_TEST_NOW, makeFlowEvent, makeFlowItem, makeFlowSnapshot, makeSwarmSnapshot, rowByKey } from "./flow-fixtures";
+import { buildFlowMachine } from "./flow-machine";
 
 const NOW = FLOW_TEST_NOW;
-
-function rowByKey(rows: readonly DecisionMachineRow[], key: string): DecisionMachineRow {
-  const row = rows.find((r) => r.itemKey === key);
-  if (!row) throw new Error(`missing row ${key}`);
-  return row;
-}
 
 describe("Flow state-machine history and pairing", () => {
   it("retains earlier skips, labels fresh spawns after old follow-ups as Running, isolates cross-item history, and handles missing decision events", () => {
@@ -143,5 +138,33 @@ describe("Flow state-machine pairing isolation", () => {
       ],
     }), null);
     expect(rowByKey(queueNull.decisionRows, "chat:A").linkedEvents.some((e) => e.event_key === "ev-b1")).toBe(false);
+
+    // 5. Earlier superseded handoff inside matched_intake_keys resolves Canvas target to the decision instead of missing.
+    const supersededModel = buildFlowMachine(makeFlowSnapshot({
+      events: [
+        makeFlowEvent({
+          event_key: "lead_skip:github_pr:72@1",
+          item_key: "github_pr:72",
+          matched_intake_key: "ev-72-b",
+          matched_intake_keys: ["ev-72-a", "ev-72-b"],
+          source: "github_pr",
+          received_unix_secs: NOW - 10,
+          disposition: "lead_skipped: dup",
+        }),
+      ],
+    }), null);
+    expect(
+      resolveCanvasTarget({ kind: "item", rowId: "sent:ev-72-a", itemKey: "github_pr:72", eventKey: "ev-72-a", handoffUnixSecs: NOW - 30 }, supersededModel),
+    ).toMatchObject({ kind: "item", rowId: "skip:lead_skip:github_pr:72@1" });
+
+    // 6. Blocked Lead chair marks map Hub and pending Lead node waiting rather than working.
+    const blockedLead = buildFlowMachine(makeFlowSnapshot({
+      sent_total: 1,
+      sent_events: [{ event_key: "ev-blk", item_key: "github_pr:73", source: "github_pr", title: "PR #73", status: "delivered", created_unix_secs: NOW - 20, delivered_unix_secs: NOW - 20 }],
+    }), makeSwarmSnapshot("lead-sess-1", [], "blocked"));
+    const blockedMap = buildMapCanvasGraph(blockedLead, null, "lead-sess-1", {});
+    expect(blockedMap.nodes.find((n) => n.id === "map:hub")).toMatchObject({ stageState: "waiting", tone: "waiting" });
+    const blockedItem = buildItemCanvasGraph({ kind: "item", rowId: "sent:ev-blk", itemKey: "github_pr:73", eventKey: "ev-blk" }, blockedLead, "lead-sess-1", {});
+    expect(blockedItem.nodes.find((n) => n.id === "lead:shared")).toMatchObject({ subtitle: "waiting", stageState: "waiting" });
   });
 });

@@ -245,14 +245,14 @@ class SwarmClient:
         self.base_url = base_url.rstrip("/")
         self.token_path = pathlib.Path(token_path)
 
-    def _read_token(self) -> str:
+    def read_token(self) -> str:
         tok = self.token_path.read_text(encoding="utf-8").strip()
         if not tok:
             raise RuntimeError(f"swarm ui token empty at {self.token_path}")
         return tok
 
     def _req(self, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
-        token = self._read_token()
+        token = self.read_token()
         data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
         headers = {"Authorization": f"Bearer {token}"}
         if data is not None:
@@ -301,6 +301,10 @@ class SwarmClient:
 
     def get_snapshot(self) -> dict[str, Any]:
         res = self._req("GET", "/api/snapshot")
+        return res if isinstance(res, dict) else {}
+
+    def get_flow(self) -> dict[str, Any]:
+        res = self._req("GET", "/api/flow")
         return res if isinstance(res, dict) else {}
 
     def get_tree(self) -> dict[str, Any]:

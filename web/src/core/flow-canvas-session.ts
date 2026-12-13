@@ -3,7 +3,8 @@
 import type { Agent, Row, Snapshot } from "./api";
 import { firstLine } from "./app-types";
 import type { CanvasNode } from "./flow-canvas-types";
-import { agentsOf, isChair, paneStatus } from "./panes";
+import { chairOfSession } from "./flow-machine-types";
+import { agentsOf, paneStatus } from "./panes";
 
 const ROW_PREVIEW_CHARS = 180;
 
@@ -12,9 +13,8 @@ function targetAgentEntry(
   sessionId: string | null | undefined,
   agent: string,
 ): Agent | undefined {
-  const { info: session, agents } = agentsOf(snapshot, sessionId);
-  if (agent !== "chair") return agents.find((a) => a.id === agent);
-  return agents.find((a) => isChair(a, session));
+  if (agent === "chair") return chairOfSession(snapshot, sessionId);
+  return agentsOf(snapshot, sessionId).agents.find((a) => a.id === agent);
 }
 
 export function isAgentWorking(

@@ -1,6 +1,6 @@
 // Shared types and selectors for the Flow 5-stage state machine (1B/2A/3A/4A and 5A/6A).
 
-import type { Snapshot } from "./api";
+import type { Agent, Snapshot } from "./api";
 import { SKIP_PREFIX, type FlowEvent } from "./flow";
 import type { Status } from "./nav";
 import { agentsOf, isChair, paneStatus, type PaneStatus } from "./panes";
@@ -93,6 +93,7 @@ export type PendingMachineRow = MachineRowBase & {
   eventKey: string;
   kind: "pending" | "sent";
   stalled: boolean;
+  canDismiss: boolean;
   itemKey: string;
   stages: StageNodeInfo[];
   linkedEvents: FlowEvent[];
@@ -141,6 +142,7 @@ export type FlowMachineModel = {
   preLeadExits: PreLeadExitRow[];
   decisionRows: DecisionMachineRow[];
   counts: DecisionCounts;
+  leadStatus: LeadChairLiveStatus;
   pendingCount: number;
   sentCount: number;
   stalledCount: number;
@@ -153,6 +155,14 @@ export type FlowMachineModel = {
 
 export type LeadChairLiveStatus = "working" | "blocked" | "idle" | "unknown";
 
+export function chairOfSession(
+  snapshot: Snapshot | null,
+  sessionId: string | null | undefined,
+): Agent | undefined {
+  const { info, agents } = agentsOf(snapshot, sessionId);
+  return agents.find((a) => isChair(a, info));
+}
+
 export function leadChairLiveStatus(
   leadSessionId: string | null,
   swarmSnapshot: Snapshot | null,
@@ -160,8 +170,7 @@ export function leadChairLiveStatus(
   if (!swarmSnapshot) return "unknown";
   if (!leadSessionId) return "idle";
 
-  const { info, agents } = agentsOf(swarmSnapshot, leadSessionId);
-  const chair = agents.find((a) => isChair(a, info));
+  const chair = chairOfSession(swarmSnapshot, leadSessionId);
   if (!chair) return "idle";
 
   const status = paneStatus(chair);

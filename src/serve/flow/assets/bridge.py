@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hmac
 import json
 import logging
 import os
@@ -61,6 +62,9 @@ class Bridge:
         self.webhook_secret = webhook_secret
         self.ingest_lock = threading.Lock()
         self.lead_pump_lock = threading.Lock()
+        self._pump_state_lock = threading.Lock()
+        self._pump_active = False
+        self._pump_again = False
         self.config_path = config_path
         self._config_mtime_ns = self._read_mtime_ns(config_path)
         self._failures: dict[str, int] = {}
@@ -207,12 +211,39 @@ class Bridge:
     def pump_lead_queue_once(self, now_unix_secs: float | None = None) -> int:
         return _pump_lead_queue_once(self, now_unix_secs=now_unix_secs)
 
+    def verify_pump_auth(self, auth_header: str) -> bool:
+        self.reload_config_if_changed()
+        try:
+            expected = self.swarm.read_token()
+        except (OSError, RuntimeError):
+            return False
+        return bool(expected) and hmac.compare_digest(auth_header.strip(), f"Bearer {expected}")
 
-def _safe_pump(bridge: Bridge) -> None:
-    try:
-        bridge.pump_lead_queue_once()
-    except Exception:
-        LOG.exception("on-demand lead queue pump failed")
+    def _run_pump_loop(self) -> None:
+        while True:
+            try:
+                self.pump_lead_queue_once()
+            except Exception:
+                LOG.exception("on-demand lead queue pump failed")
+
+            with self._pump_state_lock:
+                if self._pump_again:
+                    self._pump_again = False
+                    continue
+                self._pump_active = False
+                return
+
+    def trigger_pump_async(self) -> bool:
+        """Start at most one background pump worker; coalesce concurrent /pump nudges."""
+        with self._pump_state_lock:
+            if self._pump_active:
+                self._pump_again = True
+                return False
+            self._pump_active = True
+            self._pump_again = False
+
+        threading.Thread(target=self._run_pump_loop, daemon=True).start()
+        return True
 
 
 def make_handler(bridge: Bridge) -> type[BaseHTTPRequestHandler]:
@@ -236,10 +267,13 @@ def make_handler(bridge: Bridge) -> type[BaseHTTPRequestHandler]:
 
         def do_POST(self) -> None:
             if self.path == "/pump":
+                if not bridge.verify_pump_auth(self.headers.get("Authorization") or ""):
+                    self._send_json(401, {"error": "unauthorized"})
+                    return
                 if bridge.is_paused():
                     self._send_json(200, {"ok": True, "paused": True})
                     return
-                threading.Thread(target=_safe_pump, args=(bridge,), daemon=True).start()
+                bridge.trigger_pump_async()
                 self._send_json(200, {"ok": True, "pumping": True})
                 return
 

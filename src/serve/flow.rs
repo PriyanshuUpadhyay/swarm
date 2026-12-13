@@ -17,6 +17,7 @@ use db::{FlowDbState, QueueActionError, dismiss_lead_event, read_sqlite, resend_
 use swarm::agent_state::AgentState;
 
 pub(super) const BRIDGE_DIR_REL: &str = "flow/composio-bridge";
+const MAX_EVENT_KEY_BYTES: usize = 512;
 
 fn child_worker_holds_delivery(agent: &Value) -> bool {
     let id = agent["id"].as_str().unwrap_or("");
@@ -144,6 +145,10 @@ fn fallback_pause_snapshot(dir: &Path, paused: bool) -> Value {
     snapshot_json(swarm::now(), false, paused, &listen_url, false, None, db)
 }
 
+fn snapshot_after_write(app: &App, dir: &Path, paused: bool) -> Json<Value> {
+    Json(read_snapshot(app).unwrap_or_else(|_| fallback_pause_snapshot(dir, paused)))
+}
+
 pub(super) async fn read(State(app): State<App>) -> Result<Json<Value>, ApiError> {
     tokio::task::spawn_blocking(move || {
         read_snapshot(&app)
@@ -166,10 +171,25 @@ pub(super) struct EventKeyBody {
 
 fn validate_event_key(raw: &str) -> Result<String, ApiError> {
     let key = raw.trim();
-    if key.is_empty() || key.len() > 512 || key.bytes().any(|b| b == 0 || b.is_ascii_control()) {
+    if key.is_empty()
+        || key.len() > MAX_EVENT_KEY_BYTES
+        || key.bytes().any(|b| b.is_ascii_control())
+    {
         return Err(error(StatusCode::BAD_REQUEST, "Invalid Flow event_key."));
     }
     Ok(key.to_owned())
+}
+
+fn parse_event_key(body: Result<Json<EventKeyBody>, JsonRejection>) -> Result<String, ApiError> {
+    let req = body
+        .map_err(|_| {
+            error(
+                StatusCode::BAD_REQUEST,
+                "Expected JSON body with event_key.",
+            )
+        })?
+        .0;
+    validate_event_key(&req.event_key)
 }
 
 fn map_queue_action_error(err: QueueActionError) -> ApiError {
@@ -186,34 +206,25 @@ pub(super) async fn resend_event(
     State(app): State<App>,
     body: Result<Json<EventKeyBody>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
-    let req = body
-        .map_err(|_| {
-            error(
-                StatusCode::BAD_REQUEST,
-                "Expected JSON body with event_key.",
-            )
-        })?
-        .0;
-    let event_key = validate_event_key(&req.event_key)?;
+    let event_key = parse_event_key(body)?;
 
     tokio::task::spawn_blocking(move || {
         let dir = bridge_dir(&app);
         let now = swarm::now() as i64;
-        let _ = resend_lead_event(&dir.join("state.sqlite"), &event_key, now)
+        let changed = resend_lead_event(&dir.join("state.sqlite"), &event_key, now)
             .map_err(map_queue_action_error)?;
 
         let cfg = setup::load_config(&dir).ok().flatten();
         let paused = pause_path(&dir, cfg.as_ref()).exists();
-        if !paused
+        if changed
+            && !paused
             && setup::probe_enabled()
             && let Some(cfg) = cfg.as_ref()
         {
-            let _ = setup::nudge_bridge_pump(&cfg.listen_host, cfg.listen_port);
+            let _ = setup::nudge_bridge_pump(&cfg.listen_host, cfg.listen_port, &app.token);
         }
 
-        read_snapshot(&app)
-            .map(Json)
-            .map_err(|msg| error(StatusCode::INTERNAL_SERVER_ERROR, &msg))
+        Ok(snapshot_after_write(&app, &dir, paused))
     })
     .await
     .map_err(|_| {
@@ -228,24 +239,16 @@ pub(super) async fn dismiss_event(
     State(app): State<App>,
     body: Result<Json<EventKeyBody>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
-    let req = body
-        .map_err(|_| {
-            error(
-                StatusCode::BAD_REQUEST,
-                "Expected JSON body with event_key.",
-            )
-        })?
-        .0;
-    let event_key = validate_event_key(&req.event_key)?;
+    let event_key = parse_event_key(body)?;
 
     tokio::task::spawn_blocking(move || {
         let dir = bridge_dir(&app);
-        let _ = dismiss_lead_event(&dir.join("state.sqlite"), &event_key)
+        dismiss_lead_event(&dir.join("state.sqlite"), &event_key)
             .map_err(map_queue_action_error)?;
 
-        read_snapshot(&app)
-            .map(Json)
-            .map_err(|msg| error(StatusCode::INTERNAL_SERVER_ERROR, &msg))
+        let cfg = setup::load_config(&dir).ok().flatten();
+        let paused = pause_path(&dir, cfg.as_ref()).exists();
+        Ok(snapshot_after_write(&app, &dir, paused))
     })
     .await
     .map_err(|_| {
@@ -273,9 +276,7 @@ pub(super) async fn pause(
         std::fs::write(&target, format!("paused_at={}\n", swarm::now()))
             .map_err(|err| error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()))?;
 
-        Ok(Json(
-            read_snapshot(&app).unwrap_or_else(|_| fallback_pause_snapshot(&dir, true)),
-        ))
+        Ok(snapshot_after_write(&app, &dir, true))
     })
     .await
     .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "Could not pause Flow"))?
@@ -298,9 +299,7 @@ pub(super) async fn resume(
             return Err(error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()));
         }
 
-        Ok(Json(
-            read_snapshot(&app).unwrap_or_else(|_| fallback_pause_snapshot(&dir, false)),
-        ))
+        Ok(snapshot_after_write(&app, &dir, false))
     })
     .await
     .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "Could not resume Flow"))?

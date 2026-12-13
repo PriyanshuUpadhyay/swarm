@@ -1,11 +1,9 @@
 //! Delivered handoff pairing and Lead decision resolution for `/api/flow`.
 
 use super::db::{NON_SEEDED_THREADS, PAGE_LIMIT, QueueTime, queue_row_json};
-#[cfg(test)]
-pub(super) use super::db_decisions::lead_decision_in_clause;
-pub(super) use super::db_decisions::{
+use super::db_decisions::{
     LEAD_FOLLOWUP_PREFIX, LEAD_NOTIFY_PREFIX, LEAD_SKIP_PREFIX, ResolutionEntry, ResolutionMap,
-    lead_decision_sql_filter, parse_decision_item_key, read_resolution_events,
+    lead_decision_sql_filter, read_resolution_events,
 };
 use rusqlite::Connection;
 use serde_json::Value;
@@ -14,7 +12,13 @@ use std::collections::{HashMap, HashSet};
 const SENT_SCAN_LIMIT: usize = 500;
 const BOUNDARY_BACKFILL_LIMIT: i64 = 50;
 
-pub(super) type MatchedHandoffs = HashMap<String, (String, String)>;
+pub(super) struct MatchedHandoff {
+    pub(super) latest_key: String,
+    pub(super) title: String,
+    pub(super) intake_keys: Vec<String>,
+}
+
+pub(super) type MatchedHandoffs = HashMap<String, MatchedHandoff>;
 
 struct SentCandidate {
     id: i64,
@@ -130,13 +134,24 @@ fn consume_boundary_handoffs(
         let mut idx = 0usize;
         for (event_key, title, created_ts, delivered_ts) in dropped {
             let handoff_ts = delivered_ts.unwrap_or(created_ts);
-            while idx < list.len() && list[idx].0 < handoff_ts && list[idx].0 < created_ts {
+            while idx < list.len() && list[idx].0 < handoff_ts {
                 idx += 1;
             }
             if idx < list.len() {
                 dropped_matched.insert((key.to_owned(), idx));
                 if let Some(dec_key) = &list[idx].2 {
-                    matched_handoffs.insert(dec_key.clone(), (event_key, title));
+                    matched_handoffs
+                        .entry(dec_key.clone())
+                        .and_modify(|m| {
+                            m.latest_key = event_key.clone();
+                            m.title = title.clone();
+                            m.intake_keys.push(event_key.clone());
+                        })
+                        .or_insert_with(|| MatchedHandoff {
+                            latest_key: event_key.clone(),
+                            title,
+                            intake_keys: vec![event_key],
+                        });
                 }
                 idx += 1;
             }
@@ -144,6 +159,33 @@ fn consume_boundary_handoffs(
     }
 
     Ok(dropped_matched)
+}
+
+fn record_matched_handoffs(
+    dec: &ResolutionEntry,
+    slice: &[SentCandidate],
+    matched_handoffs: &mut MatchedHandoffs,
+) {
+    let Some(dec_key) = &dec.2 else {
+        return;
+    };
+    let Some(latest) = slice.last() else {
+        return;
+    };
+
+    let new_keys = slice.iter().map(|c| c.event_key.clone());
+    matched_handoffs
+        .entry(dec_key.clone())
+        .and_modify(|m| {
+            m.latest_key = latest.event_key.clone();
+            m.title = latest.title.clone();
+            m.intake_keys.extend(new_keys.clone());
+        })
+        .or_insert_with(|| MatchedHandoff {
+            latest_key: latest.event_key.clone(),
+            title: latest.title.clone(),
+            intake_keys: new_keys.collect(),
+        });
 }
 
 /// Resolve one item's delivered handoffs chronologically.
@@ -165,7 +207,6 @@ fn resolve_item_candidates(
         while same_ts_end < decisions.len() && decisions[same_ts_end].0 == d_ts {
             same_ts_end += 1;
         }
-        let same_ts_count = same_ts_end - j;
 
         let mut avail_end = c_idx;
         while avail_end < candidates.len() && candidates[avail_end].handoff_ts() <= d_ts {
@@ -173,48 +214,40 @@ fn resolve_item_candidates(
         }
 
         if avail_end > c_idx {
-            let mut cur = c_idx;
-            for (offset, dec) in decisions[j..same_ts_end].iter().enumerate() {
-                let remaining_decs = same_ts_count - offset;
-                let remaining_avail = avail_end - cur;
-                if remaining_avail == 0 {
-                    break;
-                }
-                let take = if remaining_decs == 1 {
-                    remaining_avail
-                } else {
-                    1
-                };
-                let latest = &candidates[cur + take - 1];
-                if let Some(dec_key) = &dec.2 {
-                    matched_handoffs.insert(
-                        dec_key.clone(),
-                        (latest.event_key.clone(), latest.title.clone()),
-                    );
-                }
-                cur += take;
-            }
-            c_idx = cur;
-        } else {
-            // Fast new-Lead bootstrap fallback: decision recorded before poll_start wrote delivered_unix_secs.
-            for (offset, dec) in decisions[j..same_ts_end].iter().enumerate() {
-                if c_idx >= candidates.len() {
-                    break;
-                }
-                let dec_idx = j + offset;
-                if dropped_matched.contains(&(key.to_owned(), dec_idx)) {
-                    continue;
-                }
-                if candidates[c_idx].created_unix_secs <= d_ts {
-                    let matched = &candidates[c_idx];
-                    if let Some(dec_key) = &dec.2 {
-                        matched_handoffs.insert(
-                            dec_key.clone(),
-                            (matched.event_key.clone(), matched.title.clone()),
-                        );
+            // Prefer decisions not already paired to a dropped pre-window handoff at the same second.
+            let unclaimed: Vec<usize> = (j..same_ts_end)
+                .filter(|idx| !dropped_matched.contains(&(key.to_owned(), *idx)))
+                .collect();
+
+            if unclaimed.is_empty() {
+                record_matched_handoffs(
+                    &decisions[same_ts_end - 1],
+                    &candidates[c_idx..avail_end],
+                    matched_handoffs,
+                );
+                c_idx = avail_end;
+            } else {
+                let mut cur = c_idx;
+                let count = unclaimed.len();
+                for (offset, &dec_idx) in unclaimed.iter().enumerate() {
+                    let remaining_decs = count - offset;
+                    let remaining_avail = avail_end - cur;
+                    if remaining_avail == 0 {
+                        break;
                     }
-                    c_idx += 1;
+                    let take = if remaining_decs == 1 {
+                        remaining_avail
+                    } else {
+                        1
+                    };
+                    record_matched_handoffs(
+                        &decisions[dec_idx],
+                        &candidates[cur..cur + take],
+                        matched_handoffs,
+                    );
+                    cur += take;
                 }
+                c_idx = cur;
             }
         }
 
@@ -246,10 +279,6 @@ pub(super) fn read_sent_events(conn: &Connection) -> rusqlite::Result<SentReadRe
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
 
-    if candidates.is_empty() {
-        return Ok(SentReadResult::default());
-    }
-
     let mut sent_capped = false;
     let mut dropped_id: Option<i64> = None;
     if candidates.len() > SENT_SCAN_LIMIT {
@@ -257,11 +286,9 @@ pub(super) fn read_sent_events(conn: &Connection) -> rusqlite::Result<SentReadRe
         sent_capped = true;
     }
 
-    let min_created = candidates
-        .iter()
-        .map(|c| c.created_unix_secs)
-        .min()
-        .unwrap_or(0);
+    let Some(min_created) = candidates.iter().map(|c| c.created_unix_secs).min() else {
+        return Ok(SentReadResult::default());
+    };
     let (resolved, cutoff_ts) = read_resolution_events(conn, min_created)?;
 
     // Drop candidates at or below a resolution-scan cutoff so truncated history never reports false unresolved handoffs.
@@ -311,9 +338,9 @@ pub(super) fn read_sent_events(conn: &Connection) -> rusqlite::Result<SentReadRe
     }
 
     unresolved.sort_by(|a, b| {
-        let a_ts = a.delivered_unix_secs.unwrap_or(a.created_unix_secs);
-        let b_ts = b.delivered_unix_secs.unwrap_or(b.created_unix_secs);
-        b_ts.cmp(&a_ts).then_with(|| b.id.cmp(&a.id))
+        b.handoff_ts()
+            .cmp(&a.handoff_ts())
+            .then_with(|| b.id.cmp(&a.id))
     });
 
     let sent_total = unresolved.len() as i64;

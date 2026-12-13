@@ -43,7 +43,7 @@ const LEAD_IDLE_GRACE_SECS = 30;
 
 type QueueRowSpec = Pick<
   PendingMachineRow,
-  "kind" | "stalled" | "eventKey" | "itemKey" | "source" | "title" | "badge" | "glyphStatus" | "detail" | "timestampUnixSecs"
+  "kind" | "stalled" | "canDismiss" | "eventKey" | "itemKey" | "source" | "title" | "badge" | "glyphStatus" | "detail" | "timestampUnixSecs"
 > & {
   eventConnector: string;
   leadState: StageState;
@@ -68,6 +68,7 @@ function buildQueueRow(spec: QueueRowSpec, linked: FlowEvent[]): PendingMachineR
     eventKey: spec.eventKey,
     kind: spec.kind,
     stalled: spec.stalled,
+    canDismiss: spec.canDismiss,
     itemKey: spec.itemKey,
     source: spec.source,
     title: spec.title || spec.itemKey,
@@ -88,6 +89,7 @@ function buildPendingRow(ev: FlowPendingEvent, linked: FlowEvent[]): PendingMach
   return buildQueueRow({
     kind: "pending",
     stalled: false,
+    canDismiss: !isStarting,
     eventKey: ev.event_key,
     itemKey: ev.item_key,
     source: ev.source,
@@ -120,6 +122,7 @@ function buildSentRow(
     return buildQueueRow({
       kind: "sent",
       stalled: false,
+      canDismiss: true,
       eventKey: ev.event_key,
       itemKey: ev.item_key,
       source: ev.source,
@@ -142,6 +145,7 @@ function buildSentRow(
     return buildQueueRow({
       kind: "sent",
       stalled: true,
+      canDismiss: true,
       eventKey: ev.event_key,
       itemKey: ev.item_key,
       source: ev.source,
@@ -165,6 +169,7 @@ function buildSentRow(
   return buildQueueRow({
     kind: "sent",
     stalled: false,
+    canDismiss: true,
     eventKey: ev.event_key,
     itemKey: ev.item_key,
     source: ev.source,
@@ -257,10 +262,18 @@ function applyServerMatches(
   const matchedDecisions = new Set<string>();
 
   for (const ev of chronological) {
-    if (!isLeadDecisionDisposition(ev.disposition) || !ev.matched_intake_key) continue;
+    if (!isLeadDecisionDisposition(ev.disposition)) continue;
+    const keys = ev.matched_intake_keys?.length
+      ? ev.matched_intake_keys
+      : ev.matched_intake_key
+        ? [ev.matched_intake_key]
+        : [];
+    if (keys.length === 0) continue;
+
     matchedDecisions.add(ev.event_key);
-    claimed.add(ev.matched_intake_key);
-    const intake = intakeByEventKey.get(ev.matched_intake_key);
+    for (const k of keys) claimed.add(k);
+    const latestKey = ev.matched_intake_key ?? keys.at(-1);
+    const intake = latestKey ? intakeByEventKey.get(latestKey) : undefined;
     if (intake) matched.set(ev.event_key, intake);
   }
 
@@ -354,13 +367,18 @@ export function buildFlowMachine(
   const { byKey: eventsByItem, matchedIntake } = groupLinkedEvents(snapshot.events, unresolvedEventKeys);
   const leadStatus = leadChairLiveStatus(snapshot.lead_session_id, swarmSnapshot);
 
+  const sentRows = snapshot.sent_events.map((ev) =>
+    buildSentRow(ev, eventsByItem.get(ev.item_key) ?? [], snapshot.now_unix_secs, snapshot.paused, leadStatus),
+  );
   const pendingRows: PendingMachineRow[] = [
     ...snapshot.pending_events.map((ev) => buildPendingRow(ev, eventsByItem.get(ev.item_key) ?? [])),
-    ...snapshot.sent_events.map((ev) =>
-      buildSentRow(ev, eventsByItem.get(ev.item_key) ?? [], snapshot.now_unix_secs, snapshot.paused, leadStatus),
-    ),
+    ...sentRows,
   ];
-  const stalledCount = pendingRows.filter((row) => row.stalled).length;
+  const totalSent = sentCount(snapshot);
+  const loadedStalled = sentRows.filter((row) => row.stalled).length;
+  // sent_events is newest-first; when the oldest loaded row is stalled, off-page older rows are stalled too.
+  const offPageStalled = sentRows.at(-1)?.stalled ? Math.max(0, totalSent - sentRows.length) : 0;
+  const stalledCount = loadedStalled + offPageStalled;
 
   const preLeadExits: PreLeadExitRow[] = [];
   const decisionRows: DecisionMachineRow[] = [];
@@ -398,8 +416,9 @@ export function buildFlowMachine(
     preLeadExits,
     decisionRows,
     counts,
+    leadStatus,
     pendingCount: pendingCount(snapshot),
-    sentCount: sentCount(snapshot),
+    sentCount: totalSent,
     stalledCount,
     sentCapped: snapshot.sent_capped,
     itemsTotal: itemsTotal(snapshot),

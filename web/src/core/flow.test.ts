@@ -165,6 +165,11 @@ describe("Swarm-native Flow helpers", () => {
     expect(bridgeBoxProps({ ...snap, paused: true }).value).toBe("Paused");
     expect(queueBoxProps({ ...snap, pending_total: 60 }).value).toBe("60 pending");
     expect(queueBoxProps({ ...snap, pending_events: [], pending_total: 0 }).value).toBe("Queue clear");
+    expect(queueSummaryBox({ ...snap, pending_events: [], pending_total: 0, sent_total: 2 }, 0, true)).toMatchObject({
+      status: "blocked",
+      tone: "waiting",
+      value: "2 waiting on Lead",
+    });
     const now = snap.now_unix_secs;
     const recentFailed = { ...snap.items[0], status: "start_failed", created_unix_secs: now - 3600 };
     const oldFailed = { ...snap.items[0], status: "start_failed", created_unix_secs: now - 7 * 86_400 };

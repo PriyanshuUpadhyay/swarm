@@ -10,8 +10,6 @@ import threading
 import time
 from typing import Any
 
-from flow_pending import list_unanswered_lead_events as _list_unanswered_lead_events
-
 SCHEMA_PATH = pathlib.Path(__file__).resolve().with_name("schema.sql")
 SQLITE_BUSY_TIMEOUT_SECS = 15.0
 THREADS_TABLE_RE = re.compile(
@@ -208,18 +206,66 @@ class Store:
             ).fetchall()
             return [dict(r) for r in rows]
 
-    def mark_lead_events_status(
-        self, ids: list[int], status: str, now_unix_secs: int | None = None
-    ) -> None:
+    def claim_pending_lead_events(
+        self, ids: list[int], now_unix_secs: int | None = None
+    ) -> list[dict[str, Any]]:
+        """Atomically claim still-pending queue IDs as 'starting' so concurrent dismisses cannot race delivery."""
         if not ids:
-            return
+            return []
         ts = int(time.time()) if now_unix_secs is None else now_unix_secs
         marks = ",".join("?" for _ in ids)
 
         with self._lock:
+            prev_iso = self._conn.isolation_level
+            self._conn.isolation_level = None
+            try:
+                self._conn.execute("BEGIN IMMEDIATE")
+                rows = self._conn.execute(
+                    f"SELECT * FROM lead_queue WHERE status = 'pending' AND id IN ({marks}) ORDER BY id ASC",
+                    ids,
+                ).fetchall()
+                claimed = [dict(r) for r in rows]
+                if claimed:
+                    claimed_ids = [int(r["id"]) for r in claimed]
+                    claimed_marks = ",".join("?" for _ in claimed_ids)
+                    self._conn.execute(
+                        f"UPDATE lead_queue SET status = 'starting', delivered_unix_secs = ? "
+                        f"WHERE status = 'pending' AND id IN ({claimed_marks})",
+                        [ts, *claimed_ids],
+                    )
+                self._conn.execute("COMMIT")
+                return claimed
+            except Exception:
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK")
+                raise
+            finally:
+                self._conn.isolation_level = prev_iso
+
+    def mark_lead_events_status(
+        self,
+        ids: list[int],
+        status: str,
+        now_unix_secs: int | None = None,
+        *,
+        expected_status: str | None = None,
+    ) -> None:
+        if not ids:
+            return
+        ts = None if status == "pending" else (
+            int(time.time()) if now_unix_secs is None else now_unix_secs
+        )
+        marks = ",".join("?" for _ in ids)
+        params: list[Any] = [status, ts, *ids]
+        guard = ""
+        if expected_status is not None:
+            guard = " AND status = ?"
+            params.append(expected_status)
+
+        with self._lock:
             self._conn.execute(
-                f"UPDATE lead_queue SET status = ?, delivered_unix_secs = ? WHERE id IN ({marks})",
-                [status, ts, *ids],
+                f"UPDATE lead_queue SET status = ?, delivered_unix_secs = ? WHERE id IN ({marks}){guard}",
+                params,
             )
             self._conn.commit()
 
@@ -252,10 +298,6 @@ class Store:
                 "SELECT * FROM lead_queue WHERE event_key = ?", (event_key,)
             ).fetchone()
             return dict(row) if row else None
-
-    def list_unanswered_lead_events(self, limit: int = 50) -> tuple[list[dict[str, Any]], int]:
-        """Return pending/starting queue rows plus delivered rows with no later Lead decision."""
-        return _list_unanswered_lead_events(self._conn, self._lock, limit=limit)
 
     def get_thread(self, item_key: str) -> dict[str, Any] | None:
         with self._lock:

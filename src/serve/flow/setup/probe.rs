@@ -71,9 +71,9 @@ pub(in crate::serve::flow) fn probe_bridge_health(host: &str, port: u16) -> bool
         .is_some_and(|reply| reply.contains("200 OK") && reply.contains("\"mode\": \"swarm\""))
 }
 
-pub(in crate::serve::flow) fn nudge_bridge_pump(host: &str, port: u16) -> bool {
+pub(in crate::serve::flow) fn nudge_bridge_pump(host: &str, port: u16, token: &str) -> bool {
     let req = format!(
-        "POST /pump HTTP/1.1\r\nHost: {host}:{port}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        "POST /pump HTTP/1.1\r\nHost: {host}:{port}\r\nAuthorization: Bearer {token}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
     );
     send_bridge_request(host, port, &req).is_some_and(|reply| reply.contains("200 OK"))
 }

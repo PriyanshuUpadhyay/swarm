@@ -22,7 +22,7 @@ Use `{bridge_dir}/flow_ctl.py` (with `--config {config_path}`) to inspect Swarm 
 
 1. **List all active & recent Swarm chats (both manual and Flow-triggered; returns `{"chats": [...], "total": N, "truncated": bool}`):**
    `python3 '{bridge_dir}/flow_ctl.py' --config '{config_path}' list-chats`
-2. **List pending or unanswered triggers (when asked to pick up missed or paused events; pass `--include-payload` or `--event-key <key>` to read full trigger details):**
+2. **List unanswered delivered triggers (when asked to pick up missed or paused events; excludes queued pending rows awaiting automatic delivery and `ignored_paused` entries; pass `--include-payload` or `--event-key <key>` to read full trigger details):**
    `python3 '{bridge_dir}/flow_ctl.py' --config '{config_path}' pending-events [--include-payload] [--event-key <event_key>]`
 3. **Read recent messages of any related or older chat (returns `{"messages": [...], "truncated": bool}`):**
    `python3 '{bridge_dir}/flow_ctl.py' --config '{config_path}' read-chat <session_id>`

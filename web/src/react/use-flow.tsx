@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ApiError } from "../core/api";
 import type { FlowSnapshot } from "../core/flow";
@@ -8,33 +8,57 @@ export function useFlow(feed: FlowFeed) {
   const [snapshot, setSnapshot] = useState<FlowSnapshot | null>(feed.snapshot);
   const [readError, setReadError] = useState(feed.readError);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const lifetime = useRef<AbortController | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
     lifetime.current = controller;
+
     const sync = () => {
       setSnapshot(feed.snapshot);
       setReadError(feed.readError);
     };
+
     const unsubscribe = feed.subscribe(sync);
     sync();
+
     return () => {
       unsubscribe();
       controller.abort();
     };
   }, [feed]);
 
-  async function togglePaused(pause: boolean) {
+  const runWrite = useCallback(async (
+    op: (signal: AbortSignal) => Promise<FlowSnapshot | undefined>,
+    fallbackError: string,
+    onDone: (next: FlowSnapshot | undefined) => void,
+  ) => {
     const signal = lifetime.current?.signal;
-    if (!signal || signal.aborted || busy) return;
+    if (!signal || signal.aborted || busyRef.current) return;
     const active = () => !signal.aborted;
 
+    busyRef.current = true;
     setBusy(true);
 
     try {
-      const next = pause ? await feed.pause(signal) : await feed.resume(signal);
-      if (!active()) return;
+      const next = await op(signal);
+      if (active()) onDone(next);
+    } catch (error) {
+      if (active()) {
+        const msg = error instanceof ApiError ? error.message : fallbackError;
+        toast.error(msg);
+      }
+    } finally {
+      busyRef.current = false;
+      if (active()) setBusy(false);
+    }
+  }, []);
+
+  const togglePaused = useCallback((pause: boolean) => runWrite(
+    (signal) => (pause ? feed.pause(signal) : feed.resume(signal)),
+    "Could not update Flow pause state.",
+    (next) => {
       if (!next) {
         toast.error("Could not confirm Flow pause update. Please try again.");
       } else if (pause) {
@@ -42,26 +66,13 @@ export function useFlow(feed: FlowFeed) {
       } else {
         toast("Flow resumed.");
       }
-    } catch (error) {
-      if (active()) {
-        const msg = error instanceof ApiError ? error.message : "Could not update Flow pause state.";
-        toast.error(msg);
-      }
-    } finally {
-      if (active()) setBusy(false);
-    }
-  }
+    },
+  ), [feed, runWrite]);
 
-  async function resendEvent(eventKey: string) {
-    const signal = lifetime.current?.signal;
-    if (!signal || signal.aborted || busy) return;
-    const active = () => !signal.aborted;
-
-    setBusy(true);
-
-    try {
-      const next = await feed.resendEvent(eventKey, signal);
-      if (!active()) return;
+  const resendEvent = useCallback((eventKey: string) => runWrite(
+    (signal) => feed.resendEvent(eventKey, signal),
+    "Could not resend Flow event.",
+    (next) => {
       if (!next) {
         toast.error("Could not confirm event resend. Please try again.");
       } else if (next.paused) {
@@ -69,40 +80,25 @@ export function useFlow(feed: FlowFeed) {
       } else {
         toast("Event queued to resend to Flow Lead.");
       }
-    } catch (error) {
-      if (active()) {
-        const msg = error instanceof ApiError ? error.message : "Could not resend Flow event.";
-        toast.error(msg);
-      }
-    } finally {
-      if (active()) setBusy(false);
-    }
-  }
+    },
+  ), [feed, runWrite]);
 
-  async function dismissEvent(eventKey: string) {
-    const signal = lifetime.current?.signal;
-    if (!signal || signal.aborted || busy) return;
-    const active = () => !signal.aborted;
-
-    setBusy(true);
-
-    try {
-      const next = await feed.dismissEvent(eventKey, signal);
-      if (!active()) return;
+  const dismissEvent = useCallback((eventKey: string) => runWrite(
+    (signal) => feed.dismissEvent(eventKey, signal),
+    "Could not dismiss Flow event.",
+    (next) => {
       if (!next) {
         toast.error("Could not confirm event dismissal. Please try again.");
       } else {
-        toast("Event dismissed from pending queue.");
+        toast("Event dismissed from pending queue.", {
+          action: {
+            label: "Undo",
+            onClick: () => void resendEvent(eventKey),
+          },
+        });
       }
-    } catch (error) {
-      if (active()) {
-        const msg = error instanceof ApiError ? error.message : "Could not dismiss Flow event.";
-        toast.error(msg);
-      }
-    } finally {
-      if (active()) setBusy(false);
-    }
-  }
+    },
+  ), [feed, resendEvent, runWrite]);
 
   return { snapshot, readError, busy, togglePaused, resendEvent, dismissEvent };
 }

@@ -64,13 +64,13 @@ async fn flow_projects_live_lead_queue_status_onto_events_and_pending_list() {
     assert_eq!(sent[0]["delivered_unix_secs"], 105);
 
     // Resolving via Lead skip, repeat skip, cross-item follow-up (without clearing tracked A),
-    // fast new-Lead skip before delivered_unix_secs, old all-digit session prefix, thread-only
+    // same-second preserved startup timestamp, old all-digit session prefix, thread-only
     // resolution, two queued heads on one PR, and per-handoff fallback titles.
     let conn = Connection::open(dir.join("state.sqlite")).unwrap();
 
     conn.execute_batch(
         "INSERT INTO events VALUES ('lead_skip:github_pr:10@1100', NULL, 'github_pr', 110, 'lead_skipped: duplicate');
-         INSERT INTO lead_queue VALUES (NULL, 'ev-del-repeat', 'github_pr', 'github_pr:10', 'PR #10 head2', '{}', 'delivered', 120, 135);
+         INSERT INTO lead_queue VALUES (NULL, 'ev-del-repeat', 'github_pr', 'github_pr:10', 'PR #10 head2', '{}', 'delivered', 120, 120);
          INSERT INTO events VALUES ('lead_skip:github_pr:10@1300', NULL, 'github_pr', 120, 'lead_skipped: fast-same-sec');
          INSERT INTO lead_queue VALUES (NULL, 'ev-pr10-head3', 'github_pr', 'github_pr:10', 'PR #10 head3', '{}', 'delivered', 120, 136);
          INSERT INTO threads VALUES ('slack_mention:C1:1:1', 'slack_mention', 'open', 150, NULL, NULL, NULL, NULL, NULL, NULL, 'sess1234', NULL, 'chat', 'Tracked A', 0, NULL);
@@ -261,7 +261,7 @@ async fn flow_sqlite_uses_covering_decision_index_and_handles_boundary_and_delay
     conn.execute_batch(FLOW_SCHEMA).unwrap();
 
     // 1. Verify SQLite actually chooses COVERING INDEX idx_events_lead_decisions for the exact Rust filter.
-    let filter = super::db_sent::lead_decision_sql_filter();
+    let filter = super::db_decisions::lead_decision_sql_filter();
     let plan: String = conn
         .query_row(
             &format!(
@@ -331,47 +331,4 @@ async fn flow_sqlite_uses_covering_decision_index_and_handles_boundary_and_delay
         "second follow-up handoff must stay unresolved after delayed thread save, got {sent_keys:?}"
     );
     assert!(!sent_keys.contains(&"ev-fu-1"));
-}
-
-#[tokio::test]
-async fn flow_later_lead_decision_supersedes_earlier_unanswered_deliveries_for_same_item() {
-    let fixture = Fixture::new();
-    let dir = super::bridge_dir(&fixture.app);
-    std::fs::create_dir_all(&dir).unwrap();
-
-    let conn = Connection::open(dir.join("state.sqlite")).unwrap();
-    conn.execute_batch(FLOW_SCHEMA).unwrap();
-
-    // Exact PR #2519 timeline: head1 delivered with no decision, head2 spawned, head3 followed up.
-    // Plus PR #2520 busy-Lead race: head1 delivered at 200, head2 queued at 201 and delivered at 215
-    // AFTER Lead skipped head1 at 210 — head2 must stay unresolved.
-    conn.execute_batch(
-        "INSERT INTO lead_queue VALUES
-            (1, 'github_pr:2519:head1', 'github_pr', 'github_pr:2519', 'PR #2519 h1', '{}', 'delivered', 100, 100),
-            (2, 'github_pr:2519:head2', 'github_pr', 'github_pr:2519', 'PR #2519 h2', '{}', 'delivered', 200, 200),
-            (3, 'github_pr:2519:head3', 'github_pr', 'github_pr:2519', 'PR #2519 h3', '{}', 'delivered', 300, 300),
-            (4, 'github_pr:2520:head1', 'github_pr', 'github_pr:2520', 'PR #2520 h1', '{}', 'delivered', 200, 200),
-            (5, 'github_pr:2520:head2', 'github_pr', 'github_pr:2520', 'PR #2520 h2', '{}', 'delivered', 201, 215);
-         INSERT INTO threads (item_key, source, status, created_unix_secs, replied_unix_secs, swarm_start_id, swarm_session_id, chat_title) VALUES
-            ('github_pr:2519', 'github_pr', 'replied', 310, 350, 'start-2519', 'sess2519-full', 'PR #2519');
-         INSERT INTO events VALUES
-            ('github_pr:2519:head1', NULL, 'github_pr', 100, 'queued_for_lead'),
-            ('github_pr:2519:head2', NULL, 'github_pr', 200, 'queued_for_lead'),
-            ('lead_spawn:github_pr:2519:start-2519', 'github_pr:2519', 'github_pr', 210, 'lead_spawned'),
-            ('github_pr:2519:head3', NULL, 'github_pr', 300, 'queued_for_lead'),
-            ('lead_followup:github_pr:2519:sess2519@310', 'github_pr:2519', 'github_pr', 310, 'lead_followup'),
-            ('lead_skip:github_pr:2520@210', NULL, 'github_pr', 210, 'lead_skipped: dup');",
-    )
-    .unwrap();
-    drop(conn);
-
-    let snap = super::read(State(fixture.app.clone())).await.unwrap().0;
-    let sent_keys: Vec<&str> = snap["sent_events"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|e| e["event_key"].as_str())
-        .collect();
-
-    assert_eq!(sent_keys, vec!["github_pr:2520:head2"]);
 }

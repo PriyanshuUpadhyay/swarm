@@ -77,3 +77,9 @@ export function makeSwarmSnapshot(
     },
   };
 }
+
+export function rowByKey<T extends { itemKey: string }>(rows: readonly T[], itemKey: string): T {
+  const found = rows.find((r) => r.itemKey === itemKey);
+  if (!found) throw new Error(`missing row for ${itemKey}`);
+  return found;
+}

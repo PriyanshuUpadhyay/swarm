@@ -18,6 +18,7 @@ import {
   filterDecisionRows,
   type DecisionFilter,
   type FlowMachineModel,
+  type LeadChairLiveStatus,
 } from "../core/flow-machine";
 import { cn } from "../lib/utils";
 import { CutLine } from "./cut-line";
@@ -54,6 +55,7 @@ function FlowStatusGrid({
   snapshot,
   summary,
   stalledCount,
+  leadStatus,
   setupLockedOpen,
   setupVisible,
   onToggleSetup,
@@ -61,13 +63,14 @@ function FlowStatusGrid({
   snapshot: FlowSnapshot;
   summary: SetupSummary;
   stalledCount: number;
+  leadStatus: LeadChairLiveStatus;
   setupLockedOpen: boolean;
   setupVisible: boolean;
   onToggleSetup: () => void;
 }) {
   const setupBox = setupBoxProps(summary, setupVisible);
   const bridgeBox = bridgeBoxProps(snapshot);
-  const queueBox = queueSummaryBox(snapshot, stalledCount);
+  const queueBox = queueSummaryBox(snapshot, stalledCount, leadStatus === "blocked");
   const chatsBox = chatsBoxProps(snapshot.items, snapshot.waiting_total, snapshot.now_unix_secs);
 
   return (
@@ -129,7 +132,7 @@ function FlowPendingSection({
       <div className={sectionHead}>
         <h2 className="text-md font-semibold" id="flow-events-title">Pending events</h2>
         {totalLabel
-          ? <span className={cn("inline-block rounded-full bg-selected px-2 py-0.5 text-xs tabular-nums", model.pendingCount > 0 || model.stalledCount > 0 ? "text-waiting" : "text-muted-foreground")}>{totalLabel}</span>
+          ? <span className={cn("inline-block rounded-full bg-selected px-2 py-0.5 text-xs tabular-nums", model.pendingCount > 0 || model.stalledCount > 0 || model.leadStatus === "blocked" ? "text-waiting" : "text-muted-foreground")}>{totalLabel}</span>
           : <Count value={model.pendingCount} />}
         {model.pendingRows.length === 0 && (
           <span className={cn("font-mono text-xs", model.sentCapped ? "text-waiting" : "text-muted-foreground")}>
@@ -417,7 +420,7 @@ export function Flow({ app }: { app: App }) {
         {snapshot && summary && model && (
           <div className="grid gap-4">
             <FlowStatusGrid snapshot={snapshot} summary={summary} stalledCount={model.stalledCount}
-              setupLockedOpen={setupLockedOpen} setupVisible={setupVisible}
+              leadStatus={model.leadStatus} setupLockedOpen={setupLockedOpen} setupVisible={setupVisible}
               onToggleSetup={() => setSetupOpen((open) => !open)} />
             <FlowSetupPanel setup={setup} summary={summary} visible={setupVisible}
               listenUrl={snapshot.bridge.listen_url}

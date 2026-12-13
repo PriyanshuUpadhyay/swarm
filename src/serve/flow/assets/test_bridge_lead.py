@@ -15,6 +15,13 @@ from test_bridge import BridgeSwarmTests
 
 
 class BridgeLeadHardeningTests(BridgeSwarmTests):
+    def setUp(self) -> None:
+        super().setUp()
+        self.swarm.flow = {"sent_events": [], "sent_total": 0, "sent_capped": False}  # type: ignore[attr-defined]
+        self.swarm.token = "test-ui-token"  # type: ignore[attr-defined]
+        self.swarm.get_flow = lambda: self.swarm.flow  # type: ignore[attr-defined]
+        self.swarm.read_token = lambda: self.swarm.token  # type: ignore[attr-defined]
+
     def test_lead_start_failure_requeues_pause_holds_queue_and_no_dm_marks_done(self) -> None:
         # 1. Start frame with sendError rejects bad-lead, requeues trigger, and retries cleanly.
         res = self.b.process_trigger(
@@ -210,43 +217,51 @@ class BridgeLeadHardeningTests(BridgeSwarmTests):
         finally:
             reopened.close()
 
-    def test_pending_events_helper_and_requeued_delivery(self) -> None:
-        # 1. Delivered events with a later decision on the same item are superseded; unanswered & pending stay visible.
-        self.store.enqueue_lead_event(
-            event_key="github_pr:2519:h1", source="github_pr", item_key="github_pr:2519",
-            title="PR #2519 h1", payload="body-h1", now_unix_secs=100,
-        )
-        self.store.enqueue_lead_event(
-            event_key="github_pr:2519:h2", source="github_pr", item_key="github_pr:2519",
-            title="PR #2519 h2", payload="body-h2", now_unix_secs=200,
-        )
+    def test_pending_events_helper_atomic_claim_and_pump_auth(self) -> None:
+        # 1. pending-events delegates resolution to /api/flow (sent_events) and excludes pending/dismissed keys.
         self.store.enqueue_lead_event(
             event_key="github_pr:2518:h1", source="github_pr", item_key="github_pr:2518",
             title="PR #2518 h1", payload="body-2518", now_unix_secs=150,
         )
-        self.store.mark_lead_events_status([1, 2, 3], "delivered", now_unix_secs=200)
-        self.store.record_event("lead_skip:github_pr:2519@250", "github_pr", "lead_skipped: done", now_unix_secs=250)
-
         self.store.enqueue_lead_event(
             event_key="github_pr:2520:h1", source="github_pr", item_key="github_pr:2520",
             title="PR #2520 h1", payload="body-2520", now_unix_secs=300,
         )
+        self.store.mark_lead_events_status([1], "delivered", now_unix_secs=200)
+        self.swarm.flow = {
+            "sent_events": [{
+                "event_key": "github_pr:2518:h1",
+                "item_key": "github_pr:2518",
+                "source": "github_pr",
+                "title": "PR #2518 h1",
+                "status": "delivered",
+                "created_unix_secs": 150,
+                "delivered_unix_secs": 200,
+            }],
+            "sent_total": 1,
+            "sent_capped": False,
+        }
 
-        listing = flow_ctl.pending_events(self.store)
-        self.assertEqual([e["event_key"] for e in listing["events"]], ["github_pr:2520:h1", "github_pr:2518:h1"])
+        listing = flow_ctl.pending_events(self.store, self.swarm)
+        self.assertEqual([e["event_key"] for e in listing["events"]], ["github_pr:2518:h1"])
         self.assertNotIn("payload", listing["events"][0])
+        self.assertFalse(listing["capped"])
 
-        single = flow_ctl.pending_events(self.store, event_key="github_pr:2518:h1")
+        single = flow_ctl.pending_events(self.store, self.swarm, event_key="github_pr:2518:h1")
         self.assertEqual(len(single["events"]), 1)
         self.assertEqual(single["events"][0]["payload"], "body-2518")
 
-        # 2. Starting -> delivered preserves initial send timestamp.
-        self.store.mark_lead_events_status([4], "starting", now_unix_secs=305)
-        self.store.transition_starting_lead_events("delivered", now_unix_secs=320)
-        row4 = self.store.get_lead_event("github_pr:2520:h1")
-        self.assertEqual(row4["delivered_unix_secs"], 305)
+        # Pending/dismissed/resolved keys outside sent_events are not returned by --event-key.
+        excluded = flow_ctl.pending_events(self.store, self.swarm, event_key="github_pr:2520:h1")
+        self.assertEqual(excluded["events"], [])
 
-        # 3. Re-queueing a delivered row lets pump_lead_queue_once deliver it again.
+        # 2. Starting -> delivered preserves initial send timestamp.
+        self.store.mark_lead_events_status([2], "starting", now_unix_secs=305)
+        self.store.transition_starting_lead_events("delivered", now_unix_secs=320)
+        row2 = self.store.get_lead_event("github_pr:2520:h1")
+        self.assertEqual(row2["delivered_unix_secs"], 305)
+
+        # 3. Atomic claim skips dismissed rows and resets claimed rows to pending on retryable send error.
         self.store.set_meta("lead_session_id", "lead-1")
         self.swarm.snapshot = {
             "sessions": [{"id": "lead-1", "workspace": "/tmp/work/demo/wt/main"}],
@@ -258,10 +273,28 @@ class BridgeLeadHardeningTests(BridgeSwarmTests):
         )
         self.store._conn.commit()
 
-        delivered = self.b.pump_lead_queue_once(now_unix_secs=401)
+        orig_send = self.swarm.send_message
+
+        def fail_once(sid: str, text: str, agent: str = "orchestrator") -> None:
+            raise RuntimeError("transient swarm error")
+
+        self.swarm.send_message = fail_once  # type: ignore[method-assign]
+        self.assertEqual(self.b.pump_lead_queue_once(now_unix_secs=401), 0)
+        after_fail = self.store.get_lead_event("github_pr:2518:h1")
+        self.assertEqual(after_fail["status"], "pending")
+        self.assertIsNone(after_fail["delivered_unix_secs"])
+
+        self.swarm.send_message = orig_send  # type: ignore[method-assign]
+        delivered = self.b.pump_lead_queue_once(now_unix_secs=402)
         self.assertEqual(delivered, 1)
         self.assertEqual(len(self.swarm.sent_messages), 1)
         self.assertIn("body-2518", self.swarm.sent_messages[0]["text"])
+        self.assertEqual(self.store.get_lead_event("github_pr:2518:h1")["status"], "delivered")
+
+        # 4. /pump bearer auth verifies against Swarm UI token.
+        self.assertFalse(self.b.verify_pump_auth(""))
+        self.assertFalse(self.b.verify_pump_auth("Bearer wrong-token"))
+        self.assertTrue(self.b.verify_pump_auth("Bearer test-ui-token"))
 
 
 if __name__ == "__main__":
