@@ -203,6 +203,9 @@ export class Settings {
   private favoriteWrites = Promise.resolve();
 
   toggleFavorite(pair: import("./nav").ModelChoice) {
+    // Capture the picker's action before a refresh or a queued click changes the list.
+    const same = (item: typeof pair) => item.provider === pair.provider && item.model === pair.model;
+    const add = !this.app.state.tree?.prefs.favoriteModels?.some(same);
     // Favorites queue outside writeChoice. A conflict also cancels toggles waiting here.
     const current = this.app.choiceGuard();
     this.favoriteWrites = this.favoriteWrites.then(async () => {
@@ -217,8 +220,8 @@ export class Settings {
       }
 
       const favorites = tree.prefs.favoriteModels ?? [];
-      const same = (item: typeof pair) => item.provider === pair.provider && item.model === pair.model;
-      await this.setPref("favoriteModels", favorites.some(same) ? favorites.filter((item) => !same(item)) : [...favorites, pair]);
+      if (favorites.some(same) === add) return;
+      await this.setPref("favoriteModels", add ? [...favorites, pair] : favorites.filter((item) => !same(item)));
     });
     return this.favoriteWrites;
   }

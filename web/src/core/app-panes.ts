@@ -93,8 +93,8 @@ export class AppPanes {
 
   /** A new chat's CLI writes its log on the first turn; until then the rows route has nothing. */
   chairHasLog(sessionId: string): boolean {
-    const log = this.app.draft.snapshot?.sessions.find((s) => s.id === sessionId)?.chair_log;
-    return log !== null && log !== "";
+    const session = this.app.draft.snapshot?.sessions.find((s) => s.id === sessionId);
+    return !!session && session.chair_log !== null && session.chair_log !== "";
   }
 
   /** A linked chair can show earlier rows before its own log exists. */

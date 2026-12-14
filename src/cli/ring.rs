@@ -316,22 +316,23 @@ fn waits_on_question(
 }
 
 /// Wait until `provider`'s CLI draws its input box, for at most `RING_READY_TIMEOUT`. A question on
-/// screen, such as a folder trust prompt, also ends the wait. True when the first read ends it, so
-/// the CLI was not starting.
-pub(crate) fn wait_for_input_box(provider: Provider, read: &impl Fn() -> String) -> bool {
+/// screen, such as a folder trust prompt, also ends the wait. Return whether the first read ended
+/// it and the last capture, so a sender can check for a question without a second capture.
+pub(crate) fn wait_for_input_box(provider: Provider, read: &impl Fn() -> String) -> (bool, String) {
     let ready = std::time::Instant::now() + RING_READY_TIMEOUT;
     let mut first = true;
+    let mut rows = String::new();
     while std::time::Instant::now() < ready {
-        let rows = read();
+        rows = read();
         if swarm::screen::composer(provider, &rows).is_some()
             || swarm::screen::prompt(&rows).is_some()
         {
-            return first;
+            return (first, rows);
         }
         first = false;
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
-    false
+    (false, rows)
 }
 
 /// The pane's screen for `ring_proof`: the `screen` verb's output, or the capture `rows` when the

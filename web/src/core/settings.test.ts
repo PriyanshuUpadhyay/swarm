@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { ApiError } from "./api";
+import { Api, ApiError } from "./api";
+import { App } from "./app";
 import { Lifecycle } from "./lifecycle";
-import type { App } from "./app";
+import { tree } from "./nav-fixtures";
 import { hudCard, Settings, setUpAll, untilText, waitText } from "./settings";
 import { type Doctor, type Meter, type SetupPlan } from "./settings-types";
 
@@ -130,6 +131,23 @@ describe("usage refresh", () => {
     expect(settings.state.error).toBeTruthy();
   });
 });
+
+it("keeps the displayed favorite actions when recovery and queued clicks change the list", async () => {
+  const app = new App(new Api("test"));
+  const [added, removed, next] = ["a", "b", "c"].map((model) => ({ provider: "pi", model }));
+  // A conflict cleared the revision, but the picker still shows the old list.
+  app.draft.tree = { ...tree([]), prefs: { favoriteModels: [removed] } };
+  app.notify();
+  vi.spyOn(app.api, "snapshot").mockResolvedValue({ version: 1, agents: {}, sessions: [] });
+  vi.spyOn(app.api, "tree")
+    .mockResolvedValueOnce({ ...tree([]), revision: "rev-2", prefs: { favoriteModels: [added] } })
+    .mockResolvedValue({ ...tree([]), revision: "rev-3", prefs: { favoriteModels: [added, next] } });
+  const choice = vi.spyOn(app.api, "choice").mockResolvedValue({ revision: "rev-3", version: 3 });
+
+  await Promise.all([added, removed, next, next].map((pair) => app.settings.toggleFavorite(pair)));
+
+  expect(choice.mock.calls).toEqual([["rev-2", { op: "pref", key: "favoriteModels", value: [added, next] }]]);
+}, 1_000);
 
 describe("owner writes", () => {
   it("sends the revision it read, then reloads and forgets the new-chat menu's profiles", async () => {

@@ -1,7 +1,17 @@
 import { ApiError } from "./api";
 import type { App } from "./app";
 import { message } from "./app-types";
-import type { ChoiceOp } from "./nav";
+import { workspaceRow, workspaceSection, type ChoiceOp } from "./nav";
+
+/** The queue orders expansion before opening and selecting the tab, and reports refusals. */
+export function saveOpen(app: App, workspace: string, chat: string, moved: boolean, history: boolean) {
+  const tree = app.draft.tree;
+  const project = workspaceRow(tree, workspace)?.projectPath;
+  const section = workspaceSection(tree?.sections ?? [], workspace, project);
+  if (moved && section && !section.expanded) void app.navigation.choose({ op: "expand", id: section.collapseId });
+  void app.navigation.choose({ op: "open_tab", workspace, chat });
+  void app.navigation.choose({ op: "selected_chat", workspace, chat, recording_history: history });
+}
 
 /** Writes one owner choice after the writes before it, on the newest revision. A refused write
  *  (a stale revision from another writer, or a bad target) shows its error and reloads the tree;

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ApiError, type Api, type Snapshot } from "./api";
 import { App } from "./app";
+import { chair } from "./chat-fixtures";
 import { type ChoiceOp, type SidebarRow, type Tab, type Tabs, type TabsView, type TreeView } from "./nav";
 import { folderFacts } from "./nav-fixtures";
 
@@ -100,6 +101,8 @@ describe("choices during recovery", () => {
     app.navigation.openChat("old");
     await app.snapshotBusy;
     await app.writes;
+    app.api.tabs = () => Promise.resolve(reply(strip([{ ...tab("other"), id: "first" }], "other")));
+    await app.navigation.refreshSnapshot();
     expect(app.state.openId).toBe("old");
     expect(writes.map((op) => op.op)).toEqual(["open_tab", "selected_chat"]);
   });
@@ -131,6 +134,39 @@ describe("choices during recovery", () => {
     await app.snapshotBusy;
     expect(warnings).toHaveLength(1);
     expect(writes).toHaveLength(1);
+  });
+});
+
+describe("consistent snapshot reads", () => {
+  it("does not install the late tree from a failed snapshot over a newer read", async () => {
+    const old = deferred<TreeView>();
+    const { app } = harness();
+    app.api.snapshot = () => Promise.reject(new Error("offline"));
+    app.api.tree = () => old.promise;
+    await app.navigation.refreshSnapshot();
+
+    app.api.snapshot = () => Promise.resolve(snapshot);
+    app.api.tree = () => Promise.resolve({ ...tree, revision: "rev-2" });
+    app.api.tabs = () => Promise.resolve({ ...reply(strip()), revision: "rev-2" });
+    await app.navigation.refreshSnapshot();
+    old.resolve(tree);
+    await app.writes;
+    await old.promise;
+
+    expect(app.draft.tree?.revision).toBe("rev-2");
+    expect(app.revision).toBe("rev-2");
+  });
+
+  it("follows only a strip matching the accepted tree revision", async () => {
+    let reads = 0;
+    const { app } = harness({
+      tree: { ...tree, revision: "rev-2" },
+      tabs: () => Promise.resolve(++reads === 1 ? reply(strip()) :
+        { ...reply(strip([tab("next"), tab("other")], "other")), revision: "rev-2" }),
+    });
+    await app.navigation.refreshSnapshot();
+    expect(app.state.openId).toBe("other");
+    expect(reads).toBe(2);
   });
 });
 
@@ -261,6 +297,7 @@ describe("sync after a fresh strip read", () => {
     const warnings: string[] = [];
     const { app, writes } = harness({
       tree: { ...tree, revision: "rev-2" },
+      tabs: () => Promise.resolve({ ...reply(strip()), revision: "rev-2" }),
       snapshot: () => { reloads++; return Promise.resolve(snapshot); },
       choice: (revision) => {
         if (revision !== `rev-${version}`) return Promise.reject(new ApiError(409, "choices revision is stale"));
@@ -322,6 +359,8 @@ describe("sync after a fresh strip read", () => {
     const revisions: string[] = [];
     const { app, writes } = harness({
       tree: catalog,
+      snapshot: () => Promise.resolve({ ...snapshot, agents: { other: [chair()] },
+        sessions: snapshot.sessions.map((s) => ({ ...s, adapter: "tmux-swarm" })) }),
       tabs: () => pending.promise,
       choice: (revision) => {
         revisions.push(revision);
@@ -345,7 +384,7 @@ describe("sync after a fresh strip read", () => {
 
     await app.navigation.choose({ op: "pin", workspace });
     const opening = action === "start" ? app.actions.openNew("other") : app.navigation.openChat("other");
-    pending.resolve(reply(strip()));
+    pending.resolve({ ...reply(strip()), revision: "rev-2" });
     await opening;
     await app.snapshotBusy;
     await app.writes;

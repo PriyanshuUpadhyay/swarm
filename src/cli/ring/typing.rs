@@ -95,32 +95,77 @@ pub(crate) fn type_text(
     pane: &str,
     text: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    if crate::cli::pty_host::acp_status(pane).is_some() {
+    const QUESTION: &str = "swarm: the agent shows a question; answer it first";
+    if let Some((state, prompt)) = crate::cli::pty_host::acp_status(pane) {
+        if prompt.is_some() || matches!(state, AgentState::Waiting { .. }) {
+            return Err(QUESTION.into());
+        }
         adapter.run("ring", &[("pane", pane), ("text", text)])?;
         return Ok(());
     }
     let provider = swarm::store::provider_of(connection, session_id, agent_id)?
         .filter(|provider| swarm::screen::reads_composer(*provider));
+    type_in_box(adapter, root, pane, text, provider, |rows| {
+        let read = || rows.to_owned();
+        if swarm::screen::prompt(rows).is_some()
+            || waits_on_question(
+                connection, adapter, session_id, agent_id, provider, pane, &read,
+            )
+        {
+            return Err(QUESTION.into());
+        }
+        Ok(())
+    })
+}
+
+/// Only `swarm answer` has validated the owner's choice against the open Codex log question.
+/// Its reply still needs a live input box, not a dialog that would take Enter.
+pub(crate) fn type_codex_reply(
+    adapter: &swarm::adapter::Adapter,
+    root: &std::path::Path,
+    pane: &str,
+    text: &str,
+) -> CliResult {
+    type_in_box(adapter, root, pane, text, Some(Provider::Codex), |rows| {
+        if !swarm::screen::codex_input_ready(rows) {
+            return Err("swarm: the Codex input box is no longer on screen".into());
+        }
+        Ok(())
+    })
+}
+
+fn type_in_box(
+    adapter: &swarm::adapter::Adapter,
+    root: &std::path::Path,
+    pane: &str,
+    text: &str,
+    provider: Option<Provider>,
+    check: impl Fn(&str) -> CliResult,
+) -> CliResult {
     let vars = [("pane", pane)];
     let read = || {
         adapter
             .capture_within(&vars, PANE_READ_TIMEOUT)
             .unwrap_or_default()
     };
-    let started = provider.is_some_and(|provider| wait_for_input_box(provider, &read));
+    let (started, rows) = provider
+        .map(|provider| wait_for_input_box(provider, &read))
+        .unwrap_or_default();
     if provider == Some(Provider::Pi) {
-        let rows = read();
-        // pi draws its folder trust question in its box's place, and Enter there picks a choice.
-        if swarm::screen::prompt(&rows).is_some() {
-            return Err("swarm: pi's screen shows a question; answer it first".into());
-        }
+        let checked = || {
+            let rows = read();
+            check(&rows)?;
+            Ok(rows)
+        };
         // A ring that pi kept unsent is swarm's own text, so Enter sends it before the owner's.
-        let rows = send_held_ring(adapter, root, pane, rows, &read)?;
+        let rows = send_held_ring(adapter, root, pane, checked()?, &checked)?;
         // pi puts its queued messages back in its box on a stop, and the text would join them. An
         // unread box types as before.
         if swarm::screen::composer(Provider::Pi, &rows).is_some_and(|held| !held.is_empty()) {
             return Err("swarm: pi's input box holds text, and this send would join it".into());
         }
+    } else {
+        check(&rows)?;
     }
     adapter.run("ring", &[("pane", pane), ("text", text)])?;
     let Some(provider) = provider.filter(|_| !started && adapter.key.is_some()) else {
@@ -128,7 +173,8 @@ pub(crate) fn type_text(
     };
     for _ in 0..RING_ENTER_RETRIES {
         std::thread::sleep(RING_POLL);
-        if !swarm::screen::holds(provider, &read(), text) {
+        let rows = read();
+        if !swarm::screen::holds(provider, &rows, text) || check(&rows).is_err() {
             break;
         }
         adapter.run("key", &[("pane", pane), ("key", "Enter")])?;
@@ -143,8 +189,8 @@ fn send_held_ring(
     root: &std::path::Path,
     pane: &str,
     mut rows: String,
-    read: &impl Fn() -> String,
-) -> Result<String, Box<dyn std::error::Error>> {
+    read: &impl Fn() -> CliResult<String>,
+) -> CliResult<String> {
     let squash = |text: &str| text.split_whitespace().collect::<String>();
     let ring = squash(&ring_text(root));
     for _ in 0..RING_ENTER_RETRIES {
@@ -155,7 +201,7 @@ fn send_held_ring(
         }
         adapter.run("key", &[("pane", pane), ("key", "Enter")])?;
         std::thread::sleep(RING_POLL);
-        rows = read();
+        rows = read()?;
     }
     Ok(rows)
 }

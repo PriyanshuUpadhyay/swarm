@@ -376,11 +376,13 @@ export class NewChat {
   }
 
   /** Keep unsent messages ahead of any draft. */
-  private async sendQueued(session: string, queued: string[], fallbackDraft: string) {
+  private async sendQueued(session: string, queued: string[], fallbackDraft: string, confirmed: boolean) {
     for (const [i, text] of queued.entries()) {
       try {
-        const chair = this.app.composing.chair(session);
-        if (chair.waiting) throw new Error(chair.disabled ?? "Answer the question first");
+        // A failed refresh leaves the previous chair in memory.
+        if (!confirmed || this.app.draft.error) throw new Error("Swarm could not check the agent's input");
+        const { disabled } = this.app.composing.chair(session);
+        if (disabled) throw new Error(disabled);
         await this.app.api.action("/api/chat/send", { session, agent: "chair", text });
       } catch (err) {
         const live = this.app.composing.draft(session) || fallbackDraft;
@@ -392,14 +394,15 @@ export class NewChat {
     }
   }
 
-  /** The chat runs: open it where the owner still looks at its start, keep any unsubmitted draft
-   *  in the chat's composer, and send queued messages. Text that did not send goes in the box. */
+  /** Carry the draft and queue even if the chat opens in the background. */
   private async opened(start: Starting, session: string, sendError?: string) {
-    // The chat runs, but its first prompt or the issue's text did not go: nothing goes before it,
-    // and the chat's text box keeps the rest.
+    // A failed first prompt or issue stays ahead of the queue.
     const failed = start.steps.find((s) => s.step === "send" && s.state === "failed");
-    // The start's view stays while the tree lists the chat, so the page behind does not show.
-    await this.app.actions.openNew(session, () => this.shown()?.id === start.id).catch((err) => this.app.notice(message(err), true));
+    // Keep the start visible until the chat opens.
+    const confirmed = await this.app.actions.openNew(session, () => this.shown()?.id === start.id).catch((err) => {
+      this.app.notice(message(err), true);
+      return false;
+    });
     await this.uploaded(start.id);
     const now = Object.hasOwn(this.state.starts, start.id) ? this.state.starts[start.id] : start;
     const { queued, draft } = now;
@@ -420,6 +423,6 @@ export class NewChat {
       this.app.composing.replaceDraft(session, carried);
     }
 
-    await this.sendQueued(session, queued, draft);
+    await this.sendQueued(session, queued, draft, confirmed);
   }
 }

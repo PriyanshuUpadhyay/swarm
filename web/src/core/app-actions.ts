@@ -32,23 +32,40 @@ export class AppActions {
    *  later, and opening the chat writes a tab that the server checks against that tree. With
    *  a guard, the chat opens only if the owner still wants it after the listing check. */
   async openNew(session: string, shouldOpen = () => true) {
-    await this.waitForListing(session);
-    if (!shouldOpen()) return;
-    // A failed or exhausted poll may still leave a usable transcript, but not a safe tab write.
-    this.app.navigation.openChat(session, undefined, { write: this.canSaveStart(session) });
+    const listed = await this.waitForListing(session, shouldOpen);
+    const valid = listed && this.ready(session);
+    const ready = valid && !this.app.snapshotBusy;
+    if (shouldOpen()) {
+      // Render now, but let a previously announced push cover the first write.
+      const start = !valid ? "local" : ready ? undefined : "defer";
+      this.app.navigation.openChat(session, undefined, { start });
+    }
+    return ready;
   }
 
-  private canSaveStart(session: string) {
+  private ready(session: string) {
     return !this.app.draft.error && !this.app.writing && this.app.listsChat(session)
-      && this.app.revision === this.app.draft.tree?.revision;
+      && this.app.revision === this.app.draft.tree?.revision && !this.app.composing.chair(session).unreachable;
   }
 
-  private async waitForListing(session: string) {
-    if (!this.app.snapshotBusy && this.canSaveStart(session) && !this.app.composing.chair(session).unreachable) return;
-    for (let i = 0; i < LIST_POLLS; i++) {
-      await this.app.navigation.readListing();
-      if (this.canSaveStart(session) || this.app.draft.error) return;
-      await sleep(LIST_POLL_MS);
+  private async waitForListing(session: string, shouldOpen: () => boolean) {
+    if (!this.app.snapshotBusy && this.ready(session)) return true;
+    // The deadline covers in-flight reads too. Other consumers still own the shared request.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expired = new Promise<false>((resolve) => {
+      timer = setTimeout(() => resolve(false), LIST_POLLS * LIST_POLL_MS);
+    });
+    try {
+      for (let i = 0; i < LIST_POLLS; i++) {
+        if (i && this.ready(session)) return true;
+        if (await Promise.race([this.app.navigation.readListing(), expired]) === false) return false;
+        if (this.ready(session)) return true;
+        if (this.app.draft.error || !shouldOpen()) return false;
+        if (await Promise.race([sleep(LIST_POLL_MS), expired]) === false) return false;
+      }
+      return false;
+    } finally {
+      clearTimeout(timer);
     }
   }
 

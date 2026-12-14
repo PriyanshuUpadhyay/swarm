@@ -57,26 +57,70 @@ describe("opening a new chat", () => {
     let release = () => {};
     const later = new Promise<Snapshot>((resolve) => { release = () => resolve(snapshot); });
     vi.spyOn(app.api, "snapshot").mockResolvedValueOnce(snapshot).mockReturnValueOnce(later);
+    const choice = vi.spyOn(app.api, "choice");
+    vi.spyOn(app.api, "tree").mockResolvedValueOnce(tree).mockResolvedValue({ ...tree, revision: "new" });
     const draining = app.navigation.refreshSnapshot();
     const pushed = app.navigation.refreshSnapshot();
 
     await app.actions.openNew("two");
     expect(app.draft.openId).toBe("two");
+    const early = choice.mock.calls.length;
     release();
     await Promise.all([draining, pushed]);
+    await app.writes;
+    expect(early).toBe(0);
+    expect(choice.mock.calls[0]?.[0]).toBe("new");
   }, 1_000);
 
   it("does not save a listed chat against a revision rejected by the refresh", async () => {
     const app = harness();
     app.revision = "older";
     const choice = vi.spyOn(app.api, "choice");
-    vi.spyOn(app.api, "tree").mockRejectedValue(new Error("offline"));
+    vi.spyOn(app.api, "tree").mockRejectedValueOnce(new Error("offline"));
+    const focused: string[] = [];
+    app.navigation.focusOpened = (id) => { focused.push(id); };
+    vi.stubGlobal("document", { activeElement: {}, body: {} });
 
     await app.actions.openNew("two");
     await app.writes;
     expect(choice).not.toHaveBeenCalled();
+    expect(focused).toEqual(["two"]);
+    vi.unstubAllGlobals();
+    vi.spyOn(app.api, "tabs").mockResolvedValue({ version: 1, revision: "r1", view: {
+      workspace, history: [], selectedChat: "one", previousRecent: null, nextRecent: null, stepTargets: {},
+      tabs: [{ id: "one", session: "one", title: "one", status: null, badge: null, canClose: true, canHide: true,
+        pending: null, fields: [], children: null }],
+    } });
+    await app.navigation.refreshSnapshot();
     expect(app.draft.openId).toBe("two");
   });
+
+  it("bounds a stalled listing and does not write from an unconfirmed chat", async () => {
+    vi.useFakeTimers();
+    try {
+      const app = harness();
+      app.draft.snapshot = null;
+      vi.spyOn(app.api, "snapshot").mockReturnValue(new Promise(() => {}));
+      const choice = vi.spyOn(app.api, "choice");
+      const rows = vi.spyOn(app.api, "rows");
+      const opened = app.actions.openNew("two");
+      await vi.advanceTimersByTimeAsync(5_000);
+      await opened;
+      expect(choice).not.toHaveBeenCalled();
+      expect(rows).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  }, 1_000);
+
+  it("requires a fresh pass when a pre-launch snapshot lacks the chair", async () => {
+    const app = harness();
+    const read = vi.spyOn(app.api, "snapshot").mockResolvedValueOnce({ ...snapshot, agents: {} });
+    const earlier = app.navigation.refreshSnapshot();
+    await app.actions.openNew("two");
+    await earlier;
+    expect(read).toHaveBeenCalledTimes(2);
+  }, 1_000);
 
   it.each(["session", "chair", "matching revision"])("refreshes a listed chat missing its %s", async (missing) => {
     const app = harness();

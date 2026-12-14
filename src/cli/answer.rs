@@ -202,7 +202,7 @@ pub(crate) fn answer(
         }
         let text = swarm::screen::codex_reply(&prompt, answer)
             .ok_or("swarm: the question has no reply id")?;
-        super::ring::type_text(connection, &adapter, root, &session, agent_id, &pane, &text)?;
+        super::ring::type_codex_reply(&adapter, root, &pane, &text)?;
         return Ok(());
     }
     let keys = prompt

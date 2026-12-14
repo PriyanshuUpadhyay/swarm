@@ -1,16 +1,17 @@
 import { measure, type PerfKind } from "./perf";
 import { chatFromPath, chatPath, FLOW_PATH, resolveChat, shortId } from "./route";
-import { chatRows, currentRow, workspaceOf, workspaceRow, workspaceSection, type ChoiceOp, type Tab, type TabsView } from "./nav";
+import { chatRows, currentRow, workspaceOf, workspaceRow, type ChoiceOp, type Tab, type TabsView } from "./nav";
 import { markable } from "./app-types";
 import type { App } from "./app";
 
-import { writeChoice } from "./app-nav-write";
-import { currentStrip, liveChatIn, readSnapshot, readCloseStrip, type NavRead } from "./app-nav-read";
+import { saveOpen, writeChoice } from "./app-nav-write";
+import { closeTarget, currentStrip, liveChatKey, openTab, pruneTab, readSnapshot, readCloseStrip, type NavRead } from "./app-nav-read";
 
 const closeKey = (workspace: string, id: string) => JSON.stringify([workspace, id]);
 
 export class AppNavigation {
   private closes: Promise<void> = Promise.resolve();
+  private localStart: number | null = null;
   private pendingOpen: (() => void) | null = null;
   private readonly queuedExplicit = new Set<string>();
   private closing: string | null = null;
@@ -88,9 +89,11 @@ export class AppNavigation {
       return this.app.snapshotBusy;
     }
     this.app.snapshotBusy = (async () => {
+      let reconcileStrip = true;
       do {
         this.app.snapshotAgain = false;
-        this.listing = readSnapshot(this.app);
+        this.listing = readSnapshot(this.app, reconcileStrip);
+        reconcileStrip = false;
         await this.listing;
       } while (this.app.snapshotAgain);
       this.listing = null;
@@ -139,20 +142,24 @@ export class AppNavigation {
     }
 
     if (this.pendingOpen) {
-      if (this.app.revision === null) return;
+      if (this.app.revision === null || this.app.snapshotAgain || this.app.writing) return;
       const save = this.pendingOpen;
       this.pendingOpen = null;
       save();
     }
 
     const tabs = draft.tabs;
+    if (this.localStart === this.app.navSeq) {
+      if (!read || !tabs || !openTab(this.app, tabs)) return;
+      this.localStart = null;
+    }
     // The snapshot can finish after the strip, so freshness is checked after both reads.
     if (draft.surface !== "flow" && read && this.app.writing === 0 && read.writeSeq === this.app.writeSeq && read.navSeq === this.app.navSeq
       && tree.view === "workspaces" && draft.workspace && read.workspace === draft.workspace
       && tabs?.workspace === draft.workspace && tabs.selectedChat && tabs.selectedChat !== draft.openId
       && tabs.selectedChat !== this.leftChat
       && tabs.tabs.some((tab) => tab.session === tabs.selectedChat)
-      && !tabs.tabs.some((tab) => tab.session === draft.openId)) {
+      && !openTab(this.app, tabs)) {
       this.openChat(tabs.selectedChat, undefined, { write: false });
     }
   }
@@ -213,7 +220,7 @@ export class AppNavigation {
 
   /** Opens a chat: its tab, the owner's selected chat, and its transcript. `write: false` only
    *  shows it (a restore at start); `history: false` keeps the tab history order (⌃Tab). */
-  openChat(sessionId: string, e?: KeyboardEvent, opts: { write?: boolean; history?: boolean; keepSurface?: boolean } = {}) {
+  openChat(sessionId: string, e?: KeyboardEvent, opts: { write?: boolean; history?: boolean; keepSurface?: boolean; start?: "local" | "defer" } = {}) {
     const { draft } = this.app;
     if (!opts.keepSurface) draft.surface = "chats";
     const hidden = draft.surface === "flow";
@@ -238,25 +245,19 @@ export class AppNavigation {
     }
 
     this.pendingOpen = null;
-    if (workspace && opts.write !== false) {
-      const save = () => {
-        const project = workspaceRow(draft.tree, workspace)?.projectPath;
-        const section = workspaceSection(draft.tree?.sections ?? [], workspace, project);
-        // The queue orders expansion before the tab writes and reports a refusal.
-        if (moved && section && !section.expanded) void this.choose({ op: "expand", id: section.collapseId });
-        void this.choose({ op: "open_tab", workspace, chat: sessionId });
-        void this.choose({ op: "selected_chat", workspace, chat: sessionId, recording_history: opts.history !== false });
-      };
-
-      if (this.app.revision !== null) save();
+    this.localStart = opts.start ? seq : null;
+    if (workspace && opts.write !== false && opts.start !== "local") {
+      const save = () => saveOpen(this.app, workspace, sessionId, moved, opts.history !== false);
+      if (this.app.revision !== null && !opts.start) save();
       else {
         // Require the live catalog. A snapshot can still list a workspace archived elsewhere.
+        const current = this.app.choiceGuard();
         this.pendingOpen = () => {
-          if (seq === this.app.navSeq && draft.openId === sessionId && draft.workspace === workspace
-            && liveChatIn(this.app, workspace, sessionId)) save();
+          if (current() && seq === this.app.navSeq && draft.openId === sessionId && draft.workspace === workspace
+            && liveChatKey(this.app, workspace, sessionId)) save();
         };
         // Refresh coalesces reads and reports errors.
-        void this.refreshSnapshot();
+        if (!opts.start) void this.refreshSnapshot();
       }
     } else if (moved) void this.refreshSnapshot();
 
@@ -377,24 +378,20 @@ export class AppNavigation {
   }
 
   private async closeTabNow(current: () => boolean, explicit?: { workspace: string; tab: Tab }) {
-    // Repeated shortcuts follow the visible tab. An explicit × keeps its own target.
     if (!explicit && this.app.draft.surface === "flow") return;
-    const workspace = explicit?.workspace ?? this.app.draft.workspace;
-    const strip = this.app.draft.tabs;
-    const tab = strip && strip.workspace === workspace
-      ? strip.tabs.find((t) => t.pending === null && (explicit ? t.id === explicit.tab.id : t.session === this.app.draft.openId))
-      : explicit?.tab;
-    if (!workspace || !tab?.canHide) return;
+    const target = closeTarget(this.app, explicit);
+    if (!target) return;
+    const { workspace, tab, session } = target;
     this.closing = closeKey(workspace, tab.id);
 
-    const wasOpen = tab.session === this.app.draft.openId;
-    const seq = wasOpen && this.app.draft.surface !== "flow" ? ++this.app.navSeq : this.app.navSeq;
+    const seq = session && this.app.draft.surface !== "flow" ? ++this.app.navSeq : this.app.navSeq;
     if (!(await this.choose({ op: "close_tab", workspace, chat: tab.id }))) return;
     this.closedTabs = [...this.closedTabs.filter((s) => s !== tab.session), tab.session];
-    if (!wasOpen) return;
+    pruneTab(this.app, workspace, tab.id);
+    if (!session) return;
 
     const next = await readCloseStrip(this.app, workspace);
-    this.finishTabClose(workspace, tab.session, seq, next, current());
+    this.finishTabClose(workspace, session, seq, next, current());
   }
 
   private finishTabClose(workspace: string, session: string, seq: number, strip: TabsView | null, current: boolean) {

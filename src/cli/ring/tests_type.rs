@@ -33,6 +33,21 @@ mod cases {
         ));
     }
 
+    #[test]
+    fn typed_text_does_not_answer_a_codex_question() {
+        let (dir, connection, session) = ring_session(
+            "type-question",
+            Some("codex"),
+            "ring = echo typed > '{screen}.typed'",
+            include_str!("../../../tests/fixtures/screens/codex-waiting.txt"),
+        );
+        let adapter = swarm::adapter::load(&dir, "fake").unwrap();
+        let result = type_text(&connection, &adapter, &dir, &session, CODER, "%2", "hi");
+        assert!(!dir.join("screen.typed").exists());
+        assert!(result.is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// A fake pi pane that draws its input box on the third read, keeps the text unsent in the
     /// box as a starting pi does, and starts a turn on Enter.
     #[test]

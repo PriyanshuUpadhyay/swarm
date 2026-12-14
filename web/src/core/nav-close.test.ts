@@ -176,13 +176,14 @@ describe("closing tabs", () => {
     expect(writes.flatMap((op) => op.op === "close_tab" ? [op.chat] : [])).toEqual(["open"]);
   }, 1_000);
 
-  it("skips a queued × when an earlier queued ⌘W already removed that tab", async () => {
+  it.each(["current", "failed"])("skips a duplicate × after ⌘W with a %s strip read", async (kind) => {
     const started = deferred();
     const first = deferred();
     const { app, writes } = harness({ beforeClose: () => {
       started.resolve();
       return first.promise;
     } });
+    if (kind === "failed") vi.spyOn(app.api, "tabs").mockRejectedValue(new Error("strip unavailable"));
     const closing = app.navigation.closeTab("older");
     await started.promise;
     const later = [app.navigation.closeTab(), app.navigation.closeTab("open")];

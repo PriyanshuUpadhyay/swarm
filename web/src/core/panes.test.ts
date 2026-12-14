@@ -340,6 +340,7 @@ describe("pane focus and zoom", () => {
     app.panes.setPaneVisible("reviewer", true);
     await settle();
     app.panes.focusPane("reviewer");
+    app.draft.snapshot?.sessions.push(session({ id: "other" }));
     app.navigation.openChat("other");
     await settle();
     expect(app.state.strip).toMatchObject({ cells: [], focused: null });
