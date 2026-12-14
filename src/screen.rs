@@ -78,32 +78,33 @@ pub fn held_by_send(
         && screen.is_none_or(|screen| screen == &AgentState::Idle)
 }
 
-/// A switch can close the pane. Give a retry time to replace the old prompt or failure,
-/// even when the send and the report share a Unix second.
-pub fn switch_turn_pending(
+/// Override the normal listing only for a switch, which can close the pane.
+/// A retry needs time to replace the old prompt, failure or quota warning, even when
+/// the send and the report share a Unix second. Claude can show a limit as working.
+pub fn switch_state_override(
     state: Option<&AgentState>,
     state_at: Option<i64>,
     sent_at: Option<i64>,
     screen: Option<&AgentState>,
     has_limit: bool,
     now: i64,
-) -> bool {
+) -> Option<AgentState> {
     if sent_at >= state_at
         && within_send_hold(sent_at, now)
-        && matches!(screen, Some(AgentState::Idle | AgentState::Failed(_)))
+        && (has_limit || matches!(screen, Some(AgentState::Idle | AgentState::Failed(_))))
     {
-        return true;
+        return Some(AgentState::Working);
     }
 
-    // A missed working hook can leave a previous failure in the store. Only a live
-    // limit, a visible failure or an idle prompt with no newer send confirms it.
+    // A missed working hook can leave a previous failure in the store. After a newer
+    // send, an idle prompt alone must not let that failure bypass the transcript check.
     if has_limit || !matches!(state, Some(AgentState::Failed(_))) {
-        return false;
+        return None;
     }
     match screen {
-        Some(AgentState::Failed(_)) => false,
-        Some(AgentState::Idle) => sent_at > state_at,
-        _ => true,
+        Some(AgentState::Failed(_)) => None,
+        Some(AgentState::Idle) => (sent_at > state_at).then_some(AgentState::Idle),
+        _ => Some(AgentState::Working),
     }
 }
 

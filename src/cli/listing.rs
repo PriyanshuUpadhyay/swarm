@@ -286,27 +286,30 @@ fn collect_agents(
         }
 
         let screen = screen.as_ref();
-        let switch_pending = for_switch
-            && swarm::screen::switch_turn_pending(
+        let switch_state = if for_switch {
+            swarm::screen::switch_state_override(
                 row.state.as_ref(),
                 row.state_at,
                 row.sent_at,
                 screen,
                 usage_limit.is_some(),
                 now,
-            );
+            )
+        } else {
+            None
+        };
 
         // The old warning may still be visible while a newer send or hook starts a turn.
         let usage_limit = usage_limit.filter(|_| {
             let sent = swarm::screen::held_by_send(row.sent_at, row.state_at, None, now);
             let working = row.state == Some(AgentState::Working)
                 && swarm::screen::fresh_own_report(row.state_source, row.state_at, now);
-            !(switch_pending || sent || working)
+            !(switch_state.is_some() || sent || working)
         });
 
-        let (state, write) = if switch_pending
-            || swarm::screen::held_by_send(row.sent_at, row.state_at, screen, now)
-        {
+        let (state, write) = if switch_state.is_some() {
+            (switch_state, None)
+        } else if swarm::screen::held_by_send(row.sent_at, row.state_at, screen, now) {
             (Some(AgentState::Working), None)
         } else {
             swarm::screen::resolve(

@@ -54,8 +54,9 @@ export class Lifecycle {
     const h = this.state.handoffs[String(data.old_session)];
     if (h && !isSettled(h.phase)) {
       const phase = String(data.phase);
-      // The chair can stop after the pick, so the server may use a file instead of a summary.
-      const carry = data.carry === "file" ? "file" : h.carry;
+      // Only Summary can fall back to File. Other mismatches are late frames from an earlier switch.
+      const carry = h.carry === "summary" && data.carry === "file" ? "file" : h.carry;
+      if (data.carry != null && data.carry !== carry) return;
       // A resume closes the chair's pane from `starting` on; its popover goes with the composer
       // now, so the ended-chat dialog does not open for it.
       const gone = carry === "resume" && phase === "starting" && this.state.switchModel === h.old;

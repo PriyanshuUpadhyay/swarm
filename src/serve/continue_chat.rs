@@ -394,7 +394,7 @@ async fn require_idle(app: &App, old: &str, chair: &Value) -> Result<(), ApiErro
     let active = if working && !stopped {
         true
     } else if let Some(log) = resolve_log_if_present(&app.root, old, "chair")? {
-        // Keep the stored path check, but a confirmed stop needs no closing row.
+        // A failed turn can leave an unanswered user row that is_active treats as a live reply.
         !stopped && view::is_active(&read_handoff_log(&log).await?)
     } else {
         false

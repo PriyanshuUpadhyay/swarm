@@ -1,6 +1,8 @@
 // The run chip: its label, the outcome of a pick, and the saved carry mode.
 
 import { describe, expect, it } from "vitest";
+import { Api } from "./api";
+import { App } from "./app";
 import { chair, session } from "./chat-fixtures";
 import { accountCli, accountColor, agentInput, chooseModel, cliName, levelWord, limitText, runLabel, runTip, savedCarry, switchOutcome, usageLabel, usageTitle } from "./composer";
 import { harness } from "./composer-harness";
@@ -128,6 +130,23 @@ describe("run chip", () => {
     // A level the model lists but the CLI's launch does not take is never picked.
     expect(chooseModel(current, run("codex", "x", "minimal"), codex, { id: "mini", efforts: ["minimal", "high"] }).effort).toBe("high");
   });
+});
+
+it.each([
+  { carry: "resume", provider: "claude", model: "sonnet" },
+  { carry: "clean", provider: "codex", model: "gpt-5" },
+] as const)("ignores a delayed file failure during a new $carry switch", async ({ carry, provider, model }) => {
+  const first = { error: "File transfer failed", carry: "file" };
+  const next = { error: "Switch refused" };
+  const replies = [first, next];
+  const { life } = new App(new Api("test", () => Promise.resolve(Response.json(replies.shift(), { status: 409 }))));
+  await life.switchModel("chat", "codex", "gpt-5", null, null, "summary");
+
+  const switching = life.switchModel("chat", provider, model, null, null, carry);
+  life.onHandoff({ old_session: "chat", phase: "failed", ...first });
+  expect.soft(life.state.handoffs.chat).toMatchObject({ phase: "preparing", carry, error: null });
+  await switching;
+  expect(life.state.handoffs.chat).toMatchObject({ phase: "failed", carry, error: next.error });
 });
 
 describe("accountCli", () => {
