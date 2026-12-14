@@ -110,6 +110,8 @@ def _extract_blocks(blocks: Any, lines: list[str], seen: set[str]) -> None:
             for field in block.get("fields") or []:
                 if isinstance(field, dict):
                     _append_unique_line(lines, seen, field.get("text"))
+        elif btype == "markdown":
+            _append_unique_line(lines, seen, block.get("text"))
         elif btype == "context":
             for elem in block.get("elements") or []:
                 if isinstance(elem, dict):

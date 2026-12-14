@@ -385,9 +385,10 @@ class Store:
                 :swarm_role, :chat_title, 0, :last_delivered_hash
             )
             ON CONFLICT(item_key) DO UPDATE SET
+                source = excluded.source,
                 status = excluded.status,
                 created_unix_secs = excluded.created_unix_secs,
-                source_url = COALESCE(excluded.source_url, threads.source_url),
+                source_url = excluded.source_url,
                 github_pr_number = COALESCE(excluded.github_pr_number, threads.github_pr_number),
                 github_head_oid = COALESCE(excluded.github_head_oid, threads.github_head_oid),
                 swarm_start_id = excluded.swarm_start_id,
@@ -431,16 +432,39 @@ class Store:
             ).fetchall()
             return [dict(r) for r in rows]
 
-    def attach_started_session(
-        self, item_key: str, session_id: str, workspace: str | None
-    ) -> None:
+    def resolve_start(
+        self, item_key: str, start_id: str, status: str, session_id: str = "", workspace: str | None = None
+    ) -> bool:
+        # The Lead may have replaced this start while the watcher polled Swarm.
+        replied_at = None if status == "open" else int(time.time())
         with self._lock:
-            self._conn.execute(
-                "UPDATE threads SET status = 'open', swarm_session_id = ?, "
-                "swarm_workspace = COALESCE(?, swarm_workspace) WHERE item_key = ?",
-                (session_id, workspace, item_key),
+            cur = self._conn.execute(
+                "UPDATE threads SET status = ?, swarm_session_id = ?, "
+                "swarm_workspace = COALESCE(?, swarm_workspace), replied_unix_secs = ? "
+                "WHERE item_key = ? AND status = 'starting' AND swarm_start_id = ?",
+                (status, session_id, workspace, replied_at, item_key, start_id),
             )
             self._conn.commit()
+            return cur.rowcount == 1
+
+    def confirm_monitor_post(
+        self, item_key: str, session_id: str, digest: str, draft_pr_url: str | None,
+        post_key: str, private_keys: tuple[str, str],
+    ) -> None:
+        # A public send predates any private latch. Remember its digest without
+        # closing a later private turn, even if the Lead reopened it mid-send.
+        with self._lock, self._immediate_tx():
+            self._conn.execute(
+                "UPDATE threads SET last_delivered_hash = ? WHERE item_key = ? AND swarm_session_id = ?",
+                (digest, item_key, session_id),
+            )
+            self._conn.execute(
+                "UPDATE threads SET status = 'replied', replied_unix_secs = ?, "
+                "draft_pr_url = COALESCE(?, draft_pr_url) WHERE item_key = ? AND swarm_session_id = ? "
+                "AND NOT EXISTS (SELECT 1 FROM meta WHERE key IN (?, ?))",
+                (int(time.time()), draft_pr_url, item_key, session_id, *private_keys),
+            )
+            self._conn.execute("DELETE FROM meta WHERE key = ?", (post_key,))
 
     def list_active_threads(self) -> list[dict[str, Any]]:
         with self._lock:

@@ -32,7 +32,7 @@ Pick exactly one action based on verified evidence:
 
 ## Step 3 — Multi-Agent Fix & Draft PR (only for `ACTION: RCA_AND_DRAFT_PR`)
 1. Read `AGENTS.md`, relevant `docs/conventions/` files, and `~/.flow/{repo_name}/profile.md` if present.
-2. Confirm you are on this chat's new worktree branch off `origin/{base_branch}` (never edit `{base_branch}`).
+2. Pass the configured base branch to the commands below as the `BASE_BRANCH` environment value, not as shell source. Stop if it is missing. Confirm this chat uses a new worktree branch off `origin/{base_branch}`. Never edit the base branch.
 3. Run visible Swarm worker panes so {owner_label} can inspect or steer live in Swarm:
    - **Coder** — spawn with `swarm launch coder code.complex --cwd "$PWD"`:
      - Send the verified RCA symptom, root cause, smallest clean fix plan, and acceptance criteria (`swarm send coder ask`).
@@ -41,13 +41,13 @@ Pick exactly one action based on verified evidence:
      - Send the acceptance criteria and repo check commands (lint, typecheck, tests).
      - Instruct Checker: run real commands on this worktree, prove every acceptance criterion, and reply with `CHECKER_VERDICT: PASS` or `FAIL` plus exact output.
      - If `FAIL`, send exact errors back to `coder` and re-run `checker`.
-   - **Reviewer** — run independent review using `~/.swarm/kit/skills/code-review/references/check.md` (`review_check.py`) on `$(git merge-base origin/{base_branch} HEAD)..HEAD` with fresh read-only seats (`review.check` and `review.deep`) until `03-verdict.md` reports `Status: done` and `Verdict: APPROVE` on `HEAD`.
+   - **Reviewer** — run independent review using `~/.swarm/kit/skills/code-review/references/check.md` (`review_check.py`) on `"$(git merge-base "origin/${BASE_BRANCH:?}" HEAD)..HEAD"` with fresh read-only seats (`review.check` and `review.deep`) until `03-verdict.md` reports `Status: done` and `Verdict: APPROVE` on `HEAD`.
      - If `REQUEST CHANGES`, send blocking `fix` rows to `coder`, re-verify with `checker`, and re-run `review_check.py`.
      - Cap fix-and-recheck cycles at **3 rounds**. If still failing or `NEEDS DISCUSSION`, close workers, do **not** open a PR, and finish with `ACTION: RCA_ONLY` explaining the verified RCA findings plus what blocked the fix.
    - Close finished worker panes (`swarm close coder`, `swarm close checker`) once done.
 4. **Only** if Checker passed AND `review_check.py` returned `APPROVE`:
    - Push this branch (`git push -u origin HEAD`) and create a **Draft PR** targeting `{base_branch}` (with NO PII/secrets):
-     `gh pr create --draft --base {base_branch} --title "<short fix title>" --body "<anonymized RCA summary + verification + alert link>"`
+     `gh pr create --draft --base "${BASE_BRANCH:?}" --title "<short fix title>" --body "<anonymized RCA summary + verification + alert link>"`
 
 ## Step 4 — Final Output Format
 End your final message with these exact sections:

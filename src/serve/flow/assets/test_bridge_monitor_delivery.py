@@ -41,6 +41,42 @@ class MonitorDeliveryTests(unittest.TestCase):
         self.b.poll_completions_once()
         self.assertEqual([post["channel"] for post in self.b.composio.sent_slack], ["D_SELF", "D_SELF"])
 
+    def test_replacement_cannot_reuse_alert_source_or_permalink(self) -> None:
+        flow_ctl.spawn_chat(
+            self.b.config, self.b.store, self.b.swarm, source="slack_mention",
+            item_key=self.key, title="Private chat", role="chat", prompt_text="Check logs",
+        )
+        self.b.swarm.replies["sess-2"] = "ACTION: RCA_ONLY\n## Thread Reply\nPrivate notes."
+        self.b.poll_completions_once()
+        row = self.b.store.get_thread(self.key)
+        self.assertEqual((row["source"], row["source_url"]), ("slack_mention", None))
+        self.assertEqual([post["channel"] for post in self.b.composio.sent_slack], ["D_SELF"])
+
+    def test_late_start_cannot_attach_to_a_replacement(self) -> None:
+        self._spawn(self.key, "")
+        self.b.swarm.replies["sess-2"] = "ACTION: RCA_ONLY\n## Thread Reply\nPrivate notes."
+        poll = self.b.swarm.poll_start
+
+        def replace_during_poll(start_id: str):
+            self._spawn(self.key, self.url)
+            return poll(start_id)
+
+        with mock.patch.object(self.b.swarm, "poll_start", replace_during_poll):
+            self.b.poll_completions_once()
+        self.assertEqual(self.b.composio.sent_slack, [])
+        self.b.poll_completions_once()
+        self.assertEqual(self.b.store.get_thread(self.key)["swarm_session_id"], "sess-3")
+
+    def test_late_start_failure_cannot_cancel_a_replacement(self) -> None:
+        def replace_during_poll(start_id: str):
+            self._spawn(self.key, self.url)
+            return {"done": {"state": "failed"}}
+
+        with mock.patch.object(self.b.swarm, "poll_start", replace_during_poll):
+            self.b.poll_completions_once()
+        self.b.poll_completions_once()
+        self.assertEqual(self.b.store.get_thread(self.key)["swarm_session_id"], "sess-2")
+
     def test_verification_code_sample_cannot_authorize_public_reply(self) -> None:
         self.b.swarm.replies["sess-1"] = (
             "ACTION: RCA_ONLY\n## Verification\n```text\n## Thread Reply\nPRIVATE_LOG\n```"
@@ -166,6 +202,21 @@ class MonitorDeliveryTests(unittest.TestCase):
         self.b.poll_completions_once()
         self.assertEqual(self.b.store.get_thread(self.key)["status"], "replied")
         self.assertEqual(len(self.b.composio.sent_slack), 1)
+
+    def test_confirming_old_post_keeps_new_private_answer_eligible(self) -> None:
+        with self._interrupted_post(TimeoutError):
+            self.b.poll_completions_once()
+        self._private_followup()
+        self._restart_bridge()
+        self.b.composio.threads_by_key[(self.channel, self.ts)] = list(self.b.composio.sent_slack)
+        self.b.poll_completions_once()
+        self.assertEqual(len(self.b.composio.sent_slack), 1)
+        self.b.swarm.replies["sess-1"] = "ACTION: NEEDS_INPUT\nPrivate question."
+        self.b.poll_completions_once()
+        self.b.poll_completions_once()
+        posts = self.b.composio.sent_slack
+        self.assertEqual([post["channel"] for post in posts], [self.channel, "D_SELF"])
+        self.assertIn("Private question.", posts[1]["text"])
 
     def test_uncertain_post_cannot_switch_to_dm(self) -> None:
         with self._interrupted_post(TimeoutError):

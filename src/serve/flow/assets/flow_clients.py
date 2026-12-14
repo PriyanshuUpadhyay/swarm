@@ -14,9 +14,12 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from flow_slack import slack_message_page
+
+if TYPE_CHECKING:
+    from bridge import Bridge
 
 SIGNATURE_TOLERANCE_SECS = 300
 HTTP_TIMEOUT_SECS = 20
@@ -147,6 +150,16 @@ def extract_references(text: str, repo: str = "") -> tuple[list[str], list[int]]
         if num not in pr_nums:
             pr_nums.append(num)
     return linear_keys[:3], pr_nums[:3]
+
+
+def fresh_config(bridge: Bridge) -> dict[str, Any]:
+    """Read current permissions without falling back to stale settings on a read error."""
+    if bridge.config_path is None:
+        return bridge.config
+    cfg = json.loads(bridge.config_path.read_text(encoding="utf-8"))
+    if not isinstance(cfg, dict) or any(not isinstance(cfg.get(k, {}), dict) for k in ("monitor", "slack")):
+        raise ValueError("Invalid Slack or monitor settings")
+    return cfg
 
 
 def draft_dm_channel(slack_cfg: dict[str, Any]) -> str | None:

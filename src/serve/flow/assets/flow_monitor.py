@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 from flow_clients import (
     REPLY_PREFIX,
     SOURCE_SLACK_MONITOR,
+    fresh_config,
     slack_permalink,
     truncate_text,
     wrap_untrusted,
@@ -36,7 +37,10 @@ LOG = logging.getLogger("flow-composio-bridge")
 
 
 def monitor_channels(mon_cfg: dict[str, Any]) -> list[str]:
-    channels = (str(ch).strip() for ch in mon_cfg.get("channel_ids") or [])
+    channel_ids = mon_cfg.get("channel_ids")
+    if not isinstance(channel_ids, list):
+        return []
+    channels = (str(ch).strip() for ch in channel_ids)
     return [ch for ch in channels if MONITOR_CHANNEL_RE.fullmatch(ch)][:MAX_MONITOR_CHANNELS]
 
 
@@ -145,7 +149,8 @@ def _relay_monitor_alert(
     msg: dict[str, Any],
     *,
     require_root: bool,
-) -> int:
+) -> int | None:
+    """Return the relay count, or None to hold the batch until intake is authorized."""
     ts = msg["ts"]
     item_key = monitor_item_key(channel, ts)
     if bridge.store.has_event(item_key) or bridge.store.has_event(f"{item_key}:failed"):
@@ -160,14 +165,34 @@ def _relay_monitor_alert(
 
     refs = collect_slack_refs(bridge, f"{root_text}\n{replies}")
     extra_context = "\n\n".join(section for section in [context, *refs] if section)
-    slack_cfg = bridge.config.get("slack") or {}
+
+    # Thread and reference reads may outlive the settings that started this poll.
+    try:
+        cfg = fresh_config(bridge)
+    except (OSError, ValueError):
+        LOG.exception("monitor settings unreadable; holding intake for %s", channel)
+        cfg = {}
+
+    current = cfg.get("monitor") or {}
+    allowed = current.get("enabled") is True and channel in monitor_channels(current)
+    private_key = monitor_private_meta_key(item_key)
+    reply_in_thread = (
+        allowed
+        and monitor_reply_in_thread(mon_cfg)
+        and monitor_reply_in_thread(current)
+        and bridge.store.get_meta(private_key) != "1"
+    )
+    if not reply_in_thread:
+        bridge.store.set_meta(private_key, "1")
+    if not allowed:
+        return None
+    if not matches_monitor_alert(current, root_text):
+        return 0
+
+    slack_cfg = cfg.get("slack") or {}
     permalink = slack_permalink(str(slack_cfg.get("workspace_url") or ""), channel, ts)
     summary_line = (str(root_msg.get("text") or "").strip() or root_text).splitlines()[0].strip()[:90]
     headline = f"Monitor {ch_name}: {summary_line}"
-
-    reply_in_thread = monitor_reply_in_thread(mon_cfg)
-    if not reply_in_thread:
-        bridge.store.set_meta(monitor_private_meta_key(item_key), "1")
 
     reply_mode = (
         f"Auto-post concise RCA findings to thread `{ts}` in `{channel}` on completion"
@@ -271,9 +296,13 @@ def _relay_batch(
             if ch_name is None:
                 ch_name = bridge.composio.fetch_slack_channel_name(channel)
             with bridge.ingest_lock:
-                count += _relay_monitor_alert(
+                relayed = _relay_monitor_alert(
                     bridge, mon_cfg, channel, ch_name, msg, require_root=require_root
                 )
+            if relayed is None:
+                # A settings failure is not an alert failure. Keep the window for the next poll.
+                return count, min(settled, index)
+            count += relayed
             bridge.clear_failure(fail_key)
 
         except Exception:

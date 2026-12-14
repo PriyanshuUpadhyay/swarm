@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
+import json
 import unittest
 from typing import Any
+from unittest import mock
 
 from flow_clients import slack_permalink
 import flow_ctl
@@ -104,6 +106,18 @@ class BridgeMonitorTests(BridgeSwarmTests):
         extracted = flow_monitor.extract_slack_message_text(msg)
         self.assertIn("alpha <@U1>\nbeta queue lag", extracted)
         self.assertIn("New spike: worker 500s", extracted)
+
+    def test_monitor_matches_markdown_block_despite_fallback_text(self) -> None:
+        ch, ts = "C0123456789", "1797213618.104159"
+        self.assertEqual(self.b.run_monitor_poll_once(), 0)
+        spike = {
+            "ts": ts, "bot_id": "B1", "text": "See details",
+            "blocks": [{"type": "markdown", "text": "New spike: API"}],
+        }
+        self.composio.history_pages[(ch, None)] = ([spike], None)
+        self.composio.threads_by_key[(ch, ts)] = [spike]
+        self.assertEqual(self.b.run_monitor_poll_once(), 1)
+        self.assertIn("New spike: API", self.swarm.started[0]["prompt"])
 
     def test_monitor_seeding_pagination_filtering_and_retry(self) -> None:
         ch = "C0123456789"
@@ -223,16 +237,53 @@ class BridgeMonitorTests(BridgeSwarmTests):
             key = flow_monitor.monitor_item_key(ch, history[index]["ts"])
             self.assertIsNotNone(self.store.get_lead_event(key))
 
+    def _poll_during_config_change(self, updated: str) -> int:
+        config = self.root / "config.json"
+        self.b.config_path = config
+        config.write_text(json.dumps(self.config), encoding="utf-8")
+        fetch = self.composio.fetch_slack_thread_page
+
+        def read_thread(channel: str, ts: str):
+            config.write_text(updated, encoding="utf-8")
+            return fetch(channel, ts)
+
+        with mock.patch.object(self.composio, "fetch_slack_thread_page", read_thread):
+            return self.b.run_monitor_poll_once()
+
+    def test_monitor_does_not_route_removed_channel(self) -> None:
+        ch, ts = "C0123456789", "1797213618.104159"
+        self.assertEqual(self.b.run_monitor_poll_once(), 0)
+        spike = {"ts": ts, "text": "New spike: outage"}
+        self.composio.history_pages[(ch, None)] = ([spike], None)
+        self.composio.threads_by_key[(ch, ts)] = [spike]
+        monitor = {**self.config["monitor"], "channel_ids": ["C0OTHER"]}
+        self.assertEqual(self._poll_during_config_change(json.dumps({**self.config, "monitor": monitor})), 0)
+        self.assertIsNone(self.store.get_lead_event(flow_monitor.monitor_item_key(ch, ts)))
+
+    def test_monitor_keeps_alert_when_fresh_settings_are_unreadable(self) -> None:
+        ch, ts = "C0123456789", "1797213618.104159"
+        self.assertEqual(self.b.run_monitor_poll_once(), 0)
+        spike = {"ts": ts, "text": "New spike: outage"}
+        self.composio.history.append(spike)
+        self.composio.threads_by_key[(ch, ts)] = [spike]
+        for invalid in ("{", "[]", '{"monitor":[1]}'):
+            self.assertEqual(self._poll_during_config_change(invalid), 0)
+        self.assertIsNone(self.store.get_lead_event(flow_monitor.monitor_item_key(ch, ts)))
+        self.b.config_path.write_text(json.dumps(self.config), encoding="utf-8")
+        self.assertEqual(self.b.run_monitor_poll_once(), 1)
+
     def test_private_monitor_cannot_publish_when_settings_change(self) -> None:
         ch = "C0123456789"
         self.assertEqual(self.b.run_monitor_poll_once(), 0)
-        for index, (at_intake, at_delivery) in enumerate([(False, True), (True, False)], start=1):
+        cases = [(False, True, True), (True, False, True), (True, True, False)]
+        for index, (at_intake, at_enqueue, at_delivery) in enumerate(cases, start=1):
             ts = f"179721400{index}.000001"
             self.config["monitor"]["reply_in_thread"] = at_intake
             spike = {"ts": ts, "text": "New spike: outage", "bot_id": "B1"}
             self.composio.history_pages[(ch, None)] = ([spike], None)
             self.composio.threads_by_key[(ch, ts)] = [spike]
-            self.assertEqual(self.b.run_monitor_poll_once(), 1)
+            monitor = {**self.config["monitor"], "reply_in_thread": at_enqueue}
+            self.assertEqual(self._poll_during_config_change(json.dumps({**self.config, "monitor": monitor})), 1)
 
             flow_ctl.spawn_chat(
                 self.config, self.store, self.swarm, source="slack_monitor",
@@ -240,6 +291,7 @@ class BridgeMonitorTests(BridgeSwarmTests):
                 source_url=slack_permalink(self.config["slack"]["workspace_url"], ch, ts),
             )
             self.config["monitor"]["reply_in_thread"] = at_delivery
+            self.b.config_path.write_text(json.dumps(self.config), encoding="utf-8")
             self.swarm.replies[f"sess-{len(self.swarm.started)}"] = "ACTION: RCA_ONLY\n\n## Thread Reply\nPrivate."
             before = len(self.composio.sent_slack)
             self.b.poll_completions_once(now_unix_secs=1797214800 + index)

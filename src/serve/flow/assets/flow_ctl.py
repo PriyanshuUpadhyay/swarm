@@ -223,8 +223,7 @@ def spawn_chat(
         swarm_role=role,
         chat_title=title,
         status="starting",
-        # A replacement monitor spawn must not inherit an earlier alert's URL proof.
-        source_url=source_url if source == SOURCE_SLACK_MONITOR else source_url or None,
+        source_url=source_url or None,
         github_pr_number=effective_pr,
         github_head_oid=head_oid or None,
     )

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import pathlib
+import re
 import sqlite3
 import unittest
 from unittest import mock
@@ -12,11 +13,24 @@ from unittest import mock
 import bridge
 import flow_clients
 import flow_ctl
+import flow_delivery
 import flow_lead
 from test_bridge import BridgeSwarmTests
 
 
 class BridgeLeadHardeningTests(BridgeSwarmTests):
+    def test_monitor_output_instructions_match_delivery_contract(self) -> None:
+        prompt = self.b.load_prompt_template("slack-monitor.md")
+        output = prompt.split("## Step 4", 1)[1].split("<untrusted_context>", 1)[0]
+        self.assertEqual(
+            re.findall(r"`(ACTION: RCA[^`]+)`", output),
+            [flow_delivery.RCA_ONLY_MARKER, flow_delivery.RCA_AND_DRAFT_PR_MARKER],
+        )
+        self.assertEqual(
+            re.findall(r"^- `## ([^`]+)`", output, re.MULTILINE)[:2],
+            [flow_delivery.SECTION_THREAD_REPLY, flow_delivery.SECTION_DRAFT_PR],
+        )
+
     def test_archived_lead_stays_excluded_after_replacement(self) -> None:
         self.store.set_meta("lead_session_id", "old-lead")
         self.swarm.snapshot["archived"] = [{"id": "old-lead", "cwd": str(self.root)}]

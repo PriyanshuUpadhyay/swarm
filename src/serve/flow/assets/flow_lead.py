@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from flow_clients import (
     BLOCKED_AGENT_STATES,
+    SOURCE_SLACK_MONITOR,
     WORKING_AGENT_STATES,
     chair_of,
     render_template,
@@ -97,7 +98,7 @@ def _render_lead_bootstrap(bridge: Bridge, batch_text: str) -> str:
         "slack_role": bridge.swarm_role("slack_mention"),
         "linear_role": bridge.swarm_role("linear"),
         "github_role": bridge.swarm_role("github_pr"),
-        "monitor_role": bridge.swarm_role("slack_monitor"),
+        "monitor_role": bridge.swarm_role(SOURCE_SLACK_MONITOR),
         "initial_triggers": batch_text,
     }
     return render_template(bridge.load_prompt_template("lead.md"), values)
