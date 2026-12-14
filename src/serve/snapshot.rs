@@ -29,10 +29,17 @@ pub(super) fn snapshot_value(app: &Server) -> Result<Value, Box<dyn std::error::
     // The newest archived sessions too (the store's limit, newest first), apart, so the sidebar can
     // list them under their workspace.
     let mut archived = Vec::new();
+    let mut found = Vec::new();
     for row in swarm::store::sessions_with_archived(&connection, true)? {
         let is_archived = row.archived_at.is_some();
         let cwd = row.cwd.clone();
         let chair_log = chair_log(&row, is_archived);
+        if row.chair_log.as_deref().is_none_or(str::is_empty)
+            && let (Some(log), Some(provider), Some(id)) =
+                (&chair_log, &row.chair_provider, &row.chair_id)
+        {
+            found.push((row.id.clone(), provider.clone(), id.clone(), log.clone()));
+        }
         let session = swarm::bus::Session {
             id: row.id,
             talk_mode: row.talk_mode,
@@ -78,6 +85,10 @@ pub(super) fn snapshot_value(app: &Server) -> Result<Value, Box<dyn std::error::
         }
     }
 
+    if !found.is_empty() {
+        store_found_logs(&app.root, &found);
+    }
+
     let (version, agents) = {
         let hub = app.hub.lock().unwrap();
         (hub.version, hub.agents.clone())
@@ -87,6 +98,19 @@ pub(super) fn snapshot_value(app: &Server) -> Result<Value, Box<dyn std::error::
         "version": version, "sessions": sessions, "archived": archived,
         "archive_window_full": archive_window_full, "agents": agents,
     }))
+}
+
+/// Stores the chair logs this snapshot found by id, so later snapshots read them from the row
+/// and skip the provider's log folders. A failed write only costs the next snapshot a search.
+fn store_found_logs(root: &Path, found: &[(String, String, String, String)]) {
+    let stored = swarm::store::open(&root.join("swarm.db")).and_then(|db| {
+        found.iter().try_for_each(|(session, provider, id, log)| {
+            swarm::store::store_found_chair_log(&db, session, (provider, id), Path::new(log))
+        })
+    });
+    if let Err(err) = stored {
+        eprintln!("swarm serve: could not store a chair log: {err}");
+    }
 }
 
 // A changing clock belongs to the HTTP reply, not the tree cache or its revision.
@@ -113,9 +137,7 @@ mod tests;
 
 /// The chair's stored log, or for a live chat the log its id names. A new chair's hook stores its
 /// log only at the end of its first turn, but the file exists from the turn's start, so the page
-/// can show that turn live (ADR 0131).
-// ponytail: each snapshot scans the provider's log folders for a live chat with no stored log;
-// store the found path if a snapshot gets slow.
+/// can show that turn live (ADR 0131). The snapshot stores a log it finds this way.
 pub(super) fn chair_log(row: &swarm::store::SessionRow, archived: bool) -> Option<String> {
     row.chair_log
         .clone()

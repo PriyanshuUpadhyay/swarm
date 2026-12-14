@@ -32,6 +32,10 @@ mod agent_tests;
 mod delivery_tests;
 
 #[cfg(test)]
+#[path = "store/session_tests.rs"]
+mod session_tests;
+
+#[cfg(test)]
 #[path = "store/board_test_support.rs"]
 mod board_test_support;
 
