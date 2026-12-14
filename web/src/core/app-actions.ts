@@ -1,5 +1,4 @@
 import { sleep } from "./api";
-import { agentInput } from "./composer";
 import { type Command } from "./commands";
 import { whenPainted } from "./perf";
 import { isChair, paneStatus } from "./panes";
@@ -40,11 +39,7 @@ export class AppActions {
   private async waitForListing(session: string) {
     // A push can list the new chat before the launch reply or between polls.
     if (this.app.snapshotBusy) await this.app.snapshotBusy;
-    const listed = () => {
-      const snapshot = this.app.draft.snapshot;
-      const info = snapshot?.sessions.find((s) => s.id === session);
-      return this.app.listsChat(session) && !agentInput(info, snapshot?.agents[session]).unreachable;
-    };
+    const listed = () => this.app.listsChat(session) && !this.app.composing.chair(session).unreachable;
 
     for (let i = 0; i < LIST_POLLS && !listed(); i++) {
       await this.app.navigation.refreshSnapshot();

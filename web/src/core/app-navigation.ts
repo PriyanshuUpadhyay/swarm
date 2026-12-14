@@ -143,7 +143,6 @@ export class AppNavigation {
       const save = this.pendingOpen;
       this.pendingOpen = null;
       save();
-      if (this.app.writing) return;
     }
 
     const tabs = draft.tabs;
@@ -254,10 +253,10 @@ export class AppNavigation {
 
       if (this.app.revision !== null) save();
       else {
-        // Only a new open during recovery can wait for a fresh revision. Never replay a refusal.
+        // Require the live catalog. A snapshot can still list a workspace archived elsewhere.
         this.pendingOpen = () => {
           if (seq === this.app.navSeq && draft.openId === sessionId && draft.workspace === workspace
-            && workspaceOf(draft.tree, draft.snapshot, sessionId) === workspace) save();
+            && workspaceOf(draft.tree, null, sessionId) === workspace) save();
         };
         // Request a read after this click even if a prior read is busy. It reports its own errors.
         void this.refreshSnapshot();

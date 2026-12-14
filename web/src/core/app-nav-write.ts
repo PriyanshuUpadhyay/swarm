@@ -15,7 +15,8 @@ export function writeChoice(app: App, op: ChoiceOp): Promise<boolean> {
       if (app.revision === null) {
         // A conflict already refused and reported all choices queued on that revision.
         if (hadRevision) return false;
-        throw new Error(app.draft.tree?.choicesError ?? "The sidebar has not loaded yet.");
+        const tree = app.draft.tree;
+        throw new Error(tree?.choicesError ?? (tree ? "Choices are reloading. Try again." : "The sidebar has not loaded yet."));
       }
 
       const done = await app.api.choice(app.revision, op);

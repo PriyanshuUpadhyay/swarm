@@ -21,8 +21,9 @@ export async function loadNav(app: App): Promise<NavRead | null> {
   if (name !== app.draft.treeName) return null;
   // A write that landed while these were in flight holds the newer revision and folds.
   if (app.writing === 0 && seq === app.writeSeq) {
-    // A busy store can serve the very revision that caused a conflict.
-    app.revision = tree.choicesError ? null : tree.revision;
+    // A cached read can confirm the current revision, never restore a rejected one.
+    if (!tree.choicesError) app.revision = tree.revision;
+    else if (tree.revision !== app.revision) app.revision = null;
     app.folds.clear();
   }
 

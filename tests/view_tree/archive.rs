@@ -194,6 +194,7 @@ fn an_archived_continuation_shows_the_name_given_to_its_first_session() {
     let mut owner = owner();
     owner.chat_names.insert("first".into(), "Named".into());
     let tree = tree::build(&snap, &owner);
+    let workspace_chats = tree::archived_chats(&snap, "/repo", &owner);
     let archived = &tree
         .projects
         .iter()
@@ -201,13 +202,15 @@ fn an_archived_continuation_shows_the_name_given_to_its_first_session() {
         .find(|w| w.path == "/repo")
         .unwrap()
         .archived;
-    assert_eq!(
-        archived
-            .iter()
-            .map(|c| (c.id.as_str(), c.title.as_str()))
-            .collect::<Vec<_>>(),
-        [("next", "Named"), ("first", "Named")]
-    );
+    for chats in [archived, &workspace_chats] {
+        assert_eq!(
+            chats
+                .iter()
+                .map(|c| (c.id.as_str(), c.title.as_str()))
+                .collect::<Vec<_>>(),
+            [("next", "Named"), ("first", "Named")]
+        );
+    }
 }
 
 #[test]

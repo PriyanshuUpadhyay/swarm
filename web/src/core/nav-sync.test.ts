@@ -57,6 +57,50 @@ function harness(options: { tree?: TreeView; tabs?: () => Promise<TabsView>; sna
   return { app, writes };
 }
 
+describe("choices during recovery", () => {
+  it("keeps a confirmed revision when a busy read returns the same choices", async () => {
+    const { app, writes } = harness({ tree: { ...tree, revision: "rev-2", choicesError: "choices busy" } });
+    await app.navigation.choose({ op: "pin", workspace });
+    await app.navigation.refreshSnapshot();
+
+    expect(await app.navigation.choose({ op: "unpin", workspace })).toBe(true);
+    expect(writes.map((op) => op.op)).toEqual(["pin", "unpin"]);
+  });
+
+  it("does not save a deferred click after the workspace leaves the live catalog", async () => {
+    const pending = deferred<TabsView>();
+    const { app, writes } = harness({
+      tree: { ...tree, revision: "rev-2", sections: [], workspaces: {} },
+      tabs: () => pending.promise,
+      choice: () => Promise.reject(new ApiError(409, "choices revision is stale")),
+    });
+    app.draft.snapshot = snapshot;
+    await app.navigation.choose({ op: "pin", workspace });
+    app.navigation.openChat("other");
+    pending.resolve(reply(strip([], null)));
+    await app.snapshotBusy;
+    await app.writes;
+
+    expect(writes.map((op) => op.op)).toEqual(["pin"]);
+  });
+
+  it("reports one conflict for queued favorites without replaying the second click", async () => {
+    const pending = deferred<TabsView>();
+    const warnings: string[] = [];
+    const { app, writes } = harness({
+      tabs: () => pending.promise,
+      choice: () => Promise.reject(new ApiError(409, "choices revision is stale")),
+    });
+    app.notice = (text) => warnings.push(text);
+
+    await Promise.all(["a", "b"].map((model) => app.settings.toggleFavorite({ provider: "pi", model })));
+    pending.resolve(reply(strip()));
+    await app.snapshotBusy;
+    expect(warnings).toHaveLength(1);
+    expect(writes).toHaveLength(1);
+  });
+});
+
 describe("sync after a fresh strip read", () => {
   it("opens the selected chat with no sidebar row from a workspace landing without writing choices", async () => {
     const { app, writes } = harness();
@@ -246,10 +290,11 @@ describe("sync after a fresh strip read", () => {
     const { app, writes } = harness({
       tree: catalog,
       tabs: () => pending.promise,
-      choice: async (revision) => {
+      choice: (revision) => {
         revisions.push(revision);
-        if (revision === "rev-1") throw new ApiError(409, "choices revision is stale");
-        return { revision: "rev-3", version: 3 };
+        return revision === "rev-1"
+          ? Promise.reject(new ApiError(409, "choices revision is stale"))
+          : Promise.resolve({ revision: "rev-3", version: 3 });
       },
     });
 
