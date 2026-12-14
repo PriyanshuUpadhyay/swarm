@@ -54,10 +54,12 @@ export class Lifecycle {
     const h = this.state.handoffs[String(data.old_session)];
     if (h && !isSettled(h.phase)) {
       const phase = String(data.phase);
+      // The chair can stop after the pick, so the server may use a file instead of a summary.
+      const carry = data.carry === "file" ? "file" : h.carry;
       // A resume closes the chair's pane from `starting` on; its popover goes with the composer
       // now, so the ended-chat dialog does not open for it.
-      const gone = h.carry === "resume" && phase === "starting" && this.state.switchModel === h.old;
-      this.setHandoff({ ...h, phase, canCancel: data.canCancel === true, error: data.error ? String(data.error) : null }, gone ? { switchModel: null } : {});
+      const gone = carry === "resume" && phase === "starting" && this.state.switchModel === h.old;
+      this.setHandoff({ ...h, phase, carry, canCancel: data.canCancel === true, error: data.error ? String(data.error) : null }, gone ? { switchModel: null } : {});
     }
   }
 
@@ -319,7 +321,8 @@ export class Lifecycle {
       const cancelled = err instanceof ApiError && err.message === "model switch cancelled";
       // Only this chat's open popover shows the error; anywhere else it is a notice.
       if (this.state.switchModel !== old) this.app.notice(cancelled ? "Model switch cancelled." : message(err), !cancelled);
-      this.setHandoff({ old, phase: cancelled ? "cancelled" : "failed", canCancel: false, error: cancelled ? null : message(err), carry });
+      const { [old]: current = { carry } } = this.state.handoffs;
+      this.setHandoff({ old, phase: cancelled ? "cancelled" : "failed", canCancel: false, error: cancelled ? null : message(err), carry: current.carry });
       return false;
     }
   }

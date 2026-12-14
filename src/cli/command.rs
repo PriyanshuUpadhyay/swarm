@@ -112,6 +112,8 @@ pub(crate) enum Command {
         json: Json,
         #[arg(long)]
         all: bool,
+        #[arg(long, hide = true, conflicts_with = "all")]
+        for_switch: bool,
     },
     Messages {
         #[command(flatten)]

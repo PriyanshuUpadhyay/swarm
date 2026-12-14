@@ -181,7 +181,7 @@ fn ended_file_carry() -> (Fixture, ContinueChat) {
 
 async fn prepare_ended_file(
     fixture: &Fixture,
-    body: &ContinueChat,
+    body: &mut ContinueChat,
 ) -> Result<Option<String>, ApiError> {
     register_continue(&fixture.app, body).unwrap();
     let call = current_source(&fixture.app, &body.old_session).unwrap();
@@ -207,21 +207,72 @@ async fn file_carry_keeps_the_error_from_an_unreadable_older_log() {
         .unwrap();
 
         body.old_session = leaf;
-        let err = prepare_ended_file(&fixture, &body).await.unwrap_err();
+        let err = prepare_ended_file(&fixture, &mut body).await.unwrap_err();
         assert_eq!(err.status, StatusCode::CONFLICT);
         assert_eq!(err.body.0["error"], expected);
         assert!(!fixture.app.root.join("handoffs").exists());
     }
 }
 
+fn unanswered(fixture: &Fixture, text: &str) {
+    let row = json!({"type":"user","message":{"role":"user","content":text}});
+    std::fs::write(&fixture.log, format!("{row}\n")).unwrap();
+}
+
+#[tokio::test]
+async fn summary_uses_a_file_when_the_live_chair_has_stopped() {
+    for chair in [
+        json!({"id":"orchestrator","alive":true,"state":"error"}),
+        json!({"id":"orchestrator","alive":true,"state":"working","usage_limit":{}}),
+    ] {
+        let fixture = action_fixture();
+        unanswered(&fixture, "Check this");
+        std::fs::write(
+            &fixture.app.cli,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$SWARM_HOME/actions\"\n\
+                 printf '%s\\n' '{{\"agents\":[{chair}]}}'\n"
+            ),
+        )
+        .unwrap();
+        let mut body: ContinueChat = serde_json::from_value(json!({
+            "old_session": fixture.session, "provider": "codex", "carry": "summary",
+        }))
+        .unwrap();
+        let app = &fixture.app;
+        register_continue(app, &body).unwrap();
+        let call = current_source(app, &fixture.session).unwrap();
+        app.hub
+            .lock()
+            .unwrap()
+            .streams
+            .insert("test".into(), client(&[]));
+
+        let first = prepare_carry(app, &mut body, &call, Duration::ZERO, Duration::ZERO)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let hub = app.hub.lock().unwrap();
+        let frame = hub.streams["test"].queue.back().unwrap();
+        let progress: Value = serde_json::from_str(&frame.data).unwrap();
+        assert_eq!(progress["carry"], "file");
+
+        let path = app.root.join(format!("handoffs/{}.md", fixture.session));
+        assert!(first.contains(path.to_str().unwrap()));
+        assert!(
+            std::fs::read_to_string(path)
+                .unwrap()
+                .contains("Check this")
+        );
+        assert_eq!(action_calls(&fixture).trim(), "agents --json --for-switch");
+    }
+}
+
 #[tokio::test]
 async fn unanswered_message_allows_switch_only_after_a_failure_or_live_limit_without_a_prompt() {
     let fixture = Fixture::new();
-    std::fs::write(
-        &fixture.log,
-        "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"Check this\"}}\n",
-    )
-    .unwrap();
+    unanswered(&fixture, "Check this");
 
     for chair in [
         json!({"alive":true,"state":"working"}),
@@ -247,64 +298,43 @@ async fn unanswered_message_allows_switch_only_after_a_failure_or_live_limit_wit
 }
 
 #[tokio::test]
-async fn an_error_cannot_override_a_newer_unanswered_message() {
+async fn a_title_after_an_error_does_not_start_a_reply() {
     let fixture = Fixture::new();
-    std::fs::write(
-        &fixture.log,
-        "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"Try again\"}}\n",
-    )
-    .unwrap();
-    let log = std::fs::File::open(&fixture.log).unwrap();
-    let at = std::time::UNIX_EPOCH + Duration::from_secs(100);
-    let error = json!({"alive":true,"state":"error","state_source":"hook","state_at_s":100});
-    for modified in [at - Duration::from_secs(2), at] {
-        log.set_modified(modified).unwrap();
-        require_idle(&fixture.app, &fixture.session, &error)
-            .await
-            .unwrap();
-    }
+    unanswered(&fixture, "Check this");
+    let mut log = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&fixture.log)
+        .unwrap();
+    use std::io::Write;
+    writeln!(log, "{}", json!({"type":"ai-title","aiTitle":"A title"})).unwrap();
 
-    log.set_modified(at + Duration::from_secs(20)).unwrap();
-    let err = require_idle(&fixture.app, &fixture.session, &error)
+    let error = json!({"alive":true,"state":"error","state_source":"hook","state_at_s":100});
+    require_idle(&fixture.app, &fixture.session, &error)
         .await
-        .unwrap_err();
-    assert_eq!(err.status, StatusCode::CONFLICT);
+        .unwrap();
 }
 
 #[tokio::test]
-async fn a_ring_sent_during_the_status_check_can_share_the_error_second() {
+async fn a_live_limit_covers_an_earlier_inbox_ring() {
     let fixture = Fixture::new();
-    std::fs::write(
-        &fixture.log,
-        "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"swarm: new message. Run swarm inbox\"}}\n",
-    )
-    .unwrap();
-    std::fs::File::open(&fixture.log)
-        .unwrap()
-        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(100))
-        .unwrap();
-    let error = json!({"alive":true,"state":"error","state_source":"hook","state_at_s":100});
-    let err = require_idle(&fixture.app, &fixture.session, &error)
+    unanswered(&fixture, "swarm: new message. Run swarm inbox");
+    let chair = json!({"alive":true,"state":"error","usage_limit":{}});
+    require_idle(&fixture.app, &fixture.session, &chair)
         .await
-        .unwrap_err();
-    assert_eq!(err.status, StatusCode::CONFLICT);
+        .unwrap();
 }
 
 #[tokio::test]
 async fn idle_guard_reports_a_stored_log_read_failure() {
     let fixture = Fixture::new();
     std::fs::remove_file(&fixture.log).unwrap();
-    for chair in [
-        json!({"state":"done"}),
-        json!({"state":"error"}),
-        json!({"state":"working","usage_limit":{}}),
-    ] {
-        let err = require_idle(&fixture.app, &fixture.session, &chair)
-            .await
-            .unwrap_err();
-        assert_eq!(err.status, StatusCode::NOT_FOUND);
-        assert_eq!(err.body.0["error"], "transcript log unavailable");
-    }
+    let chair = json!({"state": "done"});
+
+    let err = require_idle(&fixture.app, &fixture.session, &chair)
+        .await
+        .unwrap_err();
+    assert_eq!(err.status, StatusCode::NOT_FOUND);
+    assert_eq!(err.body.0["error"], "transcript log unavailable");
 }
 
 #[tokio::test]
@@ -341,6 +371,6 @@ async fn a_switch_of_a_chat_with_no_adapter_reads_its_chair_on_the_apps_adapter(
     let _ = execute_continue(&fixture.app, body()).await;
     assert_eq!(
         action_calls(&fixture).lines().next(),
-        Some("tmux-swarm|agents --json")
+        Some("tmux-swarm|agents --json --for-switch")
     );
 }

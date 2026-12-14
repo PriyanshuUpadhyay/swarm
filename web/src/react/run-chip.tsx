@@ -170,10 +170,11 @@ function RunBody({ app, sessionId, chair, ended }: { app: App; sessionId: string
   const help = (proposed: Run) => {
     const { label } = runModel(catalog, proposed);
     const outcome = switchOutcome(current, proposed);
+    const carry = switching && handoff.carry === "file" ? "file" : handoffCarry(chair, saved, limit);
     return busy && limit ? "This limit no longer allows a switch."
       : busy ? (pending ? `The agent is working. ${pending.model} does not apply until you confirm after the turn.` : "The agent is working. A pick does not apply now.")
       : ended ? (outcome === "handoff" ? `Resume: ${outcomeText(outcome, current, proposed, app.life.endedRunCarry(sessionId, proposed.provider), label)}` : "A pick sets the run. Resume opens the same chat.")
-      : outcome !== "none" ? outcomeText(outcome, current, proposed, handoffCarry(chair, saved, limit), label)
+      : outcome !== "none" ? outcomeText(outcome, current, proposed, carry, label)
       : "A pick applies now. The next reply may read the whole chat once, so it costs more.";
   };
 

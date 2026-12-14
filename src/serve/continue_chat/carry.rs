@@ -4,14 +4,13 @@ use super::*;
 
 pub(super) async fn prepare_carry(
     app: &App,
-    body: &ContinueChat,
+    body: &mut ContinueChat,
     call: &CliCall,
     summary_wait: Duration,
     poll: Duration,
 ) -> Result<Option<String>, ApiError> {
     let old = &body.old_session;
-    continue_phase(app, old, "preparing")?;
-    let chair = chair_agent(app, call).await?;
+    let chair = switch_chair(app, call).await?;
     let alive = chair["alive"] == true;
 
     if alive {
@@ -19,12 +18,11 @@ pub(super) async fn prepare_carry(
     }
 
     // The chair may have stopped since the browser chose Summary.
-    let carry = if body.carry == Carry::Summary && alive && chair_stopped(&chair) {
-        Carry::File
-    } else {
-        body.carry
-    };
-    match carry {
+    if body.carry == Carry::Summary && alive && chair_stopped(&chair) {
+        body.carry = Carry::File;
+    }
+    continue_phase(app, body, "preparing")?;
+    match body.carry {
         Carry::Clean => Ok(None),
         Carry::File => {
             let chain = read_connection(&app.root)
@@ -71,7 +69,7 @@ pub(super) async fn prepare_carry(
             }
 
             let baseline = handoff_rows(app, old).await?.len();
-            continue_phase(app, old, "summarizing")?;
+            continue_phase(app, body, "summarizing")?;
             let deadline = tokio::time::Instant::now() + summary_wait;
             let context = tokio::time::timeout_at(deadline, async {
                 run_cli(
@@ -106,51 +104,5 @@ pub(super) async fn prepare_carry(
             Ok(Some(handoff::summary_message(&context)))
         }
         Carry::Resume => unreachable!("native resume does not carry chat context"),
-    }
-}
-
-#[cfg(test)]
-#[tokio::test]
-async fn summary_uses_a_file_when_the_live_chair_has_stopped() {
-    use crate::serve::test_support::{action_calls, action_fixture};
-
-    for chair in [
-        json!({"id":"orchestrator","alive":true,"state":"error"}),
-        json!({"id":"orchestrator","alive":true,"state":"working","usage_limit":{}}),
-    ] {
-        let fixture = action_fixture();
-        std::fs::write(
-            &fixture.log,
-            "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"Check this\"}}\n",
-        )
-        .unwrap();
-        std::fs::write(
-            &fixture.app.cli,
-            format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$SWARM_HOME/actions\"\n\
-                 printf '%s\\n' '{{\"agents\":[{chair}]}}'\n"
-            ),
-        )
-        .unwrap();
-        let body: ContinueChat = serde_json::from_value(json!({
-            "old_session": fixture.session, "provider": "codex", "carry": "summary",
-        }))
-        .unwrap();
-        let app = &fixture.app;
-        register_continue(app, &body).unwrap();
-        let call = current_source(app, &fixture.session).unwrap();
-        let first = prepare_carry(app, &body, &call, Duration::ZERO, Duration::ZERO)
-            .await
-            .unwrap()
-            .unwrap();
-
-        let path = app.root.join(format!("handoffs/{}.md", fixture.session));
-        assert!(first.contains(path.to_str().unwrap()));
-        assert!(
-            std::fs::read_to_string(path)
-                .unwrap()
-                .contains("Check this")
-        );
-        assert!(!action_calls(&fixture).contains("type orchestrator"));
     }
 }

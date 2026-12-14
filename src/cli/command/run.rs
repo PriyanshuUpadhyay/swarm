@@ -127,9 +127,16 @@ impl Command {
                 let (root, connection) = open_bus()?;
                 add_agent(&connection, &root, &adapter_name(), &session_id()?, &agent_id, &role)
             }
-            Agents { all, .. } => {
+            Agents { all, for_switch, .. } => {
                 let (root, mut connection) = open_bus()?;
-                agents(&root, &mut connection, all)
+                let mode = if all {
+                    AgentListing::All
+                } else if for_switch {
+                    AgentListing::ForSwitch
+                } else {
+                    AgentListing::Current
+                };
+                agents(&root, &mut connection, mode)
             }
             Messages { after, .. } => {
                 let (root, connection) = open_bus()?;

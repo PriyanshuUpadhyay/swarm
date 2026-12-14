@@ -20,7 +20,7 @@ pub(super) struct ContinueChat {
     pub(super) carry: Carry,
 }
 /// What a switch keeps (ADR 0110). New values may appear.
-#[derive(Clone, Copy, Default, Deserialize, PartialEq)]
+#[derive(Clone, Copy, Default, Deserialize, serde::Serialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum Carry {
     /// The same chat and CLI session, on the new run.
@@ -116,7 +116,8 @@ pub(super) async fn cancel_continue(
     run.cancel.send_replace(true);
     Ok(Json(json!({"ok":true})))
 }
-pub(super) fn continue_phase(app: &App, old: &str, phase: &'static str) -> Result<(), ApiError> {
+fn continue_phase(app: &App, body: &ContinueChat, phase: &'static str) -> Result<(), ApiError> {
+    let old = &body.old_session;
     let mut runs = app.handoffs.lock().unwrap();
     let run = runs
         .get_mut(old)
@@ -125,7 +126,7 @@ pub(super) fn continue_phase(app: &App, old: &str, phase: &'static str) -> Resul
         return Err(error(StatusCode::CONFLICT, "model switch cancelled"));
     }
     run.phase = phase;
-    app.hub.lock().unwrap().publish(Frame::new("handoff", json!({"old_session":old,"phase":phase,"canCancel":matches!(phase,"preparing"|"summarizing")}), None));
+    app.hub.lock().unwrap().publish(Frame::new("handoff", json!({"old_session":old,"phase":phase,"carry":body.carry,"canCancel":matches!(phase,"preparing"|"summarizing")}), None));
     Ok(())
 }
 pub(super) async fn handoff_rows(app: &App, old: &str) -> Result<Vec<Row>, ApiError> {
@@ -150,7 +151,15 @@ async fn read_handoff_log(log: &Log) -> Result<Vec<Row>, ApiError> {
 
 /// The chair's row of `swarm agents --json` for the chat `call` names, or null when it has none.
 pub(super) async fn chair_agent(app: &App, call: &CliCall) -> Result<Value, ApiError> {
-    let mut read = call.args(&["agents", "--json"]);
+    read_chair(app, call.args(&["agents", "--json"])).await
+}
+
+async fn switch_chair(app: &App, call: &CliCall) -> Result<Value, ApiError> {
+    // A normal listing can deliver an inbox message and start a reply while we check.
+    read_chair(app, call.args(&["agents", "--json", "--for-switch"])).await
+}
+
+async fn read_chair(app: &App, mut read: CliCall) -> Result<Value, ApiError> {
     // An imported chat has no adapter until its first pane. A chat on another adapter keeps it, so
     // the read lists that adapter's panes and not the app's own tmux server.
     read.default_adapter();
@@ -167,9 +176,9 @@ pub(super) async fn chair_agent(app: &App, call: &CliCall) -> Result<Value, ApiE
 /// Same CLI: stop the chair and start its own session again on the new run (ADR 0110).
 async fn resume_switch(app: &App, body: &ContinueChat, cli: Provider) -> Result<Value, ApiError> {
     let old = &body.old_session;
-    continue_phase(app, old, "preparing")?;
+    continue_phase(app, body, "preparing")?;
     let call = action_session(app, old)?;
-    let chair = chair_agent(app, &call).await?;
+    let chair = switch_chair(app, &call).await?;
     let (provider, chair_id): (Option<String>, Option<String>) = read_connection(&app.root)
         .and_then(|connection| {
             connection.query_row(
@@ -204,10 +213,10 @@ async fn resume_switch(app: &App, body: &ContinueChat, cli: Provider) -> Result<
     let closed = chair["alive"] == true;
     if closed {
         require_idle(app, old, &chair).await?;
-        continue_phase(app, old, "starting")?;
+        continue_phase(app, body, "starting")?;
         run_cli(app, call.args(&["close", "--now", "orchestrator"]), None).await?;
     } else {
-        continue_phase(app, old, "starting")?;
+        continue_phase(app, body, "starting")?;
     }
     let account = resume_account(
         Some(cli),
@@ -272,13 +281,13 @@ pub(super) async fn execute_continue(app: &App, body: ContinueChat) -> Result<Va
 }
 pub(super) async fn execute_continue_timed(
     app: &App,
-    body: ContinueChat,
+    mut body: ContinueChat,
     summary_wait: Duration,
     ready_wait: Duration,
     poll: Duration,
 ) -> Result<Value, ApiError> {
-    let old = &body.old_session;
     let result = async {
+        let old = &body.old_session;
         let provider = body.provider.known().ok_or_else(|| error(StatusCode::BAD_REQUEST, "unknown provider"))?;
         let mut cancelled = app.handoffs.lock().unwrap().get(old).ok_or_else(|| error(StatusCode::CONFLICT, "model switch cancelled"))?.cancel.subscribe();
         if *cancelled.borrow() { return Err(error(StatusCode::CONFLICT, "model switch cancelled")); }
@@ -293,28 +302,34 @@ pub(super) async fn execute_continue_timed(
         let first = tokio::select! {
             biased;
             _ = cancelled.changed() => return Err(error(StatusCode::CONFLICT, "model switch cancelled")),
-            prepared = prepare_carry(app, &body, &call, summary_wait, poll) => prepared?,
+            prepared = prepare_carry(app, &mut body, &call, summary_wait, poll) => prepared?,
         };
-        continue_phase(app, old, "starting")?;
+
+        let old = &body.old_session;
+        continue_phase(app, &body, "starting")?;
         let started = new_chat_now(app, NewChat { cwd: call.cwd.to_string_lossy().into_owned(), role: None, provider: Some(provider.to_string()), model: body.model.clone(), account: body.account.clone(), effort: body.effort.clone(), prompt: None, place: Some(Place::Here) }).await?;
         let session = started["session"].as_str().unwrap();
         let next = CliCall { args: vec![], cwd: call.cwd.clone(), session: Some(session.into()), adapter: "tmux-swarm".into() };
+
         let done = async {
             if let Some(first) = first {
-                continue_phase(app, old, "waiting")?;
+                continue_phase(app, &body, "waiting")?;
                 wait_for_carry(app, &next, session, provider, ready_wait, poll).await?;
-                continue_phase(app, old, "delivering")?;
+                continue_phase(app, &body, "delivering")?;
                 run_cli(app, next.args(&["type", "orchestrator"]), Some(first)).await?;
             }
             run_cli(app, call.args(&["session", "continue", session, old]), None).await?;
             remember_started_model(app, session).await;
             Ok(())
         }.await;
+
         if done.is_err() {
             discard_handoff(app, &next, session).await;
         }
         done.map(|()| started)
     }.await;
+
+    let old = &body.old_session;
     let (phase, session, message) = match &result {
         Ok(value) => (
             "completed",
@@ -331,7 +346,7 @@ pub(super) async fn execute_continue_timed(
             e.body.0["error"].clone(),
         ),
     };
-    app.hub.lock().unwrap().publish(Frame::new("handoff", json!({"old_session":old,"phase":phase,"canCancel":false,"session":session,"error":message}), None));
+    app.hub.lock().unwrap().publish(Frame::new("handoff", json!({"old_session":old,"phase":phase,"carry":body.carry,"canCancel":false,"session":session,"error":message}), None));
     app.handoffs.lock().unwrap().remove(old);
     result
 }
@@ -343,23 +358,6 @@ fn chair_stopped(chair: &Value) -> bool {
         && (matches!(state, Some(AgentState::Failed(_))) || swarm::bus::has_live_usage_limit(chair))
 }
 
-fn stop_covers_turn(chair: &Value, log: &Log, start: &Row) -> bool {
-    use std::os::unix::fs::MetadataExt;
-
-    // The listing can send a ring after reading the pane, even in the same second.
-    let ring = start.system_kind() == Some("swarm_ring");
-    if swarm::bus::has_live_usage_limit(chair) {
-        return !ring;
-    }
-    // A stored error can outlive a new send if the working hook was missed.
-    let Some(at) = chair["state_at_s"].as_i64() else {
-        return !ring;
-    };
-    log.path
-        .metadata()
-        .is_ok_and(|meta| meta.mtime() < at || (!ring && meta.mtime() == at))
-}
-
 async fn require_idle(app: &App, old: &str, chair: &Value) -> Result<(), ApiError> {
     let stopped = chair_stopped(chair);
     let working = AgentState::from_wire(&chair["state"]) == Some(AgentState::Working);
@@ -367,8 +365,8 @@ async fn require_idle(app: &App, old: &str, chair: &Value) -> Result<(), ApiErro
         true
     } else if let Some(log) = resolve_log_if_present(&app.root, old, "chair")? {
         let rows = read_handoff_log(&log).await?;
-        view::active_turn_start(&rows)
-            .is_some_and(|start| !stopped || !stop_covers_turn(chair, &log, start))
+        // The passive listing checks live work. A stopped turn may lack a closing row.
+        !stopped && view::is_active(&rows)
     } else {
         false
     };

@@ -34,20 +34,38 @@ pub(crate) fn ended_listing(
     })
 }
 
+#[derive(PartialEq)]
+pub(crate) enum AgentListing {
+    All,
+    Current,
+    ForSwitch,
+}
+
+#[cfg(test)]
 pub(crate) fn list_agents(
     connection: &mut rusqlite::Connection,
     root: &std::path::Path,
     session_id: &str,
     adapter: &swarm::adapter::Adapter,
 ) -> Result<AgentListOutput, Box<dyn std::error::Error>> {
-    let listing = read_pane_list(adapter)?;
-    list_agents_from(
+    session_listing(connection, root, session_id, adapter, AgentListing::Current)
+}
+
+pub(crate) fn session_listing(
+    connection: &mut rusqlite::Connection,
+    root: &std::path::Path,
+    session_id: &str,
+    adapter: &swarm::adapter::Adapter,
+    mode: AgentListing,
+) -> Result<AgentListOutput, Box<dyn std::error::Error>> {
+    collect_agents(
         connection,
         root,
         session_id,
         adapter,
-        listing,
+        read_pane_list(adapter)?,
         &mut ListingCache::default(),
+        mode,
     )
 }
 
@@ -126,8 +144,30 @@ pub(crate) fn list_agents_from(
     listing: Option<String>,
     cache: &mut ListingCache,
 ) -> Result<AgentListOutput, Box<dyn std::error::Error>> {
+    collect_agents(
+        connection,
+        root,
+        session_id,
+        adapter,
+        listing,
+        cache,
+        AgentListing::All,
+    )
+}
+
+fn collect_agents(
+    connection: &mut rusqlite::Connection,
+    root: &std::path::Path,
+    session_id: &str,
+    adapter: &swarm::adapter::Adapter,
+    listing: Option<String>,
+    cache: &mut ListingCache,
+    mode: AgentListing,
+) -> Result<AgentListOutput, Box<dyn std::error::Error>> {
+    let for_switch = mode == AgentListing::ForSwitch;
     let rows = swarm::store::agents(connection, session_id)?;
     let now = unix_now()?;
+
     let alive: Vec<Option<bool>> = rows
         .iter()
         .map(|row| {
@@ -138,6 +178,7 @@ pub(crate) fn list_agents_from(
             })
         })
         .collect();
+
     // A session with no chair yet still lists; it has no one to report to.
     let chair = swarm::store::orchestrator_of(connection, session_id).ok();
     // A chair that `session new` registered names its CLI only on the session, so its screen is
@@ -246,7 +287,19 @@ pub(crate) fn list_agents_from(
             !(sent || working)
         });
 
-        let (state, write) = if swarm::screen::held_by_send(row.sent_at, row.state_at, screen, now)
+        // A missed working hook can leave the previous failure in the store. A switch
+        // cannot trust that failure without a live screen, even on a same-second retry.
+        let unconfirmed_error = for_switch
+            && usage_limit.is_none()
+            && matches!(row.state, Some(AgentState::Failed(_)))
+            && match screen {
+                Some(AgentState::Failed(_)) => false,
+                Some(AgentState::Idle) => row.sent_at > row.state_at,
+                _ => true,
+            };
+
+        let (state, write) = if unconfirmed_error
+            || swarm::screen::held_by_send(row.sent_at, row.state_at, screen, now)
         {
             (Some(AgentState::Working), None)
         } else {
@@ -259,6 +312,7 @@ pub(crate) fn list_agents_from(
                 now,
             )
         };
+
         // Native child activity overlays an idle Pi pane, without persisting over OSC or
         // overriding a prompt, blocked state, error, or dead pane.
         let (state, write) = if provider == Some(Provider::Pi)
@@ -271,6 +325,7 @@ pub(crate) fn list_agents_from(
         } else {
             (state, write)
         };
+
         // The app runs no `swarm sweep`, and a ring typed while the CLI still starts is lost,
         // so the listing it polls rings a due message again once the pane shows it idle. A
         // fresh hook outranks the screen, so a turn it reports gets no ring typed into it.
@@ -280,6 +335,7 @@ pub(crate) fn list_agents_from(
         if Some(&row.id) == chair.as_ref() {
             chair_row_idle = idle;
         }
+
         // A ring held for a question goes as soon as the question is gone, even while the agent
         // works, as its first ring would have; `ring_pane` checks the question again.
         let question_gone = screen
@@ -292,7 +348,9 @@ pub(crate) fn list_agents_from(
                 false
             })
         };
-        if (idle || (question_gone && held()))
+
+        if !for_switch
+            && (idle || (question_gone && held()))
             && let Some(pane) = row.pane.as_deref()
             && let Err(error) = Bus::new(connection, root, adapter, session_id).rering_if_due(
                 &row.id,
@@ -302,7 +360,8 @@ pub(crate) fn list_agents_from(
         {
             eprintln!("swarm: {error}");
         }
-        if let Some(seen) = write {
+
+        if !for_switch && let Some(seen) = write {
             match swarm::store::set_screen_state(
                 connection,
                 session_id,
@@ -353,6 +412,15 @@ pub(crate) fn list_agents_from(
         agent.queue = queue;
         agents.push(agent);
     }
+
+    let output = AgentListOutput {
+        agents,
+        attachable: adapter.attach.is_some(),
+    };
+    if for_switch {
+        return Ok(output);
+    }
+
     // The app runs no `swarm sweep`, so its listing also settles rings and reports lost messages
     // and stalls, after its state writes. The app kills the listing at 20 s, so none of its rings
     // waits for proof; the next pass settles them. A report rings the chair's stored pane, which a
@@ -390,10 +458,7 @@ pub(crate) fn list_agents_from(
             eprintln!("swarm: {error}");
         }
     }
-    Ok(AgentListOutput {
-        agents,
-        attachable: adapter.attach.is_some(),
-    })
+    Ok(output)
 }
 
 mod all;

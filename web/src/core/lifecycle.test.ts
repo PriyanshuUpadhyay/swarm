@@ -220,6 +220,15 @@ describe("chats", () => {
     expect(life.state.handoffs["chat-1"]?.carry).toBe("clean");
   });
 
+  it("shows the file transfer instead of the requested summary even if the switch fails", async () => {
+    const { life } = fakeApp(() => Promise.reject(new ApiError(500, "Could not start the next CLI")));
+    const switching = life.switchModel("chat-1", "codex", "gpt-5", null, null, "summary");
+    life.onHandoff({ old_session: "chat-1", phase: "preparing", carry: "file" });
+    expect(life.state.handoffs["chat-1"].carry).toBe("file");
+    await switching;
+    expect(life.state.handoffs["chat-1"]).toMatchObject({ phase: "failed", carry: "file" });
+  });
+
   it("sends the carry and effort of a switch", async () => {
     const app = fakeApp(async () => ({ session: "chat-1" }));
     await app.life.switchModel("chat-1", "pi", "anthropic/claude-sonnet-5-5", null, "high", "resume");

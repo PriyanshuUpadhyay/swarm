@@ -109,14 +109,11 @@ pub fn record_text(event: &event::NormalizedEvent) -> String {
 }
 
 pub fn is_active(rows: &[Row]) -> bool {
-    active_turn_start(rows).is_some()
-}
-
-pub fn active_turn_start(rows: &[Row]) -> Option<&Row> {
-    let start = rows.iter().rposition(|row| {
-        row.opens_turn() || row.arrives_mid_turn() || row.system_kind() == Some("swarm_ring")
-    })?;
-    (!rows[start..].iter().any(Row::ends_turn)).then_some(&rows[start])
+    rows.iter()
+        .rposition(|row| {
+            row.opens_turn() || row.arrives_mid_turn() || row.system_kind() == Some("swarm_ring")
+        })
+        .is_some_and(|start| !rows[start..].iter().any(|row| row.ends_turn()))
 }
 pub fn string<'a>(event: &'a Value, field: &str) -> &'a str {
     event[field].as_str().unwrap_or("")

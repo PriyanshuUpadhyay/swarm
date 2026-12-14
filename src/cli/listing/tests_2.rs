@@ -7,6 +7,47 @@ mod cases {
     use crate::cli::test_support::*;
 
     #[test]
+    fn switch_checks_a_stored_error_against_the_live_turn() {
+        let working = include_str!("../../../tests/fixtures/screens/claude-working.txt");
+        let idle = include_str!("../../../tests/fixtures/screens/claude-idle.txt");
+        let limit = include_str!("../../../tests/fixtures/screens/claude-usage-limit.txt");
+        let (root, mut db, session) = ring_session(
+            "switch-error",
+            Some("claude"),
+            "ring = true\nscreen = cat '{screen}'",
+            working,
+        );
+        let adapter = swarm::adapter::load(&root, "fake").unwrap();
+        let now = unix_now().unwrap();
+        let older = now - swarm::screen::SEND_HOLD_S - 1;
+        let error = AgentState::Failed(None);
+
+        for (screen, at, sent, expected) in [
+            (working, Some(now), Some(now), AgentState::Working),
+            ("", None, None, AgentState::Working),
+            (idle, Some(older - 1), Some(older), AgentState::Working),
+            (idle, Some(now), Some(older), error.clone()),
+            (limit, Some(now), None, error),
+        ] {
+            std::fs::write(root.join("screen"), screen).unwrap();
+            db.execute(
+                "UPDATE agent SET state = 'error', state_source = 'hook', state_at = ?1,
+                                  sent_at = ?2 WHERE id = ?3",
+                (at, sent, CODER),
+            )
+            .unwrap();
+
+            let listing =
+                session_listing(&mut db, &root, &session, &adapter, AgentListing::ForSwitch)
+                    .unwrap();
+            let coder = listing.agents.iter().find(|row| row.id == CODER).unwrap();
+            assert_eq!(coder.state.as_ref(), Some(&expected), "{at:?} {sent:?}");
+            assert_eq!(coder.usage_limit.is_some(), screen == limit);
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn a_pane_that_printed_nothing_since_its_read_keeps_that_read() {
         let root = std::env::temp_dir().join(format!("swarm-kept-screen-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(root.join("adapters")).unwrap();
@@ -212,6 +253,21 @@ mod cases {
         )
         .unwrap();
         let adapter = swarm::adapter::load(&root, "fake").unwrap();
+
+        session_listing(
+            &mut connection,
+            &root,
+            &session,
+            &adapter,
+            AgentListing::ForSwitch,
+        )
+        .unwrap();
+        assert!(
+            swarm::store::rering_due(&connection, &session, CODER, RERING_UNSEEN_AFTER_SECS)
+                .unwrap()
+        );
+        assert_eq!(delivery_of(&connection, &session, follow_up), None);
+        assert!(chair_mail(&connection, &session).is_empty());
 
         list_agents(&mut connection, &root, &session, &adapter).unwrap();
         assert!(
