@@ -30,6 +30,7 @@ pub(super) fn codex_file_identity(home: &Path) -> Option<Identity> {
                     .map(str::to_string),
             })
         }
+
         Some("apikey") if auth["OPENAI_API_KEY"].is_string() => Some(Identity {
             auth_state: AuthState::SignedIn,
             email: None,
@@ -41,29 +42,28 @@ pub(super) fn codex_file_identity(home: &Path) -> Option<Identity> {
     }
 }
 
-/// `account/read`'s state, email, and ChatGPT `planType`.
-pub(super) type CodexRead = (AuthState, Option<String>, Option<String>);
+/// `account/read`'s state, email, API-key mode, and ChatGPT `planType`. It names no workspace,
+/// so `login` stays None for the caller to fill.
+pub(super) fn codex_identity(result: &Value) -> Result<Identity, String> {
+    let account = &result["account"];
+    let text = |key: &str| account.get(key).and_then(Value::as_str).map(str::to_string);
 
-pub(super) fn codex_identity(result: &Value) -> Result<CodexRead, String> {
-    match &result["account"] {
-        Value::Null if result.get("account").is_some() => Ok((AuthState::SignedOut, None, None)),
-        Value::Object(account)
-            if matches!(
-                account.get("type").and_then(Value::as_str),
-                Some("chatgpt" | "apiKey")
-            ) =>
-        {
-            Ok((
-                AuthState::SignedIn,
-                account
-                    .get("email")
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
-                account
-                    .get("planType")
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
-            ))
+    match account {
+        Value::Null if result.get("account").is_some() => Ok(Identity {
+            auth_state: AuthState::SignedOut,
+            email: None,
+            api_key: false,
+            login: None,
+            plan: None,
+        }),
+        Value::Object(_) if matches!(text("type").as_deref(), Some("chatgpt" | "apiKey")) => {
+            Ok(Identity {
+                auth_state: AuthState::SignedIn,
+                email: text("email"),
+                api_key: text("type").as_deref() == Some("apiKey"),
+                login: None,
+                plan: text("planType"),
+            })
         }
         _ => Err("Codex identity is unavailable".into()),
     }

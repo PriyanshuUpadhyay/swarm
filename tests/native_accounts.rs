@@ -86,15 +86,20 @@ fn an_unavailable_auth_read_is_not_signed_out() {
     assert!(!list.to_string().contains("secret"));
 }
 
+/// Writes a ChatGPT login to `home/dir/auth.json` with an unsigned ID token of `payload`.
+fn write_codex_login(home: &Path, dir: &str, payload: &str) {
+    std::fs::create_dir_all(home.join(dir)).unwrap();
+    let auth = serde_json::json!({"auth_mode":"chatgpt","tokens":{
+        "id_token":format!("e30.{payload}.sig"),"account_id":"w1"}});
+    std::fs::write(home.join(dir).join("auth.json"), auth.to_string()).unwrap();
+}
+
 #[test]
 fn a_codex_sign_in_is_read_from_auth_json_without_starting_codex() {
     let home = fixture("codex-file");
-    std::fs::create_dir_all(home.join(".codex")).unwrap();
     // The ID token's payload is URL-safe base64 of {"email":"file@example.test","sub":"x>?~"}.
     let payload = "eyJlbWFpbCI6ICJmaWxlQGV4YW1wbGUudGVzdCIsICJzdWIiOiAieD4_fiJ9";
-    let auth = serde_json::json!({"auth_mode":"chatgpt","tokens":{
-        "id_token":format!("e30.{payload}.sig"),"account_id":"w1"}});
-    std::fs::write(home.join(".codex/auth.json"), auth.to_string()).unwrap();
+    write_codex_login(&home, ".codex", payload);
     tool(&home, "codex", "exit 1");
     let list = accounts(&home, "codex", &[]);
     assert_eq!(list["accounts"][0]["auth_state"], "signed_in");
@@ -117,11 +122,7 @@ fn a_merged_login_keeps_the_free_plan_of_its_dropped_home() {
             "eyJlbWFpbCI6ImFAZXhhbXBsZS5jb20iLCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnt9fQ",
         ),
     ] {
-        std::fs::create_dir_all(home.join(dir)).unwrap();
-
-        let auth = serde_json::json!({"auth_mode":"chatgpt","tokens":{
-            "id_token":format!("e30.{payload}.sig"),"account_id":"w1"}});
-        std::fs::write(home.join(dir).join("auth.json"), auth.to_string()).unwrap();
+        write_codex_login(&home, dir, payload);
     }
     tool(&home, "codex", "exit 1");
 

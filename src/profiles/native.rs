@@ -301,7 +301,6 @@ fn load_inner(
                                 server.request(2, "account/read", json!({"refreshToken":false}))
                             })
                             .and_then(|result| {
-                                let api_key = result["account"]["type"] == "apiKey";
                                 // account/read names no workspace, so the login's workspace id comes
                                 // from the home's auth.json. A login kept in the keychain has none
                                 // and is never taken as a copy.
@@ -312,13 +311,7 @@ fn load_inner(
                                         auth["tokens"]["account_id"].as_str().map(str::to_string)
                                     });
                                 codex_identity(&result)
-                                    .map(|(auth_state, email, plan)| Identity {
-                                        auth_state,
-                                        email,
-                                        api_key,
-                                        login,
-                                        plan,
-                                    })
+                                    .map(|identity| Identity { login, ..identity })
                                     .map_err(NativeReadError::from)
                             }),
                     },

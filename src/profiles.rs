@@ -254,9 +254,11 @@ pub fn resolve_account<'a>(
         .iter()
         .find(|account| account.name == name)
         .ok_or_else(|| format!("unknown {} account {name}", accounts.provider))?;
+
     if account.is_free_plan() {
         return Err(free_plan_refusal(name));
     }
+
     match account.auth_state {
         AuthState::SignedIn => Ok(account),
         AuthState::SignedOut => Err(format!(
