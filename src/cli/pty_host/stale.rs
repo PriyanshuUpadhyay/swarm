@@ -22,8 +22,9 @@ fn chat_is_stale(
         || archived_at.is_some_and(|at| now - at > ARCHIVED_HOST_KEEP_S)
 }
 
-/// Whether `folder` is gone. Only "not found" counts: a stat error, as on a volume that is briefly
-/// unmounted, keeps the host, since ending it would hang up live agents.
+/// Whether `folder` is gone. Only "not found" counts: a stat error, as with no permission on a
+/// parent folder, keeps the host, since ending it would hang up live agents. An unmounted volume
+/// takes its mount point with it on macOS, so it reads as gone.
 fn folder_gone(folder: &std::path::Path) -> bool {
     matches!(folder.try_exists(), Ok(false))
 }
@@ -51,12 +52,7 @@ impl StaleCheck {
         }
         self.checked = std::time::Instant::now();
 
-        let read =
-            || -> Result<Option<swarm::store::CwdAndArchivedAt>, Box<dyn std::error::Error>> {
-                let connection = swarm::store::open(&swarm::paths::root_dir()?.join("swarm.db"))?;
-                swarm::store::session_cwd_and_archived_at(&connection, session)
-            };
-        let Ok(Some((cwd, archived_at))) = read() else {
+        let Ok(Some((cwd, archived_at))) = read_chat(session) else {
             return false;
         };
 
@@ -65,15 +61,25 @@ impl StaleCheck {
         } else {
             None
         };
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| since.as_secs() as i64);
         chat_is_stale(
             self.gone_since.map(|since| since.elapsed()),
             archived_at,
-            now,
+            swarm::now() as i64,
         )
     }
+}
+
+/// The folder and archive time of `session`, read with no migration: a host can outlive an
+/// upgrade that adds one, and the migrating open would then fail at every check.
+fn read_chat(
+    session: &str,
+) -> Result<Option<swarm::store::CwdAndArchivedAt>, Box<dyn std::error::Error>> {
+    let connection = rusqlite::Connection::open_with_flags(
+        swarm::paths::sqlite_db()?,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    connection.busy_timeout(std::time::Duration::from_secs(5))?;
+    swarm::store::session_cwd_and_archived_at(&connection, session)
 }
 
 #[cfg(test)]

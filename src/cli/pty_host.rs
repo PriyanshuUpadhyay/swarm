@@ -247,6 +247,7 @@ impl Host {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(1, |since| since.as_millis() as u64);
         let next = Arc::new(AtomicU64::new(start));
+
         let served_session = session.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
