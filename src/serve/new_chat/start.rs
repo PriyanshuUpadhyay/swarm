@@ -31,6 +31,93 @@ pub(super) enum Worktree {
     Issue { number: u64 },
 }
 
+/// Checks a new chat request and the folder it names, before any change.
+pub(super) async fn checked_start(app: &App, body: NewChat) -> Result<(Start, Launch), ApiError> {
+    let role = body.role.clone().unwrap_or_else(|| "chat".into());
+    let account = body.account.clone().or(if body.provider.is_none() {
+        Some("auto".into())
+    } else {
+        None
+    });
+
+    validate_launch_options([
+        Some(role.as_str()),
+        body.provider.as_deref(),
+        body.model.as_deref(),
+        body.effort.as_deref(),
+        account.as_deref(),
+    ])?;
+
+    if body.cwd.contains('\0') || !Path::new(&body.cwd).is_absolute() {
+        return Err(error(StatusCode::BAD_REQUEST, "absolute cwd required"));
+    }
+
+    let place = body.place.clone();
+    let snapshot_app = app.clone();
+    let allowed_cwd = body.cwd.clone();
+
+    let project_of = blocking(move || {
+        let target = chat_target(&snapshot_app, &allowed_cwd, true)?;
+
+        if let Some(common) = &target.worktree_only {
+            match &place {
+                None | Some(Place::Here) => return Err(read_only_error("chat")),
+                Some(Place::Branch { branch }) => {
+                    let name = branch.strip_prefix("origin/").unwrap_or(branch);
+                    if lifecycle::references(common)
+                        .map_err(lifecycle_error)?
+                        .checkouts
+                        .contains_key(name)
+                    {
+                        return Err(error(
+                            StatusCode::CONFLICT,
+                            "Pick a branch with no worktree.",
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if place.is_none() {
+            let project = target.tree_project()?;
+            if project.bare && project.default_branch.is_none() {
+                return Err(error(
+                    StatusCode::CONFLICT,
+                    "Cannot identify the hub default branch. Refresh and retry.",
+                ));
+            }
+        }
+
+        // With no place, a hub's main makes the chat's own worktree and any other folder starts
+        // the chat in itself (ADR 0146); the composer's `new` makes one in any git project.
+        Ok::<_, ApiError>(match place {
+            Some(Place::Here) => None,
+            None => target.hub_main.then_some((target.project, Worktree::New)),
+            Some(Place::New) => Some((target.project, Worktree::New)),
+            Some(Place::Branch { branch }) => Some((target.project, Worktree::Branch { branch })),
+            Some(Place::Pr { number } | Place::FlowPr { number, .. }) => {
+                Some((target.project, Worktree::Pr { number }))
+            }
+            Some(Place::Issue { number }) => Some((target.project, Worktree::Issue { number })),
+        })
+    })
+    .await??;
+
+    let start = Start {
+        app: app.clone(),
+        id: uuid::Uuid::new_v4().to_string(),
+        step: Step::Start,
+    };
+    let launch = Launch {
+        body,
+        role,
+        account,
+        worktree: project_of,
+    };
+    Ok((start, launch))
+}
+
 /// Each previous command may have outlived the reviewed checkout.
 pub(super) async fn start_cli(
     app: &App,
@@ -52,7 +139,7 @@ pub(super) async fn start_cli(
     .map_err(lifecycle_error)?;
 
     let timeout = call.timeout();
-    run_cli_at_cwd(app, call, None, timeout).await
+    run_cli_in_cwd(app, call, None, timeout).await
 }
 
 /// What a checked start launches, and where.
