@@ -409,6 +409,7 @@ fn load_inner(
             login: None,
             plan: None,
         });
+
         list.accounts.push(Account {
             name,
             email,

@@ -35,6 +35,7 @@ impl Probe {
                 format!("{} CLI not found on PATH", provider.id()),
             ));
         }
+
         let provider = provider.account_provider(&runner.model)?;
         let mut cache = self.accounts.borrow_mut();
         let accounts = cache
@@ -43,6 +44,7 @@ impl Probe {
         // An explicit account bypasses the Fable guard; authentication and general limits still apply.
         let model = self.account.is_none().then_some(runner.model.as_str());
         let scoped = accounts.as_ref().ok().map(|list| list.for_model(model));
+
         if let Some(list) = &scoped
             && let Err(reason) = swarm::profiles::pick_auto(
                 &list.accounts,
