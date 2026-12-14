@@ -104,6 +104,11 @@ def _render_lead_bootstrap(bridge: Bridge, batch_text: str) -> str:
     return render_template(bridge.load_prompt_template("lead.md"), values)
 
 
+def is_lead_title(title: str) -> bool:
+    # Before retirement IDs were kept, the bootstrap title was the only visible marker.
+    return title.startswith("Flow Lead · ")
+
+
 def lead_session_ids(store: Store) -> set[str]:
     # Read current first: retirement saves its ID before clearing the current pointer.
     current = store.get_meta(LEAD_META_SESSION)

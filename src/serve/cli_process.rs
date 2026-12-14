@@ -27,17 +27,7 @@ pub(super) async fn run_cli_with_timeout(
     if !call.cwd.is_dir() {
         call.cwd = app.root.clone();
     }
-    run_cli_in_cwd(app, call, text, timeout)
-        .await
-        .map_err(|failure| match failure {
-            CliFailure::Failed(err) | CliFailure::Uncertain(err) => err,
-        })
-}
-
-pub(super) enum CliFailure {
-    Failed(ApiError),
-    // The CLI may have opened a detached pane before the server lost its result.
-    Uncertain(ApiError),
+    run_cli_in_cwd(app, call, text, timeout).await
 }
 
 pub(super) async fn run_cli_in_cwd(
@@ -45,7 +35,7 @@ pub(super) async fn run_cli_in_cwd(
     call: CliCall,
     text: Option<String>,
     timeout: Duration,
-) -> Result<String, CliFailure> {
+) -> Result<String, ApiError> {
     use tokio::io::AsyncWriteExt;
     let mut command = tokio::process::Command::new(&app.cli);
 
@@ -90,11 +80,9 @@ pub(super) async fn run_cli_in_cwd(
             .env("SWARM_AGENT_ID", "orchestrator");
     }
 
-    let mut child = command
-        .spawn()
-        .map_err(|err| CliFailure::Failed(err.into()))?;
+    let mut child = command.spawn()?;
     let mut group = ActionProcessGroup(Some(child.id().expect("running child") as i32));
-    let result = tokio::time::timeout(timeout, async {
+    let output = tokio::time::timeout(timeout, async {
         let mut stdin = child.stdin.take().expect("piped stdin");
         if let Some(text) = text {
             stdin.write_all(text.as_bytes()).await?;
@@ -102,43 +90,24 @@ pub(super) async fn run_cli_in_cwd(
         drop(stdin);
         child.wait_with_output().await
     })
-    .await;
+    .await
+    .map_err(|_| error(StatusCode::GATEWAY_TIMEOUT, "swarm action timed out"))??;
 
-    let output = match result {
-        Ok(Ok(output)) => output,
-        Ok(Err(err)) => {
-            return Err(CliFailure::Uncertain(err.into()));
-        }
-        Err(_) => {
-            return Err(CliFailure::Uncertain(error(
-                StatusCode::GATEWAY_TIMEOUT,
-                "swarm action timed out",
-            )));
-        }
-    };
-
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     if !output.status.success() {
         let message = failure_text(&output);
-        let err = error(
+        return Err(error(
             StatusCode::CONFLICT,
             if message.is_empty() {
                 "swarm action failed"
             } else {
                 &message
             },
-        );
-
-        return Err(if output.status.code().is_some() {
-            CliFailure::Failed(err)
-        } else {
-            CliFailure::Uncertain(err)
-        });
+        ));
     }
 
     // Launch can create a detached pane. Only failed or cancelled calls stop their process group.
     group.0 = None;
-    Ok(stdout)
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 pub(super) struct ActionProcessGroup(pub(super) Option<i32>);

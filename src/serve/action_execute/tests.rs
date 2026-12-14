@@ -2,6 +2,34 @@
 
 use super::*;
 use crate::serve::test_support::*;
+
+#[tokio::test]
+async fn only_flow_followups_require_a_current_chat_at_send_time() {
+    let fixture = action_fixture();
+    let mut db = swarm::store::open(&fixture.app.root.join("swarm.db")).unwrap();
+    let successor = new_linked_test_session(&db, &fixture.session, None);
+    let route = "/api/chat/send";
+    let ordinary = json!({"session": fixture.session, "agent": "chair", "text": "hello"});
+    let mut followup = ordinary.clone();
+    followup["flow_followup"] = json!(true);
+
+    let send = || call_action(&fixture, route, followup.clone());
+    assert_eq!(send().await.unwrap_err().status, StatusCode::CONFLICT);
+    swarm::store::set_sessions_archived(&mut db, &[successor, fixture.session.clone()], true)
+        .unwrap();
+    assert_eq!(send().await.unwrap_err().status, StatusCode::CONFLICT);
+    assert_eq!(action_calls(&fixture), "");
+
+    let _ = call_action(&fixture, route, ordinary).await.unwrap();
+    swarm::store::set_sessions_archived(&mut db, std::slice::from_ref(&fixture.session), false)
+        .unwrap();
+    let _ = send().await.unwrap();
+    assert_eq!(
+        action_calls(&fixture).matches("type orchestrator").count(),
+        2
+    );
+}
+
 #[tokio::test]
 async fn send_cleans_claude_only_and_refuses_empty_cleaned_text() {
     let fixture = action_fixture();

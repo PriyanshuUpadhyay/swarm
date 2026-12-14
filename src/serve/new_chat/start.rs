@@ -194,6 +194,7 @@ impl Start {
                 session: session.clone(),
                 agent: "orchestrator".into(),
                 text,
+                flow_followup: false,
             };
 
             // The chat runs, so a failed send leaves the prompt to the owner and still opens it.

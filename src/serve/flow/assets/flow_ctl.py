@@ -13,7 +13,7 @@ import time
 from typing import Any
 
 from flow_clients import ComposioClient, SwarmClient, chair_of, project_cwd_of, reply_hash
-from flow_lead import lead_session_ids
+from flow_lead import is_lead_title, lead_session_ids
 from flow_store import Store
 
 CMD_LIST = "list-chats"
@@ -90,6 +90,10 @@ def _flow_fields(row: dict[str, Any]) -> dict[str, str]:
     }
 
 
+def _archive_titles(swarm: SwarmClient) -> dict[str, str]:
+    return {s["id"]: s.get("title") or "" for s in swarm.list_archived_sessions() if s.get("id")}
+
+
 def list_chats(
     store: Store, swarm: SwarmClient, limit: int = DEFAULT_LIST_LIMIT,
     archived_limit: int = DEFAULT_ARCHIVED_LIMIT,
@@ -102,7 +106,7 @@ def list_chats(
 
     rows = []
     for chat in swarm.get_tree().get("chats") or []:
-        if not isinstance(chat, dict):
+        if not isinstance(chat, dict) or is_lead_title(chat.get("title") or ""):
             continue
         sel = chat.get("selection") if isinstance(chat.get("selection"), dict) else {}
         sid = sel.get("chat")
@@ -136,15 +140,16 @@ def list_chats(
             row.update(_chat_state(snapshot, active.get(sid) or {"id": sid}, False))
 
     recent = [s for sid, s in archived.items() if sid not in leads and sid not in newer]
+    titles = {}
+    if recent and archived_limit > 0:
+        try:
+            titles = _archive_titles(swarm)
+        except (RuntimeError, OSError):
+            pass  # History is still readable. Follow-up rechecks the title before activation.
+
+    recent = [s for s in recent if not is_lead_title(titles.get(s["id"]) or s.get("title") or "")]
     recent.sort(key=lambda s: s.get("archivedAt") or 0, reverse=True)
     page = recent[:max(0, archived_limit)]
-
-    titles = {}
-    if page:
-        try:
-            titles = {s["id"]: s.get("title") for s in swarm.list_archived_sessions() if s.get("id")}
-        except (RuntimeError, OSError):
-            pass  # The snapshot still supplies the session and resume metadata.
 
     archive_rows = []
     for session in page:
@@ -322,26 +327,34 @@ def followup_chat(
     if session_id in newer:
         raise RuntimeError("chat superseded; run list-chats again")
     session = active.get(session_id) or archived.get(session_id)
-    if not session or session_id in lead_session_ids(store):
-        raise RuntimeError("not a current worker chat; run list-chats again")
+    if not session:
+        raise RuntimeError("chat unavailable; run list-chats again")
 
     was_archived = session_id in archived
+    if session_id in lead_session_ids(store):
+        raise RuntimeError("cannot follow up in a Flow Lead chat")
+    if was_archived:
+        target = _archive_titles(swarm).get(session_id) or session.get("title")
+    else:
+        target = next((c.get("title") for c in swarm.get_tree().get("chats") or []
+                       if (c.get("selection") or {}).get("chat") == session_id), None)
+    if is_lead_title(target or ""):
+        raise RuntimeError("cannot follow up in a Flow Lead chat")
+
     state = _chat_state(snapshot, session, was_archived)
-    resume = not state["chair_alive"]
-    if was_archived or resume:
+    resumed = False
+    if was_archived or not state["chair_alive"]:
         if not state["cwd_exists"]:
             raise RuntimeError("worktree missing; spawn a new chat with the prior context")
         if not state["resumable"]:
             raise RuntimeError("cannot resume this chair; spawn a new chat with the prior context")
 
-    if resume:
-        swarm.resume_chat(session_id, flow_archived=was_archived)
-    elif was_archived:
-        swarm.unarchive_session(session_id)
+        result = swarm.resume_chat(session_id, flow_archived=was_archived)
+        resumed = result["resumed"]
 
     # Native log discovery can be unavailable until the chat is active.
     prior_hash = reply_hash(swarm.last_assistant_text(session_id, prior=True)) or None
-    swarm.send_message(session_id, message_text)
+    swarm.send_message(session_id, message_text, flow_followup=True)
 
     # Match by item_key first, then by session_id so one live chat never gets duplicate thread rows.
     existing = store.get_thread(item_key)
@@ -378,7 +391,7 @@ def followup_chat(
     )
     return {
         "ok": True, "action": "followup", "session_id": session_id,
-        "item_key": tracked_key, "unarchived": was_archived, "resumed": resume,
+        "item_key": tracked_key, "unarchived": was_archived, "resumed": resumed,
     }
 
 

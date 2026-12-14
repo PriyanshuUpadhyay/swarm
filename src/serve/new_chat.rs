@@ -483,20 +483,28 @@ pub(super) async fn resume_chat(app: &App, body: ResumeChat) -> Result<Value, Ap
         )
     };
 
-    let output = if let Some(expected) = body.flow_archived {
+    let (output, resumed) = if let Some(expected) = body.flow_archived {
         flow_resume::run(app, &body.session, expected, launch).await?
     } else {
         let mut call = current_source(app, &body.session)?;
         // An imported chat has no adapter until its first pane.
         call.adapter = "tmux-swarm".into();
-        run_cli(app, launch(&call), None).await?
+        (run_cli(app, launch(&call), None).await?, true)
     };
 
     let pane = first_line(&output)
         .ok_or_else(|| error(StatusCode::INTERNAL_SERVER_ERROR, "swarm returned no pane"))?;
 
-    remember_started_model(app, &body.session).await;
-    Ok(json!({"ok": true, "session": body.session, "agent": "orchestrator", "pane": pane}))
+    if resumed {
+        remember_started_model(app, &body.session).await;
+    }
+
+    let mut response =
+        json!({"ok": true, "session": body.session, "agent": "orchestrator", "pane": pane});
+    if body.flow_archived.is_some() {
+        response["resumed"] = json!(resumed);
+    }
+    Ok(response)
 }
 
 #[path = "new_chat/flow_resume.rs"]

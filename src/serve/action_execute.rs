@@ -82,6 +82,7 @@ async fn send(app: &App, body: SendAction) -> Result<Value, ApiError> {
     if body.text.trim().is_empty() {
         return Err(empty());
     }
+
     let (call, agent) = action_target(app, &body.session, &body.agent)?;
     let text = if action_provider(app, &body.session, &agent)?
         == Some(swarm::providers::Provider::Claude)
@@ -93,6 +94,12 @@ async fn send(app: &App, body: SendAction) -> Result<Value, ApiError> {
     if text.trim().is_empty() {
         return Err(empty());
     }
+
+    // The source can change while Flow reads history after resume.
+    if body.flow_followup {
+        current_source(app, &body.session)?;
+    }
+
     // The prompt goes at once; the model can take seconds to name the branch (ADR 0158).
     tokio::spawn(name_chat_worktree(
         app.clone(),

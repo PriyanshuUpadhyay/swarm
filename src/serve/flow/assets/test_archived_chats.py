@@ -25,6 +25,8 @@ class ArchiveTests(unittest.TestCase):
         self.swarm._req = self.request
         self.posts = []
         self.reply = 'First review'
+        self.title = 'Review PR'
+        self.live_pane = False
         self.fail_resume = False
         self.history_after_resume = False
 
@@ -34,7 +36,7 @@ class ArchiveTests(unittest.TestCase):
         if path == '/api/tree':
             return {'chats': []}
         if path == '/api/sessions/archived':
-            return {'sessions': [dict(s, title='Review PR') for s in self.snapshot['archived']]}
+            return {'sessions': [dict(s, title=self.title) for s in self.snapshot['archived']]}
 
         if path.startswith('/api/rows?'):
             if self.history_after_resume:
@@ -46,8 +48,10 @@ class ArchiveTests(unittest.TestCase):
 
         self.assertEqual(method, 'POST')
         self.posts.append((path, body))
-        if path == '/api/chat/resume' and self.fail_resume:
-            raise RuntimeError('launch failed')
+        if path == '/api/chat/resume':
+            if self.fail_resume:
+                raise RuntimeError('launch failed')
+            return {'ok': True, 'resumed': not self.live_pane}
         return {'ok': True}
 
     def test_recent_archives_and_chair_history(self):
@@ -76,12 +80,20 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(self.posts, [])
 
     def test_live_archive_needs_no_resume(self):
-        self.snapshot['agents']['review'] = [{'id': 'orchestrator', 'alive': True}]
+        # Archived panes are absent from snapshot.agents even when still running.
+        self.live_pane = True
         result = self.followup()
         self.assertTrue(result['unarchived'])
         self.assertFalse(result['resumed'])
-        self.assertEqual(self.posts[0], ('/api/sessions/unarchive', {'ids': ['review']}))
+        self.assertEqual(self.posts[0], ('/api/chat/resume', {'session': 'review', 'flow_archived': True}))
         self.assertEqual(self.posts[1][0], '/api/chat/send')
+
+    def test_legacy_lead_title_excludes_an_untracked_archive(self):
+        self.title = 'Flow Lead · acme/demo'
+        self.assertEqual(flow_ctl.list_chats(self.store, self.swarm)['archived_chats'], [])
+        with self.assertRaises(RuntimeError):
+            self.followup()
+        self.assertEqual(self.posts, [])
 
     def followup(self):
         return flow_ctl.followup_chat(
@@ -100,7 +112,8 @@ class ArchiveTests(unittest.TestCase):
         self.assertTrue(result['unarchived'] and result['resumed'])
         self.assertEqual(self.posts, [
             ('/api/chat/resume', {'session': 'review', 'flow_archived': True}),
-            ('/api/chat/send', {'session': 'review', 'agent': 'orchestrator', 'text': 'Review changes'}),
+            ('/api/chat/send', {'session': 'review', 'agent': 'orchestrator', 'text': 'Review changes',
+                                'flow_followup': True}),
         ])
 
         self.snapshot['sessions'] = self.snapshot.pop('archived')

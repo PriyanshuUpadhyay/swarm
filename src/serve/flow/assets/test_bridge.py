@@ -79,8 +79,8 @@ class FakeSwarm:
     def get_rows(self, session_id: str, tail: int) -> tuple[list[dict[str, Any]], bool]:
         return self.rows.get(session_id, []), False
 
-    def send_message(self, session_id: str, text: str, agent: str = "orchestrator") -> None:
-        self.sent_messages.append({"session": session_id, "agent": agent, "text": text})
+    def send_message(self, session_id: str, text: str, *, flow_followup: bool = False) -> None:
+        self.sent_messages.append({"session": session_id, "agent": "orchestrator", "text": text})
 
     def resume_chat(self, session_id: str) -> dict[str, Any]:
         self.resumed.append(session_id)

@@ -327,11 +327,10 @@ class SwarmClient:
             raise RuntimeError("invalid archived sessions response")
         return sessions
 
-    def unarchive_session(self, session_id: str) -> None:
-        self._req("POST", "/api/sessions/unarchive", {"ids": [session_id]})
-
-    def send_message(self, session_id: str, text: str, agent: str = "orchestrator") -> None:
-        payload = {"session": session_id, "agent": agent, "text": text}
+    def send_message(self, session_id: str, text: str, *, flow_followup: bool = False) -> None:
+        payload = {"session": session_id, "agent": "orchestrator", "text": text}
+        if flow_followup:
+            payload["flow_followup"] = True
         self._req("POST", "/api/chat/send", payload, timeout=SEND_TIMEOUT_SECS)
 
     def resume_chat(self, session_id: str, *, flow_archived: bool | None = None) -> dict[str, Any]:

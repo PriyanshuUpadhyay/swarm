@@ -1,36 +1,75 @@
-//! Flow's guarded resume stays in the session's action lane through any rollback.
+//! Flow's guarded resume checks the actual chair, even when the snapshot omits archived agents.
 
 use super::*;
 use std::time::Instant;
+
+enum Target {
+    Live(String),
+    Launch(CliCall),
+}
 
 pub(super) async fn run(
     app: &App,
     session: &str,
     expected: bool,
     launch: impl FnOnce(&CliCall) -> CliCall,
-) -> Result<String, ApiError> {
+) -> Result<(String, bool), ApiError> {
     let (root, id) = (app.root.clone(), session.to_owned());
-    let (call, archived_at) = blocking(move || prepare(&root, &id, expected)).await??;
     let deadline = Instant::now() + LAUNCH_TIMEOUT;
+    let target = blocking(move || prepare(&root, &id, expected, deadline)).await??;
 
-    match run_cli_in_cwd(app, launch(&call), None, LAUNCH_TIMEOUT).await {
-        Ok(output) => Ok(output),
-        Err(CliFailure::Uncertain(err)) => Err(err),
-        Err(CliFailure::Failed(err)) => {
-            if let Some(stamp) = archived_at {
-                let (root, id) = (app.root.clone(), session.to_owned());
-                blocking(move || restore_archive(&root, &id, stamp, deadline)).await??;
-            }
-            Err(err)
+    match target {
+        Target::Live(pane) => Ok((pane, false)),
+        Target::Launch(call) => {
+            // The CLI unarchives after spawn. Never undo a separate owner's unarchive on failure.
+            let output = run_cli_in_cwd(app, launch(&call), None, remaining(deadline)?).await?;
+            Ok((output, true))
         }
     }
 }
 
-// Only hold the write lock through the archive transition: launch needs to write the pane.
-fn prepare(root: &Path, id: &str, expected: bool) -> Result<(CliCall, Option<i64>), ApiError> {
+fn remaining(deadline: Instant) -> Result<Duration, ApiError> {
+    deadline
+        .checked_duration_since(Instant::now())
+        .ok_or_else(|| error(StatusCode::GATEWAY_TIMEOUT, "swarm action timed out"))
+}
+
+fn prepare(root: &Path, id: &str, expected: bool, deadline: Instant) -> Result<Target, ApiError> {
     let mut db = swarm::store::open(&root.join("swarm.db"))?;
+    let (cwd, pane) = checked_target(&db.transaction()?, id, expected)?;
+    let Some(pane) = pane else {
+        return Ok(Target::Launch(chat_call(&cwd, Some(id))));
+    };
+
+    // No database lock across the adapter call. It can run the CLI itself.
+    let mut adapter = swarm::adapter::load(root, "tmux-swarm")?;
+    adapter.session_id = Some(id.to_owned());
+    adapter.deadline = Some(deadline);
+    let live = adapter.has_pane(&pane)?;
+
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let (archived, continued) = swarm::store::continuation_source_state(&tx, id)
+    let (current_cwd, current_pane) = checked_target(&tx, id, expected)?;
+    if current_cwd != cwd || current_pane.as_ref() != Some(&pane) {
+        return Err(error(StatusCode::CONFLICT, "The chat's target changed."));
+    }
+    if !live {
+        return Ok(Target::Launch(chat_call(&cwd, Some(id))));
+    }
+
+    if expected {
+        remaining(deadline)?;
+        tx.execute("UPDATE session SET archived_at = NULL WHERE id = ?1", [id])?;
+    }
+    tx.commit()?;
+    Ok(Target::Live(pane))
+}
+
+fn checked_target(
+    tx: &rusqlite::Transaction<'_>,
+    id: &str,
+    expected: bool,
+) -> Result<(String, Option<String>), ApiError> {
+    let (archived, continued) = swarm::store::continuation_source_state(tx, id)
         .optional()?
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "unknown session"))?;
 
@@ -47,8 +86,10 @@ fn prepare(root: &Path, id: &str, expected: bool) -> Result<(CliCall, Option<i64
         ));
     }
 
-    let (cwd, adapter, provider, chair, stamp) = tx.query_row(
-        "SELECT cwd, adapter, chair_provider, chair_id, archived_at FROM session WHERE id = ?1",
+    let (cwd, adapter, provider, chair, pane) = tx.query_row(
+        "SELECT s.cwd, s.adapter, s.chair_provider, s.chair_id, a.pane_id FROM session s
+         LEFT JOIN agent a ON a.session_id = s.id AND a.id = 'orchestrator'
+         WHERE s.id = ?1",
         [id],
         |row| {
             Ok((
@@ -56,7 +97,7 @@ fn prepare(root: &Path, id: &str, expected: bool) -> Result<(CliCall, Option<i64
                 row.get::<_, Option<String>>(1)?,
                 row.get::<_, Option<String>>(2)?,
                 row.get::<_, Option<String>>(3)?,
-                row.get::<_, Option<i64>>(4)?,
+                row.get::<_, Option<String>>(4)?,
             ))
         },
     )?;
@@ -76,46 +117,5 @@ fn prepare(root: &Path, id: &str, expected: bool) -> Result<(CliCall, Option<i64
         return Err(error(StatusCode::CONFLICT, "The chat folder is missing."));
     }
 
-    if archived {
-        tx.execute("UPDATE session SET archived_at = NULL WHERE id = ?1", [id])?;
-    }
-    tx.commit()?;
-    Ok((chat_call(&cwd, Some(id)), stamp))
-}
-
-fn chair_pane(db: &rusqlite::Connection, id: &str) -> rusqlite::Result<Option<String>> {
-    db.query_row(
-        "SELECT pane_id FROM agent WHERE session_id = ?1 AND id = 'orchestrator'",
-        [id],
-        |row| row.get(0),
-    )
-    .optional()
-    .map(Option::flatten)
-}
-
-fn restore_archive(root: &Path, id: &str, stamp: i64, deadline: Instant) -> Result<(), ApiError> {
-    let mut db = swarm::store::open(&root.join("swarm.db"))?;
-    let pane = chair_pane(&db, id)?;
-
-    // Launch can fail after registering a pane, but a stopped host can leave a stale id.
-    if let Some(pane) = &pane {
-        let mut adapter = swarm::adapter::load(root, "tmux-swarm")?;
-        adapter.session_id = Some(id.to_owned());
-        adapter.deadline = Some(deadline);
-        if adapter.has_pane(pane)? {
-            return Ok(());
-        }
-    }
-
-    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    if swarm::store::continuation_source_state(&tx, id)? == (false, false)
-        && chair_pane(&tx, id)? == pane
-    {
-        tx.execute(
-            "UPDATE session SET archived_at = ?2 WHERE id = ?1",
-            (id, stamp),
-        )?;
-    }
-    tx.commit()?;
-    Ok(())
+    Ok((cwd, pane))
 }

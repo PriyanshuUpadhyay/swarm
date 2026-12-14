@@ -15,6 +15,8 @@ pub(super) struct SendAction {
     pub(super) session: String,
     pub(super) agent: String,
     pub(super) text: String,
+    #[serde(default)]
+    pub(super) flow_followup: bool,
 }
 
 #[derive(Deserialize)]

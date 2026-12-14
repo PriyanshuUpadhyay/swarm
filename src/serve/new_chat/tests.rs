@@ -214,7 +214,7 @@ async fn resume_chat_route_launches_the_chair_with_resume_in_its_chat() {
 }
 
 #[tokio::test]
-async fn flow_resume_restores_only_its_own_failed_unarchive() {
+async fn flow_resume_keeps_the_archive_on_failure_and_reuses_a_live_chair() {
     let fixture = action_fixture();
     let db = swarm::store::open(&fixture.app.root.join("swarm.db")).unwrap();
     db.execute("UPDATE session SET archived_at = 42", [])
@@ -240,29 +240,65 @@ async fn flow_resume_restores_only_its_own_failed_unarchive() {
     );
     assert_eq!(archive_time(), Some(42));
 
-    let launch = std::fs::read(&fixture.app.cli).unwrap();
     std::fs::write(&fixture.app.cli, "#!/bin/sh\necho refused >&2\nexit 1\n").unwrap();
     assert_eq!(resume(true).await.unwrap_err().text(), "refused");
     assert_eq!(archive_time(), Some(42));
 
-    // A stopped host may have left its old pane id. Only a live pane blocks rollback.
+    // A stopped host may have left its old pane id. Only a live pane avoids launch.
     let adapter = fixture.app.root.join("adapters/tmux-swarm.conf");
     swarm::store::set_pane(&db, &fixture.session, "orchestrator", "%1").unwrap();
     std::fs::write(&adapter, "list = true\n").unwrap();
     assert_eq!(resume(true).await.unwrap_err().text(), "refused");
     assert_eq!(archive_time(), Some(42));
-    std::fs::write(&adapter, "list = echo %1\n").unwrap();
-    assert_eq!(resume(true).await.unwrap_err().text(), "refused");
-    assert_eq!(archive_time(), None);
 
-    db.execute("UPDATE session SET archived_at = 42", [])
-        .unwrap();
-    swarm::store::clear_pane(&db, &fixture.session, "orchestrator").unwrap();
-    std::fs::write(&fixture.app.cli, launch).unwrap();
-    assert_eq!(resume(true).await.unwrap()["pane"], "fixture-pane");
+    std::fs::write(&adapter, "list = echo %1\n").unwrap();
+    for archived in [true, false] {
+        let response = resume(archived).await.unwrap();
+        assert_eq!(response["pane"], "%1");
+        assert_eq!(response["resumed"], false);
+        assert_eq!(archive_time(), None);
+    }
     assert_eq!(resume(true).await.unwrap_err().status, StatusCode::CONFLICT);
-    assert_eq!(archive_time(), None);
-    assert_eq!(action_calls(&fixture).lines().count(), 1);
+}
+
+#[tokio::test]
+async fn flow_resume_does_not_undo_an_unarchive_during_launch() {
+    let fixture = action_fixture();
+    let db = swarm::store::open(&fixture.app.root.join("swarm.db")).unwrap();
+    let cli = swarm::adapter::shell_line(&[real_cli().to_string_lossy().into_owned()]);
+    let resume = || {
+        call_action(
+            &fixture,
+            "/api/chat/resume",
+            json!({"session": fixture.session, "flow_archived": true}),
+        )
+    };
+
+    // Unarchive by owner during a failed launch, or by launch itself after a successful spawn.
+    for success in [false, true] {
+        db.execute("UPDATE session SET archived_at = 42", [])
+            .unwrap();
+        let result = if success {
+            "echo fixture-pane"
+        } else {
+            "echo refused >&2; exit 1"
+        };
+        let launch =
+            format!("#!/bin/sh -e\n{cli} session unarchive \"$SWARM_SESSION_ID\"\n{result}\n");
+        std::fs::write(&fixture.app.cli, launch).unwrap();
+
+        if success {
+            let response = resume().await.unwrap();
+            assert_eq!(response["pane"], "fixture-pane");
+            assert_eq!(response["resumed"], true);
+        } else {
+            assert_eq!(resume().await.unwrap_err().text(), "refused");
+        }
+
+        let state = swarm::store::continuation_source_state(&db, &fixture.session).unwrap();
+        assert_eq!(state, (false, false));
+        assert_eq!(resume().await.unwrap_err().status, StatusCode::CONFLICT);
+    }
 }
 
 #[tokio::test]
