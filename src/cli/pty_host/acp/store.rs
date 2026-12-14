@@ -1,4 +1,28 @@
-use super::{AgentState, Duration, StoreCtx};
+use super::{AgentState, Duration, Mutex, PathBuf, StoreCtx, lock, write_atomic};
+
+/// A replacement handshake alone does not own the live file. Claim it on the first prompt,
+/// then serialize close with any last write from the reader or a delayed retry.
+pub(in crate::cli::pty_host) struct LiveFile {
+    pub(super) path: PathBuf,
+    pub(super) active: Mutex<bool>,
+}
+
+impl LiveFile {
+    pub(in crate::cli::pty_host) fn write(&self, content: &str) {
+        let active = lock(&self.active);
+        if *active {
+            let _ = write_atomic(&self.path, content);
+        }
+    }
+
+    pub(super) fn close(&self) {
+        let mut active = lock(&self.active);
+        if *active {
+            *active = false;
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
 
 pub(in crate::cli::pty_host) fn store_host_state(ctx: &StoreCtx, report: &AgentState) {
     crate::cli::hooks::store_host_state_at(

@@ -130,29 +130,7 @@ pub(super) struct StoreCtx {
     pane: String,
 }
 
-/// A replacement handshake alone does not own the live file. Claim it on the first prompt,
-/// then serialize close with any last write from the reader or a delayed retry.
-pub(super) struct LiveFile {
-    path: PathBuf,
-    active: Mutex<bool>,
-}
-
-impl LiveFile {
-    pub(super) fn write(&self, content: &str) {
-        let active = lock(&self.active);
-        if *active {
-            let _ = write_atomic(&self.path, content);
-        }
-    }
-
-    fn close(&self) {
-        let mut active = lock(&self.active);
-        if *active {
-            *active = false;
-            let _ = std::fs::remove_file(&self.path);
-        }
-    }
-}
+use store::LiveFile;
 
 pub(super) struct AcpState {
     pub(super) agent_state: AgentState,

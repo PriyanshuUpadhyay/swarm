@@ -4,7 +4,7 @@ use super::*;
 use crate::serve::test_support::*;
 
 #[tokio::test]
-async fn only_flow_followups_require_a_current_chat_at_send_time() {
+async fn sends_reject_replaced_chairs_but_only_flow_requires_an_unarchived_chat() {
     let fixture = action_fixture();
     let mut db = swarm::store::open(&fixture.app.root.join("swarm.db")).unwrap();
     let successor = new_linked_test_session(&db, &fixture.session, None);
@@ -13,6 +13,10 @@ async fn only_flow_followups_require_a_current_chat_at_send_time() {
     let mut followup = ordinary.clone();
     followup["flow_followup"] = json!(true);
 
+    let stale = call_action(&fixture, route, ordinary.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(stale.status, StatusCode::CONFLICT);
     let send = || call_action(&fixture, route, followup.clone());
     assert_eq!(send().await.unwrap_err().status, StatusCode::CONFLICT);
     swarm::store::set_sessions_archived(&mut db, &[successor, fixture.session.clone()], true)

@@ -123,9 +123,19 @@ async fn send(app: &App, body: SendAction) -> Result<Value, ApiError> {
     if body.text.trim().is_empty() {
         return Err(empty());
     }
+
     let (call, agent) = action_target(app, &body.session, &body.agent)?;
-    if agent == "orchestrator" {
-        current_source(app, &body.session)?;
+    // A queued send must not reach a replaced chair. Ordinary sends can still
+    // target archived chats; Flow checks both conditions again before typing.
+    if agent == "orchestrator" && !body.flow_followup {
+        let db = read_connection(&app.root)?;
+        let (_, continued) = swarm::store::continuation_source_state(&db, &body.session)?;
+        if continued {
+            return Err(error(
+                StatusCode::CONFLICT,
+                swarm::store::CHAT_CONTINUED_MESSAGE,
+            ));
+        }
     }
 
     let text = if action_provider(app, &body.session, &agent)?

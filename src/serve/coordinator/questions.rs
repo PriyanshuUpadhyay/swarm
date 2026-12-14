@@ -5,14 +5,17 @@ fn ask(fixture: &Fixture) -> String {
         "questions": [{"question": "Which branch?"}]
     }))
     .unwrap();
+    let db = swarm::store::open(&fixture.app.root.join("swarm.db")).unwrap();
     swarm::question::add_request(
+        &db,
         &fixture.app.root,
         &fixture.session,
         "worker",
-        std::process::id(),
+        Some("pane".into()),
         questions,
     )
     .unwrap()
+    .id
 }
 
 #[test]
@@ -35,7 +38,7 @@ fn missed_listing_shows_a_live_question_despite_a_cached_closed_pane() {
     assert_eq!(worker["prompt"]["id"], format!("q:{id}"));
 
     previous.insert(session.clone(), rows[session].clone());
-    swarm::question::answer_single_text(root, session, "worker", &id, "main").unwrap();
+    swarm::question::answer_single_text(&connection, root, session, "worker", &id, "main").unwrap();
     let next = coordinator_snapshot(root, &connection, &listings, &mut previous);
     assert!(next[session][0]["prompt"].is_null());
 }
