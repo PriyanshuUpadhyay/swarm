@@ -41,6 +41,7 @@ pub(super) fn start_coordinator(app: &App, action_queue: mpsc::Receiver<ActionJo
             if app.stopped.load(Ordering::Relaxed) {
                 break;
             }
+
             let started = std::time::Instant::now();
             match crate::cli::all_agent_listings_kept(
                 &mut connection,
@@ -49,9 +50,10 @@ pub(super) fn start_coordinator(app: &App, action_queue: mpsc::Receiver<ActionJo
                 &mut cache,
             ) {
                 Ok(listings) => {
-                    let mut value = agent_snapshot(&connection, &listings, &mut last_listings);
-                    refresh_unlisted_questions(&app.root, &listings, &mut value);
+                    let mut value =
+                        coordinator_snapshot(&app.root, &connection, &listings, &mut last_listings);
                     running.mark(&mut value);
+
                     let mut hub = app.hub.lock().unwrap();
                     if hub.agents != value {
                         hub.agents = value;
@@ -63,6 +65,7 @@ pub(super) fn start_coordinator(app: &App, action_queue: mpsc::Receiver<ActionJo
                 }
                 Err(err) => eprintln!("swarm serve: coordinator: {err}"),
             }
+
             let at = discovery::now();
             if last_tree.is_none_or(|last| at - last >= 2) {
                 let (reply, _) = oneshot::channel();
@@ -122,50 +125,78 @@ fn has_pane_observation(listing: &crate::cli::AgentListOutput) -> bool {
     listing.agents.iter().any(|agent| agent.alive.is_some())
 }
 
-// A missed screen deadline must not hide a file-backed question or keep an answered
-// card alive. Successful listings already read these requests during the same pass.
-fn refresh_unlisted_questions(
+// A failed pane list can still carry saved questions. Only a missing listing
+// (for example, a screen timeout) needs another read of the request directory.
+fn fallback_prompts(
     root: &Path,
+    session: &str,
+    listing: Option<&crate::cli::AgentListOutput>,
+) -> Result<HashMap<String, Value>, Box<dyn std::error::Error>> {
+    if let Some(listing) = listing {
+        let mut prompts = HashMap::new();
+        for agent in &listing.agents {
+            if let Some(prompt) = &agent.prompt
+                && prompt.id.starts_with(swarm::question::PROMPT_ID_PREFIX)
+            {
+                prompts.insert(agent.id.clone(), json!(prompt));
+            }
+        }
+        return Ok(prompts);
+    }
+
+    Ok(swarm::question::active_by_agent(root, session)?
+        .into_iter()
+        .map(|(id, request)| (id, json!(swarm::question::to_prompt(&request))))
+        .collect())
+}
+
+fn coordinator_snapshot(
+    root: &Path,
+    connection: &rusqlite::Connection,
     listings: &BTreeMap<String, crate::cli::AgentListOutput>,
-    agents: &mut Value,
-) {
-    let Some(sessions) = agents.as_object_mut() else {
-        return;
-    };
-    for (session, rows) in sessions {
-        if listings.get(session).is_some_and(has_pane_observation) {
+    last_listings: &mut BTreeMap<String, Value>,
+) -> Value {
+    let mut value = agent_snapshot(connection, listings, last_listings);
+    for (session, rows) in value.as_object_mut().into_iter().flatten() {
+        let listing = listings.get(session);
+        if listing.is_some_and(has_pane_observation) {
             continue;
         }
-        let Some(rows) = rows.as_array_mut() else {
+        let Some(rows) = rows.as_array_mut().filter(|rows| !rows.is_empty()) else {
             continue;
         };
 
-        let mut live = rows
-            .iter_mut()
-            .filter(|agent| agent["pane"].is_string() && agent["alive"] != false)
-            .peekable();
-        if live.peek().is_none() {
-            continue;
-        }
-
-        let requests = match swarm::question::active_by_agent(root, session) {
-            Ok(requests) => requests,
+        let mut prompts = match fallback_prompts(root, session, listing) {
+            Ok(prompts) => prompts,
             Err(err) => {
                 eprintln!("swarm serve: pending questions: {err}");
                 continue;
             }
         };
-
-        for agent in live {
-            if let Some(request) = agent["id"].as_str().and_then(|id| requests.get(id)) {
-                agent["prompt"] = json!(swarm::question::to_prompt(request));
-            } else if agent["prompt"]["id"]
-                .as_str()
-                .is_some_and(|id| id.starts_with(swarm::question::PROMPT_ID_PREFIX))
-            {
-                agent["prompt"] = Value::Null;
-            }
+        for agent in rows {
+            let prompt = agent["id"].as_str().and_then(|id| prompts.remove(id));
+            apply_saved_prompt(agent, prompt);
         }
+    }
+    value
+}
+
+fn apply_saved_prompt(agent: &mut Value, prompt: Option<Value>) {
+    if let Some(prompt) = prompt {
+        // A live request can outlast a cached negative pane observation. It does
+        // not prove the pane is open, so report unknown until the next good list.
+        if agent["alive"] == false {
+            agent["alive"] = Value::Null;
+        }
+        agent["state"] = json!("blocked");
+        agent["state_kind"] = json!("question");
+        agent["state_detail"] = Value::Null;
+        agent["prompt"] = prompt;
+    } else if agent["prompt"]["id"]
+        .as_str()
+        .is_some_and(|id| id.starts_with(swarm::question::PROMPT_ID_PREFIX))
+    {
+        agent["prompt"] = Value::Null;
     }
 }
 
