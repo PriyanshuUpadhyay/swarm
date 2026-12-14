@@ -52,7 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var presentationObserver: NSKeyValueObservation?
     var hudHidden = true
     var shouldHideHUD: Bool {
-        focus.isActive || model.isFullScreen?() == true
+        model.shouldHideHUD(duringFocus: focus.isActive)
     }
     private var phaseTimer: Timer?
     private var clickThrough: Bool?

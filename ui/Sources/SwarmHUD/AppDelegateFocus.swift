@@ -8,7 +8,7 @@ private let focusVisibleKey = "NSStatusItem Visible FocusModes"
 private let focusPollInterval: TimeInterval = 2
 private let focusRecheckDelay: TimeInterval = 0.3
 
-/// Hides and mutes the HUD while a macOS Focus mode (such as Do Not Disturb) is active.
+/// Focus hides and mutes the HUD. Full-screen presentation only hides it.
 extension AppDelegate {
     func startFocusMonitor() {
         // Keep the panel out of sight until the current filter arrives, even on a cold launch.
@@ -18,6 +18,7 @@ extension AppDelegate {
             self.focus.filterEnabled = hidden
             self.syncHUDVisibility()
         }
+
         let center = DistributedNotificationCenter.default()
         center.addObserver(
             self,
@@ -39,9 +40,13 @@ extension AppDelegate {
             name: NSWorkspace.didWakeNotification,
             object: nil
         )
+
         focus.updateControlCenter(readControlCenterFocus())
         focusTimer = Timer.scheduledTimer(withTimeInterval: focusPollInterval, repeats: true) { _ in
-            MainActor.assumeIsolated { _ = self.refreshFocus() }
+            MainActor.assumeIsolated {
+                HUDFocusFilter.poll()
+                self.refreshFocus()
+            }
         }
         focusTimer?.tolerance = 0.5
     }
@@ -73,7 +78,6 @@ extension AppDelegate {
         return focus.isActive
     }
 
-    // A Space change hides the panel but only Focus silences the chime.
     func syncHUDVisibility() {
         if shouldHideHUD {
             if !hudHidden || (panel != nil && panel.isVisible) {

@@ -11,28 +11,57 @@ struct HUDFocusFilter: SetFocusFilterIntent {
     var hideHUD: Bool
 
     var displayRepresentation: DisplayRepresentation {
-        hideHUD ? "Hide Swarm HUD" : "Show Swarm HUD"
+        hideHUD ? "Hide Swarm HUD" : "Use default behavior"
     }
 
     @MainActor private static var onChange: (@MainActor (Bool) -> Void)?
-    @MainActor private static var initialRead: Task<Void, Never>?
+    @MainActor private static var readTask: Task<Void, Never>?
+    @MainActor private static var lastValue: Bool?
 
     @MainActor
     static func monitor(_ changed: @escaping @MainActor (Bool) -> Void) {
         onChange = changed
-        initialRead?.cancel()
-        initialRead = Task {
-            let hidden = (try? await Self.current.hideHUD) ?? false
-            // A Focus change can arrive while the launch-time read is suspended.
-            guard !Task.isCancelled else { return }
-            changed(hidden)
+        lastValue = nil
+        readCurrent()
+    }
+
+    /// The first timer tick ends the startup wait. Later failures keep the last known value.
+    @MainActor
+    static func poll() {
+        if lastValue == nil { publish(false) }
+        readCurrent()
+    }
+
+    @MainActor
+    private static func readCurrent() {
+        // A stalled system call must not accumulate another task on every poll.
+        guard readTask == nil else { return }
+        readTask = Task {
+            do {
+                let value = try await Self.current.hideHUD
+                guard !Task.isCancelled else { return }
+                publish(value)
+            } catch {
+                guard !Task.isCancelled else { return }
+                if lastValue == nil { NSLog("SwarmHUD: Focus filter unavailable at startup; will recheck") }
+            }
+            readTask = nil
         }
     }
 
     @MainActor
+    private static func publish(_ value: Bool) {
+        guard lastValue != value else { return }
+        lastValue = value
+        onChange?(value)
+    }
+
+    @MainActor
     func perform() async throws -> some IntentResult {
-        Self.initialRead?.cancel()
-        Self.onChange?(hideHUD)
+        // A read started before this change must not overwrite the new value.
+        Self.readTask?.cancel()
+        Self.readTask = nil
+        Self.publish(hideHUD)
         return .result()
     }
 }

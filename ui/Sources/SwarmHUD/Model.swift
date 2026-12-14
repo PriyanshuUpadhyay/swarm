@@ -72,6 +72,7 @@ final class UsageModel {
     @ObservationIgnored var swarmInFront: (() -> Bool)?
     /// Set by the app delegate: a macOS Focus mode (such as Do Not Disturb) is active.
     @ObservationIgnored var isDoNotDisturb: (() -> Bool)?
+    /// The active app is presenting full screen. Hide the HUD without muting its chime.
     @ObservationIgnored var isFullScreen: (() -> Bool)?
     /// ⌃⌥⇧⌘U was registered; another app may hold it.
     var hotKeyReady = false
@@ -215,6 +216,10 @@ final class UsageModel {
         readInbox()
     }
 
+    func shouldHideHUD(duringFocus: Bool) -> Bool {
+        duringFocus || isFullScreen?() == true
+    }
+
     func apply(inbox: InboxSnapshot, now: Date) {
         let dnd = isDoNotDisturb?() == true
         let new = newPopupItems(inbox, known: knownKeys)
@@ -223,7 +228,7 @@ final class UsageModel {
         if playsSound(inbox, new: new, doNotDisturb: dnd) { chime?() }
         if inbox != self.inbox { self.inbox = inbox }
 
-        if dnd || isFullScreen?() == true {
+        if shouldHideHUD(duringFocus: dnd) {
             popup = nil
             return
         }

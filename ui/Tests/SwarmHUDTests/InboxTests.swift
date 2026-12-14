@@ -122,10 +122,15 @@ import Testing
 @MainActor
 @Test func configuredFilterHidesHUDWithoutControlCenterOrNotification() async throws {
     let delegate = AppDelegate()
+    delegate.focus.filterEnabled = true
     HUDFocusFilter.monitor { [weak delegate] in delegate?.focus.filterEnabled = $0 }
+    // The first poll must release the startup guard even if the system read is still pending.
+    HUDFocusFilter.poll()
+    #expect(!delegate.shouldHideHUD)
     let filter = HUDFocusFilter()
     filter.hideHUD = true
     _ = try await filter.perform()
+    HUDFocusFilter.poll()
     delegate.focus.updateControlCenter(false)
     #expect(delegate.shouldHideHUD)
     #expect(delegate.focus.isActive)
