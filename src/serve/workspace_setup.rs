@@ -7,7 +7,30 @@ use super::*;
 #[derive(Default)]
 pub(super) struct ProjectStarts {
     pub(super) creating: tokio::sync::Mutex<()>,
-    pending: Mutex<HashMap<String, watch::Receiver<bool>>>,
+    pending: Mutex<HashMap<String, PendingSetup>>,
+}
+
+struct PendingSetup {
+    checkout: CheckoutId,
+    ready: watch::Receiver<Option<Value>>,
+}
+
+// Git recreates the linked worktree's .git file even when the path and branch are reused.
+#[derive(PartialEq)]
+struct CheckoutId {
+    device: u64,
+    inode: u64,
+    created: std::time::SystemTime,
+}
+
+fn checkout_id(path: &str) -> std::io::Result<CheckoutId> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::symlink_metadata(Path::new(path).join(".git"))?;
+    Ok(CheckoutId {
+        device: meta.dev(),
+        inode: meta.ino(),
+        created: meta.created().or_else(|_| meta.modified())?,
+    })
 }
 
 impl Server {
@@ -25,9 +48,9 @@ pub(super) enum WorkspaceSetup {
     Run {
         starts: Arc<ProjectStarts>,
         script: String,
-        ready: watch::Sender<bool>,
+        ready: watch::Sender<Option<Value>>,
     },
-    Wait(watch::Receiver<bool>),
+    Wait(watch::Receiver<Option<Value>>),
 }
 
 impl ProjectStarts {
@@ -36,58 +59,73 @@ impl ProjectStarts {
         made: &Value,
         script: Option<String>,
         pr: bool,
-    ) -> Option<WorkspaceSetup> {
-        let path = made["workspace"].as_str()?;
+    ) -> Result<Option<WorkspaceSetup>, ApiError> {
+        let Some(path) = made["workspace"].as_str() else {
+            return Ok(None);
+        };
         let mut pending = self.pending.lock().unwrap();
         if made["created"] != true {
-            let receiver = pending.get(path)?;
-            return pr.then(|| WorkspaceSetup::Wait(receiver.clone()));
+            if pr && let Some(setup) = pending.get(path) {
+                if setup.checkout == checkout_id(path)? {
+                    return Ok(Some(WorkspaceSetup::Wait(setup.ready.clone())));
+                }
+                pending.remove(path);
+            }
+            return Ok(None);
         }
 
-        // A new checkout at the same path replaces a previous failure.
         pending.remove(path);
-        let script = script?;
-        let (ready, receiver) = watch::channel(false);
-        pending.insert(path.to_owned(), receiver);
-        Some(WorkspaceSetup::Run {
+        let Some(script) = script else {
+            return Ok(None);
+        };
+        let checkout = checkout_id(path)?;
+        let (ready, receiver) = watch::channel(None);
+        pending.insert(
+            path.to_owned(),
+            PendingSetup {
+                checkout,
+                ready: receiver,
+            },
+        );
+        Ok(Some(WorkspaceSetup::Run {
             starts: Arc::clone(self),
             script,
             ready,
-        })
+        }))
     }
 }
 
 impl WorkspaceSetup {
     pub(super) async fn run(self, app: &App, path: &str) -> Value {
         match self {
-            Self::Wait(mut ready) => {
-                if ready.wait_for(|done| *done).await.is_ok() {
-                    json!({"state":"completed"})
-                } else {
-                    json!({
-                        "state": "failed",
-                        "error": "The previous setup did not finish successfully. Check the worktree before opening it directly."
-                    })
-                }
-            }
+            Self::Wait(mut ready) => match ready.wait_for(Option::is_some).await {
+                Ok(result) => result.as_ref().expect("setup finished").clone(),
+                Err(_) => json!({"state":"failed","error":"The previous setup was cancelled."}),
+            },
 
             Self::Run {
                 starts,
                 script,
                 ready,
             } => {
-                let result = run_setup(app, path, &script, SETUP_TIMEOUT).await;
-
-                // Failure or cancellation closes the channel without marking this checkout ready.
+                let mut result = run_setup(app, path, &script, SETUP_TIMEOUT).await;
                 if result["state"] == "completed" {
                     let mut pending = starts.pending.lock().unwrap();
                     let current = ready.subscribe();
-                    if !pending.get(path).is_some_and(|r| r.same_channel(&current)) {
-                        return json!({"state":"failed","error":"The worktree was replaced during setup."});
+                    if pending.get(path).is_some_and(|setup| {
+                        setup.ready.same_channel(&current)
+                            && checkout_id(path).is_ok_and(|id| id == setup.checkout)
+                    }) {
+                        pending.remove(path);
+                    } else {
+                        result = json!({
+                            "state": "failed",
+                            "error": "The worktree was replaced during setup."
+                        });
                     }
-                    pending.remove(path);
-                    ready.send_replace(true);
                 }
+                // Keep a failure for this checkout. Only cancellation closes without a result.
+                let _ = ready.send_replace(Some(result.clone()));
                 result
             }
         }

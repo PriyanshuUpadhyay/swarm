@@ -200,7 +200,7 @@ pub fn build(snapshot: &Value, owner: &OwnerChoices) -> Tree {
                 },
 
                 detached: ws.detached,
-                pr_number: ws.pr_meta.as_ref().map(|m| m.pr),
+                pr_meta: ws.pr_meta.clone(),
                 pr_cross_repo: ws.pr_meta.as_ref().is_some_and(|m| m.is_cross_repository),
                 removed: false,
                 hub_main: ws.hub_main,
@@ -238,7 +238,7 @@ pub fn build(snapshot: &Value, owner: &OwnerChoices) -> Tree {
                     missing: false,
                     mark: None,
                     detached: false,
-                    pr_number: None,
+                    pr_meta: None,
                     pr_cross_repo: false,
                     removed,
                     hub_main: false,

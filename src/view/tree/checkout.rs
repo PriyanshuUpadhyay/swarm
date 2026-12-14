@@ -5,20 +5,17 @@ use crate::view::pr_meta::PrWorktreeMeta;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Checkout {
     Branch(String),
-    Detached(PrWorktreeMeta),
+    Pr(PrWorktreeMeta),
 }
 
 impl Workspace {
     pub fn checkout(&self) -> Option<Checkout> {
-        let branch = self.branch.clone()?;
-        if self.detached {
-            Some(Checkout::Detached(PrWorktreeMeta {
-                pr: self.pr_number?,
-                head_ref_name: branch,
-                is_cross_repository: self.pr_cross_repo,
-            }))
+        if let Some(meta) = &self.pr_meta {
+            Some(Checkout::Pr(meta.clone()))
+        } else if self.detached {
+            None
         } else {
-            Some(Checkout::Branch(branch))
+            self.branch.clone().map(Checkout::Branch)
         }
     }
 }

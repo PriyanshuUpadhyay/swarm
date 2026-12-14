@@ -35,6 +35,7 @@ export type SidebarRow = {
   dimmed: boolean;
   needsYou?: boolean;
   standsForWorkspace?: boolean;
+  groupedWorkspaces?: string[];
   fields: Field[];
   // Null on a "more" or archived row (Option<Selection> in src/view/sidebar.rs).
   selection: Selection | null;
@@ -271,8 +272,8 @@ export function navRows(tree: TreeView | null, folds: ReadonlyMap<string, boolea
 }
 
 export function workspaceSection(sections: readonly Section[], workspace: string, project: string | undefined): Section | undefined {
-  return sections.find((s) => s.path === project) ?? sections.find((s) =>
-    s.rows.some((r) => r.selection?.workspace === workspace));
+  return sections.find((s) => s.path === project || s.rows.some((r) => r.groupedWorkspaces?.includes(workspace))) ??
+    sections.find((s) => s.rows.some((r) => r.selection?.workspace === workspace));
 }
 
 /** The visible chat row, else its workspace row or the header of its folded section. */
@@ -280,7 +281,7 @@ export function currentRow(rows: NavRow[], openId: string | null, workspace: str
   const chat = openId ? rows.find((r) => r.kind === "chat" && r.row.selection?.chat === openId) : undefined;
   if (chat) return chat.id;
   if (!workspace) return null;
-  const owner = rows.find((r) => r.kind === "workspace" && r.id === workspace);
+  const owner = rows.find((r) => r.kind === "workspace" && (r.id === workspace || r.row.groupedWorkspaces?.includes(workspace)));
   if (owner) return owner.id;
   const project = workspaceRow(tree ?? null, workspace)?.projectPath;
   const header = workspaceSection(rows.flatMap((r) => r.row ? [] : [r.section]), workspace, project);

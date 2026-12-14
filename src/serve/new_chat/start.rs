@@ -147,20 +147,28 @@ impl Start {
             .map(str::trim)
             .filter(|p| !p.is_empty());
 
-        let (cwd, own_branch, prompt) = match &launch.worktree {
+        let Made {
+            path: cwd,
+            own_branch,
+            prompt,
+            review,
+        } = match &launch.worktree {
             Some((project, place)) => {
-                let made = self
-                    .chat_worktree(project.clone(), body, place.clone(), prompt)
-                    .await?;
-                (made.path, made.own_branch, made.prompt)
+                self.chat_worktree(project.clone(), body, place.clone(), prompt)
+                    .await?
             }
-            None => (body.cwd.clone(), None, prompt.map(str::to_owned)),
+            None => Made {
+                path: body.cwd.clone(),
+                own_branch: None,
+                prompt: prompt.map(str::to_owned),
+                review: None,
+            },
         };
 
         self.enter(Step::Start);
         // In a hub, a chat that did not start removes its own worktree, so a retry does not add
         // another; outside a hub the worktree stays (ADR 0149).
-        let session = match open_session(&app, &cwd).await {
+        let session = match open_session(&app, &cwd, review).await {
             Ok(session) => session,
             Err(err) => {
                 if let Some(branch) = &own_branch {
@@ -212,8 +220,8 @@ impl Start {
         Ok((session, cwd, send_error))
     }
 
-    /// A worktree for the chat in `project`, made by the New workspace path, so it starts from a
-    /// fresh origin. Automated PR reviews skip the project's setup script.
+    /// A PR chat can reuse an active checkout and keep its local commits. Automated PR
+    /// reviews skip the project's setup script but wait for any setup already in progress.
     /// Place `new` makes `swarm/` and the prompt's name (ADR 0149), or `swarm/chat-<8 hex>`
     /// with no prompt, which the first prompt names later (ADR 0146). A failed setup starts
     /// no chat (ADR 0097). In a hub, a worktree of place `new` then goes when it holds no
@@ -302,7 +310,7 @@ impl Start {
             Some(repo) => LifecycleAction::FlowPr(request, repo.to_owned()),
             None => LifecycleAction::New(request),
         };
-        let (made, setup) = apply_lifecycle_action(&self.app, action, Some(held)).await?;
+        let (made, setup, review) = apply_lifecycle_action(&self.app, action, Some(held)).await?;
 
         if let Some(existing) = made["existing"].as_object() {
             return Err(error(
@@ -328,12 +336,12 @@ impl Start {
         // Only a hub keeps a record of the chat's worktree, so only there does the chat own it:
         // the rename and the cleanup of a failed start need that record (ADR 0146).
         let in_hub = swarm::task::hub(Path::new(&path)).is_some();
-        let branch = lifecycle::check_git(&path, &["branch", "--show-current"])
-            .ok()
-            .filter(|b| !b.is_empty())
-            .or_else(|| {
-                swarm::view::pr_meta::read_pr_meta(Path::new(&path)).map(|m| m.head_ref_name)
-            });
+        let branch = match &review {
+            Some(review) => Some(review.meta.head_ref_name.clone()),
+            None => lifecycle::check_git(&path, &["branch", "--show-current"])
+                .ok()
+                .filter(|b| !b.is_empty()),
+        };
         let own_branch = branch.clone().filter(|_| own && in_hub);
 
         // An issue's text goes before the prompt, as the New workspace dialog put it in the draft.
@@ -363,12 +371,20 @@ impl Start {
                     forget_chat(&self.app, &path, None, branch).await;
                 }
 
+                let reason = result["error"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        result["exit_code"]
+                            .as_i64()
+                            .map(|code| format!("Exit code {code}."))
+                    })
+                    .unwrap_or_default();
                 return Err(error(
                     StatusCode::BAD_GATEWAY,
                     &format!(
-                        "The setup script of {path} ended with {}, so no chat started. {}",
-                        result["state"].as_str().unwrap_or("an error"),
-                        result["error"].as_str().unwrap_or_default()
+                        "The setup script of {path} ended with {}, so no chat started. {reason}",
+                        result["state"].as_str().unwrap_or("an error")
                     ),
                 ));
             }
@@ -379,6 +395,7 @@ impl Start {
             path,
             own_branch,
             prompt,
+            review,
         })
     }
 }
@@ -389,4 +406,5 @@ struct Made {
     path: String,
     own_branch: Option<String>,
     prompt: Option<String>,
+    review: Option<PrCheckout>,
 }

@@ -26,22 +26,11 @@ pub(super) fn apply_lifecycle(
         }
         LifecycleAction::New(request) => {
             let project = lifecycle::project(tree, &request.project).map_err(lifecycle_error)?;
-            return new_workspace(app, project, &saved.owner, request);
+            return new_workspace(app, project, &saved.owner, request, None);
         }
         LifecycleAction::FlowPr(request, repo) => {
             let project = lifecycle::project(tree, &request.project).map_err(lifecycle_error)?;
-            let common = lifecycle::common(project)
-                .ok_or_else(|| error(StatusCode::BAD_REQUEST, "Flow reviews need a Git project"))?;
-            lifecycle::checked_path(&app.root, common, true).map_err(lifecycle_error)?;
-            let origin = lifecycle::github_origin(common).map_err(lifecycle_error)?;
-            if !origin.eq_ignore_ascii_case(&repo) {
-                return Err(error(
-                    StatusCode::CONFLICT,
-                    "Flow github.repo does not match this project's GitHub origin.",
-                ));
-            }
-
-            return new_workspace(app, project, &saved.owner, request);
+            return new_workspace(app, project, &saved.owner, request, Some(&repo));
         }
         LifecycleAction::Archive(p) | LifecycleAction::Restore(p) => {
             lifecycle::workspace(tree, &p.workspace).map_err(lifecycle_error)?;
@@ -228,6 +217,7 @@ fn new_workspace(
     project: &tree::Project,
     owner: &choices::OwnerChoices,
     mut request: lifecycle::NewWorkspace,
+    expected_repo: Option<&str>,
 ) -> Result<Value, ApiError> {
     let mut result = json!({"ok": true});
     if matches!(request.mode, lifecycle::Mode::Issue) {
@@ -242,14 +232,15 @@ fn new_workspace(
         request.name = format!("{number}-{}", issue["title"].as_str().unwrap());
         result["issue"] = issue;
     }
-    let (path, settings, created) =
-        match lifecycle::create_workspace(&app.root, project, owner, &request) {
-            // A taken name changes nothing, so the dialog offers Open or Reopen instead.
-            Err(lifecycle::Error::Exists { branch, path }) => {
-                return Ok(json!({"ok":true,"existing":{"branch":branch,"path":path}}));
-            }
-            made => made.map_err(lifecycle_error)?,
-        };
+    let made =
+        lifecycle::create_workspace_for_repo(&app.root, project, owner, &request, expected_repo);
+    let (path, settings, created) = match made {
+        // A taken name changes nothing, so the dialog offers Open or Reopen instead.
+        Err(lifecycle::Error::Exists { branch, path }) => {
+            return Ok(json!({"ok":true,"existing":{"branch":branch,"path":path}}));
+        }
+        made => made.map_err(lifecycle_error)?,
+    };
     result["workspace"] = path.clone().into();
     result["created"] = created.into();
     let recorded = choices_store::update(

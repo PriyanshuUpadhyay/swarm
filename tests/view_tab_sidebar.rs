@@ -469,23 +469,37 @@ fn sidebar_groups_detached_pr_review_worktree_with_its_head_ref_branch_and_keeps
         ],
         json!({}),
     );
+
+    let review = json!({
+        "path": "/repo/wt/pr-42",
+        "branch": "feature",
+        "detached": true,
+        "pr_meta": {
+            "repo": "example/project",
+            "pr": 42,
+            "headRefName": "feature",
+            "isCrossRepository": false,
+            "detachedOid": "1111111111111111111111111111111111111111"
+        }
+    });
+
+    let fork_review = json!({
+        "path": "/repo/wt/pr-99",
+        "branch": "main",
+        "detached": true,
+        "pr_meta": {
+            "repo": "example/project",
+            "pr": 99,
+            "headRefName": "main",
+            "isCrossRepository": true,
+            "detachedOid": "1111111111111111111111111111111111111111"
+        }
+    });
+
     snap["projects"][0]["workspaces"]
         .as_array_mut()
         .unwrap()
-        .extend([
-            json!({
-                "path": "/repo/wt/pr-42",
-                "branch": "feature",
-                "detached": true,
-                "pr_meta": {"pr": 42, "headRefName": "feature", "isCrossRepository": false}
-            }),
-            json!({
-                "path": "/repo/wt/pr-99",
-                "branch": "main",
-                "detached": true,
-                "pr_meta": {"pr": 99, "headRefName": "main", "isCrossRepository": true}
-            }),
-        ]);
+        .extend([review, fork_review]);
 
     let tree = tree::build(&snap, &owner());
     let rows = &tree::sections(
@@ -497,6 +511,7 @@ fn sidebar_groups_detached_pr_review_worktree_with_its_head_ref_branch_and_keeps
         &BTreeMap::new(),
     )[0]
     .rows;
+
     let ids: Vec<_> = rows.iter().map(|r| r.id.as_str()).collect();
     assert_eq!(
         ids,
@@ -508,11 +523,13 @@ fn sidebar_groups_detached_pr_review_worktree_with_its_head_ref_branch_and_keeps
             "chat:main-chat",
         ]
     );
+
     // The grouped review chat keeps its own workspace selection while nesting under the branch group.
     let rev = rows.iter().find(|r| r.id == "chat:rev").unwrap();
     assert_eq!(rev.parent_id.as_deref(), Some("/repo/wt/feature"));
     assert_eq!(rev.selection.as_ref().unwrap().workspace, "/repo/wt/pr-42");
     assert!(!rev.stands_for_workspace);
+
     // The fork PR targeting main stays a separate standalone chat, never grouped into main.
     let fork_rev = rows.iter().find(|r| r.id == "chat:fork-rev").unwrap();
     assert_eq!(fork_rev.parent_id, None);

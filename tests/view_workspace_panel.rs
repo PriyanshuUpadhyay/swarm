@@ -249,15 +249,19 @@ isolated!(
         let base = fixture.git(&["rev-parse", "HEAD"]);
         let wt = fixture.root.join("pr-42").to_string_lossy().into_owned();
         fixture.git(&["worktree", "add", "--detach", "--", &wt, "HEAD"]);
+
         swarm::view::pr_meta::write_pr_meta(
             std::path::Path::new(&wt),
             &swarm::view::pr_meta::PrWorktreeMeta {
+                repo: "example/project".into(),
                 pr: 42,
                 head_ref_name: "feat/rate-limit".into(),
                 is_cross_repository: true,
+                detached_oid: Some(base.clone()),
             },
         )
         .unwrap();
+
         let pr_json = json!({
             "number": 42,
             "title": "Add rate limit",
@@ -270,6 +274,7 @@ isolated!(
             "headRefName": "feat/rate-limit",
             "headRefOid": base,
             "headRepository": {"nameWithOwner": "fork/project"},
+
             "reviewDecision": null,
             "statusCheckRollup": [],
             "url": "https://github.com/example/project/pull/42"

@@ -105,11 +105,11 @@ pub fn sections(
         }
     }
 
-    mark_standalone_chats(tree, &mut sections, open_only.as_deref());
+    mark_chat_rows(tree, &mut sections, open_only.as_deref());
     sections
 }
 
-fn mark_standalone_chats(tree: &Tree, sections: &mut [Section], open_only: Option<&str>) {
+fn mark_chat_rows(tree: &Tree, sections: &mut [Section], open_only: Option<&str>) {
     let shown: Vec<_> = sections
         .iter_mut()
         .filter(|s| s.expanded || s.folder)
@@ -118,15 +118,8 @@ fn mark_standalone_chats(tree: &Tree, sections: &mut [Section], open_only: Optio
     let mut represented: BTreeSet<_> = shown
         .iter()
         .flat_map(|s| &s.rows)
-        .filter_map(|row| {
-            if row.kind == "workspace" {
-                Some(row.id.clone())
-            } else if row.kind == "chat" && row.parent_id.is_some() {
-                row.selection.as_ref().map(|sel| sel.workspace.clone())
-            } else {
-                None
-            }
-        })
+        .filter(|row| row.kind == "workspace")
+        .map(|row| row.id.clone())
         .collect();
 
     let workspaces: BTreeMap<_, _> = tree
@@ -154,7 +147,8 @@ fn mark_standalone_chats(tree: &Tree, sections: &mut [Section], open_only: Optio
             continue;
         }
 
-        row.stands_for_workspace = true;
+        // A branch group shows its primary's marks, not those of the other checkouts.
+        row.stands_for_workspace = row.parent_id.is_none();
         for mark in [
             workspace.missing.then_some("folder missing"),
             workspace.mark.as_deref(),
@@ -445,6 +439,7 @@ impl<'a> Projection<'a> {
         if !is_default
             && !w.hub_main
             && !w.pr_cross_repo
+            && !w.missing
             && !w.removed
             && let Some(branch) = w.branch.as_deref()
         {

@@ -1,5 +1,4 @@
-//! Metadata stored in a detached PR worktree's gitdir so Swarm correlates it with its PR branch
-//! (`headRefName`) without colliding with local branches.
+//! The requested GitHub PR, scoped to one worktree's gitdir and its branch or detached commit.
 
 use serde::{Deserialize, Serialize};
 use std::io::Read;
@@ -10,10 +9,20 @@ const FILE: &str = "swarm-pr.json";
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PrWorktreeMeta {
+    pub repo: String,
     pub pr: u64,
     pub head_ref_name: String,
-    #[serde(default)]
     pub is_cross_repository: bool,
+    /// Named reviews follow the local branch, including the owner's unpublished commits.
+    pub detached_oid: Option<String>,
+}
+
+impl PrWorktreeMeta {
+    pub(super) fn local_branch(&self) -> Option<&str> {
+        self.detached_oid
+            .is_none()
+            .then_some(self.head_ref_name.as_str())
+    }
 }
 
 /// True when `branch` is a safe, plain Git branch name (`git check-ref-format` subset).
@@ -66,12 +75,32 @@ pub fn worktree_git_dir(workspace: &Path) -> Option<PathBuf> {
     })
 }
 
+pub(super) fn valid_oid(oid: &str) -> bool {
+    matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// A branch switch or a different detached commit invalidates this association. Check the
+/// worktree's own HEAD here so a discovery scan does not need a Git process per worktree.
 pub fn read_pr_meta(workspace: &Path) -> Option<PrWorktreeMeta> {
-    let path = worktree_git_dir(workspace)?.join(FILE);
-    let text = read_metadata(&path)?;
+    let dir = worktree_git_dir(workspace)?;
+    let text = read_metadata(&dir.join(FILE))?;
     let meta: PrWorktreeMeta = serde_json::from_str(&text).ok()?;
-    (super::fields::valid_pr_number(meta.pr) && valid_git_ref_name(&meta.head_ref_name))
-        .then_some(meta)
+    if !super::fields::valid_pr_number(meta.pr)
+        || !valid_git_ref_name(&meta.head_ref_name)
+        || super::github::name(&meta.repo).as_ref() != Some(&meta.repo)
+    {
+        return None;
+    }
+
+    let head = read_metadata(&dir.join("HEAD"))?;
+    let matches = match &meta.detached_oid {
+        Some(oid) => valid_oid(oid) && head.trim_end() == oid,
+        None => {
+            !meta.is_cross_repository
+                && head.trim_end() == format!("ref: refs/heads/{}", meta.head_ref_name)
+        }
+    };
+    matches.then_some(meta)
 }
 
 pub fn write_pr_meta(workspace: &Path, meta: &PrWorktreeMeta) -> Result<(), String> {

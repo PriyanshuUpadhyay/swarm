@@ -71,16 +71,21 @@ class FlowPrTests(unittest.TestCase):
         )
         self.assertEqual(self.store.get_thread("github_pr:2506")["github_pr_number"], 2506)
 
-    def test_incomplete_pr_never_falls_back_to_an_ordinary_start(self) -> None:
-        for item, repo in [("github_pr:bad", "acme/demo"), ("github_pr:7", " ")]:
-            with self.subTest(item=item, repo=repo):
+    def test_invalid_pr_never_starts_a_chat(self) -> None:
+        for item, repo, number in [
+            ("github_pr:bad", "acme/demo", None),
+            ("github_pr:7", " ", None),
+            ("github_pr:7", "acme/demo", 8),
+        ]:
+            with self.subTest(item=item, repo=repo, number=number):
                 self.config["github"]["repo"] = repo
                 with self.assertRaises(ValueError):
                     flow_ctl.spawn_chat(
                         self.config, self.store, self.swarm, source="github_pr", item_key=item,
-                        title="Review", role="chat", prompt_text="Review",
+                        title="Review", role="chat", prompt_text="Review", pr_number=number,
                     )
                 self.assertEqual(self.swarm.started, [])
+                self.assertIsNone(self.store.get_thread(item))
 
 
 if __name__ == "__main__":

@@ -34,8 +34,21 @@ impl Projection<'_> {
         let in_project = !pinned || archived;
 
         let title = workspace_heading(p, w, owner, in_project);
+        let key = Self::group_key(p, w);
+        let mut grouped_workspaces = Vec::new();
         let mut ids: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for item in &p.workspaces {
+            // A chat opened from search may still be below the list cut in this snapshot.
+            if !archived
+                && item.path != w.path
+                && !item.chats.is_empty()
+                && Self::group_key(p, item) == key
+                && !owner.archived.contains(&item.path)
+                && owner.pinned.contains(&item.path) == pinned
+            {
+                grouped_workspaces.push(item.path.clone());
+            }
+
             ids.entry(super::super::navigation::title_key(&workspace_heading(
                 p, item, owner, in_project,
             )))
@@ -43,12 +56,14 @@ impl Projection<'_> {
             .push(item.path.clone());
         }
 
-        let mut detail = super::super::navigation::workspace_detail(p, w, owner, in_project, &ids);
+        let mut parts =
+            super::super::navigation::workspace_qualifiers(p, w, owner, in_project, &ids);
+        let count_at = parts.len();
         if w.missing {
-            detail.push_str(" · folder missing");
+            parts.push("folder missing".into());
         }
         if let Some(mark) = &w.mark {
-            detail.push_str(&format!(" · {mark}"));
+            parts.push(mark.clone());
         }
 
         let status = AgentStatus::aggregate(chats.iter().filter_map(|(_, c)| c.status));
@@ -66,24 +81,20 @@ impl Projection<'_> {
         let newest_age = context.text.get("age").cloned();
 
         if owner.fields.workspace.iter().any(|f| f == "title") {
-            let suffix = fields::count_text(w.chats.len(), "chat");
-            let branch = detail
-                .split(" · ")
-                .filter(|p| *p != suffix)
-                .collect::<Vec<_>>()
-                .join(" · ");
-            context.text.insert("branch".into(), branch);
+            context.text.insert("branch".into(), parts.join(" · "));
         } else if let Some(branch) = &w.branch {
             context.text.insert("branch".into(), branch.clone());
         }
 
+        parts.insert(count_at, context.text["children"].clone());
         SidebarRow {
             id: w.path.clone(),
             kind: "workspace",
+            grouped_workspaces,
             expanded: !self.state.is_collapsed(&w.path),
             has_children: !chats.is_empty(),
             title,
-            detail,
+            detail: parts.join(" · "),
             status,
             counts: status_counts(
                 chats

@@ -1,9 +1,12 @@
 //! Workspace and project rules shared by the guarded HTTP actions.
+mod pr;
 mod removal;
 mod workspace;
+pub use pr::verify_pr_checkout;
 pub use removal::{can_delete, removal_blocker};
 pub use workspace::{
-    Mode, NewWorkspace, create_workspace, defaults, options, setup_script, worktree_parent,
+    Mode, NewWorkspace, create_workspace, create_workspace_for_repo, defaults, options,
+    setup_script, worktree_parent,
 };
 
 use super::{
@@ -17,6 +20,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Component, Path, PathBuf},
     process::{Command, Output},
+    time::{Duration, Instant},
 };
 
 #[derive(Debug)]
@@ -157,20 +161,31 @@ pub fn branch_name(name: &str, prefix: &str) -> Option<String> {
     let branch = format!("{}{}", prefix.trim(), slug(name));
     super::pr_meta::valid_git_ref_name(&branch).then_some(branch)
 }
+const GIT_TIMEOUT: Duration = Duration::from_secs(10);
+const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
+
 pub fn git(path: &str, args: &[&str]) -> Result<Output> {
+    git_until(path, args, Instant::now() + FETCH_TIMEOUT)
+}
+
+pub(super) fn git_until(path: &str, args: &[&str], deadline: Instant) -> Result<Output> {
+    let now = Instant::now();
+    if now >= deadline {
+        return Err(Error::Failed("Git command deadline expired".into()));
+    }
     let mut command = crate::process::git(path, args);
     command
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("LC_ALL", "C");
-    let seconds = if args.first() == Some(&"fetch") {
-        60
+    let timeout = if args.first() == Some(&"fetch") {
+        FETCH_TIMEOUT
     } else {
-        10
+        GIT_TIMEOUT
     };
-    discovery::run_command(&mut command, seconds).map_err(Error::Failed)
+    Ok(discovery::command_output(&mut command, deadline.min(now + timeout), None)?.0)
 }
-fn output(output: Output) -> Result<String> {
+pub(super) fn output(output: Output) -> Result<String> {
     if !output.status.success() {
         let message = if output.stderr.is_empty() {
             &output.stdout
@@ -189,7 +204,15 @@ pub fn check_git(path: &str, args: &[&str]) -> Result<String> {
 
 /// The GitHub repository that a fetch from origin actually reaches, as `owner/repo`.
 pub fn github_origin(path: &str) -> Result<String> {
-    let url = check_git(path, &["remote", "get-url", "--", "origin"])?;
+    github_origin_until(path, Instant::now() + GIT_TIMEOUT)
+}
+
+pub(super) fn github_origin_until(path: &str, deadline: Instant) -> Result<String> {
+    let url = output(git_until(
+        path,
+        &["remote", "get-url", "--", "origin"],
+        deadline,
+    )?)?;
     super::github::repository(&url)
         .ok_or_else(|| Error::Invalid("This project has no GitHub origin".into()))
 }

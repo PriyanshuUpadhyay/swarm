@@ -59,6 +59,105 @@ isolated!(dirty_unpushed_and_clean_removal, |f| {
     assert!(!PathBuf::from(&path).exists());
     assert!(lifecycle::removal_blocker(&path).is_err());
 });
+isolated!(verified_detached_pr_snapshot_allows_only_clean_unchanged_removal, |f| {
+    use swarm::view::pr_meta::{PrWorktreeMeta, worktree_git_dir, write_pr_meta};
+
+    f.published();
+    f.git(&["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+    f.git(&["remote", "add", "origin", f.root.join("unused-origin").to_str().unwrap()]);
+    f.git(&["checkout", "-qb", "fork-review"]);
+    fs::write(PathBuf::from(&f.repo).join("tracked.txt"), "snapshot\n").unwrap();
+    f.git(&["add", "tracked.txt"]);
+    f.commit();
+    let snapshot = f.git(&["rev-parse", "HEAD"]);
+    f.git(&["checkout", "-q", "main"]);
+
+    let root = f.root.join("detached-review");
+    let path = root.to_str().unwrap();
+    f.git(&["worktree", "add", "--detach", "--", path, &snapshot]);
+    let meta = PrWorktreeMeta {
+        repo: "fixture/project".into(),
+        pr: 7,
+        head_ref_name: "fork-review".into(),
+        is_cross_repository: true,
+        detached_oid: Some(snapshot.clone()),
+    };
+    write_pr_meta(&root, &meta).unwrap();
+    f.pr_response(7, "fork-review", true, &snapshot);
+    assert!(lifecycle::check_git(path, &["branch", "--show-current"]).unwrap().is_empty());
+    assert!(!lifecycle::check_git(path, &["log", "--oneline", "HEAD", "--not", "--remotes"]).unwrap().is_empty());
+
+    let blocked = |reason: &str| {
+        let result = lifecycle::removal_blocker(path);
+        assert!(!matches!(&result, Ok(None)), "{reason}: {result:?}");
+        assert!(root.join(".git").is_file(), "{reason}: worktree must remain");
+    };
+    let tracked = root.join("tracked.txt");
+    fs::write(root.join("untracked.txt"), "keep\n").unwrap();
+    blocked("untracked work");
+    fs::remove_file(root.join("untracked.txt")).unwrap();
+    fs::write(&tracked, "edited\n").unwrap();
+    blocked("unstaged work");
+    lifecycle::check_git(path, &["add", "tracked.txt"]).unwrap();
+    blocked("staged work");
+    lifecycle::check_git(path, &["restore", "--staged", "tracked.txt"]).unwrap();
+    fs::write(&tracked, "snapshot\n").unwrap();
+
+    fs::write(PathBuf::from(&f.repo).join(".git/info/exclude"), "/tmp/\n").unwrap();
+    swarm::todo::add(&root, swarm::todo::Side::You, "Keep this review", "chair", "2026-12-14").unwrap();
+    blocked("open owner ask");
+    swarm::todo::done(&root, 1, "withdrawn in fixture", "owner", "2026-12-14").unwrap();
+
+    fs::write(f.root.join("gh-fail"), "").unwrap();
+    blocked("GitHub verification failed");
+    fs::remove_file(f.root.join("gh-fail")).unwrap();
+
+    for (number, branch, cross_repo, oid) in [
+        (8, "fork-review", true, snapshot.clone()),
+        (7, "other-review", true, snapshot.clone()),
+        (7, "fork-review", false, snapshot.clone()),
+        (7, "fork-review", true, f.git(&["rev-parse", "main"])),
+    ] {
+        f.pr_response(number, branch, cross_repo, &oid);
+        blocked("GitHub no longer confirms the recorded PR snapshot");
+    }
+
+    f.pr_response(7, "fork-review", true, &snapshot);
+    let response_path = f.root.join("gh-pr-json");
+    let mut response: Value = serde_json::from_str(&fs::read_to_string(&response_path).unwrap()).unwrap();
+    response["url"] = json!("https://github.com/other/project/pull/7");
+    fs::write(response_path, response.to_string()).unwrap();
+    blocked("GitHub returned another repository URL with the same PR number and commit");
+
+    f.pr_response(7, "fork-review", true, &snapshot);
+    fs::write(f.root.join("git-origin-url"), "https://github.com/other/project.git\n").unwrap();
+    blocked("origin repository changed");
+    fs::remove_file(f.root.join("git-origin-url")).unwrap();
+
+    let metadata = worktree_git_dir(&root).unwrap().join("swarm-pr.json");
+    fs::remove_file(metadata).unwrap();
+    blocked("detached checkout without PR metadata");
+    write_pr_meta(&root, &meta).unwrap();
+    lifecycle::check_git(path, &["checkout", "-qb", "named-review"]).unwrap();
+    blocked("named checkout cannot use the detached exception");
+    lifecycle::check_git(path, &["checkout", "-q", "--detach", &snapshot]).unwrap();
+
+    lifecycle::check_git(path, &[
+        "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com",
+        "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "local work",
+    ]).unwrap();
+    let local = lifecycle::check_git(path, &["rev-parse", "HEAD"]).unwrap();
+    f.pr_response(7, "fork-review", true, &local);
+    blocked("local commit is not the recorded snapshot even if the PR also advanced");
+    lifecycle::check_git(path, &["checkout", "-q", "--detach", &snapshot]).unwrap();
+    f.pr_response(7, "fork-review", true, &snapshot);
+
+    assert!(lifecycle::check_git(path, &["status", "--porcelain"]).unwrap().is_empty());
+    assert!(lifecycle::removal_blocker(path).unwrap().is_none(), "verified published snapshot needs no local remote-tracking ref");
+    assert_eq!(lifecycle::check_git(path, &["rev-parse", "HEAD"]).unwrap(), snapshot);
+    assert_eq!(fs::read_to_string(tracked).unwrap(), "snapshot\n");
+    assert!(root.join(".git").is_file());
+});
 isolated!(a_branch_merged_into_the_local_default_branch_is_landed, |f| {
     f.published();
     f.git(&["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);

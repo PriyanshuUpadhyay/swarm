@@ -4,6 +4,7 @@ pub use titles::{last_reply, read_title};
 
 use super::{
     choices::OwnerChoices,
+    lifecycle,
     tree::{self, Checkout, ProjectFact, WorkspaceFact},
 };
 use serde_json::Value;
@@ -14,6 +15,8 @@ use std::{
     process::{Command, Output},
     time::{Duration, Instant, UNIX_EPOCH},
 };
+
+const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub fn now() -> i64 {
     crate::now() as i64
@@ -91,7 +94,7 @@ pub(crate) fn command_output(
 }
 
 fn git(path: &str, args: &[&str]) -> Option<String> {
-    crate::process::git_text(path, args, Duration::from_secs(5))
+    crate::process::git_text(path, args, DISCOVERY_TIMEOUT)
 }
 pub fn resolve(path: &str) -> Option<String> {
     // A nested bare hub takes precedence over Git's surrounding checkout discovery.
@@ -132,28 +135,38 @@ fn id_for(path: &str, common: Option<&str>) -> String {
 
 /// Only a bare hub may use its own HEAD as the default (ADR 0146). Match
 /// `task::default_branch`, but keep discovery's bounded Git reads.
-fn default_branch(common: &str, workspaces: &mut [WorkspaceFact]) -> Option<String> {
-    let origin = git(common, &["symbolic-ref", "-q", "refs/remotes/origin/HEAD"])
-        .and_then(|name| name.strip_prefix("refs/remotes/origin/").map(str::to_owned));
-    if !workspaces.iter().any(|w| w.bare) {
-        return origin;
-    }
+pub(super) fn local_default_branch(
+    common: &str,
+    bare: bool,
+    deadline: Instant,
+) -> Result<Option<String>, lifecycle::Error> {
+    let symbolic = |reference: &str, prefix: &str| {
+        let result = lifecycle::git_until(common, &["symbolic-ref", "-q", reference], deadline)?;
+        if result.status.code() == Some(1) {
+            return Ok(None);
+        }
+        let value = lifecycle::output(result)?;
+        let branch = value
+            .strip_prefix(prefix)
+            .filter(|name| super::pr_meta::valid_git_ref_name(name))
+            .ok_or_else(|| lifecycle::Error::Invalid("Invalid default branch reference".into()))?;
+        Ok(Some(branch.to_owned()))
+    };
 
-    let default = origin.or_else(|| git(common, &["symbolic-ref", "-q", "--short", "HEAD"]))?;
-    for workspace in workspaces {
-        workspace.hub_main =
-            !workspace.bare && !workspace.detached && workspace.branch.as_deref() == Some(&default);
+    let origin = symbolic("refs/remotes/origin/HEAD", "refs/remotes/origin/")?;
+    if bare && origin.is_none() {
+        symbolic("HEAD", "refs/heads/")
+    } else {
+        Ok(origin)
     }
-    Some(default)
 }
 
 /// An empty branch after a successful Git read means detached HEAD.
 pub(super) fn checkout(path: &str, branch: &str) -> Option<Checkout> {
-    if branch.is_empty() {
-        super::pr_meta::read_pr_meta(Path::new(path)).map(Checkout::Detached)
-    } else {
-        Some(Checkout::Branch(branch.into()))
+    if let Some(meta) = super::pr_meta::read_pr_meta(Path::new(path)) {
+        return (meta.local_branch().unwrap_or_default() == branch).then_some(Checkout::Pr(meta));
     }
+    (!branch.is_empty()).then(|| Checkout::Branch(branch.into()))
 }
 
 pub fn parse_worktrees(bytes: &[u8]) -> Vec<WorkspaceFact> {
@@ -190,23 +203,32 @@ pub fn parse_worktrees(bytes: &[u8]) -> Vec<WorkspaceFact> {
 }
 
 fn worktree_facts(common: &str) -> (Vec<WorkspaceFact>, Option<String>) {
-    let mut workspaces = run(
+    let deadline = Instant::now() + DISCOVERY_TIMEOUT;
+    let mut workspaces = run_before(
         "git",
         &["-C", common, "worktree", "list", "--porcelain", "-z"],
-        5,
+        deadline,
     )
+    .ok()
+    .flatten()
     .map(|b| parse_worktrees(&b))
     .unwrap_or_default();
-    let default = default_branch(common, &mut workspaces);
+    let bare = workspaces.iter().any(|w| w.bare);
+    let default = local_default_branch(common, bare, deadline).ok().flatten();
 
-    // Limit the whole sidecar scan to one discovery read budget, not one per checkout.
-    let deadline = Instant::now() + Duration::from_secs(5);
+    // All sidecar checks share the discovery budget, including worktree-specific origin reads.
     for ws in &mut workspaces {
-        if Instant::now() >= deadline {
-            break;
-        }
-        if !ws.bare && ws.detached && !ws.missing {
-            ws.pr_meta = super::pr_meta::read_pr_meta(Path::new(&ws.path));
+        ws.hub_main =
+            bare && !ws.bare && !ws.detached && ws.branch.is_some() && ws.branch == default;
+        if !ws.bare
+            && !ws.missing
+            && Instant::now() < deadline
+            && let Some(meta) = super::pr_meta::read_pr_meta(Path::new(&ws.path))
+            && meta.local_branch() == ws.branch.as_deref()
+            && lifecycle::github_origin_until(&ws.path, deadline)
+                .is_ok_and(|repo| repo == meta.repo)
+        {
+            ws.pr_meta = Some(meta);
         }
     }
     (workspaces, default)

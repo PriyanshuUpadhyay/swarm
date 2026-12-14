@@ -127,7 +127,7 @@ fn lookup_matching(
 
     let requests = match &checkout {
         Checkout::Branch(branch) => lookup_branch(branch, &head, include_merged, &git, &gh)?,
-        Checkout::Detached(meta) => lookup_detached_pr(meta, &head, include_merged, &git, &gh)?,
+        Checkout::Pr(meta) => lookup_pr(meta, &head, include_merged, &git, &gh)?,
     };
     if current()? != checkout || git(&["rev-parse", "HEAD"])? != head {
         return None;
@@ -281,15 +281,17 @@ fn lookup_branch(
     Some(matches.into_iter().map(|(_, _, request)| request).collect())
 }
 
-fn lookup_detached_pr(
+fn lookup_pr(
     meta: &PrWorktreeMeta,
     head: &str,
     include_merged: bool,
     git: &impl Fn(&[&str]) -> Option<String>,
     gh: &impl Fn(&[&str]) -> Option<Value>,
 ) -> Option<Vec<Value>> {
-    let origin_url = git(&["remote", "get-url", "--", "origin"])?;
-    let origin_repo = repository(&origin_url)?;
+    let origin = || repository(&git(&["remote", "get-url", "--", "origin"])?);
+    if origin()? != meta.repo || meta.detached_oid.as_deref().is_some_and(|oid| oid != head) {
+        return None;
+    }
     let number = meta.pr;
 
     let request = gh(&[
@@ -297,7 +299,7 @@ fn lookup_detached_pr(
         "view",
         &number.to_string(),
         "--repo",
-        &format!("github.com/{origin_repo}"),
+        &format!("github.com/{}", meta.repo),
         "--json",
         PR_FIELDS,
     ])?;
@@ -313,7 +315,7 @@ fn lookup_detached_pr(
         .as_str()?
         .strip_prefix("https://github.com/")?
         .strip_suffix(&format!("/pull/{number}"))?;
-    if name(url_repo).as_deref() != Some(origin_repo.as_str()) {
+    if name(url_repo)? != meta.repo || origin()? != meta.repo {
         return None;
     }
 

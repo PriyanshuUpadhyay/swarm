@@ -58,6 +58,7 @@ impl Fixture {
             self.root.join("gh-pr-json"),
             json!({
                 "number": number,
+                "url": format!("https://github.com/fixture/project/pull/{number}"),
                 "headRefName": branch,
                 "isCrossRepository": cross_repo,
                 "headRefOid": oid,
@@ -112,7 +113,7 @@ macro_rules! isolated {
                 // worktree operations still use the real local origin.
                 fs::write(
                     root.join("bin/git"),
-                    "#!/bin/sh\nif [ \"$#\" -eq 6 ] && [ \"$1\" = -C ] && [ \"$3\" = remote ] && [ \"$4\" = get-url ] && [ \"$5\" = -- ] && [ \"$6\" = origin ]; then\n  /usr/bin/git \"$@\" >/dev/null || exit $?\n  printf 'https://github.com/fixture/project.git\\n'\nelse\n  exec /usr/bin/git \"$@\"\nfi\n",
+                    "#!/bin/sh\nif [ \"$#\" -eq 6 ] && [ \"$1\" = -C ] && [ \"$3\" = remote ] && [ \"$4\" = get-url ] && [ \"$5\" = -- ] && [ \"$6\" = origin ]; then\n  /usr/bin/git \"$@\" >/dev/null || exit $?\n  if [ -f \"$HOME/git-origin-url\" ]; then cat \"$HOME/git-origin-url\"; else printf 'https://github.com/fixture/project.git\\n'; fi\nelse\n  exec /usr/bin/git \"$@\"\nfi\n",
                 )
                 .unwrap();
 

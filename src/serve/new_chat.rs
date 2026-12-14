@@ -39,7 +39,7 @@ pub(super) async fn new_chat(app: &App, body: NewChat) -> Result<Value, ApiError
 pub(super) async fn new_chat_now(app: &App, body: NewChat) -> Result<Value, ApiError> {
     let (_, launch) = checked_start(app, body).await?;
     let cwd = &launch.body.cwd;
-    let session = open_session(app, cwd).await?;
+    let session = open_session(app, cwd, None).await?;
 
     if let Err(err) = launch_chair(
         app,
@@ -238,7 +238,11 @@ fn chat_call(cwd: &str, session: Option<&str>) -> CliCall {
 }
 
 /// Makes the swarm session of a new chat in `cwd`, and returns its id.
-async fn open_session(app: &App, cwd: &str) -> Result<String, ApiError> {
+async fn open_session(
+    app: &App,
+    cwd: &str,
+    review: Option<PrCheckout>,
+) -> Result<String, ApiError> {
     let call = chat_call(cwd, None);
     let _create = app.chat_create.lock().await;
 
@@ -249,6 +253,10 @@ async fn open_session(app: &App, cwd: &str) -> Result<String, ApiError> {
         let saved = choices_store::load(&root, true).map_err(choice_error)?;
         if saved.owner.archived.contains(&cwd) {
             return Err(read_only_error("chat"));
+        }
+        if let Some(review) = review {
+            lifecycle::verify_pr_checkout(&root, &cwd, &review.common, &review.meta)
+                .map_err(lifecycle_error)?;
         }
         Ok(())
     })

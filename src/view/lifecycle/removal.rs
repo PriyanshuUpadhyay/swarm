@@ -1,5 +1,6 @@
 //! Whether the app's Delete may remove a workspace.
 use super::*;
+use crate::view::pr_meta::{PrWorktreeMeta, read_pr_meta};
 
 pub fn can_delete(project: &Project, workspace: &Workspace) -> bool {
     project.id.starts_with("repository:")
@@ -56,6 +57,18 @@ pub fn removal_blocker(path: &str) -> Result<Option<String>> {
             ));
         }
     } else if !check_git(path, &["log", "--oneline", "HEAD", "--not", "--remotes"])?.is_empty() {
+        // A PR fetch can leave the published commit only in FETCH_HEAD, not in --remotes.
+        if let Some(meta) = read_pr_meta(Path::new(path))
+            && let Some(oid) = &meta.detached_oid
+        {
+            if published_snapshot(path, &meta, oid).unwrap_or(false) {
+                return Ok(None);
+            }
+            return Ok(Some(format!(
+                "Swarm could not verify this worktree against PR #{} on GitHub. Check for unpushed commits and confirm GitHub access before retrying.",
+                meta.pr
+            )));
+        }
         return Ok(Some(
             "This worktree has unpushed commits and no upstream. Push them before removing it."
                 .into(),
@@ -63,4 +76,39 @@ pub fn removal_blocker(path: &str) -> Result<Option<String>> {
     }
 
     Ok(None)
+}
+
+fn published_snapshot(path: &str, meta: &PrWorktreeMeta, oid: &str) -> Result<bool> {
+    let deadline = Instant::now() + GIT_TIMEOUT;
+    if github_origin_until(path, deadline)? != meta.repo {
+        return Ok(false);
+    }
+    let pr = pr::pr_details(path, &meta.repo, meta.pr, deadline)?;
+    let url = format!("https://github.com/{}/pull/{}", meta.repo, meta.pr);
+    if pr["url"]
+        .as_str()
+        .is_none_or(|s| !s.eq_ignore_ascii_case(&url))
+        || pr["headRefName"] != meta.head_ref_name
+        || pr["isCrossRepository"] != meta.is_cross_repository
+        || pr["headRefOid"] != oid
+    {
+        return Ok(false);
+    }
+
+    // The network read can outlast a commit, a new owner ask, or a switch of origin.
+    let status = git_until(
+        path,
+        &[
+            "status",
+            "--porcelain",
+            "--untracked-files=normal",
+            "--ignore-submodules=none",
+        ],
+        deadline,
+    )?;
+    let workspace = Path::new(path);
+    Ok(output(status)?.is_empty()
+        && crate::task::open_asks(workspace).is_none()
+        && github_origin_until(path, deadline)? == meta.repo
+        && read_pr_meta(workspace).as_ref() == Some(meta))
 }

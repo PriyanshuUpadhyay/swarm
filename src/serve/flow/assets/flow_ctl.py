@@ -157,15 +157,14 @@ def read_chat(swarm: SwarmClient, session_id: str, tail: int = 20) -> dict[str, 
 
 
 def _resolved_pr_number(source: str, item_key: str, pr_number: int | None) -> int | None:
-    if pr_number is not None and pr_number > 0:
-        return pr_number
     if source == SOURCE_GITHUB_PR and item_key.startswith(f"{SOURCE_GITHUB_PR}:"):
         raw = item_key.split(":", 1)[1].strip()
         if raw.isdigit():
             parsed = int(raw)
-            if parsed > 0:
-                return parsed
-    return None
+            if pr_number is not None and pr_number != parsed:
+                raise ValueError(f"--pr {pr_number} conflicts with item key {item_key}")
+            return parsed if parsed > 0 else None
+    return pr_number if pr_number is not None and pr_number > 0 else None
 
 
 def spawn_chat(
