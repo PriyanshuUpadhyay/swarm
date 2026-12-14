@@ -1,6 +1,5 @@
 //! CLI read screen.
 
-use sha2::Digest;
 use std::sync::LazyLock;
 use swarm::agent_state::AgentState;
 use swarm::providers::Provider;
@@ -17,8 +16,6 @@ pub(crate) type ListingScreen = (ScreenRead, Option<swarm::screen::UsageLimit>);
 /// loaded Mac; the listing's own deadline still caps the read.
 const SCREEN_READ: std::time::Duration =
     std::time::Duration::from_millis(if cfg!(test) { 10_000 } else { 300 });
-
-pub(super) const VISIBLE_ID_PREFIX: &str = "visible:";
 
 static TMUX_SWARM: LazyLock<Option<swarm::adapter::Adapter>> = LazyLock::new(|| {
     let name = "tmux-swarm";
@@ -48,13 +45,11 @@ pub(crate) fn read_listing_screen(
     read_screen_inner(adapter, pane, provider, log, state, true)
 }
 
-fn remaining_timeout(
-    adapter: &swarm::adapter::Adapter,
-    shares: u32,
-) -> Option<std::time::Duration> {
+fn remaining_timeout(adapter: &swarm::adapter::Adapter) -> Option<std::time::Duration> {
     let timeout = adapter.deadline.map_or(SCREEN_READ, |deadline| {
-        let left = deadline.saturating_duration_since(std::time::Instant::now());
-        (left / shares).min(SCREEN_READ)
+        deadline
+            .saturating_duration_since(std::time::Instant::now())
+            .min(SCREEN_READ)
     });
     (!timeout.is_zero()).then_some(timeout)
 }
@@ -69,7 +64,7 @@ fn read_screen_inner(
 ) -> Option<ListingScreen> {
     // ACP-backed AGY panes report structured state and prompts directly from `swarm pty host`
     // without reading terminal rows (ADR 0184).
-    if let Some(timeout) = remaining_timeout(adapter, 1)
+    if let Some(timeout) = remaining_timeout(adapter)
         && let Some((acp_state, prompt)) = super::pty_host::acp_status_within(pane, timeout)
     {
         return Some(((acp_state, prompt, None), None));
@@ -83,7 +78,7 @@ fn read_screen_inner(
         shipped.is_some_and(|base| base.screen.is_some() && adapter.screen == base.screen);
     let direct_capture = shipped.is_some_and(|base| adapter.capture == base.capture);
     let output = if direct_screen {
-        super::pty_host::pty_screen(pane, remaining_timeout(adapter, 1)?)?
+        super::pty_host::pty_screen(pane, remaining_timeout(adapter)?)?
     } else {
         adapter.screen(&[("pane", pane)], SCREEN_READ)?
     };
@@ -91,8 +86,7 @@ fn read_screen_inner(
     let captured = std::cell::OnceCell::new();
     let rows = || {
         captured.get_or_init(|| {
-            // History is optional. Leave half the remaining session time to publish the card.
-            let timeout = remaining_timeout(adapter, 2)?;
+            let timeout = remaining_timeout(adapter)?;
             if direct_capture {
                 super::pty_host::pty_capture(pane, timeout)
             } else {
@@ -138,7 +132,6 @@ pub(crate) fn owner_prompt(
 ) -> Option<swarm::screen::Prompt> {
     let choices =
         swarm::screen::agent_prompt(provider, screen, &capture, log.map(std::path::Path::new));
-
     choices.or_else(|| {
         // The screen can show a wait before any hook reports it, such as a folder trust
         // question at launch.
@@ -147,22 +140,10 @@ pub(crate) fn owner_prompt(
             .as_ref()
             .filter(|seen| matches!(seen, AgentState::Waiting { .. }))
             .or(state);
-        if !swarm::screen::waits_on_owner(provider, state, screen) {
-            return None;
-        }
-        if let Some(rows) = capture() {
-            return swarm::screen::screen_prompt(&rows);
-        }
-
-        // A visible-only Claude permission card would lose its request nonce (ADR 0121).
-        if provider != Some(Provider::Codex) {
-            return None;
-        }
-
-        // Without history, bind the answer to the exact visible screen, including digits.
-        let mut card = swarm::screen::screen_prompt(screen)?;
-        card.id = format!("{VISIBLE_ID_PREFIX}{:x}", sha2::Sha256::digest(screen));
-        Some(card)
+        swarm::screen::waits_on_owner(provider, state, screen)
+            .then(&capture)
+            .flatten()
+            .and_then(|rows| swarm::screen::screen_prompt(&rows))
     })
 }
 
@@ -174,15 +155,13 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[test]
-    fn owner_prompt_falls_back_to_visible_screen_when_capture_is_unavailable() {
+    fn owner_prompt_withholds_cut_approvals_when_capture_is_unavailable() {
         let waiting = AgentState::waiting(None);
         let without_history =
             |provider, screen| owner_prompt(Some(provider), Some(&waiting), screen, || None, None);
-        let screen = include_str!("../../tests/fixtures/screens/codex-trust.txt");
-        let prompt = without_history(Provider::Codex, screen)
-            .expect("visible screen should still produce a screen card when capture fails");
-        assert!(prompt.screen);
-        assert!(prompt.question.contains("Folder access"));
+        let command = include_str!("../../tests/fixtures/screens/codex-waiting.txt");
+        let (_, cut) = command.split_once("  $ touch probe.txt\n").unwrap();
+        assert!(without_history(Provider::Codex, cut).is_none());
 
         let permission = include_str!("../../tests/fixtures/screens/claude-waiting.txt");
         let (_, cut) = permission.split_once('\n').unwrap();

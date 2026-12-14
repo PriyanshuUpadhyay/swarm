@@ -21,6 +21,9 @@ pub struct Prompt {
     /// screen.
     #[serde(skip)]
     pub cut: bool,
+    /// The active choices and footer are Codex's hook review, even with history above its title.
+    #[serde(skip)]
+    pub codex_hook_review: bool,
     /// The Codex `questionItemId` of an async question read from the log. The answer goes as
     /// a typed reply that names it, not as keys (codex-rs/tui/src/async_question_reply.rs).
     #[serde(skip)]
@@ -62,6 +65,7 @@ const HISTORY: &[char] = &['❯', '›', '>', '•', '⏺', '●', '↳', '✻',
 /// Rows that open a whole-screen question, so nothing of it is above them: AGY's folder trust
 /// screen (agy-trust.txt), which a pane shows first with no rule or history row above.
 const HEADERS: &[&str] = &["Accessing workspace:"];
+const HOOK_TITLE: &str = "Hooks need review";
 
 /// A numbered choice's number, label, and label column, as in `❯ 1. Yes` or `  2. No`.
 pub(super) fn numbered_choice(line: &str) -> Option<(usize, &str, usize)> {
@@ -264,12 +268,10 @@ fn prompt_above(lines: &[&str], footer: usize) -> Option<Prompt> {
         }
     }
     question.reverse();
-    let question = question.join("\n");
 
-    // A heredoc can contain the hook title. Only recognize the dialog after collecting
-    // the full question, so a command prefix cannot disappear from the prompt or its id.
-    let hook_review = question.starts_with("Hooks need review\n")
-        && numbered
+    // History can precede the active dialog in a capture. A title inside a heredoc must
+    // never truncate the question or change the boundary used for an answer.
+    let codex_hook_review = numbered
         && choices
             == [
                 "Review hooks",
@@ -278,7 +280,13 @@ fn prompt_above(lines: &[&str], footer: usize) -> Option<Prompt> {
             ]
         && lines
             .get(footer)
-            .is_some_and(|line| line.trim() == "enter confirm · esc skip");
+            .is_some_and(|line| line.trim() == "enter confirm · esc skip")
+        && question.contains(&HOOK_TITLE);
+
+    if codex_hook_review && matches!(question.as_slice(), [HOOK_TITLE, _, ..]) {
+        bounded = true;
+    }
+    let question = question.join("\n");
 
     let multi_select = lines.get(footer).is_some_and(|line| {
         let lower = line.to_lowercase();
@@ -297,7 +305,8 @@ fn prompt_above(lines: &[&str], footer: usize) -> Option<Prompt> {
         numbered: numbered && !multi_select,
         cursor,
         id,
-        cut: !bounded && !hook_review,
+        cut: !bounded,
+        codex_hook_review,
         reply: None,
         input: false,
         screen: false,

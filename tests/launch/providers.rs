@@ -99,6 +99,41 @@ fn a_codex_chair_is_named_at_launch_and_its_log_gives_the_thread_id() {
     assert_eq!(chair()["chair_id"], thread);
 }
 
+fn codex_chair_recording_keys(home: &Path) -> [(&'static str, String); 3] {
+    let env = trust_session(home);
+    launch_in(home, &env, "orchestrator", "review.deep", home);
+    crate::common::cli::adapter(
+        home,
+        "fake",
+        "self = printf chair\nspawn = printf pane\nlist = printf pane\nclose = true\n\
+         capture = cat \"$HOME/screen\"\n\
+         ring = printf '%s\\n' \"$SWARM_TEXT\" Enter >> \"$HOME/keys\"\n\
+         key = printf '%s\\n' \"$SWARM_KEY\" >> \"$HOME/keys\"\n",
+    );
+    std::fs::write(home.join("keys"), "").unwrap();
+    env
+}
+
+#[test]
+fn a_first_message_cannot_answer_codex_hook_review() {
+    let home = scratch("type-codex-hooks");
+    let rows = include_str!("../fixtures/screens/codex-hooks-review.txt");
+    let env = codex_chair_recording_keys(&home);
+    let app = env.each_ref().map(|(key, value)| (*key, value.as_str()));
+    let send = || swarm_input(&home, &app, &["type", "orchestrator"], Some("2"));
+    let keys = || std::fs::read_to_string(home.join("keys")).unwrap();
+
+    for prefix in ["", "$ codex\n"] {
+        std::fs::write(home.join("screen"), format!("{prefix}{rows}")).unwrap();
+        let refused = send();
+        assert_eq!(keys(), "");
+        assert!(!refused.status.success() && stderr(&refused).to_lowercase().contains("hook"));
+    }
+    std::fs::write(home.join("screen"), format!("{rows}\n› Ask")).unwrap();
+    assert!(send().status.success());
+    assert_eq!(keys(), "2\nEnter\n");
+}
+
 /// The owner's send starts a turn, so the agent lists as working at once, not when its own first
 /// report comes a second or two later.
 #[test]

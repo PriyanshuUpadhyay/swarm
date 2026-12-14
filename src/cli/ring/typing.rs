@@ -155,9 +155,17 @@ fn type_in_box(
             .capture_within(&vars, PANE_READ_TIMEOUT)
             .unwrap_or_default()
     };
-    let (started, rows) = provider
+    let (input, rows) = provider
         .map(|provider| wait_for_input_box(provider, &read))
-        .unwrap_or_default();
+        .unwrap_or((InputBox::Delayed, String::new()));
+
+    let started = match input {
+        InputBox::HookReview => {
+            return Err("swarm: not sent. Answer the Codex hook review, then resend.".into());
+        }
+        InputBox::Ready => true,
+        InputBox::Delayed => false,
+    };
     if provider == Some(Provider::Pi) {
         let checked = || {
             let rows = read();

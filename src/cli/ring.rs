@@ -108,13 +108,13 @@ impl Bus<'_> {
         ) {
             return Ok(Some(RingResult::Held));
         }
-        if !acp && proof == Proof::Wait {
-            match provider {
-                Some(provider) if swarm::screen::reads_composer(provider) => {
-                    let _ = wait_for_input_box(provider, &read);
-                }
-                _ => {}
-            }
+
+        if !acp
+            && proof == Proof::Wait
+            && let Some(provider) = provider.filter(|p| swarm::screen::reads_composer(*p))
+            && wait_for_input_box(provider, &read).0 == InputBox::HookReview
+        {
+            return Ok(Some(RingResult::Held));
         }
         let rung_at = unix_now()?;
         adapter.run("ring", &[("pane", pane), ("text", &text)])?;
@@ -328,24 +328,32 @@ fn waits_on_question(
     )
 }
 
-/// Wait until `provider`'s CLI draws its input box, for at most `RING_READY_TIMEOUT`. A question on
-/// screen, such as a folder trust prompt, also ends the wait. Return whether the first read ended
-/// it and the last capture, so a sender can check for a question without a second capture.
-pub(crate) fn wait_for_input_box(provider: Provider, read: &impl Fn() -> String) -> (bool, String) {
+#[derive(PartialEq, Eq)]
+enum InputBox {
+    Ready,
+    Delayed,
+    HookReview,
+}
+
+/// A question also ends the startup wait. Codex marks both its composer and its hook
+/// choices with `›`, so inspect the prompt on the same read before treating it as ready.
+fn wait_for_input_box(provider: Provider, read: &impl Fn() -> String) -> (InputBox, String) {
     let ready = std::time::Instant::now() + RING_READY_TIMEOUT;
-    let mut first = true;
+    let mut state = InputBox::Ready;
     let mut rows = String::new();
     while std::time::Instant::now() < ready {
         rows = read();
-        if swarm::screen::composer(provider, &rows).is_some()
-            || swarm::screen::prompt(&rows).is_some()
-        {
-            return (first, rows);
+        let prompt = swarm::screen::prompt(&rows);
+        if provider == Provider::Codex && prompt.as_ref().is_some_and(|p| p.codex_hook_review) {
+            return (InputBox::HookReview, rows);
         }
-        first = false;
+        if prompt.is_some() || swarm::screen::composer(provider, &rows).is_some() {
+            return (state, rows);
+        }
+        state = InputBox::Delayed;
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
-    (false, rows)
+    (InputBox::Delayed, rows)
 }
 
 /// The pane's screen for `ring_proof`: the `screen` verb's output, or the capture `rows` when the

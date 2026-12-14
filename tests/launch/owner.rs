@@ -214,7 +214,7 @@ fn a_folder_trust_screen_that_nothing_closes_above_gets_a_screen_card() {
         "Enter\n"
     );
 
-    // History is unavailable when the card is listed, then recovers before the answer.
+    // The folder path is above the visible rows. No history means no card to answer.
     std::fs::remove_file(home.join("keys")).unwrap();
     let conf = home.join(".swarm/adapters/fake.conf");
     let fake = std::fs::read_to_string(&conf).unwrap().replace(
@@ -222,47 +222,25 @@ fn a_folder_trust_screen_that_nothing_closes_above_gets_a_screen_card() {
         "capture = cat \"$HOME/history\"",
     );
     std::fs::write(conf, fake).unwrap();
-    let screen = FOLDER_TRUST.replace("this folder", "project1");
-    std::fs::write(home.join("screen"), &screen).unwrap();
-    let fallback = listed_prompt(&home, &session);
-    assert_eq!(fallback["screen"], true, "{fallback}");
-    let id = fallback["id"].as_str().unwrap();
+    assert!(listed_prompt(&home, &session).is_null());
 
-    let capture = |rows: &str| {
-        std::fs::write(home.join("history"), format!("────────\n{rows}")).unwrap();
+    let capture = |folder: &str| {
+        let rows = format!("────────\n  {folder}\n{FOLDER_TRUST}");
+        std::fs::write(home.join("history"), rows).unwrap();
     };
-    capture(&screen);
+    capture("/tmp/project1");
+    let recovered = listed_prompt(&home, &session);
     assert_eq!(
-        listed_prompt(&home, &session)["choices"],
+        recovered["choices"],
         serde_json::json!(["Trust and continue", "Back"])
     );
 
-    for changed in [
-        FOLDER_TRUST.to_owned(),
-        screen.replace("project1", "project2"),
-    ] {
-        capture(&changed);
-        std::fs::write(home.join("screen"), changed).unwrap();
-        let output = swarm(&home, &app, &["answer", "seat", id, "0"]);
-        assert!(!output.status.success());
-        assert!(!home.join("keys").exists());
-    }
-
-    // The pane can redraw between the screen read and the later capture.
-    std::fs::write(home.join("screen"), &screen).unwrap();
-    capture(&screen.replace("project1", "project2"));
-    let output = swarm(&home, &app, &["answer", "seat", id, "2"]);
-    assert!(!home.join("keys").exists());
+    // The visible rows stay the same, but the owner did not approve the second path.
+    capture("/tmp/project2");
+    let id = recovered["id"].as_str().unwrap();
+    let output = swarm(&home, &app, &["answer", "seat", id, "0"]);
     assert!(!output.status.success());
-
-    // On the original screen the old card's third button still means Enter.
-    capture(&screen);
-    let output = swarm(&home, &app, &["answer", "seat", id, "2"]);
-    assert!(output.status.success(), "{}", stderr(&output));
-    assert_eq!(
-        std::fs::read_to_string(home.join("keys")).unwrap(),
-        "Enter\n"
-    );
+    assert!(!home.join("keys").exists());
 }
 
 #[test]
