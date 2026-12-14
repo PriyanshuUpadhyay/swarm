@@ -51,7 +51,7 @@ export function isSettled(phase: string): boolean {
 }
 
 /** A switch model run, from its `handoff` stream frames (P3b). */
-export type Handoff = { old: string; phase: string; canCancel: boolean; error: string | null; carry?: SwitchCarry };
+export type Handoff = { old: string; attempt: string; phase: string; canCancel: boolean; error: string | null; carry?: SwitchCarry };
 
 /** Enter takes the action, the usual default of a confirm; `cancelFirst` gives Enter to Cancel for
  *  a step that loses data, such as a folder delete. */

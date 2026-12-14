@@ -31,6 +31,7 @@ mod cases {
             (idle, Some(older), Some(older), error.clone()),
             (idle, Some(now), Some(older), error.clone()),
             (limit, Some(older - 1), Some(older), error.clone()),
+            (limit, Some(now), Some(now - 1), error.clone()),
             (limit, Some(now), None, error),
         ] {
             std::fs::write(root.join("screen"), screen).unwrap();
@@ -94,6 +95,43 @@ mod cases {
             assert_eq!(listed(ForSwitch, older, older), stopped);
             assert_eq!(listed(Current, now, now), stopped);
             std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_poll_that_sees_the_old_codex_failure_does_not_end_the_switch_hold() {
+        use AgentListing::{Current, ForSwitch};
+
+        let limit = include_str!("../../../tests/fixtures/screens/codex-usage-limit.txt");
+        let failure = include_str!("../../../tests/fixtures/screens/codex-failed.txt");
+        for screen in [limit, failure] {
+            let (root, mut db, session) = ring_session(
+                "switch-after-poll",
+                Some("codex"),
+                "ring = true\nscreen = cat '{screen}'",
+                screen,
+            );
+            let adapter = swarm::adapter::load(&root, "fake").unwrap();
+
+            let now = unix_now().unwrap();
+            let working = AgentState::Working;
+            swarm::store::set_state(&db, &session, CODER, &working, Source::Hook, now - 20)
+                .unwrap();
+            swarm::store::mark_sent(&db, &session, CODER, Some(now - 1)).unwrap();
+
+            let mut listed = |mode| {
+                let listing = session_listing(&mut db, &root, &session, &adapter, mode).unwrap();
+                let coder = listing.agents.iter().find(|row| row.id == CODER).unwrap();
+                (
+                    coder.state.as_ref().map(AgentState::as_sql),
+                    coder.usage_limit.is_some(),
+                )
+            };
+            let poll = listed(Current);
+            let switch = listed(ForSwitch);
+            std::fs::remove_dir_all(root).unwrap();
+            assert_eq!(poll.0, Some("error"));
+            assert_eq!(switch, (Some("working"), false));
         }
     }
 

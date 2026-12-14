@@ -290,6 +290,7 @@ fn collect_agents(
             swarm::screen::switch_state_override(
                 row.state.as_ref(),
                 row.state_at,
+                row.state_source,
                 row.sent_at,
                 screen,
                 usage_limit.is_some(),

@@ -11,6 +11,8 @@ use carry::prepare_carry;
 #[serde(deny_unknown_fields)]
 pub(super) struct ContinueChat {
     pub(super) old_session: String,
+    /// The browser can retry before the previous request and its stream frames arrive.
+    pub(super) attempt: Option<String>,
     pub(super) provider: StoredProvider,
     pub(super) model: Option<String>,
     pub(super) account: Option<String>,
@@ -37,14 +39,21 @@ pub(super) enum Carry {
 #[serde(deny_unknown_fields)]
 pub(super) struct CancelContinue {
     pub(super) old_session: String,
+    attempt: Option<String>,
 }
 pub(super) struct HandoffRun {
+    attempt: Option<String>,
     pub(super) phase: &'static str,
     pub(super) cancel: watch::Sender<bool>,
 }
 pub(super) fn register_continue(app: &App, body: &ContinueChat) -> Result<(), ApiError> {
     if body.provider.known().is_none() {
         return Err(error(StatusCode::BAD_REQUEST, "unknown provider"));
+    }
+    if let Some(id) = &body.attempt
+        && uuid::Uuid::try_parse(id).is_err()
+    {
+        return Err(error(StatusCode::BAD_REQUEST, "invalid switch attempt"));
     }
     if body.carry == Carry::Resume && body.model.is_none() {
         return Err(error(
@@ -76,6 +85,7 @@ pub(super) fn register_continue(app: &App, body: &ContinueChat) -> Result<(), Ap
     runs.insert(
         body.old_session.clone(),
         HandoffRun {
+            attempt: body.attempt.clone(),
             phase: "preparing",
             cancel,
         },
@@ -106,6 +116,7 @@ pub(super) async fn cancel_continue(
     let runs = app.handoffs.lock().unwrap();
     let run = runs
         .get(&body.old_session)
+        .filter(|run| run.attempt == body.attempt)
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "no model switch for this chat"))?;
     if !matches!(run.phase, "preparing" | "summarizing") {
         return Err(error(
@@ -133,6 +144,7 @@ fn continue_phase(app: &App, body: &ContinueChat, phase: &'static str) -> Result
 fn publish_handoff(app: &App, body: &ContinueChat, phase: &str, session: Value, message: Value) {
     let data = json!({
         "old_session": body.old_session,
+        "attempt": body.attempt,
         "phase": phase,
         "carry": body.carry,
         "canCancel": matches!(phase, "preparing" | "summarizing"),

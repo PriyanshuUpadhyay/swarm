@@ -21,11 +21,7 @@ pub fn usage_limit(provider: Provider, rows: &str) -> Option<UsageLimit> {
     match provider {
         Provider::Claude => {
             let lines: Vec<_> = rows.trim_end().lines().rev().take(super::ROWS).collect();
-            if lines.iter().any(|line| {
-                let line = line.trim_start();
-                (line.starts_with(super::classify::CLAUDE_SPINNERS) && line.contains('…'))
-                    || line.to_ascii_lowercase().contains("esc to interrupt")
-            }) {
+            if super::classify::claude_working_status(&lines) {
                 return None;
             }
 
@@ -178,6 +174,10 @@ mod tests {
     #[test]
     fn reads_a_current_quota_warning() {
         let claude = include_str!("../../tests/fixtures/screens/claude-usage-limit.txt");
+        let quoted = claude.replace("Run the tests", "What does Esc to interrupt mean?");
+        let retry = format!("{quoted}\n  Esc to interrupt");
+        assert!(usage_limit(Provider::Claude, &retry).is_none());
+
         let wrapped = include_str!("../../tests/fixtures/screens/codex-usage-limit.txt");
         let plain =
             "■ You’ve hit your usage limit. Try again at 4:00 PM.\n\n› Ask Codex to do anything";
@@ -185,6 +185,7 @@ mod tests {
 
         for (provider, screen, reset) in [
             (Provider::Claude, claude, Some("18:00 (Asia/Bangkok)")),
+            (Provider::Claude, &quoted, Some("18:00 (Asia/Bangkok)")),
             (Provider::Codex, plain, Some("16:00")),
             (Provider::Codex, wrapped, Some("16:00")),
             (Provider::Codex, no_reset, None),

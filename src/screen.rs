@@ -84,13 +84,16 @@ pub fn held_by_send(
 pub fn switch_state_override(
     state: Option<&AgentState>,
     state_at: Option<i64>,
+    source: Option<Source>,
     sent_at: Option<i64>,
     screen: Option<&AgentState>,
     has_limit: bool,
     now: i64,
 ) -> Option<AgentState> {
-    if sent_at >= state_at
-        && within_send_hold(sent_at, now)
+    // A poll can timestamp an old warning after the send. Only a newer hook or host
+    // report can end the hold early.
+    if within_send_hold(sent_at, now)
+        && (!is_own_report(source) || sent_at >= state_at)
         && (has_limit || matches!(screen, Some(AgentState::Idle | AgentState::Failed(_))))
     {
         return Some(AgentState::Working);

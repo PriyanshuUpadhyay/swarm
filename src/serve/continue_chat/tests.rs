@@ -170,6 +170,7 @@ fn ended_file_carry() -> (Fixture, ContinueChat) {
 
     let body = ContinueChat {
         old_session: fixture.session.clone(),
+        attempt: None,
         provider: Provider::Codex.into(),
         model: Some("gpt-5".into()),
         account: None,
@@ -238,8 +239,10 @@ async fn summary_uses_a_file_when_the_live_chair_has_stopped() {
         )
         .unwrap();
 
+        let attempt = uuid::Uuid::new_v4().to_string();
         let body: ContinueChat = serde_json::from_value(json!({
             "old_session": fixture.session, "provider": "codex", "carry": "summary",
+            "attempt": attempt,
         }))
         .unwrap();
         let app = &fixture.app;
@@ -260,6 +263,7 @@ async fn summary_uses_a_file_when_the_live_chair_has_stopped() {
         let frame = hub.streams["test"].queue.back().unwrap();
         let progress: Value = serde_json::from_str(&frame.data).unwrap();
         assert_eq!(progress["carry"], "file");
+        assert_eq!(progress["attempt"], attempt);
 
         let path = app.root.join(format!("handoffs/{}.md", fixture.session));
         assert!(
@@ -297,6 +301,30 @@ async fn unanswered_message_allows_switch_only_after_a_failure_or_live_limit_wit
             .await
             .unwrap();
     }
+}
+
+#[tokio::test]
+async fn cancel_only_stops_the_requested_switch_attempt() {
+    let fixture = action_fixture();
+    let attempt = uuid::Uuid::new_v4().to_string();
+    let body = serde_json::from_value(json!({
+        "old_session": fixture.session, "provider": "codex", "attempt": attempt,
+    }))
+    .unwrap();
+    register_continue(&fixture.app, &body).unwrap();
+
+    let cancel = |id: &str| {
+        let request = serde_json::from_value(json!({
+            "old_session": fixture.session, "attempt": id,
+        }))
+        .unwrap();
+        cancel_continue(State(fixture.app.clone()), Body(request))
+    };
+    let stale = cancel(&uuid::Uuid::new_v4().to_string()).await.unwrap_err();
+    assert_eq!(stale.status, StatusCode::NOT_FOUND);
+    continue_phase(&fixture.app, &body, "summarizing").unwrap();
+    let _ = cancel(&attempt).await.unwrap();
+    assert!(continue_phase(&fixture.app, &body, "starting").is_err());
 }
 
 #[tokio::test]

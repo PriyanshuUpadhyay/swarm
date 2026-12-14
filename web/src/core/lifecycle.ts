@@ -52,11 +52,9 @@ export class Lifecycle {
   /** A `handoff` stream frame. */
   onHandoff(data: Record<string, unknown>) {
     const h = this.state.handoffs[String(data.old_session)];
-    if (h && !isSettled(h.phase)) {
+    if (h && data.attempt === h.attempt && !isSettled(h.phase)) {
       const phase = String(data.phase);
-      // Only Summary can fall back to File. Other mismatches are late frames from an earlier switch.
-      const carry = h.carry === "summary" && data.carry === "file" ? "file" : h.carry;
-      if (data.carry != null && data.carry !== carry) return;
+      const carry = data.carry === "file" ? "file" : h.carry;
       // A resume closes the chair's pane from `starting` on; its popover goes with the composer
       // now, so the ended-chat dialog does not open for it.
       const gone = carry === "resume" && phase === "starting" && this.state.switchModel === h.old;
@@ -297,12 +295,15 @@ export class Lifecycle {
     const running = this.state.handoffs[old];
     if (running && !isSettled(running.phase)) return;
 
-    // The server's frames own canCancel.
-    this.setHandoff({ old, phase: "preparing", canCancel: true, error: null, carry });
+    // A terminal frame can let the owner retry before the previous POST returns.
+    const attempt = crypto.randomUUID();
+    const current = (): Handoff | undefined => this.state.handoffs[old];
+    this.setHandoff({ old, attempt, phase: "preparing", canCancel: true, error: null, carry });
 
     try {
       const done = await this.api.post<{ session: string }>("/api/chat/continue", {
         old_session: old,
+        attempt,
         provider,
         ...(model === null ? {} : { model }),
         carry,
@@ -310,24 +311,28 @@ export class Lifecycle {
         ...(effort ? { effort } : {}),
       });
 
+      if (current()?.attempt !== attempt) return false;
+      await this.app.navigation.refreshSnapshot();
+      if (current()?.attempt !== attempt) return false;
+
       const { [old]: _, ...rest } = this.state.handoffs;
       this.set({ handoffs: rest, ...(this.state.switchModel === old ? { switchModel: null } : {}) });
-      await this.app.navigation.refreshSnapshot();
       // The owner may have left the chat during the handoff or the refresh.
       if (this.state.switchModel === null && this.app.draft.openId === old) {
         this.app.navigation.openChat(done.session, undefined, { keepSurface: true });
       }
       return true;
     } catch (err) {
+      const handoff = current();
+      if (handoff?.attempt !== attempt) return false;
       const failure = err instanceof ApiError ? err : null;
       const cancelled = failure?.message === "model switch cancelled";
       // Only this chat's open popover shows the error; anywhere else it is a notice.
       if (this.state.switchModel !== old) this.app.notice(cancelled ? "Model switch cancelled." : message(err), !cancelled);
 
       // The POST error can arrive before the first progress frame.
-      const handoffs: Partial<LifeState["handoffs"]> = this.state.handoffs;
-      const effectiveCarry = failure?.carry ?? handoffs[old]?.carry ?? carry;
-      this.setHandoff({ old, phase: cancelled ? "cancelled" : "failed", canCancel: false, error: cancelled ? null : message(err), carry: effectiveCarry });
+      const effectiveCarry = failure?.carry ?? handoff.carry ?? carry;
+      this.setHandoff({ old, attempt, phase: cancelled ? "cancelled" : "failed", canCancel: false, error: cancelled ? null : message(err), carry: effectiveCarry });
       return false;
     }
   }
@@ -379,7 +384,7 @@ export class Lifecycle {
     const h = this.state.handoffs[old];
     if (!h?.canCancel) return;
     try {
-      await this.api.post("/api/chat/continue/cancel", { old_session: h.old });
+      await this.api.post("/api/chat/continue/cancel", { old_session: h.old, attempt: h.attempt });
     } catch (err) {
       this.app.notice(message(err), true);
     }
