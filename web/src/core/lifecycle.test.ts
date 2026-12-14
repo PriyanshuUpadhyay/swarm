@@ -220,13 +220,22 @@ describe("chats", () => {
     expect(life.state.handoffs["chat-1"]?.carry).toBe("clean");
   });
 
-  it("shows the file transfer instead of the requested summary even if the switch fails", async () => {
-    const { life } = fakeApp(() => Promise.reject(new ApiError(500, "Could not start the next CLI")));
-    const switching = life.switchModel("chat-1", "codex", "gpt-5", null, null, "summary");
-    life.onHandoff({ old_session: "chat-1", phase: "preparing", carry: "file" });
-    expect(life.state.handoffs["chat-1"].carry).toBe("file");
+  it.each([
+    ["stream", "file"], ["HTTP", "file"], ["neither", "summary"],
+  ])("shows the actual transfer on failure when %s reports a file", async (source, carry) => {
+    const error = "Start failed";
+    const body = { error, carry: source === "HTTP" ? "file" : undefined };
+    const { life } = new App(new Api("test", () => Promise.resolve(Response.json(body, { status: 500 }))));
+    const switching = life.switchModel("old", "codex", "gpt-5", null, null, "summary");
+    if (source === "stream") {
+      life.onHandoff({ old_session: "old", phase: "preparing", carry: "file" });
+      expect(life.state.handoffs.old).toMatchObject({ carry: "file" });
+    }
+
     await switching;
-    expect(life.state.handoffs["chat-1"]).toMatchObject({ phase: "failed", carry: "file" });
+    expect(life.state.handoffs.old).toMatchObject({ phase: "failed", carry, error });
+    life.onHandoff({ old_session: "old", phase: "starting" });
+    expect(life.state.handoffs.old).toMatchObject({ phase: "failed" });
   });
 
   it("sends the carry and effort of a switch", async () => {

@@ -318,11 +318,15 @@ export class Lifecycle {
       }
       return true;
     } catch (err) {
-      const cancelled = err instanceof ApiError && err.message === "model switch cancelled";
+      const failure = err instanceof ApiError ? err : null;
+      const cancelled = failure?.message === "model switch cancelled";
       // Only this chat's open popover shows the error; anywhere else it is a notice.
       if (this.state.switchModel !== old) this.app.notice(cancelled ? "Model switch cancelled." : message(err), !cancelled);
-      const { [old]: current = { carry } } = this.state.handoffs;
-      this.setHandoff({ old, phase: cancelled ? "cancelled" : "failed", canCancel: false, error: cancelled ? null : message(err), carry: current.carry });
+
+      // The POST error can arrive before the first progress frame.
+      const handoffs: Partial<LifeState["handoffs"]> = this.state.handoffs;
+      const effectiveCarry = failure?.carry ?? handoffs[old]?.carry ?? carry;
+      this.setHandoff({ old, phase: cancelled ? "cancelled" : "failed", canCancel: false, error: cancelled ? null : message(err), carry: effectiveCarry });
       return false;
     }
   }

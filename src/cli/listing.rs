@@ -188,6 +188,7 @@ fn collect_agents(
             .ok()
             .flatten()
     });
+
     let providers: Vec<_> = rows
         .iter()
         .map(|row| {
@@ -200,6 +201,7 @@ fn collect_agents(
             }
         })
         .collect();
+
     // The screen check (ADR 0021) reads each live pane once per listing, all at the same
     // time, so six agents cost about one capture.
     // A pane whose window printed nothing since its last read keeps that read for up to
@@ -214,6 +216,7 @@ fn collect_agents(
                     return Err(Box::new((None, false)));
                 };
                 let provider = *provider;
+
                 let kept = listing
                     .as_deref()
                     .and_then(|list| pane_activity(list, pane))
@@ -229,6 +232,7 @@ fn collect_agents(
                 if let Some(kept) = kept {
                     return Err(Box::new((Some(kept), false)));
                 }
+
                 Ok(scope.spawn(move || {
                     let screen = read_listing_screen(
                         adapter,
@@ -241,6 +245,7 @@ fn collect_agents(
                 }))
             })
             .collect();
+
         reads
             .into_iter()
             .map(|read| match read {
@@ -249,6 +254,7 @@ fn collect_agents(
             })
             .collect()
     });
+
     for ((row, provider), (screen, fresh)) in rows.iter().zip(&providers).zip(&screens) {
         if let (true, Some(pane), Some(screen)) = (*fresh, row.pane.as_deref(), screen) {
             cache
@@ -256,6 +262,7 @@ fn collect_agents(
                 .insert(screen_key(adapter, pane, *provider), (now, screen.clone()));
         }
     }
+
     // All reads must finish in time; a due ring below can run past their deadline.
     adapter.check_deadline()?;
     let mut swarm_questions = swarm::question::active_by_agent(root, session_id)?;
@@ -279,26 +286,25 @@ fn collect_agents(
         }
 
         let screen = screen.as_ref();
+        let switch_pending = for_switch
+            && swarm::screen::switch_turn_pending(
+                row.state.as_ref(),
+                row.state_at,
+                row.sent_at,
+                screen,
+                usage_limit.is_some(),
+                now,
+            );
+
         // The old warning may still be visible while a newer send or hook starts a turn.
         let usage_limit = usage_limit.filter(|_| {
             let sent = swarm::screen::held_by_send(row.sent_at, row.state_at, None, now);
             let working = row.state == Some(AgentState::Working)
                 && swarm::screen::fresh_own_report(row.state_source, row.state_at, now);
-            !(sent || working)
+            !(switch_pending || sent || working)
         });
 
-        // A missed working hook can leave the previous failure in the store. A switch
-        // cannot trust that failure without a live screen, even on a same-second retry.
-        let unconfirmed_error = for_switch
-            && usage_limit.is_none()
-            && matches!(row.state, Some(AgentState::Failed(_)))
-            && match screen {
-                Some(AgentState::Failed(_)) => false,
-                Some(AgentState::Idle) => row.sent_at > row.state_at,
-                _ => true,
-            };
-
-        let (state, write) = if unconfirmed_error
+        let (state, write) = if switch_pending
             || swarm::screen::held_by_send(row.sent_at, row.state_at, screen, now)
         {
             (Some(AgentState::Working), None)
@@ -362,7 +368,7 @@ fn collect_agents(
         }
 
         if !for_switch && let Some(seen) = write {
-            match swarm::store::set_screen_state(
+            let updated = swarm::store::set_screen_state(
                 connection,
                 session_id,
                 &row.id,
@@ -373,7 +379,9 @@ fn collect_agents(
                     source: row.state_source,
                     at: row.state_at,
                 },
-            ) {
+            );
+
+            match updated {
                 Ok(true) => {
                     if matches!(seen, AgentState::Waiting { .. })
                         && !matches!(row.state, Some(AgentState::Waiting { .. }))
@@ -381,6 +389,7 @@ fn collect_agents(
                     {
                         eprintln!("swarm: {error}");
                     }
+
                     (row.state_at, row.state_source, row.state) =
                         (Some(now), Some(Source::Screen), Some(seen.clone()));
                 }
@@ -397,12 +406,14 @@ fn collect_agents(
                     .or_else(|| row.state.as_ref().and_then(AgentState::kind))
             })
             .flatten();
+
         if provider == Some(Provider::Claude)
             && let Some(prompt) = &mut prompt
             && !prompt.id.starts_with(swarm::question::PROMPT_ID_PREFIX)
         {
             tag_permission_prompt(root, session_id, &row.id, prompt)?;
         }
+
         let mut agent = swarm::bus::Agent::from_store(row, alive);
         agent.state = state;
         agent.state_kind = state_kind;
@@ -433,6 +444,7 @@ fn collect_agents(
     {
         eprintln!("swarm: {error}");
     }
+
     // The chair's screen is read again only when there is a report to send. A failed query
     // counts as one, so the report below prints its error.
     let reports_due = chair.as_ref().is_none_or(|chair| {
@@ -446,6 +458,7 @@ fn collect_agents(
             eprintln!("swarm: {error}");
             false
         });
+
     if chair_still_idle {
         let mut reports = Bus::named(connection, root, &adapter.name, session_id);
         for error in [

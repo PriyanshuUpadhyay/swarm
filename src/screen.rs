@@ -60,6 +60,10 @@ pub fn screen_gap(provider: Option<Provider>, screen: &AgentState) -> bool {
     )
 }
 
+fn within_send_hold(sent_at: Option<i64>, now: i64) -> bool {
+    sent_at.is_some_and(|sent| now - sent < SEND_HOLD_S)
+}
+
 /// Whether a send at `sent_at` shows the agent as working now: no report came after it, it is
 /// younger than `SEND_HOLD_S`, and the screen shows the idle prompt or nothing. A question or a
 /// failure on the screen still shows at once.
@@ -69,11 +73,38 @@ pub fn held_by_send(
     screen: Option<&AgentState>,
     now: i64,
 ) -> bool {
-    sent_at.is_some_and(|sent| {
-        now - sent < SEND_HOLD_S
-            && state_at.is_none_or(|at| at < sent)
-            && screen.is_none_or(|screen| screen == &AgentState::Idle)
-    })
+    sent_at > state_at
+        && within_send_hold(sent_at, now)
+        && screen.is_none_or(|screen| screen == &AgentState::Idle)
+}
+
+/// A switch can close the pane. Give a retry time to replace the old prompt or failure,
+/// even when the send and the report share a Unix second.
+pub fn switch_turn_pending(
+    state: Option<&AgentState>,
+    state_at: Option<i64>,
+    sent_at: Option<i64>,
+    screen: Option<&AgentState>,
+    has_limit: bool,
+    now: i64,
+) -> bool {
+    if sent_at >= state_at
+        && within_send_hold(sent_at, now)
+        && matches!(screen, Some(AgentState::Idle | AgentState::Failed(_)))
+    {
+        return true;
+    }
+
+    // A missed working hook can leave a previous failure in the store. Only a live
+    // limit, a visible failure or an idle prompt with no newer send confirms it.
+    if has_limit || !matches!(state, Some(AgentState::Failed(_))) {
+        return false;
+    }
+    match screen {
+        Some(AgentState::Failed(_)) => false,
+        Some(AgentState::Idle) => sent_at > state_at,
+        _ => true,
+    }
 }
 
 // A host report has the same authority as a hook (ADR 0070).

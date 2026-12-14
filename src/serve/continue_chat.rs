@@ -126,9 +126,25 @@ fn continue_phase(app: &App, body: &ContinueChat, phase: &'static str) -> Result
         return Err(error(StatusCode::CONFLICT, "model switch cancelled"));
     }
     run.phase = phase;
-    app.hub.lock().unwrap().publish(Frame::new("handoff", json!({"old_session":old,"phase":phase,"carry":body.carry,"canCancel":matches!(phase,"preparing"|"summarizing")}), None));
+    publish_handoff(app, body, phase, Value::Null, Value::Null);
     Ok(())
 }
+
+fn publish_handoff(app: &App, body: &ContinueChat, phase: &str, session: Value, message: Value) {
+    let data = json!({
+        "old_session": body.old_session,
+        "phase": phase,
+        "carry": body.carry,
+        "canCancel": matches!(phase, "preparing" | "summarizing"),
+        "session": session,
+        "error": message,
+    });
+    app.hub
+        .lock()
+        .unwrap()
+        .publish(Frame::new("handoff", data, None));
+}
+
 pub(super) async fn handoff_rows(app: &App, old: &str) -> Result<Vec<Row>, ApiError> {
     let log = resolve_log(&app.root, old, "chair").map_err(|_| unreadable_handoff_log())?;
     read_handoff_log(&log).await
@@ -187,12 +203,14 @@ async fn resume_switch(app: &App, body: &ContinueChat, cli: Provider) -> Result<
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
         })?;
+
     if provider.as_deref().and_then(Provider::parse) != Some(cli) {
         return Err(error(
             StatusCode::CONFLICT,
             "Native resume needs the chat's own CLI.",
         ));
     }
+
     // A Codex or AGY chat learns its session id from its first log; before that a resume has
     // nothing to open, and the chair must keep running.
     if chair_id.is_none() {
@@ -201,6 +219,7 @@ async fn resume_switch(app: &App, body: &ContinueChat, cli: Provider) -> Result<
             "This chat has no session to resume before its first reply. Send a message first, then switch.",
         ));
     }
+
     // launch takes only the CLI's own levels; a refusal after the close would cost a restart.
     if let Some(effort) = body.effort.as_deref()
         && !cli.info().efforts.contains(&effort)
@@ -210,6 +229,7 @@ async fn resume_switch(app: &App, body: &ContinueChat, cli: Provider) -> Result<
             &format!("swarm: --effort {effort} is not a level of this CLI"),
         ));
     }
+
     let closed = chair["alive"] == true;
     if closed {
         require_idle(app, old, &chair).await?;
@@ -218,6 +238,7 @@ async fn resume_switch(app: &App, body: &ContinueChat, cli: Provider) -> Result<
     } else {
         continue_phase(app, body, "starting")?;
     }
+
     let account = resume_account(
         Some(cli),
         body.account.as_deref(),
@@ -229,6 +250,7 @@ async fn resume_switch(app: &App, body: &ContinueChat, cli: Provider) -> Result<
     let launch = |model: Option<&str>, effort: Option<&str>, account: Option<&str>| {
         run_cli(app, resume_launch(&call, model, effort, account), None)
     };
+
     if let Err(refused) = launch(body.model.as_deref(), body.effort.as_deref(), account).await {
         // A chair closed by this switch starts again on its old run, so the chat keeps a pane.
         // With no old model known, launch uses the role runner or the CLI's own default.
@@ -241,6 +263,7 @@ async fn resume_switch(app: &App, body: &ContinueChat, cli: Provider) -> Result<
             .await
         {
             let text = |err: &ApiError| err.text().to_owned();
+
             return Err(error(
                 refused.status,
                 &format!(
@@ -250,6 +273,7 @@ async fn resume_switch(app: &App, body: &ContinueChat, cli: Provider) -> Result<
                 ),
             ));
         }
+
         return Err(refused);
     }
     Ok(json!({"ok": true, "session": old, "agent": "orchestrator"}))
@@ -286,7 +310,7 @@ pub(super) async fn execute_continue_timed(
     ready_wait: Duration,
     poll: Duration,
 ) -> Result<Value, ApiError> {
-    let result = async {
+    let mut result = async {
         let old = &body.old_session;
         let provider = body.provider.known().ok_or_else(|| error(StatusCode::BAD_REQUEST, "unknown provider"))?;
         let mut cancelled = app.handoffs.lock().unwrap().get(old).ok_or_else(|| error(StatusCode::CONFLICT, "model switch cancelled"))?.cancel.subscribe();
@@ -329,25 +353,31 @@ pub(super) async fn execute_continue_timed(
         done.map(|()| started)
     }.await;
 
-    let old = &body.old_session;
-    let (phase, session, message) = match &result {
-        Ok(value) => (
+    match &mut result {
+        Ok(value) => publish_handoff(
+            app,
+            &body,
             "completed",
-            value.get("session").cloned().unwrap_or(Value::Null),
+            value["session"].clone(),
             Value::Null,
         ),
-        Err(e) => (
-            if e.text() == "model switch cancelled" {
+
+        Err(e) => {
+            // The HTTP failure may arrive before the browser receives the progress stream.
+            if body.carry == Carry::File {
+                e.body.0["carry"] = json!(body.carry);
+            }
+
+            let phase = if e.text() == "model switch cancelled" {
                 "cancelled"
             } else {
                 "failed"
-            },
-            Value::Null,
-            e.body.0["error"].clone(),
-        ),
-    };
-    app.hub.lock().unwrap().publish(Frame::new("handoff", json!({"old_session":old,"phase":phase,"carry":body.carry,"canCancel":false,"session":session,"error":message}), None));
-    app.handoffs.lock().unwrap().remove(old);
+            };
+            publish_handoff(app, &body, phase, Value::Null, e.body.0["error"].clone());
+        }
+    }
+
+    app.handoffs.lock().unwrap().remove(&body.old_session);
     result
 }
 
@@ -364,9 +394,8 @@ async fn require_idle(app: &App, old: &str, chair: &Value) -> Result<(), ApiErro
     let active = if working && !stopped {
         true
     } else if let Some(log) = resolve_log_if_present(&app.root, old, "chair")? {
-        let rows = read_handoff_log(&log).await?;
-        // The passive listing checks live work. A stopped turn may lack a closing row.
-        !stopped && view::is_active(&rows)
+        // Keep the stored path check, but a confirmed stop needs no closing row.
+        !stopped && view::is_active(&read_handoff_log(&log).await?)
     } else {
         false
     };

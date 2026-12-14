@@ -81,6 +81,7 @@ pub(super) async fn prepare_carry(
 
                 loop {
                     tokio::time::sleep(poll).await;
+
                     if let Ok(rows) = handoff_rows(app, old).await
                         && let Some(summary) = handoff::summary_turn(&rows, baseline)
                     {

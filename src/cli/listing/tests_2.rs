@@ -18,18 +18,23 @@ mod cases {
             working,
         );
         let adapter = swarm::adapter::load(&root, "fake").unwrap();
+
         let now = unix_now().unwrap();
         let older = now - swarm::screen::SEND_HOLD_S - 1;
         let error = AgentState::Failed(None);
 
         for (screen, at, sent, expected) in [
             (working, Some(now), Some(now), AgentState::Working),
+            (idle, Some(now), Some(now), AgentState::Working),
             ("", None, None, AgentState::Working),
             (idle, Some(older - 1), Some(older), AgentState::Working),
+            (idle, Some(older), Some(older), error.clone()),
             (idle, Some(now), Some(older), error.clone()),
+            (limit, Some(older - 1), Some(older), error.clone()),
             (limit, Some(now), None, error),
         ] {
             std::fs::write(root.join("screen"), screen).unwrap();
+
             db.execute(
                 "UPDATE agent SET state = 'error', state_source = 'hook', state_at = ?1,
                                   sent_at = ?2 WHERE id = ?3",
@@ -43,6 +48,38 @@ mod cases {
             let coder = listing.agents.iter().find(|row| row.id == CODER).unwrap();
             assert_eq!(coder.state.as_ref(), Some(&expected), "{at:?} {sent:?}");
             assert_eq!(coder.usage_limit.is_some(), screen == limit);
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_switch_waits_for_a_codex_retry_before_trusting_the_visible_failure() {
+        use AgentListing::{Current, ForSwitch};
+
+        let (root, mut db, session) = ring_session(
+            "switch-codex",
+            Some("codex"),
+            "ring = true\nscreen = cat '{screen}'",
+            include_str!("../../../tests/fixtures/screens/codex-usage-limit.txt"),
+        );
+        let adapter = swarm::adapter::load(&root, "fake").unwrap();
+        let now = unix_now().unwrap();
+        let older = now - swarm::screen::SEND_HOLD_S;
+        let error = AgentState::Failed(None);
+
+        for (mode, at, sent, expected, limit) in [
+            (ForSwitch, now - 1, now, AgentState::Working, false),
+            (ForSwitch, now, now, AgentState::Working, false),
+            (ForSwitch, older, older, error.clone(), true),
+            (Current, now, now, error.clone(), true),
+        ] {
+            swarm::store::set_state(&db, &session, CODER, &error, Source::Screen, at).unwrap();
+            swarm::store::mark_sent(&db, &session, CODER, Some(sent)).unwrap();
+
+            let listing = session_listing(&mut db, &root, &session, &adapter, mode).unwrap();
+            let coder = listing.agents.iter().find(|row| row.id == CODER).unwrap();
+            assert_eq!(coder.state.as_ref(), Some(&expected), "{at} {sent}");
+            assert_eq!(coder.usage_limit.is_some(), limit);
         }
         std::fs::remove_dir_all(root).unwrap();
     }

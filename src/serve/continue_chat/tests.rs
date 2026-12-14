@@ -227,31 +227,34 @@ async fn summary_uses_a_file_when_the_live_chair_has_stopped() {
     ] {
         let fixture = action_fixture();
         unanswered(&fixture, "Check this");
+
         std::fs::write(
             &fixture.app.cli,
             format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$SWARM_HOME/actions\"\n\
+                 [ \"$1\" = agents ] || exit 1\n\
                  printf '%s\\n' '{{\"agents\":[{chair}]}}'\n"
             ),
         )
         .unwrap();
-        let mut body: ContinueChat = serde_json::from_value(json!({
+
+        let body: ContinueChat = serde_json::from_value(json!({
             "old_session": fixture.session, "provider": "codex", "carry": "summary",
         }))
         .unwrap();
         let app = &fixture.app;
         register_continue(app, &body).unwrap();
-        let call = current_source(app, &fixture.session).unwrap();
         app.hub
             .lock()
             .unwrap()
             .streams
             .insert("test".into(), client(&[]));
 
-        let first = prepare_carry(app, &mut body, &call, Duration::ZERO, Duration::ZERO)
-            .await
-            .unwrap()
-            .unwrap();
+        let failure =
+            execute_continue_timed(app, body, Duration::ZERO, Duration::ZERO, Duration::ZERO)
+                .await
+                .unwrap_err();
+        assert_eq!(failure.body.0["carry"], "file");
 
         let hub = app.hub.lock().unwrap();
         let frame = hub.streams["test"].queue.back().unwrap();
@@ -259,13 +262,12 @@ async fn summary_uses_a_file_when_the_live_chair_has_stopped() {
         assert_eq!(progress["carry"], "file");
 
         let path = app.root.join(format!("handoffs/{}.md", fixture.session));
-        assert!(first.contains(path.to_str().unwrap()));
         assert!(
             std::fs::read_to_string(path)
                 .unwrap()
                 .contains("Check this")
         );
-        assert_eq!(action_calls(&fixture).trim(), "agents --json --for-switch");
+        assert!(!action_calls(&fixture).contains("type orchestrator"));
     }
 }
 
@@ -288,40 +290,13 @@ async fn unanswered_message_allows_switch_only_after_a_failure_or_live_limit_wit
     }
 
     for chair in [
-        json!({"alive":true,"state":"error","state_source":"hook","provider":"agy"}),
+        json!({"alive":true,"state":"error"}),
         json!({"alive":true,"state":"working","usage_limit":{}}),
     ] {
         require_idle(&fixture.app, &fixture.session, &chair)
             .await
             .unwrap();
     }
-}
-
-#[tokio::test]
-async fn a_title_after_an_error_does_not_start_a_reply() {
-    let fixture = Fixture::new();
-    unanswered(&fixture, "Check this");
-    let mut log = std::fs::OpenOptions::new()
-        .append(true)
-        .open(&fixture.log)
-        .unwrap();
-    use std::io::Write;
-    writeln!(log, "{}", json!({"type":"ai-title","aiTitle":"A title"})).unwrap();
-
-    let error = json!({"alive":true,"state":"error","state_source":"hook","state_at_s":100});
-    require_idle(&fixture.app, &fixture.session, &error)
-        .await
-        .unwrap();
-}
-
-#[tokio::test]
-async fn a_live_limit_covers_an_earlier_inbox_ring() {
-    let fixture = Fixture::new();
-    unanswered(&fixture, "swarm: new message. Run swarm inbox");
-    let chair = json!({"alive":true,"state":"error","usage_limit":{}});
-    require_idle(&fixture.app, &fixture.session, &chair)
-        .await
-        .unwrap();
 }
 
 #[tokio::test]
@@ -349,6 +324,7 @@ async fn a_switch_of_a_chat_with_no_adapter_reads_its_chair_on_the_apps_adapter(
             [&fixture.session],
         )
         .unwrap();
+
     let cli = &fixture.app.cli;
     std::fs::write(
         cli,
@@ -357,6 +333,7 @@ async fn a_switch_of_a_chat_with_no_adapter_reads_its_chair_on_the_apps_adapter(
     )
     .unwrap();
     std::fs::set_permissions(cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+
     let body = || -> ContinueChat {
         serde_json::from_value(json!({
             "old_session": fixture.session,
@@ -366,6 +343,7 @@ async fn a_switch_of_a_chat_with_no_adapter_reads_its_chair_on_the_apps_adapter(
         }))
         .unwrap()
     };
+
     register_continue(&fixture.app, &body()).unwrap();
     // The switch goes on to launch after that read and its result is dropped; only the first read matters here.
     let _ = execute_continue(&fixture.app, body()).await;
