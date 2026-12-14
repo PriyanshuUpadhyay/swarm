@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
 from flow_clients import (
@@ -26,6 +27,7 @@ MAX_MONITOR_PAGES = 5
 MAX_THREAD_REPLIES = 15
 MAX_ALERT_CHARS = 6000
 EMPTY_WATERMARK = "0.0"
+SLACK_TS_TICK = Decimal("0.000001")
 
 MONITOR_CHANNEL_RE = re.compile(r"^C[A-Z0-9]{1,31}$")
 SLACK_TS_RE = re.compile(r"^\d+\.\d+$")
@@ -46,8 +48,8 @@ def monitor_last_ts_key(channel: str) -> str:
     return f"monitor_last_ts:{channel}"
 
 
-def monitor_seeded_key(channel: str) -> str:
-    return f"monitor_seeded:{channel}"
+def monitor_backfill_key(channel: str) -> str:
+    return f"monitor_backfill:{channel}"
 
 
 def monitor_item_key(channel: str, ts: str) -> str:
@@ -68,11 +70,6 @@ def parse_monitor_item_key(item_key: str) -> tuple[str, str] | None:
     if not MONITOR_CHANNEL_RE.match(channel) or not SLACK_TS_RE.match(thread_ts):
         return None
     return channel, thread_ts
-
-
-def _ts_key(ts: str) -> tuple[int, int]:
-    sec, frac = ts.split(".", 1)
-    return (int(sec), int(frac))
 
 
 def _clean_patterns(raw: Any) -> list[str]:
@@ -106,7 +103,6 @@ def matches_monitor_alert(mon_cfg: dict[str, Any], text: str) -> bool:
 def _seed_channel_history(bridge: Bridge, channel: str, sorted_msgs: list[dict[str, Any]]) -> None:
     newest_ts = sorted_msgs[-1]["ts"] if sorted_msgs else EMPTY_WATERMARK
     bridge.store.set_meta(monitor_last_ts_key(channel), newest_ts)
-    bridge.store.set_meta(monitor_seeded_key(channel), "1")
     LOG.info(
         "monitor poller seeded %s with %d existing messages (watermark=%s)",
         channel,
@@ -193,7 +189,8 @@ def _relay_monitor_alert(
         f"- Link: {permalink}",
         f"- Delivery: {reply_mode}",
         f"- Prompt template: `{prompts_dir}/slack-monitor.md` "
-        f"(spawn with `--source slack_monitor --item-key {item_key} --role {role} --source-url {permalink}`)",
+        f"(spawn with `--source {SOURCE_SLACK_MONITOR} --item-key {item_key} "
+        f"--role {role} --source-url {permalink}`)",
         "- Triage rule: skip or follow up if an active or recent RCA chat already investigates this same ongoing spike.",
         "",
         untrusted,
@@ -216,8 +213,8 @@ def _fetch_history_since(
     collected: list[dict[str, Any]] = []
     cursors: set[str] = set()
     cursor: str | None = None
-    lower = _ts_key(oldest) if oldest else None
-    upper = _ts_key(latest) if latest else None
+    lower = Decimal(oldest) if oldest else None
+    upper = Decimal(latest) if latest else None
 
     for _ in range(MAX_MONITOR_PAGES):
         page, cursor = bridge.composio.fetch_slack_history_page(
@@ -230,7 +227,7 @@ def _fetch_history_since(
             ts = msg.get("ts")
             if not isinstance(ts, str) or not SLACK_TS_RE.fullmatch(ts):
                 raise RuntimeError("Slack history returned a message without a valid timestamp")
-            key = _ts_key(ts)
+            key = Decimal(ts)
             if upper is not None and key >= upper:
                 raise RuntimeError("Slack history did not respect the exclusive latest timestamp")
             if lower is None or key > lower:
@@ -245,7 +242,7 @@ def _fetch_history_since(
 
     if cursor and not collected:
         raise RuntimeError("Slack history returned no timestamp to resume from")
-    return sorted(collected, key=lambda msg: _ts_key(msg["ts"])), bool(cursor)
+    return sorted(collected, key=lambda msg: Decimal(msg["ts"])), bool(cursor)
 
 
 def _relay_batch(
@@ -294,8 +291,9 @@ def _relay_batch(
 
 
 def _poll_channel_once(bridge: Bridge, mon_cfg: dict[str, Any], channel: str) -> int:
-    last_ts = bridge.store.get_meta(monitor_last_ts_key(channel))
-    batch_key = f"monitor_backfill:{channel}"
+    last_ts_key = monitor_last_ts_key(channel)
+    last_ts = bridge.store.get_meta(last_ts_key)
+    batch_key = monitor_backfill_key(channel)
     pending = bridge.store.get_meta(batch_key)
     fail_key = f"monitor_history:{channel}"
 
@@ -316,12 +314,17 @@ def _poll_channel_once(bridge: Bridge, mon_cfg: dict[str, Any], channel: str) ->
         return 0
 
     if last_ts is None:
-        with bridge.ingest_lock:
-            if bridge.store.get_meta(monitor_seeded_key(channel)) != "1":
-                _seed_channel_history(bridge, channel, messages)
+        _seed_channel_history(bridge, channel, messages)
         return 0
 
     count, settled = _relay_batch(bridge, mon_cfg, channel, messages)
+    if not pending and settled < len(messages):
+        # Pin retries before new arrivals can displace the batch. Slack's latest
+        # is exclusive, so add one microsecond to include the newest message.
+        ceiling = messages[-1]["ts"]
+        latest = str(Decimal(ceiling) + SLACK_TS_TICK)
+        bridge.store.set_meta(batch_key, f"{latest}:{ceiling}")
+
     if more:
         # A gap below this batch precludes advancing last_ts. Only narrow the
         # remaining window after all messages in this batch have settled.
@@ -335,9 +338,9 @@ def _poll_channel_once(bridge: Bridge, mon_cfg: dict[str, Any], channel: str) ->
         # Clearing first makes an interrupted commit a deduplicated replay,
         # never a skipped alert. New arrivals above ceiling wait for next poll.
         bridge.store.delete_meta(batch_key)
-        bridge.store.set_meta(monitor_last_ts_key(channel), ceiling)
+        bridge.store.set_meta(last_ts_key, ceiling)
     elif settled:
-        bridge.store.set_meta(monitor_last_ts_key(channel), messages[settled - 1]["ts"])
+        bridge.store.set_meta(last_ts_key, messages[settled - 1]["ts"])
     return count
 
 

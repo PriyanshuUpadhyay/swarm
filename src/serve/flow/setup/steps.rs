@@ -2,8 +2,8 @@
 
 use super::config::{
     DEFAULT_LABEL_NAME, FlowConfig, MAX_MONITOR_CHANNELS, RolesConfig, effective_composio_project,
-    save_config, validate_branch, validate_monitor_channel_id, validate_project_name,
-    validate_repo, validate_role, validate_safe_path,
+    is_draft_dm_channel, save_config, validate_branch, validate_monitor_channel_id,
+    validate_project_name, validate_repo, validate_role, validate_safe_path,
 };
 use super::install::{
     BRIDGE_LABEL, LISTENER_LABEL, ensure_keychain_secret, install_launch_agent,
@@ -112,11 +112,10 @@ pub(super) fn apply_slack(
     if enabled {
         if team_id.trim().is_empty()
             || user_id.trim().is_empty()
-            || draft_dm_channel_id.trim().is_empty()
+            || !is_draft_dm_channel(&draft_dm_channel_id)
         {
             return Err(StepError::BadRequest(
-                "When Slack is enabled, Team ID, User ID, and self-DM channel ID are required."
-                    .into(),
+                "Enter a Slack team ID, user ID, and self-DM channel ID that starts with D.".into(),
             ));
         }
 
@@ -224,6 +223,15 @@ fn clean_unique_strings(items: Vec<String>) -> Vec<String> {
     out
 }
 
+fn clean_monitor_patterns(patterns: Vec<String>) -> Result<Vec<String>, StepError> {
+    if patterns.iter().any(|pattern| pattern.contains(',')) {
+        return Err(StepError::BadRequest(
+            "Monitoring keywords cannot contain commas. Send each keyword separately.".into(),
+        ));
+    }
+    Ok(clean_unique_strings(patterns))
+}
+
 pub(super) fn apply_monitor(
     env: &FlowEnv,
     cfg: &mut FlowConfig,
@@ -254,10 +262,10 @@ pub(super) fn apply_monitor(
 
         cfg.monitor.channel_ids = valid_channels;
         if let Some(includes) = include_patterns {
-            cfg.monitor.include_patterns = clean_unique_strings(includes);
+            cfg.monitor.include_patterns = clean_monitor_patterns(includes)?;
         }
         if let Some(excludes) = exclude_patterns {
-            cfg.monitor.exclude_patterns = clean_unique_strings(excludes);
+            cfg.monitor.exclude_patterns = clean_monitor_patterns(excludes)?;
         }
         if let Some(reply) = reply_in_thread {
             cfg.monitor.reply_in_thread = reply;

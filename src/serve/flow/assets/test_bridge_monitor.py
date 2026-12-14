@@ -6,6 +6,7 @@ from __future__ import annotations
 import unittest
 from typing import Any
 
+from flow_clients import slack_permalink
 import flow_ctl
 import flow_monitor
 from test_bridge import BridgeSwarmTests, FakeComposio
@@ -44,6 +45,7 @@ class MonitorFakeComposio(FakeComposio):
     ) -> tuple[list[dict[str, Any]], str | None]:
         if self.fail_history:
             raise RuntimeError("composio error: ratelimited")
+
         if self.history:
             window = [
                 msg for msg in reversed(self.history)
@@ -52,6 +54,7 @@ class MonitorFakeComposio(FakeComposio):
             start = int(cursor or 0)
             end = start + limit
             return window[start:end], str(end) if end < len(window) else None
+
         if (channel, cursor) in self.history_pages:
             msgs, next_cur = self.history_pages[(channel, cursor)]
             return list(msgs), next_cur
@@ -72,39 +75,30 @@ class BridgeMonitorTests(BridgeSwarmTests):
             "reply_in_thread": True,
         }
 
+    def record_alert(self, channel: str, ts: str) -> str:
+        key = flow_monitor.monitor_item_key(channel, ts)
+        url = slack_permalink(self.config["slack"]["workspace_url"], channel, ts)
+        self.store.enqueue_lead_event(
+            event_key=key, source="slack_monitor", item_key=key, title="Spike", payload=f"- Link: {url}"
+        )
+        event = self.store.get_lead_event(key)
+        self.store.mark_lead_events_status([event["id"]], "delivered")
+        return url
+
     def test_rich_text_list_and_attachment_blocks_extraction(self) -> None:
+        sections = [
+            {
+                "type": "rich_text_section",
+                "elements": [{"type": "text", "text": "alpha "}, {"type": "user", "user_id": "U1"}],
+            },
+            {"type": "rich_text_section", "elements": [{"type": "text", "text": "beta queue lag"}]},
+        ]
+
+        alert = {"type": "section", "text": {"type": "mrkdwn", "text": "New spike: worker 500s"}}
         msg = {
             "text": "",
-            "blocks": [
-                {
-                    "type": "rich_text",
-                    "elements": [
-                        {
-                            "type": "rich_text_list",
-                            "elements": [
-                                {
-                                    "type": "rich_text_section",
-                                    "elements": [
-                                        {"type": "text", "text": "alpha "},
-                                        {"type": "user", "user_id": "U1"},
-                                    ],
-                                },
-                                {
-                                    "type": "rich_text_section",
-                                    "elements": [{"type": "text", "text": "beta queue lag"}],
-                                },
-                            ],
-                        }
-                    ],
-                }
-            ],
-            "attachments": [
-                {
-                    "blocks": [
-                        {"type": "section", "text": {"type": "mrkdwn", "text": "New spike: worker 500s"}}
-                    ]
-                }
-            ],
+            "blocks": [{"type": "rich_text", "elements": [{"type": "rich_text_list", "elements": sections}]}],
+            "attachments": [{"blocks": [alert]}],
         }
 
         extracted = flow_monitor.extract_slack_message_text(msg)
@@ -114,11 +108,12 @@ class BridgeMonitorTests(BridgeSwarmTests):
     def test_monitor_seeding_pagination_filtering_and_retry(self) -> None:
         ch = "C0123456789"
         self.composio.channel_names[ch] = "#alerts"
+        watermark = flow_monitor.monitor_last_ts_key(ch)
 
         # A failed first history read must NOT mark the channel seeded.
         self.composio.fail_history = True
         self.assertEqual(self.b.run_monitor_poll_once(), 0)
-        self.assertIsNone(self.store.get_meta(f"monitor_seeded:{ch}"))
+        self.assertIsNone(self.store.get_meta(watermark))
 
         self.composio.fail_history = False
         self.composio.history_pages[(ch, None)] = (
@@ -126,7 +121,7 @@ class BridgeMonitorTests(BridgeSwarmTests):
             None,
         )
         self.assertEqual(self.b.run_monitor_poll_once(), 0)
-        self.assertEqual(self.store.get_meta(f"monitor_seeded:{ch}"), "1")
+        self.assertEqual(self.store.get_meta(watermark), "1797100000.000100")
         self.assertEqual(len(self.swarm.started), 0)
 
         # An incomplete window must not move the watermark past unseen alerts.
@@ -135,7 +130,7 @@ class BridgeMonitorTests(BridgeSwarmTests):
         )
         self.composio.history_pages[(ch, "more")] = ([], "more")
         self.assertEqual(self.b.run_monitor_poll_once(), 0)
-        self.assertEqual(self.store.get_meta(f"monitor_last_ts:{ch}"), "1797100000.000100")
+        self.assertEqual(self.store.get_meta(watermark), "1797100000.000100")
 
         # Pagination + exclude_patterns (with real matching root thread) + blocks-only retry.
         spike_ts = "1797213618.104159"
@@ -184,17 +179,17 @@ class BridgeMonitorTests(BridgeSwarmTests):
         # Thread timeout on blocks-only bot alert holds watermark so next poll retries it.
         self.composio.fail_thread_ts.add(blocks_only_ts)
         self.assertEqual(self.b.run_monitor_poll_once(), 1)
-        self.assertEqual(self.store.get_meta(f"monitor_last_ts:{ch}"), excluded_ts)
+        self.assertEqual(self.store.get_meta(watermark), excluded_ts)
 
         self.composio.fail_thread_ts.clear()
         root = self.composio.threads_by_key.pop((ch, blocks_only_ts))
         self.composio.threads_by_key[(ch, blocks_only_ts)] = []
         self.assertEqual(self.b.run_monitor_poll_once(), 0)
-        self.assertEqual(self.store.get_meta(f"monitor_last_ts:{ch}"), excluded_ts)
+        self.assertEqual(self.store.get_meta(watermark), excluded_ts)
 
         self.composio.threads_by_key[(ch, blocks_only_ts)] = root
         self.assertEqual(self.b.run_monitor_poll_once(), 1)
-        self.assertEqual(self.store.get_meta(f"monitor_last_ts:{ch}"), "1797213700.000001")
+        self.assertEqual(self.store.get_meta(watermark), "1797213700.000001")
         self.assertEqual(self.b.run_monitor_poll_once(), 0)
 
         lead_prompt = self.swarm.started[0]["prompt"]
@@ -242,6 +237,7 @@ class BridgeMonitorTests(BridgeSwarmTests):
             flow_ctl.spawn_chat(
                 self.config, self.store, self.swarm, source="slack_monitor",
                 item_key=flow_monitor.monitor_item_key(ch, ts), title="Monitor", role="chat", prompt_text="RCA",
+                source_url=slack_permalink(self.config["slack"]["workspace_url"], ch, ts),
             )
             self.config["monitor"]["reply_in_thread"] = at_delivery
             self.swarm.replies[f"sess-{len(self.swarm.started)}"] = "ACTION: RCA_ONLY\n\n## Thread Reply\nPrivate."
@@ -265,7 +261,7 @@ class BridgeMonitorTests(BridgeSwarmTests):
             title="Monitor #alerts: llm failures",
             role="chat",
             prompt_text="Run RCA",
-            source_url=f"https://acme.slack.com/archives/{ch}/p{spike_ts.replace('.', '')}",
+            source_url=self.record_alert(ch, spike_ts),
         )
         self.b.poll_completions_once(now_unix_secs=1797213800)
 
@@ -304,10 +300,13 @@ class BridgeMonitorTests(BridgeSwarmTests):
             (flow_monitor.monitor_item_key(ch, "1797214200.000001"), "ACTION: RCA_ONLY\n\n## Thread Reply\nErr.", "error"),
             (flow_monitor.monitor_item_key("C0UNLISTED1", "1797214300.000001"), "ACTION: RCA_ONLY\n\n## Thread Reply\nUnlisted.", "done"),
         ], start=2):
+            _, channel, ts = key.split(":")
             flow_ctl.spawn_chat(
                 self.config, self.store, self.swarm, source="slack_monitor",
                 item_key=key, title=f"Monitor {idx}", role="chat", prompt_text="RCA",
+                source_url=self.record_alert(channel, ts),
             )
+
             sid = f"sess-{idx}"
             self.swarm.snapshot["agents"][sid] = [{"id": "orchestrator", "alive": True, "state": state}]
             self.swarm.replies[sid] = reply
@@ -316,11 +315,14 @@ class BridgeMonitorTests(BridgeSwarmTests):
             self.assertIsNone(self.composio.sent_slack[-1]["thread_ts"])
 
         # RCA_ONLY mentioning an older regression PR without RCA_AND_DRAFT_PR does not attach draft_pr_url.
-        rca_key = flow_monitor.monitor_item_key(ch, "1797214500.000001")
+        rca_ts = "1797214500.000001"
+        rca_key = flow_monitor.monitor_item_key(ch, rca_ts)
         flow_ctl.spawn_chat(
             self.config, self.store, self.swarm, source="slack_monitor",
             item_key=rca_key, title="Monitor outage", role="chat", prompt_text="RCA",
+            source_url=self.record_alert(ch, rca_ts),
         )
+
         self.swarm.replies["sess-7"] = (
             "ACTION: RCA_ONLY\n\n## Thread Reply\nUpstream 503.\n\n"
             "## Draft PR\nhttps://github.com/acme/demo/pull/1234\n\n"

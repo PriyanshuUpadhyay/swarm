@@ -174,6 +174,43 @@ async fn flow_setup_saves_config_writes_assets_and_reports_rows() {
 }
 
 #[tokio::test]
+async fn flow_setup_rejects_monitor_patterns_that_split_on_edit() {
+    let fixture = Fixture::new();
+    for field in ["include_patterns", "exclude_patterns"] {
+        let mut request = json!({ "step": "monitor", "enabled": true, "channel_ids": ["C1"] });
+        request[field] = json!(["alert", "api, timeout"]);
+
+        let err = post_route(&fixture.app, "/api/flow/setup", request)
+            .await
+            .unwrap_err();
+        assert_eq!(err.status, StatusCode::BAD_REQUEST, "{field}");
+    }
+}
+
+#[tokio::test]
+async fn flow_setup_flags_a_saved_channel_used_as_a_self_dm() {
+    let fixture = Fixture::new();
+    let dir = super::bridge_dir(&fixture.app);
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = json!({
+        "slack": { "team_id": "T1", "user_id": "U1", "draft_dm_channel_id": "C1" },
+        "monitor": { "enabled": true, "channel_ids": ["C1"] }
+    });
+    std::fs::write(dir.join("config.json"), config.to_string()).unwrap();
+
+    let setup = super::setup_read(State(fixture.app.clone()))
+        .await
+        .unwrap()
+        .0;
+    let rows = setup["rows"].as_array().unwrap();
+    for id in ["slack", "monitor"] {
+        let row = rows.iter().find(|r| r["id"] == id).unwrap();
+        assert_eq!(row["state"], "needs_action", "{id}");
+        assert_eq!(row["action"]["step"], id);
+    }
+}
+
+#[tokio::test]
 async fn flow_setup_rejects_unsafe_inputs_and_preserves_corrupt_config() {
     let fixture = Fixture::new();
 
@@ -187,7 +224,7 @@ async fn flow_setup_rejects_unsafe_inputs_and_preserves_corrupt_config() {
     assert_eq!(bad_proj.status, StatusCode::BAD_REQUEST);
 
     let too_long = format!("C{}", "A".repeat(32));
-    for ch in [
+    let invalid_ids = [
         "D04GJUU8820",
         "G0123456789",
         "bad-chan",
@@ -195,7 +232,9 @@ async fn flow_setup_rejects_unsafe_inputs_and_preserves_corrupt_config() {
         "C",
         "Ca",
         &too_long,
-    ] {
+    ];
+
+    for ch in invalid_ids {
         let bad_mon = post_route(
             &fixture.app,
             "/api/flow/setup",
@@ -203,6 +242,7 @@ async fn flow_setup_rejects_unsafe_inputs_and_preserves_corrupt_config() {
         )
         .await
         .unwrap_err();
+
         assert_eq!(bad_mon.status, StatusCode::BAD_REQUEST, "channel={ch}");
     }
 
@@ -229,7 +269,8 @@ async fn flow_setup_rejects_unsafe_inputs_and_preserves_corrupt_config() {
     let rows = setup["rows"].as_array().unwrap();
     let monitor = rows.iter().find(|r| r["id"] == "monitor").unwrap();
     assert_eq!(monitor["state"], "needs_action");
-    assert_eq!(monitor["action"]["step"], "slack");
+    assert_eq!(monitor["action"]["step"], "monitor");
+    assert!(monitor["detail"].as_str().unwrap().contains("Slack"));
 
     for repo in ["not-a-repo", "acme/..", "acme/bad repo"] {
         let bad_repo = post_route(

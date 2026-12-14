@@ -15,7 +15,15 @@ from typing import Any
 from flow_chats import (
     DEFAULT_ARCHIVED_LIMIT, DEFAULT_LIST_LIMIT, archive_titles, chat_state, list_chats, sessions,
 )
-from flow_clients import SOURCE_GITHUB_PR, SOURCE_SLACK_MONITOR, ComposioClient, SwarmClient, project_cwd_of, reply_hash
+from flow_clients import (
+    SOURCE_GITHUB_PR,
+    SOURCE_SLACK_MONITOR,
+    ComposioClient,
+    SwarmClient,
+    draft_dm_channel,
+    project_cwd_of,
+    reply_hash,
+)
 from flow_github import pr_header, pr_url
 from flow_lead import is_lead_title, lead_session_ids
 from flow_monitor import monitor_private_meta_key
@@ -215,7 +223,8 @@ def spawn_chat(
         swarm_role=role,
         chat_title=title,
         status="starting",
-        source_url=source_url or None,
+        # A replacement monitor spawn must not inherit an earlier alert's URL proof.
+        source_url=source_url if source == SOURCE_SLACK_MONITOR else source_url or None,
         github_pr_number=effective_pr,
         github_head_oid=head_oid or None,
     )
@@ -283,6 +292,9 @@ def followup_chat(
         store.set_meta(monitor_private_meta_key(existing["item_key"]), "1")
 
     swarm.send_message(session_id, message_text, flow_followup=True)
+
+    # The watcher may have attached a starting chat during the POST.
+    existing = store.get_thread_by_session(session_id)
     if existing:
         tracked_key = existing["item_key"]
         store.reopen_for_followup(
@@ -290,6 +302,7 @@ def followup_chat(
             github_head_oid=head_oid or None,
             last_delivered_hash=prior_hash,
         )
+
     else:
         tracked_key = item_key
         store.save_thread(
@@ -339,10 +352,9 @@ def notify_dm(
     source: str = DEFAULT_NOTIFY_SOURCE,
     item_key: str = "",
 ) -> dict[str, Any]:
-    slack_cfg = cfg.get("slack") or {}
-    draft_dm = str(slack_cfg.get("draft_dm_channel_id") or "")
+    draft_dm = draft_dm_channel(cfg.get("slack") or {})
     if not draft_dm:
-        raise RuntimeError("slack.draft_dm_channel_id is not configured")
+        raise RuntimeError("slack.draft_dm_channel_id must be a Slack DM channel ID")
 
     ts = composio.send_slack_message(draft_dm, message_text)
     key_part = item_key.strip()

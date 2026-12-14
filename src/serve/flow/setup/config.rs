@@ -271,14 +271,17 @@ impl FlowConfig {
                 .join("prompts")
                 .to_string_lossy()
                 .into_owned(),
+
             composio_bin: detect_composio_bin(&env.home),
             composio_project: String::new(),
             gh_bin: detect_gh_bin(),
             webhook_secret_keychain_service: default_keychain_service(),
+
             linear_poll_interval_secs: default_poll_secs(),
             github_poll_interval_secs: default_poll_secs(),
             monitor_poll_interval_secs: default_poll_secs(),
             watcher_interval_secs: default_watcher_secs(),
+
             swarm: SwarmSection {
                 api_url: env.swarm_api_url.clone(),
                 token_path: env.token_path.to_string_lossy().into_owned(),
@@ -430,6 +433,10 @@ pub(super) fn validate_branch(branch: &str) -> Result<String, StepError> {
         return Err(StepError::BadRequest("Invalid base branch name.".into()));
     }
     Ok(trimmed.to_owned())
+}
+
+pub(super) fn is_draft_dm_channel(id: &str) -> bool {
+    id.trim().starts_with('D')
 }
 
 pub(super) fn validate_monitor_channel_id(id: &str) -> Result<String, StepError> {

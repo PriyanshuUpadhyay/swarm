@@ -1,7 +1,7 @@
 //! Setup row projection and prefill payload for `GET /api/flow/setup`.
 
 use super::FlowEnv;
-use super::config::{FlowConfig, effective_composio_project, load_config};
+use super::config::{FlowConfig, effective_composio_project, is_draft_dm_channel, load_config};
 use super::install::{LISTENER_LABEL, PROMPT_FILES, bridge_assets_current};
 use super::probe::{
     ComposioCliState, probe_bridge_health, probe_composio_cli, probe_gh_user,
@@ -224,7 +224,7 @@ fn slack_row(cfg: &FlowConfig) -> (bool, Value) {
 
     let ok = !cfg.slack.team_id.is_empty()
         && !cfg.slack.user_id.is_empty()
-        && !cfg.slack.draft_dm_channel_id.is_empty();
+        && is_draft_dm_channel(&cfg.slack.draft_dm_channel_id);
 
     if ok {
         let detail = format!(
@@ -359,13 +359,19 @@ fn monitor_row(cfg: &FlowConfig) -> Value {
         );
     }
 
-    if !cfg.slack.deliver_to_draft_dm || !cfg.slack.draft_dm_channel_id.trim().starts_with('D') {
+    if !cfg.slack.deliver_to_draft_dm || !is_draft_dm_channel(&cfg.slack.draft_dm_channel_id) {
+        let detail = if cfg.slack.deliver_to_draft_dm {
+            "Set up private replies, errors and input requests in Slack mentions & self-DM."
+        } else {
+            "Private replies are off. Set slack.deliver_to_draft_dm to true in config.json"
+        };
+
         return row_json(
             "monitor",
             TITLE,
             "needs_action",
-            "Set up a Slack self-DM for private replies, errors, and requests for input",
-            ("slack", "Configure Slack"),
+            detail,
+            ("monitor", "Edit"),
         );
     }
 
@@ -515,12 +521,14 @@ fn build_prefill(
         linear_label_id: cfg.linear.label_id.clone(),
         linear_label_name: cfg.linear.label_name.clone(),
         linear_poll_interval_secs: cfg.linear_poll_interval_secs,
+
         monitor_enabled: cfg.monitor.enabled,
         monitor_channel_ids: cfg.monitor.channel_ids.join(", "),
         monitor_include_patterns: cfg.monitor.include_patterns.join(", "),
         monitor_exclude_patterns: cfg.monitor.exclude_patterns.join(", "),
         monitor_reply_in_thread: cfg.monitor.reply_in_thread,
         monitor_poll_interval_secs: cfg.monitor_poll_interval_secs,
+
         prompts_dir: prompts_dir.to_string_lossy().into_owned(),
         prompt_files: PROMPT_FILES
             .iter()

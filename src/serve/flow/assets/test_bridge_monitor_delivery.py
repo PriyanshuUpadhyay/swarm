@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import unittest
 from unittest import mock
 
@@ -20,10 +21,52 @@ class MonitorDeliveryTests(unittest.TestCase):
         self.channel = "C0123456789"
         self.ts = "1797213618.104159"
         self.key = flow_monitor.monitor_item_key(self.channel, self.ts)
+        self.url = fixture.record_alert(self.channel, self.ts)
+        self._spawn(self.key, self.url)
+
+    def _spawn(self, key: str, url: str) -> None:
         flow_ctl.spawn_chat(
             self.b.config, self.b.store, self.b.swarm, source="slack_monitor",
-            item_key=self.key, title="Monitor outage", role="chat", prompt_text="Run RCA",
+            item_key=key, title="Monitor outage", role="chat", prompt_text="Run RCA", source_url=url,
         )
+
+    def test_monitor_needs_recorded_alert_and_its_own_permalink(self) -> None:
+        other = flow_monitor.monitor_item_key(self.channel, "1797213618.104160")
+        other_url = f"https://acme.slack.com/archives/{self.channel}/p1797213618104160"
+        self._spawn(other, other_url)  # A valid thread that did not trigger intake.
+        self._spawn(self.key, other_url)  # A real alert paired with the wrong URL.
+        for session in ("sess-2", "sess-3"):
+            self.b.swarm.replies[session] = "ACTION: RCA_ONLY\n## Thread Reply\nPrivate findings."
+
+        self.b.poll_completions_once()
+        self.assertEqual([post["channel"] for post in self.b.composio.sent_slack], ["D_SELF", "D_SELF"])
+
+    def test_verification_code_sample_cannot_authorize_public_reply(self) -> None:
+        self.b.swarm.replies["sess-1"] = (
+            "ACTION: RCA_ONLY\n## Verification\n```text\n## Thread Reply\nPRIVATE_LOG\n```"
+        )
+        self.assertEqual(self.b.poll_completions_once(), 1)
+        self.assertEqual(self.b.composio.sent_slack[0]["channel"], "D_SELF")
+
+    def test_permissions_changed_while_reading_reply(self) -> None:
+        config = self.b.store.db_path.parent / "config.json"
+        self.b.config_path = config
+        config.write_text(json.dumps(self.b.config), encoding="utf-8")
+
+        def read_reply(session: str) -> str:
+            updated = {**self.b.config, "monitor": {**self.b.config["monitor"], "reply_in_thread": False}}
+            config.write_text(json.dumps(updated), encoding="utf-8")
+            return "ACTION: RCA_ONLY\n## Thread Reply\nPrivate findings."
+
+        with mock.patch.object(self.b.swarm, "last_assistant_text", read_reply):
+            self.assertEqual(self.b.poll_completions_once(), 1)
+        self.assertEqual(self.b.composio.sent_slack[0]["channel"], "D_SELF")
+
+    def test_lead_cannot_notify_a_public_channel_as_self_dm(self) -> None:
+        self.b.config["slack"]["draft_dm_channel_id"] = self.channel
+        with self.assertRaises(RuntimeError):
+            flow_ctl.notify_dm(self.b.config, self.b.composio, self.b.store, "Private draft")
+        self.assertEqual(self.b.composio.sent_slack, [])
 
     def test_public_prose_ends_at_indented_verification(self) -> None:
         self.b.swarm.replies["sess-1"] = (
@@ -45,10 +88,25 @@ class MonitorDeliveryTests(unittest.TestCase):
     def _check_private_delivery(self) -> None:
         self.b.swarm.replies["sess-1"] = "ACTION: RCA_ONLY\n## Thread Reply\nPrivate notes."
         self.b.poll_completions_once()
-        self.assertEqual({post["channel"] for post in self.b.composio.sent_slack}, {"D_SELF"})
+        self.assertEqual([post["channel"] for post in self.b.composio.sent_slack], ["D_SELF"])
+        rows = self.b.store.list_recent_threads()
+        self.assertEqual(sum(row["swarm_session_id"] == "sess-1" for row in rows), 1)
+        self.assertFalse(self.b.store.list_starting_threads())
 
     def test_private_followup_before_start_poll(self) -> None:
         self._private_followup()
+        self._check_private_delivery()
+
+    def test_private_followup_while_watcher_attaches_session(self) -> None:
+        send = self.b.swarm.send_message
+
+        def send_and_attach(session: str, message: str) -> None:
+            send(session, message)
+            self.b.poll_completions_once()
+
+        with mock.patch.object(self.b.swarm, "send_message", send_and_attach):
+            self._private_followup()
+        self.assertEqual([row["item_key"] for row in self.b.store.list_recent_threads()], [self.key])
         self._check_private_delivery()
 
     def test_private_followup_response_lost_after_attachment(self) -> None:
@@ -89,6 +147,32 @@ class MonitorDeliveryTests(unittest.TestCase):
             self.b.poll_completions_once()
             self.b.poll_completions_once()
         self.assertEqual(self.b.store.get_thread(self.key)["status"], "replied")
+        self.assertEqual(len(self.b.composio.sent_slack), 1)
+
+    def test_uncertain_post_survives_same_alert_followup(self) -> None:
+        with self._interrupted_post(TimeoutError):
+            self.b.poll_completions_once()
+        flow_ctl.followup_chat(
+            self.b.store, self.b.swarm, session_id="sess-1", source="slack_monitor",
+            item_key=self.key, message_text="Check another query",
+        )
+        self.b.swarm.replies["sess-1"] += "\n## Verification\nNew private notes."
+        self._restart_bridge()
+
+        self.b.poll_completions_once()
+        self.assertEqual(len(self.b.composio.sent_slack), 1)
+        self.assertEqual(self.b.store.get_thread(self.key)["status"], "open")
+        self.b.composio.threads_by_key[(self.channel, self.ts)] = self.b.composio.sent_slack
+        self.b.poll_completions_once()
+        self.assertEqual(self.b.store.get_thread(self.key)["status"], "replied")
+        self.assertEqual(len(self.b.composio.sent_slack), 1)
+
+    def test_uncertain_post_cannot_switch_to_dm(self) -> None:
+        with self._interrupted_post(TimeoutError):
+            self.b.poll_completions_once()
+        self.b.config["monitor"]["enabled"] = False
+        self.b.poll_completions_once()
+        self.assertEqual(self.b.store.get_thread(self.key)["status"], "delivery_failed")
         self.assertEqual(len(self.b.composio.sent_slack), 1)
 
     def test_unconfirmed_post_needs_review_without_resend(self) -> None:

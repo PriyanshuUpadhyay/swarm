@@ -1,4 +1,4 @@
-use crate::serve::test_support::Fixture;
+use crate::serve::test_support::{Fixture, post_route};
 use crate::serve::*;
 use std::collections::BTreeSet;
 use swarm::agent_state::AgentState;
@@ -354,10 +354,45 @@ async fn flow_cross_layer_contracts_stay_in_sync() {
     }
 
     let monitor_py = std::fs::read_to_string(assets_dir.join("flow_monitor.py")).unwrap();
+    assert!(monitor_py.contains(r#"MONITOR_CHANNEL_RE = re.compile(r"^C[A-Z0-9]{1,31}$")"#));
     assert!(
-        monitor_py.contains("r\"^C[A-Z0-9]{1,31}$\""),
-        "flow_monitor.py channel ID regex must match Rust validate_monitor_channel_id (C-prefixed only)"
+        clients_py
+            .contains(r#"draft_dm = str(slack_cfg.get("draft_dm_channel_id") or "").strip()"#)
     );
+    assert!(clients_py.contains(r#"return draft_dm if draft_dm.startswith("D") else None"#));
+
+    // Exercise the setup route against both bridge rules, including the channel length bounds.
+    let longest = format!("C{}", "A".repeat(31));
+    let too_long = format!("{longest}A");
+    let cases = [
+        (" C1 ", true, false),
+        (&longest, true, false),
+        (&too_long, false, false),
+        ("C", false, false),
+        ("Ca", false, false),
+        ("G1", false, false),
+        ("U1", false, false),
+        (" D1 ", false, true),
+    ];
+
+    for (id, channel, dm) in cases {
+        let monitor = json!({ "step": "monitor", "enabled": true, "channel_ids": [id] });
+        let slack = json!({
+            "step": "slack", "enabled": true, "team_id": "T1", "user_id": "U1",
+            "draft_dm_channel_id": id
+        });
+
+        for (request, valid) in [(monitor, channel), (slack, dm)] {
+            let step = request["step"].clone();
+            let result = post_route(&fixture.app, "/api/flow/setup", request).await;
+            assert_eq!(
+                result.err().map(|e| e.status),
+                (!valid).then_some(StatusCode::BAD_REQUEST),
+                "{step} id={id:?}"
+            );
+        }
+    }
+
     assert!(
         monitor_py.contains(&format!(
             "MAX_MONITOR_CHANNELS = {}",

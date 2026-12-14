@@ -89,6 +89,7 @@ describe("Flow state-machine model", () => {
       headline: "Delivered (replied)",
       detail: "Reply + Draft PR",
     });
+
     const failedMonitor = rowByKey(model.decisionRows, "slack_monitor:C0123456789:1797213700.123456");
     expect(failedMonitor.badge).toBe("Delivery unconfirmed");
     expect(failedMonitor.stages[4]).toMatchObject({
@@ -96,6 +97,7 @@ describe("Flow state-machine model", () => {
       headline: "Check alert thread",
       detail: "No auto-resend",
     });
+
     // Title falls back to the linked intake event when the standalone skip event carries title=null.
     expect(rowByKey(model.decisionRows, "slack_mention:C9:12")).toMatchObject({ kind: "lead_skip", title: "Slack #general: thanks!", track: ["done", "done", "ended", "bypass", "bypass"] });
     expect(rowByKey(model.decisionRows, "slack_mention:C4:81")).toMatchObject({ kind: "notify_dm", track: ["done", "done", "done", "bypass", "done"] });

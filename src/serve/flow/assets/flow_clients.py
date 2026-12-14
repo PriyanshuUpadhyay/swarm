@@ -149,6 +149,11 @@ def extract_references(text: str, repo: str = "") -> tuple[list[str], list[int]]
     return linear_keys[:3], pr_nums[:3]
 
 
+def draft_dm_channel(slack_cfg: dict[str, Any]) -> str | None:
+    draft_dm = str(slack_cfg.get("draft_dm_channel_id") or "").strip()
+    return draft_dm if draft_dm.startswith("D") else None
+
+
 def slack_permalink(workspace_url: str, channel: str, ts: str) -> str:
     compact = ts.replace(".", "")
     base = workspace_url.rstrip("/")
@@ -385,7 +390,7 @@ class ComposioClient:
 
     def send_slack_message(
         self, channel: str, markdown_text: str, thread_ts: str | None = None
-    ) -> str:
+    ) -> str | None:
         payload: dict[str, Any] = {"channel": channel, "markdown_text": markdown_text}
         if thread_ts:
             payload["thread_ts"] = thread_ts
@@ -393,9 +398,9 @@ class ComposioClient:
         res = self.execute("SLACK_SEND_MESSAGE", payload)
         data = _composio_data(res)
         ts = data.get("ts") or (data.get("message") or {}).get("ts")
-        if not ts:
+        if thread_ts and not ts:
             raise RuntimeError("SLACK_SEND_MESSAGE returned no message ts")
-        return str(ts)
+        return str(ts) if ts else None
 
     def fetch_slack_channel_name(self, channel: str) -> str:
         try:

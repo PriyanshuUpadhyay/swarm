@@ -204,6 +204,7 @@ pub(super) fn apply_step(env: &FlowEnv, req: SetupRequest) -> Result<Value, Step
             let resolved_monitor = monitor_role
                 .filter(|r| !r.trim().is_empty())
                 .unwrap_or_else(|| cfg.swarm.roles.slack_monitor.clone());
+
             apply_workspace(
                 env,
                 cfg,

@@ -18,10 +18,12 @@ from flow_clients import (
     SOURCE_SLACK_MONITOR,
     WORKING_AGENT_STATES,
     chair_of,
+    draft_dm_channel,
     extract_draft_pr_url,
     extract_section,
     reply_hash,
     short_workspace_label,
+    slack_permalink,
     truncate_text,
 )
 from flow_lead import pump_lead_queue_once
@@ -127,18 +129,23 @@ def _monitor_rca_action(reply: str) -> str | None:
 
 
 def _monitor_section(reply: str, heading: str, max_chars: int) -> str:
-    # Only an explicit section can start public content. Even indented headings end it.
-    start = re.compile(rf"##\s*{re.escape(heading)}\s*", re.IGNORECASE)
-    lines = iter(reply.splitlines())
-    for line in lines:
-        if start.fullmatch(line):
-            break
+    """Unlike extract_section, never search private text for a public heading."""
+    lines = iter(reply.strip().splitlines()[1:])  # The caller checked the action line.
+    first = next((line.rstrip() for line in lines if line.strip()), "")
+    if first != f"## {SECTION_THREAD_REPLY}":
+        return ""
 
+    section = SECTION_THREAD_REPLY
     body = []
     for line in lines:
+        if re.match(r"\s*(?:```|~~~)", line):
+            return ""
         if re.match(r"\s*#(?:#|\s|$)", line):
-            break
-        body.append(line)
+            if section == heading or line.rstrip() != f"## {SECTION_DRAFT_PR}":
+                break
+            section = SECTION_DRAFT_PR
+        elif section == heading:
+            body.append(line)
     return truncate_text("\n".join(body).strip(), max_chars)
 
 
@@ -150,32 +157,50 @@ def _extract_reply_draft_pr_url(
             return None
         search_text = _monitor_section(reply, SECTION_DRAFT_PR, max_chars=800)
     else:
-        search_text = extract_section(reply, SECTION_DRAFT_PR, max_chars=800) or reply
+        search_text = reply
 
     candidate = extract_draft_pr_url(search_text, repo)
     return candidate if candidate and candidate != source_url else None
 
 
-def _monitor_thread_target(bridge: Bridge, row: dict[str, Any]) -> tuple[str, str] | None:
-    """Fail-closed allowlist check for public monitoring-channel thread replies."""
-    if row.get("source") != SOURCE_SLACK_MONITOR:
-        return None
+def _delivery_config(bridge: Bridge) -> dict[str, Any]:
+    # Normal hot reload retains stale settings on read errors. Delivery cannot.
+    if bridge.config_path is None:
+        return bridge.config
+    return json.loads(bridge.config_path.read_text(encoding="utf-8"))
 
+
+def _monitor_thread_target(
+    bridge: Bridge, row: dict[str, Any], *, confirming: bool = False
+) -> tuple[str, str] | None:
+    if row["source"] != SOURCE_SLACK_MONITOR:
+        return None
     item_key = row["item_key"]
-    for key in (item_key, row["swarm_session_id"]):
-        if bridge.store.get_meta(monitor_private_meta_key(key)) == "1":
-            return None
-
-    mon_cfg = bridge.config.get("monitor") or {}
-    if not mon_cfg.get("enabled") or not monitor_reply_in_thread(mon_cfg):
-        return None
-
     parsed = parse_monitor_item_key(item_key)
     if not parsed:
         return None
 
-    channel, _ = parsed
-    return parsed if channel in monitor_channels(mon_cfg) else None
+    alert = bridge.store.get_lead_event(item_key)
+    if not alert or alert["source"] != SOURCE_SLACK_MONITOR or alert["item_key"] != item_key:
+        return None
+    if alert["status"] != "delivered":
+        return None
+
+    cfg = _delivery_config(bridge)
+    monitor = cfg.get("monitor") or {}
+    if monitor.get("enabled") is not True or parsed[0] not in monitor_channels(monitor):
+        return None
+    workspace = str((cfg.get("slack") or {}).get("workspace_url") or "")
+    if row.get("source_url") != slack_permalink(workspace, *parsed):
+        return None
+
+    if not confirming:
+        if not monitor_reply_in_thread(monitor):
+            return None
+        for key in (item_key, row["swarm_session_id"]):
+            if bridge.store.get_meta(monitor_private_meta_key(key)) == "1":
+                return None
+    return parsed
 
 
 def _digest_tag(digest: str) -> str:
@@ -199,52 +224,73 @@ def build_monitor_thread_message(
     return "\n".join(lines)
 
 
-def _post_or_confirm_monitor_reply(
-    bridge: Bridge, item_key: str, target: tuple[str, str], message: str, digest: str
-) -> bool:
-    channel, thread_ts = target
-    key = f"monitor_post:{item_key}:{digest}"
-    pending = bridge.store.get_meta(key)
-    state = json.loads(pending) if pending is not None else {"attempts": 0}
+def _post_key(item_key: str) -> str:
+    return f"monitor_post:{item_key}"
 
-    # The completion watcher is the single writer. Reserve the send before calling
-    # Slack. Each subsequent attempt reads one page, never resends, even after restart.
+
+def _record_monitor_reply(bridge: Bridge, item_key: str, state: dict[str, Any]) -> int:
+    bridge.store.mark_thread_status(
+        item_key, "replied", draft_pr_url=state["draft_pr_url"], last_delivered_hash=state["digest"]
+    )
+    bridge.store.delete_meta(_post_key(item_key))
+    bridge.clear_failure(f"deliver:{item_key}")
+    return 1
+
+
+def _post_monitor_reply(
+    bridge: Bridge, item_key: str, target: tuple[str, str], message: str, digest: str, draft_pr_url: str | None
+) -> int:
+    # The completion watcher is the single writer. An interruption at any point
+    # from reservation to recording the result must leave only reads eligible.
+    state = {"attempts": 1, "digest": digest, "draft_pr_url": draft_pr_url}
+    bridge.store.set_meta(_post_key(item_key), json.dumps(state))
+    try:
+        channel, thread_ts = target
+        if not bridge.composio.send_slack_message(channel, message, thread_ts=thread_ts):
+            return 0
+    except Exception:
+        LOG.exception("monitor post unconfirmed for %s", item_key)
+        return 0
+    return _record_monitor_reply(bridge, item_key, state)
+
+
+def _confirm_monitor_reply(bridge: Bridge, row: dict[str, Any], pending: str) -> int:
+    item_key = row["item_key"]
+    state = json.loads(pending)
     if state["attempts"] < MAX_DELIVERY_ATTEMPTS:
         state["attempts"] += 1
-        bridge.store.set_meta(key, json.dumps(state))
+        bridge.store.set_meta(_post_key(item_key), json.dumps(state))
         try:
-            if pending is None:
-                bridge.composio.send_slack_message(channel, message, thread_ts=thread_ts)
-                return True
+            target = _monitor_thread_target(bridge, row, confirming=True)
+            if target:
+                page, cursor = bridge.composio.fetch_slack_thread_page(*target, cursor=state.get("cursor"))
+                tag = _digest_tag(state["digest"])
+                for msg in page:
+                    text = msg.get("text")
+                    if isinstance(text, str) and REPLY_PREFIX in text and tag in text:
+                        return _record_monitor_reply(bridge, item_key, state)
 
-            page, cursor = bridge.composio.fetch_slack_thread_page(
-                channel, thread_ts, cursor=state.get("cursor")
-            )
+                if cursor != state.get("cursor"):
+                    state["cursor"] = cursor
+                    bridge.store.set_meta(_post_key(item_key), json.dumps(state))
+            else:
+                state["attempts"] = MAX_DELIVERY_ATTEMPTS
         except Exception:
             LOG.exception("monitor post unconfirmed for %s (attempt %d)", item_key, state["attempts"])
-        else:
-            tag = _digest_tag(digest)
-            for msg in page:
-                text = msg.get("text")
-                if isinstance(text, str) and REPLY_PREFIX in text and tag in text:
-                    return True
-
-            if cursor != state.get("cursor"):
-                state["cursor"] = cursor
-                bridge.store.set_meta(key, json.dumps(state))
 
     if state["attempts"] >= MAX_DELIVERY_ATTEMPTS:
         LOG.error("monitor post for %s needs manual review; not sending again", item_key)
         bridge.store.mark_thread_status(item_key, "delivery_failed")
-    return False
+    return 0
 
 
 def _send_dm(bridge: Bridge, text: str) -> bool:
-    slack_cfg = bridge.config.get("slack") or {}
+    slack_cfg = _delivery_config(bridge).get("slack") or {}
     if not slack_cfg.get("deliver_to_draft_dm", True):
         return False
-    draft_dm = str(slack_cfg.get("draft_dm_channel_id") or "").strip()
-    if not draft_dm or not draft_dm.startswith("D"):
+    draft_dm = draft_dm_channel(slack_cfg)
+    if not draft_dm:
+        LOG.warning("No valid Slack self-DM channel configured; not sending private reply")
         return False
     bridge.composio.send_slack_message(draft_dm, text)
     return True
@@ -293,9 +339,17 @@ def resolve_starting_chats_once(bridge: Bridge, now_unix_secs: float | None = No
         done = res.get("done")
         if isinstance(done, dict):
             if done.get("state") == "completed" and done.get("session") and not done.get("sendError"):
+                session = str(done["session"])
+                # A follow-up before attachment can already own this session's delivery.
+                existing = bridge.store.get_thread_by_session(session)
+                if existing:
+                    if existing["item_key"] != item_key:
+                        bridge.store.mark_thread_status(item_key, "done")
+                    continue
+
                 bridge.store.attach_started_session(
                     item_key,
-                    str(done["session"]),
+                    session,
                     str(done.get("workspace") or bridge.project_cwd()),
                 )
                 resolved += 1
@@ -365,22 +419,14 @@ def _deliver_finished_chair(
                 row["source"], reply, bridge.repo(), row.get("source_url")
             )
 
-        thread_target = (
-            _monitor_thread_target(bridge, row) if chair_state == "done" else None
-        )
-        thread_msg = (
-            build_monitor_thread_message(reply, draft_pr_url, digest=digest)
-            if thread_target is not None
-            else None
-        )
+        if row["source"] == SOURCE_SLACK_MONITOR and chair_state == "done":
+            message = build_monitor_thread_message(reply, draft_pr_url, digest=digest)
+            if message:
+                target = _monitor_thread_target(bridge, row)
+                if target:
+                    return _post_monitor_reply(bridge, item_key, target, message, digest, draft_pr_url)
 
-        if thread_target is not None and thread_msg is not None:
-            sent = _post_or_confirm_monitor_reply(bridge, item_key, thread_target, thread_msg, digest)
-            if not sent:
-                return 0
-        else:
-            sent = _send_dm(bridge, build_delivery_message(row, reply, draft_pr_url))
-
+        sent = _send_dm(bridge, build_delivery_message(row, reply, draft_pr_url))
         final_status = "replied" if sent else "done"
         bridge.store.mark_thread_status(
             item_key, final_status, draft_pr_url=draft_pr_url, last_delivered_hash=digest
@@ -401,19 +447,27 @@ def poll_completions_once(bridge: Bridge, now_unix_secs: float | None = None) ->
     pump_lead_queue_once(bridge, now_unix_secs=now_unix_secs)
     resolve_starting_chats_once(bridge, now_unix_secs=now_unix_secs)
 
-    active = bridge.store.list_active_threads()
+    # Resolve earlier writes before inspecting a new reply, session state or route.
+    active = []
+    delivered = 0
+    for row in bridge.store.list_active_threads():
+        if row["source"] == SOURCE_SLACK_MONITOR:
+            pending = bridge.store.get_meta(_post_key(row["item_key"]))
+            if pending:
+                delivered += _confirm_monitor_reply(bridge, row, pending)
+                continue
+        active.append(row)
     if not active:
-        return 0
+        return delivered
 
     try:
         snapshot = bridge.swarm.get_snapshot()
     except Exception:
         LOG.exception("swarm snapshot failed")
-        return 0
+        return delivered
 
     agents_by_session = snapshot.get("agents") or {}
     now = time.time() if now_unix_secs is None else now_unix_secs
-    delivered = 0
 
     for row in active:
         session_id = row["swarm_session_id"]
