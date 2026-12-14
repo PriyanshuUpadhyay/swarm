@@ -145,8 +145,13 @@ pub(crate) fn launch(
             (runner, Probe::new(&config, Some(account.as_str())))
         }
         None => {
-            let (runner, _, probe) =
-                resolve_role(role, requested_provider, Some(account.as_str()), true)?;
+            let (runner, _, probe) = resolve_role(
+                role,
+                requested_provider,
+                Some(account.as_str()),
+                true,
+                resume.is_some(),
+            )?;
             (runner, probe)
         }
     };

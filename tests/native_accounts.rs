@@ -115,14 +115,14 @@ fn a_merged_login_keeps_the_free_plan_of_its_dropped_home() {
     let none = "eyJlbWFpbCI6ImFAZXhhbXBsZS5jb20iLCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnt9fQ";
 
     // The default home merges into the named `work` home of the same login.
-    for (tag, default, work, plan) in [
+    for (tag, default_payload, work_payload, plan) in [
         ("free-none", free, none, "free"),
         ("free-pro", free, pro, "free"),
         ("pro-none", pro, none, "pro"),
     ] {
         let home = fixture(&format!("codex-plan-merge-{tag}"));
-        write_codex_login(&home, ".codex", default);
-        write_codex_login(&home, ".codex-work", work);
+        write_codex_login(&home, ".codex", default_payload);
+        write_codex_login(&home, ".codex-work", work_payload);
         tool(&home, "codex", "exit 1");
 
         let list = accounts(&home, "codex", &[]);
@@ -141,6 +141,27 @@ fn a_merged_login_keeps_the_free_plan_of_its_dropped_home() {
         let stderr = String::from_utf8_lossy(&pick.stderr);
         let refused = stderr.contains("own login: account default is on the free Codex plan");
         assert_eq!(refused, plan == "free", "{tag}: {stderr}");
+
+        // Naming `work` points the re-login at the home whose token holds the free claim.
+        if plan == "free" {
+            let named = swarm_command(
+                &home,
+                &[
+                    "accounts",
+                    "pick",
+                    "--provider",
+                    "codex",
+                    "--account",
+                    "work",
+                    "--json",
+                ],
+            )
+            .output()
+            .unwrap();
+            let stderr = String::from_utf8_lossy(&named.stderr);
+            let hint = format!("CODEX_HOME='{}' codex login", home.join(".codex").display());
+            assert!(stderr.contains(&hint), "{tag}: {stderr}");
+        }
     }
 }
 

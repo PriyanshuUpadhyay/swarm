@@ -8,6 +8,8 @@ pub(crate) struct Probe {
     pub(crate) min_usage_left_pct: u8,
     /// `--account <name>`: only that account counts. None or `auto` counts every account.
     pub(crate) account: Option<String>,
+    /// A resume opens the session owner's account, not the automatic pick.
+    pub(crate) resuming: bool,
     pub(crate) accounts: std::cell::RefCell<
         std::collections::HashMap<Provider, Result<swarm::profiles::AccountList, String>>,
     >,
@@ -20,6 +22,7 @@ impl Probe {
             deadline: account_pick_deadline(),
             min_usage_left_pct: config.min_usage_left_pct,
             account: account.filter(|name| *name != "auto").map(str::to_string),
+            resuming: false,
             accounts: Default::default(),
         }
     }
@@ -70,6 +73,7 @@ impl Probe {
             .and_then(|list| account_states(list, self.account.as_deref(), model));
         // After the read-failure check above: an unreadable list still counts as "can run".
         if self.account.is_none()
+            && !self.resuming
             && accounts.is_some()
             && let Some(skip) = scoped
                 .as_ref()
@@ -153,6 +157,7 @@ pub(crate) fn resolve_role(
     only: Option<Provider>,
     account: Option<&str>,
     running: bool,
+    resuming: bool,
 ) -> Result<(swarm::config::Runner, serde_json::Value, Probe), String> {
     let (config, _) = swarm::config::load().map_err(|error| format!("swarm: {error}"))?;
     let profile = config
@@ -167,7 +172,10 @@ pub(crate) fn resolve_role(
             only.id()
         ));
     }
-    let probe = Probe::new(&config, account);
+    let probe = Probe {
+        resuming,
+        ..Probe::new(&config, account)
+    };
     let selection = swarm::config::select(profile, only, |runner| probe.check(runner));
     let id = |index: usize| format!("{role}#{}", index + 1);
     let Some(index) = selection.pick else {

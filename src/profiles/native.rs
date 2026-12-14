@@ -365,22 +365,30 @@ fn load_inner(
             .ok()
             .and_then(|identity| identity.plan.clone())
     };
+    let free_at = |j: usize| super::is_free(plan_of(&identities[j]).as_deref());
+
     let plans: Vec<Option<String>> = (0..homes.len())
         .map(|i| {
-            let same: Vec<_> = match login(&identities[i]) {
-                Some(own) => identities
-                    .iter()
-                    .filter(|other| login(other).as_ref() == Some(&own))
-                    .filter_map(plan_of)
+            let same: Vec<usize> = match login(&identities[i]) {
+                Some(own) => (0..homes.len())
+                    .filter(|&j| login(&identities[j]).as_ref() == Some(&own))
                     .collect(),
-                None => Vec::new(),
+                None => vec![i],
             };
 
-            let free = same.iter().find(|plan| plan.as_str() == "free").cloned();
-            free.or_else(|| plan_of(&identities[i]))
-                .or_else(|| same.into_iter().next())
+            // The refusal names the home that holds the free claim, so its re-login clears it.
+            if let Some(j) = std::iter::once(i)
+                .chain(same.iter().copied())
+                .find(|&j| free_at(j))
+            {
+                list.free_claim_homes
+                    .insert(homes[i].0.clone(), homes[j].1.clone());
+                return plan_of(&identities[j]);
+            }
+            plan_of(&identities[i]).or_else(|| same.iter().find_map(|&j| plan_of(&identities[j])))
         })
         .collect();
+
     list.default_plan = homes
         .iter()
         .position(|(name, _)| name == "default")

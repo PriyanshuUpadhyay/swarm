@@ -87,6 +87,7 @@ pub(crate) fn select_account(
         )
         .map_err(|error| format!("swarm: {error}"))?;
     }
+
     // A signed-out account the owner names still opens the CLI, so its own login can sign it in.
     if requested != "auto"
         && let Ok(list) = &accounts
@@ -105,19 +106,24 @@ pub(crate) fn select_account(
     }
 
     // With no paid pick, `auto` falls back to the CLI's own login, which may be a free account.
-    let free_own_login = accounts
+    let own_login_refusal = accounts
         .as_ref()
-        .is_ok_and(swarm::profiles::AccountList::own_login_is_free);
+        .ok()
+        .and_then(swarm::profiles::AccountList::own_login_refusal);
 
     match accounts
         .and_then(|accounts| swarm::profiles::resolve_account(&accounts, requested).cloned())
     {
         Ok(account) => Ok(Some(account)),
-        Err(error) if requested == "auto" && free_own_login => Err(format!(
-            "swarm: {error}, and the {} CLI's own login: {}",
-            provider.id(),
-            swarm::profiles::free_plan_refusal("default", "~/.codex")
-        )),
+        Err(error)
+            if requested == "auto"
+                && let Some(refusal) = own_login_refusal =>
+        {
+            Err(format!(
+                "swarm: {error}, and the {} CLI's own login: {refusal}",
+                provider.id()
+            ))
+        }
         Err(error) if requested == "auto" => {
             eprintln!("swarm: {error}; {} uses its own login", provider.id());
             Ok(None)
@@ -432,7 +438,7 @@ mod tests {
             select_account(Provider::Codex, "merlin-in", None, 10, Ok(list))
                 .map(|account| account.map(|account| account.name))
         };
-        let refusal = "swarm: account merlin-in is on the free Codex plan; Swarm does not use free accounts. If you upgraded it, run `CODEX_HOME=/accounts/merlin-in codex login` once to refresh the plan";
+        let refusal = "swarm: account merlin-in is on the free Codex plan; Swarm does not use free accounts. If you upgraded it, run `CODEX_HOME='/accounts/merlin-in' codex login` once to refresh the plan";
         assert_eq!(named(&list), Err(refusal.into()));
         list.accounts[0].auth_state = AuthState::SignedOut;
         assert_eq!(named(&list), Err(refusal.into()));
@@ -447,6 +453,8 @@ mod tests {
         list.accounts[0].plan = Some("free".into());
         // The own login's plan holds even when a skip or a merge hides the default home's row.
         list.default_plan = Some("free".into());
+        list.free_claim_homes
+            .insert("default".into(), "/home/.codex".into());
         list.current_home = Some("/accounts/merlin-in".into());
 
         let error = select_account(Provider::Codex, "auto", None, 10, Ok(&list)).unwrap_err();

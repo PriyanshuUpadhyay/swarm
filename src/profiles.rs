@@ -22,6 +22,10 @@ pub struct AccountList {
     /// skips and same-login merges, so neither can hide a free own login.
     #[serde(skip)]
     pub default_plan: Option<String>,
+    /// Codex only: for each account name, the home whose saved token holds its free claim. After
+    /// a same-login merge that can be another account's home.
+    #[serde(skip)]
+    pub free_claim_homes: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -64,6 +68,29 @@ impl AccountList {
             .retain(|account| !skip.contains(&account.name));
         self
     }
+
+    /// The CLI's own login, which a launch with no pick opens, is on the free plan.
+    pub fn own_login_is_free(&self) -> bool {
+        is_free(self.default_plan.as_deref())
+    }
+
+    /// Why `auto` refuses the CLI's own login, when that login is free.
+    pub fn own_login_refusal(&self) -> Option<String> {
+        let home = self.free_claim_homes.get("default")?;
+        self.own_login_is_free()
+            .then(|| self.free_plan_refusal("default", home))
+    }
+
+    /// Why Swarm refuses the free-plan account `name`, naming the home whose token holds the
+    /// claim. `codex login` with `CODEX_HOME` set skips the shell wrapper's account pick, which
+    /// would refuse the old token, and mints a new one.
+    pub fn free_plan_refusal(&self, name: &str, home: &str) -> String {
+        let home = self.free_claim_homes.get(name).map_or(home, String::as_str);
+        format!(
+            "account {name} is on the free Codex plan; Swarm does not use free accounts. If you upgraded it, run `CODEX_HOME={} codex login` once to refresh the plan",
+            crate::adapter::shell_line(&[home.to_string()])
+        )
+    }
 }
 
 /// `best` is the Claude CLI alias for its most capable model, which is Fable, so a chat on `best`
@@ -86,23 +113,8 @@ impl Account {
     }
 }
 
-impl AccountList {
-    /// The CLI's own login, which a launch with no pick opens, is on the free plan.
-    pub fn own_login_is_free(&self) -> bool {
-        is_free(self.default_plan.as_deref())
-    }
-}
-
 fn is_free(plan: Option<&str>) -> bool {
     plan == Some("free")
-}
-
-/// Why Swarm refuses the free-plan account `name` in `home`. `codex login` with `CODEX_HOME` set
-/// skips the shell wrapper's account pick, which would refuse the old token, and mints a new one.
-pub fn free_plan_refusal(name: &str, home: &str) -> String {
-    format!(
-        "account {name} is on the free Codex plan; Swarm does not use free accounts. If you upgraded it, run `CODEX_HOME={home} codex login` once to refresh the plan"
-    )
 }
 
 pub mod native;
@@ -127,6 +139,7 @@ pub fn empty_accounts(provider: Provider) -> AccountList {
         current_home: None,
         meters: Vec::new(),
         default_plan: None,
+        free_claim_homes: BTreeMap::new(),
     }
 }
 
@@ -268,7 +281,7 @@ pub fn resolve_account<'a>(
         .ok_or_else(|| format!("unknown {} account {name}", accounts.provider))?;
 
     if account.is_free_plan() {
-        return Err(free_plan_refusal(name, &account.home));
+        return Err(accounts.free_plan_refusal(name, &account.home));
     }
 
     match account.auth_state {
