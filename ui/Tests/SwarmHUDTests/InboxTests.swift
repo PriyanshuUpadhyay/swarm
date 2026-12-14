@@ -124,9 +124,11 @@ import Testing
     let delegate = AppDelegate()
     delegate.focus.filterEnabled = true
     HUDFocusFilter.monitor { [weak delegate] in delegate?.focus.filterEnabled = $0 }
+
     // The first poll must release the startup guard even if the system read is still pending.
     HUDFocusFilter.poll()
     #expect(!delegate.shouldHideHUD)
+
     let filter = HUDFocusFilter()
     filter.hideHUD = true
     _ = try await filter.perform()
@@ -134,6 +136,7 @@ import Testing
     delegate.focus.updateControlCenter(false)
     #expect(delegate.shouldHideHUD)
     #expect(delegate.focus.isActive)
+
     filter.hideHUD = false
     _ = try await filter.perform()
     #expect(!delegate.shouldHideHUD)
