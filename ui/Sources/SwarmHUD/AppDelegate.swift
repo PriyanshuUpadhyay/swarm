@@ -50,9 +50,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var focus = DoNotDisturbState()
     var focusTimer: Timer?
     var presentationObserver: NSKeyValueObservation?
-    var hudHidden = false
+    var hudHidden = true
     var shouldHideHUD: Bool {
-        focus.isActive || NSApp.currentSystemPresentationOptions.contains(.fullScreen)
+        focus.isActive || model.isFullScreen?() == true
     }
     private var phaseTimer: Timer?
     private var clickThrough: Bool?
@@ -89,13 +89,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { @MainActor in self?.syncHUDVisibility() }
         }
         startFocusMonitor()
-        if shouldHideHUD {
-            hudHidden = true
-            setClickThrough(true)
-        } else {
-            panel.orderFrontRegardless()
-            scheduleVisibilityCheck()
-        }
         startMouseMonitors()
         registerHotKey()
     }

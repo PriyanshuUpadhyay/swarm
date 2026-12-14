@@ -103,6 +103,37 @@ import Testing
     #expect(behavior.contains(.canJoinAllSpaces))
 }
 
+@MainActor
+@Test func hudStaysHiddenUntilFullScreenAndFocusBothEnd() {
+    let delegate = AppDelegate()
+    var fullScreen = true
+    delegate.model.isFullScreen = { fullScreen }
+    delegate.focus.updateNotification(true)
+    #expect(delegate.shouldHideHUD)
+    delegate.focus.updateNotification(false)
+    #expect(delegate.shouldHideHUD)
+    delegate.focus.updateNotification(true)
+    fullScreen = false
+    #expect(delegate.shouldHideHUD)
+    delegate.focus.updateNotification(false)
+    #expect(!delegate.shouldHideHUD)
+}
+
+@MainActor
+@Test func configuredFilterHidesHUDWithoutControlCenterOrNotification() async throws {
+    let delegate = AppDelegate()
+    HUDFocusFilter.monitor { [weak delegate] in delegate?.focus.filterEnabled = $0 }
+    let filter = HUDFocusFilter()
+    filter.hideHUD = true
+    _ = try await filter.perform()
+    delegate.focus.updateControlCenter(false)
+    #expect(delegate.shouldHideHUD)
+    #expect(delegate.focus.isActive)
+    filter.hideHUD = false
+    _ = try await filter.perform()
+    #expect(!delegate.shouldHideHUD)
+}
+
 @Test func focusStateCombinesControlCenterAndNotificationsWithoutFalseHides() {
     // "When Active" (18 or unset) reflects the Focus status item; "Always Show" (2) and "Don't Show" (8) are unknown.
     #expect(DoNotDisturbState.controlCenterActive(focusModesSetting: 18, statusItemVisible: true) == true)

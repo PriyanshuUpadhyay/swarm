@@ -11,6 +11,13 @@ private let focusRecheckDelay: TimeInterval = 0.3
 /// Hides and mutes the HUD while a macOS Focus mode (such as Do Not Disturb) is active.
 extension AppDelegate {
     func startFocusMonitor() {
+        // Keep the panel out of sight until the current filter arrives, even on a cold launch.
+        focus.filterEnabled = true
+        HUDFocusFilter.monitor { [weak self] hidden in
+            guard let self else { return }
+            self.focus.filterEnabled = hidden
+            self.syncHUDVisibility()
+        }
         let center = DistributedNotificationCenter.default()
         center.addObserver(
             self,
