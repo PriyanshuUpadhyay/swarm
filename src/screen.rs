@@ -43,7 +43,7 @@ pub use live::turn_text;
 pub(crate) use log_prompt::log_tail;
 pub use log_prompt::{agent_prompt, question_open};
 pub use pi_prompt::pi_input_text;
-pub use prompt::{Prompt, prompt, whole_prompt};
+pub use prompt::{Prompt, codex_hook_review_open, prompt, whole_prompt};
 pub use screen_prompt::{screen_prompt, waits_on_owner};
 pub use usage_limit::{UsageLimit, usage_limit};
 

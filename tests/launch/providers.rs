@@ -124,6 +124,21 @@ fn assert_hook_refusal(home: &Path, case: &str, refused: Output) {
     assert!(error.to_lowercase().contains("hook"), "{case}: {error}");
 }
 
+fn check_clipped_hook_choices(home: &Path, rows: &str, send: &impl Fn() -> Output) {
+    // A short pane can lose choice 1. Neither remaining cursor is a composer.
+    let tail = rows.lines().skip(5).collect::<Vec<_>>().join("\n");
+    let second = tail.replacen("  2.", "› 2.", 1);
+    std::fs::write(home.join("history"), format!("{rows}\n› Ask")).unwrap();
+    std::fs::write(home.join("screen"), &second).unwrap();
+    std::fs::write(home.join("status"), "1").unwrap();
+    assert_hook_refusal(home, &second, send());
+
+    let last = tail.split_once('\n').unwrap().1.replacen("  3.", "› 3.", 1);
+    std::fs::write(home.join("history"), &last).unwrap();
+    std::fs::write(home.join("screen"), &last).unwrap();
+    assert_hook_refusal(home, &last, send());
+}
+
 fn check_hook_frames(home: &Path, rows: &str, send: &impl Fn() -> Output) {
     let clipped = rows.split_once('\n').unwrap().1;
     for frame in [clipped, &format!("$ codex\n{rows}"), rows] {
@@ -147,6 +162,7 @@ fn a_first_message_cannot_answer_codex_hook_review() {
     let env = codex_chair_recording_keys(&home);
     let app = env.each_ref().map(|(key, value)| (*key, value.as_str()));
     let send = || swarm_input(&home, &app, &["type", "orchestrator"], Some("2"));
+    check_clipped_hook_choices(&home, rows, &send);
     check_hook_frames(&home, rows, &send);
 
     std::fs::write(home.join("screen"), format!("{rows}\n› Ask")).unwrap();

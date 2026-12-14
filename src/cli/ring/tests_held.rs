@@ -18,18 +18,38 @@ mod cases {
         (result, typed)
     }
 
+    fn codex_waiting_ring(idle: &str, hooks: &str) -> Option<RingResult> {
+        // A third capture before the ring shows hooks to end a capture-only wait promptly.
+        let verbs = "capture = echo x >> '{screen}.reads'; [ -f '{screen}.working' ] && \
+                     [ \"$(wc -l < '{screen}.reads')\" -gt 2 ] && cat '{screen}'\n\
+                     screen = cat '{screen}.visible'\n\
+                     ring = mv '{screen}.working' '{screen}.visible'";
+        let (root, mut conn, session) = ring_session("codex-wait", Some("codex"), verbs, hooks);
+        let working = include_str!("../../../tests/fixtures/screens/codex-working.txt");
+        std::fs::write(root.join("screen.visible"), idle).unwrap();
+        std::fs::write(root.join("screen.working"), working).unwrap();
+        let result = Bus::named(&mut conn, &root, "fake", &session)
+            .ring_pane(CODER, "%2", Proof::Wait)
+            .unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        result
+    }
+
     #[test]
-    fn a_nonwaiting_ring_holds_for_a_live_codex_hook_review_before_listing() {
+    fn codex_rings_check_for_a_safe_input_before_listing() {
         let hooks = include_str!("../../../tests/fixtures/screens/codex-hooks-review.txt");
         let dialog = format!("$ codex\n{hooks}");
         let held = (Some(RingResult::Held), false);
         assert_eq!(codex_later_ring(&dialog, &dialog), held);
         assert_eq!(codex_later_ring(&dialog, ""), held);
         assert_eq!(codex_later_ring("", &dialog), held);
+        assert_eq!(codex_later_ring("", ""), held);
 
         let idle = include_str!("../../../tests/fixtures/screens/codex-idle.txt");
         let history = format!("{dialog}\n{idle}");
         assert_eq!(codex_later_ring(idle, &history), (None, true));
+        let delivered = Some(RingResult::Delivered(Delivery::Screen));
+        assert_eq!(codex_waiting_ring(idle, hooks), delivered);
     }
 
     /// The owner's question took the ring's Enter as its answer (the chair's review question, 2026-11-24).

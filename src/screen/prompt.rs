@@ -21,9 +21,6 @@ pub struct Prompt {
     /// screen.
     #[serde(skip)]
     pub cut: bool,
-    /// Codex hook choices and footer block sends even when the title is off screen.
-    #[serde(skip)]
-    pub codex_hook_review: bool,
     /// The Codex `questionItemId` of an async question read from the log. The answer goes as
     /// a typed reply that names it, not as keys (codex-rs/tui/src/async_question_reply.rs).
     #[serde(skip)]
@@ -66,6 +63,12 @@ const HISTORY: &[char] = &['❯', '›', '>', '•', '⏺', '●', '↳', '✻',
 /// screen (agy-trust.txt), which a pane shows first with no rule or history row above.
 const HEADERS: &[&str] = &["Accessing workspace:"];
 const HOOK_TITLE: &str = "Hooks need review";
+const HOOK_CHOICES: [&str; 3] = [
+    "Review hooks",
+    "Trust all and continue",
+    "Continue without trusting (hooks won't run)",
+];
+const HOOK_FOOTER: &str = "enter confirm · esc skip";
 
 /// A numbered choice's number, label, and label column, as in `❯ 1. Yes` or `  2. No`.
 pub(super) fn numbered_choice(line: &str) -> Option<(usize, &str, usize)> {
@@ -84,6 +87,47 @@ fn indent(line: &str) -> usize {
 /// How many status rows a live prompt's footer can have below it, such as AGY's mode line.
 pub(super) const ROWS_BELOW_FOOTER: usize = 2;
 
+// A composer below the list makes it history. Blank rows do not count as status rows.
+fn live_footer_rows(lines: &[&str]) -> impl Iterator<Item = usize> {
+    (0..lines.len())
+        .rev()
+        .filter(move |&index| !lines[index].trim().is_empty())
+        .take(ROWS_BELOW_FOOTER + 1)
+        .take_while(move |&index| !lines[index].trim_start().starts_with(CURSORS))
+}
+
+fn last_numbered_choice(lines: &[&str]) -> Option<usize> {
+    let last = lines.iter().rposition(|line| !line.trim().is_empty())?;
+    // The last choice can wrap onto rows below it.
+    (last.saturating_sub(3)..=last)
+        .rev()
+        .find(|&row| numbered_choice(lines[row]).is_some())
+}
+
+fn ends_in_hook_choice(lines: &[&str]) -> bool {
+    let Some(row) = last_numbered_choice(lines) else {
+        return false;
+    };
+    let Some((3, label, _)) = numbered_choice(lines[row]) else {
+        return false;
+    };
+    let mut rest = HOOK_CHOICES[2].strip_prefix(label);
+    for part in lines[row + 1..].iter().map(|line| line.trim()) {
+        if !part.starts_with('─') {
+            rest = rest.and_then(|text| text.trim_start().strip_prefix(part));
+        }
+    }
+    rest == Some("")
+}
+
+/// Block sends even when a short pane shows only the last choice and footer.
+/// This is not enough evidence to show an answer card or issue choice keys.
+pub fn codex_hook_review_open(rows: &str) -> bool {
+    let lines: Vec<&str> = rows.trim_end().lines().collect();
+    live_footer_rows(&lines)
+        .any(|index| lines[index].trim() == HOOK_FOOTER && ends_in_hook_choice(&lines[..index]))
+}
+
 /// The prompt a pane's screen shows: at least two choices with only blank rows between the last
 /// one and a known footer row near the bottom, or, on the submit tab of a Claude question with
 /// several tabs, at the bottom with no footer row. Numbered choices run 1, 2, … and may have a
@@ -95,21 +139,12 @@ pub fn prompt(rows: &str) -> Option<Prompt> {
         let line = line.to_lowercase();
         PROMPT_FOOTERS.iter().any(|footer| line.contains(footer))
     };
-    let mut below = 0;
     // AGY's status row also says "esc to cancel", so each footer candidate near the bottom is tried.
-    for index in (0..lines.len()).rev() {
-        // An input line below a list makes the list history: the agent waits on text, not a
-        // choice, and a digit sent to it would be typed into the input line.
-        if below > ROWS_BELOW_FOOTER || lines[index].trim_start().starts_with(CURSORS) {
-            break;
-        }
+    for index in live_footer_rows(&lines) {
         if is_footer(lines[index])
             && let Some(found) = prompt_above(&lines, index)
         {
             return Some(found);
-        }
-        if !lines[index].trim().is_empty() {
-            below += 1;
         }
     }
     // The submit tab of a Claude question with several tabs has no footer row, and its cursor row
@@ -139,13 +174,7 @@ pub fn whole_prompt(screen: &str, history: impl FnOnce() -> Option<String>) -> O
 }
 
 fn prompt_above(lines: &[&str], footer: usize) -> Option<Prompt> {
-    let last = (0..footer)
-        .rev()
-        .find(|&index| !lines[index].trim().is_empty())?;
-    // The last choice can wrap onto rows below it.
-    let last_choice = (last.saturating_sub(3)..=last)
-        .rev()
-        .find(|&row| numbered_choice(lines[row]).is_some());
+    let last_choice = last_numbered_choice(&lines[..footer]);
 
     let (first, choices, numbered, cursor) = if let Some(mut index) = last_choice {
         let mut number = numbered_choice(lines[index])?.0;
@@ -222,6 +251,9 @@ fn prompt_above(lines: &[&str], footer: usize) -> Option<Prompt> {
             }
         };
 
+        let last = lines[..footer]
+            .iter()
+            .rposition(|line| !line.trim().is_empty())?;
         let column = label_column(lines[last]);
         let mut first = last;
         while first > 0
@@ -280,15 +312,10 @@ fn prompt_above(lines: &[&str], footer: usize) -> Option<Prompt> {
     question.reverse();
 
     let codex_hook_review = numbered
-        && choices
-            == [
-                "Review hooks",
-                "Trust all and continue",
-                "Continue without trusting (hooks won't run)",
-            ]
+        && choices == HOOK_CHOICES
         && lines
             .get(footer)
-            .is_some_and(|line| line.trim() == "enter confirm · esc skip");
+            .is_some_and(|line| line.trim() == HOOK_FOOTER);
 
     // Only a leading title with a body bounds the card. A title inside a heredoc
     // must not truncate the question or change the boundary used for an answer.
@@ -315,7 +342,6 @@ fn prompt_above(lines: &[&str], footer: usize) -> Option<Prompt> {
         cursor,
         id,
         cut: !bounded,
-        codex_hook_review,
         reply: None,
         input: false,
         screen: false,

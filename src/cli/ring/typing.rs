@@ -110,13 +110,14 @@ pub(crate) fn type_text(
         adapter.run("ring", &[("pane", pane), ("text", text)])?;
         return Ok(());
     }
+
     let provider = swarm::store::provider_of(connection, session_id, agent_id)?
         .filter(|provider| swarm::screen::reads_composer(*provider));
     type_in_box(adapter, root, pane, text, provider, |rows| {
         let read = || rows.to_owned();
         if swarm::screen::prompt(rows).is_some()
             || waits_on_question(
-                connection, adapter, session_id, agent_id, provider, pane, &read,
+                stored_wait_and_log(connection, session_id, agent_id)?, adapter, provider, pane, Proof::Wait, &read,
             )
         {
             return Err(QUESTION.into());
@@ -149,24 +150,9 @@ fn type_in_box(
     provider: Option<Provider>,
     check: impl Fn(&str) -> CliResult,
 ) -> CliResult {
-    let vars = [("pane", pane)];
-    let read = || {
-        adapter
-            .capture_within(&vars, PANE_READ_TIMEOUT)
-            .unwrap_or_default()
-    };
-
-    let startup = || {
-        let rows = read();
-        if provider == Some(Provider::Codex) && rows.trim().is_empty() {
-            adapter.screen(&vars, PANE_READ_TIMEOUT).unwrap_or_default()
-        } else {
-            rows
-        }
-    };
-
+    let read = || capture_rows(adapter, pane);
     let (input, rows) = provider
-        .map(|provider| wait_for_input_box(provider, &startup))
+        .map(|provider| wait_for_input_box(provider, adapter, pane))
         .unwrap_or((InputBox::Delayed, String::new()));
     let started = match input {
         InputBox::HookReview => {
