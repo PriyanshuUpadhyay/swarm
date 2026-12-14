@@ -51,7 +51,18 @@ export class Lifecycle {
 
   /** A `handoff` stream frame. */
   onHandoff(data: Record<string, unknown>) {
-    const h = this.state.handoffs[String(data.old_session)];
+    const old = String(data.old_session);
+    if (typeof data.fallback === "string") {
+      const next = data.session;
+      this.app.notice(data.fallback, !next);
+      if (typeof next === "string" && next !== old && this.app.draft.openId === old) {
+        void this.app.navigation.refreshSnapshot().then(() => {
+          if (this.app.draft.openId === old) this.app.navigation.openChat(next, undefined, { keepSurface: true });
+        });
+      }
+      return;
+    }
+    const h = this.state.handoffs[old];
     if (h && data.attempt === h.attempt && !isSettled(h.phase)) {
       const phase = String(data.phase);
       const carry = data.carry === "file" ? "file" : h.carry;

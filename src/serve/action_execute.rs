@@ -37,6 +37,7 @@ pub(super) fn action_target(
 
 pub(super) async fn execute_action(app: &App, action: Action) -> Result<Value, ApiError> {
     match action {
+        Action::Recover(failure) => failure.recover(app).await,
         Action::Send(body) => send(app, body).await,
         Action::Interrupt(body) => interrupt(app, body).await,
         Action::Close(body) => {

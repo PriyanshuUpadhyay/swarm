@@ -365,6 +365,7 @@ mod continue_chat;
 use continue_chat::*;
 
 mod coordinator;
+mod fallback;
 use coordinator::*;
 
 mod daemon;

@@ -20,6 +20,9 @@ pub(super) struct ContinueChat {
     pub(super) effort: Option<String>,
     #[serde(default)]
     pub(super) carry: Carry,
+    /// Only the coordinator can authorize a handoff from a failed turn.
+    #[serde(skip)]
+    pub(super) recovery: Option<fallback::Failure>,
 }
 /// What a switch keeps (ADR 0110). New values may appear.
 #[derive(Clone, Copy, Default, Deserialize, serde::Serialize, PartialEq)]
@@ -169,7 +172,7 @@ fn unreadable_handoff_log() -> ApiError {
     )
 }
 
-async fn read_handoff_log(log: &Log) -> Result<Vec<Row>, ApiError> {
+pub(super) async fn read_handoff_log(log: &Log) -> Result<Vec<Row>, ApiError> {
     let end = row_offsets(&log.path, 1, None)
         .map_err(|e| error(StatusCode::CONFLICT, &e.to_string()))?
         .1;
@@ -343,7 +346,7 @@ pub(super) async fn execute_continue_timed(
 
         let old = &body.old_session;
         continue_phase(app, &body, "starting")?;
-        let started = new_chat_now(app, NewChat { cwd: call.cwd.to_string_lossy().into_owned(), role: None, provider: Some(provider.to_string()), model: body.model.clone(), account: body.account.clone(), effort: body.effort.clone(), prompt: None, place: Some(Place::Here) }).await?;
+        let started = new_chat_now(app, NewChat { cwd: call.cwd.to_string_lossy().into_owned(), role: body.recovery.as_ref().map(|f| f.profile.clone()), provider: Some(provider.to_string()), model: body.model.clone(), account: body.account.clone(), effort: body.effort.clone(), prompt: None, place: Some(Place::Here) }).await?;
         let session = started["session"].as_str().unwrap();
         let next = CliCall { args: vec![], cwd: call.cwd.clone(), session: Some(session.into()), adapter: "tmux-swarm".into() };
 
@@ -466,7 +469,11 @@ async fn wait_for_carry(
 
 /// Saves the chat `text` of session `old` as `<swarm home>/handoffs/<old>.md`, mode 0600.
 // ponytail: handoff files are never removed; prune by age if the folder grows.
-async fn chat_file(app: &App, old: &str, text: String) -> Result<std::path::PathBuf, ApiError> {
+pub(super) async fn chat_file(
+    app: &App,
+    old: &str,
+    text: String,
+) -> Result<std::path::PathBuf, ApiError> {
     let dir = app.root.join("handoffs");
     let path = dir.join(format!("{old}.md"));
     let saved = path.clone();

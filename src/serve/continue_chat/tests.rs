@@ -176,6 +176,7 @@ fn ended_file_carry() -> (Fixture, ContinueChat) {
         account: None,
         effort: None,
         carry: Carry::File,
+        recovery: None,
     };
     (fixture, body)
 }

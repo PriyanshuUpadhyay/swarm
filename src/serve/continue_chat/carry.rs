@@ -13,7 +13,9 @@ pub(super) async fn prepare_carry(
     let chair = switch_chair(app, call).await?;
     let alive = chair["alive"] == true;
 
-    if alive {
+    if let Some(failure) = &body.recovery {
+        failure.check_current(&chair)?;
+    } else if alive {
         require_idle(app, old, &chair).await?;
     }
 
@@ -58,7 +60,10 @@ pub(super) async fn prepare_carry(
             }
 
             let path = chat_file(app, old, text.join("\n\n")).await?;
-            Ok(Some(handoff::file_message(&path.to_string_lossy())))
+            Ok(Some(match &body.recovery {
+                Some(failure) => failure.prompt(&path),
+                None => handoff::file_message(&path.to_string_lossy()),
+            }))
         }
         Carry::Summary => {
             if !alive {

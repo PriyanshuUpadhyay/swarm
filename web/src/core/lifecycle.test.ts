@@ -231,6 +231,18 @@ describe("chats", () => {
     });
   });
 
+  it("explains automatic fallback and follows only the open chat", async () => {
+    const { life, calls, app } = fakeApp(() => Promise.resolve({}));
+    Object.assign(app.draft, { openId: "chat-1" });
+    const fallback = "AGY quota exhausted. Switched to Pi.";
+    life.onHandoff({ old_session: "chat-2", session: "other", fallback });
+    expect(calls).not.toContain("open other");
+    life.onHandoff({ old_session: "chat-1", session: "next", fallback });
+    await Promise.resolve();
+    expect(calls).toContain(`notice ${fallback}`);
+    expect(calls).toContain("open next");
+  });
+
   it("follows handoff frames for its own chat until a final phase", () => {
     const { life } = fakeApp(() => new Promise(() => {}));
     void life.switchModel("chat-1", "codex", "gpt-5", null, null, "summary");
