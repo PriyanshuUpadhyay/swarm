@@ -2,16 +2,79 @@
 
 from __future__ import annotations
 
+import json
 import logging
+import subprocess
 from typing import TYPE_CHECKING, Any
 
-from flow_clients import SOURCE_GITHUB_PR, truncate_text, wrap_untrusted
+from flow_clients import SOURCE_GITHUB_PR, SUBPROCESS_TIMEOUT_SECS, truncate_text, wrap_untrusted
 from flow_lead import enqueue_trigger
 
 if TYPE_CHECKING:
     from bridge import Bridge
 
 LOG = logging.getLogger("flow-composio-bridge")
+
+
+class GitHubClient:
+    def __init__(self, gh_bin: str, repo: str, base_branch: str) -> None:
+        self.gh_bin = gh_bin
+        self.repo = repo
+        self.base_branch = base_branch
+
+    def _run_gh(self, args: list[str]) -> str:
+        proc = subprocess.run(
+            [self.gh_bin, *args],
+            capture_output=True,
+            text=True,
+            timeout=SUBPROCESS_TIMEOUT_SECS,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"gh {' '.join(args[:3])} failed ({proc.returncode}): {proc.stderr.strip()[:240]}"
+            )
+        return proc.stdout
+
+    def list_my_prs(self, review_requested: bool, assigned: bool) -> list[dict[str, Any]]:
+        if not self.repo:
+            return []
+
+        fields = "number,title,url,author,baseRefName,headRefName,headRefOid,updatedAt,body,isDraft"
+        by_num: dict[int, dict[str, Any]] = {}
+        queries: list[tuple[str, str]] = []
+        if review_requested:
+            queries.append(("review_requested", "review-requested:@me is:open"))
+        if assigned:
+            queries.append(("assigned", "assignee:@me is:open"))
+
+        for reason, search in queries:
+            out = self._run_gh([
+                "pr", "list", "--repo", self.repo, "--search", search,
+                "--limit", "20", "--json", fields,
+            ])
+            for pr in json.loads(out or "[]"):
+                num = int(pr["number"])
+                if num in by_num:
+                    by_num[num].setdefault("_reasons", []).append(reason)
+                else:
+                    pr["_reasons"] = [reason]
+                    by_num[num] = pr
+
+        return list(by_num.values())
+
+    def view_pr(self, number: int) -> tuple[dict[str, Any] | None, str | None]:
+        if not self.repo:
+            return None, "github.repo not configured"
+
+        try:
+            out = self._run_gh([
+                "pr", "view", str(number), "--repo", self.repo,
+                "--json", "number,title,state,url,author,baseRefName,headRefName,body",
+            ])
+            return json.loads(out), None
+        except (RuntimeError, subprocess.TimeoutExpired, ValueError, OSError) as exc:
+            LOG.warning("gh pr view #%d failed: %s", number, exc)
+            return None, str(exc)
 
 
 def pr_url(repo: str, number: int) -> str:

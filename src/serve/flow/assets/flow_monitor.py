@@ -171,23 +171,22 @@ def _relay_monitor_alert(
         cfg = fresh_config(bridge)
     except (OSError, ValueError):
         LOG.exception("monitor settings unreadable; holding intake for %s", channel)
-        cfg = {}
+        return None
 
     current = cfg.get("monitor") or {}
-    allowed = current.get("enabled") is True and channel in monitor_channels(current)
+    if current.get("enabled") is not True or channel not in monitor_channels(current):
+        return None
+    if not matches_monitor_alert(current, root_text):
+        return 0
+
     private_key = monitor_private_meta_key(item_key)
     reply_in_thread = (
-        allowed
-        and monitor_reply_in_thread(mon_cfg)
+        monitor_reply_in_thread(mon_cfg)
         and monitor_reply_in_thread(current)
         and bridge.store.get_meta(private_key) != "1"
     )
     if not reply_in_thread:
         bridge.store.set_meta(private_key, "1")
-    if not allowed:
-        return None
-    if not matches_monitor_alert(current, root_text):
-        return 0
 
     slack_cfg = cfg.get("slack") or {}
     permalink = slack_permalink(str(slack_cfg.get("workspace_url") or ""), channel, ts)

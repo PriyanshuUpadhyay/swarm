@@ -7,6 +7,7 @@ import argparse
 import json
 import os
 import pathlib
+import shlex
 import sqlite3
 import sys
 import time
@@ -213,6 +214,11 @@ def spawn_chat(
         if store.has_conflicting_lead_header(source, key, pr_header(effective_pr, url)):
             raise ValueError(f"The queued PR does not match {url}. Check github.repo and the trigger.")
         place = {"kind": "flow-pr", "number": effective_pr, "repo": repo}
+
+    if source == SOURCE_SLACK_MONITOR:
+        branch = str((cfg.get("github") or {}).get("base_branch") or "main").strip()
+        instructions, boundary, payload = prompt_text.partition("\n<untrusted_context>")
+        prompt_text = instructions.replace("@FLOW_BASE_ARG@", shlex.quote(branch)) + boundary + payload
 
     start_id = swarm.begin_chat(cwd=cwd, role=role, prompt=prompt_text, place=place)
 

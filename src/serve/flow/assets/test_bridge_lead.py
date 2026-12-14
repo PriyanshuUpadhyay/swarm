@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import pathlib
 import re
+import shlex
 import sqlite3
 import unittest
 from unittest import mock
@@ -19,6 +20,22 @@ from test_bridge import BridgeSwarmTests
 
 
 class BridgeLeadHardeningTests(BridgeSwarmTests):
+    def test_monitor_commands_get_one_literal_branch_argument(self) -> None:
+        branch = "release/owner's&billing"
+        self.config["github"]["base_branch"] = branch
+        template = self.b.load_prompt_template("slack-monitor.md")
+        flow_ctl.spawn_chat(
+            self.config, self.store, self.swarm, source="slack_monitor",
+            item_key="slack_monitor:C1:123.456", title="Spike", role="chat", prompt_text=template,
+        )
+        prompt = self.swarm.started[-1]["prompt"]
+        for prefix, suffix, expected in (
+            ("git merge-base ", " HEAD", "origin/" + branch),
+            ("gh pr create --draft --base ", " --title", branch),
+        ):
+            arg = prompt.split(prefix, 1)[1].split(suffix, 1)[0]
+            self.assertEqual(list(shlex.shlex(arg, posix=True, punctuation_chars=True)), [expected])
+
     def test_monitor_output_instructions_match_delivery_contract(self) -> None:
         prompt = self.b.load_prompt_template("slack-monitor.md")
         output = prompt.split("## Step 4", 1)[1].split("<untrusted_context>", 1)[0]

@@ -18,7 +18,6 @@ from typing import Any
 
 from flow_clients import (
     ComposioClient,
-    GitHubClient,
     SwarmClient,
     extract_trigger_envelope,
     project_cwd_of,
@@ -26,7 +25,7 @@ from flow_clients import (
     verify_composio_signature,
 )
 from flow_delivery import poll_completions_once as _poll_completions_once
-from flow_github import run_github_poll_once as _run_github_poll_once
+from flow_github import GitHubClient, run_github_poll_once as _run_github_poll_once
 from flow_intake import (
     handle_linear_issue as _handle_linear_issue,
     handle_slack_mention as _handle_slack_mention,

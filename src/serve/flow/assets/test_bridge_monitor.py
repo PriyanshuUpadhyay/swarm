@@ -250,15 +250,24 @@ class BridgeMonitorTests(BridgeSwarmTests):
         with mock.patch.object(self.composio, "fetch_slack_thread_page", read_thread):
             return self.b.run_monitor_poll_once()
 
-    def test_monitor_does_not_route_removed_channel(self) -> None:
-        ch, ts = "C0123456789", "1797213618.104159"
+    def test_monitor_skips_removed_channel_and_filtered_alert_without_privacy_latch(self) -> None:
+        ch = "C0123456789"
         self.assertEqual(self.b.run_monitor_poll_once(), 0)
-        spike = {"ts": ts, "text": "New spike: outage"}
-        self.composio.history_pages[(ch, None)] = ([spike], None)
-        self.composio.threads_by_key[(ch, ts)] = [spike]
-        monitor = {**self.config["monitor"], "channel_ids": ["C0OTHER"]}
-        self.assertEqual(self._poll_during_config_change(json.dumps({**self.config, "monitor": monitor})), 0)
-        self.assertIsNone(self.store.get_lead_event(flow_monitor.monitor_item_key(ch, ts)))
+        cases = [
+            ("1797213618.104159", {"exclude_patterns": ["outage"], "reply_in_thread": False}),
+            ("1797213619.104159", {"channel_ids": ["C0OTHER"]}),
+        ]
+        for ts, change in cases:
+            with self.subTest(change=change):
+                spike = {"ts": ts, "text": "New spike: outage"}
+                self.composio.history.append(spike)
+                self.composio.threads_by_key[(ch, ts)] = [spike]
+                key = flow_monitor.monitor_item_key(ch, ts)
+                monitor = {**self.config["monitor"], **change}
+                updated = json.dumps({**self.config, "monitor": monitor})
+                self.assertEqual(self._poll_during_config_change(updated), 0)
+                self.assertIsNone(self.store.get_lead_event(key))
+                self.assertIsNone(self.store.get_meta(flow_monitor.monitor_private_meta_key(key)))
 
     def test_monitor_keeps_alert_when_fresh_settings_are_unreadable(self) -> None:
         ch, ts = "C0123456789", "1797213618.104159"
@@ -271,6 +280,7 @@ class BridgeMonitorTests(BridgeSwarmTests):
         self.assertIsNone(self.store.get_lead_event(flow_monitor.monitor_item_key(ch, ts)))
         self.b.config_path.write_text(json.dumps(self.config), encoding="utf-8")
         self.assertEqual(self.b.run_monitor_poll_once(), 1)
+        self.assertIn("- Delivery: Auto-post", self.swarm.started[0]["prompt"])
 
     def test_private_monitor_cannot_publish_when_settings_change(self) -> None:
         ch = "C0123456789"

@@ -38,7 +38,7 @@ Use `{bridge_dir}/flow_ctl.py` (with `--config {config_path}`) to inspect Swarm 
    `python3 '{bridge_dir}/flow_ctl.py' --config '{config_path}' spawn --source <source> --item-key <item_key> --title "<short title>" --role <role> --prompt-file <path> [--source-url "<url>"] [--pr <num>] [--head-oid <sha>]`
    - For `github_pr` spawns, always pass `--pr <num>` so Swarm correlates the reviewer chat with the PR's existing branch (`headRefName`) instead of creating an unrelated `swarm/review-pr-*` branch.
    - Default roles: Slack `{slack_role}`, Monitor RCA `{monitor_role}`, Linear `{linear_role}`, GitHub PR `{github_role}`.
-   - For `slack_monitor` alerts: deduplicate against active or recent RCA chats covering the same ongoing spike (for example, `all errors` spiking from the same `llm call failures` already under investigation); otherwise spawn a fresh worktree chat with `slack-monitor.md` and `--source slack_monitor`.
+   - For `slack_monitor` alerts: deduplicate against active or recent RCA chats covering the same ongoing spike (for example, `all errors` spiking from the same `llm call failures` already under investigation); otherwise spawn a fresh worktree chat with `slack-monitor.md` and `--source slack_monitor`. Leave `@FLOW_BASE_ARG@` unchanged. The spawn command supplies the shell-quoted base branch.
 
 ## Decision Protocol For Every Trigger
 1. Run `list-chats` first. Check both `chats` and `archived_chats` by topic, branch, workspace, PR, ticket, and title — do not rely only on PR numbers or IDs.

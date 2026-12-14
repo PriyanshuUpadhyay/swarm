@@ -380,7 +380,7 @@ class BridgeSwarmTests(unittest.TestCase):
         )
         self.assertEqual(spawn_res["action"], "spawned")
 
-        # Waiting -> working -> waiting clears the stale badge and notifies again on a second question.
+        # Notify again after the chair resumes.
         self.swarm.snapshot["agents"]["sess-1"] = [{"id": "orchestrator", "alive": True, "state": "blocked"}]
         self.swarm.replies["sess-1"] = "Should retries use exponential backoff?"
         self.assertEqual(self.b.poll_completions_once(now_unix_secs=1700000400), 1)
@@ -399,7 +399,7 @@ class BridgeSwarmTests(unittest.TestCase):
         self.assertEqual(self.b.poll_completions_once(now_unix_secs=1700000500), 1)
         self.assertIn("https://github.com/acme/demo/pull/2555", self.composio.sent_slack[1]["text"])
 
-        # Follow-up with a NEW item_key on the same session reuses the existing row (no duplicate DM).
+        # A new key in the same session must not duplicate the DM.
         fu_res = flow_ctl.followup_chat(
             self.store, self.swarm, session_id="sess-1", source="slack_mention",
             item_key="slack_mention:C1:1:2", message_text="Also check backoff cap.",

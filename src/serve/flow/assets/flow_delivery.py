@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
-import json
 import logging
 import re
 import time
@@ -31,10 +29,11 @@ from flow_clients import (
 from flow_lead import pump_lead_queue_once
 from flow_monitor import (
     monitor_channels,
-    monitor_private_meta_key,
     monitor_reply_in_thread,
     parse_monitor_item_key,
 )
+
+from flow_monitor_posts import MonitorPost, needs_review, post_key, private_keys
 
 if TYPE_CHECKING:
     from bridge import Bridge
@@ -165,10 +164,6 @@ def _extract_reply_draft_pr_url(
     return candidate if candidate and candidate != source_url else None
 
 
-def _private_keys(item_key: str, session_id: str) -> tuple[str, str]:
-    return monitor_private_meta_key(item_key), monitor_private_meta_key(session_id)
-
-
 def _monitor_thread_target(
     bridge: Bridge, row: dict[str, Any], *, confirming: bool = False
 ) -> tuple[str, str] | None:
@@ -192,7 +187,7 @@ def _monitor_thread_target(
     if not confirming:
         if not monitor_reply_in_thread(monitor):
             return None
-        for key in _private_keys(item_key, row["swarm_session_id"]):
+        for key in private_keys(item_key, row["swarm_session_id"]):
             if bridge.store.get_meta(key) is not None:
                 return None
     return parsed
@@ -219,40 +214,22 @@ def build_monitor_thread_message(
     return "\n".join(lines)
 
 
-def _post_key(item_key: str) -> str:
-    return f"monitor_post:{item_key}"
-
-
 def _deliver_fail_key(item_key: str) -> str:
     return f"deliver:{item_key}"
 
 
-@dataclass
-class _MonitorPost:
-    session_id: str
-    digest: str
-    draft_pr_url: str | None
-    attempts: int = 1
-    cursor: str | None = None
-
-    def save(self, bridge: Bridge, item_key: str) -> None:
-        bridge.store.set_meta(_post_key(item_key), json.dumps(asdict(self)))
-
-
-def _record_monitor_reply(bridge: Bridge, item_key: str, state: _MonitorPost) -> int:
-    bridge.store.confirm_monitor_post(
-        item_key, state.session_id, state.digest, state.draft_pr_url, _post_key(item_key),
-        _private_keys(item_key, state.session_id),
-    )
+def _record_monitor_reply(bridge: Bridge, item_key: str, state: MonitorPost) -> int:
+    state.finish(bridge.store, item_key, confirmed=True)
     bridge.clear_failure(_deliver_fail_key(item_key))
     return 1
 
 
 def _post_monitor_reply(
-    bridge: Bridge, item_key: str, target: tuple[str, str], message: str, state: _MonitorPost
+    bridge: Bridge, item_key: str, target: tuple[str, str], message: str, state: MonitorPost
 ) -> int:
     # Once reserved, an interrupted send is eligible only for read-back.
-    state.save(bridge, item_key)
+    if not state.reserve(bridge.store, item_key):
+        return 0
     try:
         channel, thread_ts = target
         bridge.composio.send_slack_message(channel, message, thread_ts=thread_ts)
@@ -265,14 +242,22 @@ def _post_monitor_reply(
 def _confirm_monitor_reply(bridge: Bridge, row: dict[str, Any], pending: str) -> int:
     item_key = row["item_key"]
     try:
-        state = _MonitorPost(**json.loads(pending))
-    except (TypeError, ValueError):
+        state = MonitorPost.decode(pending)
+    except (TypeError, ValueError, RecursionError):
         LOG.exception("unknown monitor reservation for %s needs manual review", item_key)
-        bridge.store.mark_thread_status(item_key, "delivery_failed")
+        state = MonitorPost("unknown", None, row["swarm_session_id"], row["monitor_turn"])
+        state.finish(bridge.store, item_key, confirmed=False)
         return 0
+
+    if row["source"] != SOURCE_SLACK_MONITOR or state.session_id != row["swarm_session_id"]:
+        LOG.error("superseded or unowned monitor post for %s needs manual review", item_key)
+        state.finish(bridge.store, item_key, confirmed=False)
+        return 0
+    if type(state.attempts) is not int or state.attempts < 1:
+        state.attempts = MAX_DELIVERY_ATTEMPTS
     if state.attempts < MAX_DELIVERY_ATTEMPTS:
         state.attempts += 1
-        state.save(bridge, item_key)
+        state.save(bridge.store, item_key)
         try:
             target = _monitor_thread_target(bridge, row, confirming=True)
             if target:
@@ -285,7 +270,7 @@ def _confirm_monitor_reply(bridge: Bridge, row: dict[str, Any], pending: str) ->
 
                 if cursor != state.cursor:
                     state.cursor = cursor
-                    state.save(bridge, item_key)
+                    state.save(bridge.store, item_key)
             else:
                 state.attempts = MAX_DELIVERY_ATTEMPTS
         except Exception:
@@ -293,7 +278,7 @@ def _confirm_monitor_reply(bridge: Bridge, row: dict[str, Any], pending: str) ->
 
     if state.attempts >= MAX_DELIVERY_ATTEMPTS:
         LOG.error("monitor post for %s needs manual review; not sending again", item_key)
-        bridge.store.mark_thread_status(item_key, "delivery_failed")
+        state.finish(bridge.store, item_key, confirmed=False)
     return 0
 
 
@@ -383,6 +368,8 @@ def _handle_waiting_chair(bridge: Bridge, row: dict[str, Any], session_id: str) 
     item_key = row["item_key"]
     try:
         reply = bridge.swarm.last_assistant_text(session_id)
+        if needs_review(bridge.store, item_key, reply_hash(reply)):
+            return 0
         _send_dm(bridge, build_waiting_message(row, reply))
         bridge.store.mark_waiting_notified(item_key)
         bridge.clear_failure(f"wait:{item_key}")
@@ -413,7 +400,7 @@ def _deliver_finished_chair(
             reply = "The Swarm chair ended in an error state. Open the chat in Swarm to inspect logs."
 
         digest = reply_hash(reply)
-        if not digest or digest == row.get("last_delivered_hash"):
+        if not digest or digest == row.get("last_delivered_hash") or needs_review(bridge.store, item_key, digest):
             if not in_grace:
                 bridge.store.mark_thread_status(item_key, "ended_empty")
             return 0
@@ -435,7 +422,11 @@ def _deliver_finished_chair(
             if message:
                 target = _monitor_thread_target(bridge, row)
                 if target:
-                    state = _MonitorPost(session_id, digest, draft_pr_url)
+                    # The first line contains the per-answer tracking tag, not RCA content.
+                    state = MonitorPost(
+                        digest, draft_pr_url, session_id, row["monitor_turn"],
+                        public_digest=reply_hash(message.partition("\n")[2]),
+                    )
                     return _post_monitor_reply(bridge, item_key, target, message, state)
 
         sent = _send_dm(bridge, build_delivery_message(row, reply, draft_pr_url))
@@ -463,11 +454,10 @@ def poll_completions_once(bridge: Bridge, now_unix_secs: float | None = None) ->
     active = []
     delivered = 0
     for row in bridge.store.list_active_threads():
-        if row["source"] == SOURCE_SLACK_MONITOR:
-            pending = bridge.store.get_meta(_post_key(row["item_key"]))
-            if pending:
-                delivered += _confirm_monitor_reply(bridge, row, pending)
-                continue
+        pending = bridge.store.get_meta(post_key(row["item_key"]))
+        if pending is not None:
+            delivered += _confirm_monitor_reply(bridge, row, pending)
+            continue
         active.append(row)
     if not active:
         return delivered

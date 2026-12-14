@@ -112,8 +112,7 @@ class Store:
             self._conn.execute("PRAGMA foreign_keys = ON")
             self._conn.execute("PRAGMA journal_mode = WAL")
 
-            # Upgrade legacy threads tables (rebuild if an obsolete NOT NULL column blocks
-            # inserts, otherwise add missing columns) before creating indexes.
+            # Upgrade legacy columns before creating indexes.
             info = self._conn.execute("PRAGMA table_info(threads)").fetchall()
 
             if info:
@@ -388,7 +387,8 @@ class Store:
                 source = excluded.source,
                 status = excluded.status,
                 created_unix_secs = excluded.created_unix_secs,
-                source_url = excluded.source_url,
+                source_url = CASE WHEN threads.source = excluded.source AND excluded.source != 'slack_monitor'
+                    THEN COALESCE(excluded.source_url, threads.source_url) ELSE excluded.source_url END,
                 github_pr_number = COALESCE(excluded.github_pr_number, threads.github_pr_number),
                 github_head_oid = COALESCE(excluded.github_head_oid, threads.github_head_oid),
                 swarm_start_id = excluded.swarm_start_id,
@@ -401,9 +401,17 @@ class Store:
                 last_delivered_hash = excluded.last_delivered_hash
         """
 
-        with self._lock:
-            self._conn.execute(sql, params)
-            self._conn.commit()
+        with self.write_tx() as db:
+            db.execute(sql, params)
+            self._advance_monitor_turn(item_key)
+
+    def _advance_monitor_turn(self, item_key: str) -> None:
+        # Follow-ups can share a timestamp.
+        self._conn.execute(
+            "INSERT INTO meta(key, value) SELECT 'monitor_turn:' || item_key, 1 FROM threads "
+            "WHERE item_key = ? AND source = 'slack_monitor' "
+            "ON CONFLICT(key) DO UPDATE SET value = value + 1", (item_key,),
+        )
 
     def reopen_for_followup(
         self,
@@ -415,14 +423,14 @@ class Store:
     ) -> None:
         ts = int(time.time()) if now_unix_secs is None else now_unix_secs
 
-        with self._lock:
-            self._conn.execute(
+        with self.write_tx() as db:
+            db.execute(
                 "UPDATE threads SET status = 'open', waiting_notified = 0, replied_unix_secs = NULL, "
                 "created_unix_secs = ?, github_head_oid = COALESCE(?, github_head_oid), "
                 "last_delivered_hash = COALESCE(?, last_delivered_hash) WHERE item_key = ?",
                 (ts, github_head_oid, last_delivered_hash, item_key),
             )
-            self._conn.commit()
+            self._advance_monitor_turn(item_key)
 
     def list_starting_threads(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -447,29 +455,16 @@ class Store:
             self._conn.commit()
             return cur.rowcount == 1
 
-    def confirm_monitor_post(
-        self, item_key: str, session_id: str, digest: str, draft_pr_url: str | None,
-        post_key: str, private_keys: tuple[str, str],
-    ) -> None:
-        # A public send predates any private latch. Remember its digest without
-        # closing a later private turn, even if the Lead reopened it mid-send.
+    @contextmanager
+    def write_tx(self) -> Iterator[sqlite3.Connection]:
         with self._lock, self._immediate_tx():
-            self._conn.execute(
-                "UPDATE threads SET last_delivered_hash = ? WHERE item_key = ? AND swarm_session_id = ?",
-                (digest, item_key, session_id),
-            )
-            self._conn.execute(
-                "UPDATE threads SET status = 'replied', replied_unix_secs = ?, "
-                "draft_pr_url = COALESCE(?, draft_pr_url) WHERE item_key = ? AND swarm_session_id = ? "
-                "AND NOT EXISTS (SELECT 1 FROM meta WHERE key IN (?, ?))",
-                (int(time.time()), draft_pr_url, item_key, session_id, *private_keys),
-            )
-            self._conn.execute("DELETE FROM meta WHERE key = ?", (post_key,))
+            yield self._conn
 
     def list_active_threads(self) -> list[dict[str, Any]]:
         with self._lock:
             rows = self._conn.execute(
-                "SELECT * FROM threads WHERE status IN ('open', 'waiting') "
+                "SELECT *, (SELECT value FROM meta WHERE key = 'monitor_turn:' || item_key) AS monitor_turn "
+                "FROM threads WHERE status IN ('open', 'waiting') "
                 "AND swarm_session_id IS NOT NULL AND swarm_session_id != '' "
                 "AND swarm_session_id != 'seeded'"
             ).fetchall()

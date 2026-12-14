@@ -37,7 +37,7 @@ pub(super) const PROMPT_FILES: [(&str, &str); 5] = [
     ),
 ];
 
-pub(in crate::serve::flow) const BRIDGE_FILES: [(&str, &str, u32); 11] = [
+pub(in crate::serve::flow) const BRIDGE_FILES: [(&str, &str, u32); 13] = [
     ("bridge.py", include_str!("../assets/bridge.py"), 0o700),
     ("flow_ctl.py", include_str!("../assets/flow_ctl.py"), 0o700),
     (
@@ -79,6 +79,11 @@ pub(in crate::serve::flow) const BRIDGE_FILES: [(&str, &str, u32); 11] = [
     (
         "flow_monitor.py",
         include_str!("../assets/flow_monitor.py"),
+        0o600,
+    ),
+    (
+        "flow_monitor_posts.py",
+        include_str!("../assets/flow_monitor_posts.py"),
         0o600,
     ),
     (
