@@ -213,6 +213,44 @@ fn a_folder_trust_screen_that_nothing_closes_above_gets_a_screen_card() {
         std::fs::read_to_string(home.join("keys")).unwrap(),
         "Enter\n"
     );
+
+    // History is unavailable when the card is listed, then recovers before the answer.
+    std::fs::remove_file(home.join("keys")).unwrap();
+    let conf = home.join(".swarm/adapters/fake.conf");
+    let fake = std::fs::read_to_string(&conf)
+        .unwrap()
+        .replace("capture = cat", "capture = cat \"$HOME/history\"");
+    std::fs::write(conf, fake).unwrap();
+    let screen = FOLDER_TRUST.replace("this folder", "project1");
+    std::fs::write(home.join("screen"), &screen).unwrap();
+    let fallback = listed_prompt(&home, &session);
+    assert_eq!(fallback["screen"], true, "{fallback}");
+    let id = fallback["id"].as_str().unwrap();
+
+    std::fs::write(home.join("history"), "────────\n").unwrap();
+    assert_eq!(
+        listed_prompt(&home, &session)["choices"],
+        serde_json::json!(["Trust and continue", "Back"])
+    );
+
+    for changed in [
+        FOLDER_TRUST.to_owned(),
+        screen.replace("project1", "project2"),
+    ] {
+        std::fs::write(home.join("screen"), changed).unwrap();
+        let output = swarm(&home, &app, &["answer", "seat", id, "0"]);
+        assert!(!output.status.success());
+        assert!(!home.join("keys").exists());
+    }
+
+    // On the original screen the old card's third button still means Enter.
+    std::fs::write(home.join("screen"), screen).unwrap();
+    let output = swarm(&home, &app, &["answer", "seat", id, "2"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        std::fs::read_to_string(home.join("keys")).unwrap(),
+        "Enter\n"
+    );
 }
 
 #[test]

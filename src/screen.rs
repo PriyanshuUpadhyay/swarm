@@ -180,6 +180,8 @@ mod composer_tests;
 #[cfg(test)]
 mod live_tests;
 #[cfg(test)]
+mod prompt_boundary_tests;
+#[cfg(test)]
 mod prompt_tests;
 #[cfg(test)]
 mod report_tests;

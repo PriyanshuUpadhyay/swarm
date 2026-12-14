@@ -468,6 +468,7 @@ mod cases {
         let root =
             std::env::temp_dir().join(format!("swarm-live-before-dead-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(root.join("adapters")).unwrap();
+
         let idle = root.join("idle");
         std::fs::write(
             &idle,
@@ -483,6 +484,7 @@ mod cases {
             ),
         )
         .unwrap();
+
         let mut connection = swarm::store::open(&root.join("swarm.db")).unwrap();
         // Create an older live session first, then newer dead sessions. `store::sessions`
         // lists newest first, so without live-first ordering dead sessions run ahead of it.
@@ -492,6 +494,7 @@ mod cases {
         swarm::store::add_agent(&connection, &live_session, CODER, "code").unwrap();
         swarm::store::set_pane(&connection, &live_session, CODER, "%live").unwrap();
         swarm::store::set_provider(&connection, &live_session, CODER, Provider::Claude).unwrap();
+
         swarm::store::set_state(
             &connection,
             &live_session,
@@ -518,6 +521,7 @@ mod cases {
                 Some("fake"),
             )
             .unwrap();
+
             swarm::store::add_agent(&connection, &dead, CODER, "code").unwrap();
             swarm::store::set_pane(&connection, &dead, CODER, &format!("%dead-{i}")).unwrap();
             connection
@@ -528,6 +532,7 @@ mod cases {
                 .unwrap();
             dead_sessions.push(dead);
         }
+
         // Dead sessions read no screen. Mark their rows when the live screen state is saved,
         // so their returned snapshots show whether they were processed after the live session.
         connection
@@ -547,6 +552,7 @@ mod cases {
             &mut ListingCache::default(),
         )
         .unwrap();
+
         assert_eq!(listings[&live_session].agents[0].alive, Some(true));
         for dead in &dead_sessions {
             let agent = &listings[dead].agents[0];

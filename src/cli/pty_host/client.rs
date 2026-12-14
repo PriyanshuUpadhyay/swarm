@@ -1,11 +1,13 @@
 //! `swarm pty <verb>`, the client half that the tmux-swarm adapter runs for a `pty:` pane.
 
+mod bounded;
+
 use super::acp::{AcpSpawnConfig, AcpWireStatus};
 use super::{REQUEST_TIMEOUT, Request, SPAWN_ACP_TIMEOUT, TerminalSize, socket_dir, socket_of};
 use std::collections::HashMap;
-use std::io::{BufRead, Write};
+use std::io::{BufRead, Read, Write};
 use std::os::unix::net::UnixStream;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use swarm::agent_state::AgentState;
 use swarm::screen::Prompt;
 
@@ -17,29 +19,27 @@ fn request(
     request_within(socket, request, REQUEST_TIMEOUT)
 }
 
-/// Per-socket timeout for `swarm pty list` so one stuck host cannot stall the listing budget.
-const LIST_TIMEOUT: Duration = Duration::from_millis(200);
-
 fn request_within(
     socket: &std::path::Path,
     request: Request,
     timeout: Duration,
 ) -> Result<String, Box<dyn std::error::Error>> {
-    if timeout.is_zero() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::TimedOut,
-            "swarm pty: deadline expired",
-        )
-        .into());
-    }
     let stream = UnixStream::connect(socket)
         .map_err(|error| format!("swarm pty: no host at {}: {error}", socket.display()))?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout.min(REQUEST_TIMEOUT)))?;
+    exchange(stream, request)
+}
+
+fn exchange(
+    mut stream: impl Read + Write,
+    request: Request,
+) -> Result<String, Box<dyn std::error::Error>> {
     let listing = matches!(request, Request::List);
-    write_request(&stream, request)?;
+    write_request(&mut stream, request)?;
     let mut line = String::new();
-    std::io::BufReader::new(&stream).read_line(&mut line)?;
+    std::io::BufReader::new(stream).read_line(&mut line)?;
+
     let reply: serde_json::Value = serde_json::from_str(&line)?;
     match reply["ok"].as_bool() {
         Some(true) if listing && !reply["out"].is_string() => {
@@ -53,7 +53,7 @@ fn request_within(
     }
 }
 
-fn write_request(mut stream: &UnixStream, request: Request) -> crate::CliResult {
+fn write_request(mut stream: impl Write, request: Request) -> crate::CliResult {
     writeln!(stream, "{}", serde_json::to_string(&request)?)?;
     Ok(())
 }
@@ -69,6 +69,24 @@ fn pane_of(pane: &str) -> Result<(&str, u64), Box<dyn std::error::Error>> {
     Ok((session, n.parse().map_err(|_| bad())?))
 }
 
+/// Direct reads have no subprocess watchdog. Share one deadline from lookup through the reply.
+fn read_pane(
+    pane: &str,
+    timeout: Duration,
+    request: impl FnOnce(u64) -> Request,
+) -> Option<String> {
+    if timeout.is_zero() {
+        return None;
+    }
+
+    let deadline = Instant::now().checked_add(timeout)?;
+    let (session, n) = pane_of(pane).ok()?;
+    let socket = socket_of(session).ok()?;
+    let stream = bounded::Stream::connect(&socket, deadline).ok()?;
+    let out = exchange(stream, request(n)).ok()?;
+    (Instant::now() < deadline).then_some(out)
+}
+
 /// The structured state and open prompt of an ACP-backed `pty:` pane, or None for a PTY pane or
 /// non-`pty:` pane.
 pub(crate) fn acp_status(pane: &str) -> Option<(AgentState, Option<Prompt>)> {
@@ -80,9 +98,7 @@ pub(crate) fn acp_status_within(
     pane: &str,
     timeout: Duration,
 ) -> Option<(AgentState, Option<Prompt>)> {
-    let (session, n) = pane_of(pane).ok()?;
-    let socket = socket_of(session).ok()?;
-    let raw = request_within(&socket, Request::Status { n }, timeout).ok()?;
+    let raw = read_pane(pane, timeout, |n| Request::Status { n })?;
     if raw.trim().is_empty() {
         return None;
     }
@@ -94,16 +110,12 @@ pub(crate) fn acp_status_within(
 /// Reads the visible screen of a hosted `pty:` pane directly over its host socket, avoiding a
 /// `sh` + `swarm pty screen` subprocess on every poll.
 pub(crate) fn pty_screen(pane: &str, timeout: Duration) -> Option<String> {
-    let (session, n) = pane_of(pane).ok()?;
-    let socket = socket_of(session).ok()?;
-    request_within(&socket, Request::Screen { n }, timeout).ok()
+    read_pane(pane, timeout, |n| Request::Screen { n })
 }
 
 /// Reads the scrollback and visible screen of a hosted `pty:` pane directly over its host socket.
 pub(crate) fn pty_capture(pane: &str, timeout: Duration) -> Option<String> {
-    let (session, n) = pane_of(pane).ok()?;
-    let socket = socket_of(session).ok()?;
-    request_within(&socket, Request::Capture { n }, timeout).ok()
+    read_pane(pane, timeout, |n| Request::Capture { n })
 }
 
 /// True when an already-running `swarm pty host` daemon from before ADR 0184 rejected a newer
@@ -197,7 +209,7 @@ pub(crate) fn client(verb: &str) -> Result<String, Box<dyn std::error::Error>> {
         // Every live host of this user, as tmux lists every pane on its server.
         let mut out = String::new();
         for entry in std::fs::read_dir(socket_dir()?)?.flatten() {
-            if let Ok(text) = request_within(&entry.path(), Request::List, LIST_TIMEOUT) {
+            if let Ok(text) = request(&entry.path(), Request::List) {
                 out.push_str(&text);
             }
         }
@@ -272,7 +284,6 @@ fn terminal_size() -> TerminalSize {
 /// `swarm pty attach`: shows a hosted pane on this terminal and sends it the keys typed here,
 /// until the pane ends or this terminal goes (ADR 0131).
 fn attach(socket: &std::path::Path, n: u64) -> Result<(), Box<dyn std::error::Error>> {
-    use std::io::Read;
     let stream = UnixStream::connect(socket)
         .map_err(|error| format!("swarm pty: no host at {}: {error}", socket.display()))?;
     // Before the size is read, so a resize during the reply still reaches the pane.

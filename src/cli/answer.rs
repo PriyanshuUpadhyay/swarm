@@ -101,18 +101,21 @@ pub(crate) fn answer(
     )? {
         return Ok(());
     }
+
     let read = || {
         let pane = [("pane", pane.as_str())];
         let screen = adapter.screen(&pane, std::time::Duration::from_secs(1))?;
-        super::read_screen::owner_prompt(
+        let prompt = super::read_screen::owner_prompt(
             provider,
             agent.state.as_ref(),
             &screen,
             || adapter.capture_within(&pane, std::time::Duration::from_secs(1)),
             agent.log.as_deref(),
-        )
+        )?;
+        Some((prompt, screen))
     };
-    let prompt = read().ok_or(format!("swarm: {agent_id} shows no question now"))?;
+    let (mut prompt, screen) = read().ok_or(format!("swarm: {agent_id} shows no question now"))?;
+
     let request = if provider == Some(Provider::Claude) && !prompt.screen {
         swarm::permission::permission_for_prompt(
             root,
@@ -124,6 +127,23 @@ pub(crate) fn answer(
     } else {
         None
     };
+
+    // History can recover after listing, but a permission nonce must always take priority.
+    if request.is_none()
+        && prompt_id.starts_with(super::read_screen::VISIBLE_ID_PREFIX)
+        && prompt.id != prompt_id
+        && let Some(visible) = super::read_screen::owner_prompt(
+            provider,
+            agent.state.as_ref(),
+            &screen,
+            || None,
+            agent.log.as_deref(),
+        )
+        && visible.screen
+    {
+        prompt = visible;
+    }
+
     let current_id = match &request {
         Some(request) => format!("{}.{}", prompt.id, request.id),
         None => prompt.id.clone(),
@@ -136,6 +156,7 @@ pub(crate) fn answer(
         }
         .into());
     }
+
     // A screen card takes a key or typed text, which goes with Enter as the pane would take it.
     if prompt.screen
         && let Some(text) = &text
@@ -227,7 +248,7 @@ pub(crate) fn answer(
     let settled = |cursor: usize| {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
         loop {
-            if read().is_some_and(|now| now.id == prompt.id && now.cursor == cursor) {
+            if read().is_some_and(|(now, _)| now.id == prompt.id && now.cursor == cursor) {
                 return true;
             }
             if std::time::Instant::now() >= deadline {

@@ -1,5 +1,6 @@
 //! CLI read screen.
 
+use sha2::Digest;
 use std::sync::LazyLock;
 use swarm::agent_state::AgentState;
 use swarm::providers::Provider;
@@ -16,6 +17,8 @@ pub(crate) type ListingScreen = (ScreenRead, Option<swarm::screen::UsageLimit>);
 /// loaded Mac; the listing's own deadline still caps the read.
 const SCREEN_READ: std::time::Duration =
     std::time::Duration::from_millis(if cfg!(test) { 10_000 } else { 300 });
+
+pub(super) const VISIBLE_ID_PREFIX: &str = "visible:";
 
 static TMUX_SWARM: LazyLock<Option<swarm::adapter::Adapter>> = LazyLock::new(|| {
     let name = "tmux-swarm";
@@ -47,15 +50,13 @@ pub(crate) fn read_listing_screen(
 
 fn remaining_timeout(
     adapter: &swarm::adapter::Adapter,
-    cap: std::time::Duration,
+    shares: u32,
 ) -> Option<std::time::Duration> {
-    match adapter.deadline {
-        None => Some(cap),
-        Some(deadline) => deadline
-            .checked_duration_since(std::time::Instant::now())
-            .filter(|left| !left.is_zero())
-            .map(|left| left.min(cap)),
-    }
+    let timeout = adapter.deadline.map_or(SCREEN_READ, |deadline| {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        (left / shares).min(SCREEN_READ)
+    });
+    (!timeout.is_zero()).then_some(timeout)
 }
 
 fn read_screen_inner(
@@ -68,11 +69,12 @@ fn read_screen_inner(
 ) -> Option<ListingScreen> {
     // ACP-backed AGY panes report structured state and prompts directly from `swarm pty host`
     // without reading terminal rows (ADR 0184).
-    if let Some(timeout) = remaining_timeout(adapter, SCREEN_READ)
+    if let Some(timeout) = remaining_timeout(adapter, 1)
         && let Some((acp_state, prompt)) = super::pty_host::acp_status_within(pane, timeout)
     {
         return Some(((acp_state, prompt, None), None));
     }
+
     // Each deployed verb overrides only itself. Bypass the shell only for an unchanged verb.
     let shipped = TMUX_SWARM
         .as_ref()
@@ -80,24 +82,26 @@ fn read_screen_inner(
     let direct_screen =
         shipped.is_some_and(|base| base.screen.is_some() && adapter.screen == base.screen);
     let direct_capture = shipped.is_some_and(|base| adapter.capture == base.capture);
+    let output = if direct_screen {
+        super::pty_host::pty_screen(pane, remaining_timeout(adapter, 1)?)?
+    } else {
+        adapter.screen(&[("pane", pane)], SCREEN_READ)?
+    };
+
     let captured = std::cell::OnceCell::new();
     let rows = || {
         captured.get_or_init(|| {
+            // History is optional. Leave half the remaining session time to publish the card.
+            let timeout = remaining_timeout(adapter, 2)?;
             if direct_capture {
-                remaining_timeout(adapter, SCREEN_READ)
-                    .and_then(|timeout| super::pty_host::pty_capture(pane, timeout))
+                super::pty_host::pty_capture(pane, timeout)
             } else {
-                adapter.capture_within(&[("pane", pane)], SCREEN_READ)
+                adapter.capture_within(&[("pane", pane)], timeout)
             }
         })
     };
     let capture = || rows().clone();
-    let output = if direct_screen {
-        remaining_timeout(adapter, SCREEN_READ)
-            .and_then(|timeout| super::pty_host::pty_screen(pane, timeout))?
-    } else {
-        adapter.screen(&[("pane", pane)], SCREEN_READ)?
-    };
+
     let seen = swarm::screen::read_pane(provider, &output);
     let prompt = owner_prompt(provider, state, &output, capture, log);
     let read = prompt.as_ref().is_some_and(|prompt| !prompt.screen);
@@ -134,6 +138,7 @@ pub(crate) fn owner_prompt(
 ) -> Option<swarm::screen::Prompt> {
     let choices =
         swarm::screen::agent_prompt(provider, screen, &capture, log.map(std::path::Path::new));
+
     choices.or_else(|| {
         // The screen can show a wait before any hook reports it, such as a folder trust
         // question at launch.
@@ -142,10 +147,17 @@ pub(crate) fn owner_prompt(
             .as_ref()
             .filter(|seen| matches!(seen, AgentState::Waiting { .. }))
             .or(state);
-        swarm::screen::waits_on_owner(provider, state, screen)
-            .then(|| capture().or_else(|| Some(screen.to_owned())))
-            .flatten()
-            .and_then(|rows| swarm::screen::screen_prompt(&rows))
+        if !swarm::screen::waits_on_owner(provider, state, screen) {
+            return None;
+        }
+        if let Some(rows) = capture() {
+            return swarm::screen::screen_prompt(&rows);
+        }
+
+        // Without history, bind the answer to the exact visible screen, including digits.
+        let mut card = swarm::screen::screen_prompt(screen)?;
+        card.id = format!("{VISIBLE_ID_PREFIX}{:x}", sha2::Sha256::digest(screen));
+        Some(card)
     })
 }
 
@@ -183,6 +195,7 @@ mod tests {
             ("capture", "socket capture"),
         ]
         .into_iter();
+
         while !replies.as_slice().is_empty() {
             assert!(Instant::now() < deadline, "missing PTY request");
             let mut stream = match listener.accept() {
@@ -197,11 +210,15 @@ mod tests {
             let left = Some(deadline.saturating_duration_since(Instant::now()));
             stream.set_read_timeout(left).unwrap();
             stream.set_write_timeout(left).unwrap();
+
+            // A concurrent host startup probes sockets by connecting and closing immediately.
             let mut line = String::new();
-            std::io::BufReader::new(&stream)
-                .read_line(&mut line)
-                .unwrap();
+            let mut reader = std::io::BufReader::new(&stream);
+            if reader.read_line(&mut line).unwrap() == 0 {
+                continue;
+            }
             let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+
             // Concurrent `pty list` probes every socket in this user's directory.
             let out = if req["op"] == "list" {
                 ""
@@ -210,6 +227,7 @@ mod tests {
                 assert_eq!(req["op"], op);
                 out
             };
+
             let reply = serde_json::json!({"ok": true, "out": out});
             writeln!(stream, "{reply}").unwrap();
         }
@@ -261,6 +279,7 @@ mod tests {
             .unwrap();
             prompt.unwrap().question
         };
+
         let mut custom_capture = adapter.clone();
         custom_capture.capture = "printf 'custom capture' # pty capture".into();
         assert_eq!(card(&custom_capture), "custom capture");

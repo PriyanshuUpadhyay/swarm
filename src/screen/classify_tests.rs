@@ -24,11 +24,6 @@ mod tests {
             (Provider::Claude, "  Esc to interrupt", Some(Working)),
             (Provider::Codex, fixture!("codex-idle"), Some(Idle)),
             (Provider::Codex, fixture!("codex-waiting"), Some(BLOCKED)),
-            (
-                Provider::Codex,
-                fixture!("codex-hooks-review"),
-                Some(BLOCKED),
-            ),
             (Provider::Codex, fixture!("codex-working"), Some(Working)),
             (Provider::Agy, fixture!("agy-idle"), Some(Idle)),
             (Provider::Agy, fixture!("agy-waiting"), Some(BLOCKED)),

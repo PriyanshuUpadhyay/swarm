@@ -60,9 +60,8 @@ pub(super) const CURSORS: &[char] = &['❯', '›', '>', '→'];
 /// Rows the question does not reach past: a history entry's marker.
 const HISTORY: &[char] = &['❯', '›', '>', '•', '⏺', '●', '↳', '✻', '▸'];
 /// Rows that open a whole-screen question, so nothing of it is above them: AGY's folder trust
-/// screen (agy-trust.txt) and Codex's hook review screen (codex-hooks-review.txt), which a pane
-/// shows with no rule or history row above.
-const HEADERS: &[&str] = &["Accessing workspace:", "Hooks need review"];
+/// screen (agy-trust.txt), which a pane shows first with no rule or history row above.
+const HEADERS: &[&str] = &["Accessing workspace:"];
 
 /// A numbered choice's number, label, and label column, as in `❯ 1. Yes` or `  2. No`.
 pub(super) fn numbered_choice(line: &str) -> Option<(usize, &str, usize)> {
@@ -242,6 +241,7 @@ fn prompt_above(lines: &[&str], footer: usize) -> Option<Prompt> {
     if choices.len() < 2 || choices.iter().any(String::is_empty) {
         return None;
     }
+
     // The whole question up to a rule or a history row, so no row of a long command is left
     // out of the card or the id. Both start at column 0 on every capture; the question's own
     // rows are indented, so a command row such as `> /tmp/out` stays in the question.
@@ -256,6 +256,7 @@ fn prompt_above(lines: &[&str], footer: usize) -> Option<Prompt> {
             bounded = true;
             break;
         }
+
         question.push(text);
         if HEADERS.contains(&text) {
             bounded = true;
@@ -264,6 +265,21 @@ fn prompt_above(lines: &[&str], footer: usize) -> Option<Prompt> {
     }
     question.reverse();
     let question = question.join("\n");
+
+    // A heredoc can contain the hook title. Only recognize the dialog after collecting
+    // the full question, so a command prefix cannot disappear from the prompt or its id.
+    let hook_review = question.starts_with("Hooks need review\n")
+        && numbered
+        && choices
+            == [
+                "Review hooks",
+                "Trust all and continue",
+                "Continue without trusting (hooks won't run)",
+            ]
+        && lines
+            .get(footer)
+            .is_some_and(|line| line.trim() == "enter confirm · esc skip");
+
     let multi_select = lines.get(footer).is_some_and(|line| {
         let lower = line.to_lowercase();
         lower.contains("space toggle") && lower.contains("enter submit")
@@ -273,6 +289,7 @@ fn prompt_above(lines: &[&str], footer: usize) -> Option<Prompt> {
         choices.push("Submit".into());
     }
     let id = prompt_id(&question, &choices);
+
     Some(Prompt {
         question,
         choices,
@@ -280,7 +297,7 @@ fn prompt_above(lines: &[&str], footer: usize) -> Option<Prompt> {
         numbered: numbered && !multi_select,
         cursor,
         id,
-        cut: !bounded,
+        cut: !bounded && !hook_review,
         reply: None,
         input: false,
         screen: false,
