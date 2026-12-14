@@ -17,6 +17,7 @@ fn audit_regression_usage_does_not_follow_a_home_to_a_new_login() {
         fable_spent: false,
         renewable: false,
         login: None,
+        plan: None,
     };
 
     let mut meter = status_meter(

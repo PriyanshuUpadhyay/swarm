@@ -335,6 +335,7 @@ mod tests {
             fable_spent: false,
             renewable: false,
             login: None,
+            plan: None,
         }
     }
 

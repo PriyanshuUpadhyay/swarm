@@ -378,6 +378,7 @@ fn load_inner(
             fable_spent: false,
             renewable: false,
             login,
+            plan: None,
         });
     }
     if include_usage {
@@ -420,6 +421,7 @@ fn load_inner(
             fable_spent: false,
             renewable: false,
             login: None,
+            plan: None,
         });
     }
     list.accounts
