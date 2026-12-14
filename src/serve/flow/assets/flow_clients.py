@@ -251,7 +251,10 @@ class SwarmClient:
             raise RuntimeError(f"swarm ui token empty at {self.token_path}")
         return tok
 
-    def _req(self, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
+    def _req(
+        self, method: str, path: str, body: dict[str, Any] | None = None, *,
+        timeout: int = HTTP_TIMEOUT_SECS,
+    ) -> Any:
         token = self._read_token()
         data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
         headers = {"Authorization": f"Bearer {token}"}
@@ -266,7 +269,7 @@ class SwarmClient:
         )
 
         try:
-            with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_SECS) as resp:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
                 raw = resp.read().decode("utf-8")
                 return json.loads(raw) if raw else None
         except urllib.error.HTTPError as exc:
@@ -311,21 +314,45 @@ class SwarmClient:
         res = self._req("GET", "/api/tree")
         return res if isinstance(res, dict) else {}
 
+    def list_archived_sessions(self) -> list[dict[str, Any]]:
+        try:
+            res = self._req("GET", "/api/sessions/archived")
+        except ValueError as exc:
+            raise RuntimeError("invalid archived sessions response") from exc
+        sessions = res.get("sessions") if isinstance(res, dict) else None
+        if not isinstance(sessions, list) or not all(isinstance(s, dict) for s in sessions):
+            raise RuntimeError("invalid archived sessions response")
+        return sessions
+
+    def unarchive_session(self, session_id: str) -> None:
+        self._req("POST", "/api/sessions/unarchive", {"ids": [session_id]})
+
+    def archive_session(self, session_id: str) -> None:
+        self._req("POST", "/api/sessions/archive", {"ids": [session_id]})
+
+    # Allow five seconds beyond the CLI deadlines in src/serve/cli_process.rs.
     def send_message(self, session_id: str, text: str, agent: str = "orchestrator") -> None:
-        self._req("POST", "/api/chat/send", {"session": session_id, "agent": agent, "text": text})
+        payload = {"session": session_id, "agent": agent, "text": text}
+        self._req("POST", "/api/chat/send", payload, timeout=25)
 
     def resume_chat(self, session_id: str) -> dict[str, Any]:
-        res = self._req("POST", "/api/chat/resume", {"session": session_id})
+        res = self._req("POST", "/api/chat/resume", {"session": session_id}, timeout=65)
         return res if isinstance(res, dict) else {}
 
-    def get_rows(self, session_id: str, agent: str = "orchestrator", tail: int = 50) -> list[dict[str, Any]]:
+    def get_rows(self, session_id: str, agent: str = "chair", tail: int = 50) -> list[dict[str, Any]]:
         qs = urllib.parse.urlencode({"session": session_id, "agent": agent, "tail": tail})
         res = self._req("GET", f"/api/rows?{qs}")
         rows = (res or {}).get("rows")
         return rows if isinstance(rows, list) else []
 
-    def last_assistant_text(self, session_id: str) -> str:
-        rows = self.get_rows(session_id, agent="orchestrator", tail=60)
+    def last_assistant_text(self, session_id: str, *, prior: bool = False) -> str:
+        try:
+            rows = self.get_rows(session_id, tail=60)
+        except RuntimeError as exc:
+            cause = exc.__cause__
+            if prior and isinstance(cause, urllib.error.HTTPError) and cause.code == 404:
+                return ""
+            raise
         for row in reversed(rows):
             body = row.get("body")
             if isinstance(body, dict) and body.get("kind") == "assistant":

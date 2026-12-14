@@ -24,6 +24,7 @@ CMD_SKIP = "skip"
 CMD_NOTIFY = "notify-dm"
 DEFAULT_NOTIFY_SOURCE = "slack_dm"
 DEFAULT_LIST_LIMIT = 30
+DEFAULT_ARCHIVED_LIMIT = 20
 MAX_PENDING_EVENTS_LIMIT = 50
 
 
@@ -51,105 +52,106 @@ def _load_runtime(config_path: pathlib.Path) -> tuple[dict[str, Any], Store, Swa
     return cfg, store, swarm, composio
 
 
-def _chat_row(
-    *,
-    session_id: str,
-    title: str,
-    workspace: str,
-    status: str,
-    chair_alive: bool,
-    chair_state: str,
-    age: str,
-    fields: list[str],
-    flow_row: dict[str, Any],
+def _sessions(snapshot: dict[str, Any]):
+    def by_id(key: str) -> dict[str, dict[str, Any]]:
+        return {s["id"]: s for s in snapshot.get(key) or [] if isinstance(s, dict) and s.get("id")}
+
+    active, archived = by_id("sessions"), by_id("archived")
+    newer = {s["continuation_of"]: s["id"] for s in [*active.values(), *archived.values()]
+             if s.get("continuation_of")}
+    return active, archived, newer
+
+
+def _chat_state(
+    snapshot: dict[str, Any], session: dict[str, Any], archived: bool,
 ) -> dict[str, Any]:
+    sid = session["id"]
+    _, alive, state = chair_of((snapshot.get("agents") or {}).get(sid) or [])
+    cwd = session.get("cwd") or ""
+    exists = bool(cwd and os.path.isdir(cwd))
     return {
-        "session_id": session_id,
-        "title": title,
-        "workspace": workspace,
-        "status": status,
-        "chair_alive": chair_alive,
-        "chair_state": chair_state,
-        "age": age,
-        "fields": fields,
-        "flow_item_key": str(flow_row.get("item_key") or ""),
-        "flow_source": str(flow_row.get("source") or ""),
-        "flow_status": str(flow_row.get("status") or ""),
-        "source_url": str(flow_row.get("source_url") or ""),
-        "draft_pr_url": str(flow_row.get("draft_pr_url") or ""),
+        "session_id": sid, "archived": archived, "cwd": cwd, "cwd_exists": exists,
+        "chair_alive": alive, "chair_state": state,
+        "resumable": exists and bool(alive or (session.get("chair_provider") and session.get("chair_id"))),
     }
 
 
-def list_chats(store: Store, swarm: SwarmClient, limit: int = DEFAULT_LIST_LIMIT) -> dict[str, Any]:
-    """Return metadata of active and recent Swarm chats (both manual and Flow-triggered)."""
+def _flow_fields(row: dict[str, Any]) -> dict[str, str]:
+    return {
+        "flow_item_key": row.get("item_key") or "",
+        "flow_source": row.get("source") or "",
+        "flow_status": row.get("status") or "",
+        "source_url": row.get("source_url") or "",
+        "draft_pr_url": row.get("draft_pr_url") or "",
+    }
+
+
+def list_chats(
+    store: Store, swarm: SwarmClient, limit: int = DEFAULT_LIST_LIMIT,
+    archived_limit: int = DEFAULT_ARCHIVED_LIMIT,
+) -> dict[str, Any]:
     snapshot = swarm.get_snapshot()
-    tree = swarm.get_tree()
-    lead_sid = store.get_meta("lead_session_id") or ""
+    active, archived, newer = _sessions(snapshot)
+    lead_sid = store.get_meta("lead_session_id")
+    flow = {r["swarm_session_id"]: r for r in store.list_recent_threads(limit=100)
+            if r.get("swarm_session_id")}
 
-    agents_by_sid = snapshot.get("agents") or {}
-    sessions_by_sid = {
-        str(s.get("id") or ""): s
-        for s in (snapshot.get("sessions") or [])
-        if isinstance(s, dict) and s.get("id")
-    }
-    flow_by_sid = {
-        str(r.get("swarm_session_id") or ""): r
-        for r in store.list_recent_threads(limit=100)
-        if r.get("swarm_session_id")
-    }
-
-    rows: list[dict[str, Any]] = []
-    for chat in tree.get("chats") or []:
-        if not isinstance(chat, dict) or chat.get("archived"):
+    rows = []
+    for chat in swarm.get_tree().get("chats") or []:
+        if not isinstance(chat, dict):
             continue
         sel = chat.get("selection") if isinstance(chat.get("selection"), dict) else {}
-        sid = str(sel.get("chat") or "")
-        if not sid or sid == lead_sid:
+        sid = sel.get("chat")
+        if not sid or sid == lead_sid or sid in newer or sid in archived or chat.get("archived"):
             continue
-
-        _, chair_alive, chair_state = chair_of(agents_by_sid.get(sid) or [])
-        sess = sessions_by_sid.get(sid) or {}
-        flow_row = flow_by_sid.get(sid) or {}
-        fields = [
-            str(f.get("text") or "")
-            for f in (chat.get("fields") or [])
-            if isinstance(f, dict) and f.get("text")
-        ]
-
-        rows.append(
-            _chat_row(
-                session_id=sid,
-                title=str(chat.get("title") or sid),
-                workspace=str(sel.get("workspace") or sess.get("workspace") or ""),
-                status=str(chat.get("status") or ""),
-                chair_alive=chair_alive,
-                chair_state=chair_state,
-                age=str(chat.get("age") or ""),
-                fields=fields,
-                flow_row=flow_row,
-            )
-        )
+        session = active.get(sid) or {"id": sid}
+        rows.append({
+            **_chat_state(snapshot, session, False),
+            **_flow_fields(flow.get(sid, {})),
+            "title": chat.get("title") or sid,
+            "workspace": sel.get("workspace") or session.get("workspace") or "",
+            "status": chat.get("status") or "",
+            "age": chat.get("age") or "",
+            "fields": [f["text"] for f in chat.get("fields") or [] if isinstance(f, dict) and f.get("text")],
+        })
 
     for row in store.list_starting_threads():
-        rows.insert(
-            0,
-            _chat_row(
-                session_id="",
-                title=str(row.get("chat_title") or row["item_key"]),
-                workspace=str(row.get("swarm_workspace") or ""),
-                status="starting",
-                chair_alive=False,
-                chair_state="starting",
-                age="0s",
-                fields=[],
-                flow_row=row,
-            ),
-        )
+        rows.insert(0, {
+            **_chat_state(snapshot, {"id": ""}, False),
+            **_flow_fields(row),
+            "title": row.get("chat_title") or row["item_key"],
+            "workspace": row.get("swarm_workspace") or "",
+            "status": "starting", "chair_state": "starting", "age": "0s", "fields": [],
+        })
+
+    recent = [s for sid, s in archived.items() if sid != lead_sid and sid not in newer]
+    recent.sort(key=lambda s: s.get("archivedAt") or 0, reverse=True)
+    page = recent[:max(0, archived_limit)]
+    titles = {}
+    if page:
+        try:
+            titles = {s["id"]: s.get("title") for s in swarm.list_archived_sessions() if s.get("id")}
+        except (RuntimeError, OSError):
+            pass  # The snapshot still supplies the session and resume metadata.
+    archive_rows = []
+    for session in page:
+        sid = session["id"]
+        archive_rows.append({
+            **_chat_state(snapshot, session, True),
+            **_flow_fields(flow.get(sid, {})),
+            "title": titles.get(sid) or session.get("title") or flow.get(sid, {}).get("chat_title") or sid,
+            "workspace": session.get("workspace") or session.get("cwd") or "",
+            "project": session.get("project") or "",
+            "archived_unix_secs": session.get("archivedAt") or 0,
+        })
 
     return {
         "chats": rows[:limit],
         "total": len(rows),
         "truncated": len(rows) > limit,
+        "archived_chats": archive_rows,
+        "archived_total": len(recent),
+        "archived_truncated": len(recent) > len(page),
     }
 
 
@@ -242,7 +244,7 @@ def pending_events(
 
 
 def read_chat(swarm: SwarmClient, session_id: str, tail: int = 20) -> dict[str, Any]:
-    rows = swarm.get_rows(session_id, agent="orchestrator", tail=tail)
+    rows = swarm.get_rows(session_id, agent="chair", tail=tail)
     out: list[dict[str, str]] = []
     for row in rows:
         body = row.get("body")
@@ -301,7 +303,36 @@ def followup_chat(
     pr_number: int | None = None,
     head_oid: str = "",
 ) -> dict[str, Any]:
-    prior_hash = reply_hash(swarm.last_assistant_text(session_id)) or None
+    snapshot = swarm.get_snapshot()
+    active, archived, newer = _sessions(snapshot)
+    if session_id in newer:
+        raise RuntimeError(f"chat superseded; use {newer[session_id]} instead")
+    session = active.get(session_id) or archived.get(session_id)
+    if not session or session_id == store.get_meta("lead_session_id"):
+        raise RuntimeError("not a current worker chat; run list-chats again")
+
+    was_archived = session_id in archived
+    state = _chat_state(snapshot, session, was_archived)
+    resume = not state["chair_alive"]
+    if was_archived or resume:
+        if not state["cwd_exists"]:
+            raise RuntimeError("worktree missing; spawn a new chat with the prior context")
+        if not state["resumable"]:
+            raise RuntimeError("no saved chair identity; spawn a new chat with the prior context")
+
+    prior_hash = reply_hash(swarm.last_assistant_text(session_id, prior=True)) or None
+    if was_archived:
+        swarm.unarchive_session(session_id)
+    if resume:
+        try:
+            swarm.resume_chat(session_id)
+        except Exception:
+            if was_archived:
+                try:
+                    swarm.archive_session(session_id)
+                except Exception as exc:
+                    print(f"could not restore archive for {session_id}: {exc}", file=sys.stderr)
+            raise
     swarm.send_message(session_id, message_text)
 
     # Match by item_key first, then by session_id so one live chat never gets duplicate thread rows.
@@ -337,7 +368,10 @@ def followup_chat(
         "lead_followup",
         item_key=tracked_key,
     )
-    return {"ok": True, "action": "followup", "session_id": session_id, "item_key": tracked_key}
+    return {
+        "ok": True, "action": "followup", "session_id": session_id,
+        "item_key": tracked_key, "unarchived": was_archived, "resumed": resume,
+    }
 
 
 def skip_trigger(store: Store, *, source: str, item_key: str, reason: str) -> dict[str, Any]:
@@ -395,6 +429,8 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_list = sub.add_parser(CMD_LIST)
     p_list.add_argument("--limit", type=int, default=DEFAULT_LIST_LIMIT)
+    p_list.add_argument("--archived-limit", type=int, default=DEFAULT_ARCHIVED_LIMIT)
+    p_list.add_argument("--no-archived", action="store_true")
 
     p_pending = sub.add_parser(CMD_PENDING_EVENTS)
     p_pending.add_argument("--limit", type=int, default=DEFAULT_LIST_LIMIT)
@@ -445,7 +481,7 @@ def _dispatch(
     composio: ComposioClient,
 ) -> Any:
     if args.cmd == CMD_LIST:
-        return list_chats(store, swarm, limit=args.limit)
+        return list_chats(store, swarm, args.limit, 0 if args.no_archived else args.archived_limit)
     if args.cmd == CMD_PENDING_EVENTS:
         return pending_events(
             store,

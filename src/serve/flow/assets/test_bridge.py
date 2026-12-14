@@ -87,7 +87,7 @@ class FakeSwarm:
         self.snapshot["agents"][session_id] = [{"id": "orchestrator", "alive": True, "state": "done"}]
         return {"session": session_id}
 
-    def last_assistant_text(self, session_id: str) -> str:
+    def last_assistant_text(self, session_id: str, *, prior: bool = False) -> str:
         return self.replies.get(session_id, "")
 
 

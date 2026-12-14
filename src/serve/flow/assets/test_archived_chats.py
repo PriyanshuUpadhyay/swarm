@@ -1,0 +1,113 @@
+"""Flow continuation through the helper CLI's Swarm HTTP boundary."""
+from __future__ import annotations
+
+import pathlib
+import tempfile
+import unittest
+from urllib.parse import parse_qs, urlsplit
+
+import bridge
+import flow_ctl
+from flow_clients import SwarmClient
+from test_bridge import FakeComposio, FakeGitHub
+
+
+class ArchiveTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.store = bridge.Store(pathlib.Path(tmp.name) / 'state.sqlite')
+        self.addCleanup(self.store.close)
+        self.review = {'id': 'review', 'archivedAt': 42, 'cwd': tmp.name,
+                       'chair_provider': 'codex', 'chair_id': 'thread'}
+        self.snapshot = {'sessions': [], 'archived': [self.review], 'agents': {}}
+        self.swarm = SwarmClient('http://localhost', '')
+        self.swarm._req = self.request
+        self.posts = []
+        self.reply = 'First review'
+        self.fail_resume = False
+
+    def request(self, method, path, body=None, **kwargs):
+        if path == '/api/snapshot':
+            return self.snapshot
+        if path == '/api/tree':
+            return {'chats': []}
+        if path == '/api/sessions/archived':
+            return {'sessions': [dict(s, title='Review PR') for s in self.snapshot['archived']]}
+        if path.startswith('/api/rows?'):
+            query = parse_qs(urlsplit(path).query)
+            self.assertEqual(query['agent'], ['chair'])
+            return {'rows': [{'body': {'kind': 'assistant'}, 'text': self.reply}]}
+        self.assertEqual(method, 'POST')
+        self.posts.append((path, body))
+        if path == '/api/chat/resume' and self.fail_resume:
+            raise RuntimeError('launch failed')
+        return {'ok': True}
+
+    def test_recent_archives_and_chair_history(self):
+        self.store.set_meta('lead_session_id', 'lead')
+        self.review['continuation_of'] = 'old'
+        self.snapshot['archived'].extend([{'id': 'lead'}, {'id': 'old'},
+                                          {'id': 'missing', 'archivedAt': 1, 'cwd': '/nonexistent'}])
+        result = flow_ctl.list_chats(self.store, self.swarm, archived_limit=1)
+        self.assertEqual(result['archived_total'], 2)
+        self.assertTrue(result['archived_truncated'])
+        row, = result['archived_chats']
+        self.assertEqual((row['session_id'], row['title'], row['archived_unix_secs']), ('review', 'Review PR', 42))
+        self.assertTrue(row['resumable'])
+        self.assertFalse(flow_ctl.list_chats(self.store, self.swarm)['archived_chats'][1]['cwd_exists'])
+        self.assertEqual(flow_ctl.read_chat(self.swarm, 'review')['messages'][0]['text'], self.reply)
+        args = flow_ctl._build_parser().parse_args(['list-chats', '--no-archived'])
+        self.assertEqual(flow_ctl._dispatch(args, {}, self.store, self.swarm, None)['archived_chats'], [])
+        self.assertEqual(self.posts, [])
+
+    def followup(self):
+        return flow_ctl.followup_chat(
+            self.store, self.swarm, session_id='review', source='github_pr',
+            item_key='github_pr:42', message_text='Review changes', head_oid='new',
+        )
+
+    def test_archived_review_delivers_only_new_reply(self):
+        self.store.save_thread(item_key='github_pr:42', source='github_pr', status='replied',
+                               swarm_session_id='review', github_head_oid='old')
+        result = self.followup()
+        thread = self.store.get_thread('github_pr:42')
+        self.assertEqual((thread['status'], thread['github_head_oid']), ('open', 'new'))
+        self.assertTrue(result['unarchived'] and result['resumed'])
+        self.assertEqual(self.posts, [
+            ('/api/sessions/unarchive', {'ids': ['review']}),
+            ('/api/chat/resume', {'session': 'review'}),
+            ('/api/chat/send', {'session': 'review', 'agent': 'orchestrator', 'text': 'Review changes'}),
+        ])
+        self.snapshot['sessions'] = self.snapshot.pop('archived')
+        self.snapshot['agents']['review'] = [{'id': 'orchestrator', 'alive': True, 'state': 'done'}]
+        config = {'swarm': {'start_timeout_secs': 90}, 'slack': {'draft_dm_channel_id': 'D_SELF'}}
+        dm = FakeComposio()
+        worker = bridge.Bridge(config, self.store, self.swarm, dm, FakeGitHub(), 'secret')
+        self.assertEqual(worker.poll_completions_once(), 0)
+        self.reply = 'Updated review'
+        self.assertEqual(worker.poll_completions_once(), 1)
+        self.assertIn(self.reply, dm.sent_slack[0]['text'])
+
+    def test_stopped_active_review_resumes_without_unarchive(self):
+        del self.review['archivedAt']
+        self.snapshot['sessions'] = self.snapshot.pop('archived')
+        self.assertFalse(self.followup()['unarchived'])
+        self.assertEqual([path for path, _ in self.posts], ['/api/chat/resume', '/api/chat/send'])
+
+    def test_invalid_target_does_not_change_archive_or_send(self):
+        for change in [{'cwd': str(self.store.db_path)}, {'chair_id': None}, {}]:
+            with self.subTest(change=change):
+                self.snapshot['archived'] = [dict(self.review, **change)]
+                if not change:
+                    self.snapshot['sessions'] = [{'id': 'new', 'continuation_of': 'review'}]
+                with self.assertRaises(RuntimeError):
+                    self.followup()
+                self.assertEqual(self.posts, [])
+
+    def test_failed_resume_restores_archive_without_tracking(self):
+        self.fail_resume = True
+        with self.assertRaisesRegex(RuntimeError, 'launch failed'):
+            self.followup()
+        self.assertEqual(self.posts[-1], ('/api/sessions/archive', {'ids': ['review']}))
+        self.assertIsNone(self.store.get_thread('github_pr:42'))
