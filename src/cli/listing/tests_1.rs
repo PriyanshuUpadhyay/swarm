@@ -52,7 +52,7 @@ mod cases {
         )
         .unwrap();
         let mut connection = swarm::store::open(&root.join("swarm.db")).unwrap();
-        let mut session = || {
+        let session = || {
             let id = swarm::store::create_session(
                 &connection,
                 TalkMode::Lane,

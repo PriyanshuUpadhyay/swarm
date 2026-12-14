@@ -283,7 +283,7 @@ fn chat_is_stale(cwd_exists: bool, archived_at: Option<i64>, now: i64) -> bool {
 /// Reads `session` from the store. An unknown session or a failed read keeps the host, since
 /// ending it would hang up live agents.
 fn session_is_stale(session: &str) -> bool {
-    let read = || -> Result<Option<(String, Option<i64>)>, Box<dyn std::error::Error>> {
+    let read = || -> Result<Option<swarm::store::CwdAndArchivedAt>, Box<dyn std::error::Error>> {
         let connection = swarm::store::open(&swarm::paths::root_dir()?.join("swarm.db"))?;
         swarm::store::session_cwd_and_archived_at(&connection, session)
     };

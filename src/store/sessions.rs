@@ -366,12 +366,15 @@ pub fn session_cwd(
         .optional()?)
 }
 
+/// A session's folder and when it was archived, in Unix seconds.
+pub type CwdAndArchivedAt = (String, Option<i64>);
+
 /// The folder a session was opened in and when it was archived (Unix seconds), or None for an
 /// unknown session.
 pub fn session_cwd_and_archived_at(
     connection: &Connection,
     session_id: &str,
-) -> Result<Option<(String, Option<i64>)>, Box<dyn std::error::Error>> {
+) -> Result<Option<CwdAndArchivedAt>, Box<dyn std::error::Error>> {
     use rusqlite::OptionalExtension;
     Ok(connection
         .query_row(
@@ -396,7 +399,7 @@ mod tests {
             session_cwd_and_archived_at(&connection, &session).unwrap(),
             Some(("/w".into(), None))
         );
-        set_sessions_archived(&mut connection, &[session.clone()], true).unwrap();
+        set_sessions_archived(&mut connection, std::slice::from_ref(&session), true).unwrap();
         let (_, archived_at) = session_cwd_and_archived_at(&connection, &session)
             .unwrap()
             .unwrap();
